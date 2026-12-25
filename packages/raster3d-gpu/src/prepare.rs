@@ -12,7 +12,7 @@ use crate::assets::{Assets, MeshBuffers};
 use crate::projection::{Camera, Projection};
 use crate::words::{packed, word};
 
-pub const INSTANCE_WORDS: usize = 25;
+pub const INSTANCE_WORDS: usize = 26;
 pub const QUAD_WORDS: usize = 11;
 pub const SHAPE_WORDS: usize = 25;
 
@@ -121,7 +121,7 @@ impl Prepared {
         self.stats = RasterStats::default();
         let sun = Sun::new(scene.environment());
         projection.headroom = headroom(scene, &projection);
-        for draw in scene.draws() {
+        for draw in scene.all_draws() {
             match draw {
                 Draw::Mesh(draw) => self.mesh(draw, &projection, assets)?,
                 Draw::Quad(draw) => self.quad(draw, &projection, &sun, assets)?,
@@ -197,6 +197,7 @@ impl Prepared {
             word(share(material.emissive)),
             word(coverage),
             (if unlit { UNLIT } else { 0 }) | (if mirrored { MIRRORED } else { 0 }),
+            draw.instance.tag,
         ]);
         if let Some(Step::Mesh {
             buffers: last,
@@ -505,7 +506,7 @@ fn clip(projection: &Projection<'_>, camera: Camera, inverse: f64) -> [f64; 4] {
 /// What stored depths are divided by so that the nearest biased quad's is not above 1.
 fn headroom(scene: &SceneList, projection: &Projection<'_>) -> f64 {
     let mut most = 1.0_f64;
-    for draw in scene.draws() {
+    for draw in scene.all_draws() {
         let Draw::Quad(draw) = draw else { continue };
         // NaN and the infinite count as no bias.
         let biased = draw.material.depth_bias > 0.0 && draw.material.depth_bias.is_finite();

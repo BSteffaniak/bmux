@@ -39,6 +39,10 @@ pub struct RenderSpec {
     /// Cells and images are of whole pixels. The pixels of [`Self::frame`] are the samples:
     /// there are `samples` times as many each way.
     pub samples: [u16; 2],
+    /// Whether the frame leaves no trace: it looks as the stream's next one would, and that one
+    /// looks as if this had never been drawn. For a frame between two others, or a glimpse of
+    /// something else.
+    pub preview: bool,
 }
 
 impl Default for RenderSpec {
@@ -57,6 +61,7 @@ impl RenderSpec {
             image: None,
             stream: 0,
             samples: [1, 1],
+            preview: false,
         }
     }
 
@@ -94,6 +99,13 @@ impl RenderSpec {
     #[must_use]
     pub const fn samples(mut self, samples: [u16; 2]) -> Self {
         self.samples = samples;
+        self
+    }
+
+    /// Leave no trace in the stream ([`Self::preview`](field@Self::preview)).
+    #[must_use]
+    pub const fn preview(mut self) -> Self {
+        self.preview = true;
         self
     }
 }

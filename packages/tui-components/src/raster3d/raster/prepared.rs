@@ -1,11 +1,11 @@
 //! View-independent geometry for one immutable mesh placement.
 
-use std::mem::size_of_val;
+use std::mem::{size_of, size_of_val};
 use std::sync::Arc;
 
 use super::{
-    Affine, Containment, Environment, FrameBuffer, Geometry, Instance, Light, Mesh, Rasterizer,
-    Rgb, Setup, Shading, Transformed, Vec3, View, face_cross, map, prepare_triangle,
+    Affine, Containment, Environment, Faces, FrameBuffer, Geometry, Instance, Light, Mesh,
+    Rasterizer, Rgb, Setup, Shading, Transformed, Vec3, View, face_cross, prepare_triangle,
     transform_normal,
 };
 
@@ -18,6 +18,12 @@ use super::{
 pub struct PreparedMesh {
     mesh: Arc<Mesh>,
     transform: Affine,
+    placed: Placed,
+}
+
+/// Where a mesh's vertices and faces lie in the world.
+#[derive(Debug)]
+pub(in super::super) struct Placed {
     sphere: Option<(Vec3, f64)>,
     positions: Box<[Vec3]>,
     normals: Box<[Option<Vec3>]>,
@@ -25,10 +31,8 @@ pub struct PreparedMesh {
     faces: Box<[Vec3]>,
 }
 
-impl PreparedMesh {
-    /// Transform the vertices, smooth normals (when needed) and face normals once.
-    #[must_use]
-    pub fn new(mesh: Arc<Mesh>, transform: Affine) -> Self {
+impl Placed {
+    pub(in super::super) fn new(mesh: &Mesh, transform: &Affine) -> Self {
         let sphere = mesh
             .bounding_sphere()
             .map(|(center, radius)| (transform.apply(center), radius * transform.stretch()));
@@ -57,12 +61,38 @@ impl PreparedMesh {
             })
             .collect();
         Self {
-            mesh,
-            transform,
             sphere,
             positions,
             normals,
             faces,
+        }
+    }
+
+    /// Its heap payload.
+    pub(in super::super) fn bytes(&self) -> usize {
+        size_of_val(&*self.positions) + size_of_val(&*self.normals) + size_of_val(&*self.faces)
+    }
+
+    /// [`Self::bytes`] of `mesh`, before it is placed.
+    pub(in super::super) fn bytes_for(mesh: &Mesh) -> usize {
+        let normals = match mesh.material().shading {
+            Shading::Gouraud => mesh.vertices().len(),
+            _ => 0,
+        };
+        (mesh.vertices().len() + mesh.triangles().len()) * size_of::<Vec3>()
+            + normals * size_of::<Option<Vec3>>()
+    }
+}
+
+impl PreparedMesh {
+    /// Transform the vertices, smooth normals (when needed) and face normals once.
+    #[must_use]
+    pub fn new(mesh: Arc<Mesh>, transform: Affine) -> Self {
+        let placed = Placed::new(&mesh, &transform);
+        Self {
+            mesh,
+            transform,
+            placed,
         }
     }
 
@@ -96,7 +126,8 @@ impl PreparedMesh {
     ) -> bool {
         let hit = self.matches(mesh, &instance.transform);
         if hit {
-            raster.draw_prepared(frame, view, environment, self, instance.tint);
+            let look = (instance.tint, instance.tag);
+            raster.draw_placed(frame, view, environment, self, look);
         } else {
             raster.draw(frame, view, environment, mesh, instance);
         }
@@ -106,7 +137,7 @@ impl PreparedMesh {
     /// Additional heap payload, excluding the shared source and allocator overhead.
     #[must_use]
     pub fn geometry_bytes(&self) -> usize {
-        size_of_val(&*self.positions) + size_of_val(&*self.normals) + size_of_val(&*self.faces)
+        self.placed.bytes()
     }
 }
 
@@ -121,76 +152,127 @@ impl Rasterizer {
         prepared: &PreparedMesh,
         tint: Option<Rgb>,
     ) {
+        self.draw_placed(frame, view, environment, prepared, (tint, 0));
+    }
+
+    /// [`Self::draw_prepared`] with the tint and the tag of an instance.
+    fn draw_placed(
+        &mut self,
+        frame: &mut FrameBuffer,
+        view: &View,
+        environment: &Environment,
+        prepared: &PreparedMesh,
+        look: (Option<Rgb>, u32),
+    ) {
         Self::fit(frame, view, environment);
         self.geometry.clear();
-        self.geometry.reserve(prepared.faces.len());
-        prepared_prims(&mut self.geometry, view, environment, prepared, tint);
+        self.geometry.reserve(prepared.placed.faces.len());
+        prepared_prims(&mut self.geometry, view, environment, prepared, look);
         self.fill(frame, None);
     }
 }
 
 bmux_cpu_dispatch::dispatch! {
     tiers: [Avx2Fma];
-    /// Prepare the triangles of `prepared` in `tint`.
+    /// Prepare the triangles of `prepared` with the tint and tag of `look`.
     fn prepared_prims(
         geometry: &mut Geometry,
         view: &View,
         environment: &Environment,
         prepared: &PreparedMesh,
-        tint: Option<Rgb>,
+        look: (Option<Rgb>, u32),
     ) {
-        let Some((center, radius)) = prepared.sphere else {
-            return;
-        };
-        let containment = view.sphere_test(center, radius);
-        if containment == Containment::Outside {
-            geometry.stats.instances_culled += 1;
-            return;
-        }
-        geometry.stats.instances_drawn += 1;
-        geometry.transformed.clear();
-        geometry
-            .transformed
-            .extend(prepared.positions.iter().enumerate().map(|(i, &world)| Transformed {
-                world,
-                camera: view.to_camera(world),
-                normal: prepared.normals.get(i).copied().flatten(),
-            }));
-        // Shared vertices pay for the six exact plane tests once per view rather
-        // than once per incident triangle. No outcodes survive a change of view.
-        let mut outcodes = std::mem::take(&mut geometry.outcodes);
-        outcodes.clear();
-        if containment == Containment::Crossing {
-            outcodes.extend(geometry.transformed.iter().map(|v| {
-                view.planes().iter().fold(0_u8, |mask, plane| {
-                    (mask << 1) | u8::from(plane.distance(v.camera) < 0.0)
-                })
-            }));
-        }
-        let mesh = &prepared.mesh;
-        let material = mesh.material();
-        let setup = Setup::new(view, &Light::new(environment), material, tint, 1.0);
-        for (triangle, &normal) in mesh.triangles().iter().zip(&prepared.faces) {
-            geometry.stats.triangles_submitted += 1;
-            // The stored normals are units and already account for mirrored winding.
-            let face = |_: &[Transformed; 3], seen: Vec3| {
-                let back = normal.dot(seen) >= 0.0;
-                if normal == Vec3::ZERO || (back && material.cull_back_faces) {
-                    return None;
-                }
-                Some((if back { -normal } else { normal }, back))
-            };
-            let crosses = |indices: [usize; 3], _: [[f64; 3]; 3]| {
-                if containment == Containment::Inside {
-                    return Some(false);
-                }
-                let [a, b, c] = map(indices, |index| outcodes[index]);
-                (a & b & c == 0).then_some(a | b | c != 0)
-            };
-            if !prepare_triangle(geometry, view, &setup, mesh, triangle, face, crosses) {
-                geometry.stats.triangles_culled += 1;
+        let light = Light::new(environment);
+        prepare_placed(geometry, view, &light, &prepared.mesh, &prepared.placed, look);
+    }
+}
+
+/// Prepare the triangles of `mesh`, which lies as `placed` says, with the tint and tag of `look`.
+#[inline(always)]
+pub(super) fn prepare_placed(
+    geometry: &mut Geometry,
+    view: &View,
+    light: &Light,
+    mesh: &Mesh,
+    placed: &Placed,
+    (tint, tag): (Option<Rgb>, u32),
+) {
+    let Some((center, radius)) = placed.sphere else {
+        return;
+    };
+    let containment = view.sphere_test(center, radius);
+    if containment == Containment::Outside {
+        geometry.stats.instances_culled += 1;
+        return;
+    }
+    geometry.stats.instances_drawn += 1;
+    geometry.transformed.clear();
+    // Loops, here and below: a closure handed to an iterator is not compiled for this function's
+    // vector instructions unless it happens to be inlined.
+    geometry.transformed.reserve(placed.positions.len());
+    for (i, &world) in placed.positions.iter().enumerate() {
+        geometry.transformed.push(Transformed {
+            world,
+            camera: view.to_camera(world),
+            normal: placed.normals.get(i).copied().flatten(),
+        });
+    }
+    // Shared vertices pay for the six exact plane tests once per view rather
+    // than once per incident triangle. No outcodes survive a change of view.
+    let mut outcodes = std::mem::take(&mut geometry.outcodes);
+    outcodes.clear();
+    if containment == Containment::Crossing {
+        outcodes.reserve(geometry.transformed.len());
+        for vertex in &geometry.transformed {
+            let mut mask = 0_u8;
+            for plane in view.planes() {
+                mask = (mask << 1) | u8::from(plane.distance(vertex.camera) < 0.0);
             }
+            outcodes.push(mask);
         }
-        geometry.outcodes = outcodes;
+    }
+    let material = mesh.material();
+    let setup = Setup::new(view, light, material, tint, tag, 1.0);
+    for (triangle, &normal) in mesh.triangles().iter().zip(&placed.faces) {
+        geometry.stats.triangles_submitted += 1;
+        let faces = StandingFace {
+            normal,
+            cull_back_faces: material.cull_back_faces,
+            outcodes: &outcodes,
+        };
+        if !prepare_triangle(geometry, view, &setup, mesh, triangle, &faces) {
+            geometry.stats.triangles_culled += 1;
+        }
+    }
+    geometry.outcodes = outcodes;
+}
+
+/// A face whose normal is known.
+struct StandingFace<'f> {
+    /// A unit that accounts for mirrored winding already, or zero.
+    normal: Vec3,
+    cull_back_faces: bool,
+    /// The planes each vertex is outside of; empty when all lie inside.
+    outcodes: &'f [u8],
+}
+
+impl Faces for StandingFace<'_> {
+    #[inline(always)]
+    fn face(&self, _: &[Transformed; 3], seen: Vec3) -> Option<(Vec3, bool)> {
+        let normal = self.normal;
+        let back = normal.dot(seen) >= 0.0;
+        if normal == Vec3::ZERO || (back && self.cull_back_faces) {
+            return None;
+        }
+        Some((if back { -normal } else { normal }, back))
+    }
+
+    #[inline(always)]
+    fn crosses(&self, [a, b, c]: [usize; 3], _: [[f64; 3]; 3]) -> Option<bool> {
+        if self.outcodes.is_empty() {
+            return Some(false);
+        }
+        let [a, b, c] = [self.outcodes[a], self.outcodes[b], self.outcodes[c]];
+        (a & b & c == 0).then_some(a | b | c != 0)
     }
 }

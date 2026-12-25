@@ -13,8 +13,8 @@ use bmux_tui::geometry::Size;
 use bmux_tui::image::ImagePixelFormat;
 use bmux_tui_components::raster3d::{
     Backend as Wanted, BackendProvider, BackendRequest, CellEncoder, CellEncoding, CellFrame,
-    CellOptions, CpuBackend, Dither, DrawnView, Fallback, FrameBuffer, Output, PaintOptions,
-    Palette, Raster3d, Recorder, RenderBackend, RenderError, RenderSpec, SceneList,
+    CellOptions, CpuBackend, Dither, DrawnView, Effect, Fallback, FrameBuffer, Output,
+    PaintOptions, Palette, Raster3d, Recorder, RenderBackend, RenderError, RenderSpec, SceneList,
     TargetCapabilities, Wait,
 };
 
@@ -102,6 +102,36 @@ fn the_cpu_draws_at_once_and_the_gpu_when_it_is_ready() {
         "{choice:?}"
     );
     assert!(backend.report().streams[&0].gpu);
+}
+
+/// An effect nobody has drawn yet is compiled and checked aside: no frame waits for it.
+#[test]
+fn a_new_effect_holds_up_no_frame() {
+    if support::skipped() {
+        return;
+    }
+    // Off by less than the check minds, which tells who drew.
+    let effect = Effect::pixel(|pixel| pixel.color).wgsl(
+        "fn $shade(pixel: Pixel) -> vec3<f32> { return abs(pixel.color - 1.0); }",
+        [],
+    );
+    let mut recorder = Recorder::new();
+    support::scene(1, Size::new(40, 16), [1, 2]).record(&mut recorder);
+    recorder.effect(&effect);
+    let scene = recorder.finish();
+    let image = RenderSpec::new().image(ImagePixelFormat::Rgba8);
+    let reference = CpuBackend::new().render(&scene, &image).expect("drawn");
+    for setting in [Backend::Gpu, Backend::Auto] {
+        let mut backend = auto(shared(), setting);
+        assert!(backend.settle(LONG));
+        let first = backend.render(&scene, &image).expect("drawn");
+        assert_eq!(first.image(), reference.image(), "{setting:?}");
+        assert!(backend.settle(LONG));
+        let next = backend.render(&scene, &image).expect("drawn");
+        let gpu = backend.report().streams[&0].gpu;
+        assert!(gpu || setting == Backend::Auto, "{}", backend.report());
+        assert_eq!(next.image() != reference.image(), gpu, "{setting:?}");
+    }
 }
 
 #[test]

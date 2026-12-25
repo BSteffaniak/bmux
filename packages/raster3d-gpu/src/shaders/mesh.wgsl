@@ -19,6 +19,7 @@ struct Instance {
     @location(10) emissive: f32,
     @location(11) coverage: f32,
     @location(12) flags: u32,
+    @location(13) tag: u32,
 }
 
 const UNLIT = 1u;
@@ -28,6 +29,7 @@ struct OneSided {
     @invariant @builtin(position) at: vec4<f32>,
     @location(0) color: vec3<f32>,
     @location(1) @interpolate(flat) coverage: f32,
+    @location(2) @interpolate(flat) tag: u32,
 }
 
 struct TwoSided {
@@ -36,6 +38,7 @@ struct TwoSided {
     @location(1) back: vec3<f32>,
     @location(2) @interpolate(flat) coverage: f32,
     @location(3) @interpolate(flat) mirrored: u32,
+    @location(4) @interpolate(flat) tag: u32,
 }
 
 fn to_camera(vertex: Vertex, instance: Instance) -> vec3<f32> {
@@ -101,7 +104,7 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, instance: Instance) -> vec3<f32> {
     let camera = to_camera(vertex, instance);
     let normal = to_normal(vertex, instance, camera).xyz;
     let base = vertex.color.rgb * instance.tint.rgb;
-    return OneSided(to_clip(camera), shade(base, normal, instance), instance.coverage);
+    return OneSided(to_clip(camera), shade(base, normal, instance), instance.coverage, instance.tag);
 }
 
 @vertex fn vertex_two_sided(vertex: Vertex, instance: Instance) -> TwoSided {
@@ -113,18 +116,19 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, instance: Instance) -> vec3<f32> {
     if normal.w == 0.0 {
         back = shade(base, -normal.xyz, instance);
     }
-    return TwoSided(to_clip(camera), front, back, instance.coverage, instance.flags & MIRRORED);
+    let mirrored = instance.flags & MIRRORED;
+    return TwoSided(to_clip(camera), front, back, instance.coverage, mirrored, instance.tag);
 }
 
 @fragment fn solid(in: OneSided) -> Pixel {
-    return Pixel(kept(in.color), 0u);
+    return Pixel(kept(in.color), in.tag);
 }
 
 @fragment fn dithered(in: OneSided) -> Pixel {
     if left_out(in.at, in.coverage) {
         discard;
     }
-    return Pixel(kept(in.color), 0u);
+    return Pixel(kept(in.color), in.tag);
 }
 
 @fragment fn two_sided(in: TwoSided, @builtin(front_facing) counter_clockwise: bool) -> Pixel {
@@ -132,5 +136,5 @@ fn shade(base: vec3<f32>, normal: vec3<f32>, instance: Instance) -> vec3<f32> {
         discard;
     }
     let front = counter_clockwise == (in.mirrored == 0u);
-    return Pixel(kept(select(in.back, in.front, front)), 0u);
+    return Pixel(kept(select(in.back, in.front, front)), in.tag);
 }

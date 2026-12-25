@@ -1,14 +1,16 @@
 //! A frame's draws recorded instead of drawn: the [`SceneList`] a
 //! [`RenderBackend`](super::RenderBackend) draws, and the [`Recorder`] that fills it.
 
+use std::ops::Range;
 use std::sync::Arc;
 
 use bmux_tui::geometry::Size;
 
-use super::asset::{MeshRef, TextureRef};
+use super::asset::{Asset, AssetKey, MeshRef, TextureRef};
 use super::effects::{PointLight, Sprite, Streak};
 use super::finish::{Background, ColorGrade, Finish, SpeedLines};
 use super::raster::Instance;
+use super::shade::Effect;
 use super::texture::{TextureMaterial, TexturedQuad};
 use super::view::{Environment, View};
 
@@ -53,13 +55,129 @@ pub struct QuadDraw {
     pub tag: u32,
 }
 
+/// Draws that stay from frame to frame: a room, a terrain tile, whatever stands still.
+///
+/// Recorded once and then given to each frame whole ([`Recorder::part`]), which costs nearly
+/// nothing, and lets a backend keep what it made of them. A backend that sees the same parts
+/// from the same place again may not even draw them.
+///
+/// It is an [`Asset`]: clones share it, and [`Self::update`] records a change under a new
+/// version.
+#[derive(Debug, Clone, Default)]
+pub struct Part(Asset<Vec<Draw>>);
+
+impl Part {
+    /// The part of what `record` draws into it.
+    #[must_use]
+    pub fn record(record: impl FnOnce(&mut PartRecorder<'_>)) -> Self {
+        let mut draws = Vec::new();
+        record(&mut PartRecorder(&mut draws));
+        Self(Asset::new(draws))
+    }
+
+    /// Record it again, from nothing.
+    pub fn update(&mut self, record: impl FnOnce(&mut PartRecorder<'_>)) {
+        self.0.update(|draws| {
+            draws.clear();
+            record(&mut PartRecorder(draws));
+        });
+    }
+
+    /// Its identity and the version of its draws.
+    #[must_use]
+    pub fn key(&self) -> AssetKey {
+        self.0.key()
+    }
+
+    /// Its draws, in the order they were recorded.
+    #[must_use]
+    pub fn draws(&self) -> &[Draw] {
+        &self.0
+    }
+}
+
+/// Records a [`Part`]: a [`Recorder`]'s methods that draw.
+#[derive(Debug)]
+pub struct PartRecorder<'p>(&'p mut Vec<Draw>);
+
+/// The methods that record a draw, the same for a frame and for a part.
+macro_rules! draws {
+    () => {
+        /// Record `mesh` through `instance` (see [`Rasterizer::draw`](super::Rasterizer::draw)).
+        pub fn draw(&mut self, mesh: &MeshRef, instance: &Instance) {
+            self.draw_dithered(mesh, instance, 1.0);
+        }
+
+        /// Record `mesh` once through each of `instances`, in their order: the same as as many
+        /// [`Self::draw`]s, and the way to say it that a backend draws fastest.
+        pub fn draw_many(&mut self, mesh: &MeshRef, instances: impl IntoIterator<Item = Instance>) {
+            self.extend(instances.into_iter().map(|instance| {
+                Draw::Mesh(MeshDraw {
+                    mesh: mesh.clone(),
+                    instance,
+                    coverage: 1.0,
+                })
+            }));
+        }
+
+        /// Record `mesh` through `instance`, keeping `coverage` of its pixels (see
+        /// [`Rasterizer::draw_dithered`](super::Rasterizer::draw_dithered)).
+        pub fn draw_dithered(&mut self, mesh: &MeshRef, instance: &Instance, coverage: f64) {
+            self.push(Draw::Mesh(MeshDraw {
+                mesh: mesh.clone(),
+                instance: *instance,
+                coverage,
+            }));
+        }
+
+        /// Record `texture` on `quad`, tagged `tag` (see
+        /// [`Rasterizer::draw_textured`](super::Rasterizer::draw_textured)).
+        pub fn draw_textured(
+            &mut self,
+            quad: &TexturedQuad,
+            texture: &TextureRef,
+            material: &TextureMaterial,
+            tag: u32,
+        ) {
+            self.push(Draw::Quad(QuadDraw {
+                quad: *quad,
+                texture: texture.clone(),
+                material: *material,
+                tag,
+            }));
+        }
+
+        /// Record `sprite` (see [`Rasterizer::draw_sprite`](super::Rasterizer::draw_sprite)).
+        pub fn draw_sprite(&mut self, sprite: &Sprite) {
+            self.push(Draw::Sprite(*sprite));
+        }
+
+        /// Record `streak` (see [`Rasterizer::draw_streak`](super::Rasterizer::draw_streak)).
+        pub fn draw_streak(&mut self, streak: &Streak) {
+            self.push(Draw::Streak(*streak));
+        }
+    };
+}
+
+impl PartRecorder<'_> {
+    draws!();
+
+    fn push(&mut self, draw: Draw) {
+        self.0.push(draw);
+    }
+
+    fn extend(&mut self, draws: impl Iterator<Item = Draw>) {
+        self.0.extend(draws);
+    }
+}
+
 /// Everything one frame is drawn from: plain data that borrows nothing, so a backend can draw
 /// it on another thread, after the caller moved on, or a second time elsewhere.
 ///
 /// What it means is what [`Rasterizer`](super::Rasterizer) does with the same calls:
 ///
 /// 1. every pixel starts as the environment's sky, nothing drawn there;
-/// 2. the draws, in order: a pixel is written when strictly nearer than what it holds, so of
+/// 2. the parts, in order, then the draws, in order: a pixel is written when strictly nearer than what it holds, so of
 ///    two draws at one depth the first stays;
 /// 3. the lights, all at once, over what was drawn;
 /// 4. the fog;
@@ -71,6 +189,7 @@ pub struct SceneList {
     pixels: Size,
     view: Option<View>,
     environment: Environment,
+    parts: Vec<Part>,
     draws: Vec<Draw>,
     lights: Vec<PointLight>,
     finish: Finish,
@@ -101,10 +220,50 @@ impl SceneList {
         &self.environment
     }
 
-    /// The draws, in the order they were recorded.
+    /// The parts, in the order they were recorded. All of them are drawn before the first of
+    /// [`Self::draws`].
+    #[must_use]
+    pub fn parts(&self) -> &[Part] {
+        &self.parts
+    }
+
+    /// The draws that are in no part, in the order they were recorded.
     #[must_use]
     pub fn draws(&self) -> &[Draw] {
         &self.draws
+    }
+
+    /// Every draw in the order it is drawn: the parts', then the others.
+    pub fn all_draws(&self) -> impl Iterator<Item = &Draw> {
+        let parts = self.parts.iter().flat_map(Part::draws);
+        parts.chain(&self.draws)
+    }
+
+    /// How many draws the parts have.
+    pub(super) fn part_draws(&self) -> usize {
+        self.parts.iter().map(|part| part.draws().len()).sum()
+    }
+
+    /// The draws numbered `range` in the order of [`Self::all_draws`], as runs that lie
+    /// together, each with its first one's number.
+    pub(super) fn numbered(&self, range: Range<usize>) -> impl Iterator<Item = (usize, &[Draw])> {
+        let mut end = 0;
+        self.parts
+            .iter()
+            .map(Part::draws)
+            .chain(std::iter::once(&self.draws[..]))
+            .filter_map(move |draws| {
+                let start = end;
+                end += draws.len();
+                let (from, to) = (range.start.max(start), range.end.min(end));
+                (from < to).then(|| (from, &draws[from - start..to - start]))
+            })
+    }
+
+    /// The draw of `number`.
+    pub(super) fn numbered_one(&self, number: usize) -> Option<&Draw> {
+        let (_, draws) = self.numbered(number..number + 1).next()?;
+        draws.first()
     }
 
     /// The point lights, in the order they were recorded.
@@ -127,13 +286,19 @@ impl SceneList {
 
     /// Empty it, keeping its allocations.
     fn reset(&mut self, cells: Size, pixels: Size, view: Option<&View>, environment: Environment) {
+        self.parts.clear();
         self.draws.clear();
         self.lights.clear();
         self.cells = cells;
         self.pixels = pixels;
         self.view = view.copied();
         self.environment = environment;
-        self.finish = Finish::default();
+        let mut effects = std::mem::take(&mut self.finish.effects);
+        effects.clear();
+        self.finish = Finish {
+            effects,
+            ..Finish::default()
+        };
     }
 }
 
@@ -178,8 +343,8 @@ pub struct Recorder {
 }
 
 /// The most lists a [`Recorder`] keeps besides the one it records: two views a frame, each with
-/// a frame in flight.
-const SPARE_SCENES: usize = 4;
+/// frames in flight.
+const SPARE_SCENES: usize = 8;
 
 impl Recorder {
     /// A recorder of nothing yet: [`Self::begin`] a frame first.
@@ -220,7 +385,9 @@ impl Recorder {
         let mut free = None;
         for (index, spare) in self.spare.iter_mut().enumerate() {
             if let Some(scene) = Arc::get_mut(spare) {
+                scene.parts.clear();
                 scene.draws.clear();
+                scene.finish.effects.clear();
                 free = Some(index);
             }
         }
@@ -248,46 +415,20 @@ impl Recorder {
         }
     }
 
-    /// Record `mesh` through `instance` (see [`Rasterizer::draw`](super::Rasterizer::draw)).
-    pub fn draw(&mut self, mesh: &MeshRef, instance: &Instance) {
-        self.draw_dithered(mesh, instance, 1.0);
+    fn extend(&mut self, draws: impl Iterator<Item = Draw>) {
+        if self.scene.view.is_some() {
+            self.scene_mut().draws.extend(draws);
+        }
     }
 
-    /// Record `mesh` through `instance`, keeping `coverage` of its pixels (see
-    /// [`Rasterizer::draw_dithered`](super::Rasterizer::draw_dithered)).
-    pub fn draw_dithered(&mut self, mesh: &MeshRef, instance: &Instance, coverage: f64) {
-        self.push(Draw::Mesh(MeshDraw {
-            mesh: mesh.clone(),
-            instance: *instance,
-            coverage,
-        }));
-    }
+    draws!();
 
-    /// Record `texture` on `quad`, tagged `tag` (see
-    /// [`Rasterizer::draw_textured`](super::Rasterizer::draw_textured)).
-    pub fn draw_textured(
-        &mut self,
-        quad: &TexturedQuad,
-        texture: &TextureRef,
-        material: &TextureMaterial,
-        tag: u32,
-    ) {
-        self.push(Draw::Quad(QuadDraw {
-            quad: *quad,
-            texture: texture.clone(),
-            material: *material,
-            tag,
-        }));
-    }
-
-    /// Record `sprite` (see [`Rasterizer::draw_sprite`](super::Rasterizer::draw_sprite)).
-    pub fn draw_sprite(&mut self, sprite: &Sprite) {
-        self.push(Draw::Sprite(*sprite));
-    }
-
-    /// Record `streak` (see [`Rasterizer::draw_streak`](super::Rasterizer::draw_streak)).
-    pub fn draw_streak(&mut self, streak: &Streak) {
-        self.push(Draw::Streak(*streak));
+    /// Record everything of `part`. Parts are drawn before the frame's other draws, in the
+    /// order they are recorded in, so that of two surfaces at one depth the part's stays.
+    pub fn part(&mut self, part: &Part) {
+        if self.scene.view.is_some() {
+            self.scene_mut().parts.push(part.clone());
+        }
     }
 
     /// Add `lights` to the frame's (see [`Rasterizer::light`](super::Rasterizer::light)). They
@@ -301,6 +442,16 @@ impl Recorder {
         self.scene_mut().finish.background = background;
     }
 
+    /// Change every shown pixel by `effect`, after the effects recorded before it.
+    pub fn effect(&mut self, effect: &Effect) {
+        self.scene_mut().finish.effects.push(effect.clone());
+    }
+
+    /// Forget the effects recorded so far.
+    pub fn clear_effects(&mut self) {
+        self.scene_mut().finish.effects.clear();
+    }
+
     /// Streak the edges of the view with `lines`.
     pub fn speed_lines(&mut self, lines: Option<SpeedLines>) {
         self.scene_mut().finish.speed_lines = lines;
@@ -309,6 +460,23 @@ impl Recorder {
     /// Pass every shown colour through `grade`, after everything else.
     pub fn grade(&mut self, grade: Option<ColorGrade>) {
         self.scene_mut().finish.grade = grade;
+    }
+
+    /// Start a frame that shows what `scene` does through `view`, which may be of another
+    /// density: the same draws, lights and finish. Without a view it is `scene`'s size at
+    /// `density` pixels per cell, and only its background shows.
+    pub fn begin_again(&mut self, scene: &SceneList, view: Option<&View>, density: [u16; 2]) {
+        match view {
+            Some(view) => self.begin(view, &scene.environment),
+            None => self.begin_blank(scene.cells, density, &scene.environment),
+        }
+        let own = self.scene_mut();
+        if view.is_some() {
+            own.parts.extend_from_slice(&scene.parts);
+            own.draws.extend_from_slice(&scene.draws);
+        }
+        own.lights.extend_from_slice(&scene.lights);
+        own.finish.clone_from(&scene.finish);
     }
 
     /// The frame, for [`RenderBackend::submit`](super::RenderBackend::submit). Recording may go

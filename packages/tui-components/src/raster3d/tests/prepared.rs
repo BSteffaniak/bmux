@@ -79,7 +79,11 @@ fn prepared_motion_matches_every_pixel_and_counter() {
                     &view,
                     &env,
                     &mesh,
-                    &Instance { transform, tint },
+                    &Instance {
+                        transform,
+                        tint,
+                        tag: 0,
+                    },
                 );
                 let stats = raster.stats();
                 raster.begin(&mut retained, &view, &env);

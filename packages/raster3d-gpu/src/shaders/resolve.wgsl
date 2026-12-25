@@ -65,6 +65,8 @@ struct Light {
 @group(0) @binding(4) var depths: texture_depth_2d;
 @group(0) @binding(5) var output: texture_storage_2d<rgba8unorm, write>;
 
+//@declarations
+
 const WORDS = 32u;
 // Lights beyond those the tile's mask has bits for are tried on every sample.
 const MASKED = WORDS * 32u;
@@ -270,6 +272,7 @@ fn resolve(
     } else if (settings.flags & GRADIENT) != 0u {
         color = background(vec2<u32>(at / settings.samples));
     }
+    //@effects
     if (settings.flags & LINES) != 0u {
         color = speed_lines(color, at / settings.samples);
     }

@@ -73,6 +73,12 @@ impl Difference {
     }
 }
 
+/// Whether no channel of the colours differs by more than [`COLOR`].
+#[must_use]
+pub const fn alike(a: bmux_color::Rgb, b: bmux_color::Rgb) -> bool {
+    a.r.abs_diff(b.r) <= COLOR && a.g.abs_diff(b.g) <= COLOR && a.b.abs_diff(b.b) <= COLOR
+}
+
 /// Compare `drawn` with `reference`, telling `stray` each pixel that shows neither what it
 /// should nor what a neighbour should.
 ///
@@ -103,12 +109,7 @@ pub fn compare(
             };
             let mut strays = false;
             if let (Some(a), Some(b)) = (reference.pixel(x, y), drawn.pixel(x, y)) {
-                let near = |a: bmux_color::Rgb| {
-                    a.r.abs_diff(b.r)
-                        .max(a.g.abs_diff(b.g))
-                        .max(a.b.abs_diff(b.b))
-                        <= COLOR
-                };
+                let near = |a: bmux_color::Rgb| alike(a, b);
                 if !near(a) {
                     difference.colors += 1;
                     if !around().any(|(x, y)| reference.pixel(x, y).is_some_and(near)) {

@@ -2,12 +2,13 @@
 
 use std::sync::{Arc, Mutex};
 
+use bmux_color::Rgb;
 use bmux_render_policy::Settings;
 use bmux_tui::buffer::Buffer;
 use bmux_tui::capabilities::{GlyphSupport, TerminalColorDepth, TerminalGlyphs, TerminalGraphics};
 use bmux_tui::frame::Frame;
 use bmux_tui::geometry::{Rect, Size};
-use bmux_tui::image::{ImageContribution, ImageKey, ImagePixelFormat};
+use bmux_tui::image::{ImageContribution, ImageKey, ImagePayload, ImagePixelFormat};
 use bmux_tui::paint::PaintCx;
 
 use super::golden_tests::scene;
@@ -258,6 +259,68 @@ fn images_have_cells_under_them() {
         let mut frame = Frame::new(&mut buffer);
         drawn.paint(&mut PaintCx::new(&mut frame), area, &ImageKey::new("view"));
         assert_eq!(frame.images().len(), 1);
+    }
+}
+
+/// Cells may be taken from the image: the pixel in the middle of each part, with its tag and
+/// depth, while the scene is drawn only once. Previews leave no trace in what is held.
+#[test]
+fn cells_can_be_taken_from_the_image() {
+    for (under, density, samples) in [
+        (CellEncoding::HalfBlocks, [5, 10], 1),
+        (CellEncoding::HalfBlocks, [3, 6], 4),
+        (CellEncoding::Octants, [8, 16], 1),
+    ] {
+        let raster = || {
+            Raster3d::builder()
+                .output(Output::Kitty)
+                .or_output(Output::Cells(under))
+                .density(density)
+                .supersample(samples)
+                .hold(9)
+                .keep_pixels(true)
+                .cells_from_image(true)
+                .build(&EVERYTHING)
+                .expect("built")
+        };
+        let (mut taken, mut quiet) = (raster(), raster());
+        for seed in 0..4 {
+            let mut asked = Vec::new();
+            let drawn = taken
+                .draw(|density| {
+                    asked.push(density);
+                    recorded(seed, density)
+                })
+                .expect("drawn");
+            assert_eq!(asked, [density], "drawn once");
+            let Some(ImagePayload::Pixels { bytes, width, .. }) = drawn.image() else {
+                panic!("an image");
+            };
+            let pixels = drawn.pixels().expect("kept");
+            let parts = under.density();
+            assert_eq!(
+                pixels.pixels(),
+                Size::new(CELLS.width * parts[0], CELLS.height * parts[1])
+            );
+            let width = usize::try_from(*width).expect("small");
+            for y in 0..pixels.pixels().height {
+                for x in 0..pixels.pixels().width {
+                    let [at_x, at_y] = [(x, 0), (y, 1)].map(|(part, axis)| {
+                        let (part, size) = (usize::from(part), usize::from(density[axis]));
+                        (2 * part + 1) * size / (2 * usize::from(parts[axis]))
+                    });
+                    let shown = &bytes[(at_y * width + at_x) * 4..][..3];
+                    let color = Rgb::new(shown[0], shown[1], shown[2]);
+                    assert_eq!(pixels.pixel(x, y), Some(color), "{x}, {y}");
+                }
+            }
+            assert_eq!(drawn.cells().expect("always").encoding(), under);
+            let expected = quiet.draw(|density| recorded(seed, density));
+            assert_eq!(drawn.cells(), expected.expect("drawn").cells());
+            // A glimpse of something else.
+            let glimpse = taken.preview(|density| recorded(seed + 7, density));
+            assert!(glimpse.expect("drawn").cells().is_some());
+        }
     }
 }
 

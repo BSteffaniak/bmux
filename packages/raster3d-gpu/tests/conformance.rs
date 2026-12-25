@@ -13,9 +13,10 @@ use bmux_gpu::{GpuContext, ReadbackRing, SharedTexture, wgpu};
 use bmux_raster3d_gpu::{GpuBackend, GpuRaster3d, Layer, SceneTargets, Wanted, compare};
 use bmux_tui::geometry::Size;
 use bmux_tui::image::ImagePixelFormat;
+use bmux_tui::style::Color;
 use bmux_tui_components::raster3d::{
-    CellOptions, CpuBackend, Environment, Instance, Mesh, Recorder, RenderBackend, RenderError,
-    RenderSpec, SceneList, Sprite, View, Wait,
+    CellOptions, CpuBackend, Effect, Environment, Instance, Mesh, Recorder, RenderBackend,
+    RenderError, RenderSpec, SceneList, Sprite, View, Wait,
 };
 use bmux_tui_components::world::{Camera, Vec3};
 use support::{context, disagreement};
@@ -313,6 +314,257 @@ fn a_shared_picture_is_kept_until_it_is_let_go() {
         assert!(third.generation > held);
         assert_eq!(targets.share().expect("again").generation, third.generation);
     }
+}
+
+/// Effects with shaders are drawn as their Rust functions are, one after the other, those that
+/// read the scene too, with lights and without; one whose shader is another picture, does not
+/// compile or is missing is refused.
+#[test]
+fn effects_are_the_cpus_within_tolerance() {
+    let Some(context) = context() else { return };
+    let mut gpu = GpuBackend::new(&context).expect("supported");
+    let mist = |level: f32| {
+        let least = f64::from(level);
+        Effect::pixel(move |pixel| {
+            let Some(at) = pixel.world() else {
+                let up = pixel.ray().normalized().map_or(0.0, |ray| ray.y);
+                return towards(pixel.color, Rgb::new(90, 120, 200), up.clamp(0.0, 1.0));
+            };
+            let thick = ((least - at.y) / 4.0).clamp(0.0, 1.0);
+            let tagged = if pixel.tag % 2 == 1 { 0.5 } else { 1.0 };
+            towards(pixel.color, Rgb::new(210, 214, 220), thick * tagged)
+        })
+        .wgsl(
+            "const $SKY = vec3<f32>(90.0, 120.0, 200.0);
+            fn $shade(pixel: Pixel) -> vec3<f32> {
+                if pixel.depth == 0.0 {
+                    let up = clamp(normalize(pixel.ray).y, 0.0, 1.0);
+                    return mix(pixel.color, $SKY, up);
+                }
+                let height = eye().y + pixel.ray.y * pixel.depth;
+                let thick = clamp(($data(1u).x - height) / 4.0, 0.0, 1.0);
+                let tagged = select(1.0, 0.5, pixel.tag % 2u == 1u);
+                return mix(pixel.color, $data(0u).rgb, thick * tagged);
+            }",
+            [[210.0, 214.0, 220.0, 0.0], [level, 0.0, 0.0, 0.0]],
+        )
+    };
+    let mirror = || {
+        Effect::view(|pixel, scene| {
+            let across = scene.pixels().width - 1 - pixel.x;
+            let there = scene.pixel(across, pixel.y).expect("inside");
+            let near = scene
+                .depth(across, pixel.y)
+                .is_some_and(|depth| depth < 12.0);
+            towards(pixel.color, there, if near { 0.5 } else { 0.25 })
+        })
+        .wgsl(
+            "fn $shade(pixel: Pixel) -> vec3<f32> {
+                let there = vec2<u32>(view_size().x - 1u - pixel.at.x, pixel.at.y);
+                let depth = scene_depth(there);
+                let near = depth > 0.0 && depth < 12.0;
+                return mix(pixel.color, scene_color(there), select(0.25, 0.5, near));
+            }",
+            [],
+        )
+    };
+    // What stands one step behind each surface, as a puddle shows it.
+    let behind = || {
+        Effect::view(|pixel, scene| {
+            let Some(depth) = pixel.depth else {
+                return pixel.color;
+            };
+            let lens = pixel.view().lens();
+            let at = lens.camera.eye.add_scaled(pixel.ray(), depth);
+            let probe = at + Vec3::new(0.37, 0.61, 0.0);
+            let shown = lens
+                .project(probe)
+                .filter(|at| at[0] >= 0.0 && at[1] >= 0.0);
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // A pixel.
+            let there = shown.and_then(|[x, y]| scene.pixel(x as u16, y as u16));
+            there.map_or(Rgb::new(9, 9, 9), |there| towards(pixel.color, there, 0.5))
+        })
+        .wgsl(
+            "fn $shade(pixel: Pixel) -> vec3<f32> {
+                if pixel.depth == 0.0 {
+                    return pixel.color;
+                }
+                let at = seen(pixel.ray * pixel.depth + $data(0u).xyz);
+                if at.z < $data(0u).w || any(at.xy < vec2<f32>(0.0))
+                    || any(at.xy >= vec2<f32>(view_size())) {
+                    return vec3<f32>(9.0);
+                }
+                return mix(pixel.color, scene_color(vec2<u32>(at.xy)), 0.5);
+            }",
+            [[0.37, 0.61, 0.0, 0.05]],
+        )
+    };
+    let image = RenderSpec::new().image(ImagePixelFormat::Rgba8);
+    let mut recorder = Recorder::new();
+    let mut wrong = Vec::new();
+    for seed in 0..16 {
+        #[allow(clippy::cast_precision_loss)] // A small seed.
+        let mist = mist(1.0 + seed as f32 / 4.0);
+        let lists = [
+            vec![mist.clone()],
+            vec![mirror()],
+            vec![behind()],
+            vec![mist.clone(), mirror(), mist],
+        ];
+        for (number, effects) in lists.iter().enumerate() {
+            let scene = support::scene(seed, Size::new(60, 20), [2, 4]);
+            scene.record(&mut recorder);
+            support::finish(seed, &scene.view, &mut recorder);
+            effects.iter().for_each(|effect| recorder.effect(effect));
+            let scene = recorder.finish();
+            for spec in [image, image.frame()] {
+                let reference = CpuBackend::new().render(&scene, &spec).expect("drawn");
+                let drawn = match gpu.render(&scene, &spec) {
+                    Ok(drawn) => drawn,
+                    Err(error) => {
+                        wrong.push(format!("seed {seed}, effects {number}: {error}"));
+                        continue;
+                    }
+                };
+                let [a, b] = [&reference, &drawn].map(support::pictured);
+                let difference = compare::compare(&a, &b, |_, _| ()).expect("of one size");
+                let verdict = difference.verdict();
+                wrong.extend(
+                    verdict
+                        .err()
+                        .map(|why| format!("seed {seed}, {number}: {why}")),
+                );
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}:\n{}", wrong.len(), wrong.join("\n"));
+
+    let same = || Effect::pixel(|pixel| pixel.color);
+    let other = "fn $shade(pixel: Pixel) -> vec3<f32> { return 255.0 - pixel.color; }";
+    let broken = "fn $shade(pixel: Pixel) -> vec3<f32> { return pixel.colour; }";
+    for (effect, why) in [
+        (same(), "without a GPU version"),
+        (same().wgsl(other, []), "not its Rust function"),
+        (same().wgsl(broken, []), "an effect's shader"),
+    ] {
+        for _ in 0..2 {
+            support::scene(1, Size::new(60, 20), [2, 4]).record(&mut recorder);
+            recorder.effect(&effect);
+            match gpu.render(&recorder.finish(), &image) {
+                Err(RenderError::Unsupported(said)) => assert!(said.contains(why), "{said}"),
+                other => panic!("{why}: {other:?}"),
+            }
+        }
+    }
+}
+
+/// Surfaces in one plane may show through each other otherwise than on the CPU. That is no
+/// reason to refuse an effect, nor to let a wrong one pass.
+#[test]
+fn an_effect_is_not_blamed_for_surfaces_in_one_plane() {
+    let Some(context) = context() else { return };
+    let invert = |right: bool| {
+        Effect::pixel(|pixel| {
+            let Rgb { r, g, b } = pixel.color;
+            Rgb::new(255 - r, 255 - g, 255 - b)
+        })
+        .wgsl(
+            if right {
+                "fn $shade(pixel: Pixel) -> vec3<f32> { return 255.0 - pixel.color; }"
+            } else {
+                "fn $shade(pixel: Pixel) -> vec3<f32> { return pixel.color; }"
+            },
+            [],
+        )
+    };
+    // Far from the world's middle, as streets are: the planes are the same but for rounding.
+    let far = Vec3::new(4123.7, 0.3, -2917.1);
+    let quad = |[left, low, right, high]: [f64; 4], color| {
+        let [a, b, c, d] = [(left, low), (right, low), (right, high), (left, high)]
+            .map(|(x, y)| far + Vec3::new(x, y, y.mul_add(0.7, x * 0.3)));
+        let both_sides = bmux_tui_components::raster3d::Material::DEFAULT.cull_back_faces(false);
+        Mesh::quad([a, b, c, d], color).with_material(both_sides)
+    };
+    let image = RenderSpec::new().image(ImagePixelFormat::Rgba8);
+    let mut fought = 0;
+    for step in 0..12_u32 {
+        let eye = far + Vec3::new(f64::from(step).mul_add(0.37, -2.0), 1.3, -6.0);
+        let view = View::new(&Camera::new(eye, far), Size::new(64, 24), 2.0);
+        let mut recorder = Recorder::new();
+        recorder.begin(&view.expect("a view"), &Environment::default());
+        let still = &Instance::IDENTITY;
+        recorder.draw(
+            &quad([-3.1, -2.3, 2.9, 2.7], Rgb::new(220, 60, 30)).into(),
+            still,
+        );
+        recorder.draw(
+            &quad([-2.2, -2.9, 3.3, 1.9], Rgb::new(20, 90, 200)).into(),
+            still,
+        );
+        let bare = recorder.finish();
+        let mut gpu = GpuBackend::new(&context).expect("supported");
+        fought += u32::from(disagreement(&mut gpu, &bare, "one plane").is_some());
+        for right in [true, false] {
+            recorder.clear_effects();
+            recorder.effect(&invert(right));
+            let drawn = gpu.render(&recorder.finish(), &image);
+            assert_eq!(drawn.is_ok(), right, "step {step}: {drawn:?}");
+        }
+    }
+    assert!(fought > 0, "no scene in which it matters");
+}
+
+fn towards(from: Rgb, to: Rgb, amount: f64) -> Rgb {
+    let mixed = |from: u8, to: u8| {
+        let mixed = (f64::from(to) - f64::from(from)).mul_add(amount, f64::from(from));
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // Between two bytes.
+        let mixed = (mixed + 0.5).floor() as u8;
+        mixed
+    };
+    Rgb::new(
+        mixed(from.r, to.r),
+        mixed(from.g, to.g),
+        mixed(from.b, to.b),
+    )
+}
+
+/// A preview holds the colours the stream shows, and changes none of them.
+#[test]
+fn a_preview_leaves_no_trace() {
+    let Some(context) = context() else { return };
+    let mut gpu = GpuBackend::new(&context).expect("supported");
+    let mut shown = |level: u8, size: Size, spec: RenderSpec| {
+        let camera = Camera::new(Vec3::new(0.0, 0.0, -5.0), Vec3::ZERO).clip(0.5, 50.0);
+        let view = View::new(&camera, size, 2.0).expect("a view");
+        let mut recorder = Recorder::new();
+        recorder.begin(&view, &Environment::default());
+        let color = Rgb::new(level, level, level);
+        recorder.draw(&wall(0.0, color).into(), &Instance::IDENTITY);
+        let drawn = gpu.render(&recorder.finish(), &spec).expect("drawn");
+        let cells = drawn.cells().expect("asked for");
+        assert_eq!(cells.size(), size);
+        cells
+            .cells()
+            .iter()
+            .map(|cell| cell.background)
+            .collect::<Vec<_>>()
+    };
+    let (size, small) = (Size::new(8, 4), Size::new(3, 2));
+    let held = RenderSpec::new().cells(CellOptions::new().hold(8));
+    let gray = |level: u8, size: Size| {
+        let cells = usize::from(size.width) * usize::from(size.height);
+        vec![Color::Rgb(level, level, level); cells]
+    };
+    assert_eq!(shown(100, size, held), gray(100, size));
+    // Near what is held, far from it, of another size, and without a hold.
+    assert_eq!(shown(106, size, held.preview()), gray(100, size));
+    assert_eq!(shown(140, size, held.preview()), gray(140, size));
+    assert_eq!(shown(142, size, held.preview()), gray(142, size));
+    assert_eq!(shown(60, small, held.preview()), gray(60, small));
+    let exact = RenderSpec::new().cells(CellOptions::new()).preview();
+    assert_eq!(shown(103, size, exact), gray(103, size));
+    assert_eq!(shown(107, size, held), gray(100, size), "still held");
+    assert_eq!(shown(140, size, held), gray(140, size));
 }
 
 /// Targets hold depths a later pass can turn into distances, and tags.

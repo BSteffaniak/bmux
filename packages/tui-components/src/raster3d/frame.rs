@@ -7,9 +7,10 @@ use bmux_tui::image::{
     ImageContribution, ImageFit, ImageKey, ImageLifecycle, ImagePayload, ImagePixelFormat,
     ImagePlacement,
 };
-use bmux_tui::paint::PaintCx;
+use bmux_tui::paint::{PaintCx, SizedCell};
 use bmux_tui::style::{Color, Style};
 
+use super::encode::DrawnView;
 use super::fill::Target;
 
 /// `color` as the buffer holds it: a `u32` whose bytes from the lowest are red, green, blue and
@@ -31,9 +32,8 @@ pub(super) const fn unpack(color: u32) -> Rgb {
 ///
 /// Caller-owned and reused across frames: resizing to the size it has, clearing and drawing
 /// allocate nothing. Depth is stored as `1 / z` (view depth): `0` where nothing was drawn,
-/// larger nearer. Each pixel also keeps the tag of the draw that wrote it ([`Self::tag`]): `0`
-/// for meshes and the sky, the tag given to [`super::Rasterizer::draw_textured`] otherwise, so
-/// a pointer can be routed to the textured quad it sees.
+/// larger nearer. Each pixel also keeps the tag of the draw that wrote it ([`Self::tag`]), `0`
+/// where it was given none, so a pointer can be routed to the textured quad or the mesh it sees.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct FrameBuffer {
     width: u16,
@@ -126,8 +126,8 @@ impl FrameBuffer {
         (inverse > 0.0).then(|| 1.0 / inverse)
     }
 
-    /// The tag of the draw that wrote pixel `(x, y)`: `0` for the sky and meshes, the tag a
-    /// textured quad was drawn with otherwise ([`super::Rasterizer::draw_textured`]).
+    /// The tag of the draw that wrote pixel `(x, y)`: `0` for the sky, and for whatever was
+    /// given none ([`super::Instance::tagged`], [`super::Rasterizer::draw_textured`]).
     #[must_use]
     pub fn tag(&self, x: u16, y: u16) -> Option<u32> {
         self.tags.get(self.index(x, y)?).copied()
@@ -140,6 +140,99 @@ impl FrameBuffer {
     pub fn buffers_mut(&mut self, pixels: Size) -> (&mut [u32], &mut [f64], &mut [u32]) {
         self.resize_pixels(pixels);
         (&mut self.color, &mut self.depth, &mut self.tags)
+    }
+
+    /// The pixels as `image` shows them, a finished image of this frame, whose pixels are
+    /// `samples` of this frame's: with its colours, and the depths and tags of the samples in
+    /// their middles. `None` if it is not an image of this frame.
+    pub(super) fn showing(&self, image: &ImagePayload, samples: [u16; 2]) -> Option<Self> {
+        let ImagePayload::Pixels { bytes, format, .. } = image else {
+            return None;
+        };
+        let [across, down] = samples.map(|samples| samples.max(1));
+        let size = Size::new(self.width / across, self.height / down);
+        let color: Vec<_> = bytes
+            .chunks_exact(format.bytes_per_pixel())
+            .map(|pixel| pack(Rgb::new(pixel[0], pixel[1], pixel[2])))
+            .collect();
+        if color.len() != usize::from(size.width) * usize::from(size.height) {
+            return None;
+        }
+        let middles = (0..size.height).flat_map(|y| {
+            let row = usize::from(y * down + down / 2) * usize::from(self.width);
+            (0..size.width).map(move |x| row + usize::from(x * across + across / 2))
+        });
+        let (depth, tags) = middles.map(|at| (self.depth[at], self.tags[at])).unzip();
+        Some(Self {
+            width: size.width,
+            height: size.height,
+            color,
+            depth,
+            tags,
+        })
+    }
+
+    /// These pixels as a view of `cells` to be encoded, each of one sample.
+    pub(super) fn drawn(&self, cells: Size) -> DrawnView<'_> {
+        DrawnView {
+            colors: &self.color,
+            tags: &self.tags,
+            cells,
+            samples: [1, 1],
+        }
+    }
+
+    /// A coarser frame: of `image`, a finished image of this frame as for [`Self::showing`], the
+    /// pixel in the middle of each of `cells`' `density` parts. `None` also if the image is
+    /// coarser than that.
+    pub(super) fn picked(
+        &self,
+        image: &ImagePayload,
+        samples: [u16; 2],
+        cells: Size,
+        density: [u16; 2],
+    ) -> Option<Self> {
+        let ImagePayload::Pixels {
+            bytes,
+            format,
+            width,
+            height,
+        } = image
+        else {
+            return None;
+        };
+        let samples = samples.map(|samples| usize::from(samples.max(1)));
+        let whole = [*width, *height].map(|side| usize::try_from(side).unwrap_or(0));
+        let own = [self.width, self.height].map(usize::from);
+        let [across, down] = [0, 1].map(|axis| {
+            let cells = [cells.width, cells.height][axis];
+            let parts = usize::from(cells) * usize::from(density[axis]);
+            let fits = parts > 0
+                && whole[axis] >= parts
+                && whole[axis].is_multiple_of(usize::from(cells))
+                && whole[axis] * samples[axis] == own[axis];
+            let middle = |part: usize| (2 * part + 1) * whole[axis] / (2 * parts);
+            fits.then(|| (0..parts).map(middle).collect::<Vec<_>>())
+        });
+        let (across, down) = (across?, down?);
+        let mut picked = Self::new();
+        let (colors, depths, tags) = picked.buffers_mut(Size::new(
+            u16::try_from(across.len()).ok()?,
+            u16::try_from(down.len()).ok()?,
+        ));
+        let places = down
+            .iter()
+            .flat_map(|&y| across.iter().map(move |&x| (x, y)));
+        let pixel = format.bytes_per_pixel();
+        for (((x, y), color), (depth, tag)) in places.zip(colors).zip(depths.iter_mut().zip(tags)) {
+            let from = (y * whole[0] + x) * pixel;
+            let shown = bytes.get(from..from + 3)?;
+            *color = pack(Rgb::new(shown[0], shown[1], shown[2]));
+            let sample =
+                (y * samples[1] + samples[1] / 2) * own[0] + x * samples[0] + samples[0] / 2;
+            (*depth, *tag) = (self.depth[sample], self.tags[sample]);
+        }
+        Some(picked)
     }
 
     /// The whole buffer to draw into; `None` when it has no pixels.
@@ -253,6 +346,68 @@ impl FrameBuffer {
         }
     }
 
+    /// Paint it with its top left at local `(x, y)` as `cells` that `look` makes: a glyph one
+    /// column wide and its style, for each cell, row by row. For what no [`CellEncoding`] does:
+    /// letters by brightness, outlines from depths, a drop of rain over a cell.
+    ///
+    /// The buffer has the same number of pixels in each cell. With a `hold` the colours are
+    /// those it holds. `look` is asked for every cell, also those outside the clip, so what it
+    /// keeps from frame to frame stays right.
+    ///
+    /// [`CellEncoding`]: super::CellEncoding
+    pub fn paint_with(
+        &self,
+        cx: &mut PaintCx<'_, '_>,
+        x: i32,
+        y: i64,
+        cells: Size,
+        mut hold: Option<&mut ColorHold>,
+        mut look: impl FnMut(&CellPixelsView<'_>) -> (&'static str, Style),
+    ) {
+        if cells.width == 0 || cells.height == 0 {
+            return;
+        }
+        let density = [self.width / cells.width, self.height / cells.height];
+        let count = usize::from(density[0]) * usize::from(density[1]);
+        if count == 0 {
+            return;
+        }
+        if let Some(hold) = &mut hold {
+            hold.resize_for(cells, count);
+        }
+        let mut colors = Vec::with_capacity(count);
+        for row in 0..cells.height {
+            let mut line = Vec::with_capacity(usize::from(cells.width));
+            for column in 0..cells.width {
+                let origin = [column * density[0], row * density[1]];
+                colors.clear();
+                for y in origin[1]..origin[1] + density[1] {
+                    let start = usize::from(y) * usize::from(self.width);
+                    let start = start + usize::from(origin[0]);
+                    colors.extend_from_slice(&self.color[start..start + usize::from(density[0])]);
+                }
+                if let Some(hold) = &mut hold {
+                    let index = usize::from(row) * usize::from(cells.width) + usize::from(column);
+                    let threshold = hold.threshold;
+                    let shown = &mut hold.pixels_mut()[index * count..(index + 1) * count];
+                    held(shown, threshold, &mut colors);
+                }
+                let (symbol, style) = look(&CellPixelsView {
+                    frame: self,
+                    colors: &colors,
+                    cell: [column, row],
+                    density,
+                });
+                line.push(SizedCell {
+                    symbol,
+                    width: 1,
+                    style,
+                });
+            }
+            cx.replace_cells(x, y.saturating_add(i64::from(row)), line);
+        }
+    }
+
     /// The pixels as an image (three bytes per pixel, red, green and blue, rows top to bottom),
     /// for a presenter that shows images at pixel resolution: see [`Self::image`]. A
     /// [`RenderBackend`](super::RenderBackend) gives a finished one without a copy of its own.
@@ -358,11 +513,64 @@ impl FrameBuffer {
 }
 
 /// The glyph and style of a cell whose upper and lower pixels are `upper` and `lower`.
-fn half_block(upper: Color, lower: Color) -> (&'static str, Style) {
+pub(super) fn half_block(upper: Color, lower: Color) -> (&'static str, Style) {
     if upper == lower {
         (" ", Style::new().bg(lower))
     } else {
         ("▀", Style::new().fg(upper).bg(lower))
+    }
+}
+
+/// The pixels of one cell, for [`FrameBuffer::paint_with`].
+#[derive(Debug, Clone, Copy)]
+pub struct CellPixelsView<'f> {
+    frame: &'f FrameBuffer,
+    colors: &'f [u32],
+    cell: [u16; 2],
+    density: [u16; 2],
+}
+
+impl CellPixelsView<'_> {
+    /// The cell: column and row.
+    #[must_use]
+    pub const fn cell(&self) -> [u16; 2] {
+        self.cell
+    }
+
+    /// How many pixels it has: columns and rows.
+    #[must_use]
+    pub const fn density(&self) -> [u16; 2] {
+        self.density
+    }
+
+    /// The colour of its pixel `(x, y)`, held if there is a hold; `None` outside the cell.
+    #[must_use]
+    pub fn color(&self, x: u16, y: u16) -> Option<Rgb> {
+        if x >= self.density[0] {
+            return None;
+        }
+        let index = usize::from(y) * usize::from(self.density[0]) + usize::from(x);
+        self.colors.get(index).map(|&color| unpack(color))
+    }
+
+    /// The depth `(x, y)` pixels from its top left one: also of the cells around it, for an
+    /// outline. `None` where nothing was drawn and outside the frame.
+    #[must_use]
+    pub fn depth(&self, x: i16, y: i16) -> Option<f64> {
+        let [x, y] = self.at(x, y)?;
+        self.frame.depth(x, y)
+    }
+
+    /// The tag `(x, y)` pixels from its top left one, as for [`Self::depth`].
+    #[must_use]
+    pub fn tag(&self, x: i16, y: i16) -> Option<u32> {
+        let [x, y] = self.at(x, y)?;
+        self.frame.tag(x, y)
+    }
+
+    fn at(&self, x: i16, y: i16) -> Option<[u16; 2]> {
+        let [column, row] = [0, 1].map(|axis| self.cell[axis] * self.density[axis]);
+        Some([column.checked_add_signed(x)?, row.checked_add_signed(y)?])
     }
 }
 

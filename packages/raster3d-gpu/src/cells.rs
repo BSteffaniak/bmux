@@ -114,6 +114,8 @@ pub struct CellStream {
     /// The last cells made, and what of them is kept for `CellOptions::hold`.
     cells: Option<wgpu::Buffer>,
     held: Option<wgpu::Buffer>,
+    /// `held` of a preview, which must not change the stream's.
+    preview: Option<wgpu::Buffer>,
     made: Option<Made>,
     /// The size, the pixels per cell and the threshold `held` is for.
     held_for: Option<(Size, [u16; 2], u8)>,
@@ -306,6 +308,8 @@ impl GpuCells {
     /// Record making `drawn`'s cells as the next frame of `stream`, and reading back those that
     /// changed ([`CellOptions::diff_readback`]) or all of them.
     ///
+    /// A `preview` leaves what the stream holds for [`CellOptions::hold`] as it is.
+    ///
     /// Submit it and tell [`CellStream::submitted`], or [`CellStream::forget`] if it is not
     /// submitted.
     ///
@@ -319,6 +323,7 @@ impl GpuCells {
         stream: &mut CellStream,
         drawn: &DrawnSamples<'_>,
         options: &CellOptions,
+        preview: bool,
     ) -> Result<CellTicket, RenderError> {
         supported(options)?;
         if stream.context.id() != self.context.id() {
@@ -332,7 +337,17 @@ impl GpuCells {
         {
             return Err(RenderError::Unsupported(format!("{count} cells on a GPU")));
         }
+        let kept = preview.then(|| {
+            let own = stream.preview.take();
+            (std::mem::replace(&mut stream.held, own), stream.held_for)
+        });
         let plan = stream.plan(drawn.cells, options);
+        if let Some((Some(from), _)) = &kept
+            && let Some(to) = &stream.held
+            && plan.flags & (HOLD | FRESH) == HOLD
+        {
+            encoder.copy_buffer_to_buffer(from, 0, to, 0, Some(u64::from(count) * HELD));
+        }
         let mut output = stream.output(count);
         encoder.clear_buffer(&output.buffer, 0, Some(HEADER));
         let uniform = self.uniform(&settings(drawn, options, plan.flags));
@@ -353,6 +368,10 @@ impl GpuCells {
             ],
             drawn.cells,
         );
+        if let Some((held, held_for)) = kept {
+            stream.preview = std::mem::replace(&mut stream.held, held);
+            stream.held_for = held_for;
+        }
         let size = HEADER
             + if plan.all {
                 u64::from(count) * CELL
@@ -429,6 +448,7 @@ impl CellStream {
             context: context.clone(),
             cells: None,
             held: None,
+            preview: None,
             made: None,
             held_for: None,
             changed: None,

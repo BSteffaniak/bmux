@@ -77,7 +77,7 @@ fn scene(density: [u16; 2]) -> Option<Arc<SceneList>> {
     };
     recorder.draw(&cube, &at(-3.0, 1.0, 0.6, Vec3::new(1.0, 1.0, 1.0)));
     let mirrored = at(3.2, 6.0, -0.4, Vec3::new(-1.5, 2.0, 1.0));
-    recorder.draw(&cube, &mirrored.tinted(Rgb::new(120, 200, 255)));
+    recorder.draw(&cube, &mirrored.tinted(Rgb::new(120, 200, 255)).tagged(9));
     recorder.draw_dithered(&round, &at(0.4, 3.0, 0.0, Vec3::new(1.0, 1.0, 1.0)), 0.6);
     let checks = Texture::from_fn(8, 4, |x, y| {
         (x + y != 5).then(|| {

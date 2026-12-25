@@ -182,7 +182,7 @@ impl Gpu {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
         let ticket = self
             .cells
-            .encode(&mut encoder, &mut self.stream, &drawn, options)
+            .encode(&mut encoder, &mut self.stream, &drawn, options, false)
             .expect("supported");
         let submission = self.context.queue().submit([encoder.finish()]);
         self.stream.submitted(ticket, &submission);

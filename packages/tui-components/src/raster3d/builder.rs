@@ -1,8 +1,9 @@
 //! [`Raster3d`]: one view of 3D scenes, from what the target shows and what the program wants to
 //! cells and images, with every choice on the way open to both.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
+use std::ops::Range;
 use std::sync::Arc;
 
 use bmux_render_policy::Settings;
@@ -13,7 +14,8 @@ use bmux_tui::paint::PaintCx;
 
 use super::backend::{BackendInfo, RenderBackend, RenderError, Ticket, Wait};
 use super::cpu::CpuBackend;
-use super::frame::{FrameBuffer, PaintOptions, Palette};
+use super::encode::CellEncoder;
+use super::frame::{ColorHold, FrameBuffer, PaintOptions, Palette};
 use super::output::{CellEncoding, CellFrame, CellOptions, Dither, RenderSpec, Rendered};
 use super::raster::RasterStats;
 use super::scene::SceneList;
@@ -211,6 +213,8 @@ pub struct Raster3dBuilder {
     quantize: u8,
     hold: u8,
     diff_readback: bool,
+    keep_pixels: bool,
+    cells_from_image: bool,
     latency: u8,
     stream: u32,
     sixel_colors: Option<u16>,
@@ -241,6 +245,8 @@ impl Default for Raster3dBuilder {
             quantize: 0,
             hold: 0,
             diff_readback: true,
+            keep_pixels: false,
+            cells_from_image: false,
             latency: 0,
             stream: 0,
             sixel_colors: None,
@@ -365,6 +371,26 @@ impl Raster3dBuilder {
         self
     }
 
+    /// Give the pixels the cells are made of too, as they show and with their depths and tags
+    /// ([`Drawn::pixels`]): to make cells by hand ([`FrameBuffer::paint_with`]) or to ask what
+    /// is in front of a point. From a GPU they must be read back.
+    #[must_use]
+    pub const fn keep_pixels(mut self, on: bool) -> Self {
+        self.keep_pixels = on;
+        self
+    }
+
+    /// Take the cells under an image from it, the pixel in the middle of each of their parts,
+    /// instead of drawing the scene again for them. They cost next to nothing and show what the
+    /// image does, but are not as smooth as cells drawn as such.
+    ///
+    /// Unless there is an image, and it has at least a pixel for each part, it changes nothing.
+    #[must_use]
+    pub const fn cells_from_image(mut self, on: bool) -> Self {
+        self.cells_from_image = on;
+        self
+    }
+
     /// Show each frame `frames` frames late (at most 3), so that a GPU draws one while the
     /// program prepares the next. Unless said `0`: each is waited for. Without a GPU nothing
     /// runs meanwhile, and no frame is late.
@@ -428,13 +454,20 @@ impl Raster3dBuilder {
             .hold(self.hold)
             .ansi(target.ansi)
             .diff_readback(self.diff_readback);
+        let mut picks = false;
         let mut views = vec![ViewPlan {
             density: encoding.density(),
             image: false,
         }];
         if output.is_image() {
+            let density = self.image_density(target, &mut choices);
+            let [across, down] = encoding.density();
+            picks = self.cells_from_image && density[0] >= across && density[1] >= down;
+            if picks {
+                views.clear();
+            }
             views.push(ViewPlan {
-                density: self.image_density(target, &mut choices),
+                density,
                 image: true,
             });
         }
@@ -464,6 +497,8 @@ impl Raster3dBuilder {
             samples,
             stream: self.stream,
             sixel_colors: self.sixel_colors,
+            keep_pixels: self.keep_pixels,
+            picker: picks.then(Picker::default),
             latency: usize::from(self.latency),
             waiting: VecDeque::new(),
             last: None,
@@ -518,8 +553,13 @@ impl Raster3dBuilder {
 /// image and its cells are two.
 const MOST_LATENCY: u8 = 3;
 
+/// How many uncollected frames any backend keeps.
+const MOST_ON_THEIR_WAY: usize = 8;
+
 /// How `samples` lie in a pixel: columns and rows. A pixel is higher than wide, or square.
-const fn supersamples(samples: u8) -> Option<[u16; 2]> {
+/// `None` for a number no backend takes.
+#[must_use]
+pub const fn supersamples(samples: u8) -> Option<[u16; 2]> {
     Some(match samples {
         1 => [1, 1],
         2 => [1, 2],
@@ -729,6 +769,50 @@ struct ViewPlan {
     image: bool,
 }
 
+/// Takes cells from images.
+#[derive(Debug, Default)]
+struct Picker {
+    encoder: CellEncoder,
+    /// What the cells of each stream showed, where colours are held.
+    holds: BTreeMap<u32, ColorHold>,
+}
+
+impl Picker {
+    /// The pixels in the middle of the parts of the cells of `drawn`, and the cells they make.
+    fn pick(
+        &mut self,
+        drawn: &Rendered,
+        submitted: &Submitted,
+        options: &CellOptions,
+    ) -> Option<(FrameBuffer, CellFrame)> {
+        let (spec, cells) = (&submitted.spec, submitted.scene.cells());
+        let density = options.encoding.density();
+        let pixels = drawn
+            .frame()?
+            .picked(drawn.image()?, spec.samples, cells, density)?;
+        let mut made = CellFrame::default();
+        let view = pixels.drawn(cells);
+        // What a preview shows is forgotten again.
+        let mut glimpse;
+        let hold = if options.hold == 0 {
+            None
+        } else {
+            let known = self.holds.entry(spec.stream).or_default();
+            if known.threshold() != options.hold {
+                *known = ColorHold::new(options.hold);
+            }
+            Some(if spec.preview {
+                glimpse = known.clone();
+                &mut glimpse
+            } else {
+                known
+            })
+        };
+        self.encoder.encode(&view, options, hold, &mut made).ok()?;
+        Some((pixels, made))
+    }
+}
+
 /// A drawing on its way.
 #[derive(Debug)]
 struct Submitted {
@@ -780,10 +864,13 @@ pub struct Raster3d {
     samples: [u16; 2],
     stream: u32,
     sixel_colors: Option<u16>,
+    keep_pixels: bool,
+    /// Takes the cells from the image, if they are not drawn.
+    picker: Option<Picker>,
     latency: usize,
     waiting: VecDeque<Vec<Submitted>>,
     /// The frame shown last, while the next ones are on their way.
-    last: Option<Drawn>,
+    last: Option<Vec<Drawn>>,
     choices: Vec<Choice>,
     fell_back: Option<(String, u64)>,
 }
@@ -847,27 +934,48 @@ impl Raster3d {
         &mut self,
         mut record: impl FnMut([u16; 2]) -> Arc<SceneList>,
     ) -> Result<Drawn, RenderError> {
+        let mut drawn = self.draw_views(1, |_, density| record(density))?;
+        drawn.pop().ok_or(RenderError::UnknownTicket)
+    }
+
+    /// [`Self::draw`] for `views` views of one moment, each with a history of its own by its
+    /// number: `record` is told which one it is asked for. They are all submitted before the
+    /// first is waited for, so the CPU's threads share their work.
+    ///
+    /// # Errors
+    ///
+    /// * As for [`Self::draw`]
+    pub fn draw_views(
+        &mut self,
+        views: usize,
+        mut record: impl FnMut(usize, [u16; 2]) -> Arc<SceneList>,
+    ) -> Result<Vec<Drawn>, RenderError> {
+        // No more on their way than any backend keeps.
+        let together = (MOST_ON_THEIR_WAY / self.views.len()).max(1);
+        if views > together {
+            self.waiting.clear();
+            self.last = None;
+            let mut all = Vec::with_capacity(views);
+            for from in (0..views).step_by(together) {
+                let numbers = from..(from + together).min(views);
+                let frame = self.submit_views(numbers, false, &mut record)?;
+                all.extend(self.collect_frame(frame)?);
+            }
+            return Ok(all);
+        }
         let late = if self.latency > 0 && self.backend.info().gpu {
-            self.latency
+            self.latency.min(together / views.max(1) - 1)
         } else {
             0
         };
+        if self.last.as_ref().is_some_and(|last| last.len() != views) {
+            self.waiting.clear();
+            self.last = None;
+        }
         // Its buffers can be drawn into again, unless it may be needed.
         let last = self.last.take();
         let mut last = if late == 0 { None } else { last };
-        let mut frame = Vec::with_capacity(self.views.len());
-        for index in 0..self.views.len() {
-            let view = self.views[index];
-            let spec = RenderSpec::new()
-                .stream(self.stream + u32::from(index > 0))
-                .samples(self.samples);
-            let spec = if view.image {
-                spec.image(ImagePixelFormat::Rgba8)
-            } else {
-                spec.cells(self.options)
-            };
-            frame.push(self.submit(record(view.density), spec)?);
-        }
+        let frame = self.submit_views(0..views, false, &mut record)?;
         self.waiting.push_back(frame);
         while self.waiting.len() > late || (last.is_none() && !self.waiting.is_empty()) {
             last = self.collect_oldest()?;
@@ -890,7 +998,81 @@ impl Raster3d {
         while !self.waiting.is_empty() {
             newest = self.collect_oldest()?;
         }
-        Ok(newest)
+        Ok(newest.and_then(|mut views| views.pop()))
+    }
+
+    /// Submit the views numbered `numbers`, each at every density.
+    fn submit_views(
+        &mut self,
+        numbers: Range<usize>,
+        preview: bool,
+        record: &mut impl FnMut(usize, [u16; 2]) -> Arc<SceneList>,
+    ) -> Result<Vec<Submitted>, RenderError> {
+        let mut frame = Vec::with_capacity(numbers.len() * self.views.len());
+        for number in numbers {
+            for index in 0..self.views.len() {
+                let mut spec = self.spec(number, index);
+                spec.preview = preview;
+                let scene = record(number, self.views[index].density);
+                frame.push(self.submit(scene, spec)?);
+            }
+        }
+        Ok(frame)
+    }
+
+    /// Draw a frame that leaves no trace: the frames after it are the same as without it. It is
+    /// drawn at once, whatever the [frame latency](Raster3dBuilder::frame_latency).
+    ///
+    /// # Errors
+    ///
+    /// * As for [`Self::draw`]
+    pub fn preview(
+        &mut self,
+        mut record: impl FnMut([u16; 2]) -> Arc<SceneList>,
+    ) -> Result<Drawn, RenderError> {
+        let mut drawn = self.preview_views(1, |_, density| record(density))?;
+        drawn.pop().ok_or(RenderError::UnknownTicket)
+    }
+
+    /// [`Self::preview`] for `views` views, as [`Self::draw_views`].
+    ///
+    /// # Errors
+    ///
+    /// * As for [`Self::draw`]
+    pub fn preview_views(
+        &mut self,
+        views: usize,
+        mut record: impl FnMut(usize, [u16; 2]) -> Arc<SceneList>,
+    ) -> Result<Vec<Drawn>, RenderError> {
+        let mut all = Vec::with_capacity(views);
+        // One at a time: frames may be on their way as well.
+        for number in 0..views {
+            let frame = self.submit_views(number..number + 1, true, &mut record)?;
+            all.extend(self.collect_frame(frame)?);
+        }
+        Ok(all)
+    }
+
+    /// What is asked of the backend for view `number`'s drawing `index`.
+    fn spec(&self, number: usize, index: usize) -> RenderSpec {
+        let number = u32::try_from(number).unwrap_or(u32::MAX / 2);
+        let stream = number.wrapping_mul(2).wrapping_add(self.stream);
+        let mut spec = RenderSpec::new()
+            .stream(stream.wrapping_add(u32::from(index > 0)))
+            .samples(self.samples);
+        if self.views[index].image {
+            let spec = spec.image(ImagePixelFormat::Rgba8);
+            return if self.picker.is_some() {
+                spec.frame()
+            } else {
+                spec
+            };
+        }
+        if self.keep_pixels {
+            // The frame has the depths, but the colours before lights' and effects' last word.
+            spec = spec.frame().image(ImagePixelFormat::Rgba8);
+        }
+        spec.cells(self.options)
     }
 
     fn submit(
@@ -922,24 +1104,47 @@ impl Raster3d {
             .get_or_insert_with(|| cpu_backend(&request.backend, &request.settings)))
     }
 
-    fn collect_oldest(&mut self) -> Result<Option<Drawn>, RenderError> {
+    fn collect_oldest(&mut self) -> Result<Option<Vec<Drawn>>, RenderError> {
         let Some(frame) = self.waiting.pop_front() else {
             return Ok(None);
         };
-        let mut drawn = Drawn {
-            sixel_colors: self.sixel_colors,
-            ..Drawn::default()
-        };
+        self.collect_frame(frame).map(Some)
+    }
+
+    /// The views of `frame`, each of which was submitted once for every density.
+    fn collect_frame(&mut self, frame: Vec<Submitted>) -> Result<Vec<Drawn>, RenderError> {
+        let mut views = Vec::with_capacity(frame.len() / self.views.len());
         for submitted in frame {
             let rendered = self.collect(&submitted)?;
-            if submitted.spec.image.is_some() {
-                drawn.image = Some(rendered.clone());
+            if let Some(picker) = &mut self.picker {
+                let picked = picker.pick(&rendered, &submitted, &self.options);
+                let (pixels, cells) =
+                    picked.ok_or_else(|| RenderError::Unsupported("no cells in it".to_owned()))?;
+                views.push(Drawn {
+                    cells: Rendered::new(rendered.stats()).with_cells(Arc::new(cells)),
+                    pixels: self.keep_pixels.then(|| Arc::new(pixels)),
+                    image: Some(rendered),
+                    sixel_colors: self.sixel_colors,
+                });
+                continue;
             }
+            // The cells come first.
             if submitted.spec.cells.is_some() {
-                drawn.cells = rendered;
+                let pixels = rendered.frame().zip(rendered.image());
+                let pixels = pixels
+                    .and_then(|(frame, image)| frame.showing(image, submitted.spec.samples))
+                    .map(Arc::new);
+                views.push(Drawn {
+                    cells: rendered,
+                    pixels,
+                    image: None,
+                    sixel_colors: self.sixel_colors,
+                });
+            } else if let Some(view) = views.last_mut() {
+                view.image = Some(rendered);
             }
         }
-        Ok(Some(drawn))
+        Ok(views)
     }
 
     fn collect(&mut self, submitted: &Submitted) -> Result<Rendered, RenderError> {
@@ -965,6 +1170,7 @@ fn whole(collected: Result<Option<Rendered>, RenderError>) -> Result<Rendered, R
 #[derive(Debug, Clone, Default)]
 pub struct Drawn {
     cells: Rendered,
+    pixels: Option<Arc<FrameBuffer>>,
     image: Option<Rendered>,
     sixel_colors: Option<u16>,
 }
@@ -974,6 +1180,14 @@ impl Drawn {
     #[must_use]
     pub const fn cells(&self) -> Option<&Arc<CellFrame>> {
         self.cells.cells()
+    }
+
+    /// The pixels the cells were made of, if they were asked for
+    /// ([`Raster3dBuilder::keep_pixels`]): their colours with everything the scene says of them,
+    /// before a palette, and the depth and the tag in the middle of each.
+    #[must_use]
+    pub const fn pixels(&self) -> Option<&Arc<FrameBuffer>> {
+        self.pixels.as_ref()
     }
 
     /// The image, if the output is one.
@@ -1009,6 +1223,11 @@ impl Drawn {
         if let Some(cells) = self.cells() {
             cells.paint(cx, i32::from(area.x), i64::from(area.y));
         }
+        self.paint_image(cx, area, key);
+    }
+
+    /// Show the image, if there is one, over all of `area` as `key`, and paint nothing.
+    pub fn paint_image(&self, cx: &mut PaintCx<'_, '_>, area: Rect, key: &ImageKey) {
         if let Some(image) = self.image() {
             cx.push_image(FrameBuffer::image(
                 self.key(key.clone()),

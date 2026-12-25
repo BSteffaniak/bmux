@@ -20,6 +20,8 @@ pub(super) struct Plane {
 }
 
 impl Plane {
+    #[allow(clippy::inline_always)] // Compiled for the kernels that call it: see `dispatch!`.
+    #[inline(always)]
     pub(super) const fn distance(&self, p: [f64; 3]) -> f64 {
         self.a
             .mul_add(p[0], self.b.mul_add(p[1], self.c.mul_add(p[2], self.d)))
@@ -218,6 +220,8 @@ impl View {
 
     /// `point` in camera space: `[right, up, depth]` from the eye.
     #[must_use]
+    #[allow(clippy::inline_always)] // Compiled for the kernels that call it: see `dispatch!`.
+    #[inline(always)]
     pub const fn to_camera(&self, point: Vec3) -> [f64; 3] {
         let d = Vec3::new(
             point.x - self.lens.camera.eye.x,

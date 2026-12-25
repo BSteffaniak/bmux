@@ -1,7 +1,9 @@
 //! What gives [`Raster3d`](bmux_tui_components::raster3d::Raster3d) its GPU.
 
 use bmux_gpu::{RetryPolicy, SharedGpu};
-use bmux_render_policy::{Backend as Setting, Layer};
+use bmux_render_policy::{
+    AdapterRequest, AdapterSelector, Backend as Setting, Consumer, Layer, Settings, gpu_request,
+};
 use bmux_tui_components::raster3d::{
     Backend, BackendProvider, BackendRequest, CpuProvider, Fallback, Provided, RenderError,
 };
@@ -49,6 +51,28 @@ impl GpuProvider {
     }
 }
 
+/// `settings` as a program changes them that asks for a GPU.
+fn asking(settings: Settings, adapter: Option<&AdapterSelector>) -> Settings {
+    settings.layer(Layer {
+        source: "the program".to_owned(),
+        backend: Some(Setting::Gpu),
+        adapter: adapter.cloned().map(Some),
+        ..Layer::default()
+    })
+}
+
+/// The adapters that may draw for `backend` under `settings`; `None` for only the CPU.
+pub fn allowed(backend: &Backend, settings: &Settings) -> Option<AdapterRequest> {
+    match backend {
+        Backend::Cpu { .. } => None,
+        Backend::Auto => gpu_request(Consumer::Raster3d, settings),
+        Backend::Gpu(adapter) => {
+            let settings = asking(settings.clone(), adapter.as_ref());
+            gpu_request(Consumer::Raster3d, &settings)
+        }
+    }
+}
+
 impl BackendProvider for GpuProvider {
     fn provide(&self, request: &BackendRequest) -> Result<Provided, RenderError> {
         let mut settings = request.settings.clone();
@@ -58,12 +82,7 @@ impl BackendProvider for GpuProvider {
             Backend::Auto if setting == Setting::Cpu => return CpuProvider.provide(request),
             Backend::Auto => setting == Setting::Gpu,
             Backend::Gpu(adapter) => {
-                settings = settings.layer(Layer {
-                    source: "the program".to_owned(),
-                    backend: Some(Setting::Gpu),
-                    adapter: adapter.clone().map(Some),
-                    ..Layer::default()
-                });
+                settings = asking(settings, adapter.as_ref());
                 true
             }
         };

@@ -7,13 +7,19 @@ use std::sync::Arc;
 use bmux_cpu_dispatch::{Limit, tier_name, with_limit};
 use bmux_tui::image::ImagePayload;
 
+use super::asset::AssetKey;
 use super::backend::{BackendInfo, RenderBackend, RenderError, Ticket, Wait};
 use super::encode::{CellPixels, Coloring, Diffusion, Grid, finish, samples_supported};
 use super::frame::{ColorHold, FrameBuffer};
 use super::output::{CellFrame, Dither, RenderSpec, Rendered};
+use super::placements::{Placements, Standing};
 use super::raster::RasterStats;
 use super::scene::SceneList;
-use super::tiles::{Job, Outputs, Tiles};
+use super::tiles::{From, Job, Outputs, Tiles};
+use super::view::{Environment, View};
+
+/// The streams whose parts are kept: four views, their cells and their images.
+const MAX_PARTS: usize = 8;
 
 /// Uncollected frames kept before the oldest is dropped.
 const MAX_WAITING: usize = 8;
@@ -49,12 +55,53 @@ pub struct CpuBackend {
     drawing: Vec<(usize, Buffers)>,
     /// What the last frame of each stream that holds colours showed.
     holds: BTreeMap<u32, ColorHold>,
+    /// The parts of the last frame of each stream that had any.
+    parts: BTreeMap<u32, Parts>,
+    placements: Placements,
+    /// Lists of standing draws, for reuse.
+    standing: Vec<Standing>,
     frames: Spares<FrameBuffer>,
     cells: Spares<CellFrame>,
     images: Spares<[u8]>,
     /// The cells' pixels of frames whose errors are diffused, and the errors.
     pixels: Vec<Vec<CellPixels>>,
     diffusion: Diffusion,
+}
+
+/// The parts a stream's last frame showed, drawn if they showed twice.
+#[derive(Debug)]
+struct Parts {
+    /// What their pixels depend on.
+    view: Option<View>,
+    environment: Environment,
+    samples: [u16; 2],
+    keys: Vec<AssetKey>,
+    /// Their pixels, before lights and fog.
+    frame: Option<Arc<FrameBuffer>>,
+    /// When a frame showed them last.
+    used: u64,
+}
+
+impl Parts {
+    /// Whether `scene` shows the same ones the same way.
+    fn shown_by(&self, scene: &SceneList, samples: [u16; 2]) -> bool {
+        self.samples == samples
+            && self.view.as_ref() == scene.view()
+            && self.environment == *scene.environment()
+            && self
+                .keys
+                .iter()
+                .copied()
+                .eq(scene.parts().iter().map(super::Part::key))
+    }
+}
+
+/// The parts of a frame being drawn, on their own.
+#[derive(Debug)]
+struct PartsFrame {
+    frame: Arc<FrameBuffer>,
+    /// Whether they are still to be drawn into it.
+    draw: bool,
 }
 
 /// A frame submitted and not collected.
@@ -92,6 +139,12 @@ impl CpuBackend {
         self
     }
 
+    /// How many meshes' places are kept, and their bytes.
+    #[cfg(test)]
+    pub(super) fn standing_meshes(&self) -> (usize, usize) {
+        self.placements.kept()
+    }
+
     /// Split frames of any size among this backend's threads.
     #[cfg(test)]
     pub(super) const fn splitting_small_frames(mut self) -> Self {
@@ -122,7 +175,11 @@ impl CpuBackend {
             .cells
             .and_then(|options| {
                 // Colours held for an earlier frame are of no use once one holds none.
-                let hold = self.holds.remove(&spec.stream);
+                let hold = if spec.preview {
+                    self.holds.get(&spec.stream).cloned()
+                } else {
+                    self.holds.remove(&spec.stream)
+                };
                 (options.hold > 0).then(|| {
                     hold.filter(|hold| hold.threshold() == options.hold)
                         .unwrap_or_else(|| ColorHold::new(options.hold))
@@ -136,6 +193,8 @@ impl CpuBackend {
                 hold.resize_for(scene.cells(), pixels);
                 hold
             });
+        let reads_scene =
+            scene.finish().reads_scene() && (spec.cells.is_some() || spec.image.is_some());
         let diffused = spec
             .cells
             .is_some_and(|options| options.inks().1 == Dither::ErrorDiffusion);
@@ -148,9 +207,9 @@ impl CpuBackend {
             );
             pixels
         });
+        let parts = self.parts(&scene, &spec);
         Buffers {
-            frame: spec
-                .frame
+            frame: (spec.frame || reads_scene)
                 .then(|| self.frames.take(|_| true).unwrap_or_default()),
             cells: spec
                 .cells
@@ -164,9 +223,70 @@ impl CpuBackend {
             }),
             hold,
             pixels,
+            standing: {
+                let drawn = parts.as_ref().is_some_and(|parts| !parts.draw);
+                let first = if drawn { scene.part_draws() } else { 0 };
+                let mut standing = self.standing.pop().unwrap_or_default();
+                self.placements.find(&scene, first, &mut standing);
+                standing
+            },
+            parts,
             scene,
             spec,
+            reads_scene,
         }
+    }
+
+    /// The parts of `scene` drawn alone, or a buffer to draw them into, if its stream's last
+    /// frame showed the same. Whoever looks around pays nothing for it.
+    fn parts(&mut self, scene: &SceneList, spec: &RenderSpec) -> Option<PartsFrame> {
+        if spec.preview {
+            let last = self.parts.get(&spec.stream)?;
+            let frame = last.frame.as_ref()?;
+            return last.shown_by(scene, spec.samples).then(|| PartsFrame {
+                frame: Arc::clone(frame),
+                draw: false,
+            });
+        }
+        if scene.part_draws() == 0 || scene.view().is_none() {
+            self.parts.remove(&spec.stream);
+            return None;
+        }
+        let used = self.submitted;
+        if let Some(last) = self.parts.get_mut(&spec.stream)
+            && last.shown_by(scene, spec.samples)
+        {
+            last.used = used;
+            return Some(match &last.frame {
+                Some(frame) => PartsFrame {
+                    frame: Arc::clone(frame),
+                    draw: false,
+                },
+                None => PartsFrame {
+                    frame: self.frames.take(|_| true).unwrap_or_default(),
+                    draw: true,
+                },
+            });
+        }
+        if self.parts.len() >= MAX_PARTS && !self.parts.contains_key(&spec.stream) {
+            let oldest = self.parts.iter().min_by_key(|(_, parts)| parts.used);
+            if let Some(stream) = oldest.map(|(stream, _)| *stream) {
+                self.parts.remove(&stream);
+            }
+        }
+        let parts = Parts {
+            view: scene.view().copied(),
+            environment: *scene.environment(),
+            samples: spec.samples,
+            keys: scene.parts().iter().map(super::Part::key).collect(),
+            frame: None,
+            used,
+        };
+        let before = self.parts.insert(spec.stream, parts);
+        if let Some(frame) = before.and_then(|parts| parts.frame) {
+            self.frames.keep(&frame);
+        }
+        None
     }
 
     /// Diffuse the errors of `buffers`' cells, whose pixels are drawn, and encode them.
@@ -201,10 +321,20 @@ impl CpuBackend {
             cells,
             hold,
             image,
+            parts,
+            standing,
             pixels: _,
+            reads_scene: _,
         } = buffers;
         let mut rendered = Rendered::new(stats);
-        if let Some(hold) = hold {
+        self.standing.push(standing);
+        if let Some(parts) = parts.filter(|parts| parts.draw)
+            && let Some(kept) = self.parts.get_mut(&spec.stream)
+            && kept.shown_by(&scene, spec.samples)
+        {
+            kept.frame = Some(parts.frame);
+        }
+        if let Some(hold) = hold.filter(|_| !spec.preview) {
             self.holds.insert(spec.stream, hold);
         }
         if let Some(cells) = cells {
@@ -223,7 +353,9 @@ impl CpuBackend {
         }
         if let Some(frame) = frame {
             self.frames.keep(&frame);
-            rendered = rendered.with_frame(frame);
+            if spec.frame {
+                rendered = rendered.with_frame(frame);
+            }
         }
         rendered
     }
@@ -231,6 +363,10 @@ impl CpuBackend {
     /// Draw every frame submitted and not drawn, all at once but for frames whose cells follow
     /// others' of the same stream.
     fn draw_waiting(&mut self) {
+        let submitted = |waiting: &Waiting| matches!(waiting.state, State::Submitted(..));
+        if self.waiting.iter().any(submitted) {
+            self.placements.begin();
+        }
         loop {
             let mut drawing = std::mem::take(&mut self.drawing);
             for index in 0..self.waiting.len() {
@@ -254,11 +390,27 @@ impl CpuBackend {
                 .iter()
                 .map(|(_, buffers)| (&*buffers.scene, buffers.spec.samples));
             let threads = self.tiles.threads(scenes, self.most_threads());
-            let jobs = drawing.iter_mut().map(|(_, buffers)| buffers.job());
             let tiles = &mut self.tiles;
+            let mut draw = || {
+                if drawing.iter().any(|(_, buffers)| buffers.draws_parts()) {
+                    let parts = drawing
+                        .iter_mut()
+                        .filter_map(|(_, buffers)| buffers.alone());
+                    tiles.draw(parts.collect::<Vec<_>>().into_iter(), threads);
+                }
+                let jobs = drawing.iter_mut().map(|(_, buffers)| buffers.job());
+                tiles.draw(jobs, threads);
+                // What an effect reads is drawn: now show it.
+                if drawing.iter().any(|(_, buffers)| buffers.reads_scene) {
+                    let stats = std::mem::take(&mut tiles.stats);
+                    let shows = drawing.iter_mut().filter_map(|(_, buffers)| buffers.show());
+                    tiles.draw(shows.collect::<Vec<_>>().into_iter(), threads);
+                    tiles.stats = stats;
+                }
+            };
             match self.simd {
-                Some(limit) => with_limit(limit, || tiles.draw(jobs, threads)),
-                None => tiles.draw(jobs, threads),
+                Some(limit) => with_limit(limit, draw),
+                None => draw(),
             }
             while let Some((index, mut buffers)) = drawing.pop() {
                 match self.simd {
@@ -283,28 +435,87 @@ struct Buffers {
     hold: Option<ColorHold>,
     pixels: Option<Vec<CellPixels>>,
     image: Option<Arc<[u8]>>,
+    /// The scene's parts on their own, if they are worth it.
+    parts: Option<PartsFrame>,
+    /// The draws whose meshes' places are known.
+    standing: Standing,
+    /// Whether the frame must be drawn before the rest, because an effect reads all of it.
+    reads_scene: bool,
 }
 
 impl Buffers {
+    /// Whether its parts are to be drawn on their own first ([`Self::alone`]).
+    fn draws_parts(&self) -> bool {
+        self.parts.as_ref().is_some_and(|parts| parts.draw)
+    }
+
+    fn alone(&mut self) -> Option<Job<'_>> {
+        let parts = self.parts.as_mut().filter(|parts| parts.draw)?;
+        Some(Job {
+            scene: &self.scene,
+            samples: self.spec.samples,
+            standing: &self.standing,
+            from: From::PartsAlone,
+            outputs: Outputs {
+                frame: Arc::get_mut(&mut parts.frame),
+                ..Self::outputs(&self.spec, None, None, None, None)
+            },
+        })
+    }
+
+    /// Everything, or only the frame if the rest needs all of it first ([`Self::show`]).
     fn job(&mut self) -> Job<'_> {
+        let shown = !self.reads_scene;
+        let parts = self.parts.as_ref();
         Job {
             scene: &self.scene,
             samples: self.spec.samples,
+            standing: &self.standing,
+            from: parts.map_or(From::Nothing, |parts| From::Parts(&parts.frame)),
             outputs: Outputs {
                 frame: self.frame.as_mut().and_then(Arc::get_mut),
-                cells: self
-                    .cells
-                    .as_mut()
-                    .and_then(Arc::get_mut)
-                    .zip(self.spec.cells),
-                hold: self.hold.as_mut(),
-                pixels: self.pixels.as_deref_mut(),
-                image: self
-                    .image
-                    .as_mut()
-                    .and_then(Arc::get_mut)
-                    .zip(self.spec.image),
+                ..Self::outputs(
+                    &self.spec,
+                    self.cells.as_mut().filter(|_| shown),
+                    self.image.as_mut().filter(|_| shown),
+                    self.hold.as_mut().filter(|_| shown),
+                    self.pixels.as_deref_mut().filter(|_| shown),
+                )
             },
+        }
+    }
+
+    /// The rest, once [`Self::job`] drew only the frame.
+    fn show(&mut self) -> Option<Job<'_>> {
+        let drawn = self.frame.as_deref().filter(|_| self.reads_scene)?;
+        Some(Job {
+            scene: &self.scene,
+            samples: self.spec.samples,
+            standing: &self.standing,
+            from: From::Drawn(drawn),
+            outputs: Self::outputs(
+                &self.spec,
+                self.cells.as_mut(),
+                self.image.as_mut(),
+                self.hold.as_mut(),
+                self.pixels.as_deref_mut(),
+            ),
+        })
+    }
+
+    fn outputs<'b>(
+        spec: &RenderSpec,
+        cells: Option<&'b mut Arc<CellFrame>>,
+        image: Option<&'b mut Arc<[u8]>>,
+        hold: Option<&'b mut ColorHold>,
+        pixels: Option<&'b mut [CellPixels]>,
+    ) -> Outputs<'b> {
+        Outputs {
+            frame: None,
+            cells: cells.and_then(Arc::get_mut).zip(spec.cells),
+            hold,
+            pixels,
+            image: image.and_then(Arc::get_mut).zip(spec.image),
         }
     }
 }

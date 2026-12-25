@@ -27,7 +27,8 @@ pub fn scene_needs_pass(scene: &SceneList) -> bool {
 
 /// Whether `scene` looks different finished.
 pub fn has_finish(finish: &Finish) -> bool {
-    finish.background != Background::Sky
+    !finish.effects.is_empty()
+        || finish.background != Background::Sky
         || finish.grade.is_some()
         || finish.speed_lines.is_some_and(|lines| lines.strength > 0.0)
 }

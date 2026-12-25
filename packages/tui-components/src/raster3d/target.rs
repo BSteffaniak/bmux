@@ -4,97 +4,12 @@
 use std::fmt;
 use std::num::NonZeroUsize;
 
-use bmux_color::Rgb;
 use bmux_cpu_dispatch::Limit;
 use bmux_render_policy::{AdapterSelector, Settings};
-use bmux_tui::capabilities::{
-    TerminalCapabilities, TerminalColorDepth, TerminalGlyphs, TerminalGraphics,
-};
+pub use bmux_tui::capabilities::DisplayCapabilities as TargetCapabilities;
 
 use super::backend::{RenderBackend, RenderError};
 use super::cpu::CpuBackend;
-
-/// What the terminal, window or browser a view is shown on can show.
-///
-/// It says nothing about anyone else who may see the same frame (a remote viewer, a recording):
-/// they always get cells ([`Raster3d`](super::Raster3d) draws them beside an image).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct TargetCapabilities {
-    /// Its colours.
-    pub colors: TerminalColorDepth,
-    /// Its glyphs beyond half blocks.
-    pub glyphs: TerminalGlyphs,
-    /// The pictures it shows.
-    pub graphics: TerminalGraphics,
-    /// Its 16 ANSI colours, where they are known.
-    pub ansi: Option<[Rgb; 16]>,
-}
-
-impl TargetCapabilities {
-    /// A terminal of which nothing is known but that it has every colour: half blocks.
-    pub const TRUE_COLOR: Self = Self {
-        colors: TerminalColorDepth::TrueColor,
-        glyphs: TerminalGlyphs {
-            quadrants: bmux_tui::capabilities::GlyphSupport::Unknown,
-            sextants: bmux_tui::capabilities::GlyphSupport::Unknown,
-            octants: bmux_tui::capabilities::GlyphSupport::Unknown,
-            braille: bmux_tui::capabilities::GlyphSupport::Unknown,
-        },
-        graphics: TerminalGraphics {
-            presenter: false,
-            kitty: false,
-            sixel: false,
-            iterm2: false,
-            cell: None,
-        },
-        ansi: None,
-    };
-
-    /// The colours and glyphs of the terminal this process runs in, by its environment. Its
-    /// graphics are for whoever writes images to it to add ([`Self::graphics`]).
-    #[must_use]
-    pub fn detect() -> Self {
-        Self {
-            colors: TerminalCapabilities::detect().color_depth,
-            glyphs: TerminalGlyphs::detect(),
-            ..Self::TRUE_COLOR
-        }
-    }
-
-    /// Return these with `colors`.
-    #[must_use]
-    pub const fn colors(mut self, colors: TerminalColorDepth) -> Self {
-        self.colors = colors;
-        self
-    }
-
-    /// Return these with `glyphs`.
-    #[must_use]
-    pub const fn glyphs(mut self, glyphs: TerminalGlyphs) -> Self {
-        self.glyphs = glyphs;
-        self
-    }
-
-    /// Return these with `graphics`.
-    #[must_use]
-    pub const fn graphics(mut self, graphics: TerminalGraphics) -> Self {
-        self.graphics = graphics;
-        self
-    }
-
-    /// Return these with the terminal's 16 colours.
-    #[must_use]
-    pub const fn ansi(mut self, colors: Option<[Rgb; 16]>) -> Self {
-        self.ansi = colors;
-        self
-    }
-}
-
-impl Default for TargetCapabilities {
-    fn default() -> Self {
-        Self::TRUE_COLOR
-    }
-}
 
 /// Who draws.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]

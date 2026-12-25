@@ -122,6 +122,12 @@ impl GpuBackend {
         &mut self.renderer
     }
 
+    /// As [`GpuRaster3d::is_ready_for`].
+    #[must_use]
+    pub fn is_ready_for(&self, scene: &SceneList) -> bool {
+        self.renderer.is_ready_for(scene)
+    }
+
     /// Bytes of cells read back so far, for all streams.
     #[must_use]
     pub fn cell_bytes_read(&self) -> u64 {
@@ -209,7 +215,10 @@ impl GpuBackend {
                     cells: scene.cells(),
                     samples: spec.samples,
                 };
-                Some(self.cells.encode(encoder, cells, &samples, options)?)
+                Some(
+                    self.cells
+                        .encode(encoder, cells, &samples, options, spec.preview)?,
+                )
             }
             _ => None,
         };
@@ -411,6 +420,14 @@ fn image_bytes(read: &Readback<'_>, format: ImagePixelFormat) -> Arc<[u8]> {
     bytes
 }
 
+/// Why the GPU cannot show `scene`, if so.
+pub fn undrawable(scene: &SceneList) -> Option<&'static str> {
+    let mut effects = scene.finish().effects.iter();
+    effects
+        .any(|effect| effect.twin().is_none())
+        .then_some("it has an effect without a GPU version")
+}
+
 impl RenderBackend for GpuBackend {
     fn info(&self) -> BackendInfo {
         let context = self.renderer.context();
@@ -435,6 +452,11 @@ impl RenderBackend for GpuBackend {
         self.supports(spec)?;
         if let Some(options) = &spec.cells {
             fits(scene, options)?;
+        }
+        if (spec.cells.is_some() || spec.image.is_some())
+            && let Some(why) = undrawable(scene)
+        {
+            return Err(RenderError::Unsupported(why.to_owned()));
         }
         let context = self.renderer.context().clone();
         if context.is_lost() {

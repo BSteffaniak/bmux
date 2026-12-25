@@ -104,11 +104,12 @@ const PLAIN: u32 = u32::MAX;
 #[derive(Debug, Clone, Copy)]
 pub(super) enum Look {
     /// The prim's colour on `coverage` of the pixels.
-    Dithered { coverage: f64 },
+    Dithered { coverage: f64, tag: u32 },
     /// Colours over `z` at the corners, on `coverage` of the pixels.
     Blended {
         colors: [[f64; 3]; 3],
         coverage: f64,
+        tag: u32,
     },
     /// A texture.
     Textured(TexturedLook),
@@ -445,12 +446,13 @@ impl Shade for Plain {
 struct Dithered {
     color: u32,
     coverage: f64,
+    tag: u32,
 }
 
 impl Shade for Dithered {
     #[inline(always)]
     fn tag(&self) -> u32 {
-        0
+        self.tag
     }
 
     #[inline(always)]
@@ -472,6 +474,7 @@ impl Shade for Dithered {
 struct Blended<'l> {
     colors: &'l [[f64; 3]; 3],
     coverage: f64,
+    tag: u32,
 }
 
 /// Attribute values `corners` (over `z`) at each pixel of a block, `z` being `1 / inverse`.
@@ -488,7 +491,7 @@ fn interpolate(weights: &Weights, corners: [f64; 3], scale: f64, inverse: &Lanes
 impl Shade for Blended<'_> {
     #[inline(always)]
     fn tag(&self) -> u32 {
-        0
+        self.tag
     }
 
     #[inline(always)]
@@ -885,11 +888,11 @@ bmux_cpu_dispatch::dispatch! {
                 continue;
             }
             written += match looks.get(prim.look as usize) {
-                Some(&Look::Dithered { coverage }) => {
-                    triangle(target, prim, &Dithered { color, coverage })
+                Some(&Look::Dithered { coverage, tag }) => {
+                    triangle(target, prim, &Dithered { color, coverage, tag })
                 }
-                Some(Look::Blended { colors, coverage }) => {
-                    triangle(target, prim, &Blended { colors, coverage: *coverage })
+                Some(&Look::Blended { ref colors, coverage, tag }) => {
+                    triangle(target, prim, &Blended { colors, coverage, tag })
                 }
                 Some(Look::Textured(look)) => texture(look.texture).map_or(0, |texture| {
                     triangle(target, prim, &Textured { look, texture })

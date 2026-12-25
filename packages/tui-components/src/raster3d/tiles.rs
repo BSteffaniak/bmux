@@ -20,6 +20,7 @@ use super::encode::{CellPixels, Coloring, Grid, encode_row, hold_row, resolve_ro
 use super::fill::{self, Prim, Target};
 use super::frame::{ColorHold, FrameBuffer, Palette, held, pack, unpack};
 use super::output::{CellEncoding, CellFrame, CellOptions, Dither, RasterCell};
+use super::placements::Standing;
 use super::raster::{Geometry, RasterStats, scene_prims};
 use super::scene::{Draw, SceneList};
 use super::view::View;
@@ -55,7 +56,24 @@ pub(super) struct Job<'j> {
     pub scene: &'j SceneList,
     /// Samples per pixel, across and down: powers of two.
     pub samples: [u16; 2],
+    pub from: From<'j>,
+    /// The draws whose meshes' places are known.
+    pub standing: &'j Standing,
     pub outputs: Outputs<'j>,
+}
+
+/// What there is of a scene before a job, in frames of its samples made by jobs before.
+#[derive(Clone, Copy)]
+pub(super) enum From<'j> {
+    /// Nothing: all of it is to be drawn.
+    Nothing,
+    /// Nothing, and only its parts are to be drawn, without lights and fog: what
+    /// [`Self::Parts`] takes.
+    PartsAlone,
+    /// Its parts.
+    Parts(&'j FrameBuffer),
+    /// All of it, lights and fog too: only its outputs are left to make.
+    Drawn(&'j FrameBuffer),
 }
 
 /// Work, in pixels, that is worth another thread. Two threads win from far less, but only a
@@ -65,6 +83,9 @@ const PER_THREAD: usize = 50_000;
 
 /// What preparing a triangle costs, in pixels of drawing.
 const PER_TRIANGLE: usize = 12;
+
+/// What an effect costs per pixel, in pixels of drawing: a guess, they do as they like.
+const PER_EFFECT: usize = 2;
 
 /// Setup jobs per thread: enough that uneven ones even out.
 const CHUNKS_PER_THREAD: usize = 3;
@@ -119,8 +140,17 @@ impl Chunk {
         self.geometry.clear();
         self.geometry.stats = RasterStats::default();
         if let Some(view) = &frame.view {
-            let (environment, draws) = (scene.environment(), &scene.draws()[range.clone()]);
-            scene_prims(&mut self.geometry, view, environment, draws, range.start);
+            for (first, draws) in scene.numbered(range) {
+                let environment = scene.environment();
+                scene_prims(
+                    &mut self.geometry,
+                    view,
+                    environment,
+                    draws,
+                    first,
+                    frame.standing,
+                );
+            }
         }
         self.bins.sort(&self.geometry.prims, frame.size, frame.tile);
     }
@@ -137,16 +167,28 @@ fn cost(draw: &Draw) -> usize {
     }
 }
 
-/// Split `draws` into at most `count` runs of about the same cost.
-fn runs(draws: &[Draw], count: usize) -> impl Iterator<Item = Range<usize>> {
-    let total: usize = draws.iter().map(cost).sum();
+/// Split `scene`'s draws numbered `range` into at most `count` runs of about the same cost.
+fn runs(
+    scene: &SceneList,
+    range: Range<usize>,
+    count: usize,
+) -> impl Iterator<Item = Range<usize>> {
+    let costs = |range| {
+        let draws = scene.numbered(range).flat_map(|(_, draws)| draws);
+        draws.map(cost)
+    };
+    let total: usize = costs(range.clone()).sum();
     let share = total.div_ceil(count.max(1)).max(1);
-    let mut start = 0;
+    let mut start = range.start;
+    let mut costs = costs(range);
     iter::from_fn(move || {
         let from = start;
         let mut sum = 0;
-        while start < draws.len() && sum < share {
-            sum += cost(&draws[start]);
+        while sum < share {
+            let Some(cost) = costs.next() else {
+                break;
+            };
+            sum += cost;
             start += 1;
         }
         (from < start).then_some(from..start)
@@ -163,8 +205,10 @@ impl Tiles {
         let work: usize = scenes
             .map(|(scene, samples)| {
                 let size = sampled(scene.pixels(), samples);
-                let triangles: usize = scene.draws().iter().map(cost).sum();
-                usize::from(size.width) * usize::from(size.height) + triangles * PER_TRIANGLE
+                let triangles: usize = scene.all_draws().map(cost).sum();
+                let pixels = usize::from(size.width) * usize::from(size.height);
+                let effects = scene.finish().effects.len() * PER_EFFECT;
+                pixels * (1 + effects) + triangles * PER_TRIANGLE
             })
             .sum();
         most.min(work / self.per_thread).max(1)
@@ -196,12 +240,21 @@ impl Tiles {
                 let Job {
                     scene,
                     samples,
+                    from,
+                    standing,
                     outputs,
                 } = job;
                 let view = scene.view().and_then(|view| view.sampled(samples));
                 let size = sampled(scene.pixels(), samples);
                 let mut used = 0;
-                for range in runs(scene.draws(), chunks) {
+                let parts = scene.part_draws();
+                let range = match from {
+                    From::Nothing => 0..parts + scene.draws().len(),
+                    From::Parts(_) => parts..parts + scene.draws().len(),
+                    From::PartsAlone => 0..parts,
+                    From::Drawn(_) => 0..0,
+                };
+                for range in runs(scene, range, chunks) {
                     setups.push((number, used, range));
                     used += 1;
                 }
@@ -222,6 +275,8 @@ impl Tiles {
                     view,
                     size,
                     samples,
+                    from,
+                    standing,
                     tile,
                     chunks: &slot.chunks[..used],
                     lights: lit.then_some(&slot.lights),
@@ -260,21 +315,7 @@ impl Tiles {
             setups: Mutex::new(setups),
             ready: Condvar::new(),
         };
-        if let [worker, others @ ..] = &mut self.workers[..threads] {
-            if others.is_empty() {
-                round.work(worker);
-            } else {
-                // A thread starts with the process's choice of kernels: give it this one's.
-                let limit = Limit::UpTo(bmux_cpu_dispatch::active().best());
-                let round = &round;
-                thread::scope(|scope| {
-                    for other in others {
-                        scope.spawn(move || with_limit(limit, || round.work(other)));
-                    }
-                    round.work(worker);
-                });
-            }
-        }
+        round.run(&mut self.workers[..threads]);
         self.setups = unpoisoned(round.setups.into_inner());
         self.stats.clear();
         self.stats.extend(frames.iter().map(Frame::stats));
@@ -310,6 +351,24 @@ fn unpoisoned<T>(locked: LockResult<T>) -> T {
 }
 
 impl Round<'_> {
+    /// Do it on as many threads as there are `workers`, this one among them.
+    fn run(&self, workers: &mut [Worker]) {
+        if let [worker, others @ ..] = workers {
+            if others.is_empty() {
+                self.work(worker);
+            } else {
+                // A thread starts with the process's choice of kernels: give it this one's.
+                let limit = Limit::UpTo(bmux_cpu_dispatch::active().best());
+                thread::scope(|scope| {
+                    for other in others {
+                        scope.spawn(move || with_limit(limit, || self.work(other)));
+                    }
+                    self.work(worker);
+                });
+            }
+        }
+    }
+
     /// Do a thread's part.
     fn work(&self, worker: &mut Worker) {
         while let Some((frame, chunk, range)) = self.next_setup() {
@@ -425,6 +484,9 @@ struct Frame<'f> {
     /// Its size, in samples, and how many there are to a pixel.
     size: Size,
     samples: [u16; 2],
+    /// What there is of it already.
+    from: From<'f>,
+    standing: &'f Standing,
     /// How high its tiles are.
     tile: usize,
     /// Its draws, prepared in runs.
@@ -654,10 +716,27 @@ impl Worker {
                 width: side(WIDTH).min(frame.size.width - left),
                 height: side(frame.tile).min(frame.size.height - top),
             };
-            written += self.tile(frame, chunks, [column, band.row], area);
+            if let From::Drawn(drawn) = frame.from {
+                self.take(drawn, area);
+            } else {
+                written += self.tile(frame, chunks, [column, band.row], area);
+            }
             self.show(frame, area, &mut band);
         }
         frame.written.fetch_add(written, Ordering::Relaxed);
+    }
+
+    /// Take the pixels of `area` from `drawn`, a frame drawn before.
+    fn take(&mut self, drawn: &FrameBuffer, area: Area) {
+        let stride = usize::from(drawn.pixels().width);
+        let width = usize::from(area.width);
+        for row in 0..usize::from(area.height) {
+            let from = (usize::from(area.top) + row) * stride + usize::from(area.left);
+            let (from, to) = (from..from + width, row * WIDTH..row * WIDTH + width);
+            self.color[to.clone()].copy_from_slice(&drawn.color[from.clone()]);
+            self.depth[to.clone()].copy_from_slice(&drawn.depth[from.clone()]);
+            self.tags[to].copy_from_slice(&drawn.tags[from]);
+        }
     }
 
     /// Draw what `chunks` have in the tile in `column` and `row`, of the view's `area`, into the
@@ -673,9 +752,17 @@ impl Worker {
         let pixels = WIDTH * frame.tile;
         let (color, depth) = (&mut self.color[..pixels], &mut self.depth[..pixels]);
         let tags = &mut self.tags[..pixels];
+        let mut empty = true;
         color.fill(pack(environment.sky));
-        depth.fill(0.0);
-        tags.fill(0);
+        if let From::Parts(parts) = frame.from {
+            empty = false;
+            self.take(parts, area);
+        } else {
+            depth.fill(0.0);
+            tags.fill(0);
+        }
+        let (color, depth) = (&mut self.color[..pixels], &mut self.depth[..pixels]);
+        let tags = &mut self.tags[..pixels];
         let mut target = Target {
             x: area.left,
             y: area.top,
@@ -686,7 +773,6 @@ impl Worker {
             depth,
             tags,
         };
-        let mut empty = true;
         let mut written = 0;
         for chunk in chunks {
             let prims = chunk.bins.tile(column, row);
@@ -699,14 +785,14 @@ impl Worker {
                 &chunk.geometry.prims,
                 &chunk.geometry.looks,
                 prims.iter().map(|&number| number as usize),
-                |number| match frame.scene.draws().get(number as usize) {
+                |number| match frame.scene.numbered_one(number as usize) {
                     Some(Draw::Quad(draw)) => Some(&*draw.texture),
                     _ => None,
                 },
             );
         }
-        if empty {
-            return 0;
+        if empty || matches!(frame.from, From::PartsAlone) {
+            return written;
         }
         if let Some(lights) = frame.lights {
             light_window(lights, &mut self.light, &mut target);
@@ -740,11 +826,15 @@ impl Worker {
         }
         for (row, y) in (0..rows).zip(area.top..) {
             let line = row * WIDTH..row * WIDTH + width;
-            let (color, depth) = (&mut self.color[line.clone()], &self.depth[line]);
-            frame
-                .scene
-                .finish()
-                .apply(frame.size, frame.samples, y, area.left, color, depth);
+            let (color, depth) = (&mut self.color[line.clone()], &self.depth[line.clone()]);
+            let drawn = match frame.from {
+                From::Drawn(drawn) => Some(drawn),
+                _ => None,
+            };
+            let view = (frame.size, frame.view.as_ref(), drawn);
+            let tags = &self.tags[line];
+            let finish = frame.scene.finish();
+            finish.apply(view, frame.samples, y, area.left, color, depth, tags);
         }
         if let Some((bytes, format)) = &mut band.image {
             let side = format.bytes_per_pixel();

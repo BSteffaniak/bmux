@@ -165,7 +165,8 @@ fn instance(random: &mut Seeded, reach: f64) -> Instance {
         .affine();
     let instance = Instance::new(transform);
     if random.one_in(2) {
-        instance.tinted(random.color())
+        let tint = random.color();
+        instance.tinted(tint).tagged(1_000 + u32::from(tint.r))
     } else {
         instance
     }

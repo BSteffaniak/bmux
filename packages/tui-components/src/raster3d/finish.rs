@@ -7,11 +7,13 @@ use std::sync::Arc;
 use bmux_color::Rgb;
 use bmux_tui::geometry::Size;
 
-use super::frame::{pack, unpack};
+use super::frame::{FrameBuffer, pack, unpack};
+use super::shade::{Effect, Row};
 use super::texture::mix;
+use super::view::View;
 
-/// What a backend does to the pixels it shows, in this order: the background, the speed lines,
-/// the grade.
+/// What a backend does to the pixels it shows, in this order: the background, the effects, the
+/// speed lines, the grade.
 ///
 /// A [`FrameBuffer`](super::FrameBuffer) a backend gives back has none of it: it holds the scene.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -19,6 +21,8 @@ use super::texture::mix;
 pub struct Finish {
     /// What shows where nothing was drawn.
     pub background: Background,
+    /// The program's own changes, in order. A camera without a view has none.
+    pub effects: Vec<Effect>,
     /// Lines streaking the edges of the view.
     pub speed_lines: Option<SpeedLines>,
     /// A last change of every colour.
@@ -192,17 +196,25 @@ const fn scatter(value: u64) -> u64 {
 }
 
 impl Finish {
+    /// Whether an effect reads the whole scene, which must then be drawn before any is shown.
+    pub fn reads_scene(&self) -> bool {
+        self.effects.iter().any(Effect::reads_scene)
+    }
+
     /// Finish the samples of row `y` from column `x0` on, of a view of `size` samples, `across`
     /// and `down` to a pixel: `colors` (packed, see [`pack`]) with their depths `depth` (`0`
-    /// where nothing was drawn). The sky's rows and its stars are of whole pixels.
+    /// where nothing was drawn) and tags. The sky's rows and its stars are of whole pixels.
+    /// `scene` is all of it, if some effect reads it.
+    #[allow(clippy::too_many_arguments)] // The view, where in it, and the row's three slices.
     pub(super) fn apply(
         &self,
-        size: Size,
+        (size, view, scene): (Size, Option<&View>, Option<&FrameBuffer>),
         [across, down]: [u16; 2],
         y: u16,
         x0: u16,
         colors: &mut [u32],
         depth: &[f64],
+        tags: &[u32],
     ) {
         if let Background::Gradient(gradient) = &self.background {
             let row = y / down;
@@ -221,6 +233,19 @@ impl Finish {
                         }
                     }
                 }
+            }
+        }
+        if let Some(view) = view {
+            for effect in &self.effects {
+                effect.apply(Row {
+                    view,
+                    y,
+                    x: x0,
+                    colors: &mut *colors,
+                    depths: depth,
+                    tags,
+                    scene,
+                });
             }
         }
         if let Some(lines) = self.speed_lines.filter(|lines| lines.strength > 0.0) {

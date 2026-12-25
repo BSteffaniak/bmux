@@ -157,8 +157,10 @@ mod glyphs;
 mod grid;
 mod mesh;
 mod output;
+mod placements;
 mod raster;
 mod scene;
+mod shade;
 mod surfaces;
 mod target;
 mod texture;
@@ -168,19 +170,24 @@ mod view;
 
 pub use asset::{Asset, AssetKey, MeshRef, TextureRef};
 pub use backend::{BackendInfo, RenderBackend, RenderError, Ticket, Wait};
-pub use builder::{BuildError, Choice, Drawn, Output, Raster3d, Raster3dBuilder, Report};
+pub use builder::{
+    BuildError, Choice, Drawn, Output, Raster3d, Raster3dBuilder, Report, supersamples,
+};
 pub use cpu::CpuBackend;
 pub use effects::{LIGHT_TILE, PointLight, Spot, Sprite, Streak};
 pub use encode::{CellEncoder, DrawnView};
 pub use finish::{Background, ColorGrade, Finish, SkyGradient, SpeedLines, Stars};
-pub use frame::{ColorHold, FrameBuffer, PaintOptions, Palette, quantize, xterm_256};
+pub use frame::{
+    CellPixelsView, ColorHold, FrameBuffer, PaintOptions, Palette, quantize, xterm_256,
+};
 pub use grid::UniformGrid;
 pub use mesh::{CuboidColors, Material, Mesh, Shading, Triangle, Vertex};
 pub use output::{
     CellEncoding, CellFrame, CellOptions, CellTags, Dither, RasterCell, RenderSpec, Rendered,
 };
 pub use raster::{Instance, PreparedMesh, RasterStats, Rasterizer};
-pub use scene::{Draw, MeshDraw, QuadDraw, Recorder, SceneList};
+pub use scene::{Draw, MeshDraw, Part, PartRecorder, QuadDraw, Recorder, SceneList};
+pub use shade::{Effect, Pixel, ShaderTwin};
 pub use surfaces::{SurfaceRaster, SurfaceRasterStats, SurfaceStyle, TextMode};
 pub use target::{
     Backend, BackendProvider, BackendRequest, CpuProvider, Fallback, Provided, Rejected,

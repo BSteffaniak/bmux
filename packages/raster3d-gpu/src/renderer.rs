@@ -6,7 +6,7 @@ use std::time::Duration;
 use bmux_gpu::GpuContext;
 use bmux_gpu::wgpu;
 use bmux_gpu::wgpu::util::DeviceExt as _;
-use bmux_tui_components::raster3d::{RasterStats, RenderError, SceneList};
+use bmux_tui_components::raster3d::{Effect, RasterStats, RenderError, SceneList};
 
 use crate::assets::Assets;
 use crate::pipelines::Pipelines;
@@ -15,6 +15,7 @@ use crate::projection::Projection;
 use crate::resolve::{Resolve, has_finish, scene_needs_pass};
 use crate::targets::{Colors, Layers, SceneTargets, Wanted};
 use crate::timings::{END, START, Timings};
+use crate::twins::{self, Twins};
 use crate::words::{Words, word};
 
 /// What was drawn.
@@ -39,6 +40,7 @@ pub struct GpuRaster3d {
     context: GpuContext,
     pipelines: Pipelines,
     assets: Assets,
+    pub(crate) twins: Twins,
     timings: Option<Timings>,
     prepared: Prepared,
     resolve: Resolve,
@@ -61,6 +63,8 @@ struct Pass {
     settings: Range<u64>,
     lights: Range<u64>,
     tables: Range<u64>,
+    /// What its effects read, if it has some.
+    effects: Option<Range<u64>>,
 }
 
 fn unsupported(why: impl Into<String>) -> RenderError {
@@ -85,6 +89,7 @@ impl GpuRaster3d {
             context: context.clone(),
             assets: Assets::new(device, context.queue(), pipelines.texture_layout.clone()),
             pipelines,
+            twins: Twins::new(device),
             timings: Timings::new(context),
             prepared: Prepared::default(),
             resolve: Resolve::default(),
@@ -96,6 +101,13 @@ impl GpuRaster3d {
     #[must_use]
     pub const fn context(&self) -> &GpuContext {
         &self.context
+    }
+
+    /// Whether everything `scene` needs is compiled and checked. Otherwise its first frame takes
+    /// long: draw that where nobody waits for it.
+    #[must_use]
+    pub fn is_ready_for(&self, scene: &SceneList) -> bool {
+        twins::is_known(self, scene)
     }
 
     /// Keep at most `bytes` of meshes and textures between frames (256 MiB unless told).
@@ -130,6 +142,9 @@ impl GpuRaster3d {
     ) -> Result<Drawn, RenderError> {
         if targets.context() != self.context.id() {
             return Err(unsupported("targets of another GPU context"));
+        }
+        if wanted.shown {
+            twins::admit(self, scene).map_err(unsupported)?;
         }
         let samples = targets.samples();
         self.assets.begin();
@@ -198,10 +213,10 @@ impl GpuRaster3d {
         resolve(
             encoder,
             device,
-            &self.pipelines,
+            (&self.pipelines, &self.twins),
             layers,
             &buffer,
-            &passes,
+            (&passes, &scene.finish().effects),
             queries,
         );
         if let Some(timings) = &mut self.timings {
@@ -249,7 +264,7 @@ impl GpuRaster3d {
         };
         let mut passes = Vec::new();
         let mut last = Colors::Drawn;
-        let separate = wanted.scene || !finishing;
+        let separate = wanted.scene || !finishing || scene.finish().reads_scene();
         if lighting && separate && (wanted.scene || wanted.shown) {
             passes.push(self.pass(
                 scene,
@@ -288,6 +303,9 @@ impl GpuRaster3d {
         finished: bool,
     ) -> Pass {
         let fogged = from == Colors::Scene;
+        let effects = &scene.finish().effects;
+        let effects = (finished && !effects.is_empty())
+            .then(|| self.words.part(&twins::words(scene.view(), effects)));
         self.resolve
             .settle(scene, projection, samples, lights, finished, !fogged);
         Pass {
@@ -301,6 +319,7 @@ impl GpuRaster3d {
                 &[]
             }),
             tables: self.words.part(&self.resolve.tables),
+            effects,
         }
     }
 }
@@ -370,10 +389,10 @@ fn view_words(
 fn resolve(
     encoder: &mut wgpu::CommandEncoder,
     device: &wgpu::Device,
-    pipelines: &Pipelines,
+    (pipelines, twins): (&Pipelines, &Twins),
     layers: &Layers,
     buffer: &wgpu::Buffer,
-    passes: &[Pass],
+    (passes, effects): (&[Pass], &[Effect]),
     queries: Option<&wgpu::QuerySet>,
 ) {
     for (index, pass) in passes.iter().enumerate() {
@@ -393,17 +412,31 @@ fn resolve(
             binding,
             resource: wgpu::BindingResource::TextureView(view),
         };
+        let mut entries = vec![
+            part(0, &pass.settings),
+            part(1, &pass.lights),
+            part(2, &pass.tables),
+            view(3, &from.view),
+            view(4, &layers.depth.view),
+            view(5, &to.view),
+        ];
+        let (pipeline, layout) = match &pass.effects {
+            None => (
+                &pipelines.resolve[usize::from(pass.lit)],
+                &pipelines.resolve_layout,
+            ),
+            Some(words) => {
+                entries.extend([part(6, words), view(7, &layers.tags.view)]);
+                let Some(pipeline) = twins.pipeline(effects, pass.lit) else {
+                    continue;
+                };
+                (pipeline, twins.layout())
+            }
+        };
         let bound = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("raster3d resolve"),
-            layout: &pipelines.resolve_layout,
-            entries: &[
-                part(0, &pass.settings),
-                part(1, &pass.lights),
-                part(2, &pass.tables),
-                view(3, &from.view),
-                view(4, &layers.depth.view),
-                view(5, &to.view),
-            ],
+            layout,
+            entries: &entries,
         });
         let last = index + 1 == passes.len();
         let mut compute = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
@@ -416,7 +449,7 @@ fn resolve(
                 }
             }),
         });
-        compute.set_pipeline(&pipelines.resolve[usize::from(pass.lit)]);
+        compute.set_pipeline(pipeline);
         compute.set_bind_group(0, &bound, &[]);
         compute.dispatch_workgroups(
             to.texture.width().div_ceil(16),

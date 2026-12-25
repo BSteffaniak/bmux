@@ -121,6 +121,8 @@ impl Affine {
 
     /// `matrix · point + translation`.
     #[must_use]
+    #[allow(clippy::inline_always)] // Compiled for the kernels that call it: see `dispatch!`.
+    #[inline(always)]
     pub const fn apply(&self, point: Vec3) -> Vec3 {
         let linear = self.apply_vector(point);
         Vec3::new(
@@ -132,6 +134,8 @@ impl Affine {
 
     /// `matrix · vector`.
     #[must_use]
+    #[allow(clippy::inline_always)] // Compiled for the kernels that call it: see `dispatch!`.
+    #[inline(always)]
     pub const fn apply_vector(&self, vector: Vec3) -> Vec3 {
         let m = &self.matrix;
         Vec3::new(row(m[0], vector), row(m[1], vector), row(m[2], vector))
@@ -211,6 +215,8 @@ impl Default for Affine {
 }
 
 /// One row of a matrix times a vector.
+#[allow(clippy::inline_always)] // Compiled for the kernels that call it: see `dispatch!`.
+#[inline(always)]
 const fn row(row: [f64; 3], vector: Vec3) -> f64 {
     row[0].mul_add(vector.x, row[1].mul_add(vector.y, row[2] * vector.z))
 }
@@ -227,6 +233,8 @@ fn multiply(a: &[[f64; 3]; 3], b: &[[f64; 3]; 3]) -> [[f64; 3]; 3] {
 }
 
 /// The normal matrix applied to `normal`, normalized.
+#[allow(clippy::inline_always)] // Compiled for the kernels that call it: see `dispatch!`.
+#[inline(always)]
 pub(super) fn transform_normal(matrix: &[[f64; 3]; 3], normal: Vec3) -> Option<Vec3> {
     Vec3::new(
         row(matrix[0], normal),

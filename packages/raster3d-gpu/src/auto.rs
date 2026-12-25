@@ -8,14 +8,14 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError, channel};
 use std::time::{Duration, Instant};
 
 use bmux_cpu_dispatch::Limit;
-use bmux_gpu::{ContextOptions, RetryPolicy, SharedGpu, Unavailable};
+use bmux_gpu::{ContextOptions, GpuContext, RetryPolicy, SharedGpu, Unavailable};
 use bmux_render_policy::{AdapterKind, AdapterRequest, Backend, Consumer, Settings, gpu_request};
 use bmux_tui_components::raster3d::{
     BackendInfo, CellEncoding, CellOptions, CpuBackend, Dither, RenderBackend, RenderError,
     RenderSpec, Rendered, SceneList, Ticket, Wait,
 };
 
-use crate::backend::GpuBackend;
+use crate::backend::{GpuBackend, undrawable};
 use crate::cells::{dither, palette};
 use crate::check::{check, check_scene};
 
@@ -88,6 +88,18 @@ enum News {
         kind: Kind,
         outcome: Result<[Duration; 2], RenderError>,
     },
+    /// The backend back from a first frame of a scene, unless it failed.
+    Learned(Result<Box<GpuBackend>, String>),
+}
+
+/// What a worker is to do with the GPU's backend.
+#[derive(Debug)]
+struct Task {
+    kind: Kind,
+    scene: Arc<SceneList>,
+    spec: RenderSpec,
+    /// Whether to time both, or only to draw what the GPU will draw from then on.
+    compare: bool,
 }
 
 /// Where the GPU's backend is.
@@ -184,8 +196,8 @@ pub struct AutoBackend {
     failed_at: Option<Instant>,
     /// How many GPU backends there have been: their tickets are not each other's.
     made: u64,
-    /// A comparison to make once the GPU has delivered what it owes.
-    wanted: Option<(Kind, Arc<SceneList>, RenderSpec)>,
+    /// What to do once the GPU has delivered what it owes.
+    wanted: Option<Task>,
     adapter: Option<String>,
     why: String,
     /// The kinds of frames decided, the latest last.
@@ -331,6 +343,8 @@ impl AutoBackend {
                     self.failed(&why.unwrap_or_default());
                 }
             },
+            News::Learned(Ok(gpu)) => self.gpu = Gpu::Here(gpu),
+            News::Learned(Err(why)) => self.failed(&why),
         }
     }
 
@@ -376,21 +390,33 @@ impl AutoBackend {
             Gpu::After(then) if Instant::now() >= *then => self.prepare(),
             Gpu::After(_) | Gpu::Never | Gpu::Here(_) => {}
         }
-        self.compare();
+        self.start();
     }
 
-    /// Start the comparison that is wanted, if any. It takes the GPU's backend away, so not
+    /// Start what is wanted, if anything. It takes the GPU's backend away, so not
     /// while that owes frames: until those are collected or given up, it gets no more.
-    fn compare(&mut self) {
+    fn start(&mut self) {
         if !matches!(&self.gpu, Gpu::Here(gpu) if gpu.waiting() == 0) {
             return;
         }
-        let Some((kind, scene, spec)) = self.wanted.take() else {
+        let Some(task) = self.wanted.take() else {
             return;
         };
+        let Task {
+            kind, scene, spec, ..
+        } = task;
         let Gpu::Here(mut gpu) = std::mem::replace(&mut self.gpu, Gpu::Never) else {
             return;
         };
+        if !task.compare {
+            self.work(move || {
+                News::Learned(match gpu.render(&scene, &spec) {
+                    Ok(_) | Err(RenderError::Unsupported(_)) => Ok(gpu),
+                    Err(error) => Err(error.to_string()),
+                })
+            });
+            return;
+        }
         let mut cpu = cpu(self.threads, self.simd);
         self.work(move || {
             let outcome = tried(&mut gpu, &mut cpu, &scene, &spec);
@@ -403,14 +429,28 @@ impl AutoBackend {
         });
     }
 
-    /// Whether the GPU draws `scene`; starts a comparison if that is not known.
+    /// Have a worker do what `scene` needs, the CPU drawing meanwhile.
+    fn want(&mut self, kind: Kind, scene: &Arc<SceneList>, spec: &RenderSpec, compare: bool) {
+        self.wanted.get_or_insert_with(|| Task {
+            kind,
+            scene: Arc::clone(scene),
+            spec: *spec,
+            compare,
+        });
+        self.start();
+    }
+
+    /// Whether the GPU draws `scene` now. What takes long, as compiling its effects or a
+    /// comparison, is started where nobody waits for it.
     fn on_gpu(&mut self, scene: &Arc<SceneList>, spec: &RenderSpec) -> bool {
         let Gpu::Here(gpu) = &self.gpu else {
             return false;
         };
         let kind = Kind::of(scene, spec);
+        let ready = gpu.is_ready_for(scene);
         let known = match gpu.supports(spec) {
             Err(error) => Some((false, error.to_string())),
+            Ok(()) if let Some(why) = undrawable(scene) => Some((false, why.to_owned())),
             Ok(()) if self.forced => Some((true, "backend = \"gpu\"".to_owned())),
             Ok(()) => None,
         };
@@ -424,15 +464,19 @@ impl AutoBackend {
                 };
                 self.decide(kind, choice);
             }
-            return gpu;
+            if gpu && !ready {
+                self.want(kind, scene, spec, false);
+            }
+            return gpu && ready;
         }
         if let Some((_, choice)) = self.decided.iter().find(|(decided, _)| decided.like(kind)) {
-            return choice.gpu && self.wanted.is_none();
+            let gpu = choice.gpu;
+            if gpu && !ready {
+                self.want(kind, scene, spec, false);
+            }
+            return gpu && ready && self.wanted.is_none();
         }
-        if self.wanted.is_none() {
-            self.wanted = Some((kind, Arc::clone(scene), *spec));
-        }
-        self.compare();
+        self.want(kind, scene, spec, true);
         false
     }
 }
@@ -482,17 +526,7 @@ fn prepared(
         })
     };
     let named = |why: String| format!("{}: {why}", context.info());
-    let mut checked = None;
-    shared
-        .self_check(name, &context, |context| {
-            let gpu = checked.insert(make()?);
-            check(context, gpu)
-        })
-        .map_err(|unavailable| match unavailable {
-            Unavailable::CheckFailed(why) => Unavailable::CheckFailed(named(why)),
-            other => other,
-        })?;
-    let mut gpu = match checked {
+    let mut gpu = match self_checked(shared, &context, make)? {
         Some(gpu) => gpu,
         // It was checked before.
         None => make().map_err(|why| Unavailable::GivenUp(named(why)))?,
@@ -501,6 +535,28 @@ fn prepared(
         return Err(Unavailable::GivenUp(named(why)));
     }
     Ok(Box::new(gpu))
+}
+
+/// Check once per adapter that `context` draws scenes as the CPU does, with the backend `make`
+/// makes, which comes back if it was needed.
+pub fn self_checked(
+    shared: &SharedGpu,
+    context: &GpuContext,
+    make: impl Fn() -> Result<GpuBackend, String>,
+) -> Result<Option<GpuBackend>, Unavailable> {
+    let mut checked = None;
+    shared
+        .self_check(Consumer::Raster3d.name(), context, |context| {
+            let gpu = checked.insert(make()?);
+            check(context, gpu)
+        })
+        .map_err(|unavailable| match unavailable {
+            Unavailable::CheckFailed(why) => {
+                Unavailable::CheckFailed(format!("{}: {why}", context.info()))
+            }
+            other => other,
+        })?;
+    Ok(checked)
 }
 
 /// How long the CPU and the GPU take for `scene`: the median of a few frames of each, turn

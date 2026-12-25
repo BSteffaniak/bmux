@@ -167,7 +167,7 @@ fn layouts(
     })
 }
 
-fn module(device: &wgpu::Device, label: &str, source: Cow<'static, str>) -> wgpu::ShaderModule {
+pub fn module(device: &wgpu::Device, label: &str, source: Cow<'static, str>) -> wgpu::ShaderModule {
     device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some(label),
         source: wgpu::ShaderSource::Wgsl(source),
@@ -263,7 +263,10 @@ fn meshes(
         VertexFormat::Uint32,
     );
     let vertex = attributes(0, &[x3, x3, color]);
-    let instance = attributes(3, &[x4, x4, x4, x3, x3, x3, color, scalar, scalar, whole]);
+    let instance = attributes(
+        3,
+        &[x4, x4, x4, x3, x3, x3, color, scalar, scalar, whole, whole],
+    );
     let mesh_buffers = [
         layout(VERTEX_WORDS, VertexStepMode::Vertex, &vertex),
         layout(INSTANCE_WORDS, VertexStepMode::Instance, &instance),

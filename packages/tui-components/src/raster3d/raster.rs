@@ -5,6 +5,8 @@
 // only inlining into the dispatched kernels does (see `bmux_cpu_dispatch`'s documentation).
 #![allow(clippy::inline_always)]
 
+use std::sync::Arc;
+
 use bmux_color::Rgb;
 use bmux_tui::geometry::Size;
 
@@ -19,27 +21,33 @@ use super::view::{Containment, Environment, Plane, View};
 use crate::world::Vec3;
 
 mod prepared;
+pub(super) use prepared::Placed;
 pub use prepared::PreparedMesh;
+use prepared::prepare_placed;
 
 /// The most vertices a triangle clipped by six planes can have.
 const MAX_CLIPPED: usize = 9;
 
-/// A mesh placed in the world: a transform and an optional tint multiplied into every colour.
+/// A mesh placed in the world: a transform, an optional tint multiplied into every colour, and
+/// the tag its pixels carry.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Instance {
     /// Where and how the mesh stands.
     pub transform: Affine,
     /// A colour every vertex and face colour is multiplied by (white changes nothing).
     pub tint: Option<Rgb>,
+    /// The tag written into its pixels ([`FrameBuffer::tag`]), `0` as the sky's unless given.
+    pub tag: u32,
 }
 
 impl Instance {
-    /// The mesh through `transform`, untinted.
+    /// The mesh through `transform`, untinted, tagged `0`.
     #[must_use]
     pub const fn new(transform: Affine) -> Self {
         Self {
             transform,
             tint: None,
+            tag: 0,
         }
     }
 
@@ -50,6 +58,14 @@ impl Instance {
     #[must_use]
     pub const fn tinted(mut self, tint: Rgb) -> Self {
         self.tint = Some(tint);
+        self
+    }
+
+    /// Return this instance writing `tag` into its pixels, to tell them from others' later (a
+    /// ground that mirrors, a thing the pointer can pick).
+    #[must_use]
+    pub const fn tagged(mut self, tag: u32) -> Self {
+        self.tag = tag;
         self
     }
 }
@@ -136,6 +152,7 @@ struct Setup {
     material: Material,
     /// The share of pixels kept (screen-door transparency), `1` for all.
     coverage: f64,
+    tag: u32,
 }
 
 impl Setup {
@@ -145,6 +162,7 @@ impl Setup {
         light: &Light,
         material: Material,
         tint: Option<Rgb>,
+        tag: u32,
         coverage: f64,
     ) -> Self {
         Self {
@@ -162,7 +180,23 @@ impl Setup {
             } else {
                 coverage.clamp(0.0, 1.0)
             },
+            tag,
         }
+    }
+
+    /// `base` tinted, and lit along `normal`.
+    #[inline(always)]
+    fn shade(&self, base: Rgb, normal: Vec3) -> [f64; 3] {
+        let mut base = map([base.r, base.g, base.b], f64::from);
+        if let Some(tint) = self.tint {
+            for (channel, tint) in base.iter_mut().zip(tint) {
+                *channel *= tint;
+            }
+        }
+        if self.material.shading == Shading::Unlit {
+            return base;
+        }
+        self.light.shade(base, normal, self.emissive)
     }
 }
 
@@ -362,7 +396,7 @@ impl Rasterizer {
     }
 
     /// Draw `texture` on `quad` into `frame` with a depth test, writing `tag` into every pixel
-    /// it shows ([`FrameBuffer::tag`]; use a tag other than `0`, which meshes and the sky
+    /// it shows ([`FrameBuffer::tag`]; use a tag other than `0`, which untagged meshes and the sky
     /// write, to tell the quad's pixels apart, and, in a frame a
     /// [`SurfaceRaster`](super::SurfaceRaster) also draws into, one outside the range it tags
     /// surfaces with, below [`SurfaceRaster::FIRST_TAG`](super::SurfaceRaster::FIRST_TAG) by
@@ -541,46 +575,77 @@ fn prepare_mesh(
     }
     geometry.stats.instances_drawn += 1;
     let material = mesh.material();
-    let setup = Setup::new(view, light, material, instance.tint, coverage);
+    let setup = Setup::new(view, light, material, instance.tint, instance.tag, coverage);
     if setup.coverage <= 0.0 {
         return;
     }
     let normals = (material.shading == Shading::Gouraud).then(|| affine.normal_matrix());
     geometry.transformed.clear();
-    geometry
-        .transformed
-        .extend(mesh.vertices().iter().map(|vertex| {
-            let world = affine.apply(vertex.position);
-            Transformed {
-                world,
-                camera: view.to_camera(world),
-                normal: normals
-                    .as_ref()
-                    .zip(vertex.normal)
-                    .and_then(|(matrix, normal)| transform_normal(matrix, normal)),
-            }
-        }));
-    let mirrored = affine.determinant() < 0.0;
+    // A loop: a closure handed to an iterator is not compiled for this function's vector
+    // instructions unless it happens to be inlined.
+    geometry.transformed.reserve(mesh.vertices().len());
+    for vertex in mesh.vertices() {
+        let world = affine.apply(vertex.position);
+        let normal = match (&normals, vertex.normal) {
+            (Some(matrix), Some(normal)) => transform_normal(matrix, normal),
+            _ => None,
+        };
+        geometry.transformed.push(Transformed {
+            world,
+            camera: view.to_camera(world),
+            normal,
+        });
+    }
+    let faces = MovingFaces {
+        view,
+        containment,
+        mirrored: affine.determinant() < 0.0,
+        cull_back_faces: material.cull_back_faces,
+    };
     for triangle in mesh.triangles() {
         geometry.stats.triangles_submitted += 1;
-        // The world-space face normal; a mirroring transform reverses the winding.
-        let face = |corners: &[Transformed; 3], seen: Vec3| {
-            facing(
-                face_cross(map(*corners, |corner| corner.world), mirrored),
-                seen,
-                material.cull_back_faces,
-            )
-        };
-        let crosses = |_: [usize; 3], camera| crossing(view, containment, camera);
-        if !prepare_triangle(geometry, view, &setup, mesh, triangle, face, crosses) {
+        if !prepare_triangle(geometry, view, &setup, mesh, triangle, &faces) {
             geometry.stats.triangles_culled += 1;
         }
     }
 }
 
+/// What is known of a triangle's face before it is lit and projected.
+///
+/// A trait and not two closures: a closure is not compiled for a kernel's vector instructions
+/// unless it happens to be inlined, and its methods are `#[inline(always)]`.
+trait Faces {
+    /// What [`facing`] says of the triangle `corners` whose first the eye sees along `seen`.
+    fn face(&self, corners: &[Transformed; 3], seen: Vec3) -> Option<(Vec3, bool)>;
+
+    /// What [`crossing`] says of the triangle of the vertices `indices`, in camera space.
+    fn crosses(&self, indices: [usize; 3], camera: [[f64; 3]; 3]) -> Option<bool>;
+}
+
+/// Faces of a mesh whose vertices were just transformed.
+struct MovingFaces<'f> {
+    view: &'f View,
+    containment: Containment,
+    mirrored: bool,
+    cull_back_faces: bool,
+}
+
+impl Faces for MovingFaces<'_> {
+    #[inline(always)]
+    fn face(&self, [a, b, c]: &[Transformed; 3], seen: Vec3) -> Option<(Vec3, bool)> {
+        // The world-space face normal; a mirroring transform reverses the winding.
+        let cross = face_cross([a.world, b.world, c.world], self.mirrored);
+        facing(cross, seen, self.cull_back_faces)
+    }
+
+    #[inline(always)]
+    fn crosses(&self, _: [usize; 3], camera: [[f64; 3]; 3]) -> Option<bool> {
+        crossing(self.view, self.containment, camera)
+    }
+}
+
 /// Cull, light, clip and project one triangle of the instance being drawn; false when it was
-/// culled. `face` is what [`facing`] says of it from where the eye sees its first corner, and
-/// `crosses` what [`crossing`] says.
+/// culled.
 #[inline(always)]
 fn prepare_triangle(
     geometry: &mut Geometry,
@@ -588,8 +653,7 @@ fn prepare_triangle(
     setup: &Setup,
     mesh: &Mesh,
     triangle: &Triangle,
-    face: impl FnOnce(&[Transformed; 3], Vec3) -> Option<(Vec3, bool)>,
-    crosses: impl FnOnce([usize; 3], [[f64; 3]; 3]) -> Option<bool>,
+    faces: &impl Faces,
 ) -> bool {
     let indices = map(triangle.indices, |index| {
         usize::try_from(index).unwrap_or(usize::MAX)
@@ -608,39 +672,34 @@ fn prepare_triangle(
     }) {
         return false;
     }
-    let Some((normal, back)) = face(&corners, first.world - setup.eye) else {
+    let Some((normal, back)) = faces.face(&corners, first.world - setup.eye) else {
         return false;
     };
     let camera = map(corners, |corner| corner.camera);
-    let Some(crossing) = crosses(indices, camera) else {
+    let Some(crossing) = faces.crosses(indices, camera) else {
         return false;
-    };
-    let shade = |base: Rgb, corner: Option<usize>| {
-        let mut base = map([base.r, base.g, base.b], f64::from);
-        if let Some(tint) = setup.tint {
-            for (channel, tint) in base.iter_mut().zip(tint) {
-                *channel *= tint;
-            }
-        }
-        if setup.material.shading == Shading::Unlit {
-            return base;
-        }
-        let normal = corner
-            .and_then(|corner| corners[corner].normal)
-            .map_or(normal, |vertex| if back { -vertex } else { vertex });
-        setup.light.shade(base, normal, setup.emissive)
     };
     let gouraud = setup.material.shading == Shading::Gouraud;
     let colors = match triangle.color {
         // One colour under one light.
-        Some(face) if !gouraud => [shade(face, None); 3],
-        face => array(|corner| {
-            let vertex = mesh.vertices().get(indices[corner]);
-            let base = face
-                .or_else(|| vertex.map(|vertex| vertex.color))
-                .unwrap_or(Rgb::BLACK);
-            shade(base, gouraud.then_some(corner))
-        }),
+        Some(face) if !gouraud => [setup.shade(face, normal); 3],
+        face => {
+            let mut colors = [[0.0; 3]; 3];
+            for ((color, index), corner) in colors.iter_mut().zip(indices).zip(&corners) {
+                let base = match (face, mesh.vertices().get(index)) {
+                    (Some(face), _) => face,
+                    (None, Some(vertex)) => vertex.color,
+                    (None, None) => Rgb::BLACK,
+                };
+                let normal = match corner.normal {
+                    Some(vertex) if gouraud && back => -vertex,
+                    Some(vertex) if gouraud => vertex,
+                    _ => normal,
+                };
+                *color = setup.shade(base, normal);
+            }
+            colors
+        }
     };
     // Identical corner colours (flat shading of one colour) skip per-pixel interpolation.
     let bits = map(colors, |color: [f64; 3]| map(color, f64::to_bits));
@@ -659,7 +718,7 @@ fn prepare_triangle(
     }
     let screen = project_polygon(view, &polygon[..count]);
     let size = [view.pixels().width, view.pixels().height];
-    let coverage = setup.coverage;
+    let (coverage, tag) = (setup.coverage, setup.tag);
     for index in 1..count - 1 {
         geometry.stats.triangles_rasterized += 1;
         let vertices = [screen[0], screen[index], screen[index + 1]];
@@ -668,13 +727,14 @@ fn prepare_triangle(
             continue;
         };
         match flat {
-            Some(color) if coverage >= 1.0 => geometry.prims.push(prim.colored(color)),
-            Some(color) => geometry.push(prim.colored(color), Look::Dithered { coverage }),
+            Some(color) if coverage >= 1.0 && tag == 0 => geometry.prims.push(prim.colored(color)),
+            Some(color) => geometry.push(prim.colored(color), Look::Dithered { coverage, tag }),
             None => geometry.push(
                 prim,
                 Look::Blended {
                     colors: map(vertices, |vertex| vertex.color),
                     coverage,
+                    tag,
                 },
             ),
         }
@@ -821,12 +881,23 @@ bmux_cpu_dispatch::dispatch! {
         environment: &Environment,
         draws: &[Draw],
         first: usize,
+        standing: &[(usize, Arc<Placed>)],
     ) {
+        // Those of these draws whose meshes stand still, in the same order.
+        let mut standing = &standing[standing.partition_point(|(number, _)| *number < first)..];
         let light = Light::new(environment);
         for (index, draw) in (first..).zip(draws) {
             match draw {
                 Draw::Mesh(draw) => {
                     let (mesh, instance) = (&draw.mesh, &draw.instance);
+                    if let [(number, placed), rest @ ..] = standing
+                        && *number == index
+                    {
+                        let look = (instance.tint, instance.tag);
+                        prepare_placed(geometry, view, &light, mesh, placed, look);
+                        standing = rest;
+                        continue;
+                    }
                     prepare_mesh(geometry, view, &light, mesh, instance, draw.coverage);
                 }
                 Draw::Quad(draw) => {
