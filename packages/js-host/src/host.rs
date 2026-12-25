@@ -1,7 +1,7 @@
 //! Running scripts: the runtime, its event loop, module loading and how a run ends.
 
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -115,6 +115,8 @@ pub struct State {
     pub system: Rc<dyn System>,
     pub console: RefCell<Console>,
     timers: RefCell<Timers>,
+    /// What `process.nextTick` queued.
+    ticks: RefCell<VecDeque<Callback>>,
     /// `process.exit` was called.
     exit: Cell<Option<u8>>,
     /// An exception that ended a microtask.
@@ -291,6 +293,7 @@ impl Host {
             system,
             console: RefCell::default(),
             timers: RefCell::default(),
+            ticks: RefCell::default(),
             exit: Cell::new(None),
             fatal: RefCell::default(),
             show: RefCell::default(),
@@ -302,6 +305,9 @@ impl Host {
         install_prelude(&mut rt, &state);
         console::install(&mut rt, &state);
         let process = process::install(&mut rt, &state, options);
+        if let Value::Object(process) = process.value() {
+            define_next_tick(&mut rt, &state, process);
+        }
         install_timers(&mut rt, &state);
         let loader = Rc::clone(&state);
         rt.set_module_loader(Box::new(move |specifier, referrer| {
@@ -472,6 +478,8 @@ impl Host {
             result => result,
         })?;
         self.main = Some(self.rt.root_table().root(promise));
+        // A module runs in a microtask itself: those it queued come before `nextTick`'s.
+        self.guarded(|rt, _| rt.run_jobs())?;
         self.checkpoint()
     }
 
@@ -540,9 +548,22 @@ impl Host {
         Stop::Error(format!("{label} {text}"))
     }
 
-    /// Runs microtasks until none is left, then looks for errors nothing handled.
+    /// Runs what `process.nextTick` queued and microtasks until none is left, then looks for
+    /// errors nothing handled.
     fn checkpoint(&mut self) -> Result<(), Stop> {
-        self.guarded(|rt, _| rt.run_jobs())?;
+        loop {
+            loop {
+                let tick = self.state.ticks.borrow_mut().pop_front();
+                let Some(tick) = tick else {
+                    break;
+                };
+                self.invoke(&tick)?;
+            }
+            self.guarded(|rt, _| rt.run_jobs())?;
+            if self.state.ticks.borrow().is_empty() {
+                break;
+            }
+        }
         if let Some(error) = self.rt.take_job_errors().into_iter().next() {
             return Err(self.uncaught(error, "Uncaught"));
         }
@@ -573,11 +594,14 @@ impl Host {
     }
 
     fn call(&mut self, callback: &Callback) -> Result<(), Stop> {
-        let args: Vec<Value> = callback.args.iter().map(Rooted::value).collect();
-        self.guarded(|rt, _| {
-            rt.call_function(&callback.function.value(), &Value::Undefined, &args)
-        })?;
+        self.invoke(callback)?;
         self.checkpoint()
+    }
+
+    fn invoke(&mut self, callback: &Callback) -> Result<(), Stop> {
+        let args: Vec<Value> = callback.args.iter().map(Rooted::value).collect();
+        self.guarded(|rt, _| rt.call_function(&callback.function.value(), &Value::Undefined, &args))
+            .map(|_| ())
     }
 
     /// Runs timers and immediates until none is left.
@@ -729,6 +753,18 @@ fn install_prelude(rt: &mut Runtime, state: &Rc<State>) {
         let natives = rt.new_object();
         let held = roots.root(Value::Object(natives));
         crate::data::install(rt, natives);
+        define_next_tick(rt, state, natives);
+        define_now(rt, state, natives);
+        let timers = Rc::clone(state);
+        rt.define_function(natives, "setBackgroundTimer", 2, move |rt, _, args| {
+            let callback = callback(rt, args, 2)?;
+            let ms = rt.to_number(&args.get(1).cloned().unwrap_or_default())?;
+            let id = timers
+                .timers
+                .borrow_mut()
+                .set_background(callback, delay(ms));
+            Ok(Value::from(id))
+        });
         let global = Value::Object(rt.global_object());
         let show =
             rt.call_function(&prelude.value(), &Value::Undefined, &[held.value(), global])?;
@@ -742,6 +778,24 @@ fn install_prelude(rt: &mut Runtime, state: &Rc<State>) {
         matches!(ready, Ok(()) | Err(JsError::Terminated(_))),
         "{ready:?}"
     );
+}
+
+/// Defines `performance.now` on `object`.
+fn define_now(rt: &mut Runtime, state: &Rc<State>, object: Gc) {
+    let clock = Rc::clone(state);
+    rt.define_function(object, "now", 0, move |_, _, _| {
+        Ok(Value::Number(clock.system.elapsed().as_secs_f64() * 1000.0))
+    });
+}
+
+/// Defines `nextTick` on `object`: the function runs before any microtask that is queued.
+fn define_next_tick(rt: &mut Runtime, state: &Rc<State>, object: Gc) {
+    let state = Rc::clone(state);
+    rt.define_function(object, "nextTick", 1, move |rt, _, args| {
+        let callback = callback(rt, args, 1)?;
+        state.ticks.borrow_mut().push_back(callback);
+        Ok(Value::Undefined)
+    });
 }
 
 /// The function argument of a scheduling global.
@@ -817,10 +871,7 @@ fn install_timers(rt: &mut Runtime, state: &Rc<State>) {
         Ok(Value::Undefined)
     });
     let performance = rt.new_object();
-    let clock = Rc::clone(state);
-    rt.define_function(performance, "now", 0, move |_, _, _| {
-        Ok(Value::Number(clock.system.elapsed().as_secs_f64() * 1000.0))
-    });
+    define_now(rt, state, performance);
     let running = state.system.elapsed().as_secs_f64() * 1000.0;
     let origin = state.system.wall_ms() - running;
     let key = rt.key("timeOrigin");

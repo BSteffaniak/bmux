@@ -1,6 +1,6 @@
 //! Timers and immediates.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use bmux_js::host::Rooted;
@@ -30,6 +30,8 @@ pub struct Timers {
     queue: BTreeMap<(Duration, u64), Timer>,
     /// Each pending timer's place in `queue`.
     places: BTreeMap<u32, (Duration, u64)>,
+    /// Pending timers the event loop does not wait for.
+    background: BTreeSet<u32>,
     /// By id, which is the order they were set in.
     immediates: BTreeMap<u32, Callback>,
     next_id: u32,
@@ -84,6 +86,13 @@ impl Timers {
         id
     }
 
+    /// Sets a timer that does not keep the program running; returns its id.
+    pub fn set_background(&mut self, callback: Callback, delay: Duration) -> u32 {
+        let id = self.set(callback, delay, false);
+        self.background.insert(id);
+        id
+    }
+
     /// Calls `callback` after this round's timers.
     pub fn set_immediate(&mut self, callback: Callback) -> u32 {
         let id = self.id();
@@ -95,6 +104,7 @@ impl Timers {
     pub fn clear(&mut self, id: u32) {
         if let Some(place) = self.places.remove(&id) {
             self.queue.remove(&place);
+            self.background.remove(&id);
         }
         if self.repeating == Some(id) {
             self.repeating = None;
@@ -117,6 +127,7 @@ impl Timers {
             .find(|(_, order)| *order <= mark)?;
         let timer = self.queue.remove(&place)?;
         self.places.remove(&timer.id);
+        self.background.remove(&timer.id);
         let callback = timer.callback.clone();
         let repeat = timer.interval.map(|delay| {
             self.repeating = Some(timer.id);
@@ -148,8 +159,11 @@ impl Timers {
         (*first.key() <= last).then(|| first.remove())
     }
 
-    /// When the next timer is due.
+    /// When the next timer is due; `None` when no timer is left that is waited for.
     pub fn next_due(&self) -> Option<Duration> {
+        if self.places.len() == self.background.len() {
+            return None;
+        }
         self.queue.keys().next().map(|(due, _)| *due)
     }
 }

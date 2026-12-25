@@ -396,5 +396,201 @@
     return copy;
   });
 
+  // ---------- base64 ----------
+  // Forgiving, as the HTML standard has it: white space and missing padding are fine.
+  const fromBase64 = Uint8Array.fromBase64;
+  const toBase64 = uncurry(Uint8Array.prototype.toBase64);
+  const fromCharCode = String.fromCharCode;
+  const charCodeAt = uncurry(String.prototype.charCodeAt);
+  define("atob", function atob(data) {
+    if (arguments.length < 1) throw missing("atob", 1, 0);
+    let bytes;
+    try { bytes = fromBase64(`${data}`); } catch { throw new DOMException("The string to be decoded is not correctly encoded.", "InvalidCharacterError"); }
+    let text = "";
+    for (let i = 0; i < bytes.length; i++) text += fromCharCode(bytes[i]);
+    return text;
+  });
+  define("btoa", function btoa(data) {
+    if (arguments.length < 1) throw missing("btoa", 1, 0);
+    const text = `${data}`;
+    const bytes = new Uint8Array(text.length);
+    for (let i = 0; i < text.length; i++) {
+      const unit = charCodeAt(text, i);
+      if (unit > 255) throw new DOMException("Invalid character", "InvalidCharacterError");
+      bytes[i] = unit;
+    }
+    return toBase64(bytes);
+  });
+
+  // ---------- Events and AbortSignal ----------
+  const now = natives.now;
+  let begin; // Marks an event as dispatched to a target, or as done.
+  let stopped;
+  class Event {
+    #type; #target = null; #now = null; #cancelable; #bubbles; #canceled = false; #stop = false; #time = now();
+    static {
+      begin = (event, target, current) => { if (target !== null) event.#target = target; event.#now = current; };
+      stopped = (event) => event.#stop;
+    }
+    constructor(type, options = undefined) {
+      if (arguments.length < 1) throw missing("Event", 1, 0);
+      this.#type = `${type}`;
+      this.#cancelable = !!options?.cancelable;
+      this.#bubbles = !!options?.bubbles;
+    }
+    get type() { return this.#type; }
+    get target() { return this.#target; }
+    get currentTarget() { return this.#now; }
+    get srcElement() { return this.#target; }
+    get bubbles() { return this.#bubbles; }
+    get cancelable() { return this.#cancelable; }
+    get composed() { return false; }
+    get defaultPrevented() { return this.#canceled; }
+    get returnValue() { return !this.#canceled; }
+    get eventPhase() { return this.#now === null ? 0 : 2; }
+    get timeStamp() { return this.#time; }
+    get isTrusted() { return false; }
+    composedPath() { return this.#now === null ? [] : [this.#now]; }
+    preventDefault() { if (this.#cancelable) this.#canceled = true; }
+    stopPropagation() {}
+    stopImmediatePropagation() { this.#stop = true; }
+    [show]() { return ["Event", { type: this.#type, defaultPrevented: this.#canceled, cancelable: this.#cancelable, timeStamp: this.#time }]; }
+  }
+  tag(Event, "Event");
+  enumerable(Event, ["type", "target", "currentTarget", "bubbles", "cancelable", "defaultPrevented", "timeStamp", "preventDefault", "stopImmediatePropagation"]);
+  define("Event", Event);
+
+  const nextTick = natives.nextTick;
+  const apply = Reflect.apply;
+  let handler; // Sets or reads the listener behind an `on...` property.
+  class EventTarget {
+    // By type, in the order they were added.
+    #listeners = [];
+    static {
+      handler = (target, type, ...value) => {
+        const at = target.#listeners.findIndex((l) => l.type === type && l.property);
+        if (value.length === 0) return at < 0 ? null : target.#listeners[at].callback;
+        const callback = typeof value[0] === "function" ? value[0] : null;
+        if (at >= 0) {
+          if (callback === null) { target.#listeners[at].removed = true; target.#listeners.splice(at, 1); } else target.#listeners[at].callback = callback;
+        } else if (callback !== null) target.#listeners.push({ type, callback, property: true, once: false, capture: false, removed: false });
+      };
+    }
+    addEventListener(type, callback, options = undefined) {
+      if (arguments.length < 2) throw missing("addEventListener", 2, arguments.length);
+      if (callback === null || callback === undefined) return;
+      if (typeof callback !== "function" && typeof callback !== "object") throw new TypeError("The listener must be a function or an object");
+      const settings = options !== null && typeof options === "object" ? options : { capture: options };
+      const { once, signal } = settings;
+      const capture = !!settings.capture;
+      type = `${type}`;
+      if (signal !== undefined && !(signal instanceof AbortSignal)) throw new TypeError("options.signal must be an AbortSignal");
+      if (signal?.aborted) return;
+      if (this.#listeners.some((l) => l.type === type && l.callback === callback && l.capture === capture && !l.property)) return;
+      this.#listeners.push({ type, callback, property: false, once: !!once, capture, removed: false });
+      if (signal !== undefined) signal.addEventListener("abort", () => this.removeEventListener(type, callback, capture), { once: true });
+    }
+    removeEventListener(type, callback, options = undefined) {
+      if (arguments.length < 2) throw missing("removeEventListener", 2, arguments.length);
+      const capture = !!(options !== null && typeof options === "object" ? options.capture : options);
+      type = `${type}`;
+      const at = this.#listeners.findIndex((l) => l.type === type && l.callback === callback && l.capture === capture && !l.property);
+      if (at >= 0) this.#listeners.splice(at, 1)[0].removed = true;
+    }
+    dispatchEvent(event) {
+      if (!(event instanceof Event)) throw new TypeError("The argument must be an Event");
+      if (event.currentTarget !== null) throw new DOMException("The event is already being dispatched", "InvalidStateError");
+      begin(event, this, this);
+      for (const listener of this.#listeners.filter((l) => l.type === event.type)) {
+        if (listener.removed) continue;
+        if (listener.once) { listener.removed = true; this.#listeners.splice(this.#listeners.indexOf(listener), 1); }
+        const { callback } = listener;
+        // What a listener throws is an uncaught error, but the others still run.
+        try {
+          if (typeof callback === "function") apply(callback, this, [event]);
+          else callback.handleEvent(event);
+        } catch (error) { nextTick(() => { throw error; }); }
+        if (stopped(event)) break;
+      }
+      begin(event, null, null);
+      return !event.defaultPrevented;
+    }
+    [show]() { this.#listeners; return ["EventTarget", {}]; }
+  }
+  tag(EventTarget, "EventTarget");
+  enumerable(EventTarget, ["addEventListener", "removeEventListener", "dispatchEvent"]);
+  define("EventTarget", EventTarget);
+
+  const secret = Symbol();
+  let abort;
+  class AbortSignal extends EventTarget {
+    #aborted = false;
+    #reason = undefined;
+    // Signals `AbortSignal.any` made that follow this one.
+    #followers = [];
+    static {
+      abort = (signal, reason) => {
+        if (signal.#aborted) return;
+        const all = [signal];
+        for (let i = 0; i < all.length; i++) {
+          const one = all[i];
+          if (one.#aborted) continue;
+          one.#aborted = true;
+          one.#reason = reason;
+          all.push(...one.#followers);
+          one.#followers = [];
+        }
+        for (const one of all) one.dispatchEvent(new Event("abort"));
+      };
+    }
+    constructor(key = undefined) {
+      if (key !== secret) throw new TypeError("Illegal constructor");
+      super();
+    }
+    get aborted() { return this.#aborted; }
+    get reason() { return this.#reason; }
+    get onabort() { return handler(this, "abort"); }
+    set onabort(callback) { handler(this, "abort", callback); }
+    throwIfAborted() { if (this.#aborted) throw this.#reason; }
+    static abort(reason = new DOMException("This operation was aborted", "AbortError")) {
+      const signal = new AbortSignal(secret);
+      signal.#aborted = true;
+      signal.#reason = reason;
+      return signal;
+    }
+    static timeout(delay) {
+      const signal = new AbortSignal(secret);
+      natives.setBackgroundTimer(() => abort(signal, new DOMException("The operation was aborted due to timeout", "TimeoutError")), +delay);
+      return signal;
+    }
+    static any(signals) {
+      const all = arrayFrom(signals);
+      for (const one of all) if (!(one instanceof AbortSignal)) throw new TypeError("AbortSignal.any takes signals");
+      const signal = new AbortSignal(secret);
+      const aborted = all.find((one) => one.#aborted);
+      if (aborted !== undefined) {
+        signal.#aborted = true;
+        signal.#reason = aborted.#reason;
+      } else for (const one of new Set(all)) one.#followers.push(signal);
+      return signal;
+    }
+    [show]() { return ["AbortSignal", { aborted: this.#aborted }]; }
+  }
+  tag(AbortSignal, "AbortSignal");
+  enumerable(AbortSignal, ["aborted", "reason", "onabort", "throwIfAborted"]);
+  define("AbortSignal", AbortSignal);
+
+  class AbortController {
+    #signal = new AbortSignal(secret);
+    get signal() { return this.#signal; }
+    abort(reason = new DOMException("This operation was aborted", "AbortError")) { abort(this.#signal, reason); }
+    [show]() { return ["AbortController", { signal: this.#signal }]; }
+  }
+  tag(AbortController, "AbortController");
+  enumerable(AbortController, ["signal", "abort"]);
+  define("AbortController", AbortController);
+
+  define("global", global);
+
   return show;
 })

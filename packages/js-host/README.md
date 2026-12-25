@@ -27,17 +27,16 @@ provides.
   `timeEnd`, with Node's `%` substitutions.
 - `setTimeout`, `setInterval`, `setImmediate` and their `clear` functions (they return
   numbers), `queueMicrotask`, `performance.now()` and `performance.timeOrigin`.
-- `process`: `argv`, `env`, `exit()`, `exitCode`, `cwd()`, `platform`, `arch`, `pid`,
+- `process`: `argv`, `env`, `exit()`, `exitCode`, `nextTick()`, `cwd()`, `platform`, `arch`, `pid`,
   `stdout.write()`, `stderr.write()`.
-- `URL`, `URLSearchParams`, `TextEncoder`, `TextDecoder` (UTF-8 and UTF-16), `structuredClone`,
-  `DOMException`.
+- `URL`, `URLSearchParams`, `TextEncoder`, `TextDecoder` (UTF-8 and UTF-16), `atob`, `btoa`,
+  `structuredClone`, `DOMException`, `EventTarget`, `Event`, `AbortController`, `AbortSignal`,
+  `global`.
 - Modules from files: relative, absolute and `file:` specifiers, static and dynamic, and JSON
   modules (with or without `with { type: 'json' }`: the engine drops import attributes).
   `import.meta` has `url`, `filename`, `dirname`, `main` and `resolve()`.
 
-Not there: `fetch`, a file system API, `require` and packages, TypeScript,
-`process.nextTick`,
-`atob`, `AbortController`.
+Not there: `fetch`, a file system API, `require` and packages, TypeScript.
 
 A file is a module when it ends in `.mjs` or the nearest `package.json` has
 `"type": "module"`,
