@@ -10,6 +10,7 @@ mod gpu;
 mod gpu_timing;
 mod grid;
 mod images;
+mod layers;
 mod native;
 pub mod palette;
 mod renderer;

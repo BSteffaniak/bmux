@@ -6,6 +6,7 @@ use crate::{
     gpu::{Bitmap, Gpu},
     grid::Grid,
     images::{self, Alpha, Pixels},
+    layers::LayerDraw,
     text::{BitmapFormat, RendererGeometry, RendererTypography, TextRasterizer, TextStyle},
 };
 use bmux_frontend_runtime::geometry::PhysicalSize;
@@ -194,12 +195,15 @@ impl NativeRenderer {
         self.text.fit_window(cells as usize, pixels as usize);
     }
     /// What this renderer draws besides cells: every projected picture, perspective
-    /// included ([`crate::PICTURE_CAPABILITIES`]). Whoever prepares this renderer's frames
+    /// included ([`crate::PICTURE_CAPABILITIES`]), and layers of its own GPU context
+    /// ([`bmux_tui::gpu_layer`]), which another renderer does not have: ask again after making
+    /// one. Whoever prepares this renderer's frames
     /// hands it to the frame authority
     /// (`PresentationState::set_picture_capabilities`, or the attachment's
     /// `NativeAttachHost::set_picture_capabilities`).
-    pub const fn picture_capabilities(&self) -> bmux_tui::native_picture::PictureCapabilities {
-        crate::PICTURE_CAPABILITIES
+    #[must_use]
+    pub fn picture_capabilities(&self) -> bmux_tui::native_picture::PictureCapabilities {
+        crate::PICTURE_CAPABILITIES.with_shared_gpu(crate::layers::token(self.gpu.context()))
     }
     /// A renderer without a window, rendering into its retained composition only: for
     /// tests and headless benchmarks (`examples/headless_render_bench.rs`) on any machine
@@ -227,9 +231,9 @@ impl NativeRenderer {
         self.gpu.presented
     }
 
-    /// The device it draws with, for tests.
-    #[cfg(test)]
-    pub(crate) const fn context(&self) -> &bmux_gpu::GpuContext {
+    /// The GPU context it draws with, which whoever makes layers for it draws with too.
+    #[must_use]
+    pub const fn context(&self) -> &bmux_gpu::GpuContext {
         self.gpu.context()
     }
 
@@ -935,6 +939,11 @@ impl NativeRenderer {
         } else {
             self.prepare_native_pictures(prepared, measurement)?
         };
+        let layers = if regions.is_empty() {
+            Vec::new()
+        } else {
+            crate::layers::prepare(&mut self.gpu, prepared, self.cell)?
+        };
         // Nothing changed and the surface still shows the retained composition: presenting
         // would only copy the same pixels again (and wait for a surface image to do it).
         if regions.is_empty() && shifts.is_empty() && !exposure && self.gpu.output_current() {
@@ -950,7 +959,7 @@ impl NativeRenderer {
             self.gpu
                 .quad(region, linear(self.palette.background), region)?;
             measurement.sample.repaint_pixels += (region[2] * region[3]) as u64;
-            self.draw_region(prepared, &natives, measurement, region)?;
+            self.draw_region(prepared, (&natives, &layers), measurement, region)?;
             if let Some(flash) = self.flash {
                 self.gpu.quad(region, flash, region)?;
             }
@@ -1386,10 +1395,101 @@ impl NativeRenderer {
         Ok(Some(Pixels::Ready(())))
     }
 
-    fn draw_region(
+    /// Images, native pictures and GPU layers over the root's cells, when there is more than
+    /// images: each native picture and layer above the images contributed before it and below the
+    /// rest, images in their own order. A layer that is drawn stands for the image of its key.
+    fn draw_stack(
         &mut self,
         prepared: &PreparedPresentation,
         natives: &[NativeDraw],
+        layers: &[LayerDraw],
+        screen: [f32; 4],
+        measurement: &mut Measurement,
+    ) -> Result<(), RenderError> {
+        let placements: Vec<_> = prepared.image_scene().placements().collect();
+        let mut drawn: Vec<_> = placements
+            .iter()
+            .map(|placement| {
+                let key = prepared
+                    .image_source(&placement.key)
+                    .unwrap_or(&placement.key);
+                layers.iter().any(|layer| layer.key == *key)
+            })
+            .collect();
+        let mut layers = layers.iter().peekable();
+        for native in natives.iter().map(Some).chain([None]) {
+            // In drawing order, those that lie below this picture first.
+            while let Some(layer) = layers
+                .next_if(|layer| native.is_none_or(|native| layer.native_boundary <= native.index))
+            {
+                let below = layer.image_boundary;
+                self.draw_images_below(
+                    prepared,
+                    &placements,
+                    &mut drawn,
+                    below,
+                    screen,
+                    measurement,
+                )?;
+                self.gpu.use_picture(layer.bind)?;
+                for run in &layer.runs {
+                    if let Some(clip) = intersect_clip(*run, screen) {
+                        self.gpu.quad(layer.rect, [1.0; 4], clip)?;
+                    }
+                }
+                self.gpu.use_scene()?;
+            }
+            let Some(native) = native else {
+                continue;
+            };
+            let below = native.image_boundary;
+            self.draw_images_below(
+                prepared,
+                &placements,
+                &mut drawn,
+                below,
+                screen,
+                measurement,
+            )?;
+            self.gpu.use_picture(native.bind)?;
+            for run in &native.runs {
+                self.gpu.quad(*run, [1.0; 4], screen)?;
+            }
+            self.gpu.use_scene()?;
+        }
+        self.draw_images_below(
+            prepared,
+            &placements,
+            &mut drawn,
+            usize::MAX,
+            screen,
+            measurement,
+        )
+    }
+
+    /// Those of `placements` not yet `drawn` that lie below `boundary`.
+    fn draw_images_below(
+        &mut self,
+        prepared: &PreparedPresentation,
+        placements: &[&bmux_tui::image::ImagePlacement],
+        drawn: &mut [bool],
+        boundary: usize,
+        screen: [f32; 4],
+        measurement: &mut Measurement,
+    ) -> Result<(), RenderError> {
+        for (placement, drawn) in placements.iter().zip(drawn) {
+            if !*drawn && crate::native::image_below(prepared, &placement.key, boundary) {
+                *drawn = true;
+                self.draw_root_image(placement, self.cell, screen, measurement)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn draw_region(
+        &mut self,
+        prepared: &PreparedPresentation,
+        (natives, layers): (&[NativeDraw], &[LayerDraw]),
         measurement: &mut Measurement,
         screen: [f32; 4],
     ) -> Result<(), RenderError> {
@@ -1551,39 +1651,12 @@ impl NativeRenderer {
             }
         }
         measurement.stage(Some(Stage::Image));
-        if natives.is_empty() {
+        if natives.is_empty() && layers.is_empty() {
             for placement in prepared.image_scene().placements() {
                 self.draw_root_image(placement, [cw, ch], screen, measurement)?;
             }
         } else {
-            // Each native draw sits above the images contributed before it and below the rest;
-            // images keep their order among themselves.
-            let placements: Vec<_> = prepared.image_scene().placements().collect();
-            let mut drawn = vec![false; placements.len()];
-            for native in natives {
-                for (placement, drawn) in placements.iter().zip(drawn.iter_mut()) {
-                    if !*drawn
-                        && crate::native::image_below(
-                            prepared,
-                            &placement.key,
-                            native.image_boundary,
-                        )
-                    {
-                        *drawn = true;
-                        self.draw_root_image(placement, [cw, ch], screen, measurement)?;
-                    }
-                }
-                self.gpu.use_picture(native.bind)?;
-                for run in &native.runs {
-                    self.gpu.quad(*run, [1.0; 4], screen)?;
-                }
-                self.gpu.use_scene()?;
-            }
-            for (placement, drawn) in placements.iter().zip(&drawn) {
-                if !*drawn {
-                    self.draw_root_image(placement, [cw, ch], screen, measurement)?;
-                }
-            }
+            self.draw_stack(prepared, natives, layers, screen, measurement)?;
         }
         measurement.stage(None);
         if let Some(cursor) = prepared.cursor().filter(|cursor| cursor.visible) {
@@ -2167,3 +2240,6 @@ pub(crate) mod native_render_tests;
 #[cfg(test)]
 #[path = "image_texture_tests.rs"]
 mod image_texture_tests;
+#[cfg(test)]
+#[path = "layer_tests.rs"]
+mod layer_tests;

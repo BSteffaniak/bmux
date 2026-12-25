@@ -143,6 +143,28 @@ a draw magnifies them, so projected text stays sharp up close and unaliased far
 away. Known limit: a native draw inside a resampled picture is flattened (the
 outer draw shows its fallback cells).
 
+## GPU layers
+
+A producer in this process that draws on the renderer's GPU hands over its finished texture
+instead of pixels (`PaintCx::push_gpu_layer`, `bmux_tui::gpu_layer`):
+
+- `picture_capabilities()` names the renderer's GPU context (`shared_gpu`). It is that
+  renderer's alone, so ask again after making another; bterm's attachment reads it before each
+  frame. A lost context has none.
+- The source is an `Arc<bmux_gpu::SharedTexture>`: 2D, one sample, filterable, `TEXTURE_BINDING`,
+  its view decoding to linear light, opaque or premultiplied there. Its rectangle is sampled
+  linearly from one level, so draw it at the size it is shown at.
+- The source is cast only if the layer's token is this renderer's, then its type and its own
+  context are checked. Anything else is not an error: the image of the layer's key shows, or the
+  cells below. That also holds for a layer left over from a lost device.
+- Submit to the context's queue before presenting; nothing else is waited for. The renderer holds
+  the `Arc` until the GPU has finished every frame that samples it. A covered window presents
+  nothing, so not every generation is shown.
+- A layer lies above the images and native pictures painted before it and below the later ones.
+  Where its key, place, clip or generation changed, the frame is repainted.
+
+`src/layers.rs` is all of it; `examples/city_racer_window.rs` draws its 3D view that way.
+
 ## Coordinator quality/performance validation
 
 Run in the Nix/direnv development shell after integration (this lane does not

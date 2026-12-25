@@ -288,7 +288,13 @@ struct InstanceSlot {
     capacity: usize,
     /// Until a later use of this slot (or a readback) has seen it complete.
     submission: Option<wgpu::SubmissionIndex>,
+    /// What that submission samples but others made (GPU layers). Their makers draw into them
+    /// again once let go, so not before it has completed.
+    held: Vec<Source>,
 }
+
+/// The source of a GPU layer ([`bmux_tui::gpu_layer`]).
+type Source = std::sync::Arc<dyn std::any::Any + Send + Sync>;
 
 /// The window a renderer presents to.
 struct WindowSurface {
@@ -349,6 +355,10 @@ pub(crate) struct Gpu {
     offscreen: Option<Offscreen>,
     /// Large images, each in a texture of its own.
     images: ImageTextures,
+    /// What samples the textures GPU layers brought.
+    layer_binds: crate::layers::Binds,
+    /// The sources of the layers the frame being drawn shows.
+    layer_sources: Vec<Source>,
 }
 
 /// Where one run of the frame's quads is drawn.
@@ -612,16 +622,14 @@ struct PicturePipeline {
 
 impl PicturePipeline {
     /// What samples `texture`.
-    fn bind(&self, device: &wgpu::Device, texture: &wgpu::Texture) -> wgpu::BindGroup {
+    fn bind(&self, device: &wgpu::Device, texture: &wgpu::TextureView) -> wgpu::BindGroup {
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("picture"),
             layout: &self.layout,
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
-                    resource: wgpu::BindingResource::TextureView(
-                        &texture.create_view(&Default::default()),
-                    ),
+                    resource: wgpu::BindingResource::TextureView(texture),
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
@@ -652,6 +660,15 @@ impl PicturePipeline {
             })
             .collect()
     }
+}
+
+/// Frame pixel to texture coordinate: `rect` onto the unit square.
+fn stretched_over([x, y, width, height]: [f32; 4]) -> [[f32; 4]; 3] {
+    [
+        [1.0 / width, 0.0, 0.0, 1.0],
+        [0.0, 1.0 / height, 0.0, 1.0],
+        [-x / width, -y / height, 1.0, 0.0],
+    ]
 }
 
 fn retained_target(device: &wgpu::Device, config: &wgpu::SurfaceConfiguration) -> wgpu::Texture {
@@ -1123,6 +1140,8 @@ impl Gpu {
             timing: None,
             pictures: PictureResources::default(),
             images: ImageTextures::default(),
+            layer_binds: Default::default(),
+            layer_sources: Vec::new(),
             segments: Vec::new(),
             offscreen: None,
         })
@@ -1197,6 +1216,7 @@ impl Gpu {
             waited.map(|_| ()).map_err(|error| error.to_string()),
             &mut self.completion_failure,
         )?;
+        self.instance_slots[self.instance_slot].held.clear();
         self.check_failure()
     }
 
@@ -1332,6 +1352,8 @@ impl Gpu {
         self.pictures.maps.maps.clear();
         self.pictures.textures.begin_frame();
         self.images.frame += 1;
+        self.layer_binds.begin_frame();
+        self.layer_sources.clear();
         if let Some(timing) = &mut self.timing {
             timing.begin();
         }
@@ -1733,7 +1755,7 @@ impl Gpu {
             });
             let levels = level_views(&texture);
             PictureTexture {
-                bind: pipeline.bind(device, &texture),
+                bind: pipeline.bind(device, &texture.create_view(&Default::default())),
                 mips: pipeline.mip_binds(device, &levels),
                 levels,
                 size,
@@ -1888,15 +1910,32 @@ impl Gpu {
         entry.used = frame;
         entry.on_screen = true;
         entry.shown = std::time::Instant::now();
-        // Frame pixel to texture coordinate: the image's rectangle onto the unit square.
-        let [x, y, width, height] = rect;
-        let uv_map = [
-            [1.0 / width, 0.0, 0.0, 1.0],
-            [0.0, 1.0 / height, 0.0, 1.0],
-            [-x / width, -y / height, 1.0, 0.0],
-        ];
         let bind = entry.bind.clone();
-        Ok(Some(self.push_draw(bind, uv_map)))
+        Ok(Some(self.push_draw(bind, stretched_over(rect))))
+    }
+
+    /// A draw of `shared`, a texture of this context someone else made, over `rect` (frame
+    /// pixels). `source` holds it and is held until the GPU has drawn the frame.
+    pub(crate) fn layer_draw(
+        &mut self,
+        shared: &bmux_gpu::SharedTexture,
+        source: &Source,
+        rect: [f32; 4],
+    ) -> Result<usize, RenderError> {
+        self.check_failure()?;
+        self.ensure_picture_pipeline();
+        let Some(pipeline) = &self.pictures.pipeline else {
+            return Err(RenderError::Device("picture pipeline missing".into()));
+        };
+        let (bind, _made) = self
+            .layer_binds
+            .get(&shared.view, |view| pipeline.bind(&self.device, view));
+        #[cfg(test)]
+        {
+            self.picture_objects += u64::from(_made);
+        }
+        self.layer_sources.push(std::sync::Arc::clone(source));
+        Ok(self.push_draw(bind, stretched_over(rect)))
     }
 
     /// Give image texture `index`, shown smaller than it is for the first time, its mip levels.
@@ -2388,7 +2427,9 @@ impl Gpu {
         if let Some(telemetry) = &mut self.telemetry {
             telemetry.gpu_encode_submit_ns = elapsed_ns(encode_start);
         }
-        self.instance_slots[self.instance_slot].submission = Some(submission);
+        let slot = &mut self.instance_slots[self.instance_slot];
+        slot.submission = Some(submission);
+        slot.held.append(&mut self.layer_sources);
         for image in &mut self.images.entries {
             image.stale &= !image.needs_levels();
             image.shrunk = false;
@@ -2749,7 +2790,7 @@ fn image_texture(
     ImageTexture {
         payload: payload.clone(),
         size,
-        bind: pipeline.bind(device, &texture),
+        bind: pipeline.bind(device, &texture.create_view(&Default::default())),
         mips: pipeline.mip_binds(device, &levels),
         levels,
         texture,
@@ -3049,7 +3090,7 @@ mod tests {
         };
         assert!(maps.upload(device, queue, &pipeline.map_layout));
         assert!(!maps.upload(device, queue, &pipeline.map_layout));
-        let bind = pipeline.bind(device, &picture);
+        let bind = pipeline.bind(device, &picture.create_view(&Default::default()));
         let (_, map_bind) = maps.buffer.as_ref().unwrap();
         // One quad over the whole frame: the shader decides where the picture shows.
         let quad = Instance {

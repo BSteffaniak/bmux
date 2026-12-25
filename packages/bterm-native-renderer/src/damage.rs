@@ -227,6 +227,11 @@ impl DamageTracker {
             next.native_pictures(),
             cell,
         ));
+        regions.extend(crate::layers::damage(
+            old.gpu_layers(),
+            next.gpu_layers(),
+            cell,
+        ));
         regions.extend_from_slice(&self.forced);
         if regions.len() > MAX_REGIONS {
             return Plan::repaint(screen);
@@ -274,7 +279,8 @@ fn moved_bands(
     if moves.is_empty() {
         return Vec::new();
     }
-    // Rows showing anything but cells: images, native pictures and retained local grids.
+    // Rows showing anything but cells: images, native pictures, GPU layers and retained local
+    // grids.
     let covers: Vec<Rect> = [old, next]
         .into_iter()
         .flat_map(|frame| {
@@ -283,11 +289,19 @@ fn moved_bands(
                 .placements()
                 .map(|image| image.clip.intersection(image.destination));
             let pictures = frame.native_pictures().iter().map(|draw| draw.visible());
+            let layers = frame
+                .gpu_layers()
+                .iter()
+                .flat_map(|layer| layer.visible().iter().copied());
             let grids = frame
                 .grid_fragments()
                 .iter()
                 .flat_map(|fragment| fragment.visible_clips().iter().copied());
-            images.chain(pictures).chain(grids).collect::<Vec<_>>()
+            images
+                .chain(pictures)
+                .chain(layers)
+                .chain(grids)
+                .collect::<Vec<_>>()
         })
         .collect();
     let grid = Grid::window(cell);
