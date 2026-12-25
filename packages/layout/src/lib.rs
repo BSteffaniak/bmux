@@ -779,14 +779,21 @@ impl LayoutTree {
             // sizes could otherwise go back over the same content forever. Without a new
             // layout every page ends further down than it starts.
             let place = ((page_area.width - flow.inline).abs() > 0.5)
-                .then(|| Place::of(&flow, &carry, from))
+                .then(|| Place::of(&flow, &self.boxes, &carry, from))
                 .filter(|place| relaid.as_ref().is_none_or(|last| place.is_past(last)));
             if let Some(place) = place {
                 let anchor = place.anchor.clone();
                 relaid = Some(place);
+                // The columns of multi-column containers go on from their own places.
+                let columns = fragmentation::ColumnsPlace::all(
+                    &flow.items,
+                    &flow.info(&self.boxes, fragmentation::PlanBudget::NONE),
+                    &carry,
+                );
                 // A paragraph broken mid-way goes on from the exact text: its content is laid
                 // out again from there, so nothing before the break repeats.
                 let resume = match &anchor {
+                    _ if !columns.is_empty() => fragmentation::ColumnsPlace::text(&columns),
                     Some(fragmentation::Anchor::Text { node, offset }) => Some((*node, *offset)),
                     _ => None,
                 };
@@ -803,18 +810,22 @@ impl LayoutTree {
                 {
                     self.stats.columns.total.fallbacks += 1;
                 }
-                from = anchor
-                    .and_then(|anchor| fragmentation::locate(&flow.items, &anchor))
+                let (going_on, columns_from) = fragmentation::ColumnsPlace::find(
+                    &columns,
+                    &flow.items,
+                    &flow.info(&self.boxes, fragmentation::PlanBudget::NONE),
+                );
+                from = columns_from
+                    .or_else(|| {
+                        let anchor = anchor.as_ref()?;
+                        fragmentation::locate(&flow.items, anchor)
+                    })
                     .unwrap_or(from)
                     .clamp(0.0, flow.end);
                 start = from;
-                carry = fragmentation::Carry::NONE;
+                carry = going_on;
             }
-            let info = engine::Kept {
-                tree: &self.boxes,
-                cache: flow.cache.as_deref().unwrap_or_default(),
-                plans: fragmentation::PlanMemo::new(budget),
-            };
+            let info = flow.info(&self.boxes, budget);
             let lead = if index == 0 {
                 0.0
             } else {
@@ -1060,6 +1071,19 @@ struct PagedFlow {
 }
 
 impl PagedFlow {
+    /// What says how its content breaks.
+    fn info<'a>(
+        &'a self,
+        tree: &'a BoxTree,
+        budget: fragmentation::PlanBudget,
+    ) -> engine::Kept<'a> {
+        engine::Kept {
+            tree,
+            cache: self.cache.as_deref().unwrap_or_default(),
+            plans: fragmentation::PlanMemo::new(budget),
+        }
+    }
+
     /// The named page of the content starting at `y`.
     fn name_at(&self, y: f32) -> Option<Arc<str>> {
         self.points
@@ -1079,12 +1103,17 @@ struct Place {
 
 impl Place {
     /// The place of a page starting at `from` in `flow`, with `carry` lagging into it.
-    fn of(flow: &PagedFlow, carry: &fragmentation::Carry, from: f32) -> Self {
+    fn of(flow: &PagedFlow, tree: &BoxTree, carry: &fragmentation::Carry, from: f32) -> Self {
         // From the earliest content still to come (a lagging flow's, if any).
         let y = carry.earliest().map_or(from, |earliest| earliest.min(from));
         Self {
             anchor: fragmentation::anchor_at(&flow.items, y),
-            remaining: fragmentation::remaining(&flow.items, y),
+            remaining: fragmentation::remaining(
+                &flow.items,
+                &flow.info(tree, fragmentation::PlanBudget::NONE),
+                carry,
+                y,
+            ),
         }
     }
 

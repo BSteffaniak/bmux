@@ -739,6 +739,37 @@ fn width_changes_neither_repeat_nor_lose_a_floats_text() {
     assert_eq!(words(&pages), expected);
 }
 
+/// The columns of a multi-column container go on where they were at every width, in a
+/// nested one too.
+#[test]
+fn width_changes_neither_repeat_nor_lose_text_in_columns() {
+    let mut expected: Vec<String> = (1..=150).map(|w| format!("w{w}")).collect();
+    let text = expected.join(" ");
+    expected.sort();
+    let (before, after) = text.split_once(" w70 ").expect("a word in the middle");
+    for columns in [
+        format!(r#"<div style="columns:2;column-gap:0">{text}</div>"#),
+        format!(r#"<div style="columns:2;column-gap:0"><p>{before}</p><p>w70 {after}</p></div>"#),
+        format!(r#"<p>{before}</p><div style="columns:2;column-gap:0">w70 {after}</div>"#),
+        format!(r#"<div style="columns:2;column-gap:0"><div style="columns:1">{text}</div></div>"#),
+    ] {
+        let pages = pages_of_three_widths(
+            &format!(
+                r#"<div style="font-size:10px;line-height:10px;orphans:1;widows:1">{columns}</div>"#
+            ),
+            40,
+        );
+        let mut found = words(&pages);
+        found.sort();
+        assert!(
+            found == expected,
+            "{} words on {} pages of {columns}",
+            found.len(),
+            pages.len()
+        );
+    }
+}
+
 /// Random content on pages of several widths always comes to its end.
 #[test]
 fn random_content_on_pages_of_many_widths_ends() {

@@ -3365,6 +3365,9 @@ fn line_text(line: &Fragment) -> Option<Anchor> {
 #[must_use]
 pub fn anchor_at(items: &[(Point, Arc<Fragment>)], y: f32) -> Option<Anchor> {
     fn visit(f: &Fragment, top: f32, y: f32) -> Option<Anchor> {
+        if matches!(f.kind, FragmentKind::Line { .. }) {
+            return ((top - y).abs() < EPSILON).then(|| line_text(f)).flatten();
+        }
         // Overflowing content counts (the initial containing block is one page tall).
         let bottom = top + f.size.height.max(f.overflow.bottom());
         if y < top - EPSILON || y >= bottom - EPSILON {
@@ -3372,15 +3375,7 @@ pub fn anchor_at(items: &[(Point, Arc<Fragment>)], y: f32) -> Option<Anchor> {
         }
         for (offset, child) in children(f) {
             let child_top = top + offset.y;
-            if matches!(child.kind, FragmentKind::Line { .. }) {
-                if (child_top - y).abs() < EPSILON
-                    && let Some(found) = line_text(child)
-                {
-                    return Some(found);
-                }
-                continue;
-            }
-            if !in_flow(child) {
+            if !in_flow(child) && !matches!(child.kind, FragmentKind::Line { .. }) {
                 continue;
             }
             if let Some(found) = visit(child, child_top, y) {
@@ -3402,13 +3397,19 @@ pub fn anchor_at(items: &[(Point, Arc<Fragment>)], y: f32) -> Option<Anchor> {
     items.iter().find_map(|(origin, f)| visit(f, origin.y, y))
 }
 
-/// How much of `items` is still to come from block offset `y`: the box edges and the
-/// characters (without white space) at or below it.
+/// How much of `items` is still to come from block offset `y`, with `carry` going on there:
+/// the box edges and the characters (without white space) at or below it. In multi-column
+/// containers, what their columns still hold.
 ///
 /// Unlike offsets, it can be compared between layouts of the same content at different
 /// inline sizes.
 #[must_use]
-pub fn remaining(items: &[(Point, Arc<Fragment>)], y: f32) -> usize {
+pub fn remaining(
+    items: &[(Point, Arc<Fragment>)],
+    info: &dyn BreakInfo,
+    carry: &Carry,
+    y: f32,
+) -> usize {
     fn characters(f: &Fragment) -> usize {
         let own = match &f.kind {
             FragmentKind::Text(text) => {
@@ -3420,7 +3421,37 @@ pub fn remaining(items: &[(Point, Arc<Fragment>)], y: f32) -> usize {
         let inside = f.children.iter().map(|c| characters(&c.fragment));
         own + inside.sum::<usize>()
     }
-    fn visit(f: &Fragment, top: f32, y: f32) -> usize {
+    /// What `flow` holds from `resume` on (all of it without).
+    fn in_columns(
+        flow: &ColumnFlow,
+        resume: Option<&ColumnsResume>,
+        info: &dyn BreakInfo,
+    ) -> usize {
+        let going_on = resume.map_or(0, |resume| resume.part);
+        let parts = flow.parts.iter().enumerate().skip(going_on);
+        parts
+            .map(|(index, part)| match (part, resume) {
+                (ColumnPart::Set(set), Some(resume)) if index == going_on => {
+                    remaining(&set.items, info, &resume.at.carry, resume.at.origin)
+                }
+                (ColumnPart::Set(set), _) => {
+                    remaining(&set.items, info, &Carry::NONE, f32::NEG_INFINITY)
+                }
+                (ColumnPart::Spanner(_, spanner), _) => {
+                    visit(spanner, 0.0, info, &Carry::NONE, f32::NEG_INFINITY)
+                }
+            })
+            .sum()
+    }
+    fn visit(f: &Fragment, top: f32, info: &dyn BreakInfo, carry: &Carry, y: f32) -> usize {
+        if let Some(flow) = column_flow(f, info) {
+            let resume = carry.resume(f);
+            return if resume.is_some() || top >= y - EPSILON {
+                1 + in_columns(flow, resume, info)
+            } else {
+                0
+            };
+        }
         if f.flags.out_of_flow || top + f.size.height.max(f.overflow.bottom()) < y - EPSILON {
             return 0;
         }
@@ -3429,10 +3460,14 @@ pub fn remaining(items: &[(Point, Arc<Fragment>)], y: f32) -> usize {
             return if starts { characters(f) } else { 0 };
         }
         let edges = usize::from(starts) + usize::from(top + f.size.height > y + EPSILON);
-        let inside = children(f).map(|(offset, child)| visit(child, top + offset.y, y));
+        let inside =
+            children(f).map(|(offset, child)| visit(child, top + offset.y, info, carry, y));
         edges + inside.sum::<usize>()
     }
-    items.iter().map(|(origin, f)| visit(f, origin.y, y)).sum()
+    items
+        .iter()
+        .map(|(origin, f)| visit(f, origin.y, info, carry, y))
+        .sum()
 }
 
 /// Where `anchor` is in `items` (the same content laid out again), if it is there: the top
@@ -3468,6 +3503,139 @@ pub fn locate(items: &[(Point, Arc<Fragment>)], anchor: &Anchor) -> Option<f32> 
     items
         .iter()
         .find_map(|(origin, f)| visit(f, origin.y, anchor))
+}
+
+/// Where the columns of a multi-column container going on ([`Carry`]) go on from, to find
+/// again when the content is laid out at another inline size.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ColumnsPlace {
+    /// The container.
+    node: crate::input::NodeKey,
+    /// The part its columns go on from ([`ColumnsResume`]).
+    part: usize,
+    /// Where in a column set's content.
+    anchor: Option<Anchor>,
+    /// The multi-column containers going on in that content.
+    inside: Vec<Self>,
+}
+
+impl ColumnsPlace {
+    /// The places of the multi-column containers of `items` going on in `carry`.
+    #[must_use]
+    pub fn all(items: &[(Point, Arc<Fragment>)], info: &dyn BreakInfo, carry: &Carry) -> Vec<Self> {
+        fn visit(f: &Fragment, info: &dyn BreakInfo, carry: &Carry, out: &mut Vec<ColumnsPlace>) {
+            let Some(flow) = column_flow(f, info) else {
+                for (_, child) in children(f) {
+                    visit(child, info, carry, out);
+                }
+                return;
+            };
+            let (Some(resume), Some(node)) = (carry.resume(f), f.node) else {
+                return;
+            };
+            let mut place = ColumnsPlace {
+                node,
+                part: resume.part,
+                anchor: None,
+                inside: Vec::new(),
+            };
+            if resume.at.started
+                && let Some(ColumnPart::Set(set)) = flow.parts.get(resume.part)
+            {
+                // From the earliest content still to come.
+                let Resume { origin, carry, .. } = &resume.at;
+                let y = carry.earliest().map_or(*origin, |at| at.min(*origin));
+                place.anchor = anchor_at(&set.items, y);
+                place.inside = ColumnsPlace::all(&set.items, info, carry);
+            }
+            out.push(place);
+        }
+        let mut out = Vec::new();
+        if !carry.columns.is_empty() {
+            for (_, fragment) in items {
+                visit(fragment, info, carry, &mut out);
+            }
+        }
+        out
+    }
+
+    /// The text the columns go on from, when one container goes on from text.
+    #[must_use]
+    pub fn text(places: &[Self]) -> Option<(crate::input::NodeKey, usize)> {
+        let [place] = places else {
+            return None;
+        };
+        if !place.inside.is_empty() {
+            return Self::text(&place.inside);
+        }
+        match place.anchor {
+            Some(Anchor::Text { node, offset }) => Some((node, offset)),
+            _ => None,
+        }
+    }
+
+    /// `places` in `items` (the same content laid out again): what goes on there, and the
+    /// first block offset it goes on from.
+    #[must_use]
+    pub fn find(
+        places: &[Self],
+        items: &[(Point, Arc<Fragment>)],
+        info: &dyn BreakInfo,
+    ) -> (Carry, Option<f32>) {
+        fn container<'a>(
+            f: &'a Fragment,
+            top: f32,
+            node: crate::input::NodeKey,
+            info: &'a dyn BreakInfo,
+        ) -> Option<(&'a Fragment, f32, &'a ColumnFlow)> {
+            if let Some(flow) = column_flow(f, info) {
+                return (f.node == Some(node)).then_some((f, top, flow));
+            }
+            children(f).find_map(|(offset, child)| container(child, top + offset.y, node, info))
+        }
+        let mut carry = Carry::NONE;
+        let mut first: Option<f32> = None;
+        for place in places {
+            let Some((f, top, flow)) = items
+                .iter()
+                .find_map(|(origin, f)| container(f, origin.y, place.node, info))
+            else {
+                continue;
+            };
+            let (at, y) = match flow.parts.get(place.part) {
+                Some(ColumnPart::Set(set))
+                    if place.anchor.is_some() || !place.inside.is_empty() =>
+                {
+                    let (carry, inside) = Self::find(&place.inside, &set.items, info);
+                    let anchor = place.anchor.as_ref();
+                    let y = inside
+                        .or_else(|| anchor.and_then(|anchor| locate(&set.items, anchor)))
+                        .unwrap_or(0.0)
+                        .clamp(0.0, set.end.max(0.0));
+                    let at = Resume {
+                        start: y,
+                        origin: y,
+                        carry,
+                        started: true,
+                    };
+                    // As far down the container as its column content is along.
+                    (at, set.top + set.height * y / set.end.max(1.0))
+                }
+                Some(part) => (Resume::default(), part.range().0),
+                None => (Resume::default(), f.size.height),
+            };
+            let part = place.part;
+            carry
+                .columns
+                .insert(Carry::key(f), ColumnsResume { part, at });
+            // (Past the container's top, so that it goes on rather than starts.)
+            let y = (top + content_offset(f) + y)
+                .min(top + f.size.height - 2.0 * EPSILON)
+                .max(top + 2.0 * EPSILON);
+            first = Some(first.map_or(y, |first| first.min(y)));
+        }
+        (carry, first)
+    }
 }
 
 #[cfg(test)]
