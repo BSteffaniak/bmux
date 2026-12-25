@@ -101,12 +101,16 @@ impl Runtime {
         let mut pending = initial_throw;
         // Scripts that built-ins and conversions (`toString`, `Symbol.iterator`) call nest on
         // the native stack.
-        if (entry > 24 || self.native_depth > 24)
-            && pending.is_none()
-            && let Err(Throw::Value(e)) = self.check_stack()
-        {
-            pending = Some(e);
-        }
+        let count = if entry > 24 || self.native_depth > 24 {
+            if pending.is_none()
+                && let Err(Throw::Value(e)) = self.check_stack()
+            {
+                pending = Some(e);
+            }
+            self.recount_natives()
+        } else {
+            None
+        };
         let result = loop {
             if let Some(exc) = pending.take() {
                 match self.unwind(exc, entry) {
@@ -127,6 +131,9 @@ impl Runtime {
             }
         };
         self.set_in_native(saved);
+        if let Some(count) = count {
+            self.end_native_recount(count);
+        }
         // Cells this activation made are reachable from the heap or from its result now: keep
         // only the result (or the thrown value) pinned for the caller.
         if entry <= 1 && self.native_depth == 0 {

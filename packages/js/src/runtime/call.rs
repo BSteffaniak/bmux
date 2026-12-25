@@ -71,6 +71,12 @@ macro_rules! push_frame {
     }};
 }
 
+/// Built-ins that may nest on a stack of unknown size; a known one is used up to its reserve.
+const UNCHECKED_NATIVES: u32 = 400;
+
+/// The number of nested built-ins, and the realm that called one by its number.
+type NativeCount = (u32, (u32, u32));
+
 impl Runtime {
     /// Calls a function value.
     ///
@@ -166,8 +172,7 @@ impl Runtime {
         args: &[Value],
         new_target: Option<&Value>,
     ) -> JsResult<Value> {
-        // (What a level takes varies with the built-in and the build.)
-        if self.native_depth > 400 || self.native_depth > 24 && crate::stack::is_low() {
+        if self.native_depth > 24 && self.no_room_for_native() {
             return self.range_error("Maximum call stack size exceeded");
         }
         let held = self.hold_args(args.len())?;
@@ -226,6 +231,38 @@ impl Runtime {
         r
     }
 
+    /// Whether a built-in inside others must not be called for lack of stack. (What a level
+    /// takes varies with the built-in and the build.)
+    #[cold]
+    #[inline(never)]
+    fn no_room_for_native(&self) -> bool {
+        crate::stack::is_low() || self.native_depth > UNCHECKED_NATIVES && !crate::stack::is_known()
+    }
+
+    /// Starts counting nested built-ins anew when they are many and the stack is known, so its
+    /// size, which every call that nests looks at from here on, is their only bound. Returns
+    /// what [`Self::end_native_recount`] needs. (Here rather than where the interpreter calls
+    /// built-ins, whose speed a look at the stack would cost.)
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn recount_natives(&mut self) -> Option<NativeCount> {
+        if self.native_depth <= UNCHECKED_NATIVES / 2 || !crate::stack::is_known() {
+            return None;
+        }
+        // The caller's realm is noted by depth.
+        let realm = self.native_caller.1;
+        let caller = std::mem::replace(&mut self.native_caller, (0, realm));
+        // Still past where the stack is looked at.
+        Some((std::mem::replace(&mut self.native_depth, 25), caller))
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub(crate) const fn end_native_recount(&mut self, (depth, caller): NativeCount) {
+        self.native_depth = depth;
+        self.native_caller = caller;
+    }
+
     /// Calls native `imp` (the function object `callee`, in the current realm) from the
     /// interpreter, with the arguments in `start .. start + argc` of the value stack. The
     /// caller's registers root the callee, `this` and the arguments, and the interpreter is
@@ -240,7 +277,7 @@ impl Runtime {
         argc: usize,
     ) -> JsResult<Value> {
         debug_assert!(!self.in_native);
-        if self.native_depth > 400 {
+        if self.native_depth > UNCHECKED_NATIVES {
             return self.range_error("Maximum call stack size exceeded");
         }
         self.drop_pins();

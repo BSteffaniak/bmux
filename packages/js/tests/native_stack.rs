@@ -238,3 +238,41 @@ fn a_nested_pattern_fits_where_the_stack_runs_low() {
     );
     assert_eq!(outcome, [("pattern at depth", "ok".to_string())]);
 }
+
+/// Callbacks of built-ins nest as deep as the stack allows, and no deeper.
+#[test]
+fn callbacks_of_built_ins_nest_to_the_end_of_the_stack() {
+    const CALLBACKS: &[(&str, &str)] = &[
+        (
+            "map",
+            "{ let d = 0; const f = () => ++d < n ? [1].map(f) : 1; f() }",
+        ),
+        (
+            "sort",
+            "{ let d = 0; const f = () => ++d < n ? ([2, 1].sort(f), 1) : 1; f() }",
+        ),
+        (
+            "replace",
+            "{ let d = 0; const f = () => ++d < n ? 'a'.replace('a', f) : ''; f() }",
+        ),
+        (
+            "toJSON",
+            "{ let d = 0; const o = { toJSON: () => ++d < n ? (JSON.stringify(o), 1) : 1 }; JSON.stringify(o) }",
+        ),
+        (
+            "construct",
+            "{ let d = 0; class C { constructor() { if (++d < n) Reflect.construct(C, []) } } new C() }",
+        ),
+        (
+            "apply",
+            "{ let d = 0; const f = () => ++d < n ? Reflect.apply(f, null, []) : 1; f() }",
+        ),
+    ];
+    // (An unoptimized level takes over 100 KB.)
+    let deep = if cfg!(debug_assertions) { 60 } else { 1000 };
+    assert_eq!(unexpected(outcomes(CALLBACKS, deep), &["ok"]), []);
+    assert_eq!(
+        unexpected(outcomes(CALLBACKS, 1_000_000), &["RangeError"]),
+        []
+    );
+}

@@ -63,6 +63,11 @@ pub(crate) fn recover() {
     }
 }
 
+/// Whether the size of the stack was told ([`set_thread_stack`]).
+pub(crate) fn is_known() -> bool {
+    LIMIT.get() != 0
+}
+
 /// Whether the stack is used up to its reserve.
 #[inline]
 #[must_use]
