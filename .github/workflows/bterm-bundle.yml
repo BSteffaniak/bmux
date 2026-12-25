@@ -95,8 +95,8 @@ jobs:
         run: cargo test --locked -p xtask bterm::tests
       - name: Build actual frontend and companion
         shell: bash
-        # One command, as `cargo xtask bterm build` does: bterm's window needs the theme plugin's
-        # contract, which bterm's own manifest doesn't enable but bmux_cli's default features do.
+        # One command, as `cargo xtask bterm build` does: in several, crates they share would be
+        # built again wherever the enabled features differ.
         run: >-
           cargo build --locked --target '${{ matrix.target }}'
           -p bmux_cli --bin bmux -p bmux_gpu_probe --bin bmux-gpu-probe
