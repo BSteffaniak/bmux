@@ -1,5 +1,7 @@
 //! The textures a scene is drawn into.
 
+use std::sync::Arc;
+
 use bmux_gpu::wgpu;
 use bmux_gpu::{ContextId, GpuContext, SharedTexture};
 use bmux_tui::geometry::Size;
@@ -24,6 +26,18 @@ impl Layer {
         format: TextureFormat,
         usage: TextureUsages,
     ) -> Self {
+        Self::viewed(device, label, [width, height], format, usage, &[])
+    }
+
+    /// A layer that may also be viewed as `views`.
+    fn viewed(
+        device: &wgpu::Device,
+        label: &str,
+        [width, height]: [u32; 2],
+        format: TextureFormat,
+        usage: TextureUsages,
+        views: &[TextureFormat],
+    ) -> Self {
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some(label),
             size: wgpu::Extent3d {
@@ -36,7 +50,7 @@ impl Layer {
             dimension: wgpu::TextureDimension::D2,
             format,
             usage: usage | TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_SRC,
-            view_formats: &[],
+            view_formats: views,
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         Self { texture, view }
@@ -59,8 +73,8 @@ pub struct Wanted {
 /// later passes may bind (`TEXTURE_BINDING`) or copy from (`COPY_SRC`).
 ///
 /// They are kept from frame to frame and made again when the size changes. Drawing into them
-/// again overwrites them on the GPU in the order of submission: give a presenter that still
-/// shows the last frame targets of its own.
+/// again overwrites them on the GPU in the order of submission, but for a picture handed out
+/// with [`Self::share`], which stays as it is for as long as someone holds it.
 #[derive(Debug)]
 pub struct SceneTargets {
     context: ContextId,
@@ -72,6 +86,43 @@ pub struct SceneTargets {
     pub(crate) shown_at: Option<Colors>,
     pub(crate) depth_scale: DepthScale,
     generation: u64,
+    /// Whether the device views `Rgba8Unorm` textures as sRGB ones.
+    srgb_views: bool,
+    /// Pictures handed out: drawn into again once nobody else holds them.
+    lent: Vec<Lent>,
+}
+
+/// The most pictures handed out that are kept to be drawn into again.
+const MAX_LENT: usize = 4;
+
+/// A finished picture handed out, and which layer it was.
+#[derive(Debug)]
+struct Lent {
+    at: Colors,
+    layer: Layer,
+    shared: Arc<SharedTexture>,
+}
+
+impl Lent {
+    fn free(&mut self) -> bool {
+        Arc::get_mut(&mut self.shared).is_some()
+    }
+}
+
+/// Before `layer`, the one `at`, is drawn into: if it was handed out and is still held, put a
+/// returned one or a new one in its place.
+fn keep_lent(lent: &mut [Lent], at: Colors, layer: &mut Layer, make: impl FnOnce() -> Layer) {
+    let mut lent: Vec<_> = lent.iter_mut().filter(|lent| lent.at == at).collect();
+    let held = lent
+        .iter_mut()
+        .find(|lent| lent.layer.texture == layer.texture)
+        .is_some_and(|lent| !lent.free());
+    if held {
+        *layer = lent
+            .into_iter()
+            .find_map(|lent| lent.free().then(|| lent.layer.clone()))
+            .unwrap_or_else(make);
+    }
 }
 
 /// Which texture holds a finished colour.
@@ -117,6 +168,12 @@ impl SceneTargets {
             shown_at: None,
             depth_scale: DepthScale::default(),
             generation: 0,
+            srgb_views: context
+                .adapter()
+                .get_downlevel_capabilities()
+                .flags
+                .contains(wgpu::DownlevelFlags::VIEW_FORMATS),
+            lent: Vec::new(),
         }
     }
 
@@ -151,15 +208,49 @@ impl SceneTargets {
         self.layer(self.shown_at?)
     }
 
-    /// [`Self::shown`] for another renderer on this context to draw.
+    /// [`Self::shown`] for another renderer on this context to sample, through a view that
+    /// decodes sRGB. Nothing is drawn into it while the result is held; its holder lets go once the
+    /// GPU has finished what samples it. `None` also on a device without such views (OpenGL).
     #[must_use]
-    pub fn shared(&self) -> Option<SharedTexture> {
-        self.shown().map(|layer| SharedTexture {
+    pub fn share(&mut self) -> Option<Arc<SharedTexture>> {
+        if !self.srgb_views {
+            return None;
+        }
+        let at = self.shown_at?;
+        let layer = self.shown()?.clone();
+        let known = self
+            .lent
+            .iter_mut()
+            .find(|lent| lent.layer.texture == layer.texture);
+        if let Some(lent) = known {
+            // It was free when this frame was drawn, unless this frame was shared already.
+            if let Some(shared) = Arc::get_mut(&mut lent.shared) {
+                shared.generation = self.generation;
+            }
+            return Some(Arc::clone(&lent.shared));
+        }
+        let view = layer.texture.create_view(&wgpu::TextureViewDescriptor {
+            label: Some("raster3d shared"),
+            format: Some(TextureFormat::Rgba8UnormSrgb),
+            // An sRGB view cannot be written as storage, which the texture can.
+            usage: Some(TextureUsages::TEXTURE_BINDING),
+            ..Default::default()
+        });
+        let shared = Arc::new(SharedTexture {
             texture: layer.texture.clone(),
-            view: layer.view.clone(),
+            view,
             generation: self.generation,
             context: self.context,
-        })
+        });
+        if self.lent.len() == MAX_LENT {
+            self.lent.remove(0);
+        }
+        self.lent.push(Lent {
+            at,
+            layer,
+            shared: Arc::clone(&shared),
+        });
+        Some(shared)
     }
 
     /// The depths (`Depth32Float`): see [`Self::depth_scale`].
@@ -216,30 +307,49 @@ impl SceneTargets {
         }
         if size != self.size {
             self.layers = None;
+            self.lent.clear();
             self.size = size;
         }
         self.scene_at = None;
         self.shown_at = None;
         self.generation += 1;
-        let color = TextureFormat::Rgba8Unorm;
-        let drawn = TextureUsages::RENDER_ATTACHMENT;
-        let layers = self.layers.get_or_insert_with(|| {
-            let layer = |label, format| Layer::new(device, label, size, format, drawn);
-            Layers {
-                drawn: layer("raster3d colours", color),
-                depth: layer("raster3d depths", TextureFormat::Depth32Float),
-                tags: layer("raster3d tags", TextureFormat::R32Uint),
-                scene: None,
-                shown: None,
-            }
+        let views: &[_] = if self.srgb_views {
+            &[TextureFormat::Rgba8UnormSrgb]
+        } else {
+            &[]
+        };
+        let color = |label, usage| {
+            Layer::viewed(device, label, size, TextureFormat::Rgba8Unorm, usage, views)
+        };
+        let attachment = TextureUsages::RENDER_ATTACHMENT;
+        let draws = || color("raster3d colours", attachment);
+        let layers = self.layers.get_or_insert_with(|| Layers {
+            drawn: draws(),
+            depth: Layer::new(
+                device,
+                "raster3d depths",
+                size,
+                TextureFormat::Depth32Float,
+                attachment,
+            ),
+            tags: Layer::new(
+                device,
+                "raster3d tags",
+                size,
+                TextureFormat::R32Uint,
+                attachment,
+            ),
+            scene: None,
+            shown: None,
         });
-        for (wanted, layer, label) in [
-            (scene, &mut layers.scene, "raster3d scene"),
-            (shown, &mut layers.shown, "raster3d shown"),
+        keep_lent(&mut self.lent, Colors::Drawn, &mut layers.drawn, draws);
+        for (wanted, at, layer, label) in [
+            (scene, Colors::Scene, &mut layers.scene, "raster3d scene"),
+            (shown, Colors::Shown, &mut layers.shown, "raster3d shown"),
         ] {
-            if wanted && layer.is_none() {
-                let written = TextureUsages::STORAGE_BINDING;
-                *layer = Some(Layer::new(device, label, size, color, written));
+            if wanted {
+                let make = || color(label, TextureUsages::STORAGE_BINDING);
+                keep_lent(&mut self.lent, at, layer.get_or_insert_with(make), make);
             }
         }
         Ok(layers)

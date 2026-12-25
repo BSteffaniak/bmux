@@ -36,8 +36,10 @@ one that must not (`bmux_cli`, servers, simulations) keeps `CpuBackend`.
 | `tags` | `R32Uint` | the tag of the draw that shows |
 
 All can be bound and copied from. A texture may serve as both `scene` and
-`shown` when the scene has no finish. Submissions overwrite them in order: a
-presenter that still shows the last frame needs a second set.
+`shown` when the scene has no finish. Submissions overwrite them in order,
+but for a picture handed out with `SceneTargets::share`: that one is drawn into again
+only when nobody holds it any more. Another renderer on the same context, such as
+bterm's, samples it without a copy (`bmux_tui::gpu_layer`).
 
 ## How alike the pictures are
 

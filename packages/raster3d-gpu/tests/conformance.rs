@@ -9,7 +9,7 @@ mod support;
 use std::sync::Arc;
 
 use bmux_color::Rgb;
-use bmux_gpu::{GpuContext, ReadbackRing, wgpu};
+use bmux_gpu::{GpuContext, ReadbackRing, SharedTexture, wgpu};
 use bmux_raster3d_gpu::{GpuBackend, GpuRaster3d, Layer, SceneTargets, Wanted, compare};
 use bmux_tui::geometry::Size;
 use bmux_tui::image::ImagePixelFormat;
@@ -262,6 +262,56 @@ fn scenes_recorded_together_do_not_mix() {
     for (words, color) in words(&context, encoder, &layers).iter().zip(colors) {
         let expected = u32::from_le_bytes([color.r, color.g, color.b, 255]);
         assert!(words.iter().all(|word| *word == expected), "{words:x?}");
+    }
+}
+
+/// A picture handed to another renderer stays as it is until it is let go, whether it is the
+/// draws' own texture or a finished one, and is then drawn into again.
+#[test]
+fn a_shared_picture_is_kept_until_it_is_let_go() {
+    let Some(context) = context() else { return };
+    let mut renderer = GpuRaster3d::new(&context).expect("supported");
+    let wanted = Wanted {
+        scene: false,
+        shown: true,
+    };
+    for finished in [false, true] {
+        let mut targets = SceneTargets::new(&context);
+        assert!(targets.share().is_none(), "nothing drawn");
+        let mut draw = |color, targets: &mut SceneTargets| {
+            let mut recorder = Recorder::new();
+            recorder.begin(&front(), &Environment::default());
+            recorder.draw(&wall(0.0, color).into(), &Instance::IDENTITY);
+            if finished {
+                support::finish(3, &front(), &mut recorder);
+            }
+            let mut encoder = encoder(&context);
+            renderer
+                .render_into(&mut encoder, &recorder.finish(), targets, wanted)
+                .expect("drawn");
+            let shown = targets.shown().expect("asked for");
+            let read = words(&context, encoder, &[shown]);
+            (targets.share().expect("a Vulkan device"), read[0].clone())
+        };
+        let (first, red) = draw(Rgb::new(200, 10, 20), &mut targets);
+        let (second, green) = draw(Rgb::new(30, 220, 40), &mut targets);
+        assert_ne!(first.texture, second.texture);
+        assert_ne!(first.generation, second.generation);
+        assert_ne!(red, green);
+        let layer = |shared: &SharedTexture| Layer {
+            texture: shared.texture.clone(),
+            view: shared.view.clone(),
+        };
+        let kept = [&first, &second].map(|shared| layer(shared.as_ref()));
+        let read = words(&context, encoder(&context), &[&kept[0], &kept[1]]);
+        assert_eq!(read, [red, green], "as they were handed out");
+
+        let (texture, held) = (first.texture.clone(), second.generation);
+        drop(first);
+        let (third, _) = draw(Rgb::new(1, 2, 3), &mut targets);
+        assert_eq!(third.texture, texture, "drawn into again");
+        assert!(third.generation > held);
+        assert_eq!(targets.share().expect("again").generation, third.generation);
     }
 }
 
