@@ -7,8 +7,10 @@
 //! [`AlertInbox`] and wakes the window; the window takes them on its own thread and rings:
 //! it asks for attention while another window has focus, flashes, runs the configured bell
 //! command, and hands notifications to a worker thread that posts them to the desktop
-//! (`org.freedesktop.Notifications` on Linux, Notification Center on macOS). Nothing here
-//! blocks the window: posting and bell commands run on that worker.
+//! (`org.freedesktop.Notifications` on Linux, Notification Center on macOS, through
+//! `osascript`: they carry Script Editor's name and permission, not bterm's, which only
+//! `UNUserNotificationCenter` in a signed bundle would give them). Nothing here blocks the
+//! window: posting and bell commands run on that worker.
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, mpsc};

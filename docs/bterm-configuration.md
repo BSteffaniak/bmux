@@ -560,7 +560,10 @@ The window shows what BMUX's alert gate admits: pane bells by
 looking at quiet while the window has focus), and notifications programs send
 (`OSC 9`, `OSC 777;notify`, kitty's `OSC 99`) from tabs you are not looking at.
 Notifications go to the desktop's notification service (`org.freedesktop.Notifications`
-on Linux, Notification Center on macOS).
+on Linux, Notification Center on macOS). On macOS they are posted through
+`osascript`, so they appear as Script Editor's: allow, mute or style them under
+that name in System Settings, not under Bterm's, and clicking one opens Script
+Editor rather than the window.
 
 ## Attaching to your BMUX server
 
