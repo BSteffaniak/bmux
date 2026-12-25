@@ -798,8 +798,10 @@ jobs:
               commands: rm -rf target
 
             format:
+              # Windows checks the package alone: the files of all packages make a rustfmt command
+              # line longer than it allows (os error 206).
               commands: |
-                cargo{{if matrix.package.nightly}} +nightly{{endif}}{{if runner.debug}} -vv{{endif}} fmt --all -- --check
+                cargo{{if matrix.package.nightly}} +nightly{{endif}}{{if runner.debug}} -vv{{endif}} fmt${{ matrix.package.os != 'windows-latest' && ' --all' || '' }} -- --check
               label: "Format Check"
               strategy: "combined"
 
