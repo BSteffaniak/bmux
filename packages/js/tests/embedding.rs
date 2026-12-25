@@ -1,11 +1,11 @@
 //! What a script-running host needs besides `eval_script`: a module's evaluation promise,
-//! `import.meta` properties and what objects are.
+//! `import.meta` properties, what objects are, and terminations that end the job queue.
 
 use std::rc::Rc;
 
 use bmux_js::host::SettledState;
 use bmux_js::inspect::ObjectView;
-use bmux_js::value::Throw;
+use bmux_js::value::{Termination, Throw};
 use bmux_js::{JsError, Runtime, RuntimeOptions, Value};
 
 fn runtime() -> Runtime {
@@ -128,6 +128,28 @@ fn object_views_run_no_script() {
 }
 
 #[test]
+fn a_termination_in_a_thenable_ends_the_job_queue() {
+    let mut rt = runtime();
+    let global = rt.global_object();
+    rt.define_function(global, "stop", 0, |_, _, _| {
+        Err(Throw::Terminate(Termination::Interrupted))
+    });
+    rt.eval_script(
+        "globalThis.after = false;
+         Promise.resolve().then(() => ({ then() { stop() } }));
+         Promise.resolve().then(() => 0).then(() => 0).then(() => 0).then(() => { after = true });",
+        "stop.js",
+    )
+    .unwrap();
+    assert!(matches!(
+        rt.run_jobs(),
+        Err(JsError::Terminated(Termination::Interrupted))
+    ));
+    let after = rt.get_global("after").unwrap();
+    assert!(matches!(after, Value::Bool(false)));
+}
+
+#[test]
 fn a_module_whose_dependency_is_missing_fails_every_time() {
     let mut rt = runtime();
     let there = std::rc::Rc::new(std::cell::Cell::new(false));
@@ -150,4 +172,17 @@ fn a_module_whose_dependency_is_missing_fails_every_time() {
     rt.eval_module("await import('a');", "again").unwrap();
     let x = rt.get_global("x").unwrap();
     assert!(matches!(x, Value::Number(1.0)), "{x:?}");
+}
+
+#[test]
+fn a_deadline_ends_jobs_that_queue_each_other() {
+    let mut rt = runtime();
+    let deadline = std::time::Duration::from_millis(20);
+    rt.set_deadline(Some(std::time::Instant::now() + deadline));
+    rt.eval_script("(function f() { Promise.resolve().then(f); })()", "a")
+        .unwrap();
+    assert!(matches!(
+        rt.run_jobs(),
+        Err(JsError::Terminated(Termination::Interrupted))
+    ));
 }

@@ -662,6 +662,8 @@ pub struct Runtime {
     /// The syntax tree arena, reused by every parse (see [`Runtime::take_arena`]).
     arena: crate::arena::Arena,
     pub(crate) job_errors: Vec<Value>,
+    /// Jobs run since the last check for an interrupt between jobs.
+    pub(crate) unchecked_jobs: u8,
     pub(crate) join_stack: std::collections::BTreeSet<u32>,
     pub(crate) random_state: u64,
     pub(crate) host_roots: Rc<crate::host::RootTable>,
@@ -803,6 +805,7 @@ impl Runtime {
             number_strings: Vec::new(),
             arena: crate::arena::Arena::new(),
             job_errors: Vec::new(),
+            unchecked_jobs: 0,
             join_stack: std::collections::BTreeSet::new(),
             random_state: RANDOM_STATE,
             host_roots: Rc::default(),
@@ -1558,6 +1561,12 @@ impl Runtime {
             }
             self.steps_left -= steps;
         }
+        self.check_interrupt()?;
+        self.check_heap_room(extra)
+    }
+
+    /// Fails when the host interrupted the script or its deadline passed.
+    pub(crate) fn check_interrupt(&self) -> JsResult<()> {
         if self.interrupt.get() {
             self.interrupt.set(false);
             return Err(Throw::Terminate(Termination::Interrupted));
@@ -1569,7 +1578,7 @@ impl Runtime {
         {
             return Err(Throw::Terminate(Termination::Interrupted));
         }
-        self.check_heap_room(extra)
+        Ok(())
     }
 
     /// Whether `bytes` more fit the heap bound, without collecting (safe wherever values sit in

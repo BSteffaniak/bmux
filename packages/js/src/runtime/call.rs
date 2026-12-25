@@ -1458,6 +1458,15 @@ impl Runtime {
     }
 
     fn run_job(&mut self, job: Job) -> JsResult<()> {
+        /// Jobs between two checks for an interrupt.
+        const CHECK_EVERY: u8 = 64;
+        // Jobs that queue the next one can go on forever, each too short for the checks of the
+        // dispatch loop.
+        self.unchecked_jobs += 1;
+        if self.unchecked_jobs == CHECK_EVERY {
+            self.unchecked_jobs = 0;
+            self.check_interrupt()?;
+        }
         // A dequeued job is no longer a root: keep its values alive while it runs.
         let mark = self.scratch.len();
         match &job {
@@ -1511,10 +1520,12 @@ impl Runtime {
                 then,
             } => {
                 let (res, rej) = self.create_resolving_functions(promise);
-                if let Err(Throw::Value(e)) = self.call(&then, &thenable, &[res, rej.clone()]) {
-                    self.call(&rej, &Value::Undefined, &[e])?;
+                match self.call(&then, &thenable, &[res, rej.clone()]) {
+                    Ok(_) => Ok(()),
+                    Err(Throw::Value(e)) => self.call(&rej, &Value::Undefined, &[e]).map(|_| ()),
+                    // A limit or an interrupt ends the queue as in any other job.
+                    Err(t) => Err(t),
                 }
-                Ok(())
             }
             Job::Callback(f, args) => self.call(&f, &Value::Undefined, &args).map(|_| ()),
         }
