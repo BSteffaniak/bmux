@@ -34,11 +34,25 @@ impl<'a> El<'a> {
         Self { doc: self.doc, id }
     }
 
-    fn siblings(&self) -> Vec<NodeId> {
-        self.doc
+    /// The children of the element's parent, and its own index among them.
+    fn siblings(&self) -> (&'a [NodeId], usize) {
+        let siblings = self
+            .doc
             .parent(self.id)
-            .map(|p| self.doc.element_children(p).collect())
-            .unwrap_or_default()
+            .map_or(&[][..], |p| self.doc.children(p));
+        (siblings, self.doc.nodes[self.id].position)
+    }
+
+    /// The first element of `nodes`.
+    fn first_element<'n>(&self, nodes: impl Iterator<Item = &'n NodeId>) -> Option<Self> {
+        for &node in nodes {
+            #[cfg(test)]
+            tests::VISITED.set(tests::VISITED.get() + 1);
+            if self.doc.tag(node).is_some() {
+                return Some(self.at(node));
+            }
+        }
+        None
     }
 
     fn attr(&self, name: &str) -> Option<&'a str> {
@@ -52,15 +66,13 @@ impl Element for El<'_> {
     }
 
     fn prev_sibling_element(&self) -> Option<Self> {
-        let s = self.siblings();
-        let i = s.iter().position(|&n| n == self.id)?;
-        i.checked_sub(1).map(|j| self.at(s[j]))
+        let (siblings, position) = self.siblings();
+        self.first_element(siblings.get(..position)?.iter().rev())
     }
 
     fn next_sibling_element(&self) -> Option<Self> {
-        let s = self.siblings();
-        let i = s.iter().position(|&n| n == self.id)?;
-        s.get(i + 1).map(|&n| self.at(n))
+        let (siblings, position) = self.siblings();
+        self.first_element(siblings.get(position + 1..)?.iter())
     }
 
     fn first_child_element(&self) -> Option<Self> {
@@ -364,6 +376,42 @@ mod tests {
 
     use super::*;
     use crate::Limits;
+
+    thread_local! {
+        /// Siblings looked at while matching selectors.
+        pub static VISITED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    #[test]
+    fn a_sibling_step_does_not_list_the_siblings() {
+        const RECTS: usize = 200;
+        let limits = Limits::default();
+        let mut doc = Doc::new(&limits);
+        let root = doc.push_element(None, "svg", BTreeMap::new()).unwrap();
+        let style = doc
+            .push_element(Some(root), "style", BTreeMap::new())
+            .unwrap();
+        doc.push_text(style, "rect + rect { fill: red } .none ~ rect { x: 1 }")
+            .unwrap();
+        let rects: Vec<NodeId> = (0..RECTS)
+            .map(|_| {
+                doc.push_text(root, " ").unwrap();
+                doc.push_element(Some(root), "rect", BTreeMap::new())
+                    .unwrap()
+            })
+            .collect();
+        VISITED.set(0);
+        cascade(&mut doc, None);
+        assert_eq!(doc.attr(rects[0], "fill"), None);
+        assert!(
+            rects[1..]
+                .iter()
+                .all(|&r| doc.attr(r, "fill") == Some("red"))
+        );
+        // Each step passes one text.
+        let steps = RECTS + RECTS * (RECTS + 1) / 2;
+        assert!(VISITED.get() <= 2 * steps, "{} looked at", VISITED.get());
+    }
 
     #[test]
     fn cascade_orders_attributes_rules_and_style() {

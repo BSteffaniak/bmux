@@ -33,6 +33,8 @@ pub enum Kind {
 pub struct DNode {
     pub parent: Option<NodeId>,
     pub children: Vec<NodeId>,
+    /// Its index among its parent's `children`.
+    pub position: usize,
     pub kind: Kind,
     /// For a node cloned under a `<use>`, the node it was cloned from.
     pub origin: Option<NodeId>,
@@ -197,9 +199,11 @@ impl Doc {
             return Err(Error::ElementsLimitReached);
         }
         let id = self.nodes.len();
+        let position = parent.map_or(0, |p| self.nodes[p].children.len());
         self.nodes.push(DNode {
             parent,
             children: Vec::new(),
+            position,
             kind,
             origin,
         });
