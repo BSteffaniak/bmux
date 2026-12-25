@@ -6379,6 +6379,7 @@ name = "bmux_js_host"
 version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_js",
+ "bmux_ts",
  "switchy_url",
 ]
 

@@ -1,7 +1,7 @@
 # bmux_js_host
 
-Runs JavaScript files on [`bmux_js`](../js/README.md) outside a page: the
-library behind [`bmux js`](../js-cli/README.md).
+Runs JavaScript and TypeScript files on [`bmux_js`](../js/README.md) outside a
+page: the library behind [`bmux js`](../js-cli/README.md).
 
 ```rust,ignore
 let status = bmux_js_host::on_script_thread(|| {
@@ -35,12 +35,38 @@ whole run, and time for one turn. Every host needs a thread with
   drops import attributes). `import.meta` has `url`, `filename`, `dirname`,
   `main` and `resolve()`.
 
-Not there: `fetch`, a file system API, `require` and packages, TypeScript.
+Not there: `fetch`, a file system API, `require` and packages.
 
-A file is a module when it ends in `.mjs` or the nearest `package.json` has
-`"type": "module"`, and a classic script when it ends in `.cjs` or that says
-`"commonjs"`. Otherwise it is a script unless only a module can contain what it
-does (`import`, `export`, top-level `await`).
+A file is a module when it ends in `.mjs` or `.mts` or the nearest
+`package.json` has `"type": "module"`, and a classic script when it ends in
+`.cjs` or `.cts` or that says `"commonjs"`. Otherwise it is a script unless only
+a module can contain what it does (`import`, `export`, top-level `await`).
+
+## TypeScript
+
+The types of `.ts`, `.mts` and `.cts` files are erased, not checked:
+[`bmux_ts`](../ts/README.md) describes what it reads, what it turns into code
+(enums, namespaces, parameter properties) and what is an error (decorators and
+JSX). No `tsconfig.json` is read. Imported names that only types use are
+dropped.
+
+Lines in errors and stack traces are those of the source. So are columns, except
+in lines after generated code.
+
+Code from the command line and inputs of a prompt are read as TypeScript when
+they are not JavaScript. So `a<b>(c)` is two comparisons there, but a call in a
+`.ts` file.
+
+Imports name files as in Node, with their extension. When there is no such file,
+TypeScript, the command line and prompts also find what bundlers and compilers
+mean:
+
+| Import              | Finds                                                |
+| ------------------- | ---------------------------------------------------- |
+| `./a.js`, `./a.mjs` | `./a.ts`, `./a.mts`                                  |
+| `./a`               | `./a.ts`, `./a.js`, `./a/index.ts` or `./a/index.js` |
+
+JavaScript files have to name files as they are.
 
 ## Prompts
 
@@ -68,7 +94,7 @@ adding one, record it with
 
 ```sh
 cd packages/js-host/tests/corpus
-TZ=UTC NODE_NO_WARNINGS=1 node NAME one 'two three' > NAME.out
+TZ=UTC NODE_NO_WARNINGS=1 node --experimental-transform-types NAME one 'two three' > NAME.out
 ```
 
 `BMUX_JS_GC_STRESS=1024` makes these tests collect after every so many bytes,

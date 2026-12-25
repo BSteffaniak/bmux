@@ -1,0 +1,196 @@
+//! TypeScript files, and TypeScript where no file says so. (`corpus/typescript.ts` compares a
+//! program with Node.)
+
+mod support;
+
+use std::path::{Path, PathBuf};
+
+use bmux_js_host::{Host, Limits, Stop};
+use support::{Run, run, run_with};
+
+fn file(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/typescript")
+        .join(name)
+}
+
+/// What a file prints, with the paths of its directory made relative.
+fn relative(name: &str) -> Run {
+    let mut run = run(&file(name), &[]);
+    let directory = format!("{}/", file("").display()).replace("//", "/");
+    run.err = run.err.replace("file://", "").replace(&directory, "");
+    run
+}
+
+fn on_command_line(program: impl FnOnce(&mut Host) -> Result<(), Stop> + Send) -> Run {
+    run_with(Limits::default(), Vec::new(), program)
+}
+
+#[test]
+fn imports_find_the_files_that_compilers_mean() {
+    let run = relative("names.ts");
+    assert_eq!(run.err, "");
+    assert_eq!(
+        run.out,
+        "a.ts b.ts c.mts library/index.ts both.js old.js b.ts\n"
+    );
+}
+
+#[test]
+fn javascript_has_to_name_files_as_they_are() {
+    let run = relative("strict.mjs");
+    assert_eq!(run.code, 1);
+    assert!(
+        run.err
+            .contains("Cannot find module 'a.js' imported from strict.mjs"),
+        "{}",
+        run.err
+    );
+}
+
+#[test]
+fn a_cts_file_is_a_script() {
+    let run = relative("script.cts");
+    assert_eq!((run.out.as_str(), run.err.as_str()), ("1 object\n", ""));
+}
+
+#[test]
+fn errors_name_the_place_in_the_source() {
+    for (name, report) in [
+        (
+            "broken.ts",
+            "broken.ts:2:10\nconst x: = 1;\n         ^\nUncaught SyntaxError: expected a type but found '='\n",
+        ),
+        // The engine finds this one, in the line with generated code.
+        (
+            "invalid.ts",
+            "invalid.ts:1:49\nenum Color { Red }  function f(a: number) { let let = a; }\n                                                ^\nUncaught SyntaxError: ",
+        ),
+        (
+            "imports-broken.ts",
+            "broken.ts:2:10\nconst x: = 1;\n         ^\nUncaught SyntaxError: expected a type but found '='\n",
+        ),
+        (
+            "throws.ts",
+            "Uncaught TypeError: where\n    at fail (throws.ts:3:41)\n    at throws.ts:5:1\n",
+        ),
+        (
+            "element.tsx",
+            "Cannot run 'element.tsx': JSX is not supported\n",
+        ),
+        (
+            "imports-element.ts",
+            "Uncaught [TypeError: JSX is not supported: 'element.tsx' imported from imports-element.ts]\n",
+        ),
+    ] {
+        let run = relative(name);
+        assert_eq!((run.code, run.out.as_str()), (1, ""), "{name}");
+        assert!(run.err.starts_with(report), "{name}:\n{}", run.err);
+    }
+}
+
+#[test]
+fn code_on_the_command_line_may_be_typescript() {
+    for (code, expected) in [
+        ("const a: number = 1; console.log(a)", "1\n"),
+        ("enum A { b = 2 } console.log(A.b as number)", "2\n"),
+        (
+            "import type { A } from './gone'; console.log(typeof this)",
+            "undefined\n",
+        ),
+        ("const a: number = await 3; console.log(a)", "3\n"),
+        // What is JavaScript is run as that.
+        ("const a = 1, b = 2, c = 3; console.log(a<b>(c))", "false\n"),
+    ] {
+        let run = on_command_line(|host| host.run_code(code));
+        assert_eq!(
+            (run.out.as_str(), run.err.as_str()),
+            (expected, ""),
+            "{code}"
+        );
+    }
+    for (code, expected) in [
+        ("let a: string = 'x'; a!.length as number", "1\n"),
+        ("({ a: 1 } satisfies object)", "{ a: 1 }\n"),
+    ] {
+        let run = on_command_line(|host| host.print_code(code));
+        assert_eq!(
+            (run.out.as_str(), run.err.as_str()),
+            (expected, ""),
+            "{code}"
+        );
+    }
+}
+
+#[test]
+fn of_two_errors_the_later_one_is_reported() {
+    for (code, report) in [
+        ("let a = ;", "[eval]:1:9\n"),
+        ("let a: number = ;", "[eval]:1:17\n"),
+        ("let a: number = 1; let a = 2", "[eval]:1:24\n"),
+        ("let a: = 1", "[eval]:1:8\n"),
+        ("@a class B {}", "[eval]:1:1\n"),
+    ] {
+        for print in [false, true] {
+            let run = on_command_line(|host| {
+                if print {
+                    host.print_code(code)
+                } else {
+                    host.run_code(code)
+                }
+            });
+            assert_eq!(run.code, 1, "{code}");
+            assert!(run.err.starts_with(report), "{code}\n{}", run.err);
+        }
+    }
+}
+
+#[test]
+fn prompts_read_typescript() {
+    let run = on_command_line(|host| {
+        for input in [
+            "interface A { b: number }",
+            "const a: A = { b: 1 }",
+            "a.b as number",
+            "enum C { D, E }",
+            "enum C { F = 5 }",
+            "C.E + C.F",
+            "a!",
+            "{ b: a.b as number }",
+            "await Promise.resolve<number>(7) as number",
+            "let e: number, let",
+            "function f(x?: number): number { return x ?? 9 }",
+            "f()",
+        ] {
+            assert!(!host.is_unfinished(input), "{input}");
+            host.run_input(input)?;
+        }
+        Ok(())
+    });
+    assert_eq!(
+        run.out,
+        "undefined\nundefined\n1\nundefined\nundefined\n6\n{ b: 1 }\n{ b: 1 }\n7\nundefined\n9\n"
+    );
+    assert!(run.err.starts_with("[input 10]:1:"), "{}", run.err);
+}
+
+#[test]
+fn typescript_that_goes_on_is_unfinished() {
+    on_command_line(|host| {
+        for source in [
+            "interface A {",
+            "type A =",
+            "function f(a: number) {",
+            "enum A {\n  b,",
+            "class A { private b: string",
+            "{ a: 1 as number,",
+            "const a = <T>(b: T) => {",
+        ] {
+            assert!(host.is_unfinished(source), "{source}");
+        }
+        for source in ["interface A {}", "a as", "let a: = 1", "a: b c", "x!", "@a"] {
+            assert_eq!(host.is_unfinished(source), source == "a as", "{source}");
+        }
+        Ok(())
+    });
+}

@@ -42,7 +42,10 @@ fn check_directory(directory: &Path) {
     let mut scripts: Vec<PathBuf> = std::fs::read_dir(directory)
         .unwrap()
         .map(|entry| entry.unwrap().path())
-        .filter(|path| path.extension().is_some_and(|e| e == "js" || e == "mjs"))
+        .filter(|path| {
+            path.extension()
+                .is_some_and(|e| e == "js" || e == "mjs" || e == "ts")
+        })
         .collect();
     scripts.sort();
     assert!(!scripts.is_empty());
@@ -57,8 +60,12 @@ fn scripts_print_what_node_prints() {
 
 #[test]
 fn modules_print_what_node_prints() {
-    for script in ["main.mjs", "plain/script.js"] {
-        check(&directory("corpus/modules").join(script)).unwrap();
+    for script in [
+        "modules/main.mjs",
+        "modules/plain/script.js",
+        "typescript-modules/main.mts",
+    ] {
+        check(&directory("corpus").join(script)).unwrap();
     }
 }
 

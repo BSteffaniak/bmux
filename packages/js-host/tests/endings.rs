@@ -91,7 +91,7 @@ fn syntax_errors_show_where_they_are() {
     assert_eq!(run.code, 1);
     assert!(
         run.err
-            .starts_with("/[eval]:2:10\n let b = ;\n         ^\nUncaught SyntaxError: "),
+            .starts_with("[eval]:2:10\n let b = ;\n         ^\nUncaught SyntaxError: "),
         "{}",
         run.err
     );
@@ -106,7 +106,7 @@ fn syntax_errors_show_where_they_are() {
     );
     // Neither a script nor a module: the parse that got further is reported.
     let run = code("export const a = await 1;\nlet 1");
-    assert!(run.err.starts_with("/[eval]:2:1\n"), "{}", run.err);
+    assert!(run.err.starts_with("[eval]:2:5\n"), "{}", run.err);
 }
 
 #[test]

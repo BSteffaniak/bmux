@@ -1,14 +1,17 @@
 //! Running the inputs of an interactive prompt in one host.
 
+use std::rc::Rc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use bmux_js::InputValue;
 use bmux_js::host::{Rooted, SettledState};
+use bmux_js::lexer::SyntaxError;
 
 use crate::host::{Host, Stop};
 use crate::inspect::InspectOptions;
 use crate::system::Stream;
+use crate::typescript::Code;
 
 /// How long a wait goes on before it looks for an interrupt.
 const INTERRUPT_INTERVAL: Duration = Duration::from_millis(20);
@@ -31,19 +34,38 @@ impl Host {
     /// Whether `source` is not a whole script yet, but text after it could make it one.
     pub fn is_unfinished(&mut self, source: &str) -> bool {
         let awaits = source.contains("await");
-        let whole = variants(source).iter().any(|(text, with_await)| {
-            *with_await == awaits && self.rt.check_input(text, awaits).is_ok()
-        });
+        let texts: Vec<String> = variants(source)
+            .into_iter()
+            .filter(|(_, with_await)| *with_await == awaits)
+            .map(|(text, _)| text)
+            .collect();
+        let mut is_whole = |code: &Code| self.rt.check_input(code.javascript(), awaits).is_ok();
+        if texts
+            .iter()
+            .any(|text| is_whole(&Code::plain(text.clone())))
+            || texts
+                .iter()
+                .any(|text| typescript(text).is_ok_and(|code| is_whole(&code)))
+        {
+            return false;
+        }
         // As an object literal whose parenthesis is still open, or as it is.
         let literal = is_literal(source).then(|| format!("({source}"));
-        !whole
-            && [literal.as_deref(), Some(source)]
-                .into_iter()
-                .flatten()
-                .any(|text| {
+        [literal.as_deref(), Some(source)]
+            .into_iter()
+            .flatten()
+            .any(|text| {
+                let mut can_go_on = |code: &Code| {
+                    let text = code.javascript();
                     let checked = self.rt.check_input(text, awaits);
                     checked.is_err_and(|error| error.is_unfinished(text))
-                })
+                };
+                can_go_on(&Code::plain(text.to_string()))
+                    || match typescript(text) {
+                        Ok(code) => can_go_on(&code),
+                        Err(error) => error.is_unfinished(text),
+                    }
+            })
     }
 
     /// Runs one input to the end of what it awaits and prints its value, or reports the error
@@ -91,19 +113,42 @@ impl Host {
         Ok(())
     }
 
+    /// Finds the way to read an input, and whether it may await: JavaScript, or else TypeScript.
+    fn read_input(&mut self, source: &str, name: &str) -> Result<(Code, bool), Stop> {
+        let variants = variants(source);
+        for (text, awaits) in &variants {
+            if self.rt.check_input(text, *awaits).is_ok() {
+                return Ok((Code::plain(text.clone()), *awaits));
+            }
+        }
+        for (text, awaits) in &variants {
+            if let Ok(code) = typescript(text)
+                && self.rt.check_input(code.javascript(), *awaits).is_ok()
+            {
+                return Ok((code, *awaits));
+            }
+        }
+        // It is neither: running it says why.
+        let awaits = source.contains("await");
+        let plain = Code::plain(source.to_string());
+        let checked = self.rt.check_input(source, awaits);
+        let code = checked.map_or_else(
+            |error| Self::typescript_instead(&plain, true, error, name),
+            |()| Ok(Code::plain(source.to_string())),
+        )?;
+        Ok((code, awaits))
+    }
+
     /// Evaluates an input and waits for what it awaits.
     fn input_value(&mut self, source: &str) -> Result<Rooted, Stop> {
         self.prompt.count += 1;
         let name = format!("[input {}]", self.prompt.count);
-        *self.state.compiling.borrow_mut() = (name.clone(), source.to_string());
         let now = self.state.system.elapsed();
         self.state.timers.borrow_mut().begin_round(now);
-        let (text, awaits) = variants(source)
-            .into_iter()
-            .find(|(text, awaits)| self.rt.check_input(text, *awaits).is_ok())
-            // Not a script: running it says why.
-            .unwrap_or_else(|| (source.to_string(), source.contains("await")));
-        let value = self.guarded(|rt, _| rt.eval_input(&text, &name, awaits))?;
+        let (code, awaits) = self.read_input(source, &name)?;
+        let code = Rc::new(code);
+        *self.state.compiling.borrow_mut() = (name.clone(), Rc::clone(&code));
+        let value = self.guarded(|rt, _| rt.eval_input(code.javascript(), &name, awaits))?;
         let promise = match value {
             InputValue::Done(value) => {
                 let value = self.rt.root_table().root(value);
@@ -228,6 +273,11 @@ impl Host {
         self.prompt.last = (!taken).then(|| value.clone());
         Ok(())
     }
+}
+
+/// Inputs after this one may use what it imports.
+fn typescript(text: &str) -> Result<Code, SyntaxError> {
+    Code::typescript(text.to_string(), true)
 }
 
 /// Whether an input is an object literal rather than a block, if it can be both.

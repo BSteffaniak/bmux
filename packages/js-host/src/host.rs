@@ -20,6 +20,7 @@ use crate::prompt::PromptState;
 use crate::resolve::{self, Kind};
 use crate::system::{Stream, System};
 use crate::timers::{Callback, Timers, delay};
+use crate::typescript::{self, Code};
 
 const PRELUDE: &str = include_str!("prelude.js");
 /// The name of the prelude in stack traces.
@@ -130,8 +131,11 @@ pub struct State {
     fatal: RefCell<Option<Rooted>>,
     /// The symbol of the prelude's classes that say how to show their objects.
     show: RefCell<Option<Rooted>>,
-    /// The name and source compiled last, which a syntax error is in.
-    pub compiling: RefCell<(String, String)>,
+    /// The name and code compiled last, which a syntax error is in.
+    pub compiling: RefCell<(String, Rc<Code>)>,
+    /// What the error of the last TypeScript module that cannot be read says to scripts, and
+    /// its report.
+    unreadable: RefCell<(String, String)>,
     /// The texts of JSON modules by name.
     json: RefCell<BTreeMap<String, String>>,
     json_parse: RefCell<Option<Rooted>>,
@@ -199,10 +203,26 @@ impl State {
         let mut url = resolve::resolve(specifier, beside.as_deref().unwrap_or(referrer))?;
         let path = resolve::url_to_path(&url)?;
         let from = || format!("imported from {}", resolve::shown(referrer));
-        let real = self
-            .system
-            .canonicalize(&path)
-            .map_err(|_| format!("Cannot find module '{}' {}", path.display(), from()))?;
+        let by_typescript =
+            beside.is_some() || typescript::is_typescript(Path::new(&resolve::shown(referrer)));
+        let (real, source) = self
+            .read_module(&path)
+            .or_else(|error| {
+                let others = if by_typescript {
+                    typescript::other_files(&path)
+                } else {
+                    Vec::new()
+                };
+                let other = others.iter().find_map(|other| self.read_module(other).ok());
+                other.ok_or(error)
+            })
+            .map_err(|error| {
+                let (path, from) = (path.display(), from());
+                error.map_or_else(
+                    || format!("Cannot find module '{path}' {from}"),
+                    |e| format!("Cannot read module '{path}' {from}: {e}"),
+                )
+            })?;
         if let Some(real) = resolve::path_to_url(&real) {
             url.set_pathname(real.pathname());
         }
@@ -213,19 +233,40 @@ impl State {
                 from()
             ));
         }
-        let source = self
-            .system
-            .read(&real)
-            .map_err(|e| format!("Cannot read module '{}' {}: {e}", path.display(), from()))?;
+        if typescript::has_elements(&real) {
+            return Err(format!(
+                "JSX is not supported: '{}' {}",
+                path.display(),
+                from()
+            ));
+        }
         let name = url.href().to_string();
-        let source = if real.extension().is_some_and(|e| e == "json") {
+        let code = if real.extension().is_some_and(|e| e == "json") {
             self.json.borrow_mut().insert(name.clone(), source);
-            JSON_MODULE.to_string()
+            Code::plain(JSON_MODULE.to_string())
+        } else if typescript::is_typescript(&real) {
+            let source = without_mark(&source).to_string();
+            Code::typescript(source.clone(), false).map_err(|error| {
+                let (line, column) = position(&error, &source);
+                let file = real.display();
+                let message = format!("{file}:{line}:{column}: {}", error.message);
+                let report = syntax_report(&error, &file.to_string(), &source);
+                *self.unreadable.borrow_mut() = (message.clone(), report);
+                message
+            })?
         } else {
-            without_mark(&source).to_string()
+            Code::plain(without_mark(&source).to_string())
         };
-        *self.compiling.borrow_mut() = (name.clone(), source.clone());
-        Ok((name, source))
+        let javascript = code.javascript().to_string();
+        *self.compiling.borrow_mut() = (name.clone(), Rc::new(code));
+        Ok((name, javascript))
+    }
+
+    /// The real path and the text of a module's file. The error is `None` if there is no file.
+    fn read_module(&self, path: &Path) -> Result<(PathBuf, String), Option<std::io::Error>> {
+        let real = self.system.canonicalize(path).map_err(|_| None)?;
+        let source = self.system.read(&real).map_err(Some)?;
+        Ok((real, source))
     }
 
     /// Adds `dirname`, `filename`, `main` and `resolve` to a module's `import.meta`.
@@ -319,6 +360,7 @@ impl Host {
             fatal: RefCell::default(),
             show: RefCell::default(),
             compiling: RefCell::default(),
+            unreadable: RefCell::default(),
             json: RefCell::default(),
             json_parse: RefCell::default(),
             main: RefCell::default(),
@@ -381,6 +423,12 @@ impl Host {
                 real.display()
             ))
         })?;
+        if typescript::has_elements(&real) {
+            let path = escape_controls(&path.to_string_lossy(), false);
+            return Err(Stop::Error(format!(
+                "Cannot run '{path}': JSX is not supported"
+            )));
+        }
         let source = self.state.system.read(&real).map_err(failed)?;
         let kind = match resolve::kind_by_extension(&real) {
             Some(kind) => kind,
@@ -396,24 +444,46 @@ impl Host {
             })?;
             return Ok(());
         }
-        self.start(
-            without_mark(&source),
-            &real.to_string_lossy(),
-            url.href(),
-            kind,
-        )?;
+        let script = real.to_string_lossy();
+        let source = without_mark(&source).to_string();
+        let code = if typescript::is_typescript(&real) {
+            Code::typescript(source.clone(), false)
+                .map_err(|error| Stop::Error(syntax_report(&error, &script, &source)))?
+        } else {
+            Code::plain(source)
+        };
+        let kind = match kind {
+            Kind::Either if code.is_typescript_module() => Kind::Module,
+            kind => kind,
+        };
+        let code = Rc::new(code);
+        if let Some(error) = self.start(&code, &script, url.href(), kind)? {
+            return Err(Self::not_compiled(&code, error, &script));
+        }
         self.run_event_loop()
     }
 
     /// Runs source text given on the command line to the end of its event loop, as a script,
-    /// or as a module when only a module can contain it.
+    /// or as a module when only a module can contain it. What is no JavaScript is read as
+    /// TypeScript.
     ///
     /// # Errors
     ///
     /// * The run ends early (see [`Stop`]).
     pub fn run_code(&mut self, code: &str) -> Result<(), Stop> {
         let (script, module) = self.code_names();
-        self.start(code, &script, &module, Kind::Either)?;
+        let plain = Rc::new(Code::plain(code.to_string()));
+        if let Some(error) = self.start(&plain, &script, &module, Kind::Either)? {
+            let code = Rc::new(Self::typescript_instead(&plain, false, error, &script)?);
+            let kind = if code.is_typescript_module() {
+                Kind::Module
+            } else {
+                Kind::Either
+            };
+            if let Some(error) = self.start(&code, &script, &module, kind)? {
+                return Err(Self::not_compiled(&code, error, &script));
+            }
+        }
         self.run_event_loop()
     }
 
@@ -425,10 +495,17 @@ impl Host {
     /// * The run ends early (see [`Stop`]).
     pub fn print_code(&mut self, code: &str) -> Result<(), Stop> {
         let (script, _) = self.code_names();
-        *self.state.compiling.borrow_mut() = (script.clone(), code.to_string());
         let now = self.state.system.elapsed();
         self.state.timers.borrow_mut().begin_round(now);
-        let value = self.guarded(|rt, _| rt.eval_script(code, &script))?;
+        let plain = Rc::new(Code::plain(code.to_string()));
+        let value = match self.eval(&plain, &script)? {
+            Ok(value) => value,
+            Err(error) => {
+                let code = Rc::new(Self::typescript_instead(&plain, false, error, &script)?);
+                self.eval(&code, &script)?
+                    .map_err(|error| Self::not_compiled(&code, error, &script))?
+            }
+        };
         let value = self.rt.root_table().root(value);
         self.checkpoint()?;
         self.guarded(|rt, state| {
@@ -438,6 +515,38 @@ impl Host {
             Ok(())
         })?;
         self.run_event_loop()
+    }
+
+    /// Evaluates a script. The inner error says why it is none.
+    fn eval(&mut self, code: &Rc<Code>, name: &str) -> Result<Result<Value, SyntaxError>, Stop> {
+        *self.state.compiling.borrow_mut() = (name.to_string(), Rc::clone(code));
+        self.guarded(|rt, _| match rt.eval_script(code.javascript(), name) {
+            Err(JsError::Syntax(error)) => Ok(Err(error)),
+            result => result.map(Ok),
+        })
+    }
+
+    fn not_compiled(code: &Code, error: SyntaxError, name: &str) -> Stop {
+        Stop::Error(syntax_report(
+            &code.error_in_source(error),
+            name,
+            code.source(),
+        ))
+    }
+
+    /// Code that is no JavaScript, for the reason of `error`, as TypeScript. If it is that
+    /// neither, the reading that got further says why. (For `later` see [`Code::typescript`].)
+    pub(crate) fn typescript_instead(
+        code: &Code,
+        later: bool,
+        error: SyntaxError,
+        name: &str,
+    ) -> Result<Code, Stop> {
+        match Code::typescript(code.source().to_string(), later) {
+            Ok(typescript) if typescript.javascript() != code.source() => Ok(typescript),
+            Err(other) if other.offset > error.offset => Err(Self::not_compiled(code, other, name)),
+            _ => Err(Self::not_compiled(code, error, name)),
+        }
     }
 
     /// The names of code from the command line: as a script and as a module.
@@ -477,39 +586,54 @@ impl Host {
         Ok(Kind::Either)
     }
 
-    /// Evaluates the main program and what it queued.
-    fn start(&mut self, source: &str, script: &str, module: &str, kind: Kind) -> Result<(), Stop> {
+    /// Evaluates the main program and what it queued, unless it does not compile: then the error
+    /// is that of the parse that got further.
+    fn start(
+        &mut self,
+        code: &Rc<Code>,
+        script: &str,
+        module: &str,
+        kind: Kind,
+    ) -> Result<Option<SyntaxError>, Stop> {
         // Loading is not part of what the program's timers wait for.
         let now = self.state.system.elapsed();
         self.state.timers.borrow_mut().begin_round(now);
         let mut script_error = None;
         if kind != Kind::Module {
-            *self.state.compiling.borrow_mut() = (script.to_string(), source.to_string());
-            let result = self.guarded(|rt, _| match rt.eval_script(source, script) {
-                Err(JsError::Syntax(error)) if kind == Kind::Either => Ok(Some(error)),
-                result => result.map(|_| None),
-            })?;
-            script_error = result;
+            script_error = self.eval(code, script)?.err();
             if script_error.is_none() {
-                return self.checkpoint();
+                self.checkpoint()?;
+                return Ok(None);
+            }
+            if kind == Kind::Script {
+                return Ok(script_error);
             }
         }
         *self.state.main.borrow_mut() = module.to_string();
-        *self.state.compiling.borrow_mut() = (module.to_string(), source.to_string());
-        let promise = self.guarded(|rt, state| match rt.start_module(source, module) {
-            // Neither a script nor a module: the parse that got further says what is wrong.
-            Err(JsError::Syntax(error)) if state.compiling.borrow().0 == module => {
-                Err(JsError::Syntax(match script_error {
+        *self.state.compiling.borrow_mut() = (module.to_string(), Rc::clone(code));
+        let started = self.guarded(|rt, state| {
+            match rt.start_module(code.javascript(), module) {
+                // Not one in what it imports.
+                Err(JsError::Syntax(error)) if state.compiling.borrow().0 == module => {
+                    Ok(Err(error))
+                }
+                result => result.map(Ok),
+            }
+        })?;
+        let promise = match started {
+            Ok(promise) => promise,
+            Err(error) => {
+                return Ok(Some(match script_error {
                     Some(other) if other.offset > error.offset => other,
                     _ => error,
-                }))
+                }));
             }
-            result => result,
-        })?;
+        };
         self.main = Some(self.rt.root_table().root(promise));
         // A module runs in a microtask itself: those it queued come before `nextTick`'s.
         self.guarded(|rt, _| rt.run_jobs())?;
-        self.checkpoint()
+        self.checkpoint()?;
+        Ok(None)
     }
 
     /// Runs `f` as one turn: under the time limits, with what ended it early as a [`Stop`].
@@ -534,10 +658,19 @@ impl Host {
 
     fn stop(&mut self, error: JsError) -> Stop {
         match error {
-            JsError::Thrown { value, .. } => self.uncaught(value, "Uncaught"),
+            JsError::Thrown { value, .. } => {
+                let stop = self.uncaught(value, "Uncaught");
+                let (message, report) = self.state.unreadable.take();
+                match &stop {
+                    Stop::Error(text) if *text == format!("Uncaught [TypeError: {message}]") => {
+                        Stop::Error(report)
+                    }
+                    _ => stop,
+                }
+            }
             JsError::Syntax(error) => {
-                let (name, source) = self.state.compiling.borrow().clone();
-                Stop::Error(syntax_report(&error, &resolve::shown(&name), &source))
+                let (name, code) = self.state.compiling.borrow().clone();
+                Self::not_compiled(&code, error, &resolve::shown(&name))
             }
             JsError::Terminated(Termination::HeapLimit) => {
                 let mb = self.limits.heap_bytes.unwrap_or_default() >> 20;
@@ -791,6 +924,22 @@ fn over(what: &str, limit: Option<Duration>) -> Stop {
     Stop::Time(format!("{what} longer than its limit ({limit} s)"))
 }
 
+/// The line of an error, and its column in UTF-16 units.
+fn position(error: &SyntaxError, source: &str) -> (usize, usize) {
+    let mut offset = (error.offset as usize).min(source.len());
+    while !source.is_char_boundary(offset) {
+        offset -= 1;
+    }
+    let before = &source[..offset];
+    let start = before.rfind(BREAKS).map_or(0, |at| {
+        at + before[at..].chars().next().map_or(0, char::len_utf8)
+    });
+    let line = before.matches('\n').count() + 1;
+    (line, before[start..].encode_utf16().count() + 1)
+}
+
+const BREAKS: [char; 4] = ['\n', '\r', '\u{2028}', '\u{2029}'];
+
 /// `file:line:column`, the source line with a caret under the error, and the message.
 fn syntax_report(error: &SyntaxError, name: &str, source: &str) -> String {
     /// Characters of a long line shown on each side of the error.
@@ -799,17 +948,11 @@ fn syntax_report(error: &SyntaxError, name: &str, source: &str) -> String {
     while !source.is_char_boundary(offset) {
         offset -= 1;
     }
-    let breaks = ['\n', '\r', '\u{2028}', '\u{2029}'];
+    let (line, column) = position(error, source);
     let before = &source[..offset];
-    let start = before
-        .char_indices()
-        .rfind(|(_, c)| breaks.contains(c))
-        .map_or(0, |(at, c)| at + c.len_utf8());
-    let line = before.matches('\n').count() + 1;
-    let before = &source[start..offset];
-    let column = before.encode_utf16().count() + 1;
+    let before = before.rsplit(BREAKS).next().unwrap_or(before);
     let after = &source[offset..];
-    let after = &after[..after.find(breaks).unwrap_or(after.len())];
+    let after = &after[..after.find(BREAKS).unwrap_or(after.len())];
     let skipped = before.chars().count().saturating_sub(AROUND);
     let before: String = before.chars().skip(skipped).collect();
     let after: String = after.chars().take(AROUND).collect();

@@ -22,8 +22,8 @@ pub enum Kind {
 /// The kind a file name says, if it says one.
 pub fn kind_by_extension(path: &Path) -> Option<Kind> {
     match path.extension()?.to_str()? {
-        "mjs" | "json" => Some(Kind::Module),
-        "cjs" => Some(Kind::Script),
+        "mjs" | "mts" | "json" => Some(Kind::Module),
+        "cjs" | "cts" => Some(Kind::Script),
         _ => None,
     }
 }
