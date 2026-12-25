@@ -913,13 +913,15 @@ impl Carry {
                     inner |= visit(child, child_top, &own, info, end, out);
                 }
             }
+            let pushed = from.is_some();
             let from = from.unwrap_or(own.end);
             // It lags (its content goes on from before the end), or content inside it does
             // (so it goes on too, to hold it).
             let bottom = top + f.size.height;
             // Behind the break (content of it goes on from before it), or ahead of it (its
             // window showed content past it, which must not show again).
-            let lags = (from < end - EPSILON && bottom > from + EPSILON)
+            // (What was pushed on may overflow it, past its bottom.)
+            let lags = (from < end - EPSILON && (pushed || bottom > from + EPSILON))
                 || (from > end + EPSILON && bottom > end + EPSILON);
             if lags || inner {
                 out.flows.insert(Carry::key(f), from);

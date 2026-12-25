@@ -788,6 +788,28 @@ fn columns_below_the_end_of_the_next_page_still_go_on() {
     assert_eq!(found, expected);
 }
 
+/// Lines overflowing a box of a definite height go on past the box's end: one that does
+/// not fit before the break is on the next page.
+#[test]
+fn a_line_overflowing_its_box_at_a_break_is_not_lost() {
+    let expected: Vec<String> = (1..=12).map(|w| format!("w{w}")).collect();
+    let markup = format!(
+        r#"<div style="font-size:10px;line-height:10px;orphans:1;widows:1"><div style="height:55px"></div><div style="height:10px;width:20px">{}</div><div style="height:15px"></div><div style="break-before:page"></div></div>"#,
+        expected.join(" ")
+    );
+    assert_eq!(
+        words(
+            &pages_with(&markup, &mut |_| PageSpec {
+                size: PAGE,
+                margins: Sides::ZERO,
+            })
+            .0
+        ),
+        expected
+    );
+    assert_eq!(words(&pages_of_three_widths(&markup, 20)), expected);
+}
+
 /// Boxes beside each other each go on where they were at every width: each breaks its lines
 /// elsewhere there, and a short one that ended does not come back.
 #[test]
