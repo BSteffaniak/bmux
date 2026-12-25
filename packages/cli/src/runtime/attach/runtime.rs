@@ -5184,7 +5184,8 @@ async fn maybe_emit_attach_perf_window(
             ATTACH_OVERRENDER_WINDOW_RATIO_PERCENT,
         )
     {
-        switchy_log::warn!(
+        // A hint for tuning, not a fault: ordinary output flags frames.
+        switchy_log::debug!(
             session_id = %session_id,
             render_frames = window.render_frames,
             overrender_flagged_frames = window.overrender_flagged_frames,
