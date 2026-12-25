@@ -764,6 +764,68 @@ impl EndpointCluster {
         node.shutdown().await.unwrap();
     }
 
+    /// Runs `write` on whichever running node leads, again when that node lost its leadership
+    /// first: on a busy machine heartbeats can miss the election deadline, which is real time.
+    /// Only for writes that may be repeated (a command by its id, the same voter set).
+    async fn on_leader<T, E, F>(
+        &self,
+        write: impl Fn(ConsensusNode) -> F + Send + Sync,
+        lost_leader: impl Fn(&E) -> bool + Send + Sync,
+    ) where
+        T: Send,
+        E: std::fmt::Debug + Send,
+        F: Future<Output = Result<T, E>> + Send,
+    {
+        let running: Vec<_> = self.nodes.iter().flatten().collect();
+        let mut last = None;
+        let written = tokio::time::timeout(HANG_GUARD, async {
+            loop {
+                let leader = wait_for_leader(&running).await;
+                let node = running.iter().find(|node| node.node_id() == leader);
+                match write((*node.unwrap()).clone()).await {
+                    Ok(_) => return,
+                    Err(error) if lost_leader(&error) => last = Some(error),
+                    Err(error) => panic!("write failed: {error:?}"),
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await;
+        assert!(written.is_ok(), "no leader took the write: {last:?}");
+    }
+
+    async fn mutate(&self, id: u128) {
+        self.on_leader(
+            |node| async move { node.mutate(command(id, id)).await },
+            |error| {
+                matches!(
+                    error,
+                    ControlServiceError::NotLeader { .. }
+                        | ControlServiceError::QuorumUnavailable { .. }
+                )
+            },
+        )
+        .await;
+    }
+
+    async fn change_voters(&self, voters: BTreeMap<NodeId, String>) {
+        self.on_leader(
+            |node| {
+                let voters = voters.clone();
+                async move { node.change_voters(voters).await }
+            },
+            |error| match error {
+                ConsensusWriteError::NotLeader(_)
+                | ConsensusWriteError::LeadershipChanged(_)
+                | ConsensusWriteError::QuorumUnavailable(_) => true,
+                // The next leader first finishes the change the last one began.
+                ConsensusWriteError::Membership(reason) => reason.contains("already in progress"),
+                ConsensusWriteError::Fatal(_) => false,
+            },
+        )
+        .await;
+    }
+
     fn installs_to(&self, index: usize) -> usize {
         self.network.delivered(
             &self.callers[index].endpoint,
@@ -784,8 +846,8 @@ async fn follower_catches_up_through_a_snapshot_over_generated_providers() {
     let voters = (0..3)
         .map(|index| (cluster.id(index), cluster.callers[index].endpoint.clone()))
         .collect::<BTreeMap<_, _>>();
-    cluster.node(0).change_voters(voters).await.unwrap();
-    cluster.node(0).mutate(command(1, 1)).await.unwrap();
+    cluster.change_voters(voters).await;
+    cluster.mutate(1).await;
     let follower = 2;
     wait_for_revision(cluster.node(follower), 1).await;
     let staging = snapshot_staging_path(&cluster.roots[follower], &cluster.cluster);
@@ -799,20 +861,23 @@ async fn follower_catches_up_through_a_snapshot_over_generated_providers() {
     // Well past the compaction interval: the leader no longer holds the
     // entries the stopped follower needs.
     for id in 2..=16 {
-        cluster.node(0).mutate(command(id, id)).await.unwrap();
+        cluster.mutate(id).await;
     }
-    let revision = cluster.node(0).control_revision();
-    assert_eq!(cluster.installs_to(follower), 0);
+    // One revision per command, whichever node led.
+    let revision = 16;
+    wait_for_revision(cluster.node(0), revision).await;
+    let installs = cluster.installs_to(follower);
 
     cluster.start(follower).await;
     wait_for_revision(cluster.node(follower), revision).await;
     assert!(
-        cluster.installs_to(follower) >= 1,
+        cluster.installs_to(follower) > installs,
         "catch-up must use a snapshot install"
     );
     // Replication continues after the installed boundary.
-    cluster.node(0).mutate(command(100, 100)).await.unwrap();
+    cluster.mutate(100).await;
     wait_for_revision(cluster.node(follower), revision + 1).await;
+    wait_for_revision(cluster.node(0), revision + 1).await;
     assert_eq!(
         cluster.node(follower).persisted_control_state(),
         cluster.node(0).persisted_control_state()
