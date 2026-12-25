@@ -286,3 +286,25 @@ mod reference {
         });
     }
 }
+
+/// Opaque pixels lose their alpha channel and nothing else; one that is not keeps them all.
+#[test]
+fn opaque_rgba_is_encoded_as_rgb() {
+    let mut pixels: Vec<u8> = (0..40_u32 * 30)
+        .flat_map(|at| [at.to_le_bytes()[0], at.to_le_bytes()[1], 7, 255])
+        .collect();
+    for (alpha, channels) in [(255, 3), (254, 4)] {
+        *pixels.last_mut().unwrap() = alpha;
+        let png = super::encode_rgba_png(40, 30, &pixels).unwrap();
+        assert_eq!(png, {
+            let kept: Vec<u8> = (pixels.chunks(4))
+                .flat_map(|pixel| pixel[..channels].to_vec())
+                .collect();
+            super::encode_png(40, 30, u8::try_from(channels).unwrap(), &kept).unwrap()
+        });
+        assert_eq!(crate::decode(&png, 40, 30, 1 << 20).unwrap().rgba, pixels);
+    }
+    assert!(super::encode_rgba_png(40, 30, &pixels[..pixels.len() - 4]).is_err());
+    assert!(super::encode_rgba_png(40, 30, &pixels[1..]).is_err());
+    assert!(super::encode_rgba_png(0, 0, &[]).is_err());
+}

@@ -1304,8 +1304,13 @@ impl ImageRegistry {
             if expected != Some(pixels.data.len() as u64) {
                 return Err("EINVAL: image data does not match its size");
             }
-            bmux_raster::encode_png(pixels.width, pixels.height, color, &pixels.data)
-                .map_err(|_| "EINVAL: image cannot be encoded")?
+            let (width, height) = (pixels.width, pixels.height);
+            if color == 3 {
+                bmux_raster::encode_png(width, height, color, &pixels.data)
+            } else {
+                bmux_raster::encode_rgba_png(width, height, &pixels.data)
+            }
+            .map_err(|_| "EINVAL: image cannot be encoded")?
         };
         let key = (placement.image_id, placement.placement_id);
         if let Some(old_id) = self.kitty_placements.remove(&key) {
@@ -1904,6 +1909,38 @@ mod tests {
             registry.handle_kitty_command(command, 8, 16);
             let image = registry.images().last().unwrap();
             assert_eq!(image.cell_size, ImageCellSize { cols, rows });
+        }
+    }
+
+    /// A program's RGBA pixels cross connections as PNG, without an alpha channel that says nothing.
+    #[cfg(feature = "kitty")]
+    #[test]
+    fn kitty_opaque_pixels_are_sent_as_rgb_and_look_the_same() {
+        use crate::codec::kitty::parse_command;
+        for alpha in [255, 128] {
+            let pixels = [200, 100, 50, alpha].repeat(40 * 32);
+            let text = crate::codec::base64::base64_encode(&pixels);
+            let body = format!("Ga=T,f=32,i=3,s=40,v=32;{text}");
+            let at = ImagePosition { row: 0, col: 0 };
+            let mut registry = ImageRegistry::default();
+            registry.handle_kitty_command(parse_command(body.as_bytes(), at).unwrap(), 8, 16);
+            let png = registry.images()[0].payload.raw.clone().unwrap();
+            let options = bmux_raster::png::Options {
+                max_width: 40,
+                max_height: 32,
+                budget: 1 << 20,
+                text: false,
+                icc_profile: false,
+            };
+            let header = *bmux_raster::png::Decoder::new(&png, &options)
+                .unwrap()
+                .header();
+            let opaque = alpha == 255;
+            assert_eq!(header.color == bmux_raster::png::ColorType::Rgb, opaque);
+            assert_eq!(
+                bmux_raster::decode(&png, 40, 32, 1 << 20).unwrap().rgba,
+                pixels
+            );
         }
     }
 

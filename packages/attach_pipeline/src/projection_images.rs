@@ -41,8 +41,13 @@ pub fn compact_payload(
     if bytes.len() < 256 * 1024 {
         return Ok(std::borrow::Cow::Borrowed(payload));
     }
-    let png = bmux_raster::encode_png(*width, *height, channels, bytes)
-        .map_err(|_| "lossless image resource encoding failed".to_owned())?;
+    let png = match format {
+        ImagePixelFormat::Rgb8 => bmux_raster::encode_png(*width, *height, channels, bytes),
+        ImagePixelFormat::Rgba8 | ImagePixelFormat::Rgba8Opaque => {
+            bmux_raster::encode_rgba_png(*width, *height, bytes)
+        }
+    }
+    .map_err(|_| "lossless image resource encoding failed".to_owned())?;
     if png.len() >= bytes.len() {
         return Ok(std::borrow::Cow::Borrowed(payload));
     }

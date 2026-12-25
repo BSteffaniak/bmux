@@ -18,7 +18,7 @@ pub mod transforms;
 #[cfg(feature = "webp")]
 pub mod webp;
 
-pub use png::{encode_png, validate_png};
+pub use png::{encode_png, encode_rgba_png, validate_png};
 
 /// A tightly packed, top-to-bottom, straight-alpha RGBA8 raster.
 #[derive(Debug, Clone, PartialEq, Eq)]
