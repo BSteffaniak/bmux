@@ -391,6 +391,10 @@ impl NativeRenderer {
     }
     /// Have `notify` run right before each frame goes to the window, on the presenting thread:
     /// the window system may want to know (winit's `pre_present_notify`).
+    ///
+    /// Do not call winit's `pre_present_notify` around [`Self::present_shared`] instead. A frame
+    /// that changes nothing is not presented, and on Wayland winit then waits for an answer the
+    /// compositor never gives: it asks for no further redraw, and the window stands still.
     pub fn set_before_present(&mut self, notify: impl Fn() + Send + Sync + 'static) {
         self.gpu.set_before_present(Box::new(notify));
     }
