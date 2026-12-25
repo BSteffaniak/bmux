@@ -4,7 +4,7 @@
 They are what the official plugin repository offers: every crate in plugins/
 that packages itself as a dynamic library (see package-plugin.py) and is not
 linked by bmux_cli's ``release`` feature, which published builds are made
-with. Each of a plugin's roles is built for this machine and installed into
+with. Each of a plugin's roles is built for this machine (or ``--target``) and installed into
 ``--install-root``, ready for ``bmux plugin repository publish``.
 
 Set BMUX_BUILD_ID as for the bmux build the plugins are for: a published bmux
@@ -80,6 +80,7 @@ def main() -> None:
     parser.add_argument("--plugin", action="append", default=[], metavar="CRATE",
                         help="package this crate, bundled or not, instead (repeatable)")
     parser.add_argument("--debug", action="store_true", help="build without optimizations")
+    parser.add_argument("--target", help="build for this target triple instead of this machine")
     args = parser.parse_args()
     packages = workspace_packages()
     crates = offered(packages)
@@ -104,6 +105,8 @@ def main() -> None:
                        "--install-root", str(args.install_root.resolve())]
             if not args.debug:
                 command.append("--release")
+            if args.target:
+                command += ["--target", args.target]
             subprocess.run(command, check=True, cwd=ROOT)
 
 

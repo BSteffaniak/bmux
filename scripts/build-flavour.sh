@@ -53,7 +53,7 @@ case "$what" in
     # installed library. A library works only in a bmux of its own build: both take
     # BMUX_BUILD_ID, or this checkout's.
     if [ "$plain" = no ]; then
-      packaged=$(python3 -B scripts/package-plugin.py --build --locked --release \
+      packaged=$(python3 -B scripts/package-plugin.py --build --locked --release "${target[@]}" \
         --implementation-manifest plugins/playbook-plugin/Cargo.toml --component frontend \
         --artifact-id bmux_playbook_plugin-frontend \
         --install-root "${CARGO_TARGET_DIR:-$root/target}/flavour/training-plugins" | tail -n 1)

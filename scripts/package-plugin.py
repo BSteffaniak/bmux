@@ -354,6 +354,9 @@ def durable_rename(source: Path, destination: Path) -> None:
 ARTIFACT_TOOL_VARIABLE = "BMUX_PLUGIN_ARTIFACT_TOOL"
 ARTIFACT_TOOL_SOURCE = Path(__file__).resolve().parents[1] / "packages/plugin-artifact/src"
 _artifact_tool: Path | None = None
+# The target the tool is built for: it loads a new plugin, so it is made like one.
+# None: this machine's.
+_artifact_target: str | None = None
 
 
 def artifact_tool() -> Path:
@@ -361,8 +364,10 @@ def artifact_tool() -> Path:
 
     It is compiled with plain ``rustc`` (the crate is standard-library only),
     the same toolchain and linker that build plugins, so the process that
-    observes a freshly built plugin shares that plugin's C library. Builds are
-    cached by source and compiler. ``BMUX_PLUGIN_ARTIFACT_TOOL`` names a
+    observes a freshly built plugin shares that plugin's C library. For another
+    target (``--target``) this machine has to be able to run that target's
+    programs, as Arm Macs run Intel ones. Builds are cached by source, compiler
+    and target. ``BMUX_PLUGIN_ARTIFACT_TOOL`` names a
     prebuilt tool instead.
     """
     global _artifact_tool
@@ -374,6 +379,8 @@ def artifact_tool() -> Path:
     rustc = os.environ.get("RUSTC") or "rustc"
     compiler = subprocess.run([rustc, "-vV"], check=True, stdout=subprocess.PIPE).stdout
     digest = hashlib.sha256(compiler)
+    if _artifact_target:
+        digest.update(_artifact_target.encode() + b"\0")
     for source in sorted(ARTIFACT_TOOL_SOURCE.rglob("*.rs")):
         digest.update(source.relative_to(ARTIFACT_TOOL_SOURCE).as_posix().encode() + b"\0")
         digest.update(source.read_bytes() + b"\0")
@@ -384,6 +391,8 @@ def artifact_tool() -> Path:
         cache.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix=".build-", dir=cache) as scratch:
             flags = ["--edition", "2024", "-C", "opt-level=1", "-C", "debuginfo=0", "--cap-lints", "allow"]
+            if _artifact_target:
+                flags += ["--target", _artifact_target]
             subprocess.run([rustc, *flags, "--crate-type", "rlib", "--crate-name", "bmux_plugin_artifact",
                             "--out-dir", scratch, str(ARTIFACT_TOOL_SOURCE / "lib.rs")], check=True)
             built = Path(scratch) / tool.name
@@ -660,6 +669,8 @@ def main() -> None:
     if not packages_itself(tomllib.loads(implementation.read_text(encoding="utf-8")), args.component):
         parser.error(f"{implementation} cannot be packaged as a {args.component}: declare the "
                      f"{ROLE_FEATURE.format(args.component)!r} feature and define the plugin with plugin!")
+    global _artifact_target
+    _artifact_target = args.target
     if not args.build:
         parser.error("a plugin crate packages itself; there is nothing to generate without --build")
     library, provenance = build_direct(implementation, args.component, args.feature,

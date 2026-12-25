@@ -251,7 +251,8 @@ jobs:
       matrix:
         include:
           - { target: aarch64-apple-darwin, os: macos-latest }
-          - { target: x86_64-apple-darwin, os: macos-15-intel }
+          # Built on Arm: GitHub's Intel Macs are few and slow.
+          - { target: x86_64-apple-darwin, os: macos-latest }
           - { target: aarch64-unknown-linux-gnu, os: ubuntu-24.04-arm }
           - { target: x86_64-unknown-linux-gnu, os: ubuntu-latest }
           - { target: x86_64-pc-windows-msvc, os: windows-latest }
@@ -271,11 +272,10 @@ jobs:
         run: |
           rustup toolchain install "$TOOLCHAIN" --profile minimal
           rustup default "$TOOLCHAIN"
-          rustup target add wasm32-unknown-unknown
-          test "$(rustc -vV | sed -n 's/^host: //p')" = "$TARGET"
+          rustup target add wasm32-unknown-unknown "$TARGET"
       - name: Package
         shell: bash
-        run: python3 -B scripts/package-marketplace-plugins.py --install-root "packaged/${{ matrix.target }}"
+        run: python3 -B scripts/package-marketplace-plugins.py --install-root "packaged/${{ matrix.target }}" --target "${{ matrix.target }}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: plugins-${{ matrix.target }}
