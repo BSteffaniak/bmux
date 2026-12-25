@@ -146,6 +146,22 @@ fn resolve_collapsed(candidates: &[(BorderStyle, f32)]) -> f32 {
     best.map_or(0.0, |(_, w)| w)
 }
 
+/// Takes the cells of row `row` off the front of `left`, which are in row order and hold no
+/// earlier row's.
+fn take_row<'c>(left: &mut &'c [Cell], row: usize) -> &'c [Cell] {
+    let count = left
+        .iter()
+        .take_while(|cell| {
+            #[cfg(test)]
+            tests::VISITED.set(tests::VISITED.get() + 1);
+            cell.row == row
+        })
+        .count();
+    let (cells, rest) = left.split_at(count);
+    *left = rest;
+    cells
+}
+
 /// Lays out a table.
 #[allow(clippy::too_many_lines, clippy::many_single_char_names)]
 // The table algorithm's phases share the slot grid; short names index rows and columns.
@@ -723,6 +739,8 @@ pub fn layout_table(e: &mut Engine<'_>, id: BoxId, input: Input) -> Output {
     }
     let mirror = |x: f32, w: f32| if rtl { grid_width - x - w } else { x };
     let mut row_index = 0;
+    // The cells of the rows not done yet (they come row by row).
+    let mut cells_left = cells.as_slice();
     for (group, group_rows) in &s.groups {
         if group_rows.is_empty() {
             continue;
@@ -737,7 +755,7 @@ pub fn layout_table(e: &mut Engine<'_>, id: BoxId, input: Input) -> Output {
         for r in first..=last {
             let row_box = rows[r].0;
             let mut cell_fragments = Vec::new();
-            for cell in cells.iter().filter(|c| c.row == r) {
+            for cell in take_row(&mut cells_left, r) {
                 let w = cell_width(cell);
                 #[allow(clippy::cast_precision_loss)]
                 let h = f32::mul_add(
@@ -841,6 +859,32 @@ pub fn layout_table(e: &mut Engine<'_>, id: BoxId, input: Input) -> Output {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    thread_local! {
+        /// Cells looked at while collecting the rows' fragments.
+        pub static VISITED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    #[test]
+    fn rows_find_their_cells_without_reading_the_table_again() {
+        const ROWS: usize = 300;
+        let markup = format!(
+            "<table>{}</table>",
+            "<tr><td>a</td><td>b</td></tr>".repeat(ROWS)
+        );
+        let (source, _) = crate::markup::parse(&markup);
+        VISITED.set(0);
+        crate::LayoutTree::new(&source).layout(
+            Size::new(
+                AvailableSpace::Definite(100.0),
+                AvailableSpace::Definite(100.0),
+            ),
+            &crate::text::MonospaceMeasurer::ahem(),
+        );
+        let visited = VISITED.get();
+        assert!(visited >= 2 * ROWS, "{visited} cells");
+        assert!(visited <= 3 * ROWS + 1, "{visited} cells");
+    }
 
     #[test]
     fn collapsed_border_conflicts() {
