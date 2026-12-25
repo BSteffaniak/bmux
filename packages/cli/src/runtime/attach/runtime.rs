@@ -2899,6 +2899,35 @@ async fn typed_active_runtime_appearance_for_scope_attach(
     .await
 }
 
+/// The theme service's contract, in builds that include the theme plugin.
+#[cfg(feature = "bundled-plugin-theme")]
+const THEME_CONTRACT: Option<&[u8]> = Some(bmux_theme_plugin::SERVICE_CONTRACT);
+#[cfg(not(feature = "bundled-plugin-theme"))]
+const THEME_CONTRACT: Option<&[u8]> = None;
+
+/// `payload` with the theme service's `contract`. A build without the theme plugin has none,
+/// so it cannot ask: to it the plugin is absent, which leaves the baseline appearance.
+fn checked_theme_request(
+    contract: Option<&[u8]>,
+    payload: &[u8],
+) -> std::result::Result<Vec<u8>, ClientError> {
+    let Some(contract) = contract else {
+        return Err(ClientError::ServerError {
+            code: bmux_ipc::ErrorCode::NotFound,
+            // Worded as a server without the plugin answers, so that both count as absent.
+            message: "no provider for service interface='theme-state': this build does not \
+                      include the theme plugin's contract"
+                .to_string(),
+        });
+    };
+    bmux_plugin_sdk::service_contract::encode("theme-state", contract, payload).map_err(|error| {
+        ClientError::ServerError {
+            code: bmux_ipc::ErrorCode::Internal,
+            message: format!("checking theme request: {error}"),
+        }
+    })
+}
+
 async fn typed_runtime_appearance_service<Request>(
     client: &mut StreamingBmuxClient,
     operation: &str,
@@ -2915,22 +2944,7 @@ where
     })?;
     let checked = bmux_plugin_sdk::TypedDispatchClient::requires_service_contracts(client);
     let payload = if checked {
-        #[cfg(feature = "bundled-plugin-theme")]
-        {
-            bmux_plugin_sdk::service_contract::encode(
-                "theme-state",
-                bmux_theme_plugin::SERVICE_CONTRACT,
-                &payload,
-            )
-            .map_err(|error| ClientError::ServerError {
-                code: bmux_ipc::ErrorCode::Internal,
-                message: format!("checking theme request: {error}"),
-            })?
-        }
-        #[cfg(not(feature = "bundled-plugin-theme"))]
-        return Err(ClientError::UnexpectedResponse(
-            "checked theme contract is not bundled",
-        ));
+        checked_theme_request(THEME_CONTRACT, &payload)?
     } else {
         payload
     };
@@ -30407,6 +30421,24 @@ mod tests {
         let positional = bmux_codec::to_positional_vec(&appearance).unwrap();
         assert!(decode_runtime_appearance_response("active-appearance", &positional).is_err());
         assert!(decode_runtime_appearance_response("active-appearance", b"invalid").is_err());
+    }
+
+    /// A frontend built without the theme plugin attaches with the baseline appearance
+    /// instead of ending the attachment.
+    #[test]
+    fn a_build_without_the_theme_contract_treats_its_plugin_as_absent() {
+        let error = checked_theme_request(None, b"request").unwrap_err();
+        assert!(error.is_service_absent(), "{error}");
+        let request = checked_theme_request(Some(&[7; 32]), b"request").unwrap();
+        assert_eq!(
+            bmux_plugin_sdk::service_contract::decode_for("theme-state", &[7; 32], &request)
+                .unwrap(),
+            b"request"
+        );
+        assert_eq!(
+            THEME_CONTRACT.is_some(),
+            cfg!(feature = "bundled-plugin-theme")
+        );
     }
 
     #[test]

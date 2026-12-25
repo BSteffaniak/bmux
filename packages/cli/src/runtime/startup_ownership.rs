@@ -166,11 +166,9 @@ mod macos_attestation {
     use serde::{Deserialize, Serialize};
     use std::collections::BTreeSet;
     use std::fs::{File, OpenOptions};
-    use std::io::Read as _;
     use std::os::darwin::fs::MetadataExt as _;
     use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
     use std::path::{Component, Path, PathBuf};
-    use switchy_digest::Sha256;
 
     // Darwin proc_info.h PROC_PIDREGIONPATHINFO layout. libc exposes the
     // vnode portion, but not this enclosing VM region structure.
@@ -216,17 +214,14 @@ mod macos_attestation {
         result
     }
 
+    /// The digest of `file`'s bytes, read once per build rather than on every managed start.
+    ///
+    /// The remembered digest is keyed on the file's full identity (device, inode, size, mode,
+    /// owner, modification and status-change times) in a directory only this user can write,
+    /// and any difference reads the file again. Every caller still compares it with the
+    /// digest it expects, so a remembered answer attests the same bytes a fresh one would.
     fn hash(mut file: File) -> Result<String> {
-        let mut digest = Sha256::new();
-        let mut buffer = vec![0_u8; 65536];
-        loop {
-            let count = file.read(&mut buffer)?;
-            if count == 0 {
-                break;
-            }
-            digest.update(&buffer[..count]);
-        }
-        Ok(hex_digest(&digest.finalize()))
+        bmux_plugin::opened_executable_sha256(&mut file).map_err(bmux_error::Error::msg)
     }
 
     fn open(path: &Path) -> Result<File> {
