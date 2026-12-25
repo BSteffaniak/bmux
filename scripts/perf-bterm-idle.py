@@ -1,9 +1,14 @@
 #!/usr/bin/env python3
 """Idle cost of a bterm window and its companion server, on a runtime this script owns.
 
+    cargo xtask bterm build --profile release
     scripts/headless-window.sh run -- scripts/perf-bterm-idle.py \
-        --bterm $CARGO_TARGET_DIR/bterm-run/x86_64-unknown-linux-gnu/Bterm/bin/bterm \
-        [--seconds 30] [--settle 15] [--theme performance,pulse-border] [--output idle.json]
+        [--bterm EXECUTABLE] [--seconds 30] [--settle 15] [--output idle.json] \
+        [--theme performance,pulse-border] [--sleep-panes 10]
+
+(inside `nix develop`). Without --profile release that builds a debug bundle, whose numbers
+mean nothing here. --bterm is by default the bundle built last (bterm-run/<host>/latest.json in
+the Cargo target directory).
 
 Launches bterm with a private managed root (`--managed-root`, `--no-bmux-config`, a
 private HOME and XDG config/data/state/cache) and `BTERM_RENDER_TELEMETRY=1`, waits
@@ -14,16 +19,20 @@ observes, without input, for --seconds:
   companion server and the server's panes): CPU time used (utime+stime from
   /proc/PID/stat), voluntary and involuntary context switches (/proc/PID/status: a
   voluntary switch is a wait that ended, so voluntary switches per second count wakeups),
-  and thread count;
+  thread count, and what it read (/proc/PID/io: read calls and bytes per second, which
+  shows a server that keeps rescanning /proc);
 - bterm's own `bterm_idle` lines (event-loop iterations, window events, wakes, redraws,
   dispatches, presents and replays per second; printed by the first event after each
   second, so an idle window prints few).
 
 --theme selects a theme stack (`[plugins.settings."bmux.theme"] themes = [...]`), for
 example `performance,pulse-border` to measure animated borders. --bmux-config adds a
-whole BMUX configuration overlay instead. Run inside a display (scripts/headless-window.sh
-gives a private headless one); never point it at a runtime you use: it reads and signals
-only processes it started or whose command line names its own fresh /tmp root.
+whole BMUX configuration overlay instead. --sleep-panes N opens N more panes in the
+companion, each running `sleep`: a job in the foreground is what makes the server watch
+a pane's processes, which the window's own idle shell does not. Run inside a display
+(scripts/headless-window.sh gives a private headless one); never point it at a runtime
+you use: it reads and signals only processes it started or whose command line names its
+own fresh /tmp root.
 """
 import argparse
 import json
@@ -37,6 +46,15 @@ import tempfile
 import time
 
 CLOCK_TICKS = os.sysconf("SC_CLK_TCK")
+
+
+def latest_bterm():
+    """bterm in the bundle `cargo xtask bterm build` published last."""
+    target = Path(os.environ.get("CARGO_TARGET_DIR") or Path(__file__).resolve().parent.parent / "target")
+    built = sorted(target.glob("bterm-run/*/latest.json"), key=lambda path: path.stat().st_mtime)
+    if not built:
+        raise SystemExit(f"no bundle in {target}/bterm-run: run `cargo xtask bterm build --profile release`")
+    return str(Path(json.loads(built[-1].read_text())["bundle"]) / "bterm")
 
 
 def proc_sample(pid):
@@ -53,7 +71,16 @@ def proc_sample(pid):
         key, _, rest = line.partition(":")
         if key in ("voluntary_ctxt_switches", "nonvoluntary_ctxt_switches", "Threads", "VmRSS"):
             values[key] = int(rest.split()[0])
+    reads = {}
+    try:
+        for line in Path(f"/proc/{pid}/io").read_text().splitlines():
+            key, _, rest = line.partition(":")
+            reads[key] = int(rest)
+    except OSError:
+        pass  # not ours to read
     return {
+        "read_calls": reads.get("syscr", 0),
+        "read_bytes": reads.get("rchar", 0),
         "cpu_s": (utime + stime) / CLOCK_TICKS,
         "voluntary": values.get("voluntary_ctxt_switches", 0),
         "involuntary": values.get("nonvoluntary_ctxt_switches", 0),
@@ -118,16 +145,52 @@ def companion_runtime_dirs(pids):
     return found
 
 
+def open_sleep_panes(bterm, arguments, env, root, count):
+    """Open `count` panes, in sessions of up to four, in the companion of the running bterm,
+    each running `sleep` in the foreground of its shell; return once all of them do."""
+    explained = subprocess.run(
+        [bterm, *arguments, "config", "explain"],
+        env=env, cwd=root, capture_output=True, text=True, check=True, timeout=60,
+    ).stdout
+    execution = json.loads(explained)["execution"]
+    directories = {
+        f"BMUX_{name}_DIR": execution[f"{name.lower()}_dir"]
+        for name in ("CONFIG", "RUNTIME", "DATA", "STATE")
+    }
+    for index, first in enumerate(range(0, count, 4)):
+        panes = min(4, count - first)
+        lines = [f"new-session name=sleepers{index}"]
+        lines += [f"split-pane direction={('vertical', 'horizontal')[pane % 2]}" for pane in range(1, panes)]
+        lines += [f"send-keys keys='sleep 86400\\r' pane={pane}" for pane in range(1, panes + 1)]
+        played = subprocess.run(
+            [str(Path(bterm).with_name("bmux")), "playbook", "run", "-", "--target-server", "--json"],
+            env=env | directories, cwd=root, input="\n".join(lines) + "\n",
+            capture_output=True, text=True, timeout=300,
+        )
+        if played.returncode:
+            raise RuntimeError(f"playbook failed: {played.stdout[-2000:]}\n{played.stderr[-2000:]}")
+    deadline = time.monotonic() + 60
+    while time.monotonic() < deadline:
+        sleeping = [name for name in owned_processes(root, os.getpid()).values() if name == "sleep"]
+        if len(sleeping) == count:
+            return
+        time.sleep(0.2)
+    raise RuntimeError(f"{len(sleeping)} of {count} panes run sleep")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--bterm", required=True, help="bterm executable inside a built bundle")
+    parser.add_argument("--bterm", help="bterm executable inside a built bundle (default: the one built last)")
     parser.add_argument("--seconds", type=float, default=30.0)
     parser.add_argument("--settle", type=float, default=15.0)
     parser.add_argument("--theme", help="comma-separated theme stack, e.g. performance,pulse-border")
     parser.add_argument("--bmux-config", help="BMUX configuration overlay file")
+    parser.add_argument("--sleep-panes", type=int, default=0, metavar="N",
+                        help="also run `sleep` in N panes of a session of their own")
     parser.add_argument("--output")
     parser.add_argument("--keep", action="store_true")
     args = parser.parse_args()
+    args.bterm = args.bterm or latest_bterm()
     if not sys.platform.startswith("linux"):
         parser.error("Linux only: reads /proc")
     if not (os.environ.get("WAYLAND_DISPLAY") or os.environ.get("DISPLAY")):
@@ -168,11 +231,12 @@ def main():
         # Names the root in every child's environment, so the sampler can find them.
         "PERF_IDLE_ROOT": str(root),
     })
+    arguments = ["--managed-root", str(root / "managed"), "--no-bmux-config",
+                 "--bmux-config", str(overlay)]
     stderr_path = root / "bterm.stderr"
     with open(stderr_path, "wb") as stderr:
         bterm = subprocess.Popen(
-            [args.bterm, "--managed-root", str(root / "managed"), "--no-bmux-config",
-             "--bmux-config", str(overlay)],
+            [args.bterm, *arguments],
             env=env, cwd=root, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
             stderr=stderr, start_new_session=True,
         )
@@ -182,6 +246,9 @@ def main():
         time.sleep(args.settle)
         if bterm.poll() is not None:
             raise RuntimeError(f"bterm exited during settle ({bterm.returncode}); see {stderr_path}")
+        if args.sleep_panes:
+            open_sleep_panes(args.bterm, arguments, env, root, args.sleep_panes)
+            time.sleep(args.settle)
         processes = owned_processes(root, bterm.pid)
         before = {pid: (proc_sample(pid), thread_switches(pid)) for pid in processes}
         idle_lines_before = stderr_path.read_text(errors="replace").count("bterm_idle")
@@ -201,6 +268,8 @@ def main():
                 "wakeups_per_s": round((last_threads - first_threads) / elapsed, 2),
                 "process_voluntary_switches_per_s": round((last["voluntary"] - first["voluntary"]) / elapsed, 2),
                 "involuntary_switches_per_s": round((last["involuntary"] - first["involuntary"]) / elapsed, 2),
+                "read_calls_per_s": round((last["read_calls"] - first["read_calls"]) / elapsed, 1),
+                "read_kib_per_s": round((last["read_bytes"] - first["read_bytes"]) / elapsed / 1024, 1),
                 "threads": last["threads"],
                 "rss_kib": last["rss_kib"],
             })
@@ -212,6 +281,8 @@ def main():
             "schema_version": 1,
             "bterm": str(Path(args.bterm).resolve()),
             "theme": args.theme,
+            "sleep_panes": args.sleep_panes,
+            "load_average": os.getloadavg(),
             "settle_s": args.settle,
             "observed_s": round(elapsed, 3),
             "processes": per_process,

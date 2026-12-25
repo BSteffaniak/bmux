@@ -106,7 +106,20 @@ on a private managed root, waits, and samples CPU time, wakeups (voluntary
 context switches
 summed over threads) and threads of bterm and its companion server for a fixed
 time;
-`--theme performance,pulse-border` measures animated borders.
+`--theme performance,pulse-border` measures animated borders, and `--sleep-panes
+10` a window beside ten panes that each run a job (`sleep`): that is when the
+server watches panes' processes, so it shows what reading `/proc` costs
+(`read_calls_per_s`), which a window with one idle shell never does.
+
+Both window scripts measure the bundle built last by `cargo xtask bterm build
+--profile release` unless `--bterm` names another; without the profile that
+command builds a debug bundle.
+
+```sh
+cargo xtask bterm build --profile release
+scripts/headless-window.sh run -- scripts/perf-bterm-idle.py --output idle.json
+scripts/headless-window.sh run -- scripts/perf-bterm-idle.py --sleep-panes 10
+```
 
 Decoration animation ticks pause for a client nobody watches (its window covered, minimized
 or suspended, or its terminal unfocused), and a `pulse` a decoration script gives a paint

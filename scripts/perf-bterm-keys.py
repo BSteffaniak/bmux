@@ -1,10 +1,14 @@
 #!/usr/bin/env python3
 """Keystroke latency of a real bterm window, from key arrival to present, on X11.
 
-    nix develop --command scripts/perf-bterm-keys.py \
-        --bterm $CARGO_TARGET_DIR/bterm-run/x86_64-unknown-linux-gnu/Bterm/bterm \
-        --perf-tools $CARGO_TARGET_DIR/release/bmux-perf-tools \
+    cargo xtask bterm build --profile release
+    cargo build --release -p bmux_perf_tools
+    scripts/perf-bterm-keys.py [--bterm EXECUTABLE] \
+        --perf-tools "$CARGO_TARGET_DIR/release/bmux-perf-tools" \
         [--keys 60] [--interval 0.15] [--settle 15] [--output keys.json]
+
+(inside `nix develop`). --bterm is by default the bundle built last (bterm-run/<host>/latest.json
+in the Cargo target directory).
 
 Starts a private X server (Xvfb, its own display number) with Mesa's software Vulkan
 (lavapipe), launches bterm on a private managed root with latency tracing on
@@ -30,6 +34,15 @@ import subprocess
 import sys
 import tempfile
 import time
+
+
+def latest_bterm():
+    """bterm in the bundle `cargo xtask bterm build` published last."""
+    target = Path(os.environ.get("CARGO_TARGET_DIR") or Path(__file__).resolve().parent.parent / "target")
+    built = sorted(target.glob("bterm-run/*/latest.json"), key=lambda path: path.stat().st_mtime)
+    if not built:
+        raise SystemExit(f"no bundle in {target}/bterm-run: run `cargo xtask bterm build --profile release`")
+    return str(Path(json.loads(built[-1].read_text())["bundle"]) / "bterm")
 
 
 def tool(name, attribute):
@@ -89,7 +102,7 @@ def companion_runtime_dirs(pids):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--bterm", required=True)
+    parser.add_argument("--bterm", help="bterm executable inside a built bundle (default: the one built last)")
     parser.add_argument("--perf-tools", required=True, help="bmux-perf-tools executable")
     parser.add_argument("--keys", type=int, default=60)
     parser.add_argument("--interval", type=float, default=0.15)
@@ -98,6 +111,7 @@ def main():
     parser.add_argument("--output")
     parser.add_argument("--keep", action="store_true")
     args = parser.parse_args()
+    args.bterm = args.bterm or latest_bterm()
     if not sys.platform.startswith("linux"):
         parser.error("Linux only")
     xvfb, xdotool = tool("Xvfb", "xorg.xorgserver"), tool("xdotool", "xdotool")
