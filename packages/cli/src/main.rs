@@ -2,6 +2,9 @@
 #![warn(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo)]
 #![allow(clippy::multiple_crate_versions)]
 
+#[cfg(target_env = "musl")]
+mod musl;
+
 use std::process::ExitCode;
 
 /// mimalloc returns freed pages to the system; glibc's malloc keeps them in

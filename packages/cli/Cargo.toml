@@ -129,7 +129,6 @@ bmux_contexts_plugin = { workspace = true, optional = true }
 bmux_control_catalog_plugin = { workspace = true, optional = true }
 bmux_decoration_plugin = { workspace = true, optional = true, features = [
     "bundled-decoration-scripts",
-    "scripting-luau",
 ] }
 bmux_decoration_plugin_api = { workspace = true }
 bmux_decoration_plugin_renderer = { workspace = true, optional = true }
@@ -175,6 +174,17 @@ switchy_digest = { workspace = true }
 switchy_log = { workspace = true, features = ["fmt"] }
 switchy_regex = { workspace = true }
 switchy_uuid = { workspace = true }
+
+# Luau is C++, and musl toolchains have a C compiler only: there, plain Lua.
+[target.'cfg(target_env = "musl")'.dependencies]
+bmux_decoration_plugin = { workspace = true, optional = true, features = [
+    "scripting-lua54",
+] }
+
+[target.'cfg(not(target_env = "musl"))'.dependencies]
+bmux_decoration_plugin = { workspace = true, optional = true, features = [
+    "scripting-luau",
+] }
 
 [target.'cfg(unix)'.dependencies]
 bmux_local_terminal = { workspace = true, features = ["native"] }
