@@ -2334,6 +2334,7 @@ mod tests {
     }
 
     /// A framed `Command` response with `status`, as a process plugin writes it.
+    #[cfg(unix)]
     fn command_frame(status: i32) -> Vec<u8> {
         bmux_plugin_sdk::encode_process_invocation_response(
             &bmux_plugin_sdk::ProcessInvocationResponse::Command {
