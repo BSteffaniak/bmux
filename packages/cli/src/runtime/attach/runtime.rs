@@ -7884,6 +7884,12 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
         feature = "image-iterm2"
     ))]
     let mut images_arrived = false;
+    #[cfg(any(
+        feature = "image-sixel",
+        feature = "image-kitty",
+        feature = "image-iterm2"
+    ))]
+    let images_decoded = view_state.pane_image_payloads.ready();
 
     // Seed the renderers with the view's whole scene. Reading it also restarts what the view
     // pushes (deltas, relayed as they arrive, each marking the frame dirty) from a whole scene.
@@ -8897,6 +8903,34 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                     });
                     let _ = request.respond(result);
                     });
+                }
+            }
+
+            () = async {
+                #[cfg(any(
+                    feature = "image-sixel",
+                    feature = "image-kitty",
+                    feature = "image-iterm2"
+                ))]
+                images_decoded.notified().await;
+                #[cfg(not(any(
+                    feature = "image-sixel",
+                    feature = "image-kitty",
+                    feature = "image-iterm2"
+                )))]
+                std::future::pending::<()>().await;
+            } => {
+                only_draws = true;
+                #[cfg(any(
+                    feature = "image-sixel",
+                    feature = "image-kitty",
+                    feature = "image-iterm2"
+                ))]
+                for pane in view_state.pane_image_payloads.take_decoded() {
+                    view_state
+                        .dirty
+                        .mark_pane_dirty(pane, AttachDirtySource::SceneChanged);
+                    images_arrived = true;
                 }
             }
 
@@ -15987,7 +16021,7 @@ fn render_attach_frame_inner(
             );
             view_state.pane_image_payloads = payloads;
             for placement in placements {
-                canvas.image(placement);
+                canvas.checked_image(placement);
             }
         }
 

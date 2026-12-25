@@ -58,22 +58,61 @@ pub fn compact_payload(
     }))
 }
 
+/// A resource found fit to show: compacted, and decoded once to check it. Frames place it without
+/// looking at its bytes again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CheckedPayload {
+    payload: ImagePayload,
+    bytes: usize,
+}
+
+impl CheckedPayload {
+    /// Compact and check `payload`. Decodes a PNG whole: not for the thread that draws frames
+    /// unless it is small.
+    ///
+    /// # Errors
+    /// Rejects malformed resources and those over a budget.
+    pub fn new(payload: ImagePayload) -> Result<Self, String> {
+        let payload = match compact_payload(&payload)? {
+            std::borrow::Cow::Borrowed(_) => payload,
+            std::borrow::Cow::Owned(compacted) => compacted,
+        };
+        let bytes = validate_projection_payload(&payload)?;
+        Ok(Self { payload, bytes })
+    }
+
+    #[must_use]
+    pub const fn payload(&self) -> &ImagePayload {
+        &self.payload
+    }
+
+    /// The size of the resource's bytes.
+    #[must_use]
+    pub const fn len(&self) -> usize {
+        self.bytes
+    }
+
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.bytes == 0
+    }
+}
+
 /// Project a resource through compositor visibility.
 ///
 /// Retain its full sampling destination and payload. Cell clipping must not
 /// round into source texels: stretched resources paint every visible cell.
 ///
 /// # Errors
-/// Rejects malformed resources and bounded placement/payload budget overflow.
+/// Rejects placement and payload budget overflow.
 pub fn visible_image_strips(
     key: &str,
-    payload: &ImagePayload,
+    payload: &CheckedPayload,
     destination: Rect,
     clip: Rect,
     visible: impl Fn(u16, u16) -> bool,
 ) -> Result<Vec<ImagePlacement>, String> {
-    let payload = compact_payload(payload)?;
-    let byte_len = validate_projection_payload(&payload)?;
+    let byte_len = payload.len();
     let clipped = destination.intersection(clip);
     if destination.is_empty() || clipped.is_empty() {
         return Ok(Vec::new());
@@ -135,7 +174,7 @@ pub fn visible_image_strips(
                     rect.height
                 )
             }),
-            payload: payload.as_ref().clone(),
+            payload: payload.payload().clone(),
             destination,
             clip: rect,
             lifecycle: ImageLifecycle::Frame,
@@ -202,6 +241,10 @@ mod tests {
         }
     }
 
+    fn checked(payload: &ImagePayload) -> CheckedPayload {
+        CheckedPayload::new(payload.clone()).unwrap()
+    }
+
     #[test]
     fn scaled_tiny_resource_has_full_coverage_and_move_identity() {
         let payload = tiny_payload();
@@ -210,7 +253,7 @@ mod tests {
         let project = |destination| {
             visible_image_strips(
                 "owned",
-                &payload,
+                &checked(&payload),
                 destination,
                 Rect::new(0, 0, 80, 24),
                 |_, _| true,
@@ -235,9 +278,13 @@ mod tests {
         let payload = tiny_payload();
         let destination = Rect::new(7, 3, 12, 6);
         let viewport = Rect::new(8, 3, 10, 5);
-        let strips = visible_image_strips("owned", &payload, destination, viewport, |x, y| {
-            !(x == 10 && (4..6).contains(&y))
-        })
+        let strips = visible_image_strips(
+            "owned",
+            &checked(&payload),
+            destination,
+            viewport,
+            |x, y| !(x == 10 && (4..6).contains(&y)),
+        )
         .unwrap();
         for y in destination.y..destination.bottom() {
             for x in destination.x..destination.right() {
@@ -263,7 +310,7 @@ mod tests {
         assert_eq!(
             visible_image_strips(
                 "owned",
-                &payload,
+                &checked(&payload),
                 destination,
                 Rect::new(30, 30, 2, 2),
                 |_, _| true
@@ -272,7 +319,14 @@ mod tests {
             [] as [bmux_tui::image::ImagePlacement; 0]
         );
         assert_eq!(
-            visible_image_strips("owned", &payload, destination, viewport, |_, _| false).unwrap(),
+            visible_image_strips(
+                "owned",
+                &checked(&payload),
+                destination,
+                viewport,
+                |_, _| false
+            )
+            .unwrap(),
             [] as [bmux_tui::image::ImagePlacement; 0]
         );
     }
@@ -306,7 +360,7 @@ mod tests {
         };
         let project = |width| {
             let rect = Rect::new(0, 0, width, 1);
-            visible_image_strips("budget", &payload, rect, rect, |x, _| x % 2 == 0)
+            visible_image_strips("budget", &checked(&payload), rect, rect, |x, _| x % 2 == 0)
         };
         assert_eq!(project(256).unwrap().len(), 128);
         assert!(project(257).unwrap_err().contains("projection byte budget"));
@@ -331,7 +385,7 @@ mod tests {
         drop(decoded);
         let clips = visible_image_strips(
             "4k",
-            &original,
+            &checked(&original),
             Rect::new(0, 0, 5, 1),
             Rect::new(0, 0, 5, 1),
             |x, _| x % 2 == 0,
@@ -351,7 +405,7 @@ mod tests {
         assert!(
             visible_image_strips(
                 "owned",
-                &payload,
+                &checked(&payload),
                 Rect::new(0, 0, 130, 130),
                 Rect::new(0, 0, 130, 130),
                 |x, y| (x + y) % 2 == 0
@@ -367,7 +421,7 @@ mod tests {
         assert!(
             visible_image_strips(
                 "owned",
-                &large,
+                &checked(&large),
                 Rect::new(0, 0, 5, 1),
                 Rect::new(0, 0, 5, 1),
                 |x, _| x % 2 == 0

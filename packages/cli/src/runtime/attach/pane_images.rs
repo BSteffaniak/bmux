@@ -11,7 +11,7 @@
     feature = "image-kitty",
     feature = "image-iterm2"
 ))]
-use std::collections::HashMap;
+use std::sync::Arc;
 
 #[cfg(any(
     feature = "image-sixel",
@@ -24,6 +24,12 @@ use bmux_attach_image_protocol::{AttachImageProtocol, AttachPaneImage, Compressi
     feature = "image-kitty",
     feature = "image-iterm2"
 ))]
+use bmux_attach_pipeline::projection_images::CheckedPayload;
+#[cfg(any(
+    feature = "image-sixel",
+    feature = "image-kitty",
+    feature = "image-iterm2"
+))]
 use bmux_tui::geometry::Rect;
 #[cfg(any(
     feature = "image-sixel",
@@ -31,6 +37,12 @@ use bmux_tui::geometry::Rect;
     feature = "image-iterm2"
 ))]
 use bmux_tui::image::{ImagePayload, ImagePlacement};
+#[cfg(any(
+    feature = "image-sixel",
+    feature = "image-kitty",
+    feature = "image-iterm2"
+))]
+use switchy_async::sync::Notify;
 use switchy_uuid::Uuid;
 
 /// The prefix of every pane image's key: `pane:<surface id>:`, so a surface's pane images can be
@@ -54,32 +66,48 @@ const MAX_FRAME_PAYLOAD_BYTES: usize = 8 * 1024 * 1024;
 ))]
 const MAX_FRAME_PLACEMENTS: usize = 4096;
 
-/// Which pane image a cached payload belongs to: its id within its pane execution.
 #[cfg(any(
     feature = "image-sixel",
     feature = "image-kitty",
     feature = "image-iterm2"
 ))]
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-struct ImageIdentity {
-    pane: Uuid,
-    incarnation: Uuid,
-    image: u64,
-}
+/// Larger images are decoded by a background task: on the task that draws frames and forwards keys
+/// they would hold both up.
+const MAX_BYTES_AT_ONCE: usize = 64 * 1024;
+#[cfg(any(
+    feature = "image-sixel",
+    feature = "image-kitty",
+    feature = "image-iterm2"
+))]
+const MAX_PIXELS_AT_ONCE: u64 = 512 * 512;
+#[cfg(any(
+    feature = "image-sixel",
+    feature = "image-kitty",
+    feature = "image-iterm2"
+))]
+/// Most bytes kept for images no frame places at the moment.
+const MAX_IDLE_BYTES: usize = 32 * 1024 * 1024;
 
 #[cfg(any(
     feature = "image-sixel",
     feature = "image-kitty",
     feature = "image-iterm2"
 ))]
-struct DecodedImage {
+/// A pane image's bytes and what they were decoded to.
+struct Payload {
+    id: u64,
     protocol: AttachImageProtocol,
     compression: CompressionId,
     pixels: (u32, u32),
-    /// The protocol bytes decoded, shared with the image: the same allocation is the same image,
-    /// and other bytes are matched by their content.
-    raw: std::sync::Arc<[u8]>,
-    payload: ImagePayload,
+    /// The protocol bytes decoded. The same allocation is the same image; other bytes are matched
+    /// by their content.
+    raw: Arc<[u8]>,
+    /// `None` while a task decodes it.
+    checked: Option<Result<CheckedPayload, String>>,
+    /// The panes a frame left it out of while it was being decoded.
+    awaited_by: Vec<Uuid>,
+    /// The frame that last looked for it.
+    frame: u64,
 }
 
 #[cfg(any(
@@ -87,27 +115,46 @@ struct DecodedImage {
     feature = "image-kitty",
     feature = "image-iterm2"
 ))]
-impl DecodedImage {
-    fn decodes(&self, image: &AttachPaneImage) -> bool {
+impl Payload {
+    fn is_of(&self, image: &AttachPaneImage) -> bool {
         self.protocol == image.protocol
             && self.compression == image.compression
             && self.pixels == (image.pixel_width, image.pixel_height)
-            && (std::sync::Arc::ptr_eq(&self.raw, &image.raw_data) || *self.raw == *image.raw_data)
+            && (Arc::ptr_eq(&self.raw, &image.raw_data) || *self.raw == *image.raw_data)
+    }
+
+    fn size(&self) -> usize {
+        let checked = self.checked.as_ref().and_then(|it| it.as_ref().ok());
+        // A Kitty image's payload is its protocol bytes.
+        self.raw.len()
+            + checked
+                .filter(|_| self.protocol != AttachImageProtocol::KittyGraphics)
+                .map_or(0, CheckedPayload::len)
     }
 }
 
-/// Payloads of the pane images last placed, decoded once and shared by every frame that places
-/// them. Only images placed by the latest frame are kept.
 #[cfg(any(
     feature = "image-sixel",
     feature = "image-kitty",
     feature = "image-iterm2"
 ))]
+/// The [`Payload::id`] a background task decoded, and what it is.
+type Decoded = (u64, Result<CheckedPayload, String>);
+
+#[cfg(any(
+    feature = "image-sixel",
+    feature = "image-kitty",
+    feature = "image-iterm2"
+))]
+/// The payloads of pane images, each decoded once however many frames place it, and kept for a
+/// while after the last one.
 #[derive(Default)]
 pub struct PaneImagePayloads {
-    decoded: HashMap<ImageIdentity, DecodedImage>,
-    /// The map the next frame fills, kept empty between frames so its storage is reused.
-    spare: HashMap<ImageIdentity, DecodedImage>,
+    payloads: Vec<Payload>,
+    frame: u64,
+    next_id: u64,
+    decoded: Arc<std::sync::Mutex<Vec<Decoded>>>,
+    ready: Arc<Notify>,
 }
 
 #[cfg(any(
@@ -118,15 +165,17 @@ pub struct PaneImagePayloads {
 impl PaneImagePayloads {
     /// The placements of every pane image the frame shows, in surface order.
     ///
-    /// An image that cannot be decoded, or that would take the frame past its image budget, is
-    /// left out (and logged); the frame shows the rest.
+    /// An image still being decoded is left out: [`Self::ready`] is notified once it can be
+    /// placed. So is one that cannot be decoded, or that would take the frame past its image
+    /// budget (which is logged); the frame shows the rest.
     pub(super) fn placements(
         &mut self,
         view: &super::state::AttachViewState,
         layout: &bmux_client::AttachLayoutState,
         area: Rect,
     ) -> Vec<ImagePlacement> {
-        let mut decoded = std::mem::take(&mut self.spare);
+        self.take_decoded();
+        self.frame += 1;
         let mut placements = Vec::new();
         let mut bytes = 0_usize;
         for surface in &layout.scene.surfaces {
@@ -148,17 +197,8 @@ impl PaneImagePayloads {
                 .copied()
                 .unwrap_or(Uuid::nil());
             for image in view.presented_images(pane) {
-                let identity = ImageIdentity {
-                    pane,
-                    incarnation,
-                    image: image.id,
-                };
-                let payload = match self.payload(&mut decoded, identity, image) {
-                    Ok(payload) => payload,
-                    Err(error) => {
-                        switchy_log::warn!(%pane, image = image.id, %error, "pane image not shown");
-                        continue;
-                    }
+                let Some(payload) = self.payload(pane, image) else {
+                    continue;
                 };
                 let destination = Rect::new(
                     content.x.saturating_add(image.position_col),
@@ -173,7 +213,7 @@ impl PaneImagePayloads {
                 );
                 let strips = bmux_attach_pipeline::projection_images::visible_image_strips(
                     &key,
-                    &payload,
+                    payload,
                     destination,
                     content.intersection(area),
                     |x, y| {
@@ -188,7 +228,7 @@ impl PaneImagePayloads {
                         continue;
                     }
                 };
-                let size = payload_bytes(&payload).saturating_mul(strips.len());
+                let size = payload.len().saturating_mul(strips.len());
                 if bytes.saturating_add(size) > MAX_FRAME_PAYLOAD_BYTES
                     || placements.len() + strips.len() > MAX_FRAME_PLACEMENTS
                 {
@@ -199,41 +239,105 @@ impl PaneImagePayloads {
                 placements.extend(strips);
             }
         }
-        // Images the frame no longer places are dropped; both maps keep their storage.
-        self.spare = std::mem::replace(&mut self.decoded, decoded);
-        self.spare.clear();
+        self.drop_idle();
         placements
     }
 
-    /// The payload of `image`, decoded now unless the last frame placed it: moved into `next`.
-    fn payload(
-        &mut self,
-        next: &mut HashMap<ImageIdentity, DecodedImage>,
-        identity: ImageIdentity,
-        image: &AttachPaneImage,
-    ) -> Result<ImagePayload, String> {
-        if let Some(entry) = next.get(&identity).filter(|entry| entry.decodes(image)) {
-            return Ok(entry.payload.clone());
-        }
-        let entry = match self.decoded.remove(&identity) {
-            Some(entry) if entry.decodes(image) => entry,
-            _ => {
-                let payload = image_payload(image)?;
-                // Shared with observers as is: large raw pixels travel as PNG.
-                let payload = bmux_attach_pipeline::projection_images::compact_payload(&payload)?
-                    .into_owned();
-                DecodedImage {
-                    protocol: image.protocol,
-                    compression: image.compression,
-                    pixels: (image.pixel_width, image.pixel_height),
-                    raw: std::sync::Arc::clone(&image.raw_data),
-                    payload,
-                }
+    /// Notified when an image that a frame left out can be placed.
+    pub(super) fn ready(&self) -> Arc<Notify> {
+        Arc::clone(&self.ready)
+    }
+
+    /// Take in what the background tasks decoded, and return the panes frames left it out of.
+    pub(super) fn take_decoded(&mut self) -> Vec<Uuid> {
+        let decoded = std::mem::take(
+            &mut *self
+                .decoded
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        let mut panes = Vec::new();
+        for (id, checked) in decoded {
+            let payload = self.payloads.iter_mut().find(|payload| payload.id == id);
+            if let Some(payload) = payload {
+                log_failure(&checked);
+                payload.checked = Some(checked);
+                panes.append(&mut payload.awaited_by);
             }
-        };
-        let payload = entry.payload.clone();
-        next.insert(identity, entry);
-        Ok(payload)
+        }
+        panes
+    }
+
+    /// The payload of `image`, shown in `pane`, unless it is still being decoded or cannot be.
+    fn payload(&mut self, pane: Uuid, image: &AttachPaneImage) -> Option<&CheckedPayload> {
+        let known = self
+            .payloads
+            .iter()
+            .position(|payload| Arc::ptr_eq(&payload.raw, &image.raw_data) && payload.is_of(image))
+            .or_else(|| {
+                self.payloads
+                    .iter()
+                    .position(|payload| payload.is_of(image))
+            });
+        let index = known.unwrap_or_else(|| {
+            let id = self.next_id;
+            self.next_id += 1;
+            let pixels = u64::from(image.pixel_width) * u64::from(image.pixel_height);
+            let checked =
+                if image.raw_data.len() <= MAX_BYTES_AT_ONCE && pixels <= MAX_PIXELS_AT_ONCE {
+                    let checked = checked_payload(image);
+                    log_failure(&checked);
+                    Some(checked)
+                } else {
+                    let image = image.clone();
+                    let (decoded, ready) = (Arc::clone(&self.decoded), Arc::clone(&self.ready));
+                    switchy_async::task::spawn_blocking(move || {
+                        let checked = checked_payload(&image);
+                        decoded
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .push((id, checked));
+                        ready.notify_one();
+                    });
+                    None
+                };
+            self.payloads.push(Payload {
+                id,
+                protocol: image.protocol,
+                compression: image.compression,
+                pixels: (image.pixel_width, image.pixel_height),
+                raw: Arc::clone(&image.raw_data),
+                checked,
+                awaited_by: Vec::new(),
+                frame: 0,
+            });
+            self.payloads.len() - 1
+        });
+        let payload = &mut self.payloads[index];
+        payload.frame = self.frame;
+        if payload.checked.is_none() && !payload.awaited_by.contains(&pane) {
+            payload.awaited_by.push(pane);
+        }
+        payload.checked.as_ref()?.as_ref().ok()
+    }
+
+    /// Forget images no frame placed for longest, past [`MAX_IDLE_BYTES`] of them.
+    fn drop_idle(&mut self) {
+        let mut idle: Vec<_> = self
+            .payloads
+            .iter()
+            .filter(|payload| payload.frame != self.frame)
+            .map(|payload| (payload.frame, payload.size()))
+            .collect();
+        idle.sort_unstable_by(|a, b| b.cmp(a));
+        let mut kept = 0_usize;
+        let dropped = idle.into_iter().find_map(|(frame, size)| {
+            kept = kept.saturating_add(size);
+            (kept > MAX_IDLE_BYTES).then_some(frame)
+        });
+        if let Some(dropped) = dropped {
+            self.payloads.retain(|payload| payload.frame > dropped);
+        }
     }
 }
 
@@ -242,10 +346,19 @@ impl PaneImagePayloads {
     feature = "image-kitty",
     feature = "image-iterm2"
 ))]
-fn payload_bytes(payload: &ImagePayload) -> usize {
-    match payload {
-        ImagePayload::Png { bytes, .. } | ImagePayload::Pixels { bytes, .. } => bytes.len(),
+fn log_failure(checked: &Result<CheckedPayload, String>) {
+    if let Err(error) = checked {
+        switchy_log::warn!(%error, "pane image not shown");
     }
+}
+
+#[cfg(any(
+    feature = "image-sixel",
+    feature = "image-kitty",
+    feature = "image-iterm2"
+))]
+fn checked_payload(image: &AttachPaneImage) -> Result<CheckedPayload, String> {
+    CheckedPayload::new(image_payload(image)?)
 }
 
 /// Decode a pane image's protocol bytes into a payload any host or observer can show, within
@@ -269,6 +382,17 @@ pub(super) fn image_payload(image: &AttachPaneImage) -> Result<ImagePayload, Str
     {
         return Err("sixel pixel budget exceeded".into());
     }
+    if image.protocol == AttachImageProtocol::KittyGraphics
+        && image.compression == CompressionId::None
+        && !image.raw_data.is_empty()
+    {
+        // The image file itself, shared rather than copied.
+        return Ok(ImagePayload::Png {
+            bytes: Arc::clone(&image.raw_data),
+            width: image.pixel_width,
+            height: image.pixel_height,
+        });
+    }
     bmux_image::tui::pane_image_payload(&bmux_image::PaneImage::from(image)).map_err(Into::into)
 }
 
@@ -281,59 +405,85 @@ pub(super) fn image_payload(image: &AttachPaneImage) -> Result<ImagePayload, Str
     )
 ))]
 mod tests {
-    use super::{ImageIdentity, PaneImagePayloads};
+    use super::{MAX_BYTES_AT_ONCE, PaneImagePayloads};
     use bmux_attach_image_protocol::{AttachImageProtocol, AttachPaneImage, CompressionId};
-    use std::collections::HashMap;
+    use bmux_tui::image::ImagePayload;
+    use std::sync::Arc;
     use switchy_uuid::Uuid;
 
-    fn image(id: u64, raw_data: Vec<u8>) -> AttachPaneImage {
+    /// A Kitty image of noise, which PNG cannot make smaller.
+    fn image(side: u32, seed: u32) -> AttachPaneImage {
+        let mut value = seed;
+        let pixels: Vec<u8> = (0..side * side * 4)
+            .map(|_| {
+                value = value.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                value.to_be_bytes()[0]
+            })
+            .collect();
         AttachPaneImage {
-            id,
+            id: 1,
             protocol: AttachImageProtocol::KittyGraphics,
-            raw_data: raw_data.into(),
+            raw_data: bmux_raster::encode_png(side, side, 4, &pixels)
+                .unwrap()
+                .into(),
             compression: CompressionId::None,
             position_row: 0,
             position_col: 0,
             cell_rows: 1,
             cell_cols: 1,
-            pixel_width: 1,
-            pixel_height: 1,
+            pixel_width: side,
+            pixel_height: side,
         }
     }
 
-    /// A payload is decoded once and shared while frames keep placing its image, and a reused id
-    /// with other bytes is decoded again.
+    /// An image is decoded once however many frames place it: they share its bytes.
     #[test]
-    fn payloads_are_decoded_once_and_kept_while_placed() {
-        let identity = |image| ImageIdentity {
-            pane: Uuid::nil(),
-            incarnation: Uuid::nil(),
-            image,
-        };
+    fn a_small_image_is_decoded_once_and_shared() {
         let mut payloads = PaneImagePayloads::default();
-        let first = image(1, vec![1, 2, 3]);
-        let mut next = HashMap::new();
-        let decoded = payloads.payload(&mut next, identity(1), &first).unwrap();
-        payloads.decoded = next;
-        let mut next = HashMap::new();
-        let shared = payloads.payload(&mut next, identity(1), &first).unwrap();
-        assert_eq!(shared, decoded);
-        let (
-            bmux_tui::image::ImagePayload::Png { bytes: a, .. },
-            bmux_tui::image::ImagePayload::Png { bytes: b, .. },
-        ) = (&decoded, &shared)
-        else {
-            panic!("Kitty images are PNG payloads");
+        let first = image(4, 1);
+        for _ in 0..3 {
+            let payload = payloads.payload(Uuid::nil(), &first).unwrap().payload();
+            let ImagePayload::Png { bytes, .. } = payload else {
+                panic!("Kitty images are PNG payloads");
+            };
+            assert!(Arc::ptr_eq(bytes, &first.raw_data));
+        }
+        assert_eq!(payloads.payloads.len(), 1);
+        // The same bytes fetched again, and other bytes under the same id.
+        let again = AttachPaneImage {
+            raw_data: first.raw_data.to_vec().into(),
+            ..first
         };
+        assert!(payloads.payload(Uuid::nil(), &again).is_some());
+        assert_eq!(payloads.payloads.len(), 1);
+        let other = image(4, 2);
+        let payload = payloads.payload(Uuid::nil(), &other).unwrap().payload();
         assert!(
-            std::sync::Arc::ptr_eq(a, b),
-            "the payload is shared, not decoded again"
+            matches!(payload, ImagePayload::Png { bytes, .. } if Arc::ptr_eq(bytes, &other.raw_data))
         );
-        payloads.decoded = next;
-        // The cached entry was decoded from other bytes of the same length under the same id.
-        let reused = image(1, vec![9, 9, 9]);
-        let mut next = HashMap::new();
-        let redecoded = payloads.payload(&mut next, identity(1), &reused).unwrap();
-        assert_ne!(redecoded, decoded);
+    }
+
+    /// A large image is left out until a background task has decoded it, and a broken one is
+    /// tried once.
+    #[switchy_async::test]
+    async fn a_large_image_is_decoded_in_the_background_once() {
+        let mut payloads = PaneImagePayloads::default();
+        let pane = Uuid::from_u128(7);
+        let mut broken = image(256, 1);
+        broken.pixel_width = 255;
+        for (image, shows) in [(image(256, 2), true), (broken, false)] {
+            assert!(image.raw_data.len() > MAX_BYTES_AT_ONCE);
+            for _ in 0..3 {
+                assert!(payloads.payload(pane, &image).is_none());
+            }
+            payloads.ready().notified().await;
+            assert_eq!(payloads.take_decoded(), [pane]);
+            for _ in 0..3 {
+                assert_eq!(payloads.payload(pane, &image).is_some(), shows);
+            }
+            // Nothing was started again.
+            assert_eq!(payloads.take_decoded(), [] as [Uuid; 0]);
+        }
+        assert_eq!(payloads.payloads.len(), 2);
     }
 }

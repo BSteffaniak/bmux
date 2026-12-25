@@ -781,6 +781,35 @@ pub(crate) fn render_image_clipped(
             ));
         }
     }
+    // Kitty decodes and scales a PNG shown whole itself: nothing to prepare.
+    #[cfg(feature = "kitty")]
+    if caps.preferred_protocol() == Some(crate::model::ImageProtocol::KittyGraphics)
+        && fragments == [destination]
+        && let Some(png) = image
+            .payload
+            .pixels
+            .as_ref()
+            .filter(|pixels| pixels.format == crate::model::PixelFormat::Png)
+    {
+        write!(out, "\x1b[{};{}H", destination.y + 1, destination.x + 1)?;
+        let host = upload_kitty_data(
+            out,
+            image,
+            crate::model::KittyFormat::Png,
+            &png.data,
+            png.width,
+            png.height,
+            state,
+        )?;
+        return state.place(
+            out,
+            (host, image.id),
+            destination.x,
+            destination.y,
+            destination.width,
+            destination.height,
+        );
+    }
     for visible in fragments.into_iter().filter(|rect| !rect.is_empty()) {
         let crop = Rect::new(
             visible.x - destination.x,

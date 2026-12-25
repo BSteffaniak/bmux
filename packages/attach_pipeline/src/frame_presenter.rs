@@ -68,6 +68,8 @@ struct Images {
 struct ImageFrame<'images> {
     images: &'images Images,
     staged: RefCell<Option<bmux_image::tui::TuiImageCompositor>>,
+    /// The payloads of the frame's images that were checked already.
+    checked: RefCell<Vec<bmux_tui::image::ImagePayload>>,
 }
 
 #[cfg(image_protocols)]
@@ -128,7 +130,9 @@ impl ImageFrame<'_> {
             h: rows,
         };
         writer.write_all(b"\x1b7")?;
-        self.staged()
+        let mut staged = self.staged();
+        staged.set_checked(self.checked.take());
+        staged
             .render(writer, scene, terminal, capabilities, config)
             .map_err(image_output_error)?;
         writer.write_all(b"\x1b8")
@@ -370,6 +374,7 @@ impl FramePresenter {
         let images = ImageFrame {
             images: &self.images,
             staged: RefCell::new(None),
+            checked: RefCell::default(),
         };
         let drawn = self.terminal.try_draw_over_with_output_hooks(
             |cx| {
@@ -378,6 +383,8 @@ impl FramePresenter {
                 if output.rejection().is_some() {
                     return Err(Abandoned::Unsupported);
                 }
+                #[cfg(image_protocols)]
+                images.checked.replace(output.take_checked_images());
                 #[cfg(image_protocols)]
                 let reconfigured = images.images.reconfigured;
                 #[cfg(not(image_protocols))]

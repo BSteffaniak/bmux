@@ -1076,7 +1076,8 @@ fn validated_png_is_preserved_only_for_full_source() {
     .unwrap();
     assert!(clipped.contains("f=32"));
     assert!(!clipped.contains("f=100"));
-    assert_eq!(state.work_counts(), (1, 2));
+    // Only the clipped one is decoded: the host decodes the full one.
+    assert_eq!(state.work_counts(), (1, 1));
 }
 
 #[cfg(feature = "kitty")]

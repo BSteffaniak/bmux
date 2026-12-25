@@ -22,6 +22,8 @@ pub struct FrameOutput {
     host: bool,
     /// Why the frame cannot be shown, if it cannot.
     rejection: Option<ProjectionFailure>,
+    /// The payloads of the frame's images that were checked already.
+    checked_images: Vec<bmux_tui::image::ImagePayload>,
 }
 
 impl FrameOutput {
@@ -38,6 +40,12 @@ impl FrameOutput {
     #[must_use]
     pub const fn rejection(&self) -> Option<&ProjectionFailure> {
         self.rejection.as_ref()
+    }
+
+    /// Take the payloads of the frame's images that were checked already.
+    #[must_use]
+    pub fn take_checked_images(&mut self) -> Vec<bmux_tui::image::ImagePayload> {
+        std::mem::take(&mut self.checked_images)
     }
 
     /// Take why the frame cannot be shown.
@@ -120,6 +128,14 @@ impl<'canvas, 'frame, 'buffer> Canvas<'canvas, 'frame, 'buffer> {
     pub fn image(&mut self, placement: ImagePlacement) {
         self.cx
             .push_image(bmux_tui::image::ImageContribution::Present(placement));
+    }
+
+    /// Contribute an image whose payload was checked already
+    /// ([`CheckedPayload`](crate::projection_images::CheckedPayload)): it is not decoded again
+    /// before it is written.
+    pub fn checked_image(&mut self, placement: ImagePlacement) {
+        self.output.checked_images.push(placement.payload.clone());
+        self.image(placement);
     }
 
     /// Remove the image `key` (one contributed as persistent) from the frame's image scene.

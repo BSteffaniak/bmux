@@ -365,6 +365,8 @@ pub struct TuiImageCompositor {
     kitty_state: KittyHostState,
     reset_pending: bool,
     validations: usize,
+    // PNG payloads of the current scene the caller has decoded once already.
+    checked: Vec<TuiImagePayload>,
     // Raster protocols have no reusable placement deletion. A prior footprint
     // requires its cells repainted before the next overlay.
     raster_pending: bool,
@@ -508,6 +510,12 @@ impl TuiImageCompositor {
                 Err(error)
             }
         }
+    }
+
+    /// The PNG payloads among the next scene's that the caller has decoded once already: they are
+    /// not decoded again to check them. A payload counts by its allocation.
+    pub fn set_checked(&mut self, checked: Vec<TuiImagePayload>) {
+        self.checked = checked;
     }
 
     /// Mark all potentially emitted host IDs for repair after write or flush failure.
@@ -664,6 +672,7 @@ impl TuiImageCompositor {
                         &placement.key,
                         &placement.payload,
                         config,
+                        &self.checked,
                         self.kitty_state.cancellation().as_deref(),
                     )?;
                     self.validations += 1;
@@ -1071,6 +1080,7 @@ impl TuiImageCompositor {
             return Ok(());
         }
         let cancellation = self.kitty_state.cancellation();
+        let checked = &self.checked;
         let results = parallel_map(&jobs, |job| {
             let decoded = match &job.source {
                 Some(_) => None,
@@ -1078,6 +1088,7 @@ impl TuiImageCompositor {
                     &job.placement.key,
                     &job.placement.payload,
                     config,
+                    checked,
                     cancellation.as_deref(),
                 )?),
             };
@@ -1525,13 +1536,14 @@ fn decode_payload(
     payload: &TuiImagePayload,
     config: &ImageConfig,
 ) -> Result<ImagePayload, TuiImageError> {
-    decode_payload_cancellable(key, payload, config, None)
+    decode_payload_cancellable(key, payload, config, &[], None)
 }
 
 fn decode_payload_cancellable(
     key: &ImageKey,
     payload: &TuiImagePayload,
     config: &ImageConfig,
+    checked: &[TuiImagePayload],
     cancelled: Option<&std::sync::atomic::AtomicBool>,
 ) -> Result<ImagePayload, TuiImageError> {
     let (bytes, width, height, format) = match payload {
@@ -1565,7 +1577,13 @@ fn decode_payload_cancellable(
             {
                 return Err(invalid(key, "decoded pixels exceed configured byte limit"));
             }
-            if let Some(token) = cancelled {
+            let checked = checked.iter().any(|checked| {
+                matches!(checked, TuiImagePayload::Png { bytes: known, width: w, height: h }
+                    if Arc::ptr_eq(known, bytes) && (w, h) == (width, height))
+            });
+            if checked {
+                // Decoded once when it arrived.
+            } else if let Some(token) = cancelled {
                 let rgba = crate::compositor::clipping::decode_png_cancellable(
                     bytes,
                     config.max_image_bytes,
