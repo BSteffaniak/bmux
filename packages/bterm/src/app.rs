@@ -13,6 +13,7 @@ use bterm_native_platform::{
 use bterm_native_renderer::{NativeRenderer, RenderError, RendererOptions};
 use std::path::PathBuf;
 
+mod deadline;
 mod frame_admission;
 mod frame_cadence;
 mod input_backlog;
@@ -24,6 +25,7 @@ mod startup;
 mod startup_screen;
 mod telemetry;
 
+use self::deadline::Deadline;
 use self::frame_admission::FrameAdmission;
 use self::frame_cadence::FrameCadence;
 use self::input_backlog::{INPUT_BACKLOG_RETRY, InputBacklog};
@@ -326,7 +328,7 @@ pub struct Application<W: AttachWorker> {
     pacer: OutputPacer,
     /// When presentation keeps failing, the renderer is rebuilt rather than the window
     /// closed: the next attempt, while one is pending.
-    recovery_due: Option<std::time::Instant>,
+    recovery_due: Deadline,
     /// Failed renderer rebuilds in a row, for backoff.
     recovery_attempts: u32,
     /// Whether the window title shows [`RECOVERING_TITLE`].
@@ -339,7 +341,7 @@ pub struct Application<W: AttachWorker> {
     /// Posts notifications and runs the bell command off this thread.
     notifier: Option<crate::alerts::Notifier>,
     /// When the visual bell's flash ends, while it shows.
-    flash_until: Option<std::time::Instant>,
+    flash_until: Deadline,
     /// The title the window shows (the shown tab's), restored after a recovery notice.
     title: String,
     /// Fullscreen and maximize shortcuts.
@@ -390,14 +392,14 @@ impl<W: AttachWorker> Application<W> {
             gpu: RendererOptions::default().gpu,
             pipeline_cache: None,
             pacer: OutputPacer::default(),
-            recovery_due: None,
+            recovery_due: Deadline::default(),
             recovery_attempts: 0,
             recovering_title: false,
             cadence: FrameCadence::default(),
             idle: IdleWindow::new(),
             alerts: crate::alerts::AlertConfiguration::default(),
             notifier: None,
-            flash_until: None,
+            flash_until: Deadline::default(),
             title: crate::window_title::DEFAULT_TITLE.to_string(),
             shortcuts: crate::window_shortcuts::WindowShortcuts::default(),
             size_file: None,
@@ -598,7 +600,7 @@ impl<W: AttachWorker> Application<W> {
     /// later, backing off to a few seconds.
     fn recover_renderer(&mut self, context: &mut WindowContext<'_>, reason: &str) -> Result<()> {
         let now = std::time::Instant::now();
-        self.recovery_due = None;
+        self.recovery_due.clear();
         if !self.active || context.metrics().physical_size.is_empty() {
             return Ok(());
         }
@@ -625,7 +627,7 @@ impl<W: AttachWorker> Application<W> {
                     "bterm: renderer rebuild failed: {error}; trying again in {}ms",
                     delay.as_millis()
                 );
-                self.recovery_due = Some(now + delay);
+                self.recovery_due.set(now + delay);
                 context.request_wake_at(now + delay);
                 return Ok(());
             }
@@ -969,7 +971,7 @@ impl<W: AttachWorker> Application<W> {
                 }
                 if self
                     .recovery_due
-                    .is_some_and(|due| std::time::Instant::now() >= due)
+                    .reached(std::time::Instant::now(), |at| context.request_wake_at(at))
                 {
                     self.recover_renderer(context, "an earlier rebuild failed")?;
                 }
@@ -1118,9 +1120,9 @@ impl<W: AttachWorker> Application<W> {
                             self.pacer.shown(now, frame);
                             self.retry = RetryBudget::default();
                             self.note_cursor_activity(std::time::Instant::now());
-                            if self.recovery_attempts > 0 || self.recovery_due.is_some() {
+                            if self.recovery_attempts > 0 || self.recovery_due.is_set() {
                                 self.recovery_attempts = 0;
-                                self.recovery_due = None;
+                                self.recovery_due.clear();
                             }
                             if self.recovering_title {
                                 self.recovering_title = false;
@@ -1253,7 +1255,10 @@ impl<W: AttachWorker> Application<W> {
                 self.flash(context, true, now);
             }
         }
-        if self.flash_until.is_some_and(|until| now >= until) {
+        if self
+            .flash_until
+            .reached(now, |until| context.request_wake_at(until))
+        {
             self.flash(context, false, now);
         }
         self.service_blink(context, now);
@@ -1336,13 +1341,15 @@ impl<W: AttachWorker> Application<W> {
         // A window that cannot draw now still ends its flash, or it would show when it can.
         let on = on && self.active && !context.metrics().physical_size.is_empty();
         let Some(renderer) = &mut self.renderer else {
-            self.flash_until = None;
+            self.flash_until.clear();
             return;
         };
         renderer.set_flash(on.then_some(VISUAL_BELL_COLOR));
-        self.flash_until = on.then(|| now + crate::alerts::VISUAL_BELL);
         if on {
-            context.request_wake_at(now + crate::alerts::VISUAL_BELL);
+            // The pass that starts it asks for the wake that ends it, as every later one does.
+            self.flash_until.set(now + crate::alerts::VISUAL_BELL);
+        } else {
+            self.flash_until.clear();
         }
         self.repaint_retained(context);
     }
