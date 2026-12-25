@@ -32,7 +32,9 @@
 //! Flow groups are looked through. Content is not laid out again per fragmentainer, so a
 //! box's inline size cannot change between fragmentainers.
 
+use std::cell::RefCell;
 use std::cmp::Ordering;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use bmux_css::properties::keywords::{BreakBetween, BreakInside};
@@ -719,11 +721,19 @@ const fn avoids_inside(value: BreakInside, kind: Fragmentainer) -> bool {
 }
 
 /// A box's block-start or block-end edge.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Edge {
     Start,
     End,
 }
+
+/// How many levels below a box [`edge`] answers without looking in its memo: ordinary content
+/// is hardly deeper.
+const EDGE_MEMO_AFTER: u32 = 16;
+
+/// What [`edge`] said about boxes further down, by their fragment's address: every box of
+/// the content asks about its edges, which would go to the bottom of a deep tree each time.
+type EdgeMemo = RefCell<BTreeMap<(usize, Edge), (Option<Forced>, bool)>>;
 
 /// What the children at `fragment`'s `side` (its first or last in-flow children, and
 /// theirs) say about the break at that edge: `break-before` / `-after` values propagate
@@ -734,7 +744,24 @@ fn edge(
     info: &dyn BreakInfo,
     kind: Fragmentainer,
     side: Edge,
+    memo: &EdgeMemo,
 ) -> (Option<Forced>, bool) {
+    edge_at(fragment, info, kind, side, (memo, 0))
+}
+
+/// [`edge`], `level` levels below the box asked about.
+fn edge_at(
+    fragment: &Fragment,
+    info: &dyn BreakInfo,
+    kind: Fragmentainer,
+    side: Edge,
+    (memo, level): (&EdgeMemo, u32),
+) -> (Option<Forced>, bool) {
+    let key = (std::ptr::from_ref(fragment) as usize, side);
+    let remembers = level >= EDGE_MEMO_AFTER;
+    if remembers && let Some(&known) = memo.borrow().get(&key) {
+        return known;
+    }
     if !breakable(fragment, info) || fragment.children.is_empty() {
         return (None, false);
     }
@@ -762,9 +789,12 @@ fn edge(
             Edge::End => breaks.after,
         };
         let (forced, avoid) = between(value, kind);
-        let (inner, inner_avoid) = edge(child, info, kind, side);
+        let (inner, inner_avoid) = edge_at(child, info, kind, side, (memo, level + 1));
         out.0 = out.0.or(forced).or(inner);
         out.1 |= avoid || inner_avoid;
+    }
+    if remembers {
+        memo.borrow_mut().insert(key, out);
     }
     out
 }
@@ -964,6 +994,7 @@ struct Collector<'a, 'm> {
     out: Vec<BreakPoint>,
     /// With [`analyze`]: the memo, and the flow index ranges of the top-level boxes.
     memo: Option<&'a mut Reuse<'m>>,
+    edges: EdgeMemo,
     ranges: Vec<(Range, Adds)>,
     multicols: Vec<(f32, f32)>,
 }
@@ -1008,8 +1039,8 @@ impl Collector<'_, '_> {
         self.inside(fragment, 0.0, false, page, breaks);
         std::mem::swap(&mut self.out, &mut points);
         let info = self.info;
-        let start = edge(fragment, info, self.kind, Edge::Start);
-        let end = edge(fragment, info, self.kind, Edge::End);
+        let start = edge(fragment, info, self.kind, Edge::Start, &self.edges);
+        let end = edge(fragment, info, self.kind, Edge::End, &self.edges);
         let made = &mut self.memo.as_mut().expect("analyzing").made;
         made.points = points;
         let points = Span::from(&made.points, at);
@@ -1078,7 +1109,7 @@ impl Collector<'_, '_> {
             // `avoid` on a first child propagates to its parent's edge (§3.1; a forced value
             // there is the child's own break point, pushed inside).
             let inner_avoid = memo_of(index, item).map_or_else(
-                || edge(fragment, self.info, self.kind, Edge::Start).1,
+                || edge(fragment, self.info, self.kind, Edge::Start, &self.edges).1,
                 |m| self.made(m).start.1,
             );
             avoided |= a || inner_avoid;
@@ -1088,7 +1119,7 @@ impl Collector<'_, '_> {
                 let (f, a) = between(breaks.after, self.kind);
                 // `break-after` on a last child propagates to its parent (§3.1).
                 let (inner, inner_avoid) = memo_of(index - 1, item).map_or_else(
-                    || edge(fragment, self.info, self.kind, Edge::End),
+                    || edge(fragment, self.info, self.kind, Edge::End, &self.edges),
                     |m| self.made(m).end,
                 );
                 forced = forced.or(f).or(inner);
@@ -1321,6 +1352,7 @@ pub fn break_points(
         kind,
         out: Vec::new(),
         memo: None,
+        edges: EdgeMemo::default(),
         ranges: Vec::new(),
         multicols: Vec::new(),
     };
@@ -1344,6 +1376,7 @@ pub fn analyze(
         kind,
         out: Vec::new(),
         memo: Some(memo),
+        edges: EdgeMemo::default(),
         ranges: Vec::new(),
         multicols: Vec::new(),
     };
@@ -3098,6 +3131,46 @@ mod tests {
             }
         }
         assert!(extras > 100 && monoliths > 100, "{extras} {monoliths}");
+    }
+
+    /// Counts the boxes asked about.
+    struct Counting<'a>(&'a dyn BreakInfo, std::cell::Cell<usize>);
+
+    impl BreakInfo for Counting<'_> {
+        fn breaks(&self, id: BoxId) -> BoxBreaks {
+            self.1.set(self.1.get() + 1);
+            self.0.breaks(id)
+        }
+    }
+
+    /// The break points of `depth` boxes inside each other, and how often one was asked about.
+    fn nested_points(depth: usize) -> (usize, Vec<BreakPoint>) {
+        let markup = format!(
+            "{}<p style=\"break-before:page\">a</p><p>b</p>{}",
+            "<div>".repeat(depth),
+            "</div>".repeat(depth)
+        );
+        let (source, _) = crate::markup::parse(&markup);
+        let mut layout = crate::LayoutTree::new(&source);
+        let document = layout.layout_logical(
+            Size::new(
+                AvailableSpace::Definite(100.0),
+                AvailableSpace::Definite(100.0),
+            ),
+            &crate::text::MonospaceMeasurer::ahem(),
+        );
+        let info = Counting(&layout.boxes, std::cell::Cell::new(0));
+        let points = break_points(&[(Point::ZERO, document)], &info, Fragmentainer::Page);
+        (info.1.get(), points)
+    }
+
+    /// Boxes inside each other do not each ask all the way down for the breaks at their edges.
+    #[test]
+    fn deep_edges_are_asked_about_once() {
+        let (few, points) = nested_points(100);
+        assert!(points.iter().any(|point| point.forced.is_some()));
+        let (many, _) = nested_points(400);
+        assert!(many <= few * 5, "{few} for 100 levels, {many} for 400");
     }
 
     /// `analyze` gives what `break_points` and `FlowIndex::new` give, with nothing to reuse
