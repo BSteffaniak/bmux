@@ -86,7 +86,8 @@ jobs:
       # Published builds are the `speed` flavour (profile-guided; scripts/build-flavour.sh):
       # each runner trains a profile with the same cargo arguments as the build, and the
       # release fails if it cannot be trained or the build did not apply it (checked on
-      # Linux, where the hot text is visible). Windows and musl builds stay plain.
+      # x86-64 Linux; other linkers do not keep the hot text apart). Windows and musl
+      # builds stay plain.
       rust-components: llvm-tools
       pre-build: |
         # musl builds cannot load plugin libraries, so they contain every plugin.
@@ -101,7 +102,7 @@ jobs:
         esac
       post-build: |
         case "$TARGET" in
-          *-linux-gnu) target/debug/bmux-flavour check speed "target/$TARGET/release/bmux" ;;
+          x86_64-unknown-linux-gnu) target/debug/bmux-flavour check speed "target/$TARGET/release/bmux" ;;
         esac
       packages-prefix: /
     secrets:
