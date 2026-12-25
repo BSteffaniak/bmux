@@ -260,6 +260,66 @@ fn moving_images_and_pictures_makes_no_gpu_objects() {
     }
 }
 
+/// An image shown far smaller than it is shows the mean of its pixels, not some of them: at
+/// once, when it was larger before, and when its pixels change.
+#[test]
+fn shrunk_images_show_the_mean_of_their_pixels() {
+    let Some(mut renderer) = renderer() else {
+        return;
+    };
+    let area = area(&renderer);
+    let [cw, ch] = renderer.cell_size();
+    // Every other column white, on the even ones or the odd ones.
+    let stripes = |phase: u32| ImagePayload::Pixels {
+        bytes: (0..256 * 256_u32)
+            .flat_map(|index| {
+                [if (index + phase).is_multiple_of(2) {
+                    255
+                } else {
+                    0
+                }; 3]
+            })
+            .collect(),
+        width: 256,
+        height: 256,
+        format: ImagePixelFormat::Rgb8,
+    };
+    let [even, odd] = [stripes(0), stripes(1)];
+    let (tiny, large) = (Rect::new(2, 2, 5, 3), Rect::new(0, 0, 50, 20));
+    for (step, (payload, place)) in [
+        (&even, tiny),
+        (&odd, tiny),
+        (&even, large),
+        (&even, tiny),
+        (&odd, large),
+        (&odd, tiny),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let frame = prepare(area, PictureCapabilities::default(), |cx| {
+            show(cx, "stripes", payload, place);
+        });
+        draw(&mut renderer, &frame);
+        assert_eq!(renderer.gpu.image_texture_count(), 1);
+        if place == large {
+            continue;
+        }
+        let pixels = renderer.readback().unwrap();
+        let edge = |cells: u16, side: f32| (f32::from(cells) * side) as u32;
+        for y in edge(place.y, ch) + 2..edge(place.y + place.height, ch) - 2 {
+            for x in edge(place.x, cw) + 2..edge(place.x + place.width, cw) - 2 {
+                // Half the light of white.
+                let [r, g, b, _] = pixel(&pixels, x, y);
+                assert!(
+                    [r, g, b].iter().all(|value| value.abs_diff(188) <= 3),
+                    "step {step}, pixel {x},{y}: {r},{g},{b}"
+                );
+            }
+        }
+    }
+}
+
 /// One key may stand for two contents in a frame: in the window, and in a zoomed pane.
 #[test]
 fn one_key_shows_two_contents() {

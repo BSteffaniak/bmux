@@ -391,6 +391,8 @@ struct PictureResources {
     textures: crate::native::TextureLru<PictureTexture>,
     /// This frame's draws of pictures and images: what each samples.
     draws: Vec<wgpu::BindGroup>,
+    /// Filters images' mip levels, made with the first image shown shrunk.
+    image_mips: Option<wgpu::RenderPipeline>,
     /// Where each shows its texture.
     maps: PictureMaps,
 }
@@ -475,6 +477,14 @@ struct ImageTexture {
     size: [u32; 2],
     texture: wgpu::Texture,
     bind: wgpu::BindGroup,
+    /// The levels it is filtered into for being shown smaller than it is, and what each but the
+    /// first is filtered from; empty until it is.
+    levels: Vec<wgpu::TextureView>,
+    mips: Vec<wgpu::BindGroup>,
+    /// Whether the levels past the first are not of its present pixels, and whether they are
+    /// needed.
+    stale: bool,
+    shrunk: bool,
     /// The frame that last drew it.
     used: u64,
     /// Whether the current frame shows it, drawn again or not.
@@ -485,7 +495,20 @@ struct ImageTexture {
 
 impl ImageTexture {
     const fn bytes(&self) -> u64 {
-        image_bytes(self.size)
+        let bytes = image_bytes(self.size);
+        // Every level is a quarter of the one before.
+        if self.levels.is_empty() {
+            bytes
+        } else {
+            bytes + bytes / 3
+        }
+    }
+}
+
+impl ImageTexture {
+    /// Whether this frame shows levels that are not filtered yet.
+    const fn needs_levels(&self) -> bool {
+        self.shrunk && self.stale && !self.levels.is_empty()
     }
 }
 
@@ -515,6 +538,8 @@ impl Default for ImageTextures {
     }
 }
 
+/// Of images' own textures, whatever the window's.
+const IMAGE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 /// Bytes of image textures held at once.
 const MAX_IMAGE_TEXTURE_BYTES: u64 = 256 * 1024 * 1024;
 /// How long an image's texture is kept after it was last shown, and those that moved rows and
@@ -1704,6 +1729,11 @@ impl Gpu {
         }
         self.ensure_picture_pipeline();
         let frame = self.images.frame;
+        // By more than a little, linear filtering alone misses pixels, and they flicker as the
+        // image moves or changes. Then it is filtered into smaller levels first.
+        let below =
+            |share: f32| rect[2] < size[0] as f32 * share || rect[3] < size[1] as f32 * share;
+        let small = below(0.9);
         let index = if let Some(index) = self.images.find(payload, size) {
             index
         } else {
@@ -1726,7 +1756,8 @@ impl Gpu {
                     let Some(pipeline) = &self.pictures.pipeline else {
                         return Err(RenderError::Device("picture pipeline missing".into()));
                     };
-                    let entry = image_texture(&self.device, pipeline, payload, size, frame);
+                    let entry =
+                        image_texture(&self.device, pipeline, (payload, size), frame, small);
                     #[cfg(test)]
                     {
                         self.picture_objects += 1;
@@ -1742,7 +1773,11 @@ impl Gpu {
             }
             index
         };
+        if small && self.images.entries[index].levels.is_empty() {
+            self.add_image_levels(index)?;
+        }
         let entry = &mut self.images.entries[index];
+        entry.shrunk |= below(1.0);
         entry.used = frame;
         entry.on_screen = true;
         entry.shown = std::time::Instant::now();
@@ -1757,9 +1792,42 @@ impl Gpu {
         Ok(Some(self.push_draw(bind, uv_map)))
     }
 
+    /// Give image texture `index`, shown smaller than it is for the first time, its mip levels.
+    fn add_image_levels(&mut self, index: usize) -> Result<(), RenderError> {
+        let Some(pipeline) = &self.pictures.pipeline else {
+            return Err(RenderError::Device("picture pipeline missing".into()));
+        };
+        let entry = &mut self.images.entries[index];
+        let larger = image_texture(
+            &self.device,
+            pipeline,
+            (&entry.payload, entry.size),
+            entry.used,
+            true,
+        );
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        encoder.copy_texture_to_texture(
+            entry.texture.as_image_copy(),
+            larger.texture.as_image_copy(),
+            wgpu::Extent3d {
+                width: entry.size[0],
+                height: entry.size[1],
+                depth_or_array_layers: 1,
+            },
+        );
+        self.queue.submit([encoder.finish()]);
+        *entry = larger;
+        #[cfg(test)]
+        {
+            self.picture_objects += 1;
+        }
+        Ok(())
+    }
+
     /// Fill image texture `index`. The pixels are read once, straight from where they are.
     fn upload_image(&mut self, index: usize, texels: &Texels<'_>) -> Result<(), RenderError> {
-        let entry = &self.images.entries[index];
+        let entry = &mut self.images.entries[index];
+        entry.stale = true;
         let [width, height] = entry.size;
         let extent = wgpu::Extent3d {
             width,
@@ -2118,8 +2186,24 @@ impl Gpu {
             if let Some(pipeline) = self.pictures.pipeline.as_ref() {
                 generate_mips(
                     &mut encoder,
-                    pipeline,
+                    &pipeline.mip_pipeline,
                     (&texture.levels, &texture.mips),
+                    self.timing.as_mut(),
+                );
+            }
+        }
+        for image in &self.images.entries {
+            if !image.needs_levels() {
+                continue;
+            }
+            if let Some(pipeline) = &self.pictures.pipeline {
+                let filter = self.pictures.image_mips.get_or_insert_with(|| {
+                    mip_pipeline(&self.device, &pipeline.mip_layout, IMAGE_FORMAT)
+                });
+                generate_mips(
+                    &mut encoder,
+                    filter,
+                    (&image.levels, &image.mips),
                     self.timing.as_mut(),
                 );
             }
@@ -2201,6 +2285,10 @@ impl Gpu {
             telemetry.gpu_encode_submit_ns = elapsed_ns(encode_start);
         }
         self.instance_slots[self.instance_slot].submission = Some(submission);
+        for image in &mut self.images.entries {
+            image.stale &= !image.needs_levels();
+            image.shrunk = false;
+        }
         self.instance_slot = (self.instance_slot + 1) % FRAMES_IN_FLIGHT;
         // wgpu validates on the CPU as commands are recorded and submitted, so the scopes'
         // results are ready now: no GPU wait stands between this frame and its present.
@@ -2258,6 +2346,47 @@ fn segment_ranges(
                 .min(end);
             (stop > segment.start).then_some((segment.start..stop, segment.target))
         })
+}
+
+fn mip_pipeline(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    format: wgpu::TextureFormat,
+) -> wgpu::RenderPipeline {
+    let mip_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("native picture mips"),
+        source: wgpu::ShaderSource::Wgsl(MIP_SHADER.into()),
+    });
+    let mip_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: None,
+        bind_group_layouts: &[Some(layout)],
+        immediate_size: 0,
+    });
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("native picture mips"),
+        layout: Some(&mip_pipeline_layout),
+        vertex: wgpu::VertexState {
+            module: &mip_shader,
+            entry_point: Some("vs"),
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: &mip_shader,
+            entry_point: Some("fs"),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend: None,
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        primitive: Default::default(),
+        depth_stencil: None,
+        multisample: Default::default(),
+        multiview_mask: None,
+        cache: None,
+    })
 }
 
 fn picture_pipeline(device: &wgpu::Device, format: wgpu::TextureFormat) -> PicturePipeline {
@@ -2354,40 +2483,7 @@ fn picture_pipeline(device: &wgpu::Device, format: wgpu::TextureFormat) -> Pictu
             count: None,
         }],
     });
-    let mip_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some("native picture mips"),
-        source: wgpu::ShaderSource::Wgsl(MIP_SHADER.into()),
-    });
-    let mip_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-        label: None,
-        bind_group_layouts: &[Some(&mip_layout)],
-        immediate_size: 0,
-    });
-    let mip_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some("native picture mips"),
-        layout: Some(&mip_pipeline_layout),
-        vertex: wgpu::VertexState {
-            module: &mip_shader,
-            entry_point: Some("vs"),
-            compilation_options: Default::default(),
-            buffers: &[],
-        },
-        fragment: Some(wgpu::FragmentState {
-            module: &mip_shader,
-            entry_point: Some("fs"),
-            compilation_options: Default::default(),
-            targets: &[Some(wgpu::ColorTargetState {
-                format,
-                blend: None,
-                write_mask: wgpu::ColorWrites::ALL,
-            })],
-        }),
-        primitive: Default::default(),
-        depth_stencil: None,
-        multisample: Default::default(),
-        multiview_mask: None,
-        cache: None,
-    });
+    let mip_pipeline = mip_pipeline(device, &mip_layout, format);
     PicturePipeline {
         layout,
         map_layout,
@@ -2401,7 +2497,7 @@ fn picture_pipeline(device: &wgpu::Device, format: wgpu::TextureFormat) -> Pictu
 /// Fill mip levels `1..` of a picture texture, each from the level before it.
 fn generate_mips(
     encoder: &mut wgpu::CommandEncoder,
-    pipeline: &PicturePipeline,
+    pipeline: &wgpu::RenderPipeline,
     (levels, binds): (&[wgpu::TextureView], &[wgpu::BindGroup]),
     timing: Option<&mut GpuTiming>,
 ) {
@@ -2421,7 +2517,7 @@ fn generate_mips(
             timestamp_writes: writes.as_ref().and_then(|writes| writes(position)),
             ..Default::default()
         });
-        pass.set_pipeline(&pipeline.mip_pipeline);
+        pass.set_pipeline(pipeline);
         pass.set_bind_group(0, bind, &[]);
         pass.draw(0..3, 0..1);
     }
@@ -2501,10 +2597,16 @@ struct PictureMap { c0: vec4<f32>, c1: vec4<f32>, c2: vec4<f32> };
 fn image_texture(
     device: &wgpu::Device,
     pipeline: &PicturePipeline,
-    payload: &ImagePayload,
-    size: [u32; 2],
+    (payload, size): (&ImagePayload, [u32; 2]),
     frame: u64,
+    mips: bool,
 ) -> ImageTexture {
+    let mut usage = wgpu::TextureUsages::TEXTURE_BINDING
+        | wgpu::TextureUsages::COPY_DST
+        | wgpu::TextureUsages::COPY_SRC;
+    if mips {
+        usage |= wgpu::TextureUsages::RENDER_ATTACHMENT;
+    }
     let texture = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("image"),
         size: wgpu::Extent3d {
@@ -2512,18 +2614,31 @@ fn image_texture(
             height: size[1],
             depth_or_array_layers: 1,
         },
-        mip_level_count: 1,
+        mip_level_count: if mips {
+            crate::native::mip_levels(size)
+        } else {
+            1
+        },
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::Rgba8UnormSrgb,
-        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        format: IMAGE_FORMAT,
+        usage,
         view_formats: &[],
     });
+    let levels = if mips {
+        level_views(&texture)
+    } else {
+        Vec::new()
+    };
     ImageTexture {
         payload: payload.clone(),
         size,
         bind: pipeline.bind(device, &texture),
+        mips: pipeline.mip_binds(device, &levels),
+        levels,
         texture,
+        stale: true,
+        shrunk: false,
         used: frame,
         on_screen: true,
         shown: std::time::Instant::now(),
