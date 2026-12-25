@@ -34,7 +34,7 @@ pub struct OutputTelemetrySample {
 #[derive(Default)]
 struct OutputTelemetry {
     attempts: u64,
-    /// Frames replaced in the mailbox by a newer one before the main thread took them.
+    /// Frames never shown: replaced in the mailbox by a newer one, or discarded unseen.
     superseded: u64,
     samples: std::collections::VecDeque<OutputTelemetrySample>,
 }
@@ -137,10 +137,15 @@ impl PendingOutput {
         result
     }
 
-    /// A newer frame replaced this one before the main thread took it.
+    /// The frame is not shown: a newer one replaced it, or nobody would see it.
     fn supersede(mut self) {
         if let Some(receipt) = self.receipt.take() {
             receipt.superseded();
+        }
+        if let Some(telemetry) = &self.telemetry
+            && let Ok(mut telemetry) = telemetry.lock()
+        {
+            telemetry.superseded = telemetry.superseded.saturating_add(1);
         }
     }
 }
@@ -235,11 +240,6 @@ impl NativeOutput {
         // Settled outside the mailbox lock: settlement takes the authority's.
         if let Some(replaced) = replaced {
             replaced.supersede();
-            if let Some(telemetry) = &self.telemetry
-                && let Ok(mut telemetry) = telemetry.lock()
-            {
-                telemetry.superseded = telemetry.superseded.saturating_add(1);
-            }
         }
         if let Err(error) = (self.wake)() {
             let withdrawn = self
@@ -323,7 +323,7 @@ impl NativeOutputReceiver {
         Some((telemetry.attempts, *telemetry.samples.back()?))
     }
 
-    /// Frames replaced in the mailbox before the main thread took them (diagnostics only).
+    /// Frames replaced in the mailbox or discarded, never shown (diagnostics only).
     pub fn superseded_count(&self) -> u64 {
         self.telemetry
             .as_ref()
@@ -333,6 +333,20 @@ impl NativeOutputReceiver {
     /// Take the newest admitted frame, if one is waiting.
     pub fn try_recv(&self) -> Option<PendingOutput> {
         self.mailbox.lock().ok()?.take()
+    }
+    /// Whether a frame is waiting.
+    pub(crate) fn waiting(&self) -> bool {
+        self.mailbox.lock().is_ok_and(|slot| slot.is_some())
+    }
+    /// Settle the waiting frame as superseded, never as shown: the window cannot be seen. Its
+    /// attachment goes on with the next. Returns whether there was one.
+    pub(crate) fn discard(&self) -> bool {
+        let pending = self.try_recv();
+        let discarded = pending.is_some();
+        if let Some(pending) = pending {
+            pending.supersede();
+        }
+        discarded
     }
     /// Refuse further frames; one still waiting is settled as failed.
     pub fn close(&self) {
@@ -400,6 +414,27 @@ mod tests {
         let telemetry = Arc::new(Mutex::new(OutputTelemetry::default()));
         output.telemetry = Some(Arc::clone(&telemetry));
         receiver.telemetry = Some(telemetry);
+    }
+
+    /// A window nobody can see answers for a frame at once, so nothing waits for it, and
+    /// never says it was shown.
+    #[test]
+    fn a_discarded_frame_settles_as_superseded_and_counts_as_never_shown() {
+        let (mut output, mut receiver, _notification) = queued();
+        with_telemetry(&mut output, &mut receiver);
+        assert!(!receiver.waiting());
+        assert!(!receiver.discard());
+        let outcomes = Outcomes::default();
+        output.present(delivery(), receipt(&outcomes, 1)).unwrap();
+        assert!(receiver.waiting());
+        assert!(receiver.discard());
+        assert!(!receiver.waiting());
+        assert_eq!(
+            *outcomes.lock().unwrap(),
+            [(1, PresentationOutcome::Superseded)]
+        );
+        assert_eq!(receiver.superseded_count(), 1);
+        assert_eq!(receiver.latest_telemetry(), None);
     }
 
     #[test]

@@ -16,6 +16,7 @@ use std::path::PathBuf;
 mod frame_admission;
 mod frame_cadence;
 mod input_backlog;
+mod output_pacer;
 mod pane_binding;
 mod pointer;
 mod recovery;
@@ -26,6 +27,7 @@ mod telemetry;
 use self::frame_admission::FrameAdmission;
 use self::frame_cadence::FrameCadence;
 use self::input_backlog::{INPUT_BACKLOG_RETRY, InputBacklog};
+use self::output_pacer::{OutputPacer, Turn};
 use self::pane_binding::{live_pane_binding, same_live_pane};
 use self::pointer::{accumulate_scroll, link_modifier, native_pointer_icon, pointer_position};
 use self::recovery::{PRESENT_RETRIES, RetryBudget, recovery_delay};
@@ -318,6 +320,8 @@ pub struct Application<W: AttachWorker> {
     present_policy: bterm_native_renderer::PresentPolicy,
     /// Which GPU draws the window (`[rendering]`, `[rendering.bterm]`, the environment).
     gpu: bmux_render_policy::AdapterRequest,
+    /// When new output is shown, and whether anybody can see the window.
+    pacer: OutputPacer,
     /// When presentation keeps failing, the renderer is rebuilt rather than the window
     /// closed: the next attempt, while one is pending.
     recovery_due: Option<std::time::Instant>,
@@ -382,6 +386,7 @@ impl<W: AttachWorker> Application<W> {
             retry: RetryBudget::default(),
             present_policy: bterm_native_renderer::PresentPolicy::default(),
             gpu: RendererOptions::default().gpu,
+            pacer: OutputPacer::default(),
             recovery_due: None,
             recovery_attempts: 0,
             recovering_title: false,
@@ -561,6 +566,8 @@ impl<W: AttachWorker> Application<W> {
             self.present_policy,
         ))?;
         renderer.set_telemetry_enabled(telemetry::enabled());
+        let notifier = context.present_notifier();
+        renderer.set_before_present(move || notifier.notify());
         let proxy = context.proxy();
         renderer.decode_images_in_background(move || {
             // A window that cannot be woken is closing.
@@ -628,13 +635,58 @@ impl<W: AttachWorker> Application<W> {
         Ok(())
     }
 
+    /// Whether output waiting now is to be shown now. If not, it is discarded (a window nobody
+    /// can see) or left for later, when this window is woken for it.
+    fn output_turn(
+        &mut self,
+        context: &WindowContext<'_>,
+        now: std::time::Instant,
+    ) -> Result<bool> {
+        if let Some(due) = self.pacer.refresh_due() {
+            if now >= due {
+                self.refresh_outdated()?;
+            } else {
+                context.request_wake_at(due);
+            }
+        }
+        let Some(output) = self.output.as_ref().filter(|output| output.waiting()) else {
+            return Ok(true);
+        };
+        let limited = self
+            .renderer
+            .as_ref()
+            .is_some_and(NativeRenderer::replaces_frames);
+        match self.pacer.turn(now, limited) {
+            Turn::Show => return Ok(true),
+            Turn::Wait(until) => context.request_wake_at(until),
+            Turn::Discard => {
+                if output.discard() {
+                    self.pacer.discarded(now);
+                }
+                if let Some(due) = self.pacer.refresh_due() {
+                    context.request_wake_at(due);
+                }
+            }
+        }
+        Ok(false)
+    }
+
+    /// Ask for a fresh frame if one was discarded since the last shown.
+    fn refresh_outdated(&mut self) -> Result<()> {
+        if self.pacer.take_outdated() {
+            self.worker.retry_presentation(self.viewport.generation)?;
+        }
+        Ok(())
+    }
+
     /// Until the attachment's first frame, show what the window waits for. It is not a
     /// presentation: nothing in it takes input or settles a receipt.
     fn show_startup(&mut self, context: &WindowContext<'_>, event: &PlatformEvent) {
         if self.last_output.is_some() {
             self.startup_screen = None;
         }
-        if !self.active || context.metrics().physical_size.is_empty() {
+        let now = std::time::Instant::now();
+        if !self.active || context.metrics().physical_size.is_empty() || self.pacer.hidden(now) {
             return;
         }
         let (Some(screen), Some(phase), Some(renderer)) = (
@@ -644,7 +696,6 @@ impl<W: AttachWorker> Application<W> {
         ) else {
             return;
         };
-        let now = std::time::Instant::now();
         let redraw = matches!(event, PlatformEvent::RedrawRequested);
         if let Some(frame) = screen.next(phase, self.viewport, now, redraw) {
             match renderer.present_shared(frame) {
@@ -681,6 +732,16 @@ impl<W: AttachWorker> Application<W> {
     fn dispatch(&mut self, context: &mut WindowContext<'_>, event: PlatformEvent) -> Result<()> {
         self.idle.dispatched();
         let now = std::time::Instant::now();
+        if self.pacer.note(&event, context.unanswered_frame(), now) {
+            // Seen again: what it showed last, then what it missed.
+            context.request_redraw();
+            self.refresh_outdated()?;
+        }
+        let event = match event {
+            // There may be output waiting for it.
+            PlatformEvent::FrameShown => PlatformEvent::Wake,
+            event => event,
+        };
         let physical_font = f64::from(
             self.typography
                 .resolved(now, context.metrics().scale_factor as f32)
@@ -912,9 +973,11 @@ impl<W: AttachWorker> Application<W> {
                     self.worker.retry_presentation(self.viewport.generation)?;
                 }
                 let mut recover = None;
-                let frame = self.frame_interval(context, std::time::Instant::now());
+                let now = std::time::Instant::now();
+                let frame = self.frame_interval(context, now);
+                let show = self.output_turn(context, now)?;
                 if let Some(output) = &self.output {
-                    if let Some(pending) = output.try_recv() {
+                    if let Some(pending) = show.then(|| output.try_recv()).flatten() {
                         bmux_plugin_sdk::perf_telemetry::trace::mark(
                             "bterm.output_received",
                             |fields| {
@@ -1048,6 +1111,7 @@ impl<W: AttachWorker> Application<W> {
                                 }
                             }
                         } else {
+                            self.pacer.shown(now, frame);
                             self.retry = RetryBudget::default();
                             self.note_cursor_activity(std::time::Instant::now());
                             if self.recovery_attempts > 0 || self.recovery_due.is_some() {
@@ -1067,8 +1131,9 @@ impl<W: AttachWorker> Application<W> {
                             .as_ref()
                             .map(|output| output.identity.viewport_generation),
                         self.viewport.generation,
-                    ) && let (Some(renderer), Some(retained)) =
-                        (&mut self.renderer, &self.retained_output)
+                    ) && !self.pacer.hidden(now)
+                        && let (Some(renderer), Some(retained)) =
+                            (&mut self.renderer, &self.retained_output)
                     {
                         // Exposure redraws replay the actual retained output;
                         // they never acknowledge a new interaction revision.
@@ -1207,6 +1272,7 @@ impl<W: AttachWorker> Application<W> {
             return;
         };
         let blinks = self.active
+            && !self.pacer.hidden(now)
             && self
                 .retained_output
                 .as_ref()
@@ -1241,7 +1307,11 @@ impl<W: AttachWorker> Application<W> {
     /// Show the retained output again, as it is drawn now (cursor, visual bell): no new
     /// interaction revision.
     fn repaint_retained(&mut self, context: &mut WindowContext<'_>) {
-        if !self.active || context.metrics().physical_size.is_empty() {
+        // Drawn when the window is seen again, if not now.
+        if !self.active
+            || context.metrics().physical_size.is_empty()
+            || self.pacer.hidden(std::time::Instant::now())
+        {
             return;
         }
         if let (Some(renderer), Some(retained)) = (&mut self.renderer, &self.retained_output)

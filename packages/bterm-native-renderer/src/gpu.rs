@@ -280,6 +280,8 @@ pub(crate) struct Gpu {
     #[cfg(test)]
     pub(crate) presented: u64,
     size: PhysicalSize,
+    /// Told of each frame right before the surface is.
+    before_present: Option<Box<dyn Fn() + Send + Sync>>,
     telemetry: Option<FrameTelemetry>,
     /// While there is telemetry, on a GPU that can time its work.
     timing: Option<GpuTiming>,
@@ -813,6 +815,7 @@ impl Gpu {
             #[cfg(test)]
             presented: 0,
             size,
+            before_present: None,
             telemetry: None,
             timing: None,
             pictures: PictureResources::default(),
@@ -933,6 +936,13 @@ impl Gpu {
             self.config.present_mode as u32,
             self.config.desired_maximum_frame_latency,
         )
+    }
+    pub fn set_before_present(&mut self, notify: Box<dyn Fn() + Send + Sync>) {
+        self.before_present = Some(notify);
+    }
+    /// Whether frames presented faster than the display shows them replace one another.
+    pub fn replaces_frames(&self) -> bool {
+        self.config.present_mode == wgpu::PresentMode::Mailbox
     }
     /// The surface's present mode, by name.
     pub fn present_mode_name(&self) -> &'static str {
@@ -1923,6 +1933,9 @@ impl Gpu {
         let present_start = self.telemetry.as_ref().map(|_| std::time::Instant::now());
         let suboptimal = output.as_ref().is_some_and(|(_, suboptimal)| *suboptimal);
         if let Some((frame, _)) = output {
+            if let Some(notify) = &self.before_present {
+                notify();
+            }
             self.queue.present(frame);
         }
         // Run completion callbacks (device loss among them) without blocking; the frame after

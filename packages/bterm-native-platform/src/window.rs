@@ -2,7 +2,7 @@
 
 use std::cell::Cell;
 use std::sync::{
-    Arc,
+    Arc, Mutex, PoisonError,
     atomic::{AtomicBool, Ordering},
 };
 use std::time::Instant;
@@ -108,6 +108,9 @@ pub enum PlatformEvent {
     /// The window was covered or minimized (`true`), or shows again, where the platform says
     /// (macOS, X11, Web, iOS; not Wayland or Windows).
     Occluded(bool),
+    /// The compositor took a frame ([`WindowContext::present_notifier`]) and asks for the next
+    /// one: the window can be seen. Only on Wayland, where nothing else says so.
+    FrameShown,
     CloseRequested,
     /// A native clipboard paste command (OS action or platform shortcut).
     PasteRequested,
@@ -190,6 +193,44 @@ impl raw_window_handle::HasDisplayHandle for SurfaceTarget {
     }
 }
 
+/// Tells the window system of each frame just before it is presented. Send with the
+/// renderer: presenting may happen on another thread.
+#[derive(Clone)]
+pub struct PresentNotifier {
+    window: Arc<Window>,
+    /// Since when the compositor owes an answer to a frame; `None` for window systems that
+    /// give none.
+    unanswered: Option<UnansweredFrame>,
+}
+
+type UnansweredFrame = Arc<Mutex<Option<Instant>>>;
+
+impl PresentNotifier {
+    /// Call right before presenting. On Wayland the compositor then answers once it wants
+    /// another frame ([`PlatformEvent::FrameShown`]), which it does not while the window
+    /// cannot be seen.
+    pub fn notify(&self) {
+        self.window.pre_present_notify();
+        if let Some(unanswered) = &self.unanswered {
+            // The compositor answers once for all frames since: the first counts, or a window
+            // drawing without pause would never be found out as covered.
+            lock(unanswered).get_or_insert_with(Instant::now);
+            // winit passes the answer on as a redraw, if one was asked for.
+            self.window.request_redraw();
+        }
+    }
+}
+
+fn lock(unanswered: &UnansweredFrame) -> std::sync::MutexGuard<'_, Option<Instant>> {
+    unanswered.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// What a redraw request from winit means: whether the compositor `answered` a frame, and
+/// whether anything is to be drawn, which is not so if only the answer was `wanted`.
+const fn redraw_meaning(answered: bool, wanted: bool) -> (bool, bool) {
+    (answered, wanted || !answered)
+}
+
 /// Application callbacks execute serially on the event-loop thread. Consumers own
 /// retained presentation, redraw scheduling, and successful-output acknowledgement.
 pub trait WindowApplication {
@@ -216,6 +257,8 @@ pub struct WindowContext<'a> {
     accessibility: &'a mut crate::accessibility::AccessibilityAdapter,
     redraw_deadline: &'a Cell<Option<Instant>>,
     wake_deadline: &'a Cell<Option<Instant>>,
+    redraw_wanted: &'a Cell<bool>,
+    unanswered: &'a UnansweredFrame,
 }
 
 impl WindowContext<'_> {
@@ -279,6 +322,27 @@ impl WindowContext<'_> {
         self.proxy.clone()
     }
 
+    /// What the renderer calls right before it presents each frame.
+    #[must_use]
+    pub fn present_notifier(&self) -> PresentNotifier {
+        #[cfg(target_os = "linux")]
+        let answers =
+            winit::platform::wayland::ActiveEventLoopExtWayland::is_wayland(self.event_loop);
+        #[cfg(not(target_os = "linux"))]
+        let answers = false;
+        PresentNotifier {
+            window: Arc::clone(self.window),
+            unanswered: answers.then(|| Arc::clone(self.unanswered)),
+        }
+    }
+
+    /// Since when the compositor owes an answer to a frame presented: long, when the window
+    /// cannot be seen. Always `None` where compositors do not answer.
+    #[must_use]
+    pub fn unanswered_frame(&self) -> Option<Instant> {
+        *lock(self.unanswered)
+    }
+
     /// Schedule at most one future redraw, retaining the earliest outstanding
     /// deadline so animation cannot postpone surface-retry work. This does not
     /// acknowledge output; an immediate redraw does not cancel the deadline.
@@ -287,6 +351,7 @@ impl WindowContext<'_> {
     }
 
     pub fn request_redraw(&self) {
+        self.redraw_wanted.set(true);
         self.window.request_redraw();
     }
 
@@ -396,6 +461,9 @@ struct Host<A> {
     input: crate::input::InputAdapter,
     redraw_deadline: Cell<Option<Instant>>,
     wake_deadline: Cell<Option<Instant>>,
+    /// Whether the application asked for the redraw winit is to deliver.
+    redraw_wanted: Cell<bool>,
+    unanswered: UnansweredFrame,
     error: Option<PlatformError>,
 }
 
@@ -417,6 +485,8 @@ impl<A: WindowApplication> Host<A> {
             accessibility,
             redraw_deadline: &self.redraw_deadline,
             wake_deadline: &self.wake_deadline,
+            redraw_wanted: &self.redraw_wanted,
+            unanswered: &self.unanswered,
         };
         if let Err(err) = self.application.event(&mut context, event) {
             self.error = Some(err);
@@ -454,6 +524,7 @@ impl<A: WindowApplication> ApplicationHandler<()> for Host<A> {
             && deadline <= now
         {
             self.redraw_deadline.set(None);
+            self.redraw_wanted.set(true);
             if let Some(window) = &self.window {
                 window.request_redraw();
             }
@@ -603,6 +674,14 @@ impl<A: WindowApplication> ApplicationHandler<()> for Host<A> {
                 if metrics(window).physical_size.is_empty() {
                     return;
                 }
+                let answered = lock(&self.unanswered).take().is_some();
+                let (shown, redraw) = redraw_meaning(answered, self.redraw_wanted.take());
+                if shown {
+                    self.dispatch(event_loop, PlatformEvent::FrameShown);
+                }
+                if !redraw {
+                    return;
+                }
                 PlatformEvent::RedrawRequested
             }
             _ => return,
@@ -679,6 +758,8 @@ fn run_prepared(
         input: crate::input::InputAdapter::default(),
         redraw_deadline: Cell::new(None),
         wake_deadline: Cell::new(None),
+        redraw_wanted: Cell::new(false),
+        unanswered: UnansweredFrame::default(),
         accessibility: None,
         error: None,
     };
@@ -770,6 +851,15 @@ mod tests {
             }
         }
         assert!(ImmediateApplication.ready_to_show());
+    }
+
+    #[test]
+    fn a_compositors_answer_draws_nothing_unless_a_redraw_was_wanted_too() {
+        assert_eq!(redraw_meaning(true, false), (true, false));
+        assert_eq!(redraw_meaning(true, true), (true, true));
+        // An exposure nobody here asked for is a redraw.
+        assert_eq!(redraw_meaning(false, false), (false, true));
+        assert_eq!(redraw_meaning(false, true), (false, true));
     }
 
     #[test]

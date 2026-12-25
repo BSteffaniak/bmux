@@ -369,6 +369,18 @@ impl NativeRenderer {
     pub fn present_mode_name(&self) -> &'static str {
         self.gpu.present_mode_name()
     }
+    /// Whether the surface replaces frames that are presented faster than the display shows
+    /// them, so that drawing more than one per refresh is wasted. Otherwise presenting waits
+    /// for the display, or tears as asked ([`PresentPolicy::Immediate`]).
+    #[must_use]
+    pub fn replaces_frames(&self) -> bool {
+        self.gpu.replaces_frames()
+    }
+    /// Have `notify` run right before each frame goes to the window, on the presenting thread:
+    /// the window system may want to know (winit's `pre_present_notify`).
+    pub fn set_before_present(&mut self, notify: impl Fn() + Send + Sync + 'static) {
+        self.gpu.set_before_present(Box::new(notify));
+    }
     /// What it draws with, as `key=value` fields for logs and telemetry: the adapter, its kind,
     /// API and driver, and the CPU's SIMD level.
     #[must_use]

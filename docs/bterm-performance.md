@@ -344,9 +344,27 @@ latest-wins mailbox (here and in Mailbox present mode) already shows the newest 
 scanout, and wgpu and winit report no presentation timing to schedule against, so delaying
 a frame by a guessed deadline could only add latency.
 
+Two things hold a frame back (`app/output_pacer.rs`):
+
+- **The display's rate.** In Mailbox present mode frames shown faster than the display
+  refreshes replace one another unseen, so new output is shown at most once per refresh. One
+  frame may come early, so a key's echo right after other output is still shown at once. Fifo
+  waits for the display by itself, and `present_mode = "immediate"` is never held back.
+- **A window nobody can see.** While the window is covered or minimized, in any present mode,
+  nothing is drawn: a frame is taken about ten times a second and its receipt settled as
+  superseded, never as presented, so the attachment neither waits for the window nor composes
+  faster than that. Titles, bells, notifications and the clipboard go on. When the window shows
+  again it draws what it showed last and asks for a fresh frame. macOS and X11 say when a window
+  is covered. Wayland does not, but its compositor stops asking for frames: 250 ms without an
+  answer count as covered, and one frame a second is shown even then, so that a lost answer
+  cannot freeze the window. A window that is resized, focused or pointed at counts as seen.
+
 `BTERM_RENDER_TELEMETRY=1` reports, per presentation line, `superseded` (frames replaced in
-the mailbox, lifetime), `queue_ns` (admission until the main thread took the frame) and
-`output_ns` (the main thread's render and present). Before this path the attach thread was
+the mailbox or discarded while covered, lifetime), `queue_ns` (admission until the main thread took the frame) and
+`output_ns` (the main thread's render and present). With `gpu_timed=1`, `gpu_frame_ns`
+is how long the GPU itself took for the frame two before (0 when unknown), `atlas_resets` counts
+frames drawn twice because a texture atlas was full, and the line ends with the adapter, its
+driver and the CPU's SIMD level. Before this path the attach thread was
 blocked for `queue_ns + output_ns` of every frame; now admission costs it microseconds.
 
 Observed on a real window (`scripts/perf-bterm-keys.py`, release build, Xvfb and lavapipe,
