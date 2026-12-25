@@ -1,6 +1,6 @@
 //! Selector matching against a host tree.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 
 use super::bloom::BloomFilter;
@@ -168,6 +168,8 @@ const MEMO_LIMIT: usize = 1 << 16;
 pub struct MatchMemo {
     /// By the address of the compound looked for and the element the search went on from.
     found: RefCell<BTreeMap<(usize, u64), MatchResult>>,
+    /// Where elements are among their siblings.
+    places: SiblingPlaces,
 }
 
 impl MatchMemo {
@@ -184,6 +186,164 @@ impl MatchMemo {
     }
 }
 
+/// How many counts of siblings matching `of S` a [`SiblingPlaces`] holds.
+const COUNTS_LIMIT: usize = 1 << 22;
+
+/// Where elements are among their siblings, for `:nth-child()` and the like.
+///
+/// Every element of a long list would count its way to an end of it otherwise. The first
+/// element to count far does so; from the second on, the places of all the siblings are
+/// noted at once.
+#[derive(Debug, Default)]
+struct SiblingPlaces {
+    /// Whether an element counted far before.
+    counted: Cell<bool>,
+    known: RefCell<KnownPlaces>,
+}
+
+#[derive(Debug, Default)]
+struct KnownPlaces {
+    /// By element ([`Element::memo_key`]): its list, and its place there from zero.
+    at: BTreeMap<u64, (usize, usize)>,
+    lists: Vec<SiblingList>,
+    /// How many counts the lists' `matching` hold.
+    counts: usize,
+}
+
+/// What is known of the element children of one parent.
+#[derive(Debug, Default)]
+struct SiblingList {
+    len: usize,
+    /// Per place, the one-based indices among the siblings of its type, from the start and
+    /// from the end (empty until asked for).
+    of_type: Vec<(usize, usize)>,
+    /// By the address of the `S` of an `of S`: per place, how many siblings up to it match.
+    matching: BTreeMap<usize, Vec<u32>>,
+}
+
+/// `element` and its siblings in order.
+fn siblings<E: Element>(element: &E) -> Vec<E> {
+    let mut first = element.clone();
+    while let Some(previous) = first.prev_sibling_element() {
+        first = previous;
+    }
+    let mut all = vec![first];
+    while let Some(next) = all.last().and_then(Element::next_sibling_element) {
+        all.push(next);
+    }
+    all
+}
+
+impl SiblingPlaces {
+    /// Whether the place of `element` was noted.
+    fn knows<E: Element>(&self, element: &E) -> bool {
+        let known = self.known.borrow();
+        !known.at.is_empty()
+            && element
+                .memo_key()
+                .is_some_and(|key| known.at.contains_key(&key))
+    }
+
+    /// The list of `element` and its place there, noted now when it is not the first to ask.
+    fn place<E: Element>(&self, element: &E) -> Option<(usize, usize)> {
+        let key = element.memo_key()?;
+        if let Some(&place) = self.known.borrow().at.get(&key) {
+            return Some(place);
+        }
+        if !self.counted.replace(true) {
+            return None;
+        }
+        let keys: Option<Vec<u64>> = siblings(element).iter().map(Element::memo_key).collect();
+        let keys = keys?;
+        let mut known = self.known.borrow_mut();
+        let list = known.lists.len();
+        known.lists.push(SiblingList {
+            len: keys.len(),
+            ..SiblingList::default()
+        });
+        for (place, key) in keys.into_iter().enumerate() {
+            known.at.insert(key, (list, place));
+        }
+        known.at.get(&key).copied()
+    }
+
+    /// The one-based index of `element`, from the start and from the end.
+    fn index<E: Element>(&self, element: &E) -> Option<(usize, usize)> {
+        let (list, place) = self.place(element)?;
+        let len = self.known.borrow().lists[list].len;
+        Some((place + 1, len - place))
+    }
+
+    /// The one-based index of `element` among the siblings of its type, from the start and
+    /// from the end.
+    fn index_of_type<E: Element>(&self, element: &E) -> Option<(usize, usize)> {
+        let (list, place) = self.place(element)?;
+        if let Some(&index) = self.known.borrow().lists[list].of_type.get(place) {
+            return Some(index);
+        }
+        let all = siblings(element);
+        let mut counts: BTreeMap<(&str, &str), usize> = BTreeMap::new();
+        let mut indices: Vec<(usize, usize)> = all
+            .iter()
+            .map(|sibling| {
+                let count = counts
+                    .entry((sibling.local_name(), sibling.namespace()))
+                    .or_default();
+                *count += 1;
+                (*count, 0)
+            })
+            .collect();
+        for (index, sibling) in indices.iter_mut().zip(&all) {
+            let count = counts[&(sibling.local_name(), sibling.namespace())];
+            index.1 = count + 1 - index.0;
+        }
+        let index = indices.get(place).copied();
+        self.known.borrow_mut().lists[list].of_type = indices;
+        index
+    }
+
+    /// The one-based index of `element`, which matches `of`, among the siblings that do, from
+    /// the start and from the end.
+    fn index_of<E: Element>(
+        &self,
+        of: &SelectorList,
+        element: &E,
+        context: &MatchingContext<'_, E>,
+    ) -> Option<(usize, usize)> {
+        let (list, place) = self.place(element)?;
+        let address = std::ptr::from_ref(of) as usize;
+        let indices = |matching: &[u32]| {
+            let (index, all) = (*matching.get(place)? as usize, *matching.last()? as usize);
+            Some((index, all + 1 - index))
+        };
+        {
+            let known = self.known.borrow();
+            let siblings = &known.lists[list];
+            if let Some(matching) = siblings.matching.get(&address) {
+                return indices(matching);
+            }
+            if known.counts + siblings.len > COUNTS_LIMIT {
+                return None;
+            }
+        }
+        // (Matching may ask for places itself.)
+        let nested = context.nested();
+        let mut count = 0;
+        let matching: Vec<u32> = siblings(element)
+            .iter()
+            .map(|sibling| {
+                count += u32::from(matches_selector_list(of, sibling, &nested));
+                count
+            })
+            .collect();
+        let index = indices(&matching);
+        let mut known = self.known.borrow_mut();
+        known.counts += matching.len();
+        known.lists[list].matching.insert(address, matching);
+        index
+    }
+}
+
 /// Options and caches for matching.
 #[derive(Debug)]
 pub struct MatchingContext<'a, E: Element> {
@@ -191,6 +351,8 @@ pub struct MatchingContext<'a, E: Element> {
     pub bloom: Option<&'a BloomFilter>,
     /// What far ancestors answered before, when the caller matches many elements.
     pub memo: Option<&'a MatchMemo>,
+    /// The places among siblings `memo` knows (kept where the rest of it does not hold).
+    places: Option<&'a SiblingPlaces>,
     /// The `:scope` element; the root when `None`.
     pub scope: Option<E>,
     /// The quirks mode.
@@ -206,6 +368,7 @@ impl<'a, E: Element> MatchingContext<'a, E> {
         Self {
             bloom: None,
             memo: None,
+            places: None,
             scope: None,
             quirks_mode,
             relative_anchor: None,
@@ -218,6 +381,7 @@ impl<'a, E: Element> MatchingContext<'a, E> {
         Self {
             bloom: Some(bloom),
             memo: None,
+            places: None,
             scope: None,
             quirks_mode,
             relative_anchor: None,
@@ -228,6 +392,7 @@ impl<'a, E: Element> MatchingContext<'a, E> {
     #[must_use]
     pub const fn remembering(mut self, memo: &'a MatchMemo) -> Self {
         self.memo = Some(memo);
+        self.places = Some(&memo.places);
         self
     }
 
@@ -235,6 +400,7 @@ impl<'a, E: Element> MatchingContext<'a, E> {
         MatchingContext {
             bloom: None,
             memo: self.memo,
+            places: self.places,
             scope: self.scope.clone(),
             quirks_mode: self.quirks_mode,
             relative_anchor: self.relative_anchor.clone(),
@@ -521,12 +687,29 @@ fn nth_index<E: Element>(nth: &Nth, element: &E, context: &MatchingContext<'_, E
     let from_end = matches!(nth.kind, NthKind::LastChild | NthKind::LastOfType);
     let of_type = matches!(nth.kind, NthKind::OfType | NthKind::LastOfType);
     let mut index = 1i32;
+    let mut looked = 0;
     let mut sibling = if from_end {
         element.next_sibling_element()
     } else {
         element.prev_sibling_element()
     };
     while let Some(current) = sibling {
+        if let Some(places) = context.places
+            && (looked == MEMO_AFTER || looked == 0 && places.knows(element))
+        {
+            let known = match &nth.of {
+                // (What matches may depend on the anchor of `:has()`: nothing is remembered
+                // there.)
+                Some(of) if context.memo.is_some() => places.index_of(of, element, context),
+                Some(_) => None,
+                None if of_type => places.index_of_type(element),
+                None => places.index(element),
+            };
+            if let Some((start, end)) = known {
+                return Some(i32::try_from(if from_end { end } else { start }).unwrap_or(i32::MAX));
+            }
+        }
+        looked += 1;
         let counts = if of_type {
             same_type(&current, element)
         } else if let Some(of) = &nth.of {
@@ -550,6 +733,29 @@ fn nth_index<E: Element>(nth: &Nth, element: &E, context: &MatchingContext<'_, E
         };
     }
     Some(index)
+}
+
+/// Whether no sibling of `element` has its type.
+fn is_only_of_type<E: Element>(element: &E, context: &MatchingContext<'_, E>) -> bool {
+    let mut looked = 0;
+    for next in [E::prev_sibling_element, E::next_sibling_element] {
+        let mut sibling = next(element);
+        while let Some(current) = sibling {
+            if same_type(&current, element) {
+                return false;
+            }
+            looked += 1;
+            if looked == MEMO_AFTER
+                && let Some(index) = context
+                    .places
+                    .and_then(|places| places.index_of_type(element))
+            {
+                return index == (1, 1);
+            }
+            sibling = next(&current);
+        }
+    }
+    true
 }
 
 /// Whether a language matches a `:lang()` range (RFC 4647 extended filtering, simplified to
@@ -579,6 +785,7 @@ fn match_has<E: Element>(
             bloom: None,
             // (What is found depends on the anchor.)
             memo: None,
+            places: context.places,
             scope: context.scope.clone(),
             quirks_mode: context.quirks_mode,
             relative_anchor: Some(element.clone()),
@@ -702,23 +909,7 @@ fn match_pseudo_class<E: Element>(
         PseudoClass::OnlyChild => {
             element.prev_sibling_element().is_none() && element.next_sibling_element().is_none()
         }
-        PseudoClass::OnlyOfType => {
-            let mut sibling = element.prev_sibling_element();
-            while let Some(current) = sibling {
-                if same_type(&current, element) {
-                    return false;
-                }
-                sibling = current.prev_sibling_element();
-            }
-            let mut sibling = element.next_sibling_element();
-            while let Some(current) = sibling {
-                if same_type(&current, element) {
-                    return false;
-                }
-                sibling = current.next_sibling_element();
-            }
-            true
-        }
+        PseudoClass::OnlyOfType => is_only_of_type(element, context),
         PseudoClass::Empty => element.is_empty(),
         PseudoClass::Root => element.is_root(),
         PseudoClass::Scope => is_scope(element, context),

@@ -444,6 +444,41 @@ fn deep_trees_are_not_climbed_by_every_element() {
     }
 }
 
+/// The places of siblings are noted for long lists only: random ones about as long.
+#[test]
+fn remembered_places_are_the_counted_ones() {
+    let mut state = 11_u64;
+    let mut below = |n: usize| {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        usize::try_from(state >> 33).unwrap_or(0) % n
+    };
+    for _ in 0..30 {
+        let mut text = String::from("html { ");
+        for _ in 0..3 {
+            text += "ul { ";
+            for _ in 0..below(120) {
+                text += ["a ", "b ", "b.x ", "c.x ", "a.x { b b.x } "][below(5)];
+            }
+            text += "c.y } ";
+        }
+        text += "}";
+        let tree = Tree::parse(&text);
+        let relative = [
+            "ul:has(> :nth-child(40 of .x)) b",
+            "ul:has(> :nth-last-child(40)) b",
+            "ul:has(> .y:nth-of-type(8)) b",
+            ":nth-child(2n of :has(b)) b",
+            ":nth-child(2n of .x) > :nth-child(2)",
+        ];
+        for selector in PLACES.into_iter().chain(relative) {
+            let [(matched, _), (expected, _)] = with_and_without_memo(&tree, selector);
+            assert_eq!(matched, expected, "{selector} in {text}");
+        }
+    }
+}
+
 #[test]
 fn remembering_matches_the_same_elements() {
     // Random trees, deeper than what is not remembered.
@@ -489,6 +524,39 @@ fn remembering_matches_the_same_elements() {
         ] {
             let [(matched, _), (expected, _)] = with_and_without_memo(&tree, selector);
             assert_eq!(matched, expected, "{selector} in {text}");
+        }
+    }
+}
+
+/// What asks for the place of an element among its siblings.
+const PLACES: [&str; 14] = [
+    ":nth-child(odd)",
+    ":nth-child(3n + 1)",
+    ":nth-child(150)",
+    ":nth-last-child(2n)",
+    ":nth-last-child(-n + 200)",
+    ":nth-of-type(even)",
+    ":nth-last-of-type(3n)",
+    ":first-of-type",
+    ":last-of-type",
+    ":only-of-type",
+    ":nth-child(2n of .x)",
+    ":nth-last-child(2n + 1 of .x, a)",
+    ":nth-child(odd) + :not(:nth-last-child(3n))",
+    ":nth-child(even of :nth-child(3n))",
+];
+
+#[test]
+fn siblings_are_not_counted_by_every_one_of_them() {
+    const CHILDREN: usize = 300;
+    let one_type = "b.x ".repeat(CHILDREN);
+    let every_type: String = (0..CHILDREN).map(|n| format!("t{n}.x ")).collect();
+    for children in [one_type, every_type] {
+        let tree = Tree::parse(&format!("html {{ {children} }}"));
+        for text in PLACES {
+            let [(matched, steps), (expected, _)] = with_and_without_memo(&tree, text);
+            assert_eq!(matched, expected, "{text}");
+            assert!(steps <= CHILDREN * 50, "{text}: {steps} steps");
         }
     }
 }

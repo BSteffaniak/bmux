@@ -219,6 +219,7 @@ impl Element for Node<'_> {
     }
 
     fn next_sibling_element(&self) -> Option<Self> {
+        STEPS.set(STEPS.get() + 1);
         self.sibling(1)
     }
 
