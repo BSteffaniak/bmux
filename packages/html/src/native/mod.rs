@@ -2218,9 +2218,7 @@ fn renders(
         if !dom.node(parent).is_element() {
             break true;
         }
-        let mut children = Vec::new();
-        source::box_children(dom, parent, &mut children);
-        if !children.contains(&at)
+        if !source::is_box_child(dom, parent, at)
             || styles
                 .get(parent)
                 .is_none_or(|entry| entry.layout.is_display_none())
@@ -3371,6 +3369,62 @@ mod tests {
             },
         );
         (parent, element, child)
+    }
+
+    #[test]
+    fn restyled_siblings_without_boxes_do_not_list_each_other() {
+        const RECTS: usize = 300;
+        let mut page = page(&format!(
+            "<style>rect {{ color: red }} .on rect {{ color: blue }}</style>\
+             <body><svg id=s>{}</svg></body>",
+            "<rect/>".repeat(RECTS)
+        ));
+        page.relayout(Viewport::new(60, 20)).expect("layout");
+        let svg = page.element_by_id("s").expect("svg");
+        page.set_attribute(svg, "class", "on").expect("class");
+        source::LISTED.set(0);
+        page.relayout(Viewport::new(60, 20)).expect("layout");
+        let listed = source::LISTED.get();
+        assert!(listed <= 10 * RECTS, "{listed} children listed");
+    }
+
+    #[test]
+    fn one_child_generates_boxes_when_the_list_has_it() {
+        let page = page(
+            "<details><i></i><summary></summary><!-- c --><summary></summary></details>\
+             <details open><i></i><summary></summary></details><select><option>a</select>\
+             <div><template shadowrootmode=open><p></p><slot name=a><b></b></slot>\
+             <slot name=none><b></b>text</slot></template><i slot=a></i><i></i></div>\
+             <slot><b></b></slot><details><i></i></details>",
+        );
+        let dom = page.dom();
+        let nodes: Vec<Id> = dom.flat_tree_descendants(dom.document());
+        let all: Vec<Id> = nodes
+            .iter()
+            .flat_map(|&node| {
+                dom.inclusive_descendants(node).chain(
+                    dom.shadow_root(node)
+                        .into_iter()
+                        .flat_map(|root| dom.descendants(root)),
+                )
+            })
+            .collect();
+        let mut held = 0;
+        for &parent in all.iter().filter(|&&node| dom.node(node).is_element()) {
+            let mut children = Vec::new();
+            source::box_children(dom, parent, &mut children);
+            held += children.len();
+            for &child in &all {
+                assert_eq!(
+                    source::is_box_child(dom, parent, child),
+                    children.contains(&child),
+                    "{:?} in {:?}",
+                    dom.local_name(child),
+                    dom.local_name(parent)
+                );
+            }
+        }
+        assert!(held > 20, "{held}");
     }
 
     #[test]

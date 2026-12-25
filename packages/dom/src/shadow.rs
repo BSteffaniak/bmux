@@ -433,6 +433,15 @@ impl Dom {
         self.children(node).collect()
     }
 
+    /// Whether [`Self::flat_tree_children`] of `parent` holds `child`, without listing them.
+    #[must_use]
+    pub fn is_flat_tree_child(&self, parent: NodeId, child: NodeId) -> bool {
+        if self.is_slot_in_shadow_tree(parent) && !self.assigned_nodes_empty(parent) {
+            return self.assigned_slot_of(child) == Some(parent);
+        }
+        self.parent(child) == Some(self.shadow_root(parent).unwrap_or(parent))
+    }
+
     /// The flat-tree parent of `node`: its assigned slot, a shadow root's host, or the parent
     /// (`None` for an unassigned child of a shadow host, which is not rendered).
     #[must_use]

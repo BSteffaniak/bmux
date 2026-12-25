@@ -33,8 +33,16 @@ fn closed_details(dom: &Arena, element: Id) -> bool {
     dom.is_html_element(element, "details") && dom.get_attribute(element, "open").is_none()
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Children [`box_children`] went through.
+    pub static LISTED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The children of `element` that generate boxes, in flat-tree order.
 pub fn box_children(dom: &Arena, element: Id, out: &mut Vec<Id>) {
+    #[cfg(test)]
+    LISTED.set(LISTED.get() + dom.children(element).count());
     let children: Vec<Id> = if dom.shadow_root(element).is_some() || dom.is_slot(element) {
         dom.flat_tree_children(element)
     } else {
@@ -59,6 +67,23 @@ pub fn box_children(dom: &Arena, element: Id, out: &mut Vec<Id>) {
             _ => {}
         }
     }
+}
+
+/// Whether [`box_children`] of `parent` lists `child`, without listing them all.
+pub fn is_box_child(dom: &Arena, parent: Id, child: Id) -> bool {
+    if !matches!(
+        dom.node(child).data,
+        ArenaData::Element(_) | ArenaData::Text(_) | ArenaData::CData(_)
+    ) || dom.is_html_element(parent, "select")
+        || !dom.is_flat_tree_child(parent, child)
+    {
+        return false;
+    }
+    // A closed `<details>` shows only its first summary.
+    !closed_details(dom, parent)
+        || (dom.is_html_element(child, "summary")
+            && !std::iter::successors(dom.previous_sibling(child), |&at| dom.previous_sibling(at))
+                .any(|at| dom.is_html_element(at, "summary")))
 }
 
 /// Table spans from `colspan` / `rowspan` / `span`.
