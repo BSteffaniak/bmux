@@ -81,6 +81,19 @@ set:
 `CLOUDFLARE_R2_*` ones for `repos`, which is apt, rpm and the install scripts.
 Then add the channel to `publish` in `release.yml`.
 
+**If `Publish` fails with `HTTP 403: Resource not accessible by integration`:**
+master's workflow files changed while the release was building, and GitHub does
+not let a workflow's own token release such a commit. Create the release
+yourself on the commit that was built, then run the failed jobs again; they
+upload to it and nothing is rebuilt. Pushing the tag starts another release run:
+cancel that one.
+
+```sh
+git push origin COMMIT:refs/tags/vVERSION
+gh release create vVERSION --verify-tag --generate-notes --prerelease --title "bmux VERSION"
+gh run rerun RUN --failed
+```
+
 **Curl installation:** `curl -fsSL https://packages.bmux.dev/install | sh`
 (`?channel=nightly` for nightly builds). `/install` serves the script the
 channel's latest release published; it needs curl (or wget), tar and a
