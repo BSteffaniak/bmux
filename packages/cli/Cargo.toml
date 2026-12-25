@@ -448,29 +448,56 @@ bundled-plugins = [
     "moosicbox_log_runtime/tracing-bridge",
 ]
 
-# Individual plugin features for selective bundling
+# Individual plugin features for selective bundling. One brings the plugin it cannot start without.
 bundled-plugin-application-resurrection = [
     "dep:bmux_application_resurrection_plugin",
 ]
-bundled-plugin-boat = ["dep:bmux_boat_plugin"]
+bundled-plugin-boat = ["bundled-plugin-machines", "dep:bmux_boat_plugin"]
 bundled-plugin-broadcast = ["dep:bmux_broadcast_plugin"]
 bundled-plugin-cli = ["dep:bmux_plugin_cli_plugin"]
-bundled-plugin-clients = ["dep:bmux_clients_plugin"]
+bundled-plugin-clients = [
+    "bundled-plugin-contexts",
+    "bundled-plugin-sessions",
+    "dep:bmux_clients_plugin",
+]
 bundled-plugin-clipboard = ["dep:bmux_clipboard_plugin"]
-bundled-plugin-cluster = ["cluster-attach", "dep:bmux_cluster_plugin"]
+bundled-plugin-cluster = [
+    "bundled-plugin-connections",
+    "cluster-attach",
+    "dep:bmux_cluster_plugin",
+]
 bundled-plugin-command-palette = ["dep:bmux_command_palette_plugin"]
-bundled-plugin-connections = ["dep:bmux_connections_plugin", "saved-hosts"]
+bundled-plugin-connections = [
+    "bundled-plugin-permissions",
+    "dep:bmux_connections_plugin",
+    "saved-hosts",
+]
 bundled-plugin-contexts = ["dep:bmux_contexts_plugin"]
-bundled-plugin-control-catalog = ["dep:bmux_control_catalog_plugin"]
+bundled-plugin-control-catalog = [
+    "bundled-plugin-clients",
+    "bundled-plugin-contexts",
+    "bundled-plugin-sessions",
+    "dep:bmux_control_catalog_plugin",
+]
 bundled-plugin-decoration = [
+    "bundled-plugin-pane-runtime",
     "decoration-renderer",
     "dep:bmux_decoration_plugin",
 ]
-bundled-plugin-feedback = ["dep:bmux_feedback_plugin"]
-bundled-plugin-github-machines = ["dep:bmux_github_machines_plugin"]
-bundled-plugin-ssh = ["dep:bmux_ssh_plugin"]
+bundled-plugin-feedback = [
+    "bundled-plugin-recording",
+    "dep:bmux_feedback_plugin",
+]
+bundled-plugin-github-machines = [
+    "bundled-plugin-machines",
+    "dep:bmux_github_machines_plugin",
+]
+bundled-plugin-ssh = ["bundled-plugin-machines", "dep:bmux_ssh_plugin"]
 # The feedback plugin hosts Bcode in the bmux server when no installed Bcode is named.
-bundled-plugin-agents = ["dep:bmux_agents_plugin"]
+bundled-plugin-agents = [
+    "bundled-plugin-pane-runtime",
+    "dep:bmux_agents_plugin",
+]
 bundled-plugin-feedback-embedded-bcode = [
     "bmux_feedback_plugin?/embedded-bcode",
     "bundled-plugin-feedback",
@@ -479,9 +506,15 @@ bundled-plugin-finder = ["dep:bmux_finder_plugin"]
 # In no default set, for its size: the plugin repository offers it. For builds that cannot load
 # plugin libraries (musl).
 bundled-plugin-js = ["dep:bmux_js_plugin"]
-bundled-plugin-machines = ["dep:bmux_machines_plugin"]
+bundled-plugin-machines = [
+    "bundled-plugin-connections",
+    "dep:bmux_machines_plugin",
+]
 bundled-plugin-marketplace = ["dep:bmux_marketplace_plugin"]
-bundled-plugin-pane-runtime = ["dep:bmux_pane_runtime_plugin"]
+bundled-plugin-pane-runtime = [
+    "bundled-plugin-sessions",
+    "dep:bmux_pane_runtime_plugin",
+]
 bundled-plugin-performance = ["dep:bmux_performance_plugin"]
 bundled-plugin-permissions = ["dep:bmux_permissions_plugin"]
 bundled-plugin-playbook = [
@@ -494,10 +527,23 @@ bundled-plugin-presenter = ["dep:bmux_presenter_plugin"]
 bundled-plugin-prompted-actions = ["dep:bmux_prompted_actions_plugin"]
 bundled-plugin-recording = ["dep:bmux_recording_plugin"]
 bundled-plugin-sessions = ["dep:bmux_sessions_plugin"]
-bundled-plugin-sidebar = ["dep:bmux_sidebar_plugin"]
-bundled-plugin-snapshot = ["dep:bmux_snapshot_plugin"]
-bundled-plugin-tab-bar = ["dep:bmux_tab_bar_plugin"]
-bundled-plugin-theme = ["dep:bmux_theme_plugin"]
+bundled-plugin-sidebar = [
+    "bundled-plugin-windows",
+    "bundled-plugin-workspaces",
+    "dep:bmux_sidebar_plugin",
+]
+bundled-plugin-snapshot = [
+    "bundled-plugin-clients",
+    "bundled-plugin-contexts",
+    "bundled-plugin-sessions",
+    "dep:bmux_snapshot_plugin",
+]
+bundled-plugin-tab-bar = [
+    "bundled-plugin-windows",
+    "bundled-plugin-workspaces",
+    "dep:bmux_tab_bar_plugin",
+]
+bundled-plugin-theme = ["bundled-plugin-decoration", "dep:bmux_theme_plugin"]
 # The tabs backend calls the workspaces contract; packaging just the tabs
 # implementation makes an otherwise valid local-splits server fail admission.
 bundled-plugin-windows    = ["dep:bmux_tabs_plugin", "bundled-plugin-workspaces"]

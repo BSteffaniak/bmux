@@ -217,6 +217,10 @@ macro_rules! declare_bundled_plugins {
         definition = $definition:expr
         $(, kernel_policy = $kernel_policy:expr)?;
     )*) => {
+        /// Each bundled plugin and the feature that bundles it.
+        #[cfg(all(test, feature = "bundled-plugins"))]
+        const BUNDLED_PLUGIN_FEATURES: &[(&str, &str)] = &[$(($plugin_id, $feature)),*];
+
         #[cfg(test)]
         #[allow(unused_variables, clippy::missing_const_for_fn)]
         fn register_static_bundled_plugins(registry: &mut PluginRegistry) {
@@ -4624,6 +4628,57 @@ enabled_by_default = false
             },
         );
         (definition, calls)
+    }
+
+    /// A build with one plugin's feature starts only if that feature also brings the plugins
+    /// this one cannot start without. CI tests every feature alone, and test builds hide some
+    /// that are missing, because a dev-dependency brings them.
+    #[cfg(feature = "bundled-plugins")]
+    #[test]
+    fn plugin_features_bring_the_plugins_they_need() {
+        use std::collections::BTreeSet;
+
+        fn add<'a>(table: &'a bmux_toml::Table, feature: &'a str, into: &mut BTreeSet<&'a str>) {
+            if into.insert(feature)
+                && let Some(names) = table.get(feature).and_then(bmux_toml::Value::as_array)
+            {
+                for name in names {
+                    add(table, name.as_str().expect("a feature's name"), into);
+                }
+            }
+        }
+        let manifest: bmux_toml::Value =
+            bmux_toml::from_str(include_str!("../../Cargo.toml")).expect("this crate's manifest");
+        let table = manifest
+            .get("features")
+            .and_then(bmux_toml::Value::as_table)
+            .expect("its features");
+        let mut registry = PluginRegistry::new();
+        register_static_bundled_plugins(&mut registry);
+        // Others, such as the JavaScript plugin, are compiled in only when asked for.
+        let mut default = BTreeSet::new();
+        add(table, "bundled-plugins", &mut default);
+        let mut missing = Vec::new();
+        for (plugin, feature) in BUNDLED_PLUGIN_FEATURES {
+            let mut brought = BTreeSet::new();
+            add(table, feature, &mut brought);
+            let Some(bundled) = registry.get(plugin) else {
+                assert!(!default.contains(feature), "{plugin} is not registered");
+                continue;
+            };
+            let dependencies = &bundled.declaration.dependencies;
+            for needed in dependencies.iter().filter(|needed| needed.required) {
+                let needed = needed.plugin_id.as_str();
+                let needed_feature = BUNDLED_PLUGIN_FEATURES
+                    .iter()
+                    .find(|(plugin, _)| *plugin == needed)
+                    .map(|(_, feature)| *feature);
+                if needed_feature.is_none_or(|needed| !brought.contains(needed)) {
+                    missing.push(format!("{feature} lacks {needed} ({needed_feature:?})"));
+                }
+            }
+        }
+        assert!(missing.is_empty(), "{missing:#?}");
     }
 
     /// A service invoked in this process reaches its plugin: the instance is
