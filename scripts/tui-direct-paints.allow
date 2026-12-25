@@ -31,6 +31,7 @@ packages/tui-components/src/modal_frame.rs: self.0.paint(layout, cx);
 packages/tui-components/src/modal_frame.rs: self.surface(layout.size).paint(layout, cx);
 packages/tui-components/src/modal_frame.rs: self.tree().paint(layout, cx);
 packages/tui-components/src/pane.rs: self.0.paint(layout, cx);
+packages/tui-components/src/panel_layout/component.rs: self.0.paint(layout, cx);
 packages/tui-components/src/text_input.rs: input.paint(layout, cx);
 packages/tui-components/src/text_input_box.rs: self.tree().paint(layout, cx);
 packages/tui-components/src/virtual_list.rs: self.0.paint(layout, cx);
@@ -49,6 +50,7 @@ packages/tui-components/src/plane/overview.rs: raster.paint(cx, i32::from(self.i
 packages/tui-components/src/plane/overview.rs: self.paint(cx, items, visible, styles);
 packages/tui-components/src/plane/paint.rs: control.paint(cx, viewport, state.camera().zoom, &self.styles.zoom_control);
 packages/tui-components/src/plane/paint.rs: overview.paint(cx, items, visible_world, &self.styles.overview);
+packages/tui-components/src/plane/paint.rs: raster.paint(cx, i32::from(viewport.x), i64::from(viewport.y));
 packages/tui-components/src/plane/paint.rs: raster.paint(cx, i32::from(viewport.x), i64::from(viewport.y));
 packages/tui-components/src/scroll_view.rs: .paint(local_rect(area, scrollbar_area), &scrollbar, cx);
 packages/tui-components/src/scroll_view.rs: .paint(local_rect(area, scrollbar_area), &scrollbar, cx);
@@ -96,6 +98,11 @@ packages/tui-components/src/world/scene.rs: element.paint(&body.node, cx);
 # (changing every frame the scene moves) before drawing legible surfaces' pictures over it; the
 # surfaces' pictures themselves are recorded through the cache.
 packages/tui-components/src/raster3d/surfaces.rs: frame.paint(cx, i32::from(viewport.x), i64::from(viewport.y), options);
+
+# The same for `Raster3d`'s drawn cells, which are not a component either; and its builder's
+# `CellOptions::paint`, an option that paints nothing.
+packages/tui-components/src/raster3d/builder.rs: .paint(PaintOptions {
+packages/tui-components/src/raster3d/builder.rs: cells.paint(cx, i32::from(area.x), i64::from(area.y));
 
 # Component hosts outside the TUI layers (the plugin host's component viewport, the plugin UI's
 # element tree, the presenter and its runtime, and plugins).
