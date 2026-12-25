@@ -38,7 +38,7 @@ fn decoder(bytes: &[u8]) -> Decoder<'_> {
 }
 
 fn samples(bytes: &[u8]) -> Vec<u8> {
-    read_frame(&decoder(bytes), 1 << 20, 0).unwrap()
+    read_frame(&decoder(bytes), 1 << 20, 0, || false).unwrap()
 }
 
 #[test]
@@ -87,7 +87,7 @@ fn roundtrip_each_channel_layout() {
         ),
     ] {
         let png = encode_png(2, 1, channels, &data).unwrap();
-        let raster = decode_png(&png, 2, 1, 1024 * 1024).unwrap();
+        let raster = decode_png(&png, 2, 1, 1024 * 1024, || false).unwrap();
         assert_eq!((raster.width, raster.height), (2, 1));
         assert_eq!(raster.rgba, expected);
     }
@@ -108,7 +108,7 @@ fn rounds_sixteen_bit_gray_and_alpha() {
     )
     .unwrap();
     assert_eq!(
-        decode_png(&png, 2, 1, 1 << 20).unwrap().rgba,
+        decode_png(&png, 2, 1, 1 << 20, || false).unwrap().rgba,
         [1, 1, 1, 254, 0, 0, 0, 255]
     );
 }
@@ -121,7 +121,7 @@ fn expands_packed_palette_and_transparency() {
         &[0, 0x40],
     );
     assert_eq!(
-        decode_png(&png, 2, 1, 1 << 20).unwrap().rgba,
+        decode_png(&png, 2, 1, 1 << 20, || false).unwrap().rgba,
         [1, 2, 3, 7, 4, 5, 6, 255]
     );
 }
@@ -132,8 +132,8 @@ fn checks_dimensions_frame_data_and_allocation_before_conversion() {
     validate_png(&png, 32, 1024, 32768).unwrap();
     assert!(validate_png(&png, 32, 1024, 32767).is_err());
     assert!(validate_png(&png, 33, 1024, 1 << 20).is_err());
-    assert!(decode_png(&png, 31, 1024, 1 << 20).is_err());
-    assert!(decode_png(&png, 32, 1024, 32768).is_err());
+    assert!(decode_png(&png, 31, 1024, 1 << 20, || false).is_err());
+    assert!(decode_png(&png, 32, 1024, 32768, || false).is_err());
     let idat = png.windows(4).position(|b| b == b"IDAT").unwrap();
     assert!(validate_png(&png[..idat + 5], 32, 1024, 32768).is_err());
     assert!(encode_png(1, 1, 0, &[]).is_err());
@@ -215,12 +215,13 @@ mod reference {
     fn record(bytes: &[u8]) -> String {
         let pixels = |(w, h, data): (u32, u32, Vec<u8>)| format!("{w}x{h}:{}", digest(&data));
         let rgba = show(
-            decode_png(bytes, u32::MAX, u32::MAX, 1 << 26).map(|r| (r.width, r.height, r.rgba)),
+            decode_png(bytes, u32::MAX, u32::MAX, 1 << 26, || false)
+                .map(|r| (r.width, r.height, r.rgba)),
             pixels,
         );
         let native = show(
             open(bytes, u32::MAX, u32::MAX, 1 << 26)
-                .and_then(|d| read_frame(&d, 1 << 26, 0).map(|s| (d.layout(), s))),
+                .and_then(|d| read_frame(&d, 1 << 26, 0, || false).map(|s| (d.layout(), s))),
             |(layout, s)| format!("{}:{}", layout_name(layout), digest(&s)),
         );
         let budgets: Vec<String> = BUDGETS
@@ -307,4 +308,32 @@ fn opaque_rgba_is_encoded_as_rgb() {
     assert!(super::encode_rgba_png(40, 30, &pixels[..pixels.len() - 4]).is_err());
     assert!(super::encode_rgba_png(40, 30, &pixels[1..]).is_err());
     assert!(super::encode_rgba_png(0, 0, &[]).is_err());
+}
+
+#[test]
+fn a_cancelled_decode_stops_at_the_next_row() {
+    for sixteen_bit in [false, true] {
+        let layout = Layout {
+            color: ColorType::Rgb,
+            sixteen_bit,
+        };
+        let samples = vec![7; 4 * 9 * layout.bytes_per_pixel()];
+        let png = encode(4, 9, layout, &samples, Compression::Fast).unwrap();
+        let decode = |stop: usize| {
+            let mut asked = 0;
+            let result = crate::decode_cancellable(&png, 4, 9, 1 << 20, || {
+                asked += 1;
+                asked >= stop
+            });
+            (result, asked)
+        };
+        let (whole, rows) = decode(usize::MAX);
+        assert_eq!(whole, crate::decode(&png, 4, 9, 1 << 20));
+        assert_eq!(rows, 9);
+        for stop in 1..=rows {
+            let (result, asked) = decode(stop);
+            assert!(result.is_err());
+            assert_eq!(asked, stop);
+        }
+    }
 }

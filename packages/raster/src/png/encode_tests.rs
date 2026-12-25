@@ -22,7 +22,9 @@ fn noise(len: usize, seed: u64) -> Vec<u8> {
 }
 
 fn rgba(bytes: &[u8]) -> Vec<u8> {
-    decode_png(bytes, u32::MAX, u32::MAX, 1 << 28).unwrap().rgba
+    decode_png(bytes, u32::MAX, u32::MAX, 1 << 28, || false)
+        .unwrap()
+        .rgba
 }
 
 fn ihdr(png: &[u8]) -> (u8, u8) {
@@ -165,8 +167,8 @@ fn every_color_type_and_bit_depth_round_trips() {
                 let theirs = decoder(&expected);
                 assert_eq!(ours.layout(), theirs.layout());
                 assert_eq!(
-                    read_frame(&ours, 1 << 28, 0).unwrap(),
-                    read_frame(&theirs, 1 << 28, 0).unwrap()
+                    read_frame(&ours, 1 << 28, 0, || false).unwrap(),
+                    read_frame(&theirs, 1 << 28, 0, || false).unwrap()
                 );
             }
         }
@@ -249,13 +251,17 @@ fn pngsuite_images_round_trip() {
         };
         let Header { width, height, .. } = *source.header();
         let layout = source.layout();
-        let native = read_frame(&source, 1 << 28, 0).unwrap();
+        let native = read_frame(&source, 1 << 28, 0, || false).unwrap();
         let pixels = rgba(&bytes);
         for compression in [Compression::Fast, Compression::Best] {
             let png = encode(width, height, layout, &native, compression).unwrap();
             let again = decoder(&png);
             assert_eq!(again.layout(), layout, "{name}");
-            assert_eq!(read_frame(&again, 1 << 28, 0).unwrap(), native, "{name}");
+            assert_eq!(
+                read_frame(&again, 1 << 28, 0, || false).unwrap(),
+                native,
+                "{name}"
+            );
             let png = encode_png(width, height, 4, &pixels).unwrap();
             assert_eq!(rgba(&png), pixels, "{name}");
             let png = encode_rgba8_reduced(width, height, &pixels, compression).unwrap();

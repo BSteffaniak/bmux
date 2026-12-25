@@ -49,7 +49,7 @@ pub(crate) fn corpus() -> Vec<(&'static str, u32, u32, Vec<u8>)> {
         ),
     ] {
         if let Ok(bytes) = std::fs::read(root.join(path)) {
-            let raster = decode_png(&bytes, u32::MAX, u32::MAX, 1 << 30).unwrap();
+            let raster = decode_png(&bytes, u32::MAX, u32::MAX, 1 << 30, || false).unwrap();
             images.push((name, raster.width, raster.height, raster.rgba));
         }
     }

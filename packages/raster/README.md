@@ -12,7 +12,9 @@ exact palettes whenever a frame's colours fit, duplicate frames merged) and
 surface-wide budgets, placement, clipboard policy and terminal protocol
 negotiation stay in their owners. Rendered samples use tightly packed
 straight-alpha RGBA8. PNG validation consumes the image data; reading
-dimensions alone does not establish validity.
+dimensions alone does not establish validity. `decode_cancellable` gives up when
+its caller says so, for a PNG between any two rows; `bmux_decode_pool` runs it
+in the background.
 
 The codecs are checked against outputs frozen from the crates they replaced
 (png 0.18.1, gif 0.14.2, zune-jpeg 0.5.15) by `tools/codec-reference`, over

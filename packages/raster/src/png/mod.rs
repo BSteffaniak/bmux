@@ -169,7 +169,7 @@ pub(crate) fn transcode_native_png(
     let decoder = open(bytes, max_width, max_height, max_alloc)?;
     let Header { width, height, .. } = *decoder.header();
     let layout = decoder.layout();
-    let samples = read_frame(&decoder, max_alloc, 0)?;
+    let samples = read_frame(&decoder, max_alloc, 0, || false)?;
     encode_fast(width, height, layout, &samples).map_err(crate::TranscodeError::Encode)
 }
 
@@ -178,6 +178,7 @@ fn read_frame(
     decoder: &Decoder<'_>,
     max_alloc: u64,
     min_capacity: usize,
+    cancelled: impl FnMut() -> bool,
 ) -> Result<Vec<u8>, String> {
     let len = decoder.output_len().ok_or("PNG buffer length overflow")?;
     let capacity = min_capacity.max(len);
@@ -190,7 +191,7 @@ fn read_frame(
         .map_err(|e| e.to_string())?;
     samples.resize(len, 0);
     decoder
-        .decode_into(&mut samples, || false)
+        .decode_into(&mut samples, cancelled)
         .map_err(|e| e.to_string())?;
     Ok(samples)
 }
@@ -206,7 +207,7 @@ pub fn validate_png(bytes: &[u8], width: u32, height: u32, max_alloc: u64) -> Re
     if (header.width, header.height) != (width, height) {
         return Err("image dimensions mismatch".to_owned());
     }
-    read_frame(&decoder, max_alloc, 0).map(drop)
+    read_frame(&decoder, max_alloc, 0, || false).map(drop)
 }
 
 pub(crate) fn decode_png(
@@ -214,6 +215,7 @@ pub(crate) fn decode_png(
     max_width: u32,
     max_height: u32,
     max_alloc: u64,
+    cancelled: impl FnMut() -> bool,
 ) -> Result<Raster, String> {
     let decoder = open(bytes, max_width, max_height, max_alloc)?;
     let Header { width, height, .. } = *decoder.header();
@@ -229,7 +231,7 @@ pub(crate) fn decode_png(
         rgba.try_reserve_exact(len).map_err(|e| e.to_string())?;
         rgba.resize(len, 0);
         decoder
-            .decode_rgba8_into(&mut rgba, || false)
+            .decode_rgba8_into(&mut rgba, cancelled)
             .map_err(|e| e.to_string())?;
         return Ok(Raster {
             width,
@@ -238,7 +240,7 @@ pub(crate) fn decode_png(
         });
     }
     let channels = layout.color.channels();
-    let mut rgba = read_frame(&decoder, max_alloc, len)?;
+    let mut rgba = read_frame(&decoder, max_alloc, len, cancelled)?;
     // PNG samples are big-endian. Round to the nearest eight-bit sample, including alpha,
     // compacting forward before expanding to four channels.
     let sample_count = rgba.len() / 2;

@@ -39,8 +39,26 @@ pub fn decode(
     max_height: u32,
     max_alloc: u64,
 ) -> Result<Raster, String> {
+    decode_cancellable(bytes, max_width, max_height, max_alloc, || false)
+}
+
+/// [`decode`], given up with an error once `cancelled` says so. A PNG asks before each of its
+/// rows; the other formats ask only before they start.
+///
+/// # Errors
+/// Those of [`decode`], and one when cancelled.
+pub fn decode_cancellable(
+    bytes: &[u8],
+    max_width: u32,
+    max_height: u32,
+    max_alloc: u64,
+    mut cancelled: impl FnMut() -> bool,
+) -> Result<Raster, String> {
     if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-        return png::decode_png(bytes, max_width, max_height, max_alloc);
+        return png::decode_png(bytes, max_width, max_height, max_alloc, cancelled);
+    }
+    if cancelled() {
+        return Err("image decoding cancelled".to_owned());
     }
     #[cfg(feature = "formats")]
     {
