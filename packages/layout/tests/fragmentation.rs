@@ -810,6 +810,15 @@ fn a_line_overflowing_its_box_at_a_break_is_not_lost() {
     assert_eq!(words(&pages_of_three_widths(&markup, 20)), expected);
 }
 
+/// What stands beside something moved whole to the next page is not on that page again.
+#[test]
+fn what_is_beside_a_box_moved_to_the_next_page_shows_once() {
+    let markup = r#"<div style="font-size:10px;line-height:10px;orphans:1;widows:1"><div style="height:60px"></div><table><tr><td style="width:20px">w1 w2 w3</td><td><img width="20" height="50" style="display:block"></td></tr></table><div style="display:flex"><div style="width:20px">w4 w5 w6</div><img width="20" height="50"></div></div>"#;
+    let mut found = words(&pages_of_three_widths(markup, 20));
+    found.sort();
+    assert_eq!(found, ["w1", "w2", "w3", "w4", "w5", "w6"]);
+}
+
 /// Boxes beside each other each go on where they were at every width: each breaks its lines
 /// elsewhere there, and a short one that ended does not come back.
 #[test]

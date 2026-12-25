@@ -907,12 +907,14 @@ impl Carry {
             let mut inner = false;
             for (offset, child) in children(f) {
                 let child_top = top + offset.y;
-                if pushed(child, child_top, &own, info) {
+                // (One that shows once beside what is pushed on was there already.)
+                if own.carry.get(child).is_none() && pushed(child, child_top, &own, info) {
                     from = Some(from.map_or(child_top, |from| from.min(child_top)));
                 } else {
                     inner |= visit(child, child_top, &own, info, end, out);
                 }
             }
+            let pushed_from = from;
             let pushed = from.is_some();
             let from = from.unwrap_or(own.end);
             // It lags (its content goes on from before the end), or content inside it does
@@ -925,6 +927,20 @@ impl Carry {
                 || (from > end + EPSILON && bottom > end + EPSILON);
             if lags || inner {
                 out.flows.insert(Carry::key(f), from);
+            }
+            // What is beside what was pushed on showed here, up to the end: it does not show
+            // again from there.
+            if let Some(from) = pushed_from {
+                for (offset, child) in children(f) {
+                    let child_top = top + offset.y;
+                    if child_top > from - EPSILON
+                        && child_top < own.end - EPSILON
+                        && (own.carry.get(child).is_some()
+                            || !self::pushed(child, child_top, &own, info))
+                    {
+                        out.flows.entry(Carry::key(child)).or_insert(own.end);
+                    }
+                }
             }
             lags || inner
         }
