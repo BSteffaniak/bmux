@@ -14,6 +14,7 @@ pub mod compiler;
 pub mod float16;
 pub mod heap;
 pub mod host;
+pub mod inspect;
 pub mod intl;
 pub mod lexer;
 pub mod math;
@@ -31,8 +32,8 @@ pub mod unicode;
 pub mod value;
 
 pub use runtime::{
-    CompileHook, CompileKind, CompileRequest, DynamicKind, JsError, ModuleCodeCache, Persistent,
-    Realm, RealmImage, Runtime, RuntimeOptions,
+    CompileHook, CompileKind, CompileRequest, DynamicKind, ImportMetaHook, JsError,
+    ModuleCodeCache, Persistent, Realm, RealmImage, Runtime, RuntimeOptions,
 };
 pub use string::{ConstStr, JsBigInt, JsStr};
 pub use unicode::UNICODE_VERSION;

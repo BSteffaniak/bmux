@@ -58,6 +58,10 @@ pub struct ModuleRecord {
     pending_deps: usize,
 }
 
+/// Adds the host's properties to a module's `import.meta`: `(runtime, meta object, module name)`
+/// (see [`Runtime::set_import_meta_hook`]).
+pub type ImportMetaHook = Rc<dyn Fn(&mut Runtime, Gc, &str) -> JsResult<()>>;
+
 /// Loaded module records.
 #[derive(Default)]
 pub struct Modules {
@@ -66,6 +70,8 @@ pub struct Modules {
     by_name: BTreeMap<(u32, String), usize>,
     /// The next `[[AsyncEvaluationOrder]]`.
     async_counter: u64,
+    /// `HostGetImportMetaProperties` (see [`Runtime::set_import_meta_hook`]).
+    meta_hook: Option<ImportMetaHook>,
 }
 
 impl Modules {
@@ -695,13 +701,19 @@ impl Runtime {
         Ok(promise)
     }
 
-    /// Evaluates source text as a module named `name`, running jobs while its top-level await
-    /// is pending.
+    /// Loads, links and starts evaluating source text as a module named `name`, and returns
+    /// the promise of its evaluation: it settles once the module and what it imports ran, which
+    /// with top-level await may take jobs and timers the host runs meanwhile. The promise
+    /// counts as handled: a rejection is the caller's to report.
     ///
     /// # Errors
     ///
-    /// * Syntax, link (unresolvable imports) or evaluation errors.
-    pub fn eval_module(&mut self, source: &str, name: &str) -> Result<Value, JsError> {
+    /// * Syntax and link (unresolvable imports) errors, and terminations.
+    pub fn start_module(&mut self, source: &str, name: &str) -> Result<Value, JsError> {
+        self.start_module_promise(source, name).map(Value::Object)
+    }
+
+    fn start_module_promise(&mut self, source: &str, name: &str) -> Result<Gc, JsError> {
         self.enter_host_call();
         let m = self.load_module(name, source)?;
         if let Err(t) = self.link(m) {
@@ -717,6 +729,24 @@ impl Runtime {
             crate::object::ReactionHandler::Callable(None),
             crate::object::ReactionHandler::Callable(None),
         );
+        Ok(p)
+    }
+
+    /// Calls `hook` when a module's `import.meta` is made (on its first use) to add the host's
+    /// properties to it, next to `url`, which is always the module's name. What the hook throws,
+    /// the `import.meta` expression throws.
+    pub fn set_import_meta_hook(&mut self, hook: Option<ImportMetaHook>) {
+        self.modules.meta_hook = hook;
+    }
+
+    /// Evaluates source text as a module named `name`, running jobs while its top-level await
+    /// is pending.
+    ///
+    /// # Errors
+    ///
+    /// * Syntax, link (unresolvable imports) or evaluation errors.
+    pub fn eval_module(&mut self, source: &str, name: &str) -> Result<Value, JsError> {
+        let p = self.start_module_promise(source, name)?;
         loop {
             let state = match &self.heap.obj(p).kind {
                 ObjectKind::Promise(d) => d.state.clone(),
@@ -759,6 +789,13 @@ impl Runtime {
         let url = Value::string_in(&self.modules.records[m].name, &mut self.heap);
         let k = self.atoms.key_str("url");
         self.define_value(g, k, url, crate::shape::WEC);
+        if let Some(hook) = self.modules.meta_hook.clone() {
+            let name = Rc::clone(&self.modules.records[m].name);
+            if let Err(t) = hook(self, g, &name) {
+                self.modules.records[m].meta = None;
+                return Err(t);
+            }
+        }
         Ok(Value::Object(g))
     }
 

@@ -15,6 +15,7 @@ pub(crate) use call::Callback;
 pub(crate) use call::native_data;
 pub use eval::{CompileHook, CompileKind, CompileRequest, DynamicKind};
 pub use interp::js_pow;
+pub use module::ImportMetaHook;
 
 use std::collections::{BTreeMap, VecDeque};
 use std::rc::Rc;
