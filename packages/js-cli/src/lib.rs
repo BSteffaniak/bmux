@@ -5,21 +5,40 @@
 //! The command line of `bmux js`: runs JavaScript files and code on `bmux_js`.
 
 mod args;
+mod editor;
+mod history;
+#[cfg(feature = "interrupt")]
+mod interrupt;
+mod prompt;
 
 use std::ffi::OsString;
+use std::io::{IsTerminal as _, Read as _};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 use args::{Cli, Program};
-use bmux_js_host::{Host, HostOptions, Limits, NativeSystem, on_script_thread};
+use bmux_js_host::{Host, HostOptions, Limits, NativeSystem, Stop, on_script_thread};
 
 /// Exit code for wrong arguments.
 const USAGE: u8 = 2;
 
 /// Runs with a full argument list, the program's name first; returns the exit code. Everything
 /// there is to say was printed.
+#[cfg(feature = "interrupt")]
 #[must_use]
 pub fn run_from(arguments: impl IntoIterator<Item = OsString>) -> u8 {
+    run_with(arguments, interrupt::watch)
+}
+
+/// [`run_from`] for a process that listens for Ctrl-C itself: `watch` is called when a prompt
+/// opens, and has to set the flag each time Ctrl-C is pressed from then on.
+#[must_use]
+pub fn run_with(
+    arguments: impl IntoIterator<Item = OsString>,
+    watch: impl FnOnce(Arc<AtomicBool>) + Send,
+) -> u8 {
     let cli = match Cli::parse(arguments) {
         Ok(cli) => cli,
         Err(error) => {
@@ -34,10 +53,17 @@ pub fn run_from(arguments: impl IntoIterator<Item = OsString>) -> u8 {
             return USAGE;
         }
     };
-    on_script_thread(|| run(&program, limits))
+    let is_terminal = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+    let program = match program {
+        Program::Inputs if !is_terminal => Program::Stdin {
+            arguments: Vec::new(),
+        },
+        program => program,
+    };
+    on_script_thread(|| run(&program, limits, watch))
 }
 
-fn run(program: &Program, limits: Limits) -> u8 {
+fn run(program: &Program, limits: Limits, watch: impl FnOnce(Arc<AtomicBool>)) -> u8 {
     let system = Rc::new(NativeSystem::new());
     let directory = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
     let options = HostOptions {
@@ -56,6 +82,17 @@ fn run(program: &Program, limits: Limits) -> u8 {
             code, print: false, ..
         } => host.run_code(code),
         Program::Code { code, .. } => host.print_code(code),
+        Program::Stdin { .. } => {
+            let mut code = String::new();
+            match std::io::stdin().read_to_string(&mut code) {
+                Ok(_) => host.run_code(&code),
+                Err(error) => Err(Stop::Error(format!("Cannot read standard input: {error}"))),
+            }
+        }
+        Program::Inputs => {
+            watch(host.interrupt_handle());
+            prompt::run(&mut host, &options.env)
+        }
     };
     let code = host.finish(result);
     // The process ends next, which gives the heap back faster than freeing it does.
@@ -81,7 +118,8 @@ fn script_arguments(program: &Program) -> Vec<String> {
             argv.push(lossy(path.into_os_string()));
             arguments
         }
-        Program::Code { arguments, .. } => arguments,
+        Program::Code { arguments, .. } | Program::Stdin { arguments } => arguments,
+        Program::Inputs => return argv,
     };
     argv.extend(arguments.iter().cloned().map(lossy));
     argv

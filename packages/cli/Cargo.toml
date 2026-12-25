@@ -208,7 +208,7 @@ docs-test = ["bundled-plugins"]
 # Optional portable benchmark frontend; not part of normal terminal startup.
 bench = ["dep:bmux_bench_cli", "bmux_bench_cli/internal"]
 # `bmux js`: runs JavaScript files on bmux's own engine. Off by default for its size.
-js = ["dep:bmux_js_cli"]
+js = ["dep:bmux_js_cli", "bmux_js_cli/interrupt"]
 # Root plugin surface benchmark (`runtime::attach::runtime::surface_bench`), run by
 # scripts/perf-render.py; it installs a counting global allocator in the test binary.
 device-seal = [

@@ -87,7 +87,7 @@ fn exit_codes_say_how_a_run_ended() {
             1,
             "(16 MB)",
         ),
-        (&[], 2, "-e CODE"),
+        (&[], 0, ""),
         (&["--nope"], 2, "--nope"),
         (&["--time-limit", "0", "-e", "1"], 2, "--time-limit"),
     ] {
@@ -99,6 +99,44 @@ fn exit_codes_say_how_a_run_ended() {
     let (code, help, _) = run(&["--help"]);
     assert_eq!(code, 0);
     assert!(help.contains("--max-heap"), "{help}");
+}
+
+/// Without a terminal there is no prompt: standard input is the program.
+#[test]
+fn standard_input_is_a_program() {
+    use std::io::Write as _;
+    for arguments in [&[][..], &["-", "a"], &["run", "-", "a"]] {
+        let mut child = program(arguments)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let code = "{ a: 1 }\nconsole.log(process.argv.slice(1)); await null; process.exit(3)";
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(code.as_bytes())
+            .unwrap();
+        let output = child.wait_with_output().unwrap();
+        let expected = if arguments.is_empty() {
+            "[]\n"
+        } else {
+            "[ 'a' ]\n"
+        };
+        assert_eq!(String::from_utf8_lossy(&output.stdout), expected);
+        assert!(output.stderr.is_empty(), "{output:?}");
+        assert_eq!(output.status.code(), Some(3));
+    }
+}
+
+#[test]
+fn code_imports_from_the_working_directory() {
+    let import = "import('./modules/data.json').then((m) => console.log(typeof m.default))";
+    for code in [import.to_string(), format!("await 0; {import}")] {
+        assert_eq!(run(&["-e", &code]), (0, "object\n".into(), String::new()));
+    }
 }
 
 /// Recursion ends in a `RangeError` that scripts can catch, not in a crash.

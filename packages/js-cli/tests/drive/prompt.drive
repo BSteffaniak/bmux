@@ -1,0 +1,30 @@
+start --size 60x20 --env BMUX_JS_HISTORY= -- bmux-js
+expect --text 'Ctrl-D leaves'
+type '1 + 1' --enter
+type '_ * 21' --enter
+expect --text 42
+type 'function pair(a, b) {' --enter
+type 'return { a, b }' --enter
+type '}' --enter
+expect --text '| }'
+type 'pair(new Map([[1, [2]]]), /x/g)' --enter
+expect --text '{ a: Map(1) { 1 => [ 2 ] }, b: /x/g }'
+press Up Up
+expect --text '| return { a, b }'
+press C-c
+type '{ a: `b' --enter
+type 'c` }' --enter
+expect --text "{ a: 'b"
+type 'const kept = await new Promise((r) => setTimeout(r, 100, 9))' --enter
+type 'kept' --enter
+expect --text '9'
+type 'for (;;);' --enter --timeout 1
+press C-c
+wait --text Interrupted
+type 'await new Promise(() => setInterval(() => {}, 50))' --enter --timeout 1
+press C-c
+type 'null.x' --enter
+expect --text 'Uncaught TypeError'
+type 'process.exit(3)' --enter
+wait --exit
+expect --exit-code 3

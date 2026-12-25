@@ -11,16 +11,43 @@ repository  = { workspace = true }
 version     = { workspace = true }
 
 [[bin]]
-name = "bmux-js"
-path = "src/main.rs"
+name              = "bmux-js"
+path              = "src/main.rs"
+required-features = ["interrupt"]
 
 [dependencies]
-bmux_cli_args = { workspace = true }
-bmux_js_host  = { workspace = true, features = ["time-zones"] }
+bmux_cli_args           = { workspace = true }
+bmux_config_composition = { workspace = true }
+bmux_js_host            = { workspace = true, features = ["time-zones"] }
+bmux_keyboard           = { workspace = true }
+bmux_text_edit          = { workspace = true }
+bmux_tui                = { workspace = true, features = ["terminal-io"] }
+bmux_tui_components     = { workspace = true, features = ["text-input"] }
+
+[target.'cfg(not(windows))'.dependencies]
+switchy_async = { workspace = true, optional = true, features = [
+    "native",
+    "signal",
+] }
+
+[target.'cfg(windows)'.dependencies]
+switchy_async = { workspace = true, optional = true, features = [
+    "signal",
+    "tokio",
+] }
 
 [features]
-default = []
+default = ["interrupt"]
 fail-on-warnings = [
     "bmux_cli_args/fail-on-warnings",
+    "bmux_config_composition/fail-on-warnings",
     "bmux_js_host/fail-on-warnings",
+    "bmux_keyboard/fail-on-warnings",
+    "bmux_text_edit/fail-on-warnings",
+    "bmux_tui/fail-on-warnings",
+    "bmux_tui_components/fail-on-warnings",
+    "switchy_async?/fail-on-warnings",
 ]
+# `run_from`, which listens for Ctrl-C itself. A process with a runtime of its own uses
+# `run_with` and tells it.
+interrupt = ["dep:switchy_async"]

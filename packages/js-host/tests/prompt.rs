@@ -221,7 +221,7 @@ fn an_interrupt_ends_the_input_only() {
         }
         Ok(())
     });
-    assert_eq!(run.out, "2\n2\n2\n");
+    assert_eq!(run.out, "\n2\n".repeat(3));
     assert_eq!(run.err, "Interrupted\n".repeat(3));
 }
 

@@ -6268,7 +6268,13 @@ name = "bmux_js_cli"
 version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_cli_args",
+ "bmux_config_composition",
  "bmux_js_host",
+ "bmux_keyboard",
+ "bmux_text_edit",
+ "bmux_tui",
+ "bmux_tui_components",
+ "switchy_async",
 ]
 
 [[package]]

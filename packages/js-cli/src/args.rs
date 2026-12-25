@@ -27,7 +27,7 @@ impl Parser for Cli {
         Self::augment_args(
             Command::new("bmux js")
                 .version(env!("CARGO_PKG_VERSION"))
-                .about("Run JavaScript on bmux's own engine: `bmux js FILE`, `bmux js run FILE` or `bmux js -e CODE`"),
+                .about("Run JavaScript on bmux's own engine: `bmux js FILE`, `bmux js run FILE` or `bmux js -e CODE`; without either, a prompt (or standard input, also as `-`)"),
         )
     }
 }
@@ -45,6 +45,10 @@ pub enum Program {
         print: bool,
         arguments: Vec<OsString>,
     },
+    /// A prompt, or what standard input holds when it is not a terminal.
+    Inputs,
+    /// What standard input holds.
+    Stdin { arguments: Vec<OsString> },
 }
 
 impl Cli {
@@ -77,11 +81,10 @@ impl Cli {
                 print: true,
                 arguments: script,
             },
-            (None, None) if script.is_empty() => {
-                return Err(
-                    "give a file or `-e CODE` to run (there is no interactive prompt yet)"
-                        .to_string(),
-                );
+            (None, None) if script.is_empty() => Program::Inputs,
+            (None, None) if script[0] == "-" => {
+                script.remove(0);
+                Program::Stdin { arguments: script }
             }
             (None, None) => Program::File {
                 path: script.remove(0),
@@ -168,8 +171,15 @@ mod tests {
     }
 
     #[test]
-    fn nothing_to_run_and_unknown_options_are_errors() {
-        assert!(parse(&[]).unwrap_err().contains("-e CODE"));
+    fn code_comes_from_standard_input() {
+        assert_eq!(parse(&[]).unwrap().0, Program::Inputs);
+        assert_eq!(parse(&["--max-heap=64"]).unwrap().0, Program::Inputs);
+        let arguments = vec!["-e".into()];
+        assert_eq!(parse(&["-", "-e"]).unwrap().0, Program::Stdin { arguments });
+    }
+
+    #[test]
+    fn unknown_options_are_errors() {
         assert!(parse(&["--nope", "a.js"]).is_err());
     }
 }

@@ -1,0 +1,31 @@
+start --size 40x12 --env BMUX_JS_HISTORY= -- bmux-js
+type "'\\x1b]0;title\\x07\\x1b[2J'" --enter
+expect --text "'\\x1B]0;title\\x07\\x1B[2J'"
+type 'setTimeout(() => console.log("ti" + "ck"), 700); 0' --enter
+type 'typed mean'
+wait --text tick
+expect --text '> typed mean'
+type 'while'
+expect --text '> typed meanwhile'
+press C-a C-k
+expect --no-text 'typed'
+type '"a rather long string that has to go on in the next row"'
+resize 24x12
+expect --text 'next row"'
+press Enter
+resize 40x12
+type '1; '
+press C-c
+press C-c
+expect --text 'Ctrl-D leaves'
+paste 'const a = 1'
+press A-Enter
+type 'const b = 2; [a, b]'
+expect --text '| const b = 2; [a, b]'
+press Enter
+expect --text '[ 1, 2 ]'
+press C-l
+expect --no-text '[ 1, 2 ]'
+press C-d
+wait --exit
+expect --exit-code 0

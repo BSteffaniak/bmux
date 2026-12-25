@@ -173,6 +173,8 @@ impl Host {
             }
             Err(Stop::Interrupted) => {
                 self.forget_queued();
+                // The terminal showed the key.
+                self.state.in_line.set(true);
                 "Interrupted".to_string()
             }
             Err(Stop::Unsettled) => "Nothing is left that could end this await".to_string(),
