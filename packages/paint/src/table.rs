@@ -4,7 +4,8 @@
 //! fragment of a new layout (tens of thousands per build). Layout keys come from hosts that
 //! number their nodes densely (an arena slot in the low 32 bits), so the table is a vector
 //! indexed by a key's low bits holding the key it maps, with an ordered map for keys whose
-//! slot another key took or that lie past [`SLOTS`]: one step through warm memory instead of
+//! slot another key took, that lie past [`SLOTS`], or that are few and far down (one page of
+//! a long document, which must not cost the whole document's vector): one step through warm memory instead of
 //! a dozen through a `BTreeMap` per lookup. It is an exact map for any keys; only its speed
 //! depends on their density.
 
@@ -14,6 +15,12 @@ use bmux_layout::input::NodeKey;
 
 /// The largest slot index kept in the vector (keys past it go to the ordered map).
 const SLOTS: usize = 1 << 20;
+
+/// How many slots the vector may have per key held (at least [`FEW_SLOTS`]).
+const SPARSE: usize = 8;
+
+/// How many slots the vector may have however few keys are held.
+const FEW_SLOTS: usize = 256;
 
 /// A key the table can place by a slot index.
 pub trait Slotted: Ord + Copy {
@@ -38,6 +45,8 @@ impl Slotted for (NodeKey, NodeKey, NodeKey) {
 #[derive(Debug, Clone)]
 pub struct KeyTable<K, V> {
     slots: Vec<Option<(K, V)>>,
+    /// How many of the slots hold a key.
+    taken: usize,
     others: BTreeMap<K, V>,
 }
 
@@ -45,6 +54,7 @@ impl<K, V> Default for KeyTable<K, V> {
     fn default() -> Self {
         Self {
             slots: Vec::new(),
+            taken: 0,
             others: BTreeMap::new(),
         }
     }
@@ -62,13 +72,15 @@ impl<K: Slotted, V> KeyTable<K, V> {
     /// Map `key` to `value`.
     pub fn insert(&mut self, key: K, value: V) {
         let slot = key.slot();
-        if slot < SLOTS {
+        let room = (self.taken + self.others.len()) * SPARSE + FEW_SLOTS;
+        if slot < self.slots.len().max(room.min(SLOTS)) {
             if self.slots.len() <= slot {
                 self.slots.resize_with(slot + 1, || None);
             }
             match &mut self.slots[slot] {
                 entry @ None => {
                     *entry = Some((key, value));
+                    self.taken += 1;
                     return;
                 }
                 Some((held, held_value)) if *held == key => {
@@ -84,6 +96,7 @@ impl<K: Slotted, V> KeyTable<K, V> {
     /// Forget every key.
     pub fn clear(&mut self) {
         self.slots.clear();
+        self.taken = 0;
         self.others.clear();
     }
 }
@@ -109,5 +122,28 @@ mod tests {
         table.clear();
         assert_eq!(table.get(&a), None);
         assert_eq!(table.get(&b), None);
+    }
+
+    /// A few keys far down a long document take no room for those before them, and a key
+    /// that moves to the vector once more are held keeps its latest value.
+    #[test]
+    fn a_few_far_keys_take_little_room() {
+        let mut table = KeyTable::default();
+        let far = 500_000..500_100_u64;
+        for bits in (0..4).chain(far.clone()) {
+            table.insert(NodeKey(bits), bits);
+        }
+        assert!(table.slots.len() <= FEW_SLOTS, "{}", table.slots.len());
+        assert!(
+            far.clone()
+                .all(|bits| table.get(&NodeKey(bits)) == Some(&bits))
+        );
+        for bits in (0..100_000).chain(far.clone()) {
+            table.insert(NodeKey(bits), bits + 1);
+        }
+        assert!(table.slots.len() >= 100_000);
+        for bits in (0..100_000).chain(far) {
+            assert_eq!(table.get(&NodeKey(bits)), Some(&(bits + 1)));
+        }
     }
 }
