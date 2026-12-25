@@ -47,6 +47,7 @@ use bmux_performance_state::{
 use bmux_recording_runtime::RollingRecordingSettings;
 
 mod performance_settings_port;
+mod repeated_errors;
 mod request_scope;
 
 const DEFAULT_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -3883,6 +3884,7 @@ async fn handle_connection(
         frame_tx: control_tx.clone(),
         frame_codec: frame_codec.clone(),
         supports_service_contract_v2,
+        errors: Arc::default(),
     };
     let mut lanes = ConnectionLanes::default();
     // Reads run in a task of their own, so the next request is read while the
@@ -4249,6 +4251,7 @@ async fn handle_connection(
     if let Err(error) = lanes.drain().await {
         debug!(%client_id, "request finished after its connection ended: {error:#}");
     }
+    log_unreported_errors(client_id, &request_server.errors);
     drop(request_server);
     drop(retained_registration);
     state.event_push_clients.lock().await.remove(&client_id);
@@ -4413,6 +4416,8 @@ struct RequestServer {
     frame_tx: mpsc::BoundedSender<Vec<u8>>,
     frame_codec: Option<std::sync::Arc<dyn bmux_ipc::compression::CompressionCodec>>,
     supports_service_contract_v2: bool,
+    /// The errors its requests were answered with, for the log.
+    errors: Arc<Mutex<repeated_errors::RepeatedErrors>>,
 }
 
 impl RequestServer {
@@ -4433,6 +4438,7 @@ impl RequestServer {
         mark_request_latency("server.request_started", request_id, &request);
         let ipc_timing = PhaseChannel::Ipc.enabled();
         let request_kind = request_kind_name(&request);
+        let (interface_id, operation) = logged_service(&request);
         let service_metadata = ipc_timing.then(|| ipc_service_request_metadata(&request));
         let exclusive = request_requires_exclusive(&request);
         let started_at = switchy_time::Instant::now();
@@ -4491,15 +4497,44 @@ impl RequestServer {
                 );
             }
             Response::Err(error) => {
-                warn!(
-                    client_id = %client_id.0,
-                    request_id,
-                    request = request_kind,
-                    error_code = ?error.code,
-                    error_message = %error.message,
-                    elapsed_ms,
-                    "server.request.error"
-                );
+                let answered = repeated_errors::RequestError {
+                    request: request_kind,
+                    interface_id,
+                    operation,
+                    code: format!("{:?}", error.code),
+                };
+                // A client that repeats a failing request does not fill the log.
+                let repeated = self
+                    .errors
+                    .lock()
+                    .ok()
+                    .and_then(|mut errors| errors.note(&answered, switchy_time::instant_now()));
+                if let Some(repeated) = repeated {
+                    warn!(
+                        client_id = %client_id.0,
+                        request_id,
+                        request = request_kind,
+                        interface_id = %answered.interface_id,
+                        operation = %answered.operation,
+                        error_code = %answered.code,
+                        error_message = %error.message,
+                        elapsed_ms,
+                        repeated,
+                        "server.request.error"
+                    );
+                } else {
+                    debug!(
+                        client_id = %client_id.0,
+                        request_id,
+                        request = request_kind,
+                        interface_id = %answered.interface_id,
+                        operation = %answered.operation,
+                        error_code = %answered.code,
+                        error_message = %error.message,
+                        elapsed_ms,
+                        "server.request.error.repeated"
+                    );
+                }
             }
         }
         if !reply_expected {
@@ -5317,6 +5352,45 @@ async fn dispatch_request(
 
 const fn request_requires_exclusive(request: &Request) -> bool {
     matches!(request, Request::ServerStop)
+}
+
+/// The interface and operation of a service call as the log names them, empty
+/// for any other request. Cut short: the client chooses them.
+fn logged_service(request: &Request) -> (String, String) {
+    const MAX_BYTES: usize = 128;
+    let cut = |name: &str| name[..name.floor_char_boundary(MAX_BYTES)].to_owned();
+    match request {
+        Request::InvokeService {
+            interface_id,
+            operation,
+            ..
+        }
+        | Request::InvokeServiceAsPlugin {
+            interface_id,
+            operation,
+            ..
+        } => (cut(interface_id), cut(operation)),
+        _ => (String::new(), String::new()),
+    }
+}
+
+/// Log the repeats of a connection's errors since each was last logged, as the
+/// connection ends.
+fn log_unreported_errors(client_id: ClientId, errors: &Mutex<repeated_errors::RepeatedErrors>) {
+    let Ok(mut errors) = errors.lock() else {
+        return;
+    };
+    for (error, repeated) in errors.take_unreported() {
+        warn!(
+            client_id = %client_id.0,
+            request = error.request,
+            interface_id = %error.interface_id,
+            operation = %error.operation,
+            error_code = %error.code,
+            repeated,
+            "server.request.error"
+        );
+    }
 }
 
 /// How a nested call is named in diagnostics: a service call by its
