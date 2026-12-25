@@ -451,17 +451,18 @@ impl<W: AttachWorker> Application<W> {
         let requested = self
             .typography
             .resolved(std::time::Instant::now(), metrics.scale_factor as f32);
-        apply_window_typography(
+        if let Err(error) = apply_window_typography(
             renderer,
             requested.clone(),
             metrics.scale_factor as f32,
             metrics.physical_size,
-        )?;
+        ) {
+            // The font stays as it was, which is no reason to close the window.
+            eprintln!("bterm: the font cannot follow the window's size: {error}");
+        }
         self.applied_typography = Some(requested);
         renderer.resize(metrics.physical_size);
-        let [width, height] = renderer.cell_size();
-        let columns = projection_cells(metrics.physical_size.width, width)?;
-        let rows = projection_cells(metrics.physical_size.height, height)?;
+        let (columns, rows) = window_cells(metrics.physical_size, renderer.cell_size())?;
         self.metrics = Some(metrics);
         self.viewport.columns = columns;
         self.viewport.rows = rows;
@@ -513,17 +514,18 @@ impl<W: AttachWorker> Application<W> {
         {
             // Even a size change that leaves rows/columns unchanged supersedes
             // queued output and its interaction geometry.
-            apply_window_typography(
+            if let Err(error) = apply_window_typography(
                 renderer,
                 next.clone(),
                 context.metrics().scale_factor as f32,
                 context.metrics().physical_size,
-            )?;
+            ) {
+                eprintln!("bterm: the font size cannot change: {error}");
+            }
             self.applied_typography = Some(next);
-            let cell = renderer.cell_size();
             let metrics = context.metrics();
-            self.viewport.columns = projection_cells(metrics.physical_size.width, cell[0])?;
-            self.viewport.rows = projection_cells(metrics.physical_size.height, cell[1])?;
+            (self.viewport.columns, self.viewport.rows) =
+                window_cells(metrics.physical_size, renderer.cell_size())?;
             self.viewport.advance_generation()?;
             self.worker.invalidate_presentation();
             context.invalidate_accessibility();
@@ -1227,7 +1229,11 @@ impl<W: AttachWorker> Application<W> {
         if let Some(last) = self.last_output {
             let actions = context
                 .take_accessibility_actions()
-                .map_err(|error| bmux_error::err!("native accessibility input: {error:?}"))?;
+                .unwrap_or_else(|error| {
+                    // More than can be queued: all of them were dropped.
+                    eprintln!("bterm: accessibility actions dropped: {error:?}");
+                    Vec::new()
+                });
             for action in actions {
                 if action.generation == self.semantic_generation {
                     self.worker.accessibility(last, action)?;
@@ -2553,6 +2559,19 @@ fn zoom_step(
     (scale != shown).then_some(ZoomStep::Scale(scale))
 }
 
+/// The most cells a window shows. Headroom beneath the renderer's cell and vertex budgets:
+/// tiny valid user targets must not publish millions of cells and fail every retry.
+const MAX_CELLS: u32 = 100_000;
+
+/// The columns and rows of a window of `size`, at most [`MAX_CELLS`] together: if even the
+/// largest font leaves more, the rows at the bottom stay empty.
+fn window_cells(size: bterm_native_platform::PhysicalSize, cell: [f32; 2]) -> Result<(u16, u16)> {
+    let columns = projection_cells(size.width, cell[0])?;
+    let rows = projection_cells(size.height, cell[1])?;
+    let most = u16::try_from(MAX_CELLS / u32::from(columns)).unwrap_or(u16::MAX);
+    Ok((columns, rows.min(most)))
+}
+
 fn apply_window_typography(
     renderer: &mut NativeRenderer,
     mut typography: bterm_native_renderer::text::RendererTypography,
@@ -2560,9 +2579,6 @@ fn apply_window_typography(
     size: bterm_native_platform::PhysicalSize,
 ) -> Result<()> {
     use bterm_native_renderer::text::{MAX_LOGICAL_FONT_SIZE, MAX_RASTER_PIXEL_SIZE};
-    /// Headroom beneath the renderer's cell and vertex budgets: tiny valid user targets
-    /// must not publish millions of cells and fail every retry.
-    const MAX_CELLS: u64 = 100_000;
     let previous = renderer.typography().clone();
     let result = (|| -> Result<()> {
         for _ in 0..8 {
@@ -2571,10 +2587,10 @@ fn apply_window_typography(
             let columns = projection_cells(size.width, cell[0])?;
             let rows = projection_cells(size.height, cell[1])?;
             let count = u64::from(columns) * u64::from(rows);
-            if count <= MAX_CELLS {
+            if count <= u64::from(MAX_CELLS) {
                 return Ok(());
             }
-            let factor = ((count as f64 / MAX_CELLS as f64).sqrt() * 1.01) as f32;
+            let factor = ((count as f64 / f64::from(MAX_CELLS)).sqrt() * 1.01) as f32;
             let next = (typography.font_size * factor)
                 .min(MAX_LOGICAL_FONT_SIZE.min(MAX_RASTER_PIXEL_SIZE / dpi));
             bmux_error::ensure!(
@@ -3016,6 +3032,21 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn a_window_never_has_more_cells_than_can_be_drawn() {
+        let size = |width, height| bterm_native_platform::PhysicalSize { width, height };
+        assert_eq!(
+            window_cells(size(805, 490), [10.0, 20.0]).unwrap(),
+            (80, 24)
+        );
+        let (columns, rows) = window_cells(size(16_384, 16_384), [8.0, 16.0]).unwrap();
+        assert_eq!((columns, rows), (2048, 48));
+        for width in [1, 1000, 100_000, u32::MAX] {
+            let (columns, rows) = window_cells(size(width, u32::MAX), [1.0, 1.0]).unwrap();
+            assert!(rows > 0 && u32::from(columns) * u32::from(rows) <= MAX_CELLS);
+        }
     }
 
     #[test]
