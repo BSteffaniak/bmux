@@ -91,12 +91,18 @@ fn shown(percents: [u8; 3]) -> [u8; 3] {
 }
 
 /// What a palette is chosen from.
-struct Seen {
-    histogram: Histogram,
-    /// The distinct colours in hundredths, sorted, if they fit in the registers.
-    exact: Option<Vec<[u8; 3]>>,
-    transparent: bool,
-    count: u64,
+enum Seen {
+    /// The distinct colours in hundredths, sorted: they fit in the registers.
+    Few {
+        colors: Vec<[u8; 3]>,
+        transparent: bool,
+    },
+    Many {
+        histogram: Histogram,
+        transparent: bool,
+        /// The opaque pixels.
+        count: u64,
+    },
 }
 
 impl Seen {
@@ -107,50 +113,102 @@ impl Seen {
         cancelled: &mut impl FnMut() -> bool,
     ) -> Result<Self> {
         let total = pixels.width as usize * pixels.height as usize;
-        let mut histogram = Histogram::new();
-        let mut exact = Some(std::collections::BTreeSet::new());
+        let mut few = Some(FewColors::new(limit));
+        let mut histogram = None;
         let (mut transparent, mut count) = (false, 0_u64);
         let mut row = Vec::new();
-        // Colours looked up already, by hash: a picture repeats few.
-        let mut known = [0_u32; 1024];
         for start in (0..total).step_by(STEP) {
             check(cancelled)?;
             let len = STEP.min(total - start);
             let from = (start * bytes_per_pixel).min(pixels.data.len());
             let to = ((start + len) * bytes_per_pixel).min(pixels.data.len());
             unpack(&pixels.data[from..to], bytes_per_pixel, len, &mut row);
-            histogram.add(&row);
-            for &pixel in &row {
-                transparent |= pixel == 0;
-                count += u64::from(pixel != 0);
-            }
-            if let Some(colors) = &mut exact {
-                for &pixel in &row {
-                    let slot = &mut known[(pixel.wrapping_mul(0x9e37_79b1) >> 22) as usize];
-                    if *slot != pixel {
-                        *slot = pixel;
-                        let [r, g, b, _] = pixel.to_le_bytes();
-                        colors.insert(percents([r, g, b]));
-                        if colors.len() > limit {
-                            exact = None;
-                            break;
-                        }
-                    }
+            let opaque = row.iter().filter(|&&pixel| pixel != 0).count();
+            transparent |= opaque < row.len();
+            count += opaque as u64;
+            if let Some(colors) = &mut few {
+                colors.add(&row, &mut histogram);
+                if !colors.fit(transparent) {
+                    colors.count_in(histogram.get_or_insert_default());
+                    few = None;
                 }
+            } else {
+                histogram.get_or_insert_default().add(&row);
             }
         }
-        if transparent && let Some(colors) = &mut exact {
-            colors.insert([0; 3]);
-            if colors.len() > limit {
-                exact = None;
-            }
-        }
-        Ok(Self {
-            histogram,
-            exact: exact.map(|colors| colors.into_iter().collect()),
-            transparent,
-            count,
+        Ok(match few {
+            Some(colors) => Self::Few {
+                colors: colors.sorted(transparent),
+                transparent,
+            },
+            None => Self::Many {
+                histogram: histogram.unwrap_or_default(),
+                transparent,
+                count,
+            },
         })
+    }
+}
+
+/// The colours of a picture while they may still fit in the registers. Pixels are counted by
+/// colour here, so that a histogram, which costs more, is only made for a picture that needs one,
+/// and without reading its pixels again.
+struct FewColors {
+    limit: usize,
+    /// In hundredths, without the black of transparent pixels.
+    distinct: std::collections::BTreeSet<[u8; 3]>,
+    /// Colours met lately and their pixels not yet in a histogram, by hash: a picture repeats few.
+    recent: Vec<(u32, usize)>,
+}
+
+impl FewColors {
+    fn new(limit: usize) -> Self {
+        Self {
+            limit,
+            distinct: std::collections::BTreeSet::new(),
+            recent: vec![(0, 0); 1024],
+        }
+    }
+
+    /// Count `pixels`; `histogram` takes the colours that make room for others.
+    fn add(&mut self, pixels: &[u32], histogram: &mut Option<Histogram>) {
+        for run in pixels.chunk_by(|a, b| a == b) {
+            let pixel = run[0];
+            if pixel == 0 {
+                continue;
+            }
+            let recent = &mut self.recent[(pixel.wrapping_mul(0x9e37_79b1) >> 22) as usize];
+            if recent.0 == pixel {
+                recent.1 += run.len();
+                continue;
+            }
+            let (old, count) = std::mem::replace(recent, (pixel, run.len()));
+            if count > 0 {
+                histogram.get_or_insert_default().add_run(old, count);
+            }
+            let [r, g, b, _] = pixel.to_le_bytes();
+            self.distinct.insert(percents([r, g, b]));
+        }
+    }
+
+    /// Whether there are registers for all, with the black one that transparent pixels need.
+    fn fit(&self, transparent: bool) -> bool {
+        let black = transparent && !self.distinct.contains(&[0; 3]);
+        self.distinct.len() + usize::from(black) <= self.limit
+    }
+
+    /// Give `histogram` the pixels it lacks.
+    fn count_in(&self, histogram: &mut Histogram) {
+        for &(pixel, count) in &self.recent {
+            histogram.add_run(pixel, count);
+        }
+    }
+
+    fn sorted(mut self, transparent: bool) -> Vec<[u8; 3]> {
+        if transparent {
+            self.distinct.insert([0; 3]);
+        }
+        self.distinct.into_iter().collect()
     }
 }
 
@@ -223,32 +281,33 @@ impl SixelPalette {
             return Ok(None);
         };
         let limit = usize::from(options.colors.clamp(2, 256));
-        let Seen {
-            histogram,
-            exact,
-            transparent,
-            count,
-        } = Seen::new(pixels, bytes_per_pixel, limit, &mut cancelled)?;
+        let seen = Seen::new(pixels, bytes_per_pixel, limit, &mut cancelled)?;
+        let (Seen::Few { transparent, .. } | Seen::Many { transparent, .. }) = seen;
         let usable = |(_, palette): &(usize, &&Self)| {
             palette.colors.len() <= limit && (!transparent || palette.percents[0] == [0; 3])
         };
         let earlier = || earlier.iter().enumerate().rev().filter(usable);
-        if let Some(exact) = exact {
-            // Mostly the same colours: the same picture, or the next of an animation.
-            let base = earlier()
-                .map(|(index, palette)| (index, palette, Self::shared(palette, &exact)))
-                .filter(|&(_, _, shared)| shared * 2 >= exact.len())
-                .max_by_key(|&(_, _, shared)| shared);
-            return Ok(Some((
-                Self::exact(
-                    &exact,
-                    base.map(|(_, palette, _)| *palette),
-                    transparent,
-                    limit,
-                ),
-                base.map(|(index, _, _)| index),
-            )));
-        }
+        let (histogram, count) = match seen {
+            Seen::Few { colors: exact, .. } => {
+                // Mostly the same colours: the same picture, or the next of an animation.
+                let base = earlier()
+                    .map(|(index, palette)| (index, palette, Self::shared(palette, &exact)))
+                    .filter(|&(_, _, shared)| shared * 2 >= exact.len())
+                    .max_by_key(|&(_, _, shared)| shared);
+                return Ok(Some((
+                    Self::exact(
+                        &exact,
+                        base.map(|(_, palette, _)| *palette),
+                        transparent,
+                        limit,
+                    ),
+                    base.map(|(index, _, _)| index),
+                )));
+            }
+            Seen::Many {
+                histogram, count, ..
+            } => (histogram, count),
+        };
 
         let most = limit;
         let limit = limit.min(usize::from(options.approximated.max(2)));

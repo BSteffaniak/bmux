@@ -248,11 +248,26 @@ approximate):
 | racer, day, 1600 x 960 | 5.9 | 10.4 | 4.2 | 1.1 | 5.1 |
 | racer, night, 1600 x 960 | 6.1 | 10.8 | 4.4 | 1.1 | 5.3 |
 
-Possible later work, both estimates:
+**Pictures of at most 256 colours** keep each of them, undithered, to sixel's
+hundredths. They need no histogram for the quantizer: pixels are counted by colour,
+and go into a histogram only once there is a colour too many (or two colours share a
+slot of the count). Before, every picture had one made of all its pixels. Same bytes, minimum of two times 40
+encodes at a load of about 18, the two builds taking turns. "Colours" are the RGB
+colours of the source; those that round to the same hundredths share a register.
 
-- **A cheaper check for 256 colours or fewer**, with the same output: perhaps 2 ms
-  of the racer's 10.5. That the check takes this time is a guess from the code, so
-  profile it first.
+| Picture | Colours | Registers | bytes | whole, ms | choosing, ms | choosing, million cycles |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| terminal, plain text, 1456 x 720 | 182 | 72, exact | 270,498 | 12.2 to 11.0 | 3.3 to 2.2 | 11.6 to 7.9 |
+| diagram, 640 x 240 | 6 | 6, exact | 1,622 | 0.89 to 0.75 | 0.43 to 0.28 | 1.5 to 1.0 |
+| terminal, coloured diff, 1456 x 720 | 736 | 117 | 152,645 | 9.0 to 8.7 | 2.8 to 2.4 | 9.9 to 8.4 |
+| chart, 800 x 400 | 853 | 128 | 8,918 | 1.85 to 1.67 | 0.83 to 0.61 | 3.0 to 2.1 |
+| test picture (photo), 1280 x 720 | 23,785 | 128 | 572,342 | 26.3 to 26.3 | 6.8 to 6.6 | 24.0 to 23.7 |
+
+Smooth text in several colours soon has more than 256, as the diff does: it is then
+off by at most 6 of 255 in a channel.
+
+Possible later work, an estimate:
+
 - **Counting every fourth pixel** when choosing: about 3.5 ms at 1280 x 720. It could
   miss small areas of a new colour, so the quality needs measuring.
 

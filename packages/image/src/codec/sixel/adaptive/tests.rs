@@ -1,5 +1,5 @@
 use super::super::{decode, encode};
-use super::{SixelPalette, encode_adaptive, encode_with};
+use super::{Histogram, Seen, SixelPalette, encode_adaptive, encode_with, unpack};
 use crate::config::{SixelDither, SixelOptions};
 use crate::model::{PixelBuffer, PixelFormat};
 
@@ -76,6 +76,98 @@ fn few_colours_are_shown_exactly_and_survive_encoding_again() {
     }
     let again = decode(&alone(&shown, &options)).unwrap();
     assert_eq!(again, shown);
+}
+
+/// As many colours as asked for, all of them in every row, as in charts and user interfaces.
+fn colours(count: u32) -> PixelBuffer {
+    // Not 2 wide, nor a channel of 2%: `registers` would count those.
+    picture(count.max(20), 12, |x, y| {
+        let color = (x + y * 7) % count;
+        [
+            (color % 16 * 16 + 13) as u8,
+            (color / 16 * 14 + 9) as u8,
+            if color.is_multiple_of(2) { 200 } else { 31 },
+            255,
+        ]
+    })
+}
+
+#[test]
+fn a_picture_whose_colours_fit_in_the_registers_keeps_each_of_them() {
+    for registers_there in [2_u16, 16, 255, 256] {
+        let pixels = colours(u32::from(registers_there));
+        for dither in [
+            SixelDither::None,
+            SixelDither::Ordered,
+            SixelDither::ErrorDiffusion,
+        ] {
+            // Fewer registers for other pictures do not matter to this one.
+            let options = SixelOptions::default()
+                .colors(registers_there)
+                .approximated(2)
+                .dither(dither);
+            let body = alone(&pixels, &options);
+            assert_eq!(registers(&body), usize::from(registers_there));
+            for (source, shown) in pixels.data.chunks(4).zip(show(&body)) {
+                // The colour itself, in hundredths: what this decoder shows for it.
+                let expected =
+                    [0, 1, 2].map(|channel| (u32::from(source[channel]) * 100 + 127) / 255);
+                let expected = expected.map(|percent| (percent * 255 / 100) as u8);
+                assert_eq!(shown[..3], expected, "{source:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_picture_never_takes_more_registers_than_there_are() {
+    for registers_there in [2_u16, 16, 255] {
+        let pixels = colours(u32::from(registers_there) + 1);
+        let options = SixelOptions::default().colors(registers_there);
+        assert!(registers(&alone(&pixels, &options)) <= usize::from(registers_there));
+    }
+    // A transparent pixel needs the black register, which leaves one less for the others.
+    let mut pixels = colours(16);
+    pixels.data[3] = 0;
+    let options = SixelOptions::default().colors(16);
+    let body = alone(&pixels, &options);
+    assert!(registers(&body) <= 16);
+    let exact = alone(&pixels, &SixelOptions::default().colors(17));
+    assert!(error(&pixels, &body) > error(&pixels, &exact));
+}
+
+/// Counted by colour up to the one too many, and by block after it: all in the histogram.
+#[test]
+fn a_colour_too_many_late_in_a_picture_loses_no_pixel() {
+    let shades = |x: u32, y: u32| {
+        let color = if y < 90 {
+            (x / 3 + y) % 200
+        } else {
+            x + y * 160
+        };
+        let [r, g, b, _] = color.wrapping_mul(0x9e37_79b1).to_be_bytes();
+        [r, g, b, if color % 41 == 0 { 0 } else { 255 }]
+    };
+    let pixels = picture(160, 120, shades);
+    let Seen::Many {
+        histogram,
+        transparent,
+        count,
+    } = Seen::new(&pixels, 4, 256, &mut || false).unwrap()
+    else {
+        panic!("few colours");
+    };
+    let mut row = Vec::new();
+    unpack(&pixels.data, 4, 160 * 120, &mut row);
+    let mut whole = Histogram::new();
+    whole.add(&row);
+    assert!(transparent);
+    assert_eq!(
+        count,
+        row.iter().filter(|&&pixel| pixel != 0).count() as u64
+    );
+    assert!(histogram.blocks().eq(whole.blocks()));
+    assert_eq!(histogram.palette(128), whole.palette(128));
 }
 
 #[test]

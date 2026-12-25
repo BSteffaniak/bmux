@@ -137,13 +137,15 @@ impl Histogram {
     /// Count the opaque `pixels`.
     pub fn add(&mut self, pixels: &[u32]) {
         for run in pixels.chunk_by(|a, b| a == b) {
-            if run[0] != 0 {
-                self.add_run(run[0], run.len());
-            }
+            self.add_run(run[0], run.len());
         }
     }
 
-    fn add_run(&mut self, pixel: u32, count: usize) {
+    /// Count `count` pixels of one colour, if it is opaque.
+    pub fn add_run(&mut self, pixel: u32, count: usize) {
+        if pixel == 0 {
+            return;
+        }
         let [r, g, b] = rgb(pixel);
         let index = at(
             usize::from(r >> 3) + 1,
