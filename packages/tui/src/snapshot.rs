@@ -983,6 +983,28 @@ fn image(contribution: &ImageContribution) -> String {
     }
 }
 
+/// One GPU layer: identity, contents, place and layering. The source is not readable here.
+fn gpu_layer(layer: &crate::gpu_layer::PreparedLayer) -> String {
+    let bounds = layer.bounds();
+    format!(
+        " {:?} generation={} bounds={},{} {}x{} visible=[{}] images-before={} natives-before={}",
+        layer.key().as_str(),
+        layer.generation(),
+        bounds.x,
+        bounds.y,
+        bounds.width,
+        bounds.height,
+        layer
+            .visible()
+            .iter()
+            .map(|area| rect(*area))
+            .collect::<Vec<_>>()
+            .join(" "),
+        layer.image_boundary(),
+        layer.native_boundary(),
+    )
+}
+
 /// One native draw: its path, projection, picture, layering and hidden cells.
 fn native_picture(draw: &crate::native_picture::NativePicture) -> String {
     let projection = draw.mapping().terminal_projection();
@@ -1181,6 +1203,7 @@ fn write_presentation(out: &mut String, frame: &Frame<'_>) {
         "native-pictures",
         frame.native_pictures().iter().map(native_picture),
     );
+    section(out, "gpu-layers", frame.gpu_layers().iter().map(gpu_layer));
     section(
         out,
         "occlusions",

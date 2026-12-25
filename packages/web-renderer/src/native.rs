@@ -780,6 +780,49 @@ mod tests {
     const PROJECTIVE: PictureCapabilities =
         PictureCapabilities::native(NativeProjections::Projective);
 
+    /// A browser frame made from a window's frame holds a GPU layer's fallback only.
+    #[test]
+    fn a_gpu_layer_becomes_its_fallback() {
+        use bmux_tui::gpu_layer::{GpuContextToken, GpuLayer};
+        use bmux_tui::image::{ImagePayload, ImagePixelFormat};
+        let context = GpuContextToken::new(1);
+        let frame = |capabilities| {
+            let mut state = PresentationState::new(AREA);
+            state.set_picture_capabilities(capabilities);
+            let prepared = state
+                .prepare(Damage::Full, |cx: &mut PaintCx<'_, '_>| {
+                    cx.write_line(LocalRect::new(0, 0, 5, 1), &Line::from("cells"));
+                    cx.push_gpu_layer(GpuLayer {
+                        context,
+                        key: "view".into(),
+                        source: Arc::new(()),
+                        destination: CARD,
+                        clip: CARD,
+                        z: 0,
+                        generation: 1,
+                        fallback: Some(ImagePayload::Pixels {
+                            bytes: vec![1, 2, 3, 255].into(),
+                            width: 1,
+                            height: 1,
+                            format: ImagePixelFormat::Rgba8,
+                        }),
+                    });
+                })
+                .expect("prepared");
+            let frame = crate::BrowserFrame::from_prepared(1, &prepared).expect("a frame");
+            (
+                prepared.gpu_layers().len(),
+                crate::wire::encode_picture_binary_with_resources(&frame).expect("encodes"),
+            )
+        };
+        let (window, in_window) = frame(PROJECTIVE.with_shared_gpu(Some(context)));
+        let (browser, in_browser) = frame(PROJECTIVE);
+        assert_eq!((window, browser), (1, 0));
+        assert_eq!(in_window, in_browser);
+        let requirements = crate::wire::resource_requirements(&in_window).expect("reads");
+        assert_eq!(requirements.len(), 1, "the fallback's pixels");
+    }
+
     #[test]
     fn tokens_round_trip_every_capability_set() {
         for native in [

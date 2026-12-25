@@ -957,6 +957,131 @@ mod tests {
         }
     }
 
+    /// What a recording holds of a full frame of `paint` in `size` cells, on a terminal that
+    /// draws Kitty images.
+    #[cfg(feature = "image-kitty")]
+    fn recorded_frame(
+        size: (u16, u16),
+        paint: &dyn Fn(&mut bmux_tui::paint::PaintCx<'_, '_>),
+    ) -> Vec<u8> {
+        use bmux_attach_pipeline::frame_presenter::{FramePresenter, FrameSpec, Presented};
+
+        let mut presenter = FramePresenter::new();
+        presenter.set_image_host(
+            bmux_image::host_caps::HostImageCapabilities {
+                kitty_graphics: true,
+                cell_pixel_width: 8,
+                cell_pixel_height: 16,
+                ..Default::default()
+            },
+            bmux_image::ImageConfig::default(),
+        );
+        let frame = presenter
+            .present(
+                &FrameSpec {
+                    full: true,
+                    size,
+                    margins: false,
+                    host: true,
+                },
+                |canvas| {
+                    paint(canvas.cx());
+                    Ok::<_, std::convert::Infallible>(())
+                },
+            )
+            .expect("painted");
+        let Presented::Frame(bytes) = frame.presented else {
+            panic!("a frame");
+        };
+        let dir = switchy_fs::standard::temp_dir::tempdir().expect("tempdir");
+        let client = Uuid::new_v4();
+        let mut capture = DisplayCaptureWriter::open(Uuid::new_v4(), dir.path(), client, None)
+            .expect("capture opens");
+        capture
+            .record_frame(bytes.into(), None, false)
+            .expect("recorded");
+        capture.record_stream_closed().expect("finalized");
+        drop(capture);
+        segment_events(&display_track_path(dir.path(), client))
+            .into_iter()
+            .filter_map(|event| match event.event {
+                DisplayTrackEvent::FrameBytes { data } => Some(data),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .concat()
+    }
+
+    /// A recording holds a GPU layer's fallback, never the layer: it records what a frame with
+    /// the fallback as an ordinary image does, whatever the window beside it samples.
+    #[cfg(feature = "image-kitty")]
+    #[test]
+    fn a_recording_holds_the_fallback_of_a_gpu_layer() {
+        use bmux_tui::damage::Damage;
+        use bmux_tui::geometry::Rect;
+        use bmux_tui::gpu_layer::{GpuContextToken, GpuLayer};
+        use bmux_tui::image::{
+            ImageContribution, ImageFit, ImageLifecycle, ImagePayload, ImagePixelFormat,
+            ImagePlacement,
+        };
+        use bmux_tui::native_picture::PictureCapabilities;
+        use bmux_tui::paint::{LocalRect, PaintCx};
+        use bmux_tui::presentation::PresentationState;
+
+        let area = Rect::new(0, 0, 12, 4);
+        let context = GpuContextToken::new(1);
+        let payload = ImagePayload::Pixels {
+            bytes: [200, 10, 20, 255].repeat(4).into(),
+            width: 2,
+            height: 2,
+            format: ImagePixelFormat::Rgba8,
+        };
+        let source: Arc<dyn std::any::Any + Send + Sync> = Arc::new(());
+        let cells = |cx: &mut PaintCx<'_, '_>| {
+            cx.write_line(LocalRect::new(0, 3, 5, 1), &"cells".into());
+        };
+        let layer = |cx: &mut PaintCx<'_, '_>| {
+            cells(cx);
+            cx.push_gpu_layer(GpuLayer {
+                context,
+                key: "view".into(),
+                source: Arc::clone(&source),
+                destination: Rect::new(2, 0, 4, 2),
+                clip: Rect::new(2, 0, 4, 2),
+                z: 0,
+                generation: 1,
+                fallback: Some(payload.clone()),
+            });
+        };
+        let image = |cx: &mut PaintCx<'_, '_>| {
+            cells(cx);
+            cx.push_image(ImageContribution::Present(ImagePlacement {
+                key: "view".into(),
+                payload: payload.clone(),
+                destination: Rect::new(2, 0, 4, 2),
+                fit: ImageFit::Stretch,
+                // A layer's fallback keeps its whole bounds, so that hiding a part does not squeeze it.
+                allocation: Some(Rect::new(2, 0, 4, 2).into()),
+                clip: Rect::new(2, 0, 4, 2),
+                lifecycle: ImageLifecycle::Frame,
+                z: 0,
+            }));
+        };
+        let mut window = PresentationState::new(area);
+        window.set_picture_capabilities(
+            PictureCapabilities::CELLS_ONLY.with_shared_gpu(Some(context)),
+        );
+        let shown = window.prepare(Damage::Full, layer).expect("a frame");
+        assert_eq!(shown.gpu_layers().len(), 1, "the window samples it");
+
+        let size = (area.width, area.height);
+        let recorded = recorded_frame(size, &layer);
+        let has = |text: &[u8]| recorded.windows(text.len()).any(|part| part == text);
+        assert!(has(b"cells"));
+        assert!(has(b"\x1b_G"), "the fallback's pixels");
+        assert_eq!(recorded, recorded_frame(size, &image));
+    }
+
     #[test]
     fn capture_standalone_activity_failure_stops_following_events() {
         let dir = switchy_fs::standard::temp_dir::tempdir().expect("tempdir");

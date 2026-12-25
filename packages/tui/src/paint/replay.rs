@@ -659,6 +659,7 @@ impl<'buffer> PaintCx<'_, 'buffer> {
             }
             Op::PushSelectionTextRun(run) => self.push_selection_text_run(run.as_ref().clone()),
             Op::PushImage(image) => self.push_image(image.as_ref().clone()),
+            Op::PushGpuLayer(layer) => self.push_gpu_layer(layer.as_ref().clone()),
             Op::DrawPicture { picture, x, y } => {
                 self.draw_picture(picture, *x, *y);
             }

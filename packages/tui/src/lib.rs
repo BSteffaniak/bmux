@@ -29,6 +29,7 @@ pub mod focus;
 pub mod frame;
 pub mod geometry;
 pub mod gesture;
+pub mod gpu_layer;
 pub mod gradient;
 pub mod grid_fragment;
 pub mod hit;

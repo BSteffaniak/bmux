@@ -180,6 +180,8 @@ pub struct Frame<'buffer> {
     picture_capabilities: crate::native_picture::PictureCapabilities,
     /// Projected pictures staged for the presenter to draw itself, in paint order.
     native_pictures: Vec<crate::native_picture::StagedNative>,
+    /// Layers staged for the presenter to sample from its own GPU, in paint order.
+    gpu_layers: Vec<crate::gpu_layer::StagedLayer>,
     /// The cells under native draws about to be resampled (terminal rectangle and its cells),
     /// taken by the draw staged after them.
     native_unders: Vec<(Rect, Buffer)>,
@@ -531,6 +533,7 @@ impl<'buffer> Frame<'buffer> {
             picture_cache: None,
             picture_capabilities: crate::native_picture::PictureCapabilities::CELLS_ONLY,
             native_pictures: Vec::new(),
+            gpu_layers: Vec::new(),
             native_unders: Vec::new(),
         }
     }
@@ -600,6 +603,35 @@ impl<'buffer> Frame<'buffer> {
     /// Take the staged native draws.
     pub(crate) fn take_native_pictures(&mut self) -> Vec<crate::native_picture::StagedNative> {
         std::mem::take(&mut self.native_pictures)
+    }
+
+    /// The GPU layers staged so far, in drawing order, less what later occlusions cover. None
+    /// unless [`Self::picture_capabilities`] names their context.
+    #[must_use]
+    pub fn gpu_layers(&self) -> Vec<crate::gpu_layer::PreparedLayer> {
+        crate::gpu_layer::resolve_all(self.gpu_layers.clone(), &self.occlusions, 0)
+    }
+
+    /// Place `layer` over `bounds`, showing in `shown`, above everything staged so far.
+    pub(crate) fn stage_gpu_layer(
+        &mut self,
+        layer: crate::gpu_layer::GpuLayer,
+        bounds: crate::image::ImageBounds,
+        shown: Rect,
+    ) {
+        self.gpu_layers.push(crate::gpu_layer::StagedLayer {
+            layer,
+            bounds,
+            shown,
+            images_before: self.images.len(),
+            natives_before: self.native_pictures.len(),
+            occlusions_before: self.occlusions.len(),
+        });
+    }
+
+    /// Take the staged GPU layers.
+    pub(crate) fn take_gpu_layers(&mut self) -> Vec<crate::gpu_layer::StagedLayer> {
+        std::mem::take(&mut self.gpu_layers)
     }
 
     /// How many image contributions and occlusions are staged: the layering boundaries of a

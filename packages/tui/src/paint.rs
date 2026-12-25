@@ -1389,17 +1389,7 @@ impl<'frame, 'buffer> PaintCx<'frame, 'buffer> {
                     let local = placement
                         .allocation
                         .unwrap_or_else(|| placement.destination.into());
-                    placement.allocation = Some(crate::image::ImageBounds {
-                        x: self.origin_x.saturating_add(local.x),
-                        y: i32::try_from(self.origin_y.saturating_add(i64::from(local.y)))
-                            .unwrap_or(if self.origin_y < 0 {
-                                i32::MIN
-                            } else {
-                                i32::MAX
-                            }),
-                        width: local.width,
-                        height: local.height,
-                    });
+                    placement.allocation = Some(self.translate_bounds(local));
                 }
                 placement.destination = destination;
                 placement.clip = clip;
@@ -1408,6 +1398,67 @@ impl<'frame, 'buffer> PaintCx<'frame, 'buffer> {
             ImageContribution::Remove(key) => ImageContribution::Remove(key),
         };
         self.frame.push_image(contribution);
+    }
+
+    /// `local` in terminal cells, unclipped.
+    fn translate_bounds(&self, local: crate::image::ImageBounds) -> crate::image::ImageBounds {
+        crate::image::ImageBounds {
+            x: self.origin_x.saturating_add(local.x),
+            y: i32::try_from(self.origin_y.saturating_add(i64::from(local.y))).unwrap_or(
+                if self.origin_y < 0 {
+                    i32::MIN
+                } else {
+                    i32::MAX
+                },
+            ),
+            ..local
+        }
+    }
+
+    /// Show a finished texture of the presenter's own GPU ([`crate::gpu_layer`]), translated
+    /// and clipped as an image is.
+    ///
+    /// Its fallback is contributed as an image under the same key whoever presents, so that
+    /// whatever copies this frame (a recording, an embedded surface, a remote viewer) has it.
+    /// The layer itself is staged only when the frame's presenter declared the layer's context
+    /// ([`crate::native_picture::PictureCapabilities::shared_gpu`]).
+    pub fn push_gpu_layer(&mut self, layer: crate::gpu_layer::GpuLayer) {
+        use crate::image::{ImageBounds, ImageFit, ImageLifecycle, ImagePlacement};
+        if recording!(self) {
+            let op = Op::PushGpuLayer(Box::new(layer.clone()));
+            self.record_op(Effect::None, None, |_| op, |cx| cx.push_gpu_layer(layer));
+            return;
+        }
+        let destination = translate_and_clip(
+            self.origin_x,
+            self.origin_y,
+            LocalRect::terminal(layer.destination),
+            self.frame.area(),
+        );
+        let Some(clip) = self.project_rect(LocalRect::terminal(layer.clip)) else {
+            return;
+        };
+        let shown = clip.intersection(destination);
+        if shown.is_empty() {
+            return;
+        }
+        let bounds = self.translate_bounds(ImageBounds::from(layer.destination));
+        let fallback = layer.fallback.clone().map(|payload| ImagePlacement {
+            key: layer.key.clone(),
+            payload,
+            destination,
+            fit: ImageFit::Stretch,
+            allocation: Some(bounds),
+            clip,
+            lifecycle: ImageLifecycle::Frame,
+            z: layer.z,
+        });
+        if self.frame.picture_capabilities().shared_gpu == Some(layer.context) {
+            self.frame.stage_gpu_layer(layer, bounds, shown);
+        }
+        if let Some(fallback) = fallback {
+            self.frame.push_image(ImageContribution::Present(fallback));
+        }
     }
 
     /// Project a local rectangle into the effective terminal-space clip.

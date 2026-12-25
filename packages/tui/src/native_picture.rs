@@ -33,6 +33,7 @@ mod tests;
 
 use crate::buffer::Buffer;
 use crate::geometry::{Point, Rect};
+use crate::gpu_layer::GpuContextToken;
 use crate::picture::{Picture, PictureCellCoverage};
 use crate::presentation::PreparedPresentation;
 use crate::projection::ProjectionClass;
@@ -89,6 +90,9 @@ pub struct PictureCapabilities {
     /// For a projection beyond [`Self::native`], the presenter rasterizes the picture to pixels
     /// itself and shows them.
     pub pixel_fallback: bool,
+    /// The GPU context whose textures the presenter samples itself ([`crate::gpu_layer`]). Only
+    /// a presenter in this process has one: it never crosses a process or a wire.
+    pub shared_gpu: Option<GpuContextToken>,
 }
 
 impl PictureCapabilities {
@@ -96,6 +100,7 @@ impl PictureCapabilities {
     pub const CELLS_ONLY: Self = Self {
         native: NativeProjections::None,
         pixel_fallback: false,
+        shared_gpu: None,
     };
 
     /// A presenter drawing `native` projections itself, without a pixel fallback.
@@ -104,6 +109,7 @@ impl PictureCapabilities {
         Self {
             native,
             pixel_fallback: false,
+            shared_gpu: None,
         }
     }
 
@@ -111,6 +117,13 @@ impl PictureCapabilities {
     #[must_use]
     pub const fn with_pixel_fallback(mut self, pixel_fallback: bool) -> Self {
         self.pixel_fallback = pixel_fallback;
+        self
+    }
+
+    /// These capabilities with `shared_gpu` as the context whose textures it samples.
+    #[must_use]
+    pub const fn with_shared_gpu(mut self, shared_gpu: Option<GpuContextToken>) -> Self {
+        self.shared_gpu = shared_gpu;
         self
     }
 
@@ -141,6 +154,9 @@ impl PictureCapabilities {
         Self {
             native: self.native.min(other.native),
             pixel_fallback: self.pixel_fallback && other.pixel_fallback,
+            shared_gpu: self
+                .shared_gpu
+                .filter(|_| self.shared_gpu == other.shared_gpu),
         }
     }
 }

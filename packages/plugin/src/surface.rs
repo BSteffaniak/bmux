@@ -2274,6 +2274,60 @@ mod tests {
         );
     }
 
+    /// A producer in another process, or in a separately built library, is asked for frames with
+    /// a hello and answers with surfaces: neither can carry a GPU layer, only its fallback.
+    #[test]
+    fn a_gpu_layer_stays_in_its_process() {
+        use super::embedded::EmbeddedSurface;
+        use bmux_tui::{
+            damage::Damage,
+            geometry::Rect,
+            gpu_layer::{GpuContextToken, GpuLayer},
+            image::ImagePayload,
+            native_picture::{NativeProjections, PictureCapabilities},
+            presentation::PresentationState,
+        };
+        let context = GpuContextToken::new(1);
+        let declared = PictureCapabilities::native(NativeProjections::Projective)
+            .with_pixel_fallback(true)
+            .with_shared_gpu(Some(context));
+        let hello = PresentationStreamHello::new(declared).encode();
+        let heard = PresentationStreamHello::decode(&hello).unwrap();
+        assert_eq!(heard.capabilities(), declared.with_shared_gpu(None));
+
+        let area = Rect::new(0, 0, 8, 4);
+        let source: std::sync::Arc<dyn std::any::Any + Send + Sync> = std::sync::Arc::new(());
+        let mut state = PresentationState::new(area);
+        state.set_picture_capabilities(declared);
+        let prepared = state
+            .prepare(Damage::Full, |cx| {
+                cx.push_gpu_layer(GpuLayer {
+                    context,
+                    key: "view".into(),
+                    source: std::sync::Arc::clone(&source),
+                    destination: area,
+                    clip: area,
+                    z: 0,
+                    generation: 1,
+                    fallback: Some(ImagePayload::Png {
+                        bytes: b"fallback".to_vec().into(),
+                        width: 1,
+                        height: 1,
+                    }),
+                });
+            })
+            .unwrap();
+        assert_eq!(prepared.gpu_layers().len(), 1);
+        let id = PluginSurfaceId::keyed("owner", "panel");
+        let surface = EmbeddedSurface::from_prepared(id, 1, &prepared);
+        drop((prepared, state));
+        assert_eq!(std::sync::Arc::strong_count(&source), 1, "not kept");
+        let bytes = bmux_plugin_sdk::encode_service_message(&surface).unwrap();
+        let read: EmbeddedSurface = bmux_plugin_sdk::decode_service_message(&bytes).unwrap();
+        assert_eq!(read, surface);
+        assert!(bytes.windows(8).any(|part| part == b"fallback"));
+    }
+
     #[test]
     fn metadata_distinguishes_unavailable_empty_and_validated_source_ranges() {
         use bmux_tui::selection::{SelectionScene, SelectionScope, plain_text_fragments};

@@ -185,16 +185,20 @@ pub struct PreparedPresentation {
     /// from the committed ones only by its moves and these regions.
     painted: Option<Vec<Rect>>,
     /// Producer occlusion geometry; visible images are already reconciled. A boxed slice (its
-    /// length is final), which leaves room for `native_pictures` without growing a frame.
+    /// length is final), which leaves room for `native_draws` without growing a frame.
     occluded_regions: Box<[Rect]>,
     /// Projected pictures the presenter draws itself, over their fallback cells; `None` (one
     /// word, no allocation) for a frame with none, as every cell presenter's frame is.
-    native_pictures: Option<Box<NativePictures>>,
+    native_draws: Option<Box<NativeDraws>>,
 }
 
-/// The native draws of a prepared frame (see [`PreparedPresentation::native_pictures`]).
+/// What the presenter of a prepared frame draws itself (see
+/// [`PreparedPresentation::native_pictures`] and [`PreparedPresentation::gpu_layers`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct NativePictures(Vec<crate::native_picture::NativePicture>);
+struct NativeDraws {
+    pictures: Vec<crate::native_picture::NativePicture>,
+    layers: Vec<crate::gpu_layer::PreparedLayer>,
+}
 
 impl PreparedPresentation {
     /// Projected pictures for the presenter to draw itself, in paint order, when it declared
@@ -203,9 +207,20 @@ impl PreparedPresentation {
     /// fallback either way; empty for a cell presenter.
     #[must_use]
     pub fn native_pictures(&self) -> &[crate::native_picture::NativePicture] {
-        self.native_pictures
+        self.native_draws
             .as_deref()
-            .map_or(&[], |native| native.0.as_slice())
+            .map_or(&[], |native| native.pictures.as_slice())
+    }
+
+    /// Textures of the presenter's own GPU context to show, in drawing order, when it declared
+    /// that context ([`crate::native_picture::PictureCapabilities::shared_gpu`]). Whatever
+    /// copies this frame elsewhere leaves them out: [`Self::images`] and the cells hold their
+    /// fallbacks.
+    #[must_use]
+    pub fn gpu_layers(&self) -> &[crate::gpu_layer::PreparedLayer] {
+        self.native_draws
+            .as_deref()
+            .map_or(&[], |native| native.layers.as_slice())
     }
 
     /// The largest scroll reported while painting this frame (see
@@ -741,6 +756,9 @@ impl PreparedPresentation {
             add(0, fragment.content_id.as_str().len())?;
         }
         self.validate_semantic_limits(&mut add)?;
+        for layer in self.gpu_layers() {
+            add(1, layer.key().as_str().len())?;
+        }
         for contribution in &self.images {
             match contribution {
                 ImageContribution::Present(placement) => {
@@ -1103,7 +1121,7 @@ pub struct PresentationState {
     clock: Option<crate::clock::PresentationClock>,
     picture_cache: PictureCacheSlot,
     picture_capabilities: crate::native_picture::PictureCapabilities,
-    /// The committed frame lists native draws: the next frame is prepared full, so none stays
+    /// The committed frame lists native draws or GPU layers: the next frame is prepared full, so none stays
     /// stale outside a region.
     native_committed: bool,
 }
@@ -1645,6 +1663,7 @@ impl PresentationState {
         let painted;
         let mut links;
         let staged_native;
+        let staged_layers;
         let (
             cursor,
             hits,
@@ -1702,6 +1721,7 @@ impl PresentationState {
             scroll_hints = frame.scroll_hints().to_vec();
             moves = frame.moves().to_vec();
             staged_native = frame.take_native_pictures();
+            staged_layers = frame.take_gpu_layers();
             links = Self::merge_links(&self.links, frame.links());
             let metadata = PresentationPhase::MetadataExtract.measure(
                 || {
@@ -1842,13 +1862,18 @@ impl PresentationState {
         );
 
         // Resolved against the final cells, after the retained cells are restored.
-        let native_pictures = (!staged_native.is_empty()).then(|| {
-            Box::new(NativePictures(
-                staged_native
+        let native_draws = (!staged_native.is_empty() || !staged_layers.is_empty()).then(|| {
+            Box::new(NativeDraws {
+                pictures: staged_native
                     .iter()
                     .map(|staged| staged.resolve(&buffer, &occlusions, retained_image_count))
                     .collect(),
-            ))
+                layers: crate::gpu_layer::resolve_all(
+                    staged_layers,
+                    &occlusions,
+                    retained_image_count,
+                ),
+            })
         });
         PresentationPhase::FocusFinalize.measure(
             || {
@@ -1877,7 +1902,7 @@ impl PresentationState {
                     moves,
                     painted,
                     occluded_regions: occlusions.iter().map(|(_, area)| *area).collect(),
-                    native_pictures,
+                    native_draws,
                 })
             },
             |_| true,
@@ -2006,7 +2031,7 @@ impl PresentationState {
                 self.links = prepared.links;
                 self.projected_metadata = prepared.projected_metadata;
                 self.metadata_availability = prepared.metadata_availability;
-                self.native_committed = prepared.native_pictures.is_some();
+                self.native_committed = prepared.native_draws.is_some();
             },
             |()| true,
         );

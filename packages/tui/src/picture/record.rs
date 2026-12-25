@@ -263,6 +263,7 @@ pub enum Op {
     PushSelectionFragment(Box<SelectionFragment>),
     PushSelectionTextRun(Box<SelectionTextRun>),
     PushImage(Box<ImageContribution>),
+    PushGpuLayer(Box<crate::gpu_layer::GpuLayer>),
     DrawPicture {
         picture: Picture,
         x: i32,
@@ -332,6 +333,15 @@ impl Op {
                         }
                         ImageContribution::Remove(key) => key.as_str().len(),
                     }
+            }
+            // The texture is the producer's, not counted.
+            Self::PushGpuLayer(layer) => {
+                size_of::<crate::gpu_layer::GpuLayer>()
+                    + layer.key.as_str().len()
+                    + layer
+                        .fallback
+                        .as_ref()
+                        .map_or(0, crate::grid_fragment::image_payload_bytes)
             }
             Self::NativePicture(native) => {
                 size_of::<NativeOp>()
