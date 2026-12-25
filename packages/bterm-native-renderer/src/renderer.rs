@@ -220,6 +220,12 @@ impl NativeRenderer {
         self.gpu.context()
     }
 
+    /// Whether the GPU is being asked for its times, for tests.
+    #[cfg(test)]
+    pub(crate) const fn times_the_gpu(&self) -> bool {
+        self.gpu.times_itself()
+    }
+
     /// How many quad runs the last frame split into, for tests.
     #[cfg(test)]
     pub(crate) fn segment_count(&self) -> usize {
@@ -432,6 +438,7 @@ impl NativeRenderer {
         // draw the same changes again at once against the empty atlas, rather than failing.
         if result.is_err() && self.gpu.atlas_evictable() {
             measurement = Measurement::new(enabled);
+            measurement.sample.atlas_resets = u64::from(enabled);
             self.gpu.begin_telemetry(enabled);
             result = self.present_watched(&prepared, &mut measurement, exposure);
         }

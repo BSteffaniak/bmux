@@ -75,6 +75,50 @@ fn a_lost_device_fails_frames_and_resizes_quietly() {
     }
 }
 
+/// With telemetry the third frame knows how long the GPU took for the first; without it the
+/// GPU is asked nothing.
+#[test]
+fn telemetry_reports_gpu_times_of_the_frame_two_before() {
+    let Some(mut renderer) = renderer() else {
+        return;
+    };
+    let area = area(&renderer);
+    let mut state = PresentationState::new(area);
+    let mut frame = |renderer: &mut NativeRenderer, text: &str| {
+        let prepared = state.prepare(Damage::Full, |cx| {
+            cx.fill(LocalRect::terminal(area), text, Style::new());
+        });
+        state
+            .present_prepared(prepared, |prepared, _| renderer.present(prepared))
+            .unwrap()
+            .unwrap()
+            .telemetry
+    };
+    assert!(frame(&mut renderer, "a").is_none());
+    assert!(!renderer.times_the_gpu());
+    renderer.set_telemetry_enabled(true);
+    let samples: Vec<FrameTelemetry> = ["b", "c", "d", "e"]
+        .into_iter()
+        .map(|text| frame(&mut renderer, text).unwrap())
+        .collect();
+    let can = renderer.context().granted().timestamps;
+    assert_eq!(renderer.times_the_gpu(), can);
+    assert_eq!(
+        samples
+            .iter()
+            .map(|sample| sample.gpu_timed)
+            .collect::<Vec<_>>(),
+        [0, 0, u64::from(can), u64::from(can)]
+    );
+    for sample in &samples[2..] {
+        assert!(sample.gpu_scene_ns + sample.gpu_composite_ns <= sample.gpu_frame_ns);
+        assert_eq!(sample.gpu_frame_ns > 0, can);
+    }
+    renderer.set_telemetry_enabled(false);
+    assert!(frame(&mut renderer, "f").is_none());
+    assert!(!renderer.times_the_gpu());
+}
+
 pub(super) fn area(renderer: &NativeRenderer) -> Rect {
     let [cw, ch] = renderer.cell_size();
     Rect::new(0, 0, (480.0 / cw) as u16, (360.0 / ch) as u16)

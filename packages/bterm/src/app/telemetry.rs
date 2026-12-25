@@ -113,7 +113,7 @@ pub(super) fn report_presentations(
         );
     }
     eprintln!(
-        "bterm_presentation attempts={} epoch={} revision={} attached={} viewport={} success={} superseded={} queue_ns={} output_ns={} renderer_sample={} renderer_ns={} text_ns={} image_ns={} acquire_ns={} encode_submit_ns={} gpu_wait_ns={} validation_ns={} present_call_ns={} present_mode={} max_frame_latency={} refresh_known={} nominal_refresh_millihertz={} {}",
+        "bterm_presentation attempts={} epoch={} revision={} attached={} viewport={} success={} superseded={} queue_ns={} output_ns={} renderer_sample={} renderer_ns={} text_ns={} image_ns={} acquire_ns={} encode_submit_ns={} gpu_wait_ns={} validation_ns={} present_call_ns={} gpu_timed={} gpu_frame_ns={} atlas_resets={} present_mode={} max_frame_latency={} refresh_known={} nominal_refresh_millihertz={} {}",
         attempts,
         sample.identity.epoch.as_u128(),
         sample.identity.revision,
@@ -132,6 +132,9 @@ pub(super) fn report_presentations(
         frame.gpu_wait_ns,
         frame.gpu_validation_ns,
         frame.present_call_ns,
+        frame.gpu_timed,
+        frame.gpu_frame_ns,
+        frame.atlas_resets,
         mode,
         latency,
         u8::from(refresh.is_some()),

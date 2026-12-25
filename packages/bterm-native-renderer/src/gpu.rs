@@ -2,6 +2,7 @@
 use crate::SurfaceTarget;
 use crate::atlas::{Allocator, MAX_SIDE, Slot};
 use crate::device::{self, ErrorScopes};
+use crate::gpu_timing::{GpuTiming, Pass};
 use crate::renderer::{FrameTelemetry, PresentPolicy, RenderError, telemetry::elapsed_ns};
 use bmux_frontend_runtime::geometry::PhysicalSize;
 use bmux_gpu::GpuContext;
@@ -229,7 +230,7 @@ pub(crate) struct Shift {
 /// Frames whose GPU work may overlap. Each has its own instance buffer, so a frame waits
 /// only for the frame that used its buffer before (two frames back, normally long done),
 /// never for the one just submitted.
-const FRAMES_IN_FLIGHT: usize = 2;
+pub(crate) const FRAMES_IN_FLIGHT: usize = 2;
 
 /// One frame's instance buffer and the submission that last drew from it.
 #[derive(Default)]
@@ -280,6 +281,8 @@ pub(crate) struct Gpu {
     pub(crate) presented: u64,
     size: PhysicalSize,
     telemetry: Option<FrameTelemetry>,
+    /// While there is telemetry, on a GPU that can time its work.
+    timing: Option<GpuTiming>,
     pictures: PictureResources,
     /// Where each run of `instances` is drawn; empty when the whole scene is atlas quads drawn
     /// into the retained composition (a cells-only frame), which keeps that path unchanged.
@@ -562,6 +565,7 @@ impl OutputPipeline {
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
         to: &wgpu::TextureView,
+        timestamp_writes: Option<wgpu::RenderPassTimestampWrites<'_>>,
     ) {
         queue.write_buffer(
             &self.uniform,
@@ -583,6 +587,7 @@ impl OutputPipeline {
                     store: wgpu::StoreOp::Store,
                 },
             })],
+            timestamp_writes,
             ..Default::default()
         });
         pass.set_pipeline(&self.pipeline);
@@ -809,12 +814,18 @@ impl Gpu {
             presented: 0,
             size,
             telemetry: None,
+            timing: None,
             pictures: PictureResources::default(),
             images: ImageTextures::default(),
             segments: Vec::new(),
             offscreen: None,
         })
     }
+    #[cfg(test)]
+    pub(crate) const fn times_itself(&self) -> bool {
+        self.timing.is_some()
+    }
+
     /// The device it draws with.
     pub(crate) const fn context(&self) -> &GpuContext {
         &self.context
@@ -955,6 +966,11 @@ impl Gpu {
     }
     pub fn begin_telemetry(&mut self, enabled: bool) {
         self.telemetry = enabled.then(FrameTelemetry::default);
+        if !enabled {
+            self.timing = None;
+        } else if self.timing.is_none() {
+            self.timing = GpuTiming::new(&self.context);
+        }
     }
     pub fn frame_telemetry(&self) -> FrameTelemetry {
         self.telemetry.unwrap_or_default()
@@ -971,6 +987,9 @@ impl Gpu {
         self.pictures.binds.clear();
         self.pictures.textures.begin_frame();
         self.images.frame += 1;
+        if let Some(timing) = &mut self.timing {
+            timing.begin();
+        }
         // Completion uncertainty forbids *all* resource reuse, including atlas reset.
         if self.check_failure().is_err() {
             return;
@@ -1590,6 +1609,7 @@ impl Gpu {
             &self.queue,
             &mut encoder,
             &shown.create_view(&Default::default()),
+            None,
         );
         self.queue.submit([encoder.finish()]);
         self.read_texture(&shown)
@@ -1716,6 +1736,9 @@ impl Gpu {
             telemetry.gpu_wait_ns = elapsed_ns(wait_start);
         }
         previous?;
+        if let (Some(timing), Some(telemetry)) = (&mut self.timing, &mut self.telemetry) {
+            timing.read(&self.device, self.instance_slot, telemetry);
+        }
         let encode_start = self.telemetry.as_ref().map(|_| std::time::Instant::now());
         let scene = self.instances.len() as u32;
         let recent = self.peak.note(self.instances.len());
@@ -1746,7 +1769,13 @@ impl Gpu {
                 (self.instances.len() * std::mem::size_of::<Instance>()) as u64;
         }
         let mut encoder = self.device.create_command_encoder(&Default::default());
-        self.encode_shifts(&mut encoder);
+        if !self.shifts.is_empty() {
+            let mut timing = self.timing.take();
+            GpuTiming::copies(&mut timing, &mut encoder, Pass::Moves, |encoder| {
+                self.encode_shifts(encoder);
+            });
+            self.timing = timing;
+        }
         let buffer = self.instance_slots[self.instance_slot]
             .buffer
             .as_ref()
@@ -1784,6 +1813,10 @@ impl Gpu {
                         store: wgpu::StoreOp::Store,
                     },
                 })],
+                timestamp_writes: self
+                    .timing
+                    .as_mut()
+                    .and_then(|timing| timing.pass(Pass::Cells)),
                 ..Default::default()
             });
             pass.set_pipeline(&self.pipeline);
@@ -1792,7 +1825,13 @@ impl Gpu {
             pass.draw(0..6, range);
             drop(pass);
             if let Some(pipeline) = self.pictures.pipeline.as_ref() {
-                generate_mips(&self.device, &mut encoder, pipeline, &texture.levels);
+                generate_mips(
+                    &self.device,
+                    &mut encoder,
+                    pipeline,
+                    &texture.levels,
+                    self.timing.as_mut(),
+                );
             }
         }
         {
@@ -1812,7 +1851,10 @@ impl Gpu {
                     },
                 })],
                 depth_stencil_attachment: None,
-                timestamp_writes: None,
+                timestamp_writes: self
+                    .timing
+                    .as_mut()
+                    .and_then(|timing| timing.pass(Pass::Scene)),
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
@@ -1853,7 +1895,13 @@ impl Gpu {
                 &self.queue,
                 &mut encoder,
                 &frame.texture.create_view(&Default::default()),
+                self.timing
+                    .as_mut()
+                    .and_then(|timing| timing.pass(Pass::Composite)),
             );
+        }
+        if let Some(timing) = &mut self.timing {
+            timing.finish(&mut encoder, self.instance_slot);
         }
         let submission = self.queue.submit([encoder.finish()]);
         if let Some(telemetry) = &mut self.telemetry {
@@ -2056,8 +2104,10 @@ fn generate_mips(
     encoder: &mut wgpu::CommandEncoder,
     pipeline: &PicturePipeline,
     levels: &[wgpu::TextureView],
+    timing: Option<&mut GpuTiming>,
 ) {
-    for pair in levels.windows(2) {
+    let writes = timing.map(|timing| timing.passes(Pass::Mips, levels.len().saturating_sub(1)));
+    for (position, pair) in levels.windows(2).enumerate() {
         let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("native picture mip"),
             layout: &pipeline.mip_layout,
@@ -2077,6 +2127,7 @@ fn generate_mips(
                     store: wgpu::StoreOp::Store,
                 },
             })],
+            timestamp_writes: writes.as_ref().and_then(|writes| writes(position)),
             ..Default::default()
         });
         pass.set_pipeline(&pipeline.mip_pipeline);

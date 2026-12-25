@@ -32,7 +32,8 @@
 //! submission, so `encode_submit` is reported apart, with `text` for text rasterization and
 //! upload), the wall time of the whole `present` call, and
 //! the heap allocations the render thread made during it (count and bytes, counted by
-//! `bmux_bench::allocations`). Percentiles are nearest-rank over the measured frames.
+//! `bmux_bench::allocations`). `gpu_frame` and `gpu_scene` are the GPU's own times, zero where
+//! the adapter reports none. Percentiles are nearest-rank over the measured frames.
 //!
 //! The numbers are CPU costs on this machine with this adapter; compare runs only on the
 //! same machine, adapter and build profile. A software adapter's `gpu_wait` is real GPU
@@ -265,6 +266,10 @@ struct Samples {
     last_failure: Option<String>,
     wall_ns: Vec<u64>,
     gpu_wait_ns: Vec<u64>,
+    /// The GPU's own times, where it reports them.
+    gpu_frame_ns: Vec<u64>,
+    gpu_scene_ns: Vec<u64>,
+    atlas_resets: u64,
     allocations: Vec<u64>,
     allocation_bytes: Vec<u64>,
     damage_regions: Vec<u64>,
@@ -364,6 +369,11 @@ fn run(
         );
         samples.wall_ns.push(wall);
         samples.gpu_wait_ns.push(telemetry.gpu_wait_ns);
+        if telemetry.gpu_timed == 1 {
+            samples.gpu_frame_ns.push(telemetry.gpu_frame_ns);
+            samples.gpu_scene_ns.push(telemetry.gpu_scene_ns);
+        }
+        samples.atlas_resets += telemetry.atlas_resets;
         samples.allocations.push(allocated.count);
         samples.allocation_bytes.push(allocated.bytes);
         samples.damage_regions.push(telemetry.damage_regions);
@@ -380,7 +390,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut results = Vec::new();
     if !options.json {
         println!(
-            "workload,size,frames,failed,cpu_p50_us,cpu_p95_us,cpu_p99_us,text_p50_us,encode_submit_p50_us,wall_p50_us,wall_p99_us,gpu_wait_p50_us,allocs_p50,alloc_bytes_p50,damage_regions_p50,repaint_pixels_p50,moves_p50,text_cache_hit_percent"
+            "workload,size,frames,failed,cpu_p50_us,cpu_p95_us,cpu_p99_us,text_p50_us,encode_submit_p50_us,wall_p50_us,wall_p99_us,gpu_wait_p50_us,allocs_p50,alloc_bytes_p50,damage_regions_p50,repaint_pixels_p50,moves_p50,text_cache_hit_percent,gpu_frame_p50_us,gpu_scene_p50_us,atlas_resets"
         );
     }
     for workload in WORKLOADS {
@@ -413,6 +423,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "cpu_us": {"p50": us(&samples.cpu_ns, 50), "p95": us(&samples.cpu_ns, 95), "p99": us(&samples.cpu_ns, 99)},
                 "wall_us": {"p50": us(&samples.wall_ns, 50), "p95": us(&samples.wall_ns, 95), "p99": us(&samples.wall_ns, 99)},
                 "gpu_wait_us": {"p50": us(&samples.gpu_wait_ns, 50), "p99": us(&samples.gpu_wait_ns, 99)},
+                "gpu_frame_us": {"p50": us(&samples.gpu_frame_ns, 50), "p99": us(&samples.gpu_frame_ns, 99)},
+                "gpu_scene_us": {"p50": us(&samples.gpu_scene_ns, 50), "p99": us(&samples.gpu_scene_ns, 99)},
+                "atlas_resets": samples.atlas_resets,
                 "allocations": {"p50": percentile(&samples.allocations, 50), "p99": percentile(&samples.allocations, 99)},
                 "allocation_bytes": {"p50": percentile(&samples.allocation_bytes, 50), "p99": percentile(&samples.allocation_bytes, 99)},
                 "damage_regions_p50": percentile(&samples.damage_regions, 50),
@@ -424,7 +437,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 results.push(row);
             } else {
                 println!(
-                    "{workload},{columns}x{rows},{},{},{:.1},{:.1},{:.1},{:.1},{:.1},{:.1},{:.1},{:.1},{},{},{},{},{},{hit_percent:.2}",
+                    "{workload},{columns}x{rows},{},{},{:.1},{:.1},{:.1},{:.1},{:.1},{:.1},{:.1},{:.1},{},{},{},{},{},{hit_percent:.2},{:.1},{:.1},{}",
                     samples.cpu_ns.len(),
                     samples.failures,
                     us(&samples.cpu_ns, 50),
@@ -440,6 +453,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     percentile(&samples.damage_regions, 50),
                     percentile(&samples.repaint_pixels, 50),
                     percentile(&samples.moves, 50),
+                    us(&samples.gpu_frame_ns, 50),
+                    us(&samples.gpu_scene_ns, 50),
+                    samples.atlas_resets,
                 );
             }
         }

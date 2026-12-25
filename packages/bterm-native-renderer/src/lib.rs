@@ -7,6 +7,7 @@ mod damage;
 mod device;
 mod fonts;
 mod gpu;
+mod gpu_timing;
 mod grid;
 mod images;
 mod native;

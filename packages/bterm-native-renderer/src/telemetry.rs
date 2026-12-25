@@ -16,6 +16,12 @@ macro_rules! measurements {
         /// memory; allocation bytes sum requested capacities, including reallocations.
         /// Vertex counters are of the quad instances every shape is drawn as. Moved pixels are
         /// those of the last frame shown at another row instead of being drawn again.
+        /// Atlas resets are frames drawn twice, as a texture atlas was full of other frames'
+        /// bitmaps and had to be emptied. `gpu_*_ns` besides wait and validation are the GPU's
+        /// own times, of the frame two before this one, which is the latest known to be done:
+        /// `gpu_timed` is 1 where there are any, else 0 means unknown. `gpu_frame_ns` spans the
+        /// frame's first pass to its last, the others are sums of one kind of pass (moved rows,
+        /// picture cells, picture mips, the composition, and its copy onto the window).
         #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
         pub struct FrameTelemetry { $(pub $field: u64,)+ }
         impl FrameTelemetry {
@@ -57,6 +63,14 @@ measurements!(
     native_picture_draws,
     native_texture_renders,
     native_texture_reuses,
+    atlas_resets,
+    gpu_timed,
+    gpu_moves_ns,
+    gpu_cells_ns,
+    gpu_mips_ns,
+    gpu_scene_ns,
+    gpu_composite_ns,
+    gpu_frame_ns,
 );
 
 /// Lifetime saturating totals plus exact nearest-rank percentiles over the last
