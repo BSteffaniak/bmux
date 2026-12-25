@@ -30,6 +30,13 @@ pub const MAX_RASTER_PIXEL_SIZE: f32 = 256.0;
 /// Inclusive logical font size ceiling, independent of the physical raster bound.
 pub const MAX_LOGICAL_FONT_SIZE: f32 = 256.0;
 
+/// Most of a cell's text that is shaped, in bytes, bounding the work one cell can cause. A
+/// program can stack any number of combining marks on one letter; those past this are not
+/// drawn.
+pub const MAX_CLUSTER_BYTES: usize = 1024;
+/// Most bitmap bytes one cell's glyphs may take; the glyphs past it are not drawn.
+const MAX_CELL_BITMAP_BYTES: usize = 4 * 1024 * 1024;
+
 /// Font face selection; colors remain caller-owned paint properties.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct TextStyle {
@@ -70,6 +77,7 @@ pub struct GlyphBitmap {
 pub struct RasterizedCell {
     /// Unmodified caller-supplied terminal column allocation, including zero-width clusters.
     pub columns: u16,
+    /// Bytes of the cell's text that were shaped: all of it, up to [`MAX_CLUSTER_BYTES`].
     pub source_bytes: usize,
     pub glyphs: Vec<GlyphBitmap>,
 }
@@ -88,7 +96,6 @@ pub enum TextError {
     NoFonts,
     InvalidPixelSize,
     InvalidTypography,
-    ClusterTooLarge,
     RasterizationFailed,
 }
 impl fmt::Display for TextError {
@@ -190,6 +197,10 @@ impl TextRasterizer {
 
     /// The raster of a cell starting `phase` quarters into a pixel (see [`raster_origin`]),
     /// its baseline on a pixel edge, with the atlas slots kept beside it.
+    ///
+    /// Terminal content never fails: a cell is one of thousands in a frame, and an error here
+    /// drops them all, again for every frame until the cell leaves the screen. What cannot be
+    /// drawn (text past [`MAX_CLUSTER_BYTES`], a glyph with no image) is left out instead.
     pub(crate) fn cached_cell(
         &mut self,
         text: &str,
@@ -203,9 +214,7 @@ impl TextRasterizer {
         // remains continuous; bitmaps are rasterized at size, never rescaled.
         let pixel_size = (pixel_size * 64.0).round() / 64.0;
         // Bound transient shape/raster work too, not just retained entries.
-        if text.len() > 1024 {
-            return Err(TextError::ClusterTooLarge);
-        }
+        let text = &text[..text.floor_char_boundary(MAX_CLUSTER_BYTES)];
         let key = KeyRef {
             text,
             columns,
@@ -265,15 +274,16 @@ impl TextRasterizer {
                 -y.rem_euclid(1.0),
             ))
             .render(&mut scaler, glyph.id);
+            // A glyph with no image takes its advance and shows nothing.
             if let Some(image) = image {
                 bytes += image.data.len();
-                if bytes > 4 * 1024 * 1024 {
-                    return Err(TextError::ClusterTooLarge);
+                if bytes > MAX_CELL_BITMAP_BYTES {
+                    break;
                 }
                 let format = match image.content {
-                    Content::Mask => BitmapFormat::Mask,
                     Content::Color => BitmapFormat::Rgba,
-                    Content::SubpixelMask => return Err(TextError::RasterizationFailed),
+                    // Only `Format::Alpha` is asked for: subpixel masks never occur.
+                    Content::Mask | Content::SubpixelMask => BitmapFormat::Mask,
                 };
                 glyphs.push(GlyphBitmap {
                     source,
@@ -288,13 +298,6 @@ impl TextRasterizer {
                     format,
                     pixels: image.data,
                 });
-            } else if !text[source.clone()].chars().all(|ch| {
-                ch.is_whitespace()
-                    || ch.is_control()
-                    || matches!(ch, '\u{200d}' | '\u{fe0e}' | '\u{fe0f}')
-            }) {
-                // A backend failure must not masquerade as a successfully painted cell.
-                return Err(TextError::RasterizationFailed);
             }
             pen += glyph.advance;
         }
@@ -479,18 +482,48 @@ mod tests {
 
     #[test]
     fn rejects_unbounded_work_and_invalid_sizes() {
-        let mut raster = TextRasterizer::bundled().unwrap();
+        let raster = TextRasterizer::bundled().unwrap();
         for size in [0.0, -1.0, f32::NAN, f32::INFINITY, 257.0] {
             assert_eq!(
                 raster.metrics(size).unwrap_err(),
                 TextError::InvalidPixelSize
             );
         }
-        assert_eq!(
-            raster
-                .rasterize_cell(&"x".repeat(1025), 1, TextStyle::default(), 16.0)
-                .unwrap_err(),
-            TextError::ClusterTooLarge
+    }
+
+    #[test]
+    fn a_cell_with_too_much_text_draws_what_fits() {
+        let mut raster = TextRasterizer::bundled().unwrap();
+        // 2,001 bytes: a letter under a thousand combining marks. The cut falls inside one.
+        let text = format!("a{}", "\u{301}".repeat(1000));
+        assert!(!text.is_char_boundary(MAX_CLUSTER_BYTES));
+        let stacked = raster
+            .rasterize_cell(&text, 1, TextStyle::default(), 18.0)
+            .unwrap();
+        assert_eq!(stacked.source_bytes, MAX_CLUSTER_BYTES - 1);
+        assert!(stacked.glyphs.iter().any(|glyph| glyph.source.start == 0));
+        assert!(
+            stacked
+                .glyphs
+                .iter()
+                .any(|glyph| glyph.pixels.iter().any(|&pixel| pixel != 0))
         );
+        // Kept, so the next frame does not shape it again.
+        let again = raster
+            .rasterize_cell(&text, 1, TextStyle::default(), 18.0)
+            .unwrap();
+        assert!(Arc::ptr_eq(&stacked, &again));
+        // Glyphs over the cell's bitmap budget are left out: the largest size, 1,024 of them.
+        let large = raster
+            .rasterize_cell(
+                &"W".repeat(MAX_CLUSTER_BYTES),
+                1,
+                TextStyle::default(),
+                MAX_RASTER_PIXEL_SIZE,
+            )
+            .unwrap();
+        let bytes: usize = large.glyphs.iter().map(|glyph| glyph.pixels.len()).sum();
+        assert!(!large.glyphs.is_empty() && large.glyphs.len() < MAX_CLUSTER_BYTES);
+        assert!(bytes <= MAX_CELL_BITMAP_BYTES);
     }
 }
