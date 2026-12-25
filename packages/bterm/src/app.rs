@@ -2144,127 +2144,7 @@ impl AttachWorker for BmuxWorker {
 
     fn event(&mut self, event: PlatformEvent, viewport: PresentationViewport) -> Result<()> {
         use bmux_cli::attach::NativeAttachEvent;
-        let event = match event {
-            PlatformEvent::Input(bmux_frontend_runtime::input::InputEvent::PointerMoved {
-                position,
-            }) => {
-                self.pointer = Some(position);
-                match self.committed_geometry {
-                    Some((identity, committed, cell))
-                        if committed.generation == viewport.generation =>
-                    {
-                        pointer_position(position, committed, cell).map(|point| {
-                            NativeAttachEvent::PointerAt {
-                                identity,
-                                point,
-                                event: bmux_cli::attach::NativePanePointer::Motion {
-                                    drag: self.drag,
-                                    modifiers: self.modifiers,
-                                },
-                            }
-                        })
-                    }
-                    _ => None,
-                }
-            }
-            PlatformEvent::Input(bmux_frontend_runtime::input::InputEvent::PointerLeft) => {
-                self.pointer = None;
-                None
-            }
-            PlatformEvent::Input(bmux_frontend_runtime::input::InputEvent::PointerButton {
-                button,
-                phase,
-                modifiers,
-            }) => {
-                self.modifiers = modifiers;
-                if button == bmux_frontend_runtime::input::PointerButton::Left
-                    && phase == bmux_frontend_runtime::input::KeyPhase::Press
-                    && link_modifier(modifiers)
-                    && let Some(uri) = self.link_under_pointer(viewport)
-                {
-                    // The click opens the link; the pane never sees it.
-                    crate::links::open_link(&uri);
-                    return Ok(());
-                }
-                self.drag = if phase == bmux_frontend_runtime::input::KeyPhase::Release {
-                    None
-                } else {
-                    Some(button)
-                };
-                match (self.committed_geometry, self.pointer) {
-                    (Some((identity, committed, cell)), Some(pointer))
-                        if committed.generation == viewport.generation =>
-                    {
-                        pointer_position(pointer, committed, cell).map(|point| {
-                            NativeAttachEvent::PointerAt {
-                                identity,
-                                point,
-                                event: bmux_cli::attach::NativePanePointer::Mouse {
-                                    button,
-                                    phase,
-                                    modifiers,
-                                },
-                            }
-                        })
-                    }
-                    _ => None,
-                }
-            }
-            PlatformEvent::Input(bmux_frontend_runtime::input::InputEvent::Scroll {
-                delta,
-                modifiers,
-            }) => {
-                self.modifiers = modifiers;
-                match (self.committed_geometry, self.pointer) {
-                    (Some((identity, committed, cell)), Some(pointer))
-                        if committed.generation == viewport.generation =>
-                    {
-                        pointer_position(pointer, committed, cell).and_then(|point| {
-                            let [x, y] = bterm_native_platform::input::scroll_lines(
-                                delta,
-                                cell.map(f64::from),
-                            );
-                            let (delta_x, delta_y) =
-                                accumulate_scroll(&mut self.scroll_remainder, x, y);
-                            (delta_x != 0 || delta_y != 0).then_some(NativeAttachEvent::PointerAt {
-                                identity,
-                                point,
-                                event: bmux_cli::attach::NativePanePointer::Scroll {
-                                    delta_x,
-                                    delta_y,
-                                    modifiers,
-                                },
-                            })
-                        })
-                    }
-                    _ => None,
-                }
-            }
-            PlatformEvent::Input(bmux_frontend_runtime::input::InputEvent::Key(key)) => {
-                self.modifiers = key.modifiers;
-                Some(NativeAttachEvent::Input(
-                    bmux_frontend_runtime::input::InputEvent::Key(key),
-                ))
-            }
-            PlatformEvent::PasteRequested => Some(NativeAttachEvent::PasteFromClipboard),
-            PlatformEvent::CopyRequested => Some(NativeAttachEvent::CopySelection),
-            PlatformEvent::Input(input) => Some(NativeAttachEvent::Input(input)),
-            PlatformEvent::Focused(focused) => Some(NativeAttachEvent::Input(
-                bmux_frontend_runtime::input::InputEvent::Focus(focused),
-            )),
-            PlatformEvent::Occluded(occluded) => {
-                Some(NativeAttachEvent::Visibility { visible: !occluded })
-            }
-            PlatformEvent::Suspended => Some(NativeAttachEvent::Suspend {
-                viewport_generation: viewport.generation,
-            }),
-            PlatformEvent::Resized(_) | PlatformEvent::Resumed => Some(NativeAttachEvent::Resize {
-                columns: viewport.columns,
-                rows: viewport.rows,
-                viewport_generation: viewport.generation,
-            }),
-            _ => None,
-        };
+        let event = self.attach_event(event, viewport);
         if let (Some(handle), Some(event)) = (&self.handle, event) {
             // The platform's latency trace of this key, when tracing (none otherwise).
             let trace = matches!(
@@ -2441,6 +2321,134 @@ fn replay_retained(
 }
 
 impl BmuxWorker {
+    /// What the attachment is told of `event`, if anything.
+    fn attach_event(
+        &mut self,
+        event: PlatformEvent,
+        viewport: PresentationViewport,
+    ) -> Option<bmux_cli::attach::NativeAttachEvent> {
+        use bmux_cli::attach::NativeAttachEvent;
+        match event {
+            PlatformEvent::Input(bmux_frontend_runtime::input::InputEvent::PointerMoved {
+                position,
+            }) => {
+                self.pointer = Some(position);
+                match self.committed_geometry {
+                    Some((identity, committed, cell))
+                        if committed.generation == viewport.generation =>
+                    {
+                        pointer_position(position, committed, cell).map(|point| {
+                            NativeAttachEvent::PointerAt {
+                                identity,
+                                point,
+                                event: bmux_cli::attach::NativePanePointer::Motion {
+                                    drag: self.drag,
+                                    modifiers: self.modifiers,
+                                },
+                            }
+                        })
+                    }
+                    _ => None,
+                }
+            }
+            PlatformEvent::Input(bmux_frontend_runtime::input::InputEvent::PointerLeft) => {
+                self.pointer = None;
+                None
+            }
+            PlatformEvent::Input(bmux_frontend_runtime::input::InputEvent::PointerButton {
+                button,
+                phase,
+                modifiers,
+            }) => {
+                self.modifiers = modifiers;
+                if button == bmux_frontend_runtime::input::PointerButton::Left
+                    && phase == bmux_frontend_runtime::input::KeyPhase::Press
+                    && link_modifier(modifiers)
+                    && let Some(uri) = self.link_under_pointer(viewport)
+                {
+                    // The click opens the link; the pane never sees it.
+                    crate::links::open_link(&uri);
+                    return None;
+                }
+                self.drag = if phase == bmux_frontend_runtime::input::KeyPhase::Release {
+                    None
+                } else {
+                    Some(button)
+                };
+                match (self.committed_geometry, self.pointer) {
+                    (Some((identity, committed, cell)), Some(pointer))
+                        if committed.generation == viewport.generation =>
+                    {
+                        pointer_position(pointer, committed, cell).map(|point| {
+                            NativeAttachEvent::PointerAt {
+                                identity,
+                                point,
+                                event: bmux_cli::attach::NativePanePointer::Mouse {
+                                    button,
+                                    phase,
+                                    modifiers,
+                                },
+                            }
+                        })
+                    }
+                    _ => None,
+                }
+            }
+            PlatformEvent::Input(bmux_frontend_runtime::input::InputEvent::Scroll {
+                delta,
+                modifiers,
+            }) => {
+                self.modifiers = modifiers;
+                match (self.committed_geometry, self.pointer) {
+                    (Some((identity, committed, cell)), Some(pointer))
+                        if committed.generation == viewport.generation =>
+                    {
+                        pointer_position(pointer, committed, cell).and_then(|point| {
+                            let [x, y] = bterm_native_platform::input::scroll_lines(
+                                delta,
+                                cell.map(f64::from),
+                            );
+                            let (delta_x, delta_y) =
+                                accumulate_scroll(&mut self.scroll_remainder, x, y);
+                            (delta_x != 0 || delta_y != 0).then_some(NativeAttachEvent::PointerAt {
+                                identity,
+                                point,
+                                event: bmux_cli::attach::NativePanePointer::Scroll {
+                                    delta_x,
+                                    delta_y,
+                                    modifiers,
+                                },
+                            })
+                        })
+                    }
+                    _ => None,
+                }
+            }
+            PlatformEvent::Input(bmux_frontend_runtime::input::InputEvent::Key(key)) => {
+                self.modifiers = key.modifiers;
+                Some(NativeAttachEvent::Input(
+                    bmux_frontend_runtime::input::InputEvent::Key(key),
+                ))
+            }
+            PlatformEvent::PasteRequested => Some(NativeAttachEvent::PasteFromClipboard),
+            PlatformEvent::CopyRequested => Some(NativeAttachEvent::CopySelection),
+            PlatformEvent::Input(input) => Some(NativeAttachEvent::Input(input)),
+            PlatformEvent::Occluded(occluded) => {
+                Some(NativeAttachEvent::Visibility { visible: !occluded })
+            }
+            PlatformEvent::Suspended => Some(NativeAttachEvent::Suspend {
+                viewport_generation: viewport.generation,
+            }),
+            PlatformEvent::Resized(_) | PlatformEvent::Resumed => Some(NativeAttachEvent::Resize {
+                columns: viewport.columns,
+                rows: viewport.rows,
+                viewport_generation: viewport.generation,
+            }),
+            // `Focused` too: the input event of the same change says it.
+            _ => None,
+        }
+    }
+
     /// The URI of the hyperlink under the pointer in the committed frame, if any.
     fn link_under_pointer(&self, viewport: PresentationViewport) -> Option<String> {
         let (identity, committed, cell) = self.committed_geometry?;
@@ -2694,6 +2702,27 @@ mod tests {
             alerts: crate::alerts::AlertInbox::default(),
             title: crate::window_title::TitleSlot::default(),
         }
+    }
+
+    /// The platform reports a change of focus as input and as a window event; the attachment
+    /// is told once.
+    #[test]
+    fn a_change_of_focus_reaches_the_attachment_once() {
+        use bmux_frontend_runtime::input::InputEvent;
+        let mut worker = worker_without_runtime();
+        let viewport = PresentationViewport {
+            columns: 80,
+            rows: 24,
+            generation: 7,
+        };
+        let told = [
+            PlatformEvent::Input(InputEvent::Focus(true)),
+            PlatformEvent::Focused(true),
+        ]
+        .into_iter()
+        .filter_map(|event| worker.attach_event(event, viewport))
+        .count();
+        assert_eq!(told, 1);
     }
 
     /// The window opens at the remembered size when there is one, else the configured one,
