@@ -490,3 +490,52 @@ fn rgb_images_show_as_rgba_ones() {
         assert!(shown[0] == shown[2], "{width}x{height}, said to be opaque");
     }
 }
+
+/// An atlas that grew in a burst is given back once nothing is drawn for a while, not before,
+/// and what is on screen can be drawn again from it.
+#[test]
+fn a_grown_atlas_is_given_back_when_idle() {
+    use crate::{
+        atlas::Slot,
+        gpu::{Bitmap, IDLE_TEXTURE_LIFE},
+    };
+    let Some(mut renderer) = renderer() else {
+        return;
+    };
+    let frame = prepare(area(&renderer), PictureCapabilities::default(), |_| {});
+    draw(&mut renderer, &frame);
+    let shown = renderer.readback().unwrap();
+    let small = renderer.gpu.atlas_sides();
+    let now = std::time::Instant::now();
+    assert_eq!(
+        renderer.release_idle(now + IDLE_TEXTURE_LIFE * 10),
+        None,
+        "nothing to give back"
+    );
+    assert_eq!(renderer.gpu.atlas_sides(), small);
+
+    renderer.gpu.begin();
+    for _ in 0..3 {
+        renderer
+            .gpu
+            .admit(
+                Bitmap::Mask,
+                &mut Slot::default(),
+                [1000, 1000],
+                &vec![0; 1_000_000],
+            )
+            .unwrap();
+    }
+    assert!(renderer.gpu.atlas_sides()[0] > small[0]);
+    draw(&mut renderer, &frame);
+    let grown = renderer.gpu.atlas_sides();
+    let due = renderer.release_idle(std::time::Instant::now()).unwrap();
+    assert_eq!(renderer.gpu.atlas_sides(), grown, "not idle yet");
+    assert_eq!(renderer.release_idle(due), None);
+    assert!(renderer.gpu.atlas_sides()[0] < small[0].max(1024));
+
+    renderer.damage.invalidate();
+    draw(&mut renderer, &frame);
+    assert_eq!(renderer.gpu.atlas_sides(), small);
+    assert!(renderer.readback().unwrap() == shown);
+}

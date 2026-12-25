@@ -315,6 +315,8 @@ pub(crate) struct Gpu {
     /// onto itself), made when one first does.
     scratch: Option<Scratch>,
     shifts: Vec<Shift>,
+    /// When a frame was last drawn.
+    drawn: std::time::Instant,
     output: OutputPipeline,
     layout: wgpu::BindGroupLayout,
     retained_valid: bool,
@@ -1091,6 +1093,7 @@ impl Gpu {
             retained,
             scratch: None,
             shifts: Vec::new(),
+            drawn: std::time::Instant::now(),
             output,
             layout,
             retained_valid: false,
@@ -1260,8 +1263,9 @@ impl Gpu {
     pub const fn atlas_evictable(&self) -> bool {
         self.masks.allocator.evictable() || self.colours.allocator.evictable()
     }
-    /// Give back textures not used for [`IDLE_TEXTURE_LIFE`] by `now`. Returns when the next
-    /// is due, if any is held.
+    /// Give back textures not used for [`IDLE_TEXTURE_LIFE`] by `now`, and atlases grown past
+    /// their first size once nothing was drawn for as long (their bitmaps are uploaded again
+    /// from the raster caches). Returns when the next is due, if any is held.
     pub(crate) fn release_idle(&mut self, now: std::time::Instant) -> Option<std::time::Instant> {
         let due = |used: std::time::Instant| used + IDLE_TEXTURE_LIFE;
         self.images
@@ -1269,6 +1273,22 @@ impl Gpu {
             .retain(|entry| entry.on_screen || due(entry.shown) > now);
         self.images.staging.take_if(|(_, used)| due(*used) <= now);
         self.scratch.take_if(|scratch| due(scratch.used) <= now);
+        let large = [&self.masks, &self.colours].map(|atlas| atlas.allocator.large());
+        let atlases = large.contains(&true).then(|| due(self.drawn));
+        let atlases = if atlases.is_some_and(|due| due <= now) {
+            for (atlas, _) in [&mut self.masks, &mut self.colours]
+                .into_iter()
+                .zip(large)
+                .filter(|(_, large)| *large)
+            {
+                atlas.allocator.clear();
+                atlas.resize(&self.device, &self.queue, false);
+            }
+            self.bind = atlas_bind(&self.device, &self.layout, &self.masks, &self.colours);
+            None
+        } else {
+            atlases
+        };
         let images = self
             .images
             .entries
@@ -1277,7 +1297,12 @@ impl Gpu {
             .map(|entry| due(entry.shown));
         let staging = self.images.staging.iter().map(|(_, used)| due(*used));
         let scratch = self.scratch.iter().map(|scratch| due(scratch.used));
-        images.chain(staging).chain(scratch).min()
+        images.chain(staging).chain(scratch).chain(atlases).min()
+    }
+    /// The sides of the glyph and the colour atlas, in texels.
+    #[cfg(test)]
+    pub(crate) const fn atlas_sides(&self) -> [u32; 2] {
+        [self.masks.size.0, self.colours.size.0]
     }
     /// Forget every glyph bitmap (their sizes changed) and give back their memory.
     pub(crate) fn clear_glyphs(&mut self) {
@@ -1314,7 +1339,9 @@ impl Gpu {
         if self.check_failure().is_err() {
             return;
         }
-        let _ = self.release_idle(std::time::Instant::now());
+        let now = std::time::Instant::now();
+        let _ = self.release_idle(now);
+        self.drawn = now;
         self.masks.allocator.begin();
         self.colours.allocator.begin();
         let masks = self.masks.resize(&self.device, &self.queue, false);

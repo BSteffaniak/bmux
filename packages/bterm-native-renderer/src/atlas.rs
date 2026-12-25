@@ -101,6 +101,11 @@ impl Allocator {
         self.side = 0;
     }
 
+    /// Whether it has grown past the size it starts at.
+    pub(crate) const fn large(&self) -> bool {
+        self.side > START_SIDE || self.layers > 1
+    }
+
     /// Whether every bitmap held was admitted this frame, so emptying the atlas cannot help.
     const fn fresh(&self) -> bool {
         self.emptied == self.frame
