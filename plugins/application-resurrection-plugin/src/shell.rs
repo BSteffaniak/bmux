@@ -134,4 +134,56 @@ mod tests {
         );
         assert!(validate_response(&serde_json::json!({"protocol": "other", "ok": true})).is_err());
     }
+
+    /// A nested Bash calls back at its prompt whatever its version, also when its
+    /// startup files set `PROMPT_COMMAND` first. Before 5.1 only the first element
+    /// of an array runs, so a hook added as a second one never did.
+    #[test]
+    fn nested_bash_hooks_the_prompt_of_every_version() {
+        for (version, startup, runs) in [
+            ("3 2", "PROMPT_COMMAND=(user_prompt)", "user prompt"),
+            ("3 2", "PROMPT_COMMAND='user_prompt;'", "user prompt"),
+            ("5 0", "export PROMPT_COMMAND=user_prompt", "user prompt"),
+            ("5 0", "unset PROMPT_COMMAND", "prompt"),
+            ("5 1", "PROMPT_COMMAND=(user_prompt)", "user prompt"),
+            ("5 3", "unset PROMPT_COMMAND", "prompt"),
+        ] {
+            // Which elements a prompt runs is the version's own rule, emulated
+            // here: the Bash on PATH is one version only.
+            let prompt = if matches!(version, "3 2" | "5 0") {
+                "eval \"$PROMPT_COMMAND\""
+            } else {
+                "for entry in \"${PROMPT_COMMAND[@]}\"; do eval \"$entry\"; done"
+            };
+            let integration = integration("bash")
+                .unwrap()
+                .replace("$- == *i* && ", "")
+                .replace("BASH_VERSINFO", "TEST_VERSINFO");
+            let script = format!(
+                r#"TEST_VERSINFO=({version})
+user_prompt() {{ printf 'user\n' >&2; }}
+callback() {{ [[ $2 == location ]] || printf '%s\n' "$2" >&2; }}
+APPLICATION_RESURRECTION_HOST=v1:test BMUX_SHELL_CALLBACK=callback
+{startup}
+{integration}
+trap - DEBUG
+{prompt}
+export -p | grep -q ' PROMPT_COMMAND=' && printf 'exported\n' >&2
+:
+"#
+            );
+            let output = std::process::Command::new("bash")
+                .args(["--noprofile", "--norc", "-c", &script])
+                .env_remove("PROMPT_COMMAND")
+                .output()
+                .unwrap();
+            let text = String::from_utf8(output.stderr).unwrap();
+            assert!(output.status.success(), "{version}, {startup}: {text}");
+            assert_eq!(
+                text.split_whitespace().collect::<Vec<_>>().join(" "),
+                runs,
+                "{version}, {startup}"
+            );
+        }
+    }
 }

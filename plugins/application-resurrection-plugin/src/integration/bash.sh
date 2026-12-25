@@ -29,6 +29,18 @@ if [[ $- == *i* && -n ${APPLICATION_RESURRECTION_HOST:-} && -n ${BMUX_SHELL_CALL
   }
   __bmux_nested_bp_preexec() { __BMUX_NESTED_READY=1; __bmux_nested_preexec "$1"; }
   preexec_functions+=(__bmux_nested_bp_preexec)
-  PROMPT_COMMAND+=(__bmux_nested_precmd)
+  if ((BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] >= 501)); then
+    PROMPT_COMMAND+=(__bmux_nested_precmd)
+  else
+    # Before 5.1 (macOS ships 3.2) Bash runs only the first element: join it,
+    # after what is there, so the hook is still the prompt's last work.
+    if [[ -n ${PROMPT_COMMAND:-} ]]; then
+      PROMPT_COMMAND+=$'\n__bmux_nested_precmd'
+    else
+      PROMPT_COMMAND=__bmux_nested_precmd
+    fi
+    # An exported value would name this shell's function in shells it starts.
+    export -n PROMPT_COMMAND
+  fi
   trap '__bmux_nested_preexec' DEBUG
 fi
