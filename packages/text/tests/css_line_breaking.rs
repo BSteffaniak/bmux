@@ -4,7 +4,7 @@ use bmux_text::bidi::{BidiParagraphs, Direction};
 use bmux_text::font::{FontId, FontList, FontStyle, MonospaceFont};
 use bmux_text::itemize::{StyleSpan, itemize};
 use bmux_text::linebreak::{
-    ComplexContext, Hyphens, LineBreakOptions, LineBreakStrictness, WordBreakMode, line_breaks,
+    Hyphens, LineBreakOptions, LineBreakStrictness, WordBreakMode, line_breaks,
 };
 use bmux_text::props::{
     BidiClass, EastAsianWidth, GeneralCategory, LineBreak, Script, VerticalOrientation, WordBreak,
@@ -80,13 +80,14 @@ fn hyphens_and_soft_hyphen() {
     assert!(breaks(text, none).is_empty());
 }
 
+#[cfg(feature = "dictionary-thai")]
 #[test]
 fn complex_context_scripts() {
     let thai = "ภาษาไทยง่าย";
     assert!(breaks(thai, LineBreakOptions::UAX14).is_empty());
     assert_eq!(breaks(thai, css()), [12, 21]);
     let plain = LineBreakOptions {
-        complex: ComplexContext::Uax14,
+        complex: bmux_text::linebreak::ComplexContext::Uax14,
         ..css()
     };
     assert!(breaks(thai, plain).is_empty());

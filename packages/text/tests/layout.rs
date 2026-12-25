@@ -510,6 +510,7 @@ fn font_fallback_and_kerning() {
     assert_eq!(shaped.clusters(request.text).len(), 3);
 }
 
+#[cfg(feature = "dictionary-thai")]
 #[test]
 fn thai_breaks_at_dictionary_words() {
     let (texts, _) = layout_one(
