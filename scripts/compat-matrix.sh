@@ -479,6 +479,26 @@ run_matrix_for_scenario() {
   run_case "$scenario" "$shell_bin" "conservative" "weird-term"
 }
 
+# The first server a new build starts hashes its executable and keeps a copy of it, which takes
+# longer than a case's deadline for a large debug build. Later servers reuse both, so one start
+# before the matrix leaves the deadlines to what the cases check.
+first_start() {
+  local wrapper="$WORK_DIR/first-start.sh"
+  local marker="$WORK_DIR/first-start.ok"
+  printf '#!/usr/bin/env bash\nprintf ok >"%s"\n' "$marker" >"$wrapper"
+  chmod +x "$wrapper"
+  write_config "xterm-256color" "$wrapper"
+  if ! python3 "$ROOT_DIR/scripts/compat-pty.py" \
+    --marker "$marker" --transcript "$WORK_DIR/first-start.log" --timeout 180 \
+    -- "$BMUX_BIN" --runtime default --target local --config "$CONFIG_FILE" \
+    >"$WORK_DIR/first-start.attach.log" 2>&1; then
+    echo "error: bmux did not start and run a pane's shell within 180 seconds" >&2
+    cat "$WORK_DIR/first-start.attach.log" >&2
+    exit 1
+  fi
+}
+first_start
+
 echo -e "scenario\tprofile\tstatus\tnotes" >"$RESULTS_FILE"
 
 if [[ "$SCENARIO_FILTER" == "all" || "$SCENARIO_FILTER" == "fish" ]]; then
