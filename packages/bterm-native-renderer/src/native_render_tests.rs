@@ -469,7 +469,7 @@ fn minified_pictures_are_filtered_through_their_mips() {
 /// A raster3d view drawn at the window's pixel density and staged as an image over its
 /// half-block cells (`FrameBuffer::image`, as the city racer does on pixel presenters) is
 /// drawn from a texture of its own at its own resolution: every frame pixel inside it lies
-/// within the texels around the point it samples (linear filtering), single cells show more
+/// within the texels around the points it samples (linear filtering), single cells show more
 /// than the two colours a half block can, and the next frame's view (another payload of the
 /// same size) rewrites the same texture, which is released once no frame has drawn it for a
 /// while.
@@ -590,12 +590,16 @@ fn large_images_show_a_view_at_pixel_resolution() {
                     let ty = (ty.max(0.0) as u16).min(size.height - 1);
                     pixels.pixel(tx, ty).unwrap()
                 };
-                let around = [
-                    texel(u.floor(), v.floor()),
-                    texel(u.ceil(), v.floor()),
-                    texel(u.floor(), v.ceil()),
-                    texel(u.ceil(), v.ceil()),
-                ];
+                // The filter is anisotropic: a driver may take two samples, a quarter of the
+                // pixel's size to each side.
+                let near = |at: f32, texels: f32| {
+                    let first = (at - texels / 4.0).floor() as i32;
+                    first..=(at + texels / 4.0).ceil() as i32
+                };
+                let around: Vec<Rgb> = near(v, sy)
+                    .flat_map(|ty| near(u, sx).map(move |tx| (tx, ty)))
+                    .map(|(tx, ty)| texel(tx as f32, ty as f32))
+                    .collect();
                 let [r, g, b, _] = pixel(&drawn, x, y);
                 for (value, channel) in [(r, 0), (g, 1), (b, 2)] {
                     let of = |color: Rgb| [color.r, color.g, color.b][channel];
