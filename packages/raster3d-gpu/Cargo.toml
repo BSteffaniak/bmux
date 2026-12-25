@@ -22,6 +22,7 @@ switchy_async       = { workspace = true, features = ["owned-driver"] }
 switchy_log         = { workspace = true }
 
 [dev-dependencies]
+bmux_bench    = { workspace = true }
 bytemuck      = { workspace = true, features = ["extern_crate_alloc"] }
 # The rest of the racer, for the `city_racer_gpu` example.
 bmux_image = { workspace = true, features = ["iterm2", "kitty", "sixel"] }
