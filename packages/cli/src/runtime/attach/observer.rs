@@ -302,10 +302,10 @@ impl AttachObserverPublisher {
         self.picture_capabilities_source = None;
     }
 
-    /// Declare the capabilities live: `source` is read before each frame (the union of what the
-    /// viewers of a browser feed declared, which changes as they come and go). A change makes
+    /// Declare the capabilities live: `source` is read before each frame (a native window's
+    /// renderer, which may be replaced; the union of what the viewers of a browser feed declared,
+    /// which changes as they come and go). A change makes
     /// the next frame full.
-    #[cfg(any(feature = "web", test))]
     pub fn set_picture_capabilities_source(
         &mut self,
         source: impl Fn() -> bmux_tui::native_picture::PictureCapabilities + Send + Sync + 'static,

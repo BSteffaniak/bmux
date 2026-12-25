@@ -912,6 +912,17 @@ impl NativeAttachHost {
         }
     }
 
+    /// Declare them live: `source` is read before each frame, for a presenter whose renderer
+    /// may be replaced by another (a lost GPU). Call before starting attach.
+    pub fn set_picture_capabilities_source(
+        &mut self,
+        source: impl Fn() -> bmux_tui::native_picture::PictureCapabilities + Send + Sync + 'static,
+    ) {
+        if let Some(observer) = &mut self.observer {
+            observer.set_picture_capabilities_source(source);
+        }
+    }
+
     /// One-shot notification after the server commits this native attachment.
     pub fn set_attach_committed(&mut self, callback: impl FnOnce() + Send + 'static) {
         self.attach_committed = Some(Box::new(callback));

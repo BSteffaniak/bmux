@@ -238,6 +238,13 @@ pub trait AttachWorker: 'static {
     fn hovering_link(&self, _viewport: PresentationViewport) -> bool {
         false
     }
+    /// What the window's renderer draws besides cells, told whenever there is a new renderer: the
+    /// GPU context it shares is its own.
+    fn set_picture_capabilities(
+        &mut self,
+        _capabilities: bmux_tui::native_picture::PictureCapabilities,
+    ) {
+    }
     fn start(&mut self, output: NativeOutput, viewport: PresentationViewport) -> Result<()>;
     /// What the window waits for until its first frame, to show meanwhile. A change wakes it.
     fn startup_phase(&self) -> Option<StartupPhase> {
@@ -654,6 +661,8 @@ impl<W: AttachWorker> Application<W> {
                 return Ok(());
             }
         };
+        self.worker
+            .set_picture_capabilities(renderer.picture_capabilities());
         self.renderer = Some(renderer);
         let metrics = context.metrics();
         self.resize(metrics)?;
@@ -926,10 +935,12 @@ impl<W: AttachWorker> Application<W> {
                 self.cadence.invalidate();
                 context.set_ime_enabled(true);
                 let metrics = context.metrics();
-                self.renderer = Some(
-                    self.create_renderer(context)
-                        .context("initialize native renderer")?,
-                );
+                let renderer = self
+                    .create_renderer(context)
+                    .context("initialize native renderer")?;
+                self.worker
+                    .set_picture_capabilities(renderer.picture_capabilities());
+                self.renderer = Some(renderer);
                 self.recovery_due.clear();
                 startup_timing::mark("renderer_ready");
                 self.resize(metrics)?;
@@ -1623,6 +1634,9 @@ fn start(
             backlog: InputBacklog::default(),
             alerts: crate::alerts::AlertInbox::default(),
             title: crate::window_title::TitleSlot::default(),
+            pictures: std::sync::Arc::new(std::sync::Mutex::new(
+                bterm_native_renderer::PICTURE_CAPABILITIES,
+            )),
         },
         options,
         native,
@@ -1811,6 +1825,8 @@ impl Arguments {
 }
 
 struct BmuxWorker {
+    /// What the window's renderer declared it draws besides cells, read before each frame.
+    pictures: std::sync::Arc<std::sync::Mutex<bmux_tui::native_picture::PictureCapabilities>>,
     view_binding: Option<String>,
     /// Connects from before the window opens, then runs the attachment.
     connecting: Option<AttachThread>,
@@ -1853,6 +1869,16 @@ struct BmuxWorker {
 }
 
 impl AttachWorker for BmuxWorker {
+    fn set_picture_capabilities(
+        &mut self,
+        capabilities: bmux_tui::native_picture::PictureCapabilities,
+    ) {
+        *self
+            .pictures
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = capabilities;
+    }
+
     fn pane_zoom_action(
         &mut self,
         action: crate::zoom::ZoomAction,
@@ -2110,9 +2136,14 @@ impl AttachWorker for BmuxWorker {
             move |prepared, receipt| delivery.present(prepared, receipt),
         )?;
         let clipboard = output.clone();
-        // The window's renderer draws projected pictures itself; the attachment prepares
-        // its frames for that declaration.
-        host.set_picture_capabilities(bterm_native_renderer::PICTURE_CAPABILITIES);
+        // The window's renderer draws projected pictures itself, and textures of its GPU
+        // context; the attachment prepares each frame for what the renderer now there declared.
+        let pictures = std::sync::Arc::clone(&self.pictures);
+        host.set_picture_capabilities_source(move || {
+            *pictures
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        });
         let configuration = self.configuration.clone();
         if let Some(configuration) = &configuration {
             let captured = configuration.clone();
@@ -2774,6 +2805,7 @@ mod tests {
             backlog: InputBacklog::default(),
             alerts: crate::alerts::AlertInbox::default(),
             title: crate::window_title::TitleSlot::default(),
+            pictures: Default::default(),
         }
     }
 
