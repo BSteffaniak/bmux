@@ -327,6 +327,9 @@ pub(crate) struct Gpu {
     /// Frames submitted for output, for tests.
     #[cfg(test)]
     pub(crate) presented: u64,
+    /// Times textures, buffers or bind groups were made for pictures and images, for tests.
+    #[cfg(test)]
+    pub(crate) picture_objects: u64,
     size: PhysicalSize,
     /// Told of each frame right before the surface is.
     before_present: Option<Box<dyn Fn() + Send + Sync>>,
@@ -348,7 +351,7 @@ pub(crate) struct Gpu {
 enum Target {
     /// Atlas quads into the retained composition.
     Scene,
-    /// A native picture quad into the retained composition, through the picture bind group
+    /// A native picture quad into the retained composition, through the picture draw
     /// at this index of the frame's draws.
     Picture(usize),
     /// Atlas quads into the picture texture with this identity, before the scene.
@@ -370,8 +373,10 @@ struct Offscreen {
 /// One picture texture: the picture's cells rendered at (a power of two times) the window's
 /// cell metrics, with its mip chain.
 struct PictureTexture {
-    /// Every mip level, sampled by the picture pipeline (a view holds its texture alive too).
-    view: wgpu::TextureView,
+    /// Samples every mip level (it holds the texture alive too).
+    bind: wgpu::BindGroup,
+    /// What each level but the first is filtered from.
+    mips: Vec<wgpu::BindGroup>,
     /// One view per mip level: level 0 is rendered into, each later level filtered from the
     /// one before.
     levels: Vec<wgpu::TextureView>,
@@ -384,17 +389,92 @@ struct PictureTexture {
 struct PictureResources {
     pipeline: Option<PicturePipeline>,
     textures: crate::native::TextureLru<PictureTexture>,
-    /// This frame's draw bind groups (texture, sampler, homography).
-    binds: Vec<wgpu::BindGroup>,
+    /// This frame's draws of pictures and images: what each samples.
+    draws: Vec<wgpu::BindGroup>,
+    /// Where each shows its texture.
+    maps: PictureMaps,
 }
 
-/// The texture of an image's own (see [`Gpu::image_bind`]): the payload it holds, kept to
+/// How each of a frame's draws maps frame pixels into its texture, in one uniform buffer that
+/// every frame uses again (what a frame writes arrives after the work of those before it).
+#[derive(Default)]
+struct PictureMaps {
+    maps: Vec<[[f32; 4]; 3]>,
+    /// Maps lie this far apart.
+    stride: usize,
+    bytes: Vec<u8>,
+    buffer: Option<(wgpu::Buffer, wgpu::BindGroup)>,
+}
+
+impl PictureMaps {
+    const SIZE: usize = std::mem::size_of::<[[f32; 4]; 3]>();
+
+    /// Bring this frame's maps to the GPU. Returns whether that took a new buffer.
+    fn upload(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        layout: &wgpu::BindGroupLayout,
+    ) -> bool {
+        if self.maps.is_empty() {
+            return false;
+        }
+        let align = device.limits().min_uniform_buffer_offset_alignment as usize;
+        self.stride = Self::SIZE.next_multiple_of(align);
+        self.bytes.clear();
+        for map in &self.maps {
+            self.bytes.extend_from_slice(bytemuck::cast_slice(map));
+            self.bytes
+                .resize(self.bytes.len().next_multiple_of(self.stride), 0);
+        }
+        let needed = self.bytes.len() as u64;
+        let grow = self
+            .buffer
+            .as_ref()
+            .is_none_or(|(buffer, _)| buffer.size() < needed);
+        if grow {
+            let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("picture maps"),
+                size: needed.next_power_of_two(),
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            let bind = picture_map_bind(device, layout, &buffer);
+            self.buffer = Some((buffer, bind));
+        }
+        if let Some((buffer, _)) = &self.buffer {
+            queue.write_buffer(buffer, 0, &self.bytes);
+        }
+        grow
+    }
+}
+
+fn picture_map_bind(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    buffer: &wgpu::Buffer,
+) -> wgpu::BindGroup {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("picture maps"),
+        layout,
+        entries: &[wgpu::BindGroupEntry {
+            binding: 0,
+            resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                buffer,
+                offset: 0,
+                size: std::num::NonZeroU64::new(PictureMaps::SIZE as u64),
+            }),
+        }],
+    })
+}
+
+/// The texture of an image's own (see [`Gpu::image_draw`]): the payload it holds, kept to
 /// compare with the next frame's.
 struct ImageTexture {
     payload: ImagePayload,
     size: [u32; 2],
     texture: wgpu::Texture,
-    view: wgpu::TextureView,
+    bind: wgpu::BindGroup,
     /// The frame that last drew it.
     used: u64,
     /// Whether the current frame shows it, drawn again or not.
@@ -489,11 +569,56 @@ impl ImageTextures {
 
 struct PicturePipeline {
     layout: wgpu::BindGroupLayout,
+    map_layout: wgpu::BindGroupLayout,
     pipeline: wgpu::RenderPipeline,
     sampler: wgpu::Sampler,
     /// Filters one mip level of a picture texture into the next (a 2x2 box).
     mip_layout: wgpu::BindGroupLayout,
     mip_pipeline: wgpu::RenderPipeline,
+}
+
+impl PicturePipeline {
+    /// What samples `texture`.
+    fn bind(&self, device: &wgpu::Device, texture: &wgpu::Texture) -> wgpu::BindGroup {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("picture"),
+            layout: &self.layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(
+                        &texture.create_view(&Default::default()),
+                    ),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                },
+            ],
+        })
+    }
+
+    /// What every level but the first of `levels` is filtered from.
+    fn mip_binds(
+        &self,
+        device: &wgpu::Device,
+        levels: &[wgpu::TextureView],
+    ) -> Vec<wgpu::BindGroup> {
+        let sources = levels.len().saturating_sub(1);
+        levels[..sources]
+            .iter()
+            .map(|level| {
+                device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("picture mip"),
+                    layout: &self.mip_layout,
+                    entries: &[wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(level),
+                    }],
+                })
+            })
+            .collect()
+    }
 }
 
 fn retained_target(device: &wgpu::Device, config: &wgpu::SurfaceConfiguration) -> wgpu::Texture {
@@ -919,6 +1044,8 @@ impl Gpu {
             completion_failure: None,
             #[cfg(test)]
             presented: 0,
+            #[cfg(test)]
+            picture_objects: 0,
             size,
             before_present: None,
             telemetry: None,
@@ -1108,7 +1235,8 @@ impl Gpu {
         self.shifts.clear();
         self.segments.clear();
         self.offscreen = None;
-        self.pictures.binds.clear();
+        self.pictures.draws.clear();
+        self.pictures.maps.maps.clear();
         self.pictures.textures.begin_frame();
         self.images.frame += 1;
         if let Some(timing) = &mut self.timing {
@@ -1450,8 +1578,10 @@ impl Gpu {
         {
             return None;
         }
+        self.ensure_picture_pipeline();
         let device = &self.device;
         let format = self.config.format;
+        let pipeline = self.pictures.pipeline.as_ref()?;
         let used = self.pictures.textures.texture(draw, cell, size, || {
             let mip_level_count = crate::native::mip_levels(size);
             let texture = device.create_texture(&wgpu::TextureDescriptor {
@@ -1469,21 +1599,18 @@ impl Gpu {
                     | wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
             });
+            let levels = level_views(&texture);
             PictureTexture {
-                view: texture.create_view(&Default::default()),
-                levels: (0..mip_level_count)
-                    .map(|level| {
-                        texture.create_view(&wgpu::TextureViewDescriptor {
-                            label: Some("native picture mip level"),
-                            base_mip_level: level,
-                            mip_level_count: Some(1),
-                            ..Default::default()
-                        })
-                    })
-                    .collect(),
+                bind: pipeline.bind(device, &texture),
+                mips: pipeline.mip_binds(device, &levels),
+                levels,
                 size,
             }
         })?;
+        #[cfg(test)]
+        {
+            self.picture_objects += u64::from(used.fresh);
+        }
         if let Some(telemetry) = &mut self.telemetry {
             if used.fresh {
                 telemetry.native_texture_renders += 1;
@@ -1519,53 +1646,29 @@ impl Gpu {
         self.switch_target(Target::Scene)
     }
 
-    /// A bind group drawing picture texture `id` through `uv_map` (frame pixel to texture
-    /// coordinate, see `native::uv_map`); quads drawn after [`Self::use_picture`] with it
-    /// sample the picture there.
-    pub(crate) fn picture_bind(
+    /// A draw of picture texture `id` through `uv_map` (frame pixel to texture coordinate, see
+    /// `native::uv_map`); quads drawn after [`Self::use_picture`] with it sample the picture
+    /// there.
+    pub(crate) fn picture_draw(
         &mut self,
         id: u64,
         uv_map: [[f32; 4]; 3],
     ) -> Result<usize, RenderError> {
         self.check_failure()?;
-        self.ensure_picture_pipeline();
-        let uniform = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("native picture homography"),
-            size: std::mem::size_of::<[[f32; 4]; 3]>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        self.queue
-            .write_buffer(&uniform, 0, bytemuck::cast_slice(&uv_map));
-        let pictures = &self.pictures;
-        let (Some(pipeline), Some(texture)) =
-            (pictures.pipeline.as_ref(), pictures.textures.get(id))
-        else {
-            return Err(RenderError::Device("native picture texture missing".into()));
-        };
-        let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("native picture draw"),
-            layout: &pipeline.layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&texture.view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&pipeline.sampler),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: uniform.as_entire_binding(),
-                },
-            ],
-        });
-        self.pictures.binds.push(bind);
+        let texture = self.pictures.textures.get(id);
+        let bind = texture
+            .map(|texture| texture.bind.clone())
+            .ok_or_else(|| RenderError::Device("native picture texture missing".into()))?;
         if let Some(telemetry) = &mut self.telemetry {
             telemetry.native_picture_draws += 1;
         }
-        Ok(self.pictures.binds.len() - 1)
+        Ok(self.push_draw(bind, uv_map))
+    }
+
+    fn push_draw(&mut self, bind: wgpu::BindGroup, uv_map: [[f32; 4]; 3]) -> usize {
+        self.pictures.draws.push(bind);
+        self.pictures.maps.maps.push(uv_map);
+        self.pictures.draws.len() - 1
     }
 
     /// Which image textures the frame about to be drawn shows, by the payload they hold.
@@ -1580,11 +1683,11 @@ impl Gpu {
         }
     }
 
-    /// A bind group drawing the image `payload` over `rect` (frame pixels) through the picture
+    /// A draw of the image `payload` over `rect` (frame pixels) through the picture
     /// pipeline: sampled per pixel with linear filtering from a texture of its own, at the
     /// image's own resolution. `pixels` gives its texels when no texture holds them. `None` when
     /// the images on screen leave no room for it (the caller draws it through the atlas).
-    pub(crate) fn image_bind<'a>(
+    pub(crate) fn image_draw<'a>(
         &mut self,
         payload: &ImagePayload,
         size: [u32; 2],
@@ -1620,7 +1723,14 @@ impl Gpu {
                     for index in removed.into_iter().rev() {
                         self.images.entries.swap_remove(index);
                     }
-                    let entry = image_texture(&self.device, payload, size, frame);
+                    let Some(pipeline) = &self.pictures.pipeline else {
+                        return Err(RenderError::Device("picture pipeline missing".into()));
+                    };
+                    let entry = image_texture(&self.device, pipeline, payload, size, frame);
+                    #[cfg(test)]
+                    {
+                        self.picture_objects += 1;
+                    }
                     self.images.entries.push(entry);
                     self.images.entries.len() - 1
                 }
@@ -1643,37 +1753,8 @@ impl Gpu {
             [0.0, 1.0 / height, 0.0, 1.0],
             [-x / width, -y / height, 1.0, 0.0],
         ];
-        let uniform = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("image placement"),
-            size: std::mem::size_of::<[[f32; 4]; 3]>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        self.queue
-            .write_buffer(&uniform, 0, bytemuck::cast_slice(&uv_map));
-        let Some(pipeline) = self.pictures.pipeline.as_ref() else {
-            return Err(RenderError::Device("picture pipeline missing".into()));
-        };
-        let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("image draw"),
-            layout: &pipeline.layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&entry.view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&pipeline.sampler),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: uniform.as_entire_binding(),
-                },
-            ],
-        });
-        self.pictures.binds.push(bind);
-        Ok(Some(self.pictures.binds.len() - 1))
+        let bind = entry.bind.clone();
+        Ok(Some(self.push_draw(bind, uv_map)))
     }
 
     /// Fill image texture `index`. The pixels are read once, straight from where they are.
@@ -1771,9 +1852,9 @@ impl Gpu {
         self.images.entries.len()
     }
 
-    /// Draw the following quads as the picture of bind group `bind`.
-    pub(crate) fn use_picture(&mut self, bind: usize) -> Result<(), RenderError> {
-        self.switch_target(Target::Picture(bind))
+    /// Draw the following quads as the picture or image of `draw`.
+    pub(crate) fn use_picture(&mut self, draw: usize) -> Result<(), RenderError> {
+        self.switch_target(Target::Picture(draw))
     }
 
     /// Draw the following quads from the atlas again.
@@ -1991,6 +2072,16 @@ impl Gpu {
         if keep < self.instances.capacity() {
             self.instances.shrink_to(keep);
         }
+        if let Some(pipeline) = &self.pictures.pipeline {
+            let _made = self
+                .pictures
+                .maps
+                .upload(&self.device, &self.queue, &pipeline.map_layout);
+            #[cfg(test)]
+            {
+                self.picture_objects += u64::from(_made);
+            }
+        }
         let view = self.retained.create_view(&Default::default());
         for (range, target) in segment_ranges(&self.segments, scene) {
             let Target::Offscreen(id) = target else {
@@ -2026,10 +2117,9 @@ impl Gpu {
             drop(pass);
             if let Some(pipeline) = self.pictures.pipeline.as_ref() {
                 generate_mips(
-                    &self.device,
                     &mut encoder,
                     pipeline,
-                    &texture.levels,
+                    (&texture.levels, &texture.mips),
                     self.timing.as_mut(),
                 );
             }
@@ -2073,15 +2163,18 @@ impl Gpu {
                             pass.set_pipeline(&self.pipeline);
                             pass.set_bind_group(0, &self.bind, &[]);
                         }
-                        Target::Picture(bind) => {
-                            let (Some(pipeline), Some(bind)) = (
+                        Target::Picture(draw) => {
+                            let maps = &self.pictures.maps;
+                            let (Some(pipeline), Some(bind), Some((_, map))) = (
                                 self.pictures.pipeline.as_ref(),
-                                self.pictures.binds.get(bind),
+                                self.pictures.draws.get(draw),
+                                maps.buffer.as_ref(),
                             ) else {
                                 continue;
                             };
                             pass.set_pipeline(&pipeline.pipeline);
                             pass.set_bind_group(0, bind, &[]);
+                            pass.set_bind_group(1, map, &[(draw * maps.stride) as u32]);
                         }
                         Target::Scene => {}
                     }
@@ -2187,17 +2280,20 @@ fn picture_pipeline(device: &wgpu::Device, format: wgpu::TextureFormat) -> Pictu
                 ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                 count: None,
             },
-            wgpu::BindGroupLayoutEntry {
-                binding: 2,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
-                },
-                count: None,
-            },
         ],
+    });
+    let map_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("picture maps"),
+        entries: &[wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: true,
+                min_binding_size: std::num::NonZeroU64::new(PictureMaps::SIZE as u64),
+            },
+            count: None,
+        }],
     });
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("native pictures"),
@@ -2205,7 +2301,7 @@ fn picture_pipeline(device: &wgpu::Device, format: wgpu::TextureFormat) -> Pictu
     });
     let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: None,
-        bind_group_layouts: &[Some(&layout)],
+        bind_group_layouts: &[Some(&layout), Some(&map_layout)],
         immediate_size: 0,
     });
     let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -2294,6 +2390,7 @@ fn picture_pipeline(device: &wgpu::Device, format: wgpu::TextureFormat) -> Pictu
     });
     PicturePipeline {
         layout,
+        map_layout,
         pipeline,
         sampler,
         mip_layout,
@@ -2303,26 +2400,17 @@ fn picture_pipeline(device: &wgpu::Device, format: wgpu::TextureFormat) -> Pictu
 
 /// Fill mip levels `1..` of a picture texture, each from the level before it.
 fn generate_mips(
-    device: &wgpu::Device,
     encoder: &mut wgpu::CommandEncoder,
     pipeline: &PicturePipeline,
-    levels: &[wgpu::TextureView],
+    (levels, binds): (&[wgpu::TextureView], &[wgpu::BindGroup]),
     timing: Option<&mut GpuTiming>,
 ) {
-    let writes = timing.map(|timing| timing.passes(Pass::Mips, levels.len().saturating_sub(1)));
-    for (position, pair) in levels.windows(2).enumerate() {
-        let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("native picture mip"),
-            layout: &pipeline.mip_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: wgpu::BindingResource::TextureView(&pair[0]),
-            }],
-        });
+    let writes = timing.map(|timing| timing.passes(Pass::Mips, binds.len()));
+    for (position, (bind, level)) in binds.iter().zip(levels.iter().skip(1)).enumerate() {
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("native picture mip"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &pair[1],
+                view: level,
                 depth_slice: None,
                 resolve_target: None,
                 ops: wgpu::Operations {
@@ -2334,9 +2422,23 @@ fn generate_mips(
             ..Default::default()
         });
         pass.set_pipeline(&pipeline.mip_pipeline);
-        pass.set_bind_group(0, &bind, &[]);
+        pass.set_bind_group(0, bind, &[]);
         pass.draw(0..3, 0..1);
     }
+}
+
+/// A view of each mip level of `texture`.
+fn level_views(texture: &wgpu::Texture) -> Vec<wgpu::TextureView> {
+    (0..texture.mip_level_count())
+        .map(|level| {
+            texture.create_view(&wgpu::TextureViewDescriptor {
+                label: Some("mip level"),
+                base_mip_level: level,
+                mip_level_count: Some(1),
+                ..Default::default()
+            })
+        })
+        .collect()
 }
 
 /// One mip level from the level above: a triangle covering the target, each pixel the mean
@@ -2379,7 +2481,7 @@ struct Out { @builtin(position) position: vec4<f32>, @location(0) @interpolate(f
 struct PictureMap { c0: vec4<f32>, c1: vec4<f32>, c2: vec4<f32> };
 @group(0) @binding(0) var picture: texture_2d<f32>;
 @group(0) @binding(1) var picture_sampler: sampler;
-@group(0) @binding(2) var<uniform> map: PictureMap;
+@group(1) @binding(0) var<uniform> map: PictureMap;
 @fragment fn fs(i: Out) -> @location(0) vec4<f32> {
     let q = map.c0.xyz * i.position.x + map.c1.xyz * i.position.y + map.c2.xyz;
     let w = max(q.z, 1e-20);
@@ -2398,6 +2500,7 @@ struct PictureMap { c0: vec4<f32>, c1: vec4<f32>, c2: vec4<f32> };
 
 fn image_texture(
     device: &wgpu::Device,
+    pipeline: &PicturePipeline,
     payload: &ImagePayload,
     size: [u32; 2],
     frame: u64,
@@ -2419,7 +2522,7 @@ fn image_texture(
     ImageTexture {
         payload: payload.clone(),
         size,
-        view: texture.create_view(&Default::default()),
+        bind: pipeline.bind(device, &texture),
         texture,
         used: frame,
         on_screen: true,
@@ -2708,33 +2811,15 @@ mod tests {
         ];
         let map = uv_map(perspective, bounds, cell, [tw, th]).unwrap();
         let pipeline = picture_pipeline(device, format);
-        let uniform = device.create_buffer(&wgpu::BufferDescriptor {
-            label: None,
-            size: std::mem::size_of::<[[f32; 4]; 3]>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        queue.write_buffer(&uniform, 0, bytemuck::cast_slice(&map));
-        let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: None,
-            layout: &pipeline.layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(
-                        &picture.create_view(&Default::default()),
-                    ),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&pipeline.sampler),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: uniform.as_entire_binding(),
-                },
-            ],
-        });
+        // The second map of two, so that its offset counts.
+        let mut maps = PictureMaps {
+            maps: vec![[[0.0; 4]; 3], map],
+            ..PictureMaps::default()
+        };
+        assert!(maps.upload(device, queue, &pipeline.map_layout));
+        assert!(!maps.upload(device, queue, &pipeline.map_layout));
+        let bind = pipeline.bind(device, &picture);
+        let (_, map_bind) = maps.buffer.as_ref().unwrap();
         // One quad over the whole frame: the shader decides where the picture shows.
         let quad = Instance {
             rect: [-1.0, 1.0, 1.0, -1.0],
@@ -2774,6 +2859,7 @@ mod tests {
             });
             pass.set_pipeline(&pipeline.pipeline);
             pass.set_bind_group(0, &bind, &[]);
+            pass.set_bind_group(1, map_bind, &[maps.stride as u32]);
             pass.set_vertex_buffer(0, buffer.slice(..));
             pass.draw(0..6, 0..1);
         }

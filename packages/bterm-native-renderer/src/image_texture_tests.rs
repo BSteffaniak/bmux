@@ -221,6 +221,45 @@ fn the_limit_frees_what_was_drawn_longest_ago_but_nothing_on_screen() {
     assert_eq!(holds(&renderer), [true, false, true, true, false]);
 }
 
+/// Images that only move, pictures that only move and an animation make nothing on the GPU.
+#[test]
+fn moving_images_and_pictures_makes_no_gpu_objects() {
+    let Some(mut renderer) = renderer() else {
+        return;
+    };
+    let area = area(&renderer);
+    let bounds = Rect::new(0, 0, 12, 5);
+    let picture = bmux_tui::picture::PictureRecording::new(bounds)
+        .record(|cx| {
+            cx.fill(
+                LocalRect::new(0, 0, 12, 5),
+                " ",
+                Style::new().bg(Color::Blue),
+            );
+        })
+        .unwrap();
+    let still = solid([255, 0, 0, 255], 64, 64);
+    let frame = |renderer: &mut NativeRenderer, step: u16| {
+        let changing = solid([0, step as u8, 255, 255], 32, 32);
+        let frame = prepare(area, crate::PICTURE_CAPABILITIES, |cx| {
+            show(cx, "still", &still, Rect::new(step, 0, 8, 4));
+            show(cx, "changing", &changing, Rect::new(20, step, 8, 4));
+            let shifted = bmux_tui::projection::Projection::scale(1.5)
+                .unwrap()
+                .offset_by(i64::from(step), 10);
+            cx.draw_picture_projected(&picture, &shifted).unwrap();
+        });
+        assert_eq!(frame.native_pictures().len(), 1);
+        draw(renderer, &frame);
+        renderer.gpu.picture_objects
+    };
+    let made = frame(&mut renderer, 0);
+    assert!(made > 0);
+    for step in 1..6 {
+        assert_eq!(frame(&mut renderer, step), made, "{step}");
+    }
+}
+
 /// One key may stand for two contents in a frame: in the window, and in a zoomed pane.
 #[test]
 fn one_key_shows_two_contents() {

@@ -993,7 +993,7 @@ impl NativeRenderer {
             draws.push(NativeDraw {
                 index,
                 image_boundary: draw.image_boundary(),
-                bind: self.gpu.picture_bind(texture.id, quad.uv_map)?,
+                bind: self.gpu.picture_draw(texture.id, quad.uv_map)?,
                 runs: quad.runs,
             });
         }
@@ -1310,7 +1310,7 @@ impl NativeRenderer {
         // What became of the pixels, if no texture held them.
         let mut decoded = None;
         let images = &mut self.images;
-        let bind = self.gpu.image_bind(payload, size, rect, || {
+        let bind = self.gpu.image_draw(payload, size, rect, || {
             if let Some(texels) = images::raw_texels(payload) {
                 decoded = Some(if texels.is_ok() {
                     Pixels::Ready(())
