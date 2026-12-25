@@ -1431,6 +1431,7 @@ impl Parser<'_> {
             accepts_repeat: false,
             forward_help: false,
             host_instance: false,
+            owns_terminal: false,
             hidden: false,
             internal: false,
             arguments: Vec::new(),
@@ -1489,6 +1490,7 @@ impl Parser<'_> {
             "accepts-repeat" if !command.accepts_repeat => command.accepts_repeat = true,
             "forward-help" if !command.forward_help => command.forward_help = true,
             "host-instance" if !command.host_instance => command.host_instance = true,
+            "owns-terminal" if !command.owns_terminal => command.owns_terminal = true,
             "hidden" if !command.hidden => command.hidden = true,
             "internal" if !command.internal => command.internal = true,
             other => {

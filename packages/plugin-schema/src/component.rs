@@ -168,6 +168,8 @@ pub struct CliCommand {
     pub forward_help: bool,
     /// `host-instance;` — run on the invoking host's kept instance.
     pub host_instance: bool,
+    /// `owns-terminal;` — reads and draws on the terminal itself.
+    pub owns_terminal: bool,
     /// `hidden;` — reachable through `bmux plugin run` only.
     pub hidden: bool,
     /// `internal;` — plumbing the plugin dispatches to itself, not a command

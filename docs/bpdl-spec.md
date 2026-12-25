@@ -105,7 +105,7 @@ cli_item   := ( "path" word+ | "alias" word+ | "description" string
               | "execution" ( "provider-exec" | "background-task"
                             | "caller-process" | "runtime-hook" )
               | "accepts-repeat" | "forward-help" | "host-instance"
-              | "hidden" | "internal" ) ";"
+              | "owns-terminal" | "hidden" | "internal" ) ";"
             | ( "option" | "positional" integer | "arg" ) word ":" arg_kind
                   arg_modifier* ";"
 arg_kind   := "string" | "integer" | "boolean" | "path" | "choice"
@@ -900,7 +900,9 @@ auto-repeat and `forward-help` passes `--help` to the command.
 plugin (an attachment keeps one activation for its lifetime) instead of a
 fresh instance retired when the command returns, so work the command leaves
 running, such as an open picker, outlives it; a one-shot CLI still runs it on
-a fresh instance. `@access(...)`
+a fresh instance. `owns-terminal` says the command reads and draws on the
+terminal itself, or that its output is a program's own: the CLI process running
+it logs to its file only and prints nothing around it. `@access(...)`
 before it is the class a remote caller needs. Arguments are `option NAME:
 KIND` (a `--NAME` flag; `long "x"` renames it), `positional N NAME: KIND`
 or `arg NAME: KIND`, followed by modifiers:

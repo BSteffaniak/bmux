@@ -60,6 +60,11 @@ pub struct PluginCommand {
     /// one-shot CLI process) runs the command on a fresh instance.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub host_instance: bool,
+    /// Whether the command reads and draws on the terminal it was started
+    /// from, or its output is a program's own: the CLI process running it
+    /// then logs to its file only and prints nothing around it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub owns_terminal: bool,
     /// What a remote (admitted) caller needs to run this command on the
     /// host through the CLI bridge (`run_plugin`). A command without a class
     /// is never run for a remote caller; local callers are not checked.
@@ -136,6 +141,7 @@ impl PluginCommand {
             accepts_repeat: false,
             forward_help: false,
             host_instance: false,
+            owns_terminal: false,
             access: None,
         }
     }
@@ -198,6 +204,12 @@ impl PluginCommand {
     #[must_use]
     pub const fn host_instance(mut self, host_instance: bool) -> Self {
         self.host_instance = host_instance;
+        self
+    }
+
+    #[must_use]
+    pub const fn owns_terminal(mut self, owns_terminal: bool) -> Self {
+        self.owns_terminal = owns_terminal;
         self
     }
 

@@ -389,6 +389,7 @@ mod tests {
                     accepts_repeat: false,
                     forward_help: false,
                     host_instance: false,
+                    owns_terminal: false,
                     access: None,
                 },
                 PluginCommand {
@@ -404,6 +405,7 @@ mod tests {
                     accepts_repeat: false,
                     forward_help: false,
                     host_instance: false,
+                    owns_terminal: false,
                     access: None,
                 },
             ],
@@ -455,6 +457,7 @@ mod tests {
                 accepts_repeat: false,
                 forward_help: false,
                 host_instance: false,
+                owns_terminal: false,
                 access: None,
             }],
             event_subscriptions: Vec::new(),

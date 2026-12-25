@@ -55,6 +55,14 @@ pub struct RuntimeCommandState {
 }
 
 impl RuntimeCommandState {
+    /// Whether the plugin declares that `command` owns the terminal.
+    pub(super) fn command_owns_terminal(&self, plugin_id: &str, command: &str) -> bool {
+        self.registry.get(plugin_id).is_some_and(|plugin| {
+            let mut commands = plugin.declaration.commands.iter();
+            commands.any(|declared| declared.name == command && declared.owns_terminal)
+        })
+    }
+
     /// The explicit CLI target of this standalone command, if any.
     pub(super) fn connection_target(&self) -> Option<&str> {
         self.connection_target.as_deref()

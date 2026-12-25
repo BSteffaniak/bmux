@@ -233,6 +233,7 @@ const fn logging_scope_for_command(command: Option<&bmux_cli_schema::Command>) -
 /// How a plugin-owned command runs in this process. These commands were built
 /// in before their owners took them over: interactive sessions draw a terminal
 /// UI, so they log to file only and attach as clients, as they always did.
+/// Other commands declare `owns-terminal` to log to file only.
 fn plugin_command_profile(plugin_id: &str, command_name: &str) -> (bool, LogProcessScope) {
     match (plugin_id, command_name) {
         ("bmux.sessions", "session-attach") | ("bmux.connections", "connect" | "join" | "host") => {
@@ -350,8 +351,11 @@ pub async fn run(runtime_owner: Option<crate::runtime_owner::RuntimeOwner>) -> R
             let _config_override_guard = push_process_config_overrides(config_overrides);
             let (enters_raw_mode, logging_scope) =
                 plugin_command_profile(&plugin_id, &command_name);
-            let _logging_guard =
-                init_logging(false, Some(log_level), enters_raw_mode, logging_scope);
+            let file_only = enters_raw_mode
+                || command_state
+                    .as_ref()
+                    .is_some_and(|state| state.command_owns_terminal(&plugin_id, &command_name));
+            let _logging_guard = init_logging(false, Some(log_level), file_only, logging_scope);
             switchy_log::info!(plugin_id, command_name, "runtime.cli.plugin_start");
             maybe_print_slot_startup_banner(enters_raw_mode);
             plugin_runtime::run_plugin_command_with_target(

@@ -502,6 +502,7 @@ fn cli_command(command: &CliCommand) -> bmux_toml::Value {
     flag(&mut entry, "accepts_repeat", command.accepts_repeat);
     flag(&mut entry, "forward_help", command.forward_help);
     flag(&mut entry, "host_instance", command.host_instance);
+    flag(&mut entry, "owns_terminal", command.owns_terminal);
     put(
         &mut entry,
         "access",
@@ -1333,6 +1334,7 @@ mod tests {
             path server files;
             execution caller-process;
             host-instance;
+            owns-terminal;
             hidden;
         }
         cli-command server-plumbing \"Plumbing\" {
@@ -1398,6 +1400,8 @@ mod tests {
         assert_eq!(commands[0]["expose_in_cli"].as_bool(), Some(true));
         assert!(commands[0].get("host_instance").is_none());
         assert_eq!(commands[1]["host_instance"].as_bool(), Some(true));
+        assert!(commands[0].get("owns_terminal").is_none());
+        assert_eq!(commands[1]["owns_terminal"].as_bool(), Some(true));
         let arguments = commands[0]["arguments"].as_array().unwrap();
         assert_eq!(arguments[0]["long"].as_str(), Some("mode"));
         assert_eq!(arguments[0]["short"].as_str(), Some("m"));
