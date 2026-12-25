@@ -413,9 +413,11 @@ impl Client {
             private_dir(dir);
         }
         private_dir(&base.join("home").join(".config"));
-        // As on the host: a request's deadline is the hang guard.
+        // As on the host: a request's deadline is the hang guard, and no shell integration. With
+        // it, a server's first start copies this bmux into its folder before it answers: with
+        // debug info, about 2 GB, which a slow disk writes for longer than a command may take.
         let config = format!(
-            "[general]\nserver_timeout = {}\n\n{}",
+            "[general]\nserver_timeout = {}\n[behavior]\npane_shell_integration = false\n\n{}",
             crate::support::REQUEST_DEADLINE.as_millis(),
             settings.toml()
         );
