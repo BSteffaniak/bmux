@@ -550,7 +550,10 @@ const PLACES: [&str; 14] = [
 fn siblings_are_not_counted_by_every_one_of_them() {
     const CHILDREN: usize = 300;
     let one_type = "b.x ".repeat(CHILDREN);
-    let every_type: String = (0..CHILDREN).map(|n| format!("t{n}.x ")).collect();
+    let every_type = (0..CHILDREN)
+        .map(|n| format!("t{n}.x "))
+        .collect::<Vec<_>>()
+        .concat();
     for children in [one_type, every_type] {
         let tree = Tree::parse(&format!("html {{ {children} }}"));
         for text in PLACES {
