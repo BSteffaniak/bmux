@@ -97,14 +97,17 @@ impl ProducerBarrierSync {
         self.read.running()
     }
 
-    /// When the next read starts, `None` when none is due (one in flight, or nothing to read
-    /// until the server announces a change).
-    pub(super) fn next_read(&self, fenced: bool) -> Option<Instant> {
+    /// When the next read starts, as seen at `now`: `now` itself for one to start at once, `None`
+    /// when none is due (one in flight, or nothing to read until the server announces a change).
+    ///
+    /// It never reads the clock: a later reading than the caller's would put a read to start at
+    /// once in the caller's future, so it would never start and its timer would fire for ever.
+    pub(super) fn next_read(&self, now: Instant, fenced: bool) -> Option<Instant> {
         if self.read.running() {
             return None;
         }
         if self.wanted {
-            return Some(self.not_before.unwrap_or_else(Instant::now));
+            return Some(self.not_before.unwrap_or(now));
         }
         let interval = if !self.announced {
             UNANNOUNCED_READ_INTERVAL
@@ -117,7 +120,7 @@ impl ProducerBarrierSync {
         Some(match (after, self.not_before) {
             (Some(after), Some(not_before)) => after.max(not_before),
             (Some(at), None) | (None, Some(at)) => at,
-            (None, None) => Instant::now(),
+            (None, None) => now,
         })
     }
 
@@ -131,7 +134,7 @@ impl ProducerBarrierSync {
         let Some(services) = services else {
             return;
         };
-        if self.next_read(fenced).is_none_or(|at| at > now) {
+        if self.next_read(now, fenced).is_none_or(|at| at > now) {
             return;
         }
         self.read.start(services, |mut services| async move {
@@ -364,36 +367,78 @@ mod tests {
     fn reads_follow_announcements_changes_and_fences() {
         let now = Instant::now();
         let mut sync = ProducerBarrierSync::new();
-        assert!(sync.next_read(false).is_some_and(|at| at <= Instant::now()));
+        assert_eq!(sync.next_read(now, false), Some(now));
         let sender = started(&mut sync, now);
         assert!(sync.reading());
-        assert_eq!(sync.next_read(false), None, "one read at a time");
+        assert_eq!(sync.next_read(now, false), None, "one read at a time");
         sender.send(BarrierRead::Barriers(Vec::new())).unwrap();
         let read = switchy_async::future::FutureExt::now_or_never(sync.read_finished())
             .expect("read came back");
         assert!(sync.finish(read, now).is_some());
         assert!(!sync.reading());
-        assert_eq!(sync.next_read(false), Some(now + UNANNOUNCED_READ_INTERVAL));
+        assert_eq!(
+            sync.next_read(now, false),
+            Some(now + UNANNOUNCED_READ_INTERVAL)
+        );
 
         sync.announce();
-        assert_eq!(sync.next_read(false), None, "idle and announced: no reads");
         assert_eq!(
-            sync.next_read(true),
+            sync.next_read(now, false),
+            None,
+            "idle and announced: no reads"
+        );
+        assert_eq!(
+            sync.next_read(now, true),
             Some(now + FENCED_SAFETY_READ_INTERVAL),
             "fenced: a slow safety read"
         );
         sync.changed();
-        assert!(sync.next_read(false).is_some_and(|at| at <= Instant::now()));
+        assert_eq!(sync.next_read(now, false), Some(now));
 
         // A change while a read is in flight reads again after it.
         let sender = started(&mut sync, now);
         sync.changed();
-        assert_eq!(sync.next_read(false), None);
+        assert_eq!(sync.next_read(now, false), None);
         sender.send(BarrierRead::Unanswered).unwrap();
         let read = switchy_async::future::FutureExt::now_or_never(sync.read_finished())
             .expect("read came back");
         assert!(sync.finish(read, now).is_none());
-        assert!(sync.next_read(false).is_some());
+        assert!(sync.next_read(now, false).is_some());
+    }
+
+    /// A read wanted at once starts in the pass that wants it, on a clock that moves forward with
+    /// every reading, and leaves no timer that wakes an idle loop again at once.
+    #[switchy_async::test]
+    async fn a_wanted_read_starts_at_once_and_an_idle_loop_sleeps() {
+        let (sender, mut requests) = switchy_async::sync::mpsc::channel(16);
+        let services =
+            bmux_plugin::AsyncServiceClient::bind(bmux_plugin::ASYNC_SERVICE_ROUTE_V1, sender)
+                .unwrap();
+        // Behind the real clock, so a reading of that one is always later than the loop's.
+        let mut clock = Instant::now()
+            .checked_sub(Duration::from_secs(1))
+            .expect("the clock has run for a second");
+        let mut read_clock = || {
+            clock += Duration::from_nanos(1);
+            clock
+        };
+        let mut sync = ProducerBarrierSync::new();
+        // On connecting, and after the server says the barriers changed.
+        for _ in 0..2 {
+            for _ in 0..3 {
+                let now = read_clock();
+                sync.start_due(now, false, Some(&services));
+                assert!(sync.reading(), "a wanted read starts");
+                assert_eq!(sync.next_read(now, false), None, "no timer beside it");
+            }
+            assert!(requests.recv().await.is_some(), "it asks the server");
+            assert!(requests.try_recv().is_err(), "once");
+
+            sync.read.cancel();
+            sync.announce();
+            assert_eq!(sync.next_read(read_clock(), false), None, "idle: no timer");
+            sync.changed();
+        }
     }
 
     /// A failed read is tried again after a short wait, not at once and not never.
@@ -407,16 +452,16 @@ mod tests {
         let read = switchy_async::future::FutureExt::now_or_never(sync.read_finished())
             .expect("read came back");
         assert!(sync.finish(read, now).is_none());
-        assert_eq!(sync.next_read(false), Some(now + FAILED_READ_RETRY));
+        assert_eq!(sync.next_read(now, false), Some(now + FAILED_READ_RETRY));
         drop(started(&mut sync, now));
         let dropped =
             switchy_async::future::FutureExt::now_or_never(sync.read_finished()).expect("closed");
         assert!(sync.finish(dropped, now).is_none());
-        assert_eq!(sync.next_read(false), Some(now + FAILED_READ_RETRY));
+        assert_eq!(sync.next_read(now, false), Some(now + FAILED_READ_RETRY));
 
         sync.reset();
         assert!(
-            sync.next_read(false).is_some(),
+            sync.next_read(now, false).is_some(),
             "a new connection reads at once"
         );
     }

@@ -7825,12 +7825,13 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
         if !view_state.output_push.panes.is_empty() {
             barrier_sync.announce();
         }
+        let now = Instant::now();
         barrier_sync.start_due(
-            Instant::now(),
+            now,
             !producer_fences.is_empty(),
             view_state.async_services.as_ref(),
         );
-        let barrier_read_at = barrier_sync.next_read(!producer_fences.is_empty());
+        let barrier_read_at = barrier_sync.next_read(now, !producer_fences.is_empty());
         // This pass only draws: the last one's leftovers, an expired status, or a plugin's surface
         // (the status line is one). None of these can make a refused layout come.
         let mut only_draws = false;
