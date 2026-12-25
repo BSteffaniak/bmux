@@ -802,7 +802,13 @@ type SelectedRequestJob = Box<dyn FnOnce() + Send + 'static>;
 /// than fails.
 struct HostCallbackExecutor {
     sender: std::sync::mpsc::SyncSender<SelectedRequestJob>,
+    receiver: Arc<Mutex<std::sync::mpsc::Receiver<SelectedRequestJob>>>,
     slots: Arc<switchy_async::sync::Semaphore>,
+    /// How many slots there are, and so how many threads at most.
+    bound: usize,
+    /// How many threads run. They start as slots are first held at once: most commands
+    /// need one, if any, and starting them all takes longer than running such a command.
+    threads: Mutex<usize>,
 }
 
 /// How long host work holding no slot may wait for a free one.
@@ -905,23 +911,34 @@ fn kernel_request_label_from_request(request: &bmux_ipc::Request) -> String {
 }
 
 impl HostCallbackExecutor {
-    fn get() -> bmux_plugin_sdk::Result<&'static Self> {
-        static EXECUTOR: OnceLock<Result<HostCallbackExecutor, String>> = OnceLock::new();
-        EXECUTOR
-            .get_or_init(|| Self::start(16))
-            .as_ref()
-            .map_err(|details| bmux_plugin_sdk::PluginError::ServiceProtocol {
-                details: details.clone(),
-            })
+    fn get() -> &'static Self {
+        static EXECUTOR: OnceLock<HostCallbackExecutor> = OnceLock::new();
+        EXECUTOR.get_or_init(|| Self::new(16))
     }
 
-    fn start(workers: usize) -> Result<Self, String> {
-        let (sender, receiver) = std::sync::mpsc::sync_channel::<SelectedRequestJob>(workers);
-        let receiver = Arc::new(Mutex::new(receiver));
-        for index in 0..workers {
-            let receiver = receiver.clone();
+    fn new(bound: usize) -> Self {
+        let (sender, receiver) = std::sync::mpsc::sync_channel::<SelectedRequestJob>(bound);
+        Self {
+            sender,
+            receiver: Arc::new(Mutex::new(receiver)),
+            slots: Arc::new(switchy_async::sync::Semaphore::new(bound)),
+            bound,
+            threads: Mutex::new(0),
+        }
+    }
+
+    /// Start threads until there is one for every slot held. A job's thread releases its
+    /// slot when the job is done, so the caller, holding a slot, then has a thread.
+    fn start_threads(&self) -> std::io::Result<()> {
+        let mut threads = self
+            .threads
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let held = self.bound - self.slots.available_permits().min(self.bound);
+        while *threads < held {
+            let receiver = self.receiver.clone();
             std::thread::Builder::new()
-                .name(format!("bmux-host-callback-{index}"))
+                .name(format!("bmux-host-callback-{threads}"))
                 .spawn(move || {
                     ON_HOST_CALLBACK_THREAD.with(|location| location.set(true));
                     loop {
@@ -932,13 +949,11 @@ impl HostCallbackExecutor {
                         let Ok(job) = job else { break };
                         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
                     }
-                })
-                .map_err(|error| format!("host callback executor startup failed: {error}"))?;
+                })?;
+            *threads += 1;
         }
-        Ok(Self {
-            sender,
-            slots: Arc::new(switchy_async::sync::Semaphore::new(workers)),
-        })
+        drop(threads);
+        Ok(())
     }
 
     /// Run `job` on a host callback thread: in a free slot, else (if the caller holds a host
@@ -978,6 +993,11 @@ impl HostCallbackExecutor {
                     })?
             }
         };
+        self.start_threads().map_err(|error| {
+            unavailable(format!(
+                "host callback thread failed: {error}; callback not dispatched"
+            ))
+        })?;
         self.sender
             .try_send(Box::new(move || {
                 let _permit = permit;
@@ -1572,7 +1592,7 @@ impl AuthenticatedServiceInvocation {
         F: FnOnce() -> bmux_plugin_sdk::Result<T> + Send + 'static,
     {
         let protocol = |details| bmux_plugin_sdk::PluginError::ServiceProtocol { details };
-        let executor = HostCallbackExecutor::get()?;
+        let executor = HostCallbackExecutor::get();
         let (sender, receiver) = switchy_async::sync::oneshot::channel();
         let reactor = runtime.clone();
         let job: SelectedRequestJob = Box::new(move || {
@@ -3504,7 +3524,7 @@ mod tests {
                 },
             )
             .unwrap();
-        let executor = HostCallbackExecutor::get().unwrap();
+        let executor = HostCallbackExecutor::get();
         let (release, held) = std::sync::mpsc::channel::<()>();
         let held = Arc::new(Mutex::new(held));
         while executor.slots.available_permits() > 1 {
@@ -3820,7 +3840,7 @@ mod tests {
 
     /// A one-slot pool with its slot held until the returned sender is dropped.
     fn held_pool() -> (HostCallbackExecutor, std::sync::mpsc::Sender<()>) {
-        let pool = HostCallbackExecutor::start(1).unwrap();
+        let pool = HostCallbackExecutor::new(1);
         let (release, held) = std::sync::mpsc::channel::<()>();
         let permit = pool.slots.clone().try_acquire_owned().unwrap();
         pool.sender
@@ -3829,7 +3849,47 @@ mod tests {
                 let _ = held.recv();
             }))
             .unwrap();
+        pool.start_threads().unwrap();
         (pool, release)
+    }
+
+    /// Callbacks one after another share a thread; those held at once have one each.
+    #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn callback_threads_start_as_slots_are_held_at_once() {
+        let pool = HostCallbackExecutor::new(4);
+        let runtime = switchy_async::runtime::Handle::current();
+        let wait = std::time::Duration::from_secs(30);
+        assert_eq!(*pool.threads.lock().unwrap(), 0);
+        for _ in 0..3 {
+            let (ran, done) = switchy_async::sync::oneshot::channel();
+            let job = Box::new(move || {
+                let _ = ran.send(());
+            });
+            pool.submit(&runtime, job, wait).await.unwrap();
+            done.await.unwrap();
+            while pool.slots.available_permits() < 4 {
+                switchy_async::task::yield_now().await;
+            }
+        }
+        assert_eq!(*pool.threads.lock().unwrap(), 1);
+
+        // Each of these ends only once all four run.
+        let barrier = Arc::new(std::sync::Barrier::new(4));
+        let mut running = Vec::new();
+        for _ in 0..4 {
+            let barrier = barrier.clone();
+            let (ran, done) = switchy_async::sync::oneshot::channel();
+            let job = Box::new(move || {
+                barrier.wait();
+                let _ = ran.send(());
+            });
+            pool.submit(&runtime, job, wait).await.unwrap();
+            running.push(done);
+        }
+        for done in running {
+            done.await.unwrap();
+        }
+        assert_eq!(*pool.threads.lock().unwrap(), 4);
     }
 
     #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
