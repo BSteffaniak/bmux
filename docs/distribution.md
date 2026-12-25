@@ -81,16 +81,19 @@ set:
 `CLOUDFLARE_R2_*` ones for `repos`, which is apt, rpm and the install scripts.
 Then add the channel to `publish` in `release.yml`.
 
+**Starting a release:** push its tag, `git push origin
+COMMIT:refs/tags/vVERSION`,
+where `VERSION` is the one in `Cargo.toml`. The workflow can also be started by
+hand, and then creates the tag itself at the end, but GitHub refuses that if
+master's workflow files changed while the release was building.
+
 **If `Publish` fails with `HTTP 403: Resource not accessible by integration`:**
-master's workflow files changed while the release was building, and GitHub does
-not let a workflow's own token release such a commit. Create the release
-yourself on the commit that was built, then run the failed jobs again; they
-upload to it and nothing is rebuilt. Pushing the tag starts another release run:
-cancel that one.
+that is what happened. Push the tag on the commit that was built, cancel the
+release run that starts, then run the failed jobs of the first one again;
+nothing is rebuilt.
 
 ```sh
 git push origin COMMIT:refs/tags/vVERSION
-gh release create vVERSION --verify-tag --generate-notes --prerelease --title "bmux VERSION"
 gh run rerun RUN --failed
 ```
 

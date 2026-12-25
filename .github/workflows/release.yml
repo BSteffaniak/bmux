@@ -65,9 +65,9 @@ jobs:
     needs: [rust-version, release-metadata]
     # Pinned: this workflow receives the release secrets. Keep clippier-ref equal to
     # the commit in `uses:` when bumping either (Dependabot updates only `uses:`).
-    uses: MoosicBox/MoosicBox/.github/workflows/clippier-dist.yml@5944f62e637d5938e9e3dbd6aa39c1aef944fb3c # master as of 2026-12-23
+    uses: MoosicBox/MoosicBox/.github/workflows/clippier-dist.yml@4459d2d7f91ce5af2dc15de06c01ca3ad0081554 # master as of 2026-12-25
     with:
-      clippier-ref: 5944f62e637d5938e9e3dbd6aa39c1aef944fb3c
+      clippier-ref: 4459d2d7f91ce5af2dc15de06c01ca3ad0081554
       product: bmux
       tag: ${{ needs.release-metadata.outputs.tag }}
       channel: ${{ needs.release-metadata.outputs.channel }}
