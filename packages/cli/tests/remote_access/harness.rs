@@ -371,6 +371,21 @@ impl Host {
     }
 }
 
+/// The files of at least a megabyte under `directory`, with their sizes.
+fn large_files(directory: &Path) -> Vec<(PathBuf, u64)> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(directory).into_iter().flatten().flatten() {
+        // Of a link itself, so nothing outside is followed.
+        let Ok(data) = entry.metadata() else { continue };
+        if data.is_dir() {
+            found.extend(large_files(&entry.path()));
+        } else if data.len() >= 1 << 20 {
+            found.push((entry.path(), data.len()));
+        }
+    }
+    found
+}
+
 /// An isolated client profile that never starts a server: its runtime directory is a path
 /// that does not exist until something (wrongly) creates it.
 pub struct Client {
@@ -447,6 +462,31 @@ impl Client {
         command
     }
 
+    /// What there is to tell about a command that hangs: what it wrote to `stderr`, its server's
+    /// startup log, bmux's processes, and large files, such as the copy of its own program that a
+    /// server makes for the shells it integrates.
+    fn stuck(&self, stderr: &Path) -> String {
+        let text = |path: &Path| {
+            String::from_utf8_lossy(&std::fs::read(path).unwrap_or_default()).into_owned()
+        };
+        let processes = Command::new("ps")
+            .args(["-axo", "pid,ppid,stat,etime,args"])
+            .output()
+            .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
+            .unwrap_or_default();
+        let processes: Vec<_> = processes
+            .lines()
+            .filter(|line| line.contains("bmux") || line.contains("systemd-run"))
+            .collect();
+        format!(
+            "it said:\n{}\nserver-startup.log:\n{}\nprocesses:\n{}\nlarge files: {:?}",
+            text(stderr),
+            text(&self.dirs.runtime.join("server-startup.log")),
+            processes.join("\n"),
+            large_files(self.root())
+        )
+    }
+
     /// Runs a client CLI command to completion, bounded by [`STEP`].
     #[must_use]
     pub fn run(&self, args: &[&str]) -> Output {
@@ -467,9 +507,11 @@ impl Client {
                 break status;
             }
             if Instant::now() >= deadline {
+                // `server start --daemon` says every few seconds what it waits for.
+                let stuck = self.stuck(stderr.path());
                 let _ = child.kill();
                 let _ = child.wait();
-                panic!("client command {args:?} did not finish within {STEP:?}");
+                panic!("client command {args:?} did not finish within {STEP:?}\n{stuck}");
             }
             std::thread::sleep(Duration::from_millis(20));
         };
