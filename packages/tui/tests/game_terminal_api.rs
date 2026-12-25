@@ -5,7 +5,7 @@
 #![warn(clippy::all, clippy::pedantic, clippy::nursery)]
 
 use std::io::{self, Write};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use bmux_keyboard::csi_u::{self, KeyEventKind};
 use bmux_keyboard::{KeyCode, KeyStroke, Modifiers, legacy};
@@ -50,7 +50,7 @@ fn session() -> io::Result<Size> {
     {
         use bmux_tui::terminal_io::input::{RawInput, RawInputPacket};
         let mut reader = RawInput::open_stdout_tty()?;
-        while let Some(packet) = reader.read_ready(Instant::now())? {
+        while let Some(packet) = reader.read_ready(std::time::Instant::now())? {
             match packet {
                 RawInputPacket::Key { stroke, kind } => {
                     describe(&Event::Key(stroke), kind);
