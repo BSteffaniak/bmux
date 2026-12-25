@@ -239,7 +239,6 @@ dependencies = [
  "bmux_gif",
  "libm",
  "switchy_deflate",
- "switchy_thread",
 ]
 
 [[package]]

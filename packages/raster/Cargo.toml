@@ -15,7 +15,6 @@ bmux_cpu_dispatch = { workspace = true }
 bmux_gif          = { workspace = true, optional = true }
 libm              = { workspace = true }
 switchy_deflate   = { workspace = true }
-switchy_thread    = { workspace = true, optional = true, features = ["std"] }
 
 [dev-dependencies]
 # Fixtures record decoded pixels as SHA-256 digests.
@@ -27,7 +26,6 @@ fail-on-warnings = [
     "bmux_gif?/fail-on-warnings",
     "bmux_cpu_dispatch/fail-on-warnings",
     "switchy_deflate/fail-on-warnings",
-    "switchy_thread?/fail-on-warnings",
 ]
 formats = ["gif", "jpeg", "webp"]
 # GIF decoding, compositing and encoding (bmux_gif).
@@ -35,7 +33,7 @@ gif = ["dep:bmux_gif"]
 # Baseline and progressive JPEG decoding.
 jpeg = []
 # Resample large images on several threads.
-threads = ["dep:switchy_thread"]
+threads = []
 # Lossy (VP8), lossless (VP8L), alpha and extended WebP decoding.
 webp = []
 # Font-independent vector paths: anti-aliased fills, stroking, compositing.

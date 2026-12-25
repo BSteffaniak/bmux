@@ -50,9 +50,13 @@ fn run_on(
     fill: &Fill<'_>,
     check: &mut dyn FnMut() -> Result<()>,
 ) -> Result<()> {
-    use switchy_thread::sync::atomic::{AtomicBool, Ordering};
-    use switchy_thread::sync::{Mutex, PoisonError};
-    use switchy_thread::thread;
+    // The operating system's threads, also where switchy's are simulated: these only compute, and
+    // who fills which band never shows. (Simulated ones cannot report that they did not start.)
+    use std::sync::atomic::{AtomicBool, Ordering};
+    // simulation-safe: held only to take the next band, and only by the threads below.
+    use std::sync::{Mutex, PoisonError};
+    // simulation-safe: they end within this call, and only the calling thread runs `check`.
+    use std::thread;
 
     let helpers = threads.min(rows.len().div_ceil(row_len * BAND_ROWS)) - 1;
     if helpers == 0 {
