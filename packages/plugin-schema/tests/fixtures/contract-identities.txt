@@ -129,7 +129,7 @@ plugins/machines-plugin-api/bpdl/machines-plugin.bpdl provider-types b5085f9ad6d
 plugins/machines-plugin-api/bpdl/machines-plugin.bpdl machine-commands 327bbed22a21788e555a0570fcc7a2df7ec8faf849148f3837d9814de9658422
 plugins/machines-plugin-api/bpdl/machines-plugin.bpdl provider-commands 2e3bb516e4c4025935d57f35c8f4c06ed2efcea917f4e00e10ef8afd5ef8b264
 plugins/marketplace-plugin-api/bpdl/marketplace-plugin.bpdl marketplace-types 63367fba2eabe8cdfacec7dcb50a5d1c325bb82382c78791274a6d523a4a37ef
-plugins/marketplace-plugin-api/bpdl/marketplace-plugin.bpdl marketplace-state/v1 b2eba470af2687af7cc3aa0f5e141d886a2597ec2824f120555b692f494e9a3c
+plugins/marketplace-plugin-api/bpdl/marketplace-plugin.bpdl marketplace-state/v1 296a9eb92d7f5f6269d1c09b6a092cca72f2218a3d81cdc79db7eed753f8a2e2
 plugins/marketplace-plugin-api/bpdl/marketplace-plugin.bpdl marketplace-commands/v1 d1067bff4e3581f4b5dd2550c8ccd57809addc7ce8c96d7fff5be4b280d91df2
 plugins/pane-runtime-plugin-api/bpdl/pane-runtime-plugin.bpdl pane-runtime-environment-v1 47fceabf07f7042e3fd7bb393a57fe293fa30b6929c1d41afbb4af7a46ded959
 plugins/pane-runtime-plugin-api/bpdl/pane-runtime-plugin.bpdl pane-runtime-pointer-grid-v3 84a7a22b139553bc940ec9057c100a41c8db52ffb89c391a6a43ae67c0f01d70
