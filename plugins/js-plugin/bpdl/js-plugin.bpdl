@@ -1,0 +1,23 @@
+// The manifest of the `bmux.js` plugin, whose only contribution is the command
+// `js`. It asks nothing of the host or of other plugins, so the command needs
+// no server.
+plugin bmux.js version 1;
+
+world js {
+    provide feature bmux.js;
+}
+
+component {
+    name "bmux JavaScript";
+    description "Run JavaScript files and code, or try things at a prompt, with `bmux js`";
+    live-reload;
+    // The command belongs to the person's machine; a server has no use for it.
+    roles frontend;
+}
+
+cli-command js "Run JavaScript files and code, or open a prompt" {
+    execution caller-process;
+    owns-terminal;
+    forward-help;
+    positional 0 arguments: string multiple trailing-var-arg allow-hyphen-values value-name "ARGS";
+}

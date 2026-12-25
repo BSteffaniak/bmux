@@ -21,7 +21,7 @@ release=plugins
 # Plugins stay on offer for this many bmux releases before the current one.
 older_builds=4
 # Shown first in the marketplace: not part of bmux, but most people want them.
-featured=(bmux.snapshot bmux.permissions bmux.clipboard)
+featured=(bmux.snapshot bmux.permissions bmux.clipboard bmux.js)
 
 site="$(mktemp -d)"
 trap 'rm -rf "$site"' EXIT

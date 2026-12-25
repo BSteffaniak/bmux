@@ -1,0 +1,13 @@
+# bmux_js_plugin
+
+The `bmux.js` plugin: `bmux js`, a script runner and prompt on bmux's own
+JavaScript engine. bmux does not contain it; install it with
+
+```sh
+bmux plugin install bmux.js
+```
+
+The command itself is [`bmux_js_cli`](../../packages/js-cli/README.md), which
+describes its options, prompt, limits and exit codes. It runs in the process of
+`bmux js`, on your terminal and in your directory, and never contacts or starts
+a bmux server.

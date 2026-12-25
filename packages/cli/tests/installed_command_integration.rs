@@ -1,0 +1,267 @@
+//! The command of a plugin installed from a repository, without a server.
+//!
+//! `plugins/js-plugin` is packaged, offered by a repository in a folder and
+//! installed from there into an empty bmux home. Its command then has to act
+//! like a program of its own: on the caller's streams, directory and exit
+//! code, with every argument as it was typed, and without a server.
+#![cfg(all(unix, feature = "bundled-plugin-marketplace"))]
+#[path = "support/packaging.rs"]
+mod packaging;
+#[allow(dead_code)] // Reuse isolated directories and binary selection only.
+mod support;
+
+use std::io::{Read as _, Write as _};
+use std::os::unix::net::UnixListener;
+use std::os::unix::process::{CommandExt as _, ExitStatusExt as _};
+use std::path::Path;
+use std::process::{Command, Output, Stdio};
+use std::time::Duration;
+
+const PLUGIN: &str = "bmux.js";
+
+/// An isolated bmux whose server address answers nobody.
+struct Home {
+    root: support::TempDirGuard,
+}
+
+impl Home {
+    fn new() -> Self {
+        let root = support::TempDirGuard::new("installed-command");
+        for directory in ["config", "data", "state", "logs", "runtime", "work"] {
+            let mut builder = std::fs::DirBuilder::new();
+            std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+            builder
+                .create(root.path().join(directory))
+                .expect("create directory");
+        }
+        Self { root }
+    }
+
+    fn command(&self, arguments: &[&str]) -> Command {
+        let mut command = Command::new(support::bmux_binary());
+        for (key, _) in std::env::vars_os() {
+            if key.to_string_lossy().starts_with("BMUX_") {
+                command.env_remove(key);
+            }
+        }
+        for (key, directory) in [
+            ("HOME", ""),
+            ("BMUX_CONFIG_DIR", "config"),
+            ("BMUX_DATA_DIR", "data"),
+            ("BMUX_STATE_DIR", "state"),
+            ("BMUX_LOG_DIR", "logs"),
+            ("BMUX_RUNTIME_DIR", "runtime"),
+        ] {
+            command.env(key, self.root.path().join(directory));
+        }
+        command
+            .env("BMUX_NO_BASE_CONFIG", "1")
+            .current_dir(self.root.path().join("work"))
+            .args(arguments);
+        command
+    }
+
+    /// Runs with `input` as standard input.
+    fn run(&self, arguments: &[&str], input: &str) -> Output {
+        let mut child = self
+            .command(arguments)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("run bmux");
+        let mut stdin = child.stdin.take().expect("standard input");
+        // A command that does not read its input may be gone already.
+        let _ = stdin.write_all(input.as_bytes());
+        drop(stdin);
+        child.wait_with_output().expect("wait for bmux")
+    }
+
+    /// Checks what a run leaves: its output, nothing else on its error output, its exit code.
+    fn expect(&self, arguments: &[&str], input: &str, output: &str, code: i32) {
+        let result = self.run(arguments, input);
+        let text = support::combined_output(&result);
+        assert_eq!(
+            String::from_utf8_lossy(&result.stdout),
+            output,
+            "{arguments:?}: {text}"
+        );
+        assert!(result.stderr.is_empty(), "{arguments:?}: {text}");
+        assert_eq!(result.status.code(), Some(code), "{arguments:?}: {text}");
+    }
+
+    fn plugin(&self, arguments: &[&str]) -> String {
+        let output = self.run(&[&["plugin"], arguments].concat(), "");
+        support::assert_success(&output, &format!("{arguments:?}"));
+        support::combined_output(&output)
+    }
+}
+
+/// Offers the plugin packaged in `packaged` in a repository at `folder`; returns the
+/// fingerprint of the key that signed it.
+async fn publish(packaged: &Path, folder: &Path) -> String {
+    let key = bmux_plugin_repository::SecretKey::generate();
+    let fingerprint = bmux_plugin_repository::fingerprint(&key.public());
+    bmux_plugin_repository::publish(
+        bmux_plugin_repository::PublishOptions {
+            output: folder.to_owned(),
+            sources: vec![bmux_plugin_repository::PublishSource {
+                install_root: packaged.to_owned(),
+                target: bmux_plugin::HOST_TARGET.to_owned(),
+                compatibility: bmux_plugin::HOST_COMPATIBILITY.to_owned(),
+            }],
+            name: "Test plugins".to_owned(),
+            description: "What this test publishes".to_owned(),
+            publisher: "The test".to_owned(),
+            revision: None,
+            lifetime: Duration::from_hours(1),
+            successor: None,
+            featured: vec![PLUGIN.to_owned()],
+            keep: bmux_plugin_repository::Keep::Nothing,
+            clock: bmux_plugin_repository::Clock::default(),
+        },
+        vec![key],
+    )
+    .await
+    .expect("publish");
+    fingerprint
+}
+
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_installed_command_runs_like_a_program_without_a_server() {
+    let home = Home::new();
+    let packaged = home.root.path().join("packaged");
+    let folder = home.root.path().join("repository");
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .nth(2)
+        .expect("workspace root")
+        .join("plugins/js-plugin/Cargo.toml");
+    let part = packaging::package_plugin_component_with(
+        &manifest,
+        "js-dylib",
+        "frontend",
+        &[],
+        Some(&packaged),
+    );
+    assert!(part.starts_with(&packaged), "{}", part.display());
+    let key = publish(&packaged, &folder).await;
+
+    // Whoever connects to a server would do it here, and is counted.
+    let endpoint = bmux_config::ConfigPaths::new(
+        home.root.path().join("config"),
+        home.root.path().join("runtime"),
+        home.root.path().join("data"),
+        home.root.path().join("state"),
+    )
+    .server_socket();
+    let folder = folder.display().to_string();
+    home.plugin(&["repository", "add", &folder, "--key", &key]);
+    let installed = home.plugin(&["install", PLUGIN, "--yes"]);
+    assert!(installed.contains("no running server"), "{installed}");
+    let listener = UnixListener::bind(&endpoint).expect("take the server's address");
+    listener.set_nonblocking(true).expect("nonblocking");
+
+    runs_like_a_program(&home);
+    ends_like_a_program(&home);
+
+    let contacted = listener.accept();
+    assert!(
+        contacted.is_err_and(|error| error.kind() == std::io::ErrorKind::WouldBlock),
+        "the command contacted the server"
+    );
+    drop(listener);
+    std::fs::remove_file(&endpoint).expect("free the server's address");
+    assert!(
+        !home.root.path().join("runtime/server-meta.json").exists(),
+        "a server was started"
+    );
+
+    home.plugin(&["remove", PLUGIN, "--yes"]);
+    let gone = home.run(&["js", "-p", "1"], "");
+    assert!(!gone.status.success(), "{gone:?}");
+}
+
+/// Streams, directory and arguments.
+fn runs_like_a_program(home: &Home) {
+    let work = home.root.path().join("work");
+    std::fs::write(
+        work.join("args.js"),
+        "console.log(JSON.stringify(process.argv.slice(2)))",
+    )
+    .expect("write script");
+    home.expect(&["js", "-p", "6 * 7"], "", "42\n", 0);
+    home.expect(&["js"], "console.log('from input')", "from input\n", 0);
+    home.expect(&["js", "args.js"], "", "[]\n", 0);
+    // Also what bmux itself, or the parser before the command, could take for its own.
+    home.expect(
+        &[
+            "js",
+            "args.js",
+            "--help",
+            "-v",
+            "--config",
+            "none.toml",
+            "--runtime=",
+            "--",
+            "-x",
+            "",
+        ],
+        "",
+        "[\"--help\",\"-v\",\"--config\",\"none.toml\",\"--runtime=\",\"--\",\"-x\",\"\"]\n",
+        0,
+    );
+    let help = home.run(&["js", "--help"], "");
+    support::assert_success(&help, "help");
+    let help = String::from_utf8_lossy(&help.stdout).into_owned();
+    assert!(help.contains("--turn-limit"), "{help}");
+    let wrong = home.run(&["js", "--nonsense"], "");
+    assert_eq!(wrong.status.code(), Some(2), "{wrong:?}");
+}
+
+/// Exit codes, a closed pipe and Ctrl-C.
+fn ends_like_a_program(home: &Home) {
+    for code in [0, 1, 127, 255] {
+        home.expect(
+            &["js", "-e", &format!("process.exit({code})")],
+            "",
+            "",
+            code,
+        );
+    }
+    let failed = home.run(&["js", "-e", "throw new Error('odd')"], "");
+    assert_eq!(failed.status.code(), Some(1), "{failed:?}");
+    assert!(String::from_utf8_lossy(&failed.stderr).contains("odd"));
+
+    let endless = "for (;;) console.log('line')";
+    let mut child = home
+        .command(&["js", "-e", endless])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("run bmux");
+    let mut line = [0; 5];
+    let mut output = child.stdout.take().expect("output");
+    output.read_exact(&mut line).expect("a line");
+    drop(output);
+    let closed = child.wait_with_output().expect("wait for bmux");
+    assert!(closed.stderr.is_empty(), "{closed:?}");
+
+    let mut command = home.command(&["js", "-e", "console.log('ready'); for (;;);"]);
+    // SAFETY: only makes a system call. A shell that runs the tests in the background has them
+    // ignore Ctrl-C, which every child inherits.
+    unsafe {
+        command.pre_exec(|| {
+            libc::signal(libc::SIGINT, libc::SIG_DFL);
+            Ok(())
+        });
+    }
+    let mut child = command.stdout(Stdio::piped()).spawn().expect("run bmux");
+    let mut output = child.stdout.take().expect("output");
+    output.read_exact(&mut [0; 6]).expect("ready");
+    let id = i32::try_from(child.id()).expect("process id");
+    // SAFETY: signals the child this test started and has not waited for.
+    assert_eq!(unsafe { libc::kill(id, libc::SIGINT) }, 0);
+    let status = child.wait().expect("wait for bmux");
+    assert_eq!(status.signal(), Some(libc::SIGINT), "{status:?}");
+}

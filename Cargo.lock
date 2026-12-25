@@ -6344,6 +6344,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "bmux_js_plugin"
+version = "0.0.1-alpha.5"
+dependencies = [
+ "bmux_js_cli",
+ "bmux_plugin_schema_macros",
+ "bmux_plugin_sdk",
+ "switchy_async",
+]
+
+[[package]]
 name = "bmux_keybind"
 version = "0.0.1-alpha.5"
 dependencies = [

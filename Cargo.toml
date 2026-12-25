@@ -193,6 +193,7 @@ members = [
     "plugins/decoration-plugin-api",
     "plugins/decoration-plugin-renderer",
     "plugins/feedback-plugin",
+    "plugins/js-plugin",
     "plugins/finder-plugin",
     "plugins/pane-runtime-plugin",
     "plugins/pane-runtime-plugin-api",
@@ -311,6 +312,7 @@ bmux_frontend_runtime = { version = "0.0.1-alpha.5", default-features = false, p
 bmux_js = { version = "0.0.1-alpha.5", default-features = false, path = "packages/js" }
 bmux_js_cli = { version = "0.0.1-alpha.5", default-features = false, path = "packages/js-cli" }
 bmux_js_host = { version = "0.0.1-alpha.5", default-features = false, path = "packages/js-host" }
+bmux_js_plugin = { version = "0.0.1-alpha.5", default-features = false, path = "plugins/js-plugin" }
 bmux_replay_marker = { version = "0.0.1-alpha.5", default-features = false, path = "packages/replay-marker" }
 bmux_test_support = { version = "0.0.1-alpha.5", default-features = false, path = "packages/test-support" }
 bmux_test_tmp = { version = "0.0.1-alpha.5", default-features = false, path = "packages/test-tmp" }
