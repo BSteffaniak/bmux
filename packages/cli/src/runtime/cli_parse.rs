@@ -68,7 +68,8 @@ fn parse_configured_runtime_cli(
 ) -> Result<ParsedRuntimeCli> {
     let argv_started = Instant::now();
     super::startup_future_marker("parse.raw_overrides.before", 0);
-    let raw_overrides = apply_runtime_override_from_raw_args(argv)?;
+    let host_argv = &argv[..host_arguments_end(argv)];
+    let raw_overrides = apply_runtime_override_from_raw_args(host_argv)?;
     super::startup_future_marker("parse.raw_overrides.after", 0);
     let argv_us = argv_started.elapsed().as_micros();
     let slot_started = Instant::now();
@@ -92,22 +93,7 @@ fn parse_configured_runtime_cli(
     let slot_us = slot_started.elapsed().as_micros();
     super::startup_future_marker("parse.before_config", 0);
     let config_started = Instant::now();
-    let mut config_overrides = ConfigLoadOverrides::from_env_with_cli(raw_overrides.config_path);
-    // When a slot is active and `inherit_base = true`, layer the shared
-    // `<config_root>/base.toml` underneath the slot's config.
-    if let super::slot::ActiveSlotState::Resolved { slot, .. } = &slot_state
-        && slot.inherit_base
-    {
-        config_overrides.base_config_path = Some(bmux_slots::default_base_config_path());
-    }
-    let (config, paths) = if let super::slot::ActiveSlotState::Resolved { slot, .. } = &slot_state {
-        let paths = ConfigPaths::for_slot(slot);
-        let cfg = BmuxConfig::load_with_paths_and_overrides(&paths, &config_overrides)?;
-        (cfg, paths)
-    } else {
-        let cfg = BmuxConfig::load_with_overrides(&config_overrides)?;
-        (cfg, ConfigPaths::default())
-    };
+    let (config, paths, config_overrides) = load_config(raw_overrides.config_path, &slot_state)?;
     super::startup_future_marker("parse.after_config", 0);
     let config_us = config_started.elapsed().as_micros();
     // A broken plugin dependency graph must not strand the local installation.
@@ -174,6 +160,76 @@ fn parse_configured_runtime_cli(
         total_started.elapsed().as_micros(),
     );
     Ok(parsed)
+}
+
+/// Loads the active slot's configuration, or the default one, with `config_path` on top.
+fn load_config(
+    config_path: Option<std::path::PathBuf>,
+    slot_state: &super::slot::ActiveSlotState,
+) -> Result<(BmuxConfig, ConfigPaths, ConfigLoadOverrides)> {
+    let mut config_overrides = ConfigLoadOverrides::from_env_with_cli(config_path);
+    // When a slot is active and `inherit_base = true`, layer the shared
+    // `<config_root>/base.toml` underneath the slot's config.
+    if let super::slot::ActiveSlotState::Resolved { slot, .. } = slot_state
+        && slot.inherit_base
+    {
+        config_overrides.base_config_path = Some(bmux_slots::default_base_config_path());
+    }
+    let (config, paths) = if let super::slot::ActiveSlotState::Resolved { slot, .. } = slot_state {
+        let paths = ConfigPaths::for_slot(slot);
+        let cfg = BmuxConfig::load_with_paths_and_overrides(&paths, &config_overrides)?;
+        (cfg, paths)
+    } else {
+        let cfg = BmuxConfig::load_with_overrides(&config_overrides)?;
+        (cfg, ConfigPaths::default())
+    };
+    Ok((config, paths, config_overrides))
+}
+
+/// Where bmux's own arguments end: what follows a command that parses its
+/// arguments itself is not bmux's, even where it reads like a bmux option.
+/// Which command that is takes a configuration, so one is loaded for it when
+/// such an option follows the command's name.
+fn host_arguments_end(argv: &[std::ffi::OsString]) -> usize {
+    let all = argv.len();
+    let Some(command) = leading_global_prefix_len(argv) else {
+        return all;
+    };
+    let is_override = |arg: &std::ffi::OsString| {
+        arg.to_str().is_some_and(|arg| {
+            let flag = arg.split_once('=').map_or(arg, |(flag, _)| flag);
+            matches!(flag, "--runtime" | "--config")
+        })
+    };
+    if !argv[command..].iter().any(is_override) {
+        return all;
+    }
+    // Whatever is wrong here is reported when the arguments are parsed.
+    let forwarded = || -> Result<Option<usize>> {
+        let leading = apply_runtime_override_from_raw_args(&argv[..command])?;
+        let (mut config, paths, _) = load_config(leading.config_path, super::slot::active_slot())?;
+        let registry = scan_available_plugins(&config, &paths)?;
+        config.plugins.enabled = effective_enabled_plugins(&config, &registry);
+        let commands = PluginCommandRegistry::build(&config, &registry)?;
+        Ok(forwarded_arguments_start(argv, &commands))
+    };
+    forwarded().ok().flatten().unwrap_or(all)
+}
+
+/// Where the arguments of the command in `argv` start, if it declares
+/// `forward-help`: that is a command which parses all of them itself.
+fn forwarded_arguments_start(
+    argv: &[std::ffi::OsString],
+    commands: &PluginCommandRegistry,
+) -> Option<usize> {
+    let raw = argv[leading_global_prefix_len(argv)?..]
+        .iter()
+        .map(|arg| arg.to_str().map(ToString::to_string))
+        .collect::<Option<Vec<_>>>()?;
+    let resolved = commands.resolve(&raw)?;
+    let schema = &resolved.schema;
+    (schema.forward_help && schema.arguments.iter().all(|argument| !argument.required))
+        .then(|| argv.len() - resolved.arguments.len())
 }
 
 /// `bmux --version` (or `-V`) alone: the version is the static schema's, so
@@ -379,7 +435,10 @@ pub(super) fn parse_runtime_cli_with_registry(
     let augment_us = augment_started.elapsed().as_micros();
     super::startup_future_marker("parse.before_matches", 0);
     let matches_started = Instant::now();
-    let matches = match command.try_get_matches_from(argv.iter().cloned()) {
+    // A command that parses its arguments itself gets every one of them, also
+    // those that mean something to bmux.
+    let host_end = forwarded_arguments_start(argv, &command_registry).unwrap_or(argv.len());
+    let matches = match command.try_get_matches_from(argv[..host_end].iter().cloned()) {
         Ok(matches) => matches,
         Err(error) => {
             return Ok(match error.kind() {
@@ -569,6 +628,69 @@ fn leading_global_prefix_len(argv: &[std::ffi::OsString]) -> Option<usize> {
 #[cfg(test)]
 mod proxy_argument_tests {
     use super::*;
+
+    #[test]
+    fn a_command_that_parses_its_arguments_gets_all_of_them() {
+        let mut plugins = PluginRegistry::new();
+        plugins
+            .register_bundled_manifest(
+                r#"
+id = "fixture.runner"
+name = "Runner"
+version = "1.0.0"
+owns_namespaces = ["runner"]
+[[commands]]
+name = "runner"
+path = ["runner"]
+summary = "Run a program"
+expose_in_cli = true
+forward_help = true
+[[commands.arguments]]
+name = "args"
+kind = "string"
+position = 0
+multiple = true
+trailing_var_arg = true
+allow_hyphen_values = true
+"#,
+            )
+            .unwrap();
+        let mut config = BmuxConfig::default();
+        config.plugins.enabled.push("fixture.runner".into());
+        for arguments in [
+            &[][..],
+            &["--help"],
+            &["-V"],
+            &["--log-level", "loud"],
+            &["-v", "--target", "x"],
+            &["--", "-odd.js"],
+            &["a.js", "--", "--config=b", "--runtime", ""],
+        ] {
+            let argv: Vec<_> = ["bmux", "--log-level", "warn", "runner"]
+                .iter()
+                .chain(arguments)
+                .map(std::ffi::OsString::from)
+                .collect();
+            let parsed = parse_runtime_cli_with_registry(
+                &argv,
+                &config,
+                &plugins,
+                None,
+                ConfigLoadOverrides::default(),
+            )
+            .unwrap();
+            let ParsedRuntimeCli::Plugin {
+                target,
+                arguments: received,
+                ..
+            } = parsed
+            else {
+                panic!("{arguments:?} did not reach the command");
+            };
+            assert_eq!(received, arguments);
+            assert_eq!(target, None);
+        }
+    }
 
     #[test]
     fn descriptor_cli_preserves_defaults_repeats_aliases_and_help() {
