@@ -13617,8 +13617,12 @@ impl bmux_pane_runtime_state::SessionRuntimeManagerApi for ServerSessionRuntimeA
             None => return Err(SessionRuntimeError::Closed),
         }
         let send = send_started.elapsed();
-        if send > Duration::from_millis(2) {
+        // A scheduler delays a thread by a few milliseconds now and then; 20 is
+        // a delay to notice while typing.
+        if send > Duration::from_millis(20) {
             warn!(attach_session_id = %session_id.0, owner_session_id = %owner_session_id.0, %pane_id, send_us = send.as_micros(), "pane direct input send exceeded hot-path budget");
+        } else if send > Duration::from_millis(2) {
+            debug!(attach_session_id = %session_id.0, owner_session_id = %owner_session_id.0, %pane_id, send_us = send.as_micros(), "pane direct input send exceeded hot-path budget");
         }
         Ok(bytes)
     }
