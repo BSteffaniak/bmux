@@ -314,8 +314,185 @@ fn nested_columns_are_planned_once_for_each_room() {
             ),
             &MonospaceMeasurer::ahem(),
         );
-        layout.stats().column_plans
+        layout.stats().columns.total.plans
     };
     let plans = [2, 3, 4].map(plans);
     assert!(plans[0] > 0 && plans[2] < 6000, "{plans:?}");
+}
+
+/// Multi-column containers nested `depth` deep, words and a tall image in the innermost,
+/// with a forced column break and a spanner in it when `extras`. Words are numbered from
+/// `first`.
+fn nested_columns(depth: usize, first: usize, extras: bool) -> (String, Vec<String>) {
+    let mut words = Vec::new();
+    let mut paragraph = |attributes: &str| {
+        let from = first + words.len();
+        let new: Vec<String> = (from..from + 40).map(|w| format!("w{w}")).collect();
+        let markup = format!("<p{attributes}>{}</p>", new.join(" "));
+        words.extend(new);
+        markup
+    };
+    let mut markup = String::new();
+    for _ in 0..depth {
+        markup += r#"<div style="columns:2;column-gap:4px">"#;
+        markup += &paragraph("");
+    }
+    markup += &paragraph("");
+    markup += r#"<img width="10" height="300">"#;
+    if extras {
+        markup += &paragraph(r#" style="break-before:column""#);
+        markup += &paragraph(r#" style="column-span:all""#);
+    }
+    markup += &paragraph("");
+    markup += &"</div>".repeat(depth);
+    (markup, words)
+}
+
+const LINES: &str = r#"<div style="font-size:10px;line-height:10px">"#;
+
+fn viewport(width: f32) -> Size<AvailableSpace> {
+    Size::new(
+        AvailableSpace::Definite(width),
+        AvailableSpace::Definite(600.0),
+    )
+}
+
+/// The words of the texts in `f` and the boxes in it.
+fn words_in(f: &bmux_layout::fragment::Fragment, out: &mut Vec<String>) {
+    if let bmux_layout::fragment::FragmentKind::Text(text) = &f.kind {
+        out.extend(text.as_str().split_whitespace().map(str::to_string));
+    }
+    for child in &f.children {
+        words_in(&child.fragment, out);
+    }
+}
+
+/// Two and three levels of columns stay far inside the budget for planning them, on pages
+/// too.
+#[test]
+fn ordinary_nesting_stays_inside_the_planning_budget() {
+    for depth in [2, 3] {
+        for extras in [false, true] {
+            let (columns, _) = nested_columns(depth, 0, extras);
+            let (source, _) = markup::parse(&format!("{LINES}{columns}</div>"));
+            let mut layout = LayoutTree::new(&source);
+            layout.layout(viewport(800.0), &MonospaceMeasurer::ahem());
+            layout.paginate(Size::new(500.0, 400.0), &MonospaceMeasurer::ahem());
+            let work = layout.stats().columns;
+            assert!(work.total.plans > 0, "{work:?}");
+            assert_eq!(work.total.fallbacks, 0, "{depth} levels: {work:?}");
+            assert!(work.most_steps < 1_000_000, "{depth} levels: {work:?}");
+        }
+    }
+}
+
+/// However deep columns nest, planning them takes a bounded number of steps, and every word
+/// still shows once, on screen and on pages.
+#[test]
+fn deep_nesting_is_planned_within_a_budget_and_loses_nothing() {
+    for (depth, extras) in [(8, false), (12, true), (40, true)] {
+        let (columns, mut expected) = nested_columns(depth, 0, extras);
+        expected.sort();
+        let (source, _) = markup::parse(&format!("{LINES}{columns}</div>"));
+        let mut layout = LayoutTree::new(&source);
+        let measurer = MonospaceMeasurer::ahem();
+        let tree = layout.layout(viewport(8000.0), &measurer);
+        let screen = layout.stats().columns;
+        layout.reset_stats();
+        let pages = layout.paginate(Size::new(8000.0, 400.0), &measurer);
+        let print = layout.stats().columns;
+        for (what, work) in [("screen", screen), ("print", print)] {
+            assert!(work.total.fallbacks > 0, "{depth} levels, {what}: {work:?}");
+            assert!(
+                work.total.steps < 60_000_000,
+                "{depth} levels, {what}: {work:?}"
+            );
+        }
+        let mut found = Vec::new();
+        for (_, f) in tree.fragments() {
+            if let bmux_layout::fragment::FragmentKind::Text(text) = &f.fragment.kind {
+                found.extend(text.as_str().split_whitespace().map(str::to_string));
+            }
+        }
+        found.sort();
+        assert_eq!(found, expected, "{depth} levels on screen");
+        let mut found = Vec::new();
+        for page in &pages {
+            words_in(page, &mut found);
+        }
+        found.sort();
+        assert_eq!(found, expected, "{depth} levels on pages");
+    }
+}
+
+/// Many containers that each nest others take the page's budget together, not each their
+/// own.
+#[test]
+fn many_deeply_nested_containers_share_one_planning_budget() {
+    let page = |count: usize| {
+        let mut markup = String::from(LINES);
+        for n in 0..count {
+            markup += &nested_columns(8, n * 1000, false).0;
+        }
+        markup += "</div>";
+        let (source, _) = markup::parse(&markup);
+        let mut layout = LayoutTree::new(&source);
+        layout.layout(viewport(8000.0), &MonospaceMeasurer::ahem());
+        layout.stats().columns.total.steps
+    };
+    let (one, eight) = (page(1), page(8));
+    assert!(eight < one * 4, "{one} steps for one, {eight} for eight");
+}
+
+/// Columns laid out with the planning budget are the same whether or not other parts of the
+/// page were laid out before, and when the number of containers sharing it changes.
+#[test]
+fn the_planning_budget_does_not_depend_on_earlier_layouts() {
+    let measurer = MonospaceMeasurer::ahem();
+    let flow_root = |inside: &str| format!(r#"<div style="display:flow-root">{inside}</div>"#);
+    let deep = |first: usize| flow_root(&nested_columns(8, first, false).0);
+    let (mut source, nodes) = markup::parse(&format!(
+        "{LINES}{}{}<p>last</p></div>",
+        deep(0),
+        deep(1000)
+    ));
+    let rects = |layout: &mut LayoutTree, width: f32| {
+        let tree = layout.layout(viewport(width), &measurer);
+        nodes
+            .iter()
+            .map(|&node| format!("{:?}", tree.bounding_client_rect(node)))
+            .collect::<Vec<_>>()
+    };
+    let mut layout = LayoutTree::new(&source);
+    let first = rects(&mut layout, 8000.0);
+    assert!(layout.stats().columns.total.fallbacks > 0);
+    // Another width and back.
+    rects(&mut layout, 6000.0);
+    assert_eq!(rects(&mut layout, 8000.0), first);
+    // The second container's columns go: the first gets a larger share, and is laid out as in
+    // a page that never had them.
+    let containers: Vec<_> = nodes
+        .iter()
+        .copied()
+        .filter(|&node| {
+            source
+                .style(node)
+                .is_some_and(|style| style.reset.column_count.is_some())
+        })
+        .collect();
+    assert_eq!(containers.len(), 16);
+    for &node in &containers[8..] {
+        let style = bmux_layout::simple::style_from_css(
+            None,
+            "display:block;font-size:10px;line-height:10px",
+        );
+        source.set_style(node, style.clone());
+        if layout.update_style(node, &style) == bmux_layout::StyleChange::Rebuild
+            && !layout.rebuild_subtrees(&source, &[node])
+        {
+            layout.rebuild(&source);
+        }
+    }
+    let after = rects(&mut layout, 8000.0);
+    assert_eq!(after, rects(&mut LayoutTree::new(&source), 8000.0));
 }

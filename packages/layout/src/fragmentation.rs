@@ -32,7 +32,7 @@
 //! Flow groups are looked through. Content is not laid out again per fragmentainer, so a
 //! box's inline size cannot change between fragmentainers.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -118,22 +118,223 @@ pub trait BreakInfo {
 /// content reaches, its pieces, where it goes on from), and each answer plans the containers
 /// nested in it: without the answers kept, every level of nesting multiplies the work.
 /// Fragments are known by their addresses, so it must not outlive the content it is for.
-#[derive(Debug, Default)]
+///
+/// # The budget
+///
+/// Balancing a container tries many column heights, and each asks the containers nested in it
+/// something new, so the work still grows several times with every level. It is counted in
+/// steps (fragments looked at, and plans made; never time). When the budget runs out, the
+/// outermost container's fragmentation starts over with less for the nested ones
+/// ([`NestedColumns`], [`Self::settled`]), so nothing mixes.
+///
+/// What a page loses, where a nested container goes on from an earlier column or page (the
+/// others keep the columns they were laid out with):
+///
+/// 1. Once the budget has run out, its last columns fill one after another instead of being
+///    as even as they can.
+/// 2. Only once it has run out a second time, its columns are cut where they stand. What is
+///    left of each goes on beside the others, so across the break the text no longer reads
+///    down one column and then the next.
+///
+/// No content is lost or repeated, and forced column breaks and spanners in it stay. The
+/// outermost container always balances.
+#[derive(Debug)]
 pub struct PlanMemo {
     plans: RefCell<BTreeMap<Box<[u32]>, Rc<ColumnsPlan>>>,
     /// The balanced heights found ([`balanced`]).
     heights: RefCell<BTreeMap<Box<[u32]>, f32>>,
-    made: std::cell::Cell<usize>,
+    budget: Cell<PlanBudget>,
+    /// Whether the budget ran out: what is planned from here on is thrown away.
+    over: Cell<bool>,
+    /// How many containers the one being planned is nested in.
+    depth: Cell<usize>,
+    work: Cell<PlanWork>,
+}
+
+/// How nested multi-column containers are fragmented, the most work first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NestedColumns {
+    /// Their columns are planned again in each fragmentainer, the last ones balanced.
+    Balance,
+    /// The same, filled one after another instead of balanced.
+    Fill,
+    /// They break as any box does, with the columns they were laid out with.
+    Laid,
+}
+
+/// How much work planning nested multi-column containers may still be ([`PlanMemo`]).
+#[derive(Debug, Clone, Copy)]
+pub struct PlanBudget {
+    /// The steps made.
+    pub steps: usize,
+    /// The steps to make at most.
+    pub most: usize,
+    /// How nested containers are fragmented.
+    pub nested: NestedColumns,
+    /// How many levels of them balance whatever `nested` says: the outermost containers of
+    /// pages are nested in none.
+    pub outermost: usize,
+}
+
+impl PlanBudget {
+    /// No limit.
+    pub const NONE: Self = Self {
+        steps: 0,
+        most: usize::MAX,
+        nested: NestedColumns::Balance,
+        outermost: 0,
+    };
+
+    /// Nothing left.
+    pub const SPENT: Self = Self {
+        steps: 0,
+        most: 0,
+        nested: NestedColumns::Laid,
+        outermost: 0,
+    };
+
+    /// The budget ran out: raises it to `most` when that is more, and leaves less for nested
+    /// containers otherwise. Whether they lose something.
+    pub fn ran_out(&mut self, most: usize) -> bool {
+        if self.most < most {
+            self.most = most;
+            return false;
+        }
+        self.nested = match self.nested {
+            NestedColumns::Balance => NestedColumns::Fill,
+            NestedColumns::Fill | NestedColumns::Laid => NestedColumns::Laid,
+        };
+        true
+    }
+
+    /// Whether nested containers take no work any more.
+    #[must_use]
+    pub const fn is_spent(&self) -> bool {
+        matches!(self.nested, NestedColumns::Laid)
+    }
+}
+
+/// Work done planning nested multi-column containers.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PlanWork {
+    /// Plans made.
+    pub plans: usize,
+    /// Steps of the budget made, those started over included.
+    pub steps: usize,
+    /// Times the budget ran out.
+    pub fallbacks: usize,
+}
+
+/// The steps a plan counts for, besides the fragments it looks at.
+const PLAN_STEPS: usize = 64;
+
+impl Default for PlanMemo {
+    fn default() -> Self {
+        Self::new(PlanBudget::NONE)
+    }
 }
 
 impl PlanMemo {
     /// The most plans kept (it starts over past them).
     const MOST: usize = 4096;
 
-    /// How many plans were made.
+    /// Nothing planned yet, within `budget`.
     #[must_use]
-    pub const fn made(&self) -> usize {
-        self.made.get()
+    pub const fn new(budget: PlanBudget) -> Self {
+        Self {
+            plans: RefCell::new(BTreeMap::new()),
+            heights: RefCell::new(BTreeMap::new()),
+            budget: Cell::new(budget),
+            over: Cell::new(false),
+            depth: Cell::new(0),
+            work: Cell::new(PlanWork {
+                plans: 0,
+                steps: 0,
+                fallbacks: 0,
+            }),
+        }
+    }
+
+    /// The work done.
+    #[must_use]
+    pub const fn work(&self) -> PlanWork {
+        self.work.get()
+    }
+
+    /// What is left of the budget.
+    #[must_use]
+    pub const fn budget(&self) -> PlanBudget {
+        self.budget.get()
+    }
+
+    /// What `plan` returns once it stays within the budget: when it does not, it starts over
+    /// with the budget raised to `most` of the steps made before (when that is more), and
+    /// then with less for nested containers.
+    pub fn settled<T>(&self, most: impl Fn(usize) -> usize, mut plan: impl FnMut() -> T) -> T {
+        let before = self.budget.get().steps;
+        loop {
+            let planned = plan();
+            if !self.over.replace(false) {
+                return planned;
+            }
+            self.plans.borrow_mut().clear();
+            self.heights.borrow_mut().clear();
+            let mut budget = self.budget.get();
+            budget.steps = before;
+            if budget.ran_out(most(before)) {
+                let mut work = self.work.get();
+                work.fallbacks += 1;
+                self.work.set(work);
+            }
+            self.budget.set(budget);
+        }
+    }
+
+    /// Runs `work` outside the budget, keeping nothing: for work that may be skipped because
+    /// an earlier layout did it, which must not change what is left for the rest.
+    pub fn apart<T>(&self, work: impl FnOnce() -> T) -> T {
+        let plans = self.plans.take();
+        let heights = self.heights.take();
+        let budget = self.budget.replace(PlanBudget::NONE);
+        let done = self.work.get();
+        let out = work();
+        self.plans.replace(plans);
+        self.heights.replace(heights);
+        self.budget.set(budget);
+        self.work.set(done);
+        out
+    }
+
+    /// Counts `steps`.
+    fn step(&self, steps: usize) {
+        let mut budget = self.budget.get();
+        budget.steps += steps;
+        self.budget.set(budget);
+        let mut work = self.work.get();
+        work.steps += steps;
+        self.work.set(work);
+    }
+
+    /// Whether another plan may be made; the budget runs out when not.
+    fn admits(&self) -> bool {
+        let budget = self.budget.get();
+        if !budget.is_spent() && budget.steps > budget.most {
+            self.over.set(true);
+        }
+        !self.over.get()
+    }
+
+    /// Whether the container being planned balances its columns.
+    const fn balances(&self) -> bool {
+        let budget = self.budget.get();
+        self.depth.get() <= budget.outermost || matches!(budget.nested, NestedColumns::Balance)
+    }
+
+    /// Whether the containers in the one being planned break with the columns they were laid
+    /// out with.
+    const fn as_laid(&self) -> bool {
+        let budget = self.budget.get();
+        self.depth.get() >= budget.outermost && budget.is_spent()
     }
 
     fn get(&self, key: &[u32]) -> Option<Rc<ColumnsPlan>> {
@@ -146,8 +347,16 @@ impl PlanMemo {
             plans.clear();
         }
         plans.insert(key, Rc::clone(plan));
-        self.made.set(self.made.get() + 1);
     }
+}
+
+/// How many fragments `items` hold (flow groups looked through).
+#[must_use]
+pub fn fragment_count(items: &[(Point, Arc<Fragment>)]) -> usize {
+    fn count(f: &Fragment) -> usize {
+        1 + children(f).map(|(_, child)| count(child)).sum::<usize>()
+    }
+    items.iter().map(|(_, f)| count(f)).sum()
 }
 
 /// A multi-column container's content as laid out for an outer fragmentation: its column
@@ -260,8 +469,16 @@ impl ColumnSet {
     ) -> (Vec<Slice>, Option<Resume>) {
         let content = self.content(info);
         if last {
-            let height = if self.balance {
+            let height = if !self.balance {
+                height
+            } else if info.plans().is_none_or(PlanMemo::balances) {
                 balanced(&content, from, count, height)
+            } else if !from.started
+                && self.height <= height
+                && plan_from(&content, from, self.height, count).1.is_none()
+            {
+                // Past the budget (`PlanMemo`): as it was laid out.
+                self.height
             } else {
                 height
             };
@@ -770,7 +987,8 @@ fn column_flow<'a>(fragment: &Fragment, info: &'a dyn BreakInfo) -> Option<&'a C
     let flow = info.column_flow(fragment)?;
     let content_width =
         fragment.size.width - fragment.border.horizontal() - fragment.padding.horizontal();
-    ((flow.content_width - content_width).abs() < 0.5).then_some(flow)
+    let laid = info.plans().is_some_and(PlanMemo::as_laid);
+    (!laid && (flow.content_width - content_width).abs() < 0.5).then_some(flow)
 }
 
 /// The block extent of `f` at `top` with what overflows it.
@@ -2261,6 +2479,11 @@ pub fn plan_from(
     let mut slices = Vec::new();
     let mut at = from.clone();
     while slices.len() < most {
+        if content.info.plans().is_some_and(|plans| plans.over.get()) {
+            // (Thrown away: `PlanMemo::settled` starts over.)
+            slices.push(Slice::until(at.start, at.origin, None, content.end, height));
+            return (slices, None);
+        }
         let first = !at.started;
         // Room for what continues into it: cloned decorations and repeated headers.
         let lead = if first {
@@ -2409,6 +2632,9 @@ pub fn cut(
     info: &dyn BreakInfo,
     slice: &Slice,
 ) -> Vec<(Point, Arc<Fragment>)> {
+    if let Some(plans) = info.plans() {
+        plans.step(items.len());
+    }
     let pieces: Vec<_> = items
         .iter()
         .filter_map(|(origin, fragment)| piece(fragment, *origin, slice, info, false))
@@ -2552,8 +2778,10 @@ fn piece(
             fragment: header,
         });
     }
+    let mut looked = 0;
     let pieces: Vec<_> = children(fragment)
         .filter_map(|(offset, child)| {
+            looked += 1;
             piece(
                 child,
                 Point::new(offset.x, top + offset.y),
@@ -2563,6 +2791,9 @@ fn piece(
             )
         })
         .collect();
+    if let Some(plans) = info.plans() {
+        plans.step(looked);
+    }
     if carried && pieces.is_empty() && bottom <= own.start + EPSILON {
         // Its content all showed in an earlier fragmentainer (its window ran ahead).
         return None;
@@ -2778,8 +3009,24 @@ fn columns_plan(
         resume.key(&mut key);
         (memo, key.into_boxed_slice())
     });
-    if let Some(plan) = memo.as_ref().and_then(|(memo, key)| memo.get(key)) {
-        return plan;
+    if let Some((memo, key)) = &memo {
+        if let Some(plan) = memo.get(key) {
+            return plan;
+        }
+        if !memo.admits() {
+            // (Thrown away: `PlanMemo::settled` starts over.)
+            return Rc::new(ColumnsPlan {
+                placed: Vec::new(),
+                next: None,
+                end: inner_top,
+                spanner: None,
+            });
+        }
+        memo.step(PLAN_STEPS);
+        let mut work = memo.work.get();
+        work.plans += 1;
+        memo.work.set(work);
+        memo.depth.set(memo.depth.get() + 1);
     }
     let plan = columns_plan_from(
         info,
@@ -2798,6 +3045,7 @@ fn columns_plan(
     );
     let plan = Rc::new(plan);
     if let Some((memo, key)) = memo {
+        memo.depth.set(memo.depth.get() - 1);
         memo.keep(key, &plan);
     }
     plan

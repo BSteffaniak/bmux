@@ -171,6 +171,15 @@ is written for this engine (no Taffy dependency).
      reserves the room it grows by for what follows, and when nothing can break earlier it
      takes the fragmentainer alone. Content going on past the content's end ends the
      fragmentainer there so another follows.
+   - Balancing nested containers multiplies the work with every level, so it has a budget,
+     counted in steps and never in time (`PlanMemo`): a few levels stay far below it. Past
+     it, nested containers that go on from an earlier column or page lose something.
+     Once it has run out, their last columns fill one after another instead of evenly.
+     Only once it has run out a second time, their columns are cut where they stand and
+     what is left of each goes on beside the others, which changes the reading order
+     across the break. No content is lost or repeated, forced column breaks and spanners
+     stay, and the outermost container still balances. The containers of a page share one
+     budget evenly, so the layout does not depend on what was laid out before.
    - Multi-column layout fragments its column content (percentage block sizes in columns
      resolve against the container's height); `LayoutTree::paginate_with(measurer, spec)`
      lays a document out for paged media: `spec` gives each page's box and margins for its

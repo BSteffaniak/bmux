@@ -160,9 +160,37 @@ pub struct LayoutStats {
     pub layouts: usize,
     /// Layout cache hits.
     pub cache_hits: usize,
-    /// Times a multi-column container's columns were planned for a column of the container it
-    /// is in, or for a page (answers used again do not count).
-    pub column_plans: usize,
+    /// Planning the columns of multi-column containers nested in others, or on pages.
+    pub columns: ColumnWork,
+}
+
+/// Work done planning nested multi-column containers ([`fragmentation::PlanMemo`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ColumnWork {
+    /// What all the containers holding others took together.
+    pub total: fragmentation::PlanWork,
+    /// The most steps one of them took.
+    pub most_steps: usize,
+}
+
+impl ColumnWork {
+    /// No work.
+    pub const NONE: Self = Self {
+        total: fragmentation::PlanWork {
+            plans: 0,
+            steps: 0,
+            fallbacks: 0,
+        },
+        most_steps: 0,
+    };
+
+    /// Adds one container's `work`.
+    fn add(&mut self, work: fragmentation::PlanWork) {
+        self.total.plans += work.plans;
+        self.total.steps += work.steps;
+        self.total.fallbacks += work.fallbacks;
+        self.most_steps = self.most_steps.max(work.steps);
+    }
 }
 
 /// The viewport (initial containing block). Axes may be intrinsic: a `MaxContent` width
@@ -190,6 +218,9 @@ pub struct LayoutTree {
     cache: Vec<BoxCache>,
     config: LayoutConfig,
     stats: LayoutStats,
+    /// The share of the planning steps multi-column containers were laid out with, once one
+    /// needed to know it (`Engine::plan_share`).
+    plan_share: Option<usize>,
     needs_rebuild: bool,
     /// Nodes whose style changed since the last layout (their fragments' style data is
     /// read again by [`LayoutTree::layout_into`] even when layout keeps them).
@@ -229,6 +260,7 @@ impl LayoutTree {
             cache,
             config,
             stats: LayoutStats::default(),
+            plan_share: None,
             needs_rebuild: false,
             restyled: Vec::new(),
             stop: None,
@@ -459,7 +491,7 @@ impl LayoutTree {
         self.stats = LayoutStats {
             layouts: 0,
             cache_hits: 0,
-            column_plans: 0,
+            columns: ColumnWork::NONE,
         };
     }
 
@@ -699,7 +731,13 @@ impl LayoutTree {
             left: left_page(0),
             blank: false,
         });
-        let mut flow = self.paged_flow(first.area(), measurer, None);
+        let mut flow = self.paged_flow(first.area(), measurer, None, None);
+        // What planning nested multi-column containers may take, for all the pages.
+        let mut budget = fragmentation::PlanBudget {
+            most: engine::multicol::PAGE_STEPS,
+            outermost: 1,
+            ..fragmentation::PlanBudget::NONE
+        };
         let mut pages = Vec::new();
         // Where the next page's part of the content starts, and where its content's top is.
         let (mut start, mut from) = (0.0, 0.0);
@@ -752,7 +790,19 @@ impl LayoutTree {
                     Some(fragmentation::Anchor::Text { node, offset }) => Some((*node, *offset)),
                     _ => None,
                 };
-                flow = self.paged_flow(spec.area(), measurer, resume);
+                // Laying out again counts too: past the budget it plans nothing either.
+                let share = budget.is_spent().then_some(0);
+                let before = self.stats.columns.total.steps;
+                flow = self.paged_flow(spec.area(), measurer, resume, share);
+                budget.steps += self.stats.columns.total.steps - before;
+                if budget.steps > budget.most
+                    && budget.ran_out(
+                        engine::multicol::FRAGMENT_STEPS
+                            * fragmentation::fragment_count(&flow.items),
+                    )
+                {
+                    self.stats.columns.total.fallbacks += 1;
+                }
                 from = anchor
                     .and_then(|anchor| fragmentation::locate(&flow.items, &anchor))
                     .unwrap_or(from)
@@ -763,7 +813,7 @@ impl LayoutTree {
             let info = engine::Kept {
                 tree: &self.boxes,
                 cache: flow.cache.as_deref().unwrap_or_default(),
-                plans: fragmentation::PlanMemo::default(),
+                plans: fragmentation::PlanMemo::new(budget),
             };
             let lead = if index == 0 {
                 0.0
@@ -784,53 +834,56 @@ impl LayoutTree {
                 first: index == 0,
                 spans: true,
             };
-            let (next, slice) = fragmentation::fit(&content, window, start, &carry);
             let at = fragmentation::Resume {
                 start,
                 origin: from,
                 carry,
                 started: index > 0,
             };
-            let mut going_on = fragmentation::Carry::NONE;
-            let (next, slice) = match next {
-                Some(next) => {
-                    going_on = fragmentation::Carry::next(&content, &slice);
-                    // Every page but the first moves on: down the content, or in what lags
-                    // behind (which may take a page alone).
-                    if going_on == at.carry {
-                        let end = slice.end;
-                        let (next, slice) =
-                            fragmentation::move_on(&at, next, slice, page_area.height);
-                        if slice.end > end {
-                            going_on = fragmentation::Carry::next(&content, &slice);
-                        }
-                        (Some(next), slice)
-                    } else {
-                        (Some(next), slice)
+            // More of the budget for a longer document.
+            let most =
+                |_| engine::multicol::FRAGMENT_STEPS * fragmentation::fragment_count(&flow.items);
+            let (next, sheet) = info.plans.settled(most, || {
+                let (next, slice) = fragmentation::fit(&content, window, start, &at.carry);
+                let Some(next) = next else {
+                    let sheet = sheet_of(&flow, &info, &slice, page_area);
+                    return (None, sheet);
+                };
+                let mut going_on = fragmentation::Carry::next(&content, &slice);
+                let (mut next, mut slice) = (next, slice);
+                // Every page but the first moves on: down the content, or in what lags
+                // behind (which may take a page alone).
+                if going_on == at.carry {
+                    let end = slice.end;
+                    (next, slice) = fragmentation::move_on(&at, next, slice, page_area.height);
+                    if slice.end > end {
+                        going_on = fragmentation::Carry::next(&content, &slice);
                     }
                 }
-                None => (None, slice),
-            };
-            let sheet = sheet_of(&flow, &info, &slice, page_area);
+                let sheet = sheet_of(&flow, &info, &slice, page_area);
+                (Some((next, slice.end, going_on)), sheet)
+            });
             pages.push(page_of(&request, spec, &sheet, mode));
-            self.stats.column_plans += info.plans.made();
-            let Some(next) = next else {
+            self.stats.columns.add(info.plans.work());
+            budget = info.plans.budget();
+            let Some((next, end, going_on)) = next else {
                 return pages;
             };
             forced = next.forced;
             carry = going_on;
-            start = slice.end;
+            start = end;
             from = next.y.max(start);
         }
     }
 
     /// The document laid out (logical frame) for pages whose area is `area` (physical): its
-    /// fragments, break points and end.
+    /// fragments, break points and end. `share` is the layout's `Engine::plan_share`.
     fn paged_flow(
         &mut self,
         area: Size,
         measurer: &dyn TextMeasurer,
         resume: Option<(NodeKey, usize)>,
+        share: Option<usize>,
     ) -> PagedFlow {
         let viewport = Size::new(
             AvailableSpace::Definite(area.width),
@@ -844,7 +897,7 @@ impl LayoutTree {
         });
         let (document, cache) = if resume.is_some() || multicol {
             let kept = std::mem::take(&mut self.cache);
-            let document = self.layout_logical_with(viewport, measurer, resume, multicol);
+            let document = self.layout_logical_with(viewport, measurer, resume, multicol, share);
             let paged = std::mem::replace(&mut self.cache, kept);
             (document, multicol.then_some(paged))
         } else {
@@ -910,7 +963,7 @@ impl LayoutTree {
 
     /// Lays the document out in its root's logical frame.
     fn layout_logical(&mut self, viewport: Viewport, measurer: &dyn TextMeasurer) -> Arc<Fragment> {
-        self.layout_logical_with(viewport, measurer, None, false)
+        self.layout_logical_with(viewport, measurer, None, false, None)
     }
 
     /// [`Self::layout_logical`], with inline content resuming at `resume` (see
@@ -921,10 +974,25 @@ impl LayoutTree {
         measurer: &dyn TextMeasurer,
         resume: Option<(NodeKey, usize)>,
         fragmenting: bool,
+        paged_share: Option<usize>,
     ) -> Arc<Fragment> {
         if self.cache.len() != self.boxes.len() {
             self.cache = vec![BoxCache::default(); self.boxes.len()];
         }
+        // The caches hold containers laid out with a share of the planning steps: with another
+        // one now, they lay out again.
+        let own = resume.is_none() && !fragmenting;
+        if own && self.plan_share.is_some() {
+            let holding = engine::multicol::holding_columns(&self.boxes);
+            let share = Some(engine::multicol::plan_share(&holding));
+            if self.plan_share != share {
+                for id in holding {
+                    self.invalidate(id);
+                }
+                self.plan_share = share;
+            }
+        }
+        let plan_share = if own { self.plan_share } else { paged_share };
         let mode = self.boxes.writing_mode();
         let logical_viewport = if mode.is_vertical() {
             Size::new(viewport.height, viewport.width)
@@ -963,10 +1031,15 @@ impl LayoutTree {
                 trash: std::mem::take(&mut self.trash),
                 line_scratch: engine::inline::LineScratch::default(),
                 fragmenting,
+                plan_share,
             };
             let document = layout_document(&mut engine, logical_viewport);
             self.partial = engine.stopped > 0;
             self.trash = std::mem::take(&mut engine.trash);
+            let plan_share = engine.plan_share;
+            if own {
+                self.plan_share = plan_share;
+            }
             document
         }
     }

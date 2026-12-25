@@ -390,6 +390,9 @@ pub struct Engine<'a> {
     /// Whether the content being laid out will be fragmented (pagination, or a multi-column
     /// container's columns): multi-column containers inside keep their column content.
     pub fragmenting: bool,
+    /// What a multi-column container may take to plan those nested in it, once one needed to
+    /// know (see `multicol::plan_share`); `Some(0)` when they do not balance.
+    pub plan_share: Option<usize>,
 }
 
 /// Sizes a box takes from its own style, as border-box values.

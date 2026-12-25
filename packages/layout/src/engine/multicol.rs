@@ -12,6 +12,7 @@
 //! sits (its flow hoists it to the container), and the content is cut there into the sets
 //! before and after it. The content is one flow either way, with its children's records.
 
+use std::cell::Cell;
 use std::sync::Arc;
 
 use bmux_css::properties::keywords::ColumnFill;
@@ -21,7 +22,7 @@ use super::block::{Bfc, FlowCb, FlowOut, layout_flow_children, layout_spanner};
 use super::{Engine, Hoisted, inline};
 use crate::boxtree::{BoxId, BoxKind, BoxTree};
 use crate::fragment::Fragment;
-use crate::fragmentation;
+use crate::fragmentation::{self, PlanBudget};
 use crate::geom::{Point, Rect};
 use crate::style::{StyleExt, resolve_lp};
 
@@ -124,6 +125,73 @@ struct SetFlow {
     index: fragmentation::FlowIndex,
 }
 
+/// The steps ([`fragmentation::PlanMemo`]) a container may take to plan the containers nested
+/// in it, whatever else the page holds.
+const FREE_STEPS: usize = 16 * 1024;
+/// The steps the containers of a page that take more may take together: each one's share is
+/// the same, so what one gets does not depend on what was laid out before it.
+pub const PAGE_STEPS: usize = 8 * 1024 * 1024;
+/// The steps a container may take for every fragment of its content, however many containers
+/// the page has.
+pub const FRAGMENT_STEPS: usize = 400;
+
+/// What a container may take of the page's steps ([`PAGE_STEPS`]), found when it needs more
+/// than [`FREE_STEPS`]. The work of a whole layout is then at most a few times
+/// `PAGE_STEPS`, or `FREE_STEPS` for each container holding others, or `FRAGMENT_STEPS` for
+/// each fragment and level it is nested, whichever is most.
+struct PlanShare {
+    /// The share, when it was needed: `Some(0)` leaves nested containers as laid out.
+    known: Cell<Option<usize>>,
+}
+
+impl PlanShare {
+    /// What a container starts with.
+    fn budget(&self) -> PlanBudget {
+        if self.known.get() == Some(0) {
+            return PlanBudget::SPENT;
+        }
+        PlanBudget {
+            most: FREE_STEPS,
+            ..PlanBudget::NONE
+        }
+    }
+
+    /// The most steps for a container that made `before` ahead of fragmenting `items`.
+    fn most(&self, tree: &BoxTree, before: usize, items: &[(Point, Arc<Fragment>)]) -> usize {
+        let share = self
+            .known
+            .get()
+            .unwrap_or_else(|| plan_share(&holding_columns(tree)));
+        self.known.set(Some(share));
+        share.max(before + FRAGMENT_STEPS * fragmentation::fragment_count(items))
+    }
+}
+
+/// The multi-column containers with others anywhere in them.
+pub fn holding_columns(tree: &BoxTree) -> std::collections::BTreeSet<BoxId> {
+    let mut holding = std::collections::BTreeSet::new();
+    for index in 0..tree.len() {
+        let id = BoxId(index.try_into().unwrap_or(u32::MAX));
+        if !super::is_multicol(tree, id) {
+            continue;
+        }
+        let mut at = tree.get(id).parent;
+        while let Some(parent) = at {
+            if super::is_multicol(tree, parent) {
+                holding.insert(parent);
+                break;
+            }
+            at = tree.get(parent).parent;
+        }
+    }
+    holding
+}
+
+/// The share of [`PAGE_STEPS`] of each of the containers `holding` others.
+pub fn plan_share(holding: &std::collections::BTreeSet<BoxId>) -> usize {
+    (PAGE_STEPS / holding.len().max(1)).max(FREE_STEPS)
+}
+
 /// Fragments a column set's content `items` (laid out to `total`) over the columns, with the
 /// static positions of the absolutely positioned boxes in it (`hoisted`) moved into the
 /// columns holding them. `only`: it is the container's only column set (`column-fill: auto`
@@ -131,14 +199,15 @@ struct SetFlow {
 fn fill(
     cols: &Columns,
     (items, total): (Vec<(Point, Arc<Fragment>)>, f32),
-    info: &dyn fragmentation::BreakInfo,
+    (info, share): (&super::Kept<'_>, &PlanShare),
     only: bool,
     hoisted: Vec<Hoisted>,
     memo: &mut fragmentation::Reuse<'_>,
 ) -> (ColumnSet, SetFlow) {
     let end = total.max(fragmentation::content_end(&items));
-    let (points, index) =
-        fragmentation::analyze(&items, info, fragmentation::Fragmentainer::Column, memo);
+    let (points, index) = info
+        .plans
+        .apart(|| fragmentation::analyze(&items, info, fragmentation::Fragmentainer::Column, memo));
     let content = fragmentation::Content {
         items: &items,
         info,
@@ -149,13 +218,23 @@ fn fill(
     // Columns are no taller than the container's height, or its `max-height` (the rest
     // overflows into more columns).
     let cap = cols.max_height.unwrap_or(f32::INFINITY);
-    let limit = match (cols.fill, cols.fill_height) {
+    let limit = || match (cols.fill, cols.fill_height) {
         (ColumnFill::Auto, Some(h)) if only => h,
         (ColumnFill::Auto, None) if only && cols.max_height.is_some() => cap,
         _ if cols.count <= 1 => cap,
         _ => fragmentation::balanced(&content, &fragmentation::Resume::default(), cols.count, cap),
     };
-    let slices = fragmentation::plan(&content, limit);
+    let (slices, pieces) = info.plans.settled(
+        |before| share.most(info.tree, before, &items),
+        || {
+            let slices = fragmentation::plan(&content, limit());
+            let pieces: Vec<_> = slices
+                .iter()
+                .map(|slice| fragmentation::cut(&items, info, slice))
+                .collect();
+            (slices, pieces)
+        },
+    );
     let height = if items.is_empty() {
         total
     } else {
@@ -165,10 +244,10 @@ fn fill(
             .fold(0.0, f32::max)
     };
     let mut children = Vec::new();
-    for (column, slice) in slices.iter().enumerate() {
+    for (column, pieces) in pieces.into_iter().enumerate() {
         let offset = Point::new(cols.x(column), 0.0);
         children.extend(
-            fragmentation::cut(&items, info, slice)
+            pieces
                 .into_iter()
                 .map(|(origin, fragment)| (origin + offset, fragment)),
         );
@@ -320,10 +399,13 @@ pub fn layout_multicol(
         }
     }
     let fragmenting = crate::probe::stage(crate::probe::Stage::Fragmentation);
+    let share = PlanShare {
+        known: Cell::new(e.plan_share),
+    };
     let info = super::Kept {
         tree,
         cache: &*e.cache,
-        plans: fragmentation::PlanMemo::default(),
+        plans: fragmentation::PlanMemo::new(share.budget()),
     };
     let mut sets = Vec::with_capacity(spanners.len() + 1);
     // Where each set starts in the content.
@@ -333,7 +415,7 @@ pub fn layout_multicol(
         sets.push(fill(
             &cols,
             (items, total),
-            &info,
+            (&info, &share),
             true,
             abs.pop().unwrap_or_default(),
             &mut memo,
@@ -350,7 +432,10 @@ pub fn layout_multicol(
         let reaching = reaching_sets(&items, &ranges);
         for ((&(from, to), here), set_items) in ranges.iter().zip(abs).zip(reaching) {
             let set_items = if to > from + EPSILON {
-                fragmentation::cut(&set_items, &info, &fragmentation::Slice::new(from, to))
+                info.plans.settled(
+                    |before| share.most(tree, before, &set_items),
+                    || fragmentation::cut(&set_items, &info, &fragmentation::Slice::new(from, to)),
+                )
             } else {
                 Vec::new()
             };
@@ -362,14 +447,15 @@ pub fn layout_multicol(
             sets.push(fill(
                 &cols,
                 (set_items, to - from),
-                &info,
+                (&info, &share),
                 false,
                 here,
                 &mut memo,
             ));
         }
     }
-    e.stats.column_plans += info.plans.made();
+    e.stats.columns.add(info.plans.work());
+    e.plan_share = share.known.get();
     drop(fragmenting);
     // Baselines stay in the first column of the set holding them; sets and spanners give
     // theirs in the content's order.
