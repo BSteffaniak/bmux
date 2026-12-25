@@ -1,10 +1,11 @@
 //! Child processes on the host, the same API in both packaging modes.
 //!
-//! A [`Command`] mirrors the subset of `switchy_async::os::process::Command` plugins use.
-//! Bundled builds spawn through Tokio directly; dynamic builds ask the host to
-//! spawn and drive the child through the plug-rt table. Piped stdio arrives
-//! as [`AsyncRead`]/[`AsyncWrite`] handles polled with the plugin task's own
-//! waker, and waiting is woken by the host when the child exits.
+//! A [`Command`] mirrors the subset of `switchy_async::process::Command` plugins use.
+//! Bundled builds spawn on the host's runtime directly (in a simulation, the run's
+//! simulated processes); dynamic builds ask the host to spawn and drive the child
+//! through the plug-rt table. Piped stdio arrives as [`AsyncRead`]/[`AsyncWrite`]
+//! handles polled with the plugin task's own waker, and waiting is woken by the host
+//! when the child exits.
 //!
 //! Spawning needs [`super::io::HostIo::Process`] (`Declarations::host_io`); an
 //! undeclared spawn fails with [`std::io::ErrorKind::PermissionDenied`].
@@ -16,10 +17,15 @@ use std::{
     fmt, io,
     path::Path,
     pin::Pin,
-    process::{ExitStatus, Output},
     task::{Context, Poll},
 };
 use switchy_async::io::{AsyncRead, AsyncReadExt, AsyncWrite, ReadBuf};
+// The operating system's, whatever runtime the image has; or the simulation run's.
+#[cfg(not(feature = "simulator"))]
+use switchy_async::os::process as system;
+#[cfg(feature = "simulator")]
+use switchy_async::process as system;
+pub use system::{ExitStatus, Output};
 
 /// How one standard stream of a child is connected.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -198,7 +204,7 @@ impl Command {
 
 #[cfg(not(bmux_plugin_dylib))]
 fn spawn_local(request: &SpawnRequest) -> io::Result<Child> {
-    let mut command = switchy_async::os::process::Command::new(&request.program);
+    let mut command = system::Command::new(&request.program);
     command.args(&request.args);
     if request.env_clear {
         command.env_clear();
@@ -213,13 +219,13 @@ fn spawn_local(request: &SpawnRequest) -> io::Result<Child> {
         command.current_dir(dir);
     }
     if let Some(mode) = &request.stdin {
-        command.stdin(mode.to_std()?);
+        command.stdin(stream(mode)?);
     }
     if let Some(mode) = &request.stdout {
-        command.stdout(mode.to_std()?);
+        command.stdout(stream(mode)?);
     }
     if let Some(mode) = &request.stderr {
-        command.stderr(mode.to_std()?);
+        command.stderr(stream(mode)?);
     }
     command.kill_on_drop(request.kill_on_drop);
     let mut child = command.spawn()?;
@@ -238,10 +244,38 @@ fn spawn_local(request: &SpawnRequest) -> io::Result<Child> {
     })
 }
 
+/// The standard stream `mode` connects.
+#[cfg(all(not(bmux_plugin_dylib), not(feature = "simulator")))]
+fn stream(mode: &StdioMode) -> io::Result<system::Stdio> {
+    mode.to_std()
+}
+
+/// The standard stream `mode` connects.
+#[cfg(all(not(bmux_plugin_dylib), feature = "simulator"))]
+fn stream(mode: &StdioMode) -> io::Result<system::Stdio> {
+    match mode {
+        StdioMode::Inherit => Ok(system::Stdio::inherit()),
+        StdioMode::Piped => Ok(system::Stdio::piped()),
+        StdioMode::Null => Ok(system::Stdio::null()),
+        StdioMode::File(_) => Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "a simulated process cannot write to a file",
+        )),
+    }
+}
+
+/// How a child the host drives exited.
+fn reported(status: std::process::ExitStatus) -> ExitStatus {
+    #[cfg(feature = "simulator")]
+    return status.into();
+    #[cfg(not(feature = "simulator"))]
+    status
+}
+
 enum ChildInner {
     // A Windows process child dwarfs a remote object handle.
     #[cfg(not(bmux_plugin_dylib))]
-    Local(Box<switchy_async::os::process::Child>),
+    Local(Box<system::Child>),
     Remote(RemoteObject),
 }
 
@@ -300,9 +334,9 @@ impl Child {
         let status = match &mut self.inner {
             #[cfg(not(bmux_plugin_dylib))]
             ChildInner::Local(child) => child.wait().await,
-            ChildInner::Remote(object) => {
-                std::future::poll_fn(|cx| object.poll_wait(Some(cx))).await
-            }
+            ChildInner::Remote(object) => std::future::poll_fn(|cx| object.poll_wait(Some(cx)))
+                .await
+                .map(reported),
         }?;
         self.pid = None;
         Ok(status)
@@ -317,7 +351,7 @@ impl Child {
             #[cfg(not(bmux_plugin_dylib))]
             ChildInner::Local(child) => child.try_wait()?,
             ChildInner::Remote(object) => match object.poll_wait(None) {
-                Poll::Ready(status) => Some(status?),
+                Poll::Ready(status) => Some(reported(status?)),
                 Poll::Pending => None,
             },
         };
@@ -355,11 +389,11 @@ impl Child {
 
 enum Pipe {
     #[cfg(not(bmux_plugin_dylib))]
-    Stdin(switchy_async::os::process::ChildStdin),
+    Stdin(system::ChildStdin),
     #[cfg(not(bmux_plugin_dylib))]
-    Stdout(switchy_async::os::process::ChildStdout),
+    Stdout(system::ChildStdout),
     #[cfg(not(bmux_plugin_dylib))]
-    Stderr(switchy_async::os::process::ChildStderr),
+    Stderr(system::ChildStderr),
     Remote(RemoteObject),
 }
 

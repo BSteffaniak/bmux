@@ -77,6 +77,8 @@ dylib-tokio = []
 [package.metadata.switchy.simulation]
 # What bundled plugins run on. Not: a dynamic library's side of the host table, its host IO,
 # and QUIC. (`cargo sim server --coverage` fails if a line of another file runs.)
+# The process API's host route has the sockets each system has.
+os-named-in = ["rt/process.rs"]
 only = [
     "background.rs",
     "identity.rs",
@@ -84,6 +86,7 @@ only = [
     "rt/clock.rs",
     "rt/io.rs",
     "rt/mod.rs",
+    "rt/process.rs",
     "rt/scope.rs",
     "rt/task.rs",
     "rt/time.rs",
