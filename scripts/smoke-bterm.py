@@ -13,7 +13,8 @@ size; the close button ends bterm with status 0; and after `bmux server stop` no
 
 Stops at the first failure and exits 1. What cannot be checked is reported as NOT CHECKED with
 the reason, never as passed. Screenshots, logs and results.txt go to --out. It stops only
-processes it started. Linux needs Xvfb, xdotool and Mesa's lavapipe.
+processes it started. Linux needs Xvfb, xdotool and Mesa's lavapipe, found in the system's Vulkan
+driver directories or named by LAVAPIPE_ICD (its ICD file).
 """
 import argparse
 from array import array
@@ -51,6 +52,17 @@ class Failed(Exception):
 
 class NotChecked(Exception):
     """Why a check cannot be made here."""
+
+
+def lavapipe_icd():
+    """Mesa's software Vulkan driver, and never a graphics card's: LAVAPIPE_ICD, or the system's
+    (NixOS keeps its drivers in /run/opengl-driver)."""
+    if os.environ.get("LAVAPIPE_ICD"):
+        return os.environ["LAVAPIPE_ICD"]
+    for drivers in ("/run/opengl-driver/share", "/usr/share"):
+        for icd in sorted(Path(drivers, "vulkan/icd.d").glob("lvp_icd*.json")):
+            return str(icd)
+    raise RuntimeError("no lavapipe (mesa-vulkan-drivers) installed; set LAVAPIPE_ICD")
 
 
 def is_refusal(said):
@@ -163,14 +175,12 @@ class LinuxDesktop:
         if not number:
             raise RuntimeError("Xvfb did not start; see xvfb.log")
         self.display = f":{number}"
-        icds = sorted(Path("/usr/share/vulkan/icd.d").glob("lvp_icd*.json"))
-        if not icds:
-            raise RuntimeError("no lavapipe (mesa-vulkan-drivers) installed")
+        icd = lavapipe_icd()
         self.environment = {
             "DISPLAY": self.display,
             "WINIT_UNIX_BACKEND": "x11",
-            "VK_DRIVER_FILES": str(icds[0]),
-            "VK_ICD_FILENAMES": str(icds[0]),
+            "VK_DRIVER_FILES": icd,
+            "VK_ICD_FILENAMES": icd,
             "__EGL_VENDOR_LIBRARY_FILENAMES": "/dev/null",
         }
         self.window = None
