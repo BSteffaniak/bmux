@@ -18,8 +18,9 @@ use std::{
 };
 
 use bmux_cli::attach::{
-    NativeAttachEvent, NativeAttachHandle, NativeAttachHost, NativePaneZoomRequestStatus,
-    NativePaneZoomTarget, initialize_native_runtime_state, run_native_with_client,
+    NativeAttachEvent, NativeAttachHandle, NativeAttachHost, NativePaneZoomRequestReceipt,
+    NativePaneZoomRequestStatus, NativePaneZoomTarget, initialize_native_runtime_state,
+    run_native_with_client,
 };
 use bmux_config::{BmuxConfig, ConfigLoadOverrides, ConfigPaths};
 use bmux_error::{Context as _, Result, bail, ensure};
@@ -178,6 +179,9 @@ struct Sink {
     committed: Option<PreparedDelivery>,
     reject: bool,
     rejected: u64,
+    /// The zoom whose frame must fail; frames of anything else may fail first.
+    failing_zoom: Option<NativePaneZoomRequestReceipt>,
+    rejected_after_zoom: u64,
     attempts: u64,
 }
 
@@ -194,6 +198,13 @@ fn host(
         );
         if sink.reject {
             sink.rejected += 1;
+            if sink
+                .failing_zoom
+                .as_ref()
+                .is_some_and(|zoom| zoom.status() == NativePaneZoomRequestStatus::Applied)
+            {
+                sink.rejected_after_zoom += 1;
+            }
             bail!("injected complete output failure");
         }
         sink.committed = Some(delivery);
@@ -219,6 +230,31 @@ async fn target(
             Instant::now() < until,
             "committed zoom target timeout: point={point:?} scale={scale}"
         );
+        switchy_async::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// Zoom the focused pane and wait for the frame that shows it.
+///
+/// A target names the frame it was read from, and a request that arrives after a
+/// newer frame is dropped. Ask again from each newer frame, as a frontend does.
+async fn zoom_focused(handle: &NativeAttachHandle, scale: u16) -> Result<NativePaneZoomTarget> {
+    let until = Instant::now() + LIMIT;
+    let mut asked = None;
+    loop {
+        if let Some(target) = handle.pane_zoom_target(None) {
+            if target.scale_millis == scale {
+                return Ok(target);
+            }
+            if asked != Some(target.identity) {
+                handle.try_send(NativeAttachEvent::SetPaneZoom {
+                    target,
+                    scale_millis: scale,
+                })?;
+                asked = Some(target.identity);
+            }
+        }
+        ensure!(Instant::now() < until, "zoom not shown: scale={scale}");
         switchy_async::time::sleep(Duration::from_millis(10)).await;
     }
 }
@@ -297,12 +333,8 @@ async fn captured_history_keyboard_zoom(
     other_view: &NativeAttachHandle,
     sink: &Mutex<Sink>,
 ) -> Result<()> {
-    let live = target(handle, None, 1750).await?;
-    handle.try_send(NativeAttachEvent::SetPaneZoom {
-        target: live,
-        scale_millis: 1000,
-    })?;
-    target(handle, None, 1000).await?;
+    target(handle, None, 1750).await?;
+    zoom_focused(handle, 1000).await?;
     // Feed the owned PTY through native key encoding, not direct pane-input IPC.
     for character in "history".chars() {
         handle.try_send(native_key(
@@ -394,11 +426,8 @@ async fn captured_history_keyboard_zoom(
         );
         switchy_async::time::sleep(Duration::from_millis(10)).await;
     };
-    let frozen = target(handle, None, 1000).await?;
-    handle.try_send(NativeAttachEvent::SetPaneZoom {
-        target: frozen,
-        scale_millis: 500,
-    })?;
+    target(handle, None, 1000).await?;
+    zoom_focused(handle, 500).await?;
     let until = Instant::now() + LIMIT;
     loop {
         let current = handle.pane_zoom_target(None);
@@ -615,6 +644,39 @@ async fn positioned_transition_sizing(
     Ok(())
 }
 
+/// What each view last showed, for a run that failed or never finished.
+fn describe_views(views: &[(&str, &NativeAttachHandle, &Mutex<Sink>)]) {
+    for (label, handle, sink) in views {
+        let sink = sink.lock().unwrap();
+        eprintln!(
+            "view {label}: attempts={} rejected={} focused={:?} committed={:?}",
+            sink.attempts,
+            sink.rejected,
+            handle.pane_zoom_target(None),
+            sink.committed.as_ref().map(|output| output.identity)
+        );
+        if let Some(output) = &sink.committed {
+            eprintln!(
+                "view {label} cursor={:?} fragments={}",
+                output.prepared.cursor(),
+                output.prepared.grid_fragments().len()
+            );
+            let buffer = output.prepared.buffer();
+            for row in 0..buffer.area().height.min(24) {
+                eprintln!("view {label} row {row}: {:?}", buffer.row_symbols(row));
+            }
+        }
+        for y in [2.5, 8.5, 16.5] {
+            for x in [5.5, 30.5, 60.5, 90.5] {
+                eprintln!(
+                    "view {label} point=({x},{y}) target={:?}",
+                    handle.pane_zoom_target(Some([x, y]))
+                );
+            }
+        }
+    }
+}
+
 async fn exercise(runtime: bmux_cli::runtime_owner::RuntimeOwner) -> Result<()> {
     let mut daemon = OwnedDaemon::start()?;
     let paths = daemon.paths();
@@ -717,11 +779,7 @@ async fn exercise(runtime: bmux_cli::runtime_owner::RuntimeOwner) -> Result<()> 
             let before_first = canonical(&mut control, session, first).await?;
             let before_second = canonical(&mut control, session, second).await?;
             let focused = target(&a, None, 1000).await?;
-            a.try_send(NativeAttachEvent::SetPaneZoom {
-                target: focused,
-                scale_millis: 1500,
-            })?;
-            let zoomed = target(&a, None, 1500).await?;
+            let zoomed = zoom_focused(&a, 1500).await?;
             ensure!(zoomed.pane_id == focused.pane_id, "zoom changed focus");
             ensure!(
                 target(&b, None, 1000).await?.pane_id == focused.pane_id,
@@ -735,21 +793,43 @@ async fn exercise(runtime: bmux_cli::runtime_owner::RuntimeOwner) -> Result<()> 
                 canonical(&mut control, session, second).await? == before_second,
                 "normal zoom changed second canonical grid/PTY"
             );
-            let old = sink_a.lock().unwrap().committed.as_ref().unwrap().identity;
-            sink_a.lock().unwrap().reject = true;
-            let receipt = a.try_set_pane_zoom(zoomed, 1750)?;
+            // From here no frame is committed, so the last one stays current.
+            let old = {
+                let mut sink = sink_a.lock().unwrap();
+                sink.reject = true;
+                sink.committed.as_ref().unwrap().identity
+            };
             let until = Instant::now() + LIMIT;
             loop {
-                if sink_a.lock().unwrap().rejected > 0 {
+                let current = target(&a, None, 1500).await?;
+                let receipt = {
+                    // Held over the send: no frame is judged before it knows the request.
+                    let mut sink = sink_a.lock().unwrap();
+                    let receipt = a.try_set_pane_zoom(current, 1750)?;
+                    sink.failing_zoom = Some(receipt.clone());
+                    receipt
+                };
+                while receipt.status() == NativePaneZoomRequestStatus::Pending {
+                    ensure!(Instant::now() < until, "failing zoom did not settle");
+                    switchy_async::time::sleep(Duration::from_millis(10)).await;
+                }
+                // Refused: the target was read before the last commit finished.
+                if receipt.status() == NativePaneZoomRequestStatus::Applied {
+                    break;
+                }
+                ensure!(
+                    Instant::now() < until,
+                    "reducer request not applied before output failure"
+                );
+                switchy_async::time::sleep(Duration::from_millis(10)).await;
+            }
+            loop {
+                if sink_a.lock().unwrap().rejected_after_zoom > 0 {
                     break;
                 }
                 ensure!(Instant::now() < until, "failed output was not exercised");
                 switchy_async::time::sleep(Duration::from_millis(10)).await;
             }
-            ensure!(
-                receipt.status() == NativePaneZoomRequestStatus::Applied,
-                "reducer request not applied before output failure"
-            );
             ensure!(
                 sink_a.lock().unwrap().committed.as_ref().unwrap().identity == old,
                 "failure promoted sink output"
@@ -792,35 +872,7 @@ async fn exercise(runtime: bmux_cli::runtime_owner::RuntimeOwner) -> Result<()> 
         }
         .await;
         if result.is_err() {
-            for (label, handle, sink) in [("a", &a, &sink_a), ("b", &b, &sink_b)] {
-                let sink = sink.lock().unwrap();
-                eprintln!(
-                    "view {label}: attempts={} rejected={} focused={:?} committed={:?}",
-                    sink.attempts,
-                    sink.rejected,
-                    handle.pane_zoom_target(None),
-                    sink.committed.as_ref().map(|output| output.identity)
-                );
-                if let Some(output) = &sink.committed {
-                    eprintln!(
-                        "view {label} cursor={:?} fragments={}",
-                        output.prepared.cursor(),
-                        output.prepared.grid_fragments().len()
-                    );
-                    let buffer = output.prepared.buffer();
-                    for row in 0..buffer.area().height.min(24) {
-                        eprintln!("view {label} row {row}: {:?}", buffer.row_symbols(row));
-                    }
-                }
-                for y in [2.5, 8.5, 16.5] {
-                    for x in [5.5, 30.5, 60.5, 90.5] {
-                        eprintln!(
-                            "view {label} point=({x},{y}) target={:?}",
-                            handle.pane_zoom_target(Some([x, y]))
-                        );
-                    }
-                }
-            }
+            describe_views(&[("a", &a, &sink_a), ("b", &b, &sink_b)]);
         }
         let close_a = a.try_send(NativeAttachEvent::Close);
         let close_b = b.try_send(NativeAttachEvent::Close);
@@ -851,6 +903,7 @@ async fn exercise(runtime: bmux_cli::runtime_owner::RuntimeOwner) -> Result<()> 
             )
         })
         .await
+        .inspect_err(|_| describe_views(&[("a", &a, &sink_a), ("b", &b, &sink_b)]))
         .context("two-view attach deadline")?;
     checks?;
     ensure!(
