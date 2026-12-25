@@ -2936,6 +2936,10 @@ mod tests {
     /// A consumer that stops receiving events holds at most a full queue of them: the client
     /// stops reading its connection, yet still reads the reply to a request it awaits, and every
     /// event arrives, in order, once the consumer receives again.
+    #[cfg_attr(
+        feature = "simulator",
+        ignore = "it sleeps, and outside a simulation run nothing moves the simulated clock"
+    )]
     #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_full_event_queue_holds_back_events_but_not_replies() {
         let (mut client, server) = streaming_pair();

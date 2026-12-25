@@ -121,6 +121,9 @@ pub trait ResolvedAttachTarget: fmt::Debug + Send + Sync + 'static {
 }
 
 /// Neutral backend returned by an attach provider.
+// A simulated client is just over the lint's limit, a real one below it. An attachment has one of
+// these, moved a few times when it opens: not worth another public type for simulations alone.
+#[cfg_attr(feature = "simulator", allow(clippy::large_enum_variant))]
 #[derive(Debug)]
 pub enum AttachProviderBackend {
     /// Existing one-server request/event client path.
