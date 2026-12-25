@@ -10,8 +10,19 @@ version     = { workspace = true }
 [dependencies]
 bmux_config = { workspace = true, features = ["simulator"] }
 bmux_client          = { workspace = true, features = ["simulator"] }
+bmux_error = { workspace = true }
 bmux_ipc             = { workspace = true, features = ["simulator"] }
 bmux_server          = { workspace = true, features = ["simulator"] }
+bmux_clients_plugin = { workspace = true }
+bmux_contexts_plugin = { workspace = true }
+bmux_pane_runtime_plugin = { workspace = true, features = ["simulator"] }
+bmux_pane_runtime_plugin_api = { workspace = true }
+bmux_pane_runtime_plugin_client = { workspace = true }
+bmux_session_models = { workspace = true }
+bmux_plugin_sdk = { workspace = true }
+bmux_plugin_test = { workspace = true }
+bmux_sessions_plugin = { workspace = true }
+bmux_toml = { workspace = true }
 bmux_simvar_tui      = { workspace = true }
 sim_support          = { workspace = true }
 simvar               = { workspace = true, features = ["fs", "random", "thread", "time"] }
@@ -19,6 +30,7 @@ switchy_async        = { workspace = true, features = ["sync", "thread-simulator
 switchy_env = { workspace = true, features = ["simulator"] }
 switchy_fs           = { workspace = true, features = ["simulator", "sync"] }
 switchy_local_socket = { workspace = true, features = ["simulator"] }
+switchy_pty = { workspace = true, features = ["simulator"] }
 switchy_simulation   = { workspace = true }
 switchy_thread       = { workspace = true, features = ["simulator"] }
 switchy_time         = { workspace = true, features = ["simulator"] }

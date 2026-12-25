@@ -4,10 +4,12 @@
 //! by several real `bmux_client`s over simulated local sockets (a Unix socket on Linux or
 //! macOS, a named pipe on Windows). Clients append entries to a journal the server keeps on
 //! the simulated disk, disconnect and come back; the server is killed and started again under
-//! them, sometimes by a power cut, and stopped at the end. Reads and writes may be short, and buffers small. The seed
-//! decides every interleaving, fault and delay.
+//! them, sometimes by a power cut, and stopped at the end. Reads and writes may be short, and
+//! buffers small. The seed decides every interleaving, fault and delay.
 //!
 //! The journal stands in for a plugin; everything between the two ends of a call is bmux's own.
+//! In half the runs the server also has the real plugins behind panes, and two clients type
+//! into one (`panes`).
 //!
 //! Invariants checked:
 //!
@@ -21,11 +23,14 @@
 //! 7. Every simulated thread ends with the run.
 //! 8. The machine's programs have one identity, whichever starts first and whatever cut the
 //!    power since.
+//! 9. A pane opens on a running server, and what any client types into it is answered on its
+//!    screen.
 
 #![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
 #![warn(clippy::all, clippy::pedantic, clippy::nursery)]
 
 pub mod host;
+mod panes;
 
 use std::{collections::BTreeMap, io, time::Duration};
 
@@ -61,6 +66,8 @@ pub enum Invariant {
     ThreadsEnd,
     /// 8.
     OneIdentity,
+    /// 9.
+    Echoed,
 }
 
 impl sim_support::invariants::Invariant for Invariant {
@@ -73,6 +80,7 @@ impl sim_support::invariants::Invariant for Invariant {
         Self::Stops,
         Self::ThreadsEnd,
         Self::OneIdentity,
+        Self::Echoed,
     ];
 
     fn statement(self) -> &'static str {
@@ -85,6 +93,7 @@ impl sim_support::invariants::Invariant for Invariant {
             Self::Stops => "a server asked to stop does, and its clients see it go",
             Self::ThreadsEnd => "every simulated thread ends with the run",
             Self::OneIdentity => "a machine's programs have one identity",
+            Self::Echoed => "what a client types is answered on the pane's screen",
         }
     }
 
@@ -125,6 +134,22 @@ fn one_in(n: u64) -> bool {
     draw(n) == 0
 }
 
+/// Whether this run's server has panes: from a stream of its own, so that runs without them draw
+/// what they always did. `SERVER_SIM_PANES` (0 or 1) decides it for a replay.
+fn draws_panes() -> bool {
+    // simulation-safe: an input from the host, in the run's replay command when set
+    std::env::var("SERVER_SIM_PANES").ok().map_or_else(
+        || {
+            switchy_simulation::stream("server_panes")
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .below(2)
+                == 0
+        },
+        |value| value == "1",
+    )
+}
+
 /// The systems a run may be, drawn with equal chance.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum System {
@@ -142,6 +167,10 @@ struct Machine {
     up: AtomicBool,
     /// The identity its programs have, once one has it.
     identity: Mutex<Option<Uuid>>,
+    /// The pane its clients share, and [`Self::downs`] before it was opened.
+    pane: switchy_async::sync::Mutex<Option<(u64, panes::Pane)>>,
+    /// Whether its server has the plugins that give it panes.
+    with_panes: bool,
     violations: Mutex<Vec<String>>,
 }
 
@@ -365,6 +394,7 @@ fn start_run() -> io::Result<System> {
         });
     }
     host::prepare_machine()?;
+    switchy_pty::simulator::register_program("sh", panes::shell);
     Ok(system)
 }
 
@@ -401,7 +431,7 @@ fn check_up(machine: &Machine, server: &Process) {
 
 /// Start a server; its failure is a violation.
 async fn start(machine: &Machine) -> Option<Process> {
-    match Process::start(&machine.endpoint).await {
+    match Process::start(&machine.endpoint, machine.with_panes).await {
         Ok(server) => {
             machine.up.store(true, Ordering::SeqCst);
             Some(server)
@@ -456,6 +486,8 @@ pub async fn run_workload() -> Result<(), Vec<String>> {
         downs: AtomicU64::new(0),
         up: AtomicBool::new(false),
         identity: Mutex::new(None),
+        pane: switchy_async::sync::Mutex::new(None),
+        with_panes: draws_panes(),
         violations: Mutex::new(Vec::new()),
     });
     let clients = 1 + draw(4);
@@ -464,6 +496,7 @@ pub async fn run_workload() -> Result<(), Vec<String>> {
         format!("system:{}", format!("{system:?}").to_lowercase()),
         format!("clients:{clients}"),
         format!("crashes:{crashes}"),
+        format!("panes:{}", machine.with_panes),
     ]);
     if let Some(server) = start(&machine).await {
         let working: Vec<_> = (0..clients)
@@ -472,7 +505,18 @@ pub async fn run_workload() -> Result<(), Vec<String>> {
                 switchy_async::task::spawn(client(Arc::clone(&machine), id, entries))
             })
             .collect();
+        let typing: Vec<_> = (0..if machine.with_panes { 2 } else { 0 })
+            .map(|id| {
+                let lines = 1 + draw(6);
+                switchy_async::task::spawn(panes::client(Arc::clone(&machine), id, lines))
+            })
+            .collect();
         let server = operate(&machine, server, crashes).await;
+        for typing in typing {
+            if let Err(error) = typing.await {
+                machine.fail(Invariant::Echoed, format!("a client died: {error}"));
+            }
+        }
         let mut sent = Vec::new();
         for working in working {
             match working.await {

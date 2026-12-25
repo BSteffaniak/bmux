@@ -4,12 +4,15 @@
 use std::{path::Path, time::Duration};
 
 use bmux_ipc::{InvokeServiceKind, IpcEndpoint};
+use bmux_plugin_test::TestHost;
 use bmux_server::BmuxServer;
 use switchy_async::{runtime::Runtime, sync::oneshot, task::JoinHandle};
 use switchy_thread::sync::{
     Arc, Mutex, PoisonError,
     atomic::{AtomicBool, Ordering},
 };
+
+use crate::panes;
 
 /// The journal's capability, interface and operations.
 pub const CAPABILITY: &str = "simulation.journal";
@@ -44,6 +47,7 @@ pub struct Process {
     server: BmuxServer,
     runtime: Runtime,
     running: JoinHandle<Result<(), String>>,
+    plugins: Option<Arc<TestHost>>,
     /// Ends the task that drives the executor.
     stop: Arc<AtomicBool>,
 }
@@ -54,7 +58,7 @@ impl Process {
     /// # Errors
     ///
     /// * What kept it from starting
-    pub async fn start(endpoint: &IpcEndpoint) -> Result<Self, String> {
+    pub async fn start(endpoint: &IpcEndpoint, with_panes: bool) -> Result<Self, String> {
         if let IpcEndpoint::UnixSocket(path) = endpoint {
             // As the process that owns the endpoint does: what a dead server left goes first.
             let _ = switchy_fs::sync::remove_file(path);
@@ -71,6 +75,18 @@ impl Process {
                 switchy_async::task::yield_now().await;
             }
         }));
+        // On the server's executor, where what they spawn then lives.
+        let plugins = if with_panes {
+            let host = server.clone();
+            let loading = runtime.handle().spawn(async move { panes::load(&host).await });
+            match switchy_async::time::timeout(SETTLE, loading).await {
+                Ok(Ok(loaded)) => Some(loaded?),
+                Ok(Err(error)) => return Err(format!("the plugins panicked: {error}")),
+                Err(_) => return Err("the plugins never loaded".to_string()),
+            }
+        } else {
+            None
+        };
         let (ready, is_ready) = oneshot::channel();
         let accepting = server.clone();
         let running = runtime.handle().spawn(async move {
@@ -83,6 +99,7 @@ impl Process {
             server,
             runtime,
             running,
+            plugins,
             stop,
         };
         match switchy_async::time::timeout(SETTLE, is_ready).await {
@@ -103,6 +120,9 @@ impl Process {
     pub fn crash(self) {
         self.runtime.shutdown_now();
         self.stop.store(true, Ordering::SeqCst);
+        drop(self.plugins);
+        drop(self.server);
+        panes::close_terminals();
     }
 
     /// Ask it to stop, and wait until it has.
@@ -113,6 +133,17 @@ impl Process {
     pub async fn stop(mut self) -> Result<(), String> {
         self.server.request_shutdown();
         let ended = switchy_async::time::timeout(SETTLE, &mut self.running).await;
+        if let Some(plugins) = self.plugins.take() {
+            let unloading = self
+                .runtime
+                .handle()
+                .spawn(async move { panes::unload(plugins).await });
+            match switchy_async::time::timeout(SETTLE, unloading).await {
+                Ok(Ok(unloaded)) => unloaded?,
+                Ok(Err(error)) => return Err(format!("unloading the plugins panicked: {error}")),
+                Err(_) => return Err("the plugins never unloaded".to_string()),
+            }
+        }
         self.runtime.shutdown_now();
         self.stop.store(true, Ordering::SeqCst);
         match ended {

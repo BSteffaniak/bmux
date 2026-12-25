@@ -1,7 +1,7 @@
 # server: the server and client simulation
 
-Deterministic simulation testing for `bmux_server`, `bmux_client` and
-`bmux_ipc`. Run it with `cargo sim server`; see
+Deterministic simulation testing for `bmux_server`, `bmux_client`, `bmux_ipc`
+and the plugins that give the server its panes. Run it with `cargo sim server`; see
 [the simulation README](../README.md).
 
 Each run has one machine: a real server on an executor of its own, as a server
@@ -9,12 +9,19 @@ process has, reached by one to four real clients over simulated local sockets
 (a Unix socket on Linux or macOS, a named pipe on Windows, drawn from the
 seed). Clients append entries to a journal the server keeps on the simulated
 disk, leave and come back, while the server is killed and started again under
-them, sometimes by a power cut; at the end it is asked to stop. Socket buffers hold from 16 bytes up,
-reads and writes may be short, and accepting may fail as in a process out of
-file descriptors.
+them, sometimes by a power cut; at the end it is asked to stop. Socket buffers
+hold from 16 bytes up, reads and writes may be short, and accepting may fail as
+in a process out of file descriptors.
 
 The journal is a service handler standing in for a plugin; everything between
-the two ends of a call is bmux's own. Plugins are not loaded yet.
+the two ends of a call is bmux's own.
+
+In half the runs the server also loads the real sessions, contexts, clients and
+pane runtime plugins, bundled into the program, and two clients type lines into
+one shared pane and read its screen, reconnecting when the server dies. The
+pane's shell is a small simulated program on `switchy_pty`'s simulated terminal.
+`SERVER_SIM_PANES=1` (or `0`) makes every run do so (or none). The plugins are
+loaded by the plugin test host rather than by the CLI's own loader.
 
 Invariants checked:
 
@@ -28,9 +35,12 @@ Invariants checked:
 7. Every simulated thread ends with the run.
 8. The machine's programs have one identity, whichever starts first and whatever
    cut the power since.
+9. A pane opens on a running server, and what any client types into it is
+   answered on its screen.
 
 Its first runs found two bugs: one failed accept ended the server with every
 session in it, and a client that kept reading was disconnected when one large
 answer took more than five seconds. Two bugs planted in it (a short write
 that skips bytes, an answer sent before its entry is stored) are each caught
-within 20 runs.
+within 20 runs; one planted in the pane runtime (a client that attaches takes
+away the first one's right to type) fails 58 of 60 runs with panes.
