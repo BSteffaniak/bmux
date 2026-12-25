@@ -537,6 +537,11 @@ fn nth_index<E: Element>(nth: &Nth, element: &E, context: &MatchingContext<'_, E
         };
         if counts {
             index = index.saturating_add(1);
+            // `:first-child` and the like (`A` not positive) match no later index: what is
+            // left need not be counted.
+            if nth.a <= 0 && index > nth.b {
+                break;
+            }
         }
         sibling = if from_end {
             current.next_sibling_element()

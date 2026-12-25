@@ -492,3 +492,20 @@ fn remembering_matches_the_same_elements() {
         }
     }
 }
+
+#[test]
+fn a_first_child_test_does_not_count_the_siblings() {
+    const CHILDREN: usize = 300;
+    let tree = Tree::parse(&format!("html {{ {} }}", "b ".repeat(CHILDREN)));
+    for (text, expected) in [
+        (":first-child", vec![0, 1]),
+        (":first-of-type", vec![0, 1]),
+        (":nth-child(3)", vec![3]),
+        (":nth-child(-2n + 4)", vec![2, 4]),
+        (":nth-child(2 of b)", vec![2]),
+    ] {
+        let [_, (matched, steps)] = with_and_without_memo(&tree, text);
+        assert_eq!(matched, expected, "{text}");
+        assert!(steps <= CHILDREN * 5, "{text}: {steps} steps");
+    }
+}
