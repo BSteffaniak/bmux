@@ -33,6 +33,7 @@ simulated bmux_pane_runtime_plugin_client
 simulated bmux_pane_runtime_state
 simulated bmux_perf_telemetry
 simulated bmux_performance_state
+simulated bmux_permissions_plugin
 simulated bmux_permissions_plugin_api
 partial bmux_plugin
 simulated bmux_plugin_ident
@@ -54,6 +55,7 @@ simulated bmux_session_state
 simulated bmux_session_terminal
 simulated bmux_sessions_plugin
 simulated bmux_sessions_plugin_api
+simulated bmux_snapshot_plugin
 partial bmux_snapshot_plugin_api
 simulated bmux_snapshot_protocol
 simulated bmux_snapshot_runtime

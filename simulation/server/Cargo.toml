@@ -18,10 +18,14 @@ bmux_contexts_plugin = { workspace = true }
 bmux_pane_runtime_plugin = { workspace = true, features = ["simulator"] }
 bmux_pane_runtime_plugin_api = { workspace = true }
 bmux_pane_runtime_plugin_client = { workspace = true }
+bmux_permissions_plugin = { workspace = true }
 bmux_session_models = { workspace = true }
+bmux_plugin_runtime = { workspace = true, features = ["simulator"] }
 bmux_plugin_sdk = { workspace = true }
 bmux_plugin_test = { workspace = true }
 bmux_sessions_plugin = { workspace = true }
+bmux_snapshot_plugin = { workspace = true }
+bmux_snapshot_plugin_api = { workspace = true }
 bmux_toml = { workspace = true }
 bmux_simvar_tui      = { workspace = true }
 sim_support          = { workspace = true }

@@ -11,9 +11,10 @@ use bmux_plugin_sdk::{HostServiceOwnedRequest, ServiceKind};
 use bmux_plugin_test::{Mode, TestHost};
 use bmux_server::BmuxServer;
 use bmux_session_models::SessionSelector;
+use bmux_snapshot_plugin_api::snapshot_commands;
 use sim_support::invariants::checked;
 use switchy_pty::simulator::{self, Process};
-use switchy_thread::sync::Arc;
+use switchy_thread::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use switchy_uuid::Uuid;
 
 use crate::{Connected, Invariant, Machine, connect, draw, host::SETTLE, one_in};
@@ -34,6 +35,8 @@ pub async fn load(server: &BmuxServer) -> Result<Arc<TestHost>, String> {
         bmux_sessions_plugin::plugin_crate(),
         bmux_contexts_plugin::plugin_crate(),
         bmux_clients_plugin::plugin_crate(),
+        bmux_permissions_plugin::plugin_crate(),
+        bmux_snapshot_plugin::plugin_crate(),
         bmux_pane_runtime_plugin::plugin_crate(),
     ] {
         host = host.load(plugin).await.map_err(|error| error.to_string())?;
@@ -125,8 +128,70 @@ pub fn shell(process: &mut Process) -> i32 {
     }
 }
 
-/// A pane, and [`Connected::downs`] of the client that opened it.
-#[derive(Clone, Copy)]
+/// The panes the machine's clients opened.
+#[derive(Default)]
+pub struct Panes {
+    /// The one the clients share, and [`Machine::downs`] when it was last used.
+    shared: switchy_async::sync::Mutex<Option<(u64, Pane)>>,
+    /// Those opened, each with [`Machine::downs`] then.
+    opened: Mutex<Vec<(u64, Pane)>>,
+    /// Those every server from now on has: invariant 10.
+    kept: Mutex<Vec<Pane>>,
+}
+
+impl Panes {
+    fn kept(&self) -> MutexGuard<'_, Vec<Pane>> {
+        self.kept.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn opened(&self) -> MutexGuard<'_, Vec<(u64, Pane)>> {
+        self.opened.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn keep(&self, pane: Pane) {
+        let mut kept = self.kept();
+        if !kept.contains(&pane) {
+            kept.push(pane);
+        }
+    }
+
+    /// The server that was up when `downs` was read stopped as asked: it kept what it had.
+    pub fn stopped(&self, downs: u64) {
+        let had: Vec<Pane> = self
+            .opened()
+            .iter()
+            .filter_map(|(opened, pane)| (*opened == downs).then_some(*pane))
+            .collect();
+        for pane in had {
+            self.keep(pane);
+        }
+    }
+}
+
+/// Whether a server that just started has every pane it should: invariant 10.
+pub async fn check_kept(machine: &Machine) {
+    let kept = machine.panes.kept().clone();
+    if kept.is_empty() {
+        return;
+    }
+    let Some(mut current) = connect(machine, "returning").await else {
+        return;
+    };
+    for Pane { session, pane } in kept {
+        checked(Invariant::Restored);
+        let listed = pane_runtime_state::client::list_panes(&mut current.client, Some(session));
+        match listed.await {
+            Ok(Ok(listed)) if listed.panes.iter().any(|listed| listed.id == pane) => {}
+            other => machine.fail(
+                Invariant::Restored,
+                format!("session {session} was saved with pane {pane}, and now has {other:?}"),
+            ),
+        }
+    }
+}
+
+/// A pane of a session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Pane {
     session: Uuid,
     pane: Uuid,
@@ -152,7 +217,10 @@ pub async fn client(machine: Arc<Machine>, id: u64, lines: u64) {
     let name = format!("typist-{id}");
     let mut connection: Option<Attached> = None;
     let mut number = 0;
+    // Told apart, as a screen that was restored still shows the last one's.
+    let mut attempt = 0;
     while number < lines {
+        attempt += 1;
         if one_in(5) {
             // It leaves, and comes back.
             connection = None;
@@ -167,7 +235,7 @@ pub async fn client(machine: Arc<Machine>, id: u64, lines: u64) {
                 None => return,
             },
         };
-        match type_line(&machine, &mut current, &format!("{id}-{number}")).await {
+        match type_line(&machine, &mut current, &format!("{id}-{number}-{attempt}")).await {
             Ok(()) => {
                 connection = Some(current);
                 number += 1;
@@ -194,12 +262,14 @@ fn lost(machine: &Machine, current: &Connected, what: &str, error: impl std::fmt
     }
 }
 
-/// The pane the clients share on this server, opened by the first that needs it.
+/// The pane the clients share, opened by the first that needs it: again when its server died
+/// before it was saved.
 async fn shared_pane(machine: &Machine, current: &mut Connected) -> Result<Pane, Lost> {
-    let mut shared = machine.pane.lock().await;
+    let mut shared = machine.panes.shared.lock().await;
     if let Some((downs, pane)) = *shared
-        && downs == current.downs
+        && (downs == current.downs || machine.panes.kept().contains(&pane))
     {
+        *shared = Some((current.downs, pane));
         return Ok(pane);
     }
     let opened =
@@ -224,8 +294,16 @@ async fn shared_pane(machine: &Machine, current: &mut Connected) -> Result<Pane,
         session,
         pane: only.id,
     };
+    machine.panes.opened().push((current.downs, pane));
     *shared = Some((current.downs, pane));
     drop(shared);
+    if one_in(2) {
+        match snapshot_commands::client::save_now(&mut current.client).await {
+            Ok(Ok(_)) => machine.panes.keep(pane),
+            Ok(Err(error)) => return Err(lost(machine, current, "saving", error)),
+            Err(error) => return Err(lost(machine, current, "saving", error)),
+        }
+    }
     Ok(pane)
 }
 

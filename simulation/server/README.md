@@ -16,12 +16,17 @@ in a process out of file descriptors.
 The journal is a service handler standing in for a plugin; everything between
 the two ends of a call is bmux's own.
 
-In half the runs the server also loads the real sessions, contexts, clients and
-pane runtime plugins, bundled into the program, and two clients type lines into
+In half the runs the server also loads the real sessions, contexts, clients,
+permissions, snapshot and pane runtime plugins, bundled into the program, and two clients type lines into
 one shared pane and read its screen, reconnecting when the server dies. The
 pane's shell is a small simulated program on `switchy_pty`'s simulated terminal.
 `SERVER_SIM_PANES=1` (or `0`) makes every run do so (or none). The plugins are
-loaded by the plugin test host rather than by the CLI's own loader.
+loaded by the plugin test host rather than by the CLI's own loader. Such a server
+is sometimes asked to stop instead of killed, and clients sometimes ask it to save;
+each new server is asked for the sessions the ones before it saved.
+
+`tests/processes.rs` starts simulated processes through the plugin SDK's process
+API, as a plugin does.
 
 Invariants checked:
 
@@ -37,10 +42,14 @@ Invariants checked:
    cut the power since.
 9. A pane opens on a running server, and what any client types into it is
    answered on its screen.
+10. Every server after a session was saved, or after a server that had it was
+    asked to stop, has that session and its pane, whatever happened since.
 
 Its first runs found two bugs: one failed accept ended the server with every
 session in it, and a client that kept reading was disconnected when one large
-answer took more than five seconds. Two bugs planted in it (a short write
+answer took more than five seconds. Invariant 10 found that a power cut could take
+the saved sessions away with the directory they were saved in, which nobody had made
+durable. Two bugs planted in it (a short write
 that skips bytes, an answer sent before its entry is stored) are each caught
 within 20 runs; one planted in the pane runtime (a client that attaches takes
 away the first one's right to type) fails 58 of 60 runs with panes.

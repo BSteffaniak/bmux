@@ -25,6 +25,8 @@
 //!    power since.
 //! 9. A pane opens on a running server, and what any client types into it is answered on its
 //!    screen.
+//! 10. Every server after a session was saved, or after a server that had it was asked to stop,
+//!     has that session and its pane, whatever happened since.
 
 #![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
 #![warn(clippy::all, clippy::pedantic, clippy::nursery)]
@@ -68,6 +70,8 @@ pub enum Invariant {
     OneIdentity,
     /// 9.
     Echoed,
+    /// 10.
+    Restored,
 }
 
 impl sim_support::invariants::Invariant for Invariant {
@@ -81,6 +85,7 @@ impl sim_support::invariants::Invariant for Invariant {
         Self::ThreadsEnd,
         Self::OneIdentity,
         Self::Echoed,
+        Self::Restored,
     ];
 
     fn statement(self) -> &'static str {
@@ -94,6 +99,7 @@ impl sim_support::invariants::Invariant for Invariant {
             Self::ThreadsEnd => "every simulated thread ends with the run",
             Self::OneIdentity => "a machine's programs have one identity",
             Self::Echoed => "what a client types is answered on the pane's screen",
+            Self::Restored => "a saved session and its pane are there after every restart",
         }
     }
 
@@ -167,8 +173,8 @@ struct Machine {
     up: AtomicBool,
     /// The identity its programs have, once one has it.
     identity: Mutex<Option<Uuid>>,
-    /// The pane its clients share, and [`Self::downs`] before it was opened.
-    pane: switchy_async::sync::Mutex<Option<(u64, panes::Pane)>>,
+    /// The panes its clients opened.
+    panes: panes::Panes,
     /// Whether its server has the plugins that give it panes.
     with_panes: bool,
     violations: Mutex<Vec<String>>,
@@ -404,11 +410,25 @@ fn start_run() -> io::Result<System> {
     Ok(system)
 }
 
-/// Kill the server and start another, `crashes` times.
+/// Kill the server (or, when it has panes, sometimes ask it to stop) and start another, `crashes`
+/// times.
 async fn operate(machine: &Machine, mut server: Process, crashes: u64) -> Option<Process> {
     for _ in 0..crashes {
         switchy_async::time::sleep(Duration::from_millis(draw(200))).await;
         check_up(machine, &server);
+        if machine.with_panes && one_in(3) {
+            let downs = machine.downs.load(Ordering::SeqCst);
+            machine.goes_down();
+            sim_support::event("server", "asked to stop", bmux_simvar_tui::Tone::Info);
+            checked(Invariant::Stops);
+            match server.stop().await {
+                Ok(()) => machine.panes.stopped(downs),
+                Err(error) => machine.fail(Invariant::Stops, error),
+            }
+            server = start(machine).await?;
+            panes::check_kept(machine).await;
+            continue;
+        }
         machine.goes_down();
         let power = one_in(3);
         sim_support::event(
@@ -424,6 +444,7 @@ async fn operate(machine: &Machine, mut server: Process, crashes: u64) -> Option
             switchy_async::time::sleep(Duration::from_millis(draw(100))).await;
         }
         server = start(machine).await?;
+        panes::check_kept(machine).await;
     }
     Some(server)
 }
@@ -492,7 +513,7 @@ pub async fn run_workload() -> Result<(), Vec<String>> {
         downs: AtomicU64::new(0),
         up: AtomicBool::new(false),
         identity: Mutex::new(None),
-        pane: switchy_async::sync::Mutex::new(None),
+        panes: panes::Panes::default(),
         with_panes: draws_panes(),
         violations: Mutex::new(Vec::new()),
     });

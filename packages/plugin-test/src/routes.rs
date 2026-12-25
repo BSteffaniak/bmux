@@ -111,11 +111,43 @@ fn abandon_unstarted(
     error
 }
 
-/// Await one operation through its waker (no repolling), then acknowledge it.
+/// Await one operation through its waker (no repolling), then acknowledge it: also when the
+/// caller goes away first, as a server does for a client that left.
 pub async fn settle(
-    execution: &LoadedExecution,
+    execution: &Arc<LoadedExecution>,
     id: u64,
 ) -> bmux_plugin_sdk::Result<NativeOutcome> {
+    let mut left = SettleOnDrop {
+        execution: Some(Arc::clone(execution)),
+        id,
+    };
+    let outcome = observe(execution, id).await;
+    left.execution = None;
+    outcome
+}
+
+/// Cancels an operation nobody waits for any more, and collects its outcome: a deactivation
+/// waits for that.
+struct SettleOnDrop {
+    execution: Option<Arc<LoadedExecution>>,
+    id: u64,
+}
+
+impl Drop for SettleOnDrop {
+    fn drop(&mut self) {
+        if let Some(execution) = self.execution.take()
+            && let Ok(runtime) = switchy_async::runtime::Handle::try_current()
+        {
+            let id = self.id;
+            let _ = execution.cancel(id);
+            runtime.spawn(async move {
+                let _ = observe(&execution, id).await;
+            });
+        }
+    }
+}
+
+async fn observe(execution: &LoadedExecution, id: u64) -> bmux_plugin_sdk::Result<NativeOutcome> {
     let outcome = std::future::poll_fn(|cx| match execution.poll(id, cx) {
         Ok(std::task::Poll::Ready(outcome)) => std::task::Poll::Ready(Ok(outcome)),
         Ok(std::task::Poll::Pending) => std::task::Poll::Pending,
@@ -736,7 +768,7 @@ fn service_context(
 }
 
 async fn invoke(
-    execution: &LoadedExecution,
+    execution: &Arc<LoadedExecution>,
     provider: &str,
     caller: (&str, Option<switchy_uuid::Uuid>),
     (capability, kind): (&str, ServiceKind),
