@@ -5,11 +5,12 @@ use crate::{
     damage::DamageTracker,
     gpu::{Bitmap, Gpu},
     grid::Grid,
-    images,
+    images::{self, Alpha, Pixels},
     text::{BitmapFormat, RendererGeometry, RendererTypography, TextRasterizer, TextStyle},
 };
 use bmux_frontend_runtime::geometry::PhysicalSize;
 use bmux_tui::{
+    image::ImagePayload,
     presentation::PreparedPresentation,
     style::{Color, Modifier, Style, UnderlineKind},
 };
@@ -87,7 +88,7 @@ const IMAGE_PLACEHOLDER: [f32; 4] = [0.25, 0.25, 0.25, 0.6];
 pub struct NativeRenderer {
     gpu: Gpu,
     text: TextRasterizer,
-    images: images::ImageCache,
+    images: images::ImageStore,
     options: RendererOptions,
     typography: RendererTypography,
     cell: [f32; 2],
@@ -149,7 +150,7 @@ impl NativeRenderer {
         let mut renderer = Self {
             gpu,
             text,
-            images: images::ImageCache::default(),
+            images: images::ImageStore::default(),
             options,
             typography,
             cell: geometry.cell_size,
@@ -299,6 +300,19 @@ impl NativeRenderer {
     pub fn release_idle(&mut self, now: std::time::Instant) -> Option<std::time::Instant> {
         self.gpu.release_idle(now)
     }
+    /// Decode images that take a while (PNGs) on other threads from now on instead of within
+    /// the frame. Until one is there, its place shows what it showed before, or a placeholder.
+    /// `wake` then runs on another thread. It should only cause [`Self::present_exposure`] or
+    /// [`Self::present_shared`] to be called soon, which shows the image. It may run once more
+    /// after the renderer is dropped, which cancels all decoding and does not wait for it.
+    pub fn decode_images_in_background(&mut self, wake: impl Fn() + Send + Sync + 'static) {
+        self.images.decode_in_background(std::sync::Arc::new(wake));
+    }
+    /// Whether presenting the output last shown again would show images it lacked.
+    #[must_use]
+    pub fn images_ready(&self) -> bool {
+        self.images.is_ready()
+    }
     pub fn resize(&mut self, size: PhysicalSize) {
         self.options.size = size;
         self.gpu.resize(size);
@@ -379,6 +393,13 @@ impl NativeRenderer {
         let mut measurement = Measurement::new(enabled);
         self.gpu.begin_telemetry(enabled);
         let [hits, misses] = self.text.cache_lookups();
+        let arrivals = self.images.begin(&prepared);
+        for cells in arrivals.cells {
+            self.damage.force_cells(cells, self.cell);
+        }
+        if arrivals.in_grid {
+            self.damage.invalidate();
+        }
         let mut result = self.present_inner(&prepared, &mut measurement, exposure);
         // A frame that found an atlas full of other frames' bitmaps has scheduled its reset:
         // draw the same changes again at once against the empty atlas, rather than failing.
@@ -405,6 +426,9 @@ impl NativeRenderer {
             if let Ok(report) = &mut result {
                 report.generation = generation;
             }
+        }
+        if !self.images.finish(result.is_ok()) {
+            self.damage.invalidate();
         }
         result
     }
@@ -608,30 +632,85 @@ impl NativeRenderer {
         Ok(())
     }
 
-    fn draw_image(
+    /// Draw an image of the retained local grid `grid`.
+    fn draw_grid_image(
         &mut self,
+        grid: &str,
         placement: &bmux_tui::image::ImagePlacement,
         origin: [f32; 2],
         cell: [f32; 2],
         winning_clip: [f32; 4],
         measurement: &mut Measurement,
     ) -> Result<(), RenderError> {
-        let Some((rect, clip)) = image_geometry(placement, origin, cell, winning_clip) else {
+        let Some(geometry) = image_geometry(placement, origin, cell, winning_clip) else {
             return Ok(());
         };
-        self.draw_small_image(placement, rect, clip, measurement)
+        let place = (grid.to_owned(), placement.key.clone());
+        self.draw_image(place, &placement.payload, geometry, false, measurement)
     }
 
-    /// Draw an image from the colour atlas, or a placeholder where it cannot be.
-    fn draw_small_image(
+    /// Draw `payload` at `place`, from a texture of its own when it is large and `textures`
+    /// may be used. While it is being decoded, what the place showed before is drawn; without
+    /// that, or if it cannot be drawn, a placeholder.
+    fn draw_image(
         &mut self,
-        placement: &bmux_tui::image::ImagePlacement,
-        rect: [f32; 4],
-        clip: [f32; 4],
+        place: images::Place,
+        payload: &ImagePayload,
+        geometry: ([f32; 4], [f32; 4]),
+        textures: bool,
         measurement: &mut Measurement,
     ) -> Result<(), RenderError> {
-        let Ok((image, held)) = self.images.get(&placement.payload) else {
-            return self.gpu.quad(rect, IMAGE_PLACEHOLDER, clip);
+        match self.draw_payload(Some(&place), payload, geometry, textures, measurement)? {
+            Pixels::Ready(()) => {
+                self.images.drawn(place, payload);
+                return Ok(());
+            }
+            Pixels::Pending => {
+                if let Some(last) = self.images.last_shown(&place)
+                    && self.draw_payload(None, &last, geometry, textures, measurement)?
+                        == Pixels::Ready(())
+                {
+                    return Ok(());
+                }
+            }
+            Pixels::Failed => {}
+        }
+        let (rect, clip) = geometry;
+        self.gpu.quad(rect, IMAGE_PLACEHOLDER, clip)
+    }
+
+    /// Draw `payload` if its pixels are at hand; for `place` they are decoded or asked for.
+    fn draw_payload(
+        &mut self,
+        place: Option<&images::Place>,
+        payload: &ImagePayload,
+        geometry: ([f32; 4], [f32; 4]),
+        textures: bool,
+        measurement: &mut Measurement,
+    ) -> Result<Pixels<()>, RenderError> {
+        if textures
+            && let Some(drawn) = self.draw_large_image(place, payload, geometry, measurement)?
+        {
+            return Ok(drawn);
+        }
+        self.draw_small_image(place, payload, geometry, measurement)
+    }
+
+    /// Draw an image from the colour atlas.
+    fn draw_small_image(
+        &mut self,
+        place: Option<&images::Place>,
+        payload: &ImagePayload,
+        (rect, clip): ([f32; 4], [f32; 4]),
+        measurement: &mut Measurement,
+    ) -> Result<Pixels<()>, RenderError> {
+        let (image, held) = match self.images.atlas_image(place, payload) {
+            Pixels::Ready(image) => image,
+            Pixels::Pending => {
+                measurement.sample.image_cache_misses += u64::from(place.is_some());
+                return Ok(Pixels::Pending);
+            }
+            Pixels::Failed => return Ok(Pixels::Failed),
         };
         if held {
             measurement.sample.image_cache_hits += 1;
@@ -647,13 +726,14 @@ impl NativeRenderer {
             Ok(()) => {}
             // No room however the atlas is emptied: the frame draws without it.
             Err(RenderError::Capacity(_)) if !self.gpu.atlas_evictable() => {
-                return self.gpu.quad(rect, IMAGE_PLACEHOLDER, clip);
+                return Ok(Pixels::Failed);
             }
             Err(error) => return Err(error),
         }
         let texels = [0.0, 0.0, size[0] as f32, size[1] as f32];
         self.gpu
-            .bitmap(rect, (Bitmap::Rgba, image.slot), texels, [1.0; 4], clip)
+            .bitmap(rect, (Bitmap::Rgba, image.slot), texels, [1.0; 4], clip)?;
+        Ok(Pixels::Ready(()))
     }
 
     fn present_inner(
@@ -1149,53 +1229,62 @@ impl NativeRenderer {
         screen: [f32; 4],
         measurement: &mut Measurement,
     ) -> Result<(), RenderError> {
-        let Some((rect, clip)) = image_geometry(placement, [0.0; 2], cell, screen) else {
+        let Some(geometry) = image_geometry(placement, [0.0; 2], cell, screen) else {
             return Ok(());
         };
-        if self.draw_large_image(placement, rect, clip, measurement)? {
-            return Ok(());
-        }
-        self.draw_small_image(placement, rect, clip, measurement)
+        let place = (String::new(), placement.key.clone());
+        self.draw_image(place, &placement.payload, geometry, true, measurement)
     }
 
     /// Draw a large image from a texture of its own (see `gpu::streams_image`): at its own
     /// resolution, filtered, without passing through the atlas or the decoded-image cache, so
-    /// a large image that changes every frame (a 3D view) costs one upload a frame. `false`
+    /// a large image that changes every frame (a 3D view) costs one upload a frame. `None`
     /// when the image is small, or no texture is free this frame, and goes through the atlas.
     fn draw_large_image(
         &mut self,
-        placement: &bmux_tui::image::ImagePlacement,
-        rect: [f32; 4],
-        clip: [f32; 4],
+        place: Option<&images::Place>,
+        payload: &ImagePayload,
+        (rect, clip): ([f32; 4], [f32; 4]),
         measurement: &mut Measurement,
-    ) -> Result<bool, RenderError> {
-        let (bmux_tui::image::ImagePayload::Png { width, height, .. }
-        | bmux_tui::image::ImagePayload::Pixels { width, height, .. }) = placement.payload;
+    ) -> Result<Option<Pixels<()>>, RenderError> {
+        let size @ [width, height] = images::dimensions(payload);
         if !crate::gpu::streams_image(width, height) {
-            return Ok(false);
+            return Ok(None);
         }
-        let mut decoded = false;
-        let bind = self
-            .gpu
-            .image_bind(&placement.payload, [width, height], rect, || {
-                decoded = true;
-                let (_, _, mut rgba) = images::decode(&placement.payload)?;
-                images::premultiply(&mut rgba);
-                Ok(rgba)
-            });
-        let bind = match bind {
-            // A malformed or oversized image is shown as missing, not a failed frame. (A
-            // failed decode leaves no texture claiming the payload.)
-            Err(RenderError::Image(_) | RenderError::Capacity(_)) if decoded => {
-                self.gpu.quad(rect, IMAGE_PLACEHOLDER, clip)?;
-                return Ok(true);
+        // What became of the pixels, if no texture held them.
+        let mut decoded = None;
+        let images = &mut self.images;
+        let bind = self.gpu.image_bind(payload, size, rect, || {
+            let (outcome, rgba) = match images.pixels(place, payload, Alpha::Premultiplied) {
+                Pixels::Ready(pixels) => (Pixels::Ready(()), Ok(pixels.rgba)),
+                missing => (
+                    if missing == Pixels::Pending {
+                        Pixels::Pending
+                    } else {
+                        Pixels::Failed
+                    },
+                    // No texture claims the payload then.
+                    Err(RenderError::Image("no pixels".into())),
+                ),
+            };
+            decoded = Some(outcome);
+            rgba
+        });
+        let bind = match (bind, &decoded) {
+            (Err(RenderError::Image(_)), Some(Pixels::Pending)) => {
+                measurement.sample.image_cache_misses += u64::from(place.is_some());
+                return Ok(Some(Pixels::Pending));
             }
-            bind => bind?,
+            // A malformed or oversized image is shown as missing, not a failed frame.
+            (Err(RenderError::Image(_) | RenderError::Capacity(_)), Some(_)) => {
+                return Ok(Some(Pixels::Failed));
+            }
+            (bind, _) => bind?,
         };
         let Some(bind) = bind else {
-            return Ok(false);
+            return Ok(None);
         };
-        if decoded {
+        if decoded.is_some() {
             measurement.sample.image_cache_misses += 1;
             measurement.sample.image_decode_count += 1;
         } else {
@@ -1204,7 +1293,7 @@ impl NativeRenderer {
         self.gpu.use_picture(bind)?;
         self.gpu.quad(rect, [1.0; 4], clip)?;
         self.gpu.use_scene()?;
-        Ok(true)
+        Ok(Some(Pixels::Ready(())))
     }
 
     fn draw_region(
@@ -1226,7 +1315,7 @@ impl NativeRenderer {
             1.0_f32,
             screen,
             None,
-            &[][..],
+            ("", &[][..]),
             None,
             &[][..],
         ));
@@ -1246,7 +1335,7 @@ impl NativeRenderer {
                     transform.scale() as f32,
                     visible,
                     fragment.cursor(),
-                    fragment.images(),
+                    (fragment.id(), fragment.images()),
                     None,
                     fragment.overlays(),
                 ))
@@ -1268,7 +1357,7 @@ impl NativeRenderer {
                             1.0,
                             clip,
                             None,
-                            &[][..],
+                            ("", &[][..]),
                             Some(overlay.paint_background()),
                             &fragment.overlays()[index + 1..],
                         ))
@@ -1278,7 +1367,16 @@ impl NativeRenderer {
         });
         for (
             layer,
-            (buffer, origin, scale, visible_clip, cursor, local_images, sparse_background, later),
+            (
+                buffer,
+                origin,
+                scale,
+                visible_clip,
+                cursor,
+                (id, local_images),
+                sparse_background,
+                later,
+            ),
         ) in root.chain(fragments).enumerate()
         {
             let Some(visible_clip) = intersect_clip(visible_clip, screen) else {
@@ -1349,7 +1447,7 @@ impl NativeRenderer {
             }
             measurement.stage(Some(Stage::Image));
             for placement in local_images {
-                self.draw_image(placement, origin, [cw, ch], visible_clip, measurement)?;
+                self.draw_grid_image(id, placement, origin, [cw, ch], visible_clip, measurement)?;
             }
             if let Some(cursor) = cursor.filter(|cursor| cursor.visible) {
                 let clips = uncovered_overlay_clips(
@@ -1969,6 +2067,9 @@ mod tests {
     }
 }
 
+#[cfg(test)]
+#[path = "image_decode_tests.rs"]
+mod image_decode_tests;
 #[cfg(test)]
 #[path = "native_render_tests.rs"]
 pub(crate) mod native_render_tests;

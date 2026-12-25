@@ -24,7 +24,7 @@ use bmux_tui::{
 
 const CARD: Rect = Rect::new(0, 0, 12, 5);
 
-fn renderer() -> Option<NativeRenderer> {
+pub(super) fn renderer() -> Option<NativeRenderer> {
     match switchy_async::owned::block_on(NativeRenderer::offscreen(RendererOptions {
         size: PhysicalSize {
             width: 480,
@@ -54,7 +54,7 @@ pub(crate) fn no_adapter<T>(error: &dyn std::fmt::Display) -> Option<T> {
     None
 }
 
-fn area(renderer: &NativeRenderer) -> Rect {
+pub(super) fn area(renderer: &NativeRenderer) -> Rect {
     let [cw, ch] = renderer.cell_size();
     Rect::new(0, 0, (480.0 / cw) as u16, (360.0 / ch) as u16)
 }
@@ -106,7 +106,7 @@ fn image(key: &'static str, destination: Rect) -> ImageContribution {
     })
 }
 
-fn prepare(
+pub(super) fn prepare(
     area: Rect,
     capabilities: PictureCapabilities,
     paint: impl FnOnce(&mut PaintCx<'_, '_>),
@@ -123,7 +123,7 @@ fn prepare(
     )
 }
 
-fn pixel(pixels: &[u8], x: u32, y: u32) -> [u8; 4] {
+pub(super) fn pixel(pixels: &[u8], x: u32, y: u32) -> [u8; 4] {
     let at = ((y * 480 + x) * 4) as usize;
     [pixels[at], pixels[at + 1], pixels[at + 2], pixels[at + 3]]
 }

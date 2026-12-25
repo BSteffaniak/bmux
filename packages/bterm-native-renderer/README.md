@@ -194,3 +194,9 @@ Surface loss/outdating triggers reconfiguration but still fails that
 transaction;
 the caller may retry a currently valid delivery. Desktop window/display testing
 is separate from pure raster, image validation and color tests.
+
+PNGs decode within the frame that first shows them unless the host calls
+`decode_images_in_background`. Then those that take a while decode on two other
+threads: frames go on, the image's place shows what it showed before (or a
+placeholder), and the host's callback is to have the output presented again once
+the image is there. Raw pixels are always taken within the frame.

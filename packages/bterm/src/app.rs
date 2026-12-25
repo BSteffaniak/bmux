@@ -557,6 +557,11 @@ impl<W: AttachWorker> Application<W> {
             ))
             .context("initialize native renderer")?;
         renderer.set_telemetry_enabled(telemetry::enabled());
+        let proxy = context.proxy();
+        renderer.decode_images_in_background(move || {
+            // A window that cannot be woken is closing.
+            let _ = proxy.wake();
+        });
         renderer.set_palette(self.palette);
         renderer.set_cursor_options(self.cursor.options());
         renderer.set_focused(self.focused);
@@ -1064,6 +1069,16 @@ impl<W: AttachWorker> Application<W> {
                             self.idle.replays += 1;
                         }
                     }
+                }
+                // Images decoded since the output was shown: show it again with them. Not after
+                // a redraw, which showed them unless other output is on its way.
+                if matches!(event, PlatformEvent::Wake)
+                    && self
+                        .renderer
+                        .as_ref()
+                        .is_some_and(NativeRenderer::images_ready)
+                {
+                    context.request_redraw();
                 }
                 self.show_startup(context, &event);
                 if let Some(reason) = recover {

@@ -2,19 +2,27 @@
 use crate::atlas::Slot;
 use crate::renderer::{
     RenderError,
-    raster_cache::{Cache, fold, mix},
+    raster_cache::{Cache, EntryId, fold, mix},
 };
-use bmux_tui::image::{ImagePayload, ImagePixelFormat};
+use bmux_decode_pool::{Cancel, DecodePool, Limits, Panicked, Refusal, Request};
+use bmux_tui::{
+    geometry::Rect,
+    image::{ImageKey, ImagePayload, ImagePixelFormat, ImagePlacement},
+    presentation::PreparedPresentation,
+};
+use std::{collections::BTreeMap, sync::Arc};
 
 const MAX_IMAGE_BYTES: usize = 64 * 1024 * 1024;
 const MAX_IMAGE_EDGE: u32 = 4096;
 
+pub(crate) const fn dimensions(payload: &ImagePayload) -> [u32; 2] {
+    let (ImagePayload::Png { width, height, .. } | ImagePayload::Pixels { width, height, .. }) =
+        payload;
+    [*width, *height]
+}
+
 fn validate(payload: &ImagePayload) -> Result<(u32, u32, usize), RenderError> {
-    let (width, height) = match payload {
-        ImagePayload::Png { width, height, .. } | ImagePayload::Pixels { width, height, .. } => {
-            (*width, *height)
-        }
-    };
+    let [width, height] = dimensions(payload);
     if width == 0 || height == 0 || width > MAX_IMAGE_EDGE || height > MAX_IMAGE_EDGE {
         return Err(RenderError::Capacity(
             "image dimensions exceed upload limit",
@@ -45,9 +53,10 @@ fn validate(payload: &ImagePayload) -> Result<(u32, u32, usize), RenderError> {
     Ok((width, height, length))
 }
 
-pub(crate) fn decode(payload: &ImagePayload) -> Result<(u32, u32, Vec<u8>), RenderError> {
+/// The payload's pixels as straight RGBA. A PNG is given up with an error once `cancelled`.
+fn decode(payload: &ImagePayload, cancelled: impl FnMut() -> bool) -> Result<Vec<u8>, RenderError> {
     let (width, height, length) = validate(payload)?;
-    let rgba = match payload {
+    Ok(match payload {
         ImagePayload::Pixels {
             bytes,
             format: ImagePixelFormat::Rgba8 | ImagePixelFormat::Rgba8Opaque,
@@ -75,16 +84,15 @@ pub(crate) fn decode(payload: &ImagePayload) -> Result<(u32, u32, Vec<u8>), Rend
                     "PNG declared dimensions differ from encoded dimensions".into(),
                 ));
             }
-            bmux_raster::decode(bytes, width, height, MAX_IMAGE_BYTES as u64)
+            bmux_raster::decode_cancellable(bytes, width, height, MAX_IMAGE_BYTES as u64, cancelled)
                 .map_err(RenderError::Image)?
                 .rgba
         }
-    };
-    Ok((width, height, rgba))
+    })
 }
 
 /// Premultiply RGBA pixels by their alpha (the picture pipeline blends premultiplied colour).
-pub(crate) fn premultiply(rgba: &mut [u8]) {
+fn premultiply(rgba: &mut [u8]) {
     for pixel in rgba.as_chunks_mut::<4>().0 {
         let alpha = u16::from(pixel[3]);
         if alpha < 255 {
@@ -170,6 +178,13 @@ impl Default for ImageCache {
     }
 }
 
+/// Where [`ImageCache`] holds an image, until the next insertion.
+#[derive(Clone, Copy)]
+enum Held {
+    Retained(EntryId),
+    Loose,
+}
+
 impl ImageCache {
     fn bounded(bytes: usize, entries: usize) -> Self {
         Self {
@@ -178,61 +193,502 @@ impl ImageCache {
         }
     }
 
-    /// The decoded image, and whether it was held already. One of a payload held under the
-    /// same allocation is found without reading its bytes. Validated before anything is
-    /// hashed, copied or decoded; a failure is not held and displaces nothing.
-    pub(crate) fn get(
-        &mut self,
-        payload: &ImagePayload,
-    ) -> Result<(&mut DecodedImage, bool), RenderError> {
-        validate(payload)?;
+    /// The image held of a payload sharing `payload`'s allocation, found without reading its
+    /// bytes.
+    fn find_same(&mut self, payload: &ImagePayload) -> Option<Held> {
         if let Some(id) = self.images.scan(|held| same_allocation(held, payload)) {
-            return Ok((self.images.retained(id), true));
+            return Some(Held::Retained(id));
         }
-        let loose = self.loose.as_ref();
-        if loose.is_some_and(|(held, _)| same_allocation(held, payload)) {
-            return self
-                .loose
-                .as_mut()
-                .map(|(_, image)| (image, true))
-                .ok_or_else(|| RenderError::Image("held image missing".into()));
-        }
-        self.get_hashed(payload, fingerprint(payload))
+        self.loose
+            .as_ref()
+            .is_some_and(|(held, _)| same_allocation(held, payload))
+            .then_some(Held::Loose)
     }
 
-    fn get_hashed(
-        &mut self,
-        payload: &ImagePayload,
-        fingerprint: u64,
-    ) -> Result<(&mut DecodedImage, bool), RenderError> {
-        if let Some(id) = self.images.find(fingerprint, |held| held == payload) {
-            return Ok((self.images.retained(id), true));
-        }
-        let (width, height, rgba) = decode(payload)?;
+    /// The image held of an equal payload.
+    fn find_equal(&mut self, payload: &ImagePayload, fingerprint: u64) -> Option<Held> {
+        self.images
+            .find(fingerprint, |held| held == payload)
+            .map(Held::Retained)
+    }
+
+    fn insert(&mut self, payload: &ImagePayload, fingerprint: u64, rgba: Vec<u8>) -> Held {
+        let [width, height] = dimensions(payload);
+        let bytes = payload_bytes(payload).len() + rgba.capacity();
         let image = DecodedImage {
             width,
             height,
             rgba,
             slot: Slot::default(),
         };
-        let bytes = payload_bytes(payload).len() + image.rgba.capacity();
-        let image = match self
+        match self
             .images
             .insert(fingerprint, payload.clone(), image, bytes)
         {
             Ok(id) => {
                 self.loose = None;
-                self.images.retained(id)
+                Held::Retained(id)
             }
-            Err(image) => &mut self.loose.insert((payload.clone(), image)).1,
+            Err(image) => {
+                self.loose = Some((payload.clone(), image));
+                Held::Loose
+            }
+        }
+    }
+
+    fn image(&mut self, held: Held) -> Option<&mut DecodedImage> {
+        match held {
+            Held::Retained(id) => Some(self.images.retained(id)),
+            Held::Loose => self.loose.as_mut().map(|(_, image)| image),
+        }
+    }
+}
+
+/// An image of a frame, whatever it shows: the retained local grid it is in (empty for the
+/// window itself) and its key there.
+pub(crate) type Place = (String, ImageKey);
+
+/// How pixels carry their alpha.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Alpha {
+    /// As encoded: what the colour atlas takes.
+    Straight,
+    /// Multiplied into the colours: what a large image's texture takes.
+    Premultiplied,
+}
+
+/// Decoded RGBA pixels.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Decoded {
+    pub rgba: Vec<u8>,
+    pub alpha: Alpha,
+    /// Whether every pixel is opaque.
+    pub opaque: bool,
+}
+
+/// What there is of an image.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Pixels<T> {
+    Ready(T),
+    /// Being decoded: the wake callback runs when it is there.
+    Pending,
+    /// Malformed or beyond the limits.
+    Failed,
+}
+
+pub(crate) type Source = (ImagePayload, Alpha);
+
+/// What a decode ends with: its source again, and the pixels unless they cannot be had.
+type Landed = (Source, Option<Decoded>);
+
+pub(crate) fn decode_source(
+    (payload, alpha): &Source,
+    cancelled: impl FnMut() -> bool,
+) -> Result<Decoded, RenderError> {
+    let mut rgba = decode(payload, cancelled)?;
+    let opaque = rgba.as_chunks::<4>().0.iter().all(|pixel| pixel[3] == 255);
+    if *alpha == Alpha::Premultiplied && !opaque {
+        premultiply(&mut rgba);
+    }
+    Ok(Decoded {
+        rgba,
+        alpha: *alpha,
+        opaque,
+    })
+}
+
+/// PNG pixels decoded within a frame, all of its images together: about a millisecond. More
+/// is decoded in the background, if the renderer may.
+const INLINE_PIXELS: u64 = 256 * 256;
+/// Decodes asked for at once; the rest of a frame's follow as these finish.
+const MAX_WANTED: usize = 64;
+/// How often content is decoded in the background while the frame keeps showing it. Content
+/// needed again and again does not fit the caches with the rest of the frame: repainting for
+/// one image would lose another without end, so then the frame waits for it.
+const MAX_LANDINGS: u8 = 3;
+
+enum Progress {
+    Wanted,
+    /// Decoded, and not drawn yet.
+    Ready(Decoded),
+    /// Drawn: a texture or the cache has it, as long as there is room.
+    Drawn,
+    Failed,
+}
+
+/// A PNG of the current frame that was not at hand when it was drawn.
+struct Missed {
+    id: u64,
+    place: Place,
+    source: Source,
+    progress: Progress,
+    landings: u8,
+}
+
+struct Background {
+    pool: DecodePool<(Place, bool), u64, Source, Landed>,
+    wake: Arc<dyn Fn() + Send + Sync>,
+    /// Whether the pool was last asked for something.
+    asked: bool,
+}
+
+/// The images of a frame that came in since the last one.
+#[derive(Default)]
+pub(crate) struct Arrivals {
+    /// Cells of the window to repaint.
+    pub cells: Vec<Rect>,
+    /// Whether a retained local grid shows one.
+    pub in_grid: bool,
+}
+
+/// Decodes images, in the background if it may, and knows what to show until they are there.
+#[derive(Default)]
+pub(crate) struct ImageStore {
+    cache: ImageCache,
+    background: Option<Background>,
+    missed: Vec<Missed>,
+    next_id: u64,
+    inline_left: u64,
+    /// What each image of the frame last showed: drawn until its new content is decoded.
+    shown: BTreeMap<Place, ImagePayload>,
+}
+
+fn is_in(frame: &PreparedPresentation, missed: &Missed) -> bool {
+    let (grid, key) = &missed.place;
+    let payload = &missed.source.0;
+    let scene = frame.image_scene();
+    (grid.is_empty()
+        && scene
+            .get(key)
+            .is_some_and(|image| image.payload == *payload))
+        || scene.placements().any(|image| image.payload == *payload)
+        || frame
+            .grid_fragments()
+            .iter()
+            .flat_map(|fragment| fragment.images())
+            .any(|image| image.payload == *payload)
+}
+
+fn has_place(frame: &PreparedPresentation, (grid, key): &Place) -> bool {
+    if grid.is_empty() {
+        frame.image_scene().get(key).is_some()
+    } else {
+        frame
+            .grid_fragments()
+            .iter()
+            .filter(|fragment| fragment.id() == grid)
+            .flat_map(|fragment| fragment.images())
+            .any(|image| image.key == *key)
+    }
+}
+
+impl ImageStore {
+    /// Decode in the background from now on, calling `wake` when a frame would show more.
+    pub(crate) fn decode_in_background(&mut self, wake: Arc<dyn Fn() + Send + Sync>) {
+        self.decode_in_background_with(wake, |source, cancel| {
+            decode_source(source, || cancel.is_cancelled()).ok()
+        });
+    }
+
+    pub(crate) fn decode_in_background_with(
+        &mut self,
+        wake: Arc<dyn Fn() + Send + Sync>,
+        decode: impl Fn(&Source, &Cancel) -> Option<Decoded> + Send + Sync + 'static,
+    ) {
+        let limits = Limits {
+            queue: MAX_WANTED,
+            ..Limits::default()
         };
-        Ok((image, false))
+        let on_ready = Arc::clone(&wake);
+        self.background = Some(Background {
+            pool: DecodePool::new(
+                limits,
+                move |source, cancel: &Cancel| {
+                    let pixels = decode(&source, cancel);
+                    (source, pixels)
+                },
+                move || on_ready(),
+            ),
+            wake,
+            asked: false,
+        });
+    }
+
+    /// Whether decoded images wait for a frame.
+    pub(crate) fn is_ready(&self) -> bool {
+        self.background
+            .as_ref()
+            .is_some_and(|background| background.pool.is_ready())
+    }
+
+    /// Before anything of `frame` is drawn: forget the images it no longer has, and take in
+    /// those that were decoded. Returns what to repaint for them.
+    pub(crate) fn begin(&mut self, frame: &PreparedPresentation) -> Arrivals {
+        self.inline_left = INLINE_PIXELS;
+        let mut arrivals = Arrivals::default();
+        let Some(background) = &self.background else {
+            return arrivals;
+        };
+        self.missed.retain(|missed| is_in(frame, missed));
+        self.shown.retain(|place, _| has_place(frame, place));
+        let mut arrived: Vec<(Place, Option<ImagePayload>)> = Vec::new();
+        for done in background.pool.take() {
+            let ((place, _), id) = (done.key, done.content);
+            let known = self.missed.iter_mut().find(|missed| missed.id == id);
+            match (known, done.result) {
+                (Some(known), result) => {
+                    known.progress = match result {
+                        Ok((_, Some(pixels))) => Progress::Ready(pixels),
+                        Ok((_, None)) | Err(Panicked) => Progress::Failed,
+                    };
+                    arrived.push((place, Some(known.source.0.clone())));
+                }
+                // Replaced meanwhile: still newer than what the image shows.
+                (None, Ok((source, Some(pixels)))) if has_place(frame, &place) => {
+                    self.shown.insert(place.clone(), source.0.clone());
+                    self.missed.push(Missed {
+                        id,
+                        place: place.clone(),
+                        source,
+                        progress: Progress::Ready(pixels),
+                        landings: 0,
+                    });
+                    arrived.push((place, None));
+                }
+                _ => {}
+            }
+        }
+        if arrived.is_empty() {
+            return arrivals;
+        }
+        let shows = |grid: &str, image: &ImagePlacement| {
+            arrived.iter().any(|((of, key), payload)| {
+                (of == grid && *key == image.key) || payload.as_ref() == Some(&image.payload)
+            })
+        };
+        arrivals.cells = frame
+            .image_scene()
+            .placements()
+            .filter(|image| shows("", image))
+            .map(|image| image.clip.intersection(image.destination))
+            .collect();
+        arrivals.in_grid = frame.grid_fragments().iter().any(|fragment| {
+            fragment
+                .images()
+                .iter()
+                .any(|image| shows(fragment.id(), image))
+        });
+        arrivals
+    }
+
+    /// After a frame, drawn (`complete`) or not: ask for what it lacked, and cancel the rest.
+    /// Returns `false` when no thread can be had: every image is to be drawn again, decoded
+    /// within the frame.
+    #[must_use]
+    pub(crate) fn finish(&mut self, complete: bool) -> bool {
+        let Some(background) = &mut self.background else {
+            return true;
+        };
+        if complete {
+            // Not visible after all; asked for again when it is.
+            for missed in &mut self.missed {
+                if matches!(missed.progress, Progress::Ready(_)) {
+                    missed.progress = Progress::Drawn;
+                }
+            }
+        }
+        let wanted: Vec<_> = self
+            .missed
+            .iter()
+            .filter(|missed| matches!(missed.progress, Progress::Wanted))
+            .take(MAX_WANTED)
+            .map(|missed| {
+                let [width, height] = dimensions(&missed.source.0);
+                Request {
+                    key: (
+                        missed.place.clone(),
+                        missed.source.1 == Alpha::Premultiplied,
+                    ),
+                    content: missed.id,
+                    source: missed.source.clone(),
+                    bytes: width as usize * height as usize * 4,
+                }
+            })
+            .collect();
+        if wanted.is_empty() && !background.asked {
+            return true;
+        }
+        background.asked = !wanted.is_empty();
+        let refused = background.pool.want(wanted);
+        if refused
+            .iter()
+            .any(|(_, refusal)| *refusal == Refusal::NoThread)
+        {
+            (background.wake)();
+            self.background = None;
+            self.missed.clear();
+            return false;
+        }
+        true
+    }
+
+    /// `payload` was drawn for the image at `place`.
+    pub(crate) fn drawn(&mut self, place: Place, payload: &ImagePayload) {
+        if self.background.is_some() {
+            self.shown.insert(place, payload.clone());
+        }
+    }
+
+    /// What the image at `place` last showed.
+    pub(crate) fn last_shown(&self, place: &Place) -> Option<ImagePayload> {
+        self.shown.get(place).cloned()
+    }
+
+    fn known(&mut self, payload: &ImagePayload, alpha: Alpha) -> Option<&mut Missed> {
+        self.missed
+            .iter_mut()
+            .find(|missed| missed.source.1 == alpha && missed.source.0 == *payload)
+    }
+
+    /// The pixels of `payload`, decoded now if that is quick, or else asked for. Without a
+    /// `place` only pixels already decoded are given.
+    pub(crate) fn pixels(
+        &mut self,
+        place: Option<&Place>,
+        payload: &ImagePayload,
+        alpha: Alpha,
+    ) -> Pixels<Decoded> {
+        let Ok((width, height, _)) = validate(payload) else {
+            return Pixels::Failed;
+        };
+        let mut landings = 0;
+        if let Some(known) = self.known(payload, alpha) {
+            match std::mem::replace(&mut known.progress, Progress::Drawn) {
+                Progress::Ready(pixels) => {
+                    known.landings += 1;
+                    return Pixels::Ready(pixels);
+                }
+                Progress::Failed => {
+                    known.progress = Progress::Failed;
+                    return Pixels::Failed;
+                }
+                Progress::Wanted => {
+                    known.progress = Progress::Wanted;
+                    return Pixels::Pending;
+                }
+                Progress::Drawn => landings = known.landings,
+            }
+        }
+        let Some(place) = place else {
+            return Pixels::Pending;
+        };
+        let source = (payload.clone(), alpha);
+        let raw = matches!(payload, ImagePayload::Pixels { .. });
+        let size = u64::from(width) * u64::from(height);
+        if !raw && self.background.is_some() && landings < MAX_LANDINGS {
+            if size > self.inline_left {
+                self.miss(place, source, Progress::Wanted);
+                return Pixels::Pending;
+            }
+            self.inline_left -= size;
+        }
+        if let Ok(pixels) = decode_source(&source, || false) {
+            return Pixels::Ready(pixels);
+        }
+        if !raw && self.background.is_some() {
+            self.miss(place, source, Progress::Failed);
+        }
+        Pixels::Failed
+    }
+
+    fn miss(&mut self, place: &Place, source: Source, progress: Progress) {
+        if let Some(known) = self.known(&source.0, source.1) {
+            known.progress = progress;
+            return;
+        }
+        self.next_id += 1;
+        self.missed.push(Missed {
+            id: self.next_id,
+            place: place.clone(),
+            source,
+            progress,
+            landings: 0,
+        });
+    }
+
+    /// The decoded image for the atlas, and whether it was held already. As [`Self::pixels`],
+    /// keeping what was decoded. Validated before anything is hashed, copied or decoded.
+    pub(crate) fn atlas_image(
+        &mut self,
+        place: Option<&Place>,
+        payload: &ImagePayload,
+    ) -> Pixels<(&mut DecodedImage, bool)> {
+        if validate(payload).is_err() {
+            return Pixels::Failed;
+        }
+        let (held, hit) = if let Some(held) = self.cache.find_same(payload) {
+            (held, true)
+        } else {
+            // Waiting, or failed: do not read a large payload every frame to hash it.
+            match self
+                .known(payload, Alpha::Straight)
+                .map(|missed| &missed.progress)
+            {
+                Some(Progress::Wanted) => return Pixels::Pending,
+                Some(Progress::Failed) => return Pixels::Failed,
+                _ => {}
+            }
+            let fingerprint = fingerprint(payload);
+            if let Some(held) = self.cache.find_equal(payload, fingerprint) {
+                (held, true)
+            } else {
+                match self.pixels(place, payload, Alpha::Straight) {
+                    Pixels::Ready(pixels) => {
+                        let held = self.cache.insert(payload, fingerprint, pixels.rgba);
+                        (held, false)
+                    }
+                    Pixels::Pending => return Pixels::Pending,
+                    Pixels::Failed => return Pixels::Failed,
+                }
+            }
+        };
+        self.cache
+            .image(held)
+            .map_or(Pixels::Failed, |image| Pixels::Ready((image, hit)))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    impl ImageCache {
+        /// The decoded image, decoded now if it is not held, and whether it was.
+        fn get(
+            &mut self,
+            payload: &ImagePayload,
+        ) -> Result<(&mut DecodedImage, bool), RenderError> {
+            validate(payload)?;
+            self.get_hashed(payload, fingerprint(payload))
+        }
+
+        fn get_hashed(
+            &mut self,
+            payload: &ImagePayload,
+            fingerprint: u64,
+        ) -> Result<(&mut DecodedImage, bool), RenderError> {
+            let held = self
+                .find_same(payload)
+                .or_else(|| self.find_equal(payload, fingerprint));
+            let hit = held.is_some();
+            let held = match held {
+                Some(held) => held,
+                None => self.insert(payload, fingerprint, decode(payload, || false)?),
+            };
+            Ok((self.image(held).unwrap(), hit))
+        }
+    }
+
     fn pixel_payload(bytes: &[u8], width: u32, height: u32) -> ImagePayload {
         ImagePayload::Pixels {
             bytes: bytes.to_vec().into(),
@@ -462,25 +918,31 @@ mod tests {
             height: 1,
             format: ImagePixelFormat::Rgb8,
         };
-        assert_eq!(decode(&payload).unwrap().2, [10, 20, 30, 255]);
+        assert_eq!(decode(&payload, || false).unwrap(), [10, 20, 30, 255]);
         assert!(
-            decode(&ImagePayload::Pixels {
-                bytes: vec![].into(),
-                width: 1,
-                height: 1,
-                format: ImagePixelFormat::Rgba8
-            })
+            decode(
+                &ImagePayload::Pixels {
+                    bytes: vec![].into(),
+                    width: 1,
+                    height: 1,
+                    format: ImagePixelFormat::Rgba8
+                },
+                || false
+            )
             .is_err()
         );
     }
     #[test]
     fn huge_declared_images_rejected_before_decode() {
         assert!(
-            decode(&ImagePayload::Png {
-                bytes: vec![].into(),
-                width: u32::MAX,
-                height: 1
-            })
+            decode(
+                &ImagePayload::Png {
+                    bytes: vec![].into(),
+                    width: u32::MAX,
+                    height: 1
+                },
+                || false
+            )
             .is_err()
         );
     }

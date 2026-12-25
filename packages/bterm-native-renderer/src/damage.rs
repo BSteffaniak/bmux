@@ -25,7 +25,8 @@ impl Plan {
 pub(crate) struct DamageTracker {
     generation: u64,
     previous: Option<std::sync::Arc<PreparedPresentation>>,
-    /// Pixels to repaint next time whatever changed (the cursor, drawn differently).
+    /// Pixels to repaint next time whatever changed (the cursor, drawn differently,
+    /// and images that came in).
     forced: Vec<[f32; 4]>,
 }
 impl DamageTracker {
@@ -38,6 +39,11 @@ impl DamageTracker {
         self.previous = Some(prepared);
         self.forced.clear();
         self.generation
+    }
+
+    /// Repaint `cells` of the window on the next present: what they show came in late.
+    pub fn force_cells(&mut self, cells: Rect, cell: [f32; 2]) {
+        self.forced.push(pixels(cells, cell));
     }
 
     /// Repaint the cursor of the output last shown on the next present: it is drawn

@@ -5,7 +5,7 @@
 //! ```sh
 //! nix develop --command cargo run --release -p bterm_native_renderer \
 //!   --example headless_render_bench -- [--frames 120] [--warmup 10] [--json] \
-//!   [--workload NAME] [--font-size 16] [--scale 1]
+//!   [--workload NAME] [--font-size 16] [--scale 1] [--decode-inline]
 //! ```
 //!
 //! For each terminal size (80x24, 240x80, 400x120) it times these workloads:
@@ -18,6 +18,10 @@
 //!   never fits; the cache grows with the window, and holds it at the others.
 //! - `idle-repeat`: the same complete frame again (no changes): the cost of a redundant
 //!   present.
+//! - `png-replaced`: every cell's text changes every frame, above it a 4096x4096 PNG that is
+//!   another one every 30 frames, as a slide show would. Frames come at most every 16 ms. The
+//!   PNGs are decoded on other threads, or within the frame with `--decode-inline`: compare
+//!   the 99th percentile.
 //!
 //! A frame the renderer fails (the glyph atlas filling up, for one) is counted in `failed`
 //! and left out of the timings; the run goes on, as the renderer recovers on the next frame.
@@ -38,19 +42,29 @@ use bmux_bench::allocations::{self, CountingAllocator};
 use bmux_tui::{
     damage::Damage,
     geometry::Rect,
+    image::{ImageContribution, ImageFit, ImageKey, ImageLifecycle, ImagePayload, ImagePlacement},
     paint::{LocalRect, PaintCx},
     presentation::{PreparedPresentation, PresentationState},
     style::{Color, Style},
     text::Line,
 };
 use bterm_native_renderer::{NativeRenderer, PhysicalSize, RendererOptions};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 #[global_allocator]
 static ALLOCATOR: CountingAllocator = CountingAllocator;
 
 const SIZES: [(u16, u16); 3] = [(80, 24), (240, 80), (400, 120)];
-const WORKLOADS: [&str; 4] = ["full-repaint", "scroll", "glyph-churn", "idle-repeat"];
+const WORKLOADS: [&str; 5] = [
+    "full-repaint",
+    "scroll",
+    "glyph-churn",
+    "idle-repeat",
+    "png-replaced",
+];
+/// Frames between two PNGs, and how many PNGs there are: more than the renderer keeps.
+const PNG_FRAMES: usize = 30;
+const PNGS: u8 = 6;
 /// More distinct glyphs, at their phases, than the text raster cache holds at 80x24.
 const CHURN_GLYPHS: u32 = 4096;
 
@@ -61,6 +75,7 @@ struct Options {
     only: Option<String>,
     font_size: f32,
     scale: f32,
+    decode_inline: bool,
 }
 
 fn options() -> Result<Options, String> {
@@ -71,6 +86,7 @@ fn options() -> Result<Options, String> {
         only: None,
         font_size: RendererOptions::default().font_size,
         scale: 1.0,
+        decode_inline: false,
     };
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -100,6 +116,7 @@ fn options() -> Result<Options, String> {
                     .ok_or("--scale FACTOR")?;
             }
             "--workload" => options.only = Some(args.next().ok_or("--workload NAME")?),
+            "--decode-inline" => options.decode_inline = true,
             "--json" => options.json = true,
             other => return Err(format!("unknown argument {other}")),
         }
@@ -142,6 +159,24 @@ fn row_text(columns: u16, frame: usize, row: u16, pool: u32) -> String {
         .collect()
 }
 
+/// A 4096x4096 picture that does not compress to nothing, another one for each `index`.
+fn png(index: u8) -> Result<ImagePayload, String> {
+    const SIDE: u32 = 4096;
+    let rgba: Vec<u8> = (0..SIDE * SIDE)
+        .flat_map(|at| {
+            let (x, y) = (at % SIDE, at / SIDE);
+            let [r, g, b, _] = (x / 16 * 0x01_00_01 + y / 16 * 0x01_00).to_le_bytes();
+            let grain = ((x * 7) ^ (y * 13)).to_le_bytes()[0] & 7;
+            [r ^ grain, g.wrapping_add(index * 40), b, 255]
+        })
+        .collect();
+    Ok(ImagePayload::Png {
+        bytes: bmux_raster::encode_png(SIDE, SIDE, 4, &rgba)?.into(),
+        width: SIDE,
+        height: SIDE,
+    })
+}
+
 fn style(row: u16) -> Style {
     const COLORS: [Color; 6] = [
         Color::White,
@@ -174,6 +209,7 @@ fn prepare(
     workload: &str,
     area: Rect,
     frame: usize,
+    pngs: &[ImagePayload],
 ) -> Option<PreparedPresentation> {
     // Printable ASCII only for the ordinary workloads: a terminal's usual working set.
     let ascii = 94;
@@ -192,6 +228,22 @@ fn prepare(
             paint_rows(cx, area, 0..area.height, |row| {
                 row_text(area.width, 0, row, ascii)
             });
+        }),
+        "png-replaced" => state.prepare(Damage::Full, |cx| {
+            paint_rows(cx, area, 0..area.height, |row| {
+                row_text(area.width, frame, row, ascii)
+            });
+            let place = Rect::new(0, 0, area.width / 2, area.height / 2);
+            cx.push_image(ImageContribution::Present(ImagePlacement {
+                key: ImageKey::new("slide"),
+                payload: pngs[frame / PNG_FRAMES % pngs.len()].clone(),
+                destination: place,
+                allocation: None,
+                clip: place,
+                fit: ImageFit::Stretch,
+                lifecycle: ImageLifecycle::Frame,
+                z: 0,
+            }));
         }),
         "scroll" => state.prepare_over(|cx| {
             cx.move_cells(LocalRect::terminal(area), 1);
@@ -237,6 +289,7 @@ fn run(
     columns: u16,
     rows: u16,
     options: &Options,
+    pngs: &[ImagePayload],
 ) -> Result<Samples, Box<dyn std::error::Error>> {
     let mut renderer =
         switchy_async::owned::block_on(NativeRenderer::offscreen(RendererOptions {
@@ -254,6 +307,11 @@ fn run(
         height: (f32::from(rows) * cell_height).ceil() as u32,
     });
     renderer.set_telemetry_enabled(true);
+    if !options.decode_inline {
+        // The next frame is on its way anyhow.
+        renderer.decode_images_in_background(|| ());
+    }
+    let paced = workload == "png-replaced";
     let area = Rect::new(0, 0, columns, rows);
     let mut state = PresentationState::new(area);
     // The first frame fills the screen so the scroll workload has rows to move.
@@ -265,7 +323,8 @@ fn run(
     state.present_prepared(Some(first), |prepared, _| renderer.present(prepared))?;
     let mut samples = Samples::default();
     for frame in 1..=options.warmup + options.frames {
-        let prepared = prepare(&state, workload, area, frame).ok_or("frame not prepared")?;
+        let due = Instant::now() + Duration::from_millis(16);
+        let prepared = prepare(&state, workload, area, frame, pngs).ok_or("frame not prepared")?;
         let moves = prepared.moves().len() as u64;
         let before = allocations::current();
         let started = Instant::now();
@@ -273,6 +332,9 @@ fn run(
             state.present_prepared(Some(prepared), |prepared, _| renderer.present(prepared));
         let wall = u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX);
         let allocated = allocations::current().since(before);
+        if paced {
+            std::thread::sleep(due.saturating_duration_since(Instant::now()));
+        }
         let report = match presented {
             Ok(report) => report.ok_or("frame not presented")?,
             // A failed frame (the glyph atlas filling up, say) is a result, not the end of
@@ -324,8 +386,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if options.only.as_deref().is_some_and(|only| only != workload) {
             continue;
         }
+        let pngs = if workload == "png-replaced" {
+            (0..PNGS).map(png).collect::<Result<Vec<_>, _>>()?
+        } else {
+            Vec::new()
+        };
         for (columns, rows) in SIZES {
-            let samples = run(workload, columns, rows, &options)?;
+            let samples = run(workload, columns, rows, &options, &pngs)?;
             let us = |values: &[u64], percent| percentile(values, percent) as f64 / 1000.0;
             let lookups = samples.text_hits + samples.text_misses;
             let hit_percent = if lookups == 0 {

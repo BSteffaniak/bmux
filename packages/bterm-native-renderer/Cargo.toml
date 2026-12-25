@@ -11,6 +11,7 @@ repository  = { workspace = true }
 version     = { workspace = true }
 
 [dependencies]
+bmux_decode_pool      = { workspace = true }
 bmux_fonts            = { workspace = true, features = ["bundled-nerd-fonts", "system"] }
 bmux_frontend_runtime = { workspace = true }
 bmux_perf_telemetry   = { workspace = true }
@@ -55,6 +56,7 @@ bterm_native_platform = { workspace = true, features = ["renderer-adapter"] }
 [features]
 default = []
 fail-on-warnings = [
+    "bmux_decode_pool/fail-on-warnings",
     "bmux_tui/fail-on-warnings",
     "bmux_frontend_runtime/fail-on-warnings",
     "bmux_raster/fail-on-warnings",
