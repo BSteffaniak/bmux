@@ -2627,10 +2627,24 @@ impl<'a> Projector<'a> {
     }
 
     /// Whether any grid cell of the table at `fragment` draws a line where the projection
-    /// would put it (on the canvas, with cells).
-    fn grid_drawn(&self, fragment: usize) -> bool {
+    /// would put it (on the canvas, with cells). `known` holds the answers for the fragments
+    /// looked at so far, so that tables inside each other do not walk the same cells again.
+    fn grid_drawn(&self, fragment: usize, known: &mut BTreeMap<usize, bool>) -> bool {
         let mut stack = vec![fragment];
         while let Some(index) = stack.pop() {
+            match known.get(&index) {
+                Some(true) => {
+                    self.holds_grid(index, fragment, known);
+                    return true;
+                }
+                Some(false) => continue,
+                None => {}
+            }
+            #[cfg(test)]
+            tests::VISITED.set(tests::VISITED.get() + 1);
+            // (Stays when a grid cell turns up later, unless it is inside: everything else
+            // the walk got to by then, it finished.)
+            known.insert(index, false);
             let Some(flat) = self.tree.get(index) else {
                 continue;
             };
@@ -2641,6 +2655,7 @@ impl<'a> Projector<'a> {
                 {
                     let snapped = self.snapped(cell.layer, self.abs(cell.fragment, cell.rect));
                     if !Self::off_canvas(snapped) && !to_cells(snapped).is_empty() {
+                        self.holds_grid(index, fragment, known);
                         return true;
                     }
                 }
@@ -2650,12 +2665,26 @@ impl<'a> Projector<'a> {
         false
     }
 
+    /// Notes that `index`, and what holds it up to `top`, have a grid cell that draws a line.
+    fn holds_grid(&self, index: usize, top: usize, known: &mut BTreeMap<usize, bool>) {
+        let mut at = Some(index);
+        while let Some(index) = at {
+            known.insert(index, true);
+            at = self
+                .tree
+                .get(index)
+                .and_then(|flat| flat.parent)
+                .filter(|_| index != top);
+        }
+    }
+
     fn finish(&mut self) {
         // A table's own border takes no space: it is drawn on the cell grid's outer edges,
         // where it joins the cells' lines, and only with a grid.
         let mut rules = Vec::new();
+        let mut known = BTreeMap::new();
         for (table, fragment, rect, clip, borders) in std::mem::take(&mut self.tables) {
-            if self.gridded.contains(&table) || self.grid_drawn(fragment) {
+            if self.gridded.contains(&table) || self.grid_drawn(fragment, &mut known) {
                 rules.clear();
                 rules_of(rect, &borders, [1.0; 4], &mut rules);
                 for rule in &rules {
@@ -2843,7 +2872,127 @@ impl Pending {
 
 #[cfg(test)]
 mod tests {
+    use bmux_css::properties::ComputedValues;
+    use bmux_layout::geom::{AvailableSpace, Size};
+    use bmux_layout::input::NodeKey;
+    use bmux_layout::simple::SimpleTree;
+
     use super::*;
+    use crate::source::{ControlContent, IslandContent, PaintSource, Resolved, Semantics};
+
+    thread_local! {
+        /// Fragments looked at for grid lines.
+        pub static VISITED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    /// A document that is only boxes.
+    struct Boxes(SimpleTree, BTreeMap<NodeKey, NodeKey>);
+
+    impl PaintSource for Boxes {
+        fn resolve(&self, key: NodeKey) -> Option<Resolved<'_>> {
+            Some(Resolved {
+                element: key,
+                node: NodeId(key.0),
+                pseudo: None,
+                style: self.0.style(key)?,
+                heavy: [false; 4],
+                bar: None,
+            })
+        }
+
+        fn parent(&self, node: NodeKey) -> Option<NodeKey> {
+            self.1.get(&node).copied()
+        }
+
+        fn style(&self, element: NodeKey) -> Option<&ComputedValues> {
+            self.0.style(element)
+        }
+
+        fn node_id(&self, element: NodeKey) -> NodeId {
+            NodeId(element.0)
+        }
+
+        fn semantics(&self, _: NodeKey) -> Semantics {
+            Semantics::default()
+        }
+
+        fn code_like(&self, _: NodeKey) -> bool {
+            false
+        }
+
+        fn link_href(&self, _: NodeKey) -> Option<String> {
+            None
+        }
+
+        fn id_attribute(&self, _: NodeKey) -> Option<String> {
+            None
+        }
+
+        fn island(&self, _: NodeKey) -> Option<IslandContent> {
+            None
+        }
+
+        fn controls(&self, _: NodeKey) -> Vec<ControlContent> {
+            Vec::new()
+        }
+    }
+
+    /// Projects `markup`: the rules drawn, how many fragments it has and how many were
+    /// looked at for grid lines.
+    fn grid(markup: &str) -> (Vec<Rule>, usize, usize) {
+        let (tree, elements) = bmux_layout::markup::parse(markup);
+        let parents = elements
+            .iter()
+            .flat_map(|&element| {
+                tree.child_keys(element)
+                    .iter()
+                    .map(move |&child| (child, element))
+            })
+            .collect();
+        let mut layout = bmux_layout::LayoutTree::new(&tree);
+        let fragments = layout.layout(
+            Size::new(
+                AvailableSpace::Definite(400.0),
+                AvailableSpace::Definite(400.0),
+            ),
+            &bmux_layout::text::MonospaceMeasurer::ahem(),
+        );
+        let list = crate::build(&fragments, &Boxes(tree, parents));
+        VISITED.set(0);
+        let cell = CellSize {
+            width: 8.0,
+            height: 16.0,
+        };
+        let rules = project(&list, &fragments, cell).snapshot.rules;
+        let mut count = 0;
+        while fragments.get(count).is_some() {
+            count += 1;
+        }
+        (rules, count, VISITED.get())
+    }
+
+    #[test]
+    fn nested_tables_look_for_grid_lines_once() {
+        const DEPTH: usize = 60;
+        let table = "<table style=\"border:1px solid\"><tr>";
+        let nested = |cell: &str, last: &str| {
+            format!(
+                "<div>{}{last}{}</div>",
+                format!("{table}{cell}").repeat(DEPTH),
+                "</td></tr></table>".repeat(DEPTH)
+            )
+        };
+        // No cell draws a line: every table asks, and none draws its border.
+        let (rules, fragments, visited) = grid(&nested("<td>", "x"));
+        assert!(rules.is_empty(), "{rules:?}");
+        assert!(visited >= DEPTH, "{visited}");
+        assert!(visited <= fragments, "{visited} of {fragments}");
+        // Only the innermost table's does: all draw theirs.
+        let inner = "<td>x</td><td><table><tr><td style=\"border:1px solid\">y</td></tr></table>";
+        let (rules, fragments, visited) = grid(&nested("<td>", inner));
+        assert!(rules.len() >= DEPTH, "{} rules", rules.len());
+        assert!(visited <= fragments, "{visited} of {fragments}");
+    }
 
     #[test]
     fn slider_places_the_thumb() {
