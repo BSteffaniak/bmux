@@ -2589,16 +2589,20 @@ pub fn plan_from(
 /// `height` instead. The first fragmentainer may stay empty (a forced break at the very
 /// start of the content, §4.1): the next one is planned as a later one, and moves on.
 ///
-/// So does one that moves on by less than a pixel with no forced break: repeated headers,
-/// footers and cloned decorations left it no room, and content cut into such slivers would
-/// take thousands of fragmentainers.
+/// So does one with less than a pixel of room, and no forced break: repeated headers,
+/// footers and cloned decorations left it that little, and content cut into such slivers
+/// would take thousands of fragmentainers.
 pub(crate) fn move_on(
     at: &Resume,
     next: BreakPoint,
     slice: Slice,
     height: f32,
 ) -> (BreakPoint, Slice) {
-    let least = if next.forced.is_some() { EPSILON } else { 1.0 };
+    let least = if next.forced.is_none() && slice.bound - at.origin < 1.0 {
+        1.0
+    } else {
+        EPSILON
+    };
     if !at.started || slice.end > at.start + least || next.y > at.origin + least {
         return (next, slice);
     }
@@ -4326,6 +4330,14 @@ mod tests {
         let sliver = || Slice::new(986.0, 986.4);
         let (next, slice) = move_on(&at, point(986.4), sliver(), 108.0);
         assert_eq!((slice.end, next.y), (1094.0, 1094.0));
+        // One that had room, but whose next content does not fit in the rest, is kept.
+        let room = Slice {
+            bound: 1009.0,
+            limit: 1009.0,
+            ..sliver()
+        };
+        let (next, slice) = move_on(&at, point(986.4), room, 23.0);
+        assert_eq!((slice.end, next.y), (986.4, 986.4));
         let forced = BreakPoint {
             forced: Some(Forced::Next),
             ..point(986.4)
