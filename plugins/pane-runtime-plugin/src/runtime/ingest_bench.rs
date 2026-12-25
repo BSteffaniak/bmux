@@ -451,9 +451,9 @@ fn ingest_bench_loop() {
     }
 }
 
-/// Memory the pane reader keeps stops growing: replayed ten times over (text, and text with
-/// Kitty images), its live bytes in the second half of the rounds stay within 256 KiB of where
-/// the half started. Run in release:
+/// Memory the pane reader keeps stops growing: replayed until its scrollback is full and then ten
+/// times over (text, and text with Kitty images), its live bytes in the second half of those
+/// rounds stay within 256 KiB of where the half started. Run in release:
 ///
 /// ```text
 /// cargo test --release -p bmux_pane_runtime_plugin --features image-registry --lib \
@@ -470,18 +470,37 @@ fn ingest_soak() {
     let mut failures = Vec::new();
     for (name, frames) in [("plain-stream", plain), ("kitty-images", images)] {
         let mut reader = Pane::new(size);
+        let round = |reader: &mut Pane| {
+            for chunk in frames.iter().flat_map(|frame| frame.chunks(READ)) {
+                reader.read(chunk);
+            }
+        };
+        // Scrollback is bounded, but filling it takes many rounds and looks like a leak until
+        // then.
+        let limit = GridLimits::default().scrollback_rows;
+        let mut filling = 0;
+        while !reader.grid.grid().history_truncated() {
+            let before = reader.grid.grid().history_line_count();
+            round(&mut reader);
+            filling += 1;
+            let lines = reader.grid.grid().history_line_count();
+            assert!(lines <= limit + 1, "history outgrew its {limit} lines");
+            assert!(
+                lines > before || reader.grid.grid().history_truncated(),
+                "{name} fills no history"
+            );
+        }
         let live: Vec<usize> = (0..ROUNDS)
             .map(|_| {
-                for chunk in frames.iter().flat_map(|frame| frame.chunks(READ)) {
-                    reader.read(chunk);
-                }
+                round(&mut reader);
                 bmux_bench::allocations::live_bytes()
             })
             .collect();
         let start = live[ROUNDS / 2];
         let peak = live[ROUNDS / 2..].iter().copied().max().unwrap_or(start);
         println!(
-            "{name}: live bytes per round {live:?}, second-half growth {} B",
+            "{name}: after {filling} rounds to fill history, live bytes per round {live:?}, \
+             second-half growth {} B",
             peak - start
         );
         if peak - start > SLACK {

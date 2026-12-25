@@ -1942,23 +1942,56 @@ fn pipeline_metrics() {
     report.write_and_check();
 }
 
-/// Live bytes after each of `rounds` replays of `frames` through one replay.
-fn soak(mut replay: Replay, frames: &[Frame], rounds: usize) -> Vec<usize> {
+/// Replays `frames` through one replay until its panes' scrollback is full (or a replay adds none),
+/// then `rounds` more times. Returns how many replays the first part took, and live bytes after
+/// each of the rest.
+fn soak(mut replay: Replay, frames: &[Frame], rounds: usize) -> (usize, Vec<usize>) {
     let mut output = Vec::new();
-    (0..rounds)
+    let mut round = |replay: &mut Replay| {
+        for frame in frames {
+            output.clear();
+            replay.frame(frame, &mut output);
+        }
+    };
+    // Scrollback is bounded, but filling it takes many rounds and looks like a leak until then.
+    let limit = bmux_terminal_grid::GridLimits::default().scrollback_rows;
+    let mut filling = 0;
+    let mut lines = 0;
+    loop {
+        round(&mut replay);
+        filling += 1;
+        let grids = || {
+            replay
+                .sources
+                .values()
+                .map(bmux_terminal_grid::TerminalGridStream::grid)
+        };
+        assert!(
+            grids().all(|grid| grid.history_line_count() <= limit + 1),
+            "history outgrew its {limit} lines"
+        );
+        let now = grids()
+            .map(bmux_terminal_grid::TerminalGrid::history_line_count)
+            .sum();
+        // Output that repaints the screen adds no history.
+        if grids().all(bmux_terminal_grid::TerminalGrid::history_truncated) || now == lines {
+            break;
+        }
+        lines = now;
+    }
+    let live = (0..rounds)
         .map(|_| {
-            for frame in frames {
-                output.clear();
-                replay.frame(frame, &mut output);
-            }
+            round(&mut replay);
             bmux_bench::allocations::live_bytes()
         })
-        .collect()
+        .collect();
+    (filling, live)
 }
 
-/// Memory a replay keeps stops growing: replayed ten times over, a scenario's live bytes in the
-/// second half of the rounds stay within 256 KiB of where the half started (history, caches and
-/// retained images are bounded). Run in release:
+/// Memory a replay keeps stops growing: replayed until every pane's scrollback is full and then ten
+/// times over, a scenario's live bytes in the second half of those rounds stay within 256 KiB of
+/// where the half started (history, caches and retained images are bounded; of the two rounds there,
+/// the larger). Run in release:
 ///
 /// ```text
 /// cargo test --release -p bmux_attach_pipeline --features image-kitty,image-sixel --lib \
@@ -2018,14 +2051,16 @@ fn pipeline_soak() {
     let images = Vec::new();
     let mut failures = Vec::new();
     for (name, replay, frames) in scenarios.into_iter().chain(images) {
-        let live = soak(replay, &frames, ROUNDS);
-        let start = live[ROUNDS / 2];
+        let (filling, live) = soak(replay, &frames, ROUNDS);
+        // An observer holds every other frame, so rounds may alternate between two sizes.
+        let start = live[ROUNDS / 2 - 1].max(live[ROUNDS / 2]);
         let peak = live[ROUNDS / 2..].iter().copied().max().unwrap_or(start);
         println!(
-            "{name}: live bytes per round {live:?}, second-half growth {} B",
-            peak - start
+            "{name}: after {filling} rounds to fill history, live bytes per round {live:?}, \
+             second-half growth {} B",
+            peak.saturating_sub(start)
         );
-        if peak - start > SLACK {
+        if peak.saturating_sub(start) > SLACK {
             failures.push(format!("{name} kept growing: {live:?}"));
         }
     }
