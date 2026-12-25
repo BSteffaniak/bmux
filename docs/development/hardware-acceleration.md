@@ -443,6 +443,38 @@ behind image parts, longest (mean). The simpler variant is a constant window of 
 | 150 ms, 20 Mbit/s | 92% | 80 (14) ms | 64% | 0 (0) ms |
 | 150 ms, 50 Mbit/s | 71% | 4 (0) ms | 27% | 0 (0) ms |
 
+**Measured** with a real server and client in a network namespace, 150 ms there and back, three runs
+of each build in turn, on a machine with other work (load 15 to 29). A program in the pane shows one
+image and echoes keys, one typed after the other came back; without an image an echo takes 155 ms.
+"Before" is 846598ab3. Before, an image was part of the reply that the pane's text waited for too.
+
+| Link, image | Image shown, before | After | Slowest echo, before | After | Median echo, after |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 10 Mbit/s, 270 KB PNG | 1.7 to 2.2 s | 1.7 to 2.0 s | 1.7 to 2.1 s | 0.5 s | 161 to 178 ms |
+| 2 Mbit/s, 270 KB PNG | 5.0 to 5.2 s | 2.2 to 2.4 s | 4.8 to 5.1 s | 0.6 s | 192 to 237 ms |
+| 10 Mbit/s, 1.5 MB PNG | never | 3.2 to 3.6 s | | 0.5 to 0.6 s | 178 to 192 ms |
+| 2 Mbit/s, 1.5 MB PNG | never | 10.2 to 10.3 s | | 0.6 to 1.5 s | 252 to 262 ms |
+| 10 Mbit/s, 1920x1080 RGBA | never | 6.4 to 7.1 s | | 0.6 to 0.7 s | 177 to 189 ms |
+
+Bytes on the wire for one image, without a limited rate (both directions, with headers):
+
+| Image | Before | After |
+| --- | ---: | ---: |
+| 60 KB PNG | 225 KB | 68 KB |
+| 270 KB PNG | 996 KB | 293 KB |
+| 300 KB PNG | never shown | 328 KB |
+| 1.5 MB PNG | never shown | 1.58 MB |
+| 6 MB PNG | never shown | 6.24 MB |
+| 8.3 MB of RGBA pixels, 1920x1080 | never shown | 3.69 MB |
+
+A program that prints a log without pause for 8 seconds sent 96 to 100 MB over the wire before, and 69
+to 70 MB after (113 MB with compression off). Both sides use more CPU time then (the server 13 to 19%,
+the client 25 to 30%), because the client gets to draw about 40% more frames a second. For each frame
+the server uses 2.0 ms where it used 2.6, and the client 1.1 ms as before (two runs of 6 seconds).
+
+An idle client wakes no thread in 20 seconds, with an image on screen or in a hidden tab or without
+one.
+
 The window adapts because the constant one holds up typing for 0.2 to 1.8 s on slow links and leaves
 most of a fast, distant one unused. The constant one is better where it happens to fit, as at 150 ms
 and 10 Mbit/s.

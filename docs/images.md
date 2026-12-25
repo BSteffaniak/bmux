@@ -295,8 +295,9 @@ has it. What that means for you:
 
 - Large images appear. Before, an image that took more than about 290 KB as PNG was never shown,
   without a message; a screenshot or a photo easily takes more.
-- Text and keys go first. A large image over a slow connection appears a little later; it does
-  not hold up your typing.
+- Text and keys go first. A large image over a slow connection takes its time: 1.5 MB takes
+  about 10 seconds at 2 Mbit/s. What you type meanwhile shows a little later, by a tenth of a
+  second as a rule and at times half a second.
 - An image that moves (you scroll, zoom, or change tabs) is not sent again. Your side keeps the
   last 32 MiB of images.
 - An image appears when all of it has arrived. If a piece fails or arrives damaged, it is fetched
