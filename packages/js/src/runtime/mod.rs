@@ -494,6 +494,7 @@ impl std::error::Error for JsError {}
 
 /// The JavaScript runtime: one heap and job queue shared by any number of realms (see
 /// [`Runtime::create_realm`]).
+#[allow(clippy::struct_excessive_bools)] // Independent switches of rare paths, not a state.
 pub struct Runtime {
     pub(crate) heap: Heap,
     pub(crate) atoms: Atoms,

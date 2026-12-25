@@ -1,9 +1,8 @@
 # bmux_js_cli
 
 The command line of `bmux js`, a script runner on bmux's own JavaScript engine.
-It needs no
-daemon, configuration or terminal; `bmux-js` is the same as a program of its
-own.
+It needs no daemon, configuration or terminal; `bmux-js` is the same as a
+program of its own.
 
 ```sh
 bmux js FILE [ARGS…]        # or: bmux js run FILE [ARGS…]

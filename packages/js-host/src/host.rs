@@ -4,6 +4,8 @@ use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use bmux_js::host::{Rooted, SettledState};
@@ -14,6 +16,7 @@ use bmux_js::{Gc, JsError, JsResult, Runtime, RuntimeOptions, Value};
 use crate::console::{self, Console};
 use crate::inspect::{InspectOptions, escape_controls, inspect};
 use crate::process;
+use crate::prompt::PromptState;
 use crate::resolve::{self, Kind};
 use crate::system::{Stream, System};
 use crate::timers::{Callback, Timers, delay};
@@ -108,13 +111,17 @@ pub enum Stop {
     Memory(String),
     /// Nothing is left to run, but the main module still waits.
     Unsettled,
+    /// Somebody asked for it ([`Host::interrupt_handle`]).
+    Interrupted,
 }
 
 /// What the functions scripts call share with the host.
 pub struct State {
     pub system: Rc<dyn System>,
+    /// The working directory.
+    directory: PathBuf,
     pub console: RefCell<Console>,
-    timers: RefCell<Timers>,
+    pub timers: RefCell<Timers>,
     /// What `process.nextTick` queued.
     ticks: RefCell<VecDeque<Callback>>,
     /// `process.exit` was called.
@@ -124,12 +131,14 @@ pub struct State {
     /// The symbol of the prelude's classes that say how to show their objects.
     show: RefCell<Option<Rooted>>,
     /// The name and source compiled last, which a syntax error is in.
-    compiling: RefCell<(String, String)>,
+    pub compiling: RefCell<(String, String)>,
     /// The texts of JSON modules by name.
     json: RefCell<BTreeMap<String, String>>,
     json_parse: RefCell<Option<Rooted>>,
     /// The main module's name.
     main: RefCell<String>,
+    /// The last output did not end its line.
+    pub in_line: Cell<bool>,
 }
 
 impl State {
@@ -151,6 +160,9 @@ impl State {
 
     /// Writes output; a reader that is gone ends the run, as `SIGPIPE` does other programs.
     pub fn write(&self, stream: Stream, bytes: &[u8]) -> JsResult<()> {
+        if let Some(last) = bytes.last() {
+            self.in_line.set(*last != b'\n');
+        }
         match self.system.write(stream, bytes) {
             Ok(()) => Ok(()),
             // Nobody to tell.
@@ -179,7 +191,12 @@ impl State {
 
     /// Resolves and reads a module: its name and source.
     fn load(&self, specifier: &str, referrer: &str) -> Result<(String, String), String> {
-        let mut url = resolve::resolve(specifier, referrer)?;
+        // Code that is in no file imports from the working directory.
+        let beside = referrer.starts_with('[').then(|| {
+            let file = resolve::path_to_url(&self.directory.join(referrer));
+            file.map_or_else(|| referrer.to_string(), |url| url.href().to_string())
+        });
+        let mut url = resolve::resolve(specifier, beside.as_deref().unwrap_or(referrer))?;
         let path = resolve::url_to_path(&url)?;
         let from = || format!("imported from {}", resolve::shown(referrer));
         let real = self
@@ -261,12 +278,15 @@ fn without_mark(source: &str) -> &str {
 
 /// A runtime with the host's globals, and the event loop of what runs in it.
 pub struct Host {
-    rt: Runtime,
-    state: Rc<State>,
-    limits: Limits,
-    directory: PathBuf,
+    pub(crate) rt: Runtime,
+    pub(crate) state: Rc<State>,
+    pub(crate) limits: Limits,
     /// When the run must have ended.
-    deadline: Option<Instant>,
+    pub(crate) deadline: Option<Instant>,
+    /// When the turn that runs must have ended.
+    turn: Option<Instant>,
+    /// The state of a prompt, once there is one.
+    pub(crate) prompt: PromptState,
     process: Rooted,
     /// The promise of the main module's evaluation.
     main: Option<Rooted>,
@@ -291,6 +311,7 @@ impl Host {
         rt.set_rejection_tracking(true);
         let state = Rc::new(State {
             system,
+            directory: options.directory.clone(),
             console: RefCell::default(),
             timers: RefCell::default(),
             ticks: RefCell::default(),
@@ -301,6 +322,7 @@ impl Host {
             json: RefCell::default(),
             json_parse: RefCell::default(),
             main: RefCell::default(),
+            in_line: Cell::new(false),
         });
         install_prelude(&mut rt, &state);
         console::install(&mut rt, &state);
@@ -321,8 +343,9 @@ impl Host {
             rt,
             state,
             limits: options.limits.clone(),
-            directory: options.directory.clone(),
             deadline: options.limits.run_time.map(|t| Instant::now() + t),
+            turn: None,
+            prompt: PromptState::default(),
             process,
             main: None,
         }
@@ -331,6 +354,12 @@ impl Host {
     /// The runtime, to add globals to or look into.
     pub const fn runtime(&mut self) -> &mut Runtime {
         &mut self.rt
+    }
+
+    /// Setting this from another thread stops what runs with [`Stop::Interrupted`].
+    #[must_use]
+    pub fn interrupt_handle(&self) -> Arc<AtomicBool> {
+        self.rt.interrupt_handle()
     }
 
     /// Runs a file to the end of its event loop: a module or a script by its extension (`.mjs`,
@@ -413,7 +442,7 @@ impl Host {
 
     /// The names of code from the command line: as a script and as a module.
     fn code_names(&self) -> (String, String) {
-        let module = resolve::path_to_url(&self.directory.join("[eval]"));
+        let module = resolve::path_to_url(&self.state.directory.join("[eval]"));
         (
             "[eval]".to_string(),
             module.map_or_else(|| "[eval]".to_string(), |url| url.href().to_string()),
@@ -484,7 +513,7 @@ impl Host {
     }
 
     /// Runs `f` as one turn: under the time limits, with what ended it early as a [`Stop`].
-    fn guarded<T>(
+    pub(crate) fn guarded<T>(
         &mut self,
         f: impl FnOnce(&mut Runtime, &State) -> Result<T, JsError>,
     ) -> Result<T, Stop> {
@@ -493,6 +522,7 @@ impl Host {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
         };
+        self.turn = turn;
         self.rt.set_deadline(deadline);
         let result = f(&mut self.rt, &self.state);
         self.rt.set_deadline(None);
@@ -519,25 +549,30 @@ impl Host {
                 let fatal = self.state.fatal.borrow_mut().take();
                 match fatal {
                     Some(fatal) => self.uncaught(fatal.value(), "Uncaught"),
-                    None => self.out_of_time(),
+                    None => self.out_of_time().unwrap_or(Stop::Interrupted),
                 }
             }
         }
     }
 
-    fn out_of_time(&self) -> Stop {
-        let ran_out = self.deadline.is_some_and(|d| Instant::now() >= d);
-        let (what, limit) = if ran_out {
-            ("The script ran", self.limits.run_time)
+    /// The limit that passed, if one did.
+    fn out_of_time(&self) -> Option<Stop> {
+        let passed = |at: Option<Instant>| at.is_some_and(|at| Instant::now() >= at);
+        if passed(self.deadline) {
+            Some(self.run_time_over())
+        } else if passed(self.turn) {
+            Some(over("One turn of the script ran", self.limits.turn_time))
         } else {
-            ("One turn of the script ran", self.limits.turn_time)
-        };
-        let limit = limit.unwrap_or_default().as_secs_f64();
-        Stop::Time(format!("{what} longer than its limit ({limit} s)"))
+            None
+        }
+    }
+
+    fn run_time_over(&self) -> Stop {
+        over("The script ran", self.limits.run_time)
     }
 
     /// The report of an exception nothing caught.
-    fn uncaught(&mut self, value: Value, label: &str) -> Stop {
+    pub(crate) fn uncaught(&mut self, value: Value, label: &str) -> Stop {
         let value = self.rt.root_table().root(value);
         self.rt.set_deadline(Some(Instant::now() + REPORT_TIME));
         let text = self
@@ -551,6 +586,14 @@ impl Host {
     /// Runs what `process.nextTick` queued and microtasks until none is left, then looks for
     /// errors nothing handled.
     fn checkpoint(&mut self) -> Result<(), Stop> {
+        self.drain()?;
+        self.unhandled().into_iter().next().map_or(Ok(()), Err)
+    }
+
+    /// Runs what `process.nextTick` queued and microtasks until none is left.
+    pub(crate) fn drain(&mut self) -> Result<(), Stop> {
+        let interrupt = self.rt.interrupt_handle();
+        let turn = self.limits.turn_time.map(|t| Instant::now() + t);
         loop {
             loop {
                 let tick = self.state.ticks.borrow_mut().pop_front();
@@ -558,24 +601,40 @@ impl Host {
                     break;
                 };
                 self.invoke(&tick)?;
+                // Each may queue the next, too short for the engine to look.
+                self.turn = turn;
+                if let Some(stop) = self.out_of_time() {
+                    return Err(stop);
+                }
+                if interrupt.swap(false, Ordering::Relaxed) {
+                    return Err(Stop::Interrupted);
+                }
             }
             self.guarded(|rt, _| rt.run_jobs())?;
             if self.state.ticks.borrow().is_empty() {
-                break;
+                return Ok(());
             }
         }
-        if let Some(error) = self.rt.take_job_errors().into_iter().next() {
-            return Err(self.uncaught(error, "Uncaught"));
+    }
+
+    /// Forgets what [`Self::drain`] would run.
+    pub(crate) fn forget_queued(&mut self) {
+        self.state.ticks.borrow_mut().clear();
+        self.rt.clear_jobs();
+    }
+
+    /// The reports of errors nothing handled since the last call.
+    pub(crate) fn unhandled(&mut self) -> Vec<Stop> {
+        // Kept while the reports, which can run script, are made.
+        let roots = self.rt.root_table();
+        let mut errors: Vec<(Rooted, &str)> = Vec::new();
+        for error in self.rt.take_job_errors() {
+            errors.push((roots.root(error), "Uncaught"));
         }
-        let failed =
-            self.main
-                .as_ref()
-                .and_then(|main| match self.rt.promise_state_of(&main.value()) {
-                    Some(SettledState::Rejected(reason)) => Some(reason),
-                    _ => None,
-                });
-        if let Some(reason) = failed {
-            return Err(self.uncaught(reason, "Uncaught"));
+        let main = self.main.as_ref().map(Rooted::value);
+        let main = main.and_then(|main| self.rt.promise_state_of(&main));
+        if let Some(SettledState::Rejected(reason)) = main {
+            errors.push((roots.root(reason), "Uncaught"));
         }
         // A promise is tracked when it is rejected, and again when a handler comes after all.
         let mut unhandled = Vec::new();
@@ -584,13 +643,16 @@ impl Host {
             if rejection.handled {
                 unhandled.retain(|(p, _)| *p != promise);
             } else {
-                unhandled.push((promise, rejection.reason));
+                unhandled.push((promise, roots.root(rejection.reason)));
             }
         }
-        match unhandled.into_iter().next() {
-            Some((_, reason)) => Err(self.uncaught(reason, "Uncaught (in promise)")),
-            None => Ok(()),
+        for (_, reason) in unhandled {
+            errors.push((reason, "Uncaught (in promise)"));
         }
+        errors
+            .into_iter()
+            .map(|(error, label)| self.uncaught(error.value(), label))
+            .collect()
     }
 
     fn call(&mut self, callback: &Callback) -> Result<(), Stop> {
@@ -604,6 +666,39 @@ impl Host {
             .map(|_| ())
     }
 
+    /// Runs the timers that are due and the immediates set before them: one round.
+    pub(crate) fn run_round(&mut self) -> Result<(), Stop> {
+        let now = self.state.system.elapsed();
+        let mark = {
+            let mut timers = self.state.timers.borrow_mut();
+            timers.begin_round(now);
+            timers.mark()
+        };
+        loop {
+            let due = self.state.timers.borrow_mut().take_due(mark);
+            let Some((callback, repeat)) = due else {
+                break;
+            };
+            let result = self.call(&callback);
+            // One that had to be stopped does not come back.
+            if let Some(repeat) = repeat
+                && matches!(result, Ok(()) | Err(Stop::Error(_)))
+            {
+                self.state.timers.borrow_mut().finish(repeat);
+            }
+            result?;
+        }
+        let last = self.state.timers.borrow().last_id();
+        loop {
+            let next = self.state.timers.borrow_mut().take_immediate(last);
+            let Some(callback) = next else {
+                break;
+            };
+            self.call(&callback)?;
+        }
+        Ok(())
+    }
+
     /// Runs timers and immediates until none is left.
     ///
     /// # Errors
@@ -611,30 +706,7 @@ impl Host {
     /// * The run ends early (see [`Stop`]).
     pub fn run_event_loop(&mut self) -> Result<(), Stop> {
         loop {
-            let now = self.state.system.elapsed();
-            let mark = {
-                let mut timers = self.state.timers.borrow_mut();
-                timers.begin_round(now);
-                timers.mark()
-            };
-            loop {
-                let due = self.state.timers.borrow_mut().take_due(mark);
-                let Some((callback, repeat)) = due else {
-                    break;
-                };
-                self.call(&callback)?;
-                if let Some(repeat) = repeat {
-                    self.state.timers.borrow_mut().finish(repeat);
-                }
-            }
-            let last = self.state.timers.borrow().last_id();
-            loop {
-                let next = self.state.timers.borrow_mut().take_immediate(last);
-                let Some(callback) = next else {
-                    break;
-                };
-                self.call(&callback)?;
-            }
+            self.run_round()?;
             if self.state.timers.borrow().has_immediates() {
                 continue;
             }
@@ -655,15 +727,21 @@ impl Host {
         Ok(())
     }
 
+    /// Until the next immediate or timer is due; `None` when there is none.
+    pub(crate) fn next_round(&self) -> Option<Duration> {
+        let due = self.state.timers.borrow().next_any()?;
+        Some(due.saturating_sub(self.state.system.elapsed()))
+    }
+
     /// Waits, but not past the end of the run.
-    fn wait(&self, duration: Duration) -> Result<(), Stop> {
+    pub(crate) fn wait(&self, duration: Duration) -> Result<(), Stop> {
         let left = self
             .deadline
             .map(|d| d.saturating_duration_since(Instant::now()));
         match left {
             Some(left) if left < duration => {
                 self.state.system.sleep(left);
-                Err(self.out_of_time())
+                Err(self.run_time_over())
             }
             _ => {
                 self.state.system.sleep(duration);
@@ -692,6 +770,7 @@ impl Host {
             Err(Stop::Exit(code)) => return code,
             Err(Stop::Error(report) | Stop::Memory(report)) => (1, report),
             Err(Stop::Time(report)) => (124, report),
+            Err(Stop::Interrupted) => return 130,
             Err(Stop::Unsettled) => (
                 13,
                 "The main module waits (top-level await) for something that never happens"
@@ -704,6 +783,12 @@ impl Host {
             .write(Stream::Err, format!("{report}\n").as_bytes());
         code
     }
+}
+
+/// The end of a run or turn that took longer than `limit`.
+fn over(what: &str, limit: Option<Duration>) -> Stop {
+    let limit = limit.unwrap_or_default().as_secs_f64();
+    Stop::Time(format!("{what} longer than its limit ({limit} s)"))
 }
 
 /// `file:line:column`, the source line with a caret under the error, and the message.

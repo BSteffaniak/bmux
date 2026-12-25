@@ -1,7 +1,7 @@
 # bmux_js_host
 
-Runs JavaScript files on [`bmux_js`](../js/README.md) outside a page: the library behind
-[`bmux js`](../js-cli/README.md).
+Runs JavaScript files on [`bmux_js`](../js/README.md) outside a page: the
+library behind [`bmux js`](../js-cli/README.md).
 
 ```rust,ignore
 let status = bmux_js_host::on_script_thread(|| {
@@ -12,59 +12,59 @@ let status = bmux_js_host::on_script_thread(|| {
 ```
 
 `Host` runs a program to the end of its event loop. Programs reach the operating
-system only
-through the `System` trait (tests give it a clock and streams of their own) and
-run under
-`Limits`: memory (1 GB unless changed), time for the whole run, and time for one
-turn. Every
-host needs a thread with `SCRIPT_STACK_BYTES` of stack, which `on_script_thread`
-provides.
+system only through the `System` trait (tests give it a clock and streams of
+their own) and run under `Limits`: memory (1 GB unless changed), time for the
+whole run, and time for one turn. Every host needs a thread with
+`SCRIPT_STACK_BYTES` of stack, which `on_script_thread` provides.
 
 ## What scripts have
 
-- `console`: `log`, `info`, `debug`, `warn`, `error`, `trace`, `assert`, `dir`, `dirxml`,
-  `table`, `group`, `groupCollapsed`, `groupEnd`, `count`, `countReset`, `time`, `timeLog`,
-  `timeEnd`, with Node's `%` substitutions.
-- `setTimeout`, `setInterval`, `setImmediate` and their `clear` functions (they return
-  numbers), `queueMicrotask`, `performance.now()` and `performance.timeOrigin`.
-- `process`: `argv`, `env`, `exit()`, `exitCode`, `nextTick()`, `cwd()`, `platform`, `arch`, `pid`,
-  `stdout.write()`, `stderr.write()`.
-- `URL`, `URLSearchParams`, `TextEncoder`, `TextDecoder` (UTF-8 and UTF-16), `atob`, `btoa`,
-  `structuredClone`, `DOMException`, `EventTarget`, `Event`, `AbortController`, `AbortSignal`,
-  `global`.
-- Modules from files: relative, absolute and `file:` specifiers, static and dynamic, and JSON
-  modules (with or without `with { type: 'json' }`: the engine drops import attributes).
-  `import.meta` has `url`, `filename`, `dirname`, `main` and `resolve()`.
+- `console`: `log`, `info`, `debug`, `warn`, `error`, `trace`, `assert`, `dir`,
+  `dirxml`, `table`, `group`, `groupCollapsed`, `groupEnd`, `count`,
+  `countReset`, `time`, `timeLog`, `timeEnd`, with Node's `%` substitutions.
+- `setTimeout`, `setInterval`, `setImmediate` and their `clear` functions (they
+  return numbers), `queueMicrotask`, `performance.now()` and
+  `performance.timeOrigin`.
+- `process`: `argv`, `env`, `exit()`, `exitCode`, `nextTick()`, `cwd()`,
+  `platform`, `arch`, `pid`, `stdout.write()`, `stderr.write()`.
+- `URL`, `URLSearchParams`, `TextEncoder`, `TextDecoder` (UTF-8 and UTF-16),
+  `atob`, `btoa`, `structuredClone`, `DOMException`, `EventTarget`, `Event`,
+  `AbortController`, `AbortSignal`, `global`.
+- Modules from files: relative, absolute and `file:` specifiers, static and
+  dynamic, and JSON modules (with or without `with { type: 'json' }`: the engine
+  drops import attributes). `import.meta` has `url`, `filename`, `dirname`,
+  `main` and `resolve()`.
 
 Not there: `fetch`, a file system API, `require` and packages, TypeScript.
 
 A file is a module when it ends in `.mjs` or the nearest `package.json` has
-`"type": "module"`,
-and a classic script when it ends in `.cjs` or that says `"commonjs"`. Otherwise
-it is a script
-unless only a module can contain what it does (`import`, `export`, top-level
-`await`).
+`"type": "module"`, and a classic script when it ends in `.cjs` or that says
+`"commonjs"`. Otherwise it is a script unless only a module can contain what it
+does (`import`, `export`, top-level `await`).
+
+## Prompts
+
+`Host::run_input` runs the inputs of an interactive prompt one after the other:
+they share their declarations, may await, print their value, and report errors
+without ending the program. `Host::is_unfinished` tells when an input needs
+another line, `Host::next_due` and `Host::run_due` run timers in between, and
+`Host::interrupt_handle` stops what runs.
 
 ## Inspecting values
 
 `inspect` writes a value the way Node's `util.inspect` does by default: its
-rules for lines,
-columns, references and errors follow Node's `lib/internal/util/inspect.js` (MIT
-licensed, ©
-Node.js contributors). It differs where a script could reach the terminal:
-names, symbols,
-regular expressions, tags and stack traces have their control characters escaped
-too, not only
-strings. (`console.log` of a plain string prints it as it is, as Node does.)
-Proxies are shown
-as their target without running a trap.
+rules for lines, columns, references and errors follow Node's
+`lib/internal/util/inspect.js` (MIT licensed, © Node.js contributors). It
+differs where a script could reach the terminal: names, symbols, regular
+expressions, tags and stack traces have their control characters escaped too,
+not only strings. (`console.log` of a plain string prints it as it is, as Node
+does.) Proxies are shown as their target without running a trap.
 
 ## Tests
 
 `tests/corpus/` holds scripts and modules whose recorded output (`NAME.out`) is
-Node's (v24.18),
-so changes are held to it; the tests do not need Node. After adding one, record
-it with
+Node's (v24.18), so changes are held to it; the tests do not need Node. After
+adding one, record it with
 
 ```sh
 cd packages/js-host/tests/corpus
@@ -72,11 +72,8 @@ TZ=UTC NODE_NO_WARNINGS=1 node NAME one 'two three' > NAME.out
 ```
 
 `BMUX_JS_GC_STRESS=1024` makes these tests collect after every so many bytes,
-which turns a value
-the host forgot to root into a failure (skip `limits_end`, which fills a heap;
-`--release` keeps
-it to seconds).
+which turns a value the host forgot to root into a failure (skip `limits_end`,
+which fills a heap; `--release` keeps it to seconds).
 
 `tests/golden/` holds what is meant to differ from Node: escaping and stack
-traces, recorded
-from this host.
+traces, recorded from this host.

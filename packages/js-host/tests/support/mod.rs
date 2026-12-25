@@ -94,6 +94,7 @@ pub fn run_with(
 }
 
 /// Runs a file.
+#[allow(dead_code)] // Not every test file does.
 pub fn run(file: &Path, arguments: &[&str]) -> Run {
     let argv = ["bmux".to_string(), file.to_string_lossy().into_owned()]
         .into_iter()

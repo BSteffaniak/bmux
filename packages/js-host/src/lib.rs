@@ -14,6 +14,7 @@ mod data;
 mod host;
 pub mod inspect;
 mod process;
+mod prompt;
 mod resolve;
 mod system;
 mod timers;

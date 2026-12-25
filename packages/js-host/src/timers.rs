@@ -159,6 +159,14 @@ impl Timers {
         (*first.key() <= last).then(|| first.remove())
     }
 
+    /// When the next immediate or timer is due, waited for or not.
+    pub fn next_any(&self) -> Option<Duration> {
+        if self.has_immediates() {
+            return Some(self.now);
+        }
+        self.queue.keys().next().map(|(due, _)| *due)
+    }
+
     /// When the next timer is due; `None` when no timer is left that is waited for.
     pub fn next_due(&self) -> Option<Duration> {
         if self.places.len() == self.background.len() {
