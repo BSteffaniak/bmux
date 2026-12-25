@@ -380,19 +380,40 @@ fn private_directories()
 
 /// A directory removed with the artifact in it, or by
 /// [`remove_private_plugin_images`].
-struct PrivateDirectory(switchy_fs::standard::temp_dir::TempDir);
+enum PrivateDirectory {
+    /// Beside the images it can link.
+    #[cfg(unix)]
+    Cache(super::executable_identity::ProcessDirectory),
+    /// Among the system's temporary files, where there is no usable cache.
+    Temporary(switchy_fs::standard::temp_dir::TempDir),
+}
 
 impl PrivateDirectory {
     fn new() -> std::io::Result<Self> {
-        let directory = switchy_fs::standard::temp_dir::tempdir()?;
+        #[cfg(unix)]
+        let cache = super::executable_identity::process_directory().map(Self::Cache);
+        #[cfg(not(unix))]
+        let cache = None;
+        let directory = match cache {
+            Some(directory) => directory,
+            None => Self::Temporary(switchy_fs::standard::temp_dir::tempdir()?),
+        };
         private_directories().insert(directory.path().to_path_buf());
-        Ok(Self(directory))
+        Ok(directory)
+    }
+
+    fn path(&self) -> &Path {
+        match self {
+            #[cfg(unix)]
+            Self::Cache(directory) => directory.directory.path(),
+            Self::Temporary(directory) => directory.path(),
+        }
     }
 }
 
 impl Drop for PrivateDirectory {
     fn drop(&mut self) {
-        private_directories().remove(self.0.path());
+        private_directories().remove(self.path());
     }
 }
 
@@ -410,9 +431,12 @@ pub fn remove_private_plugin_images() {
     }
 }
 
-/// Owner of the retained images dynamic artifacts are loaded from.
+/// Owner of the retained images the library of `plugin_id` is loaded from. Each plugin
+/// has its own, so that many installed plugins do not push out each other's images.
 #[cfg(unix)]
-const RETAINED_ARTIFACT_OWNER: &str = "bmux.dynamic-plugin-artifact";
+fn retained_artifact_owner(plugin_id: &str) -> String {
+    format!("bmux.dynamic-plugin-artifact.{plugin_id}")
+}
 
 impl PrivateArtifact {
     /// A private image of the artifact at `source` and the SHA-256 of its bytes.
@@ -427,7 +451,9 @@ impl PrivateArtifact {
     /// An image already mapped once is registered already. Within one process
     /// each load still maps a file of its own (see [`first_mapping_here`]),
     /// unless `loaded` has the library with that digest.
+    #[cfg_attr(not(unix), allow(unused_variables))] // The plugin names a Unix image's owner.
     fn retain(
+        plugin_id: &str,
         source: &Path,
         loaded: impl Fn(&str) -> Option<DefinitionArtifact>,
     ) -> Result<(Retained, String)> {
@@ -438,10 +464,10 @@ impl PrivateArtifact {
                 .canonicalize()
                 .map_err(|error| error.to_string())
                 .and_then(|source| {
-                    super::executable_identity::retain_executable_snapshot(
+                    super::executable_identity::retain_process_snapshot(
                         &source,
-                        directory.0.path(),
-                        RETAINED_ARTIFACT_OWNER,
+                        directory.path(),
+                        &retained_artifact_owner(plugin_id),
                     )
                 });
             if let Ok((_, digest)) = &retained
@@ -472,7 +498,7 @@ impl PrivateArtifact {
                 ),
             }
         }
-        let image = directory.0.path().join(
+        let image = directory.path().join(
             source
                 .file_name()
                 .ok_or_else(|| failure("artifact filename missing"))?,
@@ -571,7 +597,7 @@ fn copy_private(source: &Path, destination: &Path) -> Result<String> {
         output.write_all(&buffer[..count])?;
         hash.update(&buffer[..count]);
     }
-    output.sync_all()?;
+    // Not synced: the copy is of no use after this process.
     drop(output);
     let mut permissions = std::fs::metadata(destination)?.permissions();
     permissions.set_readonly(true);
@@ -808,8 +834,9 @@ impl DefinitionArtifact {
                 .ok_or_else(|| failure("selected native artifact has no entry path"))?;
             ensure_artifact_not_replaceable(&source)?;
             let plugin_id = plugin.declaration.id.as_str();
-            let (retained, digest) =
-                PrivateArtifact::retain(&source, |digest| libraries?.get(plugin_id, digest))?;
+            let (retained, digest) = PrivateArtifact::retain(plugin_id, &source, |digest| {
+                libraries?.get(plugin_id, digest)
+            })?;
             observed_identity.push_str(&digest);
             selected.validate_artifact_identity(&observed_identity)?;
             match retained {
@@ -4423,7 +4450,7 @@ mod tests {
 
     #[cfg(unix)]
     fn retain_image(source: &Path) -> (PrivateArtifact, String) {
-        let (retained, digest) = PrivateArtifact::retain(source, |_| None).unwrap();
+        let (retained, digest) = PrivateArtifact::retain("example", source, |_| None).unwrap();
         let Retained::Image(image) = retained else {
             panic!("nothing is loaded to reuse");
         };
@@ -4441,7 +4468,7 @@ mod tests {
         let libraries = LoadedLibraries::default();
         let find = |digest: &str| libraries.get("example", digest);
 
-        let (retained, digest) = PrivateArtifact::retain(&source, find).unwrap();
+        let (retained, digest) = PrivateArtifact::retain("example", &source, find).unwrap();
         assert!(matches!(retained, Retained::Image(_)));
         let loaded = DefinitionArtifact::from_definition(PluginDefinition::new(
             PluginMetadata {
@@ -4456,12 +4483,12 @@ mod tests {
         ));
         libraries.keep("example", &digest, &loaded);
         assert!(libraries.get("another", &digest).is_none());
-        let (retained, again) = PrivateArtifact::retain(&source, find).unwrap();
+        let (retained, again) = PrivateArtifact::retain("example", &source, find).unwrap();
         assert!(matches!(retained, Retained::Loaded(_)));
         assert_eq!(again, digest);
 
         std::fs::write(&source, b"another version").unwrap();
-        let (retained, _) = PrivateArtifact::retain(&source, find).unwrap();
+        let (retained, _) = PrivateArtifact::retain("example", &source, find).unwrap();
         assert!(matches!(retained, Retained::Image(_)));
     }
 

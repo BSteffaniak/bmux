@@ -11,6 +11,33 @@ use std::io::{Read, Seek};
 use std::path::{Path, PathBuf};
 use switchy_digest::Sha256;
 
+/// How long a retained image is needed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Lifetime {
+    /// Until someone removes it: its place on disk is synced before it is used.
+    Durable,
+    /// While this process runs, in a directory removed when it ends (see
+    /// [`process_directory`]). After a crash nobody looks for it, so its directory
+    /// entries are not synced, and it is not remembered for others to link. Its bytes
+    /// still are, when it is new: the cache's anchor is a link of the same file and
+    /// outlives this process.
+    #[cfg(unix)]
+    Process,
+}
+
+impl Lifetime {
+    /// Sync a directory in which an image or its directory was just created.
+    #[cfg(unix)]
+    fn sync_directory(self, directory: &Path) -> Result<(), String> {
+        if self == Self::Process {
+            return Ok(());
+        }
+        File::open(directory)
+            .and_then(|file| file.sync_all())
+            .map_err(|error| error.to_string())
+    }
+}
+
 /// Atomically retain a verified executable under an owner-scoped digest path.
 /// Existing images are verified and never overwritten; no automatic pruning occurs.
 ///
@@ -22,11 +49,11 @@ pub fn retain(source: &Path, root: &Path, owner: &str, expected: &str) -> Result
         if expected.len() != 64 || !expected.bytes().all(|byte| byte.is_ascii_hexdigit()) {
             return Err("invalid executable SHA-256 identity".into());
         }
-        let owner_directory = owner_directory(root, owner)?;
+        let owner_directory = owner_directory(root, owner, Lifetime::Durable)?;
         let filename = source
             .file_name()
             .ok_or("executable image has no filename")?;
-        if let Some(image) = reuse(&owner_directory, filename, expected)? {
+        if let Some(image) = reuse(&owner_directory, filename, expected, Lifetime::Durable)? {
             return Ok(image);
         }
         let directory = owner_directory.join(expected);
@@ -36,7 +63,13 @@ pub fn retain(source: &Path, root: &Path, owner: &str, expected: &str) -> Result
         if digest != expected {
             return Err("executable image checksum mismatch".into());
         }
-        publish(staging, &directory, &destination, expected)
+        publish(
+            staging,
+            &directory,
+            &destination,
+            expected,
+            Lifetime::Durable,
+        )
     })();
     result.map_err(|error: String| {
         format!(
@@ -63,8 +96,28 @@ pub fn retain_snapshot(
     root: &Path,
     owner: &str,
 ) -> Result<(PathBuf, String), String> {
+    snapshot(source, root, owner, Lifetime::Durable)
+}
+
+/// As [`retain_snapshot`], for an image only this process uses, in a `root` made by
+/// [`process_directory`] or otherwise removed when the process ends.
+#[cfg(unix)]
+pub fn retain_process_snapshot(
+    source: &Path,
+    root: &Path,
+    owner: &str,
+) -> Result<(PathBuf, String), String> {
+    snapshot(source, root, owner, Lifetime::Process)
+}
+
+fn snapshot(
+    source: &Path,
+    root: &Path,
+    owner: &str,
+    lifetime: Lifetime,
+) -> Result<(PathBuf, String), String> {
     let result = (|| {
-        let owner_directory = owner_directory(root, owner)?;
+        let owner_directory = owner_directory(root, owner, lifetime)?;
         let filename = source
             .file_name()
             .ok_or("executable image has no filename")?;
@@ -72,7 +125,7 @@ pub fn retain_snapshot(
         // A source whose bytes are already known needs no copy when an image of
         // them exists here or elsewhere on this file system.
         if let Some(digest) = digest_cache::recorded(&input)
-            && let Some(image) = reuse(&owner_directory, filename, &digest)?
+            && let Some(image) = reuse(&owner_directory, filename, &digest, lifetime)?
         {
             return Ok((image, digest));
         }
@@ -88,12 +141,12 @@ pub fn retain_snapshot(
         if !unchanged {
             return Err("executable modified while it was retained".into());
         }
-        if let Some(image) = reuse(&owner_directory, filename, &digest)? {
+        if let Some(image) = reuse(&owner_directory, filename, &digest, lifetime)? {
             return Ok((image, digest));
         }
         let directory = owner_directory.join(&digest);
         let destination = directory.join(filename);
-        publish(staging, &directory, &destination, &digest).map(|path| (path, digest))
+        publish(staging, &directory, &destination, &digest, lifetime).map(|path| (path, digest))
     })();
     result.map_err(|error: String| {
         format!(
@@ -111,9 +164,10 @@ fn reuse(
     owner_directory: &Path,
     filename: &std::ffi::OsStr,
     digest: &str,
+    lifetime: Lifetime,
 ) -> Result<Option<PathBuf>, String> {
     let directory = owner_directory.join(digest);
-    private_directory(&directory)?;
+    private_directory_for(&directory, lifetime)?;
     let destination = directory.join(filename);
     match std::fs::symlink_metadata(&destination) {
         Ok(_) => {
@@ -123,7 +177,7 @@ fn reuse(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(error.to_string()),
     }
-    link_known(&directory, &destination, digest)
+    link_known(&directory, &destination, digest, lifetime)
 }
 
 /// Hard-link `destination` to a remembered image of `digest`: a read-only file of
@@ -135,6 +189,7 @@ fn link_known(
     directory: &Path,
     destination: &Path,
     digest: &str,
+    lifetime: Lifetime,
 ) -> Result<Option<PathBuf>, String> {
     for candidate in digest_cache::known_images(digest) {
         if candidate == destination {
@@ -159,13 +214,11 @@ fn link_known(
         }) {
             Ok(true) => {
                 #[cfg(unix)]
-                File::open(directory)
-                    .and_then(|file| file.sync_all())
-                    .map_err(|error| error.to_string())?;
-                #[cfg(not(unix))]
-                let _ = directory;
+                lifetime.sync_directory(directory)?;
                 digest_cache::anchor(&file, destination, owner_name(directory), digest);
-                digest_cache::remember_image(digest, destination);
+                if lifetime == Lifetime::Durable {
+                    digest_cache::remember_image(digest, destination);
+                }
                 return Ok(Some(destination.to_path_buf()));
             }
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
@@ -180,14 +233,14 @@ fn link_known(
 }
 
 /// The private, canonical directory holding `owner`'s images under `root`.
-fn owner_directory(root: &Path, owner: &str) -> Result<PathBuf, String> {
+fn owner_directory(root: &Path, owner: &str, lifetime: Lifetime) -> Result<PathBuf, String> {
     if !root.is_absolute() {
         return Err("executable image root must be absolute".into());
     }
     // Hash owner names rather than interpreting arbitrary plugin IDs as paths.
     let directory = root.join(hex(&switchy_digest::sha256(owner.as_bytes())));
-    private_directory(root)?;
-    private_directory(&directory)?;
+    private_directory_for(root, lifetime)?;
+    private_directory_for(&directory, lifetime)?;
     directory.canonicalize().map_err(|error| error.to_string())
 }
 
@@ -207,6 +260,7 @@ fn publish(
     directory: &Path,
     destination: &Path,
     expected: &str,
+    lifetime: Lifetime,
 ) -> Result<PathBuf, String> {
     #[cfg(unix)]
     {
@@ -230,14 +284,10 @@ fn publish(
         }
         Err(error) => return Err(error.to_string()),
     };
-    #[cfg(unix)]
-    File::open(directory)
-        .and_then(|file| file.sync_all())
-        .map_err(|error| error.to_string())?;
     // A directory cannot be opened as a file to flush it on Windows; NTFS
     // journals the rename itself.
-    #[cfg(not(unix))]
-    let _ = directory;
+    #[cfg(unix)]
+    lifetime.sync_directory(directory)?;
     match published {
         // Its bytes were hashed as they were written: later servers of this
         // build trust them without reading them again.
@@ -247,7 +297,9 @@ fn publish(
         }
         None => verify(destination, expected)?,
     }
-    digest_cache::remember_image(expected, destination);
+    if lifetime == Lifetime::Durable {
+        digest_cache::remember_image(expected, destination);
+    }
     Ok(destination.to_path_buf())
 }
 
@@ -357,7 +409,90 @@ fn clone(input: &File, path: &Path) -> std::io::Result<File> {
     cloned
 }
 
+/// A new private directory for the images this process loads, on the file system of the
+/// digest cache's anchors, so that an image is a link of one rather than a copy. The
+/// system's temporary directory is often on another. `None` without a usable cache, or
+/// where nothing may be executed from it.
+///
+/// The process that made it holds a lock on it. Directories without one, which
+/// processes that were killed left, are removed here.
+#[cfg(unix)]
+pub fn process_directory() -> Option<ProcessDirectory> {
+    let parent = digest_cache::loaded_images()?;
+    private_directory(&parent).ok()?;
+    if !permits_execution(&parent) {
+        return None;
+    }
+    remove_abandoned(&parent, ABANDONED_AFTER);
+    let directory = switchy_fs::standard::temp_dir::Builder::new()
+        .prefix("process-")
+        .tempdir_in(&parent)
+        .ok()?;
+    let lock = File::open(directory.path()).ok()?;
+    lock.try_lock().ok()?;
+    Some(ProcessDirectory {
+        directory,
+        _lock: lock,
+    })
+}
+
+/// A directory made by [`process_directory`], removed when dropped.
+#[cfg(unix)]
+pub struct ProcessDirectory {
+    pub directory: switchy_fs::standard::temp_dir::TempDir,
+    _lock: File,
+}
+
+/// How old a directory without a lock must be to count as abandoned: a new one has none
+/// for a moment.
+#[cfg(unix)]
+const ABANDONED_AFTER: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Remove the process directories in `parent` that are older than `age` and not locked.
+/// Where directories cannot be locked (NFS), all are kept.
+#[cfg(unix)]
+fn remove_abandoned(parent: &Path, age: std::time::Duration) {
+    for entry in std::fs::read_dir(parent).into_iter().flatten().flatten() {
+        let old = entry
+            .metadata()
+            .and_then(|metadata| metadata.modified())
+            .is_ok_and(|modified| modified.elapsed().is_ok_and(|elapsed| elapsed >= age));
+        let path = entry.path();
+        if old && File::open(&path).is_ok_and(|directory| directory.try_lock().is_ok()) {
+            let _ = std::fs::remove_dir_all(path);
+        }
+    }
+}
+
+/// Whether programs and libraries in `directory` may run (it is not mounted `noexec`).
+#[cfg(target_os = "linux")]
+fn permits_execution(directory: &Path) -> bool {
+    use std::os::unix::io::AsRawFd as _;
+    let Ok(directory) = File::open(directory) else {
+        return false;
+    };
+    // SAFETY: an all-zero statvfs is a valid out-parameter for fstatvfs, and the
+    // descriptor stays open for the call.
+    let (status, mount) = unsafe {
+        let mut mount: libc::statvfs = std::mem::zeroed();
+        let status = libc::fstatvfs(directory.as_raw_fd(), &raw mut mount);
+        (status, mount)
+    };
+    status == 0 && mount.f_flag & libc::ST_NOEXEC == 0
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+const fn permits_execution(_directory: &Path) -> bool {
+    true
+}
+
+#[cfg(unix)]
 pub(super) fn private_directory(path: &Path) -> Result<(), String> {
+    private_directory_for(path, Lifetime::Durable)
+}
+
+#[cfg_attr(not(unix), allow(unused_variables))] // Only Unix syncs directories.
+fn private_directory_for(path: &Path, lifetime: Lifetime) -> Result<(), String> {
     let builder = std::fs::DirBuilder::new();
     #[cfg(unix)]
     let builder = {
@@ -369,9 +504,7 @@ pub(super) fn private_directory(path: &Path) -> Result<(), String> {
     match builder.create(path) {
         Ok(()) => {
             #[cfg(unix)]
-            File::open(path.parent().ok_or("image directory has no parent")?)
-                .and_then(|file| file.sync_all())
-                .map_err(|error| error.to_string())?;
+            lifetime.sync_directory(path.parent().ok_or("image directory has no parent")?)?;
         }
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
         Err(error) => return Err(error.to_string()),

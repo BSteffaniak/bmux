@@ -252,3 +252,108 @@ fn other_owners_images_do_not_push_out_an_anchor() {
     let output = std::process::Command::new(image.unwrap()).output().unwrap();
     assert_eq!(output.stdout, b"executable\n");
 }
+
+/// A process loads a library an earlier one loaded from a link of the same image, though
+/// that process's directory is gone, and nothing remembers where its own link was.
+#[test]
+fn a_process_links_the_image_another_process_loaded() {
+    let (_root, source, _, hash) = fixture();
+    let first = process_directory().unwrap();
+    let (image, digest) =
+        retain_process_snapshot(&source, first.directory.path(), "owner").unwrap();
+    assert_eq!(digest, hash);
+    let shared = inode(&image);
+    super::digest_cache::tests::record_later(&source, &hash);
+    drop(first);
+    assert!(!image.exists());
+
+    let second = process_directory().unwrap();
+    let (image, digest) =
+        retain_process_snapshot(&source, second.directory.path(), "owner").unwrap();
+    assert_eq!((inode(&image), digest), (shared, hash.clone()));
+    verify(&image, &hash).unwrap();
+    let anchors = super::digest_cache::tests::isolate().join("anchors");
+    for known in super::digest_cache::known_images(&hash) {
+        assert_eq!(known.parent().unwrap(), anchors);
+    }
+
+    // A library installed in its place has an image of its own.
+    std::fs::remove_file(&source).unwrap();
+    std::fs::write(&source, b"replacement").unwrap();
+    std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let third = process_directory().unwrap();
+    let (replaced, digest) =
+        retain_process_snapshot(&source, third.directory.path(), "owner").unwrap();
+    assert_eq!(digest, hex(&switchy_digest::sha256(b"replacement")));
+    assert_eq!(std::fs::read(replaced).unwrap(), b"replacement");
+    verify(&image, &hash).unwrap();
+}
+
+/// An image that was written to is copied from the source again, not loaded.
+#[test]
+fn a_process_never_links_a_changed_image() {
+    let (_root, source, _, hash) = fixture();
+    let first = process_directory().unwrap();
+    let (image, _) = retain_process_snapshot(&source, first.directory.path(), "owner").unwrap();
+    super::digest_cache::tests::record_later(&source, &hash);
+    std::fs::set_permissions(&image, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::write(&image, b"corrupt").unwrap();
+    std::fs::set_permissions(&image, std::fs::Permissions::from_mode(0o500)).unwrap();
+
+    let second = process_directory().unwrap();
+    let (fresh, digest) =
+        retain_process_snapshot(&source, second.directory.path(), "owner").unwrap();
+    assert_eq!(digest, hash);
+    assert_ne!(inode(&fresh), inode(&image));
+    verify(&fresh, &hash).unwrap();
+    assert_links_again(&source, &fresh);
+}
+
+/// Another process links `image`, so one that was copied took the place of the image
+/// that could not be linked.
+fn assert_links_again(source: &Path, image: &Path) {
+    let process = process_directory().unwrap();
+    let (linked, _) = retain_process_snapshot(source, process.directory.path(), "owner").unwrap();
+    assert_eq!(inode(&linked), inode(image));
+}
+
+/// The cache drops old entries. An image it no longer has one for is copied once.
+#[test]
+fn an_image_without_an_entry_is_replaced() {
+    let (_root, source, _, hash) = fixture();
+    let first = process_directory().unwrap();
+    let (image, _) = retain_process_snapshot(&source, first.directory.path(), "owner").unwrap();
+    super::digest_cache::tests::record_later(&source, &hash);
+    for entry in std::fs::read_dir(super::digest_cache::tests::isolate()).unwrap() {
+        let entry = entry.unwrap();
+        if entry
+            .file_name()
+            .to_str()
+            .unwrap()
+            .starts_with("image-identity-")
+        {
+            std::fs::remove_file(entry.path()).unwrap();
+        }
+    }
+
+    let second = process_directory().unwrap();
+    let (fresh, _) = retain_process_snapshot(&source, second.directory.path(), "owner").unwrap();
+    assert_ne!(inode(&fresh), inode(&image));
+    assert_links_again(&source, &fresh);
+}
+
+#[test]
+fn directories_of_processes_that_ended_are_removed_and_others_are_not() {
+    let running = process_directory().unwrap();
+    let running = (running.directory.path().to_path_buf(), running);
+    let parent = running.0.parent().unwrap();
+    let killed = parent.join("process-killed");
+    std::fs::create_dir(&killed).unwrap();
+    std::fs::write(killed.join("image"), b"left").unwrap();
+
+    remove_abandoned(parent, ABANDONED_AFTER);
+    assert!(killed.exists(), "it may be about to take its lock");
+    remove_abandoned(parent, std::time::Duration::ZERO);
+    assert!(!killed.exists());
+    assert!(running.0.exists(), "its process holds the lock");
+}

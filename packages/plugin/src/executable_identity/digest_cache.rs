@@ -263,9 +263,16 @@ pub(super) fn anchor(file: &File, image: &Path, owner: &str, sha256: &str) {
             return;
         }
         let anchor = anchors.join(format!("{sha256}.{owner}"));
-        if std::fs::symlink_metadata(&anchor).is_ok() {
+        let linkable = |anchor: &File| {
+            Identity::image_of(anchor)
+                .is_ok_and(|identity| lookup(&directory, &identity).as_deref() == Some(sha256))
+        };
+        if File::open(&anchor).is_ok_and(|anchor| linkable(&anchor)) {
             return;
         }
+        // One that was changed, or whose entry is gone, would never be linked again, and
+        // every process would copy the image.
+        let _ = std::fs::remove_file(&anchor);
         let _ = link_verified(file, sha256, || std::fs::hard_link(image, &anchor));
         prune_anchors(&anchors);
     }
@@ -273,6 +280,13 @@ pub(super) fn anchor(file: &File, image: &Path, owner: &str, sha256: &str) {
     {
         let _ = (file, image, owner, sha256);
     }
+}
+
+/// Where processes keep the images they load, in directories of their own: beside the
+/// anchors, so that those can be linked there.
+#[cfg(unix)]
+pub(super) fn loaded_images() -> Option<PathBuf> {
+    Some(directory()?.join("loaded"))
 }
 
 /// The cache subdirectory holding anchors.
@@ -283,8 +297,13 @@ const ANCHORS: &str = "anchors";
 #[cfg(unix)]
 const ANCHORS_KEPT: usize = 3;
 
-/// How long an anchor without an owner, which older builds make, is kept after it was
-/// last linked: those builds may still be in use, but nothing else removes the last ones.
+/// How long an anchor is kept after it was last linked: nothing else removes the last
+/// ones of an owner that is gone, such as a plugin no longer installed.
+#[cfg(unix)]
+const ANCHOR_SECONDS: u64 = 30 * 24 * 60 * 60;
+
+/// The same for an anchor without an owner, which older builds make: those builds may
+/// still be in use.
 #[cfg(unix)]
 const UNOWNED_ANCHOR_SECONDS: u64 = 7 * 24 * 60 * 60;
 
@@ -294,8 +313,8 @@ fn anchor_digest(name: &str) -> &str {
     name.split_once('.').map_or(name, |(digest, _)| digest)
 }
 
-/// Remove all but each owner's [`ANCHORS_KEPT`] most recently linked anchors (linking an
-/// image updates its status-change time).
+/// Remove all but each owner's [`ANCHORS_KEPT`] most recently linked anchors, and those not
+/// linked for long (linking an image updates its status-change time).
 #[cfg(unix)]
 fn prune_anchors(anchors: &Path) {
     use std::os::unix::fs::MetadataExt as _;
@@ -313,15 +332,20 @@ fn prune_anchors(anchors: &Path) {
             .or_default()
             .push(((metadata.ctime(), metadata.ctime_nsec()), entry.path()));
     }
-    let expired = std::time::SystemTime::now()
+    let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .ok()
-        .and_then(|now| i64::try_from(now.as_secs().saturating_sub(UNOWNED_ANCHOR_SECONDS)).ok());
+        .map_or(0, |now| now.as_secs());
     for (owner, mut entries) in owners {
         entries.sort();
+        let kept = if owner.is_empty() {
+            UNOWNED_ANCHOR_SECONDS
+        } else {
+            ANCHOR_SECONDS
+        };
+        let expired = i64::try_from(now.saturating_sub(kept)).ok();
         let surplus = entries.len().saturating_sub(ANCHORS_KEPT);
         for (index, ((linked, _), path)) in entries.iter().enumerate() {
-            let expired = owner.is_empty() && expired.is_some_and(|expired| *linked < expired);
+            let expired = expired.is_some_and(|expired| *linked < expired);
             if index < surplus || expired {
                 let _ = std::fs::remove_file(path);
             }
@@ -542,8 +566,13 @@ fn prune(directory: &Path) {
     let Ok(listing) = std::fs::read_dir(directory) else {
         return;
     };
+    let listing: Vec<_> = listing.flatten().collect();
+    // Every write comes here: read no entry's times until there are too many.
+    if listing.len() <= ENTRIES_KEPT {
+        return;
+    }
     let mut entries: Vec<_> = listing
-        .flatten()
+        .iter()
         .filter_map(|entry| {
             let modified = entry.metadata().ok()?.modified().ok()?;
             Some((modified, entry.path()))

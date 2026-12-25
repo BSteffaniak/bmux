@@ -11,6 +11,8 @@ mod digest_cache;
 mod retained;
 
 pub use digest_cache::DIGEST_CACHE_ENV as EXECUTABLE_DIGEST_CACHE_ENV;
+#[cfg(unix)]
+pub use retained::{ProcessDirectory, process_directory, retain_process_snapshot};
 pub use retained::{retain as retain_executable, retain_snapshot as retain_executable_snapshot};
 
 /// Hash an exact executable while checking for replacement and modification.
