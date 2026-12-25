@@ -944,6 +944,7 @@ impl LayoutTree {
             tree: &self.boxes,
             cache: cache.as_deref().unwrap_or_default(),
             plans: fragmentation::PlanMemo::default(),
+            lists: None,
         };
         let inline = if self.boxes.writing_mode().is_vertical() {
             area.height
@@ -978,6 +979,7 @@ impl LayoutTree {
             points,
             end,
             index,
+            lists: fragmentation::LongLists::default(),
             cache,
             fixed,
         }
@@ -1089,6 +1091,7 @@ struct PagedFlow {
     points: Vec<fragmentation::BreakPoint>,
     end: f32,
     index: fragmentation::FlowIndex,
+    lists: fragmentation::LongLists,
     /// The pagination's own caches, holding multi-column containers' column content.
     cache: Option<Vec<BoxCache>>,
     /// The boxes fixed to the viewport (in the page area), repeated on every page.
@@ -1106,14 +1109,16 @@ impl PagedFlow {
             tree,
             cache: self.cache.as_deref().unwrap_or_default(),
             plans: fragmentation::PlanMemo::new(budget),
+            lists: Some(&self.lists),
         }
     }
 
     /// The named page of the content starting at `y`.
     fn name_at(&self, y: f32) -> Option<Arc<str>> {
+        let first = self.points.partition_point(|p| p.y <= y - 0.01);
         self.points
-            .iter()
-            .find(|p| (p.y - y).abs() < 0.01)
+            .get(first)
+            .filter(|p| p.y < y + 0.01)
             .and_then(|p| p.page.clone())
     }
 }

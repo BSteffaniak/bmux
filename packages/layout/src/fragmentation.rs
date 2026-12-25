@@ -109,6 +109,161 @@ pub trait BreakInfo {
     fn plans(&self) -> Option<&PlanMemo> {
         None
     }
+
+    /// The long child lists indexed so far, when the fragments asked about stay alive as
+    /// long as they do.
+    fn long_lists(&self) -> Option<&LongLists> {
+        None
+    }
+}
+
+/// How many children make a list long ([`LongLists`]).
+const LONG: usize = 64;
+
+/// The long child lists of some content (the rows of a table, the blocks of a document), so
+/// that cutting a fragmentainer looks at the children it can hold instead of all of them.
+///
+/// Fragments are known by their addresses, so it must not outlive the content it is for.
+#[derive(Debug)]
+pub struct LongLists {
+    /// How many children make a list long.
+    least: usize,
+    /// By the address of the fragment (`None`: its list is not long).
+    lists: RefCell<BTreeMap<usize, Option<Rc<LongList>>>>,
+}
+
+impl Default for LongLists {
+    fn default() -> Self {
+        Self {
+            least: LONG,
+            lists: RefCell::default(),
+        }
+    }
+}
+
+#[derive(Debug)]
+struct LongList {
+    /// The children, groups looked through.
+    children: Vec<(Point, Arc<Fragment>)>,
+    /// Per child, how far down it and those before it reach at most.
+    bottoms: Vec<f32>,
+    /// Per child, how far up it and those after it reach at most.
+    tops: Vec<f32>,
+    /// The children by address.
+    places: Vec<(usize, usize)>,
+    /// The repeated table parts among them.
+    parts: Vec<usize>,
+}
+
+impl LongLists {
+    /// The list of `fragment`, when it is long.
+    fn of(&self, fragment: &Fragment, info: &dyn BreakInfo) -> Option<Rc<LongList>> {
+        if fragment.children.len() < self.least
+            && !fragment.children.iter().any(|c| c.fragment.is_group())
+        {
+            return None;
+        }
+        let key = Carry::key(fragment);
+        if let Some(list) = self.lists.borrow().get(&key) {
+            return list.clone();
+        }
+        let list = (children(fragment)
+            .nth(self.least.saturating_sub(1))
+            .is_some())
+        .then(|| Rc::new(LongList::new(fragment, info)));
+        self.lists.borrow_mut().insert(key, list.clone());
+        list
+    }
+}
+
+impl LongList {
+    fn new(fragment: &Fragment, info: &dyn BreakInfo) -> Self {
+        let children: Vec<(Point, Arc<Fragment>)> = children(fragment)
+            .map(|(offset, child)| (offset, Arc::clone(child)))
+            .collect();
+        let mut furthest = f32::NEG_INFINITY;
+        let bottoms = children
+            .iter()
+            .map(|(offset, child)| {
+                furthest = furthest.max(reach(child, offset.y).1);
+                furthest
+            })
+            .collect();
+        let mut furthest = f32::INFINITY;
+        let mut tops: Vec<f32> = children
+            .iter()
+            .rev()
+            .map(|(offset, child)| {
+                furthest = furthest.min(reach(child, offset.y).0);
+                furthest
+            })
+            .collect();
+        tops.reverse();
+        let mut places: Vec<(usize, usize)> = children
+            .iter()
+            .enumerate()
+            .map(|(place, (_, child))| (Carry::key(child), place))
+            .collect();
+        places.sort_unstable();
+        let parts = children
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, child))| box_breaks(info, child).table_part != TablePart::None)
+            .map(|(place, _)| place)
+            .collect();
+        Self {
+            children,
+            bottoms,
+            tops,
+            places,
+            parts,
+        }
+    }
+
+    /// The places of the children that may reach into `from..to` (offsets from the
+    /// fragment), and of those that `carry` goes on in.
+    fn near(&self, from: f32, to: f32, carry: &Carry) -> Vec<usize> {
+        // (Rounding far down the content is well below a pixel.)
+        let start = self.bottoms.partition_point(|&bottom| bottom < from - 1.0);
+        let end = self.tops.partition_point(|&top| top <= to + 1.0);
+        let within = start..end.max(start);
+        let mut near: Vec<usize> = carry
+            .flows
+            .keys()
+            .chain(carry.columns.keys())
+            .filter_map(|key| {
+                let at = self.places.partition_point(|(address, _)| address < key);
+                let &(address, place) = self.places.get(at)?;
+                (address == *key && !within.contains(&place)).then_some(place)
+            })
+            .collect();
+        near.extend(within);
+        near.sort_unstable();
+        near.dedup();
+        near
+    }
+}
+
+/// Calls `f` for the children of `fragment` at `top` that may have something in `window`, in
+/// order: all of them, or of a long list those near it.
+fn each_near(
+    fragment: &Fragment,
+    top: f32,
+    window: &Slice,
+    info: &dyn BreakInfo,
+    f: &mut dyn FnMut(Point, &Arc<Fragment>),
+) {
+    let Some(list) = info.long_lists().and_then(|lists| lists.of(fragment, info)) else {
+        for (offset, child) in children(fragment) {
+            f(offset, child);
+        }
+        return;
+    };
+    let from = window.start.min(window.origin) - top;
+    for place in list.near(from, window.end - top, &window.carry) {
+        let (offset, child) = &list.children[place];
+        f(*offset, child);
+    }
 }
 
 /// What the multi-column containers of some content hold in the fragmentainers planned so
@@ -905,7 +1060,7 @@ impl Carry {
             let own = window.of(f);
             let mut from: Option<f32> = None;
             let mut inner = false;
-            for (offset, child) in children(f) {
+            each_near(f, top, &own, info, &mut |offset, child| {
                 let child_top = top + offset.y;
                 // (One that shows once beside what is pushed on was there already.)
                 if own.carry.get(child).is_none() && pushed(child, child_top, &own, info) {
@@ -913,7 +1068,7 @@ impl Carry {
                 } else {
                     inner |= visit(child, child_top, &own, info, end, out);
                 }
-            }
+            });
             let pushed_from = from;
             let pushed = from.is_some();
             let from = from.unwrap_or(own.end);
@@ -931,7 +1086,7 @@ impl Carry {
             // What is beside what was pushed on showed here, up to the end: it does not show
             // again from there.
             if let Some(from) = pushed_from {
-                for (offset, child) in children(f) {
+                each_near(f, top, &own, info, &mut |offset, child| {
                     let child_top = top + offset.y;
                     // (Also when it started above that, and reaches past it.)
                     let is_beside = child_top > from - EPSILON
@@ -944,7 +1099,7 @@ impl Carry {
                     {
                         out.flows.entry(Carry::key(child)).or_insert(own.end);
                     }
-                }
+                });
             }
             lags || inner
         }
@@ -2825,20 +2980,28 @@ fn piece(
     let inner_top = if cut_top { own.origin } else { piece_top }.min(own.end);
     let inner_bottom = bottom.clamp(inner_top, own.end);
     let cut_bottom = bottom > own.end + EPSILON;
-    let mut out = Fragment::clone(fragment);
+    let mut out = fragment.childless();
     let (lead, trail) = decorate(
         &mut out,
         breaks.clone,
         cut_top && bottom > slice.start + EPSILON,
         (cut_top, cut_bottom),
     );
+    let long = info.long_lists().and_then(|lists| lists.of(fragment, info));
     let part = |wanted: TablePart, here: &dyn Fn(f32, f32) -> bool| {
-        children(fragment).find_map(|(offset, child)| {
+        let is_part = |(offset, child): (Point, &Arc<Fragment>)| {
             let child_top = top + offset.y;
             (box_breaks(info, child).table_part == wanted
                 && here(child_top, child_top + child.size.height))
             .then(|| (offset.x, Arc::clone(child)))
-        })
+        };
+        long.as_ref().map_or_else(
+            || children(fragment).find_map(is_part),
+            |long| {
+                let mut parts = long.parts.iter().map(|&place| &long.children[place]);
+                parts.find_map(|(offset, child)| is_part((*offset, child)))
+            },
+        )
     };
     let mut placed = Vec::new();
     let mut shift = lead;
@@ -2852,18 +3015,12 @@ fn piece(
         });
     }
     let mut looked = 0;
-    let pieces: Vec<_> = children(fragment)
-        .filter_map(|(offset, child)| {
-            looked += 1;
-            piece(
-                child,
-                Point::new(offset.x, top + offset.y),
-                &own,
-                info,
-                true,
-            )
-        })
-        .collect();
+    let mut pieces = Vec::new();
+    each_near(fragment, top, &own, info, &mut |offset, child| {
+        looked += 1;
+        let origin = Point::new(offset.x, top + offset.y);
+        pieces.extend(piece(child, origin, &own, info, true));
+    });
     if let Some(plans) = info.plans() {
         plans.step(looked);
     }
@@ -2915,7 +3072,7 @@ fn columns_piece(
     }
     .min(slice.end);
     let breaks = box_breaks(info, fragment);
-    let mut out = Fragment::clone(fragment);
+    let mut out = fragment.childless();
     let (_, trail) = decorate(
         &mut out,
         breaks.clone,
@@ -4411,6 +4568,121 @@ mod tests {
             }
         }
         assert!(extras > 100 && monoliths > 100, "{extras} {monoliths}");
+    }
+
+    /// What boxes say about breaks, with their long child lists kept, counting the boxes
+    /// asked about.
+    struct Listed<'a> {
+        boxes: &'a dyn BreakInfo,
+        lists: Option<LongLists>,
+        asked: Cell<usize>,
+    }
+
+    impl BreakInfo for Listed<'_> {
+        fn breaks(&self, id: BoxId) -> BoxBreaks {
+            self.asked.set(self.asked.get() + 1);
+            self.boxes.breaks(id)
+        }
+
+        fn long_lists(&self) -> Option<&LongLists> {
+            self.lists.as_ref()
+        }
+    }
+
+    /// The content of `markup` cut into pages of `height` with `lists`: each page with what
+    /// lags behind it, how much of it lagged, and how many boxes the cutting asked about.
+    fn paged(markup: &str, height: f32, lists: Option<LongLists>) -> (Vec<String>, usize, usize) {
+        let (source, _) = crate::markup::parse(markup);
+        let mut layout = crate::LayoutTree::new(&source);
+        let document = layout.layout_logical(
+            Size::new(
+                AvailableSpace::Definite(100.0),
+                AvailableSpace::Definite(100.0),
+            ),
+            &crate::text::MonospaceMeasurer::ahem(),
+        );
+        let items = vec![(Point::ZERO, document)];
+        let points = break_points(&items, &layout.boxes, Fragmentainer::Page);
+        let index = FlowIndex::new(&items, &layout.boxes, &points);
+        let info = Listed {
+            boxes: &layout.boxes,
+            lists,
+            asked: Cell::new(0),
+        };
+        let content = Content {
+            items: &items,
+            info: &info,
+            points: &points,
+            end: content_end(&items),
+            index: &index,
+        };
+        let (mut pages, mut lagged) = (Vec::new(), 0);
+        for slice in plan(&content, height) {
+            let page = cut(&items, &info, &slice);
+            let carry = Carry::after(&items, &info, &slice);
+            lagged += usize::from(!carry.is_empty());
+            // (Kept by address: in no fixed order.)
+            let mut flows: Vec<f32> = carry.flows.values().copied().collect();
+            flows.sort_by(f32::total_cmp);
+            pages.push(format!("{page:?} {flows:?}"));
+        }
+        (pages, lagged, info.asked.get())
+    }
+
+    /// Looking only at the children near a page cuts what looking at all of them does.
+    #[test]
+    fn long_lists_cut_as_walked_ones_do() {
+        let mut rng = Rng(0x10c4_71e5);
+        let (mut pages, mut lagged) = (0, 0);
+        for _ in 0..150 {
+            let mut markup =
+                String::from(r#"<div style="font-size:10px;line-height:10px;orphans:1;widows:1">"#);
+            for _ in 0..=rng.below(3) {
+                // Boxes beside each other and out of order, so that some lag.
+                markup.push_str(match rng.below(4) {
+                    0 => r#"<div style="display:flex">"#,
+                    1 => r#"<div style="display:flex;flex-direction:column-reverse">"#,
+                    2 => r#"<div style="position:relative;top:-35px">"#,
+                    _ => "<div>",
+                });
+                for _ in 0..=rng.below(3) {
+                    markup.push_str("<div>");
+                    block(&mut rng, 1, &mut markup);
+                    markup.push_str("</div>");
+                }
+                markup.push_str("</div>");
+            }
+            markup.push_str("</div>");
+            #[allow(clippy::cast_precision_loss)]
+            // Small test sizes.
+            let height = (rng.below(120) + 40) as f32;
+            let lists = LongLists {
+                least: 1,
+                lists: RefCell::default(),
+            };
+            let walked = paged(&markup, height, None);
+            let listed = paged(&markup, height, Some(lists));
+            assert_eq!(walked.0, listed.0, "{markup}");
+            pages += walked.0.len();
+            lagged += walked.1;
+        }
+        assert!(pages > 500 && lagged > 100, "{pages} {lagged}");
+    }
+
+    /// A page of a long table is cut without asking about the rows of the other pages.
+    #[test]
+    fn cutting_a_table_asks_about_each_row_a_few_times() {
+        let asked = |rows: usize| {
+            let markup = format!(
+                "<table><thead><tr><td>h</td></tr></thead><tbody>{}</tbody></table>",
+                "<tr><td>a</td><td>b<br>c</td></tr>".repeat(rows)
+            );
+            let (pages, _, asked) = paged(&markup, 200.0, Some(LongLists::default()));
+            assert!(pages.len() > rows / 20, "{}", pages.len());
+            asked
+        };
+        let (few, many) = (asked(200), asked(1600));
+        assert!(many <= few * 10, "{few} for 200 rows, {many} for 1600");
     }
 
     /// Counts the boxes asked about.

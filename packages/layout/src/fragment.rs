@@ -144,6 +144,24 @@ impl Fragment {
         }
     }
 
+    /// The fragment without its children (of which a long list takes time to copy).
+    pub(crate) fn childless(&self) -> Self {
+        Self {
+            box_id: self.box_id,
+            node: self.node,
+            kind: self.kind.clone(),
+            size: self.size,
+            border: self.border,
+            padding: self.padding,
+            margin: self.margin,
+            baseline: self.baseline,
+            overflow: self.overflow,
+            flags: self.flags,
+            children: Vec::new(),
+            column_rules: self.column_rules.clone(),
+        }
+    }
+
     /// The border-box rectangle at the origin.
     #[must_use]
     pub const fn border_rect(&self) -> Rect {

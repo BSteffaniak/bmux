@@ -819,11 +819,17 @@ pub struct Kept<'a> {
     pub cache: &'a [BoxCache],
     /// The plans made of them.
     pub plans: crate::fragmentation::PlanMemo,
+    /// The long child lists of the content, when it is kept as long.
+    pub lists: Option<&'a crate::fragmentation::LongLists>,
 }
 
 impl crate::fragmentation::BreakInfo for Kept<'_> {
     fn plans(&self) -> Option<&crate::fragmentation::PlanMemo> {
         Some(&self.plans)
+    }
+
+    fn long_lists(&self) -> Option<&crate::fragmentation::LongLists> {
+        self.lists
     }
 
     fn breaks(&self, id: BoxId) -> crate::fragmentation::BoxBreaks {

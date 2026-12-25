@@ -406,6 +406,7 @@ pub fn layout_multicol(
         tree,
         cache: &*e.cache,
         plans: fragmentation::PlanMemo::new(share.budget()),
+        lists: None,
     };
     let mut sets = Vec::with_capacity(spanners.len() + 1);
     // Where each set starts in the content.
