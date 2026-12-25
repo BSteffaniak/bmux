@@ -9,6 +9,18 @@ use switchy_digest::Sha256;
 
 use crate::zoom::{ZoomAction, ZoomConfiguration, ZoomController};
 
+/// The pane scales the native attachment accepts, in thousandths.
+pub(crate) const SCALE_MILLIS: std::ops::RangeInclusive<u16> = 125..=8000;
+
+/// `millis` as a scale the attachment accepts: the nearest one in [`SCALE_MILLIS`].
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // Clamped to a u16 range.
+pub(crate) fn scale_millis(millis: f64) -> u16 {
+    millis.clamp(
+        f64::from(*SCALE_MILLIS.start()),
+        f64::from(*SCALE_MILLIS.end()),
+    ) as u16
+}
+
 const MAX_VIEWS: usize = 256;
 const MAX_ID_BYTES: usize = 512;
 

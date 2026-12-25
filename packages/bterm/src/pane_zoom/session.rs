@@ -8,7 +8,7 @@ use std::{
 
 use bmux_error::Result;
 
-use super::{PaneViewBinding, PaneViewRestoreToken, PaneZoomState};
+use super::{PaneViewBinding, PaneViewRestoreToken, PaneZoomState, SCALE_MILLIS};
 use crate::{
     zoom::{ZoomAction, ZoomConfiguration},
     zoom_preferences::{PreferenceStore, ZoomPreferences},
@@ -100,9 +100,9 @@ pub(crate) struct PaneZoomSession<T> {
 
 fn bounded_policy(mut policy: ZoomConfiguration) -> Result<ZoomConfiguration> {
     policy.validate()?;
-    // Native attach's public scale contract is 125..=8000 milli-scale.
-    policy.min_scale = policy.min_scale.clamp(0.125, 8.0);
-    policy.max_scale = policy.max_scale.clamp(policy.min_scale, 8.0);
+    let [least, most] = [SCALE_MILLIS.start(), SCALE_MILLIS.end()].map(|m| f64::from(*m) / 1000.0);
+    policy.min_scale = policy.min_scale.clamp(least, most);
+    policy.max_scale = policy.max_scale.clamp(policy.min_scale, most);
     Ok(policy)
 }
 
@@ -112,7 +112,7 @@ impl<T: Clone> PaneZoomSession<T> {
         Ok(Self {
             remember: policy.remember,
             policy: policy.clone(),
-            raster_cap: 8000,
+            raster_cap: *SCALE_MILLIS.end(),
             requested: PaneZoomState::new(policy.clone())?,
             state: PaneZoomState::new(policy)?,
             active: BTreeMap::new(),
@@ -435,7 +435,7 @@ impl<T: Clone> PaneZoomSession<T> {
     }
 
     pub(crate) fn set_raster_cap(&mut self, cap: u16, now: Instant) -> Result<()> {
-        let cap = cap.clamp(125, 8000);
+        let cap = cap.clamp(*SCALE_MILLIS.start(), *SCALE_MILLIS.end());
         if self.raster_cap != cap {
             let mut policy = self.policy.clone();
             policy.max_scale = policy.max_scale.min(f64::from(cap) / 1000.0);

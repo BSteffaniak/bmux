@@ -15,12 +15,19 @@ use std::time::{Duration, Instant};
 
 use bmux_error::{Context, Result, bail};
 
+/// How long a starting companion may show no progress (see [`startup_budget`]).
 const MANAGED_STARTUP_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long a whole start may take however busy it looks. A first start of an unstripped
+/// debug bundle (6 GB) took 52 s on a CI machine.
+const MANAGED_STARTUP_LIMIT: Duration = Duration::from_secs(300);
 const MANAGED_RPC_TIMEOUT: Duration = Duration::from_secs(5);
 
 mod native_preparation;
+mod process_activity;
+mod startup_budget;
 mod transport_directory;
 pub use native_preparation::NativePreparation;
+use startup_budget::StartupBudget;
 
 /// Prepare native admission before creating a surface. The lease stays on the
 /// authenticated connection; attachment gets a separately authenticated peer.
@@ -81,8 +88,10 @@ pub struct RuntimeLaunchSpec {
     pub ownership_file: PathBuf,
     /// Absolute diagnostic file; output must not retain the native window's pipes.
     pub diagnostic_file: PathBuf,
-    /// Overall bound, including lock contention and readiness.
+    /// How long the start may show no progress, including lock contention and readiness.
     pub timeout: Duration,
+    /// The longest a whole start may take, whatever its progress.
+    pub limit: Duration,
     pub poll_interval: Duration,
 }
 
@@ -243,6 +252,7 @@ async fn connect_selection_inner(
         ownership_file: roots.runtime_dir.join("companion-startup.lock"),
         diagnostic_file: roots.runtime_dir.join("companion-startup.log"),
         timeout: MANAGED_STARTUP_TIMEOUT,
+        limit: MANAGED_STARTUP_LIMIT,
         poll_interval: Duration::from_millis(25),
     };
     // One reconciler per selected generation target, never a durable-root-wide
@@ -262,9 +272,8 @@ async fn connect_selection_inner(
     let reconcile_lock = reconcile_options.open(&reconcile_path)?;
     // Contention and readiness consume one startup budget, rather than giving
     // contenders only the per-RPC timeout while the owner can take longer.
-    let reconciliation_deadline = Instant::now() + MANAGED_STARTUP_TIMEOUT;
-    wait_for_reconciliation_claim(&reconcile_lock, reconciliation_deadline, spec.poll_interval)
-        .await?;
+    let mut budget = StartupBudget::new(&spec);
+    wait_for_reconciliation_claim(&reconcile_lock, &mut budget, spec.poll_interval).await?;
     validate_claim(&reconcile_path, &reconcile_lock)?;
     if let Some(identity) = selection.managed_identity() {
         crate::managed_storage::validate_managed_storage_roots(&identity.durable_roots, roots)?;
@@ -290,24 +299,15 @@ async fn connect_selection_inner(
     let mut drain_retries = 0;
     let mut reconnect_retries = 0;
     loop {
-        bmux_error::ensure!(
-            Instant::now() < reconciliation_deadline,
-            "selected target reconciliation timed out"
-        );
-        let remaining = reconciliation_deadline
-            .checked_duration_since(Instant::now())
+        budget
+            .check()
             .context("selected target reconciliation timed out")?;
-        let outcome = match switchy_async::time::timeout(
-            remaining,
-            ensure_runtime(&spec, || probe_managed_paths(selection, &paths, timeout)),
-        )
-        .await
-        .context("selected target reconciliation timed out")?
-        {
+        let probe = || probe_managed_paths(selection, &paths, timeout);
+        let outcome = match ensure_runtime_within(&spec, &mut budget, probe).await {
             Ok(outcome) => outcome,
             Err(error) if retryable_disconnect(&error) && reconnect_retries < 2 => {
                 reconnect_retries += 1;
-                pause(&spec, reconciliation_deadline).await?;
+                budget.pause(spec.poll_interval).await?;
                 continue;
             }
             Err(error) => return Err(error),
@@ -316,7 +316,7 @@ async fn connect_selection_inner(
             Ok(client) => client,
             Err(error) if retryable_disconnect(&error) && reconnect_retries < 2 => {
                 reconnect_retries += 1;
-                pause(&spec, reconciliation_deadline).await?;
+                budget.pause(spec.poll_interval).await?;
                 continue;
             }
             Err(error) => return Err(error).context("connect selected companion for readiness"),
@@ -333,7 +333,7 @@ async fn connect_selection_inner(
             Ok(readiness) => readiness,
             Err(error) if retryable_readiness_dispatch(&error) && reconnect_retries < 2 => {
                 reconnect_retries += 1;
-                pause(&spec, reconciliation_deadline).await?;
+                budget.pause(spec.poll_interval).await?;
                 continue;
             }
             Err(error) => {
@@ -398,7 +398,7 @@ async fn connect_selection_inner(
                 );
                 drain_retries += 1;
                 drop(client);
-                let drain_deadline = reconciliation_deadline.min(Instant::now() + timeout);
+                let drain_deadline = budget.deadline().min(Instant::now() + timeout);
                 loop {
                     if matches!(
                         probe_until(drain_deadline, probe_paths(&paths, timeout)).await?,
@@ -805,7 +805,8 @@ fn classify_stopped_unix(
 /// Inspect, exclusively launch if absent, then wait for compatible readiness.
 ///
 /// The probe must perform an authenticated compatibility handshake, not merely
-/// connect to a socket. Each probe is bounded by the remaining overall timeout.
+/// connect to a socket. Each probe is bounded by the time left: `spec.timeout` without any
+/// progress, `spec.limit` in all.
 /// No incompatible instance is stopped or replaced. The caller owns endpoint
 /// recovery; this function never interprets connection refusal as permission to
 /// remove a socket. OS locks are released on crash and remain held through readiness.
@@ -815,6 +816,19 @@ fn classify_stopped_unix(
 /// exit and readiness timeout are reported without fallback to another runtime.
 pub async fn ensure_runtime<P, F>(
     spec: &RuntimeLaunchSpec,
+    probe: P,
+) -> Result<RuntimeLaunchOutcome>
+where
+    P: FnMut() -> F,
+    F: Future<Output = Result<RuntimeProbe>>,
+{
+    validate(spec)?;
+    ensure_runtime_within(spec, &mut StartupBudget::new(spec), probe).await
+}
+
+async fn ensure_runtime_within<P, F>(
+    spec: &RuntimeLaunchSpec,
+    budget: &mut StartupBudget,
     mut probe: P,
 ) -> Result<RuntimeLaunchOutcome>
 where
@@ -822,11 +836,10 @@ where
     F: Future<Output = Result<RuntimeProbe>>,
 {
     validate(spec)?;
-    let deadline = Instant::now()
-        .checked_add(spec.timeout)
-        .context("invalid startup timeout")?;
     loop {
-        let observed = match probe_until(deadline, probe()).await? {
+        let state = budget.bound(probe()).await??;
+        budget.observe(Some(&state), None);
+        let observed = match state {
             RuntimeProbe::Compatible => crate::reconciliation::Observation::Ready,
             RuntimeProbe::Incompatible(reason) => {
                 crate::reconciliation::Observation::Unknown(reason)
@@ -838,7 +851,7 @@ where
             crate::reconciliation::Action::Attach => {
                 return Ok(RuntimeLaunchOutcome::AlreadyRunning);
             }
-            crate::reconciliation::Action::Wait => pause(spec, deadline).await?,
+            crate::reconciliation::Action::Wait => budget.pause(spec.poll_interval).await?,
             crate::reconciliation::Action::Start => break,
             action => bail!("selected runtime is incompatible: {action:?}"),
         }
@@ -860,12 +873,16 @@ where
                 // The child deliberately retains this inherited claim for its
                 // foreground lifetime. Readiness, not lock release, lets another
                 // launcher reuse it. Never require the ready companion to exit.
-                match probe_until(deadline, probe()).await? {
+                let state = budget.bound(probe()).await??;
+                budget.observe(Some(&state), None);
+                match state {
                     RuntimeProbe::Compatible => return Ok(RuntimeLaunchOutcome::AlreadyRunning),
                     RuntimeProbe::Incompatible(reason) => {
                         bail!("selected runtime is incompatible: {reason}");
                     }
-                    RuntimeProbe::Absent | RuntimeProbe::Starting => pause(spec, deadline).await?,
+                    RuntimeProbe::Absent | RuntimeProbe::Starting => {
+                        budget.pause(spec.poll_interval).await?;
+                    }
                 }
             }
             Err(std::fs::TryLockError::Error(error)) => {
@@ -876,17 +893,25 @@ where
     validate_claim(&spec.ownership_file, &ownership)?;
     // The previous owner may have completed startup while this caller waited.
     loop {
-        match probe_until(deadline, probe()).await? {
+        let state = budget.bound(probe()).await??;
+        budget.observe(Some(&state), None);
+        match state {
             RuntimeProbe::Compatible => return Ok(RuntimeLaunchOutcome::AlreadyRunning),
             RuntimeProbe::Incompatible(reason) => {
                 bail!("selected runtime is incompatible: {reason}")
             }
-            RuntimeProbe::Starting => pause(spec, deadline).await?,
+            RuntimeProbe::Starting => budget.pause(spec.poll_interval).await?,
             RuntimeProbe::Absent => break,
         }
     }
     let mut child = PendingChild::spawn(spec, ownership)?;
     let pid = child.process().id();
+    if let Some(claim) = &child.ownership
+        && let Err(error) = startup_budget::record_launched(claim, pid)
+    {
+        // Other windows then only see less of its progress.
+        eprintln!("bterm: cannot record the starting companion: {error}");
+    }
     let result = loop {
         match child
             .process()
@@ -897,10 +922,11 @@ where
                 // A concurrently started CLI server may have won the lifetime
                 // claim after our pre-launch probe. Its readiness is authoritative,
                 // not the fact that this window's candidate exited.
-                match probe_until(deadline, probe()).await {
+                match budget.bound(probe()).await.flatten() {
                     Ok(RuntimeProbe::Compatible) => break Ok(RuntimeLaunchOutcome::AlreadyRunning),
                     Ok(RuntimeProbe::Starting) => {
-                        if let Err(error) = pause(spec, deadline).await {
+                        budget.observe(Some(&RuntimeProbe::Starting), None);
+                        if let Err(error) = budget.pause(spec.poll_interval).await {
                             break Err(error);
                         }
                         continue;
@@ -918,15 +944,16 @@ where
                     spec.diagnostic_file.display()
                 ));
             }
-            None => match probe_until(deadline, probe()).await {
+            None => match budget.bound(probe()).await.flatten() {
                 Ok(RuntimeProbe::Compatible) => break Ok(RuntimeLaunchOutcome::Started { pid }),
                 Ok(RuntimeProbe::Incompatible(reason)) => {
                     break Err(bmux_error::err!(
                         "selected runtime is incompatible: {reason}"
                     ));
                 }
-                Ok(RuntimeProbe::Absent | RuntimeProbe::Starting) => {
-                    if let Err(error) = pause(spec, deadline).await {
+                Ok(state @ (RuntimeProbe::Absent | RuntimeProbe::Starting)) => {
+                    budget.observe(Some(&state), Some(pid));
+                    if let Err(error) = budget.pause(spec.poll_interval).await {
                         break Err(error);
                     }
                 }
@@ -993,19 +1020,18 @@ impl Drop for PendingChild {
 
 async fn wait_for_reconciliation_claim(
     claim: &std::fs::File,
-    deadline: Instant,
+    budget: &mut StartupBudget,
     poll_interval: Duration,
 ) -> Result<()> {
     loop {
-        bmux_error::ensure!(
-            Instant::now() < deadline,
-            "selected target startup timed out waiting for reconciliation ownership; runtime preserved"
-        );
+        budget
+            .check()
+            .context("waiting for another window to start the selected target")?;
         match claim.try_lock() {
             Ok(()) => return Ok(()),
             Err(std::fs::TryLockError::WouldBlock) => {
-                let remaining = deadline.saturating_duration_since(Instant::now());
-                switchy_async::time::sleep(poll_interval.min(remaining)).await;
+                budget.observe(None, None);
+                budget.pause(poll_interval).await?;
             }
             Err(std::fs::TryLockError::Error(error)) => {
                 return Err(error).context("runtime reconciliation lock unavailable");
@@ -1046,7 +1072,7 @@ fn validate(spec: &RuntimeLaunchSpec) -> Result<()> {
             );
         }
     }
-    if spec.timeout.is_zero() || spec.poll_interval.is_zero() {
+    if spec.timeout.is_zero() || spec.limit.is_zero() || spec.poll_interval.is_zero() {
         bail!("companion startup timeout and poll interval must be positive");
     }
     Ok(())

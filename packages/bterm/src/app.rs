@@ -13,7 +13,28 @@ use bterm_native_platform::{
 use bterm_native_renderer::{NativeRenderer, RendererOptions};
 use std::path::PathBuf;
 
-use crate::runtime_selection::RuntimeSelection;
+mod frame_admission;
+mod frame_cadence;
+mod input_backlog;
+mod pane_binding;
+mod pointer;
+mod recovery;
+mod startup;
+mod startup_screen;
+mod telemetry;
+
+use self::frame_admission::FrameAdmission;
+use self::frame_cadence::FrameCadence;
+use self::input_backlog::{INPUT_BACKLOG_RETRY, InputBacklog};
+use self::pane_binding::{live_pane_binding, same_live_pane};
+use self::pointer::{accumulate_scroll, link_modifier, native_pointer_icon, pointer_position};
+use self::recovery::{PRESENT_RETRIES, RetryBudget, recovery_delay};
+use self::startup::AttachThread;
+pub use self::startup::StartupPhase;
+use self::startup_screen::StartupScreen;
+use self::telemetry::IdleWindow;
+use crate::runtime_selection::{RuntimeRequest, RuntimeSelection};
+use crate::startup_timing;
 use crate::window::{NativeOutput, NativeOutputReceiver, output_channel};
 use bmux_frontend_runtime::presentation::PresentationIdentity;
 
@@ -32,6 +53,21 @@ impl Arguments {
         RuntimeSelection::resolve(None, companion, root)
     }
 
+    /// The standard runtime to attach to, named by `--runtime`, else by
+    /// `[bterm.attach].runtime`. An explicit root needs none; sandboxes and slots, which select
+    /// their own, are looked at first.
+    fn standard_runtime<'a>(
+        &'a self,
+        configuration: &'a crate::configuration::ResolvedConfiguration,
+    ) -> Option<&'a str> {
+        if self.runtime_root.is_some() {
+            return None;
+        }
+        self.runtime
+            .as_deref()
+            .or(configuration.native.attach.runtime.as_deref())
+    }
+
     fn companion_path(&self) -> Result<PathBuf> {
         match &self.companion {
             Some(path) => Ok(path.clone()),
@@ -42,49 +78,6 @@ impl Arguments {
                 .join(if cfg!(windows) { "bmux.exe" } else { "bmux" })),
         }
     }
-}
-
-fn native_pointer_icon(
-    pointer: bmux_attach_pipeline::pointer_shape::ResolvedPointerShape,
-) -> Option<bterm_native_platform::CursorIcon> {
-    use bmux_attach_pipeline::pointer_shape::ResolvedPointerShape;
-    use bmux_terminal_protocol::pointer_shape::PointerShape;
-    use bterm_native_platform::CursorIcon;
-    let ResolvedPointerShape::Shape(shape) = pointer else {
-        return None;
-    };
-    Some(match shape {
-        PointerShape::Alias => CursorIcon::Alias,
-        PointerShape::Cell => CursorIcon::Cell,
-        PointerShape::Copy => CursorIcon::Copy,
-        PointerShape::Crosshair => CursorIcon::Crosshair,
-        PointerShape::Default => CursorIcon::Default,
-        PointerShape::EResize => CursorIcon::EResize,
-        PointerShape::EwResize => CursorIcon::EwResize,
-        PointerShape::Grab => CursorIcon::Grab,
-        PointerShape::Grabbing => CursorIcon::Grabbing,
-        PointerShape::Help => CursorIcon::Help,
-        PointerShape::Move => CursorIcon::Move,
-        PointerShape::NResize => CursorIcon::NResize,
-        PointerShape::NeResize => CursorIcon::NeResize,
-        PointerShape::NeswResize => CursorIcon::NeswResize,
-        PointerShape::NoDrop => CursorIcon::NoDrop,
-        PointerShape::NotAllowed => CursorIcon::NotAllowed,
-        PointerShape::NsResize => CursorIcon::NsResize,
-        PointerShape::NwResize => CursorIcon::NwResize,
-        PointerShape::NwseResize => CursorIcon::NwseResize,
-        PointerShape::Pointer => CursorIcon::Pointer,
-        PointerShape::Progress => CursorIcon::Progress,
-        PointerShape::SResize => CursorIcon::SResize,
-        PointerShape::SeResize => CursorIcon::SeResize,
-        PointerShape::SwResize => CursorIcon::SwResize,
-        PointerShape::Text => CursorIcon::Text,
-        PointerShape::VerticalText => CursorIcon::VerticalText,
-        PointerShape::WResize => CursorIcon::WResize,
-        PointerShape::Wait => CursorIcon::Wait,
-        PointerShape::ZoomIn => CursorIcon::ZoomIn,
-        PointerShape::ZoomOut => CursorIcon::ZoomOut,
-    })
 }
 
 fn default_managed_root() -> Result<PathBuf> {
@@ -240,6 +233,10 @@ pub trait AttachWorker: 'static {
         false
     }
     fn start(&mut self, output: NativeOutput, viewport: PresentationViewport) -> Result<()>;
+    /// What the window waits for until its first frame, to show meanwhile. A change wakes it.
+    fn startup_phase(&self) -> Option<StartupPhase> {
+        None
+    }
     fn event(&mut self, event: PlatformEvent, viewport: PresentationViewport) -> Result<()>;
     fn retry_presentation(&mut self, viewport_generation: u64) -> Result<()>;
     fn detach(&mut self);
@@ -292,252 +289,14 @@ impl PresentationViewport {
     }
 }
 
-/// One display frame when the monitor does not report its refresh rate (60 Hz).
-const FALLBACK_FRAME_INTERVAL: std::time::Duration = std::time::Duration::from_nanos(16_666_667);
-/// Bounds on a reported frame interval: faster than 500 Hz or slower than 20 Hz is taken as
-/// a misreport (some drivers report 0 or 1 Hz for virtual outputs).
-const MIN_FRAME_INTERVAL: std::time::Duration = std::time::Duration::from_millis(2);
-const MAX_FRAME_INTERVAL: std::time::Duration = std::time::Duration::from_millis(50);
-/// How long a monitor's refresh rate is trusted before it is read again (the window may
-/// have moved to another monitor).
-const REFRESH_RECHECK: std::time::Duration = std::time::Duration::from_secs(1);
-
-/// One frame at `refresh_millihertz`, bounded; 60 Hz when unknown or implausible.
-fn frame_interval(refresh_millihertz: Option<u32>) -> std::time::Duration {
-    refresh_millihertz
-        .filter(|millihertz| *millihertz > 0)
-        .map(|millihertz| {
-            std::time::Duration::from_nanos(1_000_000_000_000 / u64::from(millihertz))
-        })
-        .filter(|interval| (MIN_FRAME_INTERVAL..=MAX_FRAME_INTERVAL).contains(interval))
-        .unwrap_or(FALLBACK_FRAME_INTERVAL)
-}
-
-/// The window's animation and polling cadence: one frame of the monitor it is on, read
-/// from the platform at most once per [`REFRESH_RECHECK`].
-#[derive(Debug, Default)]
-struct FrameCadence {
-    interval: Option<std::time::Duration>,
-    checked: Option<std::time::Instant>,
-}
-
-impl FrameCadence {
-    fn interval(
-        &mut self,
-        now: std::time::Instant,
-        refresh_millihertz: impl FnOnce() -> Option<u32>,
-    ) -> std::time::Duration {
-        if let (Some(interval), Some(checked)) = (self.interval, self.checked)
-            && now.saturating_duration_since(checked) < REFRESH_RECHECK
-        {
-            return interval;
-        }
-        let interval = frame_interval(refresh_millihertz());
-        self.interval = Some(interval);
-        self.checked = Some(now);
-        interval
-    }
-
-    /// Read the monitor again on next use (the window moved, resized or resumed).
-    fn invalidate(&mut self) {
-        self.checked = None;
-    }
-}
-
-/// How soon events held back for a full attachment queue are offered again.
-const INPUT_BACKLOG_RETRY: std::time::Duration = std::time::Duration::from_millis(2);
-
-/// Most events held back for a full attachment queue. Pointer motion and scrolling coalesce,
-/// so this fills only with keys and clicks typed faster than the attachment drains them.
-const MAX_INPUT_BACKLOG: usize = 1024;
-
-/// Events for the attachment held back while its bounded queue is full. A full queue is
-/// backpressure, never a reason to close the window: events wait here in order and are offered
-/// again on the next wake. Pointer motion coalesces (the latest position wins) and scrolling
-/// sums, so a stalled attachment does not grow the backlog with them. Only a closed queue (the
-/// attachment ended) is an error.
-#[derive(Default)]
-struct InputBacklog(std::collections::VecDeque<bmux_cli::attach::NativeAttachEvent>);
-
-impl InputBacklog {
-    fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-
-    /// Offer `event` after everything held back, holding it too if the queue is full.
-    fn deliver(
-        &mut self,
-        handle: &bmux_cli::attach::NativeAttachHandle,
-        event: bmux_cli::attach::NativeAttachEvent,
-    ) -> Result<()> {
-        self.deliver_traced(handle, event, None)
-    }
-
-    /// [`Self::deliver`] with a key's latency trace, which rides with the event when it is
-    /// offered at once (a held event's trace is dropped: its latency is the backlog's).
-    fn deliver_traced(
-        &mut self,
-        handle: &bmux_cli::attach::NativeAttachHandle,
-        event: bmux_cli::attach::NativeAttachEvent,
-        trace: Option<bmux_plugin_sdk::perf_telemetry::trace::KeyTrace>,
-    ) -> Result<()> {
-        self.flush(handle)?;
-        if !self.0.is_empty() {
-            self.hold(event);
-            return Ok(());
-        }
-        match handle.offer_traced(event, trace) {
-            Ok(()) => Ok(()),
-            Err(bmux_cli::attach::NativeOfferError::Full(event)) => {
-                self.hold(*event);
-                Ok(())
-            }
-            Err(bmux_cli::attach::NativeOfferError::Closed(_)) => {
-                bail!("BMUX attachment input queue closed")
-            }
-        }
-    }
-
-    /// Offer held events in order until the queue is full again.
-    fn flush(&mut self, handle: &bmux_cli::attach::NativeAttachHandle) -> Result<()> {
-        while let Some(event) = self.0.pop_front() {
-            match handle.offer(event) {
-                Ok(()) => {}
-                Err(bmux_cli::attach::NativeOfferError::Full(event)) => {
-                    self.0.push_front(*event);
-                    break;
-                }
-                Err(bmux_cli::attach::NativeOfferError::Closed(_)) => {
-                    bail!("BMUX attachment input queue closed")
-                }
-            }
-        }
-        Ok(())
-    }
-
-    fn hold(&mut self, event: bmux_cli::attach::NativeAttachEvent) {
-        if let Some(last) = self.0.back_mut()
-            && coalesce_pointer(last, &event)
-        {
-            return;
-        }
-        if self.0.len() >= MAX_INPUT_BACKLOG {
-            if let Some(motion) = self.0.iter().position(is_pointer_motion) {
-                self.0.remove(motion);
-            } else if is_pointer_motion(&event) {
-                return;
-            } else {
-                eprintln!("bterm: attachment input backlog full; dropping {event:?}");
-                return;
-            }
-        }
-        self.0.push_back(event);
-    }
-}
-
-fn is_pointer_motion(event: &bmux_cli::attach::NativeAttachEvent) -> bool {
-    matches!(
-        event,
-        bmux_cli::attach::NativeAttachEvent::PointerAt {
-            event: bmux_cli::attach::NativePanePointer::Motion { .. },
-            ..
-        }
-    )
-}
-
-/// Merge `next` into `last` when both are pointer motion (the latest wins) or scrolling with
-/// the same modifiers (the deltas add up) for the same presentation.
-fn coalesce_pointer(
-    last: &mut bmux_cli::attach::NativeAttachEvent,
-    next: &bmux_cli::attach::NativeAttachEvent,
-) -> bool {
-    use bmux_cli::attach::{NativeAttachEvent::PointerAt, NativePanePointer};
-    let (
-        PointerAt {
-            identity: last_identity,
-            point: last_point,
-            event: last_event,
-        },
-        PointerAt {
-            identity,
-            point,
-            event,
-        },
-    ) = (last, next)
-    else {
-        return false;
-    };
-    if *last_identity != *identity {
-        return false;
-    }
-    match (&mut *last_event, event) {
-        (NativePanePointer::Motion { .. }, NativePanePointer::Motion { .. }) => {}
-        (
-            NativePanePointer::Scroll {
-                delta_x: last_x,
-                delta_y: last_y,
-                modifiers: last_modifiers,
-            },
-            NativePanePointer::Scroll {
-                delta_x,
-                delta_y,
-                modifiers,
-            },
-        ) if *last_modifiers == *modifiers => {
-            *last_x = last_x.saturating_add(*delta_x);
-            *last_y = last_y.saturating_add(*delta_y);
-            *last_point = *point;
-            return true;
-        }
-        _ => return false,
-    }
-    // Motion: the latest wins.
-    *last_point = *point;
-    *last_event = *event;
-    true
-}
+/// How often a preference still being saved is looked at.
+const SAVE_POLL: std::time::Duration = std::time::Duration::from_millis(50);
 
 /// The visual bell: white laid over the window, faintly.
 const VISUAL_BELL_COLOR: [u8; 4] = [255, 255, 255, 48];
 
 /// The window title while presentation is failing and the renderer is being rebuilt.
 const RECOVERING_TITLE: &str = "Bterm (display error, recovering)";
-
-/// How long to wait before rebuilding the renderer again after `attempts` failed rebuilds:
-/// doubling from a quarter second, at most four seconds.
-fn recovery_delay(attempts: u32) -> std::time::Duration {
-    std::time::Duration::from_millis(250 << attempts.saturating_sub(1).min(4))
-}
-
-#[derive(Default)]
-struct RetryBudget {
-    attempts: u8,
-    due: Option<std::time::Instant>,
-}
-
-impl RetryBudget {
-    fn schedule(&mut self, now: std::time::Instant) -> Option<std::time::Duration> {
-        if self.due.is_some() {
-            return Some(std::time::Duration::ZERO);
-        }
-        if self.attempts >= 3 {
-            return None;
-        }
-        let delay = std::time::Duration::from_millis(50 * (1_u64 << self.attempts));
-        self.attempts += 1;
-        self.due = Some(now + delay);
-        Some(delay)
-    }
-
-    fn take_due(&mut self, now: std::time::Instant) -> bool {
-        if self.due.is_some_and(|due| now >= due) {
-            self.due = None;
-            true
-        } else {
-            false
-        }
-    }
-}
 
 /// Window lifecycle driver. The worker can publish only while a live surface is
 /// available; minimized and suspended windows reject output without a receipt.
@@ -566,10 +325,6 @@ pub struct Application<W: AttachWorker> {
     recovering_title: bool,
     /// Animation and polling cadence, from the monitor's refresh rate.
     cadence: FrameCadence,
-    clipboard: Result<
-        bterm_native_platform::clipboard::Clipboard,
-        bterm_native_platform::clipboard::ClipboardError,
-    >,
     idle: IdleWindow,
     /// How the bell and notifications show.
     alerts: crate::alerts::AlertConfiguration,
@@ -595,69 +350,8 @@ pub struct Application<W: AttachWorker> {
     presented_pointer: Option<bterm_native_platform::CursorIcon>,
     /// When a blinking cursor shows and hides.
     blink: crate::cursor_blink::CursorBlink,
-}
-
-/// Per-second activity of the window, for idle diagnostics: with `BTERM_RENDER_TELEMETRY=1`
-/// the first event after each second prints one `bterm_idle` line of rates over the time
-/// since the last (event-loop iterations, window events, wakes, redraws, dispatched
-/// events, new presentations and retained-frame replays). A window showing an idle terminal
-/// should report (close to) zero of each. Disabled, it costs one branch per event.
-struct IdleWindow {
-    enabled: bool,
-    started: std::time::Instant,
-    platform: bterm_native_platform::stats::LoopStats,
-    dispatches: u64,
-    presents: u64,
-    replays: u64,
-}
-
-impl IdleWindow {
-    fn new() -> Self {
-        Self {
-            enabled: std::env::var_os("BTERM_RENDER_TELEMETRY").is_some_and(|value| value == "1"),
-            started: std::time::Instant::now(),
-            platform: bterm_native_platform::stats::loop_stats(),
-            dispatches: 0,
-            presents: 0,
-            replays: 0,
-        }
-    }
-
-    /// Count one dispatched event, and report the window once a second has passed.
-    fn dispatched(&mut self) {
-        if !self.enabled {
-            return;
-        }
-        self.dispatches += 1;
-        let elapsed = self.started.elapsed();
-        if elapsed < std::time::Duration::from_secs(1) {
-            return;
-        }
-        let platform = bterm_native_platform::stats::loop_stats();
-        let delta = platform.since(self.platform);
-        let seconds = elapsed.as_secs_f64();
-        #[allow(clippy::cast_precision_loss)] // Rates for people to read.
-        let rate = |count: u64| count as f64 / seconds;
-        eprintln!(
-            "bterm_idle window_ms={} iterations_per_s={:.2} window_events_per_s={:.2} wakes_per_s={:.2} redraws_per_s={:.2} dispatches_per_s={:.2} presents_per_s={:.2} replays_per_s={:.2}",
-            elapsed.as_millis(),
-            rate(delta.iterations),
-            rate(delta.window_events),
-            rate(delta.wakes),
-            rate(delta.redraws),
-            rate(self.dispatches),
-            rate(self.presents),
-            rate(self.replays),
-        );
-        *self = Self {
-            enabled: true,
-            started: std::time::Instant::now(),
-            platform,
-            dispatches: 0,
-            presents: 0,
-            replays: 0,
-        };
-    }
+    /// Shown until the attachment's first frame, then gone.
+    startup_screen: Option<StartupScreen>,
 }
 
 impl<W: AttachWorker> Application<W> {
@@ -689,7 +383,6 @@ impl<W: AttachWorker> Application<W> {
             recovery_attempts: 0,
             recovering_title: false,
             cadence: FrameCadence::default(),
-            clipboard: bterm_native_platform::clipboard::Clipboard::new(),
             idle: IdleWindow::new(),
             alerts: crate::alerts::AlertConfiguration::default(),
             notifier: None,
@@ -703,6 +396,7 @@ impl<W: AttachWorker> Application<W> {
             link_hover: false,
             presented_pointer: Some(bterm_native_platform::CursorIcon::Default),
             blink: crate::cursor_blink::CursorBlink::default(),
+            startup_screen: Some(StartupScreen::new(std::time::Instant::now())),
         })
     }
 
@@ -862,9 +556,7 @@ impl<W: AttachWorker> Application<W> {
                 self.present_policy,
             ))
             .context("initialize native renderer")?;
-        renderer.set_telemetry_enabled(
-            std::env::var_os("BTERM_RENDER_TELEMETRY").is_some_and(|value| value == "1"),
-        );
+        renderer.set_telemetry_enabled(telemetry::enabled());
         renderer.set_palette(self.palette);
         renderer.set_cursor_options(self.cursor.options());
         renderer.set_focused(self.focused);
@@ -919,6 +611,36 @@ impl<W: AttachWorker> Application<W> {
         Ok(())
     }
 
+    /// Until the attachment's first frame, show what the window waits for. It is not a
+    /// presentation: nothing in it takes input or settles a receipt.
+    fn show_startup(&mut self, context: &WindowContext<'_>, event: &PlatformEvent) {
+        if self.last_output.is_some() {
+            self.startup_screen = None;
+        }
+        if !self.active || context.metrics().physical_size.is_empty() {
+            return;
+        }
+        let (Some(screen), Some(phase), Some(renderer)) = (
+            &mut self.startup_screen,
+            self.worker.startup_phase(),
+            &mut self.renderer,
+        ) else {
+            return;
+        };
+        let now = std::time::Instant::now();
+        let redraw = matches!(event, PlatformEvent::RedrawRequested);
+        if let Some(frame) = screen.next(phase, self.viewport, now, redraw) {
+            match renderer.present_shared(frame) {
+                Ok(_) => startup_timing::mark("startup_screen"),
+                // The attachment's frames meet the same failure and recover from it.
+                Err(error) => eprintln!("bterm: cannot show the startup screen: {error}"),
+            }
+        }
+        if let Some(at) = screen.changes_at(now) {
+            context.request_wake_at(at);
+        }
+    }
+
     fn suspend_projection(&mut self, context: &mut WindowContext<'_>) -> Result<()> {
         self.active = false;
         self.worker.invalidate_presentation();
@@ -941,20 +663,15 @@ impl<W: AttachWorker> Application<W> {
 
     fn dispatch(&mut self, context: &mut WindowContext<'_>, event: PlatformEvent) -> Result<()> {
         self.idle.dispatched();
-        if !matches!(event, PlatformEvent::CloseRequested)
-            && let Some(output) = &self.output
-        {
-            output.service_clipboard(&mut self.clipboard);
-        }
         let now = std::time::Instant::now();
         let physical_font = f64::from(
             self.typography
                 .resolved(now, context.metrics().scale_factor as f32)
                 .font_size,
         ) * context.metrics().scale_factor;
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        // Finite resolved font metrics and the explicit milli-scale bounds fit u16.
-        let pane_cap = (256_000.0 / physical_font).floor().clamp(125.0, 8000.0) as u16;
+        // A pane cannot grow past the largest glyphs the renderer rasterizes.
+        let largest = f64::from(bterm_native_renderer::text::MAX_RASTER_PIXEL_SIZE);
+        let pane_cap = crate::pane_zoom::scale_millis((largest * 1000.0 / physical_font).floor());
         self.worker.pane_zoom_raster_cap(pane_cap, now)?;
         // What the pointer is over changes as it moves, and as output replaces the frame.
         let pointer_target_changed = matches!(
@@ -1091,7 +808,7 @@ impl<W: AttachWorker> Application<W> {
             context.request_redraw_at(now + frame);
         }
         if self.typography.save_pending() {
-            context.request_redraw_at(now + std::time::Duration::from_millis(50));
+            context.request_redraw_at(now + SAVE_POLL);
         }
         if consumed {
             self.service_window(context);
@@ -1099,10 +816,12 @@ impl<W: AttachWorker> Application<W> {
         }
         match event {
             PlatformEvent::Resumed => {
+                startup_timing::mark("window_opened");
                 self.cadence.invalidate();
                 context.set_ime_enabled(true);
                 let metrics = context.metrics();
                 self.renderer = Some(self.create_renderer(context)?);
+                startup_timing::mark("renderer_ready");
                 self.resize(metrics)?;
                 self.active = true;
                 if self.output.is_none() {
@@ -1197,29 +916,15 @@ impl<W: AttachWorker> Application<W> {
                         let presented_pointer = &mut self.presented_pointer;
                         let link_hover = self.link_hover;
                         let accepted = pending.present_with_telemetry(|delivery, frame_telemetry| {
-                            if !active || metrics.physical_size.is_empty() {
-                                Err("native surface is not drawable".into())
-                            } else if delivery.identity.viewport_generation != viewport.generation {
-                                Err(format!(
-                                    "native presentation viewport is stale: received {}, current {}",
-                                    delivery.identity.viewport_generation, viewport.generation,
-                                ))
-                            } else if !allocation_matches_viewport(
-                                delivery.prepared.buffer().area().x,
-                                delivery.prepared.buffer().area().y,
-                                delivery.prepared.buffer().area().width,
-                                delivery.prepared.buffer().area().height,
+                            let admission = FrameAdmission {
+                                drawable: active && !metrics.physical_size.is_empty(),
                                 viewport,
-                            ) {
-                                Err("native presentation cell allocation does not match the viewport".into())
-                            } else if last_output.is_some_and(|last| {
-                                last.epoch != delivery.identity.epoch
-                                    || last.revision >= delivery.identity.revision
-                            }) {
-                                Err(format!(
-                                    "native presentation revision is stale: received {:?}, last displayed {:?}",
-                                    delivery.identity, last_output,
-                                ))
+                                displayed: *last_output,
+                            };
+                            if let Err(rejection) =
+                                admission.check(delivery.identity, delivery.prepared.buffer().area())
+                            {
+                                Err(rejection.to_string())
                             } else {
                                 let renderer = renderer
                                     .as_mut()
@@ -1232,6 +937,7 @@ impl<W: AttachWorker> Application<W> {
                                 bmux_plugin_sdk::perf_telemetry::trace::mark("bterm.presented", |fields| {
                                     fields.insert("revision".into(), delivery.identity.revision.into());
                                 });
+                                startup_timing::mark("first_frame");
                                 *last_output = Some(delivery.identity);
                                 *presents += 1;
                                 if let Some(pointer) = delivery.pointer_shape {
@@ -1288,66 +994,13 @@ impl<W: AttachWorker> Application<W> {
                                 Ok(())
                             }
                         });
-                        // Receipt has been delivered before optional diagnostic IO.
-                        // Numeric values only: UUIDs are exact decimal u128 identities.
-                        if let Some((attempts, sample)) = output.latest_telemetry()
-                            && attempts.is_multiple_of(120)
-                        {
-                            let frame = sample.renderer.unwrap_or_default();
-                            let (mode, latency) = self
-                                .renderer
-                                .as_ref()
-                                .map_or((0, 0), NativeRenderer::presentation_config);
-                            let refresh = context.nominal_refresh_millihertz();
-                            if let Some(queue) = self
-                                .worker
-                                .input_queue_metrics()
-                                .filter(|queue| queue.enabled)
-                            {
-                                eprintln!(
-                                    "bterm_input_queue admitted={} dequeued={} full={} closed={} cancelled={} discarded={} pending={} high_water={} payload_bytes={} payload_high_water={} admission_p99_ns={} residence_p50_ns={} residence_p95_ns={} residence_p99_ns={}",
-                                    queue.admitted,
-                                    queue.dequeued,
-                                    queue.rejected_full,
-                                    queue.rejected_closed,
-                                    queue.rejected_cancelled,
-                                    queue.discarded,
-                                    queue.pending,
-                                    queue.pending_high_water,
-                                    queue.payload_bytes,
-                                    queue.payload_bytes_high_water,
-                                    queue.admission_wait.p99_ns,
-                                    queue.queue_residence.p50_ns,
-                                    queue.queue_residence.p95_ns,
-                                    queue.queue_residence.p99_ns
-                                );
-                            }
-                            eprintln!(
-                                "bterm_presentation attempts={} epoch={} revision={} attached={} viewport={} success={} superseded={} queue_ns={} output_ns={} renderer_sample={} renderer_ns={} text_ns={} image_ns={} acquire_ns={} encode_submit_ns={} gpu_wait_ns={} validation_ns={} present_call_ns={} present_mode={} max_frame_latency={} refresh_known={} nominal_refresh_millihertz={}",
-                                attempts,
-                                sample.identity.epoch.as_u128(),
-                                sample.identity.revision,
-                                sample.identity.attached_id.as_u128(),
-                                sample.identity.viewport_generation,
-                                u8::from(sample.succeeded),
-                                output.superseded_count(),
-                                sample.queue_ns,
-                                sample.output_ns,
-                                u8::from(sample.renderer.is_some()),
-                                frame.total_ns,
-                                frame.text_cpu_ns,
-                                frame.image_cpu_ns,
-                                frame.surface_acquire_ns,
-                                frame.gpu_encode_submit_ns,
-                                frame.gpu_wait_ns,
-                                frame.gpu_validation_ns,
-                                frame.present_call_ns,
-                                mode,
-                                latency,
-                                u8::from(refresh.is_some()),
-                                refresh.unwrap_or(0),
-                            );
-                        }
+                        // The receipt was settled before this optional diagnostic output.
+                        telemetry::report_presentations(
+                            output,
+                            self.renderer.as_ref(),
+                            || self.worker.input_queue_metrics(),
+                            || context.nominal_refresh_millihertz(),
+                        );
                         if let Err(error) = accepted {
                             // A resize supersedes queued output without indicating a
                             // renderer failure. Reject its receipt, but let the queued
@@ -1359,7 +1012,7 @@ impl<W: AttachWorker> Application<W> {
                                 if let Some(delay) = self.retry.schedule(std::time::Instant::now())
                                 {
                                     eprintln!(
-                                        "bterm: {error}; retry {}/3 in {}ms (viewport={}, surface={:?})",
+                                        "bterm: {error}; retry {}/{PRESENT_RETRIES} in {}ms (viewport={}, surface={:?})",
                                         self.retry.attempts,
                                         delay.as_millis(),
                                         self.viewport.generation,
@@ -1412,6 +1065,7 @@ impl<W: AttachWorker> Application<W> {
                         }
                     }
                 }
+                self.show_startup(context, &event);
                 if let Some(reason) = recover {
                     self.recover_renderer(context, &reason)?;
                 }
@@ -1625,12 +1279,13 @@ impl<W: AttachWorker> Drop for Application<W> {
     }
 }
 
-/// Resolve intent, connect through the verified startup boundary, then run the
-/// real native host on this process's main thread.
+/// Resolve intent, then run the real native host on this process's main thread while
+/// another connects through the verified startup boundary.
 ///
 /// # Errors
 /// Selection, compatibility, attach, and graphics failures remain visible.
 pub fn run() -> Result<()> {
+    startup_timing::begin();
     let arguments = Arguments::parse();
     let (configuration, sandbox, slot) = arguments.capture_configuration()?;
     if arguments.command.is_none()
@@ -1660,16 +1315,17 @@ pub fn run() -> Result<()> {
     if arguments.command.is_none() {
         crate::desktop::prepare(arguments.desktop_session.as_deref(), sandbox.is_some())?;
     }
-    // Without an explicit root, `--runtime` (else `[bterm.attach].runtime`) names a standard
-    // runtime to attach to. Sandboxes and slots select their own.
-    let standard_runtime = if arguments.runtime_root.is_none() {
-        arguments
-            .runtime
-            .as_deref()
-            .or(configuration.native.attach.runtime.as_deref())
-    } else {
-        None
-    };
+    start(arguments, configuration, sandbox, slot)
+}
+
+/// Which runtime the arguments select. A managed one is only named here: verifying its bundle
+/// reads every file of it.
+fn request_runtime(
+    arguments: &Arguments,
+    configuration: &crate::configuration::ResolvedConfiguration,
+    sandbox: Option<&bmux_cli::application_execution::ValidatedExecutionContext>,
+    slot: Option<&bmux_cli::application_execution::ValidatedSlotContext>,
+) -> Result<RuntimeRequest> {
     let selection = if let Some(context) = &sandbox {
         RuntimeSelection::External {
             roots: sandbox_roots(context),
@@ -1687,23 +1343,33 @@ pub fn run() -> Result<()> {
         RuntimeSelection::External {
             roots: crate::runtime_paths::RuntimeRoots::from_root(root.clone())?,
         }
-    } else if let Some(name) = standard_runtime {
+    } else if let Some(name) = arguments.standard_runtime(configuration) {
         RuntimeSelection::External {
             roots: crate::runtime_paths::RuntimeRoots::standard(name)?,
         }
     } else {
-        RuntimeSelection::resolve_configured(
-            None,
-            arguments.companion_path()?,
-            configuration.inputs.paths.managed_roots()?,
-            &configuration,
-        )?
+        return Ok(RuntimeRequest::Managed {
+            companion: arguments.companion_path()?,
+            roots: configuration.inputs.paths.managed_roots()?,
+        });
     };
+    Ok(RuntimeRequest::Selected(selection))
+}
+
+/// Do what the arguments ask for: report the configuration, connect once, or open the window.
+fn start(
+    arguments: Arguments,
+    configuration: crate::configuration::ResolvedConfiguration,
+    sandbox: Option<bmux_cli::application_execution::ValidatedExecutionContext>,
+    slot: Option<bmux_cli::application_execution::ValidatedSlotContext>,
+) -> Result<()> {
+    let request = request_runtime(&arguments, &configuration, sandbox.as_ref(), slot.as_ref())?;
     if matches!(arguments.command, Some(ConfigurationCommand::Config { .. })) {
+        let selection = request.resolve(&configuration)?;
         let roots = selection.roots();
         let mut output = configuration.effective_json();
         output["execution"] = serde_json::json!({
-            "mode": if sandbox.is_some() { "sandbox-attach" } else if arguments.slot.is_some() { "slot-attach" } else if arguments.runtime_root.is_some() { "external" } else if standard_runtime.is_some() { "standard" } else { "managed" },
+            "mode": if sandbox.is_some() { "sandbox-attach" } else if arguments.slot.is_some() { "slot-attach" } else if arguments.runtime_root.is_some() { "external" } else if arguments.standard_runtime(&configuration).is_some() { "standard" } else { "managed" },
             "config_dir": roots.config_dir,
             "runtime_dir": roots.runtime_dir,
             "data_dir": roots.data_dir,
@@ -1725,6 +1391,7 @@ pub fn run() -> Result<()> {
         let runtime = switchy_async::runtime::Builder::new_multi_thread()
             .enable_all()
             .build()?;
+        let selection = request.resolve(&configuration)?;
         let report = runtime.block_on(crate::headless::run(&selection, &configuration))?;
         println!("{}", serde_json::to_string(&report)?);
         return Ok(());
@@ -1741,27 +1408,33 @@ pub fn run() -> Result<()> {
         size_file.as_deref().and_then(crate::window_size::load),
     );
     let palette = crate::configuration::terminal_palette(&configuration.bmux, &native.cursor);
-    let preference_target = match &selection {
-        RuntimeSelection::Managed { identity, .. } => format!(
-            "managed:{}:{}",
-            identity.durable_roots.state_dir.display(),
-            identity.scope_id,
-        ),
-        RuntimeSelection::External { roots } => format!("external:{}", roots.runtime_dir.display()),
-    };
+    let preference_target = request.preference_target(&configuration)?;
     let preferences = crate::zoom_preferences::PreferenceStore::for_configuration(
         &configuration,
         &preference_target,
     )?;
-    // Complete compatibility/readiness admission before creating even a hidden
-    // native surface. Keep the executor that owns the client's transport tasks.
-    let runtime = switchy_async::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-        .context("create companion connection executor")?;
-    let (client, preparation) = runtime.block_on(
-        crate::runtime_launch::prepare_native_configured(&selection, &configuration),
-    )?;
+    let managed = request.is_managed();
+    // The window opens while this goes on, and shows how far it is.
+    let captured = configuration.clone();
+    let connecting = AttachThread::start(move |status| {
+        let selection = request.resolve(&captured)?;
+        startup_timing::mark("companion_verified");
+        status.enter(StartupPhase::Connecting);
+        // Keep the executor that owns the client's transport tasks.
+        let runtime = switchy_async::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .context("create companion connection executor")?;
+        let (client, preparation) = runtime.block_on(
+            crate::runtime_launch::prepare_native_configured(&selection, &captured),
+        )?;
+        startup_timing::mark("companion_connected");
+        Ok(startup::Connected {
+            connection: startup::PreparedConnection { client, runtime },
+            preparation,
+            selection,
+        })
+    })?;
     run_window_prepared(
         event_loop,
         BmuxWorker {
@@ -1770,17 +1443,14 @@ pub fn run() -> Result<()> {
                 native.zoom.clone(),
                 Some(preferences.clone()),
             )?),
-            preparation,
-            prepared: Some(PreparedConnection { client, runtime }),
-            selection,
+            connecting: Some(connecting),
+            managed,
             config: Some(configuration.bmux.clone()),
             configuration: Some(configuration),
             native_reload: Default::default(),
             frozen_configuration: sandbox.is_some(),
             target: arguments.session.unwrap_or_default(),
             handle: None,
-            thread: None,
-            result: None,
             positioned_sizing: Default::default(),
             committed_geometry: None,
             pointer: None,
@@ -1964,56 +1634,12 @@ impl Arguments {
     }
 }
 
-/// The connection and its executor are one ownership unit. Dropping an
-/// intermediate executor and reconnecting would lose transport tasks and reopen
-/// admission against a potentially different runtime incarnation.
-struct PreparedConnection<C> {
-    client: C,
-    runtime: switchy_async::runtime::Runtime,
-}
-
-fn live_pane_binding(
-    event: &bmux_cli::attach::NativeAttachEvent,
-) -> Result<crate::pane_zoom::PaneViewBinding> {
-    let bmux_cli::attach::NativeAttachEvent::SetPaneZoom { target, .. } = event else {
-        bmux_error::bail!("not a pane zoom target");
-    };
-    crate::pane_zoom::PaneViewBinding::new(
-        &format!(
-            "{}/{}/{}",
-            target.identity.epoch, target.identity.attached_id, target.view_id
-        ),
-        &format!("{}/{}", target.pane_id, target.execution_id),
-    )
-}
-
-fn same_live_pane(
-    previous: &bmux_cli::attach::NativeAttachEvent,
-    current: &bmux_cli::attach::NativeAttachEvent,
-) -> bool {
-    let (
-        bmux_cli::attach::NativeAttachEvent::SetPaneZoom {
-            target: previous, ..
-        },
-        bmux_cli::attach::NativeAttachEvent::SetPaneZoom {
-            target: current, ..
-        },
-    ) = (previous, current)
-    else {
-        return false;
-    };
-    previous.identity.epoch == current.identity.epoch
-        && previous.identity.attached_id == current.identity.attached_id
-        && previous.pane_id == current.pane_id
-        && previous.view_id == current.view_id
-        && previous.execution_id == current.execution_id
-}
-
 struct BmuxWorker {
     view_binding: Option<String>,
-    preparation: Option<crate::runtime_launch::NativePreparation>,
-    prepared: Option<PreparedConnection<bmux_client::BmuxClient>>,
-    selection: RuntimeSelection,
+    /// Connects from before the window opens, then runs the attachment.
+    connecting: Option<AttachThread>,
+    /// Whether the companion is this bundle's own, which follows configuration changes.
+    managed: bool,
     configuration: Option<crate::configuration::ResolvedConfiguration>,
     native_reload:
         std::sync::Arc<std::sync::Mutex<Option<crate::configuration::NativeConfiguration>>>,
@@ -2021,8 +1647,6 @@ struct BmuxWorker {
     config: Option<bmux_config::BmuxConfig>,
     target: String,
     handle: Option<bmux_cli::attach::NativeAttachHandle>,
-    thread: Option<std::thread::JoinHandle<()>>,
-    result: Option<std::sync::mpsc::Receiver<Result<()>>>,
     pane_zoom:
         Option<crate::pane_zoom::session::PaneZoomSession<bmux_cli::attach::NativeAttachEvent>>,
     positioned_sizing: crate::positioned_zoom_sizing::PositionedZoomSizing,
@@ -2231,7 +1855,7 @@ impl AttachWorker for BmuxWorker {
                 let bmux_cli::attach::NativeAttachEvent::SetPaneZoom { target, .. } = event else {
                     bmux_error::bail!("not a pane zoom request");
                 };
-                let scale_millis = (scale * 1000.0).round().clamp(125.0, 8000.0) as u16;
+                let scale_millis = crate::pane_zoom::scale_millis((scale * 1000.0).round());
                 let receipt = handle.try_set_pane_zoom(*target, scale_millis)?;
                 let observe: crate::pane_zoom::session::RequestReceipt = Box::new(move || {
                     use crate::pane_zoom::session::RequestStatus;
@@ -2305,14 +1929,12 @@ impl AttachWorker for BmuxWorker {
         // The window's renderer draws projected pictures itself; the attachment prepares
         // its frames for that declaration.
         host.set_picture_capabilities(bterm_native_renderer::PICTURE_CAPABILITIES);
-        host.set_config_paths(self.selection.roots().config_paths());
         let configuration = self.configuration.clone();
         if let Some(configuration) = &configuration {
             let captured = configuration.clone();
             let native_reload = std::sync::Arc::clone(&self.native_reload);
             let last_native = std::sync::Mutex::new(captured.native.clone());
-            let frozen = self.frozen_configuration
-                || matches!(self.selection, RuntimeSelection::External { .. });
+            let frozen = self.frozen_configuration || !self.managed;
             host.set_config_loader(move || {
                 if frozen {
                     return Ok(captured.bmux.clone());
@@ -2350,94 +1972,24 @@ impl AttachWorker for BmuxWorker {
             .config
             .take()
             .context("BMUX frontend was already started")?;
-        let prepared = self
-            .prepared
-            .take()
-            .context("verified companion connection was already transferred")?;
-        let mut preparation = self.preparation.take();
-        if let Some(preparation) = &mut preparation {
-            host.set_attach_committed(preparation.commit_callback());
-        }
-        let paths = self.selection.roots().config_paths();
-        let target = self.target.clone();
-        let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel(1);
-        let (admit_tx, admit_rx) = std::sync::mpsc::sync_channel(1);
-        let (result_tx, result_rx) = std::sync::mpsc::sync_channel(1);
-        self.result = Some(result_rx);
-        self.thread = Some(
-            std::thread::Builder::new()
-                .name("bterm-attach".into())
-                .spawn(move || {
-                    let PreparedConnection { client, runtime } = prepared;
-                    // The plugin instances the attachment keeps (its
-                    // presentations among them) run on this runtime: own it
-                    // for them, so it outlives them.
-                    let driver = match bmux_cli::runtime_owner::RuntimeDriver::new(runtime) {
-                        Ok(driver) => driver,
-                        Err(error) => {
-                            drop(client);
-                            let _ =
-                                ready_tx.send(Err(format!("own the attachment runtime: {error}")));
-                            let _ = result_tx.send(Err(bmux_error::Error::from(error)));
-                            let _ = output.wake();
-                            return;
-                        }
-                    };
-                    let owner = driver.owner();
-                    let result = (|| -> Result<()> {
-                        // This state is thread-local: initialize it on the same
-                        // thread that polls attachment, and report failure while
-                        // the window is still hidden.
-                        if let Err(error) = bmux_cli::attach::initialize_native_runtime_state(
-                            &config, &paths, &owner,
-                        ) {
-                            let _ = ready_tx.send(Err(format!("{error:#}")));
-                            return Err(error);
-                        }
-                        ready_tx
-                            .send(Ok(()))
-                            .map_err(|_| bmux_error::err!("native startup was abandoned"))?;
-                        // A late initialization result cannot admit attachment
-                        // after the window thread's bounded wait has failed.
-                        admit_rx
-                            .recv_timeout(std::time::Duration::from_secs(10))
-                            .context("native attachment admission was abandoned")?;
-                        // Never retry this operation: default-target resolution
-                        // and attach may already have admitted execution effects.
-                        owner.handle().block_on(async {
-                            let attach = async {
-                                bmux_cli::attach::run_native_with_client(
-                                    client, &target, config, host,
-                                )
-                                .await?;
-                                Ok(())
-                            };
-                            if let Some(preparation) = preparation {
-                                preparation.run(attach).await
-                            } else {
-                                attach.await
-                            }
-                        })
-                    })();
-                    drop(owner);
-                    let result = result.and_then(|()| {
-                        driver.shutdown().map_err(|error| {
-                            bmux_error::err!("attachment runtime shutdown: {error}")
-                        })
-                    });
-                    let _ = result_tx.send(result);
-                    let _ = output.wake();
-                })
-                .context("start BMUX attachment worker")?,
-        );
-        ready_rx
-            .recv_timeout(std::time::Duration::from_secs(10))
-            .context("wait for native attachment initialization")?
-            .map_err(bmux_error::Error::msg)?;
-        admit_tx
-            .send(())
-            .context("admit initialized native attachment")?;
+        let window = output.clone();
+        self.connecting
+            .as_ref()
+            .context("BMUX frontend has no companion to attach to")?
+            .open(
+                startup::Attachment {
+                    host,
+                    output,
+                    config,
+                    target: self.target.clone(),
+                },
+                window,
+            );
         Ok(())
+    }
+
+    fn startup_phase(&self) -> Option<StartupPhase> {
+        self.connecting.as_ref().map(AttachThread::phase)
     }
 
     fn event(&mut self, event: PlatformEvent, viewport: PresentationViewport) -> Result<()> {
@@ -2518,12 +2070,10 @@ impl AttachWorker for BmuxWorker {
                         if committed.generation == viewport.generation =>
                     {
                         pointer_position(pointer, committed, cell).and_then(|point| {
-                            let (x, y) = match delta {
-                                bmux_frontend_runtime::input::ScrollDelta::Lines { x, y } => (x, y),
-                                bmux_frontend_runtime::input::ScrollDelta::Pixels { x, y } => {
-                                    (x / f64::from(cell[0]), y / f64::from(cell[1]))
-                                }
-                            };
+                            let [x, y] = bterm_native_platform::input::scroll_lines(
+                                delta,
+                                cell.map(f64::from),
+                            );
                             let (delta_x, delta_y) =
                                 accumulate_scroll(&mut self.scroll_remainder, x, y);
                             (delta_x != 0 || delta_y != 0).then_some(NativeAttachEvent::PointerAt {
@@ -2573,7 +2123,7 @@ impl AttachWorker for BmuxWorker {
             )
             .then(bterm_native_platform::stats::take_key_trace)
             .flatten();
-            self.backlog.deliver_traced(handle, event, trace)?;
+            self.backlog.deliver_traced(handle, event, trace);
         }
         Ok(())
     }
@@ -2598,7 +2148,7 @@ impl AttachWorker for BmuxWorker {
                     semantic_id: action.semantic_id,
                     action: action.action,
                 },
-            )?;
+            );
         }
         Ok(())
     }
@@ -2651,7 +2201,7 @@ impl AttachWorker for BmuxWorker {
                 bmux_cli::attach::NativeAttachEvent::RetryPresentation {
                     viewport_generation,
                 },
-            )?;
+            );
         }
         Ok(())
     }
@@ -2664,27 +2214,19 @@ impl AttachWorker for BmuxWorker {
         if let Some(handle) = self.handle.take() {
             let _ = handle.try_send(bmux_cli::attach::NativeAttachEvent::Close);
         }
-        // Dropping the join handle is deliberate: never block the native main
-        // thread on a provider or stop a persistent runtime as a window side effect.
-        self.thread.take();
+        self.connecting = None;
     }
 
     fn check(&mut self) -> Result<bool> {
         if let Some(handle) = &self.handle {
-            self.backlog.flush(handle)?;
+            self.backlog.flush(handle);
         }
-        if let Some(result) = &self.result {
-            match result.try_recv() {
-                Ok(result) => {
-                    self.result = None;
-                    result?;
-                    return Ok(true);
-                }
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                    bail!("BMUX attachment worker exited without a result")
-                }
-                Err(std::sync::mpsc::TryRecvError::Empty) => {}
-            }
+        if let Some(connecting) = &self.connecting
+            && let Some(result) = connecting.ended()?
+        {
+            self.connecting = None;
+            result?;
+            return Ok(true);
         }
         Ok(false)
     }
@@ -2737,22 +2279,6 @@ fn replay_retained(
         && active
         && drawable
         && retained_generation == Some(viewport_generation)
-}
-
-fn accumulate_scroll(remainder: &mut [f64; 2], x: f64, y: f64) -> (i16, i16) {
-    let mut steps = [0_i16; 2];
-    for (axis, delta) in [x, y].into_iter().enumerate() {
-        if !delta.is_finite() {
-            continue;
-        }
-        let total = remainder[axis] + delta;
-        let whole = total
-            .trunc()
-            .clamp(f64::from(i16::MIN), f64::from(i16::MAX));
-        steps[axis] = whole as i16;
-        remainder[axis] = (total - whole).clamp(-1.0, 1.0);
-    }
-    (steps[0], steps[1])
 }
 
 impl BmuxWorker {
@@ -2808,35 +2334,6 @@ impl BmuxWorker {
     }
 }
 
-/// Whether a click's modifiers ask to open the link under it: cmd on macOS, ctrl elsewhere.
-const fn link_modifier(modifiers: bmux_frontend_runtime::input::Modifiers) -> bool {
-    if cfg!(target_os = "macos") {
-        modifiers.super_key
-    } else {
-        modifiers.control
-    }
-}
-
-/// Convert framebuffer pixels to fractional presentation coordinates. Content
-/// cell mapping belongs to the committed CLI compositor, not this adapter.
-fn pointer_position(
-    point: bmux_frontend_runtime::input::PhysicalPoint,
-    viewport: PresentationViewport,
-    cell: [f32; 2],
-) -> Option<[f64; 2]> {
-    if !point.x.is_finite()
-        || !point.y.is_finite()
-        || point.x < 0.0
-        || point.y < 0.0
-        || !cell.iter().all(|value| value.is_finite() && *value > 0.0)
-    {
-        return None;
-    }
-    let position = [point.x / f64::from(cell[0]), point.y / f64::from(cell[1])];
-    (position[0] < f64::from(viewport.columns) && position[1] < f64::from(viewport.rows))
-        .then_some(position)
-}
-
 #[cfg(test)]
 fn pointer_cell(
     point: bmux_frontend_runtime::input::PhysicalPoint,
@@ -2882,8 +2379,10 @@ fn apply_window_typography(
     dpi: f32,
     size: bterm_native_platform::PhysicalSize,
 ) -> Result<()> {
-    // Reserve headroom beneath the renderer's cell/vertex budgets. Tiny valid
-    // user targets must not publish millions of cells and fail every retry.
+    use bterm_native_renderer::text::{MAX_LOGICAL_FONT_SIZE, MAX_RASTER_PIXEL_SIZE};
+    /// Headroom beneath the renderer's cell and vertex budgets: tiny valid user targets
+    /// must not publish millions of cells and fail every retry.
+    const MAX_CELLS: u64 = 100_000;
     let previous = renderer.typography().clone();
     let result = (|| -> Result<()> {
         for _ in 0..8 {
@@ -2892,11 +2391,12 @@ fn apply_window_typography(
             let columns = projection_cells(size.width, cell[0])?;
             let rows = projection_cells(size.height, cell[1])?;
             let count = u64::from(columns) * u64::from(rows);
-            if count <= 100_000 {
+            if count <= MAX_CELLS {
                 return Ok(());
             }
-            let factor = ((count as f64 / 100_000.0).sqrt() * 1.01) as f32;
-            let next = (typography.font_size * factor).min(256.0_f32.min(256.0 / dpi));
+            let factor = ((count as f64 / MAX_CELLS as f64).sqrt() * 1.01) as f32;
+            let next = (typography.font_size * factor)
+                .min(MAX_LOGICAL_FONT_SIZE.min(MAX_RASTER_PIXEL_SIZE / dpi));
             bmux_error::ensure!(
                 next > typography.font_size,
                 "native surface exceeds bounded typography capacity"
@@ -2915,16 +2415,6 @@ fn apply_window_typography(
     result
 }
 
-fn allocation_matches_viewport(
-    x: u16,
-    y: u16,
-    width: u16,
-    height: u16,
-    viewport: PresentationViewport,
-) -> bool {
-    x == 0 && y == 0 && width == viewport.columns && height == viewport.rows
-}
-
 fn projection_cells(pixels: u32, cell: f32) -> Result<u16> {
     if !cell.is_finite() || cell <= 0.0 {
         bail!("invalid native font cell metrics");
@@ -2938,18 +2428,6 @@ fn projection_cells(pixels: u32, cell: f32) -> Result<u16> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn pointer(
-        identity: PresentationIdentity,
-        x: f64,
-        event: bmux_cli::attach::NativePanePointer,
-    ) -> bmux_cli::attach::NativeAttachEvent {
-        bmux_cli::attach::NativeAttachEvent::PointerAt {
-            identity,
-            point: [x, 1.0],
-            event,
-        }
-    }
 
     /// A zoom scales the output shown while it moves, and lays out once, when it settles; one
     /// that ends where it began only stops scaling.
@@ -2982,164 +2460,6 @@ mod tests {
     }
 
     #[test]
-    fn frame_interval_follows_the_monitor_refresh_rate() {
-        use std::time::Duration;
-        assert_eq!(
-            frame_interval(Some(60_000)),
-            Duration::from_nanos(16_666_666)
-        );
-        assert_eq!(
-            frame_interval(Some(144_000)),
-            Duration::from_nanos(6_944_444)
-        );
-        assert_eq!(
-            frame_interval(Some(240_000)),
-            Duration::from_nanos(4_166_666)
-        );
-        assert_eq!(
-            frame_interval(Some(30_000)),
-            Duration::from_nanos(33_333_333)
-        );
-        // Unknown or implausible rates fall back to 60 Hz.
-        for misreport in [None, Some(0), Some(1_000), Some(10_000_000)] {
-            assert_eq!(frame_interval(misreport), FALLBACK_FRAME_INTERVAL);
-        }
-    }
-
-    #[test]
-    fn frame_cadence_reads_the_monitor_at_most_once_per_recheck() {
-        let start = std::time::Instant::now();
-        let mut cadence = FrameCadence::default();
-        let reads = std::cell::Cell::new(0);
-        let read = |rate| {
-            reads.set(reads.get() + 1);
-            Some(rate)
-        };
-        assert_eq!(
-            cadence.interval(start, || read(120_000)),
-            frame_interval(Some(120_000))
-        );
-        // Within the recheck window the cached interval is used.
-        assert_eq!(
-            cadence.interval(start + REFRESH_RECHECK / 2, || read(60_000)),
-            frame_interval(Some(120_000))
-        );
-        assert_eq!(reads.get(), 1);
-        // After it, or once invalidated, the monitor is read again.
-        assert_eq!(
-            cadence.interval(start + REFRESH_RECHECK, || read(60_000)),
-            frame_interval(Some(60_000))
-        );
-        cadence.invalidate();
-        assert_eq!(
-            cadence.interval(start + REFRESH_RECHECK, || read(144_000)),
-            frame_interval(Some(144_000))
-        );
-        assert_eq!(reads.get(), 3);
-    }
-
-    /// A full attachment queue holds events back in order instead of failing; motion
-    /// coalesces to the latest and scrolling sums; only a closed queue is an error.
-    #[test]
-    fn full_attach_queue_holds_input_back_and_coalesces_pointer_motion() {
-        use bmux_cli::attach::{NativeAttachEvent, NativePanePointer};
-        let (handle, host) =
-            bmux_cli::attach::NativeAttachHost::channel(80, 24, 1, |_| Ok(())).unwrap();
-        let mut filled = 0;
-        while handle.offer(NativeAttachEvent::PasteFromClipboard).is_ok() {
-            filled += 1;
-        }
-        assert!(filled > 0);
-        let identity = PresentationIdentity {
-            epoch: switchy_uuid::Uuid::nil(),
-            revision: 1,
-            attached_id: switchy_uuid::Uuid::nil(),
-            viewport_generation: 1,
-        };
-        let motion = NativePanePointer::Motion {
-            drag: None,
-            modifiers: bmux_frontend_runtime::input::Modifiers::default(),
-        };
-        let scroll = |delta_y| NativePanePointer::Scroll {
-            delta_x: 0,
-            delta_y,
-            modifiers: bmux_frontend_runtime::input::Modifiers::default(),
-        };
-        let mut backlog = InputBacklog::default();
-        for x in 0..50 {
-            backlog
-                .deliver(&handle, pointer(identity, f64::from(x), motion))
-                .unwrap();
-        }
-        assert_eq!(backlog.0.len(), 1, "motion coalesces");
-        assert!(matches!(
-            backlog.0.back(),
-            Some(NativeAttachEvent::PointerAt { point, .. }) if point[0] == 49.0
-        ));
-        backlog.deliver(&handle, NativeAttachEvent::Close).unwrap();
-        backlog
-            .deliver(&handle, pointer(identity, 3.0, scroll(2)))
-            .unwrap();
-        backlog
-            .deliver(&handle, pointer(identity, 4.0, scroll(-5)))
-            .unwrap();
-        assert_eq!(backlog.0.len(), 3, "a key between motions keeps its order");
-        assert!(matches!(
-            backlog.0.back(),
-            Some(NativeAttachEvent::PointerAt {
-                event: NativePanePointer::Scroll { delta_y: -3, .. },
-                ..
-            })
-        ));
-        // Still full: flushing keeps everything, in order.
-        backlog.flush(&handle).unwrap();
-        assert_eq!(backlog.0.len(), 3);
-        drop(host);
-        assert!(
-            backlog.flush(&handle).is_err(),
-            "a closed queue is an error"
-        );
-    }
-
-    #[test]
-    fn input_backlog_is_bounded_dropping_motion_first() {
-        use bmux_cli::attach::{NativeAttachEvent, NativePanePointer};
-        let identity = PresentationIdentity {
-            epoch: switchy_uuid::Uuid::nil(),
-            revision: 1,
-            attached_id: switchy_uuid::Uuid::nil(),
-            viewport_generation: 1,
-        };
-        let motion = NativePanePointer::Motion {
-            drag: None,
-            modifiers: bmux_frontend_runtime::input::Modifiers::default(),
-        };
-        let mut backlog = InputBacklog::default();
-        backlog.hold(pointer(identity, 0.0, motion));
-        for _ in 1..MAX_INPUT_BACKLOG {
-            backlog.hold(NativeAttachEvent::PasteFromClipboard);
-        }
-        assert_eq!(backlog.0.len(), MAX_INPUT_BACKLOG);
-        backlog.hold(NativeAttachEvent::Close);
-        assert_eq!(backlog.0.len(), MAX_INPUT_BACKLOG);
-        assert!(!backlog.0.iter().any(is_pointer_motion), "motion made room");
-        assert!(matches!(backlog.0.back(), Some(NativeAttachEvent::Close)));
-        backlog.hold(pointer(identity, 1.0, motion));
-        assert!(
-            !backlog.0.iter().any(is_pointer_motion),
-            "new motion is dropped when full"
-        );
-    }
-
-    #[test]
-    fn renderer_rebuilds_back_off_to_a_few_seconds() {
-        assert_eq!(recovery_delay(1), std::time::Duration::from_millis(250));
-        assert_eq!(recovery_delay(2), std::time::Duration::from_millis(500));
-        assert_eq!(recovery_delay(5), std::time::Duration::from_secs(4));
-        assert_eq!(recovery_delay(50), std::time::Duration::from_secs(4));
-    }
-
-    #[test]
     fn wake_never_replays_but_exposure_requires_current_drawable_output() {
         let redraw = &PlatformEvent::RedrawRequested;
         let wake = &PlatformEvent::Wake;
@@ -3152,20 +2472,6 @@ mod tests {
         // queued new-viewport delivery rather than replay stale retained pixels.
         assert!(!replay_retained(redraw, true, true, Some(4), 5));
         assert!(replay_retained(redraw, true, true, Some(5), 5));
-    }
-
-    #[test]
-    fn displayed_allocation_must_match_complete_native_grid() {
-        let viewport = PresentationViewport {
-            columns: 80,
-            rows: 24,
-            generation: 1,
-        };
-        assert!(allocation_matches_viewport(0, 0, 80, 24, viewport));
-        assert!(!allocation_matches_viewport(0, 0, 1, 1, viewport));
-        assert!(!allocation_matches_viewport(1, 0, 80, 24, viewport));
-        assert!(!allocation_matches_viewport(0, 1, 80, 24, viewport));
-        assert!(!allocation_matches_viewport(0, 0, 80, 25, viewport));
     }
 
     #[test]
@@ -3194,25 +2500,6 @@ mod tests {
     }
 
     #[test]
-    fn native_pointer_mapping_covers_css_and_keeps_hidden_distinct() {
-        use bmux_attach_pipeline::pointer_shape::ResolvedPointerShape;
-        use bmux_terminal_protocol::pointer_shape::PointerShape;
-        use bterm_native_platform::CursorIcon;
-        for shape in PointerShape::ALL {
-            assert!(native_pointer_icon(ResolvedPointerShape::Shape(shape)).is_some());
-        }
-        assert_eq!(native_pointer_icon(ResolvedPointerShape::Hidden), None);
-        assert_eq!(
-            native_pointer_icon(ResolvedPointerShape::Shape(PointerShape::Grabbing)),
-            Some(CursorIcon::Grabbing)
-        );
-        assert_eq!(
-            native_pointer_icon(ResolvedPointerShape::Shape(PointerShape::Default)),
-            Some(CursorIcon::Default)
-        );
-    }
-
-    #[test]
     fn external_selection_conflicts_with_launch_authority() {
         assert!(
             Arguments::try_parse_from(["bterm", "--runtime-root", "/a", "--companion", "/bmux"])
@@ -3229,19 +2516,14 @@ mod tests {
         BmuxWorker {
             view_binding: None,
             pane_zoom: None,
-            preparation: None,
-            prepared: None,
-            selection: RuntimeSelection::External {
-                roots: crate::runtime_paths::RuntimeRoots::from_root(std::env::temp_dir()).unwrap(),
-            },
+            connecting: None,
+            managed: false,
             config: None,
             configuration: None,
             native_reload: Default::default(),
             frozen_configuration: false,
             target: String::new(),
             handle: None,
-            thread: None,
-            result: None,
             positioned_sizing: Default::default(),
             committed_geometry: None,
             pointer: None,
@@ -3305,6 +2587,34 @@ mod tests {
         assert!(roots.runtime_dir.ends_with("runtimes/work"));
     }
 
+    /// Whatever the window sends an attachment that already failed, the failure is what ends it.
+    #[test]
+    fn a_failed_connection_is_reported_and_not_its_closed_queue() {
+        let mut worker = worker_without_runtime();
+        worker.config = Some(bmux_config::BmuxConfig::default());
+        worker.connecting =
+            Some(AttachThread::start(|_| bail!("the companion does not answer")).unwrap());
+        let (output, _receiver) =
+            crate::window::output_channel_with_wake(std::sync::Arc::new(|| Ok(())));
+        let viewport = PresentationViewport {
+            columns: 80,
+            rows: 24,
+            generation: 1,
+        };
+        worker.start(output, viewport).unwrap();
+        let mut error = None;
+        bmux_test_support::wait::until("the connection to fail", || {
+            worker
+                .event(PlatformEvent::Focused(true), viewport)
+                .unwrap();
+            error = worker.check().err();
+            error.is_some()
+        });
+        assert_eq!(error.unwrap().to_string(), "the companion does not answer");
+        // The window may still send something before it closes.
+        worker.event(PlatformEvent::Resumed, viewport).unwrap();
+    }
+
     #[test]
     fn initialized_window_can_show_before_first_displayed_frame() {
         let mut application = Application::new(worker_without_runtime()).unwrap();
@@ -3316,65 +2626,6 @@ mod tests {
         assert_eq!(application.semantic_generation, 0);
         application.active = false;
         assert!(!application.ready_to_show());
-    }
-
-    #[test]
-    fn prepared_connection_transfers_its_original_executor_and_client() {
-        let runtime = switchy_async::runtime::Builder::new_multi_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        let client = std::sync::Arc::new(());
-        let expected = client.clone();
-        let (release, released) = switchy_async::sync::oneshot::channel();
-        // Model a transport task created during connection preparation. It must
-        // still be driven after the client moves to the attachment thread.
-        let transport = runtime.spawn(async move {
-            released.await.unwrap();
-            switchy_async::time::sleep(std::time::Duration::from_millis(1)).await;
-            42
-        });
-        let prepared = PreparedConnection { client, runtime };
-        std::thread::spawn(move || {
-            let PreparedConnection { client, runtime } = prepared;
-            assert!(std::sync::Arc::ptr_eq(&client, &expected));
-            release.send(()).unwrap();
-            assert_eq!(
-                runtime.block_on(async {
-                    switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, transport)
-                        .await
-                        .unwrap()
-                        .unwrap()
-                }),
-                42
-            );
-        })
-        .join()
-        .unwrap();
-    }
-
-    #[test]
-    fn abandoned_prepared_connection_drops_client_before_executor() {
-        struct ClientDropProbe {
-            runtime: switchy_async::runtime::Handle,
-        }
-        impl Drop for ClientDropProbe {
-            fn drop(&mut self) {
-                // The connection may release runtime-owned transport resources
-                // during drop; its executor must still be available then.
-                self.runtime.block_on(async {
-                    switchy_async::time::sleep(std::time::Duration::from_millis(1)).await;
-                });
-            }
-        }
-        let runtime = switchy_async::runtime::Builder::new_multi_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        let client = ClientDropProbe {
-            runtime: runtime.handle().clone(),
-        };
-        drop(PreparedConnection { client, runtime });
     }
 
     #[test]
@@ -3433,31 +2684,6 @@ mod tests {
             [10.0, 20.0],
         );
         assert!(worker.committed_geometry.is_none());
-    }
-
-    #[test]
-    fn retry_budget_is_backed_off_bounded_and_never_due_early() {
-        let now = std::time::Instant::now();
-        let mut budget = RetryBudget::default();
-        for millis in [50, 100, 200] {
-            let delay = std::time::Duration::from_millis(millis);
-            assert_eq!(budget.schedule(now), Some(delay));
-            assert!(!budget.take_due(now));
-            assert!(budget.take_due(now + delay));
-            assert!(!budget.take_due(now + delay));
-        }
-        assert_eq!(budget.schedule(now), None);
-    }
-
-    #[test]
-    fn fractional_scroll_accumulates_and_rejects_nonfinite_input() {
-        let mut remainder = [0.0; 2];
-        assert_eq!(accumulate_scroll(&mut remainder, 0.4, -0.4), (0, 0));
-        assert_eq!(accumulate_scroll(&mut remainder, 0.8, -0.8), (1, -1));
-        assert_eq!(
-            accumulate_scroll(&mut remainder, f64::NAN, f64::INFINITY),
-            (0, 0)
-        );
     }
 
     #[test]

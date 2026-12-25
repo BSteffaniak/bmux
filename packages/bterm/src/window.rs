@@ -10,6 +10,8 @@ use bmux_frontend_runtime::presentation::{
     PreparedDelivery, PresentationIdentity, PresentationReceipt,
 };
 use bterm_native_platform::PlatformProxy;
+
+use crate::clipboard_worker::ClipboardWorker;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
@@ -56,43 +58,6 @@ fn elapsed_ns(start: Option<Instant>) -> u64 {
 #[derive(Default)]
 struct Lifecycle {
     closed: bool,
-}
-
-/// A clipboard request's completion gate: a request its waiter gave up on (or a closed
-/// window's) never reaches OS IO.
-#[derive(Default)]
-struct Transaction {
-    cancelled: bool,
-    completed: bool,
-}
-
-impl Transaction {
-    /// Run `output` unless the window closed, the waiter cancelled, or `deadline` passed.
-    #[cfg(test)]
-    fn output(
-        &mut self,
-        closed: bool,
-        deadline: Instant,
-        output: impl FnOnce() -> Result<(), String>,
-    ) -> Result<(), String> {
-        let blocker = if closed {
-            Some("native output receiver is closed")
-        } else if self.cancelled {
-            Some("native presentation transaction was cancelled")
-        } else if Instant::now() >= deadline {
-            Some("native presentation deadline expired before output")
-        } else {
-            None
-        };
-        if let Some(blocker) = blocker {
-            self.cancelled = true;
-            Err(blocker.into())
-        } else {
-            let result = output();
-            self.completed = true;
-            result
-        }
-    }
 }
 
 /// The frame waiting for the main thread, at most one.
@@ -180,19 +145,12 @@ impl PendingOutput {
     }
 }
 
-struct PendingClipboard {
-    request: bmux_cli::attach::NativeClipboardRequest,
-    receipt: mpsc::SyncSender<Result<Option<String>, String>>,
-    transaction: Arc<Mutex<Transaction>>,
-    deadline: Instant,
-}
-
 /// Cloneable attachment-side half: admits frames into the single-slot mailbox (latest
 /// wins) and never waits for their output.
 #[derive(Clone)]
 pub struct NativeOutput {
     mailbox: Mailbox,
-    clipboard: mpsc::SyncSender<PendingClipboard>,
+    clipboard: ClipboardWorker,
     lifecycle: Arc<Mutex<Lifecycle>>,
     telemetry: SharedTelemetry,
     wake: Arc<dyn Fn() -> Result<()> + Send + Sync>,
@@ -202,7 +160,6 @@ pub struct NativeOutput {
 /// execution. No caller can turn its queue admission into output success.
 pub struct NativeOutputReceiver {
     mailbox: Mailbox,
-    clipboard: mpsc::Receiver<PendingClipboard>,
     lifecycle: Arc<Mutex<Lifecycle>>,
     telemetry: SharedTelemetry,
 }
@@ -214,11 +171,10 @@ pub fn output_channel(wake: PlatformProxy) -> (NativeOutput, NativeOutputReceive
     }))
 }
 
-fn output_channel_with_wake(
+pub(crate) fn output_channel_with_wake(
     wake: Arc<dyn Fn() -> Result<()> + Send + Sync>,
 ) -> (NativeOutput, NativeOutputReceiver) {
     let mailbox = Arc::new(Mutex::new(None));
-    let (clipboard_tx, clipboard_rx) = mpsc::sync_channel(1);
     let lifecycle = Arc::new(Mutex::new(Lifecycle::default()));
     let telemetry = std::env::var_os("BTERM_RENDER_TELEMETRY")
         .is_some_and(|value| value == "1")
@@ -226,14 +182,13 @@ fn output_channel_with_wake(
     (
         NativeOutput {
             mailbox: Arc::clone(&mailbox),
-            clipboard: clipboard_tx,
+            clipboard: ClipboardWorker::start(),
             lifecycle: Arc::clone(&lifecycle),
             telemetry: telemetry.clone(),
             wake,
         },
         NativeOutputReceiver {
             mailbox,
-            clipboard: clipboard_rx,
             lifecycle,
             telemetry,
         },
@@ -322,93 +277,29 @@ impl NativeOutput {
         }
     }
 
-    fn clipboard(
-        &self,
-        request: bmux_cli::attach::NativeClipboardRequest,
-    ) -> Result<Option<String>> {
-        let deadline = Instant::now() + OUTPUT_TIMEOUT;
-        self.check(deadline)?;
-        if let bmux_cli::attach::NativeClipboardRequest::WriteText(text)
-        | bmux_cli::attach::NativeClipboardRequest::WritePrimary(text) = &request
-            && text.len() > bterm_native_platform::clipboard::MAX_CLIPBOARD_BYTES
-        {
-            bail!("native clipboard payload exceeds transfer budget");
-        }
-        let (receipt, response) = mpsc::sync_channel(1);
-        let transaction = Arc::new(Mutex::new(Transaction::default()));
-        self.clipboard
-            .try_send(PendingClipboard {
-                request,
-                receipt,
-                transaction: Arc::clone(&transaction),
-                deadline,
-            })
-            .map_err(|_| err!("native clipboard request queue is unavailable"))?;
-        if let Err(error) = self.wake() {
-            if cancel(&transaction) {
-                return Err(error);
-            }
-            // Clipboard service may complete through an already-dispatched UI
-            // event; a subsequent wake failure cannot replace its actual result.
-            return response
-                .recv()
-                .map_err(|_| err!("native clipboard receipt lost"))?
-                .map_err(bmux_error::Error::msg);
-        }
-        loop {
-            if let Err(error) = self.check(deadline) {
-                if cancel(&transaction) {
-                    return Err(error);
-                }
-                return response
-                    .recv()
-                    .map_err(|_| err!("native clipboard receipt lost"))?
-                    .map_err(bmux_error::Error::msg);
-            }
-            match response.recv_timeout(Duration::from_millis(10)) {
-                Ok(result) => return result.map_err(bmux_error::Error::msg),
-                Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    bail!("native clipboard request rejected")
-                }
-                Err(mpsc::RecvTimeoutError::Timeout) => {}
-            }
-        }
-    }
-
+    /// Ask the operating system's clipboard and wait (bounded) for its answer. The window's
+    /// thread takes no part, so it keeps drawing meanwhile.
     pub(crate) fn clipboard_request(
         &self,
         request: bmux_cli::attach::NativeClipboardRequest,
     ) -> Result<Option<String>> {
-        self.clipboard(request)
+        if self.closed()? {
+            bail!("native window detached");
+        }
+        self.clipboard
+            .request(request, Instant::now() + OUTPUT_TIMEOUT, || {
+                self.closed().unwrap_or(true)
+            })
     }
 
-    fn closed(&self) -> Result<bool> {
+    /// Whether the window has gone: nothing sent to it will be shown.
+    pub(crate) fn closed(&self) -> Result<bool> {
         Ok(self
             .lifecycle
             .lock()
             .map_err(|_| err!("native output lifecycle failed"))?
             .closed)
     }
-
-    fn check(&self, deadline: Instant) -> Result<()> {
-        if self.closed()? {
-            bail!("native window detached");
-        }
-        if Instant::now() >= deadline {
-            bail!("native presentation timed out");
-        }
-        Ok(())
-    }
-}
-
-fn cancel(transaction: &Mutex<Transaction>) -> bool {
-    if let Ok(mut transaction) = transaction.lock() {
-        if transaction.completed {
-            return false;
-        }
-        transaction.cancelled = true;
-    }
-    true
 }
 
 impl NativeOutputReceiver {
@@ -438,52 +329,6 @@ impl NativeOutputReceiver {
             .as_ref()
             .and_then(|telemetry| telemetry.lock().ok().map(|telemetry| telemetry.superseded))
             .unwrap_or(0)
-    }
-    /// Service explicit reducer clipboard requests on the event-loop thread.
-    /// Cancellation is checked before OS IO; clipboard text is never logged.
-    pub(crate) fn service_clipboard(
-        &self,
-        clipboard: &mut Result<
-            bterm_native_platform::clipboard::Clipboard,
-            bterm_native_platform::clipboard::ClipboardError,
-        >,
-    ) {
-        if let Ok(pending) = self.clipboard.try_recv() {
-            let result = match (self.lifecycle.lock(), pending.transaction.lock()) {
-                (Ok(lifecycle), Ok(mut transaction)) => {
-                    if lifecycle.closed
-                        || transaction.cancelled
-                        || Instant::now() >= pending.deadline
-                    {
-                        transaction.cancelled = true;
-                        Err("native clipboard request expired or detached".into())
-                    } else {
-                        let result = match clipboard {
-                            Ok(clipboard) => match pending.request {
-                                bmux_cli::attach::NativeClipboardRequest::ReadText => {
-                                    clipboard.read_text().map(Some)
-                                }
-                                bmux_cli::attach::NativeClipboardRequest::WriteText(text) => {
-                                    clipboard.write_text(text).map(|()| None)
-                                }
-                                bmux_cli::attach::NativeClipboardRequest::ReadPrimary => {
-                                    clipboard.read_primary()
-                                }
-                                bmux_cli::attach::NativeClipboardRequest::WritePrimary(text) => {
-                                    clipboard.write_primary(&text).map(|()| None)
-                                }
-                            }
-                            .map_err(|error| format!("native clipboard: {error:?}")),
-                            Err(error) => Err(format!("native clipboard: {error:?}")),
-                        };
-                        transaction.completed = true;
-                        result
-                    }
-                }
-                _ => Err("native clipboard synchronization failed".into()),
-            };
-            let _ = pending.receipt.send(result);
-        }
     }
     /// Take the newest admitted frame, if one is waiting.
     pub fn try_recv(&self) -> Option<PendingOutput> {
@@ -851,199 +696,13 @@ mod tests {
     }
 
     #[test]
-    fn wake_failure_before_service_cancels_clipboard() {
-        let (output, receiver) = output_channel_with_wake(Arc::new(|| bail!("wake failed")));
-        assert_eq!(
-            output
-                .clipboard_request(bmux_cli::attach::NativeClipboardRequest::ReadText)
-                .unwrap_err()
-                .to_string(),
-            "wake failed",
-        );
-        let pending = receiver.clipboard.try_recv().unwrap();
-        assert!(pending.transaction.lock().unwrap().cancelled);
-        assert!(!pending.transaction.lock().unwrap().completed);
-    }
-
-    #[test]
-    fn transaction_blockers_are_distinct_and_never_reach_backend() {
-        let future = Instant::now() + bmux_test_support::wait::HANG_GUARD;
-        let mut closed = Transaction::default();
-        assert_eq!(
-            closed.output(true, future, || panic!("closed output")),
-            Err("native output receiver is closed".into())
-        );
-        let mut cancelled = Transaction {
-            cancelled: true,
-            completed: false,
-        };
-        assert_eq!(
-            cancelled.output(false, future, || panic!("cancelled output")),
-            Err("native presentation transaction was cancelled".into())
-        );
-        let mut expired = Transaction::default();
-        assert_eq!(
-            expired.output(false, Instant::now(), || panic!("expired output")),
-            Err("native presentation deadline expired before output".into())
-        );
-    }
-
-    #[test]
-    fn completed_output_cannot_be_reclassified_as_timeout() {
-        let transaction = Mutex::new(Transaction::default());
-        transaction
-            .lock()
-            .unwrap()
-            .output(
-                false,
-                Instant::now() + bmux_test_support::wait::HANG_GUARD,
-                || Ok(()),
-            )
-            .unwrap();
-        assert!(!cancel(&transaction));
-        assert!(!transaction.lock().unwrap().cancelled);
-    }
-
-    #[test]
-    fn wake_failure_after_clipboard_completion_preserves_actual_receipt() {
-        for backend in [
-            Ok(Some("read result".to_string())),
-            Err("clipboard failure".to_string()),
-        ] {
-            let receiver_slot = Arc::new(Mutex::new(None::<NativeOutputReceiver>));
-            let wake_receiver = Arc::clone(&receiver_slot);
-            let expected = backend.clone();
-            let (output, receiver) = output_channel_with_wake(Arc::new(move || {
-                let guard = wake_receiver.lock().unwrap();
-                let receiver = guard.as_ref().unwrap();
-                let pending = receiver.clipboard.try_recv().unwrap();
-                // Mock only OS clipboard IO, not queueing or the completion gate.
-                // Service and send the actual result before wake reports failure.
-                let result = {
-                    let lifecycle = receiver.lifecycle.lock().unwrap();
-                    let mut transaction = pending.transaction.lock().unwrap();
-                    transaction
-                        .output(lifecycle.closed, pending.deadline, || {
-                            backend.clone().map(|_| ())
-                        })
-                        .map(|()| backend.clone().unwrap())
-                };
-                pending.receipt.send(result).unwrap();
-                bail!("wake failed after clipboard service");
-            }));
-            *receiver_slot.lock().unwrap() = Some(receiver);
-            let actual = output
-                .clipboard_request(bmux_cli::attach::NativeClipboardRequest::ReadText)
-                .map_err(|error| error.to_string());
-            assert_eq!(actual, expected);
-        }
-    }
-
-    #[test]
-    fn clipboard_queue_admission_is_not_service_success() {
-        let (output, receiver, notification) = queued();
-        let worker = std::thread::spawn(move || {
-            output.clipboard_request(bmux_cli::attach::NativeClipboardRequest::ReadText)
-        });
-        notification
-            .recv_timeout(bmux_test_support::wait::HANG_GUARD)
-            .unwrap();
-        assert!(!worker.is_finished());
-        receiver.service_clipboard(&mut Err(
-            bterm_native_platform::clipboard::ClipboardError::Unavailable,
-        ));
-        assert!(worker.join().unwrap().is_err());
-    }
-
-    #[test]
-    fn close_releases_queued_clipboard_request_without_os_io() {
-        let (output, receiver, notification) = queued();
-        let worker = std::thread::spawn(move || {
-            output.clipboard_request(bmux_cli::attach::NativeClipboardRequest::WriteText(
-                "private".into(),
-            ))
-        });
-        notification
-            .recv_timeout(bmux_test_support::wait::HANG_GUARD)
-            .unwrap();
+    fn a_closed_window_refuses_clipboard_requests() {
+        let (output, receiver, _notification) = queued();
         receiver.close();
-        assert!(worker.join().unwrap().is_err());
-        receiver.service_clipboard(&mut Err(
-            bterm_native_platform::clipboard::ClipboardError::Unavailable,
-        ));
-    }
-
-    #[test]
-    fn cancellation_is_sticky() {
-        let transaction = Mutex::new(Transaction::default());
-        cancel(&transaction);
-        assert!(transaction.lock().unwrap().cancelled);
-        cancel(&transaction);
-        assert!(transaction.lock().unwrap().cancelled);
-    }
-
-    #[test]
-    fn closed_or_expired_output_never_invokes_backend() {
-        let mut transaction = Transaction::default();
-        let mut called = false;
-        assert!(
-            transaction
-                .output(
-                    true,
-                    Instant::now() + bmux_test_support::wait::HANG_GUARD,
-                    || {
-                        called = true;
-                        Ok(())
-                    }
-                )
-                .is_err()
-        );
-        assert!(!called);
-        let mut transaction = Transaction::default();
-        assert!(
-            transaction
-                .output(false, Instant::now(), || {
-                    called = true;
-                    Ok(())
-                })
-                .is_err()
-        );
-        assert!(!called);
-        assert!(
-            transaction
-                .output(
-                    false,
-                    Instant::now() + bmux_test_support::wait::HANG_GUARD,
-                    || {
-                        called = true;
-                        Ok(())
-                    }
-                )
-                .is_err()
-        );
-        assert!(!called);
-    }
-
-    #[test]
-    fn successful_and_failed_backend_results_are_not_conflated() {
-        let mut transaction = Transaction::default();
-        assert!(
-            transaction
-                .output(
-                    false,
-                    Instant::now() + bmux_test_support::wait::HANG_GUARD,
-                    || Err("GPU lost".into())
-                )
-                .is_err()
-        );
-        assert!(
-            transaction
-                .output(
-                    false,
-                    Instant::now() + bmux_test_support::wait::HANG_GUARD,
-                    || Ok(())
-                )
-                .is_ok()
+        let request = bmux_cli::attach::NativeClipboardRequest::WriteText("private".into());
+        assert_eq!(
+            output.clipboard_request(request).unwrap_err().to_string(),
+            "native window detached"
         );
     }
 }

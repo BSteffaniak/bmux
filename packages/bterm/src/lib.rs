@@ -5,6 +5,7 @@
 
 pub mod alerts;
 pub mod app;
+mod clipboard_worker;
 pub mod compatibility;
 pub mod configuration;
 mod cursor_blink;
@@ -20,6 +21,7 @@ mod reconciliation;
 pub mod runtime_launch;
 pub mod runtime_paths;
 pub mod runtime_selection;
+mod startup_timing;
 pub mod typography;
 pub mod window;
 mod window_shortcuts;

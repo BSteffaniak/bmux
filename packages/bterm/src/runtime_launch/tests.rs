@@ -12,6 +12,7 @@ mod identity;
 mod image;
 #[cfg(unix)]
 mod inherited;
+mod startup_budget;
 
 #[cfg(unix)]
 #[switchy_async::test]
@@ -139,6 +140,7 @@ impl Root {
             // Launches here are expected to succeed; tests of the deadline set
             // their own short one.
             timeout: HANG_GUARD,
+            limit: HANG_GUARD,
             poll_interval: Duration::from_millis(5),
         }
     }
@@ -332,18 +334,18 @@ async fn reconciliation_contention_uses_startup_budget_not_rpc_budget() {
         .write(true)
         .open(&path)
         .unwrap();
-    let startup_deadline = Instant::now() + HANG_GUARD;
+    let mut budget = StartupBudget::new(&root.spec());
     let release = async move {
         // Model cold startup exceeding an individual probe's short budget.
         switchy_async::time::sleep(Duration::from_millis(40)).await;
         drop(owner);
     };
     let (result, ()) = switchy_async::join!(
-        wait_for_reconciliation_claim(&waiter, startup_deadline, Duration::from_millis(2)),
+        wait_for_reconciliation_claim(&waiter, &mut budget, Duration::from_millis(2)),
         release,
     );
     result.unwrap();
-    assert!(Instant::now() < startup_deadline);
+    budget.check().unwrap();
     assert!(MANAGED_STARTUP_TIMEOUT > MANAGED_RPC_TIMEOUT);
     assert!(path.exists());
 }
@@ -364,10 +366,13 @@ async fn reconciliation_expiry_preserves_the_live_owner_claim() {
         .write(true)
         .open(&path)
         .unwrap();
-    let error = wait_for_reconciliation_claim(&waiter, Instant::now(), Duration::from_millis(1))
+    let mut spec = root.spec();
+    spec.timeout = Duration::from_millis(1);
+    let mut budget = StartupBudget::new(&spec);
+    let error = wait_for_reconciliation_claim(&waiter, &mut budget, Duration::from_millis(1))
         .await
         .unwrap_err();
-    assert!(error.to_string().contains("startup timed out"));
+    assert!(format!("{error:#}").contains("startup timed out"));
     assert!(matches!(
         waiter.try_lock(),
         Err(std::fs::TryLockError::WouldBlock)

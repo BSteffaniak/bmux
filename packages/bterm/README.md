@@ -45,6 +45,25 @@ success. The observer receives success only after actual renderer presentation.
 Closing/dropping the receiver rejects blocked publication. Pixel metrics project
 presentation cells independently of execution geometry.
 
+## Startup
+
+The window opens first. Verifying the bundle, starting the companion and
+connecting to it happen on the attachment's thread, begun before the window
+opens; until the session's first frame the window says what it waits for, if
+that takes longer than a moment. What is typed meanwhile reaches the session. A
+failure closes the window and is printed as described above.
+
+A companion that is starting is given up after 30 seconds in which it did
+nothing: neither started, answered, nor used the processor. While it works, as
+the first start of a new executable does when it is verified and copied, it has
+five minutes in all.
+
+`BTERM_STARTUP_TIMING=1` prints one line per step to stderr, in milliseconds
+since the program began: `bterm_startup window_opened ms=...`, then
+`renderer_ready`, `startup_screen`, `companion_verified`,
+`companion_connected`, `attachment_initialized` and `first_frame`. The
+companion's steps run beside the window's, so their order varies.
+
 ## Clipboard paste
 
 Bterm owns native clipboard IO. Cmd+V on macOS and Ctrl+Shift+V on Linux
@@ -102,7 +121,8 @@ prepares its frames for that declaration. Remote viewers of the same attachment
 stay cells only (no wire format carries native draws). See
 `packages/bterm-native-renderer/README.md`.
 
-Linux and macOS use the native platform backend. Unsupported backend and GPU
+Linux and macOS use the native platform backend. Windows is not supported yet:
+bterm builds there, and says so instead of opening a window. Backend and GPU
 initialization failures are errors, not successful empty windows. Runtime
 selection/compatibility and startup are separate modules so that window lifetime
 cannot accidentally acquire runtime termination authority.

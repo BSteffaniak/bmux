@@ -59,6 +59,7 @@ impl Fixture {
             // Launches here are expected to succeed; tests of the deadline set
             // their own short one.
             timeout: HANG_GUARD,
+            limit: HANG_GUARD,
             poll_interval: Duration::from_millis(10),
         }
     }

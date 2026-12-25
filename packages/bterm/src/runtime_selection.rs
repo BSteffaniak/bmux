@@ -55,6 +55,85 @@ pub enum RuntimeSelection {
     External { roots: RuntimeRoots },
 }
 
+/// The runtime a window was asked for, before a managed one's bundle is read.
+#[derive(Debug, Clone)]
+pub enum RuntimeRequest {
+    /// This bundle's own companion.
+    Managed {
+        companion: PathBuf,
+        roots: RuntimeRoots,
+    },
+    Selected(RuntimeSelection),
+}
+
+impl RuntimeRequest {
+    #[must_use]
+    pub const fn is_managed(&self) -> bool {
+        matches!(
+            self,
+            Self::Managed { .. } | Self::Selected(RuntimeSelection::Managed { .. })
+        )
+    }
+
+    /// The selection, verifying a managed companion's whole bundle.
+    ///
+    /// # Errors
+    /// The bundle is incomplete, changed or not this frontend's.
+    pub fn resolve(self, configuration: &ResolvedConfiguration) -> Result<RuntimeSelection> {
+        match self {
+            Self::Managed { companion, roots } => {
+                RuntimeSelection::resolve_configured(None, companion, roots, configuration)
+            }
+            Self::Selected(selection) => Ok(selection),
+        }
+    }
+
+    /// Whose preferences this runtime's windows share: known without reading the bundle, and
+    /// the same for every build of it.
+    ///
+    /// # Errors
+    /// The managed roots are not usable paths.
+    pub fn preference_target(&self, configuration: &ResolvedConfiguration) -> Result<String> {
+        let managed = |state_dir: &std::path::Path, scope_id: &str| {
+            format!("managed:{}:{scope_id}", state_dir.display())
+        };
+        Ok(match self {
+            Self::Managed { roots, .. } => {
+                let durable = roots.normalized()?;
+                let scope = scope_id(&durable, &configured_scope(configuration)?)?;
+                managed(&durable.state_dir, &scope)
+            }
+            Self::Selected(RuntimeSelection::Managed { identity, .. }) => {
+                managed(&identity.durable_roots.state_dir, &identity.scope_id)
+            }
+            Self::Selected(RuntimeSelection::External { roots }) => {
+                format!("external:{}", roots.runtime_dir.display())
+            }
+        })
+    }
+}
+
+/// What tells apart the runtimes of differently selected configurations.
+fn configured_scope(configuration: &ResolvedConfiguration) -> Result<Vec<u8>> {
+    let scope = configuration.inputs.options.scope.as_ref();
+    Ok(serde_json::to_vec(&(
+        configuration.inputs.options.forced_profile.as_ref(),
+        scope.map(|scope| (&scope.name, &scope.attributes)),
+        configuration
+            .sources
+            .iter()
+            .map(|source| (&source.family, &source.path))
+            .collect::<Vec<_>>(),
+    ))?)
+}
+
+fn scope_id(durable_roots: &RuntimeRoots, scope: &[u8]) -> Result<String> {
+    digest(
+        b"bterm-runtime-scope-v1",
+        &serde_json::to_vec(&(durable_roots, scope))?,
+    )
+}
+
 impl RuntimeSelection {
     /// Legacy caller with no captured configuration. Uses the same deterministic
     /// target machinery with a distinct unconfigured identity; never claims it
@@ -104,21 +183,12 @@ impl RuntimeSelection {
                 roots: RuntimeRoots::from_root(root)?,
             });
         }
-        let scope = configuration.inputs.options.scope.as_ref();
-        let scope_bytes = serde_json::to_vec(&(
-            configuration.inputs.options.forced_profile.as_ref(),
-            scope.map(|scope| (&scope.name, &scope.attributes)),
-            configuration
-                .sources
-                .iter()
-                .map(|source| (&source.family, &source.path))
-                .collect::<Vec<_>>(),
-        ))?;
+        let scope = configured_scope(configuration)?;
         Self::managed(
             companion,
             managed_roots,
             configuration.runtime_configuration_id.clone(),
-            &scope_bytes,
+            &scope,
         )
     }
 
@@ -130,10 +200,7 @@ impl RuntimeSelection {
     ) -> Result<Self> {
         let companion = VerifiedCompanion::load(executable)?;
         let durable_roots = roots.normalized()?;
-        let scope_id = digest(
-            b"bterm-runtime-scope-v1",
-            &serde_json::to_vec(&(&durable_roots, scope))?,
-        )?;
+        let scope_id = scope_id(&durable_roots, scope)?;
         let identity = ManagedTargetIdentity {
             schema_version: 1,
             compatibility_id: companion.bundle_id.clone(),
