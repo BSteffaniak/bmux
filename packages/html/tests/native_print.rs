@@ -280,3 +280,18 @@ fn text_of(page: &bmux_html::PrintedPage) -> Vec<String> {
         .map(|run| run.text.clone())
         .collect()
 }
+
+/// All the content of this page is in a float with a named page of its own width: printing
+/// went back to its start at every page of another width, and never ended.
+#[test]
+fn a_float_on_a_page_of_another_width_prints_to_its_end() {
+    let html = r#"<style>@page x{margin:2cm}span:not(.a .b) table.c div:nth-child(2n of .a *){opacity:.5} * + div p.b{fill:blue} div p.a > table.d{padding:2px} .a p > table.a:not(.a .b){padding:2px} table.d{color:red}</style><div class="a" style="float:left;position:relative;display:grid"><div><b style="columns:2;columns:2;orphans:3"><table><td style="padding:3px;border:1px solid;break-after:page"><table><tr style="break-before:page;page:x;break-after:avoid">"#;
+    let document = HtmlEngine::native()
+        .load(html, None, PagePolicy::default())
+        .unwrap();
+    let pages = document
+        .paginate(PrintSetup::a4(CellPixels::DEFAULT))
+        .unwrap()
+        .expect("the native engine prints");
+    assert_eq!(pages.len(), 3);
+}

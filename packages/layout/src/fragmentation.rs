@@ -2217,7 +2217,12 @@ pub fn plan_from(
 /// multi-column container's columns going on past their end can), so it takes its whole
 /// `height` instead. The first fragmentainer may stay empty (a forced break at the very
 /// start of the content, §4.1): the next one is planned as a later one, and moves on.
-fn move_on(at: &Resume, next: BreakPoint, slice: Slice, height: f32) -> (BreakPoint, Slice) {
+pub(crate) fn move_on(
+    at: &Resume,
+    next: BreakPoint,
+    slice: Slice,
+    height: f32,
+) -> (BreakPoint, Slice) {
     if !at.started || slice.end > at.start + EPSILON || next.y > at.origin + EPSILON {
         return (next, slice);
     }
@@ -2924,12 +2929,52 @@ pub fn anchor_at(items: &[(Point, Arc<Fragment>)], y: f32) -> Option<Anchor> {
                 return Some(found);
             }
         }
+        // Where only floats are, the place in them.
+        let floats = children(f).filter(|(_, child)| child.flags.float && !child.flags.out_of_flow);
+        for (offset, child) in floats {
+            if let Some(found) = visit(child, top + offset.y, y) {
+                return Some(found);
+            }
+        }
         f.node.map(|node| Anchor::Box {
             node,
             offset_bits: (y - top).max(0.0).to_bits(),
         })
     }
     items.iter().find_map(|(origin, f)| visit(f, origin.y, y))
+}
+
+/// How much of `items` is still to come from block offset `y`: the box edges and the
+/// characters (without white space) at or below it.
+///
+/// Unlike offsets, it can be compared between layouts of the same content at different
+/// inline sizes.
+#[must_use]
+pub fn remaining(items: &[(Point, Arc<Fragment>)], y: f32) -> usize {
+    fn characters(f: &Fragment) -> usize {
+        let own = match &f.kind {
+            FragmentKind::Text(text) => {
+                let text = text.as_str().chars();
+                text.filter(|c| !c.is_whitespace()).count()
+            }
+            _ => 0,
+        };
+        let inside = f.children.iter().map(|c| characters(&c.fragment));
+        own + inside.sum::<usize>()
+    }
+    fn visit(f: &Fragment, top: f32, y: f32) -> usize {
+        if f.flags.out_of_flow || top + f.size.height.max(f.overflow.bottom()) < y - EPSILON {
+            return 0;
+        }
+        let starts = top >= y - EPSILON;
+        if matches!(f.kind, FragmentKind::Line { .. }) {
+            return if starts { characters(f) } else { 0 };
+        }
+        let edges = usize::from(starts) + usize::from(top + f.size.height > y + EPSILON);
+        let inside = children(f).map(|(offset, child)| visit(child, top + offset.y, y));
+        edges + inside.sum::<usize>()
+    }
+    items.iter().map(|(origin, f)| visit(f, origin.y, y)).sum()
 }
 
 /// Where `anchor` is in `items` (the same content laid out again), if it is there: the top
@@ -2954,7 +2999,9 @@ pub fn locate(items: &[(Point, Arc<Fragment>)], anchor: &Anchor) -> Option<f32> 
             Anchor::Box { node, offset_bits }
                 if f.node == Some(*node) && matches!(f.kind, FragmentKind::Box) =>
             {
-                return Some(top + f32::from_bits(*offset_bits).min(f.size.height));
+                // (Into what overflows it too, as `anchor_at` counts.)
+                let reach = f.size.height.max(f.overflow.bottom());
+                return Some(top + f32::from_bits(*offset_bits).min(reach));
             }
             _ => {}
         }

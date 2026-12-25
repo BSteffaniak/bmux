@@ -702,6 +702,8 @@ impl LayoutTree {
         // Content lagging behind the previous page's break (parallel flows).
         let mut carry = fragmentation::Carry::NONE;
         let mut forced = None;
+        // Where the content was last laid out again for a page of another inline size.
+        let mut relaid = None;
         loop {
             let name = flow.name_at(from);
             let index = pages.len();
@@ -729,12 +731,17 @@ impl LayoutTree {
             let page_area = logical(spec.area());
             // A page of another inline size lays the content out again at it, and goes on
             // from the same content (the box or line the previous page ended before).
-            if (page_area.width - flow.inline).abs() > 0.5 {
-                // From the earliest content still to come (a lagging flow's, if any).
-                let anchor = fragmentation::anchor_at(
-                    &flow.items,
-                    carry.earliest().map_or(from, |earliest| earliest.min(from)),
-                );
+            //
+            // Only when content was shown since the last time: a place found again in the new
+            // layout may be before the place it was in the old one, so pages of alternating
+            // sizes could otherwise go back over the same content forever. Without a new
+            // layout every page ends further down than it starts.
+            let place = ((page_area.width - flow.inline).abs() > 0.5)
+                .then(|| Place::of(&flow, &carry, from))
+                .filter(|place| relaid.as_ref().is_none_or(|last| place.is_past(last)));
+            if let Some(place) = place {
+                let anchor = place.anchor.clone();
+                relaid = Some(place);
                 // A paragraph broken mid-way goes on from the exact text: its content is laid
                 // out again from there, so nothing before the break repeats.
                 let resume = match &anchor {
@@ -773,13 +780,39 @@ impl LayoutTree {
                 spans: true,
             };
             let (next, slice) = fragmentation::fit(&content, window, start, &carry);
+            let at = fragmentation::Resume {
+                start,
+                origin: from,
+                carry,
+                started: index > 0,
+            };
+            let mut going_on = fragmentation::Carry::NONE;
+            let (next, slice) = match next {
+                Some(next) => {
+                    going_on = fragmentation::Carry::next(&content, &slice);
+                    // Every page but the first moves on: down the content, or in what lags
+                    // behind (which may take a page alone).
+                    if going_on == at.carry {
+                        let end = slice.end;
+                        let (next, slice) =
+                            fragmentation::move_on(&at, next, slice, page_area.height);
+                        if slice.end > end {
+                            going_on = fragmentation::Carry::next(&content, &slice);
+                        }
+                        (Some(next), slice)
+                    } else {
+                        (Some(next), slice)
+                    }
+                }
+                None => (None, slice),
+            };
             let sheet = sheet_of(&flow, &info, &slice, page_area);
             pages.push(page_of(&request, spec, &sheet, mode));
             let Some(next) = next else {
                 return pages;
             };
             forced = next.forced;
-            carry = fragmentation::Carry::next(&content, &slice);
+            carry = going_on;
             start = slice.end;
             from = next.y.max(start);
         }
@@ -953,6 +986,43 @@ impl PagedFlow {
             .iter()
             .find(|p| (p.y - y).abs() < 0.01)
             .and_then(|p| p.page.clone())
+    }
+}
+
+/// Where a page starts, comparable between layouts at different inline sizes.
+struct Place {
+    /// The earliest content still to come.
+    anchor: Option<fragmentation::Anchor>,
+    /// How much content is ([`fragmentation::remaining`]).
+    remaining: usize,
+}
+
+impl Place {
+    /// The place of a page starting at `from` in `flow`, with `carry` lagging into it.
+    fn of(flow: &PagedFlow, carry: &fragmentation::Carry, from: f32) -> Self {
+        // From the earliest content still to come (a lagging flow's, if any).
+        let y = carry.earliest().map_or(from, |earliest| earliest.min(from));
+        Self {
+            anchor: fragmentation::anchor_at(&flow.items, y),
+            remaining: fragmentation::remaining(&flow.items, y),
+        }
+    }
+
+    /// Whether content comes between `last` and this place: less of it is still to come, or
+    /// it is further into the same box.
+    fn is_past(&self, last: &Self) -> bool {
+        use fragmentation::Anchor;
+        match (&self.anchor, &last.anchor) {
+            _ if self.remaining != last.remaining => self.remaining < last.remaining,
+            (
+                Some(Anchor::Box { node, offset_bits }),
+                Some(Anchor::Box {
+                    node: last,
+                    offset_bits: last_offset,
+                }),
+            ) => node == last && f32::from_bits(*offset_bits) > f32::from_bits(*last_offset) + 0.01,
+            _ => false,
+        }
     }
 }
 

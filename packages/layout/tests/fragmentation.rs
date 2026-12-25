@@ -693,6 +693,94 @@ fn parallel_flow_regressions_stay_inside_their_pages() {
     }
 }
 
+/// Pages with named pages `x` and `y` of other widths, and left pages of a third; no more
+/// than `most` of them.
+fn pages_of_three_widths(markup: &str, most: usize) -> Vec<Page> {
+    pages_with(markup, &mut |request| {
+        assert!(request.index < most, "no end to the pages of {markup}");
+        let width = match request.name {
+            Some("x") => 60.0,
+            Some("y") => 140.0,
+            _ if request.left => 90.0,
+            _ => PAGE.width,
+        };
+        PageSpec {
+            size: Size::new(width, PAGE.height),
+            margins: Sides::ZERO,
+        }
+    })
+    .0
+}
+
+/// A float is all the content of its page, so its container is empty: laying it out again
+/// for a page of another width went back to the container's start, and the same two
+/// pages came again and again.
+#[test]
+fn a_float_on_named_pages_is_not_gone_back_over() {
+    let pages = pages_of_three_widths(
+        r#"<div><div style="float:left"><div><table><tr><td style="padding:3px;break-after:page"><table><tr style="break-before:page;page:x"></tr></table></td></tr></table></div></div></div>"#,
+        20,
+    );
+    assert!(pages.len() < 5, "{} pages", pages.len());
+}
+
+/// The text of a float goes on where it was at every width.
+#[test]
+fn width_changes_neither_repeat_nor_lose_a_floats_text() {
+    let expected: Vec<String> = (1..=60).map(|w| format!("w{w}")).collect();
+    let pages = pages_of_three_widths(
+        &format!(
+            r#"<div style="font-size:10px;line-height:10px;orphans:1;widows:1"><div style="float:left">{}</div></div>"#,
+            expected.join(" ")
+        ),
+        20,
+    );
+    assert!(pages.len() > 1);
+    assert_eq!(words(&pages), expected);
+}
+
+/// Random content on pages of several widths always comes to its end.
+#[test]
+fn random_content_on_pages_of_many_widths_ends() {
+    let mut rng = Rng(0x0009_a6e5);
+    for _ in 0..documents(300) {
+        let mut word = 0;
+        let mut markup = String::from(r#"<div style="font-size:10px;line-height:10px">"#);
+        for _ in 0..=rng.below(5) {
+            let page = ["page:x;", "page:y;", "", "break-before:page;"];
+            let flow = [
+                "float:left;",
+                "display:grid;",
+                "height:0;",
+                "",
+                "columns:2;",
+            ];
+            push(
+                &mut markup,
+                format_args!(
+                    r#"<div style="{}{}">"#,
+                    flow[usize::try_from(rng.below(5)).unwrap_or(0)],
+                    page[usize::try_from(rng.below(4)).unwrap_or(0)]
+                ),
+            );
+            if rng.below(4) > 0 {
+                push(
+                    &mut markup,
+                    format_args!(
+                        r#"<div style="{}">"#,
+                        page[usize::try_from(rng.below(4)).unwrap_or(0)]
+                    ),
+                );
+                random_flow(&mut rng, 1, true, &mut word, &mut markup);
+                markup.push_str("</div>");
+            }
+            markup.push_str("</div>");
+        }
+        markup.push_str("</div>");
+        pages_of_three_widths(&markup, 60 + word as usize);
+    }
+}
+
 /// A fixed box placed against the viewport's bottom sits at every page's bottom.
 #[test]
 fn fixed_boxes_sit_against_each_page() {
