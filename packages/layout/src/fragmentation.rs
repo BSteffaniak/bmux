@@ -195,7 +195,7 @@ impl PlanBudget {
 
     /// The budget ran out: raises it to `most` when that is more, and leaves less for nested
     /// containers otherwise. Whether they lose something.
-    pub fn ran_out(&mut self, most: usize) -> bool {
+    pub const fn ran_out(&mut self, most: usize) -> bool {
         if self.most < most {
             self.most = most;
             return false;
@@ -2770,6 +2770,7 @@ fn shifts(pieces: &[(Point, Arc<Fragment>, f32)]) -> (Vec<f32>, f32) {
 /// decorations, repeated table parts, content lagging behind the break: [`Carry`]).
 /// `nested`: it is in a parent's flow, so monolithic content may go on to the next
 /// fragmentainer ([`pushed`]).
+#[allow(clippy::too_many_lines)]
 fn piece(
     fragment: &Arc<Fragment>,
     origin: Point,
@@ -3465,9 +3466,10 @@ pub fn anchor_at(items: &[(Point, Arc<Fragment>)], y: f32) -> Option<Anchor> {
     items.iter().find_map(|(origin, f)| visit(f, origin.y, y))
 }
 
-/// How much of `items` is still to come from block offset `y`, with `carry` going on there:
-/// the box edges and the characters (without white space) at or below it. In multi-column
-/// containers, what their columns still hold.
+/// How much of `items` is still to come from block offset `y`, with `carry` going on there.
+///
+/// That is the box edges and the characters (without white space) at or below it; in
+/// multi-column containers, what their columns still hold.
 ///
 /// Unlike offsets, it can be compared between layouts of the same content at different
 /// inline sizes.
@@ -3697,8 +3699,8 @@ impl ColumnsPlace {
                 .insert(Carry::key(f), ColumnsResume { part, at });
             // (Past the container's top, so that it goes on rather than starts.)
             let y = (top + content_offset(f) + y)
-                .min(top + f.size.height - 2.0 * EPSILON)
-                .max(top + 2.0 * EPSILON);
+                .min(top + f.size.height - (EPSILON + EPSILON))
+                .max(top + (EPSILON + EPSILON));
             found.insert(Carry::key(f), y);
         }
         let first = FlowPlace::find(beside, items, info, &mut carry, &found);
@@ -3855,10 +3857,11 @@ impl Resumed {
     }
 }
 
-/// Where one of the boxes beside each other that a page starts in the middle of (the cells
-/// of a table row, flex and grid items, floats and what is beside them) goes on, to find
-/// again when the content is laid out at another inline size. Each breaks its lines
-/// elsewhere then, so no one place in the content is right for all of them.
+/// Where one of the boxes beside each other that a page starts in the middle of goes on.
+///
+/// They are the cells of a table row, flex and grid items, floats and what is beside them.
+/// The place is found again when the content is laid out at another inline size: each breaks
+/// its lines elsewhere then, so no one place in the content is right for all of them.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FlowPlace {
     /// The box (`None` for the lines beside floats).
@@ -4155,7 +4158,7 @@ impl FlowPlace {
                         if place.id == Some(*id) {
                             // (It says itself where it goes on from, past its top.)
                             first = Some(first.map_or(y, |first| first.min(y)));
-                            last_top = last_top.max(top + 2.0 * EPSILON);
+                            last_top = last_top.max(top + (EPSILON + EPSILON));
                             continue;
                         }
                         y

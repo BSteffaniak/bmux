@@ -704,6 +704,7 @@ impl LayoutTree {
     /// the inline size of every page; each page's area sets how much content it holds. The
     /// content is fragmented along its block axis (`fragmentation`); each page comes back
     /// as a fragment of its box (physical) holding the document's piece in its area.
+    #[allow(clippy::too_many_lines)]
     pub fn paginate_with(
         &mut self,
         measurer: &dyn TextMeasurer,
