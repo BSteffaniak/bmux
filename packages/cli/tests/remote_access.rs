@@ -697,6 +697,11 @@ fn gate13_a_throttled_route_is_left_for_the_other_without_dropping_the_session()
         TcpProxy::start(relays[0].url()),
         TcpProxy::start(relays[1].url()),
     ];
+    // The standby relay is far away, so the link settles on the custom route and stays:
+    // the standby can never score enough better to take it back unless it is throttled.
+    // Far from the start: a delay added to a route already measured looks like a queue on it,
+    // which is how the link tells a throttled route, and it would leave the standby too.
+    proxies[1].delay(Duration::from_millis(150));
     let homed = |base: RemoteSettings| RemoteSettings {
         relay_urls: Some(vec![proxies[0].url()]),
         standby_relay_urls: vec![proxies[1].url()],
@@ -722,9 +727,6 @@ fn gate13_a_throttled_route_is_left_for_the_other_without_dropping_the_session()
     pair_only(&host, &client, ALIAS, DEVICE, Role::Full);
     let mut viewer = client.connect(ALIAS, "work");
 
-    // The standby relay is far away, so the link settles on the custom route and stays:
-    // the standby can never score enough better to take it back unless it is throttled.
-    proxies[1].delay(Duration::from_millis(150));
     wait_link(&host, "the link to settle on the near relay", |link| {
         link["routes"]
             .as_array()
@@ -753,8 +755,6 @@ fn gate13_a_throttled_route_is_left_for_the_other_without_dropping_the_session()
     viewer.type_marker(&across);
     owner.wait_text(&across, STEP);
 
-    // Failed once, unexplained (2026-12-23, the whole file running). If this fails again, keep
-    // the link it prints: its routes and decisions are what tells why.
     let moved = wait_link(&host, "the link to leave the throttled route", |link| {
         current_backend(link).as_deref() == Some(kept)
             && peer_decisions(link)
