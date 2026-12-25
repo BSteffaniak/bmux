@@ -228,6 +228,7 @@ impl ServiceLocationMap {
 /// plugin source that names it.
 #[must_use]
 pub fn global_service_locations() -> Arc<ServiceLocationMap> {
+    // simulation-safe: one per run
     static GLOBAL: RunShared<Arc<ServiceLocationMap>> =
         RunShared::new(|| Arc::new(ServiceLocationMap::new()));
     GLOBAL.with(Arc::clone)
