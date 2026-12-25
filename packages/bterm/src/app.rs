@@ -1590,7 +1590,7 @@ fn start(
             positioned_sizing: Default::default(),
             committed_geometry: None,
             pointer: None,
-            drag: None,
+            held: Vec::new(),
             scroll_remainder: [0.0; 2],
             modifiers: bmux_frontend_runtime::input::Modifiers::default(),
             delivered: None,
@@ -1802,7 +1802,9 @@ struct BmuxWorker {
     positioned_sizing: crate::positioned_zoom_sizing::PositionedZoomSizing,
     committed_geometry: Option<(PresentationIdentity, PresentationViewport, [f32; 2])>,
     pointer: Option<bmux_frontend_runtime::input::PhysicalPoint>,
-    drag: Option<bmux_frontend_runtime::input::PointerButton>,
+    /// The buttons held whose press the attachment got, the latest last: it gets their
+    /// releases, and no others.
+    held: Vec<bmux_frontend_runtime::input::PointerButton>,
     scroll_remainder: [f64; 2],
     modifiers: bmux_frontend_runtime::input::Modifiers,
     /// The last frame delivered, for the hyperlink under a ctrl-click (cmd-click on macOS).
@@ -2220,7 +2222,7 @@ impl AttachWorker for BmuxWorker {
     fn invalidate_presentation(&mut self) {
         self.committed_geometry = None;
         self.delivered = None;
-        self.drag = None;
+        self.held.clear();
         self.scroll_remainder = [0.0; 2];
     }
 
@@ -2342,7 +2344,7 @@ impl BmuxWorker {
                                 identity,
                                 point,
                                 event: bmux_cli::attach::NativePanePointer::Motion {
-                                    drag: self.drag,
+                                    drag: self.held.last().copied(),
                                     modifiers: self.modifiers,
                                 },
                             }
@@ -2370,12 +2372,12 @@ impl BmuxWorker {
                     crate::links::open_link(&uri);
                     return None;
                 }
-                self.drag = if phase == bmux_frontend_runtime::input::KeyPhase::Release {
-                    None
-                } else {
-                    Some(button)
-                };
-                match (self.committed_geometry, self.pointer) {
+                let held = self.held.contains(&button);
+                self.held.retain(|other| *other != button);
+                if phase == bmux_frontend_runtime::input::KeyPhase::Release && !held {
+                    return None;
+                }
+                let event = match (self.committed_geometry, self.pointer) {
                     (Some((identity, committed, cell)), Some(pointer))
                         if committed.generation == viewport.generation =>
                     {
@@ -2392,7 +2394,11 @@ impl BmuxWorker {
                         })
                     }
                     _ => None,
+                };
+                if event.is_some() && phase != bmux_frontend_runtime::input::KeyPhase::Release {
+                    self.held.push(button);
                 }
+                event
             }
             PlatformEvent::Input(bmux_frontend_runtime::input::InputEvent::Scroll {
                 delta,
@@ -2694,7 +2700,7 @@ mod tests {
             positioned_sizing: Default::default(),
             committed_geometry: None,
             pointer: None,
-            drag: None,
+            held: Vec::new(),
             scroll_remainder: [0.0; 2],
             modifiers: bmux_frontend_runtime::input::Modifiers::default(),
             delivered: None,
@@ -2723,6 +2729,57 @@ mod tests {
         .filter_map(|event| worker.attach_event(event, viewport))
         .count();
         assert_eq!(told, 1);
+    }
+
+    fn button(
+        button: bmux_frontend_runtime::input::PointerButton,
+        phase: bmux_frontend_runtime::input::KeyPhase,
+    ) -> PlatformEvent {
+        PlatformEvent::Input(bmux_frontend_runtime::input::InputEvent::PointerButton {
+            button,
+            phase,
+            modifiers: bmux_frontend_runtime::input::Modifiers::default(),
+        })
+    }
+
+    fn pointer_at(x: f64, y: f64) -> PlatformEvent {
+        PlatformEvent::Input(bmux_frontend_runtime::input::InputEvent::PointerMoved {
+            position: bmux_frontend_runtime::input::PhysicalPoint { x, y },
+        })
+    }
+
+    /// A worker that showed a frame of 80x24 cells of 10x20 pixels, with that viewport.
+    fn worker_showing_a_frame() -> (BmuxWorker, PresentationViewport) {
+        let mut worker = worker_without_runtime();
+        let viewport = PresentationViewport {
+            columns: 80,
+            rows: 24,
+            generation: 7,
+        };
+        let identity = PresentationIdentity {
+            epoch: "11111111-1111-1111-1111-111111111111".parse().unwrap(),
+            attached_id: "22222222-2222-2222-2222-222222222222".parse().unwrap(),
+            revision: 19,
+            viewport_generation: 7,
+        };
+        worker.presented(identity, viewport, [10.0, 20.0]);
+        (worker, viewport)
+    }
+
+    /// The release of a press the attachment never got (it opened a link) is not sent; those
+    /// of buttons held together all are.
+    #[test]
+    fn only_releases_of_presses_that_were_sent_are_sent() {
+        use bmux_frontend_runtime::input::{KeyPhase, PointerButton};
+        let (mut worker, viewport) = worker_showing_a_frame();
+        let mut sent = |event| worker.attach_event(event, viewport).is_some();
+        assert!(sent(pointer_at(15.0, 30.0)));
+        assert!(!sent(button(PointerButton::Left, KeyPhase::Release)));
+        assert!(sent(button(PointerButton::Left, KeyPhase::Press)));
+        assert!(sent(button(PointerButton::Right, KeyPhase::Press)));
+        assert!(sent(button(PointerButton::Right, KeyPhase::Release)));
+        assert!(sent(button(PointerButton::Left, KeyPhase::Release)));
+        assert!(!sent(button(PointerButton::Left, KeyPhase::Release)));
     }
 
     /// The window opens at the remembered size when there is one, else the configured one,
