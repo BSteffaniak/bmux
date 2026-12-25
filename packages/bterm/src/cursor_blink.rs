@@ -13,7 +13,7 @@ pub struct CursorBlink {
     next: Option<Instant>,
     /// When it stops blinking and stays shown; `None` before the first activity.
     until: Option<Instant>,
-    /// Whether a key or output restarts the blinking with the cursor shown.
+    /// Whether a key or a move restarts the blinking with the cursor shown.
     restart: bool,
 }
 
@@ -27,8 +27,8 @@ pub struct BlinkStep {
 }
 
 impl CursorBlink {
-    /// A key or output at `now`: the cursor shows, and blinks for `timeout` longer (without
-    /// end when zero).
+    /// A key, or output that moved the cursor, at `now`: the cursor shows, and blinks for
+    /// `timeout` longer (without end when zero).
     pub fn activity(&mut self, now: Instant, timeout: Duration) {
         let timeout = if timeout.is_zero() {
             Duration::from_secs(u64::from(u32::MAX))

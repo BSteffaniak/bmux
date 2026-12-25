@@ -1031,6 +1031,7 @@ impl<W: AttachWorker> Application<W> {
                         let link_hover = self.link_hover;
                         // The window lost what it showed: shown again even if nothing changed.
                         let exposed = matches!(event, PlatformEvent::RedrawRequested);
+                        let mut cursor_changed = false;
                         let accepted = pending.present_with_telemetry(|delivery, frame_telemetry| {
                             let admission = FrameAdmission {
                                 drawable: active && !metrics.physical_size.is_empty(),
@@ -1045,8 +1046,14 @@ impl<W: AttachWorker> Application<W> {
                                 let renderer = renderer
                                     .as_mut()
                                     .ok_or_else(|| "native renderer unavailable".to_string())?;
-                                // Output shows a cursor in its hidden phase.
-                                renderer.set_cursor_blink_on(true);
+                                // A cursor that moved shows at once. One that did not goes on
+                                // blinking, whatever else is drawn around it.
+                                cursor_changed = retained_output.as_ref().is_none_or(|shown| {
+                                    shown.prepared.cursor() != delivery.prepared.cursor()
+                                });
+                                if cursor_changed {
+                                    renderer.set_cursor_blink_on(true);
+                                }
                                 let prepared = std::sync::Arc::clone(&delivery.prepared);
                                 let rendered = if exposed {
                                     renderer.present_exposure(prepared)
@@ -1151,7 +1158,9 @@ impl<W: AttachWorker> Application<W> {
                         } else {
                             self.pacer.shown(now, frame);
                             self.retry = RetryBudget::default();
-                            self.note_cursor_activity(std::time::Instant::now());
+                            if cursor_changed {
+                                self.note_cursor_activity(std::time::Instant::now());
+                            }
                             if self.recovery_attempts > 0 || self.recovery_due.is_set() {
                                 self.recovery_attempts = 0;
                                 self.recovery_due.clear();
@@ -1300,7 +1309,7 @@ impl<W: AttachWorker> Application<W> {
         self.service_blink(context, now);
     }
 
-    /// Output or a key: a blinking cursor shows now, and blinks a while longer. This pass
+    /// A key, or output that moved the cursor: a blinking one shows now, and blinks a while longer. This pass
     /// paints it ([`Self::service_window`]).
     fn note_cursor_activity(&mut self, now: std::time::Instant) {
         self.blink.activity(
@@ -1310,8 +1319,8 @@ impl<W: AttachWorker> Application<W> {
     }
 
     /// Blink the cursor: show and hide it every interval while it blinks (its program or
-    /// `[bterm.cursor].blink` asks, the window has focus, and there was a key or output
-    /// lately). A cursor that stops blinking shows steadily; nothing then wakes the window.
+    /// `[bterm.cursor].blink` asks, the window has focus, and there was a key or the
+    /// cursor moved lately). A cursor that stops blinking shows steadily; nothing then wakes the window.
     fn service_blink(&mut self, context: &mut WindowContext<'_>, now: std::time::Instant) {
         let Some(renderer) = &mut self.renderer else {
             return;
