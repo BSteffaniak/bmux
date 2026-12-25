@@ -95,17 +95,6 @@ pub async fn attach_pane_grid_snapshot_state(
     }
 }
 
-/// Whether `error` is the server's report that no plugin provides `interface`.
-pub fn absent_provider(error: &bmux_plugin_sdk::TypedServiceClientError, interface: &str) -> bool {
-    matches!(
-        error,
-        bmux_plugin_sdk::TypedServiceClientError::Dispatch(
-            bmux_plugin_sdk::TypedDispatchClientError::Server { details, .. },
-        ) if details.contains("no provider for service")
-            && details.contains(&format!("interface='{interface}'"))
-    )
-}
-
 #[derive(serde::Deserialize)]
 struct LayoutPayload {
     panes: Vec<PaneSummary>,

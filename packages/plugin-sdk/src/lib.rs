@@ -221,7 +221,7 @@ pub use process_runtime::{
 };
 pub use ready::{ReadySignalDecl, ReadyStatus, ReadyTracker};
 pub use route_access::{
-    ParseRouteAccessError, RemoteAccessDenied, RouteAccess, remote_access_class,
+    ParseRouteAccessError, RemoteAccessDenied, RouteAccess, is_service_absent, remote_access_class,
 };
 pub use service::{
     BoundedServiceEventSink, CURRENT_SERVICE_PROTOCOL_VERSION, NoPluginContract, PluginContract,

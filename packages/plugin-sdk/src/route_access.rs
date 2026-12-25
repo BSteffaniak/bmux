@@ -14,6 +14,7 @@
 use std::fmt;
 use std::str::FromStr;
 
+use bmux_ipc::ErrorCode;
 use serde::{Deserialize, Serialize};
 
 /// What a route lets its caller do.
@@ -99,9 +100,77 @@ pub enum RemoteAccessDenied {
     NotGranted(RouteAccess),
 }
 
+impl RemoteAccessDenied {
+    /// What the server answers a denied request for `route` with, beside
+    /// [`ErrorCode::PermissionDenied`].
+    #[must_use]
+    pub fn refusal(self, route: &str) -> String {
+        format!("{REFUSAL_PREFIX}{route}: {self}")
+    }
+}
+
+const REFUSAL_PREFIX: &str = "remote access denied for ";
+
+/// Whether a server's error says that nothing provides the invoked service, so that a caller
+/// for whom the service is optional goes on without it.
+///
+/// On an admitted stream access is checked before providers are looked for, and a route nobody
+/// provides declares no class: the answer is then a denial, not [`ErrorCode::NotFound`]. A
+/// route that is provided but refused to this caller is not absent. Neither is a provider's own
+/// "not found": the server's wording tells them apart, as both share their code with others.
+#[must_use]
+pub fn is_service_absent(code: ErrorCode, message: &str) -> bool {
+    match code {
+        ErrorCode::NotFound => message.contains("no provider for service"),
+        ErrorCode::PermissionDenied => {
+            message.contains(REFUSAL_PREFIX)
+                && message.ends_with(&RemoteAccessDenied::Undeclared.to_string())
+        }
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_service_nobody_provides_is_absent() {
+        let refused = |denied: RemoteAccessDenied| denied.refusal("theme-state.active-appearance");
+        let undeclared = refused(RemoteAccessDenied::Undeclared);
+        assert!(is_service_absent(ErrorCode::PermissionDenied, &undeclared));
+        // Clients put the call in front of what the server said.
+        assert!(is_service_absent(
+            ErrorCode::PermissionDenied,
+            &format!("server rejected theme-state/active-appearance: {undeclared}")
+        ));
+        assert!(is_service_absent(
+            ErrorCode::NotFound,
+            "no provider for service capability='a' kind='Query' interface='b' operation='c'"
+        ));
+        // The service is there, and this caller may not use it.
+        for denied in [
+            RemoteAccessDenied::NotGranted(RouteAccess::Observe),
+            RemoteAccessDenied::OwnerLocal,
+            RemoteAccessDenied::NoAuthorizer,
+        ] {
+            assert!(!is_service_absent(
+                ErrorCode::PermissionDenied,
+                &refused(denied)
+            ));
+        }
+        // A provider's own answer, and failures that only quote the wording.
+        assert!(!is_service_absent(ErrorCode::NotFound, "session not found"));
+        for code in [
+            ErrorCode::Internal,
+            ErrorCode::InvalidRequest,
+            ErrorCode::ServiceIncompatible,
+            ErrorCode::UnsupportedRepresentation,
+        ] {
+            assert!(!is_service_absent(code, &undeclared));
+            assert!(!is_service_absent(code, "no provider for service"));
+        }
+    }
 
     #[test]
     fn spelling_round_trips() {

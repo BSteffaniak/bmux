@@ -219,6 +219,18 @@ pub enum TypedServiceClientError {
     Decode { op: String, details: String },
 }
 
+impl TypedServiceClientError {
+    /// Whether nothing provides the invoked service (see [`crate::is_service_absent`]).
+    #[must_use]
+    pub fn is_service_absent(&self) -> bool {
+        matches!(
+            self,
+            Self::Dispatch(TypedDispatchClientError::Server { code, details, .. })
+                if crate::is_service_absent(*code, details)
+        )
+    }
+}
+
 /// Result alias for generated typed service clients.
 pub type TypedServiceClientResult<T> = std::result::Result<T, TypedServiceClientError>;
 

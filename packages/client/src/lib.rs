@@ -214,6 +214,17 @@ impl ClientError {
         }
     }
 
+    /// Whether nothing provides the invoked service (see
+    /// [`bmux_plugin_sdk::is_service_absent`]).
+    #[must_use]
+    pub fn is_service_absent(&self) -> bool {
+        matches!(
+            self,
+            Self::ServerError { code, message }
+                if bmux_plugin_sdk::is_service_absent(*code, message)
+        )
+    }
+
     /// Turn a failed typed service call back into the client error of the
     /// same kind, so callers see a timeout as [`Self::Timeout`], a lost
     /// connection as [`Self::Transport`] I/O, and a server rejection as
@@ -2421,6 +2432,28 @@ mod tests {
                 Request::Ping
             );
             assert_eq!(without_negotiated_reply(None, Request::Ping), Request::Ping);
+        }
+
+        #[test]
+        fn a_missing_service_is_told_from_a_refused_one_in_every_error_shape() {
+            use bmux_plugin_sdk::{RemoteAccessDenied, RouteAccess};
+            for (denied, absent) in [
+                (RemoteAccessDenied::Undeclared, true),
+                (RemoteAccessDenied::NotGranted(RouteAccess::Input), false),
+            ] {
+                let error = || ClientError::ServerError {
+                    code: ErrorCode::PermissionDenied,
+                    message: denied.refusal("iface.op"),
+                };
+                assert_eq!(error().is_service_absent(), absent, "{denied}");
+                let typed =
+                    TypedServiceClientError::Dispatch(map_client_error("iface", "op", error()));
+                assert_eq!(typed.is_service_absent(), absent, "{typed}");
+                assert_eq!(
+                    ClientError::from_typed_service_error("op", &typed).is_service_absent(),
+                    absent
+                );
+            }
         }
 
         #[test]

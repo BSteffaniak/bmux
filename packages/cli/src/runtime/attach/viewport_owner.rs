@@ -18,15 +18,16 @@ use bmux_plugin::ExtensionRect;
 
 /// Whether `error` says the server has no `attach-viewport-owner-v1`.
 fn unsupported(error: &ClientError) -> bool {
-    matches!(
-        error,
-        ClientError::ServerError {
-            code: ErrorCode::NotFound
-                | ErrorCode::ServiceIncompatible
-                | ErrorCode::UnsupportedRepresentation,
-            message,
-        } if message.contains("typed dispatch failed")
-    )
+    error.is_service_absent()
+        || matches!(
+            error,
+            ClientError::ServerError {
+                code: ErrorCode::NotFound
+                    | ErrorCode::ServiceIncompatible
+                    | ErrorCode::UnsupportedRepresentation,
+                message,
+            } if message.contains("typed dispatch failed")
+        )
 }
 
 /// Report this terminal's size and take the session's size with it.

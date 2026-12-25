@@ -1201,7 +1201,7 @@ async fn authorize_admitted_request(
             .remote_access
             .authorize(subject, access)
             .await
-            .map_err(|denied| format!("remote access denied for {name}: {denied}"))?;
+            .map_err(|denied| denied.refusal(&name))?;
     }
     Ok(())
 }
@@ -3265,6 +3265,17 @@ mod admission_tests {
         assert!(denied(
             &call(&mut peer, 5, &invoke("undeclared/v1", "read")).await
         ));
+        // Callers can tell a service nobody provides from one refused to them.
+        let absent = |response: Response| match response {
+            Response::Err(error) => bmux_plugin_sdk::is_service_absent(error.code, &error.message),
+            Response::Ok(_) => false,
+        };
+        let nobody = call(&mut peer, 12, &invoke("nobody/v1", "read")).await;
+        assert!(denied(&nobody) && absent(nobody));
+        for (id, operation) in [(13, "write"), (14, "admin")] {
+            let refused = call(&mut peer, id, &invoke(INTERFACE, operation)).await;
+            assert!(denied(&refused) && !absent(refused), "{operation}");
+        }
 
         register_authorizer(&server, RouteAccess::ALL.to_vec());
         assert_eq!(call(&mut peer, 6, &invoke(INTERFACE, "write")).await, ok);

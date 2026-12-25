@@ -2797,16 +2797,6 @@ struct ActiveAppearanceForScopeRequest {
 /// Server-side state forwarders only propagate future state changes to
 /// streaming clients; a new attach must seed its local process event bus by
 /// querying the plugin-owned state surface once.
-const fn optional_appearance_absent(error: &ClientError) -> bool {
-    matches!(
-        error,
-        ClientError::ServerError {
-            code: bmux_ipc::ErrorCode::NotFound,
-            ..
-        }
-    )
-}
-
 async fn typed_active_runtime_appearance_attach(
     client: &mut StreamingBmuxClient,
 ) -> std::result::Result<RuntimeAppearance, ClientError> {
@@ -2837,7 +2827,7 @@ async fn seed_runtime_appearance(
             runtime_appearance.clone_from(&appearance);
             let _ = events.publish_state(&RUNTIME_APPEARANCE_STATE_KIND, appearance);
         }
-        Err(error) if optional_appearance_absent(&error) => {
+        Err(error) if error.is_service_absent() => {
             switchy_log::debug!(%error, "theme plugin active-appearance query unavailable");
             let _ =
                 events.publish_state(&RUNTIME_APPEARANCE_STATE_KIND, runtime_appearance.clone());
@@ -10108,12 +10098,7 @@ async fn replace_decoration_scene(
                 &view_state.presentation_events,
                 scene,
             ),
-            Err(error)
-                if crate::pane_runtime_client::absent_provider(
-                    &error,
-                    bmux_decoration_plugin_api::decoration_view_v1::INTERFACE_ID_STR,
-                ) =>
-            {
+            Err(error) if error.is_service_absent() => {
                 view_state.plain_borders = true;
                 publish_current_layout(client, view_state).await;
             }
@@ -18791,12 +18776,7 @@ async fn complete_remote_clipboard_sync_in_span(
                 response.warning,
             )
         }
-        Err(
-            error @ ClientError::ServerError {
-                code: bmux_ipc::ErrorCode::NotFound,
-                ..
-            },
-        ) => {
+        Err(error) if error.is_service_absent() => {
             switchy_log::debug!(
                 error = %error,
                 protocol = "v1",
@@ -30101,31 +30081,6 @@ mod tests {
         let positional = bmux_codec::to_positional_vec(&appearance).unwrap();
         assert!(decode_runtime_appearance_response("active-appearance", &positional).is_err());
         assert!(decode_runtime_appearance_response("active-appearance", b"invalid").is_err());
-    }
-
-    #[test]
-    fn appearance_fallback_only_accepts_structured_absence() {
-        assert!(optional_appearance_absent(&ClientError::ServerError {
-            code: bmux_ipc::ErrorCode::NotFound,
-            message: "no provider".into(),
-        }));
-        for code in [
-            bmux_ipc::ErrorCode::ServiceIncompatible,
-            bmux_ipc::ErrorCode::UnsupportedRepresentation,
-            bmux_ipc::ErrorCode::Internal,
-            bmux_ipc::ErrorCode::InvalidRequest,
-        ] {
-            assert!(!optional_appearance_absent(&ClientError::ServerError {
-                code,
-                message: "NotFound is only text here".into(),
-            }));
-        }
-        assert!(!optional_appearance_absent(&ClientError::Timeout(
-            Duration::from_secs(1)
-        )));
-        assert!(!optional_appearance_absent(
-            &ClientError::UnexpectedResponse("missing evidence")
-        ));
     }
 
     #[test]

@@ -711,9 +711,10 @@ mod history_tests {
     /// How a server from before bulk capture reads answers one.
     fn without_bulk_reads(operation: &str) -> Option<bmux_plugin_sdk::TypedDispatchClientError> {
         (operation == "read-capture-slices").then(|| {
-            bmux_plugin_sdk::TypedDispatchClientError::server(
+            bmux_plugin_sdk::TypedDispatchClientError::server_code(
                 "attach-capture-slices-v1",
                 operation,
+                bmux_ipc::ErrorCode::NotFound,
                 "no provider for service interface='attach-capture-slices-v1'",
             )
         })
@@ -3167,7 +3168,7 @@ impl<'a, C: bmux_plugin_sdk::TypedDispatchClient> CaptureReadCache<'a, C> {
                     return decode_prefetched(slice, budget);
                 }
                 Ok(Err(error)) => return Err(history_fetch_failed(&format!("{error:?}"))),
-                Err(error) if absent_provider(&error, "attach-capture-slices-v1") => {
+                Err(error) if error.is_service_absent() => {
                     self.bulk = Some(false);
                 }
                 Err(error) => return Err(history_fetch_failed(&error)),
@@ -5314,7 +5315,7 @@ pub async fn start_paced_frame_push_streaming(
         .await
         {
             Ok(Ok(subscription)) => Ok(Some(subscription)),
-            Err(error) if absent_provider(&error, "attach-paced-frames-v1") => Ok(None),
+            Err(error) if error.is_service_absent() => Ok(None),
             Ok(Err(err)) => typed_server_error("attach-paced-frames-v1 subscribe", &err),
             Err(err) => typed_dispatch_error("attach-paced-frames-v1 subscribe", &err),
         }

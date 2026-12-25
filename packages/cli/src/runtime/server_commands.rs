@@ -146,9 +146,7 @@ async fn fetch_snapshot_status(
     // still runs; its snapshot status is just unavailable.
     match snapshot_state::client::status(&mut client).await {
         Ok(status) => Ok(status.ok()),
-        Err(error) if crate::pane_runtime_client::absent_provider(&error, "snapshot-state") => {
-            Ok(None)
-        }
+        Err(error) if error.is_service_absent() => Ok(None),
         Err(error) => Err(error).context("snapshot status dispatch failed"),
     }
 }

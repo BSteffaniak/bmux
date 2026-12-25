@@ -1283,9 +1283,10 @@ fn fake_reply(operation: &str, session: FakeSession) -> Response {
             },
         ))
         .unwrap()),
+        // As the server answers for a service no plugin provides.
         _ => Response::Err(ErrorResponse {
             code: bmux_ipc::ErrorCode::NotFound,
-            message: format!("{operation}: not served by the fake server"),
+            message: format!("no provider for service operation='{operation}'"),
         }),
     }
 }
