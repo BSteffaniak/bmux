@@ -34,13 +34,19 @@ whole run, and time for one turn. Every host needs a thread with
   dynamic, and JSON modules (with or without `with { type: 'json' }`: the engine
   drops import attributes). `import.meta` has `url`, `filename`, `dirname`,
   `main` and `resolve()`.
+- Packages in `node_modules` that are ES modules, `#` names and a package's own
+  name, found by Node's rules ([`bmux_js_resolve`](../js-resolve/README.md)).
+  Nothing is installed.
 
-Not there: `fetch`, a file system API, `require` and packages.
+Not there: `fetch`, a file system API, `require` and Node's own modules
+(`node:fs`). Packages that are CommonJS modules or need Node's own cannot be
+imported.
 
-A file is a module when it ends in `.mjs` or `.mts` or the nearest
-`package.json` has `"type": "module"`, and a classic script when it ends in
-`.cjs` or `.cts` or that says `"commonjs"`. Otherwise it is a script unless only
-a module can contain what it does (`import`, `export`, top-level `await`).
+A file is a module when it ends in `.mjs` or `.mts` or the `package.json` of its
+package has `"type": "module"`, and a classic script when it ends in `.cjs` or
+`.cts` or that says `"commonjs"`. Otherwise it is a script unless only a module
+can contain what it does (`import`, `export`, top-level `await`); one that a
+module of the program imports is a module.
 
 ## TypeScript
 
@@ -66,7 +72,9 @@ mean:
 | `./a.js`, `./a.mjs` | `./a.ts`, `./a.mts`                                  |
 | `./a`               | `./a.ts`, `./a.js`, `./a/index.ts` or `./a/index.js` |
 
-JavaScript files have to name files as they are.
+JavaScript files have to name files as they are. As in Node, packages cannot
+have TypeScript files; those of a workspace, which `node_modules` only links to,
+can.
 
 ## Prompts
 

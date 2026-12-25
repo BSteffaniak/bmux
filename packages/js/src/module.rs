@@ -2,8 +2,51 @@
 
 use std::rc::Rc;
 
+use crate::Realm;
 use crate::bytecode::FunctionCode;
 use crate::value::{Atom, Gc, Value};
+
+/// Finds modules in two steps, so that a module that is there already is not read again for each
+/// import of it (see [`Runtime::set_module_host`](crate::Runtime::set_module_host)).
+pub trait ModuleHost {
+    /// The name of the module that `referrer` imports as `specifier`.
+    ///
+    /// # Errors
+    ///
+    /// * There is none: what the import throws.
+    fn resolve(
+        &mut self,
+        realm: Realm,
+        specifier: &str,
+        referrer: &str,
+    ) -> Result<String, ModuleFailure>;
+
+    /// The source of the module `name`, which `referrer` is the first to import. Another import
+    /// asks again if the module or what it imports cannot be loaded.
+    ///
+    /// # Errors
+    ///
+    /// * It cannot be had: what the import throws.
+    fn fetch(&mut self, realm: Realm, name: &str, referrer: &str) -> Result<String, ModuleFailure>;
+}
+
+/// The error an import throws when its module cannot be found or read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModuleFailure {
+    /// The class: `Error`, `TypeError` or `SyntaxError`.
+    pub class: &'static str,
+    /// Its message.
+    pub message: String,
+    /// Its `code` property, if it gets one.
+    pub code: Option<&'static str>,
+}
+
+/// How a runtime finds modules.
+pub(crate) enum Loader {
+    /// Finds and reads in one step. Failures are `TypeError`s, as HTML reports those of fetches.
+    Whole(crate::runtime::RealmModuleLoader),
+    Steps(Box<dyn ModuleHost>),
+}
 
 /// A namespace binding: a live environment slot or a fixed value.
 #[derive(Debug, Clone)]

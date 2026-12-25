@@ -66,8 +66,8 @@ them with `string_text` / `string_units`, and root them like objects (`host::Roo
 them past the next top-level entry point.
 
 `Runtime::call_function`, `construct`, `get` / `set` / `define_own_property`, `persist`,
-`set_module_loader` + `eval_module`, `enqueue_callback` (host jobs) and `collect_garbage` are
-the basic host surface. The `host` module adds what an embedding layer such as
+`set_module_loader` (or `set_module_host`, which reads each module once) + `eval_module`,
+`enqueue_callback` (host jobs) and `collect_garbage` are the basic host surface. The `host` module adds what an embedding layer such as
 `bmux_web_api`'s `BmuxJsEngine` needs: a `RootTable` whose `Rooted` handles keep values alive
 while Rust holds them (closures, host data structures) and whose handle scope stack holds
 short-lived ones (`RootTable::local` pushes a value and returns its slot, `locals_mark` /

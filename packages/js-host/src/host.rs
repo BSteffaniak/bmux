@@ -12,12 +12,13 @@ use bmux_js::host::{Rooted, SettledState};
 use bmux_js::lexer::SyntaxError;
 use bmux_js::value::{Termination, Throw};
 use bmux_js::{Gc, JsError, JsResult, Runtime, RuntimeOptions, Value};
+use bmux_js_resolve::{Format, Kind, Resolver, is_in_node_modules, path_to_url, shown};
 
 use crate::console::{self, Console};
 use crate::inspect::{InspectOptions, escape_controls, inspect};
+use crate::modules::{self, Modules, SystemFiles};
 use crate::process;
 use crate::prompt::PromptState;
-use crate::resolve::{self, Kind};
 use crate::system::{Stream, System};
 use crate::timers::{Callback, Timers, delay};
 use crate::typescript::{self, Code};
@@ -25,8 +26,6 @@ use crate::typescript::{self, Code};
 const PRELUDE: &str = include_str!("prelude.js");
 /// The name of the prelude in stack traces.
 const PRELUDE_NAME: &str = "bmux:prelude";
-/// The source of a JSON module: the `import.meta` hook parses its text.
-const JSON_MODULE: &str = "export default import.meta.json;";
 
 /// The native stack a script thread needs for the deepest recursion [`Host`] allows.
 pub const SCRIPT_STACK_BYTES: usize = 64 << 20;
@@ -120,7 +119,8 @@ pub enum Stop {
 pub struct State {
     pub system: Rc<dyn System>,
     /// The working directory.
-    directory: PathBuf,
+    pub directory: PathBuf,
+    pub resolver: Resolver<SystemFiles>,
     pub console: RefCell<Console>,
     pub timers: RefCell<Timers>,
     /// What `process.nextTick` queued.
@@ -135,12 +135,12 @@ pub struct State {
     pub compiling: RefCell<(String, Rc<Code>)>,
     /// What the error of the last TypeScript module that cannot be read says to scripts, and
     /// its report.
-    unreadable: RefCell<(String, String)>,
+    pub unreadable: RefCell<(String, String)>,
     /// The texts of JSON modules by name.
-    json: RefCell<BTreeMap<String, String>>,
+    pub json: RefCell<BTreeMap<String, String>>,
     json_parse: RefCell<Option<Rooted>>,
     /// The main module's name.
-    main: RefCell<String>,
+    pub main: RefCell<String>,
     /// The last output did not end its line.
     pub in_line: Cell<bool>,
 }
@@ -185,135 +185,17 @@ impl State {
     }
 
     /// `JSON.parse(text)`, whatever scripts did to `JSON`.
-    fn parse_json(&self, rt: &mut Runtime, text: &str) -> JsResult<Value> {
+    pub fn parse_json(&self, rt: &mut Runtime, text: &str) -> JsResult<Value> {
         let Some(parse) = self.json_parse.borrow().as_ref().map(Rooted::value) else {
             return Ok(Value::Undefined);
         };
         let text = rt.string_value(text);
         rt.call(&parse, &Value::Undefined, &[text])
     }
-
-    /// Resolves and reads a module: its name and source.
-    fn load(&self, specifier: &str, referrer: &str) -> Result<(String, String), String> {
-        // Code that is in no file imports from the working directory.
-        let beside = referrer.starts_with('[').then(|| {
-            let file = resolve::path_to_url(&self.directory.join(referrer));
-            file.map_or_else(|| referrer.to_string(), |url| url.href().to_string())
-        });
-        let mut url = resolve::resolve(specifier, beside.as_deref().unwrap_or(referrer))?;
-        let path = resolve::url_to_path(&url)?;
-        let from = || format!("imported from {}", resolve::shown(referrer));
-        let by_typescript =
-            beside.is_some() || typescript::is_typescript(Path::new(&resolve::shown(referrer)));
-        let (real, source) = self
-            .read_module(&path)
-            .or_else(|error| {
-                let others = if by_typescript {
-                    typescript::other_files(&path)
-                } else {
-                    Vec::new()
-                };
-                let other = others.iter().find_map(|other| self.read_module(other).ok());
-                other.ok_or(error)
-            })
-            .map_err(|error| {
-                let (path, from) = (path.display(), from());
-                error.map_or_else(
-                    || format!("Cannot find module '{path}' {from}"),
-                    |e| format!("Cannot read module '{path}' {from}: {e}"),
-                )
-            })?;
-        if let Some(real) = resolve::path_to_url(&real) {
-            url.set_pathname(real.pathname());
-        }
-        if resolve::kind_by_extension(&real) == Some(Kind::Script) {
-            return Err(format!(
-                "CommonJS modules cannot be imported: '{}' {}",
-                path.display(),
-                from()
-            ));
-        }
-        if typescript::has_elements(&real) {
-            return Err(format!(
-                "JSX is not supported: '{}' {}",
-                path.display(),
-                from()
-            ));
-        }
-        let name = url.href().to_string();
-        let code = if real.extension().is_some_and(|e| e == "json") {
-            self.json.borrow_mut().insert(name.clone(), source);
-            Code::plain(JSON_MODULE.to_string())
-        } else if typescript::is_typescript(&real) {
-            let source = without_mark(&source).to_string();
-            Code::typescript(source.clone(), false).map_err(|error| {
-                let (line, column) = position(&error, &source);
-                let file = real.display();
-                let message = format!("{file}:{line}:{column}: {}", error.message);
-                let report = syntax_report(&error, &file.to_string(), &source);
-                *self.unreadable.borrow_mut() = (message.clone(), report);
-                message
-            })?
-        } else {
-            Code::plain(without_mark(&source).to_string())
-        };
-        let javascript = code.javascript().to_string();
-        *self.compiling.borrow_mut() = (name.clone(), Rc::new(code));
-        Ok((name, javascript))
-    }
-
-    /// The real path and the text of a module's file. The error is `None` if there is no file.
-    fn read_module(&self, path: &Path) -> Result<(PathBuf, String), Option<std::io::Error>> {
-        let real = self.system.canonicalize(path).map_err(|_| None)?;
-        let source = self.system.read(&real).map_err(Some)?;
-        Ok((real, source))
-    }
-
-    /// Adds `dirname`, `filename`, `main` and `resolve` to a module's `import.meta`.
-    fn import_meta(&self, rt: &mut Runtime, meta: Gc, name: &str) -> JsResult<()> {
-        let set = |rt: &mut Runtime, key: &str, value: Value| {
-            let key = rt.key(key);
-            rt.create_data_property(meta, key, value).map(|_| ())
-        };
-        let json = self.json.borrow_mut().remove(name);
-        if let Some(text) = json {
-            let value = match self.parse_json(rt, &text) {
-                Ok(value) => value,
-                Err(Throw::Value(error)) => {
-                    let message = rt.display_value(&error);
-                    let message = message.strip_prefix("SyntaxError: ").unwrap_or(&message);
-                    let message = format!("{}: {message}", resolve::shown(name));
-                    return Err(Throw::Value(rt.new_error("SyntaxError", &message)));
-                }
-                Err(stop) => return Err(stop),
-            };
-            return set(rt, "json", value);
-        }
-        let file = PathBuf::from(resolve::shown(name));
-        if file.is_absolute() {
-            let directory = file.parent().unwrap_or(&file).to_string_lossy();
-            let directory = rt.string_value(&directory);
-            set(rt, "dirname", directory)?;
-            let file = rt.string_value(&file.to_string_lossy());
-            set(rt, "filename", file)?;
-        }
-        let main = *self.main.borrow() == name;
-        set(rt, "main", Value::Bool(main))?;
-        let referrer = name.to_string();
-        let resolve = rt.create_function("resolve", 1, move |rt, _, args| {
-            let specifier = rt.to_string(&args.first().cloned().unwrap_or_default())?;
-            let specifier = rt.string_text(specifier);
-            match resolve::resolve(&specifier, &referrer) {
-                Ok(url) => Ok(rt.string_value(url.href())),
-                Err(message) => Err(Throw::Value(rt.new_error("Error", &message))),
-            }
-        });
-        set(rt, "resolve", resolve)
-    }
 }
 
 /// `source` without a byte order mark.
-fn without_mark(source: &str) -> &str {
+pub fn without_mark(source: &str) -> &str {
     source.strip_prefix('\u{feff}').unwrap_or(source)
 }
 
@@ -351,6 +233,7 @@ impl Host {
         rt.set_random_seed(system.random_seed());
         rt.set_rejection_tracking(true);
         let state = Rc::new(State {
+            resolver: Resolver::new(SystemFiles(Rc::clone(&system))),
             system,
             directory: options.directory.clone(),
             console: RefCell::default(),
@@ -373,13 +256,10 @@ impl Host {
             define_next_tick(&mut rt, &state, process);
         }
         install_timers(&mut rt, &state);
-        let loader = Rc::clone(&state);
-        rt.set_module_loader(Box::new(move |specifier, referrer| {
-            loader.load(specifier, referrer)
-        }));
+        rt.set_module_host(Box::new(Modules(Rc::clone(&state))));
         let meta = Rc::clone(&state);
         rt.set_import_meta_hook(Some(Rc::new(move |rt, object, name| {
-            meta.import_meta(rt, object, name)
+            modules::import_meta(&meta, rt, object, name)
         })));
         Self {
             rt,
@@ -405,36 +285,28 @@ impl Host {
     }
 
     /// Runs a file to the end of its event loop: a module or a script by its extension (`.mjs`,
-    /// `.cjs`) or the `"type"` of the nearest `package.json`; without either, a script unless
-    /// only a module can contain what it does.
+    /// `.cjs`) or the `"type"` of its `package.json`; without either, a script unless only a
+    /// module can contain what it does.
     ///
     /// # Errors
     ///
     /// * The file cannot be read, or the run ends early (see [`Stop`]).
     pub fn run_file(&mut self, path: &Path) -> Result<(), Stop> {
-        let failed = |e: std::io::Error| {
+        let refused = |why: &str| {
             let path = escape_controls(&path.to_string_lossy(), false);
-            Stop::Error(format!("Cannot run '{path}': {e}"))
+            let why = escape_controls(why, false);
+            Stop::Error(format!("Cannot run '{path}': {why}"))
         };
+        let failed = |error: std::io::Error| refused(&error.to_string());
         let real = self.state.system.canonicalize(path).map_err(failed)?;
-        let url = resolve::path_to_url(&real).ok_or_else(|| {
-            Stop::Error(format!(
-                "Cannot run '{}': not a Unicode path",
-                real.display()
-            ))
-        })?;
+        let url = path_to_url(&real).ok_or_else(|| refused("not a Unicode path"))?;
         if typescript::has_elements(&real) {
-            let path = escape_controls(&path.to_string_lossy(), false);
-            return Err(Stop::Error(format!(
-                "Cannot run '{path}': JSX is not supported"
-            )));
+            return Err(refused("JSX is not supported"));
         }
         let source = self.state.system.read(&real).map_err(failed)?;
-        let kind = match resolve::kind_by_extension(&real) {
-            Some(kind) => kind,
-            None => self.package_kind(&real)?,
-        };
-        if real.extension().is_some_and(|e| e == "json") {
+        let format = self.state.resolver.format(&real);
+        let format = format.map_err(|error| refused(&error.message))?;
+        if format == Format::Json {
             // Nothing to run, but its syntax is checked.
             self.guarded(|rt, state| {
                 state
@@ -446,15 +318,18 @@ impl Host {
         }
         let script = real.to_string_lossy();
         let source = without_mark(&source).to_string();
-        let code = if typescript::is_typescript(&real) {
-            Code::typescript(source.clone(), false)
-                .map_err(|error| Stop::Error(syntax_report(&error, &script, &source)))?
-        } else {
-            Code::plain(source)
-        };
-        let kind = match kind {
-            Kind::Either if code.is_typescript_module() => Kind::Module,
-            kind => kind,
+        let (code, kind) = match format {
+            Format::TypeScript(_) if is_in_node_modules(&real) => {
+                return Err(refused("packages cannot have TypeScript files"));
+            }
+            Format::TypeScript(kind) => {
+                let code = Code::typescript(source.clone(), false)
+                    .map_err(|error| Stop::Error(syntax_report(&error, &script, &source)))?;
+                let module = code.is_typescript_module().then_some(Kind::Module);
+                (code, kind.or(module))
+            }
+            Format::JavaScript(kind) => (Code::plain(source), kind),
+            _ => (Code::plain(source), None),
         };
         let code = Rc::new(code);
         if let Some(error) = self.start(&code, &script, url.href(), kind)? {
@@ -473,13 +348,9 @@ impl Host {
     pub fn run_code(&mut self, code: &str) -> Result<(), Stop> {
         let (script, module) = self.code_names();
         let plain = Rc::new(Code::plain(code.to_string()));
-        if let Some(error) = self.start(&plain, &script, &module, Kind::Either)? {
+        if let Some(error) = self.start(&plain, &script, &module, None)? {
             let code = Rc::new(Self::typescript_instead(&plain, false, error, &script)?);
-            let kind = if code.is_typescript_module() {
-                Kind::Module
-            } else {
-                Kind::Either
-            };
+            let kind = code.is_typescript_module().then_some(Kind::Module);
             if let Some(error) = self.start(&code, &script, &module, kind)? {
                 return Err(Self::not_compiled(&code, error, &script));
             }
@@ -551,61 +422,34 @@ impl Host {
 
     /// The names of code from the command line: as a script and as a module.
     fn code_names(&self) -> (String, String) {
-        let module = resolve::path_to_url(&self.state.directory.join("[eval]"));
+        let module = path_to_url(&self.state.directory.join("[eval]"));
         (
             "[eval]".to_string(),
             module.map_or_else(|| "[eval]".to_string(), |url| url.href().to_string()),
         )
     }
 
-    /// What the nearest `package.json` says a `.js` file is.
-    fn package_kind(&mut self, file: &Path) -> Result<Kind, Stop> {
-        for directory in file.ancestors().skip(1) {
-            let package = directory.join("package.json");
-            let Ok(text) = self.state.system.read(&package) else {
-                continue;
-            };
-            let kind = self.guarded(|rt, state| {
-                let value = state.parse_json(rt, &text)?;
-                let key = rt.key("type");
-                Ok(process::string_property(rt, &value, key))
-            });
-            return match kind {
-                Ok(kind) => Ok(match kind.as_deref() {
-                    Some("module") => Kind::Module,
-                    Some("commonjs") => Kind::Script,
-                    _ => Kind::Either,
-                }),
-                Err(Stop::Error(error)) => Err(Stop::Error(format!(
-                    "Cannot read '{}': {error}",
-                    package.display()
-                ))),
-                Err(stop) => Err(stop),
-            };
-        }
-        Ok(Kind::Either)
-    }
-
     /// Evaluates the main program and what it queued, unless it does not compile: then the error
-    /// is that of the parse that got further.
+    /// is that of the parse that got further. Without a `kind` it is a script unless only a
+    /// module can contain it.
     fn start(
         &mut self,
         code: &Rc<Code>,
         script: &str,
         module: &str,
-        kind: Kind,
+        kind: Option<Kind>,
     ) -> Result<Option<SyntaxError>, Stop> {
         // Loading is not part of what the program's timers wait for.
         let now = self.state.system.elapsed();
         self.state.timers.borrow_mut().begin_round(now);
         let mut script_error = None;
-        if kind != Kind::Module {
+        if kind != Some(Kind::Module) {
             script_error = self.eval(code, script)?.err();
             if script_error.is_none() {
                 self.checkpoint()?;
                 return Ok(None);
             }
-            if kind == Kind::Script {
+            if kind == Some(Kind::CommonJs) {
                 return Ok(script_error);
             }
         }
@@ -662,7 +506,7 @@ impl Host {
                 let stop = self.uncaught(value, "Uncaught");
                 let (message, report) = self.state.unreadable.take();
                 match &stop {
-                    Stop::Error(text) if *text == format!("Uncaught [TypeError: {message}]") => {
+                    Stop::Error(text) if *text == format!("Uncaught [SyntaxError: {message}]") => {
                         Stop::Error(report)
                     }
                     _ => stop,
@@ -670,7 +514,7 @@ impl Host {
             }
             JsError::Syntax(error) => {
                 let (name, code) = self.state.compiling.borrow().clone();
-                Self::not_compiled(&code, error, &resolve::shown(&name))
+                Self::not_compiled(&code, error, &shown(&name))
             }
             JsError::Terminated(Termination::HeapLimit) => {
                 let mb = self.limits.heap_bytes.unwrap_or_default() >> 20;
@@ -925,7 +769,7 @@ fn over(what: &str, limit: Option<Duration>) -> Stop {
 }
 
 /// The line of an error, and its column in UTF-16 units.
-fn position(error: &SyntaxError, source: &str) -> (usize, usize) {
+pub fn position(error: &SyntaxError, source: &str) -> (usize, usize) {
     let mut offset = (error.offset as usize).min(source.len());
     while !source.is_char_boundary(offset) {
         offset -= 1;
@@ -941,7 +785,7 @@ fn position(error: &SyntaxError, source: &str) -> (usize, usize) {
 const BREAKS: [char; 4] = ['\n', '\r', '\u{2028}', '\u{2029}'];
 
 /// `file:line:column`, the source line with a caret under the error, and the message.
-fn syntax_report(error: &SyntaxError, name: &str, source: &str) -> String {
+pub fn syntax_report(error: &SyntaxError, name: &str, source: &str) -> String {
     /// Characters of a long line shown on each side of the error.
     const AROUND: usize = 60;
     let mut offset = (error.offset as usize).min(source.len());

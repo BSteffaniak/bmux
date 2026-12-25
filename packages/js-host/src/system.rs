@@ -1,8 +1,10 @@
 //! What a host takes from the operating system.
 
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use bmux_js_resolve::FileKind;
 
 /// An output stream of the process.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,6 +30,16 @@ pub trait System {
     ///
     /// * The file cannot be read or is not UTF-8.
     fn read(&self, path: &Path) -> io::Result<String>;
+
+    /// The start of a file: all of it, or its first `limit` bytes.
+    ///
+    /// # Errors
+    ///
+    /// * The file cannot be read.
+    fn read_start(&self, path: &Path, limit: usize) -> io::Result<Vec<u8>>;
+
+    /// What `path` leads to, with symbolic links followed; `None` if that is nothing.
+    fn kind(&self, path: &Path) -> Option<FileKind>;
 
     /// The absolute path of an existing file, with symbolic links resolved.
     ///
@@ -88,6 +100,24 @@ impl System for NativeSystem {
 
     fn read(&self, path: &Path) -> io::Result<String> {
         std::fs::read_to_string(path)
+    }
+
+    fn read_start(&self, path: &Path, limit: usize) -> io::Result<Vec<u8>> {
+        let mut bytes = Vec::new();
+        let limit = u64::try_from(limit).unwrap_or(u64::MAX);
+        std::fs::File::open(path)?
+            .take(limit)
+            .read_to_end(&mut bytes)?;
+        Ok(bytes)
+    }
+
+    fn kind(&self, path: &Path) -> Option<FileKind> {
+        let data = std::fs::metadata(path).ok()?;
+        Some(if data.is_dir() {
+            FileKind::Directory
+        } else {
+            FileKind::File
+        })
     }
 
     fn canonicalize(&self, path: &Path) -> io::Result<PathBuf> {

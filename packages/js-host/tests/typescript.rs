@@ -80,7 +80,7 @@ fn errors_name_the_place_in_the_source() {
         ),
         (
             "imports-element.ts",
-            "Uncaught [TypeError: JSX is not supported: 'element.tsx' imported from imports-element.ts]\n",
+            "Uncaught [Error: JSX is not supported: 'element.tsx' imported from imports-element.ts] {\n  code: 'ERR_UNKNOWN_FILE_EXTENSION'\n}\n",
         ),
     ] {
         let run = relative(name);

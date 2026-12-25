@@ -1,0 +1,1 @@
+{ "name": "app", "type": "module", "imports": { "#lib/*": "./lib/*.js", "#dep": { "browser": "./none.js", "default": "exported" } }, "exports": { ".": "./lib/self.js", "./hidden": null } }

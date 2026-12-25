@@ -1,12 +1,14 @@
 //! What a script-running host needs besides `eval_script`: a module's evaluation promise,
 //! `import.meta` properties, what objects are, and terminations that end the job queue.
 
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use bmux_js::host::SettledState;
 use bmux_js::inspect::ObjectView;
+use bmux_js::module::{ModuleFailure, ModuleHost};
 use bmux_js::value::{Termination, Throw};
-use bmux_js::{JsError, Runtime, RuntimeOptions, Value};
+use bmux_js::{JsError, Realm, Runtime, RuntimeOptions, Value};
 
 fn runtime() -> Runtime {
     Runtime::new(RuntimeOptions::default())
@@ -172,6 +174,70 @@ fn a_module_whose_dependency_is_missing_fails_every_time() {
     rt.eval_module("await import('a');", "again").unwrap();
     let x = rt.get_global("x").unwrap();
     assert!(matches!(x, Value::Number(1.0)), "{x:?}");
+}
+
+struct Files {
+    there: Rc<Cell<bool>>,
+    fetched: Rc<RefCell<Vec<String>>>,
+}
+
+impl ModuleHost for Files {
+    fn resolve(&mut self, _: Realm, name: &str, referrer: &str) -> Result<String, ModuleFailure> {
+        if name == "nowhere" {
+            return Err(ModuleFailure {
+                class: "Error",
+                message: format!("no {name} for {referrer}"),
+                code: Some("ERR_NOWHERE"),
+            });
+        }
+        Ok(name.trim_start_matches("./").to_string())
+    }
+
+    fn fetch(&mut self, _: Realm, name: &str, _: &str) -> Result<String, ModuleFailure> {
+        self.fetched.borrow_mut().push(name.to_string());
+        match name {
+            "a" => Ok("import './b'; import { c } from 'c'; export const a = c;".to_string()),
+            "b" => Ok("import './a'; import './c'; import './main';".to_string()),
+            "c" if self.there.get() => Ok("export const c = 1;".to_string()),
+            _ => Err(ModuleFailure {
+                class: "SyntaxError",
+                message: format!("no {name}"),
+                code: None,
+            }),
+        }
+    }
+}
+
+#[test]
+fn a_module_host_reads_each_module_once() {
+    let mut rt = runtime();
+    let there = Rc::new(Cell::new(false));
+    let fetched = Rc::new(RefCell::new(Vec::new()));
+    rt.set_module_host(Box::new(Files {
+        there: Rc::clone(&there),
+        fetched: Rc::clone(&fetched),
+    }));
+    let global = |rt: &mut Runtime, name: &str| {
+        let value = rt.get_global(name).unwrap();
+        rt.display_value(&value)
+    };
+    let source = "globalThis.errors = [];
+        for (const name of ['nowhere', 'a']) {
+            await import(name).catch((e) => errors.push(e.name, e.message, e.code));
+        }
+        errors = errors.join();";
+    rt.eval_module(source, "main").unwrap();
+    assert_eq!(
+        global(&mut rt, "errors"),
+        "Error,no nowhere for main,ERR_NOWHERE,SyntaxError,no c,"
+    );
+    assert_eq!(fetched.take(), ["a", "b", "c"]);
+    // What failed is read again, and what loads is not.
+    there.set(true);
+    let source = "globalThis.a = (await import('a')).a + (await import('./a')).a;";
+    rt.eval_module(source, "again").unwrap();
+    assert_eq!(global(&mut rt, "a"), "2");
+    assert_eq!(fetched.take(), ["a", "b", "c"]);
 }
 
 #[test]

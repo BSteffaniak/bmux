@@ -1,0 +1,20 @@
+[ 'exported', 'scoped', 'part one' ] part one main only scoped detected { data: true } a file of the program
+true app itself app itself 1
+true node:fs https://example.com/a.js
+true
+missing ERR_MODULE_NOT_FOUND Error ERR_MODULE_NOT_FOUND
+@scope/missing ERR_MODULE_NOT_FOUND Error ERR_MODULE_NOT_FOUND
+inner ERR_MODULE_NOT_FOUND Error ERR_MODULE_NOT_FOUND
+main-only/lib/start node_modules/main-only/lib/start Error ERR_MODULE_NOT_FOUND
+@scope/pkg ERR_MODULE_NOT_FOUND Error ERR_MODULE_NOT_FOUND
+@scope ERR_INVALID_MODULE_SPECIFIER TypeError ERR_INVALID_MODULE_SPECIFIER
+exported/none ERR_PACKAGE_PATH_NOT_EXPORTED Error ERR_PACKAGE_PATH_NOT_EXPORTED
+exported/parts/../wrong ERR_INVALID_MODULE_SPECIFIER TypeError ERR_INVALID_MODULE_SPECIFIER
+exported/out ERR_INVALID_PACKAGE_TARGET Error ERR_INVALID_PACKAGE_TARGET
+broken ERR_INVALID_PACKAGE_CONFIG Error ERR_INVALID_PACKAGE_CONFIG
+#none ERR_PACKAGE_IMPORT_NOT_DEFINED TypeError ERR_PACKAGE_IMPORT_NOT_DEFINED
+#lib/none lib/none.js Error ERR_MODULE_NOT_FOUND
+app/hidden ERR_PACKAGE_PATH_NOT_EXPORTED Error ERR_PACKAGE_PATH_NOT_EXPORTED
+./lib lib Error ERR_UNSUPPORTED_DIR_IMPORT
+./none.js none.js Error ERR_MODULE_NOT_FOUND
+node:none node:none Error ERR_UNKNOWN_BUILTIN_MODULE

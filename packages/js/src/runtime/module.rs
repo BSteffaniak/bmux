@@ -9,7 +9,7 @@ use crate::atoms::symbols;
 use crate::bytecode::FunctionCode;
 use crate::compiler::Compiler;
 use crate::heap::{Env, EnvSlots, Heap};
-use crate::module::{ModuleInfo, NamespaceData, NsBinding};
+use crate::module::{Loader, ModuleFailure, ModuleInfo, NamespaceData, NsBinding};
 use crate::object::{NativeImpl, Object, ObjectKind, PromiseState};
 use crate::parser::{ParseOptions, parse};
 use crate::value::{Atom, Gc, JsResult, PropertyKey, Throw, Val, Value};
@@ -106,11 +106,45 @@ enum Resolution {
 }
 
 impl Runtime {
-    /// A module the host loader could not resolve or fetch: a `TypeError`, as HTML reports
-    /// fetch failures.
-    fn loader_error(&mut self, msg: &str) -> Throw {
-        let p = self.intrinsics.type_error_prototype;
-        Throw::Value(self.make_error(p, msg))
+    /// A module the host could not resolve or fetch.
+    fn loader_error(&mut self, failure: &ModuleFailure) -> JsError {
+        let error = self.new_error(failure.class, &failure.message);
+        if let (Some(code), Value::Object(object)) = (failure.code, &error) {
+            let key = self.key("code");
+            let code = self.string_value(code);
+            if let Err(throw) = self.create_data_property(*object, key, code) {
+                return self.js_error_from(throw);
+            }
+        }
+        self.js_error_from(Throw::Value(error))
+    }
+
+    /// The module that `referrer` imports as `specifier`, loaded with what it imports.
+    fn load_import(&mut self, specifier: &str, referrer: &str) -> Result<usize, JsError> {
+        let realm = super::Realm(self.realm);
+        let type_error = |message| ModuleFailure {
+            class: "TypeError",
+            message,
+            code: None,
+        };
+        let loaded = match &mut self.module_loader {
+            None => Err(type_error(format!("no module loader for '{specifier}'"))),
+            Some(Loader::Whole(load)) => load(realm, specifier, referrer).map_err(type_error),
+            Some(Loader::Steps(host)) => match host.resolve(realm, specifier, referrer) {
+                Ok(name) => {
+                    if let Some(&module) = self.modules.by_name.get(&(self.realm, name.clone())) {
+                        return Ok(module);
+                    }
+                    let source = host.fetch(realm, &name, referrer);
+                    source.map(|source| (name, source))
+                }
+                Err(failure) => Err(failure),
+            },
+        };
+        match loaded {
+            Ok((name, source)) => self.load_module(&name, &source),
+            Err(failure) => Err(self.loader_error(&failure)),
+        }
     }
 
     fn module_error(&mut self, msg: &str) -> Throw {
@@ -230,19 +264,7 @@ impl Runtime {
     fn load_requests(&mut self, name: &str, requests: Vec<Rc<str>>) -> Result<Vec<usize>, JsError> {
         let mut requested = Vec::with_capacity(requests.len());
         for spec in requests {
-            let realm = super::Realm(self.realm);
-            let loaded = self.module_loader.as_mut().map_or_else(
-                || Err(format!("no module loader for '{spec}'")),
-                |l| l(realm, &spec, name),
-            );
-            let (resolved, src) = match loaded {
-                Ok(x) => x,
-                Err(m) => {
-                    let t = self.loader_error(&m);
-                    return Err(self.js_error_from(t));
-                }
-            };
-            requested.push(self.load_module(&resolved, &src)?);
+            requested.push(self.load_import(&spec, name)?);
         }
         Ok(requested)
     }
@@ -931,18 +953,12 @@ fn dynamic_import_job(
     };
     let spec = rt.display_value(&spec);
     let referrer = rt.display_value(&referrer);
-    let realm = super::Realm(rt.realm);
-    let loaded = rt.module_loader.as_mut().map_or_else(
-        || Err(format!("no module loader for '{spec}'")),
-        |l| l(realm, &spec, &referrer),
-    );
-    let result = match loaded {
-        Err(m) => Err(rt.loader_error(&m)),
-        Ok((name, src)) => match rt.load_module(&name, &src) {
-            Err(JsError::Syntax(e)) => rt.compile_error(&e),
-            Err(JsError::Thrown { value, .. }) => Err(Throw::Value(value)),
-            Err(JsError::Terminated(t)) => return Err(Throw::Terminate(t)),
-            Ok(m) => match rt.link(m).and_then(|()| rt.evaluate(m)) {
+    let result = match rt.load_import(&spec, &referrer) {
+        Err(JsError::Syntax(e)) => rt.compile_error(&e),
+        Err(JsError::Thrown { value, .. }) => Err(Throw::Value(value)),
+        Err(JsError::Terminated(t)) => return Err(Throw::Terminate(t)),
+        Ok(m) => {
+            match rt.link(m).and_then(|()| rt.evaluate(m)) {
                 Ok(tlc) => {
                     // ContinueDynamicImport: settle with the namespace once evaluated.
                     let data = vec![
@@ -971,8 +987,8 @@ fn dynamic_import_job(
                     return Ok(Value::Undefined);
                 }
                 Err(t) => Err(t),
-            },
-        },
+            }
+        }
     };
     match result {
         Ok(ns) => rt.resolve_promise_value(p, ns),

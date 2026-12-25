@@ -624,7 +624,7 @@ pub struct Runtime {
     /// The host's named local time zone, when known.
     pub(crate) time_zone: Option<(String, crate::intl::tz::Zone)>,
     pub(crate) print_output: Vec<String>,
-    pub(crate) module_loader: Option<RealmModuleLoader>,
+    pub(crate) module_loader: Option<crate::module::Loader>,
     pub(crate) module_code_cache: Option<Rc<dyn ModuleCodeCache>>,
     pub(crate) script_code_cache: Option<Rc<dyn ModuleCodeCache>>,
     /// `HostEnsureCanCompileStrings` / `HostGetCodeForEval`, when the host supplies them.
@@ -1295,14 +1295,20 @@ impl Runtime {
 
     /// Sets the module loader used by `import` declarations and `import()`.
     pub fn set_module_loader(&mut self, mut loader: ModuleLoader) {
-        self.module_loader = Some(Box::new(move |_, specifier, referrer| {
+        self.set_realm_module_loader(Box::new(move |_, specifier, referrer| {
             loader(specifier, referrer)
         }));
     }
 
     /// Sets a module loader that is told which realm imports (see [`RealmModuleLoader`]).
     pub fn set_realm_module_loader(&mut self, loader: RealmModuleLoader) {
-        self.module_loader = Some(loader);
+        self.module_loader = Some(crate::module::Loader::Whole(loader));
+    }
+
+    /// Sets what finds modules, instead of a loader: each is read once, however often it is
+    /// imported.
+    pub fn set_module_host(&mut self, host: Box<dyn crate::module::ModuleHost>) {
+        self.module_loader = Some(crate::module::Loader::Steps(host));
     }
 
     /// Caches compiled classic scripts in `cache` (see [`Runtime::eval_script`]).

@@ -63,6 +63,7 @@ fn modules_print_what_node_prints() {
     for script in [
         "modules/main.mjs",
         "modules/plain/script.js",
+        "packages/main.mjs",
         "typescript-modules/main.mts",
     ] {
         check(&directory("corpus").join(script)).unwrap();

@@ -11,14 +11,19 @@ repository  = { workspace = true }
 version     = { workspace = true }
 
 [dependencies]
-bmux_js     = { workspace = true }
-bmux_ts     = { workspace = true }
-switchy_url = { workspace = true }
+bmux_js         = { workspace = true }
+bmux_js_resolve = { workspace = true }
+bmux_ts         = { workspace = true }
+switchy_url     = { workspace = true }
+
+[dev-dependencies]
+bmux_test_tmp = { workspace = true }
 
 [features]
 default = ["time-zones"]
 fail-on-warnings = [
     "bmux_js/fail-on-warnings",
+    "bmux_js_resolve/fail-on-warnings",
     "bmux_ts/fail-on-warnings",
     "switchy_url/fail-on-warnings",
 ]

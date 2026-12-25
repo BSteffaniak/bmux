@@ -3,7 +3,7 @@
 use std::rc::Rc;
 
 use bmux_js::host::Rooted;
-use bmux_js::value::{PropertyKey, Termination, Throw};
+use bmux_js::value::{Termination, Throw};
 use bmux_js::{Gc, JsResult, Runtime, Value};
 
 use crate::host::{HostOptions, State};
@@ -127,15 +127,4 @@ pub fn install(rt: &mut Runtime, state: &Rc<State>, options: &HostOptions) -> Ro
     let _ = rt.define_hidden(&Value::Object(process), &tag, name);
     rt.set_global("process", Value::Object(process));
     rooted
-}
-
-/// Whether `key` holds a string property of the JSON object `value`, and which.
-pub fn string_property(rt: &mut Runtime, value: &Value, key: PropertyKey) -> Option<String> {
-    let Value::Object(object) = value else {
-        return None;
-    };
-    match rt.get(*object, key) {
-        Ok(Value::String(s)) => Some(rt.string_text(s)),
-        _ => None,
-    }
 }

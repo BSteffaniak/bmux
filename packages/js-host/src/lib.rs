@@ -13,12 +13,13 @@ mod console;
 mod data;
 mod host;
 pub mod inspect;
+mod modules;
 mod process;
 mod prompt;
-mod resolve;
 mod system;
 mod timers;
 mod typescript;
 
+pub use bmux_js_resolve::FileKind;
 pub use host::{Host, HostOptions, Limits, SCRIPT_STACK_BYTES, Stop, on_script_thread};
 pub use system::{NativeSystem, Stream, System};

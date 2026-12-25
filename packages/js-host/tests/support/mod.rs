@@ -6,7 +6,9 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
 
-use bmux_js_host::{Host, HostOptions, Limits, Stop, Stream, System, on_script_thread};
+use bmux_js_host::{
+    FileKind, Host, HostOptions, Limits, NativeSystem, Stop, Stream, System, on_script_thread,
+};
 
 #[derive(Default)]
 pub struct TestSystem {
@@ -27,6 +29,14 @@ impl System for TestSystem {
 
     fn read(&self, path: &Path) -> io::Result<String> {
         std::fs::read_to_string(path)
+    }
+
+    fn read_start(&self, path: &Path, limit: usize) -> io::Result<Vec<u8>> {
+        NativeSystem::new().read_start(path, limit)
+    }
+
+    fn kind(&self, path: &Path) -> Option<FileKind> {
+        NativeSystem::new().kind(path)
     }
 
     fn canonicalize(&self, path: &Path) -> io::Result<PathBuf> {
