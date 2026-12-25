@@ -158,6 +158,14 @@ jobs:
       - name: Verify feature inventory
         run: cargo xtask verify-inventory
 
+      # Also that every nested workspace locks the git revisions the main one has.
+      - name: Workspace dependencies
+        run: bash scripts/check-workspace-dependencies.sh
+
+      # The nightly fuzz run is the only other build of it.
+      - name: Fuzz targets compile
+        run: cargo check --locked --manifest-path fuzz/Cargo.toml
+
       # Seeded randomness must never reach a shipped build (secrets, tokens).
       - name: Shipped builds enable no simulator backend
         run: bash scripts/check-shipped-features.sh

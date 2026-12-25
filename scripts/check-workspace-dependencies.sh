@@ -68,6 +68,27 @@ def check(path, table, section=()):
 
 for path, manifest in manifests.items():
     check(path, manifest)
+
+
+def git_sources(path):
+    packages = tomllib.loads(pathlib.Path(path).read_text())["package"]
+    sources = {package.get("source", "") for package in packages}
+    return {tuple(source.split("#")) for source in sources if source.startswith("git+")}
+
+
+# A repository has one revision: two build its crates twice, as different types. The nested
+# workspaces build this one's crates, each with a lock file of its own: a repository moved in
+# the main lock only leaves them building against its old revision.
+main_revisions = {}
+for repository, revision in sorted(git_sources("Cargo.lock")):
+    if main_revisions.setdefault(repository, revision) != revision:
+        errors.append(f"Cargo.lock: {repository} is at {main_revisions[repository]} and {revision}")
+locks = subprocess.check_output(["git", "ls-files", "-z", "--", "*/Cargo.lock"]).decode().split("\0")
+for path in filter(None, locks):
+    for repository, revision in sorted(git_sources(path)):
+        expected = main_revisions.get(repository, revision)
+        if revision != expected:
+            errors.append(f"{path}: {repository} is at {revision}, Cargo.lock has {expected}")
 if errors:
     print("\n".join(errors), file=sys.stderr)
     sys.exit(1)
