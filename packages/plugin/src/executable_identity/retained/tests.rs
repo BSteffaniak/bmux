@@ -357,3 +357,25 @@ fn directories_of_processes_that_ended_are_removed_and_others_are_not() {
     assert!(!killed.exists());
     assert!(running.0.exists(), "its process holds the lock");
 }
+
+/// A first copy of a source whose digest is already recorded is not hashed again, and names
+/// the image by that digest; a source changed since is copied by its own bytes.
+#[test]
+fn a_recorded_source_is_copied_under_its_recorded_digest() {
+    let (root, source, cache, hash) = fixture();
+    super::digest_cache::tests::record_later(&source, &hash);
+    let (image, digest) = retain_snapshot(&source, &cache, "owner").unwrap();
+    assert_eq!(digest, hash);
+    assert_ne!(inode(&image), inode(&source));
+    assert_eq!(
+        std::fs::read(&image).unwrap(),
+        std::fs::read(&source).unwrap()
+    );
+
+    let changed = b"#!/bin/sh\necho changed\n";
+    std::fs::write(&source, changed).unwrap();
+    let (image, digest) =
+        retain_snapshot(&source, &root.path().join("changed-images"), "owner").unwrap();
+    assert_eq!(digest, hex(&switchy_digest::sha256(changed)));
+    assert_eq!(std::fs::read(&image).unwrap(), changed);
+}

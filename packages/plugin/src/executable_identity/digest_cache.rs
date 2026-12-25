@@ -213,6 +213,57 @@ pub(super) fn known_images(sha256: &str) -> Vec<PathBuf> {
     }
 }
 
+/// How long to wait for another process copying the same executable. Past this (a stalled
+/// disk, a stopped process) the caller makes a copy of its own.
+#[cfg(unix)]
+const COPYING_TURN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// This process's turn to copy the executable of `sha256` into an image, held until dropped
+/// (or the process ends). Whoever waited should look for an image again before copying.
+/// `None` when turns cannot be taken (no cache, or the wait ran out): copy anyway.
+#[cfg_attr(not(unix), allow(clippy::missing_const_for_fn))] // Trivial without a cache.
+pub(super) fn copying_turn(sha256: &str) -> Option<File> {
+    #[cfg(unix)]
+    {
+        copying_turn_in(&directory()?, sha256, COPYING_TURN_TIMEOUT)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = sha256;
+        None
+    }
+}
+
+#[cfg(unix)]
+fn copying_turn_in(directory: &Path, sha256: &str, timeout: std::time::Duration) -> Option<File> {
+    use std::os::unix::fs::OpenOptionsExt as _;
+    // A few permanent files shared by all digests, never removed: unlinking a lock others
+    // hold open would let two processes own the turn.
+    let lock = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(directory.join(format!("{COPYING}-{}", sha256.get(..1)?)))
+        .ok()?;
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        match lock.try_lock() {
+            Ok(()) => return Some(lock),
+            Err(std::fs::TryLockError::WouldBlock) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            Err(_) => return None,
+        }
+    }
+}
+
+/// The cache's lock files (see [`copying_turn`]), one per first hexadecimal digit of a digest.
+#[cfg(unix)]
+const COPYING: &str = "copying";
+
 /// Remember `image`, a verified image of `sha256`, for later [`known_images`].
 #[cfg_attr(not(unix), allow(clippy::missing_const_for_fn))] // Trivial without a cache.
 pub(super) fn remember_image(sha256: &str, image: &Path) {
@@ -573,6 +624,7 @@ fn prune(directory: &Path) {
     }
     let mut entries: Vec<_> = listing
         .iter()
+        .filter(|entry| !entry.file_name().to_string_lossy().starts_with(COPYING))
         .filter_map(|entry| {
             let modified = entry.metadata().ok()?.modified().ok()?;
             Some((modified, entry.path()))
@@ -672,6 +724,24 @@ pub(super) mod tests {
     /// not see another test's entries or links.
     pub(in super::super) fn isolate() -> PathBuf {
         ROOT.with(|root| root.1.clone())
+    }
+
+    /// Copies of one executable take turns; other executables do not wait for them, and a
+    /// holder that never finishes only delays the rest.
+    #[test]
+    fn copies_of_one_executable_take_turns() {
+        use std::time::Duration;
+        let directory = isolate();
+        let turn = |digest: &str, wait| copying_turn_in(&directory, digest, wait);
+        let held = turn("a1", Duration::ZERO).unwrap();
+        assert!(turn("a1", Duration::from_millis(30)).is_none());
+        assert!(turn("b2", Duration::ZERO).is_some());
+        std::thread::scope(|scope| {
+            let waiting =
+                scope.spawn(|| copying_turn_in(&directory, "a1", Duration::from_secs(60)));
+            drop(held);
+            assert!(waiting.join().unwrap().is_some());
+        });
     }
 
     fn file(bytes: &[u8]) -> (switchy_fs::standard::temp_dir::TempDir, PathBuf) {

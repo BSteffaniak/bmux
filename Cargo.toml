@@ -582,7 +582,9 @@ switchy_async_cargo           = { git = "https://github.com/MoosicBox/MoosicBox"
 switchy_brotli                = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
 switchy_connect               = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
 switchy_deflate               = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
-switchy_digest                = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
+# `std` lets it use the CPU's SHA instructions: without it, hashing an executable at startup
+# takes about seven times as long.
+switchy_digest                = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false, features = ["std"] }
 switchy_env                   = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
 switchy_error_derive          = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
 switchy_fs                    = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }

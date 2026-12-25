@@ -56,6 +56,12 @@ pub fn retain(source: &Path, root: &Path, owner: &str, expected: &str) -> Result
         if let Some(image) = reuse(&owner_directory, filename, expected, Lifetime::Durable)? {
             return Ok(image);
         }
+        let turn = digest_cache::copying_turn(expected);
+        if turn.is_some()
+            && let Some(image) = reuse(&owner_directory, filename, expected, Lifetime::Durable)?
+        {
+            return Ok(image);
+        }
         let directory = owner_directory.join(expected);
         let destination = directory.join(filename);
         let (mut input, _) = open_verified_executable(source)?;
@@ -63,13 +69,15 @@ pub fn retain(source: &Path, root: &Path, owner: &str, expected: &str) -> Result
         if digest != expected {
             return Err("executable image checksum mismatch".into());
         }
-        publish(
+        let published = publish(
             staging,
             &directory,
             &destination,
             expected,
             Lifetime::Durable,
-        )
+        );
+        drop(turn);
+        published
     })();
     result.map_err(|error: String| {
         format!(
@@ -124,10 +132,19 @@ fn snapshot(
         let (mut input, opened) = open_verified_executable(source)?;
         // A source whose bytes are already known needs no copy when an image of
         // them exists here or elsewhere on this file system.
-        if let Some(digest) = digest_cache::recorded(&input)
-            && let Some(image) = reuse(&owner_directory, filename, &digest, lifetime)?
-        {
-            return Ok((image, digest));
+        let mut turn = None;
+        if let Some(digest) = digest_cache::recorded(&input) {
+            if let Some(image) = reuse(&owner_directory, filename, &digest, lifetime)? {
+                return Ok((image, digest));
+            }
+            // Servers starting together each need this image: one copies it while the others
+            // wait, then link the copy.
+            turn = digest_cache::copying_turn(&digest);
+            if turn.is_some()
+                && let Some(image) = reuse(&owner_directory, filename, &digest, lifetime)?
+            {
+                return Ok((image, digest));
+            }
         }
         let (staging, digest) = stage(&mut input, &owner_directory)?;
         let after = input.metadata().map_err(|error| error.to_string())?;
@@ -146,7 +163,9 @@ fn snapshot(
         }
         let directory = owner_directory.join(&digest);
         let destination = directory.join(filename);
-        publish(staging, &directory, &destination, &digest, lifetime).map(|path| (path, digest))
+        let published = publish(staging, &directory, &destination, &digest, lifetime);
+        drop(turn);
+        published.map(|path| (path, digest))
     })();
     result.map_err(|error: String| {
         format!(
@@ -306,8 +325,10 @@ fn publish(
 /// Stage a private copy of the opened source, never a hard link to mutable
 /// build output, and return it with the digest of its bytes. Where the file
 /// system can, a copy-on-write clone shares the source's blocks instead of
-/// rewriting and syncing a whole (possibly very large) executable; otherwise the
-/// bytes are hashed as they are copied, so the source is read once.
+/// rewriting and syncing a whole (possibly very large) executable. Otherwise the
+/// bytes are copied: by the kernel when the source's digest is recorded and its
+/// identity still matches afterwards (the bytes copied are then the bytes hashed),
+/// else hashed on the way, so the source is read once.
 fn stage(
     input: &mut File,
     directory: &Path,
@@ -331,6 +352,18 @@ fn stage(
             let digest = cloned_digest(input, known, staging.as_file_mut())?;
             return Ok((staging, digest));
         }
+    }
+    if let Some(known) = digest_cache::recorded(input) {
+        let output = staging.as_file_mut();
+        input.rewind().map_err(|error| error.to_string())?;
+        let length = input.metadata().map_err(|error| error.to_string())?.len();
+        let copied = std::io::copy(input, output).map_err(|error| error.to_string())?;
+        if copied == length && digest_cache::recorded(input).as_ref() == Some(&known) {
+            return Ok((staging, known));
+        }
+        // Changed as it was copied: start again, trusting only the bytes read.
+        output.set_len(0).map_err(|error| error.to_string())?;
+        output.rewind().map_err(|error| error.to_string())?;
     }
     let digest = digest_cache::computed(input, |input| copy_hashing(input, staging.as_file_mut()))?;
     Ok((staging, digest))
