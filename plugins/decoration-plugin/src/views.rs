@@ -260,9 +260,14 @@ pub(super) fn publish_scene(host: Option<&SceneHost>, recipient: Uuid, scene: &D
         .and_then(|host| {
             host.outbox()?.slots().entry(recipient).or_default().latest =
                 Some(Arc::new(scene.clone()));
-            host.sink
-                .wake(recipient)
-                .map_err(|error| format!("{error:?}"))
+            match host.sink.wake(recipient) {
+                Err(error) if error.is_recipient_disconnected() => {
+                    // It left while its scene was made.
+                    switchy_log::debug!(%recipient, "no decoration scene delivered: the recipient disconnected");
+                    Ok(())
+                }
+                woken => woken.map_err(|error| format!("{error:?}")),
+            }
         });
     if let Err(error) = result {
         switchy_log::warn!(%recipient, %error, "private decoration scene delivery failed; the scene remains queryable");

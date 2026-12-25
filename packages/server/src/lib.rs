@@ -137,7 +137,7 @@ impl RetainedWireEvents {
             .map_err(|_| retained_error("poisoned retention lock"))?;
         let entry = recipients
             .get_mut(&recipient)
-            .ok_or_else(|| retained_error("recipient disconnected"))?;
+            .ok_or_else(WireEventSinkError::recipient_disconnected)?;
         let old_bytes = entry
             .values
             .get(&kind)
@@ -164,7 +164,7 @@ impl RetainedWireEvents {
             .map_err(|_| retained_error("poisoned retention lock"))?;
         let entry = recipients
             .get_mut(&recipient)
-            .ok_or_else(|| retained_error("recipient disconnected"))?;
+            .ok_or_else(WireEventSinkError::recipient_disconnected)?;
         if let Some((payload, _)) = entry.values.remove(kind) {
             entry.bytes -= kind.len() + payload.len();
         }
@@ -179,7 +179,7 @@ impl RetainedWireEvents {
             .map_err(|_| retained_error("poisoned retention lock"))?;
         let entry = recipients
             .get_mut(&recipient)
-            .ok_or_else(|| retained_error("recipient disconnected"))?;
+            .ok_or_else(WireEventSinkError::recipient_disconnected)?;
         entry.woken = true;
         entry.ready.notify_one();
         drop(recipients);
@@ -201,7 +201,7 @@ impl RetainedWireEvents {
             .map_err(|_| retained_error("poisoned retention lock"))?;
         let entry = recipients
             .get_mut(&recipient)
-            .ok_or_else(|| retained_error("recipient disconnected"))?;
+            .ok_or_else(WireEventSinkError::recipient_disconnected)?;
         let before = !entry.held_back.is_empty();
         if held {
             if !entry.held_back.contains(kind) {

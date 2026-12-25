@@ -146,6 +146,26 @@ pub enum WireEventSinkError {
     PublishFailed(String),
 }
 
+impl WireEventSinkError {
+    const RECIPIENT_DISCONNECTED: &str = "recipient disconnected";
+
+    /// The recipient of a delivery has no live connection.
+    #[must_use]
+    pub fn recipient_disconnected() -> Self {
+        Self::PublishFailed(Self::RECIPIENT_DISCONNECTED.to_owned())
+    }
+
+    /// Whether the recipient has no live connection: usually it left while
+    /// the event was made, which is no fault.
+    #[must_use]
+    pub fn is_recipient_disconnected(&self) -> bool {
+        // A plugin in a library of its own gets the error as text, behind
+        // what the host's error says before it.
+        let Self::PublishFailed(reason) = self;
+        reason.ends_with(Self::RECIPIENT_DISCONNECTED)
+    }
+}
+
 /// No-op default impl. `publish` silently succeeds.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct NoopWireEventSink;
@@ -173,6 +193,17 @@ mod tests {
                 .push(event);
             Ok(())
         }
+    }
+
+    #[test]
+    fn a_disconnected_recipient_is_told_from_other_failures() {
+        let error = WireEventSinkError::recipient_disconnected();
+        assert!(error.is_recipient_disconnected());
+        // As it comes back from the host of a plugin's library.
+        let relayed = WireEventSinkError::PublishFailed(error.to_string());
+        assert!(relayed.is_recipient_disconnected());
+        let other = WireEventSinkError::PublishFailed("poisoned".into());
+        assert!(!other.is_recipient_disconnected());
     }
 
     #[test]
