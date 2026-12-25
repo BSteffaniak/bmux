@@ -696,23 +696,23 @@ fn large_images_show_a_view_at_pixel_resolution() {
             .max()
             .unwrap();
         assert!(busiest > 4, "{busiest}");
-        assert!(crate::gpu::streams_image(
-            u32::from(size.width),
-            u32::from(size.height)
-        ));
         assert_eq!(renderer.gpu.image_texture_count(), 1);
     };
     check(Vec3::new(5.0, 4.0, 7.0));
     check(Vec3::new(4.0, 3.5, 7.5));
-    // Once the view stops showing, its texture is given back after a while, however few frames
-    // are drawn, and not before.
-    let drawn = std::time::Instant::now();
-    let due = renderer.release_idle(drawn).unwrap();
-    assert!(due <= drawn + crate::gpu::IDLE_TEXTURE_LIFE);
+    // Its texture stays while it shows, however long nothing is drawn, and costs no wakeup.
+    let long_after = std::time::Instant::now() + crate::gpu::IDLE_TEXTURE_LIFE * 10;
+    assert_eq!(renderer.release_idle(long_after), None);
+    assert_eq!(renderer.gpu.image_texture_count(), 1);
+    // Once the view stops showing, it is given back after a while, however few frames are
+    // drawn, and not before.
     for _ in 0..100 {
         let prepared = prepare(area, PictureCapabilities::CELLS_ONLY, |_| {});
         renderer.present_shared(prepared).unwrap();
     }
+    let gone = std::time::Instant::now();
+    let due = renderer.release_idle(gone).unwrap();
+    assert!(due <= gone + crate::gpu::IDLE_TEXTURE_LIFE);
     assert_eq!(renderer.gpu.image_texture_count(), 1);
     assert_eq!(renderer.release_idle(due), None);
     assert_eq!(renderer.gpu.image_texture_count(), 0);

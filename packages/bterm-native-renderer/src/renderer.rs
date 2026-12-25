@@ -315,7 +315,7 @@ impl NativeRenderer {
     pub fn shown_cell_size(&self) -> [f32; 2] {
         self.cell.map(|side| side * self.gpu.output_scale())
     }
-    /// Give back GPU memory only recent frames needed (textures of large images no longer
+    /// Give back GPU memory only recent frames needed (textures of images no longer
     /// shown, and the one scrolled rows pass through) once unused for some seconds. Returns
     /// when to call again, if anything is still held: no frame may come to do it.
     pub fn release_idle(&mut self, now: std::time::Instant) -> Option<std::time::Instant> {
@@ -439,6 +439,9 @@ impl NativeRenderer {
         self.gpu.begin_telemetry(enabled);
         let [hits, misses] = self.text.cache_lookups();
         let arrivals = self.images.begin(&prepared);
+        let images = &self.images;
+        self.gpu
+            .note_images_on_screen(|payload| images.on_screen(payload));
         for cells in arrivals.cells {
             self.damage.force_cells(cells, self.cell);
         }
@@ -692,29 +695,26 @@ impl NativeRenderer {
             return Ok(());
         };
         let place = (grid.to_owned(), placement.key.clone());
-        self.draw_image(place, &placement.payload, geometry, false, measurement)
+        self.draw_image(place, &placement.payload, geometry, measurement)
     }
 
-    /// Draw `payload` at `place`, from a texture of its own when it is large and `textures`
-    /// may be used. While it is being decoded, what the place showed before is drawn; without
-    /// that, or if it cannot be drawn, a placeholder.
+    /// Draw `payload` at `place`. While it is being decoded, what the place showed before is
+    /// drawn; without that, or if it cannot be drawn, a placeholder.
     fn draw_image(
         &mut self,
         place: images::Place,
         payload: &ImagePayload,
         geometry: ([f32; 4], [f32; 4]),
-        textures: bool,
         measurement: &mut Measurement,
     ) -> Result<(), RenderError> {
-        match self.draw_payload(Some(&place), payload, geometry, textures, measurement)? {
+        match self.draw_payload(Some(&place), payload, geometry, measurement)? {
             Pixels::Ready(()) => {
                 self.images.drawn(place, payload);
                 return Ok(());
             }
             Pixels::Pending => {
                 if let Some(last) = self.images.last_shown(&place)
-                    && self.draw_payload(None, &last, geometry, textures, measurement)?
-                        == Pixels::Ready(())
+                    && self.draw_payload(None, &last, geometry, measurement)? == Pixels::Ready(())
                 {
                     return Ok(());
                 }
@@ -731,19 +731,16 @@ impl NativeRenderer {
         place: Option<&images::Place>,
         payload: &ImagePayload,
         geometry: ([f32; 4], [f32; 4]),
-        textures: bool,
         measurement: &mut Measurement,
     ) -> Result<Pixels<()>, RenderError> {
-        if textures
-            && let Some(drawn) = self.draw_large_image(place, payload, geometry, measurement)?
-        {
+        if let Some(drawn) = self.draw_own_texture(place, payload, geometry, measurement)? {
             return Ok(drawn);
         }
-        self.draw_small_image(place, payload, geometry, measurement)
+        self.draw_from_atlas(place, payload, geometry, measurement)
     }
 
-    /// Draw an image from the colour atlas.
-    fn draw_small_image(
+    /// Draw an image from the colour atlas, unfiltered.
+    fn draw_from_atlas(
         &mut self,
         place: Option<&images::Place>,
         payload: &ImagePayload,
@@ -1295,30 +1292,38 @@ impl NativeRenderer {
             return Ok(());
         };
         let place = (String::new(), placement.key.clone());
-        self.draw_image(place, &placement.payload, geometry, true, measurement)
+        self.draw_image(place, &placement.payload, geometry, measurement)
     }
 
-    /// Draw a large image from a texture of its own (see `gpu::streams_image`): at its own
-    /// resolution, filtered, without passing through the atlas or the decoded-image cache, so
-    /// a large image that changes every frame (a 3D view) costs one upload a frame. `None`
-    /// when the image is small, or no texture is free this frame, and goes through the atlas.
-    fn draw_large_image(
+    /// Draw an image from a texture of its own: at its own resolution, filtered, and without
+    /// passing through the atlas, so one that changes every frame (an animation, a 3D view)
+    /// costs one upload a frame and nothing else its place. `None` when no texture is free this
+    /// frame, and it goes through the atlas.
+    fn draw_own_texture(
         &mut self,
         place: Option<&images::Place>,
         payload: &ImagePayload,
         (rect, clip): ([f32; 4], [f32; 4]),
         measurement: &mut Measurement,
     ) -> Result<Option<Pixels<()>>, RenderError> {
-        let size @ [width, height] = images::dimensions(payload);
-        if !crate::gpu::streams_image(width, height) {
-            return Ok(None);
-        }
+        let size = images::dimensions(payload);
         // What became of the pixels, if no texture held them.
         let mut decoded = None;
         let images = &mut self.images;
         let bind = self.gpu.image_bind(payload, size, rect, || {
-            let (outcome, rgba) = match images.pixels(place, payload, Alpha::Premultiplied) {
-                Pixels::Ready(pixels) => (Pixels::Ready(()), Ok(pixels.rgba)),
+            if let Some(texels) = images::raw_texels(payload) {
+                decoded = Some(if texels.is_ok() {
+                    Pixels::Ready(())
+                } else {
+                    Pixels::Failed
+                });
+                return texels;
+            }
+            let (outcome, texels) = match images.pixels(place, payload, Alpha::Premultiplied) {
+                Pixels::Ready(pixels) => (
+                    Pixels::Ready(()),
+                    Ok(images::Texels::Rgba(pixels.rgba.into())),
+                ),
                 missing => (
                     if missing == Pixels::Pending {
                         Pixels::Pending
@@ -1330,7 +1335,7 @@ impl NativeRenderer {
                 ),
             };
             decoded = Some(outcome);
-            rgba
+            texels
         });
         let bind = match (bind, &decoded) {
             (Err(RenderError::Image(_)), Some(Pixels::Pending)) => {
@@ -2135,3 +2140,7 @@ mod image_decode_tests;
 #[cfg(test)]
 #[path = "native_render_tests.rs"]
 pub(crate) mod native_render_tests;
+
+#[cfg(test)]
+#[path = "image_texture_tests.rs"]
+mod image_texture_tests;

@@ -10,7 +10,11 @@ use bmux_tui::{
     image::{ImageKey, ImagePayload, ImagePixelFormat, ImagePlacement},
     presentation::PreparedPresentation,
 };
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    borrow::Cow,
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 const MAX_IMAGE_BYTES: usize = 64 * 1024 * 1024;
 const MAX_IMAGE_EDGE: u32 = 4096;
@@ -67,10 +71,8 @@ fn decode(payload: &ImagePayload, cancelled: impl FnMut() -> bool) -> Result<Vec
             format: ImagePixelFormat::Rgb8,
             ..
         } => {
-            let mut rgba = Vec::with_capacity(length);
-            for pixel in bytes.as_chunks::<3>().0 {
-                rgba.extend_from_slice(&[pixel[0], pixel[1], pixel[2], 255]);
-            }
+            let mut rgba = vec![0; length];
+            widen(bytes, &mut rgba);
             rgba
         }
         ImagePayload::Png { bytes, .. } => {
@@ -92,15 +94,98 @@ fn decode(payload: &ImagePayload, cancelled: impl FnMut() -> bool) -> Result<Vec
 }
 
 /// Premultiply RGBA pixels by their alpha (the picture pipeline blends premultiplied colour).
+/// In linear light, as the texture's sRGB texels are read and blended.
 fn premultiply(rgba: &mut [u8]) {
+    /// `TABLE[alpha << 8 | channel]`.
+    static TABLE: std::sync::LazyLock<Vec<u8>> = std::sync::LazyLock::new(|| {
+        (0..=u16::MAX)
+            .map(|index| {
+                let [alpha, channel] = index.to_be_bytes().map(|byte| f32::from(byte) / 255.0);
+                let light = if channel <= 0.04045 {
+                    channel / 12.92
+                } else {
+                    ((channel + 0.055) / 1.055).powf(2.4)
+                } * alpha;
+                let encoded = if light <= 0.003_130_8 {
+                    light * 12.92
+                } else {
+                    1.055f32.mul_add(light.powf(1.0 / 2.4), -0.055)
+                };
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // 0..=255.
+                let byte = (encoded * 255.0 + 0.5) as u8;
+                byte
+            })
+            .collect()
+    });
+    let table = &*TABLE;
     for pixel in rgba.as_chunks_mut::<4>().0 {
-        let alpha = u16::from(pixel[3]);
-        if alpha < 255 {
+        if pixel[3] < 255 {
+            let row = usize::from(pixel[3]) << 8;
             for channel in &mut pixel[..3] {
-                *channel = u8::try_from((u16::from(*channel) * alpha + 127) / 255).unwrap_or(255);
+                *channel = table[row | usize::from(*channel)];
             }
         }
     }
+}
+
+/// Whether every RGBA pixel is opaque.
+fn opaque(rgba: &[u8]) -> bool {
+    // A block at a time without a branch per pixel, which the compiler can do many of at once.
+    rgba.chunks(4096).all(|block| {
+        block
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .fold(255, |all, pixel| all & pixel[3])
+            == 255
+    })
+}
+
+/// Widen RGB pixels to opaque RGBA, as many as there are; the rest of `rgba` is left alone.
+pub(crate) fn widen(rgb: &[u8], rgba: &mut [u8]) {
+    for (from, to) in rgb
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .zip(rgba.as_chunks_mut::<4>().0)
+    {
+        *to = [from[0], from[1], from[2], 255];
+    }
+}
+
+/// An image's pixels as they go to a texture of its own.
+pub(crate) enum Texels<'a> {
+    /// RGBA, premultiplied (or opaque, which is the same).
+    Rgba(Cow<'a, [u8]>),
+    /// RGB, widened on the way.
+    Rgb(&'a [u8]),
+}
+
+impl Texels<'_> {
+    pub(crate) fn count(&self) -> usize {
+        match self {
+            Self::Rgba(bytes) => bytes.len() / 4,
+            Self::Rgb(bytes) => bytes.len() / 3,
+        }
+    }
+}
+
+/// The texels of a payload that is not encoded, copied only to premultiply them; `None` for one
+/// that is.
+pub(crate) fn raw_texels(payload: &ImagePayload) -> Option<Result<Texels<'_>, RenderError>> {
+    let ImagePayload::Pixels { bytes, format, .. } = payload else {
+        return None;
+    };
+    Some(validate(payload).map(|_| match format {
+        ImagePixelFormat::Rgb8 => Texels::Rgb(bytes),
+        ImagePixelFormat::Rgba8Opaque => Texels::Rgba(Cow::Borrowed(&bytes[..])),
+        ImagePixelFormat::Rgba8 if opaque(bytes) => Texels::Rgba(Cow::Borrowed(&bytes[..])),
+        ImagePixelFormat::Rgba8 => {
+            let mut rgba = bytes.to_vec();
+            premultiply(&mut rgba);
+            Texels::Rgba(Cow::Owned(rgba))
+        }
+    }))
 }
 
 fn payload_bytes(payload: &ImagePayload) -> &[u8] {
@@ -253,7 +338,7 @@ pub(crate) type Place = (String, ImageKey);
 pub(crate) enum Alpha {
     /// As encoded: what the colour atlas takes.
     Straight,
-    /// Multiplied into the colours: what a large image's texture takes.
+    /// Multiplied into the colours: what an image's own texture takes.
     Premultiplied,
 }
 
@@ -286,7 +371,7 @@ pub(crate) fn decode_source(
     cancelled: impl FnMut() -> bool,
 ) -> Result<Decoded, RenderError> {
     let mut rgba = decode(payload, cancelled)?;
-    let opaque = rgba.as_chunks::<4>().0.iter().all(|pixel| pixel[3] == 255);
+    let opaque = opaque(&rgba);
     if *alpha == Alpha::Premultiplied && !opaque {
         premultiply(&mut rgba);
     }
@@ -351,6 +436,30 @@ pub(crate) struct ImageStore {
     inline_left: u64,
     /// What each image of the frame last showed: drawn until its new content is decoded.
     shown: BTreeMap<Place, ImagePayload>,
+    on_screen: OnScreen,
+}
+
+/// The contents the current frame shows, or shows until their successors are decoded.
+#[derive(Default)]
+struct OnScreen {
+    payloads: Vec<ImagePayload>,
+    /// Where their bytes are, to find most without comparing any.
+    allocations: BTreeSet<(usize, [u32; 2])>,
+}
+
+fn allocation(payload: &ImagePayload) -> (usize, [u32; 2]) {
+    (payload_bytes(payload).as_ptr().addr(), dimensions(payload))
+}
+
+/// The images of `frame`, each with its place.
+fn placements(frame: &PreparedPresentation) -> impl Iterator<Item = (&str, &ImagePlacement)> {
+    let window = frame.image_scene().placements().map(|image| ("", image));
+    window.chain(frame.grid_fragments().iter().flat_map(|fragment| {
+        fragment
+            .images()
+            .iter()
+            .map(move |image| (fragment.id(), &**image))
+    }))
 }
 
 fn is_in(frame: &PreparedPresentation, missed: &Missed) -> bool {
@@ -424,6 +533,33 @@ impl ImageStore {
     /// Before anything of `frame` is drawn: forget the images it no longer has, and take in
     /// those that were decoded. Returns what to repaint for them.
     pub(crate) fn begin(&mut self, frame: &PreparedPresentation) -> Arrivals {
+        let arrivals = self.take_in(frame);
+        let mut payloads: Vec<ImagePayload> = Vec::new();
+        for (grid, image) in placements(frame) {
+            payloads.push(image.payload.clone());
+            // Raw pixels are at hand at once: what they replace is not shown again.
+            if matches!(image.payload, ImagePayload::Png { .. })
+                && !self.shown.is_empty()
+                && let Some(last) = self.shown.get(&(grid.to_owned(), image.key.clone()))
+                && *last != image.payload
+            {
+                payloads.push(last.clone());
+            }
+        }
+        self.on_screen = OnScreen {
+            allocations: payloads.iter().map(allocation).collect(),
+            payloads,
+        };
+        arrivals
+    }
+
+    /// Whether the current frame shows `payload`, be it only until its successor is decoded.
+    pub(crate) fn on_screen(&self, payload: &ImagePayload) -> bool {
+        self.on_screen.allocations.contains(&allocation(payload))
+            || self.on_screen.payloads.contains(payload)
+    }
+
+    fn take_in(&mut self, frame: &PreparedPresentation) -> Arrivals {
         self.inline_left = INLINE_PIXELS;
         let mut arrivals = Arrivals::default();
         let Some(background) = &self.background else {
@@ -742,6 +878,49 @@ mod tests {
         let replaced = pixel_payload(&[40, 50, 60, 255], 1, 1);
         assert_eq!(rgba(&mut cache, &replaced), (vec![40, 50, 60, 255], false));
         assert_eq!(rgba(&mut cache, &original), (vec![10, 20, 30, 255], true));
+    }
+
+    #[test]
+    fn colours_are_premultiplied_in_linear_light() {
+        // Half the light of (200, 100, 50) is (147, 72, 34), not (100, 50, 25).
+        let mut pixels = [200, 100, 50, 128, 9, 8, 7, 0, 1, 2, 3, 255];
+        premultiply(&mut pixels);
+        for (shown, expected) in pixels[..4].iter().zip([147_u8, 72, 35, 128]) {
+            assert!(shown.abs_diff(expected) <= 1, "{pixels:?}");
+        }
+        assert_eq!(pixels[4..], [0, 0, 0, 0, 1, 2, 3, 255]);
+    }
+
+    #[test]
+    fn one_translucent_pixel_anywhere_is_found() {
+        let mut pixels = vec![255; 4 * 3000];
+        assert!(opaque(&pixels));
+        for at in [0, 1023, 1024, 2999] {
+            pixels[at * 4 + 3] = 254;
+            assert!(!opaque(&pixels), "{at}");
+            pixels[at * 4 + 3] = 255;
+        }
+        pixels[8] = 0;
+        assert!(opaque(&pixels), "a colour is not an alpha");
+    }
+
+    /// Opaque raw pixels go to the texture from where they are.
+    #[test]
+    fn opaque_pixels_are_not_copied() {
+        let opaque = pixel_payload(&[1, 2, 3, 255], 1, 1);
+        assert!(matches!(
+            raw_texels(&opaque),
+            Some(Ok(Texels::Rgba(Cow::Borrowed(_))))
+        ));
+        let translucent = pixel_payload(&[1, 2, 3, 0], 1, 1);
+        assert!(matches!(
+            raw_texels(&translucent),
+            Some(Ok(Texels::Rgba(Cow::Owned(rgba)))) if rgba == [0; 4]
+        ));
+        assert!(matches!(
+            raw_texels(&pixel_payload(&[1], 1, 1)),
+            Some(Err(_))
+        ));
     }
 
     #[test]

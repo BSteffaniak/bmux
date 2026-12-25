@@ -3,10 +3,12 @@ use crate::SurfaceTarget;
 use crate::atlas::{Allocator, MAX_SIDE, Slot};
 use crate::device::{self, ErrorScopes};
 use crate::gpu_timing::{GpuTiming, Pass};
+use crate::images::{Texels, widen};
 use crate::renderer::{FrameTelemetry, PresentPolicy, RenderError, telemetry::elapsed_ns};
 use bmux_frontend_runtime::geometry::PhysicalSize;
 use bmux_gpu::GpuContext;
 use bmux_render_policy::AdapterRequest;
+use bmux_tui::image::ImagePayload;
 
 const MAX_INSTANCES: usize = 1_000_000;
 const MAX_RETAINED_BYTES: u64 = 256 * 1024 * 1024;
@@ -340,47 +342,103 @@ struct PictureResources {
     binds: Vec<wgpu::BindGroup>,
 }
 
-/// A large image drawn from a texture of its own rather than the atlas (see
-/// [`Gpu::image_bind`]): the payload it holds, kept to compare with the next frame's.
+/// The texture of an image's own (see [`Gpu::image_bind`]): the payload it holds, kept to
+/// compare with the next frame's.
 struct ImageTexture {
-    payload: bmux_tui::image::ImagePayload,
+    payload: ImagePayload,
     size: [u32; 2],
     texture: wgpu::Texture,
     view: wgpu::TextureView,
-    /// The frame that last drew it, and when that was.
+    /// The frame that last drew it.
     used: u64,
-    drawn: std::time::Instant,
+    /// Whether the current frame shows it, drawn again or not.
+    on_screen: bool,
+    /// When a frame last showed it.
+    shown: std::time::Instant,
 }
 
-/// The textures of large images: a few, reused while their payload is unchanged and
-/// rewritten in place when a same-sized image replaces it (a view redrawn every frame).
-#[derive(Default)]
+impl ImageTexture {
+    const fn bytes(&self) -> u64 {
+        image_bytes(self.size)
+    }
+}
+
+const fn image_bytes([width, height]: [u32; 2]) -> u64 {
+    width as u64 * height as u64 * 4
+}
+
+/// The textures of images: reused while their payload is unchanged, and rewritten in place when
+/// a same-sized image replaces it (an animation, a view redrawn every frame).
 struct ImageTextures {
     entries: Vec<ImageTexture>,
     frame: u64,
+    /// Textures held at once. A frame showing more draws the rest from the atlas.
+    limit: usize,
+    /// What RGB pixels are widened in on their way to a texture, and when it was last used.
+    staging: Option<(wgpu::Buffer, std::time::Instant)>,
 }
 
-/// Large images held at once; a frame drawing more shows the rest through the atlas.
-const MAX_IMAGE_TEXTURES: usize = 4;
-/// How long a large image's texture, and the one moved rows pass through, are kept after they
-/// were last used. Time, not frames: a window that stops changing draws no more of those.
+impl Default for ImageTextures {
+    fn default() -> Self {
+        Self {
+            entries: Vec::new(),
+            frame: 0,
+            limit: 256,
+            staging: None,
+        }
+    }
+}
+
+/// Bytes of image textures held at once.
+const MAX_IMAGE_TEXTURE_BYTES: u64 = 256 * 1024 * 1024;
+/// How long an image's texture is kept after it was last shown, and those that moved rows and
+/// RGB pixels pass through after they were last used. Time, not frames: a window that stops
+/// changing draws no more of those.
 pub(crate) const IDLE_TEXTURE_LIFE: std::time::Duration = std::time::Duration::from_secs(10);
 
-/// Where a large image that no texture holds yet goes.
+/// Where the pixels of an image that no texture holds yet go.
 enum ImageSlot {
     /// Rewrite this same-sized texture in place.
     Reuse(usize),
-    /// A new texture, added.
-    Push,
-    /// A new texture, replacing this least recently drawn one.
-    Replace(usize),
+    /// A new texture, in the place of these least recently shown ones.
+    New(Vec<usize>),
 }
 
-/// Whether an image of `width` x `height` pixels is drawn from a texture of its own: one too
-/// big to share the 4096-pixel atlas with glyphs and smaller images (a frame of a view
-/// redrawn every frame would fill it in a few frames).
-pub(crate) const fn streams_image(width: u32, height: u32) -> bool {
-    width as u64 * height as u64 > 512 * 512
+impl ImageTextures {
+    fn find(&self, payload: &ImagePayload, size: [u32; 2]) -> Option<usize> {
+        self.entries
+            .iter()
+            .position(|entry| entry.size == size && entry.payload == *payload)
+    }
+
+    /// Room for an image of `size`, `None` if what is on screen leaves none. A texture on screen
+    /// is never taken, though this frame may not draw it again: a later one may, and its pixels
+    /// may take a while to decode.
+    fn slot(&self, size: [u32; 2]) -> Option<ImageSlot> {
+        let free = |entry: &ImageTexture| !entry.on_screen && entry.used != self.frame;
+        if let Some(index) = self
+            .entries
+            .iter()
+            .position(|entry| entry.size == size && free(entry))
+        {
+            return Some(ImageSlot::Reuse(index));
+        }
+        let mut count = self.entries.len() + 1;
+        let mut bytes =
+            self.entries.iter().map(ImageTexture::bytes).sum::<u64>() + image_bytes(size);
+        let mut candidates: Vec<usize> = (0..self.entries.len())
+            .filter(|index| free(&self.entries[*index]))
+            .collect();
+        candidates.sort_by_key(|index| std::cmp::Reverse(self.entries[*index].used));
+        let mut removed = Vec::new();
+        while count > self.limit || bytes > MAX_IMAGE_TEXTURE_BYTES {
+            let oldest = candidates.pop()?;
+            count -= 1;
+            bytes -= self.entries[oldest].bytes();
+            removed.push(oldest);
+        }
+        Some(ImageSlot::New(removed))
+    }
 }
 
 struct PicturePipeline {
@@ -964,11 +1022,20 @@ impl Gpu {
     /// is due, if any is held.
     pub(crate) fn release_idle(&mut self, now: std::time::Instant) -> Option<std::time::Instant> {
         let due = |used: std::time::Instant| used + IDLE_TEXTURE_LIFE;
-        self.images.entries.retain(|entry| due(entry.drawn) > now);
+        self.images
+            .entries
+            .retain(|entry| entry.on_screen || due(entry.shown) > now);
+        self.images.staging.take_if(|(_, used)| due(*used) <= now);
         self.scratch.take_if(|(_, used)| due(*used) <= now);
-        let images = self.images.entries.iter().map(|entry| due(entry.drawn));
+        let images = self
+            .images
+            .entries
+            .iter()
+            .filter(|entry| !entry.on_screen)
+            .map(|entry| due(entry.shown));
+        let staging = self.images.staging.iter().map(|(_, used)| due(*used));
         let scratch = self.scratch.iter().map(|(_, used)| due(*used));
-        images.chain(scratch).min()
+        images.chain(staging).chain(scratch).min()
     }
     /// Forget every glyph bitmap (their sizes changed) and give back their memory.
     pub(crate) fn clear_glyphs(&mut self) {
@@ -1418,17 +1485,28 @@ impl Gpu {
         Ok(self.pictures.binds.len() - 1)
     }
 
-    /// A bind group drawing the large image `payload` (decoded to premultiplied RGBA by
-    /// `decode` when its texture does not hold it already) over `rect` (frame pixels) through
-    /// the picture pipeline: sampled per pixel with linear filtering from a texture of its
-    /// own, at the image's own resolution. `None` when the frame already draws as many large
-    /// images as are kept (the caller draws this one through the atlas).
-    pub(crate) fn image_bind(
+    /// Which image textures the frame about to be drawn shows, by the payload they hold.
+    pub(crate) fn note_images_on_screen(&mut self, shows: impl Fn(&ImagePayload) -> bool) {
+        let now = std::time::Instant::now();
+        for entry in &mut self.images.entries {
+            let on_screen = shows(&entry.payload);
+            if entry.on_screen || on_screen {
+                entry.shown = now;
+            }
+            entry.on_screen = on_screen;
+        }
+    }
+
+    /// A bind group drawing the image `payload` over `rect` (frame pixels) through the picture
+    /// pipeline: sampled per pixel with linear filtering from a texture of its own, at the
+    /// image's own resolution. `pixels` gives its texels when no texture holds them. `None` when
+    /// the images on screen leave no room for it (the caller draws it through the atlas).
+    pub(crate) fn image_bind<'a>(
         &mut self,
-        payload: &bmux_tui::image::ImagePayload,
+        payload: &ImagePayload,
         size: [u32; 2],
         rect: [f32; 4],
-        decode: impl FnOnce() -> Result<Vec<u8>, RenderError>,
+        pixels: impl FnOnce() -> Result<Texels<'a>, RenderError>,
     ) -> Result<Option<usize>, RenderError> {
         self.check_failure()?;
         if size[0] > self.device.limits().max_texture_dimension_2d
@@ -1440,101 +1518,41 @@ impl Gpu {
         }
         self.ensure_picture_pipeline();
         let frame = self.images.frame;
-        let entries = &mut self.images.entries;
-        let index = if let Some(index) = entries.iter().position(|entry| entry.payload == *payload)
-        {
+        let index = if let Some(index) = self.images.find(payload, size) {
             index
         } else {
-            // A same-sized texture this frame has not drawn is rewritten in place; else a new one,
-            // or the least recently drawn replaced.
-            let slot = if let Some(index) = entries
-                .iter()
-                .position(|entry| entry.size == size && entry.used != frame)
-            {
-                ImageSlot::Reuse(index)
-            } else if entries.len() < MAX_IMAGE_TEXTURES {
-                ImageSlot::Push
-            } else if let Some(oldest) = entries
-                .iter()
-                .enumerate()
-                .filter(|(_, entry)| entry.used != frame)
-                .min_by_key(|(_, entry)| entry.used)
-                .map(|(index, _)| index)
-            {
-                ImageSlot::Replace(oldest)
-            } else {
+            let Some(slot) = self.images.slot(size) else {
                 return Ok(None);
             };
-            // Decoded before any texture claims the payload: a failed decode leaves no entry
-            // that would match it next frame with nothing uploaded.
-            let rgba = decode()?;
-            if rgba.len() != size[0] as usize * size[1] as usize * 4 {
+            // Had before any texture claims the payload: a failed decode leaves no entry that
+            // would match it next frame with nothing uploaded.
+            let texels = pixels()?;
+            if texels.count() != size[0] as usize * size[1] as usize {
                 return Err(RenderError::Image("decoded image size mismatch".into()));
             }
             let index = match slot {
                 ImageSlot::Reuse(index) => index,
-                ImageSlot::Push | ImageSlot::Replace(_) => {
-                    let texture = self.device.create_texture(&wgpu::TextureDescriptor {
-                        label: Some("large image"),
-                        size: wgpu::Extent3d {
-                            width: size[0],
-                            height: size[1],
-                            depth_or_array_layers: 1,
-                        },
-                        mip_level_count: 1,
-                        sample_count: 1,
-                        dimension: wgpu::TextureDimension::D2,
-                        format: wgpu::TextureFormat::Rgba8UnormSrgb,
-                        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-                        view_formats: &[],
-                    });
-                    let entry = ImageTexture {
-                        payload: payload.clone(),
-                        size,
-                        view: texture.create_view(&Default::default()),
-                        texture,
-                        used: frame,
-                        drawn: std::time::Instant::now(),
-                    };
-                    if let ImageSlot::Replace(oldest) = slot {
-                        entries[oldest] = entry;
-                        oldest
-                    } else {
-                        entries.push(entry);
-                        entries.len() - 1
+                ImageSlot::New(mut removed) => {
+                    removed.sort_unstable();
+                    for index in removed.into_iter().rev() {
+                        self.images.entries.swap_remove(index);
                     }
+                    let entry = image_texture(&self.device, payload, size, frame);
+                    self.images.entries.push(entry);
+                    self.images.entries.len() - 1
                 }
             };
-            let entry = &mut entries[index];
-            entry.payload = payload.clone();
-            if let Some(telemetry) = &mut self.telemetry {
-                telemetry.atlas_upload_count += 1;
-                telemetry.atlas_upload_bytes += rgba.len() as u64;
+            self.images.entries[index].payload = payload.clone();
+            if let Err(error) = self.upload_image(index, &texels) {
+                self.images.entries.swap_remove(index);
+                return Err(error);
             }
-            self.queue.write_texture(
-                wgpu::TexelCopyTextureInfo {
-                    texture: &entry.texture,
-                    mip_level: 0,
-                    origin: wgpu::Origin3d::ZERO,
-                    aspect: wgpu::TextureAspect::All,
-                },
-                &rgba,
-                wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(size[0] * 4),
-                    rows_per_image: Some(size[1]),
-                },
-                wgpu::Extent3d {
-                    width: size[0],
-                    height: size[1],
-                    depth_or_array_layers: 1,
-                },
-            );
             index
         };
         let entry = &mut self.images.entries[index];
         entry.used = frame;
-        entry.drawn = std::time::Instant::now();
+        entry.on_screen = true;
+        entry.shown = std::time::Instant::now();
         // Frame pixel to texture coordinate: the image's rectangle onto the unit square.
         let [x, y, width, height] = rect;
         let uv_map = [
@@ -1543,7 +1561,7 @@ impl Gpu {
             [-x / width, -y / height, 1.0, 0.0],
         ];
         let uniform = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("large image placement"),
+            label: Some("image placement"),
             size: std::mem::size_of::<[[f32; 4]; 3]>() as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
@@ -1554,7 +1572,7 @@ impl Gpu {
             return Err(RenderError::Device("picture pipeline missing".into()));
         };
         let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("large image draw"),
+            label: Some("image draw"),
             layout: &pipeline.layout,
             entries: &[
                 wgpu::BindGroupEntry {
@@ -1575,7 +1593,96 @@ impl Gpu {
         Ok(Some(self.pictures.binds.len() - 1))
     }
 
-    /// How many large images hold a texture of their own.
+    /// Fill image texture `index`. The pixels are read once, straight from where they are.
+    fn upload_image(&mut self, index: usize, texels: &Texels<'_>) -> Result<(), RenderError> {
+        let entry = &self.images.entries[index];
+        let [width, height] = entry.size;
+        let extent = wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        };
+        let target = wgpu::TexelCopyTextureInfo {
+            texture: &entry.texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        };
+        match texels {
+            Texels::Rgba(rgba) => self.queue.write_texture(
+                target,
+                rgba,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(width * 4),
+                    rows_per_image: Some(height),
+                },
+                extent,
+            ),
+            Texels::Rgb(rgb) => {
+                let stride = (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+                let bytes = u64::from(stride) * u64::from(height);
+                let staging = match self.images.staging.take() {
+                    Some((staging, _)) if staging.size() >= bytes => staging,
+                    _ => self.device.create_buffer(&wgpu::BufferDescriptor {
+                        label: Some("image pixels"),
+                        size: bytes,
+                        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC,
+                        mapped_at_creation: false,
+                    }),
+                };
+                let mut view = std::num::NonZeroU64::new(bytes)
+                    .and_then(|bytes| self.queue.write_buffer_with(&staging, 0, bytes))
+                    .ok_or_else(|| RenderError::Device("no memory for an image's pixels".into()))?;
+                let stride_bytes = stride as usize;
+                let mut row = vec![0; stride_bytes];
+                for (index, pixels) in rgb.chunks_exact(width as usize * 3).enumerate() {
+                    widen(pixels, &mut row);
+                    let start = index * stride_bytes;
+                    view.slice(start..start + stride_bytes)
+                        .copy_from_slice(&row);
+                }
+                drop(view);
+                let mut encoder = self.device.create_command_encoder(&Default::default());
+                encoder.copy_buffer_to_texture(
+                    wgpu::TexelCopyBufferInfo {
+                        buffer: &staging,
+                        layout: wgpu::TexelCopyBufferLayout {
+                            offset: 0,
+                            bytes_per_row: Some(stride),
+                            rows_per_image: Some(height),
+                        },
+                    },
+                    target,
+                    extent,
+                );
+                // At once, not with the frame, which may yet fail: the texture would claim
+                // pixels it never got.
+                self.queue.submit([encoder.finish()]);
+                self.images.staging = Some((staging, std::time::Instant::now()));
+            }
+        }
+        if let Some(telemetry) = &mut self.telemetry {
+            telemetry.atlas_upload_count += 1;
+            telemetry.atlas_upload_bytes += image_bytes([width, height]);
+        }
+        Ok(())
+    }
+
+    /// Hold at most `limit` image textures from now on.
+    #[cfg(test)]
+    pub(crate) fn limit_image_textures(&mut self, limit: usize) {
+        self.images.entries.clear();
+        self.images.limit = limit;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn holds_image(&self, payload: &ImagePayload) -> bool {
+        let entries = &self.images.entries;
+        entries.iter().any(|entry| entry.payload == *payload)
+    }
+
+    /// How many images hold a texture of their own.
     #[cfg(test)]
     pub(crate) fn image_texture_count(&self) -> usize {
         self.images.entries.len()
@@ -2205,6 +2312,37 @@ struct PictureMap { c0: vec4<f32>, c1: vec4<f32>, c2: vec4<f32> };
     return texel * i.color * coverage;
 }
 "#;
+
+fn image_texture(
+    device: &wgpu::Device,
+    payload: &ImagePayload,
+    size: [u32; 2],
+    frame: u64,
+) -> ImageTexture {
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("image"),
+        size: wgpu::Extent3d {
+            width: size[0],
+            height: size[1],
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8UnormSrgb,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    ImageTexture {
+        payload: payload.clone(),
+        size,
+        view: texture.create_view(&Default::default()),
+        texture,
+        used: frame,
+        on_screen: true,
+        shown: std::time::Instant::now(),
+    }
+}
 
 /// One quad per instance, filled with its colour, or with an atlas bitmap in it: coverage
 /// tinted by the colour, or colours multiplied by it. Texels are loaded, not sampled: a glyph's
