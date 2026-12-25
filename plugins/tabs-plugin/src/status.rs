@@ -1045,6 +1045,39 @@ mod tests {
         assert_eq!(published(&mut board), Some((5, "11 sent 1".into())));
     }
 
+    /// Notification counts are kept and forgotten as bells are: kept for a
+    /// pane that started after the tabs were listed, gone with a closed one.
+    #[test]
+    fn notification_counts_last_as_long_as_their_pane() {
+        let first = tab(1, &[(21, true, None)]);
+        let tabs = [first.clone(), tab(2, &[(22, true, None)])];
+        let sent = |pane: u128, notifications: u64| RetainedSignals {
+            notifications,
+            ..rang(pane, notifications)
+        };
+        let counts = |board: &mut StatusBoard| {
+            let bells = board.changed_bells(&tabs)?;
+            let notifications = board.changed_notifications(&tabs)?;
+            let bells = bells.iter().map(|tab| tab.bells).collect::<Vec<_>>();
+            let sent = notifications.iter().map(|tab| tab.notifications);
+            assert_eq!(bells, sent.collect::<Vec<_>>());
+            Some(bells)
+        };
+        let mut board = StatusBoard::default();
+        board.apply_signals(&[sent(21, 0), sent(22, 2)], 1);
+        states(&mut board, std::slice::from_ref(&first), 1);
+        assert_eq!(counts(&mut board), Some(vec![0, 2]));
+        board.apply_signals(&[sent(21, 0), sent(22, 2)], 2);
+        states(&mut board, &tabs, 2);
+        assert_eq!(counts(&mut board), None, "nothing new");
+        // The pane closed; a later one counts from zero.
+        board.apply_signals(&[sent(21, 0)], 3);
+        states(&mut board, &[first], 3);
+        assert_eq!(counts(&mut board), Some(vec![0, 0]));
+        board.apply_signals(&[sent(21, 0), sent(22, 1)], 4);
+        assert_eq!(counts(&mut board), Some(vec![0, 1]));
+    }
+
     /// A tab whose agent finished while nobody looked is published done
     /// until a focused client shows it. What it recorded is saved and
     /// survives a restart, where the agent comes back with no finish time
