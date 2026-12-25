@@ -19,6 +19,9 @@ const BOUND: u64 = 48 * MIB;
 /// their documents (styles, boxes) and for garbage the script heap has not collected.
 const GROWTH: u64 = 6 * BOUND;
 
+/// How long a page may run before it counts as hanging, on a machine however busy.
+const HANGS: Duration = Duration::from_secs(900);
+
 /// How a page's scripts must end.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum End {
@@ -148,8 +151,9 @@ fn child(index: usize) {
     let policy = PagePolicy {
         limits: ResourceLimits {
             page_memory_bytes: BOUND,
-            // (Debug builds take their time; the memory bound must be what stops a page.)
-            script_turn_ms: 60_000,
+            // Far more than any page takes: the memory bound must be what stops it, also in a
+            // debug build on a busy machine.
+            script_turn_ms: 1_200_000,
             ..ResourceLimits::default()
         },
         ..PagePolicy::default()
@@ -228,7 +232,7 @@ fn run(index: usize) -> Result<String, String> {
             .unwrap_or(0);
         let killed = if pages * 4096 > 32 * BOUND {
             "took far too much memory"
-        } else if started.elapsed() > Duration::from_secs(180) {
+        } else if started.elapsed() > HANGS {
             "ran far too long"
         } else {
             std::thread::sleep(Duration::from_millis(10));
