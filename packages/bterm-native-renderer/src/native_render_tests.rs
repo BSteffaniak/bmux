@@ -635,12 +635,83 @@ fn large_images_show_a_view_at_pixel_resolution() {
     };
     check(Vec3::new(5.0, 4.0, 7.0));
     check(Vec3::new(4.0, 3.5, 7.5));
-    // Once the view stops showing, its texture is given back.
-    for _ in 0..=crate::gpu::IMAGE_TEXTURE_IDLE_FRAMES {
+    // Once the view stops showing, its texture is given back after a while, however few frames
+    // are drawn, and not before.
+    let drawn = std::time::Instant::now();
+    let due = renderer.release_idle(drawn).unwrap();
+    assert!(due <= drawn + crate::gpu::IDLE_TEXTURE_LIFE);
+    for _ in 0..100 {
         let prepared = prepare(area, PictureCapabilities::CELLS_ONLY, |_| {});
         renderer.present_shared(prepared).unwrap();
     }
+    assert_eq!(renderer.gpu.image_texture_count(), 1);
+    assert_eq!(renderer.release_idle(due), None);
     assert_eq!(renderer.gpu.image_texture_count(), 0);
+}
+
+/// A scaled output shows the frame already drawn, larger or smaller, without drawing any of
+/// it again; new typography shows it texel for pixel once more.
+#[test]
+fn output_scale_stretches_the_frame_without_drawing_it() {
+    let Some(mut renderer) = renderer() else {
+        return;
+    };
+    renderer.set_telemetry_enabled(true);
+    let area = area(&renderer);
+    let frame = prepare(area, PictureCapabilities::default(), |cx| {
+        cx.fill(
+            LocalRect::new(0, 0, 10, 4),
+            " ",
+            Style::new().bg(Color::Rgb(0, 200, 0)),
+        );
+    });
+    let green = [0, 200, 0, 255];
+    let edge = |renderer: &NativeRenderer| {
+        let pixels = renderer.gpu.output_readback().unwrap();
+        (0..480)
+            .take_while(|x| pixel(&pixels, *x, 5) == green)
+            .count() as f32
+    };
+    renderer.present_shared(frame.clone()).unwrap();
+    assert_eq!(
+        renderer.gpu.output_readback().unwrap(),
+        renderer.readback().unwrap()
+    );
+    let natural = edge(&renderer);
+    let cell = renderer.cell_size();
+    for scale in [1.5, 0.5] {
+        renderer.set_output_scale(scale);
+        assert_eq!(renderer.shown_cell_size(), cell.map(|side| side * scale));
+        assert_eq!(renderer.cell_size(), cell);
+        // The same output at another scale is not up to date: it is presented, undrawn.
+        let before = renderer.presented_frames();
+        let telemetry = renderer
+            .present_shared(frame.clone())
+            .unwrap()
+            .telemetry
+            .unwrap();
+        assert_eq!((telemetry.damage_regions, telemetry.quad_count), (0, 0));
+        assert_eq!(renderer.presented_frames(), before + 1);
+        renderer.present_shared(frame.clone()).unwrap();
+        assert_eq!(
+            renderer.presented_frames(),
+            before + 1,
+            "nothing changed since"
+        );
+        assert!((edge(&renderer) - natural * scale).abs() <= 2.0);
+    }
+    // Past the composition's edge, its background.
+    let corner = pixel(&renderer.gpu.output_readback().unwrap(), 479, 359);
+    assert_eq!(corner, [0x1a, 0x1a, 0x1a, 255]);
+    renderer.set_output_scale(f32::NAN);
+    assert_eq!(renderer.output_scale(), 0.5);
+    renderer
+        .set_typography(RendererTypography {
+            font_size: 20.0,
+            ..RendererTypography::default()
+        })
+        .unwrap();
+    assert_eq!(renderer.output_scale(), 1.0);
 }
 
 /// An unchanged frame is not drawn or presented again; an exposure shows it again.
@@ -662,11 +733,11 @@ fn unchanged_output_is_presented_only_for_an_exposure() {
     renderer.verify_retained_output(&frame).unwrap();
 }
 
-/// Consecutive frames draw from alternating vertex buffers, so each waits only for the frame
+/// Consecutive frames draw from alternating instance buffers, so each waits only for the frame
 /// two back: the previous frame's submission is still tracked (not waited for) while the
 /// next is encoded, and every frame draws exactly what a full rebuild would.
 #[test]
-fn consecutive_frames_alternate_vertex_buffers() {
+fn consecutive_frames_alternate_instance_buffers() {
     let Some(mut renderer) = renderer() else {
         return;
     };
@@ -676,15 +747,15 @@ fn consecutive_frames_alternate_vertex_buffers() {
             cx.write_line(LocalRect::new(0, 0, area.width, 1), &Line::from(label));
         })
     };
-    assert_eq!(renderer.gpu.vertex_slots_in_use(), (0, [false, false]));
+    assert_eq!(renderer.gpu.instance_slots_in_use(), (0, [false, false]));
     renderer.present_shared(frame("first")).unwrap();
-    assert_eq!(renderer.gpu.vertex_slots_in_use(), (1, [true, false]));
+    assert_eq!(renderer.gpu.instance_slots_in_use(), (1, [true, false]));
     renderer.present_shared(frame("second")).unwrap();
     // The first frame's work was not waited for by the second.
-    assert_eq!(renderer.gpu.vertex_slots_in_use(), (0, [true, true]));
+    assert_eq!(renderer.gpu.instance_slots_in_use(), (0, [true, true]));
     let third = frame("third");
     renderer.present_shared(third.clone()).unwrap();
-    assert_eq!(renderer.gpu.vertex_slots_in_use(), (1, [true, true]));
+    assert_eq!(renderer.gpu.instance_slots_in_use(), (1, [true, true]));
     renderer.verify_retained_output(&third).unwrap();
 }
 
@@ -891,4 +962,343 @@ fn the_palette_background_and_the_visual_bell_are_drawn() {
     renderer.set_flash(None);
     renderer.present_exposure(blank).unwrap();
     assert_eq!(pixel(&renderer.readback().unwrap(), 5, 5), [40, 0, 80, 255]);
+}
+
+/// A frame's text, uncached glyphs and all, equals a full rebuild after every kind of change.
+fn check(
+    renderer: &mut NativeRenderer,
+    frame: &std::sync::Arc<PreparedPresentation>,
+) -> FrameTelemetry {
+    renderer.set_telemetry_enabled(true);
+    let telemetry = renderer
+        .present_shared(frame.clone())
+        .unwrap()
+        .telemetry
+        .unwrap();
+    renderer.verify_retained_output(frame).unwrap();
+    telemetry
+}
+
+/// Lines that make rows differ in every way a row can: plain, coloured, wide, underlined,
+/// struck through, box drawing, blocks and powerline.
+fn sample_line(index: usize) -> Line {
+    let text = format!("{index:04} The quick brown fox, jumps over 0123456789 lazy dogs again");
+    match index % 8 {
+        0 => Line::raw(text).patch_style(Style::new().fg(Color::Green)),
+        1 => Line::raw(format!("{index:04} \u{754c}\u{9762} wide \u{754c} text")),
+        2 => Line::raw(text).patch_style(
+            Style::new()
+                .add_modifier(Modifier::UNDERLINE)
+                .fg(Color::Cyan),
+        ),
+        3 => Line::raw(format!(
+            "{index:04} \u{2502}\u{2500}\u{253c}\u{256d} \u{2588}\u{2584}\u{2592} \u{e0b0}"
+        )),
+        4 => Line::raw(text).patch_style(
+            Style::new()
+                .add_modifier(Modifier::CROSSED_OUT)
+                .bg(Color::Blue),
+        ),
+        _ => Line::raw(text),
+    }
+}
+
+/// Scrolling output moves the rows already drawn and draws only the new one, exactly as a full
+/// rebuild would, at whole and fractional cell heights and with the cursor and images in the
+/// way.
+#[test]
+fn scrolling_moves_rows_and_draws_only_new_ones() {
+    let mut whole_heights = 0;
+    // The last pair makes cells a whole number of pixels tall.
+    for (scale, font_size) in [(1.0, 16.0), (1.25, 16.0), (1.5, 16.0), (1.0, 25.0)] {
+        let Some(mut renderer) = renderer() else {
+            return;
+        };
+        let typography = RendererTypography {
+            font_size,
+            ..RendererTypography::default()
+        };
+        renderer
+            .set_typography_and_scale(typography, scale)
+            .unwrap();
+        let area = area(&renderer);
+        let last = usize::from(area.height) - 1;
+        let write = |cx: &mut PaintCx<'_, '_>, row: usize, index: usize| {
+            let at = LocalRect::new(0, row as i64, area.width, 1);
+            cx.fill(at, " ", Style::default());
+            cx.write_line(at, &sample_line(index));
+        };
+        let mut state = PresentationState::new(area);
+        let height = renderer.cell_size()[1];
+        let whole = (height - height.round()).abs() < 1e-3;
+        whole_heights += u32::from(whole);
+        let mut present = |state: &mut PresentationState,
+                           prepared: Option<PreparedPresentation>| {
+            let prepared = prepared.unwrap();
+            let shown = std::sync::Arc::new(prepared.clone());
+            state
+                .present_prepared(Some(prepared), |_, _| Ok::<_, RenderError>(()))
+                .unwrap();
+            check(&mut renderer, &shown)
+        };
+        let first = state.prepare(Damage::Full, |cx| {
+            (0..=last).for_each(|row| write(cx, row, row));
+            cx.set_cursor(Point::new(3, 4), true);
+        });
+        present(&mut state, first);
+        for step in 1..=9 {
+            let next = state.prepare_over(|cx| {
+                cx.move_cells(LocalRect::terminal(area), 1);
+                write(cx, last, last + step);
+                // Still, then moving with the text, then moving across it.
+                let row = if step < 4 { 4 } else { 4 + step as u16 % 3 };
+                cx.set_cursor(Point::new(3, row), true);
+                if step > 5 {
+                    cx.push_image(image("over", Rect::new(5, 6, 4, 2)));
+                }
+            });
+            let telemetry = present(&mut state, next);
+            // Rows as tall where they land as they were move; at a fractional cell height the
+            // others, a pixel taller or shorter there, are drawn.
+            let window = 480 * 360;
+            let (moved, drawn) = (telemetry.moved_pixels, telemetry.repaint_pixels);
+            let least = if whole { window / 2 } else { window / 6 };
+            assert!(
+                moved > least && drawn < window - least,
+                "scale {scale} step {step}: {moved} moved, {drawn} drawn"
+            );
+        }
+    }
+    assert!(whole_heights > 0);
+}
+
+/// Moves of part of the screen, down as well as up and with a wide cell across the edge, leave
+/// what is beside them alone.
+#[test]
+fn part_of_the_screen_scrolls_beside_the_rest() {
+    let Some(mut renderer) = renderer() else {
+        return;
+    };
+    let area = area(&renderer);
+    let mut state = PresentationState::new(area);
+    let first = state
+        .prepare(Damage::Full, |cx| {
+            for row in 0..area.height {
+                cx.write_line(
+                    LocalRect::new(0, i64::from(row), area.width, 1),
+                    &sample_line(usize::from(row)),
+                );
+            }
+        })
+        .unwrap();
+    let mut shown = std::sync::Arc::new(first.clone());
+    state
+        .present_prepared(Some(first), |_, _| Ok::<_, RenderError>(()))
+        .unwrap();
+    check(&mut renderer, &shown);
+    for (band, rows) in [
+        (Rect::new(6, 1, 20, 12), 2),
+        (Rect::new(10, 0, 30, area.height), -3),
+        (Rect::new(0, 2, 7, 10), 1),
+    ] {
+        let next = state
+            .prepare_over(|cx| cx.move_cells(LocalRect::terminal(band), rows))
+            .unwrap();
+        shown = std::sync::Arc::new(next.clone());
+        state
+            .present_prepared(Some(next), |_, _| Ok::<_, RenderError>(()))
+            .unwrap();
+        check(&mut renderer, &shown);
+    }
+    // Two frames prepared, one shown: the move is relative to a frame never drawn.
+    for _ in 0..2 {
+        let next = state
+            .prepare_over(|cx| cx.move_cells(LocalRect::terminal(area), 1))
+            .unwrap();
+        shown = std::sync::Arc::new(next.clone());
+        state
+            .present_prepared(Some(next), |_, _| Ok::<_, RenderError>(()))
+            .unwrap();
+    }
+    check(&mut renderer, &shown);
+}
+
+/// Full blocks and box lines join from row to row at every row height, and a shade is even.
+#[test]
+fn blocks_and_lines_join_across_rows() {
+    let Some(mut renderer) = renderer() else {
+        return;
+    };
+    for size in [9.0, 13.0, 16.0, 17.5] {
+        renderer
+            .set_typography(RendererTypography {
+                font_size: size,
+                ..RendererTypography::default()
+            })
+            .unwrap();
+        let area = area(&renderer);
+        let style = Style::new()
+            .fg(Color::Rgb(255, 255, 255))
+            .bg(Color::Rgb(0, 0, 0));
+        let frame = prepare(area, PictureCapabilities::default(), |cx| {
+            for (column, symbol) in ["\u{2588}", "\u{2502}", "\u{2592}", "\u{258c}"]
+                .iter()
+                .enumerate()
+            {
+                cx.fill(
+                    LocalRect::new(column as i32 * 2, 0, 1, area.height),
+                    symbol,
+                    style,
+                );
+            }
+        });
+        renderer.present_shared(frame).unwrap();
+        let pixels = renderer.readback().unwrap();
+        let [cw, ch] = renderer.cell_size();
+        let bottom = (f32::from(area.height) * ch) as u32 - 1;
+        let centre = |column: f32| ((column + 0.5) * cw) as u32;
+        let shade = pixel(&pixels, centre(4.0), 0);
+        assert!(shade[0] > 50 && shade[0] < 250);
+        for y in 0..bottom {
+            assert_eq!(
+                pixel(&pixels, centre(0.0), y),
+                [255; 4],
+                "block at {size}, row {y}"
+            );
+            assert_eq!(
+                pixel(&pixels, centre(4.0), y),
+                shade,
+                "shade at {size}, row {y}"
+            );
+            assert_eq!(pixel(&pixels, (6.25 * cw) as u32, y), [255; 4]);
+            let line = (cw * 2.0) as u32..(cw * 3.0) as u32;
+            let brightest = line.map(|x| pixel(&pixels, x, y)[0]).max().unwrap();
+            assert!(
+                brightest > 120,
+                "line broken at {size}, row {y}: {brightest}"
+            );
+        }
+    }
+}
+
+/// Lines and the cursor are as thick as the display's scale asks, in whole pixels.
+#[test]
+fn lines_and_cursor_follow_the_display_scale() {
+    let Some(mut renderer) = renderer() else {
+        return;
+    };
+    for (scale, line, cursor) in [(1.0, 1, 2), (1.25, 1, 3), (2.0, 2, 4), (3.0, 3, 6)] {
+        renderer.set_scale_factor(scale).unwrap();
+        let mut state = PresentationState::new(area(&renderer));
+        let frame = state
+            .prepare(Damage::Full, |cx| {
+                let style = Style::new().fg(Color::Rgb(255, 255, 255));
+                cx.fill(
+                    LocalRect::new(0, 0, 1, 1),
+                    " ",
+                    style.add_modifier(Modifier::UNDERLINE),
+                );
+                cx.fill(
+                    LocalRect::new(1, 0, 1, 1),
+                    " ",
+                    style.add_modifier(Modifier::CROSSED_OUT),
+                );
+                cx.set_cursor(Point::new(2, 0), true);
+                cx.set_cursor_style(bmux_tui::frame::CursorStyle {
+                    shape: bmux_tui::frame::CursorShape::Underline,
+                    blinking: false,
+                    color: Some([255; 3]),
+                });
+            })
+            .unwrap();
+        renderer.present(&frame).unwrap();
+        let _ = &mut state;
+        let pixels = renderer.readback().unwrap();
+        let [cw, ch] = renderer.cell_size();
+        let lit = |column: f32| {
+            (0..ch as u32)
+                .filter(|y| pixel(&pixels, ((column + 0.5) * cw) as u32, *y) == [255; 4])
+                .count()
+        };
+        assert_eq!(
+            [lit(0.0), lit(1.0), lit(2.0)],
+            [line, line, cursor],
+            "scale {scale}"
+        );
+    }
+}
+
+/// Backgrounds of one colour are one quad per row, and blank cells of the default background
+/// none; repeated glyphs and images are uploaded once.
+#[test]
+fn quads_and_uploads_are_only_what_the_frame_needs() {
+    let Some(mut renderer) = renderer() else {
+        return;
+    };
+    let area = area(&renderer);
+    let mut state = PresentationState::new(area);
+    let blank = state.prepare(Damage::Full, |_| {}).unwrap();
+    let telemetry = check(&mut renderer, &std::sync::Arc::new(blank));
+    assert_eq!((telemetry.quad_count, telemetry.text_cell_visits), (1, 0));
+    let paint = |shift: u16| {
+        let state = PresentationState::new(area);
+        std::sync::Arc::new(
+            state
+                .prepare(Damage::Full, |cx| {
+                    cx.fill(
+                        LocalRect::new(0, 1, area.width, 2),
+                        " ",
+                        Style::new().bg(Color::Red),
+                    );
+                    cx.write_line(
+                        LocalRect::new(i32::from(shift), 4, 4, 1),
+                        &Line::raw("aaaa"),
+                    );
+                    cx.push_image(image("small", Rect::new(shift, 6, 2, 1)));
+                })
+                .unwrap(),
+        )
+    };
+    let first = check(&mut renderer, &paint(0));
+    assert!(first.atlas_upload_count >= 2, "{first:?}");
+    // The region, two rows, four glyphs, one image; regions may split them.
+    assert!(first.quad_count < 20, "{first:?}");
+    // A whole pixel cell width apart by five cells: the same phases, the same bitmaps.
+    let second = check(&mut renderer, &paint(5));
+    assert_eq!(second.atlas_upload_count, 0, "{second:?}");
+    assert_eq!(second.text_cache_misses, 0);
+    let _ = &mut state;
+}
+
+/// Frames that draw ever new glyphs never fail for want of atlas room, and stay exact.
+#[test]
+fn endless_new_glyphs_are_always_drawn() {
+    let Some(mut renderer) = renderer() else {
+        return;
+    };
+    renderer.set_scale_factor(3.0).unwrap();
+    let area = area(&renderer);
+    let mut next = 0_u32;
+    let mut frame = None;
+    for _ in 0..200 {
+        let start = next;
+        next += u32::from(area.width) / 2 * u32::from(area.height);
+        let prepared = prepare(area, PictureCapabilities::default(), |cx| {
+            for row in 0..area.height {
+                let text: String = (0..u32::from(area.width) / 2)
+                    .filter_map(|column| {
+                        let index = start + u32::from(row) * u32::from(area.width) / 2 + column;
+                        char::from_u32(0x4e00 + index % 0x5000)
+                    })
+                    .collect();
+                cx.write_line(
+                    LocalRect::new(0, i64::from(row), area.width, 1),
+                    &Line::raw(text),
+                );
+            }
+        });
+        renderer.present_shared(prepared.clone()).unwrap();
+        frame = Some(prepared);
+    }
+    renderer.verify_retained_output(&frame.unwrap()).unwrap();
 }

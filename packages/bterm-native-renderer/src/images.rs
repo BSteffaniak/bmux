@@ -1,10 +1,10 @@
 //! Bounded image decoding. Visible geometry is supplied solely by PreparedPresentation.
-use crate::renderer::{RenderError, raster_cache::Cache};
-use bmux_tui::image::{ImagePayload, ImagePixelFormat};
-use std::{
-    hash::{DefaultHasher, Hash, Hasher},
-    sync::Arc,
+use crate::atlas::Slot;
+use crate::renderer::{
+    RenderError,
+    raster_cache::{Cache, fold, mix},
 };
+use bmux_tui::image::{ImagePayload, ImagePixelFormat};
 
 const MAX_IMAGE_BYTES: usize = 64 * 1024 * 1024;
 const MAX_IMAGE_EDGE: u32 = 4096;
@@ -95,40 +95,36 @@ pub(crate) fn premultiply(rgba: &mut [u8]) {
     }
 }
 
-/// Validated borrowed content key. Hash payload bytes once, then reuse the fingerprint
-/// for frame deduplication and decoded-cache lookup. Equality always checks the payload.
-#[derive(Clone, Copy)]
-pub(crate) struct ContentKey<'a> {
-    payload: &'a ImagePayload,
-    fingerprint: u64,
-}
-
-impl PartialEq for ContentKey<'_> {
-    fn eq(&self, other: &Self) -> bool {
-        self.payload == other.payload
-    }
-}
-impl Eq for ContentKey<'_> {}
-impl Hash for ContentKey<'_> {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        self.fingerprint.hash(state);
+fn payload_bytes(payload: &ImagePayload) -> &[u8] {
+    match payload {
+        ImagePayload::Png { bytes, .. } | ImagePayload::Pixels { bytes, .. } => bytes,
     }
 }
 
-/// Validate before hashing, copying, or cache access.
-pub(crate) fn cache_key(payload: &ImagePayload) -> Result<ContentKey<'_>, RenderError> {
-    validate(payload)?;
-    let content = match payload {
-        ImagePayload::Png {
-            bytes,
-            width,
-            height,
-        } => (*width, *height, 0_u8, bytes),
+/// Whether two payloads share their bytes' allocation and describe them the same: equal
+/// without comparing them. Never wrong for a retained payload, which keeps its bytes alive.
+fn same_allocation(a: &ImagePayload, b: &ImagePayload) -> bool {
+    let describe = |payload: &ImagePayload| match payload {
+        ImagePayload::Png { width, height, .. } => (*width, *height, None),
         ImagePayload::Pixels {
-            bytes,
             width,
             height,
             format,
+            ..
+        } => (*width, *height, Some(*format)),
+    };
+    std::ptr::eq(payload_bytes(a), payload_bytes(b)) && describe(a) == describe(b)
+}
+
+/// A fingerprint of the payload's bytes and dimensions. Equality always checks the payload.
+fn fingerprint(payload: &ImagePayload) -> u64 {
+    let (width, height, format) = match payload {
+        ImagePayload::Png { width, height, .. } => (*width, *height, 0),
+        ImagePayload::Pixels {
+            width,
+            height,
+            format,
+            ..
         } => (
             *width,
             *height,
@@ -136,68 +132,100 @@ pub(crate) fn cache_key(payload: &ImagePayload) -> Result<ContentKey<'_>, Render
                 ImagePixelFormat::Rgb8 => 1,
                 ImagePixelFormat::Rgba8 | ImagePixelFormat::Rgba8Opaque => 2,
             },
-            bytes,
         ),
     };
-    let mut hasher = DefaultHasher::new();
-    content.hash(&mut hasher);
-    Ok(ContentKey {
-        payload,
-        fingerprint: hasher.finish(),
-    })
+    let seed = fold(u64::from(width) << 32 | u64::from(height), format);
+    let (words, rest) = payload_bytes(payload).as_chunks::<8>();
+    let hash = words
+        .iter()
+        .fold(seed, |hash, word| fold(hash, u64::from_le_bytes(*word)));
+    let mut last = [0; 8];
+    last[..rest.len()].copy_from_slice(rest);
+    mix(fold(
+        fold(hash, u64::from_le_bytes(last)),
+        rest.len() as u64,
+    ))
 }
 
+/// Decoded pixels and where the colour atlas holds them.
 pub(crate) struct DecodedImage {
     pub width: u32,
     pub height: u32,
     pub rgba: Vec<u8>,
+    pub slot: Slot,
 }
 
-pub(crate) struct ImageCache(Cache<ImagePayload, DecodedImage>);
+/// Decoded images kept to be drawn again, at most [`MAX_RETAINED_BYTES`] with their payloads.
+pub(crate) struct ImageCache {
+    images: Cache<ImagePayload, DecodedImage>,
+    /// The last image too big to retain, held while placements of it are drawn.
+    loose: Option<(ImagePayload, DecodedImage)>,
+}
+
+const MAX_RETAINED_BYTES: usize = 32 * 1024 * 1024;
 
 impl Default for ImageCache {
     fn default() -> Self {
-        Self(Cache::new(96 * 1024 * 1024, 256))
+        Self::bounded(MAX_RETAINED_BYTES, 256)
     }
 }
 
 impl ImageCache {
-    #[cfg(test)]
-    fn get(&mut self, payload: &ImagePayload) -> Result<Arc<DecodedImage>, RenderError> {
-        self.get_with_status(cache_key(payload)?)
-            .map(|(image, _hit)| image)
+    fn bounded(bytes: usize, entries: usize) -> Self {
+        Self {
+            images: Cache::new(bytes, entries),
+            loose: None,
+        }
     }
 
-    /// `hit` is true only when retained decoded pixels were reused. A successful miss
-    /// performs one decode/conversion, even if the result is too large to retain.
-    /// The validated key reuses the frame lookup's fingerprint without another scan.
-    pub(crate) fn get_with_status(
+    /// The decoded image, and whether it was held already. One of a payload held under the
+    /// same allocation is found without reading its bytes. Validated before anything is
+    /// hashed, copied or decoded; a failure is not held and displaces nothing.
+    pub(crate) fn get(
         &mut self,
-        content: ContentKey<'_>,
-    ) -> Result<(Arc<DecodedImage>, bool), RenderError> {
-        let ContentKey {
-            payload,
-            fingerprint,
-        } = content;
-        if let Some(image) = self.0.get(fingerprint, |key| key == payload) {
-            return Ok((image, true));
+        payload: &ImagePayload,
+    ) -> Result<(&mut DecodedImage, bool), RenderError> {
+        validate(payload)?;
+        if let Some(id) = self.images.scan(|held| same_allocation(held, payload)) {
+            return Ok((self.images.retained(id), true));
+        }
+        let loose = self.loose.as_ref();
+        if loose.is_some_and(|(held, _)| same_allocation(held, payload)) {
+            return self
+                .loose
+                .as_mut()
+                .map(|(_, image)| (image, true))
+                .ok_or_else(|| RenderError::Image("held image missing".into()));
+        }
+        self.get_hashed(payload, fingerprint(payload))
+    }
+
+    fn get_hashed(
+        &mut self,
+        payload: &ImagePayload,
+        fingerprint: u64,
+    ) -> Result<(&mut DecodedImage, bool), RenderError> {
+        if let Some(id) = self.images.find(fingerprint, |held| held == payload) {
+            return Ok((self.images.retained(id), true));
         }
         let (width, height, rgba) = decode(payload)?;
-        let image = Arc::new(DecodedImage {
+        let image = DecodedImage {
             width,
             height,
             rgba,
-        });
-        let key = payload.clone();
-        let key_bytes = match &key {
-            ImagePayload::Png { bytes, .. } | ImagePayload::Pixels { bytes, .. } => bytes.len(),
+            slot: Slot::default(),
         };
-        self.0.insert(
-            fingerprint,
-            key,
-            Arc::clone(&image),
-            key_bytes + image.rgba.capacity(),
-        );
+        let bytes = payload_bytes(payload).len() + image.rgba.capacity();
+        let image = match self
+            .images
+            .insert(fingerprint, payload.clone(), image, bytes)
+        {
+            Ok(id) => {
+                self.loose = None;
+                self.images.retained(id)
+            }
+            Err(image) => &mut self.loose.insert((payload.clone(), image)).1,
+        };
         Ok((image, false))
     }
 }
@@ -214,86 +242,96 @@ mod tests {
         }
     }
 
-    #[test]
-    fn prehashed_keys_keep_exact_equality_on_frame_and_decode_collisions() {
-        let a = pixel_payload(&[1, 2, 3, 255], 1, 1);
-        let b = pixel_payload(&[4, 5, 6, 255], 1, 1);
-        // Force a collision in both layers; production keys hash all payload fields.
-        let a_key = ContentKey {
-            payload: &a,
-            fingerprint: 7,
-        };
-        let b_key = ContentKey {
-            payload: &b,
-            fingerprint: 7,
-        };
-        let mut frame = std::collections::HashMap::new();
-        frame.insert(a_key, 1);
-        frame.insert(b_key, 2);
-        assert_eq!(frame.len(), 2);
-        assert_eq!(frame.get(&a_key), Some(&1));
-        assert_eq!(frame.get(&b_key), Some(&2));
-        let mut cache = ImageCache::default();
-        let (first, hit) = cache.get_with_status(a_key).unwrap();
-        assert!(!hit);
-        let (second, hit) = cache.get_with_status(b_key).unwrap();
-        assert!(!hit);
-        assert_ne!(first.rgba, second.rgba);
-        let (repeated, hit) = cache.get_with_status(a_key).unwrap();
-        assert!(hit);
-        assert!(Arc::ptr_eq(&first, &repeated));
+    fn rgba(cache: &mut ImageCache, payload: &ImagePayload) -> (Vec<u8>, bool) {
+        let (image, hit) = cache.get(payload).unwrap();
+        (image.rgba.clone(), hit)
     }
 
     #[test]
-    fn hit_flags_do_not_claim_reuse_when_retention_is_disabled() {
+    fn colliding_fingerprints_keep_exact_equality() {
+        let a = pixel_payload(&[1, 2, 3, 255], 1, 1);
+        let b = pixel_payload(&[4, 5, 6, 255], 1, 1);
+        let mut cache = ImageCache::default();
+        let mut get = |payload| {
+            let (image, hit) = cache.get_hashed(payload, 7).unwrap();
+            (image.rgba[0], hit)
+        };
+        assert_eq!(get(&a), (1, false));
+        assert_eq!(get(&b), (4, false));
+        assert_eq!(get(&a), (1, true));
+        assert_eq!(get(&b), (4, true));
+    }
+
+    #[test]
+    fn an_image_over_the_budget_is_held_only_while_it_is_drawn() {
         let payload = pixel_payload(&[1, 2, 3, 4], 1, 1);
-        let key = cache_key(&payload).unwrap();
-        let mut cache = ImageCache(Cache::new(0, 0));
-        for _ in 0..2 {
-            let (image, hit) = cache.get_with_status(key).unwrap();
-            assert!(!hit);
-            assert_eq!(image.rgba, [1, 2, 3, 4]);
-        }
+        let mut cache = ImageCache::bounded(0, 0);
+        assert_eq!(rgba(&mut cache, &payload), (vec![1, 2, 3, 4], false));
+        // Its other placements in the frame.
+        assert!(rgba(&mut cache, &payload.clone()).1);
+        assert!(!rgba(&mut cache, &pixel_payload(&[5; 4], 1, 1)).1);
+        assert!(!rgba(&mut cache, &payload).1);
+        assert_eq!(cache.images.usage(), (0, 0));
     }
 
     #[test]
     fn identical_content_reuses_decode_but_replacement_changes_output() {
         let mut cache = ImageCache::default();
         let original = pixel_payload(&[10, 20, 30, 255], 1, 1);
-        let first = cache.get(&original).unwrap();
-        let repeated = cache.get(&original.clone()).unwrap();
-        assert!(Arc::ptr_eq(&first, &repeated));
+        assert!(!rgba(&mut cache, &original).1);
+        // The same allocation, and equal bytes in another.
+        assert!(rgba(&mut cache, &original.clone()).1);
+        assert!(rgba(&mut cache, &pixel_payload(&[10, 20, 30, 255], 1, 1)).1);
         // Placement/ImageKey never participates: replacing a key's content must miss.
-        let replaced = cache.get(&pixel_payload(&[40, 50, 60, 255], 1, 1)).unwrap();
-        assert_eq!(replaced.rgba, [40, 50, 60, 255]);
-        assert!(!Arc::ptr_eq(&first, &replaced));
-        assert!(Arc::ptr_eq(&first, &cache.get(&original).unwrap()));
+        let replaced = pixel_payload(&[40, 50, 60, 255], 1, 1);
+        assert_eq!(rgba(&mut cache, &replaced), (vec![40, 50, 60, 255], false));
+        assert_eq!(rgba(&mut cache, &original), (vec![10, 20, 30, 255], true));
     }
 
     #[test]
     fn dimensions_and_format_are_part_of_identity() {
         let mut cache = ImageCache::default();
-        let bytes = [1; 16];
-        let wide = cache.get(&pixel_payload(&bytes, 4, 1)).unwrap();
-        let tall = cache.get(&pixel_payload(&bytes, 1, 4)).unwrap();
-        assert_eq!((wide.width, tall.width), (4, 1));
-        assert!(!Arc::ptr_eq(&wide, &tall));
-        let rgb = ImagePayload::Pixels {
-            bytes: vec![1; 12].into(),
-            width: 2,
-            height: 2,
-            format: ImagePixelFormat::Rgb8,
+        let bytes: std::sync::Arc<[u8]> = vec![1; 48].into();
+        let pixels = |width, height, format| ImagePayload::Pixels {
+            bytes: bytes.clone(),
+            width,
+            height,
+            format,
         };
-        let rgba = pixel_payload(&[1; 12], 3, 1);
-        assert_eq!(cache.get(&rgb).unwrap().rgba.len(), 16);
-        assert_eq!(cache.get(&rgba).unwrap().rgba.len(), 12);
+        // One allocation described three ways.
+        for payload in [
+            pixels(4, 3, ImagePixelFormat::Rgba8),
+            pixels(3, 4, ImagePixelFormat::Rgba8),
+            pixels(4, 4, ImagePixelFormat::Rgb8),
+        ] {
+            let (image, hit) = cache.get(&payload).unwrap();
+            assert!(!hit);
+            assert_eq!(
+                image.rgba.len(),
+                image.width as usize * image.height as usize * 4
+            );
+        }
+    }
+
+    #[test]
+    fn thirty_two_megabytes_are_retained_at_most() {
+        let mut cache = ImageCache::default();
+        for shade in 0..40_u8 {
+            let payload = pixel_payload(&vec![shade; 512 * 512 * 4], 512, 512);
+            cache.get(&payload).unwrap();
+        }
+        let (entries, bytes) = cache.images.usage();
+        assert!(
+            bytes <= 32 * 1024 * 1024 && entries == 15,
+            "{entries} {bytes}"
+        );
     }
 
     #[test]
     fn invalid_input_is_not_cached_or_allowed_to_displace_valid_output() {
         let mut cache = ImageCache::default();
         let original = pixel_payload(&[1, 2, 3, 4], 1, 1);
-        let first = cache.get(&original).unwrap();
+        cache.get(&original).unwrap();
         for payload in [
             pixel_payload(&[], 0, 1),
             pixel_payload(&[], u32::MAX, 1),
@@ -306,22 +344,18 @@ mod tests {
         ] {
             assert!(cache.get(&payload).is_err());
         }
-        assert!(Arc::ptr_eq(&first, &cache.get(&original).unwrap()));
+        assert!(rgba(&mut cache, &original).1);
     }
 
     #[test]
     fn retention_budget_includes_encoded_key_copy() {
         let payload = pixel_payload(&[1, 2, 3, 4], 1, 1);
-        let decoded_only = Cache::<ImagePayload, DecodedImage>::one_entry_budget(4);
-        let mut cache = ImageCache(Cache::new(decoded_only, 1));
-        let first = cache.get(&payload).unwrap();
-        let second = cache.get(&payload).unwrap();
-        assert!(!Arc::ptr_eq(&first, &second));
-        assert_eq!(first.rgba, second.rgba);
-        let with_key_copy = Cache::<ImagePayload, DecodedImage>::one_entry_budget(8);
-        let mut cache = ImageCache(Cache::new(with_key_copy, 1));
-        let first = cache.get(&payload).unwrap();
-        assert!(Arc::ptr_eq(&first, &cache.get(&payload).unwrap()));
+        let entry = Cache::<ImagePayload, DecodedImage>::ENTRY_BYTES;
+        for (budget, retained) in [(entry + 7, 0), (entry + 8, 1)] {
+            let mut cache = ImageCache::bounded(budget, 1);
+            cache.get(&payload).unwrap();
+            assert_eq!(cache.images.usage().0, retained);
+        }
     }
 
     fn png_fixture() -> Vec<u8> {
@@ -373,8 +407,8 @@ mod tests {
             height: 1,
         };
         // One slot means admitting any damaged payload would evict the valid entry.
-        let mut cache = ImageCache(Cache::new(4096, 1));
-        let first = cache.get(&payload).unwrap();
+        let mut cache = ImageCache::bounded(4096, 1);
+        cache.get(&payload).unwrap();
         let mut corrupt = bytes.clone();
         let idat = corrupt
             .windows(4)
@@ -393,10 +427,7 @@ mod tests {
             // Repeating the failed request must not find an admitted bad entry.
             for _ in 0..2 {
                 assert!(cache.get(&bad).is_err());
-                let (warm, hit) = cache.get_with_status(cache_key(&payload).unwrap()).unwrap();
-                assert!(hit);
-                assert!(Arc::ptr_eq(&first, &warm));
-                assert_eq!(warm.rgba, [1, 2, 3, 255]);
+                assert_eq!(rgba(&mut cache, &payload), (vec![1, 2, 3, 255], true));
             }
         }
     }
@@ -419,12 +450,8 @@ mod tests {
             width: 1,
             height: 1,
         };
-        let (first, hit) = cache.get_with_status(cache_key(&payload).unwrap()).unwrap();
-        assert!(!hit);
-        assert_eq!(first.rgba, [1, 2, 3, 255]);
-        let (second, hit) = cache.get_with_status(cache_key(&payload).unwrap()).unwrap();
-        assert!(hit);
-        assert!(Arc::ptr_eq(&first, &second));
+        assert_eq!(rgba(&mut cache, &payload), (vec![1, 2, 3, 255], false));
+        assert_eq!(rgba(&mut cache, &payload), (vec![1, 2, 3, 255], true));
     }
 
     #[test]

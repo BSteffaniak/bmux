@@ -2,9 +2,11 @@
 //! or interaction authority is owned here. Successful output is reported to the
 //! caller; only the caller may commit the corresponding presentation transaction.
 
+mod atlas;
 mod damage;
 mod fonts;
 mod gpu;
+mod grid;
 mod images;
 mod native;
 pub mod palette;

@@ -46,7 +46,7 @@ fn run(case: &str) -> Result<(), Box<dyn Error>> {
         }
         samples.push(start.elapsed().as_nanos());
         let (entries, bytes) = raster.cache_usage();
-        assert!(entries <= 2048 && bytes <= 8 * 1024 * 1024);
+        assert!(entries <= 4096 && bytes <= 8 * 1024 * 1024);
         peak_entries = peak_entries.max(entries);
         peak_bytes = peak_bytes.max(bytes);
     }

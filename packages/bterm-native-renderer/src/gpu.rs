@@ -1,161 +1,166 @@
 //! Private bounded texture upload and a single alpha-blended quad batch.
 use crate::SurfaceTarget;
+use crate::atlas::{Allocator, MAX_SIDE, Slot};
 use crate::renderer::{FrameTelemetry, PresentPolicy, RenderError, telemetry::elapsed_ns};
 use bmux_frontend_runtime::geometry::PhysicalSize;
-use std::{
-    collections::{HashMap, hash_map::DefaultHasher},
-    hash::{Hash, Hasher},
-    sync::{Arc, Mutex},
-};
+use std::sync::{Arc, Mutex};
 
-const ATLAS: u32 = 4096;
-const MAX_VERTICES: usize = 4_000_000;
+const MAX_INSTANCES: usize = 1_000_000;
 const MAX_RETAINED_BYTES: u64 = 256 * 1024 * 1024;
 
 fn retained_size_allowed(size: PhysicalSize) -> bool {
     u64::from(size.width) * u64::from(size.height) * 4 <= MAX_RETAINED_BYTES
 }
-const MAX_CACHE_ENTRIES: usize = 16_384;
-const MAX_CACHE_BYTES: usize = ATLAS as usize * ATLAS as usize * 4;
 
-#[derive(Clone, Copy, Hash, PartialEq, Eq)]
-struct ContentKey {
-    width: u32,
-    height: u32,
-    hash: u64,
-}
-impl ContentKey {
-    fn new(width: u32, height: u32, bytes: &[u8]) -> Self {
-        let mut hasher = DefaultHasher::new();
-        (width, height, bytes).hash(&mut hasher);
-        Self {
-            width,
-            height,
-            hash: hasher.finish(),
-        }
-    }
-}
-struct CachedBitmap {
-    pixels: Box<[u8]>,
-    origin: [u32; 2],
+/// The kinds of bitmap an atlas holds, each in textures of its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Bitmap {
+    /// One coverage byte per texel, tinted by the quad's colour.
+    Mask,
+    /// Four sRGB RGBA bytes per texel: colour glyphs and small images.
+    Rgba,
 }
 
-/// No eviction within a frame: every returned UV remains valid until next begin.
-/// Pixel storage and collision-chain metadata have independent hard bounds.
-struct AtlasCache {
-    entries: HashMap<ContentKey, Vec<CachedBitmap>>,
-    shelf: [u32; 3],
-    pixel_bytes: usize,
-    count: usize,
-    reset_pending: bool,
-    fresh_frame: bool,
-    frame_error: Option<&'static str>,
+impl Bitmap {
+    const fn format(self) -> wgpu::TextureFormat {
+        match self {
+            Self::Mask => wgpu::TextureFormat::R8Unorm,
+            Self::Rgba => wgpu::TextureFormat::Rgba8UnormSrgb,
+        }
+    }
+    const fn texel_bytes(self) -> u32 {
+        match self {
+            Self::Mask => 1,
+            Self::Rgba => 4,
+        }
+    }
+    /// The most layers of [`MAX_SIDE`] texels: 64 MiB of either kind.
+    const fn max_layers(self) -> u32 {
+        match self {
+            Self::Mask => 4,
+            Self::Rgba => 1,
+        }
+    }
 }
-impl Default for AtlasCache {
-    fn default() -> Self {
+
+/// One atlas: which texels are whose, and the texture holding them (one texel until the first
+/// bitmap). No copy of the texels is kept: what an emptied atlas held is uploaded again from
+/// the caches the slots are kept in.
+struct Atlas {
+    kind: Bitmap,
+    allocator: Allocator,
+    texture: wgpu::Texture,
+    size: (u32, u32),
+}
+
+fn atlas_texture(device: &wgpu::Device, kind: Bitmap, (side, layers): (u32, u32)) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(match kind {
+            Bitmap::Mask => "glyph coverage atlas",
+            Bitmap::Rgba => "colour atlas",
+        }),
+        size: wgpu::Extent3d {
+            width: side.max(1),
+            height: side.max(1),
+            depth_or_array_layers: layers,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: kind.format(),
+        usage: wgpu::TextureUsages::TEXTURE_BINDING
+            | wgpu::TextureUsages::COPY_DST
+            | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    })
+}
+
+impl Atlas {
+    fn new(device: &wgpu::Device, kind: Bitmap) -> Self {
+        let limits = device.limits();
+        let allocator = Allocator::new(
+            MAX_SIDE.min(limits.max_texture_dimension_2d),
+            kind.max_layers().min(limits.max_texture_array_layers),
+        );
+        let size = allocator.size();
         Self {
-            entries: HashMap::new(),
-            // Reserve white even when the first bitmap wraps onto a new row.
-            shelf: [1, 0, 1],
-            pixel_bytes: 0,
-            count: 0,
-            reset_pending: false,
-            fresh_frame: true,
-            frame_error: None,
+            kind,
+            allocator,
+            texture: atlas_texture(device, kind, size),
+            size,
         }
     }
-}
-impl AtlasCache {
-    fn begin(&mut self) {
-        if self.reset_pending {
-            // Drop allocations as well as logical entries; metadata stays bounded.
-            *self = Self::default();
-        }
-        self.fresh_frame = self.count == 0;
-        self.frame_error = None;
-    }
-    fn fail<T>(&mut self, message: &'static str) -> Result<T, RenderError> {
-        self.frame_error = Some(message);
-        Err(RenderError::Capacity(message))
-    }
-    fn check_frame(&self) -> Result<(), RenderError> {
-        self.frame_error
-            .map_or(Ok(()), |message| Err(RenderError::Capacity(message)))
-    }
-    /// Whether `admit` would accept this bitmap now (already held, or room for it).
-    fn fits(&self, width: u32, height: u32, bytes: &[u8]) -> bool {
-        if self.frame_error.is_some()
-            || width == 0
-            || height == 0
-            || width > ATLAS
-            || height > ATLAS
-        {
+
+    /// Give the texture the allocator's size, keeping the texels where they are when `keep`.
+    /// Returns whether the texture changed (its bind group must follow).
+    fn resize(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, keep: bool) -> bool {
+        let size = self.allocator.size();
+        if size == self.size {
             return false;
         }
-        let mut shelf = self.shelf;
-        if shelf[0] + width > ATLAS {
-            shelf = [0, shelf[1] + shelf[2], 0];
+        let texture = atlas_texture(device, self.kind, size);
+        let (side, layers) = self.size;
+        if keep && side > 0 {
+            let mut encoder = device.create_command_encoder(&Default::default());
+            encoder.copy_texture_to_texture(
+                self.texture.as_image_copy(),
+                texture.as_image_copy(),
+                wgpu::Extent3d {
+                    width: side,
+                    height: side,
+                    depth_or_array_layers: layers,
+                },
+            );
+            // Submitted now, after the uploads already queued and before those to come.
+            queue.submit([encoder.finish()]);
         }
-        let room = shelf[1] + height <= ATLAS
-            && self.count < MAX_CACHE_ENTRIES
-            && bytes.len() <= MAX_CACHE_BYTES - self.pixel_bytes;
-        room || self
-            .entries
-            .get(&ContentKey::new(width, height, bytes))
-            .is_some_and(|entries| entries.iter().any(|entry| entry.pixels.as_ref() == bytes))
-    }
-    fn admit(&mut self, key: ContentKey, bytes: &[u8]) -> Result<([u32; 2], bool), RenderError> {
-        self.check_frame()?;
-        let ContentKey { width, height, .. } = key;
-        if width == 0
-            || height == 0
-            || width > ATLAS
-            || height > ATLAS
-            || bytes.len() != width as usize * height as usize * 4
-        {
-            return self.fail("invalid atlas bitmap: expected bounded nonzero RGBA dimensions");
-        }
-        if let Some(entries) = self.entries.get(&key)
-            && let Some(entry) = entries.iter().find(|entry| entry.pixels.as_ref() == bytes)
-        {
-            return Ok((entry.origin, false));
-        }
-        // Plan on a copy: a failed reservation must never move or reuse old texels.
-        let mut shelf = self.shelf;
-        if shelf[0] + width > ATLAS {
-            shelf = [0, shelf[1] + shelf[2], 0];
-        }
-        if shelf[1] + height > ATLAS
-            || self.count >= MAX_CACHE_ENTRIES
-            || bytes.len() > MAX_CACHE_BYTES - self.pixel_bytes
-        {
-            self.reset_pending = true;
-            return self.fail(if self.fresh_frame {
-                "frame bitmap set exceeds bounded atlas capacity (including reserved white texel)"
-            } else {
-                "persistent atlas full; reset scheduled for next frame begin"
-            });
-        }
-        let origin = [shelf[0], shelf[1]];
-        self.entries.entry(key).or_default().push(CachedBitmap {
-            pixels: bytes.into(),
-            origin,
-        });
-        self.shelf = [shelf[0] + width, shelf[1], shelf[2].max(height)];
-        self.pixel_bytes += bytes.len();
-        self.count += 1;
-        Ok((origin, true))
+        self.texture = texture;
+        self.size = size;
+        true
     }
 }
 
-fn vertex_capacity(required: usize, current: usize) -> Result<usize, RenderError> {
-    if required > MAX_VERTICES {
-        return Err(RenderError::Capacity("quad batch exceeds vertex limit"));
+/// How many quads a buffer should hold for `required`, given it holds `current` and frames
+/// have lately needed at most `recent`: grown to a power of two, and shrunk once it is more
+/// than four times what they needed.
+fn instance_capacity(required: usize, current: usize, recent: usize) -> Result<usize, RenderError> {
+    /// Never worth shrinking below.
+    const SMALL: usize = 4096;
+    if required > MAX_INSTANCES {
+        return Err(RenderError::Capacity("quad batch exceeds instance limit"));
     }
-    if required <= current {
+    let wanted = recent.max(required).max(1);
+    if (1..=current).contains(&required.max(1)) && current <= wanted.max(SMALL).saturating_mul(4) {
         return Ok(current);
     }
-    Ok(required.max(6).next_power_of_two().min(MAX_VERTICES))
+    let base = if required > current { required } else { wanted };
+    Ok(base.max(64).next_power_of_two().min(MAX_INSTANCES))
+}
+
+/// The most quads recent frames drew: over the last full window of frames and the one going on.
+#[derive(Default)]
+struct RecentPeak {
+    last: usize,
+    now: usize,
+    frames: u32,
+}
+
+impl RecentPeak {
+    const WINDOW: u32 = 120;
+
+    fn note(&mut self, used: usize) -> usize {
+        self.now = self.now.max(used);
+        let peak = self.now.max(self.last);
+        self.frames += 1;
+        if self.frames == Self::WINDOW {
+            *self = Self {
+                last: self.now,
+                now: 0,
+                frames: 0,
+            };
+        }
+        peak
+    }
 }
 
 /// A timed-out/failed submission may still be reading either reusable resource.
@@ -175,21 +180,58 @@ fn require_completion(
 }
 
 #[repr(C)]
-#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-struct Vertex {
-    position: [f32; 2],
-    uv: [f32; 2],
-    color: [f32; 4],
+#[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
+struct Instance {
+    /// Left, top, right and bottom edges in clip space.
+    rect: [f32; 4],
+    /// The atlas texels at those edges.
+    texels: [f32; 4],
+    /// Linear RGBA, normalized.
+    color: [u16; 4],
+    /// What the quad is filled with ([`SOLID`], [`MASK`], [`RGBA`]) in the low byte, and the
+    /// atlas layer above it.
+    paint: u32,
 }
 
-/// Frames whose GPU work may overlap. Each has its own vertex buffer, so a frame waits
+const SOLID: u32 = 0;
+const MASK: u32 = 1;
+const RGBA: u32 = 2;
+
+impl Instance {
+    const ATTRIBUTES: [wgpu::VertexAttribute; 4] =
+        wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Unorm16x4, 3 => Uint32];
+    const LAYOUT: wgpu::VertexBufferLayout<'static> = wgpu::VertexBufferLayout {
+        array_stride: std::mem::size_of::<Self>() as u64,
+        step_mode: wgpu::VertexStepMode::Instance,
+        attributes: &Self::ATTRIBUTES,
+    };
+}
+
+fn unorm16(value: f32) -> u16 {
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // Within 0..=65535.
+    let value = (value.clamp(0.0, 1.0) * 65535.0 + 0.5) as u16;
+    value
+}
+
+/// Part of the retained composition moved this frame, in whole pixels: its rows
+/// `from..from + height` shown at `to` instead, over columns `x..x + width`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Shift {
+    pub x: u32,
+    pub width: u32,
+    pub from: u32,
+    pub to: u32,
+    pub height: u32,
+}
+
+/// Frames whose GPU work may overlap. Each has its own instance buffer, so a frame waits
 /// only for the frame that used its buffer before (two frames back, normally long done),
 /// never for the one just submitted.
 const FRAMES_IN_FLIGHT: usize = 2;
 
-/// One frame's vertex buffer and the submission that last drew from it.
+/// One frame's instance buffer and the submission that last drew from it.
 #[derive(Default)]
-struct VertexSlot {
+struct InstanceSlot {
     buffer: Option<wgpu::Buffer>,
     capacity: usize,
     /// Until a later use of this slot (or a readback) has seen it complete.
@@ -211,20 +253,24 @@ pub(crate) struct Gpu {
     queue: wgpu::Queue,
     config: wgpu::SurfaceConfiguration,
     pipeline: wgpu::RenderPipeline,
-    texture: wgpu::Texture,
+    masks: Atlas,
+    colours: Atlas,
     retained: wgpu::Texture,
-    retained_bind: wgpu::BindGroup,
+    /// Where bands of the retained composition pass through when they move (a texture cannot
+    /// be copied onto itself), made when one first does.
+    scratch: Option<(wgpu::Texture, std::time::Instant)>,
+    shifts: Vec<Shift>,
+    output: OutputPipeline,
     layout: wgpu::BindGroupLayout,
     retained_valid: bool,
     damage_clip: Option<[f32; 4]>,
     bind: wgpu::BindGroup,
-    vertices: Vec<Vertex>,
-    /// One vertex buffer per frame that may be in flight, used in turn.
-    vertex_slots: [VertexSlot; FRAMES_IN_FLIGHT],
+    instances: Vec<Instance>,
+    peak: RecentPeak,
+    /// One instance buffer per frame that may be in flight, used in turn.
+    instance_slots: [InstanceSlot; FRAMES_IN_FLIGHT],
     /// The slot the next frame draws from.
-    vertex_slot: usize,
-    atlas: AtlasCache,
-    white_initialized: bool,
+    instance_slot: usize,
     completion_failure: Option<String>,
     /// Frames submitted for output, for tests.
     #[cfg(test)]
@@ -233,7 +279,7 @@ pub(crate) struct Gpu {
     failure: Arc<Mutex<Option<String>>>,
     telemetry: Option<FrameTelemetry>,
     pictures: PictureResources,
-    /// Where each run of `vertices` is drawn; empty when the whole scene is atlas quads drawn
+    /// Where each run of `instances` is drawn; empty when the whole scene is atlas quads drawn
     /// into the retained composition (a cells-only frame), which keeps that path unchanged.
     segments: Vec<Segment>,
     /// The picture texture quads are being rendered into, with the damage clip it suspends.
@@ -242,7 +288,7 @@ pub(crate) struct Gpu {
     images: ImageTextures,
 }
 
-/// Where one run of the frame's vertices is drawn.
+/// Where one run of the frame's quads is drawn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Target {
     /// Atlas quads into the retained composition.
@@ -294,8 +340,9 @@ struct ImageTexture {
     size: [u32; 2],
     texture: wgpu::Texture,
     view: wgpu::TextureView,
-    /// The frame that last drew it.
+    /// The frame that last drew it, and when that was.
     used: u64,
+    drawn: std::time::Instant,
 }
 
 /// The textures of large images: a few, reused while their payload is unchanged and
@@ -308,8 +355,9 @@ struct ImageTextures {
 
 /// Large images held at once; a frame drawing more shows the rest through the atlas.
 const MAX_IMAGE_TEXTURES: usize = 4;
-/// Frames a large image's texture is kept after it was last drawn.
-pub(crate) const IMAGE_TEXTURE_IDLE_FRAMES: u64 = 60;
+/// How long a large image's texture, and the one moved rows pass through, are kept after they
+/// were last used. Time, not frames: a window that stops changing draws no more of those.
+pub(crate) const IDLE_TEXTURE_LIFE: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Where a large image that no texture holds yet goes.
 enum ImageSlot {
@@ -337,12 +385,8 @@ struct PicturePipeline {
     mip_pipeline: wgpu::RenderPipeline,
 }
 
-fn retained_target(
-    device: &wgpu::Device,
-    config: &wgpu::SurfaceConfiguration,
-    layout: &wgpu::BindGroupLayout,
-) -> (wgpu::Texture, wgpu::BindGroup) {
-    let texture = device.create_texture(&wgpu::TextureDescriptor {
+fn retained_target(device: &wgpu::Device, config: &wgpu::SurfaceConfiguration) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
         label: Some("retained native composition"),
         size: wgpu::Extent3d {
             width: config.width,
@@ -355,28 +399,223 @@ fn retained_target(
         format: config.format,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT
             | wgpu::TextureUsages::TEXTURE_BINDING
+            | wgpu::TextureUsages::COPY_DST
             | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
-    });
-    let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("retained composition output"),
+    })
+}
+
+/// Draws the retained composition to the surface: texel for pixel, or scaled about its top
+/// left corner (see [`Gpu::set_output_scale`]).
+struct OutputPipeline {
+    layout: wgpu::BindGroupLayout,
+    pipeline: wgpu::RenderPipeline,
+    sampler: wgpu::Sampler,
+    /// [`OutputMap`].
+    uniform: wgpu::Buffer,
+    bind: wgpu::BindGroup,
+    scale: f32,
+    background: [f32; 4],
+    /// The scale last shown.
+    shown: f32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct OutputMap {
+    /// What shows past the composition's edges.
+    background: [f32; 4],
+    /// Composition pixels per surface pixel.
+    step: f32,
+    padding: [f32; 3],
+}
+
+impl OutputPipeline {
+    fn new(device: &wgpu::Device, format: wgpu::TextureFormat, retained: &wgpu::Texture) -> Self {
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("retained composition output"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+            ],
+        });
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("retained composition output"),
+            source: wgpu::ShaderSource::Wgsl(OUTPUT_SHADER.into()),
+        });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: None,
+            bind_group_layouts: &[Some(&layout)],
+            immediate_size: 0,
+        });
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("retained composition output"),
+            layout: Some(&pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: Default::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("scaled composition output"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let uniform = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("composition output map"),
+            size: std::mem::size_of::<OutputMap>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let bind = Self::bind(device, &layout, &sampler, &uniform, retained);
+        Self {
+            layout,
+            pipeline,
+            sampler,
+            uniform,
+            bind,
+            scale: 1.0,
+            background: [0.0, 0.0, 0.0, 1.0],
+            shown: 1.0,
+        }
+    }
+
+    fn bind(
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        sampler: &wgpu::Sampler,
+        uniform: &wgpu::Buffer,
+        retained: &wgpu::Texture,
+    ) -> wgpu::BindGroup {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("retained composition output"),
+            layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(
+                        &retained.create_view(&Default::default()),
+                    ),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: uniform.as_entire_binding(),
+                },
+            ],
+        })
+    }
+
+    fn rebind(&mut self, device: &wgpu::Device, retained: &wgpu::Texture) {
+        self.bind = Self::bind(device, &self.layout, &self.sampler, &self.uniform, retained);
+    }
+
+    fn draw(
+        &self,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        to: &wgpu::TextureView,
+    ) {
+        queue.write_buffer(
+            &self.uniform,
+            0,
+            bytemuck::bytes_of(&OutputMap {
+                background: self.background,
+                step: 1.0 / self.scale,
+                padding: [0.0; 3],
+            }),
+        );
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("present retained composition"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: to,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            ..Default::default()
+        });
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, &self.bind, &[]);
+        pass.draw(0..3, 0..1);
+    }
+}
+
+/// The bind group of the scene pipeline: both atlases.
+fn atlas_bind(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    masks: &Atlas,
+    colours: &Atlas,
+) -> wgpu::BindGroup {
+    let view = |atlas: &Atlas| {
+        atlas.texture.create_view(&wgpu::TextureViewDescriptor {
+            dimension: Some(wgpu::TextureViewDimension::D2Array),
+            ..Default::default()
+        })
+    };
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("atlases"),
         layout,
         entries: &[
             wgpu::BindGroupEntry {
                 binding: 0,
-                resource: wgpu::BindingResource::TextureView(
-                    &texture.create_view(&Default::default()),
-                ),
+                resource: wgpu::BindingResource::TextureView(&view(masks)),
             },
             wgpu::BindGroupEntry {
                 binding: 1,
-                resource: wgpu::BindingResource::Sampler(
-                    &device.create_sampler(&wgpu::SamplerDescriptor::default()),
-                ),
+                resource: wgpu::BindingResource::TextureView(&view(colours)),
             },
         ],
-    });
-    (texture, bind)
+    })
 }
 
 /// wgpu's defaults, then what its environment variables ask for (`WGPU_BACKEND`,
@@ -534,11 +773,8 @@ impl Gpu {
         if !retained_size_allowed(size)
             || size.width > device.limits().max_texture_dimension_2d
             || size.height > device.limits().max_texture_dimension_2d
-            || ATLAS > device.limits().max_texture_dimension_2d
         {
-            return Err(RenderError::Capacity(
-                "surface or atlas exceeds device limits",
-            ));
+            return Err(RenderError::Capacity("surface exceeds device limits"));
         }
         let failure = Arc::new(Mutex::new(None));
         let lost = Arc::clone(&failure);
@@ -583,59 +819,23 @@ impl Gpu {
                 color_space: wgpu::SurfaceColorSpace::Auto,
             }
         };
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("bounded frame atlas"),
-            size: wgpu::Extent3d {
-                width: ATLAS,
-                height: ATLAS,
-                depth_or_array_layers: 1,
+        let array = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                view_dimension: wgpu::TextureViewDimension::D2Array,
+                multisampled: false,
             },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8UnormSrgb,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-        });
+            count: None,
+        };
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: None,
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
-                },
-            ],
+            label: Some("atlases"),
+            entries: &[array(0), array(1)],
         });
-        let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: None,
-            layout: &layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(
-                        &texture.create_view(&Default::default()),
-                    ),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::Sampler(
-                        &device.create_sampler(&wgpu::SamplerDescriptor::default()),
-                    ),
-                },
-            ],
-        });
+        let masks = Atlas::new(&device, Bitmap::Mask);
+        let colours = Atlas::new(&device, Bitmap::Rgba);
+        let bind = atlas_bind(&device, &layout, &masks, &colours);
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("terminal quads"),
             source: wgpu::ShaderSource::Wgsl(SHADER.into()),
@@ -646,18 +846,37 @@ impl Gpu {
             immediate_size: 0,
         });
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("terminal cells and images"), layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState { module: &shader, entry_point: Some("vs"), compilation_options: Default::default(), buffers: &[
-                Some(wgpu::VertexBufferLayout { array_stride: std::mem::size_of::<Vertex>() as u64, step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Float32x4] })
-            ]},
-            fragment: Some(wgpu::FragmentState { module: &shader, entry_point: Some("fs"), compilation_options: Default::default(), targets: &[Some(wgpu::ColorTargetState { format: config.format, blend: Some(wgpu::BlendState::ALPHA_BLENDING), write_mask: wgpu::ColorWrites::ALL })] }),
-            primitive: Default::default(), depth_stencil: None, multisample: Default::default(), multiview_mask: None, cache: None,
+            label: Some("terminal cells and images"),
+            layout: Some(&pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs"),
+                compilation_options: Default::default(),
+                buffers: &[Some(Instance::LAYOUT)],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: config.format,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: Default::default(),
+            multiview_mask: None,
+            cache: None,
         });
-        let (retained, retained_bind) = retained_target(&device, &config, &layout);
+        let retained = retained_target(&device, &config);
+        let output = OutputPipeline::new(&device, config.format, &retained);
         Ok(Self {
             retained,
-            retained_bind,
+            scratch: None,
+            shifts: Vec::new(),
+            output,
             layout,
             retained_valid: false,
             damage_clip: None,
@@ -667,13 +886,13 @@ impl Gpu {
             queue,
             config,
             pipeline,
-            texture,
+            masks,
+            colours,
             bind,
-            vertices: Vec::new(),
-            vertex_slots: Default::default(),
-            vertex_slot: 0,
-            atlas: AtlasCache::default(),
-            white_initialized: false,
+            instances: Vec::new(),
+            peak: RecentPeak::default(),
+            instance_slots: Default::default(),
+            instance_slot: 0,
             completion_failure: None,
             #[cfg(test)]
             presented: 0,
@@ -699,12 +918,12 @@ impl Gpu {
         }
         Ok(())
     }
-    /// Wait (bounded) for the GPU work that last used this frame's vertex buffer: the frame
+    /// Wait (bounded) for the GPU work that last used this frame's instance buffer: the frame
     /// before last, so the previous frame's work goes on overlapping this one's encoding. A
     /// timeout or failure leaves completion uncertain, which is sticky (see
     /// [`require_completion`]).
     fn await_slot(&mut self) -> Result<(), RenderError> {
-        let Some(submission) = self.vertex_slots[self.vertex_slot].submission.take() else {
+        let Some(submission) = self.instance_slots[self.instance_slot].submission.take() else {
             return self.check_failure();
         };
         let waited = self.device.poll(wgpu::PollType::Wait {
@@ -718,13 +937,13 @@ impl Gpu {
         self.check_failure()
     }
 
-    /// The vertex slot each frame drew from and whether its submission is still tracked,
+    /// The instance slot each frame drew from and whether its submission is still tracked,
     /// for tests.
     #[cfg(test)]
-    pub(crate) fn vertex_slots_in_use(&self) -> (usize, [bool; FRAMES_IN_FLIGHT]) {
+    pub(crate) fn instance_slots_in_use(&self) -> (usize, [bool; FRAMES_IN_FLIGHT]) {
         (
-            self.vertex_slot,
-            std::array::from_fn(|slot| self.vertex_slots[slot].submission.is_some()),
+            self.instance_slot,
+            std::array::from_fn(|slot| self.instance_slots[slot].submission.is_some()),
         )
     }
 
@@ -741,8 +960,9 @@ impl Gpu {
             self.retained_valid = false;
             self.config.width = size.width;
             self.config.height = size.height;
-            (self.retained, self.retained_bind) =
-                retained_target(&self.device, &self.config, &self.layout);
+            self.retained = retained_target(&self.device, &self.config);
+            self.scratch = None;
+            self.output.rebind(&self.device, &self.retained);
             if let Some(window) = &self.window {
                 window.surface.configure(&self.device, &self.config);
             }
@@ -765,21 +985,24 @@ impl Gpu {
             wgpu::PresentMode::AutoNoVsync => "auto-no-vsync",
         }
     }
-    /// Whether the retained composition holds the last presented frame.
-    pub const fn retained_valid(&self) -> bool {
-        self.retained_valid
-    }
-    /// Whether this frame failed on an atlas full of earlier frames' bitmaps, which the next
-    /// [`Self::begin`] evicts: drawing the frame again then can succeed.
+    /// Whether this frame failed on an atlas full of bitmaps other frames drew, which the next
+    /// [`Self::begin`] empties: drawing the frame again then can succeed.
     pub const fn atlas_evictable(&self) -> bool {
-        self.atlas.reset_pending && !self.atlas.fresh_frame
+        self.masks.allocator.evictable() || self.colours.allocator.evictable()
     }
-    /// Whether an RGBA bitmap of `width` x `height` (`bytes` long) can never be admitted this
-    /// frame: the atlas holds only this frame's bitmaps and has no room left for it. (In an
-    /// atlas holding earlier frames' bitmaps, admission failing evicts them instead; see
-    /// [`Self::atlas_evictable`].)
-    pub(crate) fn atlas_cannot_fit(&self, width: u32, height: u32, bytes: &[u8]) -> bool {
-        self.atlas.fresh_frame && !self.atlas.fits(width, height, bytes)
+    /// Give back textures not used for [`IDLE_TEXTURE_LIFE`] by `now`. Returns when the next
+    /// is due, if any is held.
+    pub(crate) fn release_idle(&mut self, now: std::time::Instant) -> Option<std::time::Instant> {
+        let due = |used: std::time::Instant| used + IDLE_TEXTURE_LIFE;
+        self.images.entries.retain(|entry| due(entry.drawn) > now);
+        self.scratch.take_if(|(_, used)| due(*used) <= now);
+        let images = self.images.entries.iter().map(|entry| due(entry.drawn));
+        let scratch = self.scratch.iter().map(|(_, used)| due(*used));
+        images.chain(scratch).min()
+    }
+    /// Forget every glyph bitmap (their sizes changed) and give back their memory.
+    pub(crate) fn clear_glyphs(&mut self) {
+        self.masks.allocator.clear();
     }
     pub fn begin_telemetry(&mut self, enabled: bool) {
         self.telemetry = enabled.then(FrameTelemetry::default);
@@ -792,7 +1015,8 @@ impl Gpu {
     }
     pub fn begin(&mut self) {
         self.damage_clip = None;
-        self.vertices.clear();
+        self.instances.clear();
+        self.shifts.clear();
         self.segments.clear();
         self.offscreen = None;
         self.pictures.binds.clear();
@@ -802,86 +1026,127 @@ impl Gpu {
         if self.check_failure().is_err() {
             return;
         }
-        // Large images not drawn for a while give their textures back.
-        let frame = self.images.frame;
-        self.images
-            .entries
-            .retain(|entry| frame.saturating_sub(entry.used) <= IMAGE_TEXTURE_IDLE_FRAMES);
-        self.atlas.begin();
-        if !self.white_initialized {
-            self.write([0, 0], [1, 1], &[255; 4]);
-            self.white_initialized = true;
+        self.masks.allocator.begin();
+        self.colours.allocator.begin();
+        let masks = self.masks.resize(&self.device, &self.queue, false);
+        if self.colours.resize(&self.device, &self.queue, false) || masks {
+            self.bind = atlas_bind(&self.device, &self.layout, &self.masks, &self.colours);
         }
     }
-    fn write(&mut self, origin: [u32; 2], size: [u32; 2], pixels: &[u8]) {
+    /// Make sure the atlas of `kind` holds the bitmap `pixels` of `size` at `slot`, uploading
+    /// it only when it does not already.
+    pub(crate) fn admit(
+        &mut self,
+        kind: Bitmap,
+        slot: &mut Slot,
+        size: [u32; 2],
+        pixels: &[u8],
+    ) -> Result<(), RenderError> {
+        let atlas = match kind {
+            Bitmap::Mask => &mut self.masks,
+            Bitmap::Rgba => &mut self.colours,
+        };
+        if atlas.allocator.holds(slot, size) {
+            return Ok(());
+        }
+        let [width, height] = size;
+        let bytes = u64::from(width) * u64::from(height) * u64::from(kind.texel_bytes());
+        if bytes == 0 || pixels.len() as u64 != bytes {
+            return Err(RenderError::Capacity(
+                "invalid atlas bitmap: expected bounded nonzero dimensions",
+            ));
+        }
+        let placed = loop {
+            if let Some(placed) = atlas.allocator.allocate(width, height) {
+                break placed;
+            }
+            if !atlas.allocator.grow(width, height) {
+                return Err(RenderError::Capacity(if atlas.allocator.evictable() {
+                    "atlas full of unused bitmaps; emptied for the next frame"
+                } else {
+                    "frame bitmap set exceeds bounded atlas capacity"
+                }));
+            }
+        };
+        if atlas.resize(&self.device, &self.queue, true) {
+            self.bind = atlas_bind(&self.device, &self.layout, &self.masks, &self.colours);
+        }
+        *slot = placed;
         if let Some(telemetry) = &mut self.telemetry {
             telemetry.atlas_upload_count += 1;
-            telemetry.atlas_upload_bytes += pixels.len() as u64;
+            telemetry.atlas_upload_bytes += bytes;
         }
+        let atlas = match kind {
+            Bitmap::Mask => &self.masks,
+            Bitmap::Rgba => &self.colours,
+        };
         self.queue.write_texture(
             wgpu::TexelCopyTextureInfo {
-                texture: &self.texture,
+                texture: &atlas.texture,
                 mip_level: 0,
                 origin: wgpu::Origin3d {
-                    x: origin[0],
-                    y: origin[1],
-                    z: 0,
+                    x: u32::from(placed.origin[0]),
+                    y: u32::from(placed.origin[1]),
+                    z: u32::from(placed.layer),
                 },
                 aspect: wgpu::TextureAspect::All,
             },
             pixels,
             wgpu::TexelCopyBufferLayout {
                 offset: 0,
-                bytes_per_row: Some(size[0] * 4),
-                rows_per_image: Some(size[1]),
+                bytes_per_row: Some(width * kind.texel_bytes()),
+                rows_per_image: Some(height),
             },
             wgpu::Extent3d {
-                width: size[0],
-                height: size[1],
+                width,
+                height,
                 depth_or_array_layers: 1,
             },
         );
+        Ok(())
     }
-    pub(crate) fn upload_cached(
-        &mut self,
-        width: u32,
-        height: u32,
-        bytes: &[u8],
-    ) -> Result<[f32; 4], RenderError> {
-        self.check_failure()?;
-        if width == 0
-            || height == 0
-            || width > ATLAS
-            || height > ATLAS
-            || bytes.len() != width as usize * height as usize * 4
-        {
-            return self
-                .atlas
-                .fail("invalid atlas bitmap: expected bounded nonzero RGBA dimensions");
-        }
-        let (origin, upload) = self
-            .atlas
-            .admit(ContentKey::new(width, height, bytes), bytes)?;
-        let [x, y] = origin;
-        if upload {
-            self.write(origin, [width, height], bytes);
-        }
-        Ok([
-            x as f32 / ATLAS as f32,
-            y as f32 / ATLAS as f32,
-            width as f32 / ATLAS as f32,
-            height as f32 / ATLAS as f32,
-        ])
-    }
+
+    /// Fill `rect` with `color` inside `clip`.
     pub fn quad(
         &mut self,
         rect: [f32; 4],
-        uv: Option<[f32; 4]>,
         color: [f32; 4],
         clip: [f32; 4],
     ) -> Result<(), RenderError> {
-        self.check_failure()?;
-        self.atlas.check_frame()?;
+        self.push(rect, [0.0; 4], SOLID, color, clip)
+    }
+
+    /// Draw the bitmap at `slot` over `rect` inside `clip`: `texels` of it (x, y, width and
+    /// height within the bitmap), multiplied by `color`.
+    pub(crate) fn bitmap(
+        &mut self,
+        rect: [f32; 4],
+        (kind, slot): (Bitmap, Slot),
+        texels: [f32; 4],
+        color: [f32; 4],
+        clip: [f32; 4],
+    ) -> Result<(), RenderError> {
+        let kind = match kind {
+            Bitmap::Mask => MASK,
+            Bitmap::Rgba => RGBA,
+        };
+        let texels = [
+            f32::from(slot.origin[0]) + texels[0],
+            f32::from(slot.origin[1]) + texels[1],
+            texels[2],
+            texels[3],
+        ];
+        self.push(rect, texels, kind | u32::from(slot.layer) << 8, color, clip)
+    }
+
+    fn push(
+        &mut self,
+        rect: [f32; 4],
+        texels: [f32; 4],
+        paint: u32,
+        color: [f32; 4],
+        clip: [f32; 4],
+    ) -> Result<(), RenderError> {
         let clip = if let Some(damage) = self.damage_clip {
             let left = clip[0].max(damage[0]);
             let top = clip[1].max(damage[1]);
@@ -909,45 +1174,109 @@ impl Gpu {
         if right <= left || bottom <= top {
             return Ok(());
         }
-        if self.vertices.len() + 6 > MAX_VERTICES {
-            return self.atlas.fail("quad batch exhausted");
-        }
-        let capacity = vertex_capacity(self.vertices.len() + 6, self.vertices.capacity())?;
-        if capacity > self.vertices.capacity() {
-            self.vertices.reserve_exact(capacity - self.vertices.len());
+        if self.instances.len() == self.instances.capacity() {
+            let capacity = instance_capacity(self.instances.len() + 1, self.instances.len(), 0)?;
+            self.instances
+                .reserve_exact(capacity - self.instances.len());
             if let Some(telemetry) = &mut self.telemetry {
                 telemetry.cpu_vertex_allocations += 1;
                 telemetry.cpu_vertex_allocation_bytes +=
-                    (capacity * std::mem::size_of::<Vertex>()) as u64;
+                    (capacity * std::mem::size_of::<Instance>()) as u64;
             }
         }
-        let uv = uv.unwrap_or([0.5 / ATLAS as f32, 0.5 / ATLAS as f32, 0.0, 0.0]);
-        for [px, py] in [
-            [left, top],
-            [left, bottom],
-            [right, top],
-            [right, top],
-            [left, bottom],
-            [right, bottom],
-        ] {
-            self.vertices.push(Vertex {
-                position: [
-                    px / target_width * 2.0 - 1.0,
-                    1.0 - py / target_height * 2.0,
-                ],
-                uv: [uv[0] + (px - x) / w * uv[2], uv[1] + (py - y) / h * uv[3]],
-                color,
-            });
-        }
-        if let Some(telemetry) = &mut self.telemetry {
-            telemetry.vertex_count += 6;
-            telemetry.vertex_bytes += (6 * std::mem::size_of::<Vertex>()) as u64;
-        }
+        let across = |px: f32| px / target_width * 2.0 - 1.0;
+        let down = |py: f32| 1.0 - py / target_height * 2.0;
+        let [u, v, tw, th] = texels;
+        self.instances.push(Instance {
+            rect: [across(left), down(top), across(right), down(bottom)],
+            texels: [
+                u + (left - x) / w * tw,
+                v + (top - y) / h * th,
+                u + (right - x) / w * tw,
+                v + (bottom - y) / h * th,
+            ],
+            color: color.map(unorm16),
+            paint,
+        });
         Ok(())
     }
-    /// Start drawing the following vertices into `target`.
+
+    /// Move bands of the retained composition before this frame's quads are drawn over it. All
+    /// are read before any is written.
+    pub(crate) fn shift_retained(&mut self, shifts: Vec<Shift>) {
+        self.shifts = shifts;
+    }
+
+    /// Show the composition `scale` times its size (about the top left corner, filtered) until
+    /// the next change, with `background` past its edges. One shows it texel for pixel.
+    pub(crate) fn set_output_scale(&mut self, scale: f32, background: [f32; 4]) {
+        self.output.scale = scale;
+        self.output.background = background;
+    }
+    pub(crate) const fn output_scale(&self) -> f32 {
+        self.output.scale
+    }
+    /// Whether the window shows the last presented frame at the scale asked for.
+    pub(crate) fn output_current(&self) -> bool {
+        self.retained_valid && self.output.shown == self.output.scale
+    }
+
+    /// Record the frame's moves of the retained composition.
+    fn encode_shifts(&mut self, encoder: &mut wgpu::CommandEncoder) {
+        if self.shifts.is_empty() {
+            return;
+        }
+        let now = std::time::Instant::now();
+        let (scratch, used) = self
+            .scratch
+            .get_or_insert_with(|| (retained_target(&self.device, &self.config), now));
+        *used = now;
+        let (width, height) = (self.config.width, self.config.height);
+        let mut copy =
+            |from: &wgpu::Texture, from_y: u32, to: &wgpu::Texture, to_y, shift: &Shift| {
+                let at = |texture, y| wgpu::TexelCopyTextureInfo {
+                    texture,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d {
+                        x: shift.x,
+                        y,
+                        z: 0,
+                    },
+                    aspect: wgpu::TextureAspect::All,
+                };
+                encoder.copy_texture_to_texture(
+                    at(from, from_y),
+                    at(to, to_y),
+                    wgpu::Extent3d {
+                        width: shift.width,
+                        height: shift.height,
+                        depth_or_array_layers: 1,
+                    },
+                );
+            };
+        self.shifts.retain(|shift| {
+            shift.width > 0
+                && shift.height > 0
+                && shift.x + shift.width <= width
+                && shift.from.max(shift.to) + shift.height <= height
+        });
+        for shift in &self.shifts {
+            copy(&self.retained, shift.from, scratch, shift.from, shift);
+        }
+        for shift in &self.shifts {
+            copy(scratch, shift.from, &self.retained, shift.to, shift);
+        }
+        if let Some(telemetry) = &mut self.telemetry {
+            telemetry.moved_pixels += self
+                .shifts
+                .iter()
+                .map(|shift| u64::from(shift.width) * u64::from(shift.height))
+                .sum::<u64>();
+        }
+    }
+    /// Start drawing the following quads into `target`.
     fn switch_target(&mut self, target: Target) -> Result<(), RenderError> {
-        let start = u32::try_from(self.vertices.len())
+        let start = u32::try_from(self.instances.len())
             .map_err(|_| RenderError::Capacity("quad batch exhausted"))?;
         if self.segments.is_empty() {
             self.segments.push(Segment {
@@ -963,7 +1292,9 @@ impl Gpu {
             return Ok(());
         }
         if self.segments.len() >= MAX_SEGMENTS {
-            return self.atlas.fail("native picture segment budget exhausted");
+            return Err(RenderError::Capacity(
+                "native picture segment budget exhausted",
+            ));
         }
         self.segments.push(Segment { start, target });
         Ok(())
@@ -1184,6 +1515,7 @@ impl Gpu {
                         view: texture.create_view(&Default::default()),
                         texture,
                         used: frame,
+                        drawn: std::time::Instant::now(),
                     };
                     if let ImageSlot::Replace(oldest) = slot {
                         entries[oldest] = entry;
@@ -1223,6 +1555,7 @@ impl Gpu {
         };
         let entry = &mut self.images.entries[index];
         entry.used = frame;
+        entry.drawn = std::time::Instant::now();
         // Frame pixel to texture coordinate: the image's rectangle onto the unit square.
         let [x, y, width, height] = rect;
         let uv_map = [
@@ -1282,7 +1615,7 @@ impl Gpu {
         self.switch_target(Target::Scene)
     }
 
-    /// How many vertex runs the last frame split into (none: the single atlas draw).
+    /// How many quad runs the last frame split into (none: the single atlas draw).
     #[cfg(test)]
     pub(crate) fn segment_count(&self) -> usize {
         self.segments.len()
@@ -1295,6 +1628,24 @@ impl Gpu {
 
     /// Readback is explicit diagnostic work, never part of normal presentation.
     pub fn readback(&self) -> Result<Vec<u8>, RenderError> {
+        self.read_texture(&self.retained)
+    }
+
+    /// What a window would show of the retained composition, for tests.
+    #[cfg(test)]
+    pub(crate) fn output_readback(&self) -> Result<Vec<u8>, RenderError> {
+        let shown = retained_target(&self.device, &self.config);
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        self.output.draw(
+            &self.queue,
+            &mut encoder,
+            &shown.create_view(&Default::default()),
+        );
+        self.queue.submit([encoder.finish()]);
+        self.read_texture(&shown)
+    }
+
+    fn read_texture(&self, texture: &wgpu::Texture) -> Result<Vec<u8>, RenderError> {
         self.check_failure()?;
         let stride = (self.config.width * 4).div_ceil(256) * 256;
         let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
@@ -1306,7 +1657,7 @@ impl Gpu {
         let mut encoder = self.device.create_command_encoder(&Default::default());
         encoder.copy_texture_to_buffer(
             wgpu::TexelCopyTextureInfo {
-                texture: &self.retained,
+                texture,
                 mip_level: 0,
                 origin: wgpu::Origin3d::ZERO,
                 aspect: wgpu::TextureAspect::All,
@@ -1355,7 +1706,6 @@ impl Gpu {
 
     pub fn present(&mut self) -> Result<(), RenderError> {
         self.check_failure()?;
-        self.atlas.check_frame()?;
         if !retained_size_allowed(self.size)
             || self.size.width > self.device.limits().max_texture_dimension_2d
             || self.size.height > self.device.limits().max_texture_dimension_2d
@@ -1404,7 +1754,7 @@ impl Gpu {
                 )));
             }
         };
-        // The GPU work that last used this frame's vertex buffer (two frames back), waited
+        // The GPU work that last used this frame's instance buffer (two frames back), waited
         // for here rather than before presenting it: by now it has normally finished, and the
         // previous frame's work still overlaps this one.
         let wait_start = self.telemetry.as_ref().map(|_| std::time::Instant::now());
@@ -1415,19 +1765,19 @@ impl Gpu {
         previous?;
         let encode_start = self.telemetry.as_ref().map(|_| std::time::Instant::now());
         let validation_scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let scene_vertices = self.vertices.len() as u32;
-        self.damage_clip = None;
-        let screen = [0.0, 0.0, self.size.width as f32, self.size.height as f32];
-        self.quad(screen, Some([0.0, 0.0, 1.0, 1.0]), [1.0; 4], screen)?;
-        let slot = &mut self.vertex_slots[self.vertex_slot];
-        let capacity = vertex_capacity(self.vertices.len().max(1), slot.capacity)?;
-        let buffer_bytes = (capacity * std::mem::size_of::<Vertex>()) as u64;
+        let scene = self.instances.len() as u32;
+        let recent = self.peak.note(self.instances.len());
+        let slot = &mut self.instance_slots[self.instance_slot];
+        let capacity = instance_capacity(self.instances.len(), slot.capacity, recent)?;
+        let buffer_bytes = (capacity * std::mem::size_of::<Instance>()) as u64;
         if buffer_bytes > self.device.limits().max_buffer_size {
-            return self.atlas.fail("vertex buffer exceeds device size limit");
+            return Err(RenderError::Capacity(
+                "instance buffer exceeds device size limit",
+            ));
         }
-        if capacity > slot.capacity {
+        if capacity != slot.capacity || slot.buffer.is_none() {
             slot.buffer = Some(self.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("reusable bounded frame vertices"),
+                label: Some("frame quads"),
                 size: buffer_bytes,
                 usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
@@ -1438,17 +1788,30 @@ impl Gpu {
                 telemetry.gpu_vertex_bytes += buffer_bytes;
             }
         }
-        let buffer = slot
+        if let Some(telemetry) = &mut self.telemetry {
+            telemetry.quad_count += self.instances.len() as u64;
+            telemetry.vertex_bytes +=
+                (self.instances.len() * std::mem::size_of::<Instance>()) as u64;
+        }
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        self.encode_shifts(&mut encoder);
+        let buffer = self.instance_slots[self.instance_slot]
             .buffer
             .as_ref()
-            .ok_or_else(|| RenderError::Device("vertex buffer missing after allocation".into()))?;
-        if !self.vertices.is_empty() {
+            .ok_or_else(|| {
+                RenderError::Device("instance buffer missing after allocation".into())
+            })?;
+        if !self.instances.is_empty() {
             self.queue
-                .write_buffer(buffer, 0, bytemuck::cast_slice(&self.vertices));
+                .write_buffer(buffer, 0, bytemuck::cast_slice(&self.instances));
+        }
+        // The frame's quads are in the GPU's buffer: keep only what recent frames needed.
+        let keep = instance_capacity(self.instances.len(), self.instances.capacity(), recent)?;
+        if keep < self.instances.capacity() {
+            self.instances.shrink_to(keep);
         }
         let view = self.retained.create_view(&Default::default());
-        let mut encoder = self.device.create_command_encoder(&Default::default());
-        for (range, target) in segment_ranges(&self.segments, scene_vertices) {
+        for (range, target) in segment_ranges(&self.segments, scene) {
             let Target::Offscreen(id) = target else {
                 continue;
             };
@@ -1474,7 +1837,7 @@ impl Gpu {
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &self.bind, &[]);
             pass.set_vertex_buffer(0, buffer.slice(..));
-            pass.draw(range, 0..1);
+            pass.draw(0..6, range);
             drop(pass);
             if let Some(pipeline) = self.pictures.pipeline.as_ref() {
                 generate_mips(&self.device, &mut encoder, pipeline, &texture.levels);
@@ -1505,11 +1868,11 @@ impl Gpu {
             pass.set_bind_group(0, &self.bind, &[]);
             pass.set_vertex_buffer(0, buffer.slice(..));
             if self.segments.is_empty() {
-                pass.draw(0..scene_vertices, 0..1);
+                pass.draw(0..6, 0..scene);
             } else {
                 // Atlas and picture runs in order; picture textures were rendered above.
                 let mut current = Target::Scene;
-                for (range, target) in segment_ranges(&self.segments, scene_vertices) {
+                for (range, target) in segment_ranges(&self.segments, scene) {
                     match target {
                         Target::Offscreen(_) => continue,
                         Target::Scene if current != Target::Scene => {
@@ -1529,37 +1892,24 @@ impl Gpu {
                         Target::Scene => {}
                     }
                     current = target;
-                    pass.draw(range, 0..1);
+                    pass.draw(0..6, range);
                 }
             }
         }
         if let Some((frame, _)) = &output {
-            let output_view = frame.texture.create_view(&Default::default());
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("present retained composition"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &output_view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                ..Default::default()
-            });
-            pass.set_pipeline(&self.pipeline);
-            pass.set_bind_group(0, &self.retained_bind, &[]);
-            pass.set_vertex_buffer(0, buffer.slice(..));
-            pass.draw(scene_vertices..self.vertices.len() as u32, 0..1);
+            self.output.draw(
+                &self.queue,
+                &mut encoder,
+                &frame.texture.create_view(&Default::default()),
+            );
         }
         let submission = self.queue.submit([encoder.finish()]);
         if let Some(telemetry) = &mut self.telemetry {
             telemetry.gpu_encode_submit_ns = elapsed_ns(encode_start);
         }
         let validation = validation_scope.pop();
-        self.vertex_slots[self.vertex_slot].submission = Some(submission);
-        self.vertex_slot = (self.vertex_slot + 1) % FRAMES_IN_FLIGHT;
+        self.instance_slots[self.instance_slot].submission = Some(submission);
+        self.instance_slot = (self.instance_slot + 1) % FRAMES_IN_FLIGHT;
         // wgpu validates on the CPU as commands are recorded and submitted, so the scope's
         // result is ready now: no GPU wait stands between this frame and its present.
         let validation_start = self.telemetry.as_ref().map(|_| std::time::Instant::now());
@@ -1580,13 +1930,14 @@ impl Gpu {
             self.queue.present(frame);
         }
         // Run completion callbacks (device loss among them) without blocking; the frame after
-        // next waits for this one's work before reusing its vertex buffer (see `await_slot`).
+        // next waits for this one's work before reusing its instance buffer (see `await_slot`).
         let _ = self.device.poll(wgpu::PollType::Poll);
         #[cfg(test)]
         {
             self.presented += 1;
         }
         self.retained_valid = true;
+        self.output.shown = self.output.scale;
         self.pictures.textures.commit();
         if let Some(telemetry) = &mut self.telemetry {
             telemetry.present_call_ns = elapsed_ns(present_start);
@@ -1597,10 +1948,10 @@ impl Gpu {
         Ok(())
     }
 }
-/// The most vertex runs (scene, picture and offscreen) one frame draws.
+/// The most quad runs (scene, picture and offscreen) one frame draws.
 const MAX_SEGMENTS: usize = 4096;
 
-/// Each segment's vertex range up to `end` (the scene's last vertex), with its target.
+/// Each segment's range of quads up to `end` (the scene's last), with its target.
 fn segment_ranges(
     segments: &[Segment],
     end: u32,
@@ -1665,11 +2016,7 @@ fn picture_pipeline(device: &wgpu::Device, format: wgpu::TextureFormat) -> Pictu
             module: &shader,
             entry_point: Some("vs"),
             compilation_options: Default::default(),
-            buffers: &[Some(wgpu::VertexBufferLayout {
-                array_stride: std::mem::size_of::<Vertex>() as u64,
-                step_mode: wgpu::VertexStepMode::Vertex,
-                attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Float32x4],
-            })],
+            buffers: &[Some(Instance::LAYOUT)],
         },
         fragment: Some(wgpu::FragmentState {
             module: &shader,
@@ -1819,9 +2166,13 @@ struct Out { @builtin(position) position: vec4<f32> };
 /// far inside they lie (the distance to the edge in pixels, from the same derivatives), so
 /// the picture's edges are antialiased over what lies under it.
 const PICTURE_SHADER: &str = r#"
-struct Out { @builtin(position) position: vec4<f32>, @location(0) uv: vec2<f32>, @location(1) color: vec4<f32> };
-@vertex fn vs(@location(0) p: vec2<f32>, @location(1) uv: vec2<f32>, @location(2) color: vec4<f32>) -> Out {
-    var o: Out; o.position=vec4<f32>(p,0.0,1.0); o.uv=uv; o.color=color; return o;
+struct Out { @builtin(position) position: vec4<f32>, @location(0) @interpolate(flat) color: vec4<f32> };
+@vertex fn vs(@builtin(vertex_index) index: u32, @location(0) rect: vec4<f32>, @location(2) color: vec4<f32>) -> Out {
+    let far = vec2<bool>(index == 2u || index == 3u || index == 5u, index == 1u || index == 4u || index == 5u);
+    var o: Out;
+    o.position = vec4<f32>(select(rect.xy, rect.zw, far), 0.0, 1.0);
+    o.color = color;
+    return o;
 }
 struct PictureMap { c0: vec4<f32>, c1: vec4<f32>, c2: vec4<f32> };
 @group(0) @binding(0) var picture: texture_2d<f32>;
@@ -1843,123 +2194,66 @@ struct PictureMap { c0: vec4<f32>, c1: vec4<f32>, c2: vec4<f32> };
 }
 "#;
 
+/// One quad per instance, filled with its colour, or with an atlas bitmap in it: coverage
+/// tinted by the colour, or colours multiplied by it. Texels are loaded, not sampled: a glyph's
+/// are its pixels, and a scaled image shows the nearest.
 const SHADER: &str = r#"
-struct Out { @builtin(position) position: vec4<f32>, @location(0) uv: vec2<f32>, @location(1) color: vec4<f32> };
-@vertex fn vs(@location(0) p: vec2<f32>, @location(1) uv: vec2<f32>, @location(2) color: vec4<f32>) -> Out {
-    var o: Out; o.position=vec4<f32>(p,0.0,1.0); o.uv=uv; o.color=color; return o;
+struct Out {
+    @builtin(position) position: vec4<f32>,
+    @location(0) texel: vec2<f32>,
+    @location(1) @interpolate(flat) color: vec4<f32>,
+    @location(2) @interpolate(flat) paint: u32,
+};
+@vertex fn vs(
+    @builtin(vertex_index) index: u32,
+    @location(0) rect: vec4<f32>,
+    @location(1) texels: vec4<f32>,
+    @location(2) color: vec4<f32>,
+    @location(3) paint: u32,
+) -> Out {
+    let far = vec2<bool>(index == 2u || index == 3u || index == 5u, index == 1u || index == 4u || index == 5u);
+    var o: Out;
+    o.position = vec4<f32>(select(rect.xy, rect.zw, far), 0.0, 1.0);
+    o.texel = select(texels.xy, texels.zw, far);
+    o.color = color;
+    o.paint = paint;
+    return o;
 }
-@group(0) @binding(0) var atlas: texture_2d<f32>;
-@group(0) @binding(1) var atlas_sampler: sampler;
-@fragment fn fs(i: Out) -> @location(0) vec4<f32> { return textureSample(atlas,atlas_sampler,i.uv)*i.color; }
+@group(0) @binding(0) var masks: texture_2d_array<f32>;
+@group(0) @binding(1) var colours: texture_2d_array<f32>;
+@fragment fn fs(i: Out) -> @location(0) vec4<f32> {
+    let texel = vec2<i32>(floor(i.texel));
+    let layer = i32(i.paint >> 8u);
+    switch i.paint & 0xffu {
+        case 1u: { return vec4<f32>(i.color.rgb, i.color.a * textureLoad(masks, texel, layer, 0).r); }
+        case 2u: { return i.color * textureLoad(colours, texel, layer, 0); }
+        default: { return i.color; }
+    }
+}
+"#;
+
+/// The retained composition on the surface: a triangle covering it.
+const OUTPUT_SHADER: &str = r#"
+@vertex fn vs(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {
+    let at = vec2<f32>(f32((index << 1u) & 2u), f32(index & 2u));
+    return vec4<f32>(at.x * 2.0 - 1.0, 1.0 - at.y * 2.0, 0.0, 1.0);
+}
+struct OutputMap { background: vec4<f32>, step: f32 };
+@group(0) @binding(0) var composition: texture_2d<f32>;
+@group(0) @binding(1) var composition_sampler: sampler;
+@group(0) @binding(2) var<uniform> map: OutputMap;
+@fragment fn fs(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
+    if (map.step == 1.0) { return textureLoad(composition, vec2<i32>(position.xy), 0); }
+    let size = vec2<f32>(textureDimensions(composition, 0));
+    let at = position.xy * map.step;
+    if (any(at >= size)) { return map.background; }
+    return textureSampleLevel(composition, composition_sampler, at / size, 0.0);
+}
 "#;
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn put(cache: &mut AtlasCache, width: u32, height: u32, bytes: &[u8]) -> ([u32; 2], bool) {
-        cache
-            .admit(ContentKey::new(width, height, bytes), bytes)
-            .unwrap()
-    }
-
-    #[test]
-    fn content_and_dimensions_are_part_of_cache_identity() {
-        let mut cache = AtlasCache::default();
-        let bytes = [7; 16];
-        let first = put(&mut cache, 2, 2, &bytes);
-        assert!(first.1);
-        cache.begin();
-        assert_eq!(put(&mut cache, 2, 2, &bytes), (first.0, false));
-        assert_ne!(put(&mut cache, 1, 4, &bytes).0, first.0);
-        assert_ne!(put(&mut cache, 2, 2, &[8; 16]).0, first.0);
-        assert_eq!(cache.count, 3);
-        assert_eq!(cache.pixel_bytes, 48);
-    }
-
-    #[test]
-    fn forced_hash_collisions_compare_exact_pixels() {
-        let mut cache = AtlasCache::default();
-        let key = ContentKey {
-            width: 1,
-            height: 1,
-            hash: 0,
-        };
-        let first = cache.admit(key, &[1; 4]).unwrap();
-        let second = cache.admit(key, &[2; 4]).unwrap();
-        assert_ne!(first.0, second.0);
-        assert_eq!(cache.admit(key, &[1; 4]).unwrap(), (first.0, false));
-        assert_eq!(cache.admit(key, &[2; 4]).unwrap(), (second.0, false));
-        assert_eq!(cache.count, 2);
-    }
-
-    #[test]
-    fn row_wrap_never_overwrites_reserved_white_texel() {
-        let mut cache = AtlasCache::default();
-        let row = vec![1; ATLAS as usize * 4];
-        assert_eq!(put(&mut cache, ATLAS, 1, &row).0, [0, 1]);
-        assert_eq!(put(&mut cache, 1, 1, &[2; 4]).0, [0, 2]);
-        cache.reset_pending = true;
-        cache.begin();
-        assert_eq!(put(&mut cache, 1, 1, &[3; 4]).0, [1, 0]);
-    }
-
-    #[test]
-    fn pressure_fails_without_reuse_and_resets_only_at_begin() {
-        let mut cache = AtlasCache::default();
-        let original = put(&mut cache, 1, 1, &[1; 4]).0;
-        cache.begin();
-        cache.shelf = [ATLAS, ATLAS - 1, 1];
-        let shelf = cache.shelf;
-        assert!(
-            cache
-                .admit(ContentKey::new(1, 1, &[2; 4]), &[2; 4])
-                .is_err()
-        );
-        assert!(cache.reset_pending);
-        assert!(cache.check_frame().is_err());
-        assert_eq!(cache.shelf, shelf);
-        assert_eq!(cache.count, 1);
-        assert_eq!(cache.entries.values().next().unwrap()[0].origin, original);
-        // Even a hit cannot turn a failed partial frame into a successful one.
-        assert!(
-            cache
-                .admit(ContentKey::new(1, 1, &[1; 4]), &[1; 4])
-                .is_err()
-        );
-        cache.begin();
-        assert!(cache.check_frame().is_ok());
-        assert_eq!(cache.pixel_bytes, 0);
-        assert_eq!(cache.count, 0);
-        assert!(cache.entries.is_empty());
-        assert_eq!(put(&mut cache, 1, 1, &[2; 4]).0, [1, 0]);
-    }
-
-    #[test]
-    fn fits_matches_admission_and_only_a_fresh_frame_cannot_fit() {
-        let mut cache = AtlasCache::default();
-        cache.begin();
-        assert!(cache.fresh_frame);
-        assert!(cache.fits(1, 1, &[1; 4]));
-        put(&mut cache, 1, 1, &[1; 4]);
-        // The shelf is full: a new bitmap does not fit, one already held does.
-        cache.shelf = [ATLAS, ATLAS - 1, 1];
-        assert!(!cache.fits(1, 1, &[2; 4]));
-        assert!(cache.fits(1, 1, &[1; 4]));
-        assert!(!cache.fits(0, 1, &[]));
-        // A later frame over the same full atlas: admission evicts instead.
-        cache.begin();
-        assert!(!cache.fresh_frame);
-        assert!(!cache.fits(1, 1, &[2; 4]));
-        assert!(
-            cache
-                .admit(ContentKey::new(1, 1, &[2; 4]), &[2; 4])
-                .is_err()
-        );
-        assert!(cache.reset_pending && !cache.fresh_frame);
-        // Once a frame failed, nothing fits until the next begin.
-        assert!(!cache.fits(1, 1, &[1; 4]));
-    }
 
     #[test]
     fn present_mode_prefers_mailbox_then_fifo_and_immediate_only_on_request() {
@@ -2047,79 +2341,43 @@ mod tests {
     }
 
     #[test]
-    fn frame_own_set_reports_explicit_capacity_failure() {
-        let mut cache = AtlasCache::default();
-        let pixels = vec![0; MAX_CACHE_BYTES];
-        let result = cache.admit(ContentKey::new(ATLAS, ATLAS, &pixels), &pixels);
-        assert!(matches!(result, Err(RenderError::Capacity(message))
-            if message.contains("frame bitmap set")));
-        assert_eq!(cache.shelf, [1, 0, 1]);
-        assert_eq!(cache.count, 0);
-    }
-
-    #[test]
-    fn metadata_and_pixel_budgets_are_independently_bounded() {
-        let mut cache = AtlasCache::default();
-        for value in 0..MAX_CACHE_ENTRIES {
-            let bytes = (value as u32).to_le_bytes();
-            put(&mut cache, 1, 1, &bytes);
-        }
-        assert_eq!(cache.count, MAX_CACHE_ENTRIES);
-        assert!(
-            cache
-                .admit(ContentKey::new(1, 1, &[255; 4]), &[255; 4])
-                .is_err()
+    fn instance_buffers_grow_in_powers_and_shrink_to_recent_need() {
+        assert_eq!(instance_capacity(1, 0, 0).unwrap(), 64);
+        assert_eq!(instance_capacity(65, 64, 65).unwrap(), 128);
+        assert_eq!(instance_capacity(100, 128, 100).unwrap(), 128);
+        assert_eq!(
+            instance_capacity(MAX_INSTANCES, 64, 0).unwrap(),
+            MAX_INSTANCES
         );
-        assert_eq!(cache.count, MAX_CACHE_ENTRIES);
-        assert_eq!(cache.pixel_bytes, MAX_CACHE_ENTRIES * 4);
-        cache.begin();
-        // Model a full pixel budget independently of shelf and metadata capacity.
-        cache.pixel_bytes = MAX_CACHE_BYTES;
-        assert!(
-            cache
-                .admit(ContentKey::new(1, 1, &[1; 4]), &[1; 4])
-                .is_err()
-        );
-        assert_eq!(cache.count, 0);
-        assert_eq!(cache.pixel_bytes, MAX_CACHE_BYTES);
-    }
-
-    #[test]
-    fn malformed_bitmap_poisoning_lasts_only_for_current_frame() {
-        let mut cache = AtlasCache::default();
-        for (width, height, bytes) in [(0, 1, 0), (ATLAS + 1, 1, 4), (1, 1, 3)] {
-            let pixels = vec![0; bytes];
-            assert!(
-                cache
-                    .admit(ContentKey::new(width, height, &pixels), &pixels)
-                    .is_err()
-            );
-            assert!(cache.check_frame().is_err());
-            assert_eq!(cache.count, 0);
-            assert!(!cache.reset_pending);
-            cache.begin();
+        assert!(instance_capacity(MAX_INSTANCES + 1, 64, 0).is_err());
+        // A large buffer is kept while recent frames needed a quarter of it, then follows them.
+        let large = 1 << 18;
+        assert_eq!(instance_capacity(10, large, large / 4).unwrap(), large);
+        assert_eq!(instance_capacity(10, large, 20_000).unwrap(), 32_768);
+        // Small buffers are never worth remaking.
+        assert_eq!(instance_capacity(1, 16_384, 1).unwrap(), 16_384);
+        let mut peak = RecentPeak::default();
+        assert_eq!(peak.note(large), large);
+        for _ in 1..2 * RecentPeak::WINDOW {
+            assert_eq!(peak.note(5), large);
         }
-        assert!(cache.check_frame().is_ok());
+        assert_eq!(peak.note(5), 5);
     }
 
     #[test]
-    fn vertex_growth_reuses_and_stays_within_hard_bound() {
-        let first = vertex_capacity(6, 0).unwrap();
-        assert_eq!(vertex_capacity(6, first).unwrap(), first);
-        assert_eq!(vertex_capacity(0, first).unwrap(), first);
-        assert!(vertex_capacity(first + 1, first).unwrap() > first);
-        assert_eq!(vertex_capacity(MAX_VERTICES, first).unwrap(), MAX_VERTICES);
-        assert!(vertex_capacity(MAX_VERTICES + 1, first).is_err());
+    fn instances_are_small() {
+        assert_eq!(std::mem::size_of::<Instance>(), 44);
+        assert_eq!([0.0, 0.5, 1.0, 2.0].map(unorm16), [0, 32768, 65535, 65535]);
     }
 
-    /// Both shaders parse and validate (uniformity included) exactly as the device would.
+    /// Every shader parses and validate (uniformity included) exactly as the device would.
     #[test]
     fn shaders_validate() {
         use wgpu::naga::{
             front::wgsl,
             valid::{Capabilities, ValidationFlags, Validator},
         };
-        for source in [SHADER, PICTURE_SHADER, MIP_SHADER] {
+        for source in [SHADER, PICTURE_SHADER, MIP_SHADER, OUTPUT_SHADER] {
             let module = wgsl::parse_str(source).unwrap();
             Validator::new(ValidationFlags::all(), Capabilities::empty())
                 .validate(&module)
@@ -2271,28 +2529,19 @@ mod tests {
             ],
         });
         // One quad over the whole frame: the shader decides where the picture shows.
-        let vertices: Vec<Vertex> = [
-            [-1.0, 1.0],
-            [-1.0, -1.0],
-            [1.0, 1.0],
-            [1.0, 1.0],
-            [-1.0, -1.0],
-            [1.0, -1.0],
-        ]
-        .into_iter()
-        .map(|position| Vertex {
-            position,
-            uv: [0.0; 2],
-            color: [1.0; 4],
-        })
-        .collect();
+        let quad = Instance {
+            rect: [-1.0, 1.0, 1.0, -1.0],
+            texels: [0.0; 4],
+            color: [u16::MAX; 4],
+            paint: SOLID,
+        };
         let buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
-            size: std::mem::size_of_val(vertices.as_slice()) as u64,
+            size: std::mem::size_of::<Instance>() as u64,
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        queue.write_buffer(&buffer, 0, bytemuck::cast_slice(&vertices));
+        queue.write_buffer(&buffer, 0, bytemuck::bytes_of(&quad));
         let stride = (fw * 4).div_ceil(256) * 256;
         let readback = device.create_buffer(&wgpu::BufferDescriptor {
             label: None,

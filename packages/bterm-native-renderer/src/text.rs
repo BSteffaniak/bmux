@@ -16,7 +16,7 @@ use swash::{
 
 use crate::{
     fonts::Fonts,
-    text_cache::{Key, TextCache},
+    text_cache::{CachedCell, KeyRef, TextCache},
 };
 
 #[path = "typography.rs"]
@@ -52,8 +52,9 @@ pub struct GlyphBitmap {
     pub source: Range<usize>,
     pub glyph_id: u16,
     pub missing: bool,
-    /// Bitmap baseline offset, physical pixels, y down. Fractional shaped
-    /// offsets are incorporated into antialiased coverage at raster time.
+    /// Bitmap baseline offset from the pixel the cell starts in, whole physical pixels, y
+    /// down. Fractional shaped offsets are incorporated into antialiased coverage at raster
+    /// time.
     pub x: f32,
     pub y: f32,
     /// Bitmap left bearing and top distance above the glyph baseline.
@@ -98,7 +99,8 @@ impl fmt::Display for TextError {
 impl std::error::Error for TextError {}
 
 /// Window/renderer-owned, non-global shaping state and derived bitmap cache.
-/// Retention defaults to 8 MiB/2048 cells; font data is capped at 64 MiB/64 faces.
+/// Retention starts at 8 MiB/4096 cells and follows the window's size
+/// ([`Self::fit_window`]); font data is capped at 64 MiB/64 faces.
 /// Returned `Arc`s may outlive eviction; consumers must bound their own in-flight frames.
 pub struct TextRasterizer {
     fonts: Fonts,
@@ -112,20 +114,10 @@ pub struct TextRasterizer {
 impl TextRasterizer {
     /// Deterministic bundled fonts only; does not inspect the host font installation.
     pub fn bundled() -> Result<Self, TextError> {
-        let fonts = Fonts::bundled();
-        if fonts.is_empty() {
-            return Err(TextError::NoFonts);
-        }
-        Ok(Self {
-            fonts,
-            shape: ShapeContext::with_max_entries(8),
-            scale: ScaleContext::with_max_entries(8),
-            cache: TextCache::new(8 * 1024 * 1024, 2048),
-            lookups: [0; 2],
-        })
+        Self::with_fonts(Fonts::bundled())
     }
 
-    /// Bundled primary faces plus bounded installed fallback faces, including color emoji.
+    /// Bundled primary faces, with installed ones to fall back to, colour emoji included.
     pub fn with_system_fonts() -> Result<Self, TextError> {
         let mut rasterizer = Self::bundled()?;
         rasterizer.fonts.load_system();
@@ -135,7 +127,13 @@ impl TextRasterizer {
     /// Resolve requested families once; missing names use the bundled safety net.
     pub fn with_typography(typography: &RendererTypography) -> Result<Self, TextError> {
         typography.validate()?;
-        let fonts = Fonts::configured(typography.family.as_deref(), &typography.fallback);
+        Self::with_fonts(Fonts::configured(
+            typography.family.as_deref(),
+            &typography.fallback,
+        ))
+    }
+
+    fn with_fonts(fonts: Fonts) -> Result<Self, TextError> {
         if fonts.is_empty() {
             return Err(TextError::NoFonts);
         }
@@ -143,7 +141,7 @@ impl TextRasterizer {
             fonts,
             shape: ShapeContext::with_max_entries(8),
             scale: ScaleContext::with_max_entries(8),
-            cache: TextCache::new(8 * 1024 * 1024, 2048),
+            cache: TextCache::new(),
             lookups: [0; 2],
         })
     }
@@ -174,6 +172,12 @@ impl TextRasterizer {
         self.lookups
     }
 
+    /// Size the cache for a window of `cells` cells and `pixels` pixels, so everything one
+    /// screen shows stays rasterized.
+    pub(crate) fn fit_window(&mut self, cells: usize, pixels: usize) {
+        self.cache.fit(cells, pixels);
+    }
+
     pub fn rasterize_cell(
         &mut self,
         text: &str,
@@ -181,18 +185,20 @@ impl TextRasterizer {
         style: TextStyle,
         pixel_size: f32,
     ) -> Result<Arc<RasterizedCell>, TextError> {
-        self.rasterize_cell_phased(text, columns, style, pixel_size, [0; 2])
+        self.cached_cell(text, columns, style, pixel_size, 0)
+            .map(|cached| Arc::clone(&cached.cell))
     }
 
-    /// Offsets are relative to the baseline snapped by `raster_origin`.
-    pub(crate) fn rasterize_cell_phased(
+    /// The raster of a cell starting `phase` quarters into a pixel (see [`raster_origin`]),
+    /// its baseline on a pixel edge, with the atlas slots kept beside it.
+    pub(crate) fn cached_cell(
         &mut self,
         text: &str,
         columns: u16,
         style: TextStyle,
         pixel_size: f32,
-        phase: [u8; 2],
-    ) -> Result<Arc<RasterizedCell>, TextError> {
+        phase: u8,
+    ) -> Result<&mut CachedCell, TextError> {
         validate_size(pixel_size)?;
         // Shape and raster share 1/64 physical-pixel size identities. Layout
         // remains continuous; bitmaps are rasterized at size, never rescaled.
@@ -201,16 +207,16 @@ impl TextRasterizer {
         if text.len() > 1024 {
             return Err(TextError::ClusterTooLarge);
         }
-        let key = Key {
-            text: text.to_owned(),
+        let key = KeyRef {
+            text,
             columns,
             style,
             size: pixel_size.to_bits(),
             phase,
         };
-        if let Some(value) = self.cache.get(&key) {
+        if let Some(id) = self.cache.find(key) {
             self.lookups[0] += 1;
-            return Ok(value);
+            return self.cache.cell(id).ok_or(TextError::RasterizationFailed);
         }
         self.lookups[1] += 1;
         let font = self.fonts.get(self.fonts.select(text, style)).font();
@@ -241,10 +247,10 @@ impl TextRasterizer {
         let mut glyphs = Vec::new();
         let mut pen = 0.0;
         let mut bytes = 0;
-        let phase = phase.map(|value| f32::from(value) / 8.0);
+        let phase = f32::from(phase) / PHASES;
         for (source, glyph) in shaped {
-            let x = pen + glyph.x + phase[0];
-            let y = -glyph.y + phase[1];
+            let x = pen + glyph.x + phase;
+            let y = -glyph.y;
             let image = Render::new(&[
                 Source::ColorOutline(0),
                 Source::ColorBitmap(StrikeWith::BestFit),
@@ -271,8 +277,8 @@ impl TextRasterizer {
                     source,
                     glyph_id: glyph.id,
                     missing: glyph.id == 0,
-                    x: x.floor() - phase[0],
-                    y: y.floor() - phase[1],
+                    x: x.floor(),
+                    y: y.floor(),
                     left: image.placement.left,
                     top: image.placement.top,
                     width: image.placement.width,
@@ -290,22 +296,29 @@ impl TextRasterizer {
             }
             pen += glyph.advance;
         }
-        let value = Arc::new(RasterizedCell {
-            columns,
-            source_bytes: text.len(),
-            glyphs,
-        });
-        self.cache.insert(key, Arc::clone(&value));
-        Ok(value)
+        glyphs.shrink_to_fit();
+        Ok(self.cache.insert(
+            key,
+            RasterizedCell {
+                columns,
+                source_bytes: text.len(),
+                glyphs,
+            },
+        ))
     }
 }
 
-/// Quantize coverage phase only (1/8 pixel); terminal allocation never snaps.
-/// Together with phased outline rendering this yields integer bitmap quads.
-pub(crate) fn raster_origin(origin: [f32; 2]) -> ([f32; 2], [u8; 2]) {
-    let snapped = origin.map(|value| (value * 8.0).round() / 8.0);
-    let phase = snapped.map(|value| (value.rem_euclid(1.0) * 8.0) as u8);
-    (snapped, phase)
+/// Positions within a pixel a cell is rasterized at. Cells of whole-pixel width all start at
+/// the first; others at four, each at most an eighth of a pixel off.
+const PHASES: f32 = 4.0;
+
+/// The pixel a cell starting at `x` starts in, and where in it, in quarters (the `phase` of
+/// [`TextRasterizer::cached_cell`]). Only coverage is quantized, never the cell's allocation.
+pub(crate) fn raster_origin(x: f32) -> (f32, u8) {
+    let quarters = (x * PHASES).round();
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // 0, 1, 2 or 3.
+    let phase = quarters.rem_euclid(PHASES) as u8;
+    ((quarters / PHASES).floor(), phase)
 }
 
 fn validate_size(size: f32) -> Result<(), TextError> {

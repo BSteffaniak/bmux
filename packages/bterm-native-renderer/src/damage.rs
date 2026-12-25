@@ -1,7 +1,25 @@
 //! Reconstructible native damage relative to the last successfully displayed snapshot.
-use bmux_tui::{buffer::Buffer, presentation::PreparedPresentation};
+use crate::{gpu::Shift, grid::Grid};
+use bmux_tui::{buffer::Buffer, geometry::Rect, presentation::PreparedPresentation};
 
 const MAX_REGIONS: usize = 4096;
+
+/// What turns the retained composition into the next frame: bands of it moved first, then the
+/// regions drawn.
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct Plan {
+    pub shifts: Vec<Shift>,
+    pub regions: Vec<[f32; 4]>,
+}
+
+impl Plan {
+    fn repaint(screen: [f32; 4]) -> Self {
+        Self {
+            shifts: Vec::new(),
+            regions: vec![screen],
+        }
+    }
+}
 
 #[derive(Debug, Default)]
 pub(crate) struct DamageTracker {
@@ -45,28 +63,26 @@ impl DamageTracker {
     }
 
     /// Complete snapshots may skip producer revisions. Never apply their deltas to an
-    /// unrelated baseline: compare with actual successful output, including fragments.
-    pub fn regions(
-        &self,
-        next: &PreparedPresentation,
-        cell: [f32; 2],
-        screen: [f32; 4],
-    ) -> Vec<[f32; 4]> {
+    /// unrelated baseline: compare with actual successful output, including fragments. What
+    /// the producer reports as moved is only where to look: a row is moved when moving it
+    /// leaves less to draw than drawing over it, and what still differs is drawn.
+    pub fn plan(&self, next: &PreparedPresentation, cell: [f32; 2], screen: [f32; 4]) -> Plan {
         let Some(old) = &self.previous else {
-            return vec![screen];
+            return Plan::repaint(screen);
         };
         if old.buffer().area() != next.buffer().area()
             || old.grid_fragments().len() != next.grid_fragments().len()
         {
-            return vec![screen];
+            return Plan::repaint(screen);
         }
         let mut regions = Vec::new();
+        let bands = moved_bands(old, next, cell, screen);
         buffer_damage(
             old.buffer(),
             next.buffer(),
-            [0.0; 2],
-            cell,
+            Grid::window(cell),
             screen,
+            &bands,
             &mut regions,
         );
         for (old, next) in old.grid_fragments().iter().zip(next.grid_fragments()) {
@@ -76,7 +92,7 @@ impl DamageTracker {
                 || old.buffer().area() != next.buffer().area()
                 || old.overlays().len() != next.overlays().len()
             {
-                return vec![screen];
+                return Plan::repaint(screen);
             }
             let origin = next.transform().origin();
             let origin = [f32::from(origin.x) * cell[0], f32::from(origin.y) * cell[1]];
@@ -86,9 +102,12 @@ impl DamageTracker {
                 buffer_damage(
                     old.buffer(),
                     next.buffer(),
-                    origin,
-                    scaled,
+                    Grid {
+                        origin,
+                        cell: scaled,
+                    },
                     clip,
+                    &[],
                     &mut regions,
                 );
                 for (a, b) in old.overlays().iter().zip(next.overlays()) {
@@ -96,10 +115,17 @@ impl DamageTracker {
                         || a.paint_background() != b.paint_background()
                         || a.buffer().area() != b.buffer().area()
                     {
-                        return vec![screen];
+                        return Plan::repaint(screen);
                     }
                     if let Some(clip) = intersection(clip, pixels(b.clip(), cell)) {
-                        buffer_damage(a.buffer(), b.buffer(), [0.0; 2], cell, clip, &mut regions);
+                        buffer_damage(
+                            a.buffer(),
+                            b.buffer(),
+                            Grid::window(cell),
+                            clip,
+                            &[],
+                            &mut regions,
+                        );
                     }
                 }
                 if old.images() != next.images() {
@@ -163,6 +189,31 @@ impl DamageTracker {
                 ]);
             }
         }
+        // A band took the cursor drawn in it along, and may cover the next one's cell.
+        let area = next.buffer().area();
+        for band in &bands {
+            for (cursor, moved) in [(old.cursor(), true), (next.cursor(), false)] {
+                let Some(at) = cursor.filter(|c| c.visible).map(|c| c.position) else {
+                    continue;
+                };
+                for (row, &from) in band.sources.iter().enumerate() {
+                    let shown = usize::from(area.y) + if moved { from } else { row };
+                    if from != row
+                        && shown == usize::from(at.y)
+                        && at.x >= area.x
+                        && band.columns.contains(&usize::from(at.x - area.x))
+                    {
+                        regions.push([
+                            f32::from(at.x) * cell[0],
+                            (f32::from(area.y) + row as f32) * cell[1],
+                            // Two cells: a cursor on a wide character covers both.
+                            cell[0] * 2.0,
+                            cell[1],
+                        ]);
+                    }
+                }
+            }
+        }
         // A frame after native draws repaints what changed draws covered (moved, removed,
         // added, newly hidden); an unchanged draw is redrawn only inside other damage.
         regions.extend(crate::native::damage(
@@ -172,13 +223,209 @@ impl DamageTracker {
         ));
         regions.extend_from_slice(&self.forced);
         if regions.len() > MAX_REGIONS {
-            return vec![screen];
+            return Plan::repaint(screen);
         }
-        disjoint_regions(&regions, screen)
+        Plan {
+            shifts: shifts(&bands, area, Grid::window(cell), screen),
+            regions: disjoint_regions(&regions, screen),
+        }
     }
 }
 
-fn pixels(rect: bmux_tui::geometry::Rect, cell: [f32; 2]) -> [f32; 4] {
+/// Columns of the root cells whose rows moved: which old row each next row shows.
+#[derive(Debug)]
+struct Band {
+    /// Within the buffer's area.
+    columns: std::ops::Range<usize>,
+    /// By row of the buffer's area; a row's own index where it did not move.
+    sources: Vec<usize>,
+}
+
+/// The bands the producer says moved, with each row's source where moving it is exact and
+/// worth it.
+fn moved_bands(
+    old: &PreparedPresentation,
+    next: &PreparedPresentation,
+    cell: [f32; 2],
+    screen: [f32; 4],
+) -> Vec<Band> {
+    let area = next.buffer().area();
+    // Several moves of one rectangle add up; of overlapping ones, the first counts.
+    let mut moves: Vec<(Rect, i64)> = Vec::new();
+    for &(rect, rows) in next.moves() {
+        let rect = rect.intersection(area);
+        if let Some(known) = moves.iter_mut().find(|(known, _)| *known == rect) {
+            known.1 = known.1.saturating_add(rows);
+        } else if !rect.is_empty()
+            && moves
+                .iter()
+                .all(|(known, _)| known.intersection(rect).is_empty())
+        {
+            moves.push((rect, rows));
+        }
+    }
+    moves.retain(|(_, rows)| *rows != 0);
+    if moves.is_empty() {
+        return Vec::new();
+    }
+    // Rows showing anything but cells: images, native pictures and retained local grids.
+    let covers: Vec<Rect> = [old, next]
+        .into_iter()
+        .flat_map(|frame| {
+            let images = frame
+                .image_scene()
+                .placements()
+                .map(|image| image.clip.intersection(image.destination));
+            let pictures = frame.native_pictures().iter().map(|draw| draw.visible());
+            let grids = frame
+                .grid_fragments()
+                .iter()
+                .flat_map(|fragment| fragment.visible_clips().iter().copied());
+            images.chain(pictures).chain(grids).collect::<Vec<_>>()
+        })
+        .collect();
+    let grid = Grid::window(cell);
+    let mut bands: Vec<Band> = moves
+        .into_iter()
+        .map(|(rect, rows)| {
+            let columns = usize::from(rect.x - area.x)
+                ..usize::from(rect.x - area.x) + usize::from(rect.width);
+            let top = usize::from(rect.y - area.y);
+            let bottom = top + usize::from(rect.height);
+            let bare = |row: usize| {
+                let row = Rect::new(rect.x, area.y + row as u16, rect.width, 1);
+                covers
+                    .iter()
+                    .all(|cover| cover.intersection(row).is_empty())
+            };
+            let sources = (0..usize::from(area.height))
+                .map(|row| {
+                    let from = i64::try_from(row).unwrap_or(i64::MAX).saturating_add(rows);
+                    usize::try_from(from)
+                        .ok()
+                        .filter(|from| {
+                            (top..bottom).contains(&row)
+                                && (top..bottom).contains(from)
+                                && moves_row(
+                                    [old.buffer(), next.buffer()],
+                                    [*from, row],
+                                    &columns,
+                                    grid,
+                                    screen,
+                                )
+                                && bare(row)
+                                && bare(*from)
+                        })
+                        .unwrap_or(row)
+                })
+                .collect();
+            Band { columns, sources }
+        })
+        .collect();
+    bands.sort_by_key(|band| band.columns.start);
+    bands
+}
+
+/// Whether showing `columns` of old row `from` at next row `row` is exact, once what differs
+/// is drawn, and leaves less to draw than the old row `row` does.
+fn moves_row(
+    [old, next]: [&Buffer; 2],
+    [from, row]: [usize; 2],
+    columns: &std::ops::Range<usize>,
+    grid: Grid,
+    screen: [f32; 4],
+) -> bool {
+    let area = next.area();
+    let extent = |row: usize| {
+        let row = f32::from(area.y) + row as f32;
+        (grid.top(row), grid.top(row + 1.0))
+    };
+    let ((from_top, from_bottom), (top, bottom)) = (extent(from), extent(row));
+    if from_bottom.max(bottom) > screen[1] + screen[3] {
+        return false;
+    }
+    let width = usize::from(area.width);
+    let (old_cells, next_cells) = (old.cells(), next.cells());
+    let (old_raw, next_raw) = (old_cells.raw(), next_cells.raw());
+    // A wide cell across the band's edge would be cut in half.
+    if [columns.start, columns.end]
+        .into_iter()
+        .filter(|edge| *edge < width)
+        .any(|edge| {
+            old_raw[from * width + edge].is_wide_continuation()
+                || next_raw[row * width + edge].is_wide_continuation()
+        })
+    {
+        return false;
+    }
+    let shown = row * width + columns.start..row * width + columns.end;
+    match (from_bottom - from_top).total_cmp(&(bottom - top)) {
+        // Taller now: pixels the old row does not have.
+        std::cmp::Ordering::Less => return false,
+        std::cmp::Ordering::Equal => {}
+        // A pixel shorter: fine for what is laid out from the row's top.
+        std::cmp::Ordering::Greater => {
+            let mut styled = None;
+            for index in shown.clone() {
+                if !styled.is_some_and(|last: usize| next_raw[last].same_style(next_raw[index])) {
+                    if crate::renderer::strokes(next_cells.at(index).style.modifiers) {
+                        return false;
+                    }
+                    styled = Some(index);
+                }
+                if crate::renderer::fills_cell(next_cells.symbol(index)) {
+                    return false;
+                }
+            }
+        }
+    }
+    let mut matcher = old_cells.matcher(next_cells);
+    let mut changes = |from: usize| {
+        let old = &old_raw[from * width + columns.start..from * width + columns.end];
+        old.iter()
+            .zip(&next_raw[shown.clone()])
+            .filter(|(old, next)| !matcher.same(**old, **next))
+            .count()
+    };
+    changes(from) < changes(row)
+}
+
+/// The pixels of each moved row, neighbours together.
+fn shifts(bands: &[Band], area: Rect, grid: Grid, screen: [f32; 4]) -> Vec<Shift> {
+    let mut shifts: Vec<Shift> = Vec::new();
+    for band in bands {
+        let column = |column: usize| grid.left(f32::from(area.x) + column as f32).min(screen[2]);
+        let (left, right) = (column(band.columns.start), column(band.columns.end));
+        for (row, &from) in band.sources.iter().enumerate() {
+            if from == row {
+                continue;
+            }
+            let top = |row: usize| grid.top(f32::from(area.y) + row as f32);
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // Whole, on screen.
+            let shift = Shift {
+                x: left as u32,
+                width: (right - left) as u32,
+                from: top(from) as u32,
+                to: top(row) as u32,
+                height: (top(row + 1) - top(row)) as u32,
+            };
+            match shifts.last_mut() {
+                Some(last)
+                    if last.x == shift.x
+                        && last.width == shift.width
+                        && last.from + last.height == shift.from
+                        && last.to + last.height == shift.to =>
+                {
+                    last.height += shift.height;
+                }
+                _ => shifts.push(shift),
+            }
+        }
+    }
+    shifts
+}
+
+fn pixels(rect: Rect, cell: [f32; 2]) -> [f32; 4] {
     [
         f32::from(rect.x) * cell[0],
         f32::from(rect.y) * cell[1],
@@ -187,48 +434,70 @@ fn pixels(rect: bmux_tui::geometry::Rect, cell: [f32; 2]) -> [f32; 4] {
     ]
 }
 
+/// Where `next` differs from `old` with its moved rows in place, inside `clip`.
 fn buffer_damage(
     old: &Buffer,
     next: &Buffer,
-    origin: [f32; 2],
-    cell: [f32; 2],
+    grid: Grid,
     clip: [f32; 4],
+    bands: &[Band],
     regions: &mut Vec<[f32; 4]>,
 ) {
     if std::ptr::eq(old, next) {
         return;
     }
     let area = next.area();
+    let width = usize::from(area.width);
+    let (old_raw, next_raw) = (old.cells().raw(), next.cells().raw());
+    let mut matcher = old.cells().matcher(next.cells());
     for row in 0..usize::from(area.height) {
-        let width = usize::from(area.width);
-        let mut x = 0;
-        while x < width {
-            let index = row * width + x;
-            if old.cells().at(index) == next.cells().at(index) {
+        // The row in runs of columns, each with the old row it is compared with.
+        let mut start = 0;
+        let moved = bands.iter().filter(|band| band.sources[row] != row);
+        let runs = moved
+            .flat_map(|band| {
+                let before = start..band.columns.start;
+                start = band.columns.end;
+                [(before, row), (band.columns.clone(), band.sources[row])]
+            })
+            .collect::<Vec<_>>();
+        for (columns, from) in runs.into_iter().chain([(start..width, row)]) {
+            let mut x = columns.start;
+            while x < columns.end {
+                // Same cells first, a whole run at a time: most of most frames.
+                let same = old_raw[from * width + x..from * width + columns.end]
+                    .iter()
+                    .zip(&next_raw[row * width + x..row * width + columns.end])
+                    .take_while(|(old, next)| matcher.same(**old, **next))
+                    .count();
+                x += same;
+                if x >= columns.end {
+                    break;
+                }
+                // Include both old/new wide leaders before clipping the replacement.
+                let first = x.saturating_sub(usize::from(
+                    old_raw[from * width + x].is_wide_continuation()
+                        || next_raw[row * width + x].is_wide_continuation(),
+                ));
                 x += 1;
-                continue;
-            }
-            // Include both old/new wide leaders before clipping the replacement.
-            let start = x.saturating_sub(usize::from(
-                old.cells().at(index).is_wide_continuation()
-                    || next.cells().at(index).is_wide_continuation(),
-            ));
-            x += 1;
-            while x < width && old.cells().at(row * width + x) != next.cells().at(row * width + x) {
-                x += 1;
-            }
-            let end = (x + 1).min(width);
-            let rect = [
-                origin[0] + (f32::from(area.x) + start as f32) * cell[0],
-                origin[1] + (f32::from(area.y) + row as f32) * cell[1],
-                (end - start) as f32 * cell[0],
-                cell[1],
-            ];
-            if let Some(rect) = intersection(rect, clip) {
-                regions.push(rect);
-            }
-            if regions.len() > MAX_REGIONS {
-                return;
+                while x < columns.end
+                    && !matcher.same(old_raw[from * width + x], next_raw[row * width + x])
+                {
+                    x += 1;
+                }
+                let end = (x + 1).min(width);
+                let rect = [
+                    grid.origin[0] + (f32::from(area.x) + first as f32) * grid.cell[0],
+                    grid.origin[1] + (f32::from(area.y) + row as f32) * grid.cell[1],
+                    (end - first) as f32 * grid.cell[0],
+                    grid.cell[1],
+                ];
+                if let Some(rect) = intersection(rect, clip) {
+                    regions.push(rect);
+                }
+                if regions.len() > MAX_REGIONS {
+                    return;
+                }
             }
         }
     }
@@ -354,15 +623,15 @@ mod tests {
         let cell = [8.25, 16.5];
         let screen = [0.0, 0.0, 66.0, 66.0];
         tracker.committed(a.clone());
-        assert!(tracker.regions(&a, cell, screen).is_empty());
-        let before = tracker.regions(&c, cell, screen);
-        let _failed = tracker.regions(&b, cell, screen);
-        assert_eq!(tracker.regions(&c, cell, screen), before);
-        assert!(before.iter().map(|r| r[2] * r[3]).sum::<f32>() < screen[2] * screen[3]);
+        assert_eq!(tracker.plan(&a, cell, screen), Plan::default());
+        let before = tracker.plan(&c, cell, screen);
+        let _failed = tracker.plan(&b, cell, screen);
+        assert_eq!(tracker.plan(&c, cell, screen), before);
+        assert!(before.regions.iter().map(|r| r[2] * r[3]).sum::<f32>() < screen[2] * screen[3]);
         tracker.committed(c.clone());
-        assert!(tracker.regions(&c, cell, screen).is_empty());
+        assert_eq!(tracker.plan(&c, cell, screen), Plan::default());
         tracker.invalidate();
-        assert_eq!(tracker.regions(&c, cell, screen), vec![screen]);
+        assert_eq!(tracker.plan(&c, cell, screen), Plan::repaint(screen));
     }
 
     /// A block cursor covers both cells of a wide character, so both repaint when it leaves.
@@ -387,7 +656,9 @@ mod tests {
         let (on_wide, moved) = (frame(0), frame(5));
         let mut tracker = DamageTracker::default();
         tracker.committed(on_wide);
-        let regions = tracker.regions(&moved, [8.0, 16.0], [0.0, 0.0, 64.0, 32.0]);
+        let regions = tracker
+            .plan(&moved, [8.0, 16.0], [0.0, 0.0, 64.0, 32.0])
+            .regions;
         assert!(regions.contains(&[0.0, 0.0, 16.0, 16.0]), "{regions:?}");
     }
 

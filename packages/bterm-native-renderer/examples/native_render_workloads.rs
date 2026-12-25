@@ -449,9 +449,9 @@ impl Workload {
                 "case,sample,setup_ns,configure_ns,prepare_ns,output_commit_ns,submitted,",
                 "text_cpu_ns,image_cpu_ns,gpu_wait_ns,gpu_validation_ns,total_ns,",
                 "atlas_upload_count,atlas_upload_bytes,cpu_vertex_allocations,",
-                "cpu_vertex_allocation_bytes,vertex_count,vertex_bytes,",
+                "cpu_vertex_allocation_bytes,quad_count,vertex_bytes,",
                 "gpu_vertex_allocations,gpu_vertex_bytes,image_cache_hits,image_cache_misses,",
-                "image_decode_count,glyph_rgba_cache_hits,glyph_rgba_cache_misses"
+                "image_decode_count,text_cache_hits,text_cache_misses"
             ));
             for (index, sample) in self.samples.iter().enumerate() {
                 println!(
@@ -471,15 +471,15 @@ impl Workload {
                     sample.telemetry.atlas_upload_bytes,
                     sample.telemetry.cpu_vertex_allocations,
                     sample.telemetry.cpu_vertex_allocation_bytes,
-                    sample.telemetry.vertex_count,
+                    sample.telemetry.quad_count,
                     sample.telemetry.vertex_bytes,
                     sample.telemetry.gpu_vertex_allocations,
                     sample.telemetry.gpu_vertex_bytes,
                     sample.telemetry.image_cache_hits,
                     sample.telemetry.image_cache_misses,
                     sample.telemetry.image_decode_count,
-                    sample.telemetry.glyph_rgba_cache_hits,
-                    sample.telemetry.glyph_rgba_cache_misses,
+                    sample.telemetry.text_cache_hits,
+                    sample.telemetry.text_cache_misses,
                 );
             }
             self.finished = true;

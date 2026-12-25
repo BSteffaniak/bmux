@@ -14,7 +14,8 @@ macro_rules! measurements {
         /// GPU wait measures device polling; validation measures subsequent error-scope
         /// resolution. Vertex byte counters are logical/requested sizes, not resident
         /// memory; allocation bytes sum requested capacities, including reallocations.
-        /// Upload counts include initialization of the four-byte solid-color texel.
+        /// Vertex counters are of the quad instances every shape is drawn as. Moved pixels are
+        /// those of the last frame shown at another row instead of being drawn again.
         #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
         pub struct FrameTelemetry { $(pub $field: u64,)+ }
         impl FrameTelemetry {
@@ -43,7 +44,8 @@ measurements!(
     atlas_upload_bytes,
     cpu_vertex_allocations,
     cpu_vertex_allocation_bytes,
-    vertex_count,
+    quad_count,
+    moved_pixels,
     vertex_bytes,
     gpu_vertex_allocations,
     gpu_vertex_bytes,
@@ -52,8 +54,6 @@ measurements!(
     image_decode_count,
     text_cache_hits,
     text_cache_misses,
-    glyph_rgba_cache_hits,
-    glyph_rgba_cache_misses,
     native_picture_draws,
     native_texture_renders,
     native_texture_reuses,

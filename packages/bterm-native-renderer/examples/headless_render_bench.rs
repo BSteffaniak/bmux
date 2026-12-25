@@ -14,7 +14,8 @@
 //! - `scroll`: the frame moves every row up by one (`move_cells`, which the presentation
 //!   reports as `moves()`) and paints only the new bottom row, as terminal output does.
 //! - `glyph-churn`: full repaints cycling through 4096 distinct glyphs, more than the
-//!   renderer's 2048-entry text raster cache holds, so the working set never fits.
+//!   renderer's text raster cache holds for the smallest size, so there the working set
+//!   never fits; the cache grows with the window, and holds it at the others.
 //! - `idle-repeat`: the same complete frame again (no changes): the cost of a redundant
 //!   present.
 //!
@@ -50,7 +51,7 @@ static ALLOCATOR: CountingAllocator = CountingAllocator;
 
 const SIZES: [(u16, u16); 3] = [(80, 24), (240, 80), (400, 120)];
 const WORKLOADS: [&str; 4] = ["full-repaint", "scroll", "glyph-churn", "idle-repeat"];
-/// More distinct glyphs than the text raster cache's 2048 entries.
+/// More distinct glyphs, at their phases, than the text raster cache holds at 80x24.
 const CHURN_GLYPHS: u32 = 4096;
 
 struct Options {
