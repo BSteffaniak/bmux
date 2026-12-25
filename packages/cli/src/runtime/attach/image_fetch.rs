@@ -29,7 +29,7 @@ use switchy_uuid::Uuid;
 
 use super::background_call::BackgroundCall;
 use super::image_pace::{MAX_CALLS, Pace};
-use super::state::AttachViewState;
+use super::state::{AttachDirtySource, AttachViewState};
 
 /// Contents kept for images shown again: after a scroll, a zoom, a change of tabs.
 const HELD_BYTES: usize = 32 << 20;
@@ -349,10 +349,12 @@ impl ImageFetch {
                 self.waiting.push(image);
             } else if let Some(bytes) = bytes {
                 let sequence = view.image_sequences.get(&image.pane).copied().unwrap_or(0);
-                if view.attached_id == image.session && sequence == image.sequence {
+                if view.attached_id == image.session && !has_pane(view, image.pane) {
+                    // Closed meanwhile.
+                } else if view.attached_id == image.session && sequence == image.sequence {
                     let images = view.pane_images.entry(image.pane).or_default();
                     images.push(placed(&image.image, Arc::clone(bytes)));
-                    updated = true;
+                    updated |= redraw(view, image.pane);
                 } else {
                     self.stale = true;
                 }
@@ -375,7 +377,7 @@ impl Asked {
     }
 }
 
-/// Apply one pane's changes; whether what it shows changed.
+/// Apply one pane's changes; whether they show now, and a frame is due for them.
 fn place(
     view: &mut AttachViewState,
     pane: Uuid,
@@ -383,19 +385,46 @@ fn place(
     removed: &[u64],
     added: Vec<AttachPaneImage>,
 ) -> bool {
+    if !has_pane(view, pane) {
+        return false;
+    }
     // Asked for from the start, the answer is all the pane shows.
     let whole = view.image_sequences.insert(pane, sequence).unwrap_or(0) == 0;
     let images = view.pane_images.entry(pane).or_default();
     if whole {
         let changed = *images != added;
         *images = added;
-        return changed;
+        return changed && redraw(view, pane);
     }
     let before = images.len();
     images.retain(|image| !removed.contains(&image.id));
     let changed = images.len() != before || !added.is_empty();
     images.extend(added);
-    changed
+    changed && redraw(view, pane)
+}
+
+/// Whether `pane` is still open in the view's layout.
+fn has_pane(view: &AttachViewState, pane: Uuid) -> bool {
+    view.cached_layout_state.as_ref().is_none_or(|layout| {
+        layout.panes.iter().any(|it| it.id == pane)
+            || (layout.scene.surfaces.iter()).any(|surface| surface.pane_id == Some(pane))
+    })
+}
+
+/// Have the next frame draw `pane`'s new images, which may come long after the text around them:
+/// a frame without damage paints none. Nothing is due, and `false` returned, while the pane is
+/// hidden or scrolled back; the frame that shows its live screen again draws them.
+fn redraw(view: &mut AttachViewState, pane: Uuid) -> bool {
+    let shows = !view.scrollback_active_for(pane)
+        && view.cached_layout_state.as_ref().is_none_or(|layout| {
+            (layout.scene.surfaces.iter())
+                .any(|surface| surface.visible && surface.pane_id == Some(pane))
+        });
+    if shows {
+        view.dirty
+            .mark_pane_dirty(pane, AttachDirtySource::SceneChanged);
+    }
+    shows
 }
 
 const fn placed(image: &PaneImage, raw_data: Arc<[u8]>) -> AttachPaneImage {
@@ -991,6 +1020,7 @@ mod tests {
             assert_eq!(ask(&mut fetch, &mut view, &server).await, SHOWN);
             // What takes least showed first.
             assert_eq!(shown(&view), [(2, small.clone()), (1, large.clone())]);
+            assert!(view.dirty.needs_render(), "nothing would draw the images");
 
             // Moved, or shown again after the view forgot its images: nothing is fetched.
             let parts = server.parts();

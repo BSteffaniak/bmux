@@ -4627,18 +4627,14 @@ async fn sync_post_hydration_layout_and_subscriptions(
     }
 }
 
-/// The images of the panes that changed, or of all panes, since what the view has of them.
+/// The images of all panes, since what the view has of them: an answer holds only what changed.
 #[cfg(any(
     feature = "image-sixel",
     feature = "image-kitty",
     feature = "image-iterm2"
 ))]
 fn images_to_ask_for(view_state: &AttachViewState) -> super::image_fetch::Asked {
-    let panes: Vec<Uuid> = if view_state.dirty.pane_dirty_ids.is_empty() {
-        view_state.pane_buffers.keys().copied().collect()
-    } else {
-        view_state.dirty.pane_dirty_ids.iter().copied().collect()
-    };
+    let panes: Vec<Uuid> = view_state.pane_buffers.keys().copied().collect();
     let since = panes
         .iter()
         .map(|id| view_state.image_sequences.get(id).copied().unwrap_or(0))
@@ -26747,6 +26743,167 @@ mod tests {
             assert_eq!(String::from_utf8_lossy(&output).contains("Ga=p"), visible);
             assert_eq!(state.shows_images(), visible);
             assert!(state.presenting, "frames went through the presenter");
+        }
+    }
+
+    /// Where the pane of a late image is when the image arrives.
+    #[cfg(feature = "image-kitty")]
+    #[derive(Debug, PartialEq, Clone, Copy)]
+    enum LateImagePane {
+        Shown,
+        Hidden,
+        ZoomedAway,
+        ScrolledBack,
+        Closed,
+    }
+
+    #[cfg(feature = "image-kitty")]
+    impl LateImagePane {
+        /// Put `pane` there; the layout that shows it, `whole`, as it is now.
+        fn place(
+            self,
+            state: &mut AttachViewState,
+            whole: &AttachLayoutState,
+            pane: Uuid,
+        ) -> AttachLayoutState {
+            let mut layout = whole.clone();
+            match self {
+                Self::Shown => {}
+                Self::Hidden => layout.scene.surfaces[0].visible = false,
+                // Another pane has the scene; this one is still in the layout.
+                Self::ZoomedAway => {
+                    layout.scene.surfaces[0].pane_id = Some(Uuid::new_v4());
+                    layout.panes.push(PaneSummary {
+                        id: pane,
+                        index: 1,
+                        name: None,
+                        focused: false,
+                        state: PaneState::Running,
+                        state_reason: None,
+                    });
+                }
+                Self::ScrolledBack => {
+                    state.pane_scrollback.insert(
+                        pane,
+                        PaneScrollbackView {
+                            offset: 0,
+                            cursor: AttachScrollbackCursor { row: 0, col: 0 },
+                            selection_anchor: None,
+                            captured_selection: None,
+                            pin: None,
+                        },
+                    );
+                }
+                Self::Closed => layout.scene.surfaces[0].pane_id = Some(Uuid::new_v4()),
+            }
+            layout
+        }
+    }
+
+    /// The bytes of a frame of `layout`, which the view then has.
+    #[cfg(feature = "image-kitty")]
+    fn render_late_image_frame(state: &mut AttachViewState, layout: &AttachLayoutState) -> String {
+        state.cached_layout_state = Some(layout.clone());
+        let mut output = Vec::new();
+        render_attach_frame_to_writer(
+            &mut output,
+            state,
+            layout,
+            &RuntimeAppearance::default(),
+            &[],
+            &bmux_config::DamageBehaviorConfig::default(),
+            u64::MAX,
+            &mut DisplayCaptureFanout::default(),
+            TerminalGeometry { cols: 80, rows: 24 },
+            None,
+        )
+        .unwrap();
+        String::from_utf8_lossy(&output).into_owned()
+    }
+
+    /// Answer the view with one image in `pane`, all that it shows.
+    #[cfg(feature = "image-kitty")]
+    fn late_image_arrives(
+        state: &mut AttachViewState,
+        pane: Uuid,
+    ) -> super::super::image_fetch::Applied {
+        let image = bmux_attach_image_protocol::AttachPaneImage {
+            id: 42,
+            protocol: bmux_attach_image_protocol::AttachImageProtocol::KittyGraphics,
+            raw_data: include_bytes!("../../../../presenter/examples/architecture.png")
+                .as_slice()
+                .into(),
+            compression: bmux_attach_image_protocol::CompressionId::None,
+            position_row: 1,
+            position_col: 3,
+            cell_rows: 8,
+            cell_cols: 30,
+            pixel_width: 640,
+            pixel_height: 240,
+        };
+        state.image_sequences.clear();
+        let asked = images_to_ask_for(state);
+        let answer = super::super::image_fetch::Answer::Whole(vec![
+            bmux_attach_image_protocol::AttachPaneImageDelta {
+                pane_id: pane,
+                added: vec![image],
+                removed: Vec::new(),
+                sequence: 1,
+            },
+        ]);
+        let services: Option<&bmux_plugin::AsyncServiceClient> = None;
+        super::super::image_fetch::ImageFetch::new(false).answered(state, services, &asked, answer)
+    }
+
+    /// Images that arrive after the text around them are drawn at once if their pane shows its
+    /// live screen, or else when it does so again; a pane closed meanwhile gets none.
+    #[cfg(feature = "image-kitty")]
+    #[test]
+    fn late_images_are_drawn_once_their_pane_shows() {
+        for case in [
+            LateImagePane::Shown,
+            LateImagePane::Hidden,
+            LateImagePane::ZoomedAway,
+            LateImagePane::ScrolledBack,
+            LateImagePane::Closed,
+        ] {
+            let (session, pane) = (Uuid::new_v4(), Uuid::new_v4());
+            let mut state = AttachViewState::new(bmux_client::AttachOpenInfo {
+                session_id: session,
+                context_id: None,
+                can_write: true,
+            });
+            let whole = retry_test_layout(&mut state, pane, session);
+            state.host_image_caps.kitty_graphics = true;
+            let layout = case.place(&mut state, &whole, pane);
+            state.dirty.mark_full_frame(AttachDirtySource::ManualRedraw);
+            render_late_image_frame(&mut state, &layout);
+            assert!(!state.dirty.needs_render(), "{case:?}");
+
+            let applied = late_image_arrives(&mut state, pane);
+            let shown = case == LateImagePane::Shown;
+            assert_eq!(applied.updated, shown, "{case:?}");
+            assert!(!applied.ask_again, "{case:?}");
+            assert_eq!(state.dirty.needs_render(), shown, "{case:?}");
+            let closed = case == LateImagePane::Closed;
+            assert_eq!(state.pane_images.contains_key(&pane), !closed, "{case:?}");
+            if closed {
+                continue;
+            }
+
+            // It shows again: by a layout change, or by leaving the history.
+            if !shown {
+                state.exit_scrollback_for(pane);
+                state
+                    .dirty
+                    .mark_layout_frame_dirty(AttachDirtySource::LayoutChanged);
+                state.dirty.layout_needs_refresh = false;
+            }
+            let output = render_late_image_frame(&mut state, &whole);
+            assert!(output.contains("a=p"), "{case:?}: {output:?}");
+            // The same answer once more changes nothing, so no frame is due.
+            assert!(!late_image_arrives(&mut state, pane).updated, "{case:?}");
+            assert!(!state.dirty.needs_render(), "{case:?}");
         }
     }
 
