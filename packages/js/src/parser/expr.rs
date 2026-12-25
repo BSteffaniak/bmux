@@ -780,7 +780,7 @@ impl<'a> Parser<'a> {
             }
             self.advance()?;
             self.yield_await_pos.get_or_insert(start);
-            if self.ctx.module && !self.ctx.in_function {
+            if !self.ctx.in_function {
                 self.has_top_level_await = true;
             }
             let arg = self.parse_unary()?;

@@ -59,6 +59,15 @@ pub struct CompileRequest<'a> {
 /// compilation and is thrown (an `EvalError`, say).
 pub type CompileHook = Rc<dyn Fn(&mut Runtime, &CompileRequest<'_>) -> JsResult<Option<JsStr>>>;
 
+/// What [`Runtime::eval_input`] left.
+#[derive(Debug, Clone)]
+pub enum InputValue {
+    /// The script ran to its end: its completion value.
+    Done(Value),
+    /// The script contains a top-level `await`: the promise of its completion value.
+    Awaiting(Value),
+}
+
 impl Runtime {
     /// The code `eval` evaluates for `argument` (its string, or what the host's hook makes
     /// of it), or `None` when `eval` returns it as it is.
@@ -90,7 +99,7 @@ impl Runtime {
         source: &str,
         name: &str,
     ) -> Result<Rc<FunctionCode>, crate::lexer::SyntaxError> {
-        self.compile_script_shared(&std::sync::Arc::from(source), name)
+        self.compile_script_shared(&std::sync::Arc::from(source), name, false)
     }
 
     /// [`Runtime::compile_script`] of a source the code keeps (no copy).
@@ -98,6 +107,7 @@ impl Runtime {
         &mut self,
         source: &std::sync::Arc<str>,
         name: &str,
+        top_level_await: bool,
     ) -> Result<Rc<FunctionCode>, crate::lexer::SyntaxError> {
         let arena = self.take_arena();
         let r = parse(
@@ -105,6 +115,7 @@ impl Runtime {
             &arena,
             ParseOptions {
                 lazy: true,
+                top_level_await,
                 ..ParseOptions::default()
             },
         )
@@ -185,7 +196,7 @@ impl Runtime {
                 } else {
                     let shared = std::sync::Arc::<str>::from(source);
                     let code = self
-                        .compile_script_shared(&shared, name)
+                        .compile_script_shared(&shared, name, false)
                         .map_err(Self::compile_failure)?;
                     if let Some(bytes) = crate::code_cache::serialize_shared(&code, &self.atoms) {
                         cache.store_blob(&shared, bytes);
@@ -216,6 +227,80 @@ impl Runtime {
             }
             Err(t) => Err(self.js_error_from(t)),
         }
+    }
+
+    /// Runs a script the way a prompt runs each input: `let`, `const` and `class` names of
+    /// earlier scripts may be declared again, and with `top_level_await` an `await` is allowed
+    /// outside functions (where the name `await` is not).
+    ///
+    /// # Errors
+    ///
+    /// * The script has a syntax error, throws before its first `await`, or exceeds a limit.
+    pub fn eval_input(
+        &mut self,
+        source: &str,
+        name: &str,
+        top_level_await: bool,
+    ) -> Result<InputValue, JsError> {
+        self.enter_host_call();
+        let code = self
+            .compile_script_shared(&std::sync::Arc::from(source), name, top_level_await)
+            .map_err(Self::compile_failure)?;
+        let promise = code.is_async.then(|| self.new_promise_object());
+        let this = Value::Object(self.intrinsics.global);
+        self.redeclare = true;
+        let result = self
+            .push_code_frame(code, None, this, Ret::Native)
+            .and_then(|()| {
+                if let Some(frame) = self.frames.last_mut() {
+                    frame.async_promise = promise;
+                }
+                self.run(None)
+            });
+        self.redeclare = false;
+        let value = result.map_err(|t| self.js_error_from(t))?;
+        let Some(promise) = promise else {
+            self.scratch.push(value.clone());
+            return Ok(InputValue::Done(value));
+        };
+        // The host reports the error itself: the promise counts as handled.
+        self.perform_then_internal(
+            promise,
+            crate::object::ReactionHandler::Callable(None),
+            crate::object::ReactionHandler::Callable(None),
+        );
+        self.scratch.push(Value::Object(promise));
+        Ok(InputValue::Awaiting(Value::Object(promise)))
+    }
+
+    /// Whether `source` is a script, without running it (`top_level_await` as for
+    /// [`Self::eval_input`]).
+    ///
+    /// # Errors
+    ///
+    /// * Its syntax error (see [`crate::lexer::SyntaxError::is_unfinished`]).
+    pub fn check_input(
+        &mut self,
+        source: &str,
+        top_level_await: bool,
+    ) -> Result<(), crate::lexer::SyntaxError> {
+        let arena = self.take_arena();
+        let result = parse(
+            source,
+            &arena,
+            ParseOptions {
+                top_level_await,
+                ..ParseOptions::default()
+            },
+        )
+        .map(|_| ());
+        self.put_arena(arena);
+        result
+    }
+
+    /// Forgets the queued jobs: for a host that gives up on what they belong to.
+    pub fn clear_jobs(&mut self) {
+        self.jobs.clear();
     }
 
     /// Compiles a classic script to bytes that [`Runtime::eval_script_bytes`] (in this or any

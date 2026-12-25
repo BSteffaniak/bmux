@@ -589,7 +589,7 @@ impl<'a> Parser<'a> {
             if !self.ctx.await_kw {
                 return self.unexpected();
             }
-            if self.ctx.module && !self.ctx.in_function {
+            if !self.ctx.in_function {
                 self.has_top_level_await = true;
             }
             is_await = true;

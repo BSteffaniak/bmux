@@ -1164,17 +1164,7 @@ impl Runtime {
             }
             self.steps_left -= over;
         }
-        if self.interrupt.get() {
-            self.interrupt.set(false);
-            return Err(Throw::Terminate(Termination::Interrupted));
-        }
-        if self
-            .deadline
-            .get()
-            .is_some_and(|d| std::time::Instant::now() >= d)
-        {
-            return Err(Throw::Terminate(Termination::Interrupted));
-        }
+        self.check_interrupt()?;
         self.safepoint_gc()?;
         let chunk = if self.step_limited {
             let chunk = self.steps_left.min(CHECK_CHUNK);
@@ -3946,8 +3936,9 @@ impl Runtime {
 
     fn declare_globals(&mut self, d: &crate::bytecode::GlobalDecls) -> JsResult<()> {
         let g = self.intrinsics.global;
+        let redeclare = std::mem::take(&mut self.redeclare);
         for (n, _) in &d.lexical {
-            if self.global_lex.contains_key(*n) {
+            if !redeclare && self.global_lex.contains_key(*n) {
                 let s = self.atoms.debug_name(*n);
                 return self.syntax_error(&format!("Identifier '{s}' has already been declared"));
             }

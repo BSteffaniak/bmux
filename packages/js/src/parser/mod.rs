@@ -39,6 +39,8 @@ pub struct ParseOptions {
     pub generator: bool,
     /// The body is an async body.
     pub is_async: bool,
+    /// Allow `await` at the top level of a script, as prompts do.
+    pub top_level_await: bool,
     /// Drop the bodies of nested functions after checking them (see
     /// [`crate::ast::LazyFunction`]); they are parsed again when first called.
     pub lazy: bool,
@@ -638,7 +640,7 @@ impl<'a> Parser<'a> {
         let ctx = Ctx {
             strict: options.module || options.strict,
             module: options.module,
-            await_kw: options.module || options.is_async,
+            await_kw: options.module || options.is_async || options.top_level_await,
             yield_kw: options.generator,
             in_function: options.function_body,
             return_ok: options.function_body,

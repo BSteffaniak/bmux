@@ -13,7 +13,7 @@ pub(crate) mod realm;
 
 pub(crate) use call::Callback;
 pub(crate) use call::native_data;
-pub use eval::{CompileHook, CompileKind, CompileRequest, DynamicKind};
+pub use eval::{CompileHook, CompileKind, CompileRequest, DynamicKind, InputValue};
 pub use interp::js_pow;
 pub use module::ImportMetaHook;
 
@@ -649,7 +649,7 @@ pub struct Runtime {
     /// loaded: only their cached code is offered again on drop.
     pub(crate) lazy_compiled_sources: std::collections::BTreeSet<usize>,
     pub(crate) modules: crate::runtime::call::Modules,
-    pub(crate) interrupt: Rc<std::cell::Cell<bool>>,
+    pub(crate) interrupt: std::sync::Arc<std::sync::atomic::AtomicBool>,
     pub(crate) host_defined: BTreeMap<String, Value>,
     pub(crate) suspend: call::Suspend,
     pub(crate) current_native: Option<Gc>,
@@ -664,6 +664,8 @@ pub struct Runtime {
     pub(crate) job_errors: Vec<Value>,
     /// Jobs run since the last check for an interrupt between jobs.
     pub(crate) unchecked_jobs: u8,
+    /// The next script may declare `let`, `const` and `class` names again.
+    pub(crate) redeclare: bool,
     pub(crate) join_stack: std::collections::BTreeSet<u32>,
     pub(crate) random_state: u64,
     pub(crate) host_roots: Rc<crate::host::RootTable>,
@@ -796,7 +798,7 @@ impl Runtime {
             const_atoms: None,
             lazy_compiled_sources: std::collections::BTreeSet::new(),
             modules: call::Modules::default(),
-            interrupt: Rc::new(std::cell::Cell::new(false)),
+            interrupt: std::sync::Arc::default(),
             host_defined: BTreeMap::new(),
             suspend: call::Suspend::None,
             current_native: None,
@@ -806,6 +808,7 @@ impl Runtime {
             arena: crate::arena::Arena::new(),
             job_errors: Vec::new(),
             unchecked_jobs: 0,
+            redeclare: false,
             join_stack: std::collections::BTreeSet::new(),
             random_state: RANDOM_STATE,
             host_roots: Rc::default(),
@@ -1203,8 +1206,8 @@ impl Runtime {
 
     /// A flag the host can set from elsewhere to interrupt execution.
     #[must_use]
-    pub fn interrupt_handle(&self) -> Rc<std::cell::Cell<bool>> {
-        self.interrupt.clone()
+    pub fn interrupt_handle(&self) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
+        std::sync::Arc::clone(&self.interrupt)
     }
 
     /// Sets where `Math.random()`'s sequence starts.
@@ -1567,8 +1570,10 @@ impl Runtime {
 
     /// Fails when the host interrupted the script or its deadline passed.
     pub(crate) fn check_interrupt(&self) -> JsResult<()> {
-        if self.interrupt.get() {
-            self.interrupt.set(false);
+        if self
+            .interrupt
+            .swap(false, std::sync::atomic::Ordering::Relaxed)
+        {
             return Err(Throw::Terminate(Termination::Interrupted));
         }
         if self

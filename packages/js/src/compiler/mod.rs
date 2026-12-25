@@ -1440,6 +1440,7 @@ impl<'a, 's> Compiler<'a, 's> {
         let dynamic = captures.dynamic;
         self.push_fn(FunctionKind::Normal, captures, program.strict);
         self.f().all_captured = dynamic;
+        self.f().is_async = program.has_top_level_await;
         self.compile_script_body(program.body, false)?;
         let len = u32::try_from(self.source.len()).unwrap_or(u32::MAX);
         self.finish_fn(ConstStr::empty(), 0, 0, (0, len), false, false)

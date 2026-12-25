@@ -40,6 +40,19 @@ pub struct SyntaxError {
 }
 
 impl SyntaxError {
+    /// Whether `source`, which this error is about, may only be the beginning of a script:
+    /// text after it could make it one. A prompt asks for another line then.
+    #[must_use]
+    pub fn is_unfinished(&self, source: &str) -> bool {
+        match self.message.as_str() {
+            // Reported where they start.
+            "unterminated comment" | "unterminated template" => true,
+            // Cannot go on in the next line.
+            "unterminated regular expression" => false,
+            _ => !self.too_deep && self.offset as usize >= source.trim_end().len(),
+        }
+    }
+
     /// The error for source nested deeper than the stack allows.
     #[must_use]
     pub fn too_deep(offset: u32) -> Self {
