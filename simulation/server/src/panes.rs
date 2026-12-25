@@ -38,6 +38,7 @@ pub async fn load(server: &BmuxServer) -> Result<Arc<TestHost>, String> {
         bmux_permissions_plugin::plugin_crate(),
         bmux_snapshot_plugin::plugin_crate(),
         bmux_pane_runtime_plugin::plugin_crate(),
+        bmux_tabs_plugin::plugin_crate(),
     ] {
         host = host.load(plugin).await.map_err(|error| error.to_string())?;
     }
@@ -204,7 +205,7 @@ struct Attached {
 }
 
 /// What came of asking a server for something.
-enum Lost {
+pub enum Lost {
     /// The server went away.
     Server,
     /// A violation, which was recorded.
@@ -250,10 +251,16 @@ pub async fn client(machine: Arc<Machine>, id: u64, lines: u64) {
 }
 
 /// Judge a call's failure: only a server that went down excuses it.
-fn lost(machine: &Machine, current: &Connected, what: &str, error: impl std::fmt::Debug) -> Lost {
+pub fn lost(
+    machine: &Machine,
+    invariant: Invariant,
+    current: &Connected,
+    what: &str,
+    error: impl std::fmt::Debug,
+) -> Lost {
     if machine.unbroken_since(current.downs) {
         machine.fail(
-            Invariant::Echoed,
+            invariant,
             format!("{what} failed on a running server: {error:?}"),
         );
         Lost::Violated
@@ -277,18 +284,18 @@ async fn shared_pane(machine: &Machine, current: &mut Connected) -> Result<Pane,
             .await
         {
             Ok(Ok(opened)) => opened,
-            Ok(Err(error)) => return Err(lost(machine, current, "opening a session", error)),
-            Err(error) => return Err(lost(machine, current, "opening a session", error)),
+            Ok(Err(error)) => return Err(lost(machine, Invariant::Echoed, current, "opening a session", error)),
+            Err(error) => return Err(lost(machine, Invariant::Echoed, current, "opening a session", error)),
         };
     let session = opened.session_id;
     let listed =
         match pane_runtime_state::client::list_panes(&mut current.client, Some(session)).await {
             Ok(Ok(listed)) => listed.panes,
-            Ok(Err(error)) => return Err(lost(machine, current, "listing panes", error)),
-            Err(error) => return Err(lost(machine, current, "listing panes", error)),
+            Ok(Err(error)) => return Err(lost(machine, Invariant::Echoed, current, "listing panes", error)),
+            Err(error) => return Err(lost(machine, Invariant::Echoed, current, "listing panes", error)),
         };
     let [only] = listed.as_slice() else {
-        return Err(lost(machine, current, "a new session's one pane", listed));
+        return Err(lost(machine, Invariant::Echoed, current, "a new session's one pane", listed));
     };
     let pane = Pane {
         session,
@@ -300,8 +307,8 @@ async fn shared_pane(machine: &Machine, current: &mut Connected) -> Result<Pane,
     if one_in(2) {
         match snapshot_commands::client::save_now(&mut current.client).await {
             Ok(Ok(_)) => machine.panes.keep(pane),
-            Ok(Err(error)) => return Err(lost(machine, current, "saving", error)),
-            Err(error) => return Err(lost(machine, current, "saving", error)),
+            Ok(Err(error)) => return Err(lost(machine, Invariant::Echoed, current, "saving", error)),
+            Err(error) => return Err(lost(machine, Invariant::Echoed, current, "saving", error)),
         }
     }
     Ok(pane)
@@ -316,14 +323,14 @@ async fn type_line(machine: &Machine, client: &mut Attached, line: &str) -> Resu
         let target = AttachGrantTarget::Session(SessionSelector::ById(session));
         match grant_and_open(&mut current.client, &target).await {
             Ok(_) => client.session = Some(session),
-            Err(error) => return Err(lost(machine, current, "attaching", error)),
+            Err(error) => return Err(lost(machine, Invariant::Echoed, current, "attaching", error)),
         }
     }
     let data = format!("{line}\n").into_bytes();
     match attach_runtime_commands::client::attach_input(&mut current.client, session, data).await {
         Ok(Ok(_)) => {}
-        Ok(Err(error)) => return Err(lost(machine, current, "typing", error)),
-        Err(error) => return Err(lost(machine, current, "typing", error)),
+        Ok(Err(error)) => return Err(lost(machine, Invariant::Echoed, current, "typing", error)),
+        Err(error) => return Err(lost(machine, Invariant::Echoed, current, "typing", error)),
     }
     let expected = format!("got:{line}");
     let deadline = switchy_time::Instant::now() + SETTLE;
@@ -333,15 +340,15 @@ async fn type_line(machine: &Machine, client: &mut Attached, line: &str) -> Resu
                 .await
             {
                 Ok(Ok(screen)) => screen.text,
-                Ok(Err(error)) => return Err(lost(machine, current, "reading a screen", error)),
-                Err(error) => return Err(lost(machine, current, "reading a screen", error)),
+                Ok(Err(error)) => return Err(lost(machine, Invariant::Echoed, current, "reading a screen", error)),
+                Err(error) => return Err(lost(machine, Invariant::Echoed, current, "reading a screen", error)),
             };
         if screen.lines().any(|shown| shown.trim_end() == expected) {
             return Ok(());
         }
         if deadline.remaining().is_zero() {
             let what = format!("{expected:?} on the screen {screen:?}");
-            return Err(lost(machine, current, "finding", what));
+            return Err(lost(machine, Invariant::Echoed, current, "finding", what));
         }
         switchy_async::time::sleep(Duration::from_millis(20)).await;
     }

@@ -27,9 +27,12 @@ bmux_pty            = { path = "../packages/pty", default-features = false }
 bmux_server         = { path = "../packages/server", default-features = false }
 bmux_clients_plugin = { path = "../plugins/clients-plugin", default-features = false }
 bmux_contexts_plugin = { path = "../plugins/contexts-plugin", default-features = false }
+bmux_plugin = { path = "../packages/plugin", default-features = false }
 bmux_permissions_plugin = { path = "../plugins/permissions-plugin", default-features = false }
 bmux_snapshot_plugin = { path = "../plugins/snapshot-plugin", default-features = false }
 bmux_snapshot_plugin_api = { path = "../plugins/snapshot-plugin-api", default-features = false }
+bmux_tabs_plugin = { path = "../plugins/tabs-plugin", default-features = false }
+bmux_tabs_plugin_api = { path = "../plugins/tabs-plugin-api", default-features = false }
 bmux_pane_runtime_plugin_api = { path = "../plugins/pane-runtime-plugin-api", default-features = false }
 bmux_pane_runtime_plugin_client = { path = "../plugins/pane-runtime-plugin-client", default-features = false }
 bmux_session_models = { path = "../packages/session/models", default-features = false }

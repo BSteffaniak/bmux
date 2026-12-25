@@ -123,6 +123,7 @@ impl Process {
         drop(self.plugins);
         drop(self.server);
         panes::close_terminals();
+        close_files();
     }
 
     /// Ask it to stop, and wait until it has.
@@ -146,6 +147,7 @@ impl Process {
         }
         self.runtime.shutdown_now();
         self.stop.store(true, Ordering::SeqCst);
+        close_files();
         match ended {
             Ok(Ok(result)) => result,
             Ok(Err(error)) => Err(format!("the server panicked: {error}")),
@@ -228,6 +230,14 @@ pub fn prepare_machine() -> std::io::Result<()> {
     switchy_fs::sync::create_dir_all("/run")?;
     switchy_fs::sync::create_dir_all(STATE)?;
     switchy_fs::sync::sync_directory("/")
+}
+
+/// Close every file and release its lock, as the system does for a process that ends: a thread
+/// it stopped at the wrong moment never does. The server's are all there are, as clients hold
+/// none open.
+fn close_files() {
+    switchy_fs::simulator::current_filesystem()
+        .crash(&switchy_fs::simulator::CrashPolicy::process_crash());
 }
 
 /// Cut the power: what was not made durable is lost or kept in part, and what lives in memory

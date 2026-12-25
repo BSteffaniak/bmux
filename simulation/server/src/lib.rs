@@ -9,7 +9,7 @@
 //!
 //! The journal stands in for a plugin; everything between the two ends of a call is bmux's own.
 //! In half the runs the server also has the real plugins behind panes, and two clients type
-//! into one (`panes`).
+//! into one (`panes`) while a third makes, names and moves tabs (`tabs`).
 //!
 //! Invariants checked:
 //!
@@ -27,12 +27,15 @@
 //!    screen.
 //! 10. Every server after a session was saved, or after a server that had it was asked to stop,
 //!     has that session and its pane, whatever happened since.
+//! 11. A client's tabs are listed with the names and in the order it was last answered; after a
+//!     restart, those saved are, as they were then or were answered since.
 
 #![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
 #![warn(clippy::all, clippy::pedantic, clippy::nursery)]
 
 pub mod host;
 mod panes;
+mod tabs;
 
 use std::{collections::BTreeMap, io, time::Duration};
 
@@ -72,6 +75,8 @@ pub enum Invariant {
     Echoed,
     /// 10.
     Restored,
+    /// 11.
+    Arranged,
 }
 
 impl sim_support::invariants::Invariant for Invariant {
@@ -86,6 +91,7 @@ impl sim_support::invariants::Invariant for Invariant {
         Self::OneIdentity,
         Self::Echoed,
         Self::Restored,
+        Self::Arranged,
     ];
 
     fn statement(self) -> &'static str {
@@ -100,6 +106,7 @@ impl sim_support::invariants::Invariant for Invariant {
             Self::OneIdentity => "a machine's programs have one identity",
             Self::Echoed => "what a client types is answered on the pane's screen",
             Self::Restored => "a saved session and its pane are there after every restart",
+            Self::Arranged => "tabs are named and ordered as their client was last answered",
         }
     }
 
@@ -175,6 +182,8 @@ struct Machine {
     identity: Mutex<Option<Uuid>>,
     /// The panes its clients opened.
     panes: panes::Panes,
+    /// The tabs its tab client keeps.
+    tabs: tabs::Tabs,
     /// Whether its server has the plugins that give it panes.
     with_panes: bool,
     violations: Mutex<Vec<String>>,
@@ -407,6 +416,8 @@ fn start_run() -> io::Result<System> {
     }
     host::prepare_machine()?;
     switchy_pty::simulator::register_program("sh", panes::shell);
+    switchy_pty::simulator::register_program("git", tabs::git);
+    switchy_pty::simulator::register_program("hostname", tabs::hostname);
     Ok(system)
 }
 
@@ -414,6 +425,9 @@ fn start_run() -> io::Result<System> {
 /// times.
 async fn operate(machine: &Machine, mut server: Process, crashes: u64) -> Option<Process> {
     for _ in 0..crashes {
+        if machine.with_panes && one_in(2) {
+            tabs::progress(machine).await;
+        }
         switchy_async::time::sleep(Duration::from_millis(draw(200))).await;
         check_up(machine, &server);
         if machine.with_panes && one_in(3) {
@@ -422,11 +436,15 @@ async fn operate(machine: &Machine, mut server: Process, crashes: u64) -> Option
             sim_support::event("server", "asked to stop", bmux_simvar_tui::Tone::Info);
             checked(Invariant::Stops);
             match server.stop().await {
-                Ok(()) => machine.panes.stopped(downs),
+                Ok(()) => {
+                    machine.panes.stopped(downs);
+                    machine.tabs.stopped(downs);
+                }
                 Err(error) => machine.fail(Invariant::Stops, error),
             }
             server = start(machine).await?;
             panes::check_kept(machine).await;
+            tabs::check_kept(machine).await;
             continue;
         }
         machine.goes_down();
@@ -445,6 +463,7 @@ async fn operate(machine: &Machine, mut server: Process, crashes: u64) -> Option
         }
         server = start(machine).await?;
         panes::check_kept(machine).await;
+            tabs::check_kept(machine).await;
     }
     Some(server)
 }
@@ -514,6 +533,7 @@ pub async fn run_workload() -> Result<(), Vec<String>> {
         up: AtomicBool::new(false),
         identity: Mutex::new(None),
         panes: panes::Panes::default(),
+        tabs: tabs::Tabs::default(),
         with_panes: draws_panes(),
         violations: Mutex::new(Vec::new()),
     });
@@ -538,7 +558,15 @@ pub async fn run_workload() -> Result<(), Vec<String>> {
                 switchy_async::task::spawn(panes::client(Arc::clone(&machine), id, lines))
             })
             .collect();
+        let arranging = machine
+            .with_panes
+            .then(|| switchy_async::task::spawn(tabs::client(Arc::clone(&machine), 1 + draw(8))));
         let server = operate(&machine, server, crashes).await;
+        if let Some(arranging) = arranging
+            && let Err(error) = arranging.await
+        {
+            machine.fail(Invariant::Arranged, format!("a client died: {error}"));
+        }
         for typing in typing {
             if let Err(error) = typing.await {
                 machine.fail(Invariant::Echoed, format!("a client died: {error}"));

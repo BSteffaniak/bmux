@@ -244,6 +244,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "bmux_agents_plugin_api"
+version = "0.0.1-alpha.5"
+dependencies = [
+ "bmux_ipc",
+ "bmux_plugin_schema_macros",
+ "bmux_plugin_sdk",
+ "serde",
+ "switchy_uuid",
+]
+
+[[package]]
 name = "bmux_application_resurrection_plugin_api"
 version = "0.0.1-alpha.5"
 dependencies = [
@@ -260,6 +271,24 @@ dependencies = [
  "bmux_codec",
  "serde",
  "switchy_uuid",
+]
+
+[[package]]
+name = "bmux_attach_input_protocol"
+version = "0.0.1-alpha.5"
+dependencies = [
+ "bmux_codec",
+ "bmux_ipc",
+ "bmux_plugin",
+ "bmux_plugin_schema_macros",
+ "bmux_plugin_sdk",
+ "bmux_presentation_scene",
+ "bmux_presentation_state",
+ "serde",
+ "serde_json",
+ "switchy_async",
+ "switchy_log",
+ "switchy_thread",
 ]
 
 [[package]]
@@ -420,6 +449,7 @@ name = "bmux_color"
 version = "0.0.1-alpha.5"
 dependencies = [
  "libm",
+ "serde",
 ]
 
 [[package]]
@@ -567,6 +597,9 @@ version = "0.0.1-alpha.5"
 [[package]]
 name = "bmux_keyboard"
 version = "0.0.1-alpha.5"
+dependencies = [
+ "serde",
+]
 
 [[package]]
 name = "bmux_local_terminal"
@@ -734,13 +767,16 @@ dependencies = [
 name = "bmux_plugin"
 version = "0.0.1-alpha.5"
 dependencies = [
+ "bmux_cell_geometry",
  "bmux_codec",
  "bmux_ipc",
  "bmux_perf_telemetry",
  "bmux_plugin_runtime",
  "bmux_plugin_sdk",
  "bmux_presentation_scene",
+ "bmux_presentation_state",
  "bmux_toml",
+ "bmux_tui",
  "libc",
  "serde",
  "serde_json",
@@ -849,12 +885,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "bmux_ports_plugin_api"
+version = "0.0.1-alpha.5"
+dependencies = [
+ "bmux_codec",
+ "bmux_connections_plugin_api",
+ "bmux_ipc",
+ "bmux_pane_runtime_plugin_api",
+ "bmux_plugin_schema_macros",
+ "bmux_plugin_sdk",
+ "serde",
+ "switchy_uuid",
+]
+
+[[package]]
 name = "bmux_presentation_scene"
 version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_cell_geometry",
  "serde",
  "switchy_uuid",
+]
+
+[[package]]
+name = "bmux_presentation_state"
+version = "0.0.1-alpha.5"
+dependencies = [
+ "bmux_codec",
+ "serde",
+ "switchy_async",
 ]
 
 [[package]]
@@ -1116,6 +1175,39 @@ dependencies = [
 ]
 
 [[package]]
+name = "bmux_tabs_plugin"
+version = "0.0.1-alpha.5"
+dependencies = [
+ "bmux_agents_plugin_api",
+ "bmux_attach_input_protocol",
+ "bmux_clients_plugin_api",
+ "bmux_contexts_plugin_api",
+ "bmux_ipc",
+ "bmux_pane_runtime_plugin_api",
+ "bmux_plugin",
+ "bmux_plugin_runtime",
+ "bmux_plugin_schema_macros",
+ "bmux_plugin_sdk",
+ "bmux_ports_plugin_api",
+ "bmux_session_models",
+ "bmux_sessions_plugin_api",
+ "bmux_snapshot_plugin_api",
+ "bmux_snapshot_runtime",
+ "bmux_tabs_plugin_api",
+ "bmux_toml",
+ "bmux_workspaces_plugin_api",
+ "serde",
+ "serde_json",
+ "switchy_async",
+ "switchy_digest",
+ "switchy_fs",
+ "switchy_log",
+ "switchy_thread",
+ "switchy_time",
+ "switchy_uuid",
+]
+
+[[package]]
 name = "bmux_tabs_plugin_api"
 version = "0.0.1-alpha.5"
 dependencies = [
@@ -1172,6 +1264,7 @@ dependencies = [
  "bmux_keyboard",
  "bmux_unicode_segmentation",
  "bmux_wipe",
+ "serde",
  "web-time",
 ]
 
@@ -1227,6 +1320,17 @@ version = "0.0.1-alpha.5"
 [[package]]
 name = "bmux_wipe"
 version = "0.0.1-alpha.5"
+
+[[package]]
+name = "bmux_workspaces_plugin_api"
+version = "0.0.1-alpha.5"
+dependencies = [
+ "bmux_ipc",
+ "bmux_plugin_schema_macros",
+ "bmux_plugin_sdk",
+ "serde",
+ "switchy_uuid",
+]
 
 [[package]]
 name = "btparse"
@@ -4274,6 +4378,7 @@ dependencies = [
  "bmux_pane_runtime_plugin_api",
  "bmux_pane_runtime_plugin_client",
  "bmux_permissions_plugin",
+ "bmux_plugin",
  "bmux_plugin_runtime",
  "bmux_plugin_sdk",
  "bmux_plugin_test",
@@ -4283,6 +4388,8 @@ dependencies = [
  "bmux_simvar_tui",
  "bmux_snapshot_plugin",
  "bmux_snapshot_plugin_api",
+ "bmux_tabs_plugin",
+ "bmux_tabs_plugin_api",
  "bmux_toml",
  "sim_support",
  "simvar",

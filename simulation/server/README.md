@@ -17,16 +17,21 @@ The journal is a service handler standing in for a plugin; everything between
 the two ends of a call is bmux's own.
 
 In half the runs the server also loads the real sessions, contexts, clients,
-permissions, snapshot and pane runtime plugins, bundled into the program, and two clients type lines into
-one shared pane and read its screen, reconnecting when the server dies. The
+permissions, snapshot, tabs and pane runtime plugins, bundled into the program, and two clients type lines into
+one shared pane and read its screen, reconnecting when the server dies. A third
+makes, names and moves tabs, whose status the tabs plugin asks simulated `git`
+(which sometimes never answers) and `hostname` programs for. The
 pane's shell is a small simulated program on `switchy_pty`'s simulated terminal.
 `SERVER_SIM_PANES=1` (or `0`) makes every run do so (or none). The plugins are
 loaded by the plugin test host rather than by the CLI's own loader. Such a server
 is sometimes asked to stop instead of killed, and clients sometimes ask it to save;
-each new server is asked for the sessions the ones before it saved.
+each new server is asked for the sessions and tabs the ones before it saved. Half
+the time a server is left up until a tab change is answered, so that there is
+something to lose.
 
 `tests/processes.rs` starts simulated processes through the plugin SDK's process
-API, as a plugin does.
+API, as a plugin does. `tests/storage.rs` cuts the power after a plugin was told its
+value is stored, and reads it back: here no snapshot puts back what storage lost.
 
 Invariants checked:
 
@@ -44,6 +49,9 @@ Invariants checked:
    answered on its screen.
 10. Every server after a session was saved, or after a server that had it was
     asked to stop, has that session and its pane, whatever happened since.
+11. A client's tabs are listed with the names and in the order it was last
+    answered. After a restart those saved are, as they were then or as any change
+    asked for since made them.
 
 Its first runs found two bugs: one failed accept ended the server with every
 session in it, and a client that kept reading was disconnected when one large
@@ -52,4 +60,5 @@ the saved sessions away with the directory they were saved in, which nobody had 
 durable. Two bugs planted in it (a short write
 that skips bytes, an answer sent before its entry is stored) are each caught
 within 20 runs; one planted in the pane runtime (a client that attaches takes
-away the first one's right to type) fails 58 of 60 runs with panes.
+away the first one's right to type) fails 58 of 60 runs with panes; one in the
+tabs plugin (a restore that forgets the saved order) fails 1 of 60.

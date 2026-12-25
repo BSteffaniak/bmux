@@ -1,6 +1,8 @@
 # The crates simulations run, which may only grow (switchy_cargo's status).
+simulated bmux_agents_plugin_api
 simulated bmux_application_resurrection_plugin_api
 simulated bmux_attach_image_protocol
+simulated bmux_attach_input_protocol
 simulated bmux_attach_layout_protocol
 simulated bmux_attach_token_state
 simulated bmux_cell_geometry
@@ -40,6 +42,7 @@ simulated bmux_plugin_ident
 partial bmux_plugin_runtime
 simulated bmux_plugin_sdk
 simulated bmux_plugin_test
+simulated bmux_ports_plugin_api
 simulated bmux_presentation_scene
 simulated bmux_pty
 simulated bmux_raster
@@ -59,9 +62,11 @@ simulated bmux_snapshot_plugin
 partial bmux_snapshot_plugin_api
 simulated bmux_snapshot_protocol
 simulated bmux_snapshot_runtime
+simulated bmux_tabs_plugin
 simulated bmux_tabs_plugin_api
 simulated bmux_terminal_grid
 simulated bmux_terminal_protocol
 simulated bmux_toml
 simulated bmux_unicode_segmentation
 simulated bmux_wipe
+simulated bmux_workspaces_plugin_api
