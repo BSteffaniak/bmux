@@ -67,6 +67,7 @@ Commands:
   cluster-pane-retry               Retry a failed cluster pane
   command-palette                  
   finder                           
+  github-machines                  Set up GitHub Actions runners for bmux machine
   machine                          Create remote machines and attach to bmux on them
   plugin                           Find, install and check plugins
   claim-viewport                   Size the attached session to this terminal
@@ -122,8 +123,8 @@ Commands:
   raise-floating-pane              Raise a floating pane above its peers
   lower-floating-pane              Lower a floating pane below its peers
   focus-next-floating-pane         Focus the next visible floating pane
-  raise-active-floating-pane       Raise the active floating pane
   connect                          Attach to a saved host, or pair this device with a host
+  raise-active-floating-pane       Raise the active floating pane
   lower-active-floating-pane       Lower the active floating pane
   close-active-floating-pane       Close the active floating pane
   move-floating-pane               Move a floating pane
@@ -217,6 +218,7 @@ Commands:
   cluster-pane-retry               Retry a failed cluster pane
   command-palette                  
   finder                           
+  github-machines                  Set up GitHub Actions runners for bmux machine
   machine                          Create remote machines and attach to bmux on them
   plugin                           Find, install and check plugins
   claim-viewport                   Size the attached session to this terminal
@@ -272,8 +274,8 @@ Commands:
   raise-floating-pane              Raise a floating pane above its peers
   lower-floating-pane              Lower a floating pane below its peers
   focus-next-floating-pane         Focus the next visible floating pane
-  raise-active-floating-pane       Raise the active floating pane
   connect                          Attach to a saved host, or pair this device with a host
+  raise-active-floating-pane       Raise the active floating pane
   lower-active-floating-pane       Lower the active floating pane
   close-active-floating-pane       Close the active floating pane
   move-floating-pane               Move a floating pane
@@ -367,6 +369,7 @@ Commands:
   cluster-pane-retry               Retry a failed cluster pane
   command-palette                  
   finder                           
+  github-machines                  Set up GitHub Actions runners for bmux machine
   machine                          Create remote machines and attach to bmux on them
   plugin                           Find, install and check plugins
   claim-viewport                   Size the attached session to this terminal
@@ -422,8 +425,8 @@ Commands:
   raise-floating-pane              Raise a floating pane above its peers
   lower-floating-pane              Lower a floating pane below its peers
   focus-next-floating-pane         Focus the next visible floating pane
-  raise-active-floating-pane       Raise the active floating pane
   connect                          Attach to a saved host, or pair this device with a host
+  raise-active-floating-pane       Raise the active floating pane
   lower-active-floating-pane       Lower the active floating pane
   close-active-floating-pane       Close the active floating pane
   move-floating-pane               Move a floating pane
@@ -13163,6 +13166,147 @@ Options:
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
 
+$ bmux github-machines --help
+exit 0 stdout
+Set up GitHub Actions runners for bmux machine
+
+Usage: bmux github-machines [OPTIONS] <COMMAND>
+
+Commands:
+  init      Use a repository's runners as machines, adding the machine workflow unless it has one
+  workflow  Print the workflow that init adds
+  help      Print this message or the help of the given subcommand(s)
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux github-machines -h
+exit 0 stdout
+Set up GitHub Actions runners for bmux machine
+
+Usage: bmux github-machines [OPTIONS] <COMMAND>
+
+Commands:
+  init      Use a repository's runners as machines, adding the machine workflow unless it has one
+  workflow  Print the workflow that init adds
+  help      Print this message or the help of the given subcommand(s)
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux help github-machines
+exit 0 stdout
+Set up GitHub Actions runners for bmux machine
+
+Usage: bmux github-machines [OPTIONS] <COMMAND>
+
+Commands:
+  init      Use a repository's runners as machines, adding the machine workflow unless it has one
+  workflow  Print the workflow that init adds
+  help      Print this message or the help of the given subcommand(s)
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux github-machines init --help
+exit 0 stdout
+Use a repository's runners as machines, adding the machine workflow unless it has one
+
+Usage: bmux github-machines init [OPTIONS] <OWNER/REPOSITORY>
+
+Arguments:
+  <OWNER/REPOSITORY>  The repository; the workflow is committed to its default branch
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux github-machines init -h
+exit 0 stdout
+Use a repository's runners as machines, adding the machine workflow unless it has one
+
+Usage: bmux github-machines init [OPTIONS] <OWNER/REPOSITORY>
+
+Arguments:
+  <OWNER/REPOSITORY>  The repository; the workflow is committed to its default branch
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux help github-machines init
+exit 0 stdout
+Use a repository's runners as machines, adding the machine workflow unless it has one
+
+Usage: bmux github-machines init [OPTIONS] <OWNER/REPOSITORY>
+
+Arguments:
+  <OWNER/REPOSITORY>  The repository; the workflow is committed to its default branch
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux github-machines workflow --help
+exit 0 stdout
+Print the workflow that init adds
+
+Usage: bmux github-machines workflow [OPTIONS]
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux github-machines workflow -h
+exit 0 stdout
+Print the workflow that init adds
+
+Usage: bmux github-machines workflow [OPTIONS]
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux help github-machines workflow
+exit 0 stdout
+Print the workflow that init adds
+
+Usage: bmux github-machines workflow [OPTIONS]
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
 $ bmux machine --help
 exit 0 stdout
 Create remote machines and attach to bmux on them
@@ -13171,6 +13315,7 @@ Usage: bmux machine [OPTIONS] <COMMAND>
 
 Commands:
   create  Create a machine and wait until it runs
+  add     Use a computer you already have, over SSH, as a machine
   open    Attach to bmux on a machine
   list    List the machines of every provider
   start   Start a stopped machine and wait until it runs
@@ -13178,7 +13323,7 @@ Commands:
   extend  Set when a machine stops by itself, from now
   shell   Open a shell on a machine, without bmux
   run     Run a command on a machine
-  delete  Delete a machine with its disk, and forget it as a saved host
+  delete  Delete a machine with its disk, and forget it as a saved host; an added computer is only forgotten
   help    Print this message or the help of the given subcommand(s)
 
 Options:
@@ -13196,6 +13341,7 @@ Usage: bmux machine [OPTIONS] <COMMAND>
 
 Commands:
   create  Create a machine and wait until it runs
+  add     Use a computer you already have, over SSH, as a machine
   open    Attach to bmux on a machine
   list    List the machines of every provider
   start   Start a stopped machine and wait until it runs
@@ -13203,7 +13349,7 @@ Commands:
   extend  Set when a machine stops by itself, from now
   shell   Open a shell on a machine, without bmux
   run     Run a command on a machine
-  delete  Delete a machine with its disk, and forget it as a saved host
+  delete  Delete a machine with its disk, and forget it as a saved host; an added computer is only forgotten
   help    Print this message or the help of the given subcommand(s)
 
 Options:
@@ -13221,6 +13367,7 @@ Usage: bmux machine [OPTIONS] <COMMAND>
 
 Commands:
   create  Create a machine and wait until it runs
+  add     Use a computer you already have, over SSH, as a machine
   open    Attach to bmux on a machine
   list    List the machines of every provider
   start   Start a stopped machine and wait until it runs
@@ -13228,7 +13375,7 @@ Commands:
   extend  Set when a machine stops by itself, from now
   shell   Open a shell on a machine, without bmux
   run     Run a command on a machine
-  delete  Delete a machine with its disk, and forget it as a saved host
+  delete  Delete a machine with its disk, and forget it as a saved host; an added computer is only forgotten
   help    Print this message or the help of the given subcommand(s)
 
 Options:
@@ -13295,6 +13442,60 @@ Options:
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --size <SIZE>                 The provider's name for a size
       --hours <HOURS>               Hours until it stops by itself (default 2)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux machine add --help
+exit 0 stdout
+Use a computer you already have, over SSH, as a machine
+
+Usage: bmux machine add [OPTIONS] <ADDRESS>
+
+Arguments:
+  <ADDRESS>  Where it is, such as user@host or a name from ~/.ssh/config
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --name <NAME>                 What to call it (default: its host name)
+      --provider <PROVIDER>         What reaches it (default: the only provider that can)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux machine add -h
+exit 0 stdout
+Use a computer you already have, over SSH, as a machine
+
+Usage: bmux machine add [OPTIONS] <ADDRESS>
+
+Arguments:
+  <ADDRESS>  Where it is, such as user@host or a name from ~/.ssh/config
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --name <NAME>                 What to call it (default: its host name)
+      --provider <PROVIDER>         What reaches it (default: the only provider that can)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux help machine add
+exit 0 stdout
+Use a computer you already have, over SSH, as a machine
+
+Usage: bmux machine add [OPTIONS] <ADDRESS>
+
+Arguments:
+  <ADDRESS>  Where it is, such as user@host or a name from ~/.ssh/config
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --name <NAME>                 What to call it (default: its host name)
+      --provider <PROVIDER>         What reaches it (default: the only provider that can)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
 
@@ -13639,7 +13840,7 @@ Options:
 
 $ bmux machine delete --help
 exit 0 stdout
-Delete a machine with its disk, and forget it as a saved host
+Delete a machine with its disk, and forget it as a saved host; an added computer is only forgotten
 
 Usage: bmux machine delete [OPTIONS] <NAME>
 
@@ -13655,7 +13856,7 @@ Options:
 
 $ bmux machine delete -h
 exit 0 stdout
-Delete a machine with its disk, and forget it as a saved host
+Delete a machine with its disk, and forget it as a saved host; an added computer is only forgotten
 
 Usage: bmux machine delete [OPTIONS] <NAME>
 
@@ -13671,7 +13872,7 @@ Options:
 
 $ bmux help machine delete
 exit 0 stdout
-Delete a machine with its disk, and forget it as a saved host
+Delete a machine with its disk, and forget it as a saved host; an added computer is only forgotten
 
 Usage: bmux machine delete [OPTIONS] <NAME>
 
@@ -21452,45 +21653,6 @@ Options:
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
 
-$ bmux raise-active-floating-pane --help
-exit 0 stdout
-Raise the active floating pane
-
-Usage: bmux raise-active-floating-pane [OPTIONS]
-
-Options:
-      --config <PATH>               Merge an additional config file (highest precedence layer)
-      --target <connection_target>  Execute command against a configured target (local or remote)
-      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
-      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
-  -h, --help                        Print help
-
-$ bmux raise-active-floating-pane -h
-exit 0 stdout
-Raise the active floating pane
-
-Usage: bmux raise-active-floating-pane [OPTIONS]
-
-Options:
-      --config <PATH>               Merge an additional config file (highest precedence layer)
-      --target <connection_target>  Execute command against a configured target (local or remote)
-      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
-      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
-  -h, --help                        Print help
-
-$ bmux help raise-active-floating-pane
-exit 0 stdout
-Raise the active floating pane
-
-Usage: bmux raise-active-floating-pane [OPTIONS]
-
-Options:
-      --config <PATH>               Merge an additional config file (highest precedence layer)
-      --target <connection_target>  Execute command against a configured target (local or remote)
-      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
-      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
-  -h, --help                        Print help
-
 $ bmux connect --help
 exit 0 stdout
 Attach to a saved host, or pair this device with a host
@@ -21551,6 +21713,45 @@ Options:
       --device-name <NAME>          Name this device shows to the host owner (with --pair)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --json                        Pair for a program: read the link from standard input, print JSON lines, do not attach
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux raise-active-floating-pane --help
+exit 0 stdout
+Raise the active floating pane
+
+Usage: bmux raise-active-floating-pane [OPTIONS]
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux raise-active-floating-pane -h
+exit 0 stdout
+Raise the active floating pane
+
+Usage: bmux raise-active-floating-pane [OPTIONS]
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux help raise-active-floating-pane
+exit 0 stdout
+Raise the active floating pane
+
+Usage: bmux raise-active-floating-pane [OPTIONS]
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
 
