@@ -46,6 +46,10 @@ impl Tree {
         index
     }
 
+    pub fn len(&self) -> usize {
+        self.nodes.len()
+    }
+
     pub fn node(&self, index: usize) -> Node<'_> {
         Node { tree: self, index }
     }
@@ -191,8 +195,18 @@ impl Node<'_> {
     }
 }
 
+thread_local! {
+    /// Steps to a parent or a sibling taken.
+    pub static STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl Element for Node<'_> {
+    fn memo_key(&self) -> Option<u64> {
+        Some(self.index as u64)
+    }
+
     fn parent_element(&self) -> Option<Self> {
+        STEPS.set(STEPS.get() + 1);
         self.data().parent.map(|index| Node {
             tree: self.tree,
             index,
@@ -200,6 +214,7 @@ impl Element for Node<'_> {
     }
 
     fn prev_sibling_element(&self) -> Option<Self> {
+        STEPS.set(STEPS.get() + 1);
         self.sibling(-1)
     }
 

@@ -14,8 +14,8 @@ use crate::properties::{ComputedValues, LonghandId, PropertyDeclarationBlock};
 use crate::selectors::bloom::{class_hash, id_hash, type_hash};
 use crate::selectors::parser::{Combinator, NthKind};
 use crate::selectors::{
-    BloomFilter, Element, ElementState, MatchingContext, PseudoClass, PseudoElement, QuirksMode,
-    Selector, SelectorList, SimpleSelector, matches_selector,
+    BloomFilter, Element, ElementState, MatchMemo, MatchingContext, PseudoClass, PseudoElement,
+    QuirksMode, Selector, SelectorList, SimpleSelector, matches_selector,
 };
 use crate::stylesheet::{
     CssRule, FontFaceRule, KeyframesRule, LayerName, Origin, PropertyRule, Stylesheet,
@@ -1234,10 +1234,10 @@ impl Stylist {
         &self,
         element: &E,
         map: &RuleMap,
-        bloom: Option<&BloomFilter>,
+        context: &MatchingContext<'_, E>,
         containers: &dyn Fn(&RuleEntry) -> bool,
     ) -> Vec<u32> {
-        self.matched_in(&self.data, element, map, bloom, containers)
+        self.matched_in(&self.data, element, map, context, containers)
     }
 
     fn matched_in<E: StyledElement>(
@@ -1245,19 +1245,15 @@ impl Stylist {
         data: &CascadeData,
         element: &E,
         map: &RuleMap,
-        bloom: Option<&BloomFilter>,
+        context: &MatchingContext<'_, E>,
         containers: &dyn Fn(&RuleEntry) -> bool,
     ) -> Vec<u32> {
         let quirks = self.quirks_mode == QuirksMode::Quirks;
         let mut candidates = Vec::new();
         map.candidates(element, quirks, &mut candidates);
-        let context = bloom.map_or_else(
-            || MatchingContext::new(self.quirks_mode),
-            |bloom| MatchingContext::with_bloom(self.quirks_mode, bloom),
-        );
         candidates.retain(|&index| {
             let entry = &data.entries[index as usize];
-            matches_selector(&entry.selector, element, &context)
+            matches_selector(&entry.selector, element, context)
                 && (entry.containers.is_none() || containers(entry))
         });
         candidates.sort_unstable();
@@ -1378,7 +1374,8 @@ impl Stylist {
         parent: Option<&ComputedValues>,
         root: Option<&ComputedValues>,
     ) -> ComputedValues {
-        let matched = self.matched_entries(element, &self.data.rules, None, &|_| false);
+        let context = MatchingContext::new(self.quirks_mode);
+        let matched = self.matched_entries(element, &self.data.rules, &context, &|_| false);
         let style = element.style_attribute();
         let hints = element.presentational_hints();
         let declarations = self.applicable(&matched, style.as_ref(), hints.as_ref());
@@ -1400,7 +1397,8 @@ impl Stylist {
         root: Option<&ComputedValues>,
     ) -> Option<ComputedValues> {
         let map = self.data.pseudo_rules.get(pseudo)?;
-        let matched = self.matched_entries(element, map, None, &|_| false);
+        let context = MatchingContext::new(self.quirks_mode);
+        let matched = self.matched_entries(element, map, &context, &|_| false);
         self.pseudo_from_matched(pseudo, &matched, element_style, root)
     }
 
@@ -1471,6 +1469,7 @@ impl Stylist {
         map.restyled.clear();
         let full = std::mem::take(&mut map.full);
         let mut bloom = BloomFilter::new();
+        let memo = MatchMemo::default();
         // Styles by their cascade inputs, shared by every element of this restyle with the
         // same inputs (parent style, matched rules, style attribute, hints, rootness).
         // Each entry keeps the parent style its key points at alive, so the address cannot be
@@ -1544,13 +1543,14 @@ impl Stylist {
                 let style_attribute = element.style_attribute();
                 let hints = element.presentational_hints();
                 let is_root = parent.is_none();
+                let context =
+                    MatchingContext::with_bloom(self.quirks_mode, &bloom).remembering(&memo);
                 if let Some(shadow) = self.shadow_inputs(&element) {
                     // Shadow trees, hosts with `:host` rules, slotted elements and parts:
                     // rules come from several trees, so these styles are not shared.
                     stats.cascaded += 1;
-                    let context = MatchingContext::with_bloom(self.quirks_mode, &bloom);
                     let entries =
-                        self.shadow_entries(&element, &shadow, &bloom, &context, &container_check);
+                        self.shadow_entries(&element, &shadow, &context, &container_check);
                     let declarations = Self::applicable_entries(
                         &entries,
                         style_attribute.as_ref(),
@@ -1570,7 +1570,7 @@ impl Stylist {
                     let pseudos = self.shadow_pseudos(
                         &element,
                         &shadow,
-                        &bloom,
+                        &context,
                         &primary,
                         root_style.as_deref(),
                     );
@@ -1596,12 +1596,8 @@ impl Stylist {
                     }
                     continue;
                 }
-                let matched = self.matched_entries(
-                    &element,
-                    &self.data.rules,
-                    Some(&bloom),
-                    &container_check,
-                );
+                let matched =
+                    self.matched_entries(&element, &self.data.rules, &context, &container_check);
                 let key: SharingKey = (
                     parent_style.as_ref().map_or(0, |p| Arc::as_ptr(p) as usize),
                     matched.iter().map(|&i| (i, false)).collect(),
@@ -1646,8 +1642,7 @@ impl Stylist {
                     if pseudo_map.is_empty() || !pseudo_applies(pseudo, &element, &primary) {
                         continue;
                     }
-                    let matched =
-                        self.matched_entries(&element, pseudo_map, Some(&bloom), &|_| true);
+                    let matched = self.matched_entries(&element, pseudo_map, &context, &|_| true);
                     // `::before` / `::after` without a `content` declaration compute to
                     // `content: normal` and generate nothing: skip their cascade.
                     if matches!(pseudo, PseudoElement::Before | PseudoElement::After)
@@ -1761,27 +1756,20 @@ impl Stylist {
         &'a self,
         element: &E,
         shadow: &ShadowInputs<'a>,
-        bloom: &BloomFilter,
         context: &MatchingContext<'_, E>,
         containers: &dyn Fn(&RuleEntry) -> bool,
     ) -> Vec<(&'a RuleEntry, u32)> {
         let mut out = Vec::new();
         // User-agent and user rules reach every tree; document author rules only the
         // document tree.
-        for index in self.matched_in(
-            &self.data,
-            element,
-            &self.data.rules,
-            Some(bloom),
-            containers,
-        ) {
+        for index in self.matched_in(&self.data, element, &self.data.rules, context, containers) {
             let entry = &self.data.entries[index as usize];
             if !shadow.in_shadow || entry.origin != Origin::Author {
                 out.push((entry, CONTEXT_OWN));
             }
         }
         if let Some(tree) = shadow.tree {
-            for index in self.matched_in(tree, element, &tree.rules, Some(bloom), containers) {
+            for index in self.matched_in(tree, element, &tree.rules, context, containers) {
                 out.push((&tree.entries[index as usize], CONTEXT_OWN));
             }
         }
@@ -1816,7 +1804,7 @@ impl Stylist {
         &self,
         element: &E,
         shadow: &ShadowInputs<'_>,
-        bloom: &BloomFilter,
+        context: &MatchingContext<'_, E>,
         primary: &Arc<ComputedValues>,
         root: Option<&ComputedValues>,
     ) -> BTreeMap<PseudoElement, Arc<ComputedValues>> {
@@ -1838,7 +1826,7 @@ impl Stylist {
             }
             let mut entries: Vec<(&RuleEntry, u32)> = Vec::new();
             if let Some(map) = self.data.pseudo_rules.get(pseudo) {
-                for index in self.matched_in(&self.data, element, map, Some(bloom), &|_| true) {
+                for index in self.matched_in(&self.data, element, map, context, &|_| true) {
                     let entry = &self.data.entries[index as usize];
                     if entry.origin != Origin::Author || !shadow.in_shadow {
                         entries.push((entry, CONTEXT_OWN));
@@ -1849,7 +1837,7 @@ impl Stylist {
                 && let Some(tree) = author
                 && let Some(map) = tree.pseudo_rules.get(pseudo)
             {
-                for index in self.matched_in(tree, element, map, Some(bloom), &|_| true) {
+                for index in self.matched_in(tree, element, map, context, &|_| true) {
                     entries.push((&tree.entries[index as usize], CONTEXT_OWN));
                 }
             }

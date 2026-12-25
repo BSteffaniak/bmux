@@ -2,7 +2,7 @@
 //! `getElementsByTagName(NS)` / `getElementsByClassName` with live collections.
 
 use bmux_css::selectors::{
-    MatchingContext, Namespaces, SelectorList, matches_selector, parse_selectors,
+    MatchMemo, MatchingContext, Namespaces, SelectorList, matches_selector, parse_selectors,
 };
 
 use crate::dom::Dom;
@@ -109,11 +109,17 @@ impl Dom {
             .ok_or(DomError::Syntax)
     }
 
-    fn matches_list(&self, list: &SelectorList, element: NodeId, scope: Option<NodeId>) -> bool {
+    fn matches_list(
+        &self,
+        list: &SelectorList,
+        element: NodeId,
+        scope: Option<NodeId>,
+        memo: &MatchMemo,
+    ) -> bool {
         let Some(e) = self.element_ref(element) else {
             return false;
         };
-        let mut context = MatchingContext::new(self.css_quirks_mode(element));
+        let mut context = MatchingContext::new(self.css_quirks_mode(element)).remembering(memo);
         context.scope = scope.and_then(|s| self.element_ref(s));
         list.selectors()
             .iter()
@@ -133,9 +139,10 @@ impl Dom {
         self.check(root)?;
         let list = self.selectors.parse(selectors)?;
         let scope = self.scope_for(root);
+        let memo = MatchMemo::default();
         Ok(self
             .descendants(root)
-            .find(|&d| self.matches_list(&list, d, scope)))
+            .find(|&d| self.matches_list(&list, d, scope, &memo)))
     }
 
     /// `querySelectorAll(selectors)` (a static list in tree order).
@@ -147,9 +154,10 @@ impl Dom {
         self.check(root)?;
         let list = self.selectors.parse(selectors)?;
         let scope = self.scope_for(root);
+        let memo = MatchMemo::default();
         Ok(self
             .descendants(root)
-            .filter(|&d| self.matches_list(&list, d, scope))
+            .filter(|&d| self.matches_list(&list, d, scope, &memo))
             .collect())
     }
 
@@ -161,7 +169,7 @@ impl Dom {
     pub fn matches(&self, element: NodeId, selectors: &str) -> DomResult<bool> {
         self.check(element)?;
         let list = self.selectors.parse(selectors)?;
-        Ok(self.matches_list(&list, element, Some(element)))
+        Ok(self.matches_list(&list, element, Some(element), &MatchMemo::default()))
     }
 
     /// `closest(selectors)`.
@@ -172,10 +180,11 @@ impl Dom {
     pub fn closest(&self, element: NodeId, selectors: &str) -> DomResult<Option<NodeId>> {
         self.check(element)?;
         let list = self.selectors.parse(selectors)?;
+        let memo = MatchMemo::default();
         Ok(self
             .inclusive_ancestors(element)
             .filter(|&a| self.node(a).is_element())
-            .find(|&a| self.matches_list(&list, a, Some(element))))
+            .find(|&a| self.matches_list(&list, a, Some(element), &memo)))
     }
 
     /// `getElementsByTagName(qualifiedName)` (a snapshot; use [`LiveCollection`] for a live

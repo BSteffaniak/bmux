@@ -5,7 +5,9 @@ pub mod matching;
 pub mod parser;
 
 pub use bloom::BloomFilter;
-pub use matching::{Element, MatchingContext, QuirksMode, matches_selector, matches_selector_list};
+pub use matching::{
+    Element, MatchMemo, MatchingContext, QuirksMode, matches_selector, matches_selector_list,
+};
 pub use parser::{
     AttributeCase, AttributeOperator, AttributeSelector, Combinator, Compound, Direction,
     ElementState, HTML_NAMESPACE, MATHML_NAMESPACE, NamespaceConstraint, Namespaces, Nth, NthKind,

@@ -220,6 +220,10 @@ impl<'a> ElementRef<'a> {
 }
 
 impl Element for ElementRef<'_> {
+    fn memo_key(&self) -> Option<u64> {
+        Some(self.id.to_bits())
+    }
+
     fn parent_element(&self) -> Option<Self> {
         self.wrap(self.dom.parent_element(self.id))
     }

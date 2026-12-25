@@ -1917,6 +1917,13 @@ impl<'a> Hinted<'a> {
 }
 
 impl Element for Hinted<'_> {
+    fn memo_key(&self) -> Option<u64> {
+        if self.featureless {
+            return None;
+        }
+        self.el.memo_key()
+    }
+
     fn parent_element(&self) -> Option<Self> {
         if self.featureless {
             return None;

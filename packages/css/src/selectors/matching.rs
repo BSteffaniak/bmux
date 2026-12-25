@@ -1,5 +1,8 @@
 //! Selector matching against a host tree.
 
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+
 use super::bloom::BloomFilter;
 use super::parser::{
     AttributeCase, AttributeOperator, AttributeSelector, Combinator, Compound, Direction,
@@ -105,6 +108,13 @@ pub trait Element: Clone + PartialEq {
         self.clone()
     }
 
+    /// What tells this element from every other one of its tree, for [`MatchMemo`] (`None`:
+    /// nothing is remembered about it). An element that is featureless must not give the
+    /// key it has when it is not.
+    fn memo_key(&self) -> Option<u64> {
+        None
+    }
+
     /// The slot this element is assigned to (for `::slotted()`).
     fn assigned_slot(&self) -> Option<Self> {
         None
@@ -140,11 +150,47 @@ pub trait Element: Clone + PartialEq {
     }
 }
 
+/// How far a combinator looks up (or back) before [`MatchMemo`] is asked: ordinary trees are
+/// not deeper, and pay nothing for it.
+const MEMO_AFTER: usize = 32;
+
+/// How many answers a [`MatchMemo`] holds before it starts over.
+const MEMO_LIMIT: usize = 1 << 16;
+
+/// What descendant combinators found from far ancestors on, for matching many elements.
+///
+/// In a deep tree every element would climb to the root for `.a b` otherwise. (The same
+/// goes for `~` and far siblings.)
+///
+/// It holds for one state of the tree, one scope, and selectors that stay where they are in
+/// memory: make one per restyle or query.
+#[derive(Debug, Default)]
+pub struct MatchMemo {
+    /// By the address of the compound looked for and the element the search went on from.
+    found: RefCell<BTreeMap<(usize, u64), MatchResult>>,
+}
+
+impl MatchMemo {
+    fn get(&self, key: (usize, u64)) -> Option<MatchResult> {
+        self.found.borrow().get(&key).copied()
+    }
+
+    fn insert(&self, key: (usize, u64), result: MatchResult) {
+        let mut found = self.found.borrow_mut();
+        if found.len() >= MEMO_LIMIT {
+            found.clear();
+        }
+        found.insert(key, result);
+    }
+}
+
 /// Options and caches for matching.
 #[derive(Debug)]
 pub struct MatchingContext<'a, E: Element> {
     /// Ancestor identifiers of the element being matched, when the caller maintains them.
     pub bloom: Option<&'a BloomFilter>,
+    /// What far ancestors answered before, when the caller matches many elements.
+    pub memo: Option<&'a MatchMemo>,
     /// The `:scope` element; the root when `None`.
     pub scope: Option<E>,
     /// The quirks mode.
@@ -159,6 +205,7 @@ impl<'a, E: Element> MatchingContext<'a, E> {
     pub const fn new(quirks_mode: QuirksMode) -> Self {
         Self {
             bloom: None,
+            memo: None,
             scope: None,
             quirks_mode,
             relative_anchor: None,
@@ -170,15 +217,24 @@ impl<'a, E: Element> MatchingContext<'a, E> {
     pub const fn with_bloom(quirks_mode: QuirksMode, bloom: &'a BloomFilter) -> Self {
         Self {
             bloom: Some(bloom),
+            memo: None,
             scope: None,
             quirks_mode,
             relative_anchor: None,
         }
     }
 
+    /// This context, remembering what far ancestors answer in `memo`.
+    #[must_use]
+    pub const fn remembering(mut self, memo: &'a MatchMemo) -> Self {
+        self.memo = Some(memo);
+        self
+    }
+
     fn nested(&self) -> MatchingContext<'_, E> {
         MatchingContext {
             bloom: None,
+            memo: self.memo,
             scope: self.scope.clone(),
             quirks_mode: self.quirks_mode,
             relative_anchor: self.relative_anchor.clone(),
@@ -285,14 +341,32 @@ fn match_complex<E: Element>(
         MatchResult::NotMatchedGlobally
     };
     let mut next = element.clone();
-    loop {
+    let mut steps = 0_usize;
+    // Where to remember the answer: the first far candidate nothing was known about.
+    let mut remember = None;
+    let answer = loop {
         let candidate = match combinator {
             Combinator::Child | Combinator::Descendant => next.parent_element(),
             Combinator::NextSibling | Combinator::SubsequentSibling => next.prev_sibling_element(),
         };
         let Some(candidate) = candidate else {
-            return candidate_not_found;
+            break candidate_not_found;
         };
+        steps += 1;
+        if steps > MEMO_AFTER
+            && matches!(
+                combinator,
+                Combinator::Descendant | Combinator::SubsequentSibling
+            )
+            && let Some(memo) = context.memo
+            && let Some(element) = candidate.memo_key()
+        {
+            let key = (std::ptr::from_ref(&compounds[index + 1]) as usize, element);
+            if let Some(known) = memo.get(key) {
+                break known;
+            }
+            remember.get_or_insert((memo, key));
+        }
         let result = match_complex(compounds, index + 1, &candidate, context);
         match (result, combinator) {
             (MatchResult::Matched | MatchResult::NotMatchedGlobally, _)
@@ -300,14 +374,18 @@ fn match_complex<E: Element>(
             | (
                 MatchResult::NotMatchedAndRestartFromClosestDescendant,
                 Combinator::SubsequentSibling,
-            ) => return result,
+            ) => break result,
             (_, Combinator::Child) => {
-                return MatchResult::NotMatchedAndRestartFromClosestDescendant;
+                break MatchResult::NotMatchedAndRestartFromClosestDescendant;
             }
             _ => {}
         }
         next = candidate;
+    };
+    if let Some((memo, key)) = remember {
+        memo.insert(key, answer);
     }
+    answer
 }
 
 fn namespace_matches<E: Element>(constraint: &NamespaceConstraint, element: &E) -> bool {
@@ -494,6 +572,8 @@ fn match_has<E: Element>(
     relatives.iter().any(|relative| {
         let nested = MatchingContext {
             bloom: None,
+            // (What is found depends on the anchor.)
+            memo: None,
             scope: context.scope.clone(),
             quirks_mode: context.quirks_mode,
             relative_anchor: Some(element.clone()),

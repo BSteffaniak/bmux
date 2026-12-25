@@ -1,5 +1,5 @@
 use super::*;
-use crate::test_tree::Tree;
+use crate::test_tree::{STEPS, Tree};
 
 fn list(text: &str) -> SelectorList {
     parse_selectors(text, &Namespaces::default()).unwrap_or_else(|e| panic!("{text}: {e}"))
@@ -392,4 +392,103 @@ fn shadow_selectors_never_match_outside_shadow_trees() {
     assert!(!matches(&tree, "::slotted(span)", "s"));
     assert!(!matches(&tree, "div::part(x)", "s"));
     assert!(matches(&tree, ":is(:host, span)", "s"));
+}
+
+/// Every element of `tree` matched against `text`, with one memo for all of them and without:
+/// the matches of both, and the steps each took.
+fn with_and_without_memo(tree: &Tree, text: &str) -> [(Vec<usize>, usize); 2] {
+    let list = list(text);
+    [true, false].map(|remembers| {
+        let memo = MatchMemo::default();
+        STEPS.set(0);
+        let matched = (0..tree.len())
+            .filter(|&index| {
+                let context = MatchingContext::new(QuirksMode::NoQuirks);
+                let context = if remembers {
+                    context.remembering(&memo)
+                } else {
+                    context
+                };
+                matches_selector_list(&list, &tree.node(index), &context)
+            })
+            .collect();
+        (matched, STEPS.get())
+    })
+}
+
+#[test]
+fn deep_trees_are_not_climbed_by_every_element() {
+    const DEPTH: usize = 400;
+    let tree = Tree::parse(&format!(
+        "html.on {{ {} {} }}",
+        "div {".repeat(DEPTH),
+        "}".repeat(DEPTH)
+    ));
+    for text in [
+        ".on div",
+        ".off div",
+        ".on > div div",
+        "div .off div",
+        ":is(.on div)",
+        ":not(.off div)",
+    ] {
+        let [(matched, steps), (expected, _)] = with_and_without_memo(&tree, text);
+        assert_eq!(matched, expected, "{text}");
+        assert!(steps <= DEPTH * 80, "{text}: {steps} steps");
+    }
+    let tree = Tree::parse(&format!("html {{ i.on {} }}", "b ".repeat(DEPTH)));
+    for text in [".on ~ b", ".off ~ b"] {
+        let [(matched, steps), (expected, _)] = with_and_without_memo(&tree, text);
+        assert_eq!(matched, expected, "{text}");
+        assert!(steps <= DEPTH * 80, "{text}: {steps} steps");
+    }
+}
+
+#[test]
+fn remembering_matches_the_same_elements() {
+    // Random trees, deeper than what is not remembered.
+    let mut state = 7_u64;
+    let mut below = |n: usize| {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        usize::try_from(state >> 33).unwrap_or(0) % n
+    };
+    for _ in 0..40 {
+        let mut text = String::from("html { ");
+        let mut open = 1;
+        for _ in 0..300 {
+            let name = ["a", "b", "c"][below(3)];
+            text += name;
+            if below(8) == 0 {
+                text += [".x", ".y", ".z"][below(3)];
+            }
+            text += " ";
+            if below(3) > 0 {
+                text += "{ ";
+                open += 1;
+            } else if open > 1 && below(4) == 0 {
+                text += "} ";
+                open -= 1;
+            }
+        }
+        text += &"}".repeat(open);
+        let tree = Tree::parse(&text);
+        for selector in [
+            ".x b",
+            ".x .y b",
+            ".x > a c",
+            ".x ~ a b",
+            ".x + a ~ c a",
+            ".y a > b c",
+            ".x b ~ c > a",
+            ":not(.x a) b",
+            ":is(.x a, .y > b) c",
+            ".x a:has(.y b)",
+            "a:nth-child(2n of .x *) c",
+        ] {
+            let [(matched, _), (expected, _)] = with_and_without_memo(&tree, selector);
+            assert_eq!(matched, expected, "{selector} in {text}");
+        }
+    }
 }

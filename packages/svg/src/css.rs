@@ -8,7 +8,7 @@
 //! [`crate::doc::is_css_property`]); the `marker` and `font` shorthands are expanded.
 
 use bmux_css::selectors::parser::{Namespaces, SelectorList, Specificity};
-use bmux_css::selectors::{Element, ElementState, MatchingContext, QuirksMode};
+use bmux_css::selectors::{Element, ElementState, MatchMemo, MatchingContext, QuirksMode};
 use bmux_css::syntax::parser::{
     AtRule, BlockItem, ComponentValue, Declaration, QualifiedRule, Rule, RuleListItem,
     parse_block_contents, parse_rule_list, parse_style_attribute, parse_stylesheet,
@@ -61,6 +61,10 @@ impl<'a> El<'a> {
 }
 
 impl Element for El<'_> {
+    fn memo_key(&self) -> Option<u64> {
+        Some(self.id as u64)
+    }
+
     fn parent_element(&self) -> Option<Self> {
         self.doc.parent(self.id).map(|p| self.at(p))
     }
@@ -309,12 +313,13 @@ pub fn cascade(doc: &mut Doc, user_css: Option<&str>) {
         collect_rules(&source, items, &mut rules, 0);
     }
     let mut updates: Vec<(NodeId, Vec<(String, String)>)> = Vec::new();
+    let memo = MatchMemo::default();
     for id in 0..doc.nodes.len() {
         if doc.tag(id).is_none() {
             continue;
         }
         let el = El { doc, id };
-        let context = MatchingContext::new(QuirksMode::NoQuirks);
+        let context = MatchingContext::new(QuirksMode::NoQuirks).remembering(&memo);
         // (important, specificity, order) -> declaration
         let mut matched: Vec<(bool, u8, Specificity, usize, String, String)> = Vec::new();
         let mut order = 0usize;
