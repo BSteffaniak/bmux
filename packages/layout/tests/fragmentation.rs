@@ -819,6 +819,27 @@ fn what_is_beside_a_box_moved_to_the_next_page_shows_once() {
     assert_eq!(found, ["w1", "w2", "w3", "w4", "w5", "w6"]);
 }
 
+/// A long box that starts above something moved whole to the next page, and is beside it,
+/// goes on there from where it was, not from where that started.
+#[test]
+fn a_long_box_beside_one_moved_to_the_next_page_shows_once() {
+    let expected: Vec<String> = (1..=25).map(|w| format!("w{w}")).collect();
+    let long = expected.join(" ");
+    for beside in [
+        r#"<img width="20" height="50" style="position:absolute;top:60px;right:0">"#,
+        r#"<div style="position:absolute;top:60px;right:0"><img width="20" height="50"></div>"#,
+    ] {
+        let markup = format!(
+            r#"<div style="font-size:10px;line-height:10px;orphans:1;widows:1;position:relative"><div style="width:30px">{long}</div>{beside}</div>"#
+        );
+        let pages = pages_with(&markup, &mut |_| PageSpec {
+            size: PAGE,
+            margins: Sides::ZERO,
+        });
+        assert_eq!(words(&pages.0), expected, "{markup}");
+    }
+}
+
 /// Boxes beside each other each go on where they were at every width: each breaks its lines
 /// elsewhere there, and a short one that ended does not come back.
 #[test]

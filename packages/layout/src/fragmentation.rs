@@ -933,7 +933,11 @@ impl Carry {
             if let Some(from) = pushed_from {
                 for (offset, child) in children(f) {
                     let child_top = top + offset.y;
-                    if child_top > from - EPSILON
+                    // (Also when it started above that, and reaches past it.)
+                    let is_beside = child_top > from - EPSILON
+                        || reach(child, child_top).1 > from + EPSILON
+                            && column_flow(child, info).is_none();
+                    if is_beside
                         && child_top < own.end - EPSILON
                         && (own.carry.get(child).is_some()
                             || !self::pushed(child, child_top, &own, info))
