@@ -18,8 +18,14 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+/// How long stopping waits for the last writes to the trust store. They are
+/// short commits, but each waits for the disk. Well below the 25 seconds a
+/// `bmux remote` command waits for its answer (`cli::host::connect`), which
+/// also covers the rest of a reset, and the 30 a plugin's teardown may take.
+const TRUST_CLOSE: Duration = Duration::from_secs(10);
+
 struct Hosting {
-    _lock: HostLock,
+    lock: HostLock,
     trust: Arc<TrustStore>,
     listener: Listener,
 }
@@ -324,7 +330,7 @@ impl Host {
         };
         let listener = wait(Listener::start(configs, context, links))??;
         *hosting = Some(Hosting {
-            _lock: host_lock,
+            lock: host_lock,
             trust,
             listener,
         });
@@ -352,9 +358,27 @@ impl Host {
         }
     }
 
-    async fn close(mut hosting: Hosting) {
-        hosting.listener.stop().await;
-        drop(hosting);
+    /// Stop, and return once the trust store can be opened again: ended
+    /// connections still write to it (their audit events, for one) on their
+    /// own tasks after the listener stopped. The host lock is held until then.
+    async fn close(hosting: Hosting) {
+        let Hosting {
+            lock,
+            trust,
+            mut listener,
+        } = hosting;
+        listener.stop().await;
+        let closed = trust.closed();
+        drop((listener, trust));
+        if bmux_plugin_sdk::rt::time::timeout(TRUST_CLOSE, closed)
+            .await
+            .is_err()
+        {
+            switchy_log::warn!(
+                "connections.trust_store.still_open: hosting stopped, but its trust store is still in use"
+            );
+        }
+        drop(lock);
     }
 
     /// Start at activation when configuration and the persisted choice allow.
@@ -365,21 +389,27 @@ impl Host {
             return Ok(());
         }
         if let Err(error) = self.start(grants) {
-            let warning = format!(
-                "Remote access unavailable: {}. Local terminals remain available. Use `bmux remote enable --yes` to retry.",
-                if error
-                    .chain()
-                    .any(<dyn std::error::Error>::is::<crate::transport::listener::BindFailure>)
-                {
-                    "could not bind the configured remote endpoint".to_owned()
-                } else {
-                    format!("{error:#}")
-                }
-            );
-            switchy_log::warn!("{warning}");
-            *lock(&self.warning) = Some(warning);
+            self.warn_unavailable(&error);
         }
         Ok(())
+    }
+
+    /// Keep `error`, for which hosting that should be on did not start, as the
+    /// status's warning.
+    fn warn_unavailable(&self, error: &bmux_error::Error) {
+        let warning = format!(
+            "Remote access unavailable: {}. Local terminals remain available. Use `bmux remote enable --yes` to retry.",
+            if error
+                .chain()
+                .any(<dyn std::error::Error>::is::<crate::transport::listener::BindFailure>)
+            {
+                "could not bind the configured remote endpoint".to_owned()
+            } else {
+                format!("{error:#}")
+            }
+        );
+        switchy_log::warn!("{warning}");
+        *lock(&self.warning) = Some(warning);
     }
 
     pub fn set_enabled(&self, enabled: bool, grants: &dyn RoleGrants) -> Result<Status> {
@@ -398,22 +428,44 @@ impl Host {
     }
 
     /// Make this machine a new host: every paired device is revoked and the
-    /// host key replaced, then hosting continues as it was. For a machine
-    /// whose disk was copied, which would otherwise share both with the
-    /// original.
+    /// host key replaced, then hosting continues. For a machine whose disk was
+    /// copied, which would otherwise share both with the original.
+    ///
+    /// Hosting that should be on but is not running (an earlier reset could not
+    /// start it again) starts too; hosting turned off stays off. A failure says
+    /// what was done and which command finishes the job.
     pub fn reset(&self, grants: &dyn RoleGrants) -> Result<()> {
+        let wanted = lock(&self.hosting).is_some()
+            || self.settings.startup_enabled(preference(&self.state_dir)?);
+        self.revoke_all(grants).context(
+            "the reset is unfinished: some paired devices may still have access and this machine keeps its host key; run `bmux remote reset --yes` again",
+        )?;
+        self.replace_key().context(
+            "the reset is unfinished: every paired device is revoked, but this machine keeps its host key and remote access may be off; run `bmux remote reset --yes` again",
+        )?;
+        if wanted && let Err(error) = self.start(grants) {
+            self.warn_unavailable(&error);
+            return Err(error.context(
+                "this machine has a new host key and every paired device is revoked, but remote access is off because it did not start again; run `bmux remote enable --yes` to turn it on",
+            ));
+        }
+        Ok(())
+    }
+
+    fn revoke_all(&self, grants: &dyn RoleGrants) -> Result<()> {
         for device in self.list_devices(grants)? {
             if device.state != DeviceState::Revoked {
                 self.revoke(&device.key, grants)?;
             }
         }
-        let hosted = lock(&self.hosting).is_some();
+        Ok(())
+    }
+
+    /// Stop hosting and give this machine another host key.
+    fn replace_key(&self) -> Result<()> {
         self.stop()?;
         let key = HostKey::replace(&self.state_dir, &HostLock::acquire(&self.state_dir)?)?;
         *lock(&self.key) = key;
-        if hosted {
-            self.start(grants)?;
-        }
         Ok(())
     }
 

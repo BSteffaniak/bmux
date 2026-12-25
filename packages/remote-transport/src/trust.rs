@@ -78,6 +78,8 @@ pub enum TrustChange {
 }
 
 pub struct TrustStore {
+    // Fields drop in this order: `closed` relies on the database (and its file
+    // lock) going before `events`.
     database: Database,
     devices: RwLock<BTreeMap<String, Device>>,
     events: switchy_async::sync::broadcast::Sender<TrustChange>,
@@ -141,6 +143,16 @@ impl TrustStore {
 
     pub fn subscribe(&self) -> switchy_async::sync::broadcast::Receiver<TrustChange> {
         self.events.subscribe()
+    }
+
+    /// Resolves once this store is dropped by everything that shares it and
+    /// its file can be opened again (one open store holds the file's lock).
+    /// Does not keep the store open itself.
+    pub fn closed(&self) -> impl Future<Output = ()> + Send + use<> {
+        use switchy_async::sync::broadcast::error::RecvError;
+
+        let mut changes = self.subscribe();
+        async move { while !matches!(changes.recv().await, Err(RecvError::Closed)) {} }
     }
 
     fn read(&self) -> std::sync::RwLockReadGuard<'_, BTreeMap<String, Device>> {
@@ -658,6 +670,26 @@ mod tests {
         assert_eq!(again.revoked_by, None);
         store.touch(&key(1), admitted.principal);
         assert_eq!(store.get(&key(1)).unwrap(), again);
+    }
+
+    #[tokio::test]
+    async fn a_closed_store_can_be_opened_again() {
+        for _ in 0..20 {
+            let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+            let store = std::sync::Arc::new(TrustStore::open(root.path()).unwrap());
+            let closed = store.closed();
+            let writing = std::sync::Arc::clone(&store);
+            // simulation-safe: a unit test of the store's own lock, outside any simulation.
+            let writer = std::thread::spawn(move || {
+                writing.stage_pending(&key(1), "a", Role::Full).unwrap();
+                writing.activate(&key(1)).unwrap();
+            });
+            drop(store);
+            closed.await;
+            let reopened = TrustStore::open(root.path()).unwrap();
+            assert!(reopened.active_principal(&key(1)).is_some());
+            writer.join().unwrap();
+        }
     }
 
     #[test]

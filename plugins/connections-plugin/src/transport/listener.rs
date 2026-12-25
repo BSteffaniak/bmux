@@ -1125,12 +1125,7 @@ fn device_forwards(
     principal: Uuid,
     resolver: Arc<dyn forward::Resolver>,
 ) -> forward::Resolve {
-    forward::live_device_resolve(
-        Arc::clone(&context.trust),
-        device_key.to_owned(),
-        principal,
-        resolver,
-    )
+    forward::live_device_resolve(&context.trust, device_key.to_owned(), principal, resolver)
 }
 
 /// Serve a link from an admitted device: each resumable stream goes to the

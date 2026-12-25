@@ -177,19 +177,24 @@ pub fn device_resolve(device: Device, resolver: Arc<dyn Resolver>) -> Resolve {
 /// A device that is no longer active as `principal` (revoked, or paired
 /// again since) is refused [`Refusal::Forbidden`]; otherwise its stream is
 /// resolved for the device as it is now, so a role change applies to every
-/// later stream of a connection or link admitted before it.
+/// later stream of a connection or link admitted before it. The answer does not
+/// keep the store open: once hosting has closed it, streams are refused.
 #[must_use]
 pub fn live_device_resolve(
-    trust: Arc<crate::trust::TrustStore>,
+    trust: &Arc<crate::trust::TrustStore>,
     key: String,
     principal: switchy_uuid::Uuid,
     resolver: Arc<dyn Resolver>,
 ) -> Resolve {
+    let trust = Arc::downgrade(trust);
     let key = Arc::new(key);
     Arc::new(move |target: String| {
-        let device = trust.get(&key).filter(|device| {
-            device.state == crate::trust::DeviceState::Active && device.principal == principal
-        });
+        let device = trust
+            .upgrade()
+            .and_then(|trust| trust.get(&key))
+            .filter(|device| {
+                device.state == crate::trust::DeviceState::Active && device.principal == principal
+            });
         let resolver = Arc::clone(&resolver);
         Box::pin(async move {
             let device = device.ok_or(Refusal::Forbidden)?;

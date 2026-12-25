@@ -458,6 +458,65 @@ async fn a_reset_host_is_a_new_host() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn hosting_restarts_while_a_late_write_still_has_the_trust_store() {
+    host_scope(async move {
+        let fixture = hosting();
+        // As an ended connection's audit event does while the disk is slow.
+        let write_late = || {
+            let trust = Arc::clone(&lock(&fixture.host.hosting).as_ref().unwrap().trust);
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_secs(2));
+                drop(trust);
+            })
+        };
+        let writer = write_late();
+        let before = fixture.host.status().endpoint_id;
+        blocking(|| fixture.host.reset(&fixture.grants)).unwrap();
+        assert!(fixture.host.status().enabled);
+        assert_ne!(fixture.host.status().endpoint_id, before);
+        writer.join().unwrap();
+
+        let writer = write_late();
+        blocking(|| fixture.host.set_enabled(false, &fixture.grants)).unwrap();
+        blocking(|| fixture.host.set_enabled(true, &fixture.grants)).unwrap();
+        writer.join().unwrap();
+        blocking(|| fixture.host.stop()).unwrap();
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reset_starts_hosting_that_should_be_on_and_no_other() {
+    host_scope(async move {
+        let fixture = hosting();
+        // As after a reset that could not start hosting again.
+        blocking(|| fixture.host.stop()).unwrap();
+        assert!(!fixture.host.status().enabled);
+        blocking(|| fixture.host.reset(&fixture.grants)).unwrap();
+        assert!(fixture.host.status().enabled);
+
+        // One that cannot start it says what was done and what helps.
+        let before = fixture.host.status().endpoint_id;
+        let ingress = lock(&fixture.host.ingress).take();
+        let error = blocking(|| fixture.host.reset(&fixture.grants)).unwrap_err();
+        let error = format!("{error:#}");
+        assert!(error.contains("has a new host key"), "{error}");
+        assert!(error.contains("`bmux remote enable --yes`"), "{error}");
+        let status = fixture.host.status();
+        assert!(!status.enabled && status.warning.is_some());
+        assert_ne!(status.endpoint_id, before);
+        fixture.host.set_ingress(ingress);
+        blocking(|| fixture.host.set_enabled(true, &fixture.grants)).unwrap();
+        assert_eq!(fixture.host.status().warning, None);
+
+        blocking(|| fixture.host.set_enabled(false, &fixture.grants)).unwrap();
+        blocking(|| fixture.host.reset(&fixture.grants)).unwrap();
+        assert!(!fixture.host.status().enabled);
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_changed_host_key_is_reported_as_such() {
     host_scope(async move {
         let fixture = hosting();
