@@ -5,6 +5,7 @@
 use super::NativeImage;
 use crate::ClipboardError;
 
+mod wake;
 mod wayland;
 mod x11;
 

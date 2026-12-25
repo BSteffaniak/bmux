@@ -1,11 +1,11 @@
 //! Generated data-control protocols over wayland-client's pure Rust transport.
 //! No libwayland ABI descriptors, library loading or blocking roundtrips.
 //! All proxies and bounded event/transfer state belong to one ownership worker.
-use super::{LIMIT, failure};
+use super::{LIMIT, failure, wake};
 use crate::ClipboardError;
 use std::{
     collections::HashMap,
-    os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd},
+    os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd, RawFd},
     ptr,
     sync::{Arc, Mutex, OnceLock, mpsc},
     time::{Duration, Instant},
@@ -513,8 +513,15 @@ impl W {
         }
         Ok(())
     }
-    fn pump(&mut self) -> Result<(), ClipboardError> {
-        self.queue
+    /// Serve the connection and outgoing transfers once, waiting for either, for input on
+    /// `awaited`, or until `until` (forever without it).
+    fn pump(
+        &mut self,
+        awaited: Option<RawFd>,
+        until: Option<Instant>,
+    ) -> Result<(), ClipboardError> {
+        let dispatched = self
+            .queue
             .dispatch_pending(&mut self.state)
             .map_err(error)?;
         self.events()?;
@@ -526,20 +533,34 @@ impl W {
             Err(WaylandError::Io(e)) if e.kind() == std::io::ErrorKind::WouldBlock => true,
             Err(e) => return Err(error(e)), // guard cancellation is automatic
         };
-        let mut poll = libc::pollfd {
-            fd: self.connection.as_fd().as_raw_fd(),
-            events: libc::POLLIN | if writable { libc::POLLOUT } else { 0 },
-            revents: 0,
+        // The caller has yet to see what was just dispatched: look, but do not wait.
+        let until = if dispatched > 0 {
+            Some(Instant::now())
+        } else {
+            // A stalled transfer is dropped at its own deadline.
+            self.sends
+                .iter()
+                .map(|send| send.expires.min(send.deadline))
+                .chain(until)
+                .min()
         };
-        // SAFETY: poll references one initialized descriptor and waits at most 10ms.
-        let ready = unsafe { libc::poll(&raw mut poll, 1, 10) };
-        if ready < 0 && std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
-            return Err(error(std::io::Error::last_os_error()));
-        }
-        if poll.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0 {
+        let display = self.connection.as_fd().as_raw_fd();
+        let mut polled = vec![wake::polled(
+            display,
+            libc::POLLIN | if writable { libc::POLLOUT } else { 0 },
+        )];
+        polled.extend(awaited.map(|fd| wake::polled(fd, libc::POLLIN)));
+        polled.extend(
+            self.sends
+                .iter()
+                .map(|send| wake::polled(send.fd.as_raw_fd(), libc::POLLOUT)),
+        );
+        wake::wait(&mut polled, until).map_err(error)?;
+        let ready = polled[0].revents;
+        if ready & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0 {
             return Err(error("display disconnected"));
         }
-        if ready > 0 && poll.revents & libc::POLLIN != 0 {
+        if ready & libc::POLLIN != 0 {
             match guard.read() {
                 Ok(_) => {}
                 Err(WaylandError::Io(e)) if e.kind() == std::io::ErrorKind::WouldBlock => {}
@@ -587,7 +608,7 @@ impl W {
             if Instant::now() >= deadline {
                 return Err(error("synchronization timed out"));
             }
-            self.pump()?;
+            self.pump(None, Some(deadline))?;
             if let Some(index) = self.synced.iter().position(|id| *id == callback.id()) {
                 self.synced.remove(index);
                 return Ok(());
@@ -673,7 +694,7 @@ impl W {
             if transfer_expired(Instant::now(), idle, total) {
                 return Err(error("data transfer deadline exceeded"));
             }
-            self.pump()?;
+            self.pump(Some(read.as_raw_fd()), Some(idle.min(total)))?;
             // SAFETY: buffer is writable and read is an owned nonblocking fd.
             let count =
                 unsafe { libc::read(read.as_raw_fd(), buffer.as_mut_ptr().cast(), buffer.len()) };
@@ -732,7 +753,7 @@ fn append(bytes: &mut Vec<u8>, chunk: &[u8]) -> Result<(), ClipboardError> {
     bytes.extend_from_slice(chunk);
     Ok(())
 }
-fn nonblocking(fd: &OwnedFd) -> Result<(), ClipboardError> {
+pub(super) fn nonblocking(fd: &OwnedFd) -> Result<(), ClipboardError> {
     // SAFETY: fcntl only changes flags on a live owned descriptor.
     unsafe {
         let flags = libc::fcntl(fd.as_raw_fd(), libc::F_GETFL);
@@ -767,7 +788,7 @@ enum Command {
     Set(Vec<u8>, bool, bool, Reply),
     Get(bool, bool, Reply),
 }
-static WORKER: OnceLock<Mutex<Option<mpsc::SyncSender<Command>>>> = OnceLock::new();
+static WORKER: OnceLock<Mutex<Option<wake::CommandSender<Command>>>> = OnceLock::new();
 fn request(
     bytes: Option<Vec<u8>>,
     image: bool,
@@ -781,7 +802,7 @@ fn request(
         .try_lock()
         .map_err(error)?;
     if worker.is_none() {
-        let (sender, receiver) = mpsc::sync_channel(1);
+        let (sender, receiver) = wake::channel()?;
         let (ready_tx, ready_rx) = mpsc::sync_channel(1);
         std::thread::Builder::new()
             .name("clipboard-wayland".into())
@@ -823,7 +844,7 @@ fn request(
                         Err(mpsc::TryRecvError::Disconnected) => return,
                         Err(mpsc::TryRecvError::Empty) => {}
                     }
-                    if w.pump().is_err() {
+                    if w.pump(Some(receiver.fd()), None).is_err() {
                         return;
                     }
                 }

@@ -1,13 +1,13 @@
 //! Pure-Rust X11 selection transport (x11rb 0.13.2, no optional features).
 //! Stream contracts reviewed against cached `rust_connection/stream.rs`: reads
 //! and writes are nonblocking; poll is deadline-bound by `DeadlineStream`.
-use super::{LIMIT, failure};
+use super::{LIMIT, failure, wake};
 use crate::ClipboardError;
 use std::{
     collections::HashMap,
     ffi::c_int,
     io::{self, IoSlice},
-    os::fd::AsRawFd,
+    os::fd::{AsRawFd, RawFd},
     sync::{Mutex, OnceLock, mpsc},
     time::{Duration, Instant},
 };
@@ -311,9 +311,24 @@ impl X {
             })
             .transpose()
     }
-    fn pause(&self) {
+    fn flush(&self) {
         self.arm();
         let _ = self.connection.flush();
+    }
+    /// Wait, however long, for the server or for input on `commands`. Call only once
+    /// [`Self::event`] found nothing and nothing was sent since.
+    fn idle(&self, commands: RawFd) -> io::Result<()> {
+        let display = self.connection.stream().inner.as_raw_fd();
+        wake::wait(
+            &mut [
+                wake::polled(display, libc::POLLIN),
+                wake::polled(commands, libc::POLLIN),
+            ],
+            None,
+        )
+    }
+    fn pause(&self) {
+        self.flush();
         std::thread::sleep(Duration::from_millis(2));
     }
     fn notify(&self, window: u32, bytes: &[u8; 32]) -> Result<(), ClipboardError> {
@@ -753,7 +768,7 @@ enum Command {
     Get(bool, bool, Reply),
     Shutdown(Reply),
 }
-static WORKER: OnceLock<Mutex<Option<mpsc::SyncSender<Command>>>> = OnceLock::new();
+static WORKER: OnceLock<Mutex<Option<wake::CommandSender<Command>>>> = OnceLock::new();
 fn request(
     bytes: Option<Vec<u8>>,
     image: bool,
@@ -764,7 +779,7 @@ fn request(
         .lock()
         .map_err(|e| failure("native-x11", e.to_string()))?;
     if worker.is_none() {
-        let (sender, receiver) = mpsc::sync_channel(1);
+        let (sender, receiver) = wake::channel()?;
         let (ready_tx, ready_rx) = mpsc::sync_channel(1);
         std::thread::Builder::new()
             .name("clipboard-x11".into())
@@ -796,11 +811,17 @@ fn request(
                         Err(mpsc::TryRecvError::Disconnected) => return,
                         Err(mpsc::TryRecvError::Empty) => {}
                     }
+                    // Flushing can read events: they must be taken before waiting for more.
+                    x.flush();
                     match x.event() {
                         Ok(Some(event)) => {
                             x.serve(event);
                         }
-                        Ok(None) => x.pause(),
+                        Ok(None) => {
+                            if x.idle(receiver.fd()).is_err() {
+                                return;
+                            }
+                        }
                         Err(_) => return,
                     }
                 }

@@ -45,6 +45,47 @@ fn native_text_and_image_roundtrip() {
     assert!(decode_pixels(&bytes) == rgba);
 }
 
+/// An owner waits for its display and for commands, rather than looking every few milliseconds
+/// for as long as the process lives.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires BMUX_CLIPBOARD_ISOLATED_TEST=1 and a disposable native clipboard"]
+fn an_idle_owner_sleeps() {
+    assert_eq!(
+        std::env::var("BMUX_CLIPBOARD_ISOLATED_TEST").as_deref(),
+        Ok("1")
+    );
+    native_text::write("held").unwrap();
+    let switches = || {
+        let owners: u64 = std::fs::read_dir("/proc/self/task")
+            .unwrap()
+            .filter_map(|task| {
+                let task = task.ok()?.path();
+                std::fs::read_to_string(task.join("comm"))
+                    .ok()?
+                    .starts_with("clipboard-")
+                    .then(|| std::fs::read_to_string(task.join("status")).ok())?
+            })
+            .flat_map(|status| {
+                status
+                    .lines()
+                    .filter_map(|line| line.strip_prefix("voluntary_ctxt_switches:"))
+                    .map(|count| count.trim().parse::<u64>().unwrap())
+                    .collect::<Vec<_>>()
+            })
+            .sum();
+        assert!(owners > 0, "no owner thread");
+        owners
+    };
+    // Let what the write started (a clipboard manager reading it, say) finish.
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    let before = switches();
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    let woke = switches() - before;
+    assert!(woke <= 5, "an idle owner woke {woke} times in a second");
+    assert_eq!(native_text::read().unwrap().as_deref(), Some("held"));
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 #[ignore = "requires isolated X11 display, xclip, and BMUX_CLIPBOARD_ISOLATED_TEST=1"]
