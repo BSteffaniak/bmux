@@ -7,6 +7,9 @@ JavaScript engine. bmux does not contain it; install it with
 bmux plugin install bmux.js
 ```
 
+A build that cannot load plugin libraries (musl) can contain it instead, with
+`bmux_cli`'s `bundled-plugin-js` feature.
+
 The command itself is [`bmux_js_cli`](../../packages/js-cli/README.md), which
 describes its options, prompt, limits and exit codes. It runs in the process of
 `bmux js`, on your terminal and in your directory, and never contacts or starts

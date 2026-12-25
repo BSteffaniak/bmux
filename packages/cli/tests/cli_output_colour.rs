@@ -9,7 +9,7 @@
     feature = "bundled-plugins",
     feature = "web",
     feature = "device-seal",
-    not(any(feature = "bench", feature = "js"))
+    not(feature = "bench")
 ))]
 
 use std::fmt::Write as _;

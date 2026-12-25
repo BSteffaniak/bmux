@@ -5270,7 +5270,7 @@ dependencies = [
  "bmux_github_machines_plugin",
  "bmux_image",
  "bmux_ipc",
- "bmux_js_cli",
+ "bmux_js_plugin",
  "bmux_keybind",
  "bmux_keyboard",
  "bmux_local_terminal",

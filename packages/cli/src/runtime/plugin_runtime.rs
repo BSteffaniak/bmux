@@ -193,7 +193,7 @@ pub fn bundled_cli_command_for_docs() -> Result<bmux_cli_args::Command> {
     feature = "bundled-plugins",
     feature = "web",
     feature = "device-seal",
-    not(any(feature = "bench", feature = "js"))
+    not(feature = "bench")
 ))]
 pub(super) fn bundled_command_inputs() -> Result<(BmuxConfig, PluginRegistry)> {
     let mut registry = PluginRegistry::new();
@@ -382,6 +382,10 @@ declare_bundled_plugins! {
     feature = "bundled-plugin-github-machines",
     id = "bmux.github-machines",
     definition = bmux_github_machines_plugin::plugin_definition();
+
+    feature = "bundled-plugin-js",
+    id = "bmux.js",
+    definition = bmux_js_plugin::plugin_definition();
 
     feature = "bundled-plugin-ports",
     id = "bmux.ports",

@@ -539,34 +539,21 @@ pub(super) fn command_tree(
     // independent of how many commands are static in this build.
     let command = stable_trailing_globals(Cli::command());
     #[cfg(feature = "bench")]
-    let command = command.subcommand(delegated_command(
-        "bench",
-        "Portable terminal benchmarks (also available as bmux-bench)",
-    ));
-    #[cfg(feature = "js")]
-    let command = command.subcommand(delegated_command(
-        "js",
-        "Run JavaScript files on bmux's own engine",
-    ));
+    let command = command.subcommand(
+        bmux_cli_args::Command::new("bench")
+            .about("Portable terminal benchmarks (also available as bmux-bench)")
+            .disable_help_flag(true)
+            .arg(
+                bmux_cli_args::Arg::new("arguments")
+                    .num_args(0, usize::MAX)
+                    .trailing_var_arg(true)
+                    .allow_hyphen_values(true),
+            ),
+    );
     super::startup_future_marker("parse.after_command_tree", 0);
     command_registry
         .augment_command(command)
         .context("failed augmenting CLI with plugin commands")
-}
-
-/// A subcommand with a frontend of its own, which is dispatched before this tree parses
-/// anything: declared for help and completion.
-#[cfg(any(feature = "bench", feature = "js"))]
-fn delegated_command(name: &'static str, about: &'static str) -> bmux_cli_args::Command {
-    bmux_cli_args::Command::new(name)
-        .about(about)
-        .disable_help_flag(true)
-        .arg(
-            bmux_cli_args::Arg::new("arguments")
-                .num_args(0, usize::MAX)
-                .trailing_var_arg(true)
-                .allow_hyphen_values(true),
-        )
 }
 
 fn stable_trailing_globals(root: bmux_cli_args::Command) -> bmux_cli_args::Command {

@@ -21,7 +21,7 @@ bmux_bench_cli = { workspace = true, optional = true }
 bmux_connections_admin = { workspace = true, optional = true }
 bmux_connections_plugin_client = { workspace = true, optional = true }
 bmux_frontend_runtime = { workspace = true }
-bmux_js_cli = { workspace = true, optional = true }
+bmux_js_plugin = { workspace = true, optional = true }
 bmux_plugin_runtime = { workspace = true }
 mimalloc = { workspace = true }
 switchy_async = { workspace = true, features = [
@@ -207,8 +207,6 @@ windows-sys = { workspace = true, features = [
 docs-test = ["bundled-plugins"]
 # Optional portable benchmark frontend; not part of normal terminal startup.
 bench = ["dep:bmux_bench_cli", "bmux_bench_cli/internal"]
-# `bmux js`: runs JavaScript files on bmux's own engine. Off by default for its size.
-js = ["dep:bmux_js_cli", "bmux_js_cli/interrupt"]
 # Root plugin surface benchmark (`runtime::attach::runtime::surface_bench`), run by
 # scripts/perf-render.py; it installs a counting global allocator in the test binary.
 device-seal = [
@@ -385,7 +383,7 @@ fail-on-warnings = [
     "bmux_web_renderer/fail-on-warnings",
     "bmux_bench?/fail-on-warnings",
     "bmux_bench_cli?/fail-on-warnings",
-    "bmux_js_cli?/fail-on-warnings",
+    "bmux_js_plugin?/fail-on-warnings",
     "bmux_color/fail-on-warnings",
     "bmux_error/fail-on-warnings",
     "bmux_frontend_runtime/fail-on-warnings",
@@ -478,6 +476,9 @@ bundled-plugin-feedback-embedded-bcode = [
     "bundled-plugin-feedback",
 ]
 bundled-plugin-finder = ["dep:bmux_finder_plugin"]
+# In no default set, for its size: the plugin repository offers it. For builds that cannot load
+# plugin libraries (musl).
+bundled-plugin-js = ["dep:bmux_js_plugin"]
 bundled-plugin-machines = ["dep:bmux_machines_plugin"]
 bundled-plugin-marketplace = ["dep:bmux_marketplace_plugin"]
 bundled-plugin-pane-runtime = ["dep:bmux_pane_runtime_plugin"]
