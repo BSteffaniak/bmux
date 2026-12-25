@@ -14,30 +14,30 @@
 //! when it arrived still runs, a remote host is named as such, and git only
 //! ever runs in a trusted directory.
 
-use std::collections::{HashMap, HashSet};
-use std::io::Read;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
-use std::process::{Command, Stdio};
-use std::sync::OnceLock;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, UNIX_EPOCH};
 
 use bmux_agents_plugin_api::agent_states::{AgentSnapshot, AgentState, PaneAgent};
+use bmux_plugin_sdk::rt::process::{Command, Stdio};
+use bmux_plugin_sdk::rt::time::timeout;
 use bmux_ports_plugin_api::ports_apps::AppsSnapshot;
 use bmux_tabs_plugin_api::tabs_bells::TabBells;
 use bmux_tabs_plugin_api::tabs_notifications_v1::TabNotifications;
 use bmux_tabs_plugin_api::tabs_status::{AgentActivity, GitStatus, TabAgent, TabApp, TabStatus};
 
 use crate::attention::{AgentSignal, AttentionBook, Exit, FailedClears, Loaded, Observation};
+use switchy_time::Instant;
 use switchy_uuid::Uuid;
 
 /// How long a git status stays fresh.
 const GIT_TTL: Duration = Duration::from_secs(4);
-/// How long `git status` may take before it is abandoned.
-const GIT_TIMEOUT: Duration = Duration::from_secs(2);
+/// How long `git status` or `hostname` may take before it is abandoned.
+const PROCESS_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[must_use]
 pub fn now_ms() -> u64 {
-    SystemTime::now()
+    switchy_time::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |elapsed| {
             u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
@@ -109,6 +109,16 @@ pub struct TabPanes {
     pub panes: Vec<PaneInfo>,
 }
 
+impl TabPanes {
+    /// Its focused pane, or its first.
+    fn focused(&self) -> Option<&PaneInfo> {
+        self.panes
+            .iter()
+            .find(|pane| pane.focused)
+            .or_else(|| self.panes.first())
+    }
+}
+
 /// What a pane's program last signalled, as the pane runtime retains it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RetainedSignals {
@@ -134,20 +144,22 @@ struct PaneNotices {
 
 #[derive(Debug, Default)]
 pub struct StatusBoard {
-    panes: HashMap<Uuid, PaneSignals>,
+    panes: BTreeMap<Uuid, PaneSignals>,
     /// Each pane's notifications outside an agent. Counted as they arrive, so
     /// an agent that ends leaves none of its own to look new.
-    notices: HashMap<Uuid, PaneNotices>,
+    notices: BTreeMap<Uuid, PaneNotices>,
     notices_taken: u64,
     /// Each pane's retained signals as last taken.
-    seen: HashMap<Uuid, RetainedSignals>,
+    seen: BTreeMap<Uuid, RetainedSignals>,
     /// The panes in the last reading; `None` before the first.
-    last_read: Option<HashSet<Uuid>>,
+    last_read: Option<BTreeSet<Uuid>>,
     /// Each pane's agent, from the agents plugin.
-    agents: HashMap<Uuid, PaneAgent>,
+    agents: BTreeMap<Uuid, PaneAgent>,
     /// Each pane's apps, from the ports plugin.
-    apps: HashMap<Uuid, Vec<TabApp>>,
-    git: HashMap<String, (Instant, Option<GitStatus>)>,
+    apps: BTreeMap<Uuid, Vec<TabApp>>,
+    git: BTreeMap<String, (Instant, Option<GitStatus>)>,
+    /// This machine's name, once known ([`hostname`]).
+    local_host: Option<String>,
     published: Option<Vec<TabStatus>>,
     published_bells: Option<Vec<TabBells>>,
     published_notifications: Option<Vec<TabNotifications>>,
@@ -165,7 +177,7 @@ pub struct StatusBoard {
     saved_bytes: Option<Vec<u8>>,
     saved_at_ms: Option<u64>,
     /// When each recorded tab was first found missing from the tab list.
-    missing_since: HashMap<Uuid, u64>,
+    missing_since: BTreeMap<Uuid, u64>,
 }
 
 /// How long a tab may be missing from the tab list before what it recorded is
@@ -414,7 +426,7 @@ impl StatusBoard {
                 signals.reported = retained
                     .working_directory
                     .as_deref()
-                    .and_then(|location| parse_location(location, local_hostname()))
+                    .and_then(|location| parse_location(location, self.local_host.as_deref()))
                     .map(|location| Reported {
                         location,
                         binding: Binding::Pending,
@@ -450,14 +462,12 @@ impl StatusBoard {
     /// Build every tab's status at `now_ms`, with its state: tabs in
     /// `looked_at` are shown by a client whose terminal has focus. A pane's
     /// directory is what the running command reported with OSC 7, else what
-    /// its shell reported; `git` reads a directory's status and only ever
-    /// sees a trusted directory.
+    /// its shell reported; its git status is the last recorded.
     pub fn build(
         &mut self,
         tabs: &[TabPanes],
-        looked_at: &HashSet<Uuid>,
+        looked_at: &BTreeSet<Uuid>,
         now_ms: u64,
-        git: &mut dyn FnMut(&str) -> Option<GitStatus>,
     ) -> Vec<TabStatus> {
         // The tabs were listed before the signals were read: a pane started in
         // between is only in the reading, and what it sent is not forgotten.
@@ -465,47 +475,20 @@ impl StatusBoard {
             .iter()
             .flat_map(|tab| tab.panes.iter().map(|pane| pane.id))
             .chain(self.last_read.iter().flatten().copied())
-            .collect::<HashSet<_>>();
+            .collect::<BTreeSet<_>>();
         self.panes.retain(|pane, _| live.contains(pane));
         self.seen.retain(|pane, _| live.contains(pane));
         self.notices.retain(|pane, _| live.contains(pane));
         self.forget_missing_tabs(tabs, now_ms);
-        for pane in tabs.iter().flat_map(|tab| &tab.panes) {
-            if let Some(signals) = self.panes.get_mut(&pane.id) {
-                settle(signals, pane);
-            }
-        }
-        let now = Instant::now();
+        self.settle(tabs);
         tabs.iter()
             .map(|tab| {
-                let focused = tab
-                    .panes
-                    .iter()
-                    .find(|pane| pane.focused)
-                    .or_else(|| tab.panes.first());
+                let focused = tab.focused();
                 let signals = focused.and_then(|pane| self.panes.get(&pane.id)).cloned();
-                let reported = signals
-                    .as_ref()
-                    .and_then(|signals| signals.reported.as_ref());
-                let trusted = focused.and_then(|pane| pane.cwd.clone());
-                let (cwd, git_directory) = match reported.map(|reported| &reported.location) {
-                    Some(Location::Local(path)) => (
-                        Some(path.clone()),
-                        trusted.filter(|trusted| trusted == path),
-                    ),
-                    Some(remote @ Location::Remote { .. }) => (Some(remote.display()), None),
-                    None => (trusted.clone(), trusted),
-                };
+                let (cwd, git_directory) = self.directories(focused);
                 let git = git_directory
-                    .as_deref()
-                    .and_then(|cwd| match self.git.get(cwd) {
-                        Some((at, status)) if now.duration_since(*at) < GIT_TTL => status.clone(),
-                        _ => {
-                            let status = git(cwd);
-                            self.git.insert(cwd.to_string(), (now, status.clone()));
-                            status
-                        }
-                    });
+                    .and_then(|directory| self.git.get(&directory))
+                    .and_then(|(_, status)| status.clone());
                 let tab_signals = tab
                     .panes
                     .iter()
@@ -621,6 +604,60 @@ impl StatusBoard {
         true
     }
 
+    fn settle(&mut self, tabs: &[TabPanes]) {
+        for pane in tabs.iter().flat_map(|tab| &tab.panes) {
+            if let Some(signals) = self.panes.get_mut(&pane.id) {
+                settle(signals, pane);
+            }
+        }
+    }
+
+    /// The directory `focused` shows, and the one git may be asked about.
+    fn directories(&self, focused: Option<&PaneInfo>) -> (Option<String>, Option<String>) {
+        let reported = focused
+            .and_then(|pane| self.panes.get(&pane.id))
+            .and_then(|signals| signals.reported.as_ref());
+        let trusted = focused.and_then(|pane| pane.cwd.clone());
+        match reported.map(|reported| &reported.location) {
+            Some(Location::Local(path)) => (
+                Some(path.clone()),
+                trusted.filter(|trusted| trusted == path),
+            ),
+            Some(remote @ Location::Remote { .. }) => (Some(remote.display()), None),
+            None => (trusted.clone(), trusted),
+        }
+    }
+
+    /// The directories [`Self::build`] shows the git status of whose status is not known or
+    /// no longer fresh: ask [`git_status`] with the board unlocked, and [`Self::record_git`].
+    pub fn stale_git(&mut self, tabs: &[TabPanes]) -> Vec<String> {
+        self.settle(tabs);
+        let mut stale = Vec::new();
+        for tab in tabs {
+            let (_, Some(directory)) = self.directories(tab.focused()) else {
+                continue;
+            };
+            let fresh = self
+                .git
+                .get(&directory)
+                .is_some_and(|(at, _)| at.elapsed() < GIT_TTL);
+            if !fresh && !stale.contains(&directory) {
+                stale.push(directory);
+            }
+        }
+        stale
+    }
+
+    /// Record the git status `directory` has now.
+    pub fn record_git(&mut self, directory: String, status: Option<GitStatus>) {
+        self.git.insert(directory, (Instant::now(), status));
+    }
+
+    /// Record this machine's name.
+    pub fn set_local_host(&mut self, name: Option<String>) {
+        self.local_host = name;
+    }
+
     #[cfg(test)]
     fn git_cache_len(&self) -> usize {
         self.git.len()
@@ -721,70 +758,56 @@ fn is_local_host(host: &str, local_host: Option<&str>) -> bool {
     }
 }
 
-/// This machine's name, read once.
-fn local_hostname() -> Option<&'static str> {
-    static NAME: OnceLock<Option<String>> = OnceLock::new();
-    NAME.get_or_init(|| {
-        let output = Command::new("hostname")
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .output()
-            .ok()
-            .filter(|output| output.status.success())?;
-        let name = String::from_utf8(output.stdout).ok()?.trim().to_string();
-        (!name.is_empty()).then_some(name)
-    })
-    .as_deref()
+/// This machine's name.
+pub async fn hostname() -> Option<String> {
+    let name = output_of(&mut Command::new("hostname")).await?;
+    let name = name.trim();
+    (!name.is_empty()).then(|| name.to_string())
 }
 
 /// The git status of `directory`, or `None` outside a repository, when git is
-/// unavailable, or when it takes longer than [`GIT_TIMEOUT`].
-#[must_use]
-pub fn git_status(directory: &str) -> Option<GitStatus> {
-    if !Path::new(directory).is_dir() {
+/// unavailable, or when it takes longer than [`PROCESS_TIMEOUT`].
+pub async fn git_status(directory: &str) -> Option<GitStatus> {
+    // Git takes a relative one from the server's own directory.
+    if !Path::new(directory).is_absolute() {
         return None;
     }
     // Repository configuration can name commands git runs during `status`
     // (`core.fsmonitor`); the board's polling must never start one.
-    let mut child = Command::new("git")
-        .args([
-            "-c",
-            "core.fsmonitor=false",
-            "-C",
-            directory,
-            "status",
-            "--porcelain=v2",
-            "--branch",
-            "--untracked-files=normal",
-        ])
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .env("GIT_TERMINAL_PROMPT", "0")
+    let mut git = Command::new("git");
+    git.args([
+        "-c",
+        "core.fsmonitor=false",
+        "-C",
+        directory,
+        "status",
+        "--porcelain=v2",
+        "--branch",
+        "--untracked-files=normal",
+    ])
+    .env("GIT_OPTIONAL_LOCKS", "0")
+    .env("GIT_TERMINAL_PROMPT", "0");
+    parse_porcelain(&output_of(&mut git).await?)
+}
+
+/// What `command` prints, when it succeeds within [`PROCESS_TIMEOUT`]; one that takes
+/// longer is killed.
+async fn output_of(command: &mut Command) -> Option<String> {
+    let child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
+        .kill_on_drop(true)
         .spawn()
         .ok()?;
-    // Read while git runs: a status larger than the pipe buffer would
-    // otherwise block it until the timeout.
-    let mut stdout = child.stdout.take()?;
-    let reader = std::thread::spawn(move || {
-        let mut output = String::new();
-        stdout.read_to_string(&mut output).ok().map(|_| output)
-    });
-    let started = Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) if status.success() => break,
-            Ok(Some(_)) | Err(_) => return None,
-            Ok(None) if started.elapsed() > GIT_TIMEOUT => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return None;
-            }
-            Ok(None) => std::thread::sleep(Duration::from_millis(10)),
-        }
-    }
-    parse_porcelain(&reader.join().ok()??)
+    let output = timeout(PROCESS_TIMEOUT, child.wait_with_output())
+        .await
+        .ok()?
+        .ok()?;
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8(output.stdout).ok())?
 }
 
 /// Parse `git status --porcelain=v2 --branch`.
@@ -825,6 +848,25 @@ pub fn parse_porcelain(output: &str) -> Option<GitStatus> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    impl StatusBoard {
+        /// Build the statuses as the observer does, `git` answering for the directories asked
+        /// about.
+        fn build_with(
+            &mut self,
+            tabs: &[TabPanes],
+            looked_at: &BTreeSet<Uuid>,
+            now_ms: u64,
+            git: &mut dyn FnMut(&str) -> Option<GitStatus>,
+        ) -> Vec<TabStatus> {
+            for directory in self.stale_git(tabs) {
+                let status = git(&directory);
+                self.record_git(directory, status);
+            }
+            self.build(tabs, looked_at, now_ms)
+        }
+    }
+
     use bmux_tabs_plugin_api::tabs_status::TabState;
 
     fn tab(tab: u128, panes: &[(u128, bool, Option<&str>)]) -> TabPanes {
@@ -881,9 +923,9 @@ mod tests {
     /// The tabs' states with only tab 1 looked at.
     fn states(board: &mut StatusBoard, tabs: &[TabPanes], now_ms: u64) -> Vec<TabState> {
         board
-            .build(
+            .build_with(
                 tabs,
-                &HashSet::from([Uuid::from_u128(1)]),
+                &BTreeSet::from([Uuid::from_u128(1)]),
                 now_ms,
                 &mut |_| None,
             )
@@ -896,7 +938,7 @@ mod tests {
     fn attention(board: &mut StatusBoard, tab: &TabPanes) -> (Option<u64>, Option<String>) {
         let tabs = std::slice::from_ref(tab);
         let status = board
-            .build(tabs, &HashSet::new(), 3, &mut |_| None)
+            .build_with(tabs, &BTreeSet::new(), 3, &mut |_| None)
             .remove(0);
         (status.attention_at_ms, status.attention)
     }
@@ -984,7 +1026,7 @@ mod tests {
         assert_eq!(states(&mut board, &tabs, 2), [TabState::Idle]);
         assert_eq!(attention(&mut board, &tabs[0]), (Some(2), None));
         // Nor does it come back once nobody does.
-        let status = board.build(&tabs, &HashSet::new(), 3, &mut |_| None);
+        let status = board.build_with(&tabs, &BTreeSet::new(), 3, &mut |_| None);
         assert_eq!(status[0].state, TabState::Idle);
     }
 
@@ -1103,20 +1145,20 @@ mod tests {
             }],
             revision: 1,
         };
-        let nobody = std::collections::HashSet::new();
-        let looking = std::collections::HashSet::from([tab_id]);
+        let nobody = std::collections::BTreeSet::new();
+        let looking = std::collections::BTreeSet::from([tab_id]);
         let mut board = StatusBoard::default();
         board.load_attention(Loaded::Nothing);
         board.set_agents(&agent(10_000, None));
         let state = |built: Vec<TabStatus>| (built[0].state, built[0].state_since_ms);
         assert_eq!(
-            state(board.build(&tabs, &nobody, 10_000, &mut |_| None)),
+            state(board.build_with(&tabs, &nobody, 10_000, &mut |_| None)),
             (TabState::Idle, None),
             "an idle agent with no observed work"
         );
         board.set_agents(&agent(10_000, Some(10_000)));
         assert_eq!(
-            state(board.build(&tabs, &nobody, 12_000, &mut |_| None)),
+            state(board.build_with(&tabs, &nobody, 12_000, &mut |_| None)),
             (TabState::Done, Some(10_000))
         );
         let saved = board
@@ -1135,16 +1177,16 @@ mod tests {
         };
         let mut restarted = restart();
         // Missing from the list for a while keeps it.
-        restarted.build(&[], &nobody, 20_000, &mut |_| None);
-        restarted.build(&[tab(2, &[(12, true, None)])], &nobody, 40_000, &mut |_| {
+        restarted.build_with(&[], &nobody, 20_000, &mut |_| None);
+        restarted.build_with(&[tab(2, &[(12, true, None)])], &nobody, 40_000, &mut |_| {
             None
         });
         assert_eq!(
-            state(restarted.build(&tabs, &nobody, 41_000, &mut |_| None)),
+            state(restarted.build_with(&tabs, &nobody, 41_000, &mut |_| None)),
             (TabState::Done, Some(10_000))
         );
         assert_eq!(
-            state(restarted.build(&tabs, &looking, 42_000, &mut |_| None)),
+            state(restarted.build_with(&tabs, &looking, 42_000, &mut |_| None)),
             (TabState::Idle, None),
             "looked at"
         );
@@ -1157,20 +1199,20 @@ mod tests {
         working.panes[0].state = AgentState::Working;
         relaunched.set_agents(&working);
         assert_eq!(
-            state(relaunched.build(&tabs, &nobody, 43_000, &mut |_| None)).0,
+            state(relaunched.build_with(&tabs, &nobody, 43_000, &mut |_| None)).0,
             TabState::Working
         );
         relaunched.set_agents(&agent(44_000, Some(44_000)));
         assert_eq!(
-            state(relaunched.build(&tabs, &nobody, 44_000, &mut |_| None)),
+            state(relaunched.build_with(&tabs, &nobody, 44_000, &mut |_| None)),
             (TabState::Stopped, Some(44_000)),
             "the old finish is gone; the new one settles first"
         );
 
         // Missing for long enough, it is forgotten.
         let other = [tab(2, &[(12, true, None)])];
-        restarted.build(&other, &nobody, 50_000, &mut |_| None);
-        restarted.build(&other, &nobody, 50_000 + FORGET_MISSING_TAB_MS, &mut |_| {
+        restarted.build_with(&other, &nobody, 50_000, &mut |_| None);
+        restarted.build_with(&other, &nobody, 50_000 + FORGET_MISSING_TAB_MS, &mut |_| {
             None
         });
         assert!(!restarted.attention.tabs.contains_key(&tab_id));
@@ -1179,7 +1221,7 @@ mod tests {
         let mut future = StatusBoard::default();
         future.load_attention(Loaded::Unsupported);
         future.set_agents(&agent(10_000, Some(10_000)));
-        future.build(&tabs, &nobody, 12_000, &mut |_| None);
+        future.build_with(&tabs, &nobody, 12_000, &mut |_| None);
         assert_eq!(future.attention_to_save(12_000, true), None);
 
         // A damaged one is replaced, even before anything changes.
@@ -1192,7 +1234,7 @@ mod tests {
     /// an editor, until a command runs in the split again.
     #[test]
     fn a_failure_in_a_split_shows_while_the_focused_pane_runs() {
-        let nobody = std::collections::HashSet::new();
+        let nobody = std::collections::BTreeSet::new();
         let mut board = StatusBoard::default();
         let exit = |status: Option<u32>| RetainedSignals {
             pane_id: Uuid::from_u128(12),
@@ -1205,11 +1247,11 @@ mod tests {
             [tab(1, &[(11, true, Some("nvim")), (12, false, command)])]
         };
         assert_eq!(
-            board.build(&split(None), &nobody, 2_000, &mut |_| None)[0].state,
+            board.build_with(&split(None), &nobody, 2_000, &mut |_| None)[0].state,
             TabState::Failed
         );
         assert_eq!(
-            board.build(&split(Some("cargo test")), &nobody, 3_000, &mut |_| None)[0].state,
+            board.build_with(&split(Some("cargo test")), &nobody, 3_000, &mut |_| None)[0].state,
             TabState::Idle
         );
     }
@@ -1219,7 +1261,7 @@ mod tests {
     #[test]
     fn the_attention_book_is_written_sparingly() {
         let tabs = [tab(1, &[(11, true, None)])];
-        let nobody = std::collections::HashSet::new();
+        let nobody = std::collections::BTreeSet::new();
         let mut board = StatusBoard::default();
         board.load_attention(Loaded::Nothing);
         let bell = |board: &mut StatusBoard, bells: u64, now: u64| {
@@ -1231,7 +1273,7 @@ mod tests {
                 }],
                 now,
             );
-            board.build(&tabs, &nobody, now, &mut |_| None);
+            board.build_with(&tabs, &nobody, now, &mut |_| None);
         };
         bell(&mut board, 0, 0);
         let first = board.attention_to_save(0, false).expect("written");
@@ -1298,9 +1340,9 @@ mod tests {
             url: Some(format!("http://{name}.localhost:1355/")),
         };
         let statuses = |board: &mut StatusBoard| {
-            board.build(
+            board.build_with(
                 &tabs,
-                &std::collections::HashSet::new(),
+                &std::collections::BTreeSet::new(),
                 now_ms(),
                 &mut |_| None,
             )
@@ -1353,9 +1395,9 @@ mod tests {
             panes: vec![agent(11, AgentState::Idle), agent(12, AgentState::Blocked)],
             revision: 1,
         });
-        let with_agents = board.build(
+        let with_agents = board.build_with(
             &tabs,
-            &std::collections::HashSet::new(),
+            &std::collections::BTreeSet::new(),
             now_ms(),
             &mut |_| None,
         );
@@ -1369,9 +1411,9 @@ mod tests {
             panes: vec![agent(11, AgentState::Idle), agent(12, AgentState::Idle)],
             revision: 2,
         });
-        let focused_agent = board.build(
+        let focused_agent = board.build_with(
             &tabs,
-            &std::collections::HashSet::new(),
+            &std::collections::BTreeSet::new(),
             now_ms(),
             &mut |_| None,
         );
@@ -1410,8 +1452,8 @@ mod tests {
             ),
             tab(3, &[(31, true, None)]),
         ];
-        let looked_at = std::collections::HashSet::new();
-        let status = board.build(&tabs, &looked_at, 30_000, &mut |_| None);
+        let looked_at = std::collections::BTreeSet::new();
+        let status = board.build_with(&tabs, &looked_at, 30_000, &mut |_| None);
         assert_eq!(status[0].running_command.as_deref(), Some("claude"));
         assert_eq!(status[0].shell_command.as_deref(), Some("sleep 30"));
         assert_eq!(
@@ -1422,7 +1464,7 @@ mod tests {
         assert_eq!(status[2].shell_command, None);
 
         let tabs = [tab(1, &[(11, true, Some("claude")), (12, false, None)])];
-        let status = board.build(&tabs, &looked_at, 31_000, &mut |_| None);
+        let status = board.build_with(&tabs, &looked_at, 31_000, &mut |_| None);
         assert_eq!(status[0].shell_command, None);
     }
 
@@ -1452,9 +1494,9 @@ mod tests {
         };
         let git_reads = std::cell::RefCell::new(Vec::new());
         let build = |board: &mut StatusBoard, command, cwd| {
-            let built = board.build(
+            let built = board.build_with(
                 &tabs(command, cwd),
-                &std::collections::HashSet::new(),
+                &std::collections::BTreeSet::new(),
                 now_ms(),
                 &mut |dir| {
                     git_reads.borrow_mut().push(dir.to_string());
@@ -1464,6 +1506,7 @@ mod tests {
             built[0].cwd.clone()
         };
         let mut board = StatusBoard::default();
+        board.set_local_host(Some("laptop".to_string()));
         let repo = Some("/repo");
 
         // Whatever a program reports is shown while it runs, but git only
@@ -1569,9 +1612,9 @@ mod tests {
         board.apply_signals(&[other_signals], 40);
         let mut git_reads = 0;
         let tabs = [tab(1, &[(11, true, Some("nvim")), (12, false, None)])];
-        let built = board.build(
+        let built = board.build_with(
             &tabs,
-            &std::collections::HashSet::new(),
+            &std::collections::BTreeSet::new(),
             now_ms(),
             &mut |cwd| {
                 git_reads += 1;
@@ -1599,9 +1642,9 @@ mod tests {
         assert_eq!(status.attention.as_deref(), Some("claude: needs input"));
         assert_eq!(status.agent, None);
         // Git status is cached.
-        board.build(
+        board.build_with(
             &tabs,
-            &std::collections::HashSet::new(),
+            &std::collections::BTreeSet::new(),
             now_ms(),
             &mut |_| unreachable!("cached"),
         );
@@ -1611,9 +1654,9 @@ mod tests {
         // A pane without OSC 7 uses the shell's directory, and closed panes are forgotten.
         board.apply_signals(&[], 50);
         let tabs = [tab(1, &[(13, true, None)])];
-        let built = board.build(
+        let built = board.build_with(
             &tabs,
-            &std::collections::HashSet::new(),
+            &std::collections::BTreeSet::new(),
             now_ms(),
             &mut |_| None,
         );

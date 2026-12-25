@@ -57,7 +57,7 @@
 //! arrangement dangles, because a server started that restores no tabs, the
 //! arrangement is seeded again beside them.
 use crate::TabsHost;
-use crate::durable_storage::ArrangementMutation;
+use crate::durable_storage::ArrangementGuard;
 use bmux_contexts_plugin_api::contexts_state::ContextSummary;
 use bmux_plugin::HostRuntimeApi;
 use bmux_plugin_sdk::{
@@ -70,7 +70,7 @@ use bmux_tabs_plugin_api::tabs_personal_views::{
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
-use std::sync::Arc;
+use switchy_thread::sync::Arc;
 use switchy_uuid::Uuid;
 
 pub mod attachments;
@@ -93,10 +93,6 @@ pub const MAX_OUTCOMES: usize = 4096;
 pub const OUTCOME_RETENTION_MS: u64 = 24 * 60 * 60 * 1000;
 const DEFAULT_VIEW_NAME: &str = "default";
 pub const SNAPSHOT_ID: PluginEventKind = PluginEventKind::from_static("bmux.tabs/personal-views");
-
-/// Serializes every personal-view read-modify-write, in process and across
-/// processes sharing the installation.
-static PERSONAL_VIEW_MUTATION: ArrangementMutation = ArrangementMutation::personal_views();
 
 type Result<T> = std::result::Result<T, PersonalViewError>;
 
@@ -884,7 +880,8 @@ enum CachedDocument {
 /// attachment refreshes on every tab switch.
 #[derive(Default)]
 pub struct PersonalViewsCache {
-    documents: std::sync::RwLock<std::collections::BTreeMap<Owner, Option<OwnerDocument>>>,
+    documents:
+        switchy_thread::sync::RwLock<std::collections::BTreeMap<Owner, Option<OwnerDocument>>>,
 }
 
 impl PersonalViewsCache {
@@ -1097,10 +1094,26 @@ impl<'a, S: HostRuntimeApi + ?Sized> Repository<'a, S> {
         Self { storage, states }
     }
 
-    /// The installation root this instance's transactions lock.
-    fn durable_root(&self) -> Option<&'a std::path::Path> {
-        self.states
-            .and_then(|states| states.durable_root.as_deref())
+    /// Hold off every other personal-view read-modify-write, in process and
+    /// across processes sharing the installation.
+    fn transaction(&self) -> std::result::Result<Option<ArrangementGuard<'a>>, String> {
+        self.states.map_or_else(
+            || {
+                // Unit tests use one repository at a time without an instance.
+                if cfg!(test) {
+                    Ok(None)
+                } else {
+                    Err("tabs durable storage has not been activated".into())
+                }
+            },
+            |states| {
+                states
+                    .transactions
+                    .personal_views
+                    .lock_blocking(states.durable_root.as_deref())
+                    .map(Some)
+            },
+        )
     }
 
     /// Read an owner's document directly from durable storage (bypassing the
@@ -1276,9 +1289,7 @@ impl<'a, S: HostRuntimeApi + ?Sized> Repository<'a, S> {
         now_ms: u64,
     ) -> Result<PersonalAck> {
         let fingerprint = command.fingerprint()?;
-        let _guard = PERSONAL_VIEW_MUTATION
-            .lock_blocking(self.durable_root())
-            .map_err(unavailable)?;
+        let _guard = self.transaction().map_err(unavailable)?;
         let mut document = self.load_or_empty_uncached(owner)?;
         if let Some(outcome) = document
             .outcomes
@@ -1328,9 +1339,7 @@ impl<'a, S: HostRuntimeApi + ?Sized> Repository<'a, S> {
         workspace_id: Uuid,
         bound: Option<Uuid>,
     ) -> Result<CreatedTabJoin> {
-        let _guard = PERSONAL_VIEW_MUTATION
-            .lock_blocking(self.durable_root())
-            .map_err(unavailable)?;
+        let _guard = self.transaction().map_err(unavailable)?;
         let Some(mut document) = self.load_uncached(owner)? else {
             return Ok(CreatedTabJoin::NoView);
         };
@@ -1373,8 +1382,8 @@ impl<'a, S: HostRuntimeApi + ?Sized> Repository<'a, S> {
     /// The index could not be read, or one or more owners failed (each
     /// listed with its error).
     pub fn prune_deleted_context(&self, context_id: Uuid) -> std::result::Result<usize, String> {
-        let _guard = PERSONAL_VIEW_MUTATION
-            .lock_blocking(self.durable_root())
+        let _guard = self
+            .transaction()
             .map_err(|error| format!("personal views unavailable: {error}"))?;
         let index = self
             .read_index_uncached()
@@ -1426,9 +1435,7 @@ impl<'a, S: HostRuntimeApi + ?Sized> Repository<'a, S> {
     }
 
     fn snapshot_state(&self) -> Result<SnapshotState> {
-        let _guard = PERSONAL_VIEW_MUTATION
-            .lock_blocking(self.durable_root())
-            .map_err(unavailable)?;
+        let _guard = self.transaction().map_err(unavailable)?;
         let mut documents = Vec::new();
         for owner in self
             .read_index_uncached()?
@@ -1455,9 +1462,7 @@ impl<'a, S: HostRuntimeApi + ?Sized> Repository<'a, S> {
             .iter()
             .map(|document| Ok((Owner(document.owner), Self::encode(document)?)))
             .collect::<Result<Vec<_>>>()?;
-        let _guard = PERSONAL_VIEW_MUTATION
-            .lock_blocking(self.durable_root())
-            .map_err(unavailable)?;
+        let _guard = self.transaction().map_err(unavailable)?;
         let mut index = self.read_index_uncached()?;
         let previous = index.owners.clone();
         index

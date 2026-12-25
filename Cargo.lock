@@ -5039,6 +5039,7 @@ dependencies = [
  "serde_json",
  "switchy_async",
  "switchy_log",
+ "switchy_thread",
 ]
 
 [[package]]
@@ -7930,7 +7931,10 @@ dependencies = [
  "serde_json",
  "switchy_async",
  "switchy_digest",
+ "switchy_fs 0.6.0",
  "switchy_log",
+ "switchy_thread",
+ "switchy_time",
  "switchy_uuid",
 ]
 

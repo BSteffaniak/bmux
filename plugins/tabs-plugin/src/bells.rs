@@ -11,7 +11,7 @@
 //! person is looking at that tab (it is shown and the terminal has focus).
 //! Counts published before it started are history.
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 use bmux_attach_input_protocol::kept::{KeptPresentation, StateSource, follow_state};
 use bmux_plugin::{AttachAlert, AttachBellPolicy};
@@ -20,7 +20,7 @@ use switchy_uuid::Uuid;
 
 /// Each tab's count when last seen; `None` until the first snapshot.
 #[derive(Debug, Default)]
-struct Counts(Option<HashMap<Uuid, u64>>);
+struct Counts(Option<BTreeMap<Uuid, u64>>);
 
 impl Counts {
     /// Take each tab's `current` count; returns the tabs that counted more

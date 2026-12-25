@@ -18,7 +18,7 @@
 //! [`follow_facts`]), never from a live host object.
 
 use std::collections::BTreeSet;
-use std::sync::Arc;
+use switchy_thread::sync::Arc;
 
 use bmux_plugin::attach_presentation_port::{
     AttachPresentationHost, AttachPresentationPort, PRESENTATION_FACTS_KIND,
@@ -134,13 +134,13 @@ impl Drop for KeptPresentation {
 /// What the activation an attachment keeps runs: its presentation and what
 /// the plugin installed on it, until [`Self::clear`] drops both.
 pub struct KeptSlot<T> {
-    kept: std::sync::Mutex<Option<(Arc<KeptPresentation>, T)>>,
+    kept: switchy_thread::sync::Mutex<Option<(Arc<KeptPresentation>, T)>>,
 }
 
 impl<T> Default for KeptSlot<T> {
     fn default() -> Self {
         Self {
-            kept: std::sync::Mutex::new(None),
+            kept: switchy_thread::sync::Mutex::new(None),
         }
     }
 }
@@ -473,10 +473,12 @@ pub fn follow_facts(source: &impl StateSource) -> Result<Arc<PresentationFactReg
 pub fn in_process(
     plugin_id: &str,
     resources: &bmux_plugin::AttachPresentationResources,
-    alerts: Arc<std::sync::RwLock<bmux_plugin::AttachAlerts>>,
+    alerts: Arc<switchy_thread::sync::RwLock<bmux_plugin::AttachAlerts>>,
     facts: Arc<bmux_plugin::attach_presentation_port::AttachPresentationFacts>,
 ) -> (Arc<KeptPresentation>, Arc<RegistryPresentationHost>) {
-    let kept = Arc::new(std::sync::OnceLock::<std::sync::Weak<KeptPresentation>>::new());
+    let kept = Arc::new(std::sync::OnceLock::<
+        switchy_thread::sync::Weak<KeptPresentation>,
+    >::new());
     let host = Arc::new(RegistryPresentationHost::new(
         plugin_id,
         resources,
@@ -485,7 +487,8 @@ pub fn in_process(
         {
             let kept = Arc::clone(&kept);
             Arc::new(move |layout, rect| {
-                if let Some(presentation) = kept.get().and_then(std::sync::Weak::upgrade) {
+                if let Some(presentation) = kept.get().and_then(switchy_thread::sync::Weak::upgrade)
+                {
                     presentation.allocations.notify(&layout, rect);
                 }
             })
@@ -497,7 +500,7 @@ pub fn in_process(
             Arc::new(move |routes| {
                 let (Some(input), Some(presentation)) = (
                     input.upgrade(),
-                    kept.get().and_then(std::sync::Weak::upgrade),
+                    kept.get().and_then(switchy_thread::sync::Weak::upgrade),
                 ) else {
                     return;
                 };
@@ -519,7 +522,7 @@ pub fn in_process(
 }
 
 /// Input forwarded to a presentation in the same process image.
-struct Direct(std::sync::Weak<KeptPresentation>);
+struct Direct(switchy_thread::sync::Weak<KeptPresentation>);
 
 impl Direct {
     fn with<T: Send + 'static>(

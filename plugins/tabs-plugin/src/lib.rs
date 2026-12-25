@@ -42,10 +42,12 @@ use bmux_pane_runtime_plugin_api::{
     pane_runtime_state as api_pane_runtime_state,
 };
 use bmux_plugin::{HostRuntimeApi, ServiceCaller};
+use bmux_plugin_runtime::run_shared::RunShared;
 use bmux_plugin_sdk::author::{self, Activation, Deactivation, Declarations, Plugin};
 use bmux_plugin_sdk::definition::ComponentRole;
 use bmux_plugin_sdk::prelude::*;
 use bmux_plugin_sdk::rt;
+use bmux_plugin_sdk::rt::io::HostIo;
 use bmux_plugin_sdk::{
     LogWriteLevel, LogWriteRequest, PluginEventKind, PromptPolicy, PromptRequest, PromptResponse,
     PromptValidation, PromptValue, StorageGetRequest, StorageSetRequest,
@@ -60,9 +62,12 @@ use bmux_tabs_plugin_api::tabs_notifications_v1;
 use bmux_tabs_plugin_api::tabs_personal_attachment as personal_attachment;
 use bmux_tabs_plugin_api::tabs_personal_views;
 use bmux_tabs_plugin_api::tabs_state::{ActiveTabPaneQueryError, ActiveTabPaneSet, TabEntry};
-use std::collections::{BTreeMap, HashSet};
-use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::collections::{BTreeMap, BTreeSet};
+use switchy_thread::sync::{
+    Arc, Mutex,
+    atomic::{AtomicU64, Ordering},
+};
+use switchy_time::Instant;
 use switchy_uuid::Uuid;
 
 /// Retired storage keys of the former process-global "active tab" marker.
@@ -1460,7 +1465,7 @@ pub struct TabsPlugin {
     /// deactivation (the observer's task scope is closed by then).
     status_board: Arc<Mutex<Option<StatusBoardHandle>>>,
     /// The activation's `bmux.tabs` settings, read by providers.
-    settings: Arc<std::sync::RwLock<Option<bmux_toml::Value>>>,
+    settings: Arc<switchy_thread::sync::RwLock<Option<bmux_toml::Value>>>,
     /// Wakes the catalog observer to complete pending placements (after an
     /// arrangement snapshot was restored).
     recovery: Arc<switchy_async::sync::Notify>,
@@ -1495,6 +1500,7 @@ pub(crate) struct TabsHost {
     /// This instance's installation root, which its transactions lock; `None`
     /// until activation (and in unit tests, which use in-memory storage).
     pub(crate) durable_root: Option<std::path::PathBuf>,
+    pub(crate) transactions: durable_storage::Transactions,
 }
 
 impl std::fmt::Debug for TabsHost {
@@ -1543,6 +1549,8 @@ impl Plugin for TabsPlugin {
             .provide::<dyn declaration::provides::tabs_personal_actions::v1::TabsPersonalActions>()
             .provide::<dyn declaration::provides::tabs_personal_labels::v1::TabsPersonalLabels>()
             .commands::<dyn declaration::Commands>()
+            // `git status` and `hostname`, for each tab's status.
+            .host_io(HostIo::Process)
             // The snapshot plugin saves and restores the shared arrangement
             // and the personal views through its participant point, in
             // either packaging mode.
@@ -1586,9 +1594,8 @@ impl Plugin for TabsPlugin {
             principals: bmux_plugin::connection_principals::PrincipalPort::for_activation(
                 &native.capabilities,
             ),
-            arrangement_cache: arrangements::ArrangementCache::default(),
-            personal_views_cache: personal_views::PersonalViewsCache::default(),
             durable_root,
+            ..TabsHost::default()
         });
         {
             let mut runtime_state = self
@@ -1612,8 +1619,10 @@ impl Plugin for TabsPlugin {
         );
         author::blocking("bmux.tabs.activate", move || {
             {
-                let _migration =
-                    TAB_ORDER_MUTATION.lock_blocking(activation_states.durable_root.as_deref())?;
+                let _migration = activation_states
+                    .transactions
+                    .order
+                    .lock_blocking(activation_states.durable_root.as_deref())?;
                 storage_migration::migrate(std::path::Path::new(&data_dir))?;
             }
             let arrangement = arrangements::activate(
@@ -2336,11 +2345,15 @@ async fn place_tab(
         .find(|context| context.id == context_id)
         .ok_or_else(|| format!("unknown tab {context_id}"))?;
     let states = tab_states(runtime_state);
-    let _transfer = TAB_TRANSFER_MUTATION
+    let _transfer = states
+        .transactions
+        .transfer
         .lock(states.durable_root.as_deref())
         .await?;
     {
-        let _mutation = TAB_ORDER_MUTATION
+        let _mutation = states
+            .transactions
+            .order
             .lock(states.durable_root.as_deref())
             .await?;
         let write_states = Arc::clone(&states);
@@ -2363,9 +2376,6 @@ async fn place_tab(
     publish_tab_list_snapshot(caller, runtime_state).await;
     Ok(())
 }
-
-static TAB_TRANSFER_MUTATION: durable_storage::ArrangementMutation =
-    durable_storage::ArrangementMutation::transfer();
 
 async fn complete_tab_placement(
     states: &Arc<TabsHost>,
@@ -2392,7 +2402,9 @@ async fn complete_tab_placement(
     .await
     .map_err(|error| error.to_string())?
     .map_err(|error| format!("{error:?}"))?;
-    let _mutation = TAB_ORDER_MUTATION
+    let _mutation = states
+        .transactions
+        .order
         .lock(states.durable_root.as_deref())
         .await?;
     let write_states = Arc::clone(states);
@@ -2409,7 +2421,9 @@ async fn recover_tab_placements(states: &Arc<TabsHost>, caller: &impl Host) -> R
     if states.arrangement_cache.has_pending() == Some(false) {
         return Ok(());
     }
-    let _transfer = TAB_TRANSFER_MUTATION
+    let _transfer = states
+        .transactions
+        .transfer
         .lock(states.durable_root.as_deref())
         .await?;
     let read_states = Arc::clone(states);
@@ -2433,18 +2447,15 @@ async fn recover_tab_placements(states: &Arc<TabsHost>, caller: &impl Host) -> R
     Ok(())
 }
 
-// Serializes read/modify/write operations across command and event dispatch.
-// Readers use persisted state, never attachment-local order caches.
-static TAB_ORDER_MUTATION: durable_storage::ArrangementMutation =
-    durable_storage::ArrangementMutation::new();
-
 async fn append_context_to_workspace_order(
     states: &Arc<TabsHost>,
     caller: &impl Host,
     workspace_id: Uuid,
     context_id: Uuid,
 ) -> Result<(), String> {
-    let _mutation = TAB_ORDER_MUTATION
+    let _mutation = states
+        .transactions
+        .order
         .lock(states.durable_root.as_deref())
         .await?;
     let mut order = stored_tab_order_cached(Some(states), caller, workspace_id).await?;
@@ -2475,7 +2486,9 @@ async fn remove_context_from_all_workspace_orders(
     caller: &impl Host,
     context_id: Uuid,
 ) -> Result<(), String> {
-    let _mutation = TAB_ORDER_MUTATION
+    let _mutation = states
+        .transactions
+        .order
         .lock(states.durable_root.as_deref())
         .await?;
     let write_states = Arc::clone(states);
@@ -2538,7 +2551,7 @@ fn append_contexts_to_tab_order(
         state.tab_order_ids = Some(order_ids.clone());
         order_ids
     };
-    let mut known_ids = order_ids.iter().copied().collect::<HashSet<_>>();
+    let mut known_ids = order_ids.iter().copied().collect::<BTreeSet<_>>();
     let mut appended_ids = Vec::new();
     for context_id in context_ids {
         if known_ids.insert(context_id) {
@@ -2560,7 +2573,7 @@ fn append_contexts_to_stored_tab_order(
     context_ids: impl IntoIterator<Item = Uuid>,
 ) -> Result<(), String> {
     let mut order_ids = get_stored_tab_order_ids(caller)?;
-    let mut known_ids = order_ids.iter().copied().collect::<HashSet<_>>();
+    let mut known_ids = order_ids.iter().copied().collect::<BTreeSet<_>>();
     let mut changed = false;
     for context_id in context_ids {
         if known_ids.insert(context_id) {
@@ -3676,6 +3689,11 @@ fn spawn_status_observer(
     };
     tasks
         .spawn_background("tabs-status-observer", move |mut cancellation| async move {
+            // Read once, before the first signals are: a directory a pane reports names a host.
+            let local_host = status::hostname().await;
+            if let Ok(mut board) = board.lock() {
+                board.set_local_host(local_host);
+            }
             let terminal_kind = pane_runtime_terminal_events::EVENT_KIND;
             let pane_kind = pane_runtime_events::EVENT_KIND;
             let agents_kind = bmux_agents_plugin_api::agent_states::STATE_KIND;
@@ -3938,7 +3956,7 @@ async fn save_attention_if_due(
 /// Without the clients plugin's presence, every client's selected tab
 /// counts (as before terminal focus was known); without the clients plugin
 /// at all, the current tab does.
-async fn looked_at_tabs(caller: &impl Host) -> std::collections::HashSet<Uuid> {
+async fn looked_at_tabs(caller: &impl Host) -> std::collections::BTreeSet<Uuid> {
     let mut client = dispatch_client(caller);
     if let Ok(clients) =
         bmux_clients_plugin_api::clients_presence_state_v1::client::list_presence(&mut client).await
@@ -3964,7 +3982,12 @@ async fn looked_at_tabs(caller: &impl Host) -> std::collections::HashSet<Uuid> {
         .collect()
 }
 
-static TAB_STATUS_REVISION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static TAB_STATUS_REVISION: RunShared<AtomicU64> = RunShared::new(AtomicU64::default); // simulation-safe: one per run
+
+/// The next revision of a state channel.
+fn next_revision(channel: &'static RunShared<AtomicU64>) -> u64 {
+    channel.with(|last| last.fetch_add(1, Ordering::Relaxed)) + 1
+}
 
 /// Read the saved attention book when the board has not yet; `None` when
 /// it has, or when reading failed (tried again on the next publish, and
@@ -4006,35 +4029,38 @@ async fn publish_tab_status(shared: &TabsSharedState, board: &StatusBoardHandle)
         attention::FailedClears::parse(shared.settings.as_ref()).unwrap_or_default();
 
     let now_ms = status::now_ms();
-    // Building the statuses probes git in the focused panes' directories:
-    // child processes, on the blocking pool.
-    let built = {
-        let board = Arc::clone(board);
-        author::blocking("bmux.tabs.status", move || {
-            let mut locked = board.lock().ok()?;
-            if let Some(loaded) = loaded {
-                locked.load_attention(loaded);
-            }
-            locked.set_failed_clears(failed_clears);
-            if let Some(signals) = &signals {
-                locked.apply_signals(signals, now_ms);
-            }
-            let statuses = locked.build(&tabs, &looked_at, now_ms, &mut status::git_status);
-            let bells = locked.changed_bells(&tabs);
-            let notifications = locked.changed_notifications(&tabs);
-            let changed = locked.changed(&statuses);
-            drop(locked);
-            Some((statuses, bells, notifications, changed))
-        })
-        .await
-    };
-    let (statuses, bells, notifications, changed) = match built {
-        Ok(Some(built)) => built,
-        Ok(None) => return,
-        Err(error) => {
-            switchy_log::debug!(%error, "tabs status skipped");
+    let stale = {
+        let Ok(mut locked) = board.lock() else {
             return;
+        };
+        if let Some(loaded) = loaded {
+            locked.load_attention(loaded);
         }
+        locked.set_failed_clears(failed_clears);
+        if let Some(signals) = &signals {
+            locked.apply_signals(signals, now_ms);
+        }
+        locked.stale_git(&tabs)
+    };
+    // The board is not locked while git runs in the focused panes' directories.
+    let mut probed = Vec::with_capacity(stale.len());
+    for directory in stale {
+        let status = status::git_status(&directory).await;
+        probed.push((directory, status));
+    }
+    let (statuses, bells, notifications, changed) = {
+        let Ok(mut locked) = board.lock() else {
+            return;
+        };
+        for (directory, status) in probed {
+            locked.record_git(directory, status);
+        }
+        let statuses = locked.build(&tabs, &looked_at, now_ms);
+        let bells = locked.changed_bells(&tabs);
+        let notifications = locked.changed_notifications(&tabs);
+        let changed = locked.changed(&statuses);
+        drop(locked);
+        (statuses, bells, notifications, changed)
     };
     if let Some(bells) = bells
         && let Some(events) = tab_events(&shared.runtime_state)
@@ -4043,8 +4069,7 @@ async fn publish_tab_status(shared: &TabsSharedState, board: &StatusBoardHandle)
             &bmux_tabs_plugin_api::tabs_bells::STATE_KIND,
             bmux_tabs_plugin_api::tabs_bells::TabBellsSnapshot {
                 tabs: bells,
-                revision: TAB_STATUS_REVISION.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-                    + 1,
+                revision: next_revision(&TAB_STATUS_REVISION),
             },
         );
     }
@@ -4055,8 +4080,7 @@ async fn publish_tab_status(shared: &TabsSharedState, board: &StatusBoardHandle)
             &tabs_notifications_v1::STATE_KIND,
             tabs_notifications_v1::TabNotificationsSnapshot {
                 tabs: notifications,
-                revision: TAB_STATUS_REVISION.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-                    + 1,
+                revision: next_revision(&TAB_STATUS_REVISION),
             },
         );
     }
@@ -4067,7 +4091,7 @@ async fn publish_tab_status(shared: &TabsSharedState, board: &StatusBoardHandle)
     let snapshot = bmux_tabs_plugin_api::tabs_status::TabStatusSnapshot {
         tabs: statuses,
         now_ms: status::now_ms(),
-        revision: TAB_STATUS_REVISION.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1,
+        revision: next_revision(&TAB_STATUS_REVISION),
     };
     if let Some(events) = tab_events(&shared.runtime_state) {
         let _ = events.publish_state(&bmux_tabs_plugin_api::tabs_status::STATE_KIND, snapshot);
@@ -4079,7 +4103,7 @@ async fn publish_tab_status(shared: &TabsSharedState, board: &StatusBoardHandle)
 /// Advanced once per [`publish_tab_list_snapshot`] call so
 /// subscribers can deduplicate or order updates without relying on
 /// wall-clock time.
-static TAB_LIST_REVISION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static TAB_LIST_REVISION: RunShared<AtomicU64> = RunShared::new(AtomicU64::default); // simulation-safe: one per run
 
 /// Publish the current ordered tab list on the `tabs-list`
 /// state channel.
@@ -4122,7 +4146,7 @@ fn publish_tab_list_entries(runtime_state: &TabRuntimeStateHandle, entries: Vec<
             })
         })
         .collect();
-    let revision = TAB_LIST_REVISION.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    let revision = next_revision(&TAB_LIST_REVISION);
     let snapshot = bmux_tabs_plugin_api::tabs_list::TabListSnapshot { tabs, revision };
     if let Some(events) = tab_events(runtime_state) {
         let _ = events.publish_state(&bmux_tabs_plugin_api::tabs_list::STATE_KIND, snapshot);
@@ -4143,8 +4167,11 @@ async fn reset_tab_order(
     caller: &impl Host,
     runtime_state: &TabRuntimeStateHandle,
 ) -> Result<usize, String> {
-    let _mutation = TAB_ORDER_MUTATION
-        .lock(tab_states(runtime_state).durable_root.as_deref())
+    let states = tab_states(runtime_state);
+    let _mutation = states
+        .transactions
+        .order
+        .lock(states.durable_root.as_deref())
         .await?;
     let contexts = list_contexts_in_active_workspace(caller).await?;
     let creation = context_creation_order(caller).await;
@@ -4566,7 +4593,7 @@ async fn move_tab(
     let live_ids = contexts
         .iter()
         .map(|context| context.id)
-        .collect::<HashSet<_>>();
+        .collect::<BTreeSet<_>>();
     if !live_ids.contains(&source) {
         return Err(format!("source tab context not found: {source}"));
     }
@@ -4575,7 +4602,9 @@ async fn move_tab(
     }
 
     let states = tab_states(runtime_state);
-    let _mutation = TAB_ORDER_MUTATION
+    let _mutation = states
+        .transactions
+        .order
         .lock(states.durable_root.as_deref())
         .await?;
     let workspace_id = active_workspace_id(caller).await;
@@ -5059,10 +5088,10 @@ fn project_tab_order_ids(
     let context_ids = contexts
         .iter()
         .map(|context| context.id)
-        .collect::<HashSet<_>>();
-    let mut seen = HashSet::new();
+        .collect::<BTreeSet<_>>();
+    let mut seen = BTreeSet::new();
     order_ids.retain(|id| context_ids.contains(id) && seen.insert(*id));
-    let mut known_ids = order_ids.iter().copied().collect::<HashSet<_>>();
+    let mut known_ids = order_ids.iter().copied().collect::<BTreeSet<_>>();
     // Append missing contexts only in the returned projection, never
     // in persisted storage. `contexts` is MRU-first, so persisting
     // this fallback would reintroduce tab-order shuffling on every
@@ -7786,7 +7815,7 @@ mod tests {
     /// `state`. Routers run synchronously, so the plugin's async provider
     /// runs on a runtime of its own.
     fn serve_contexts(
-        state: &Arc<std::sync::RwLock<bmux_contexts_plugin::ContextState>>,
+        state: &Arc<switchy_thread::sync::RwLock<bmux_contexts_plugin::ContextState>>,
         context: NativeServiceContext,
     ) -> bmux_plugin_sdk::ServiceResponse {
         let plugin = bmux_contexts_plugin::ContextsPlugin::with_state(Arc::clone(state));
@@ -7806,7 +7835,7 @@ mod tests {
     #[allow(clippy::result_large_err)] // TestServiceRouter requires the SDK's unboxed PluginError.
     fn real_context_router() -> (
         InvocationTestHost,
-        Arc<std::sync::RwLock<bmux_contexts_plugin::ContextState>>,
+        Arc<switchy_thread::sync::RwLock<bmux_contexts_plugin::ContextState>>,
         [Uuid; 2],
     ) {
         let client = bmux_session_models::ClientId(Uuid::from_u128(99));
@@ -7817,7 +7846,7 @@ mod tests {
         let beta = state
             .create(client, Some("beta".into()), BTreeMap::new())
             .id;
-        let state = Arc::new(std::sync::RwLock::new(state));
+        let state = Arc::new(switchy_thread::sync::RwLock::new(state));
         let served_state = Arc::clone(&state);
         let router = InvocationTestHost(checked_test_router(Arc::new(
             move |_, _, capability, kind, interface, operation, payload| {
@@ -7851,7 +7880,7 @@ mod tests {
     }
 
     fn assert_selected_context(
-        state: &std::sync::RwLock<bmux_contexts_plugin::ContextState>,
+        state: &switchy_thread::sync::RwLock<bmux_contexts_plugin::ContextState>,
         expected: Uuid,
     ) {
         assert_eq!(
@@ -8842,9 +8871,9 @@ mod tests {
     #[allow(clippy::result_large_err)] // TestServiceRouter requires the SDK's unboxed PluginError.
     fn per_client_context_router() -> (
         InvocationTestHost,
-        Arc<std::sync::RwLock<bmux_contexts_plugin::ContextState>>,
+        Arc<switchy_thread::sync::RwLock<bmux_contexts_plugin::ContextState>>,
     ) {
-        let state = Arc::new(std::sync::RwLock::new(
+        let state = Arc::new(switchy_thread::sync::RwLock::new(
             bmux_contexts_plugin::ContextState::default(),
         ));
         let served_state = Arc::clone(&state);
@@ -9043,7 +9072,7 @@ mod tests {
     /// by a client other than the ones under test so none starts with
     /// visits.
     fn live_tabs<const N: usize>(
-        state: &std::sync::RwLock<bmux_contexts_plugin::ContextState>,
+        state: &switchy_thread::sync::RwLock<bmux_contexts_plugin::ContextState>,
         workspaces: [Uuid; N],
     ) -> [Uuid; N] {
         let maker = bmux_session_models::ClientId(Uuid::from_u128(0x5EED));

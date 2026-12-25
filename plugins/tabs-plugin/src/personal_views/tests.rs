@@ -4,7 +4,7 @@ use bmux_contexts_plugin_api::contexts_state::ContextSummary;
 use bmux_plugin::ServiceCaller;
 use bmux_plugin_sdk::{ServiceKind, decode_service_message, encode_service_message};
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use switchy_thread::sync::{Arc, Mutex};
 
 type Storage = Arc<Mutex<BTreeMap<String, Vec<u8>>>>;
 

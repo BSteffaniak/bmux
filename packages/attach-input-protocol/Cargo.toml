@@ -22,6 +22,7 @@ serde                     = { workspace = true, features = ["derive", "std"] }
 serde_json                = { workspace = true }
 switchy_async             = { workspace = true, features = ["macros", "sync"] }
 switchy_log               = { workspace = true }
+switchy_thread = { workspace = true, features = ["std"] }
 
 [package.metadata.cargo-machete]
 # Referenced by code generated from the BPDL schema through the

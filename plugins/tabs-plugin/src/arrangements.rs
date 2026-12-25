@@ -1,7 +1,7 @@
 //! Versioned snapshot contract for the tabs plugin's durable arrangement data.
 //! Capture the owner storage, not a live-context projection: temporarily absent
 //! resources must survive export and partial restore.
-use super::{TAB_ORDER_MUTATION, parse_stored_tab_order_value};
+use super::parse_stored_tab_order_value;
 use crate::TabsHost;
 use bmux_plugin::HostRuntimeApi;
 use bmux_plugin_sdk::{
@@ -10,7 +10,7 @@ use bmux_plugin_sdk::{
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use switchy_thread::sync::Arc;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -36,7 +36,7 @@ pub enum CachedArrangement {
 /// file-lock probes on read-only tab-switch observer events.
 #[derive(Default)]
 pub struct ArrangementCache {
-    state: std::sync::RwLock<CachedArrangement>,
+    state: switchy_thread::sync::RwLock<CachedArrangement>,
 }
 
 impl ArrangementCache {
@@ -172,7 +172,7 @@ fn decode(bytes: &[u8]) -> Result<BTreeMap<switchy_uuid::Uuid, Vec<switchy_uuid:
         serde_json::from_slice(bytes)
             .map_err(|error| format!("invalid tab arrangements: {error}"))?;
     for order in orders.values() {
-        let mut ids = std::collections::HashSet::new();
+        let mut ids = std::collections::BTreeSet::new();
         if order.iter().any(|id| !ids.insert(*id)) {
             return Err("duplicate tab reference in arrangement".into());
         }
@@ -206,21 +206,26 @@ pub fn activate(
     recovery: Arc<switchy_async::sync::Notify>,
 ) -> Result<StatefulPluginHandle, String> {
     {
-        let _guard = TAB_ORDER_MUTATION.lock_blocking(registry.durable_root.as_deref())?;
+        let _guard = registry
+            .transactions
+            .order
+            .lock_blocking(registry.durable_root.as_deref())?;
         if let Some(existing) = read_state(&caller)? {
             registry.arrangement_cache.set(Some(existing));
         } else {
             let root = std::path::Path::new(data_dir).join("plugin-storage/bmux.tabs");
             let mut orders = BTreeMap::new();
             let mut legacy = None;
-            if root.try_exists().map_err(|error| error.to_string())? {
-                for entry in std::fs::read_dir(root).map_err(|error| error.to_string())? {
-                    let entry = entry.map_err(|error| error.to_string())?;
+            if crate::storage_migration::exists(&root).map_err(|error| error.to_string())? {
+                for entry in
+                    switchy_fs::sync::read_dir_sorted(root).map_err(|error| error.to_string())?
+                {
                     let name = entry.file_name();
                     let Some(name) = name.to_str() else { continue };
                     if name == "tabs.order.bin" {
                         legacy = Some(parse_stored_tab_order_value(
-                            std::fs::read(entry.path()).map_err(|error| error.to_string())?,
+                            switchy_fs::sync::read(entry.path())
+                                .map_err(|error| error.to_string())?,
                         )?);
                     } else if let Some(id) = name
                         .strip_prefix("tabs.order.")
@@ -231,7 +236,8 @@ pub fn activate(
                         orders.insert(
                             id,
                             parse_stored_tab_order_value(
-                                std::fs::read(entry.path()).map_err(|error| error.to_string())?,
+                                switchy_fs::sync::read(entry.path())
+                                    .map_err(|error| error.to_string())?,
                             )?,
                         );
                     }
@@ -280,7 +286,10 @@ impl StatefulPlugin for Arrangements {
     }
 
     fn snapshot(&self) -> StatefulPluginResult<StatefulPluginSnapshot> {
-        let _guard = TAB_ORDER_MUTATION
+        let _guard = self
+            .states
+            .transactions
+            .order
             .lock_blocking(self.states.durable_root.as_deref())
             .map_err(|details| StatefulPluginError::SnapshotFailed {
                 plugin: ID.as_str().into(),
@@ -317,7 +326,11 @@ impl StatefulPlugin for Arrangements {
     fn restore_snapshot(&self, snapshot: StatefulPluginSnapshot) -> StatefulPluginResult<()> {
         self.validate_snapshot(&snapshot)?;
         let restore = || -> Result<(), String> {
-            let _guard = TAB_ORDER_MUTATION.lock_blocking(self.states.durable_root.as_deref())?;
+            let _guard = self
+                .states
+                .transactions
+                .order
+                .lock_blocking(self.states.durable_root.as_deref())?;
             let restored = snapshot_state(&snapshot)?;
             write_state_cached(&self.states, &self.caller, &restored)
         };

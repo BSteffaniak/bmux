@@ -5,10 +5,11 @@
 //! synchronous storage bodies (snapshot participants, the personal view
 //! repository on the blocking pool) take the same lock blocking
 //! ([`ArrangementMutation::lock_blocking`]).
-use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use switchy_async::sync::{Mutex, MutexGuard};
+use switchy_fs::sync::{self, File, OpenOptions};
+use switchy_time::Instant;
 
 const CONTRACT: &[u8] = b"bmux.tabs/arrangements-writer-v2\n";
 const CONTRACT_FILE: &str = "bmux.tabs.arrangements.writer";
@@ -65,6 +66,28 @@ const ARRANGEMENTS_WRITER: WriterContract = WriterContract {
     file: CONTRACT_FILE,
     bytes: CONTRACT,
 };
+
+/// One plugin instance's transaction locks. Instances on one installation, whichever process
+/// they are in, exclude each other by the file lock each of these takes.
+pub struct Transactions {
+    /// Read, change and write of the shared arrangement, across command and event dispatch.
+    /// Readers use persisted state, never attachment-local order caches.
+    pub order: ArrangementMutation,
+    /// Moving a tab to another workspace, which takes [`Self::order`] more than once.
+    pub transfer: ArrangementMutation,
+    /// Every read, change and write of personal views.
+    pub personal_views: ArrangementMutation,
+}
+
+impl Default for Transactions {
+    fn default() -> Self {
+        Self {
+            order: ArrangementMutation::new(),
+            transfer: ArrangementMutation::transfer(),
+            personal_views: ArrangementMutation::personal_views(),
+        }
+    }
+}
 
 pub struct ArrangementMutation {
     local: Mutex<()>,
@@ -131,7 +154,7 @@ impl ArrangementMutation {
         let local = loop {
             match self.local.try_lock() {
                 Ok(local) => break local,
-                Err(_) => std::thread::sleep(LOCK_POLL),
+                Err(_) => switchy_thread::thread::sleep(LOCK_POLL),
             }
         };
         let Some(root) = root else {
@@ -189,7 +212,7 @@ fn acquire_named(
     writer: &WriterContract,
     timeout: Duration,
 ) -> Result<File, String> {
-    std::fs::create_dir_all(root).map_err(|error| error.to_string())?;
+    sync::create_dir_all(root).map_err(|error| error.to_string())?;
     let file = OpenOptions::new()
         .read(true)
         .write(true)
@@ -201,8 +224,10 @@ fn acquire_named(
     loop {
         match file.try_lock() {
             Ok(()) => break,
-            Err(std::fs::TryLockError::WouldBlock) if Instant::now() < deadline => {
-                std::thread::sleep(LOCK_POLL);
+            Err(error)
+                if error.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < deadline =>
+            {
+                switchy_thread::thread::sleep(LOCK_POLL);
             }
             Err(error) => {
                 return Err(format!(
@@ -212,7 +237,7 @@ fn acquire_named(
         }
     }
     let contract = root.join(writer.file);
-    match std::fs::read(&contract) {
+    match sync::read(&contract) {
         Ok(bytes) if bytes == writer.bytes => {}
         Ok(_) => {
             return Err(format!(

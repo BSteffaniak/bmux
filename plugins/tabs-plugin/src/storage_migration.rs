@@ -10,25 +10,24 @@ fn migrate_inner(data_dir: &Path) -> std::io::Result<()> {
     let root = data_dir.join("plugin-storage");
     let old = root.join("bmux.windows");
     let new = root.join("bmux.tabs");
-    if old.try_exists()? {
-        if new.try_exists()? {
+    if exists(&old)? {
+        if exists(&new)? {
             return Err(std::io::Error::other(
                 "both bmux.windows and bmux.tabs storage exist; stop all runtimes and explicitly reconcile them before restarting",
             ));
         }
         bmux_plugin::filesystem::rename_new(&old, &new)?;
     }
-    if !new.try_exists()? {
+    if !exists(&new)? {
         return Ok(());
     }
-    for entry in std::fs::read_dir(&new)? {
-        let entry = entry?;
+    for entry in switchy_fs::sync::read_dir_sorted(&new)? {
         let name = entry.file_name();
         let Some(suffix) = name.to_str().and_then(|name| name.strip_prefix("windows.")) else {
             continue;
         };
         let destination = new.join(format!("tabs.{suffix}"));
-        if destination.try_exists()? {
+        if exists(&destination)? {
             return Err(std::io::Error::other(format!(
                 "conflicting storage files: {} and {}",
                 entry.path().display(),
@@ -37,15 +36,19 @@ fn migrate_inner(data_dir: &Path) -> std::io::Result<()> {
         }
         bmux_plugin::filesystem::rename_new(&entry.path(), &destination)?;
     }
-    // Unix rename and parent flush are separate operations. Complete a flush
-    // interrupted on a prior activation even if no legacy names remain.
-    // Windows publication uses write-through moves instead of directory fsync.
-    #[cfg(unix)]
-    {
-        std::fs::File::open(&new)?.sync_all()?;
-        std::fs::File::open(&root)?.sync_all()?;
+    // A rename and its flush are separate operations: complete a flush interrupted on an
+    // earlier activation even if no legacy names remain.
+    bmux_plugin::filesystem::sync_directory(&new)?;
+    bmux_plugin::filesystem::sync_directory(&root)
+}
+
+/// Whether `path` exists; an error when that cannot be told, which is never taken for "no".
+pub fn exists(path: &Path) -> std::io::Result<bool> {
+    match switchy_fs::sync::metadata(path) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
     }
-    Ok(())
 }
 
 #[cfg(test)]

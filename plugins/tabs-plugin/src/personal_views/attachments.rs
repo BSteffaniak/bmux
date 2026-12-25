@@ -52,7 +52,7 @@ use bmux_tabs_plugin_api::tabs_personal_views::PersonalView;
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex};
+use switchy_thread::sync::{Arc, Mutex};
 use switchy_uuid::Uuid;
 
 /// Largest encoded projection: the host retains at most 256 KiB per payload.

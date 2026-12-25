@@ -20,7 +20,7 @@
 //! failed command's output stands, by [`FailedClears`]), done (an unseen
 //! finish while the agent stays idle), working, stopped after observed work, idle.
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 use bmux_tabs_plugin_api::tabs_status::{AgentActivity, TabState};
 use serde::{Deserialize, Serialize};
@@ -214,7 +214,7 @@ pub struct Observation {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AttentionBook {
     #[serde(default)]
-    pub tabs: HashMap<Uuid, TabAttention>,
+    pub tabs: BTreeMap<Uuid, TabAttention>,
     /// The last sequence number given out.
     #[serde(default)]
     pub last_seq: u64,

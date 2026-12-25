@@ -357,6 +357,7 @@ impl ServiceStream {
                 table.host,
                 scope,
                 port,
+                // simulation-safe: a dynamic library's call to its host
                 request.as_ptr(),
                 request.len(),
                 window,
@@ -387,6 +388,7 @@ impl ServiceStream {
                 table.host,
                 scope,
                 super::abi::RtStr::new(name),
+                // simulation-safe: a dynamic library's call to its host
                 request.as_ptr(),
                 request.len(),
                 window,
@@ -569,6 +571,7 @@ impl ServiceCall {
                 table.host,
                 scope,
                 port,
+                // simulation-safe: a dynamic library's call to its host
                 request.as_ptr(),
                 request.len(),
                 &raw mut id,
