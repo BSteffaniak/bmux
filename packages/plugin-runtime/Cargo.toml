@@ -44,7 +44,7 @@ switchy_p2p = { workspace = true, features = ["serde", "test-utils"] }
 
 [features]
 default          = []
-fail-on-warnings = ["bmux_socket_path/fail-on-warnings"]
+fail-on-warnings = ["bmux_socket_path/fail-on-warnings", "bmux_named_pipe/fail-on-warnings"]
 # QUIC host IO (`rt::quic`): switchy_p2p's iroh endpoints driven on the host
 # runtime, which iroh needs to be Tokio's (its `iroh` feature selects it). A
 # dynamic plugin build gets the facade and the `switchy_p2p` contract

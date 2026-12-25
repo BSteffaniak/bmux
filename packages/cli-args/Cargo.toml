@@ -14,4 +14,4 @@ version     = { workspace = true }
 bmux_terminal = { workspace = true }
 
 [features]
-fail-on-warnings = []
+fail-on-warnings = ["bmux_terminal/fail-on-warnings"]

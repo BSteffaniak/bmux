@@ -32,6 +32,7 @@ intl-tzdb        = []
 # measured builds, since the interpreter's hot loop pays for the sampling hook.
 script-profile   = []
 fail-on-warnings = [
+    "bmux_vmem/fail-on-warnings",
     "switchy_regex/fail-on-warnings",
     "switchy_unicode_normalization/fail-on-warnings",
 ]

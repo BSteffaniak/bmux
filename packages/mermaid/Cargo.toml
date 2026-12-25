@@ -28,6 +28,7 @@ arrange = ["dep:bmux_arrange"]
 cells = ["layout"]
 fail-on-warnings = [
     "bmux_arrange?/fail-on-warnings",
+    "bmux_color?/fail-on-warnings",
     "bmux_tui?/fail-on-warnings",
     "bmux_tui_components?/fail-on-warnings",
 ]
@@ -35,7 +36,7 @@ fail-on-warnings = [
 # layered engine.
 layout = ["dep:bmux_arrange"]
 # `bmux_tui_components` plane input for any graph diagram (interactive, pannable, foldable).
-plane = ["arrange", "dep:bmux_color", "dep:bmux_tui", "dep:bmux_tui_components"]
+plane = ["arrange", "dep:bmux_color", "dep:bmux_tui", "dep:bmux_tui_components", "bmux_tui_components?/plane"]
 # Self-contained SVG text (`render::svg`).
 svg = ["layout"]
 

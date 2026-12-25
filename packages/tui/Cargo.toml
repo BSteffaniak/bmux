@@ -66,6 +66,7 @@ fail-on-warnings = [
     "bmux_fingerprint/fail-on-warnings",
     "bmux_keyboard/fail-on-warnings",
     "bmux_plugin_ident/fail-on-warnings",
+    "bmux_plugin_schema/fail-on-warnings",
     "bmux_raster/fail-on-warnings",
     "bmux_terminal?/fail-on-warnings",
     "bmux_terminal_protocol/fail-on-warnings",
