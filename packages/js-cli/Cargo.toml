@@ -20,6 +20,7 @@ bmux_cli_args           = { workspace = true }
 bmux_config_composition = { workspace = true }
 bmux_js_host            = { workspace = true, features = ["time-zones"] }
 bmux_keyboard           = { workspace = true }
+bmux_terminal           = { workspace = true }
 bmux_text_edit          = { workspace = true }
 bmux_tui                = { workspace = true, features = ["terminal-io"] }
 bmux_tui_components     = { workspace = true, features = ["text-input"] }
@@ -43,6 +44,7 @@ fail-on-warnings = [
     "bmux_config_composition/fail-on-warnings",
     "bmux_js_host/fail-on-warnings",
     "bmux_keyboard/fail-on-warnings",
+    "bmux_terminal/fail-on-warnings",
     "bmux_text_edit/fail-on-warnings",
     "bmux_tui/fail-on-warnings",
     "bmux_tui_components/fail-on-warnings",

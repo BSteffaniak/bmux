@@ -24,6 +24,8 @@ use bmux_js_host::{Host, HostOptions, Limits, NativeSystem, Stop, on_script_thre
 /// Exit code for wrong arguments.
 const USAGE: u8 = 2;
 
+pub use prompt::restore_terminal;
+
 /// Runs with a full argument list, the program's name first; returns the exit code. Everything
 /// there is to say was printed.
 #[cfg(feature = "interrupt")]

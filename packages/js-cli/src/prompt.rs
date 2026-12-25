@@ -69,6 +69,16 @@ fn read_and_run(host: &mut Host, mut history: History) -> Result<(), End> {
     Ok(())
 }
 
+/// Gives the terminal back as an open prompt found it, for a process a signal ends.
+pub fn restore_terminal() {
+    let _ = bmux_terminal::terminal::disable_raw_mode();
+    // Bracketed paste off, the cursor shown. Not through `stdout`, which the prompt's thread may
+    // have locked.
+    if let Ok(mut terminal) = std::fs::File::options().write(true).open("/dev/tty") {
+        let _ = terminal.write_all(b"\x1b[?2004l\x1b[?25h\r\n");
+    }
+}
+
 fn say(text: &str) -> io::Result<()> {
     let mut out = io::stdout().lock();
     out.write_all(text.as_bytes())?;
