@@ -10,6 +10,7 @@
 //! frame rate.
 
 use std::collections::VecDeque;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use bmux_color::Rgb;
@@ -17,6 +18,7 @@ use bmux_keyboard::KeyStroke;
 use bmux_keyboard::csi_u::KeyEventKind;
 use bmux_tui::event::{Event, FocusEvent};
 use bmux_tui::geometry::Rect;
+use bmux_tui::gpu_layer::GpuLayer;
 use bmux_tui::image::ImageKey;
 use bmux_tui::paint::{LocalRect, PaintCx};
 use bmux_tui::style::{Modifier, Style};
@@ -34,7 +36,7 @@ use super::hud::{self, HudColors, HudInfo, HudLayout, RaceHud, Tone};
 use super::keymap::{Action, Keymap};
 use super::look::{self, Access, TimeOfDay};
 use super::minimap::{MapFrame, Minimap};
-use super::scene3d::{CarDraw, Extras, FrameInput, Scene3d, Showing, paint_for};
+use super::scene3d::{CarDraw, Extras, FrameInput, Scene3d, Showing, ViewLayers, paint_for};
 use crate::game::car::{CarId, Controls, Role};
 use crate::game::city::CityConfig;
 use crate::game::collision::ImpactTarget;
@@ -288,6 +290,11 @@ impl Racer {
     /// Draw and show the view with `raster`, whatever [`Options::pixel_density`] says.
     pub fn show_with(&mut self, raster: Raster3d) {
         self.scene.show_with(raster);
+    }
+
+    /// Draw the pixel view on the presenter's GPU with `layers` ([`ViewLayers`]).
+    pub fn layer_with(&mut self, layers: Option<ViewLayers>) {
+        self.scene.layer_with(layers);
     }
 
     /// What [`Self::show_with`]'s raster came to, and what draws now.
@@ -897,6 +904,7 @@ impl Racer {
             .pixel_density
             .filter(|_| cx.picture_capabilities().draws_pictures());
         let options = self.paint_options(&camera);
+        let pixels;
         let rendered = {
             let board_world = boards::world(&self.sites, &self.board_data, camera.eye);
             let layout = board_world.layout(&camera, area);
@@ -926,6 +934,21 @@ impl Racer {
             if let Some(image) = self.scene.image() {
                 let key = self.scene.image_key(ImageKey::new(VIEW_IMAGE));
                 cx.push_image(FrameBuffer::image(key, image.clone(), area));
+            } else if let Some((context, view)) = self.scene.layer() {
+                // No pixels to fall back to: whoever cannot sample it shows the cells.
+                cx.push_gpu_layer(GpuLayer {
+                    context,
+                    key: ImageKey::new(VIEW_IMAGE),
+                    source: Arc::clone(&view.source),
+                    destination: area,
+                    clip: area,
+                    z: 0,
+                    generation: view.generation,
+                    fallback: None,
+                });
+            }
+            pixels = self.scene.image().is_some() || self.scene.layer().is_some();
+            if pixels {
                 // A billboard seen cell for cell was painted as text: the image would cover
                 // it with the board's texels, so it shows the cells there.
                 for &run in self.scene.surfaces().text_runs() {
@@ -935,7 +958,7 @@ impl Racer {
             rendered
         };
         let painted = timed.then(Instant::now);
-        self.paint_screen(cx, area, self.scene.image().is_some());
+        self.paint_screen(cx, area, pixels);
         if let (Some(started), Some(rendered), Some(painted)) = (started, rendered, painted) {
             self.timing = FrameTiming {
                 render: rendered - started,

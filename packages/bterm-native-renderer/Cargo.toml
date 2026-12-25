@@ -35,6 +35,8 @@ serde_json = { workspace = true }
 # The large-image test draws a raster3d scene; the city racer window shares the example's
 # colours.
 bmux_color = { workspace = true }
+# The city racer window draws its view on the window's GPU.
+bmux_raster3d_gpu = { workspace = true }
 # The native picture showcase presents the resample showcase's scene and keys.
 bmux_keyboard = { workspace = true }
 # The showcase's scene, and the city racer window's game and front end.

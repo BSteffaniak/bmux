@@ -18,16 +18,20 @@
 //! streaks (sparks, rain), the best lap's ghost is a screen-door (dithered) car, and
 //! billboards are world surfaces in the same depth buffer.
 
+use std::any::Any;
+use std::sync::Arc;
+
 use bmux_color::Rgb;
 use bmux_tui::geometry::Size;
+use bmux_tui::gpu_layer::GpuContextToken;
 use bmux_tui::image::{ImageKey, ImagePayload, ImagePixelFormat};
 use bmux_tui::paint::PaintCx;
 use bmux_tui_components::raster3d::{
     Background, CellOptions, ColorGrade, CpuBackend, Drawn, Fog, FrameBuffer, Instance, Material,
     Mesh, MeshRef, PaintOptions, PointLight, Raster3d, RasterStats, Recorder, RenderBackend,
-    RenderError, RenderSpec, Rendered, Shading, SkyGradient, SpeedLines, Sprite, Stars, Streak,
-    SurfaceRaster, SurfaceStyle, TextMode, Texture, TextureMaterial, TextureRef, TexturedQuad,
-    Ticket, Transform, UniformGrid, View, Wait,
+    RenderError, RenderSpec, Rendered, SceneList, Shading, SkyGradient, SpeedLines, Sprite, Stars,
+    Streak, SurfaceRaster, SurfaceStyle, TextMode, Texture, TextureMaterial, TextureRef,
+    TexturedQuad, Ticket, Transform, UniformGrid, View, Wait,
 };
 use bmux_tui_components::world::{Camera, Vec3, World, WorldLayout};
 
@@ -198,6 +202,28 @@ pub struct FrameCounts {
     pub raster: RasterStats,
 }
 
+/// Draws a scene. `None` when it cannot (the device is lost): then the CPU does.
+pub type DrawLayer = dyn FnMut(&SceneList) -> Option<ViewLayer> + Send;
+
+/// Draws the pixel view on the presenter's own GPU, whose texture the presenter then shows
+/// without a copy ([`bmux_tui::gpu_layer`]). Whoever runs the racer beside such a presenter
+/// brings one; this module knows no GPU.
+pub struct ViewLayers {
+    /// The context it draws on: used only for a presenter that declared the same.
+    pub context: GpuContextToken,
+    /// Draws a scene on it.
+    pub draw: Box<DrawLayer>,
+}
+
+/// A view drawn by [`ViewLayers`].
+#[derive(Clone)]
+pub struct ViewLayer {
+    /// What the presenter samples.
+    pub source: Arc<dyn Any + Send + Sync>,
+    /// Changes with every view drawn.
+    pub generation: u64,
+}
+
 /// The 3D scene: meshes, the grid, and the reused buffers.
 pub struct Scene3d {
     meshes: Vec<MeshRef>,
@@ -218,6 +244,10 @@ pub struct Scene3d {
     /// Draws and shows the view instead of `backend`, as its builder was told, and the last
     /// frame it drew.
     raster: Option<(Raster3d, Drawn)>,
+    /// Draws the pixel view instead of `backend` where the presenter shares its GPU, and the
+    /// last view it drew.
+    layers: Option<ViewLayers>,
+    layer: Option<ViewLayer>,
     surfaces: SurfaceRaster,
     visible: Vec<u32>,
     order: Vec<(f64, u32)>,
@@ -348,6 +378,8 @@ impl Scene3d {
             recorder: Recorder::with_capacity(1024),
             backend: Box::new(CpuBackend::new()),
             raster: None,
+            layers: None,
+            layer: None,
             surfaces: SurfaceRaster::new()
                 .with_style(SurfaceStyle::DEFAULT.text(TextMode::Legible { tolerance: 0.35 })),
             visible: Vec::new(),
@@ -383,6 +415,7 @@ impl Scene3d {
     pub fn take_over(&mut self, other: &mut Self) {
         std::mem::swap(&mut self.backend, &mut other.backend);
         std::mem::swap(&mut self.raster, &mut other.raster);
+        std::mem::swap(&mut self.layers, &mut other.layers);
         self.keep_frames = other.keep_frames;
     }
 
@@ -394,6 +427,17 @@ impl Scene3d {
     /// Draw and show the next frames with `raster`: its output, samples and backend.
     pub fn show_with(&mut self, raster: Raster3d) {
         self.raster = Some((raster, Drawn::default()));
+    }
+
+    /// Draw the pixel view of the next frames with `layers`, or with the backend again.
+    pub fn layer_with(&mut self, layers: Option<ViewLayers>) {
+        self.layers = layers;
+    }
+
+    /// The last frame's pixel view if [`Self::layer_with`]'s drew it, and the context it is on.
+    #[must_use]
+    pub fn layer(&self) -> Option<(GpuContextToken, &ViewLayer)> {
+        Some((self.layers.as_ref()?.context, self.layer.as_ref()?))
     }
 
     /// What [`Self::show_with`]'s raster came to, and what draws now.
@@ -479,11 +523,25 @@ impl Scene3d {
         // Let the last frame's buffers go, to draw into them again.
         self.cells.rendered = Rendered::default();
         self.pixels.rendered = Rendered::default();
+        self.layer = None;
+        let shared = cx.picture_capabilities().shared_gpu;
+        let mut layers = self
+            .layers
+            .take_if(|layers| shared == Some(layers.context) && showing.density.is_some());
         let mut spec = RenderSpec::new();
         spec.frame = self.keep_frames;
         let mut submit = |scene: &mut Self, density: [u16; 2], spec: &RenderSpec| {
             let counts = scene.record(cx, input, density, showing.speed_lines);
-            (counts, scene.backend.submit(&scene.recorder.finish(), spec))
+            let list = scene.recorder.finish();
+            if spec.image.is_some()
+                && let Some(layers) = &mut layers
+            {
+                scene.layer = (layers.draw)(&list);
+                if scene.layer.is_some() {
+                    return (counts, None);
+                }
+            }
+            (counts, Some(scene.backend.submit(&list, spec)))
         };
         let cells = CellOptions::new().paint(showing.options).hold(showing.hold);
         let cells = submit(self, [1, 2], &spec.stream(CELL_STREAM).cells(cells));
@@ -493,19 +551,22 @@ impl Scene3d {
             .stream(PIXEL_STREAM)
             .image(ImagePixelFormat::Rgba8Opaque);
         let pixels = showing.density.map(|density| submit(self, density, &spec));
+        if layers.is_some() {
+            self.layers = layers;
+        }
         self.cells = self.collect(cells);
         self.pixels = pixels.map_or_else(DrawnView::default, |pixels| self.collect(pixels));
     }
 
-    /// The view recorded with `counts` and submitted for `ticket`; nothing if it was not drawn.
+    /// The view recorded with `counts` and submitted for `ticket`; nothing if it was not drawn, or
+    /// not by the backend.
     fn collect(
         &mut self,
-        (counts, ticket): (FrameCounts, Result<Ticket, RenderError>),
+        (counts, ticket): (FrameCounts, Option<Result<Ticket, RenderError>>),
     ) -> DrawnView {
         let rendered = ticket
-            .and_then(|ticket| self.backend.collect(ticket, Wait::Block))
-            .ok()
-            .flatten()
+            .and_then(Result::ok)
+            .and_then(|ticket| self.backend.collect(ticket, Wait::Block).ok()?)
             .unwrap_or_default();
         DrawnView {
             counts: FrameCounts {
