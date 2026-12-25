@@ -367,6 +367,13 @@ pub struct TuiImageCompositor {
     validations: usize,
     // PNG payloads of the current scene the caller has decoded once already.
     checked: Vec<TuiImagePayload>,
+    // The payload and destination of the image being sent in parts, when paced.
+    #[cfg(feature = "kitty")]
+    transferring: Option<(TuiImagePayload, bmux_tui::geometry::Rect)>,
+    // Where an image was replaced before all of it was sent. The next one there is sent whole:
+    // otherwise images replaced faster than they are sent would never show.
+    #[cfg(feature = "kitty")]
+    superseded: Option<bmux_tui::geometry::Rect>,
     // Raster protocols have no reusable placement deletion. A prior footprint
     // requires its cells repainted before the next overlay.
     raster_pending: bool,
@@ -518,6 +525,51 @@ impl TuiImageCompositor {
         self.checked = checked;
     }
 
+    /// Send large images to a Kitty host in parts between frames, with [`Self::write_part`],
+    /// instead of within the frame that first shows them.
+    #[cfg(feature = "kitty")]
+    pub const fn set_paced(&mut self, paced: bool) {
+        self.kitty_state.set_paced(paced);
+    }
+
+    /// Whether an image is being sent in parts. Until its last one, only text may be written.
+    #[cfg(feature = "kitty")]
+    #[must_use]
+    pub const fn transferring(&self) -> bool {
+        self.kitty_state.transferring()
+    }
+
+    /// Whether `scene` still shows the image being sent in parts, within `terminal`.
+    #[cfg(feature = "kitty")]
+    #[must_use]
+    pub fn transfer_wanted(&self, scene: &ImageScene, terminal: PaneRect) -> bool {
+        let terminal =
+            bmux_tui::geometry::Rect::new(terminal.x, terminal.y, terminal.w, terminal.h);
+        self.kitty_state.transferring()
+            && !self.reset_pending
+            && self.transferring.as_ref().is_some_and(|(payload, _)| {
+                scene.placements().any(|placement| {
+                    placement.payload == *payload
+                        && clipped_destination(placement.destination, placement.clip, terminal)
+                            .is_some()
+                })
+            })
+    }
+
+    /// Write the next part of the image being sent, about `length` bytes. Whether it was the
+    /// last one: the scene must then be rendered again, to place the image.
+    ///
+    /// # Errors
+    /// Returns what writing to `out` returns.
+    #[cfg(feature = "kitty")]
+    pub fn write_part(&mut self, out: &mut impl Write, length: usize) -> std::io::Result<bool> {
+        let complete = self.kitty_state.write_part(out, length)?;
+        if complete {
+            self.transferring = None;
+        }
+        Ok(complete)
+    }
+
     /// Mark all potentially emitted host IDs for repair after write or flush failure.
     /// Call on committed state with the failed candidate; do not commit the candidate.
     pub fn invalidate_after_failed_output(&mut self, candidate: &Self) {
@@ -526,6 +578,10 @@ impl TuiImageCompositor {
             self.raster_footprints_uncertain = true;
         }
         self.raster_pending |= candidate.raster_pending;
+        #[cfg(feature = "kitty")]
+        {
+            self.transferring = None;
+        }
         self.kitty_state
             .invalidate_after_failed_output(&candidate.kitty_state);
     }
@@ -586,6 +642,17 @@ impl TuiImageCompositor {
         #[cfg(feature = "sixel")]
         self.kitty_state.set_sixel_options(config.sixel);
         self.kitty_state.begin_frame();
+        // The caller renders during a transfer only when its image is not wanted any more.
+        #[cfg(feature = "kitty")]
+        if self.kitty_state.transferring() {
+            self.kitty_state.end_transfer(out)?;
+            self.superseded = self.transferring.take().and_then(|(payload, area)| {
+                scene
+                    .placements()
+                    .any(|other| other.destination == area && other.payload != payload)
+                    .then_some(area)
+            });
+        }
         if self.reset_pending {
             self.kitty_state.reset(out)?;
             self.reset_pending = false;
@@ -684,18 +751,28 @@ impl TuiImageCompositor {
             self.source_order.push_back(placement.key.clone());
             let source = Arc::clone(&self.sources.get(&placement.key).expect("retained source").2);
             #[cfg(feature = "kitty")]
+            if self
+                .superseded
+                .take_if(|area| *area == placement.destination)
+                .is_some()
+            {
+                self.kitty_state.send_next_whole();
+            }
+            #[cfg(feature = "kitty")]
             if placement.fit == bmux_tui::image::ImageFit::Contain
                 && host_caps.preferred_protocol() == Some(ImageProtocol::KittyGraphics)
-                && self.kitty_state.contain_frozen_png(
+            {
+                let placed = self.kitty_state.contain_frozen_png(
                     out,
                     &source,
                     placement,
                     host_caps,
                     placement.clip.intersection(terminal_clip),
-                )?
-            {
-                self.trim_sources();
-                continue;
+                );
+                if self.placed_now(placed, placement)?.unwrap_or(true) {
+                    self.trim_sources();
+                    continue;
+                }
             }
             #[cfg(feature = "kitty")]
             if host_caps.preferred_protocol() == Some(ImageProtocol::KittyGraphics)
@@ -710,13 +787,14 @@ impl TuiImageCompositor {
                     bmux_tui::geometry::Rect::new(0, 0, bounds.width, bounds.height);
                 allocation.allocation = None;
                 let image = self.contained_image(&allocation, &source, host_caps, config)?;
-                self.kitty_state.contained_raster(
+                let placed = self.kitty_state.contained_raster(
                     out,
                     &image,
                     placement,
                     host_caps,
                     placement.clip.intersection(terminal_clip),
-                )?;
+                );
+                self.placed_now(placed, placement)?;
                 self.trim_sources();
                 continue;
             }
@@ -772,6 +850,9 @@ impl TuiImageCompositor {
                 self.kitty_state.set_colors(None);
                 self.kitty_state.set_sixel_source(None);
             }
+            #[cfg(feature = "kitty")]
+            self.placed_now(rendered, placement)?;
+            #[cfg(not(feature = "kitty"))]
             rendered?;
             self.trim_sources();
         }
@@ -782,6 +863,27 @@ impl TuiImageCompositor {
         self.prune_shared();
         self.trim_sources();
         Ok(())
+    }
+
+    /// What placing an image returned, or `None` if the image must reach the host first: its
+    /// transfer then begins with this frame, or waits for the one under way.
+    #[cfg(feature = "kitty")]
+    fn placed_now<T>(
+        &mut self,
+        placed: std::io::Result<T>,
+        placement: &bmux_tui::image::ImagePlacement,
+    ) -> std::io::Result<Option<T>> {
+        match placed {
+            Ok(placed) => Ok(Some(placed)),
+            Err(error) if crate::compositor::transfer::is_awaited(&error) => {
+                self.kitty_state.await_image(placement.destination);
+                if self.transferring.is_none() {
+                    self.transferring = Some((placement.payload.clone(), placement.destination));
+                }
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
     }
 
     /// Retain a validated source under a fresh owner identity.
@@ -1248,6 +1350,10 @@ impl TuiImageCompositor {
         {
             Ok(()) => {
                 candidate.reset_pending = false;
+                #[cfg(feature = "kitty")]
+                {
+                    candidate.transferring = None;
+                }
                 *self = candidate;
                 Ok(())
             }

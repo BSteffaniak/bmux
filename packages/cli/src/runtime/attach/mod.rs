@@ -23,6 +23,8 @@ mod image_fetch;
     feature = "image-iterm2"
 ))]
 mod image_pace;
+#[cfg(feature = "image-kitty")]
+mod image_parts;
 pub mod input;
 pub mod ipc_policy;
 mod kept_presentations;

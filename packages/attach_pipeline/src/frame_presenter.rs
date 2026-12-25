@@ -61,6 +61,10 @@ struct Images {
     /// The capabilities or limits changed since a frame was last written: the next frame writes
     /// the scene with them, releasing what they no longer allow.
     reconfigured: bool,
+    /// The host does not show the scene as last presented: an image is being sent in parts, or
+    /// was, and waits to be placed.
+    #[cfg(feature = "image-kitty")]
+    owed: bool,
 }
 
 /// One frame's image output: the compositor it works on once it is written, committed with it.
@@ -113,7 +117,25 @@ impl ImageFrame<'_> {
         };
         let raster = capabilities.preferred_protocol()
             != Some(bmux_image::model::ImageProtocol::KittyGraphics);
+        let terminal = bmux_image::compositor::PaneRect {
+            x: 0,
+            y: 0,
+            w: cols,
+            h: rows,
+        };
+        #[cfg(feature = "image-kitty")]
+        let owed = self.images.owed && {
+            // Text goes on between the parts of an image, other graphics wait for the last one.
+            if !self.images.reconfigured && self.images.compositor.transfer_wanted(scene, terminal)
+            {
+                return Ok(());
+            }
+            true
+        };
+        #[cfg(not(feature = "image-kitty"))]
+        let owed = false;
         let needed = self.images.reconfigured
+            || owed
             || matches!(written, bmux_tui::terminal::Written::All)
             || !delta_is_empty(delta)
             || (raster
@@ -123,12 +145,6 @@ impl ImageFrame<'_> {
         if !needed {
             return Ok(());
         }
-        let terminal = bmux_image::compositor::PaneRect {
-            x: 0,
-            y: 0,
-            w: cols,
-            h: rows,
-        };
         writer.write_all(b"\x1b7")?;
         let mut staged = self.staged();
         staged.set_checked(self.checked.take());
@@ -160,6 +176,10 @@ impl Images {
             self.reconfigured = false;
             if let Some(staged) = staged {
                 self.compositor = staged;
+                #[cfg(feature = "image-kitty")]
+                {
+                    self.owed = self.compositor.transferring();
+                }
             }
         } else if failed && let Some(staged) = staged {
             self.compositor.invalidate_after_failed_output(&staged);
@@ -282,6 +302,35 @@ impl FramePresenter {
         self.images.host = Some((capabilities, config));
     }
 
+    /// Send large images to a Kitty host in parts between frames, instead of within the frame that
+    /// first shows them: the caller writes them with [`Self::write_image_part`].
+    #[cfg(feature = "image-kitty")]
+    pub const fn set_paced_images(&mut self, paced: bool) {
+        self.images.compositor.set_paced(paced);
+    }
+
+    /// Whether the host does not show the last frame's images yet, because one is sent in parts.
+    #[cfg(feature = "image-kitty")]
+    #[must_use]
+    pub const fn images_owed(&self) -> bool {
+        self.images.owed
+    }
+
+    /// Whether [`Self::write_image_part`] has more to write.
+    #[cfg(feature = "image-kitty")]
+    #[must_use]
+    pub const fn sends_image(&self) -> bool {
+        self.images.compositor.transferring()
+    }
+
+    /// Append the next part of the image being sent to `out`, about `length` bytes. After the last
+    /// one, the next frame places the image: one is due even if nothing else changed.
+    #[cfg(feature = "image-kitty")]
+    pub fn write_image_part(&mut self, out: &mut Vec<u8>, length: usize) {
+        // Writing into memory does not fail.
+        let _ = self.images.compositor.write_part(out, length);
+    }
+
     /// Give back the bytes of a frame once written, so a later frame writes into their storage
     /// instead of allocating its own.
     pub fn recycle(&mut self, mut bytes: Vec<u8>) {
@@ -301,7 +350,12 @@ impl FramePresenter {
         let Some((capabilities, _)) = &self.images.host else {
             return Ok(());
         };
-        self.images.compositor.cleanup(out, capabilities)
+        self.images.compositor.cleanup(out, capabilities)?;
+        #[cfg(feature = "image-kitty")]
+        {
+            self.images.owed = false;
+        }
+        Ok(())
     }
 
     /// The images the last frame presented left showing: the terminal's committed image scene,
@@ -387,6 +441,10 @@ impl FramePresenter {
                 images.checked.replace(output.take_checked_images());
                 #[cfg(image_protocols)]
                 let reconfigured = images.images.reconfigured;
+                // The image sent in parts is there: place it.
+                #[cfg(feature = "image-kitty")]
+                let reconfigured = reconfigured
+                    || (images.images.owed && !images.images.compositor.transferring());
                 #[cfg(not(image_protocols))]
                 let reconfigured = false;
                 Ok(reconfigured)
@@ -581,6 +639,8 @@ pub fn paint_shown_changes(cx: &mut PaintCx<'_, '_>, shown: &ShownChanges<'_>) -
     }
 }
 
+#[cfg(all(test, feature = "image-kitty"))]
+mod paced_tests;
 #[cfg(test)]
 mod tests {
     use super::{FramePresenter, FrameSpec, Presented, ShownChanges};

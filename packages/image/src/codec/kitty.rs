@@ -297,23 +297,43 @@ pub fn encode_transmit_chunks_cancellable(
     height: u32,
     mut cancelled: impl FnMut() -> bool,
 ) -> std::io::Result<Vec<Vec<u8>>> {
+    let chunk_count = data.len().div_ceil(KITTY_RAW_CHUNK_BYTES).max(1);
+    (0..chunk_count)
+        .map(|index| {
+            transmit_chunk(
+                image_id,
+                format,
+                data,
+                (width, height),
+                index * KITTY_RAW_CHUNK_BYTES,
+                &mut cancelled,
+            )
+            .map(|(body, _)| body)
+        })
+        .collect()
+}
+
+/// The chunk body of a transmission of `data` that starts at byte `start`, and where the next one
+/// starts: `None` after the last.
+pub(crate) fn transmit_chunk(
+    image_id: u32,
+    format: KittyFormat,
+    data: &[u8],
+    (width, height): (u32, u32),
+    start: usize,
+    cancelled: impl FnMut() -> bool,
+) -> std::io::Result<(Vec<u8>, Option<usize>)> {
     let fmt = match format {
         KittyFormat::Rgb => 24,
         KittyFormat::Rgba => 32,
         KittyFormat::Png => 100,
     };
-    let chunk_count = data.len().div_ceil(KITTY_RAW_CHUNK_BYTES).max(1);
-    (0..chunk_count)
-        .map(|index| {
-            let start = index * KITTY_RAW_CHUNK_BYTES;
-            let chunk = &data[start..data.len().min(start + KITTY_RAW_CHUNK_BYTES)];
-            let more = u8::from(index + 1 < chunk_count);
-            let mut body = format!("Ga=t,i={image_id},f={fmt},s={width},v={height},m={more},q=2;")
-                .into_bytes();
-            super::base64::base64_encode_into_cancellable(chunk, &mut body, &mut cancelled)?;
-            Ok(body)
-        })
-        .collect()
+    let end = data.len().min(start + KITTY_RAW_CHUNK_BYTES);
+    let more = u8::from(end < data.len());
+    let mut body =
+        format!("Ga=t,i={image_id},f={fmt},s={width},v={height},m={more},q=2;").into_bytes();
+    super::base64::base64_encode_into_cancellable(&data[start..end], &mut body, cancelled)?;
+    Ok((body, (end < data.len()).then_some(end)))
 }
 
 /// Encode a kitty graphics transmit command as APC body bytes

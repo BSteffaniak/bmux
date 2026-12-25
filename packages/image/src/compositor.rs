@@ -13,6 +13,8 @@ mod palettes;
 pub(crate) mod residency;
 #[cfg(all(test, any(feature = "kitty", feature = "sixel")))]
 mod tests;
+#[cfg(feature = "kitty")]
+pub(crate) mod transfer;
 use std::io::Write;
 
 use crate::host_caps::HostImageCapabilities;
@@ -76,6 +78,20 @@ pub(crate) struct KittyHostState {
     /// placement left its source is deleted too.
     #[cfg(feature = "kitty")]
     below_text: std::collections::BTreeSet<u32>,
+    /// Large images are not sent within a frame but in parts between frames.
+    #[cfg(feature = "kitty")]
+    paced: bool,
+    /// What this frame may still send of images within itself, when paced.
+    #[cfg(feature = "kitty")]
+    inline_left: usize,
+    #[cfg(feature = "kitty")]
+    transfer: Option<transfer::Transfer>,
+    /// A transfer that may be unfinished on the host after a failed write.
+    #[cfg(feature = "kitty")]
+    unfinished: Option<u32>,
+    /// Where this frame wants an image that is not on the host yet: what is shown there stays.
+    #[cfg(feature = "kitty")]
+    awaited: Vec<bmux_tui::geometry::Rect>,
 }
 
 impl KittyHostState {
@@ -434,7 +450,11 @@ impl KittyHostState {
         self.frame_protected.clear();
         self.allocated_ids.clear();
         #[cfg(feature = "kitty")]
-        self.seen_placements.clear();
+        {
+            self.seen_placements.clear();
+            self.inline_left = transfer::INLINE_BYTES;
+            self.awaited.clear();
+        }
     }
 
     /// Protect an already resident resource before ordered painting begins.
@@ -451,7 +471,15 @@ impl KittyHostState {
     /// Supply the candidate that may have partially reached the terminal.
     pub fn invalidate_after_failed_output(&mut self, candidate: &Self) {
         #[cfg(feature = "kitty")]
-        self.shared_memory.invalidate();
+        {
+            self.shared_memory.invalidate();
+            self.unfinished = self
+                .transfer
+                .take()
+                .or_else(|| candidate.transfer.clone())
+                .map(|transfer| transfer.host_id)
+                .or(self.unfinished);
+        }
         self.repair_ids.extend(self.resources.values().copied());
         self.repair_ids
             .extend(candidate.resources.values().copied());
@@ -472,12 +500,17 @@ impl KittyHostState {
         self.emit_repair(out)?;
         #[cfg(feature = "kitty")]
         {
-            let stale: Vec<_> = self
-                .placements
-                .iter()
-                .filter(|(key, _)| !self.seen_placements.contains(key))
-                .map(|(key, id)| (*key, *id))
-                .collect();
+            let stale: Vec<_> =
+                self.placements
+                    .iter()
+                    .filter(|(key, _)| {
+                        !self.seen_placements.contains(key)
+                            && !self.awaited.iter().any(|area| {
+                                area.contains(bmux_tui::geometry::Point::new(key.1, key.2))
+                            })
+                    })
+                    .map(|(key, id)| (*key, *id))
+                    .collect();
             for (key, id) in stale {
                 out.write_all(b"\x1b_")?;
                 out.write_all(&crate::codec::kitty::encode_delete_placement(key.0, id))?;
@@ -542,7 +575,12 @@ impl KittyHostState {
             }
         }
         #[cfg(feature = "kitty")]
+        if let Some(host_id) = self.unfinished.take() {
+            transfer::end(out, host_id)?;
+        }
+        #[cfg(feature = "kitty")]
         if !self.repair_ids.is_empty() {
+            self.end_transfer(out)?;
             for id in &self.repair_ids {
                 write!(out, "\x1b_Ga=d,d=I,i={id},q=2\x1b\\")?;
             }
@@ -1167,6 +1205,7 @@ fn upload_kitty_data(
         |frozen| frozen.fingerprint(),
     );
     let existing = warm.or_else(|| state.residency.find(hash, format, width, height, data));
+    let start_transfer = state.admit(existing, data.len())?;
     let content_id = if let Some(id) = existing {
         id
     } else if state.resources.contains_key(&image.id) {
@@ -1208,6 +1247,7 @@ fn upload_kitty_data(
     state.reserve_content(out, content_id, cost)?;
     let (host_id, transmit) = state.get_or_allocate(content_id)?;
     if transmit
+        && !start_transfer
         && !state.shared_memory.upload(
             out,
             host_id,
@@ -1247,6 +1287,17 @@ fn upload_kitty_data(
         .transmitted
         .retain(|owner, _| state.residency.has_owner(*owner));
     state.transmitted.insert(image.id, host_id);
+    if start_transfer && let Some(bytes) = state.residency.bytes(content_id) {
+        state.transfer = Some(transfer::Transfer {
+            content_id,
+            host_id,
+            format,
+            size: (width, height),
+            bytes,
+            next: 0,
+        });
+        return Err(transfer::awaited());
+    }
     Ok(host_id)
 }
 

@@ -7884,6 +7884,13 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
         feature = "image-iterm2"
     ))]
     let mut images_arrived = false;
+    // Large images are sent to the terminal in parts, between which text goes on.
+    #[cfg(feature = "image-kitty")]
+    let mut image_parts = super::image_parts::ImageParts::default();
+    #[cfg(feature = "image-kitty")]
+    view_state
+        .terminal_presenter
+        .set_paced_images(!terminal.presentation_only());
     #[cfg(any(
         feature = "image-sixel",
         feature = "image-kitty",
@@ -7988,9 +7995,34 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
             .values()
             .filter_map(bmux_attach_pipeline::types::PaneRenderBuffer::sync_update_deadline)
             .min();
+        #[cfg(feature = "image-kitty")]
+        if view_state.terminal_presenter.sends_image() {
+            let backlogged = terminal.output_backlogged();
+            if let Some(part) = image_parts.next(
+                &mut view_state.terminal_presenter,
+                Instant::now(),
+                backlogged,
+            ) {
+                if let Some(output) = terminal.output() {
+                    bmux_attach_pipeline::terminal::write_frame(output, part)
+                        .context("failed writing part of an image")?;
+                }
+                display_capture.record_frame(part, view_state.last_cursor_state, false);
+            }
+            if !view_state.terminal_presenter.sends_image() {
+                // The image is there: the next frame places it.
+                images_arrived = true;
+                pass_due = true;
+            }
+        }
         // While the host is still taking the last frame, nothing new is rendered; its catching up
         // wakes the loop to render once, against what the host then shows.
         let (output_backlogged, output_backlog_deadline) = output_backlog(terminal);
+        // The next part of an image goes once the last one is taken.
+        #[cfg(feature = "image-kitty")]
+        {
+            pass_due |= view_state.terminal_presenter.sends_image() && !output_backlogged;
+        }
         let render_now_due = std::mem::take(&mut deferred_last_pass) && !output_backlogged;
         let resync_due = view_state.link.resync_due();
         let status_expires = view_state.transient_status_until;
@@ -9827,7 +9859,13 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
             ))]
             {
                 let mut updated = std::mem::take(&mut images_arrived);
+                // An image sent in parts is shown before another can take its place.
+                #[cfg(feature = "image-kitty")]
+                let images_owed = view_state.terminal_presenter.images_owed();
+                #[cfg(not(feature = "image-kitty"))]
+                let images_owed = false;
                 if image_fetch_pending
+                    && !images_owed
                     && image_fetch.idle()
                     && (view_state.presentation_only
                         || view_state.observer.is_some()
@@ -9962,6 +10000,12 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
             None,
         )?;
         pre_render_preemptor.reset();
+        #[cfg(feature = "image-kitty")]
+        {
+            image_parts.frame_written();
+            // Images waited to be asked for until this frame placed the last one.
+            pass_due |= image_fetch_pending && !view_state.terminal_presenter.images_owed();
+        }
         let presented_at = Instant::now();
         let render_elapsed = render_started_at.elapsed();
         view_state.frame_presented(presented_at);

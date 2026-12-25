@@ -16,13 +16,13 @@ struct Content {
 }
 
 #[derive(Clone, Debug)]
-enum ContentBytes {
+pub(super) enum ContentBytes {
     Checked(Arc<[u8]>),
     Frozen(Arc<FrozenImage>),
 }
 
 impl ContentBytes {
-    fn bytes(&self) -> &[u8] {
+    pub(super) fn bytes(&self) -> &[u8] {
         match self {
             Self::Checked(bytes) => bytes,
             Self::Frozen(image) => image.wire().1,
@@ -93,6 +93,11 @@ impl Residency {
             },
         );
         self.index.entry(hash).or_default().push(id);
+    }
+
+    /// The bytes of content `id`, shared.
+    pub(super) fn bytes(&self, id: u64) -> Option<ContentBytes> {
+        self.entries.get(&id).map(|content| content.bytes.clone())
     }
 
     pub fn find_frozen(&self, frozen: &FrozenImage) -> Option<u64> {
