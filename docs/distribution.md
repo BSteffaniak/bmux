@@ -74,6 +74,13 @@ are all made from those binaries:
 The web renderer assets and the Android app are added to the same GitHub
 release by `release.yml`.
 
+**Channels:** releases go only to GitHub until the secrets of the others are
+set:
+`NPM_TOKEN` (or npm trusted publishing) for `npm`; `GPG_PRIVATE_KEY`,
+`GPG_KEY_ID`, `GPG_PASSPHRASE` (if the key has one) and the four
+`CLOUDFLARE_R2_*` ones for `repos`, which is apt, rpm and the install scripts.
+Then add the channel to `publish` in `release.yml`.
+
 **Curl installation:** `curl -fsSL https://packages.bmux.dev/install | sh`
 (`?channel=nightly` for nightly builds). `/install` serves the script the
 channel's latest release published; it needs curl (or wget), tar and a
@@ -125,21 +132,22 @@ index with the bmux it just published. Plugins for the four releases before
 stay on offer. `plugin-repository-refresh.yml` signs the index again every
 month, because hosts refuse one older than 90 days.
 
-What published builds contain is `bmux_cli`'s `release` feature;
+What published builds contain is `bmux_cli`'s `release` feature (musl builds,
+which cannot load plugin libraries, contain every plugin);
 `python3 scripts/package-marketplace-plugins.py --list` prints the rest. Those
 that most people want come first in the marketplace: name them in `featured` in
 `scripts/publish-plugin-release.sh`.
 
-Nothing is published until the signing key exists. To set it up, once:
+The signing key was made once, with:
 
 ```sh
 bmux plugin repository key bmux-plugins.key   # prints the public key
 gh secret set BMUX_PLUGIN_SIGNING_KEY < bmux-plugins.key
 ```
 
-Keep the file offline, and put the public key in
+The file is kept offline. The public key is in
 `plugins/marketplace-plugin/src/official.rs`: that builds the repository into
-bmux, which then trusts it without asking.
+bmux, which trusts it without asking. Nothing is published without the secret.
 
 To change the key, publish with `--successor NEW-PUBLIC-KEY` for a while, then
 with both keys, and then with the new one. Hosts ask the person before they

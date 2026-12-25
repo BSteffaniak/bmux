@@ -641,6 +641,18 @@ impl Repository {
     }
 }
 
+/// Take bmux's own repository out, as a person can, so that nothing here depends
+/// on what it offers or on the network.
+fn without_own_repository(server: &support::ServerEnv) {
+    let own = bmux_plugin_repository::RepositoryLocation::parse("github:BSteffaniak/bmux")
+        .expect("bmux's own repository")
+        .id();
+    support::assert_success(
+        &server.run(&["plugin", "repository", "remove", &own]),
+        "remove bmux's own repository",
+    );
+}
+
 /// Both parts of each of `editions`, packaged apart from each other.
 fn packaged<const N: usize>(server: &support::ServerEnv, editions: [&str; N]) -> [PathBuf; N] {
     editions.map(|edition| {
@@ -662,6 +674,7 @@ async fn the_marketplace_screen_installs_on_both_machines() {
     let [one, two] = packaged(&server, ["one", "two"]);
     let repository = Repository::new(server.root());
     repository.publish(&one).await;
+    without_own_repository(&server);
     server.start();
     let session = format!("market-{}", server.server_pid().expect("server pid"));
     support::assert_success(&server.run(&["session", "new", &session]), "create session");
@@ -674,6 +687,10 @@ async fn the_marketplace_screen_installs_on_both_machines() {
     for own in [&elsewhere, &state] {
         std::fs::create_dir_all(own).expect("create client directory");
     }
+    let repositories = "plugins/marketplace/repositories.json";
+    let copy = state.join(repositories);
+    std::fs::create_dir_all(copy.parent().expect("parent")).expect("create client state");
+    std::fs::copy(server.state_dir.join(repositories), copy).expect("copy the repositories");
     let drive = drive::Drive::new();
     drive.attach(
         &server,
@@ -749,6 +766,7 @@ async fn the_marketplace_commands_install_update_and_remove() {
     let [one, two, broken] = packaged(&server, ["one", "two", "broken"]);
     let repository = Repository::new(server.root());
     repository.publish(&one).await;
+    without_own_repository(&server);
     let folder = repository.folder.display().to_string();
     let bmux = |args: &[&str]| {
         let output = server.run(&[&["plugin"], args].concat());

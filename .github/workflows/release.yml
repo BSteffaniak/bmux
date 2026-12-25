@@ -72,10 +72,13 @@ jobs:
       tag: ${{ needs.release-metadata.outputs.tag }}
       channel: ${{ needs.release-metadata.outputs.channel }}
       version: ${{ needs.release-metadata.outputs.version }}
-      publish: github,npm,repos
+      # Also `npm` and `repos` (apt, rpm and the install scripts), once their secrets
+      # are set: a channel that fails also keeps the plugins from being published.
+      publish: github
       rust-toolchain: ${{ needs.rust-version.outputs.version }}
       extra-rust-targets: wasm32-unknown-unknown
-      build-args: --no-default-features --features release
+      # Expanded by the build step's shell; `pre-build` sets it.
+      build-args: --no-default-features --features "$BMUX_RELEASE_FEATURES"
       # Published plugins are loaded only by the build they were made for.
       build-env: |
         BMUX_WEB_RELEASE_TAG=${{ needs.release-metadata.outputs.tag }}
@@ -86,6 +89,11 @@ jobs:
       # Linux, where the hot text is visible). Windows and musl builds stay plain.
       rust-components: llvm-tools
       pre-build: |
+        # musl builds cannot load plugin libraries, so they contain every plugin.
+        case "$TARGET" in
+          *-musl) echo "BMUX_RELEASE_FEATURES=default" >> "$GITHUB_ENV" ;;
+          *) echo "BMUX_RELEASE_FEATURES=release" >> "$GITHUB_ENV" ;;
+        esac
         case "$TARGET" in
           x86_64-unknown-linux-gnu | aarch64-unknown-linux-gnu | *-apple-darwin)
             scripts/build-flavour.sh --profile-only --strict --target "$TARGET" bmux >> "$GITHUB_ENV" ;;

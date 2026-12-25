@@ -3,9 +3,8 @@
 use bmux_plugin_repository::BuiltinRepository;
 
 /// The public key of the official repository, in hexadecimal. Its secret half
-/// is only ever in the publisher's hands. While there is none, bmux ships
-/// without a repository.
-const KEY: Option<&str> = None;
+/// is only ever in the publisher's hands.
+const KEY: Option<&str> = Some("cdcec43b8faa048cc2e2d05332392835f52707698aaf54f9bcea7dc63793e61c");
 
 /// The official repository, as `bmux plugin repository add` would take it.
 const LOCATION: &str = "github:BSteffaniak/bmux";
