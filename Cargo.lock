@@ -7387,6 +7387,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "bmux_raster3d"
+version = "0.0.1-alpha.5"
+dependencies = [
+ "bmux_color",
+ "bmux_config",
+ "bmux_gpu",
+ "bmux_raster3d_gpu",
+ "bmux_render_policy",
+ "bmux_tui",
+ "bmux_tui_components",
+ "switchy_log",
+]
+
+[[package]]
 name = "bmux_raster3d_gpu"
 version = "0.0.1-alpha.5"
 dependencies = [

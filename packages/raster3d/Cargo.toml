@@ -1,0 +1,41 @@
+[package]
+authors     = { workspace = true }
+categories  = ["graphics"]
+description = "3D scenes in terminals, windows and browsers: one entry that chooses how to draw"
+edition     = { workspace = true }
+keywords    = ["3d", "bmux", "gpu", "raster3d", "tui"]
+license     = { workspace = true }
+name        = "bmux_raster3d"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = { workspace = true }
+
+[dependencies]
+bmux_color          = { workspace = true }
+bmux_config         = { workspace = true, optional = true }
+bmux_raster3d_gpu   = { workspace = true, optional = true }
+bmux_render_policy  = { workspace = true }
+bmux_tui            = { workspace = true }
+bmux_tui_components = { workspace = true, features = ["raster3d"] }
+switchy_log         = { workspace = true, optional = true }
+
+[dev-dependencies]
+# A window that shares its GPU, for the tests.
+bmux_gpu = { workspace = true }
+
+[features]
+default = ["gpu", "user-config"]
+
+# Draw on a GPU where that is better. Links GPU drivers.
+gpu = ["dep:bmux_raster3d_gpu"]
+# Follow `[rendering]` of the user's bmux configuration without being told to.
+user-config = ["dep:bmux_config", "dep:switchy_log"]
+
+fail-on-warnings = [
+    "bmux_color/fail-on-warnings",
+    "bmux_config?/fail-on-warnings",
+    "bmux_raster3d_gpu?/fail-on-warnings",
+    "bmux_render_policy/fail-on-warnings",
+    "bmux_tui/fail-on-warnings",
+    "bmux_tui_components/fail-on-warnings",
+]
