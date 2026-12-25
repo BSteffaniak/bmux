@@ -14,7 +14,7 @@
 //! when it arrived still runs, a remote host is named as such, and git only
 //! ever runs in a trusted directory.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -126,6 +126,8 @@ pub struct StatusBoard {
     panes: HashMap<Uuid, PaneSignals>,
     /// Each pane's retained signals as last taken.
     seen: HashMap<Uuid, RetainedSignals>,
+    /// The panes in the last reading; `None` before the first.
+    last_read: Option<HashSet<Uuid>>,
     /// Each pane's agent, from the agents plugin.
     agents: HashMap<Uuid, PaneAgent>,
     /// Each pane's apps, from the ports plugin.
@@ -360,7 +362,13 @@ impl StatusBoard {
     /// bell (attention), a finished command's status, or the screen's
     /// content changing (output). Reading state rather than events, nothing
     /// is missed when events are.
+    ///
+    /// What the first reading finds is history. A pane first seen in a later
+    /// one started since, so all it has sent is new. A failed read must not
+    /// come here as an empty one: it would be the first.
     pub fn apply_signals(&mut self, panes: &[RetainedSignals], now_ms: u64) {
+        let read = panes.iter().map(|pane| pane.pane_id).collect();
+        let first_reading = self.last_read.replace(read).is_none();
         for retained in panes {
             let seen = self.seen.insert(retained.pane_id, retained.clone());
             // Counters that went back belong to a restarted program.
@@ -386,16 +394,23 @@ impl StatusBoard {
                         binding: Binding::Pending,
                     });
             }
-            if let Some(seen) = &seen {
-                if retained.notifications > seen.notifications {
+            let counted = seen
+                .as_ref()
+                .map(|seen| (seen.notifications, seen.bells))
+                .or_else(|| (!first_reading).then_some((0, 0)));
+            if let Some((notifications, bells)) = counted {
+                if retained.notifications > notifications {
                     signals.attention_at_ms = Some(now_ms);
                     signals.attention.clone_from(&retained.last_notification);
-                } else if retained.bells > seen.bells {
+                } else if retained.bells > bells {
                     signals.attention_at_ms = Some(now_ms);
                 }
-                if retained.screen_revision != seen.screen_revision {
-                    signals.output_at_ms = Some(now_ms);
-                }
+            }
+            if seen
+                .as_ref()
+                .is_some_and(|seen| seen.screen_revision != retained.screen_revision)
+            {
+                signals.output_at_ms = Some(now_ms);
             }
             if seen
                 .as_ref()
@@ -414,14 +429,17 @@ impl StatusBoard {
     pub fn build(
         &mut self,
         tabs: &[TabPanes],
-        looked_at: &std::collections::HashSet<Uuid>,
+        looked_at: &HashSet<Uuid>,
         now_ms: u64,
         git: &mut dyn FnMut(&str) -> Option<GitStatus>,
     ) -> Vec<TabStatus> {
+        // The tabs were listed before the signals were read: a pane started in
+        // between is only in the reading, and what it sent is not forgotten.
         let live = tabs
             .iter()
             .flat_map(|tab| tab.panes.iter().map(|pane| pane.id))
-            .collect::<std::collections::HashSet<_>>();
+            .chain(self.last_read.iter().flatten().copied())
+            .collect::<HashSet<_>>();
         self.panes.retain(|pane, _| live.contains(pane));
         self.seen.retain(|pane, _| live.contains(pane));
         self.forget_missing_tabs(tabs, now_ms);
@@ -753,6 +771,7 @@ pub fn parse_porcelain(output: &str) -> Option<GitStatus> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bmux_tabs_plugin_api::tabs_status::TabState;
 
     fn tab(tab: u128, panes: &[(u128, bool, Option<&str>)]) -> TabPanes {
         TabPanes {
@@ -797,6 +816,124 @@ mod tests {
         assert_eq!(counts(board.changed_bells(&tabs)), Some(vec![5, 1]));
     }
 
+    fn rang(pane: u128, bells: u64) -> RetainedSignals {
+        RetainedSignals {
+            pane_id: Uuid::from_u128(pane),
+            bells,
+            ..RetainedSignals::default()
+        }
+    }
+
+    /// The tabs' states with only tab 1 looked at.
+    fn states(board: &mut StatusBoard, tabs: &[TabPanes], now_ms: u64) -> Vec<TabState> {
+        board
+            .build(
+                tabs,
+                &HashSet::from([Uuid::from_u128(1)]),
+                now_ms,
+                &mut |_| None,
+            )
+            .iter()
+            .map(|status| status.state)
+            .collect()
+    }
+
+    /// When a pane of `tab` last asked for attention, and its text.
+    fn attention(board: &mut StatusBoard, tab: &TabPanes) -> (Option<u64>, Option<String>) {
+        let tabs = std::slice::from_ref(tab);
+        let status = board
+            .build(tabs, &HashSet::new(), 3, &mut |_| None)
+            .remove(0);
+        (status.attention_at_ms, status.attention)
+    }
+
+    /// A pane may ring, or send a notification, before the board first sees it.
+    #[test]
+    fn a_new_panes_first_bell_needs_input() {
+        let first = tab(1, &[(21, true, None)]);
+        let tabs = [
+            first.clone(),
+            tab(2, &[(22, true, None)]),
+            tab(3, &[(23, true, None)]),
+        ];
+        let mut board = StatusBoard::default();
+        board.apply_signals(&[rang(21, 0)], 1);
+        assert_eq!(states(&mut board, &[first], 1), [TabState::Idle]);
+        let notified = RetainedSignals {
+            notifications: 1,
+            last_notification: Some("done".into()),
+            ..rang(23, 0)
+        };
+        for now_ms in [2, 3] {
+            board.apply_signals(&[rang(21, 0), rang(22, 1), notified.clone()], now_ms);
+            assert_eq!(
+                states(&mut board, &tabs, now_ms),
+                [TabState::Idle, TabState::NeedsInput, TabState::NeedsInput]
+            );
+        }
+        assert_eq!(
+            attention(&mut board, &tabs[2]),
+            (Some(2), Some("done".into()))
+        );
+    }
+
+    /// A reading may hold a pane that started after the tabs were listed.
+    #[test]
+    fn a_pane_missing_from_an_older_tab_list_is_not_forgotten() {
+        let first = tab(1, &[(21, true, None)]);
+        let tabs = [first.clone(), tab(2, &[(22, true, None)])];
+        let mut board = StatusBoard::default();
+        board.apply_signals(&[rang(21, 0), rang(22, 0)], 1);
+        assert_eq!(
+            states(&mut board, std::slice::from_ref(&first), 1),
+            [TabState::Idle]
+        );
+        board.apply_signals(&[rang(21, 0), rang(22, 1)], 2);
+        assert_eq!(states(&mut board, &[first], 2), [TabState::Idle]);
+        // Nothing new since: it is flagged for when it rang.
+        board.apply_signals(&[rang(21, 0), rang(22, 1)], 3);
+        assert_eq!(
+            states(&mut board, &tabs, 3),
+            [TabState::Idle, TabState::NeedsInput]
+        );
+        assert_eq!(attention(&mut board, &tabs[1]), (Some(2), None));
+    }
+
+    /// What the first reading finds is history, also for a pane whose tab was
+    /// not listed yet; what a pane sends later is not.
+    #[test]
+    fn only_bells_of_the_first_reading_are_history() {
+        let first = tab(1, &[(21, true, None)]);
+        let tabs = [
+            first.clone(),
+            tab(2, &[(22, true, None)]),
+            tab(3, &[(23, true, None)]),
+        ];
+        let mut board = StatusBoard::default();
+        board.apply_signals(&[rang(21, 0), rang(22, 1)], 1);
+        assert_eq!(states(&mut board, &[first], 1), [TabState::Idle]);
+        board.apply_signals(&[rang(21, 0), rang(22, 1), rang(23, 1)], 2);
+        assert_eq!(
+            states(&mut board, &tabs, 2),
+            [TabState::Idle, TabState::Idle, TabState::NeedsInput]
+        );
+    }
+
+    /// A new pane's first bell is recorded in a tab someone looks at too, and
+    /// seen at once.
+    #[test]
+    fn a_new_panes_first_bell_is_seen_where_someone_looks() {
+        let tabs = [tab(1, &[(21, true, None)])];
+        let mut board = StatusBoard::default();
+        board.apply_signals(&[], 1);
+        board.apply_signals(&[rang(21, 1)], 2);
+        assert_eq!(states(&mut board, &tabs, 2), [TabState::Idle]);
+        assert_eq!(attention(&mut board, &tabs[0]), (Some(2), None));
+        // Nor does it come back once nobody does.
+        let status = board.build(&tabs, &HashSet::new(), 3, &mut |_| None);
+        assert_eq!(status[0].state, TabState::Idle);
+    }
+
     /// A tab whose agent finished while nobody looked is published done
     /// until a focused client shows it. What it recorded is saved and
     /// survives a restart, where the agent comes back with no finish time
@@ -804,7 +941,6 @@ mod tests {
     /// missing from the list.
     #[test]
     fn a_finished_agent_is_done_until_looked_at_and_that_is_saved() {
-        use bmux_tabs_plugin_api::tabs_status::TabState;
         let tabs = [tab(1, &[(11, true, Some("claude"))])];
         let tab_id = Uuid::from_u128(1);
         let agent = |changed_at_ms: u64, finished_at_ms: Option<u64>| AgentSnapshot {
@@ -912,7 +1048,6 @@ mod tests {
     /// an editor, until a command runs in the split again.
     #[test]
     fn a_failure_in_a_split_shows_while_the_focused_pane_runs() {
-        use bmux_tabs_plugin_api::tabs_status::TabState;
         let nobody = std::collections::HashSet::new();
         let mut board = StatusBoard::default();
         let exit = |status: Option<u32>| RetainedSignals {
@@ -1330,6 +1465,7 @@ mod tests {
         assert!(board.changed(&built));
         assert!(!board.changed(&built));
         // A pane without OSC 7 uses the shell's directory, and closed panes are forgotten.
+        board.apply_signals(&[], 50);
         let tabs = [tab(1, &[(13, true, None)])];
         let built = board.build(
             &tabs,

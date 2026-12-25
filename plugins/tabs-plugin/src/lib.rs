@@ -506,14 +506,15 @@ async fn list_panes(
     result.map_err(|err| format!("list-panes failed: {err:?}"))
 }
 
-/// Every pane's retained signals; none when the pane runtime cannot say.
-async fn pane_signals(caller: &impl Host) -> Vec<status::RetainedSignals> {
+/// Every pane's retained signals; `None` when the pane runtime cannot say,
+/// which is not the same as there being no panes.
+async fn pane_signals(caller: &impl Host) -> Option<Vec<status::RetainedSignals>> {
     let mut client = dispatch_client(caller);
-    api_pane_runtime_state::client::list_pane_signals(&mut client)
+    let panes = api_pane_runtime_state::client::list_pane_signals(&mut client)
         .await
-        .ok()
-        .and_then(Result::ok)
-        .unwrap_or_default()
+        .ok()?
+        .ok()?;
+    let signals = panes
         .into_iter()
         .map(|pane| status::RetainedSignals {
             pane_id: pane.pane_id,
@@ -525,7 +526,8 @@ async fn pane_signals(caller: &impl Host) -> Vec<status::RetainedSignals> {
             exit_status: pane.exit_status,
             screen_revision: pane.screen_revision,
         })
-        .collect()
+        .collect();
+    Some(signals)
 }
 
 async fn list_floating_panes(
@@ -4006,7 +4008,9 @@ async fn publish_tab_status(shared: &TabsSharedState, board: &StatusBoardHandle)
                 locked.load_attention(loaded);
             }
             locked.set_failed_clears(failed_clears);
-            locked.apply_signals(&signals, now_ms);
+            if let Some(signals) = &signals {
+                locked.apply_signals(signals, now_ms);
+            }
             let statuses = locked.build(&tabs, &looked_at, now_ms, &mut status::git_status);
             let bells = locked.changed_bells(&tabs);
             let changed = locked.changed(&statuses);
@@ -6761,6 +6765,23 @@ mod tests {
             arrangements::read(&host).unwrap().unwrap()[&Uuid::from_u128(42)],
             Vec::<Uuid>::new()
         );
+    }
+
+    /// Taken for no panes, a failed read would be the status board's first
+    /// one, and every bell rung before the next would look new.
+    #[switchy_async::test]
+    async fn a_failed_signals_read_is_not_an_empty_one() {
+        type Reply = Result<Vec<api_pane_runtime_state::PaneSignals>, PaneStateError>;
+        use api_pane_runtime_state::PaneStateError;
+        let read = |reply: Reply| {
+            let router: bmux_plugin::test_support::TestServiceRouter =
+                Arc::new(move |_, _, _, _, _, _, _| encode_service_message(&reply));
+            InvocationTestHost(checked_test_router(router)).port("bmux.tabs", None)
+        };
+        let no_panes = read(Ok(Vec::new()));
+        assert_eq!(pane_signals(&no_panes).await, Some(Vec::new()));
+        let not_ready = read(Err(PaneStateError::SessionNotFound));
+        assert_eq!(pane_signals(&not_ready).await, None);
     }
 
     #[switchy_async::test]
