@@ -10,13 +10,14 @@ use super::{
     ServiceEventSinkHandle, abi, catch_unwind, failure, scope_error,
 };
 use abi::{AbiStatus, NativeHostRequest, NativeInvocationPorts, NativeSlice};
+use bmux_plugin_runtime::run_shared::{RunShared, Shared};
 use bmux_plugin_sdk::{BoundHostServicePort, HostServiceRequest, ServiceKind};
-use std::sync::{OnceLock, atomic::AtomicU64};
+use switchy_thread::sync::atomic::AtomicU64;
 
-static NEXT: AtomicU64 = AtomicU64::new(1);
-static PORTS: OnceLock<Mutex<BTreeMap<u64, Arc<HostPorts>>>> = OnceLock::new();
-fn registry() -> &'static Mutex<BTreeMap<u64, Arc<HostPorts>>> {
-    PORTS.get_or_init(|| Mutex::new(BTreeMap::new()))
+static NEXT: RunShared<AtomicU64> = RunShared::new(|| AtomicU64::new(1));
+static PORTS: RunShared<Mutex<BTreeMap<u64, Arc<HostPorts>>>> = RunShared::new(Mutex::default);
+fn registry() -> Shared<Mutex<BTreeMap<u64, Arc<HostPorts>>>> {
+    PORTS.get()
 }
 #[derive(Clone, Copy)]
 pub(super) enum InvocationTable {
@@ -65,7 +66,7 @@ pub(super) struct HostPorts {
     async_activation: bool,
     activation: Option<bmux_plugin_runtime::ActivationScope>,
     activation_host: Option<bmux_plugin_sdk::PluginHostServices>,
-    native_v3: std::sync::atomic::AtomicBool,
+    native_v3: switchy_thread::sync::atomic::AtomicBool,
     /// The guest declared [`abi::CAP_STREAM_FRAME_BYTES_V1`]: its version 3
     /// tables select it, and their `emit_event` bytes are a frame of this
     /// invocation.
@@ -105,7 +106,7 @@ impl HostPorts {
             async_activation: false,
             activation: None,
             activation_host: None,
-            native_v3: std::sync::atomic::AtomicBool::new(false),
+            native_v3: switchy_thread::sync::atomic::AtomicBool::new(false),
             frame_bytes: None,
             stream_credit: false,
             invocation,
@@ -228,9 +229,11 @@ impl HostPorts {
         let size = u32::try_from(std::mem::size_of::<NativeInvocationPorts>())
             .map_err(|_| failure("native invocation port size exceeds ABI range"))?;
         let handle = NEXT
+            .get()
             .try_update(Ordering::AcqRel, Ordering::Acquire, |id| id.checked_add(1))
             .map_err(|_| failure("native callback identity exhausted"))?;
-        let mut registry = registry()
+        let shared = registry();
+        let mut registry = shared
             .lock()
             .map_err(|_| failure("native port registry poisoned"))?;
         if registry.len() >= 4096 {

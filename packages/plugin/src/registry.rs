@@ -35,7 +35,7 @@ pub struct RegisteredPlugin {
     pub installed: bool,
     /// The frontend library of a plugin installed as two libraries; the other
     /// fields then describe its backend. The same version of the same plugin.
-    pub frontend: Option<std::sync::Arc<Self>>,
+    pub frontend: Option<switchy_thread::sync::Arc<Self>>,
 }
 
 impl RegisteredPlugin {
@@ -98,7 +98,7 @@ impl RegisteredPlugin {
                 Err(candidate_error("the libraries are not one version"))
             }
             (Some(mut backend), frontend) => {
-                backend.frontend = frontend.map(std::sync::Arc::new);
+                backend.frontend = frontend.map(switchy_thread::sync::Arc::new);
                 Ok(backend)
             }
             (None, Some(frontend)) => Ok(frontend),

@@ -370,6 +370,7 @@ pub struct PluginCommandOutcome {
     pub metadata: BTreeMap<String, Value>,
 }
 
+// simulation-safe: set and restored within one call, on the thread that makes it
 thread_local! {
     // The initializer is const already; on Android, whose `thread_local!` uses the
     // OS-keyed implementation, clippy still reports it as one that can be made const.

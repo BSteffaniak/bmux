@@ -66,7 +66,7 @@ use bmux_sessions_plugin_api::{sessions_program_v1, sessions_records_v1, session
 use bmux_snapshot_plugin_api::extension_points::participant_v1 as participant;
 use std::collections::BTreeMap;
 use std::future::Future;
-use std::sync::{Arc, RwLock};
+use switchy_thread::sync::{Arc, RwLock};
 
 const COMMAND_OUTCOME_SELECTED_CONTEXT_ID_KEY: &str = "bmux.contexts.selected_context_id";
 
@@ -359,7 +359,7 @@ impl lifecycle::Behavior for SessionsPlugin {
 
 fn write<T>(
     slot: &RwLock<T>,
-) -> std::result::Result<std::sync::RwLockWriteGuard<'_, T>, PluginCommandError> {
+) -> std::result::Result<switchy_thread::sync::RwLockWriteGuard<'_, T>, PluginCommandError> {
     slot.write()
         .map_err(|_| PluginCommandError::failed("sessions plugin state lock poisoned"))
 }

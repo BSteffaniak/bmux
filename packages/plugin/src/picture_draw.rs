@@ -8,7 +8,7 @@
 //! presenter it is drawn natively, under any other it costs one capability test. See
 //! "Pictures across process boundaries" in `docs/development/plane-foundation-plan.md`.
 
-use std::sync::Arc;
+use switchy_thread::sync::Arc;
 
 use bmux_presentation_scene::picture::{
     MAX_PICTURE_CELLS, MAX_SHOWN_RUNS, PictureCell, PictureCover, PictureDraw, PictureId,

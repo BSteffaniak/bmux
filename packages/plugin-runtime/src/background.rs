@@ -8,14 +8,9 @@
 //! then wait for running blocking jobs, which cannot be aborted, and report
 //! any that miss the deadline by name.
 use crate::rt::{self, JoinHandle};
-use std::{
-    collections::BTreeMap,
-    fmt,
-    future::Future,
-    sync::{Arc, Mutex},
-    time::Duration,
-};
+use std::{collections::BTreeMap, fmt, future::Future, time::Duration};
 use switchy_async::sync::watch;
+use switchy_thread::sync::{Arc, Mutex};
 
 /// Cancellation observed by an activation's tasks.
 #[derive(Debug, Clone)]
@@ -99,7 +94,7 @@ impl Drop for Ticket {
             let mut state = self
                 .state
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+                .unwrap_or_else(switchy_thread::sync::PoisonError::into_inner);
             if self.blocking {
                 state.blocking.remove(&self.id);
             } else {
@@ -238,7 +233,7 @@ impl BackgroundTasks {
         let mut state = self
             .state
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+            .unwrap_or_else(switchy_thread::sync::PoisonError::into_inner);
         let aborting = state.aborting;
         let Some(entry) = state.spawned.get_mut(&id) else {
             return;
@@ -329,7 +324,7 @@ impl BackgroundTasks {
         let mut state = self
             .state
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+            .unwrap_or_else(switchy_thread::sync::PoisonError::into_inner);
         state.aborting = true;
         let aborts: Vec<AbortFn> = state
             .spawned
@@ -350,7 +345,7 @@ impl BackgroundTasks {
         let mut state = self
             .state
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+            .unwrap_or_else(switchy_thread::sync::PoisonError::into_inner);
         state.closing = true;
         self.cancel.send_replace(true);
         for (_, task) in &state.tasks {
@@ -367,7 +362,7 @@ impl BackgroundTasks {
         let state = self
             .state
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+            .unwrap_or_else(switchy_thread::sync::PoisonError::into_inner);
         state
             .tasks
             .iter()
@@ -387,7 +382,7 @@ impl BackgroundTasks {
     pub fn blocking_names(&self) -> Vec<String> {
         self.state
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or_else(switchy_thread::sync::PoisonError::into_inner)
             .blocking
             .values()
             .cloned()
@@ -401,7 +396,7 @@ impl BackgroundTasks {
                 let state = self
                     .state
                     .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    .unwrap_or_else(switchy_thread::sync::PoisonError::into_inner);
                 if settled(&state) {
                     return;
                 }
@@ -471,7 +466,7 @@ impl BackgroundTasks {
             let mut state = self
                 .state
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+                .unwrap_or_else(switchy_thread::sync::PoisonError::into_inner);
             state.closing = true;
         }
         self.cancel.send_replace(true);

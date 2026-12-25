@@ -12,7 +12,7 @@
 //! backend) out of core: the host names no participant's concrete
 //! schema.
 
-use std::sync::Arc;
+use switchy_thread::sync::Arc;
 
 use crate::PluginEventKind;
 

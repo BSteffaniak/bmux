@@ -8,7 +8,8 @@
 use bmux_plugin_sdk::definition::PluginDefinition;
 use bmux_plugin_sdk::{PluginError, Result};
 use std::collections::BTreeMap;
-use std::sync::{OnceLock, RwLock};
+use std::sync::OnceLock;
+use switchy_thread::sync::RwLock;
 
 static DEFINITIONS: OnceLock<RwLock<BTreeMap<String, PluginDefinition>>> = OnceLock::new();
 

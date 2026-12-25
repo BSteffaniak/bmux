@@ -11,6 +11,7 @@ repository  = { workspace = true }
 version     = { workspace = true }
 
 [dependencies]
+switchy_thread = { workspace = true, features = ["std"] }
 bmux_contexts_plugin_api     = { workspace = true }
 bmux_error                   = { workspace = true }
 bmux_pane_runtime_plugin_api = { workspace = true }

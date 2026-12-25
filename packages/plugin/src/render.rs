@@ -88,7 +88,7 @@
 
 use std::any::Any;
 use std::collections::BTreeMap;
-use std::sync::{Arc, RwLock};
+use switchy_thread::sync::{Arc, RwLock};
 use switchy_uuid::Uuid;
 
 pub use bmux_presentation_scene::paint::{

@@ -14,7 +14,7 @@
 //! what a port does. A port answers a synchronous query by pushing its answer
 //! as the first event frame while the host opens the call ([`query`]), so
 //! synchronous author APIs stay synchronous in a dynamic library.
-use std::sync::Arc;
+use switchy_thread::sync::Arc;
 
 use bmux_plugin_runtime::rt::services::{ScopeServices, ServiceOutcome, StreamEvents};
 use bmux_plugin_sdk::PluginCommandError;

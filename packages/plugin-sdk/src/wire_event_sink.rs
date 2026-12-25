@@ -18,7 +18,7 @@
 //! per-plugin event ownership are expressed elsewhere (plugin
 //! manifest + BPDL schemas).
 
-use std::sync::Arc;
+use switchy_thread::sync::Arc;
 
 use bmux_ipc::Event;
 

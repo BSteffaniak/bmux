@@ -24,3 +24,8 @@ windows-sys = { workspace = true, features = [
 [features]
 default          = []
 fail-on-warnings = []
+
+# What simulations run of this crate (see switchy_cargo; `cargo sim NAME --check`).
+[package.metadata.switchy.simulation]
+reason = "Temporary directories for native tests: a simulated test host is given its data directory."
+runs   = false

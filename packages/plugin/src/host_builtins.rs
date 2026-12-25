@@ -17,10 +17,10 @@ use std::{
     fs,
     io::Read,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, PoisonError, RwLock},
     time::Instant,
 };
 use switchy_log::{debug, error, info, trace, warn};
+use switchy_thread::sync::{Arc, Mutex, PoisonError, RwLock};
 
 fn protocol(details: impl Into<String>) -> PluginError {
     PluginError::ServiceProtocol {

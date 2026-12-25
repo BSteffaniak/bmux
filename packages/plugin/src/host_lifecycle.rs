@@ -12,7 +12,7 @@
 //! any step does.
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Arc;
+use switchy_thread::sync::Arc;
 
 use bmux_plugin_runtime::shutdown::{ShutdownParticipant, ShutdownPhase, ShutdownRegistry};
 use bmux_plugin_runtime::startup::{StartupRegistry, StartupStep};

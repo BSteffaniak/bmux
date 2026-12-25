@@ -15,7 +15,7 @@
 //! Either way the port lists and invokes only the owner's own points: the
 //! host checks ownership on every request ([`ExtensionPoints::owned`]).
 //! Plugin code takes its port with [`take`].
-use std::sync::Arc;
+use switchy_thread::sync::Arc;
 
 use bmux_plugin_runtime::rt::services::{ServiceOutcome, StreamEvents};
 use bmux_plugin_sdk::PluginError;

@@ -4,11 +4,8 @@
 //! The host owns the run; steps own their policy. A failed step is reported
 //! and the remaining steps still run: startup steps (a restore from saved
 //! state, for example) may degrade, they never stop the host.
-use std::{
-    future::Future,
-    pin::Pin,
-    sync::{Arc, Mutex},
-};
+use std::{future::Future, pin::Pin};
+use switchy_thread::sync::{Arc, Mutex};
 
 /// One startup step.
 pub trait StartupStep: Send + Sync {

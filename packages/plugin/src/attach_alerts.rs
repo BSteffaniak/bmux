@@ -8,7 +8,7 @@
 //! terminal supports. Each attach client alerts its own terminal: two
 //! terminals attached to one session decide independently.
 
-use std::sync::Arc;
+use switchy_thread::sync::Arc;
 
 /// A desktop notification.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

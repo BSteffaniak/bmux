@@ -22,10 +22,10 @@ use std::{
     io,
     panic::{AssertUnwindSafe, catch_unwind},
     pin::Pin,
-    sync::{Arc, Mutex},
     task::{Context, Poll},
 };
 use switchy_async::io::{AsyncRead, AsyncWrite, ReadBuf};
+use switchy_thread::sync::{Arc, Mutex};
 
 type Opening = Pin<Box<dyn Future<Output = io::Result<Object>> + Send>>;
 

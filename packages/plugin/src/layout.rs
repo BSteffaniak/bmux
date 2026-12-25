@@ -7,8 +7,8 @@
 
 use crate::ExtensionRect;
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::RwLock;
-use std::sync::atomic::{AtomicU64, Ordering};
+use switchy_thread::sync::RwLock;
+use switchy_thread::sync::atomic::{AtomicU64, Ordering};
 
 /// Stable identity of one plugin-owned layout request.
 #[derive(
@@ -31,7 +31,7 @@ impl PluginLayoutId {
 
 /// Process-local allocation consumer, paired with a local presentation companion.
 /// Hosts notify after resolution and before reading the resulting surface snapshot.
-pub type AllocationHandler = std::sync::Arc<dyn Fn(ExtensionRect) + Send + Sync>;
+pub type AllocationHandler = switchy_thread::sync::Arc<dyn Fn(ExtensionRect) + Send + Sync>;
 
 /// Allocation callbacks owned by one presentation. Independent instances may
 /// reuse layout identities without replacing or notifying each other's handlers.

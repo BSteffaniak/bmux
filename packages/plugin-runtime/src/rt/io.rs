@@ -544,6 +544,7 @@ impl StdioMode {
             Self::Inherit => std::process::Stdio::inherit(),
             Self::Piped => std::process::Stdio::piped(),
             Self::Null => std::process::Stdio::null(),
+            // simulation-safe: only a program a run never starts takes it
             Self::File(path) => std::fs::File::create(path)?.into(),
         })
     }

@@ -19,7 +19,7 @@
 //! use bmux_plugin::test_support::{install_test_service_router, TestServiceRouter};
 //! use bmux_plugin_sdk::{PluginError, Result, ServiceKind};
 //!
-//! let router: TestServiceRouter = std::sync::Arc::new(
+//! let router: TestServiceRouter = switchy_thread::sync::Arc::new(
 //!     |_caller_plugin, _caller_client, _capability, _kind, interface, operation, _payload| {
 //!         match (interface, operation) {
 //!             ("contexts-state", "list-contexts") => Ok(b"<serialized payload>".to_vec()),
@@ -36,7 +36,7 @@
 
 use bmux_plugin_sdk::{Result, ServiceKind};
 use std::cell::RefCell;
-use std::sync::Arc;
+use switchy_thread::sync::Arc;
 
 /// Closure signature for the test service router.
 ///

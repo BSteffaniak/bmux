@@ -7,7 +7,7 @@
 //! lookup; inside a dynamic library it asks the same lookup through the
 //! plug-rt activation service [`PRINCIPALS_SERVICE`], answered while the call
 //! opens, so lookups stay synchronous.
-use std::sync::Arc;
+use switchy_thread::sync::Arc;
 
 use bmux_plugin_runtime::rt::services::{ScopeServices, ServiceOutcome, StreamEvents};
 use bmux_plugin_sdk::definition::ActivationCapabilities;

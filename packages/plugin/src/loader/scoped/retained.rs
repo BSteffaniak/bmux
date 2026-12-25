@@ -3,23 +3,19 @@
 #[path = "retained_tests.rs"]
 mod tests;
 use super::{Arc, LoadedExecution, Mutex, Result, failure};
+use bmux_plugin_runtime::run_shared::{RunShared, Shared};
 use bmux_plugin_sdk::abi::retained::{
     NativeRetainedHostPortV1, NativeRetainedRequestV1, NativeRetainedReservationV1,
     NativeRetainedSliceV1, RetainedHostDispatch, RetainedHostObservation,
 };
 use bmux_plugin_sdk::abi::{self, AbiStatus};
-use std::{
-    collections::BTreeMap,
-    sync::{
-        OnceLock,
-        atomic::{AtomicU64, Ordering},
-    },
-};
+use std::collections::BTreeMap;
+use switchy_thread::sync::atomic::{AtomicU64, Ordering};
 
-static NEXT: AtomicU64 = AtomicU64::new(1);
-static OWNERS: OnceLock<Mutex<BTreeMap<u64, Arc<Owner>>>> = OnceLock::new();
-fn owners() -> &'static Mutex<BTreeMap<u64, Arc<Owner>>> {
-    OWNERS.get_or_init(Mutex::default)
+static NEXT: RunShared<AtomicU64> = RunShared::new(|| AtomicU64::new(1));
+static OWNERS: RunShared<Mutex<BTreeMap<u64, Arc<Owner>>>> = RunShared::new(Mutex::default);
+fn owners() -> Shared<Mutex<BTreeMap<u64, Arc<Owner>>>> {
+    OWNERS.get()
 }
 struct Gate {
     references: usize,
@@ -74,7 +70,8 @@ pub(super) fn open(
     execution: Arc<LoadedExecution>,
     dispatch: Arc<dyn RetainedHostDispatch>,
 ) -> Result<NativeRetainedHostPortV1> {
-    let mut registry = owners()
+    let shared = owners();
+    let mut registry = shared
         .lock()
         .map_err(|_| failure("retained registry poisoned"))?;
     if let Some((&id, owner)) = registry.iter().find(|(_, owner)| {
@@ -99,12 +96,13 @@ pub(super) fn open(
         return Err(failure("retained owner capacity exhausted"));
     }
     // compare_exchange works on both pinned Rust 1.98 and 1.99.
-    let mut id = NEXT.load(Ordering::Acquire);
+    let identities = NEXT.get();
+    let mut id = identities.load(Ordering::Acquire);
     loop {
         let next = id
             .checked_add(1)
             .ok_or_else(|| failure("retained identity exhausted"))?;
-        match NEXT.compare_exchange(id, next, Ordering::AcqRel, Ordering::Acquire) {
+        match identities.compare_exchange(id, next, Ordering::AcqRel, Ordering::Acquire) {
             Ok(_) => break,
             Err(current) => id = current,
         }
@@ -141,7 +139,8 @@ fn table(handle: u64) -> Result<NativeRetainedHostPortV1> {
 }
 pub(super) fn retry_release(execution: &LoadedExecution) -> Result<bool> {
     let handle = {
-        let registry = owners()
+        let shared = owners();
+        let registry = shared
             .lock()
             .map_err(|_| failure("retained registry poisoned"))?;
         let Some((&handle, owner)) = registry

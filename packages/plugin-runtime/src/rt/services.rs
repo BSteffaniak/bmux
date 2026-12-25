@@ -26,9 +26,9 @@ use std::{
     fmt,
     future::Future,
     pin::Pin,
-    sync::{Arc, Mutex},
     task::{Context, Poll, Waker},
 };
+use switchy_thread::sync::{Arc, Mutex};
 
 /// A host service call's encoded outcome, produced by the host.
 pub type ServiceOutcome = Pin<Box<dyn Future<Output = Vec<u8>> + Send>>;
@@ -203,7 +203,7 @@ impl StreamEvents {
             let mut slot = self
                 .0
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+                .unwrap_or_else(switchy_thread::sync::PoisonError::into_inner);
             if slot.closed {
                 return Err(StreamRefused::Closed);
             }
@@ -232,7 +232,7 @@ impl StreamEvents {
         let mut slot = self
             .0
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+            .unwrap_or_else(switchy_thread::sync::PoisonError::into_inner);
         if slot.closed {
             return Poll::Ready(Err(StreamRefused::Closed));
         }
@@ -253,7 +253,7 @@ impl StreamEvents {
         let slot = self
             .0
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+            .unwrap_or_else(switchy_thread::sync::PoisonError::into_inner);
         (slot.frames.len(), slot.queued)
     }
 
@@ -264,7 +264,7 @@ impl StreamEvents {
         let waker = self
             .0
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or_else(switchy_thread::sync::PoisonError::into_inner)
             .close();
         if let Some(waker) = waker {
             waker.wake();
@@ -289,7 +289,7 @@ impl StreamEvents {
                 let mut slot = self
                     .0
                     .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    .unwrap_or_else(switchy_thread::sync::PoisonError::into_inner);
                 if slot.closed {
                     return Err(StreamRefused::Closed);
                 }

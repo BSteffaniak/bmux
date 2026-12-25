@@ -10,19 +10,18 @@ use crate::loader::scoped::{
     wake::RefusedReaders,
 };
 use abi::callback_authority::{NativeCallbackAuthorityV1, NativeCallbackCancelNotifyV1};
+use bmux_plugin_runtime::run_shared::{RunShared, Shared};
 use bmux_plugin_sdk::abi::{self, AbiStatus};
-use std::{
-    collections::BTreeMap,
-    sync::{
-        Arc, Mutex, OnceLock,
-        atomic::{AtomicU64, Ordering},
-    },
+use std::collections::BTreeMap;
+use switchy_thread::sync::{
+    Arc, Mutex,
+    atomic::{AtomicU64, Ordering},
 };
 
-static NEXT: AtomicU64 = AtomicU64::new(1);
-static OWNERS: OnceLock<Mutex<BTreeMap<u64, Arc<Owner>>>> = OnceLock::new();
-fn owners() -> &'static Mutex<BTreeMap<u64, Arc<Owner>>> {
-    OWNERS.get_or_init(|| Mutex::new(BTreeMap::new()))
+static NEXT: RunShared<AtomicU64> = RunShared::new(|| AtomicU64::new(1));
+static OWNERS: RunShared<Mutex<BTreeMap<u64, Arc<Owner>>>> = RunShared::new(Mutex::default);
+fn owners() -> Shared<Mutex<BTreeMap<u64, Arc<Owner>>>> {
+    OWNERS.get()
 }
 struct Owner {
     binding: CallbackBinding,
@@ -56,12 +55,13 @@ fn owner(handle: u64) -> Result<Arc<Owner>> {
         .ok_or_else(|| failure("unknown callback authority"))
 }
 fn next() -> Result<u64> {
-    let mut current = NEXT.load(Ordering::Acquire);
+    let next = NEXT.get();
+    let mut current = next.load(Ordering::Acquire);
     loop {
         let successor = current
             .checked_add(1)
             .ok_or_else(|| failure("callback identity exhausted"))?;
-        match NEXT.compare_exchange(current, successor, Ordering::AcqRel, Ordering::Acquire) {
+        match next.compare_exchange(current, successor, Ordering::AcqRel, Ordering::Acquire) {
             Ok(_) => return Ok(current),
             Err(observed) => current = observed,
         }
@@ -115,7 +115,8 @@ pub(super) unsafe extern "C" fn open(
                 subscriptions: BTreeMap::new(),
             }),
         });
-        let mut registry = owners()
+        let shared = owners();
+        let mut registry = shared
             .lock()
             .map_err(|_| failure("callback authority registry poisoned"))?;
         if registry.len() >= 4096 {
@@ -163,7 +164,8 @@ unsafe extern "C" fn retain(handle: u64) -> AbiStatus {
 unsafe extern "C" fn release(handle: u64) -> AbiStatus {
     let mut status = abi::OK;
     let result = guarded(|| {
-        let mut registry = owners()
+        let shared = owners();
+        let mut registry = shared
             .lock()
             .map_err(|_| failure("callback authority registry poisoned"))?;
         let owner = registry
@@ -312,7 +314,7 @@ unsafe extern "C" fn subscribe_cancel(
             let notifying = {
                 let mut phase = phase
                     .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    .unwrap_or_else(switchy_thread::sync::PoisonError::into_inner);
                 let start = *phase == Phase::Waiting;
                 if start {
                     *phase = Phase::Notifying;
@@ -326,7 +328,7 @@ unsafe extern "C" fn subscribe_cancel(
                 }
                 *phase
                     .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Phase::Done;
+                    .unwrap_or_else(switchy_thread::sync::PoisonError::into_inner) = Phase::Done;
                 // An unsubscribe refused meanwhile may now succeed.
                 refused.release();
             }

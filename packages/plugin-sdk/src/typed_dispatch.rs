@@ -28,7 +28,7 @@ use crate::{HostScope, InterfaceId, PluginError, Result, ServiceInterfaceDescrip
 use serde::{Serialize, de::DeserializeOwned};
 use std::any::{Any, TypeId};
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use switchy_thread::sync::Arc;
 
 pub use crate::service::{ServiceStreamContext, TypedServiceEventSink};
 

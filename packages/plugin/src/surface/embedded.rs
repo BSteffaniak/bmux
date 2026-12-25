@@ -19,8 +19,8 @@
 //! input, regions or producer contract.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use switchy_thread::sync::atomic::{AtomicBool, Ordering};
+use switchy_thread::sync::{Arc, Mutex};
 
 use bmux_presentation_scene::scene::{CellBlock, SceneCell, SceneSymbol};
 use bmux_tui::buffer::Buffer;
@@ -1017,7 +1017,7 @@ impl Drop for EmbeddedSurfaceHost {
         // A poisoned lock does not keep producer access alive after host teardown.
         self.state
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or_else(switchy_thread::sync::PoisonError::into_inner)
             .take();
     }
 }

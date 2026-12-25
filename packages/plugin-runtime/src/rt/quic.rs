@@ -30,10 +30,10 @@ use std::{
     fmt, io,
     net::SocketAddr,
     pin::Pin,
-    sync::Arc,
     task::{Context, Poll},
 };
 use switchy_async::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, ReadBuf};
+use switchy_thread::sync::Arc;
 
 pub use super::quic_wire::{
     CloseReason, ConnectError, ConnectStage, Detail, IncomingAddr, NO_APPLICATION_PROTOCOL,

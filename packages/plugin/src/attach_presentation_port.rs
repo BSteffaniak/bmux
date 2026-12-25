@@ -19,7 +19,7 @@
 //! attachment's event bus ([`PRESENTATION_FACTS_KIND`]).
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex, RwLock};
+use switchy_thread::sync::{Arc, Mutex, RwLock};
 
 use bmux_plugin_runtime::rt::services::{ScopeServices, ServiceOutcome, StreamEvents};
 use bmux_plugin_sdk::PluginCommandError;
@@ -428,7 +428,7 @@ pub struct RegistryPresentationHost {
     allocations: Arc<crate::layout::AllocationRegistry>,
     input: Arc<crate::AttachPresentationInputRegistry>,
     /// Taken down: later calls change nothing.
-    withdrawn: std::sync::atomic::AtomicBool,
+    withdrawn: switchy_thread::sync::atomic::AtomicBool,
     alerts: Arc<RwLock<AttachAlerts>>,
     facts: Arc<AttachPresentationFacts>,
     allocated: AllocatedLayout,
@@ -455,7 +455,7 @@ impl RegistryPresentationHost {
             },
             allocations: Arc::clone(&resources.allocations),
             input: Arc::clone(&resources.input),
-            withdrawn: std::sync::atomic::AtomicBool::new(false),
+            withdrawn: switchy_thread::sync::atomic::AtomicBool::new(false),
             alerts,
             facts,
             allocated,
@@ -474,7 +474,7 @@ impl RegistryPresentationHost {
     /// input.
     pub fn withdraw(&self) {
         self.withdrawn
-            .store(true, std::sync::atomic::Ordering::Release);
+            .store(true, switchy_thread::sync::atomic::Ordering::Release);
         self.input.withdraw(&self.plugin_id);
         let layouts = self
             .layouts
@@ -499,7 +499,10 @@ impl Drop for RegistryPresentationHost {
 
 impl RegistryPresentationHost {
     fn live(&self) -> Result<(), String> {
-        if self.withdrawn.load(std::sync::atomic::Ordering::Acquire) {
+        if self
+            .withdrawn
+            .load(switchy_thread::sync::atomic::Ordering::Acquire)
+        {
             Err(format!(
                 "the presentation of '{}' was taken down",
                 self.plugin_id

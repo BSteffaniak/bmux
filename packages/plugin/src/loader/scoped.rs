@@ -67,11 +67,11 @@ use std::{
     collections::BTreeMap,
     panic::{AssertUnwindSafe, catch_unwind},
     path::Path,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
-    },
     task::{Context, Poll, Wake, Waker},
+};
+use switchy_thread::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
 fn hex_digest(bytes: &[u8]) -> String {
@@ -328,10 +328,12 @@ impl std::fmt::Debug for LoadedLibraries {
 }
 
 impl LoadedLibraries {
-    fn lock(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, (String, DefinitionArtifact)>> {
+    fn lock(
+        &self,
+    ) -> switchy_thread::sync::MutexGuard<'_, BTreeMap<String, (String, DefinitionArtifact)>> {
         self.0
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or_else(switchy_thread::sync::PoisonError::into_inner)
     }
 
     /// The library of `plugin_id` whose bytes have `digest`.
@@ -368,14 +370,18 @@ struct PrivateArtifact {
 }
 
 /// The directories of the images this process still holds.
-static PRIVATE_DIRECTORIES: Mutex<std::collections::BTreeSet<std::path::PathBuf>> =
-    Mutex::new(std::collections::BTreeSet::new());
+// simulation-safe: images of dynamic libraries, which a run never loads
+static PRIVATE_DIRECTORIES: std::sync::Mutex<std::collections::BTreeSet<std::path::PathBuf>> =
+    std::sync::Mutex::new(
+        // simulation-safe: as above
+        std::collections::BTreeSet::new(),
+    );
 
 fn private_directories()
 -> std::sync::MutexGuard<'static, std::collections::BTreeSet<std::path::PathBuf>> {
     PRIVATE_DIRECTORIES
         .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .unwrap_or_else(switchy_thread::sync::PoisonError::into_inner)
 }
 
 /// A directory removed with the artifact in it, or by
@@ -525,12 +531,12 @@ impl PrivateArtifact {
 #[cfg(unix)]
 fn first_mapping_here(image: &Path) -> std::result::Result<bool, String> {
     use std::os::unix::fs::MetadataExt as _;
-    static MAPPED: Mutex<std::collections::BTreeSet<(u64, u64)>> =
-        Mutex::new(std::collections::BTreeSet::new());
+    static MAPPED: std::sync::Mutex<std::collections::BTreeSet<(u64, u64)>> =
+        std::sync::Mutex::new(std::collections::BTreeSet::new());
     let metadata = std::fs::metadata(image).map_err(|error| error.to_string())?;
     Ok(MAPPED
         .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .unwrap_or_else(switchy_thread::sync::PoisonError::into_inner)
         .insert((metadata.dev(), metadata.ino())))
 }
 
@@ -1244,7 +1250,7 @@ impl Call {
     }
 }
 /// Timer target for a call deadline; never extends the call's lifetime.
-struct DeadlineWake(std::sync::Weak<Call>);
+struct DeadlineWake(switchy_thread::sync::Weak<Call>);
 impl Wake for DeadlineWake {
     fn wake(self: Arc<Self>) {
         if let Some(call) = self.0.upgrade() {
@@ -2828,9 +2834,9 @@ impl LoadedExecution {
             .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
             .map_err(|_| failure("execution lifecycle control busy; operation not admitted"))?;
         let guard = ControlGuard(&self.control);
-        let deadline = std::time::Instant::now() + bmux_plugin_runtime::teardown_timeout();
+        let deadline = switchy_time::instant_now() + bmux_plugin_runtime::teardown_timeout();
         while self.operation_admissions.load(Ordering::SeqCst) != 0 {
-            if std::time::Instant::now() >= deadline {
+            if switchy_time::instant_now() >= deadline {
                 return Err(failure(
                     "ordinary operation admission in progress; lifecycle not admitted",
                 ));
@@ -3302,7 +3308,7 @@ impl LoadedExecution {
             contended: Mutex::new(Vec::new()),
             deadline_armed: AtomicBool::new(false),
             deadline: deadline_ms.and_then(|milliseconds| {
-                std::time::Instant::now()
+                switchy_time::instant_now()
                     .checked_add(std::time::Duration::from_millis(milliseconds))
             }),
         });
@@ -3425,7 +3431,7 @@ impl LoadedExecution {
         let mut future = future;
         if call
             .deadline
-            .is_some_and(|deadline| std::time::Instant::now() >= deadline)
+            .is_some_and(|deadline| switchy_time::instant_now() >= deadline)
         {
             call.cancellation.cancel();
         }

@@ -18,7 +18,7 @@
 //! sends, never ahead of a payload not yet sent: a source that computes a
 //! delta from what it last returned stays consistent, as when bundled.
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex};
+use switchy_thread::sync::{Arc, Mutex};
 
 use bmux_ipc::Event;
 use bmux_plugin_runtime::rt::services::{ScopeServices, ServiceOutcome, StreamEvents};
@@ -343,7 +343,7 @@ struct HostWireEvents {
 }
 
 impl HostWireEvents {
-    fn pulls(&self) -> Result<std::sync::MutexGuard<'_, Pulls>, String> {
+    fn pulls(&self) -> Result<switchy_thread::sync::MutexGuard<'_, Pulls>, String> {
         self.pulls
             .lock()
             .map_err(|_| "wire event pulls poisoned".to_owned())

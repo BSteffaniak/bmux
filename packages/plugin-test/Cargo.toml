@@ -30,6 +30,7 @@ switchy_async = { workspace = true, features = [
     "time",
     "util",
 ] }
+switchy_thread = { workspace = true, features = ["std"] }
 switchy_uuid = { workspace = true }
 
 [features]
@@ -49,3 +50,9 @@ switchy_async = { workspace = true, features = ["native"] }
 
 [target.'cfg(windows)'.dependencies]
 switchy_async = { workspace = true, features = ["test-util", "tokio"] }
+
+# What simulations run of this crate (see switchy_cargo; `cargo sim NAME --check`).
+[package.metadata.switchy.simulation]
+# Fresh directories and dynamic libraries: a simulation loads bundled plugins into a directory
+# it names.
+native = ["fresh_dir.rs", "package.rs"]

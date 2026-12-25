@@ -130,7 +130,7 @@ const MAX_ASYNC_SERVICE_BYTES: usize = 1024 * 1024;
 pub struct AsyncServiceRequest {
     /// The plugin whose command captured the route, as its host stamped it;
     /// none for the host's own calls. Forward it with the request.
-    pub caller_plugin_id: Option<std::sync::Arc<str>>,
+    pub caller_plugin_id: Option<switchy_thread::sync::Arc<str>>,
     pub capability: String,
     pub kind: InvokeServiceKind,
     pub interface_id: String,
@@ -173,8 +173,8 @@ pub struct AsyncServiceClient {
     checked_service_contracts: bool,
     wait_for_capacity: bool,
     route: Route,
-    services: Option<std::sync::Arc<[bmux_plugin_sdk::RegisteredService]>>,
-    caller: Option<std::sync::Arc<str>>,
+    services: Option<switchy_thread::sync::Arc<[bmux_plugin_sdk::RegisteredService]>>,
+    caller: Option<switchy_thread::sync::Arc<str>>,
 }
 
 /// Where a captured route's requests go.
@@ -184,7 +184,7 @@ enum Route {
     Channel(switchy_async::sync::mpsc::BoundedSender<AsyncServiceRequest>),
     /// The host's route, retained for this dynamic plugin's instance scope
     /// and reached over plug-rt ([`remote_route`]).
-    Remote(std::sync::Arc<remote_route::RemoteRoute>),
+    Remote(switchy_thread::sync::Arc<remote_route::RemoteRoute>),
 }
 
 impl AsyncServiceClient {
@@ -257,6 +257,7 @@ impl AsyncServiceClient {
 #[path = "typed_dispatch_bridge/remote_route.rs"]
 pub mod remote_route;
 
+// simulation-safe: set and restored within one call, on the thread that makes it
 thread_local! {
     #[allow(clippy::missing_const_for_thread_local)] // Const already; misreported on Android.
     static ASYNC_COMMAND_ROUTE: std::cell::RefCell<Option<AsyncServiceClient>> = const { std::cell::RefCell::new(None) };

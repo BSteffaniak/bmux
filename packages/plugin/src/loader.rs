@@ -17,6 +17,7 @@ use bmux_ipc::{
     ResponsePayload as IpcResponsePayload,
 };
 use bmux_perf_telemetry::{PhaseChannel, PhasePayload, emit as emit_phase_timing};
+use bmux_plugin_runtime::run_shared::RunShared;
 use bmux_plugin_runtime::{ConcurrencyGate, EffectiveConcurrencyPolicy};
 use bmux_plugin_sdk::{
     CORE_CLI_BRIDGE_PROTOCOL_V1, CORE_CLI_COMMAND_RUN_PATH_OPERATION_V1,
@@ -36,18 +37,20 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::io::{BufReader, Read, Write};
 use std::path::{Path, PathBuf};
+// simulation-safe: plugins that are programs of their own, which a run never loads
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
-use std::sync::{
-    Arc, Mutex, OnceLock,
-    atomic::{AtomicU64, Ordering},
-};
-use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 #[cfg(unix)]
 use std::{io::ErrorKind, os::unix::process::ExitStatusExt};
 #[cfg(windows)]
 use std::{io::ErrorKind, os::windows::process::ExitStatusExt};
 use switchy_log::{debug, warn};
+use switchy_thread::sync::{
+    Arc, Mutex,
+    atomic::{AtomicU64, Ordering},
+};
+use switchy_thread::thread;
+use switchy_time::Instant;
 
 const KERNEL_STATUS_OK: i32 = 0;
 const KERNEL_STATUS_BUFFER_TOO_SMALL: i32 = 4;
@@ -204,7 +207,7 @@ struct PersistentProcessWorker {
     /// the time: publications go to the bus as they arrive, even between
     /// invocations (a long-running plugin publishes on its own), and
     /// responses come here for the invocation waiting on them.
-    responses: std::sync::mpsc::Receiver<std::io::Result<Vec<u8>>>,
+    responses: switchy_thread::sync::mpsc::Receiver<std::io::Result<Vec<u8>>>,
     stderr_capture: Arc<Mutex<Vec<u8>>>,
 }
 
@@ -213,13 +216,12 @@ impl PersistentProcessWorker {
     fn next_response(&self, timeout: Duration) -> std::io::Result<Vec<u8>> {
         match self.responses.recv_timeout(timeout) {
             Ok(frame) => frame,
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+            Err(switchy_thread::sync::mpsc::RecvTimeoutError::Timeout) => {
                 Err(std::io::Error::new(ErrorKind::TimedOut, "read timeout"))
             }
-            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Err(std::io::Error::new(
-                ErrorKind::UnexpectedEof,
-                "unexpected EOF",
-            )),
+            Err(switchy_thread::sync::mpsc::RecvTimeoutError::Disconnected) => Err(
+                std::io::Error::new(ErrorKind::UnexpectedEof, "unexpected EOF"),
+            ),
         }
     }
 
@@ -633,7 +635,7 @@ impl ProcessPluginRuntime {
                 details: "persistent process stderr pipe missing".to_string(),
             })?;
 
-        let (responses_tx, responses) = std::sync::mpsc::channel();
+        let (responses_tx, responses) = switchy_thread::sync::mpsc::channel();
         let publisher = Arc::clone(&self.publisher);
         let reader_plugin_id = plugin_id.to_string();
         let _stdout_thread = thread::spawn(move || {
@@ -704,7 +706,7 @@ const fn process_request_operation(request: &ProcessInvocationRequest) -> &'stat
 }
 
 fn process_plugin_timeout() -> Duration {
-    let timeout_ms = std::env::var(PROCESS_PLUGIN_TIMEOUT_ENV_VAR)
+    let timeout_ms = switchy_env::var(PROCESS_PLUGIN_TIMEOUT_ENV_VAR)
         .ok()
         .and_then(|value| value.parse::<u64>().ok())
         .filter(|value| *value > 0)
@@ -853,11 +855,9 @@ pub struct PluginStateKey {
     pub(crate) key: String,
 }
 
-static VOLATILE_STATE: OnceLock<Mutex<BTreeMap<PluginStateKey, Vec<u8>>>> = OnceLock::new();
-
-fn volatile_state() -> &'static Mutex<BTreeMap<PluginStateKey, Vec<u8>>> {
-    VOLATILE_STATE.get_or_init(|| Mutex::new(BTreeMap::new()))
-}
+// simulation-safe: one per run
+static VOLATILE_STATE: RunShared<Mutex<BTreeMap<PluginStateKey, Vec<u8>>>> =
+    RunShared::new(Mutex::default);
 
 pub fn plugin_state_key(
     connection: &HostConnectionInfo,
@@ -1393,31 +1393,33 @@ fn handle_core_service_call(
     host_kernel_bridge: Option<&HostKernelBridge>,
     plugin_settings_map: &BTreeMap<String, bmux_toml::Value>,
 ) -> Result<Vec<u8>> {
-    crate::host_builtins::handle_core_service_call(&crate::host_builtins::BuiltinCall {
-        owner: caller_plugin_id,
-        connection,
-        service,
-        operation,
-        payload,
-        volatile: volatile_state(),
-        cli: &|operation, payload| match operation {
-            CORE_CLI_COMMAND_RUN_PATH_OPERATION_V1 => {
-                encode_service_message(&execute_cli_command_request(
-                    host_kernel_bridge.cloned(),
-                    &decode_service_message(payload)?,
-                )?)
-            }
-            CORE_CLI_COMMAND_RUN_PLUGIN_OPERATION_V1 => {
-                encode_service_message(&execute_plugin_command_request(
-                    host_kernel_bridge.cloned(),
-                    &decode_service_message(payload)?,
-                )?)
-            }
-            _ => Err(PluginError::UnsupportedHostOperation {
-                operation: "call_service",
-            }),
-        },
-        settings: plugin_settings_map,
+    VOLATILE_STATE.with(|volatile| {
+        crate::host_builtins::handle_core_service_call(&crate::host_builtins::BuiltinCall {
+            owner: caller_plugin_id,
+            connection,
+            service,
+            operation,
+            payload,
+            volatile,
+            cli: &|operation, payload| match operation {
+                CORE_CLI_COMMAND_RUN_PATH_OPERATION_V1 => {
+                    encode_service_message(&execute_cli_command_request(
+                        host_kernel_bridge.cloned(),
+                        &decode_service_message(payload)?,
+                    )?)
+                }
+                CORE_CLI_COMMAND_RUN_PLUGIN_OPERATION_V1 => {
+                    encode_service_message(&execute_plugin_command_request(
+                        host_kernel_bridge.cloned(),
+                        &decode_service_message(payload)?,
+                    )?)
+                }
+                _ => Err(PluginError::UnsupportedHostOperation {
+                    operation: "call_service",
+                }),
+            },
+            settings: plugin_settings_map,
+        })
     })
 }
 
@@ -1565,7 +1567,7 @@ fn invoke_host_kernel_bridge(bridge: &HostKernelBridge, payload: Vec<u8>) -> Res
     // the length out-parameter is a live local, all valid for the call.
     let status = unsafe {
         bridge.invoke(
-            request.as_ptr(),
+            request.as_ptr(), // simulation-safe: read by the call, never as a number
             request.len(),
             output.as_mut_ptr(),
             output.len(),
@@ -1580,7 +1582,7 @@ fn invoke_host_kernel_bridge(bridge: &HostKernelBridge, payload: Vec<u8>) -> Res
         // the length out-parameter is a live local, all valid for the call.
         let status = unsafe {
             bridge.invoke(
-                request.as_ptr(),
+                request.as_ptr(), // simulation-safe: as above
                 request.len(),
                 output.as_mut_ptr(),
                 output.len(),

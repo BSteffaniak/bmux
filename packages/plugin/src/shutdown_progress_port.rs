@@ -33,7 +33,7 @@ pub fn offer(
         capabilities,
         SHUTDOWN_PROGRESS_SERVICE,
         OfferedProgress(progress.clone()),
-        std::sync::Arc::new(HostProgress(progress)),
+        switchy_thread::sync::Arc::new(HostProgress(progress)),
     )
 }
 

@@ -8,9 +8,10 @@
 //! Providers that are not registered are left to the loader's legacy local
 //! fallback for pre-bootstrap and test paths.
 
-use std::collections::HashMap;
+use bmux_plugin_runtime::run_shared::RunShared;
+use std::collections::BTreeMap;
 use std::fmt;
-use std::sync::{Arc, OnceLock, RwLock};
+use switchy_thread::sync::{Arc, RwLock};
 
 /// Stable identifier for an endpoint capable of receiving typed service calls.
 ///
@@ -108,7 +109,7 @@ pub enum ServiceLocation {
 /// Process-wide map of plugin id to its service route.
 #[derive(Default, Debug)]
 pub struct ServiceLocationMap {
-    entries: RwLock<HashMap<String, ServiceLocation>>,
+    entries: RwLock<BTreeMap<String, ServiceLocation>>,
 }
 
 impl ServiceLocationMap {
@@ -227,10 +228,9 @@ impl ServiceLocationMap {
 /// plugin source that names it.
 #[must_use]
 pub fn global_service_locations() -> Arc<ServiceLocationMap> {
-    static GLOBAL: OnceLock<Arc<ServiceLocationMap>> = OnceLock::new();
-    GLOBAL
-        .get_or_init(|| Arc::new(ServiceLocationMap::new()))
-        .clone()
+    static GLOBAL: RunShared<Arc<ServiceLocationMap>> =
+        RunShared::new(|| Arc::new(ServiceLocationMap::new()));
+    GLOBAL.with(Arc::clone)
 }
 
 #[cfg(test)]

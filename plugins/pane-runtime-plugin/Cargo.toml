@@ -120,6 +120,7 @@ image-registry = [
     "bmux_image/iterm2",
 ]
 simulator = [
+    "bmux_plugin_sdk/simulator",
     "bmux_pty/simulator",
     "bmux_terminal_grid/record",
     "dep:switchy_pty",

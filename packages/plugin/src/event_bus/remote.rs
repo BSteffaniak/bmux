@@ -21,8 +21,8 @@ use bmux_plugin_runtime::rt::{
     },
 };
 use bmux_plugin_sdk::{EventPayload, PluginEventKind};
-use std::sync::Arc;
 use switchy_async::sync::{broadcast, watch};
+use switchy_thread::sync::Arc;
 
 fn encode(event: &JsonPluginEvent) -> Option<Vec<u8>> {
     bmux_plugin_sdk::abi::host_events::encode_event(

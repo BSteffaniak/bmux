@@ -11,7 +11,7 @@ use bmux_plugin_sdk::callback_execution::{
     PluginCallbackExecutor, PluginCallbackSettlement,
 };
 use bmux_plugin_sdk::definition::PluginResult;
-use std::sync::{
+use switchy_thread::sync::{
     Weak,
     atomic::{AtomicUsize, Ordering},
 };
@@ -28,14 +28,14 @@ fn rejected(message: impl Into<String>) -> PluginCommandError {
 pub(super) struct CallbackOwner {
     slots: Arc<switchy_async::sync::Semaphore>,
     subscriptions: Arc<switchy_async::sync::Semaphore>,
-    waiting: std::sync::atomic::AtomicUsize,
+    waiting: switchy_thread::sync::atomic::AtomicUsize,
 }
 impl Default for CallbackOwner {
     fn default() -> Self {
         Self {
             slots: Arc::new(switchy_async::sync::Semaphore::new(MAX_ACCEPTED)),
             subscriptions: Arc::new(switchy_async::sync::Semaphore::new(128)),
-            waiting: std::sync::atomic::AtomicUsize::new(0),
+            waiting: switchy_thread::sync::atomic::AtomicUsize::new(0),
         }
     }
 }
@@ -60,7 +60,7 @@ impl Drop for CallbackEntryLease {
 /// parent, so anything the callee retains after the call cannot keep the
 /// parent invocation admitted.
 #[derive(Clone)]
-pub struct WeakCallbackEntryLease(std::sync::Weak<Entry>);
+pub struct WeakCallbackEntryLease(switchy_thread::sync::Weak<Entry>);
 impl WeakCallbackEntryLease {
     /// The parent entry while it is still running; `None` once it has ended.
     #[must_use]
@@ -877,7 +877,7 @@ impl Drop for Waiting {
     fn drop(&mut self) {
         self.0
             .waiting
-            .fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+            .fetch_sub(1, switchy_thread::sync::atomic::Ordering::AcqRel);
     }
 }
 struct SelectedExecutor {
@@ -929,11 +929,11 @@ impl PluginCallbackExecution for SelectedExecutor {
             let owner = binding.0.host.0.owner.clone();
             let counted = owner
                 .waiting
-                .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+                .fetch_add(1, switchy_thread::sync::atomic::Ordering::AcqRel);
             if counted >= MAX_WAITING {
                 owner
                     .waiting
-                    .fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+                    .fetch_sub(1, switchy_thread::sync::atomic::Ordering::AcqRel);
                 return Err(rejected("callback queue limit exceeded"));
             }
             let waiting = Waiting(owner.clone());

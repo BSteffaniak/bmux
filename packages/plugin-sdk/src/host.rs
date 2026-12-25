@@ -167,7 +167,7 @@ impl<'a> HostServiceRequest<'a> {
 #[derive(Clone)]
 pub struct BoundHostServicePort {
     invocation: bmux_plugin_runtime::InvocationScope,
-    dispatch: std::sync::Arc<dyn HostServiceDispatch>,
+    dispatch: switchy_thread::sync::Arc<dyn HostServiceDispatch>,
 }
 
 impl std::fmt::Debug for BoundHostServicePort {
@@ -190,7 +190,7 @@ impl BoundHostServicePort {
     #[must_use]
     pub fn new(
         invocation: bmux_plugin_runtime::InvocationScope,
-        dispatch: std::sync::Arc<dyn HostServiceDispatch>,
+        dispatch: switchy_thread::sync::Arc<dyn HostServiceDispatch>,
     ) -> Self {
         Self {
             invocation,
@@ -735,7 +735,7 @@ impl HostConnectionInfo {
         candidates
             .into_iter()
             .map(|dir| Path::new(dir).join(relative))
-            .find(|path| path.exists())
+            .find(|path| switchy_fs::exists(path))
     }
 
     /// Return the ordered list of candidate config directories as

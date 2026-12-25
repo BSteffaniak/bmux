@@ -15,7 +15,8 @@ use crate::{
     TypedServiceRegistry,
 };
 use serde::{Deserialize, Serialize};
-use std::{future::Future, pin::Pin, sync::Arc};
+use std::{future::Future, pin::Pin};
+use switchy_thread::sync::Arc;
 
 /// An object-safe asynchronous author operation. Only Rust-native adapters use
 /// this type; neither its layout nor its executor crosses the native ABI.

@@ -15,8 +15,8 @@ use crate::PluginCommandError;
 use std::{
     any::{Any, TypeId},
     collections::BTreeMap,
-    sync::{Arc, Mutex},
 };
+use switchy_thread::sync::{Arc, Mutex};
 
 type Slots = BTreeMap<TypeId, Box<dyn Any + Send>>;
 
@@ -71,7 +71,7 @@ impl ActivationCapabilities {
         self.0.lock().map_or(true, |slots| slots.is_empty())
     }
 
-    fn lock(&self) -> Result<std::sync::MutexGuard<'_, Slots>, PluginCommandError> {
+    fn lock(&self) -> Result<switchy_thread::sync::MutexGuard<'_, Slots>, PluginCommandError> {
         self.0
             .lock()
             .map_err(|_| PluginCommandError::failed("activation capabilities poisoned".to_string()))

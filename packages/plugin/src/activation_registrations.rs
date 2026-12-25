@@ -11,10 +11,10 @@ use bmux_plugin_runtime::{
 use bmux_plugin_sdk::{RegistrationContract, RegistrationKind};
 use std::any::Any;
 use std::collections::{BTreeMap, VecDeque};
-use std::sync::Arc;
+use switchy_thread::sync::Arc;
 // Only hosts that activate plugins use registrations, never a simulation.
 // simulation-safe: unused in simulation
-use std::sync::Mutex;
+use switchy_thread::sync::Mutex;
 
 const MAX_REGISTRATIONS: usize = 1024;
 const MAX_VALUE_BYTES: usize = 1024 * 1024;

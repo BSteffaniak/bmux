@@ -28,8 +28,12 @@ switchy_async = { workspace = true, features = [
     "time",
     "util",
 ] }
+switchy_env = { workspace = true, features = ["std"] }
 switchy_error_derive = { workspace = true }
 switchy_log = { workspace = true }
+switchy_simulation = { workspace = true, optional = true }
+switchy_thread = { workspace = true, features = ["std"] }
+switchy_time = { workspace = true, features = ["std"] }
 # The peer-to-peer contract (`rt::quic::p2p`) and its serde forms, in every
 # packaging: its core runs on whichever runtime the image selects, so a
 # dynamic plugin gets it without Tokio. Its iroh backend is added below for
@@ -43,8 +47,18 @@ bmux_test_support = { workspace = true }
 switchy_p2p = { workspace = true, features = ["serde", "test-utils"] }
 
 [features]
-default          = []
-fail-on-warnings = ["bmux_socket_path/fail-on-warnings", "bmux_named_pipe/fail-on-warnings"]
+default = []
+# Deterministic simulation: each run has its own process-wide state (`run_shared`).
+fail-on-warnings = [
+    "bmux_socket_path/fail-on-warnings",
+    "bmux_named_pipe/fail-on-warnings",
+]
+simulator = [
+    "dep:switchy_simulation",
+    "switchy_async/thread-simulator",
+    "switchy_thread/simulator",
+    "switchy_uuid/simulator",
+]
 # QUIC host IO (`rt::quic`): switchy_p2p's iroh endpoints driven on the host
 # runtime, which iroh needs to be Tokio's (its `iroh` feature selects it). A
 # dynamic plugin build gets the facade and the `switchy_p2p` contract
@@ -58,18 +72,27 @@ quic = ["dep:async-trait", "dep:iroh-base", "dep:switchy_p2p"]
 # dynamic builds.
 dylib-tokio = []
 
+
 # What simulations run of this crate (see switchy_cargo; `cargo sim NAME --check`).
 [package.metadata.switchy.simulation]
-# The pane runtime simulation runs the shutdown progress tracker and plug-rt's bundled
-# tasks, blocking work and timers (the simulated runtime behind them; the timers' check for
-# a test host's virtual clock, which a run never creates).
+# What bundled plugins run on. Not: a dynamic library's side of the host table, its host IO,
+# and QUIC. (`cargo sim server --coverage` fails if a line of another file runs.)
 only = [
-    "shutdown_progress.rs",
+    "background.rs",
+    "identity.rs",
+    "lib.rs",
     "rt/clock.rs",
+    "rt/io.rs",
     "rt/mod.rs",
     "rt/scope.rs",
     "rt/task.rs",
     "rt/time.rs",
+    "run_shared.rs",
+    "scope.rs",
+    "scope/holders.rs",
+    "shutdown.rs",
+    "shutdown_progress.rs",
+    "startup.rs",
 ]
 
 # The native runtime, except on Windows, which keeps the Tokio backend until the native

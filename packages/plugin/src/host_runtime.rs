@@ -45,7 +45,7 @@ pub trait InvocationKernelDispatch: Send + Sync {
 #[derive(Clone)]
 pub struct InvocationKernelPort {
     invocation: bmux_plugin_runtime::InvocationScope,
-    dispatch: std::sync::Arc<dyn InvocationKernelDispatch>,
+    dispatch: switchy_thread::sync::Arc<dyn InvocationKernelDispatch>,
 }
 
 impl InvocationKernelPort {
@@ -53,7 +53,7 @@ impl InvocationKernelPort {
     #[must_use]
     pub fn new(
         invocation: bmux_plugin_runtime::InvocationScope,
-        dispatch: std::sync::Arc<dyn InvocationKernelDispatch>,
+        dispatch: switchy_thread::sync::Arc<dyn InvocationKernelDispatch>,
     ) -> Self {
         Self {
             invocation,

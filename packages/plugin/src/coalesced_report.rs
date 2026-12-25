@@ -12,8 +12,8 @@
 //! reports.
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use switchy_thread::sync::Arc;
+use switchy_thread::sync::atomic::{AtomicBool, Ordering};
 
 type Report = dyn Fn() -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync;
 

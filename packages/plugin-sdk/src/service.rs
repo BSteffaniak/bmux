@@ -4,9 +4,9 @@ pub use bmux_plugin_runtime::PluginConcurrencyConfig;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
-use std::time::Instant;
+use switchy_thread::sync::{Arc, Mutex};
+use switchy_time::Instant;
 
 pub const SERVICE_STREAM_MAGIC_V1: &[u8] = b"BMUXSTR1";
 
@@ -585,8 +585,8 @@ impl ServiceStreamContext {
 #[derive(Default)]
 struct ServiceStreamState {
     gate: Mutex<()>,
-    closed: std::sync::atomic::AtomicBool,
-    failed: std::sync::atomic::AtomicBool,
+    closed: switchy_thread::sync::atomic::AtomicBool,
+    failed: switchy_thread::sync::atomic::AtomicBool,
 }
 
 /// Invocation terminal guard. Dropping a cancelled future closes retained sinks.
@@ -603,7 +603,7 @@ impl ServiceStreamCompletion {
     /// # Errors
     /// Returns an explicit stream failure on rejected events or poisoned state.
     pub fn finish(self) -> Result<()> {
-        use std::sync::atomic::Ordering;
+        use switchy_thread::sync::atomic::Ordering;
         let _gate = self.state.gate.lock().map_err(|_| stream_failure())?;
         self.state.closed.store(true, Ordering::Release);
         if self.state.failed.load(Ordering::Acquire) {
@@ -617,7 +617,7 @@ impl Drop for ServiceStreamCompletion {
     fn drop(&mut self) {
         self.state
             .closed
-            .store(true, std::sync::atomic::Ordering::Release);
+            .store(true, switchy_thread::sync::atomic::Ordering::Release);
     }
 }
 
@@ -645,14 +645,14 @@ impl ScopedServiceEventSink {
         {
             self.state
                 .failed
-                .store(true, std::sync::atomic::Ordering::Release);
+                .store(true, switchy_thread::sync::atomic::Ordering::Release);
         }
         error
     }
 
     /// Whether the stream still takes events.
     fn admit(&self) -> Result<()> {
-        use std::sync::atomic::Ordering;
+        use switchy_thread::sync::atomic::Ordering;
         if self.state.closed.load(Ordering::Acquire) || self.state.failed.load(Ordering::Acquire) {
             return Err(self.refused(stream_failure()));
         }

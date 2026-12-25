@@ -3,7 +3,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, Weak};
+
+use switchy_thread::sync::{Arc, Mutex, Weak};
 
 use bmux_plugin::{CallbackEntryLease, LoadedExecution, WeakCallbackEntryLease};
 use bmux_plugin_sdk::abi::{NativeOperation, NativeOutcome};

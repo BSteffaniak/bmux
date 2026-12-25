@@ -6,9 +6,10 @@
 //! module only provides the serializable data model so that plugins can
 //! construct prompts without depending on the full CLI crate.
 
+use bmux_plugin_runtime::run_shared::RunShared;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use switchy_thread::sync::atomic::{AtomicU64, Ordering};
 
 // ── Prompt policy & layout ───────────────────────────────────────────────────
 
@@ -496,10 +497,11 @@ pub enum PromptFormFieldKind {
 
 // ── Prompt request ───────────────────────────────────────────────────────────
 
-static PROMPT_REQUEST_SEQUENCE: AtomicU64 = AtomicU64::new(1);
+// simulation-safe: one per run
+static PROMPT_REQUEST_SEQUENCE: RunShared<AtomicU64> = RunShared::new(|| AtomicU64::new(1));
 
 fn next_prompt_id() -> u64 {
-    PROMPT_REQUEST_SEQUENCE.fetch_add(1, Ordering::Relaxed)
+    PROMPT_REQUEST_SEQUENCE.with(|next| next.fetch_add(1, Ordering::Relaxed))
 }
 
 /// A complete prompt request.

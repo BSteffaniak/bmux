@@ -14,7 +14,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::sync::{Arc, Condvar, Mutex};
+use switchy_thread::sync::{Arc, Condvar, Mutex};
 
 /// Declaration of a named readiness signal.
 ///

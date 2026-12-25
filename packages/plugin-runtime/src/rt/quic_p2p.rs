@@ -65,10 +65,6 @@ use std::{
     fmt, io,
     net::SocketAddr,
     pin::Pin,
-    sync::{
-        Arc, Mutex, PoisonError,
-        atomic::{AtomicBool, Ordering},
-    },
     task::{Context, Poll},
 };
 use switchy_async::io::{AsyncRead, AsyncWrite, ReadBuf};
@@ -76,6 +72,10 @@ use switchy_p2p::{
     AddrHint, CloseReason, ConnectError, ConnectionEvent, Detail, Details, DialOptions,
     EndpointEvent, EndpointStatus, IncomingAddr, Observer, PeerAddr, PeerId, Recorder, RelayStatus,
     RouteInfo, RouteKind, Stopped, TransportLimits,
+};
+use switchy_thread::sync::{
+    Arc, Mutex, PoisonError,
+    atomic::{AtomicBool, Ordering},
 };
 
 #[cfg(bmux_quic_local)]
@@ -252,7 +252,7 @@ fn path_routes(paths: Vec<PathInfo>) -> Vec<RouteInfo> {
         .collect()
 }
 
-fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+fn lock<T>(mutex: &Mutex<T>) -> switchy_thread::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 

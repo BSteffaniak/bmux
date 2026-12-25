@@ -85,10 +85,10 @@ use bmux_plugin_sdk::definition::ActivationCapabilities;
 use bmux_plugin_sdk::{EVENT_BYTES_SCHEMA, EventBytes, EventPayload, PluginEventKind};
 use serde_json::Value as JsonValue;
 use std::any::{Any, TypeId};
-use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::collections::BTreeMap;
 use switchy_async::sync::{broadcast, watch};
+use switchy_thread::sync::atomic::{AtomicU64, Ordering};
+use switchy_thread::sync::{Arc, Mutex, RwLock};
 
 /// Default capacity for newly-registered broadcast channels.
 ///
@@ -360,10 +360,10 @@ fn retained<T: EventPayload>(sender: &Erased) -> Option<Erased> {
     Some(current)
 }
 
-fn lock_views(views: &Views) -> std::sync::MutexGuard<'_, Vec<Box<dyn TypedView>>> {
+fn lock_views(views: &Views) -> switchy_thread::sync::MutexGuard<'_, Vec<Box<dyn TypedView>>> {
     views
         .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .unwrap_or_else(switchy_thread::sync::PoisonError::into_inner)
 }
 
 impl Channel {
@@ -662,7 +662,7 @@ struct ChannelEntry {
 /// Channels shared by a root bus and every view scoped from it.
 #[derive(Default)]
 struct BusCore {
-    entries: RwLock<HashMap<PluginEventKind, ChannelEntry>>,
+    entries: RwLock<BTreeMap<PluginEventKind, ChannelEntry>>,
     registrations: watch::Sender<()>,
     next_registration: AtomicU64,
 }
@@ -671,7 +671,7 @@ impl BusCore {
     fn channel(&self, interface: &PluginEventKind) -> EventBusResult<Channel> {
         self.entries
             .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or_else(switchy_thread::sync::PoisonError::into_inner)
             .get(interface)
             .map(|entry| entry.channel.clone())
             .ok_or_else(|| EventBusError::ChannelNotRegistered {
@@ -812,7 +812,7 @@ impl EventBus {
             .core
             .entries
             .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+            .unwrap_or_else(switchy_thread::sync::PoisonError::into_inner);
         guard.insert(
             interface,
             ChannelEntry {
@@ -1327,7 +1327,7 @@ impl EventBus {
         self.core
             .entries
             .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or_else(switchy_thread::sync::PoisonError::into_inner)
             .len()
     }
 

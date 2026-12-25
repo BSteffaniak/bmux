@@ -33,6 +33,7 @@ use switchy_async::time::Instant;
 
 /// Live virtual clocks in the process: while zero, nothing looks one up.
 // simulation-safe: a run never creates a virtual clock, so it reads a zero that never changes
+// (a std atomic: a simulated one's identity is one run's, and this outlives runs).
 static LIVE: AtomicUsize = AtomicUsize::new(0);
 
 /// Whether any virtual clock exists (else every clock lookup is skipped).

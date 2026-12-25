@@ -27,7 +27,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::marker::PhantomData;
-use std::sync::{Arc, Mutex};
+use switchy_thread::sync::{Arc, Mutex};
 
 use bmux_plugin_sdk::author::ExtensionPoint;
 use bmux_plugin_sdk::definition::{InstanceRegistrations, PluginFuture};

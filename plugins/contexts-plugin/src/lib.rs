@@ -67,7 +67,7 @@ use bmux_sessions_plugin_api::sessions_state::SessionSelector;
 use bmux_snapshot_plugin_api::extension_points::participant_v1 as participant;
 use std::collections::BTreeMap;
 use std::future::Future;
-use std::sync::{Arc, RwLock};
+use switchy_thread::sync::{Arc, RwLock};
 use switchy_uuid::Uuid;
 
 /// Why the neutral writer refuses to select for a client whose selection
@@ -407,7 +407,7 @@ struct ContextEvents {
     state: Option<Arc<RwLock<ContextState>>>,
     /// The cleared selections last published, held while publishing so
     /// publications never overtake one another.
-    cleared_published: Arc<std::sync::Mutex<Vec<Uuid>>>,
+    cleared_published: Arc<switchy_thread::sync::Mutex<Vec<Uuid>>>,
 }
 
 impl ContextEvents {
@@ -575,8 +575,11 @@ impl ContextsPlugin {
 }
 
 fn slot_mut<T>(
-    slot: &std::sync::RwLock<T>,
-) -> std::result::Result<std::sync::RwLockWriteGuard<'_, T>, bmux_plugin_sdk::PluginCommandError> {
+    slot: &switchy_thread::sync::RwLock<T>,
+) -> std::result::Result<
+    switchy_thread::sync::RwLockWriteGuard<'_, T>,
+    bmux_plugin_sdk::PluginCommandError,
+> {
     slot.write()
         .map_err(|_| bmux_plugin_sdk::PluginCommandError::failed("plugin state lock poisoned"))
 }

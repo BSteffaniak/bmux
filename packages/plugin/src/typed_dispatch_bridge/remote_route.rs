@@ -17,11 +17,11 @@
 //! blocking entry body, which cannot await.
 use std::{
     collections::BTreeMap,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
-    },
     task::{Context, Poll, Waker},
+};
+use switchy_thread::sync::{
+    Arc, Mutex,
+    atomic::{AtomicU64, Ordering},
 };
 
 use bmux_ipc::InvokeServiceKind;
@@ -146,17 +146,18 @@ pub struct HostCommandRoutes {
 }
 
 impl HostCommandRoutes {
-    pub const fn new(resolve: Box<EntryRouteResolver>) -> Self {
+    #[allow(clippy::missing_const_for_fn)] // the simulator's lock is not made in a constant
+    pub fn new(resolve: Box<EntryRouteResolver>) -> Self {
         Self {
             resolve,
             retained: Mutex::new(BTreeMap::new()),
         }
     }
 
-    fn retained(&self) -> std::sync::MutexGuard<'_, BTreeMap<u64, AsyncServiceClient>> {
+    fn retained(&self) -> switchy_thread::sync::MutexGuard<'_, BTreeMap<u64, AsyncServiceClient>> {
         self.retained
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or_else(switchy_thread::sync::PoisonError::into_inner)
     }
 
     fn capture(&self, port: u64, key: u64, events: &StreamEvents) -> Option<ServiceOutcome> {

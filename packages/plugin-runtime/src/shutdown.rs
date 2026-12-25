@@ -1,10 +1,7 @@
 //! Ordered, owner-retaining shutdown of runtime participants.
-use std::{
-    future::Future,
-    pin::Pin,
-    sync::{Arc, Mutex},
-    time::Instant,
-};
+use std::{future::Future, pin::Pin};
+use switchy_thread::sync::{Arc, Mutex};
+use switchy_time::Instant;
 
 /// Ordering boundaries; implementations, not the host, own their policy.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]

@@ -13,10 +13,11 @@ use std::{
     cell::RefCell,
     cmp::Reverse,
     collections::BinaryHeap,
-    sync::{Arc, Condvar, Mutex, OnceLock, PoisonError},
+    sync::OnceLock,
     task::{Poll, Wake, Waker},
     time::Instant,
 };
+use switchy_thread::sync::{Arc, Condvar, Mutex, PoisonError};
 
 #[derive(Default)]
 struct SignalState {

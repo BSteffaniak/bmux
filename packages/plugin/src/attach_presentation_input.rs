@@ -2,7 +2,7 @@
 
 use crate::{AttachInputEndpoint, AttachInputEvent, AttachInputResult};
 use std::collections::BTreeMap;
-use std::sync::{Arc, RwLock};
+use switchy_thread::sync::{Arc, RwLock};
 
 pub type AttachPresentationInputHandler =
     Arc<dyn Fn(&AttachInputEvent) -> Option<AttachInputResult> + Send + Sync>;
@@ -189,7 +189,7 @@ fn insert<K: Ord, V>(map: &RwLock<BTreeMap<K, V>>, key: K, value: V) {
 
 fn lookup<K: Ord, V: Clone>(map: &RwLock<BTreeMap<K, V>>, key: &K) -> Option<V> {
     map.read()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .unwrap_or_else(switchy_thread::sync::PoisonError::into_inner)
         .get(key)
         .cloned()
 }
@@ -251,7 +251,7 @@ impl AttachPresentationInputRegistry {
     ) -> Option<Arc<dyn PresentationInputForwarder>> {
         self.forwarded
             .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or_else(switchy_thread::sync::PoisonError::into_inner)
             .values()
             .find(|forwarded| forwarded.routes.takes(endpoint, kind))
             .map(|forwarded| Arc::clone(&forwarded.forwarder))
@@ -263,7 +263,7 @@ impl AttachPresentationInputRegistry {
     pub fn routes(&self, owner: &str) -> PresentationRoutes {
         fn keys<V>(map: &RwLock<BTreeMap<AttachInputEndpoint, V>>) -> Vec<AttachInputEndpoint> {
             map.read()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .unwrap_or_else(switchy_thread::sync::PoisonError::into_inner)
                 .keys()
                 .cloned()
                 .collect()
@@ -305,7 +305,7 @@ impl AttachPresentationInputRegistry {
             commands: self
                 .commands
                 .read()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .unwrap_or_else(switchy_thread::sync::PoisonError::into_inner)
                 .keys()
                 .filter(|(plugin_id, _)| plugin_id == owner)
                 .map(|(_, name)| name.clone())
@@ -588,7 +588,7 @@ impl AttachPresentationInputRegistry {
         let forwarder = self
             .forwarded
             .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or_else(switchy_thread::sync::PoisonError::into_inner)
             .get(plugin_id)
             .filter(|forwarded| {
                 forwarded

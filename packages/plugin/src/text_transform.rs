@@ -9,7 +9,7 @@
 //! rules are not gated by a capability: whatever the client loads may transform what it shows.
 
 use std::ops::Range;
-use std::sync::atomic::{AtomicU64, Ordering};
+use switchy_thread::sync::atomic::{AtomicU64, Ordering};
 
 use crate::RenderStyle;
 

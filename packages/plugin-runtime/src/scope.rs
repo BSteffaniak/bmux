@@ -10,18 +10,13 @@
 //! tree lock as the counts it describes, so it introduces no new lock ordering.
 //! Host teardown uses deadline-bounded drains that report stragglers by owner
 //! instead of waiting forever.
-use std::{
-    any::Any,
-    collections::BTreeMap,
-    future::Future,
-    panic::Location,
-    sync::{
-        Arc, Mutex, MutexGuard, OnceLock, Weak,
-        atomic::{AtomicU64, Ordering},
-    },
-    time::Duration,
-};
+use crate::run_shared::{RunShared, Shared};
+use std::{any::Any, collections::BTreeMap, future::Future, panic::Location, time::Duration};
 use switchy_async::sync::watch;
+use switchy_thread::sync::{
+    Arc, Mutex, MutexGuard, Weak,
+    atomic::{AtomicU64, Ordering},
+};
 
 mod holders;
 pub use holders::{HolderKind, HolderSite, OutstandingHolder, OutstandingHolders, ScopeKey};
@@ -86,7 +81,7 @@ const ABORT_GRACE: Duration = Duration::from_millis(250);
 /// integer, otherwise [`DEFAULT_TEARDOWN_TIMEOUT`].
 #[must_use]
 pub fn teardown_timeout() -> Duration {
-    std::env::var(TEARDOWN_TIMEOUT_ENV)
+    switchy_env::var(TEARDOWN_TIMEOUT_ENV)
         .ok()
         .and_then(|value| value.trim().parse::<u64>().ok())
         .filter(|secs| *secs > 0)
@@ -253,9 +248,10 @@ fn subtree(nodes: &BTreeMap<Key, Node>, root: Key) -> Vec<Key> {
 /// Weak registry of every instance tree, for process-shutdown diagnostics.
 /// Only instance creation and reporting take this lock, never while holding a
 /// tree lock.
-fn live_trees() -> &'static Mutex<Vec<Weak<Tree>>> {
-    static LIVE: OnceLock<Mutex<Vec<Weak<Tree>>>> = OnceLock::new();
-    LIVE.get_or_init(|| Mutex::new(Vec::new()))
+fn live_trees() -> Shared<Mutex<Vec<Weak<Tree>>>> {
+    // simulation-safe: one per run
+    static LIVE: RunShared<Mutex<Vec<Weak<Tree>>>> = RunShared::new(Mutex::default);
+    LIVE.get()
 }
 
 /// Every unfinished instance in this process with its outstanding holders.
@@ -264,7 +260,7 @@ fn live_trees() -> &'static Mutex<Vec<Weak<Tree>>> {
 pub fn unfinished_instances() -> Vec<OutstandingHolders> {
     let trees: Vec<Arc<Tree>> = live_trees()
         .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .unwrap_or_else(switchy_thread::sync::PoisonError::into_inner)
         .iter()
         .filter_map(Weak::upgrade)
         .collect();
@@ -735,7 +731,7 @@ impl Drop for AdmissionGuard {
             .tree
             .nodes
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+            .unwrap_or_else(switchy_thread::sync::PoisonError::into_inner);
         if let Ok(keys) = ancestry(&nodes, self.scope.key) {
             for key in keys {
                 if let Some(node) = nodes.get_mut(&key) {
@@ -792,9 +788,10 @@ impl InstanceScope {
         // cycle only after every owned child, task and resource was released.
         *tree.retained.lock().expect("fresh instance retention") = Some(tree.clone());
         {
-            let mut live = live_trees()
+            let trees = live_trees();
+            let mut live = trees
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+                .unwrap_or_else(switchy_thread::sync::PoisonError::into_inner);
             live.retain(|tree| tree.strong_count() > 0);
             live.push(Arc::downgrade(&tree));
         }
@@ -854,6 +851,7 @@ impl ScopeChanges {
     /// by the change notification's waker (the thread parks; nothing polls on
     /// a timer). Returns whether a change was observed. For synchronous host
     /// paths that cannot await.
+    // simulation-safe: compared with `switchy_time`'s clock only
     pub fn wait_blocking_until(&mut self, deadline: std::time::Instant) -> bool {
         struct Unpark(std::thread::Thread);
         impl std::task::Wake for Unpark {
@@ -871,7 +869,7 @@ impl ScopeChanges {
             if let std::task::Poll::Ready(result) = changed.as_mut().poll(&mut context) {
                 return result.is_ok();
             }
-            let now = std::time::Instant::now();
+            let now = switchy_time::instant_now();
             if now >= deadline {
                 return false;
             }

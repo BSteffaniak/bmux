@@ -52,6 +52,7 @@
 #![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
 #![warn(clippy::all, clippy::pedantic, clippy::nursery)]
 
+mod fresh_dir;
 mod package;
 mod routes;
 
@@ -131,6 +132,8 @@ pub struct TestHost {
     routes: Arc<Routes>,
     extensions: Arc<ExtensionPoints>,
     plugins: Vec<Loaded>,
+    /// The services they provide, in load order.
+    provided: Vec<bmux_plugin_sdk::PluginService>,
     /// Host ports offered to plugins loaded afterwards: to every plugin, or
     /// to the one plugin id named.
     ports: Vec<(Option<String>, Arc<bmux_plugin::ActivationBinder>)>,
@@ -155,21 +158,6 @@ impl Drop for TestHost {
             let _ = dir.remove();
         }
     }
-}
-
-/// A fresh, empty data directory for one host, under [`bmux_test_tmp::root`]
-/// (`BMUX_TEST_TMP_ROOT` when set).
-fn fresh_data_dir() -> bmux_test_tmp::FixtureDir {
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let unique = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_nanos());
-    bmux_test_tmp::FixtureDir::create(&format!(
-        "bmux-test-host-{}-{unique}-{}",
-        std::process::id(),
-        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-    ))
-    .expect("create the test host data directory")
 }
 
 /// Identity of calls the test itself makes.
@@ -215,7 +203,7 @@ impl TestHost {
     /// Never in practice: a fresh host declares the point once.
     #[must_use]
     pub fn new(mode: Mode) -> Self {
-        let dir = fresh_data_dir();
+        let dir = fresh_dir::data_dir();
         let mut host = Self::in_data_dir(mode, dir.path().to_path_buf());
         host.owned_data_dir = Some(dir);
         host
@@ -240,6 +228,7 @@ impl TestHost {
             routes: Arc::new(Routes::new(data_dir.clone())),
             extensions,
             plugins: Vec::new(),
+            provided: Vec::new(),
             ports: Vec::new(),
             settings: std::collections::BTreeMap::new(),
             data_dir,
@@ -247,6 +236,30 @@ impl TestHost {
             shutdown_steps: None,
             clock: None,
         }
+    }
+
+    /// Load plugins beside a real server: they publish on its event `bus` and contribute to the
+    /// `extensions` it declared and consults, instead of ones of this host's own. Offer them
+    /// its host ports as well ([`Self::host_port`]), before loading any. This declares the
+    /// lifecycle point, as the program that runs a server does.
+    ///
+    /// # Errors
+    /// The lifecycle point is already declared.
+    pub fn on_server(
+        mut self,
+        bus: Arc<EventBus>,
+        extensions: Arc<ExtensionPoints>,
+    ) -> Result<Self> {
+        bmux_plugin::host_lifecycle::declare(&extensions)?;
+        self.bus = bus;
+        self.extensions = extensions;
+        Ok(self)
+    }
+
+    /// The services loaded plugins provide, for a server to route to this host.
+    #[must_use]
+    pub fn provided_services(&self) -> &[bmux_plugin_sdk::PluginService] {
+        &self.provided
     }
 
     /// The host's event bus, which every loaded plugin's activation
@@ -534,6 +547,7 @@ impl TestHost {
             &declarations.services,
             granted,
         )?;
+        self.provided.extend(declarations.services.iter().cloned());
         for (plugin, ports) in &self.ports {
             if plugin
                 .as_deref()

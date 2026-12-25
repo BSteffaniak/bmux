@@ -12,8 +12,8 @@
 //! Bindings are created only by in-process host code, never from wire data.
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use switchy_thread::sync::atomic::{AtomicBool, Ordering};
+use switchy_thread::sync::{Arc, Mutex};
 
 use bmux_ipc::transport::{ErasedIpcStream, HoldBackReporter};
 use switchy_async::sync::Notify;
@@ -728,7 +728,7 @@ pub fn offer(
                 scope: handle,
                 ingress: remote,
                 bindings: Arc::default(),
-                next: std::sync::atomic::AtomicU64::new(1),
+                next: switchy_thread::sync::atomic::AtomicU64::new(1),
             })
         }),
     )
@@ -741,7 +741,7 @@ struct HostAdmission {
     scope: u64,
     ingress: StreamIngressHandle,
     bindings: Arc<Mutex<BTreeMap<u64, Arc<StreamAdmissionBinding>>>>,
-    next: std::sync::atomic::AtomicU64,
+    next: switchy_thread::sync::atomic::AtomicU64,
 }
 
 /// Revokes and forgets a bind call's binding when the call ends or is
@@ -1040,7 +1040,7 @@ mod admission_tests {
             scope: 21,
             ingress: StreamIngressHandle::new(Arc::new(Server(sender))),
             bindings: Arc::default(),
-            next: std::sync::atomic::AtomicU64::new(1),
+            next: switchy_thread::sync::atomic::AtomicU64::new(1),
         });
         host.bind_scope_services(21, STREAM_ADMISSION_SERVICE, services);
         assert!(client.scope_service_provided(21, STREAM_ADMISSION_SERVICE));

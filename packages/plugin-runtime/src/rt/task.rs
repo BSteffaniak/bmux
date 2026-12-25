@@ -4,9 +4,9 @@ use std::{
     fmt,
     future::Future,
     pin::Pin,
-    sync::{Arc, Mutex},
     task::{Context, Poll, Waker},
 };
+use switchy_thread::sync::{Arc, Mutex};
 
 /// Why a task produced no value.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -89,7 +89,8 @@ enum SlotState<T> {
 /// plugin side; the host never sees `T`.
 pub(crate) struct Slot<T>(Mutex<SlotState<T>>);
 impl<T> Slot<T> {
-    pub(crate) const fn new() -> Self {
+    #[allow(clippy::missing_const_for_fn)] // the simulator's lock is not made in a constant
+    pub(crate) fn new() -> Self {
         Self(Mutex::new(SlotState::Waiting(None)))
     }
     /// Record the first outcome only.
@@ -98,7 +99,7 @@ impl<T> Slot<T> {
             let mut state = self
                 .0
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+                .unwrap_or_else(switchy_thread::sync::PoisonError::into_inner);
             match &mut *state {
                 SlotState::Waiting(waker) => {
                     let waker = waker.take();
@@ -117,7 +118,7 @@ impl<T> Slot<T> {
         let mut state = self
             .0
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+            .unwrap_or_else(switchy_thread::sync::PoisonError::into_inner);
         if !matches!(&*state, SlotState::Taken) {
             *state = SlotState::Done(outcome);
         }
@@ -127,7 +128,7 @@ impl<T> Slot<T> {
             &*self
                 .0
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
+                .unwrap_or_else(switchy_thread::sync::PoisonError::into_inner),
             SlotState::Waiting(_)
         )
     }
@@ -135,7 +136,7 @@ impl<T> Slot<T> {
         let mut state = self
             .0
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+            .unwrap_or_else(switchy_thread::sync::PoisonError::into_inner);
         match std::mem::replace(&mut *state, SlotState::Taken) {
             SlotState::Done(outcome) => Poll::Ready(outcome),
             SlotState::Waiting(_) => {

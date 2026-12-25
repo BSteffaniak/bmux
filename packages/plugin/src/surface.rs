@@ -42,9 +42,9 @@
 use crate::layout::PluginLayoutId;
 use crate::{ExtensionRect, RenderOp};
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, RwLock};
 use std::time::{Duration, Instant};
+use switchy_thread::sync::atomic::{AtomicU64, Ordering};
+use switchy_thread::sync::{Mutex, RwLock};
 use switchy_uuid::Uuid;
 
 pub mod embedded;
@@ -1121,7 +1121,7 @@ impl std::error::Error for PluginSurfacePublishError {}
 #[derive(Debug, Clone)]
 struct StoredSnapshot {
     revision: u64,
-    surfaces: Vec<std::sync::Arc<PluginSurface>>,
+    surfaces: Vec<switchy_thread::sync::Arc<PluginSurface>>,
     bytes: Vec<usize>,
 }
 
@@ -1133,7 +1133,7 @@ impl StoredSnapshot {
             surfaces: snapshot
                 .surfaces
                 .into_iter()
-                .map(std::sync::Arc::new)
+                .map(switchy_thread::sync::Arc::new)
                 .collect(),
             bytes,
         }
@@ -1538,9 +1538,9 @@ impl PluginSurfaceRegistry {
                     stamp(&mut surface, revision);
                     changed.insert(surface.id.local_id.clone());
                     if let Some(index) = position(&next, &surface.id.local_id) {
-                        next.surfaces[index] = std::sync::Arc::new(surface);
+                        next.surfaces[index] = switchy_thread::sync::Arc::new(surface);
                     } else {
-                        next.surfaces.push(std::sync::Arc::new(surface));
+                        next.surfaces.push(switchy_thread::sync::Arc::new(surface));
                         next.bytes.push(0);
                     }
                 }
@@ -1557,7 +1557,7 @@ impl PluginSurfaceRegistry {
                         }
                     })?;
                     changed.insert(patch.local_id.clone());
-                    let surface = std::sync::Arc::make_mut(&mut next.surfaces[index]);
+                    let surface = switchy_thread::sync::Arc::make_mut(&mut next.surfaces[index]);
                     patch.apply_to(surface);
                     stamp(surface, revision);
                 }
@@ -1657,7 +1657,7 @@ impl PluginSurfaceRegistry {
     pub fn owner_surface_arcs(
         &self,
         owner_plugin_id: &str,
-    ) -> Option<(u64, Vec<std::sync::Arc<PluginSurface>>)> {
+    ) -> Option<(u64, Vec<switchy_thread::sync::Arc<PluginSurface>>)> {
         self.state.read().ok().and_then(|state| {
             state
                 .owners
@@ -1688,7 +1688,7 @@ impl PluginSurfaceRegistry {
 
     /// Return shared handles to all currently retained surfaces without deep-cloning payloads.
     #[must_use]
-    pub fn surface_arcs(&self) -> Vec<std::sync::Arc<PluginSurface>> {
+    pub fn surface_arcs(&self) -> Vec<switchy_thread::sync::Arc<PluginSurface>> {
         self.state
             .read()
             .map(|state| {

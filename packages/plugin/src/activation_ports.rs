@@ -17,7 +17,7 @@
 //! Plugin code takes its ports with [`take`] (or keeps them with an
 //! [`ActivationPorts`] binding) and never needs to know which packaging it
 //! runs in.
-use std::sync::{Arc, Mutex};
+use switchy_thread::sync::{Arc, Mutex};
 
 use crate::{action_dispatch::ActionDispatchPort, prompt::PromptPort};
 use bmux_plugin_runtime::rt::services::{ScopeServices, ServiceOutcome, StreamEvents};

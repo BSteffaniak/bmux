@@ -6,7 +6,8 @@
 
 use crate::definition::{PluginFuture, PluginResult};
 use bmux_plugin_runtime::PluginInstanceId;
-use std::{any::Any, fmt, sync::Arc};
+use std::{any::Any, fmt};
+use switchy_thread::sync::Arc;
 
 /// One author callback, transferred exactly once to a selected executor.
 pub type PluginBlockingCallback = Box<dyn FnOnce() -> PluginResult<()> + Send + 'static>;

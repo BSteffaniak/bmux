@@ -4,7 +4,7 @@ use std::{path::PathBuf, time::Duration};
 // Locked only around a counter update, and around publication, which writes host files only
 // after the server's `configure` (never in a simulated pane runtime).
 // simulation-safe: never held across a switch point in simulation
-use std::sync::{Arc, Mutex};
+use switchy_thread::sync::{Arc, Mutex};
 // simulation-safe: the CLI's idle timer compares the instants it is handed; nothing here reads a clock
 use std::time::Instant;
 

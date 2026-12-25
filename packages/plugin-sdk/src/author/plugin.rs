@@ -9,7 +9,7 @@
 
 use std::collections::BTreeSet;
 use std::future::Future;
-use std::sync::{Arc, Mutex};
+use switchy_thread::sync::{Arc, Mutex};
 
 use super::{
     BoxFuture, Call, CommandArgs, CommandDecl, ContractEvent, Error, EventClient, EventDelivery,
@@ -1653,6 +1653,7 @@ macro_rules! __plugin_metadata_record_emit {
             if !length.is_null() {
                 unsafe { length.write(__BMUX_PLUGIN_RECORD.len()) };
             }
+            // simulation-safe: read by whoever loads the library
             __BMUX_PLUGIN_RECORD.as_ptr()
         }
     };

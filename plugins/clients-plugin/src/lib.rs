@@ -66,7 +66,7 @@ use declaration::provides::{
     clients_selection_clear_v1, clients_selection_commands_v1 as selection_commands,
     clients_selection_state_v1, clients_session_removal_v1, clients_state,
 };
-use std::sync::{Arc, RwLock};
+use switchy_thread::sync::{Arc, RwLock};
 use switchy_uuid::Uuid;
 
 /// The host services a provider body calls through: onward typed calls
@@ -622,17 +622,20 @@ struct SetFollowingArgs {
 
 #[derive(Default)]
 pub struct ClientsPlugin {
-    events: std::sync::RwLock<ClientEvents>,
+    events: switchy_thread::sync::RwLock<ClientEvents>,
     /// This activation's follow state, as the adapter that announces what
     /// a change does; none until activation.
-    follow: std::sync::RwLock<Option<Arc<dyn FollowStateWriter>>>,
+    follow: switchy_thread::sync::RwLock<Option<Arc<dyn FollowStateWriter>>>,
     /// The follow state's snapshot participant.
     snapshot: bmux_snapshot_runtime::OwnParticipants,
 }
 
 fn slot_mut<T>(
-    slot: &std::sync::RwLock<T>,
-) -> std::result::Result<std::sync::RwLockWriteGuard<'_, T>, bmux_plugin_sdk::PluginCommandError> {
+    slot: &switchy_thread::sync::RwLock<T>,
+) -> std::result::Result<
+    switchy_thread::sync::RwLockWriteGuard<'_, T>,
+    bmux_plugin_sdk::PluginCommandError,
+> {
     slot.write()
         .map_err(|_| bmux_plugin_sdk::PluginCommandError::failed("plugin state lock poisoned"))
 }
@@ -643,10 +646,10 @@ impl ClientsPlugin {
     #[cfg(test)]
     fn with_principals(principals: bmux_plugin::connection_principals::PrincipalPort) -> Self {
         Self {
-            events: std::sync::RwLock::new(
+            events: switchy_thread::sync::RwLock::new(
                 ClientEvents::new(None, None).with_principals(Some(principals)),
             ),
-            follow: std::sync::RwLock::new(None),
+            follow: switchy_thread::sync::RwLock::new(None),
             snapshot: bmux_snapshot_runtime::OwnParticipants::new(),
         }
     }

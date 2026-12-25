@@ -23,7 +23,7 @@
 //! `Declarations` and `plugin!` consume these items.
 
 use std::marker::PhantomData;
-use std::sync::Arc;
+use switchy_thread::sync::Arc;
 
 #[cfg(test)]
 mod commands_tests;
@@ -67,10 +67,10 @@ pub struct Call {
     /// arrive without an invocation (the bundled direct fast path).
     bound_host: Option<PluginHostServices>,
     /// Command-outcome metadata recorded by a command handler.
-    outcome: Option<Arc<std::sync::Mutex<CommandMetadata>>>,
+    outcome: Option<Arc<switchy_thread::sync::Mutex<CommandMetadata>>>,
     /// The callback entry the body of this call holds, while it holds it, so
     /// synchronous work can run inside it ([`Call::blocking_entered`]).
-    entry: Option<std::sync::Weak<HeldEntry>>,
+    entry: Option<switchy_thread::sync::Weak<HeldEntry>>,
     /// The host's own context of a service invocation, for providers that
     /// declared they check it ([`Call::service_context`]).
     service: Option<Arc<NativeServiceContext>>,

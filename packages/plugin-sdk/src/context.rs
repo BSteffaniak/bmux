@@ -20,8 +20,10 @@ use crate::{
     CancellationToken, HostConnectionInfo, HostMetadata, PluginError, RegisteredService, Result,
     ServiceRequest, decode_service_message, encode_service_message,
 };
+use bmux_plugin_runtime::run_shared::RunShared;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use switchy_thread::sync::atomic::{AtomicU64, Ordering};
 
 // ── Serde helpers for bmux_toml::Value over binary codecs ─────────────────────────
 //
@@ -474,6 +476,7 @@ impl HostKernelBridge {
                     return false;
                 }
                 let callback: BridgeOwnershipFn = unsafe { std::mem::transmute(pointer) };
+                // simulation-safe: read by the call, never as a number
                 unsafe { callback(token.as_bytes().as_ptr(), retain) }
             }
             Self::Bound { .. } => false,
@@ -651,11 +654,11 @@ pub struct HostKernelBridgeRequest {
 impl HostKernelBridgeRequest {
     #[must_use]
     pub fn new(payload: Vec<u8>) -> Self {
-        static NEXT_INVOCATION_ID: std::sync::atomic::AtomicU64 =
-            std::sync::atomic::AtomicU64::new(1);
+        // simulation-safe: one per run
+        static NEXT_INVOCATION_ID: RunShared<AtomicU64> = RunShared::new(|| AtomicU64::new(1));
         Self {
             context_token: None,
-            invocation_id: NEXT_INVOCATION_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            invocation_id: NEXT_INVOCATION_ID.with(|next| next.fetch_add(1, Ordering::Relaxed)),
             payload,
         }
     }

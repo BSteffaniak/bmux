@@ -4,7 +4,8 @@
 //! (`#[track_caller]` + [`Location`], never a captured backtrace) and an
 //! optional label. Bookkeeping lives inside the tree's single metadata lock, so
 //! attribution adds no lock ordering of its own.
-use std::{fmt, panic::Location, sync::Arc};
+use std::{fmt, panic::Location};
+use switchy_thread::sync::Arc;
 
 use crate::{
     LifecycleState, PluginActivationId, PluginInstanceId, PluginRuntimeScopeId, RuntimeInvocationId,

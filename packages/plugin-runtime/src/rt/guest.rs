@@ -18,9 +18,10 @@ use std::{
     future::Future,
     panic::{AssertUnwindSafe, catch_unwind},
     pin::Pin,
-    sync::{Arc, OnceLock},
+    sync::OnceLock,
     task::{Context, Poll},
 };
+use switchy_thread::sync::Arc;
 
 #[cfg_attr(not(bmux_plugin_dylib), allow(dead_code))]
 pub(crate) const NOT_INSTALLED: &str =

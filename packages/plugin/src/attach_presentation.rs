@@ -10,7 +10,7 @@
 //! (`crate::attach_presentation_port`), in either packaging mode, and keeps
 //! its own input and allocation registries the host forwards to.
 
-use std::sync::Arc;
+use switchy_thread::sync::Arc;
 
 use crate::layout::{PluginLayoutId, PluginLayoutRequest};
 use crate::surface::PluginSurfacePublication;

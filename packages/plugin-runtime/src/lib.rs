@@ -7,6 +7,7 @@
 pub mod background;
 pub mod identity;
 pub mod rt;
+pub mod run_shared;
 pub mod scope;
 pub use identity::{
     PluginActivationId, PluginInstanceId, PluginResourceId, PluginRuntimeScopeId,
@@ -25,7 +26,7 @@ pub mod startup;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use switchy_thread::sync::{Arc, Condvar, Mutex, MutexGuard};
 
 /// Plugin or service concurrency policy.
 #[derive(

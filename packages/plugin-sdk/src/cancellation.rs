@@ -1,11 +1,11 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::sync::{
+use std::task::{Context, Poll, Waker};
+use std::time::Duration;
+use switchy_thread::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, AtomicU64, Ordering},
 };
-use std::task::{Context, Poll, Waker};
-use std::time::Duration;
 
 const INVOCATION_ID_ALPHABET: [char; 64] = [
     '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i',
@@ -33,12 +33,12 @@ impl PluginInvocationId {
     ///
     /// # Panics
     ///
-    /// Panics if the operating system's entropy source fails (or in a simulation
-    /// build, which refuses it); no weaker fallback is used.
+    /// Panics if the operating system's entropy source fails; no weaker fallback is
+    /// used (a simulated run draws it from the run's seed).
     #[must_use]
     pub fn new() -> Self {
         let mut bytes = [0; INVOCATION_ID_LEN];
-        switchy_random::os_fill_bytes(&mut bytes)
+        switchy_random::secure_fill_bytes(&mut bytes)
             .expect("failed to generate plugin invocation ID randomness");
         Self(encode_invocation_id(bytes))
     }
@@ -77,9 +77,8 @@ struct CancellationState {
     cancelled: AtomicBool,
     /// The latest waker of each live waiter, by waiter key.
     waiters: Mutex<BTreeMap<u64, Waker>>,
+    next_waiter: AtomicU64,
 }
-
-static NEXT_WAITER: AtomicU64 = AtomicU64::new(1);
 
 impl std::fmt::Debug for ServiceCancellation {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -117,7 +116,7 @@ impl ServiceCancellation {
                 .state
                 .waiters
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
+                .unwrap_or_else(switchy_thread::sync::PoisonError::into_inner),
         );
         for waker in waiters.into_values() {
             waker.wake();
@@ -129,7 +128,7 @@ impl ServiceCancellation {
     pub fn waiter(&self) -> CancellationWaiter {
         CancellationWaiter {
             state: Arc::clone(&self.state),
-            key: NEXT_WAITER.fetch_add(1, Ordering::Relaxed),
+            key: self.state.next_waiter.fetch_add(1, Ordering::Relaxed),
         }
     }
 }
@@ -154,7 +153,7 @@ impl CancellationWaiter {
             .state
             .waiters
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+            .unwrap_or_else(switchy_thread::sync::PoisonError::into_inner);
         // Checked again under the lock `cancel` drains: no wake is lost.
         if self.state.cancelled.load(Ordering::Acquire) {
             return Poll::Ready(());
@@ -184,7 +183,7 @@ impl Drop for CancellationWaiter {
         self.state
             .waiters
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or_else(switchy_thread::sync::PoisonError::into_inner)
             .remove(&self.key);
     }
 }

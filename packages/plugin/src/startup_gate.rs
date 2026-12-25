@@ -26,8 +26,8 @@
 //! across multiple signals, and several plugins can gate against
 //! different signals concurrently.
 
-use std::sync::{Arc, RwLock};
 use std::time::Duration;
+use switchy_thread::sync::{Arc, RwLock};
 
 /// A single registered startup gate. Plugins construct one per signal
 /// they want core attach startup to wait on.
