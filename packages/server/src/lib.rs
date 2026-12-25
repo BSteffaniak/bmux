@@ -3138,6 +3138,52 @@ mod admission_tests {
         peer
     }
 
+    /// Clients of every version read these two texts, because the codes alone do not say that a
+    /// service is missing: `bmux_plugin_sdk::is_service_absent`, through which attaching goes on
+    /// without the theme, decoration, clipboard, paced frames, bulk history and viewport services.
+    /// Changing either text makes released clients fail to attach to this server.
+    #[switchy_async::test]
+    async fn a_service_nobody_provides_is_reported_in_the_words_clients_look_for() {
+        let server = server_with_routes(&Arc::default());
+        let subject = Uuid::new_v4();
+        let (client, host) = switchy_async::io::duplex(1 << 20);
+        let permit = ConnectionSlot::try_acquire(&server.state.transport_admission).unwrap();
+        switchy_async::task::spawn(handle_connection(
+            Arc::clone(&server.state),
+            server.shutdown_tx.clone(),
+            ErasedIpcStream::new(Box::new(host)),
+            None,
+            Arc::new(permit),
+        ));
+        let mut local = ErasedIpcStream::new(Box::new(client));
+        call(&mut local, 1, &hello(subject)).await;
+        register_authorizer(&server, RouteAccess::ALL.to_vec());
+        let mut remote = admitted_peer(&server, subject).await;
+
+        let nobody = invoke("nobody/v1", "read");
+        for (peer, code, message) in [
+            (
+                &mut local,
+                ErrorCode::NotFound,
+                format!(
+                    "no provider for service capability='{CAPABILITY}' kind='Query' interface='nobody/v1' operation='read'"
+                ),
+            ),
+            (
+                &mut remote,
+                ErrorCode::PermissionDenied,
+                "remote access denied for nobody/v1.read: route declares no access class and is not reachable remotely"
+                    .to_string(),
+            ),
+        ] {
+            assert!(bmux_plugin_sdk::is_service_absent(code, &message));
+            assert_eq!(
+                call(peer, 2, &nobody).await,
+                Response::Err(ErrorResponse { code, message })
+            );
+        }
+    }
+
     #[switchy_async::test]
     async fn admitted_hello_must_name_the_bound_subject() {
         let effects = Arc::default();
