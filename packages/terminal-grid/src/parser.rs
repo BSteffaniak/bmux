@@ -840,7 +840,12 @@ impl Perform for ProtocolPerformer<'_> {
                 return;
             }
         }
-        if ignore || intermediates != *b"?" || !matches!(action, 'h' | 'l') {
+        // Modes have no subparameters: the grid ignores a sequence with any, and so must this.
+        if ignore
+            || intermediates != *b"?"
+            || !matches!(action, 'h' | 'l')
+            || params.iter().any(|group| group.len() != 1)
+        {
             return;
         }
         let enabled = action == 'h';

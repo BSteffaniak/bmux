@@ -635,3 +635,28 @@ fn a_rebuilt_grid_keeps_only_the_changes_since_the_one_drawn() {
         [true, true, true, true]
     );
 }
+
+/// Found by fuzzing: a mode with a subparameter is no mode, for either of them.
+#[test]
+fn grid_and_tracker_ignore_modes_with_subparameters() {
+    for mode in [
+        1, 9, 47, 1000, 1002, 1003, 1005, 1006, 1015, 1049, 2004, 2026,
+    ] {
+        for parameters in [
+            format!("{mode}:"),
+            format!("{mode}:49"),
+            format!("25;{mode}:1"),
+        ] {
+            let sequence = format!("\x1b[?{parameters}h");
+            let mut stream = TerminalGridStream::new(20, 5, GridLimits::default()).unwrap();
+            let mut tracker = TerminalProtocolTracker::new();
+            let before = stream.grid().protocol_state();
+            stream.process(sequence.as_bytes());
+            tracker.process(sequence.as_bytes());
+            assert_eq!(stream.grid().protocol_state(), before, "{sequence:?}");
+            assert_eq!(tracker.protocol_state(), before, "{sequence:?}");
+            assert_eq!(stream.grid().mode(), crate::GridMode::Main, "{sequence:?}");
+            assert!(!tracker.alternate_screen(), "{sequence:?}");
+        }
+    }
+}
