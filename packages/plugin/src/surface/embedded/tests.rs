@@ -565,3 +565,41 @@ fn empty_and_single_cell_outputs_replay_without_painting_outside() {
     assert_eq!(prepared.buffer().get(Point::new(1, 0)).unwrap().symbol, "q");
     assert_eq!(prepared.buffer().get(Point::new(2, 0)).unwrap().symbol, " ");
 }
+
+/// Hosts built before `Rgba8Opaque` existed decode a request as a whole, so a format they do not
+/// know would cost them the surface, not only its picture.
+#[test]
+fn an_opaque_picture_is_published_in_a_form_older_hosts_read() {
+    use bmux_tui::image::{ImageFit, ImageKey, ImagePayload, ImagePixelFormat, ImagePlacement};
+    let request = |format| {
+        let mut surface = snapshot(1);
+        surface.frame.images = vec![ImageContribution::Present(ImagePlacement {
+            key: ImageKey::new("picture"),
+            payload: ImagePayload::Pixels {
+                bytes: vec![1, 2, 3, 255].into(),
+                width: 1,
+                height: 1,
+                format,
+            },
+            destination: Rect::new(0, 0, 1, 1),
+            allocation: None,
+            clip: Rect::new(0, 0, 4, 2),
+            fit: ImageFit::Contain,
+            lifecycle: ImageLifecycle::Frame,
+            z: 0,
+        })];
+        EmbeddedSurfaceRequest::Publish {
+            resource: EmbeddedResourceId(1),
+            generation: 1,
+            revision: 1,
+            surface: Box::new(surface),
+        }
+    };
+    let sent = serde_json::to_string(&request(ImagePixelFormat::Rgba8Opaque)).unwrap();
+    assert_eq!(
+        sent,
+        serde_json::to_string(&request(ImagePixelFormat::Rgba8)).unwrap()
+    );
+    assert!(sent.contains(r#""format":"Rgba8""#));
+    assert!(serde_json::from_str::<EmbeddedSurfaceRequest>(&sent).is_ok());
+}

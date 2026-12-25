@@ -89,8 +89,12 @@ impl From<ImageKey> for String {
 }
 
 /// Pixel encoding supplied by a TUI image producer.
+///
+/// Serialized, [`Self::Rgba8Opaque`] is written as [`Self::Rgba8`]: other versions of bmux read
+/// surfaces and browser frames that hold images, and one that does not know the format would
+/// reject all of what it received, not only the picture.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", derive(serde::Deserialize))]
 pub enum ImagePixelFormat {
     /// Three bytes per pixel in red, green, blue order.
     Rgb8,
@@ -98,8 +102,22 @@ pub enum ImagePixelFormat {
     Rgba8,
     /// [`Self::Rgba8`] in which every pixel is opaque: every alpha byte is 255. Showing it
     /// needs no blending and no look at the alpha, and its bytes go to a GPU as they are.
-    /// Treating it as [`Self::Rgba8`] is always right.
+    /// Treating it as [`Self::Rgba8`] is always right. A hint within one process: it is never
+    /// written or read as this.
+    #[cfg_attr(feature = "serde", serde(skip_deserializing))]
     Rgba8Opaque,
+}
+
+#[cfg(feature = "serde")]
+impl serde::Serialize for ImagePixelFormat {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        // Name and position both stay as they are: some encodings write one, some the other.
+        let (index, name) = match self {
+            Self::Rgb8 => (0, "Rgb8"),
+            Self::Rgba8 | Self::Rgba8Opaque => (1, "Rgba8"),
+        };
+        serializer.serialize_unit_variant("ImagePixelFormat", index, name)
+    }
 }
 
 impl ImagePixelFormat {

@@ -525,3 +525,47 @@ fn missing_evicted_resources_and_repair_fail_closed() {
         removed
     );
 }
+
+/// A page opened before an update keeps its older decoder, which reads formats by position and
+/// would reject the whole frame for one it does not know.
+#[test]
+fn an_opaque_picture_is_written_as_plain_rgba() {
+    use bmux_tui::image::{
+        ImageContribution, ImageFit, ImageKey, ImageLifecycle, ImagePayload, ImagePixelFormat,
+        ImagePlacement,
+    };
+    let frame = |format| {
+        let area = Rect::new(0, 0, 8, 2);
+        let state = PresentationState::new(area);
+        let prepared = state
+            .prepare(Damage::Full, |cx| {
+                cx.push_image(ImageContribution::Present(ImagePlacement {
+                    key: ImageKey::new("picture"),
+                    payload: ImagePayload::Pixels {
+                        bytes: vec![1, 2, 3, 255].into(),
+                        width: 1,
+                        height: 1,
+                        format,
+                    },
+                    destination: Rect::new(0, 0, 1, 1),
+                    allocation: None,
+                    clip: area,
+                    fit: ImageFit::Contain,
+                    lifecycle: ImageLifecycle::Frame,
+                    z: 0,
+                }));
+            })
+            .unwrap();
+        BrowserFrame::from_prepared_in_generation("wire-test", 1, &prepared).unwrap()
+    };
+    let opaque = frame(ImagePixelFormat::Rgba8Opaque);
+    let plain = frame(ImagePixelFormat::Rgba8);
+    assert_ne!(opaque, plain);
+    let sent = encode_binary(&opaque).unwrap();
+    assert_eq!(sent, encode_binary(&plain).unwrap());
+    assert_eq!(decode_binary(&sent, None).unwrap(), plain);
+    let sent = encode_binary_with_resources(&opaque).unwrap();
+    assert_eq!(sent, encode_binary_with_resources(&plain).unwrap());
+    let resources = resource_requirements(&sent).unwrap();
+    assert_eq!(resources[0].format, Some(ImagePixelFormat::Rgba8));
+}
