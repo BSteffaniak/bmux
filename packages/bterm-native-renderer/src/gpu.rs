@@ -229,6 +229,52 @@ pub(crate) struct Shift {
     pub height: u32,
 }
 
+/// See [`Gpu::scratch`].
+struct Scratch {
+    texture: wgpu::Texture,
+    /// What shows it if it becomes the retained composition.
+    bind: wgpu::BindGroup,
+    used: std::time::Instant,
+}
+
+/// The parts of a `width` x `height` image that `shifts` leave alone: with where they move to,
+/// they cover it exactly once.
+fn still_areas(shifts: &[Shift], width: u32, height: u32) -> Vec<Shift> {
+    let mut rows = vec![0, height];
+    rows.extend(
+        shifts
+            .iter()
+            .flat_map(|shift| [shift.to, shift.to + shift.height]),
+    );
+    rows.sort_unstable();
+    rows.dedup();
+    let mut areas: Vec<Shift> = Vec::new();
+    for edges in rows.windows(2) {
+        let (top, rows) = (edges[0], edges[1] - edges[0]);
+        let mut moved: Vec<(u32, u32)> = shifts
+            .iter()
+            .filter(|shift| shift.to <= top && top < shift.to + shift.height)
+            .map(|shift| (shift.x, shift.x + shift.width))
+            .collect();
+        moved.sort_unstable();
+        moved.push((width, width));
+        let mut left = 0;
+        for (from, to) in moved {
+            if from > left {
+                areas.push(Shift {
+                    x: left,
+                    width: from - left,
+                    from: top,
+                    to: top,
+                    height: rows,
+                });
+            }
+            left = left.max(to);
+        }
+    }
+    areas
+}
+
 /// Frames whose GPU work may overlap. Each has its own instance buffer, so a frame waits
 /// only for the frame that used its buffer before (two frames back, normally long done),
 /// never for the one just submitted.
@@ -262,9 +308,9 @@ pub(crate) struct Gpu {
     masks: Atlas,
     colours: Atlas,
     retained: wgpu::Texture,
-    /// Where bands of the retained composition pass through when they move (a texture cannot
-    /// be copied onto itself), made when one first does.
-    scratch: Option<(wgpu::Texture, std::time::Instant)>,
+    /// A second texture like `retained`, for moving bands of it (a texture cannot be copied
+    /// onto itself), made when one first does.
+    scratch: Option<Scratch>,
     shifts: Vec<Shift>,
     output: OutputPipeline,
     layout: wgpu::BindGroupLayout,
@@ -616,8 +662,9 @@ impl OutputPipeline {
         })
     }
 
-    fn rebind(&mut self, device: &wgpu::Device, retained: &wgpu::Texture) {
-        self.bind = Self::bind(device, &self.layout, &self.sampler, &self.uniform, retained);
+    /// What shows `retained`, to be put in `bind`.
+    fn bind_to(&self, device: &wgpu::Device, retained: &wgpu::Texture) -> wgpu::BindGroup {
+        Self::bind(device, &self.layout, &self.sampler, &self.uniform, retained)
     }
 
     fn draw(
@@ -981,7 +1028,7 @@ impl Gpu {
             self.config.height = size.height;
             self.retained = retained_target(&self.device, &self.config);
             self.scratch = None;
-            self.output.rebind(&self.device, &self.retained);
+            self.output.bind = self.output.bind_to(&self.device, &self.retained);
             if let Some(window) = &self.window {
                 window.surface.configure(&self.device, &self.config);
             }
@@ -1026,7 +1073,7 @@ impl Gpu {
             .entries
             .retain(|entry| entry.on_screen || due(entry.shown) > now);
         self.images.staging.take_if(|(_, used)| due(*used) <= now);
-        self.scratch.take_if(|(_, used)| due(*used) <= now);
+        self.scratch.take_if(|scratch| due(scratch.used) <= now);
         let images = self
             .images
             .entries
@@ -1034,7 +1081,7 @@ impl Gpu {
             .filter(|entry| !entry.on_screen)
             .map(|entry| due(entry.shown));
         let staging = self.images.staging.iter().map(|(_, used)| due(*used));
-        let scratch = self.scratch.iter().map(|(_, used)| due(*used));
+        let scratch = self.scratch.iter().map(|scratch| due(scratch.used));
         images.chain(staging).chain(scratch).min()
     }
     /// Forget every glyph bitmap (their sizes changed) and give back their memory.
@@ -1272,11 +1319,15 @@ impl Gpu {
         if self.shifts.is_empty() {
             return;
         }
-        let now = std::time::Instant::now();
-        let (scratch, used) = self
-            .scratch
-            .get_or_insert_with(|| (retained_target(&self.device, &self.config), now));
-        *used = now;
+        let scratch = self.scratch.get_or_insert_with(|| {
+            let texture = retained_target(&self.device, &self.config);
+            Scratch {
+                bind: self.output.bind_to(&self.device, &texture),
+                texture,
+                used: std::time::Instant::now(),
+            }
+        });
+        scratch.used = std::time::Instant::now();
         let (width, height) = (self.config.width, self.config.height);
         let mut copy =
             |from: &wgpu::Texture, from_y: u32, to: &wgpu::Texture, to_y, shift: &Shift| {
@@ -1306,18 +1357,50 @@ impl Gpu {
                 && shift.x + shift.width <= width
                 && shift.from.max(shift.to) + shift.height <= height
         });
-        for shift in &self.shifts {
-            copy(&self.retained, shift.from, scratch, shift.from, shift);
-        }
-        for shift in &self.shifts {
-            copy(scratch, shift.from, &self.retained, shift.to, shift);
+        let moved: u64 = self
+            .shifts
+            .iter()
+            .map(|shift| u64::from(shift.width) * u64::from(shift.height))
+            .sum();
+        // Either the moved bands pass through the other texture and back, or everything is
+        // copied to it once and it takes over: whichever copies less.
+        if moved * 2 > u64::from(width) * u64::from(height) {
+            for area in still_areas(&self.shifts, width, height) {
+                copy(&self.retained, area.from, &scratch.texture, area.to, &area);
+            }
+            for shift in &self.shifts {
+                copy(
+                    &self.retained,
+                    shift.from,
+                    &scratch.texture,
+                    shift.to,
+                    shift,
+                );
+            }
+            std::mem::swap(&mut self.retained, &mut scratch.texture);
+            std::mem::swap(&mut self.output.bind, &mut scratch.bind);
+        } else {
+            for shift in &self.shifts {
+                copy(
+                    &self.retained,
+                    shift.from,
+                    &scratch.texture,
+                    shift.from,
+                    shift,
+                );
+            }
+            for shift in &self.shifts {
+                copy(
+                    &scratch.texture,
+                    shift.from,
+                    &self.retained,
+                    shift.to,
+                    shift,
+                );
+            }
         }
         if let Some(telemetry) = &mut self.telemetry {
-            telemetry.moved_pixels += self
-                .shifts
-                .iter()
-                .map(|shift| u64::from(shift.width) * u64::from(shift.height))
-                .sum::<u64>();
+            telemetry.moved_pixels += moved;
         }
     }
     /// Start drawing the following quads into `target`.
@@ -2460,6 +2543,43 @@ mod tests {
     }
 
     /// Every shader parses and validate (uniformity included) exactly as the device would.
+    /// Bands that move and what stays cover every pixel once, however they lie.
+    #[test]
+    fn still_areas_and_moved_ones_cover_the_image_once() {
+        let shift = |x, width, from, to, height| Shift {
+            x,
+            width,
+            from,
+            to,
+            height,
+        };
+        let (width, height) = (20, 16);
+        for shifts in [
+            vec![],
+            vec![shift(0, 20, 3, 0, 13)],
+            vec![shift(0, 20, 0, 0, 16)],
+            // Side by side, overlapping in rows only, and one below them.
+            vec![
+                shift(0, 7, 2, 1, 9),
+                shift(7, 5, 0, 4, 8),
+                shift(15, 5, 9, 1, 3),
+                shift(2, 18, 14, 13, 2),
+            ],
+        ] {
+            let mut covered = vec![0; (width * height) as usize];
+            let still = still_areas(&shifts, width, height);
+            assert!(still.iter().all(|area| area.from == area.to));
+            for area in shifts.iter().chain(&still) {
+                for y in area.to..area.to + area.height {
+                    for x in area.x..area.x + area.width {
+                        covered[(y * width + x) as usize] += 1;
+                    }
+                }
+            }
+            assert!(covered.iter().all(|times| *times == 1), "{shifts:?}");
+        }
+    }
+
     #[test]
     fn shaders_validate() {
         use wgpu::naga::{
