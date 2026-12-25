@@ -482,6 +482,12 @@ consensus simulations now. The causes:
 - **`bmux_perf_telemetry` ran despite its `runs = false`** (run claims): the claim is gone,
   so the crate is scanned, with a reason on each line that reads the host.
 
+The first nightly after those fixes found one more, in 1 of 15,000 weak-memory runs:
+
+- **A stopped terminal was left undrained when its drain thread could not start.** Closing
+  the pane reported a failed cleanup, and on macOS its processes could not finish exiting.
+  The drain now falls back to the blocking pool, as the child waiter's work does.
+
 ### Not done yet
 
 - **Footprints for pruning.** Sleep sets need every piece of state threads share to be

@@ -9344,26 +9344,33 @@ impl SessionRuntimeManager {
                             .map(bmux_pty::PtyMaster::try_clone_reader)
                     };
                     match drain {
-                        Some(Ok(mut drain)) => {
+                        Some(Ok(drain)) => {
+                            // Shared with its thread, so a thread that cannot start leaves the
+                            // reader here for the blocking pool, as the waiter's work is.
+                            let drain = Arc::new(Mutex::new(Some(drain)));
+                            let work = move || {
+                                let Some(mut drain) =
+                                    drain.lock().ok().and_then(|mut drain| drain.take())
+                                else {
+                                    return;
+                                };
+                                let mut discarded = [0_u8; 8192];
+                                loop {
+                                    match drain.read(&mut discarded) {
+                                        Ok(0) => break,
+                                        Ok(_) => {}
+                                        Err(error)
+                                            if error.kind() == std::io::ErrorKind::Interrupted => {}
+                                        Err(_) => break,
+                                    }
+                                }
+                            };
                             let spawned = switchy_thread::thread::Builder::new()
                                 .name(format!("bmux-server-pane-{pane_id}-drain"))
-                                .spawn(move || {
-                                    let mut discarded = [0_u8; 8192];
-                                    loop {
-                                        match drain.read(&mut discarded) {
-                                            Ok(0) => break,
-                                            Ok(_) => {}
-                                            Err(error)
-                                                if error.kind()
-                                                    == std::io::ErrorKind::Interrupted => {}
-                                            Err(_) => break,
-                                        }
-                                    }
-                                });
+                                .spawn(work.clone());
                             if let Err(error) = spawned {
-                                execution_for_task.record_cleanup_error(format!(
-                                    "PTY drain thread failed to start: {error}"
-                                ));
+                                warn!(%pane_id, %error, "PTY drain thread failed to start; draining on the blocking pool");
+                                drop(bmux_plugin_sdk::rt::spawn_blocking(work));
                             }
                         }
                         Some(Err(error)) => {
