@@ -305,8 +305,10 @@ has it. What that means for you:
 - If a program replaces its image faster than the connection can carry it (a video, say), you
   see fewer of its pictures, not a growing delay.
 
-Images in scrollback you froze are still sent whole, each screenful at once, and are left out
-when they take more than about 290 KB.
+Scrollback shows images only while it is frozen (`mode = "frozen"` under
+`[behavior.scrollback]`). With the default, `live`, scrolling back shows the text without its
+images. Frozen scrollback sends images whole, a screenful at once. When a screenful of images
+takes more than about 290 KB, you see its text and a message that its images could not be loaded.
 
 ## Compression
 
