@@ -31,7 +31,9 @@ use self::frame_cadence::FrameCadence;
 use self::input_backlog::{INPUT_BACKLOG_RETRY, InputBacklog};
 use self::output_pacer::{OutputPacer, Turn};
 use self::pane_binding::{live_pane_binding, same_live_pane};
-use self::pointer::{accumulate_scroll, link_modifier, native_pointer_icon, pointer_position};
+use self::pointer::{
+    accumulate_scroll, held_position, link_modifier, native_pointer_icon, pointer_position,
+};
 use self::recovery::{NewSize, PRESENT_RETRIES, RetryBudget, after_resize, recovery_delay};
 use self::startup::AttachThread;
 pub use self::startup::StartupPhase;
@@ -1611,7 +1613,9 @@ fn start(
             handle: None,
             positioned_sizing: Default::default(),
             committed_geometry: None,
+            last_geometry: None,
             pointer: None,
+            pointer_left: false,
             held: Vec::new(),
             scroll_remainder: [0.0; 2],
             modifiers: bmux_frontend_runtime::input::Modifiers::default(),
@@ -1823,7 +1827,13 @@ struct BmuxWorker {
         Option<crate::pane_zoom::session::PaneZoomSession<bmux_cli::attach::NativeAttachEvent>>,
     positioned_sizing: crate::positioned_zoom_sizing::PositionedZoomSizing,
     committed_geometry: Option<(PresentationIdentity, PresentationViewport, [f32; 2])>,
+    /// The geometry committed last, also while none is: where a held button moves and is
+    /// released during a resize.
+    last_geometry: Option<(PresentationIdentity, PresentationViewport, [f32; 2])>,
+    /// Where the pointer is, or was when it left with a button held.
     pointer: Option<bmux_frontend_runtime::input::PhysicalPoint>,
+    /// Whether it left the window with a button held.
+    pointer_left: bool,
     /// The buttons held whose press the attachment got, the latest last: it gets their
     /// releases, and no others.
     held: Vec<bmux_frontend_runtime::input::PointerButton>,
@@ -2223,12 +2233,20 @@ impl AttachWorker for BmuxWorker {
         {
             session.clear();
         }
+        if self.last_geometry.is_some_and(|(previous, _, _)| {
+            previous.epoch != identity.epoch || previous.attached_id != identity.attached_id
+        }) {
+            // The presses went to another attachment.
+            self.held.clear();
+        }
         self.committed_geometry = Some((identity, viewport, cell));
+        self.last_geometry = self.committed_geometry;
     }
 
     fn shown_at(&mut self, cell: [f32; 2]) {
         if let Some((_, _, shown)) = &mut self.committed_geometry {
             *shown = cell;
+            self.last_geometry = self.committed_geometry;
         }
     }
 
@@ -2244,7 +2262,6 @@ impl AttachWorker for BmuxWorker {
     fn invalidate_presentation(&mut self) {
         self.committed_geometry = None;
         self.delivered = None;
-        self.held.clear();
         self.scroll_remainder = [0.0; 2];
     }
 
@@ -2357,26 +2374,22 @@ impl BmuxWorker {
                 position,
             }) => {
                 self.pointer = Some(position);
-                match self.committed_geometry {
-                    Some((identity, committed, cell))
-                        if committed.generation == viewport.generation =>
-                    {
-                        pointer_position(position, committed, cell).map(|point| {
-                            NativeAttachEvent::PointerAt {
-                                identity,
-                                point,
-                                event: bmux_cli::attach::NativePanePointer::Motion {
-                                    drag: self.held.last().copied(),
-                                    modifiers: self.modifiers,
-                                },
-                            }
-                        })
-                    }
-                    _ => None,
-                }
+                self.pointer_left = false;
+                let (identity, point) = self.pointer_target(viewport, !self.held.is_empty())?;
+                Some(NativeAttachEvent::PointerAt {
+                    identity,
+                    point,
+                    event: bmux_cli::attach::NativePanePointer::Motion {
+                        drag: self.held.last().copied(),
+                        modifiers: self.modifiers,
+                    },
+                })
             }
             PlatformEvent::Input(bmux_frontend_runtime::input::InputEvent::PointerLeft) => {
-                self.pointer = None;
+                self.pointer_left = !self.held.is_empty();
+                if !self.pointer_left {
+                    self.pointer = None;
+                }
                 None
             }
             PlatformEvent::Input(bmux_frontend_runtime::input::InputEvent::PointerButton {
@@ -2394,33 +2407,32 @@ impl BmuxWorker {
                     crate::links::open_link(&uri);
                     return None;
                 }
+                let release = phase == bmux_frontend_runtime::input::KeyPhase::Release;
                 let held = self.held.contains(&button);
                 self.held.retain(|other| *other != button);
-                if phase == bmux_frontend_runtime::input::KeyPhase::Release && !held {
-                    return None;
-                }
-                let event = match (self.committed_geometry, self.pointer) {
-                    (Some((identity, committed, cell)), Some(pointer))
-                        if committed.generation == viewport.generation =>
-                    {
-                        pointer_position(pointer, committed, cell).map(|point| {
-                            NativeAttachEvent::PointerAt {
-                                identity,
-                                point,
-                                event: bmux_cli::attach::NativePanePointer::Mouse {
-                                    button,
-                                    phase,
-                                    modifiers,
-                                },
-                            }
-                        })
-                    }
-                    _ => None,
+                // A release ends what its press began, wherever the pointer is by now.
+                let target = if release && !held {
+                    None
+                } else {
+                    self.pointer_target(viewport, release)
                 };
-                if event.is_some() && phase != bmux_frontend_runtime::input::KeyPhase::Release {
+                if release && self.pointer_left && self.held.is_empty() {
+                    self.pointer_left = false;
+                    self.pointer = None;
+                }
+                let (identity, point) = target?;
+                if !release {
                     self.held.push(button);
                 }
-                event
+                Some(NativeAttachEvent::PointerAt {
+                    identity,
+                    point,
+                    event: bmux_cli::attach::NativePanePointer::Mouse {
+                        button,
+                        phase,
+                        modifiers,
+                    },
+                })
             }
             PlatformEvent::Input(bmux_frontend_runtime::input::InputEvent::Scroll {
                 delta,
@@ -2475,6 +2487,27 @@ impl BmuxWorker {
             // `Focused` too: the input event of the same change says it.
             _ => None,
         }
+    }
+
+    /// The presentation the pointer is over, and where in it. While a button is held, also from
+    /// outside it (the nearest place), and in the one shown last while the next is awaited:
+    /// the attachment follows the button it was told of through a resize.
+    fn pointer_target(
+        &self,
+        viewport: PresentationViewport,
+        held: bool,
+    ) -> Option<(PresentationIdentity, [f64; 2])> {
+        let committed = self
+            .committed_geometry
+            .filter(|(_, committed, _)| committed.generation == viewport.generation);
+        let (identity, point) = if held {
+            let (identity, shown, cell) = committed.or(self.last_geometry)?;
+            (identity, held_position(self.pointer?, shown, cell)?)
+        } else {
+            let (identity, shown, cell) = committed?;
+            (identity, pointer_position(self.pointer?, shown, cell)?)
+        };
+        Some((identity, point))
     }
 
     /// The URI of the hyperlink under the pointer in the committed frame, if any.
@@ -2731,7 +2764,9 @@ mod tests {
             handle: None,
             positioned_sizing: Default::default(),
             committed_geometry: None,
+            last_geometry: None,
             pointer: None,
+            pointer_left: false,
             held: Vec::new(),
             scroll_remainder: [0.0; 2],
             modifiers: bmux_frontend_runtime::input::Modifiers::default(),
@@ -2812,6 +2847,70 @@ mod tests {
         assert!(sent(button(PointerButton::Right, KeyPhase::Release)));
         assert!(sent(button(PointerButton::Left, KeyPhase::Release)));
         assert!(!sent(button(PointerButton::Left, KeyPhase::Release)));
+    }
+
+    /// A drag that leaves the grid or the window goes on at the nearest cell, and its release
+    /// is always sent, also between a resize and the first frame of the new size.
+    #[test]
+    fn a_drag_goes_on_and_ends_outside_the_grid() {
+        use bmux_cli::attach::NativeAttachEvent::PointerAt;
+        use bmux_frontend_runtime::input::{InputEvent, KeyPhase, PointerButton};
+        let (mut worker, viewport) = worker_showing_a_frame();
+        let resized = PresentationViewport {
+            generation: 8,
+            ..viewport
+        };
+        let left = |phase| button(PointerButton::Left, phase);
+        let cell = |event| match event {
+            Some(PointerAt {
+                identity, point, ..
+            }) => Some((
+                point.map(|at: f64| at.floor() as u16),
+                identity.viewport_generation,
+            )),
+            _ => None,
+        };
+        // Outside with nothing held: not the attachment's business.
+        assert!(cell(worker.attach_event(pointer_at(-5.0, 30.0), viewport)).is_none());
+        assert!(cell(worker.attach_event(left(KeyPhase::Press), viewport)).is_none());
+        assert!(cell(worker.attach_event(left(KeyPhase::Release), viewport)).is_none());
+
+        let _ = worker.attach_event(pointer_at(15.0, 30.0), viewport);
+        let press = worker.attach_event(left(KeyPhase::Press), viewport);
+        assert_eq!(cell(press), Some(([1, 1], 7)));
+        let motion = worker.attach_event(pointer_at(-5.0, 9000.0), viewport);
+        assert_eq!(cell(motion), Some(([0, 23], 7)));
+        let motion = worker.attach_event(pointer_at(803.0, 30.0), viewport);
+        assert_eq!(cell(motion), Some(([79, 1], 7)));
+        let gone = PlatformEvent::Input(InputEvent::PointerLeft);
+        assert!(worker.attach_event(gone, viewport).is_none());
+        worker.invalidate_presentation();
+        let motion = worker.attach_event(pointer_at(25.0, 50.0), resized);
+        assert_eq!(cell(motion), Some(([2, 2], 7)));
+        let _ = worker.attach_event(PlatformEvent::Input(InputEvent::PointerLeft), resized);
+        let release = worker.attach_event(left(KeyPhase::Release), resized);
+        assert_eq!(cell(release), Some(([2, 2], 7)));
+        assert!(worker.pointer.is_none() && worker.held.is_empty());
+        // Nothing held any more: only the new presentation counts.
+        assert!(cell(worker.attach_event(pointer_at(25.0, 50.0), resized)).is_none());
+    }
+
+    /// A button is let go of even where no position can be told.
+    #[test]
+    fn a_release_without_a_position_still_ends_the_drag() {
+        use bmux_frontend_runtime::input::{KeyPhase, PointerButton};
+        let (mut worker, viewport) = worker_showing_a_frame();
+        let _ = worker.attach_event(pointer_at(15.0, 30.0), viewport);
+        let press = worker.attach_event(button(PointerButton::Left, KeyPhase::Press), viewport);
+        assert!(press.is_some());
+        let (identity, _, cell) = worker.committed_geometry.unwrap();
+        let empty = PresentationViewport {
+            rows: 0,
+            ..viewport
+        };
+        worker.presented(identity, empty, cell);
+        let release = worker.attach_event(button(PointerButton::Left, KeyPhase::Release), empty);
+        assert!(release.is_none() && worker.held.is_empty());
     }
 
     /// The window opens at the remembered size when there is one, else the configured one,

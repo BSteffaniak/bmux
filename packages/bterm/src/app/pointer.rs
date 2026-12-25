@@ -25,7 +25,6 @@ pub(super) fn pointer_position(
 /// pointer may leave the grid, even the window, while the button is down, and whoever took the
 /// press must still learn where it goes and that it was released. `None` only for a pointer or
 /// a cell that has no size or place.
-#[allow(dead_code)] // The window's event handling takes this up in a change of its own.
 pub(super) fn held_position(
     point: bmux_frontend_runtime::input::PhysicalPoint,
     viewport: PresentationViewport,
