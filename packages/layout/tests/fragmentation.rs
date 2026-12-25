@@ -770,6 +770,24 @@ fn width_changes_neither_repeat_nor_lose_text_in_columns() {
     }
 }
 
+/// Columns that go on, but on the next page stand below something longer than that page,
+/// go on on the page after it.
+#[test]
+fn columns_below_the_end_of_the_next_page_still_go_on() {
+    let beside: Vec<String> = (1..=30).map(|w| format!("a{w}")).collect();
+    let inside: Vec<String> = (1..=60).map(|w| format!("b{w}")).collect();
+    let markup = format!(
+        r#"<div style="font-size:10px;line-height:10px;orphans:1;widows:1"><div style="float:left;width:60px">{}</div><div style="float:right;width:40%"><div style="columns:2;column-gap:0;height:250px;column-fill:auto">{}</div></div></div>"#,
+        beside.join(" "),
+        inside.join(" ")
+    );
+    let mut expected = [beside, inside].concat();
+    expected.sort();
+    let mut found = words(&pages_of_three_widths(&markup, 40));
+    found.sort();
+    assert_eq!(found, expected);
+}
+
 /// Boxes beside each other each go on where they were at every width: each breaks its lines
 /// elsewhere there, and a short one that ended does not come back.
 #[test]

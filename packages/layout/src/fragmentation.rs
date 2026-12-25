@@ -771,6 +771,19 @@ impl Carry {
         self.get(fragment).is_some() || top < start - EPSILON && self.resume(fragment).is_some()
     }
 
+    /// Notes in `out` where `fragment` and the boxes in it go on from.
+    fn keep(&self, fragment: &Fragment, out: &mut Self) {
+        if let Some(from) = self.get(fragment) {
+            out.flows.insert(Self::key(fragment), from);
+        }
+        if let Some(resume) = self.resume(fragment) {
+            out.columns.insert(Self::key(fragment), resume.clone());
+        }
+        for (_, child) in children(fragment) {
+            self.keep(child, out);
+        }
+    }
+
     /// Makes the boxes of `items` holding what goes on go on too, from `y`, as
     /// [`Self::after`] does.
     fn hold(&mut self, items: &[(Point, Arc<Fragment>)], y: f32) {
@@ -849,8 +862,8 @@ impl Carry {
             let (reach_top, reach_bottom) = reach(f, top);
             if reach_top >= window.end - EPSILON {
                 // (One found again below the window's end stays where it goes on.)
-                if let Some(from) = window.carry.get(f) {
-                    out.flows.insert(Carry::key(f), from);
+                if window.carry.get(f).is_some() || window.carry.resume(f).is_some() {
+                    window.carry.keep(f, out);
                 }
                 return false;
             }
