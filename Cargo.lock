@@ -6483,18 +6483,26 @@ dependencies = [
 name = "bmux_marketplace_plugin"
 version = "0.0.1-alpha.5"
 dependencies = [
+ "bmux_appearance",
+ "bmux_attach_input_protocol",
  "bmux_codec",
+ "bmux_color",
  "bmux_ipc",
  "bmux_marketplace_plugin_api",
  "bmux_plugin",
  "bmux_plugin_repository",
  "bmux_plugin_schema_macros",
  "bmux_plugin_sdk",
+ "bmux_plugin_ui",
  "bmux_ports_discovery",
+ "bmux_presentation_scene",
+ "bmux_text_edit",
+ "bmux_unicode_segmentation",
  "serde",
  "serde_json",
  "switchy_async",
  "switchy_log",
+ "switchy_time",
  "switchy_uuid",
 ]
 

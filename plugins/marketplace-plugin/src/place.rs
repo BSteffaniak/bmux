@@ -19,6 +19,15 @@ use crate::installer::Installer;
 /// How often a job on the server is asked about.
 const POLL: Duration = Duration::from_millis(150);
 
+/// How far work is.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Progress {
+    pub activity: String,
+    pub downloaded: u64,
+    /// 0 while nothing is downloaded.
+    pub download_bytes: u64,
+}
+
 pub type Result<T> = std::result::Result<T, MarketplaceError>;
 
 /// How the server is reached.
@@ -162,7 +171,7 @@ impl Place {
     pub async fn carry_out(
         &self,
         token: &str,
-        progress: impl FnMut(&str) + Send,
+        progress: impl FnMut(&Progress) + Send,
     ) -> Result<Vec<PluginResult>> {
         match self {
             Self::Server { commands, .. } => {
@@ -172,8 +181,8 @@ impl Place {
             Self::Here(installer) => {
                 let plan = installer.take_plan(token)?;
                 let job = installer.new_job();
-                installer.carry_out(&plan, &job).await;
-                finished(installer.job(job.id()))
+                let work = installer.carry_out(&plan, &job);
+                watch(installer, job.id(), work, progress).await
             }
         }
     }
@@ -182,7 +191,7 @@ impl Place {
         &self,
         id: &str,
         even_if_needed: bool,
-        progress: impl FnMut(&str) + Send,
+        progress: impl FnMut(&Progress) + Send,
     ) -> Result<Vec<PluginResult>> {
         match self {
             Self::Server { commands, .. } => {
@@ -192,8 +201,8 @@ impl Place {
             Self::Here(installer) => {
                 installer.check_removal(id, even_if_needed).await?;
                 let job = installer.new_job();
-                installer.remove(id, &job).await;
-                finished(installer.job(job.id()))
+                let work = installer.remove(id, &job);
+                watch(installer, job.id(), work, progress).await
             }
         }
     }
@@ -201,7 +210,7 @@ impl Place {
     pub async fn roll_back(
         &self,
         id: &str,
-        progress: impl FnMut(&str) + Send,
+        progress: impl FnMut(&Progress) + Send,
     ) -> Result<Vec<PluginResult>> {
         match self {
             Self::Server { commands, .. } => {
@@ -210,8 +219,8 @@ impl Place {
             }
             Self::Here(installer) => {
                 let job = installer.new_job();
-                installer.roll_back(id, &job).await;
-                finished(installer.job(job.id()))
+                let work = installer.roll_back(id, &job);
+                watch(installer, job.id(), work, progress).await
             }
         }
     }
@@ -219,7 +228,7 @@ impl Place {
     async fn follow(
         &self,
         started: author::Result<Result<u64>>,
-        mut progress: impl FnMut(&str) + Send,
+        mut progress: impl FnMut(&Progress) + Send,
     ) -> Result<Vec<PluginResult>> {
         let id = started.unwrap_or_else(|error| Err(unreachable(&error)))?;
         let Self::Server { state, .. } = self else {
@@ -227,10 +236,47 @@ impl Place {
         };
         loop {
             match state.job(id).await.map_err(|error| unreachable(&error))? {
-                Some(JobState::Working { activity }) => progress(&activity),
+                Some(JobState::Working {
+                    activity,
+                    downloaded,
+                    download_bytes,
+                }) => progress(&Progress {
+                    activity,
+                    downloaded,
+                    download_bytes,
+                }),
                 job => return finished(job),
             }
             bmux_plugin_sdk::rt::time::sleep(POLL).await;
+        }
+    }
+}
+
+/// Do `work`, which reports to job `id` of `installer`, telling `progress`.
+async fn watch(
+    installer: &Installer,
+    id: u64,
+    work: impl Future<Output = ()> + Send,
+    mut progress: impl FnMut(&Progress) + Send,
+) -> Result<Vec<PluginResult>> {
+    let mut work = std::pin::pin!(work);
+    loop {
+        let done = switchy_async::select! {
+            () = &mut work => true,
+            () = bmux_plugin_sdk::rt::time::sleep(POLL) => false,
+        };
+        match installer.job(id) {
+            Some(JobState::Working {
+                activity,
+                downloaded,
+                download_bytes,
+            }) if !done => progress(&Progress {
+                activity,
+                downloaded,
+                download_bytes,
+            }),
+            job if done => return finished(job),
+            _ => {}
         }
     }
 }

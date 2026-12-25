@@ -8,7 +8,7 @@ use bmux_plugin_sdk::author::{self, Call};
 use bmux_plugin_sdk::{NativeCommandContext, NativeCommandInvocationSource};
 
 use crate::installer::{Installer, NoServer, Places};
-use crate::place::{Place, Route, failure, find_repository};
+use crate::place::{Place, Progress, Route, failure, find_repository};
 use crate::show;
 
 type Outcome = author::Result<i32>;
@@ -150,12 +150,12 @@ fn report(results: &[PluginResult]) -> i32 {
 }
 
 /// Tell each new activity once.
-fn progress() -> impl FnMut(&str) + Send {
+fn progress() -> impl FnMut(&Progress) + Send {
     let mut last = String::new();
-    move |activity: &str| {
-        if activity != last {
-            eprintln!("{activity}...");
-            activity.clone_into(&mut last);
+    move |progress: &Progress| {
+        if progress.activity != last {
+            eprintln!("{}...", progress.activity);
+            progress.activity.clone_into(&mut last);
         }
     }
 }

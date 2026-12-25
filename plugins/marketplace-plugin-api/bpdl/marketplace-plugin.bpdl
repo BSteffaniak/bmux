@@ -191,10 +191,26 @@ interface marketplace-types {
         failed { error: string },
     }
 
-    record plugin-result { id: string, version: string?, kind: result-kind }
+    /// Keys a plugin answers unless the configuration binds them otherwise.
+    record shortcut {
+        keys: string,
+        /// Pressed after the prefix.
+        after-prefix: bool,
+        /// What they do.
+        action: string,
+    }
+
+    record plugin-result {
+        id: string,
+        version: string?,
+        kind: result-kind,
+        /// What an installed version can be reached by.
+        shortcuts: list<shortcut>,
+    }
 
     variant job-state {
-        working { activity: string },
+        /// `download-bytes` is 0 while nothing is downloaded.
+        working { activity: string, downloaded: u64, download-bytes: u64 },
         done { results: list<plugin-result> },
         failed { problem: string },
     }
@@ -269,6 +285,8 @@ interface marketplace-commands {
 world marketplace {
     provide marketplace-state;
     provide marketplace-commands;
+    // Keys and the pointer on the screen in each attached client.
+    provide capability bmux.marketplace.screen;
     require capability bmux.plugins.read;
     require capability bmux.plugins.manage;
 }
@@ -292,6 +310,8 @@ cli-command browse "Browse, install, update and remove plugins" {
 }
 
 keybinding global "ctrl+alt+p" = browse;
+
+contribute attach_input.presentation@1 { order: 90 }
 
 cli-command search "Find plugins in the configured repositories" {
     path plugin search;

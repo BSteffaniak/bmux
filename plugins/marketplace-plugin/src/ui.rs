@@ -1,34 +1,49 @@
-//! The marketplace in an attached client, as a series of the client's prompts.
+//! The marketplace in an attached client: one screen over the panes.
+//!
+//! The screen ([`screen`], drawn by [`view`]) never waits. What a person asks
+//! of it is carried out here, in one task per attachment, which writes what
+//! comes of it back into the screen. Closing the screen hides it: a change
+//! under way goes on, and opening it again shows how far it is.
 //!
 //! It works on the plugins of the server the client is attached to. When that
 //! server is on another machine, the clients' part of a plugin has to be on
 //! this one: the person confirms both together, and this machine takes its
 //! part from its own repositories, by its own trust, whatever the server says.
 
-use std::collections::BTreeMap;
-use std::sync::Arc;
+mod look;
+mod screen;
+#[cfg(test)]
+mod tests;
+mod view;
 
+use std::collections::BTreeMap;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::task::{Context, Poll};
+use std::time::Duration;
+
+use bmux_attach_input_protocol::kept::{KeptPresentation, follow_state};
 use bmux_marketplace_plugin_api::marketplace_types::{
-    InstalledPlugin, Listing, Machine, MarketplaceError, Part, Plan, PlannedPlugin, PluginRequest,
-    PluginResult, Repository, ResultKind,
+    Machine, MarketplaceError, Part, Plan, PlannedPlugin, PluginRequest, PluginResult, ResultKind,
 };
-use bmux_plugin::prompt::PromptPort;
+use bmux_plugin::layout::{PluginLayoutId, PluginLayoutRequest};
+use bmux_plugin::surface::PluginSurfaceTarget;
+use bmux_plugin_sdk::PluginHostServices;
 use bmux_plugin_sdk::host_points::host_installed_events;
 use bmux_plugin_sdk::host_points::host_plugin_problems::PluginProblem;
 use bmux_plugin_sdk::host_points::host_plugins_types::{Change, RunningPlugin};
-use bmux_plugin_sdk::{
-    PluginHostServices, PromptOption, PromptRequest, PromptResponse, PromptValue,
-};
+use bmux_plugin_ui::{Mount, MountedUi, UiHandle};
+use switchy_async::sync::mpsc;
 
 use crate::convert::{describe, other};
 use crate::installer::{Host, HostFuture, Installer};
-use crate::place::Place;
+use crate::place::{Place, Progress};
 use crate::show;
+use look::Palette;
+use screen::{Answer, Ask, Data, Dialog, Line, Screen};
 
-const TITLE: &str = "Plugins";
-const WIDTH: u16 = 92;
-/// Wide enough for a plugin's line in the list.
-const LIST_WIDTH: u16 = 84;
+/// How often what is under way is drawn again.
+const BEAT: Duration = Duration::from_millis(90);
 
 /// The attached client, which looks again at its plugins when told to.
 pub struct AttachedClient(pub PluginHostServices);
@@ -60,9 +75,9 @@ impl Host for AttachedClient {
     }
 }
 
-/// Why a screen ended early.
+/// Why something a person asked for ended early.
 enum Stop {
-    /// The person left it, or the client is going away.
+    /// They decided against it, or the client is going away.
     Closed,
     Problem(MarketplaceError),
 }
@@ -75,252 +90,331 @@ impl From<MarketplaceError> for Stop {
 
 type Step<T> = Result<T, Stop>;
 
-/// See the [module documentation](self).
-pub struct Ui {
-    pub prompt: PromptPort,
-    /// Where the plugins are.
-    pub server: Place,
-    /// This machine's.
-    pub client: Arc<Installer>,
+/// The screen of one attachment, taken down when dropped.
+pub struct Shown {
+    screen: MountedUi<Screen>,
+    server: Arc<Mutex<Option<Place>>>,
+    asks: mpsc::UnboundedSender<Ask>,
 }
 
-impl Ui {
-    /// Browse until the person leaves.
-    pub async fn run(self) {
-        loop {
-            match self.browse().await {
-                Ok(()) | Err(Stop::Closed) => return,
-                Err(Stop::Problem(error)) => {
-                    if self.tell(TITLE, &[describe(&error)]).await.is_err() {
-                        return;
-                    }
-                    // Nothing to browse without the server.
-                    if self.server.machine().await.is_err() {
-                        return;
-                    }
+impl Shown {
+    /// Mount the screen, closed. The returned task does what it is asked.
+    pub fn mount(
+        presentation: &KeptPresentation,
+        client: Arc<Installer>,
+    ) -> (Self, impl Future<Output = ()> + Send + 'static) {
+        let (asks, asked) = mpsc::unbounded_channel();
+        let id = presentation.plugin_id();
+        let layout = PluginLayoutId::new(id, "screen");
+        let target = PluginSurfaceTarget::Layout(layout.clone());
+        let screen = MountedUi::mount(
+            &presentation.scope(),
+            Screen::new(asks.clone()),
+            Mount::new(id, "marketplace", target).input(bmux_attach_input_protocol::endpoint(
+                "bmux.marketplace.screen",
+            )),
+            Some(PluginLayoutRequest::overlay(layout, 0)),
+        );
+        let server = Arc::new(Mutex::new(None));
+        let flows = Flows {
+            screen: screen.handle(),
+            server: Arc::clone(&server),
+            client,
+        };
+        let shown = Self {
+            screen,
+            server,
+            asks,
+        };
+        (shown, flows.run(asked))
+    }
+
+    /// Open the screen on the plugins of `server`, or close it when it is open.
+    pub fn toggle(&self, server: Place) {
+        let mut opened = false;
+        self.screen.update(|screen| {
+            screen.open = !screen.open;
+            opened = screen.open;
+        });
+        if opened {
+            *self.server.lock().unwrap_or_else(PoisonError::into_inner) = Some(server);
+            // Fails only once the task ended with its attachment.
+            let _ = self.asks.send(Ask::Refresh);
+        }
+    }
+
+    /// Follow the theme until the activation `host` belongs to ends.
+    pub fn follow_theme(
+        &self,
+        host: &PluginHostServices,
+    ) -> Result<impl Future<Output = ()> + Send + 'static, String> {
+        let mut theme = follow_state(
+            host,
+            bmux_appearance::RUNTIME_APPEARANCE_STATE_KIND.as_str(),
+            bmux_appearance::RuntimeAppearance::default(),
+        )?;
+        let screen = self.screen.handle();
+        Ok(async move {
+            loop {
+                let look = Palette::from_appearance(&theme.borrow_and_update());
+                screen.update_if(|screen| {
+                    let changed = screen.look != look;
+                    screen.look = look;
+                    changed && screen.open
+                });
+                if theme.changed().await.is_err() {
+                    return;
                 }
             }
-        }
+        })
     }
+}
 
-    async fn ask(&self, request: PromptRequest) -> Step<PromptValue> {
-        match self.prompt.request(request).await {
-            Ok(PromptResponse::Submitted(value)) => Ok(value),
-            Ok(PromptResponse::Cancelled | PromptResponse::RejectedBusy) | Err(_) => {
-                Err(Stop::Closed)
+struct Flows {
+    screen: UiHandle<Screen>,
+    /// Where the plugins are, as of the last time the screen was opened.
+    server: Arc<Mutex<Option<Place>>>,
+    /// This machine's.
+    client: Arc<Installer>,
+}
+
+impl Flows {
+    /// Do what is asked, one change at a time, and read the repositories
+    /// beside it.
+    async fn run(self, mut asked: mpsc::UnboundedReceiver<Ask>) {
+        let mut change = Slot::default();
+        let mut check = Slot::default();
+        loop {
+            switchy_async::select! {
+                ask = asked.recv() => match ask {
+                    None => return,
+                    Some(Ask::Refresh) if check.0.is_none() => {
+                        check = Slot(Some(Box::pin(self.check())));
+                    }
+                    Some(ask) if ask != Ask::Refresh && change.0.is_none() => {
+                        change = Slot(Some(Box::pin(self.change(ask))));
+                    }
+                    // Already at it.
+                    Some(_) => {}
+                },
+                () = &mut change => {}
+                () = &mut check => {}
+                () = bmux_plugin_sdk::rt::time::sleep(BEAT) => self.beat(),
             }
         }
     }
 
-    async fn choose(&self, request: PromptRequest) -> Step<String> {
-        match self.ask(request).await? {
-            PromptValue::Single(choice) => Ok(choice),
-            _ => Err(Stop::Closed),
+    fn beat(&self) {
+        self.screen.update_if(|screen| {
+            let moving = screen.work.is_some() || screen.checking;
+            screen.beat += usize::from(moving);
+            moving && screen.open
+        });
+    }
+
+    fn server(&self) -> Step<Place> {
+        self.server
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+            .ok_or(Stop::Closed)
+    }
+
+    /// Show what is known at once, and then what the repositories say now.
+    async fn check(&self) {
+        self.screen.update(|screen| screen.checking = true);
+        self.read().await;
+        let done = match self.server() {
+            Ok(server) => server.refresh().await.map(|_| ()),
+            Err(_) => Ok(()),
+        };
+        self.read().await;
+        self.screen.update(|screen| {
+            screen.checking = false;
+            if let Err(error) = done {
+                screen.notice = Some(describe(&error));
+            }
+        });
+    }
+
+    /// Read the plugins again, from what was last fetched.
+    async fn read(&self) {
+        let Ok(server) = self.server() else { return };
+        let read = async {
+            let catalog = server.search("").await?;
+            Ok::<_, MarketplaceError>(Data {
+                machine: server.machine().await?.name,
+                plugins: catalog.plugins,
+                installed: server.installed().await?,
+                repositories: server.repositories().await?,
+            })
+        };
+        let read = read.await;
+        self.screen.update(|screen| match read {
+            Ok(data) => screen.show(data),
+            Err(error) => screen.problem = Some(describe(&error)),
+        });
+    }
+
+    async fn change(&self, ask: Ask) {
+        let done = match ask {
+            Ask::Refresh => Ok(()),
+            Ask::Install(requests) => self.install(requests).await,
+            Ask::Update(named) => self.update(named).await,
+            Ask::Remove(id) => self.remove(&id).await,
+            Ask::RollBack(id) => self.roll_back(&id).await,
+            Ask::AddRepository => self.add_repository().await,
+            Ask::RemoveRepository(id) => self.remove_repository(&id).await,
+            Ask::ApproveKey(id) => self.approve_key(&id).await,
+        };
+        self.read().await;
+        if let Err(Stop::Problem(error)) = done {
+            self.tell("That did not work", vec![Line::Bad(describe(&error))]);
         }
     }
 
     /// Ask for a yes; leaving the question is a no.
-    async fn confirm(&self, title: &str, lines: &[String], yes: &str) -> bool {
-        let request = PromptRequest::confirm(title)
-            .message(lines.join("\n"))
-            .confirm_labels(yes, "Cancel")
-            .width_range(60, WIDTH);
-        matches!(self.ask(request).await, Ok(PromptValue::Confirm(true)))
+    async fn confirm(&self, dialog: Dialog) -> bool {
+        self.ask(dialog).await.is_some()
     }
 
-    async fn tell(&self, title: &str, lines: &[String]) -> Step<()> {
-        let request = menu(title, vec![PromptOption::new("ok", "OK")]).message(lines.join("\n"));
-        self.ask(request).await.map(|_| ())
+    async fn ask(&self, dialog: Dialog) -> Option<Answer> {
+        let mut answer = None;
+        self.screen
+            .update(|screen| answer = Some(screen.ask(dialog)));
+        answer?.await.ok()
     }
 
-    /// Say what is going on during `work`, which goes on when that is closed.
-    async fn during<T>(&self, message: &str, work: impl Future<Output = T> + Send) -> T {
-        let hide = vec![PromptOption::new("hide", "Continue in the background")];
-        let shown = self.prompt.submit(menu(TITLE, hide).message(message));
+    fn tell(&self, title: &str, lines: Vec<Line>) {
+        let dialog = Dialog::new(title, lines);
+        // There is nothing to answer.
+        self.screen.update(|screen| drop(screen.ask(dialog)));
+    }
+
+    /// Say what is going on during `work`.
+    async fn during<T>(&self, activity: &str, work: impl Future<Output = T> + Send) -> T {
+        self.progress(&Progress {
+            activity: activity.to_owned(),
+            ..Progress::default()
+        });
         let done = work.await;
-        drop(shown);
+        self.screen.update(|screen| screen.work = None);
         done
     }
 
-    async fn browse(&self) -> Step<()> {
-        self.during("Reading the repositories...", self.server.refresh())
-            .await?;
-        loop {
-            let catalog = self.server.search("").await?;
-            let installed = self.server.installed().await?;
-            let repositories = self.server.repositories().await?;
-            let machine = self.server.machine().await?.name;
-            let request = PromptRequest::search_select(
-                TITLE,
-                options(&catalog.plugins, &installed, &repositories),
-            )
-            .message(if repositories.is_empty() {
-                format!(
-                    "On {machine}. Plugins come from repositories: add one to see what it offers."
-                )
-            } else {
-                format!("On {machine}")
-            })
-            .width_range(LIST_WIDTH, WIDTH)
-            .search_placeholder("Search plugins")
-            .submit_label("Open")
-            .cancel_label("Close");
-            let choice = self.choose(request).await?;
-            let (kind, index) = choice.split_once(' ').unwrap_or((&choice, ""));
-            let index = index.parse::<usize>().unwrap_or_default();
-            let done = match kind {
-                "update" => self.update().await,
-                "featured" => {
-                    let requests = show::featured_requests(&catalog.plugins);
-                    self.install(requests).await
-                }
-                "repositories" => self.repositories().await,
-                "plugin" => match catalog.plugins.get(index) {
-                    Some(plugin) => {
-                        let here = installed.iter().find(|here| here.id == plugin.plugin_id);
-                        self.plugin(plugin, here).await
-                    }
-                    None => Ok(()),
-                },
-                _ => match installed.get(index) {
-                    Some(plugin) => self.unlisted(plugin).await,
-                    None => Ok(()),
-                },
-            };
-            match done {
-                Ok(()) | Err(Stop::Closed) => {}
-                Err(Stop::Problem(error)) => self.tell(TITLE, &[describe(&error)]).await?,
-            }
-        }
-    }
-
-    async fn plugin(&self, plugin: &Listing, here: Option<&InstalledPlugin>) -> Step<()> {
-        let mut actions = Vec::new();
-        let ours = here.is_some_and(|here| here.repository.as_ref() == Some(&plugin.repository));
-        if !plugin.bundled {
-            if plugin.update_available {
-                actions.push(PromptOption::new("install", "Update"));
-            } else if here.is_none() && plugin.unavailable.is_none() {
-                actions.push(PromptOption::new("install", "Install"));
-            } else if here.is_some() && !ours && plugin.unavailable.is_none() {
-                actions.push(PromptOption::new(
-                    "replace",
-                    "Replace the installed one with this one",
-                ));
-            }
-            if let Some(here) = here.filter(|_| ours) {
-                actions.extend(changes_to(here));
-            }
-        }
-        actions.push(PromptOption::new("back", "Back"));
-        let request = menu(&plugin.name, actions).message(show::details(plugin).join("\n"));
-        let action = self.choose(request).await?;
-        match action.as_str() {
-            "install" | "replace" => {
-                let request = PluginRequest {
-                    id: plugin.plugin_id.clone(),
-                    repository: Some(plugin.repository.clone()),
-                    version: None,
-                    change_origin: action == "replace",
-                };
-                self.install(vec![request]).await
-            }
-            action => self.change(&plugin.plugin_id, action).await,
-        }
+    fn progress(&self, progress: &Progress) {
+        self.screen.update_if(|screen| {
+            screen.work = Some(progress.clone());
+            screen.open
+        });
     }
 
     async fn install(&self, requests: Vec<PluginRequest>) -> Step<()> {
+        let server = self.server()?;
         let plan = self
-            .during(
-                "Working out what that takes...",
-                self.server.plan_install(requests),
-            )
+            .during("Working out what that takes", server.plan_install(requests))
             .await?;
-        self.carry_out(plan).await
+        self.carry_out(&server, plan).await
     }
 
-    /// An installed plugin that no repository offers.
-    async fn unlisted(&self, plugin: &InstalledPlugin) -> Step<()> {
-        let mut lines = vec![format!(
-            "version {}",
-            plugin.version.as_deref().unwrap_or("unknown")
-        )];
-        lines.push("No configured repository offers it, so it gets no updates.".to_owned());
-        lines.extend(plugin.problem.clone());
-        let mut actions = changes_to(plugin);
-        actions.push(PromptOption::new("back", "Back"));
-        let request = menu(&plugin.id, actions).message(lines.join("\n"));
-        let action = self.choose(request).await?;
-        self.change(&plugin.id, &action).await
-    }
-
-    async fn change(&self, id: &str, action: &str) -> Step<()> {
-        match action {
-            "remove" => self.remove(id).await,
-            "rollback" => self.roll_back(id).await,
-            _ => Ok(()),
-        }
-    }
-
-    async fn update(&self) -> Step<()> {
+    async fn update(&self, named: Vec<String>) -> Step<()> {
+        let server = self.server()?;
         let plan = self
-            .during(
-                "Looking for updates...",
-                self.server.plan_updates(Vec::new()),
-            )
+            .during("Looking for updates", server.plan_updates(named))
             .await?;
-        self.carry_out(plan).await
+        self.carry_out(&server, plan).await
     }
 
     /// This machine, when the server is on another one.
-    async fn other_machine(&self) -> Step<Option<Machine>> {
-        let (server, client) = (self.server.machine().await?, self.client.machine().await?);
+    async fn other_machine(&self, server: &Place) -> Step<Option<Machine>> {
+        let (server, client) = (server.machine().await?, self.client.machine().await?);
         Ok((server.id != client.id).then_some(client))
     }
 
     /// Show `plan`, with what this machine needs beside it, and carry both
     /// out once confirmed.
-    async fn carry_out(&self, plan: Plan) -> Step<()> {
-        let machine = self.server.machine().await?;
-        let here = self.other_machine().await?;
+    async fn carry_out(&self, server: &Place, plan: Plan) -> Step<()> {
+        let machine = server.machine().await?;
+        let here = self.other_machine(server).await?;
         let ours = match &here {
-            Some(_) if plan.conflicts.is_empty() => self.client_parts(&plan.steps).await?,
+            Some(_) if plan.conflicts.is_empty() => self.client_parts(server, &plan.steps).await?,
             _ => None,
         };
-        let lines = show::plans((&plan, &machine), ours.as_ref().zip(here.as_ref()));
-        if !plan.conflicts.is_empty() || plan.steps.is_empty() {
-            return self.tell(TITLE, &lines).await;
+        let lines = plans((&plan, &machine), ours.as_ref().zip(here.as_ref()));
+        if !plan.conflicts.is_empty() {
+            self.tell("That is not possible", lines);
+            return Ok(());
         }
-        if !self.confirm("Install?", &lines, "Install").await {
+        if plan.steps.is_empty() {
+            self.tell("Nothing to do", lines);
+            return Ok(());
+        }
+        let updates = plan.steps.iter().all(|step| step.replaces.is_some());
+        let (question, yes, done) = if updates {
+            ("Update", "Update", "Updated")
+        } else {
+            ("Install", "Install", "Installed")
+        };
+        let question = match plan.steps.as_slice() {
+            [only] => format!("{question} {}?", view::name(&only.name)),
+            steps => format!("{question} {} plugins?", steps.len()),
+        };
+        if !self.confirm(Dialog::new(question, lines).asking(yes)).await {
             return Ok(());
         }
         let results = self
-            .during("Installing...", self.server.carry_out(&plan.token, |_| {}))
+            .during(
+                "Installing",
+                server.carry_out(&plan.token, |progress| self.progress(progress)),
+            )
             .await?;
+        let failed = results.iter().any(|result| !show::result(result).1);
         let mut lines = results
             .iter()
-            .map(|result| show::result(result).0)
+            .map(|result| self.outcome(result))
             .collect::<Vec<_>>();
-        let failed = results.iter().any(|result| !show::result(result).1);
         if let (Some(ours), Some(here)) = (ours, here)
             && ours.conflicts.is_empty()
             && !ours.steps.is_empty()
         {
             if failed {
-                lines.push(format!("Nothing was changed on {}.", here.name));
+                let text = format!("Nothing was changed on {}.", here.name);
+                lines.push(Line::Muted(text));
             } else {
                 lines.extend(self.install_here(&ours, &here).await);
             }
         }
-        self.tell(TITLE, &lines).await
+        lines.extend(shortcuts(&results));
+        self.screen.update(|screen| screen.marked.clear());
+        let title = if failed {
+            "Not everything worked"
+        } else {
+            done
+        };
+        self.tell(title, lines);
+        Ok(())
     }
 
-    async fn install_here(&self, plan: &Plan, here: &Machine) -> Vec<String> {
+    fn outcome(&self, result: &PluginResult) -> Line {
+        outcome(result, self.name(&result.id))
+    }
+
+    /// What people know the plugin `id` as.
+    fn name(&self, id: &str) -> String {
+        let name = self.screen.read(|screen| {
+            let mut plugins = screen.data.iter().flat_map(|data| &data.plugins);
+            let plugin = plugins.find(|plugin| plugin.plugin_id == id)?;
+            Some(view::name(&plugin.name).to_owned())
+        });
+        name.flatten().unwrap_or_else(|| id.to_owned())
+    }
+
+    async fn install_here(&self, plan: &Plan, here: &Machine) -> Vec<Line> {
         let place = Place::Here(Arc::clone(&self.client));
         let done = self
             .during(
-                "Installing the clients' part here...",
-                place.carry_out(&plan.token, |_| {}),
+                "Installing the clients' part here",
+                place.carry_out(&plan.token, |progress| self.progress(progress)),
             )
             .await;
         match done {
@@ -328,13 +422,13 @@ impl Ui {
                 .iter()
                 .map(|result| client_result(result, here))
                 .collect(),
-            Err(error) => vec![format!("On {}: {}", here.name, describe(&error))],
+            Err(error) => vec![Line::Bad(format!("On {}: {}", here.name, describe(&error)))],
         }
     }
 
     /// The plan for the clients' part of `steps` on this machine; none when
     /// there is nothing to install or the person does not trust its source.
-    async fn client_parts(&self, steps: &[PlannedPlugin]) -> Step<Option<Plan>> {
+    async fn client_parts(&self, server: &Place, steps: &[PlannedPlugin]) -> Step<Option<Plan>> {
         let wanted = steps
             .iter()
             .filter(|step| step.parts.contains(&Part::Client))
@@ -343,10 +437,7 @@ impl Ui {
             return Ok(None);
         }
         let known = self
-            .during(
-                "Reading this machine's repositories...",
-                self.client.refresh(),
-            )
+            .during("Reading this machine's repositories", self.client.refresh())
             .await?;
         let missing = wanted
             .iter()
@@ -368,8 +459,7 @@ impl Ui {
                 change_origin: false,
             })
             .collect();
-        let mut there = self
-            .server
+        let mut there = server
             .installed()
             .await?
             .into_iter()
@@ -384,110 +474,111 @@ impl Ui {
     }
 
     async fn remove(&self, id: &str) -> Step<()> {
-        let machine = self.server.machine().await?;
-        let here = match self.other_machine().await? {
+        let server = self.server()?;
+        let machine = server.machine().await?;
+        let here = match self.other_machine(&server).await? {
             Some(here) if self.client.is_client_part(id).await? => Some(here),
             _ => None,
         };
         let also = here
             .as_ref()
-            .map(|here| format!(" and its clients' part from {}", here.name))
+            .map(|here| format!(", and its clients' part from {}", here.name))
             .unwrap_or_default();
-        let question = format!("Remove {id} from {}{also}?", machine.name);
-        if !self.confirm("Remove?", &[question], "Remove").await {
+        let question = Dialog::new(
+            format!("Remove {}?", self.name(id)),
+            vec![Line::Text(format!(
+                "It is taken off {}{also}.",
+                machine.name
+            ))],
+        );
+        if !self.confirm(question.asking("Remove").careful()).await {
             return Ok(());
         }
-        let removing = "Removing...";
+        let removing = "Removing";
         let removed = match self
-            .during(removing, self.server.remove(id, false, |_| {}))
+            .during(removing, server.remove(id, false, |_| {}))
             .await
         {
             Err(MarketplaceError::NeededBy { plugins }) => {
-                let question = format!(
-                    "These need it and stop working without it: {}",
-                    plugins.join(", ")
-                );
-                if !self.confirm("Remove?", &[question], "Remove anyway").await {
+                let mut lines = vec![Line::Text(
+                    "These need it and stop working without it:".to_owned(),
+                )];
+                lines.extend(plugins.into_iter().map(Line::Warn));
+                let question = Dialog::new("Other plugins need it", lines);
+                if !self
+                    .confirm(question.asking("Remove anyway").careful())
+                    .await
+                {
                     return Ok(());
                 }
-                self.during(removing, self.server.remove(id, true, |_| {}))
+                self.during(removing, server.remove(id, true, |_| {}))
                     .await?
             }
             removed => removed?,
         };
         let mut lines = removed
             .iter()
-            .map(|result| show::result(result).0)
+            .map(|result| self.outcome(result))
             .collect::<Vec<_>>();
         if let Some(here) = here {
             let place = Place::Here(Arc::clone(&self.client));
-            match place.remove(id, true, |_| {}).await {
-                Ok(_) => lines.push(format!("Its clients' part is removed from {}.", here.name)),
-                Err(error) => lines.push(format!("On {}: {}", here.name, describe(&error))),
-            }
+            lines.push(match place.remove(id, true, |_| {}).await {
+                Ok(_) => Line::Good(format!("Its clients' part is removed from {}.", here.name)),
+                Err(error) => Line::Bad(format!("On {}: {}", here.name, describe(&error))),
+            });
         }
-        self.tell(TITLE, &lines).await
+        self.tell("Removed", lines);
+        Ok(())
     }
 
     async fn roll_back(&self, id: &str) -> Step<()> {
-        let machine = self.server.machine().await?;
-        let question = format!(
-            "Go back to the version of {id} that {} had before?",
-            machine.name
+        let server = self.server()?;
+        let machine = server.machine().await?;
+        let text = format!(
+            "{} goes back to the version of {} it had before.",
+            machine.name,
+            self.name(id)
         );
-        if !self.confirm("Go back?", &[question], "Go back").await {
+        let question = Dialog::new("Go back to the previous version?", vec![Line::Text(text)]);
+        if !self.confirm(question.asking("Go back")).await {
             return Ok(());
         }
         let results = self
-            .during("Going back...", self.server.roll_back(id, |_| {}))
+            .during("Going back", server.roll_back(id, |_| {}))
             .await?;
         let mut lines = results
             .iter()
-            .map(|result| show::result(result).0)
+            .map(|result| self.outcome(result))
             .collect::<Vec<_>>();
-        if self.other_machine().await?.is_some() && self.client.is_client_part(id).await? {
-            lines.push(
+        if self.other_machine(&server).await?.is_some() && self.client.is_client_part(id).await? {
+            lines.push(Line::Warn(
                 "The clients' part on this machine is another version now; this client keeps \
                  showing what it had until they match."
                     .to_owned(),
-            );
+            ));
         }
-        self.tell(TITLE, &lines).await
+        self.tell("Went back", lines);
+        Ok(())
     }
 
-    async fn repositories(&self) -> Step<()> {
-        let repositories = self.server.repositories().await?;
-        let mut choices = repositories
-            .iter()
-            .enumerate()
-            .map(|(index, repository)| {
-                let name = repository.name.as_deref().unwrap_or(&repository.location);
-                PromptOption::new(index.to_string(), name).detail(standing(repository))
-            })
-            .collect::<Vec<_>>();
-        choices.push(PromptOption::new("add", "Add a repository..."));
-        choices.push(PromptOption::new("back", "Back"));
-        let choice = self.choose(menu("Repositories", choices)).await?;
-        if choice == "add" {
-            let request = PromptRequest::text_input("Add a repository")
-                .message("Its address: https://..., github:OWNER/REPO or a folder on the server")
-                .input_required(true)
-                .submit_label("Look")
-                .width_range(60, WIDTH);
-            let PromptValue::Text(location) = self.ask(request).await? else {
-                return Ok(());
-            };
-            self.add_from(&self.server, location.trim()).await?;
+    async fn add_repository(&self) -> Step<()> {
+        let question = Dialog::new(
+            "Add a repository",
+            vec![
+                Line::Text("Its address, or a folder on the server:".to_owned()),
+                Line::Muted("https://example.org/plugins or github:OWNER/REPO".to_owned()),
+            ],
+        );
+        let question = question.asking("Look").input("Its address");
+        let Some(Answer::Text(location)) = self.ask(question).await else {
             return Ok(());
+        };
+        let server = self.server()?;
+        if self.add_from(&server, &location).await? {
+            self.screen
+                .update(|screen| screen.notice = Some("The repository is added".to_owned()));
         }
-        match choice
-            .parse::<usize>()
-            .ok()
-            .and_then(|index| repositories.get(index))
-        {
-            Some(repository) => self.repository(repository).await,
-            None => Ok(()),
-        }
+        Ok(())
     }
 
     /// Show what `location` offers and add it to `place` once its key is
@@ -495,16 +586,47 @@ impl Ui {
     async fn add_from(&self, place: &Place, location: &str) -> Step<bool> {
         let machine = place.machine().await?;
         let offer = self
-            .during("Reading the repository...", place.probe(location))
+            .during("Reading the repository", place.probe(location))
             .await?;
-        let mut lines = vec![format!("For installing plugins on {}:", machine.name)];
-        lines.extend(show::offer(&offer));
+        let mut lines = vec![Line::Heading(offer.name.clone())];
+        if !offer.description.is_empty() {
+            lines.push(Line::Text(offer.description.clone()));
+        }
+        lines.push(Line::Muted(offer.location.clone()));
+        lines.push(Line::Gap);
+        lines.push(Line::Text(format!(
+            "{} for installing on {}.",
+            match offer.plugins {
+                1 => "1 plugin".to_owned(),
+                count => format!("{count} plugins"),
+            },
+            machine.name
+        )));
+        lines.push(offer.fingerprint.as_ref().map_or_else(
+            || {
+                Line::Warn(
+                    "It is not signed: whoever can write to the folder decides what it offers."
+                        .to_owned(),
+                )
+            },
+            |fingerprint| Line::Text(format!("Signed by {fingerprint}")),
+        ));
+        lines.push(Line::Gap);
+        if offer.third_party {
+            lines.push(Line::Warn(
+                "This repository is not run by bmux. Compare the key with one its owner gave \
+                 you some other way."
+                    .to_owned(),
+            ));
+        }
+        lines.push(Line::Muted(show::NATIVE_CODE.to_owned()));
         let yes = if offer.key.is_some() {
             "Trust this key"
         } else {
             "Add"
         };
-        if !self.confirm("Add this repository?", &lines, yes).await {
+        let question = Dialog::new("Add this repository?", lines);
+        if !self.confirm(question.asking(yes).careful()).await {
             return Ok(false);
         }
         place
@@ -513,154 +635,203 @@ impl Ui {
         Ok(true)
     }
 
-    async fn repository(&self, repository: &Repository) -> Step<()> {
-        let mut lines = vec![repository.location.clone(), standing(repository)];
-        let mut actions = Vec::new();
-        if let Some(change) = &repository.key_change {
-            lines.extend(show::key_change(repository, change));
-            actions.push(PromptOption::new("approve", "Trust the new key"));
-        }
-        actions.push(PromptOption::new("remove", "Stop using it"));
-        actions.push(PromptOption::new("back", "Back"));
-        let name = repository.name.as_deref().unwrap_or(&repository.location);
-        let request = menu(name, actions).message(lines.join("\n"));
-        match self.choose(request).await?.as_str() {
-            "approve" => {
-                let change = repository
-                    .key_change
-                    .as_ref()
-                    .ok_or_else(|| other("its key has not changed"))?;
-                let asked = show::key_change(repository, change);
-                if self
-                    .confirm("Trust the new key?", &asked, "Trust the new key")
-                    .await
-                {
-                    self.server
-                        .approve_key(&repository.id, &change.new_key)
-                        .await?;
-                }
-                Ok(())
-            }
-            "remove" => {
-                let question =
-                    "Plugins installed from it stay, without updates. Stop using it?".to_owned();
-                if self.confirm(name, &[question], "Stop using it").await {
-                    self.server.remove_repository(&repository.id).await?;
-                }
-                Ok(())
-            }
-            _ => Ok(()),
-        }
-    }
-}
-
-fn menu(title: &str, choices: Vec<PromptOption>) -> PromptRequest {
-    PromptRequest::single_select(title, choices).width_range(60, WIDTH)
-}
-
-/// What can be done to an installed plugin.
-fn changes_to(plugin: &InstalledPlugin) -> Vec<PromptOption> {
-    let mut actions = vec![PromptOption::new("remove", "Remove")];
-    if let Some(previous) = &plugin.previous {
-        actions.push(PromptOption::new(
-            "rollback",
-            format!("Go back to {previous}"),
-        ));
-    }
-    actions
-}
-
-/// The main list: every plugin on offer, those only installed, and the rest.
-fn options(
-    offered: &[Listing],
-    installed: &[InstalledPlugin],
-    repositories: &[Repository],
-) -> Vec<PromptOption> {
-    let updates = offered
-        .iter()
-        .filter(|plugin| plugin.update_available)
-        .count();
-    let mut options = Vec::new();
-    if updates > 0 {
-        let label = format!("Update everything ({updates})");
-        options.push(PromptOption::new("update", label));
-    }
-    let missing = show::missing_featured(offered)
-        .map(|plugin| plugin.name.as_str())
-        .collect::<Vec<_>>();
-    if !missing.is_empty() {
-        let label = format!("Install the featured plugins ({})", missing.len());
-        options.push(PromptOption::new("featured", label).detail(missing.join(", ")));
-    }
-    options.extend(offered.iter().enumerate().map(|(index, plugin)| {
-        let state = show::state(plugin);
-        let featured = if plugin.featured { "featured" } else { "" };
-        let detail = [
-            featured,
-            &state,
-            &plugin.repository_name,
-            &plugin.description,
-        ]
-        .into_iter()
-        .filter(|part| !part.is_empty())
-        .collect::<Vec<_>>()
-        .join(" - ");
-        let label = format!("{} {}", plugin.name, plugin.version);
-        PromptOption::new(format!("plugin {index}"), &label)
-            .detail(detail)
-            .search_text(format!(
-                "{label} {} {}",
-                plugin.plugin_id, plugin.description
-            ))
-    }));
-    options.extend(
-        installed
+    async fn approve_key(&self, id: &str) -> Step<()> {
+        let server = self.server()?;
+        let repositories = server.repositories().await?;
+        let repository = repositories
             .iter()
-            .enumerate()
-            .filter(|(_, here)| offered.iter().all(|plugin| plugin.plugin_id != here.id))
-            .map(|(index, here)| {
-                PromptOption::new(format!("installed {index}"), &here.id)
-                    .detail("installed; no repository offers it")
-            }),
-    );
-    let troubled = repositories
-        .iter()
-        .filter(|repository| repository.key_change.is_some() || repository.problem.is_some())
-        .count();
-    options.push(
-        PromptOption::new("repositories", "Repositories...").detail(if troubled > 0 {
-            format!("{} configured, {troubled} need a look", repositories.len())
+            .find(|repository| repository.id == id)
+            .ok_or_else(|| other("that repository is gone"))?;
+        let change = repository
+            .key_change
+            .as_ref()
+            .ok_or_else(|| other("its key has not changed"))?;
+        let [what, meaning] = show::key_change(repository, change);
+        let meaning = if change.endorsed {
+            Line::Text(meaning)
         } else {
-            format!("{} configured", repositories.len())
-        }),
-    );
-    options
-}
-
-fn standing(repository: &Repository) -> String {
-    if repository.key_change.is_some() {
-        return "signed by another key now: nothing is installed from it until you approve it"
-            .to_owned();
-    }
-    if let Some(problem) = &repository.problem {
-        return problem.clone();
-    }
-    let owner = if repository.third_party {
-        "not run by bmux"
-    } else {
-        "bmux's own"
-    };
-    repository.fingerprint.as_ref().map_or_else(
-        || format!("{owner}, not signed"),
-        |key| format!("{owner}, signed by {key}"),
-    )
-}
-
-fn client_result(result: &PluginResult, here: &Machine) -> String {
-    match &result.kind {
-        ResultKind::Installed => {
-            format!("The clients' part of {} is on {}.", result.id, here.name)
+            Line::Warn(meaning)
+        };
+        let question = Dialog::new("Trust the new key?", vec![Line::Text(what), meaning]);
+        if self
+            .confirm(question.asking("Trust the new key").careful())
+            .await
+        {
+            self.during(
+                "Reading the repository",
+                server.approve_key(id, &change.new_key),
+            )
+            .await?;
         }
-        _ => format!("On {}: {}", here.name, show::result(result).0),
+        Ok(())
+    }
+
+    async fn remove_repository(&self, id: &str) -> Step<()> {
+        let server = self.server()?;
+        let question = Dialog::new(
+            "Stop using this repository?",
+            vec![Line::Text(
+                "Plugins installed from it stay, without updates.".to_owned(),
+            )],
+        );
+        if self
+            .confirm(question.asking("Stop using it").careful())
+            .await
+        {
+            server.remove_repository(id).await?;
+        }
+        Ok(())
+    }
+}
+
+/// Work under way; without any it never ends.
+#[derive(Default)]
+struct Slot<'a>(Option<Pin<Box<dyn Future<Output = ()> + Send + 'a>>>);
+
+impl Future for Slot<'_> {
+    type Output = ();
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        let Some(work) = &mut self.0 else {
+            return Poll::Pending;
+        };
+        let done = work.as_mut().poll(cx);
+        if done.is_ready() {
+            self.0 = None;
+        }
+        done
+    }
+}
+
+/// What each plan does on its machine, for a person to confirm.
+fn plans(server: (&Plan, &Machine), client: Option<(&Plan, &Machine)>) -> Vec<Line> {
+    let both = client.is_some();
+    let mut lines = Vec::new();
+    let plans = std::iter::once((server, "for the server"))
+        .chain(client.map(|client| (client, "for this client")))
+        .collect::<Vec<_>>();
+    for ((plan, machine), part) in &plans {
+        if !plan.steps.is_empty() {
+            lines.push(Line::Heading(if both {
+                format!("On {}, {part}", machine.name)
+            } else {
+                format!("On {}", machine.name)
+            }));
+            for step in &plan.steps {
+                lines.push(Line::Gap);
+                planned(step, &mut lines);
+            }
+            lines.push(Line::Gap);
+            let size = show::size(plan.download_bytes);
+            lines.push(Line::Muted(format!("{size} to download")));
+        }
+        for id in &plan.unchanged {
+            lines.push(Line::Good(format!(
+                "{id} is up to date on {}",
+                machine.name
+            )));
+        }
+        for conflict in &plan.conflicts {
+            lines.push(Line::Bad(format!("On {}: {conflict}", machine.name)));
+        }
+    }
+    if plans.iter().any(|((plan, _), _)| !plan.steps.is_empty()) {
+        lines.push(Line::Gap);
+        lines.push(Line::Warn(show::NATIVE_CODE.to_owned()));
+        lines.push(Line::Muted(show::SIGNATURE.to_owned()));
+    }
+    lines
+}
+
+fn planned(step: &PlannedPlugin, lines: &mut Vec<Line>) {
+    let version = step.replaces.as_ref().map_or_else(
+        || step.version.clone(),
+        |old| format!("{old} → {}", step.version),
+    );
+    let needed = if step.requested {
+        ""
+    } else {
+        ", needed by the others"
+    };
+    lines.push(Line::Plugin {
+        id: step.id.clone(),
+        name: view::name(&step.name).to_owned(),
+        what: format!("{version} by {}{needed}", step.publisher),
+    });
+    let parts = show::parts(&step.parts);
+    lines.push(Line::About(if step.third_party {
+        format!(
+            "from {} ({}), which is not run by bmux",
+            step.repository_name, step.location
+        )
+    } else {
+        format!("from {}, runs {parts}", step.repository_name)
+    }));
+    if step.third_party {
+        lines.push(Line::About(format!("runs {parts}")));
+    }
+    if let Some(newer) = &step.held_back {
+        lines.push(Line::About(format!(
+            "{newer} exists, but other plugins need this version"
+        )));
+    }
+    let (asks, list) = if step.replaces.is_some() {
+        ("Newly asks for", &step.added_capabilities)
+    } else {
+        ("Asks for", &step.capabilities)
+    };
+    if !list.is_empty() {
+        lines.push(Line::About(format!("{asks} {}", list.join(", "))));
+    }
+    if step.replaces.is_some() && !step.live_reload {
+        lines.push(Line::About("Needs bmux to restart.".to_owned()));
+    }
+}
+
+/// What `result` says, of the plugin people know as `name`.
+fn outcome(result: &PluginResult, name: String) -> Line {
+    let (text, good) = show::result(&PluginResult {
+        id: name,
+        ..result.clone()
+    });
+    match (&result.kind, good) {
+        (ResultKind::NeedsRestart { .. }, _) => Line::Warn(text),
+        (_, true) => Line::Good(text),
+        (_, false) => Line::Bad(text),
+    }
+}
+
+/// The keys what was just installed answers.
+fn shortcuts(results: &[PluginResult]) -> Vec<Line> {
+    let shortcuts = results
+        .iter()
+        .filter(|result| show::result(result).1)
+        .flat_map(|result| &result.shortcuts)
+        .map(|shortcut| {
+            let prefix = if shortcut.after_prefix { "prefix " } else { "" };
+            (format!("{prefix}{}", shortcut.keys), &shortcut.action)
+        })
+        .collect::<Vec<_>>();
+    let widest = shortcuts.iter().map(|(keys, _)| keys.len()).max();
+    let mut lines = shortcuts
+        .iter()
+        .map(|(keys, action)| Line::Shortcut {
+            keys: format!("{keys:<0$}", widest.unwrap_or_default()),
+            action: (*action).clone(),
+        })
+        .collect::<Vec<_>>();
+    if !lines.is_empty() {
+        lines.insert(0, Line::Heading("Try it".to_owned()));
+    }
+    lines
+}
+
+fn client_result(result: &PluginResult, here: &Machine) -> Line {
+    match &result.kind {
+        ResultKind::Installed => Line::Good(format!(
+            "The clients' part of {} is on {}.",
+            result.id, here.name
+        )),
+        _ => Line::Bad(format!("On {}: {}", here.name, show::result(result).0)),
     }
 }

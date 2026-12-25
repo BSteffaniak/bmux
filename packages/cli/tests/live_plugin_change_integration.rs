@@ -716,33 +716,38 @@ async fn the_marketplace_screen_installs_on_both_machines() {
     let enter = |text: &str| {
         drive.ok(&["type", text, "--enter", "--no-screen"], "type");
     };
-    let pick = |text: &str| {
-        drive.ok(&["type", text, "--no-screen"], "type");
-        press(&["Enter"]);
+    let closed = || {
+        press(&["Escape"]);
+        drive.ok(&["wait", "--gone", "Discover"], "close the screen");
     };
 
     shows("lifeboat");
     press(&["ctrl+alt+p"]);
-    shows("0 configured");
-    pick("Repositories");
+    shows("Discover");
+    // The last tab is the one before the first.
+    press(&["shift+Tab"]);
     shows("Add a repository");
     press(&["Enter"]);
     shows("Its address");
     enter(&repository.folder.display().to_string());
     shows(&repository.fingerprint());
     press(&["y"]);
-    shows("1 configured");
+    shows("Repositories 1");
 
     // One question for both machines, after this one trusts the key too.
-    pick("live");
-    shows("Back");
-    press(&["Enter"]);
+    press(&["Tab"]);
+    shows("Type to search plugins");
+    enter("live");
     shows(&repository.fingerprint());
     press(&["y"]);
     shows("for this client");
     press(&["y"]);
     shows("is in use");
-    press(&["Enter"]);
+    press(&["Escape"]);
+    // The search is still there: the first press clears it.
+    press(&["Escape"]);
+    shows("Type to search plugins");
+    closed();
     shows("panel one");
     assert!(
         elsewhere.join("installed-plugins").join(PLUGIN).is_dir(),
@@ -750,17 +755,14 @@ async fn the_marketplace_screen_installs_on_both_machines() {
     );
 
     repository.publish(&two).await;
-    // The list is back; close it and wait, or the two keys can read as one.
-    shows("Search plugins");
-    press(&["Escape"]);
-    drive.ok(&["wait", "--gone", "Search plugins"], "close the list");
     press(&["ctrl+alt+p"]);
-    shows("Update everything");
-    pick("Update everything");
+    shows("Updates 1");
+    press(&["Tab", "Tab", "Enter"]);
     shows("for this client");
     press(&["y"]);
     shows("is in use");
-    press(&["Enter"]);
+    press(&["Escape"]);
+    closed();
     shows("panel two");
 
     drop(drive);

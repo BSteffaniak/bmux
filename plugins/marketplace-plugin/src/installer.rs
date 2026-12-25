@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use bmux_marketplace_plugin_api::marketplace_types::{
     InstalledPlugin, JobState, Machine, MarketplaceError, Plan, PluginRequest, PluginResult,
-    Repository, RepositoryOffer, ResultKind,
+    Repository, RepositoryOffer, ResultKind, Shortcut,
 };
 use bmux_plugin_repository::{
     Config, InstallPlan, Parts, PlanRequest, PluginRepositories, PublicKey, RepositoryLocation,
@@ -95,8 +95,14 @@ impl Job {
     }
 
     fn working(&self, activity: impl Into<String>) {
+        self.downloading(activity, 0, 0);
+    }
+
+    fn downloading(&self, activity: impl Into<String>, downloaded: u64, download_bytes: u64) {
         self.set(JobState::Working {
             activity: activity.into(),
+            downloaded,
+            download_bytes,
         });
     }
 
@@ -375,8 +381,15 @@ impl Installer {
             .map(|step| step.name.as_str())
             .collect::<Vec<_>>()
             .join(", ");
-        job.working(format!("Downloading and checking {names}"));
-        let staged = self.repositories.stage(plan).await.map_err(lib)?;
+        let activity = format!("Downloading and checking {names}");
+        let size = plan.download_bytes;
+        job.downloading(&activity, 0, size);
+        let told = job.clone();
+        let staged = self
+            .repositories
+            .stage_with(plan, move |bytes| told.downloading(&activity, bytes, size))
+            .await
+            .map_err(lib)?;
         if let Err(error) = self.repositories.activate(&staged).await {
             let _ = self.repositories.discard(&staged, Vec::new()).await;
             return Err(lib(error));
@@ -395,6 +408,13 @@ impl Installer {
                 id: plugin.plugin_id.clone(),
                 version: Some(plugin.version.version.clone()),
                 kind,
+                shortcuts: shortcuts(
+                    &plugin.plugin_id,
+                    plugin
+                        .artifacts
+                        .iter()
+                        .map(|part| part.declaration.as_str()),
+                ),
             });
         }
         // Versions nothing can go back to any more.
@@ -480,6 +500,7 @@ impl Installer {
                     Some(Err(error)) => ResultKind::NeedsRestart { reason: error },
                     _ => ResultKind::Removed,
                 },
+                shortcuts: Vec::new(),
             }]),
         });
     }
@@ -500,10 +521,46 @@ impl Installer {
                     version: current.map(|current| current.version),
                     // The version it came from is the one to return to.
                     kind: self.start(id, true, for_server).await,
+                    shortcuts: Vec::new(),
                 }])
             }
         });
     }
+}
+
+/// The keys `id` answers by default, as its installed parts declare them.
+fn shortcuts<'a>(id: &str, declarations: impl Iterator<Item = &'a str>) -> Vec<Shortcut> {
+    let mut found = BTreeMap::new();
+    for declaration in declarations {
+        let Ok(manifest) = bmux_plugin::PluginManifest::from_toml_str(declaration) else {
+            continue;
+        };
+        for (keys, after_prefix) in [
+            (&manifest.keybindings.global, false),
+            (&manifest.keybindings.runtime, true),
+        ] {
+            for (keys, action) in keys {
+                let command = action
+                    .strip_prefix("plugin:")
+                    .and_then(|action| action.strip_prefix(id)?.strip_prefix(':'))
+                    .and_then(|name| manifest.commands.iter().find(|known| known.name == name));
+                if let Some(command) = command {
+                    found.insert(
+                        (after_prefix, bmux_plugin_repository::clean(keys, 40)),
+                        bmux_plugin_repository::clean(&command.summary, 120),
+                    );
+                }
+            }
+        }
+    }
+    found
+        .into_iter()
+        .map(|((after_prefix, keys), action)| Shortcut {
+            keys,
+            after_prefix,
+            action,
+        })
+        .collect()
 }
 
 fn lib(error: bmux_plugin_repository::Error) -> MarketplaceError {
@@ -535,5 +592,43 @@ fn place_id(file: &Path) -> std::io::Result<String> {
             Ok(std::fs::read_to_string(file)?.trim().to_owned())
         }
         Err(error) => Err(error),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_plugin_tells_its_own_shortcuts() {
+        let declaration = r#"
+            id = "example.one"
+            name = "One"
+            version = "1.0.0"
+
+            [[commands]]
+            name = "show"
+            path = ["show"]
+            summary = "Show it"
+
+            [keybindings.global]
+            "ctrl+o" = "plugin:example.one:show"
+            "ctrl+q" = "quit"
+            "ctrl+x" = "plugin:example.one:missing"
+
+            [keybindings.runtime]
+            "o" = "plugin:example.one:show"
+            "t" = "plugin:example.other:show"
+        "#;
+        // Both parts declare the same.
+        let found = shortcuts("example.one", [declaration, declaration, "?"].into_iter());
+        let found = found
+            .iter()
+            .map(|found| (&found.keys[..], found.after_prefix, &found.action[..]))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            found,
+            [("ctrl+o", false, "Show it"), ("o", true, "Show it")]
+        );
     }
 }

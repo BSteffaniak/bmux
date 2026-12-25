@@ -23,7 +23,10 @@ bmux plugin run <plugin-id> <command> --help
 
 In an attached bmux, `ctrl+alt+p` (or "Browse, install, update and remove
 plugins" in the command palette) opens the plugins that the configured
-repositories offer. The same from a shell:
+repositories offer, beside what each one is and asks for. Type to search, `tab`
+to go from what there is to what you have, its updates and the repositories,
+`space` to select several, and `enter` to install them. The mouse works too, and
+closing the screen does not stop an installation. The same from a shell:
 
 ```bmux-cli
 bmux plugin search
@@ -37,7 +40,7 @@ bmux plugin remove <plugin-id>
 
 bmux itself comes with what panes, tabs and workspaces need. Its own repository
 features the plugins most people add, such as saving sessions across restarts:
-the first entry of the list, or `--all-featured`, installs those together.
+"Featured" at the top of the list, or `--all-featured`, installs those together.
 
 Plugins are native code: one can do anything you can on the machine it runs on.
 A signature shows who published a plugin, not that it is harmless.

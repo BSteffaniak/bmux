@@ -14,18 +14,26 @@ version     = { workspace = true }
 crate-type = ["rlib"]
 
 [dependencies]
+bmux_appearance             = { workspace = true }
+bmux_attach_input_protocol  = { workspace = true }
 bmux_codec                  = { workspace = true }
+bmux_color                  = { workspace = true }
 bmux_ipc                    = { workspace = true }
 bmux_marketplace_plugin_api = { workspace = true }
 bmux_plugin                 = { workspace = true }
 bmux_plugin_repository      = { workspace = true }
 bmux_plugin_schema_macros   = { workspace = true }
 bmux_plugin_sdk             = { workspace = true }
+bmux_plugin_ui              = { workspace = true }
 bmux_ports_discovery        = { workspace = true }
+bmux_presentation_scene     = { workspace = true }
+bmux_text_edit              = { workspace = true }
+bmux_unicode_segmentation   = { workspace = true }
 serde                       = { workspace = true, features = ["derive", "std"] }
 serde_json                  = { workspace = true }
 switchy_async               = { workspace = true, features = ["macros", "sync"] }
 switchy_log                 = { workspace = true }
+switchy_time                = { workspace = true, features = ["std"] }
 switchy_uuid                = { workspace = true, features = ["serde"] }
 
 # The native runtime, except on Windows, which keeps the Tokio backend until the native
@@ -46,12 +54,19 @@ ignored = ["bmux_codec", "bmux_ipc"]
 dynamic-backend = []
 dynamic-frontend = []
 fail-on-warnings = [
+    "bmux_appearance/fail-on-warnings",
+    "bmux_attach_input_protocol/fail-on-warnings",
     "bmux_codec/fail-on-warnings",
+    "bmux_color/fail-on-warnings",
     "bmux_ipc/fail-on-warnings",
     "bmux_marketplace_plugin_api/fail-on-warnings",
     "bmux_plugin/fail-on-warnings",
     "bmux_plugin_repository/fail-on-warnings",
     "bmux_plugin_schema_macros/fail-on-warnings",
     "bmux_plugin_sdk/fail-on-warnings",
+    "bmux_plugin_ui/fail-on-warnings",
     "bmux_ports_discovery/fail-on-warnings",
+    "bmux_presentation_scene/fail-on-warnings",
+    "bmux_text_edit/fail-on-warnings",
+    "bmux_unicode_segmentation/fail-on-warnings",
 ]

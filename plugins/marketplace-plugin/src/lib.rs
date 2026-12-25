@@ -15,7 +15,7 @@
 //! Plugins are native code with the user's full access, so only a person may
 //! change which are installed: the service refuses other plugins' calls, and
 //! the commands refuse to run on another plugin's behalf. In an attached
-//! client the frontend shows the same as screens ([`ui`]).
+//! client the frontend shows the same on a screen of its own ([`ui`]).
 
 /// Plugin declaration generated from the BPDL package.
 pub mod declaration {
@@ -23,6 +23,12 @@ pub mod declaration {
         package: {
             schema: ::bmux_marketplace_plugin_api::export_schema,
             crate_path: ::bmux_marketplace_plugin_api,
+        },
+        imports: {
+            attach_input: {
+                schema: ::bmux_attach_input_protocol::export_schema,
+                crate_path: ::bmux_attach_input_protocol,
+            },
         },
     }
 }
@@ -37,11 +43,12 @@ mod server;
 mod show;
 mod ui;
 
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, OnceLock};
 
-use bmux_plugin::activation_ports::ActivationPorts;
+use bmux_attach_input_protocol::extension_points::presentation_v1;
+use bmux_attach_input_protocol::kept::{KeptPresentation, KeptSlot, PresentationContributor};
 use bmux_plugin_sdk::author::{self, Activation, Call, Deactivation, Declarations, Plugin};
-use bmux_plugin_sdk::{HostAsyncHandle, NativeCommandContext, rt};
+use bmux_plugin_sdk::{HostAsyncHandle, NativeCommandContext};
 use declaration::provides::{marketplace_commands, marketplace_state};
 use installer::{Installer, Places};
 
@@ -52,20 +59,26 @@ pub struct MarketplacePlugin {
     /// The plugins of the server this instance runs in.
     installer: OnceLock<Arc<Installer>>,
     tasks: OnceLock<HostAsyncHandle>,
-    /// The attached client this instance is kept by, if one keeps it.
-    ports: ActivationPorts,
-    client: OnceLock<Arc<Installer>>,
-    /// The open screen.
-    screen: Mutex<Option<rt::JoinHandle<()>>>,
+    /// The screen of the attached client that keeps this instance, if one does.
+    screen: KeptSlot<ui::Shown>,
+}
+
+impl PresentationContributor for MarketplacePlugin {
+    fn kept_presentation(&self) -> Option<Arc<KeptPresentation>> {
+        self.screen.presentation()
+    }
 }
 
 impl MarketplacePlugin {
     async fn open(&self, cx: &Call) -> author::Result<i32> {
-        let (prompt, _) = self.ports.ports().map_err(|_| {
+        let unavailable = || {
             author::Error::unavailable(
                 "open this in an attached bmux; `bmux plugin` lists the commands that work here",
             )
-        })?;
+        };
+        if self.screen.presentation().is_none() {
+            return Err(unavailable());
+        }
         // The screen outlives this command, and with it the command's host.
         let route = cx
             .blocking_entered("marketplace-route", || {
@@ -74,20 +87,10 @@ impl MarketplacePlugin {
             .await?
             .map_err(author::Error::unavailable)?
             .with_backpressure();
-        let client = self
-            .client
-            .get()
-            .ok_or_else(|| author::Error::unavailable("the marketplace is not active"))?;
-        let ui = ui::Ui {
-            prompt,
-            server: place::Place::server(place::Route::Attached(route)),
-            client: Arc::clone(client),
-        };
-        let mut screen = self.screen.lock().unwrap_or_else(PoisonError::into_inner);
-        if screen.as_ref().is_none_or(rt::JoinHandle::is_finished) {
-            *screen = Some(rt::spawn_named("marketplace", ui.run()));
-        }
-        drop(screen);
+        let server = place::Place::server(place::Route::Attached(route));
+        self.screen
+            .with(|screen| screen.toggle(server))
+            .ok_or_else(unavailable)?;
         Ok(0)
     }
 }
@@ -125,7 +128,9 @@ impl Plugin for MarketplacePlugin {
     fn declare(d: &mut Declarations<Self>) {
         d.provide::<dyn marketplace_state::v1::MarketplaceState>()
             .provide::<dyn marketplace_commands::v1::MarketplaceCommands>()
-            .commands::<dyn declaration::Commands>();
+            .commands::<dyn declaration::Commands>()
+            // Each attachment keeps an instance for its screen.
+            .extend::<presentation_v1::Point>();
     }
 
     // Lifecycle hooks are `async fn` by signature; there is nothing to await.
@@ -141,11 +146,17 @@ impl Plugin for MarketplacePlugin {
             state_dir: native.connection.state_dir.clone().into(),
         };
         let installer = |host| Arc::new(Installer::new(&places, &native.registered_plugins, host));
-        // Only a client that keeps this instance hands it ports.
-        if self.ports.activate(cx.lifecycle()).is_ok() {
-            let _ = self
-                .client
-                .set(installer(Arc::new(ui::AttachedClient(host))));
+        if let Some(presentation) =
+            KeptPresentation::for_activation(cx.plugin_id(), cx.capabilities())
+        {
+            let client = installer(Arc::new(ui::AttachedClient(host.clone())));
+            let (screen, work) = ui::Shown::mount(&presentation, client);
+            cx.spawn("marketplace", work)?;
+            match screen.follow_theme(&host) {
+                Ok(theme) => cx.spawn("marketplace theme", theme)?,
+                Err(error) => switchy_log::warn!(%error, "the marketplace shows its own colors"),
+            }
+            self.screen.set(presentation, screen);
         } else {
             let _ = self
                 .installer
@@ -155,18 +166,10 @@ impl Plugin for MarketplacePlugin {
         Ok(())
     }
 
-    async fn deactivate(&self, cx: &mut Deactivation) -> author::Result<()> {
-        self.ports.close(cx.lifecycle())?;
-        let screen = self
-            .screen
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
-        if let Some(screen) = screen {
-            screen.abort();
-            let _ = screen.await;
-        }
-        self.ports.drained(cx.lifecycle())
+    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)] // As above.
+    async fn deactivate(&self, _cx: &mut Deactivation) -> author::Result<()> {
+        self.screen.clear();
+        Ok(())
     }
 }
 
