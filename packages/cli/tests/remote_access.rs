@@ -2599,21 +2599,26 @@ fn operations_doctor_times_each_step_and_names_offline_revoked_and_changed_hosts
     fixture.client.assert_daemonless();
 
     // The audit log recorded it all, with no secrets.
-    let output = fixture.host.run(&["remote", "log", "--json"]);
-    support::assert_success(&output, "remote log --json");
-    let events = json_of(&output, "remote log");
-    let kinds: Vec<_> = events
-        .as_array()
-        .expect("events")
-        .iter()
-        .map(|event| event["kind"].as_str().unwrap_or_default().to_owned())
-        .collect();
-    for kind in ["paired", "connected", "disconnected", "revoked", "refused"] {
-        assert!(
-            kinds.iter().any(|k| k == kind),
-            "`{kind}` missing: {events}"
-        );
-    }
+    // Connections write theirs after they were answered, so the last may still
+    // be on its way to the disk.
+    let deadline = Instant::now() + STEP;
+    let events = loop {
+        let output = fixture.host.run(&["remote", "log", "--json"]);
+        support::assert_success(&output, "remote log --json");
+        let events = json_of(&output, "remote log");
+        let missing = ["paired", "connected", "disconnected", "revoked", "refused"]
+            .into_iter()
+            .find(|kind| {
+                !events
+                    .as_array()
+                    .expect("events")
+                    .iter()
+                    .any(|event| event["kind"] == *kind)
+            });
+        let Some(kind) = missing else { break events };
+        assert!(Instant::now() < deadline, "`{kind}` missing: {events}");
+        std::thread::sleep(Duration::from_millis(50));
+    };
     assert!(
         events
             .as_array()
