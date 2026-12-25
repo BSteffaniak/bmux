@@ -178,7 +178,11 @@ pub trait AttachTerminal: Write {
 
     fn restore_after_attach_ui(&mut self) -> Result<()>;
 
+    /// The attachment shows this session, and has handled every event it took.
     fn set_attached_session_id(&self, _session_id: Uuid) {}
+
+    /// The attachment shows this session, and has taken an event it has yet to handle.
+    fn show_attached_session_id(&self, _session_id: Uuid) {}
 
     #[cfg(test)]
     fn observe_scrollback(&self, _active: bool) {}
@@ -307,7 +311,11 @@ trait AttachHost {
 
     fn restore_after_attach_ui(&mut self) -> Result<()>;
 
+    /// The attachment shows this session, and has handled every event it took.
     fn set_attached_session_id(&self, _session_id: Uuid) {}
+
+    /// The attachment shows this session, and has taken an event it has yet to handle.
+    fn show_attached_session_id(&self, _session_id: Uuid) {}
 
     #[cfg(test)]
     fn observe_scrollback(&self, _active: bool) {}
@@ -394,6 +402,9 @@ impl<T: AttachTerminal + ?Sized> AttachHost for TerminalAttachHost<'_, T> {
     }
     fn set_attached_session_id(&self, id: Uuid) {
         self.0.set_attached_session_id(id);
+    }
+    fn show_attached_session_id(&self, id: Uuid) {
+        self.0.show_attached_session_id(id);
     }
     #[cfg(test)]
     fn observe_scrollback(&self, active: bool) {
@@ -2197,6 +2208,10 @@ impl AttachTerminal for HeadlessAttachTerminal {
         if let Ok(mut attached_session_id) = self.attached_session_id.lock() {
             *attached_session_id = Some(session_id);
         }
+    }
+
+    fn show_attached_session_id(&self, session_id: Uuid) {
+        self.set_attached_session_id(session_id);
     }
 
     #[cfg(any(
@@ -6878,6 +6893,20 @@ impl<T: AttachHost + ?Sized> Drop for AttachRestoreGuard<'_, T> {
     }
 }
 
+/// Tell the host which session is shown. It takes that for the end of the event it delivered
+/// last, so it is told when that one is only `set_aside` for the next pass.
+fn publish_attached_session<T: AttachHost + ?Sized>(
+    terminal: &T,
+    view_state: &AttachViewState,
+    set_aside: Option<&AttachHostEvent>,
+) {
+    if set_aside.is_some() {
+        terminal.show_attached_session_id(view_state.attached_id);
+    } else {
+        terminal.set_attached_session_id(view_state.attached_id);
+    }
+}
+
 #[allow(clippy::too_many_arguments)] // Preserve the existing attach entry contract.
 async fn run_session_attach_with_host<T: AttachHost + ?Sized>(
     client: BmuxClient,
@@ -7874,7 +7903,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
         if prompt_taken_down {
             view_state.dirty.mark_overlay_dirty(AttachDirtySource::PromptOverlay);
         }
-        terminal.set_attached_session_id(view_state.attached_id);
+        publish_attached_session(terminal, &view_state, deferred_host_event.as_ref());
         #[cfg(test)]
         terminal.observe_scrollback(view_state.scrollback_active());
         // A synchronized update left open too long stops holding its pane's frame back then.
@@ -9408,7 +9437,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
             let dirty_events = view_state.dirty.dirty_events().to_vec();
             // Publish the committed target before presenting a frame that
             // shows it; observers must never see the frame first.
-            terminal.set_attached_session_id(view_state.attached_id);
+            publish_attached_session(terminal, &view_state, deferred_host_event.as_ref());
             let render_started_at = SystemAttachClock.now();
             let render_geometry = terminal.geometry();
             let frame_stats = render_attach_frame_to_output(
@@ -9762,7 +9791,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
         let dirty_events = view_state.dirty.dirty_events().to_vec();
         // Publish the committed target before presenting a frame that shows
         // it; observers must never see the frame first.
-        terminal.set_attached_session_id(view_state.attached_id);
+        publish_attached_session(terminal, &view_state, deferred_host_event.as_ref());
         let render_started_at = SystemAttachClock.now();
         let render_geometry = terminal.geometry();
         let frame_stats = render_attach_frame_to_output(

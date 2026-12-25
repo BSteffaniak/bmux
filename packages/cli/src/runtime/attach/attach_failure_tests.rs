@@ -2159,6 +2159,22 @@ async fn a_withdrawn_prompt_leaves_an_idle_attachment_and_the_next_one_shows() {
 
 // ── An attachment nothing wakes ─────────────────────────────────────────
 
+/// Input that arrives just as a frame is due, after the pass has looked for some: one event for
+/// each such frame, and the last two together. Counts what the attachment took and handled of it.
+#[derive(Default)]
+struct LateInput {
+    waiting: VecDeque<Event>,
+    arrived: VecDeque<Event>,
+    /// How often this pass asked whether the terminal is behind: at its start, then for a frame.
+    questions: usize,
+    taken: usize,
+    handled: usize,
+    /// The attachment said it had handled everything while it had not.
+    early: usize,
+    /// It showed its session with an event set aside.
+    set_aside: usize,
+}
+
 /// An embedder's terminal that counts the attach loop's passes, and can be found behind once.
 struct WatchedTerminal {
     embedder: EmbedderTerminal,
@@ -2166,6 +2182,7 @@ struct WatchedTerminal {
     /// The next question whether it is behind finds it so, and it has caught up right after.
     behind: Arc<std::sync::atomic::AtomicBool>,
     surfaces: Arc<std::sync::OnceLock<Arc<bmux_plugin::surface::PluginSurfaceRegistry>>>,
+    late: Arc<Mutex<LateInput>>,
 }
 
 impl Write for WatchedTerminal {
@@ -2184,7 +2201,32 @@ impl AttachTerminal for WatchedTerminal {
     }
 
     fn output_backlogged(&self) -> bool {
+        let mut late = self.late.lock().unwrap();
+        late.questions += 1;
+        if late.questions == 2 {
+            let count = if late.waiting.len() == 2 { 2 } else { 1 };
+            for _ in 0..count {
+                let event = late.waiting.pop_front();
+                late.arrived.extend(event);
+            }
+        }
+        drop(late);
         self.behind.swap(false, Ordering::SeqCst)
+    }
+
+    fn take_owned_action(&mut self) -> Option<String> {
+        let mut late = self.late.lock().unwrap();
+        late.handled = (late.handled + 1).min(late.taken);
+        None
+    }
+
+    fn set_attached_session_id(&self, _session_id: Uuid) {
+        let mut late = self.late.lock().unwrap();
+        late.early += usize::from(late.handled < late.taken);
+    }
+
+    fn show_attached_session_id(&self, _session_id: Uuid) {
+        self.late.lock().unwrap().set_aside += 1;
     }
 
     fn enter_attach_mode(
@@ -2201,6 +2243,12 @@ impl AttachTerminal for WatchedTerminal {
     }
 
     fn next_event(&mut self) -> AttachTerminalEventFuture<'_> {
+        let mut late = self.late.lock().unwrap();
+        if let Some(event) = late.arrived.pop_front() {
+            late.taken += 1;
+            return Box::pin(std::future::ready(Ok(Some(event))));
+        }
+        drop(late);
         self.embedder.next_event()
     }
 
@@ -2213,6 +2261,7 @@ impl AttachTerminal for WatchedTerminal {
     // Called once in every pass.
     fn observe_scrollback(&self, active: bool) {
         self.passes.fetch_add(1, Ordering::SeqCst);
+        self.late.lock().unwrap().questions = 0;
         self.embedder.inner.observe_scrollback(active);
     }
 
@@ -2250,6 +2299,7 @@ struct QuietAttachment {
     behind: Arc<std::sync::atomic::AtomicBool>,
     /// The surfaces plugins publish to the attachment.
     surfaces: Arc<std::sync::OnceLock<Arc<bmux_plugin::surface::PluginSurfaceRegistry>>>,
+    late: Arc<Mutex<LateInput>>,
     attach: switchy_async::task::JoinHandle<Result<AttachRunOutcome>>,
     retirement: super::super::frontend_bindings::EmbedderRetirement,
     revision: u64,
@@ -2291,6 +2341,7 @@ impl QuietAttachment {
         let passes = Arc::new(AtomicUsize::new(0));
         let behind = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let surfaces = Arc::default();
+        let late = Arc::<Mutex<LateInput>>::default();
         let mut terminal = WatchedTerminal {
             embedder: EmbedderTerminal {
                 inner,
@@ -2299,6 +2350,7 @@ impl QuietAttachment {
             passes: Arc::clone(&passes),
             behind: Arc::clone(&behind),
             surfaces: Arc::clone(&surfaces),
+            late: Arc::clone(&late),
         };
         let attach = switchy_async::task::spawn(async move {
             run_session_attach_with_terminal_reconnecting(
@@ -2324,6 +2376,7 @@ impl QuietAttachment {
             passes,
             behind,
             surfaces,
+            late,
             attach,
             retirement,
             revision: 0,
@@ -2811,6 +2864,45 @@ async fn an_idle_attachment_wakes_only_to_take_a_status_down() {
     assert!(!attachment.shows("exited"));
     assert!(passes <= 6, "{passes}");
     attachment.end().await;
+}
+
+/// Input found just before a frame is set aside for the next pass, and the frame drawn after it.
+/// The terminal is not told that it was handled before it was: a playbook would type its next
+/// keys into the tab the event was to leave.
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn input_set_aside_is_not_reported_as_handled() {
+    use super::super::state::MAX_PRE_RENDER_INPUT_PREEMPTIONS;
+    let _alone = EMBEDDER_FRONTENDS.lock().await;
+    let key = || Event::Key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE));
+    let moved = Event::Mouse(MouseEvent {
+        kind: MouseEventKind::Moved,
+        column: 3,
+        row: 3,
+        modifiers: KeyModifiers::NONE,
+    });
+    // So many keys that the frame then waits for no more, and a pointer move whose look for
+    // further ones sets a key aside in just that pass.
+    let mut many = vec![key(); usize::from(MAX_PRE_RENDER_INPUT_PREEMPTIONS) - 1];
+    many.extend([moved, key()]);
+    for (late, set_aside) in [(vec![key()], 1), (many, 10)] {
+        let attachment = QuietAttachment::start(BmuxConfig::default()).await;
+        let count = late.len();
+        attachment.late.lock().unwrap().waiting = late.into();
+        attachment.publish_panel(1, false);
+        eventually("the panel", || attachment.shows("panel")).await;
+        eventually("all input", || {
+            attachment.late.lock().unwrap().handled == count
+        })
+        .await;
+        attachment.settle().await;
+        let (early, shown) = {
+            let late = attachment.late.lock().unwrap();
+            (late.early, late.set_aside)
+        };
+        assert_eq!(early, 0, "{count} events");
+        assert_eq!(shown, set_aside, "{count} events");
+        attachment.end().await;
+    }
 }
 
 /// The status saying so goes away, and the layout is not asked for again by that.

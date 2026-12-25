@@ -179,7 +179,8 @@ impl HostAdapter for CliHost {
 }
 // The attach loop publishes its committed target at the start of each turn,
 // after handling the preceding event, and again before presenting each frame
-// so rendered output never precedes its target. A playbook-owned terminal pairs that
+// so rendered output never precedes its target. An event it has taken but set aside for its next
+// turn is not handled yet: then it only shows its target. A playbook-owned terminal pairs that
 // boundary with the exact event it delivered, including actions that keep the
 // same target. Session changes alone cannot acknowledge an input action.
 struct AcknowledgedAttachEvent {
@@ -248,6 +249,10 @@ impl AttachTerminal for PlaybookAttachTerminal {
         {
             let _ = completed.send(session_id);
         }
+    }
+
+    fn show_attached_session_id(&self, session_id: Uuid) {
+        self.inner.show_attached_session_id(session_id);
     }
 
     #[cfg(test)]
@@ -907,6 +912,25 @@ mod tests {
         // Same-target UI actions complete too, without requiring a retarget.
         terminal.set_attached_session_id(first);
         assert_eq!(second.await.unwrap(), first);
+        runtime.task.abort();
+    }
+
+    #[switchy_async::test]
+    async fn an_action_set_aside_is_not_complete() {
+        let (mut terminal, runtime) = acknowledged_test_runtime();
+        let (first, second) = (Uuid::new_v4(), Uuid::new_v4());
+        let send = runtime.send_action(
+            "plugin:bmux.tabs:prev-tab".into(),
+            Instant::now() + HANG_GUARD,
+        );
+        switchy_async::pin!(send);
+        assert!(switchy_async::poll!(&mut send).is_pending());
+        terminal.next_event().await.unwrap().unwrap();
+        terminal.show_attached_session_id(first);
+        assert!(switchy_async::poll!(&mut send).is_pending());
+        assert_eq!(runtime.terminal.attached_session_id(), Some(first));
+        terminal.set_attached_session_id(second);
+        assert_eq!(send.await.unwrap(), second);
         runtime.task.abort();
     }
 
