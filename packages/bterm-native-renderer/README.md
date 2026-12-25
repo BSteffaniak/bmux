@@ -180,14 +180,13 @@ capacity-exceeded
 output returns an error and must not commit interaction metadata.
 
 The shader alpha-blends batched physical quads. Cell backgrounds precede shaped
-text and decorations; retained image placements and the cursor follow. The
-swapchain is conservatively fully redrawn because its contents are not retained.
+text and decorations; retained image placements and the cursor follow. Changes
+are drawn into a retained composition, which is then copied to the swapchain.
 Image allocations and clips come directly from the reconciled image scene.
 No terminal encoding, browser frame, listener, or secondary layout is involved.
 
-A fixed 4096-square RGBA atlas is reclaimed each frame; repeated cell glyphs
-share
-uploads within a frame. CPU text/font caches and image decoding are bounded.
+Glyphs are kept in atlases that grow with need and are emptied when full. Each
+image has a texture of its own, up to 256 of them and 256 MB. CPU text/font caches and image decoding are bounded.
 Oversized frames fail explicitly rather than partially succeed. Dropping the
 renderer releases its GPU surface, atlas, buffers, font state and window token.
 Surface loss/outdating triggers reconfiguration but still fails that

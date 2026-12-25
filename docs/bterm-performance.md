@@ -356,8 +356,8 @@ Two things hold a frame back (`app/output_pacer.rs`):
   faster than that. Titles, bells, notifications and the clipboard go on. When the window shows
   again it draws what it showed last and asks for a fresh frame. macOS and X11 say when a window
   is covered. Wayland does not, but its compositor stops asking for frames: 250 ms without an
-  answer count as covered, and one frame a second is shown even then, so that a lost answer
-  cannot freeze the window. A window that is resized, focused or pointed at counts as seen.
+  answer count as covered, and one frame a second is shown even then, with
+  `"immediate"` too: the one deliberate exception, so that a lost answer cannot freeze the window. A window that is resized, focused or pointed at counts as seen.
 
 `BTERM_RENDER_TELEMETRY=1` reports, per presentation line, `superseded` (frames replaced in
 the mailbox or discarded while covered, lifetime), `queue_ns` (admission until the main thread took the frame) and

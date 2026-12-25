@@ -1298,3 +1298,27 @@ reads only the changes), at a load of 9 to 15:
   as long as the CPU up to 200 x 60, and at best 0.7 of its time at 400 x 120. In one run the GPU
   won at 80 x 24 too, probably because other work held up the CPU. `AutoBackend` picked what that
   run found faster in 452 of 480 cases.
+
+## HW8: bterm's renderer
+
+`packages/bterm-native-renderer`. How it paces and when it draws nothing is in
+[bterm performance](../bterm-performance.md#presentation-path).
+
+- **Adapter.** `[rendering]`, `[rendering.bterm]` and the environment choose it, through
+  `bmux_gpu`'s shared context. bterm prints what it draws with. A lost GPU is asked for again
+  after the wait `bmux_gpu` names, and after three losses in a row a software adapter takes over.
+- **GPU times.** With `BTERM_RENDER_TELEMETRY=1` the GPU times each pass (`gpu_timing.rs`). A
+  frame's times arrive with the frame two after it, so nothing waits for them.
+- **Images.** Each has a texture of its own, up to 256 textures and 256 MB of texels; the rest go
+  through the glyph atlas, unfiltered. One on screen keeps its texture. One replaced by another of
+  its size is overwritten in place. One shown smaller than it is gets mip levels.
+- **Translucent images** are premultiplied in linear light on the CPU, because the sampler decodes
+  sRGB before it filters. Opaque pixels are uploaded from where they are, RGB is widened straight
+  into upload memory.
+- **Scrolling.** When more than half of the window moves, it is copied once into a second
+  texture, which takes over; smaller moves pass through that texture and back.
+- **Pipelines** are kept compiled in `pipelines` under bterm's cache folder. Those that only
+  pictures and images need are compiled on another thread after the first frame.
+
+Nothing here has been measured on a quiet machine yet, nor tried on NVIDIA, Intel, macOS or
+Android.
