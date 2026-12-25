@@ -6,9 +6,10 @@ use crate::gpu_timing::{GpuTiming, Pass};
 use crate::images::{Texels, widen};
 use crate::renderer::{FrameTelemetry, PresentPolicy, RenderError, telemetry::elapsed_ns};
 use bmux_frontend_runtime::geometry::PhysicalSize;
-use bmux_gpu::GpuContext;
+use bmux_gpu::{GpuContext, PipelineCacheFile};
 use bmux_render_policy::AdapterRequest;
 use bmux_tui::image::ImagePayload;
+use std::path::Path;
 
 const MAX_INSTANCES: usize = 1_000_000;
 const MAX_RETAINED_BYTES: u64 = 256 * 1024 * 1024;
@@ -301,6 +302,8 @@ pub(crate) struct Gpu {
     window: Option<WindowSurface>,
     /// The device's owner, which hears of its loss.
     context: GpuContext,
+    /// Compiled pipelines of earlier starts, if they are to be kept.
+    cache: Option<std::sync::Arc<PipelineCacheFile>>,
     device: wgpu::Device,
     queue: wgpu::Queue,
     config: wgpu::SurfaceConfiguration,
@@ -388,11 +391,12 @@ struct PictureTexture {
 #[derive(Default)]
 struct PictureResources {
     pipeline: Option<PicturePipeline>,
+    /// The thread building it, and whether one ever was started.
+    building: Option<std::thread::JoinHandle<Option<PicturePipeline>>>,
+    prepared: bool,
     textures: crate::native::TextureLru<PictureTexture>,
     /// This frame's draws of pictures and images: what each samples.
     draws: Vec<wgpu::BindGroup>,
-    /// Filters images' mip levels, made with the first image shown shrunk.
-    image_mips: Option<wgpu::RenderPipeline>,
     /// Where each shows its texture.
     maps: PictureMaps,
 }
@@ -600,6 +604,8 @@ struct PicturePipeline {
     /// Filters one mip level of a picture texture into the next (a 2x2 box).
     mip_layout: wgpu::BindGroupLayout,
     mip_pipeline: wgpu::RenderPipeline,
+    /// The same for images, whose textures have a format of their own.
+    image_mip_pipeline: wgpu::RenderPipeline,
 }
 
 impl PicturePipeline {
@@ -692,7 +698,12 @@ struct OutputMap {
 }
 
 impl OutputPipeline {
-    fn new(device: &wgpu::Device, format: wgpu::TextureFormat, retained: &wgpu::Texture) -> Self {
+    fn new(
+        device: &wgpu::Device,
+        cache: Option<&wgpu::PipelineCache>,
+        format: wgpu::TextureFormat,
+        retained: &wgpu::Texture,
+    ) -> Self {
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("retained composition output"),
             entries: &[
@@ -756,7 +767,7 @@ impl OutputPipeline {
             depth_stencil: None,
             multisample: Default::default(),
             multiview_mask: None,
-            cache: None,
+            cache,
         });
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("scaled composition output"),
@@ -909,11 +920,32 @@ const SURFACE_FRAME_LATENCY: u32 = 1;
 /// completion as uncertain (see [`require_completion`]).
 const COMPLETION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
 
+impl Drop for Gpu {
+    /// Not while a thread is inside the driver, which the process may be about to unload.
+    fn drop(&mut self) {
+        if let Some(building) = self.pictures.building.take() {
+            let _ = building.join();
+        }
+    }
+}
+
 impl Gpu {
+    /// Pipelines being built on another thread are done.
+    #[cfg(test)]
+    pub(crate) fn pipelines_built(&self) -> Option<bool> {
+        let building = self.pictures.building.as_ref();
+        building.map(std::thread::JoinHandle::is_finished)
+    }
+
+    /// Bytes of compiled pipelines an earlier start left.
+    pub(crate) fn cached_pipeline_bytes(&self) -> usize {
+        self.cache.as_ref().map_or(0, |cache| cache.loaded_bytes())
+    }
+
     pub fn new(
         target: SurfaceTarget,
         size: PhysicalSize,
-        request: &AdapterRequest,
+        (request, cache): (&AdapterRequest, Option<&Path>),
         policy: PresentPolicy,
     ) -> Result<Self, RenderError> {
         let (context, surface) = device::for_window(&target, request)?;
@@ -921,6 +953,7 @@ impl Gpu {
             context,
             Some(WindowSurface { surface, target }),
             size,
+            cache,
             policy,
         )
     }
@@ -928,9 +961,12 @@ impl Gpu {
     /// A renderer without a window, rendering into its retained composition only (read it
     /// with [`Self::readback`]). For tests and benchmarks: on a device of its own, so that
     /// losing one leaves the others alone.
-    pub fn offscreen(size: PhysicalSize, request: &AdapterRequest) -> Result<Self, RenderError> {
+    pub fn offscreen(
+        size: PhysicalSize,
+        (request, cache): (&AdapterRequest, Option<&Path>),
+    ) -> Result<Self, RenderError> {
         let context = device::own(request)?;
-        Self::checked(context, None, size, PresentPolicy::default())
+        Self::checked(context, None, size, cache, PresentPolicy::default())
     }
 
     /// [`Self::with_context`], refusing a renderer whose resources the device rejected.
@@ -938,10 +974,11 @@ impl Gpu {
         context: GpuContext,
         window: Option<WindowSurface>,
         size: PhysicalSize,
+        cache: Option<&Path>,
         policy: PresentPolicy,
     ) -> Result<Self, RenderError> {
         let errors = ErrorScopes::begin(context.device());
-        let gpu = Self::with_context(context, window, size, policy)?;
+        let gpu = Self::with_context(context, window, size, cache, policy)?;
         errors
             .finish()
             .map_or(Ok(gpu), |error| Err(RenderError::Device(error)))
@@ -951,8 +988,13 @@ impl Gpu {
         context: GpuContext,
         window: Option<WindowSurface>,
         size: PhysicalSize,
+        cache: Option<&Path>,
         policy: PresentPolicy,
     ) -> Result<Self, RenderError> {
+        let cache_file = cache
+            .and_then(|directory| PipelineCacheFile::open(&context, directory, "bterm"))
+            .map(std::sync::Arc::new);
+        let cache = cache_file.as_deref().map(PipelineCacheFile::cache);
         let adapter = context.adapter();
         let device = context.device().clone();
         let queue = context.queue().clone();
@@ -1041,10 +1083,10 @@ impl Gpu {
             depth_stencil: None,
             multisample: Default::default(),
             multiview_mask: None,
-            cache: None,
+            cache,
         });
         let retained = retained_target(&device, &config);
-        let output = OutputPipeline::new(&device, config.format, &retained);
+        let output = OutputPipeline::new(&device, cache, config.format, &retained);
         Ok(Self {
             retained,
             scratch: None,
@@ -1055,6 +1097,7 @@ impl Gpu {
             damage_clip: None,
             window,
             context,
+            cache: cache_file,
             device,
             queue,
             config,
@@ -1583,9 +1626,46 @@ impl Gpu {
     }
 
     fn ensure_picture_pipeline(&mut self) {
-        if self.pictures.pipeline.is_none() {
-            self.pictures.pipeline = Some(picture_pipeline(&self.device, self.config.format));
+        if self.pictures.pipeline.is_some() {
+            return;
         }
+        // Being built, it is waited for: that takes no longer than building it here.
+        let built = self
+            .pictures
+            .building
+            .take()
+            .and_then(|building| building.join().ok().flatten());
+        self.pictures.pipeline = Some(built.unwrap_or_else(|| {
+            let cache = self.cache.as_deref().map(PipelineCacheFile::cache);
+            picture_pipeline(&self.device, cache, self.config.format)
+        }));
+    }
+
+    /// Build what pictures and images need on another thread, so that the first of them does not
+    /// hold up its frame, and save the pipeline cache for the next start.
+    fn prepare_pictures(&mut self) {
+        let Some(cache) = self.cache.clone() else {
+            return;
+        };
+        if self.pictures.prepared {
+            return;
+        }
+        self.pictures.prepared = true;
+        let build = self.pictures.pipeline.is_none();
+        let (device, format) = (self.device.clone(), self.config.format);
+        // Without a thread the first picture builds it, and nothing is saved.
+        self.pictures.building = std::thread::Builder::new()
+            .name("bterm-pipelines".into())
+            .spawn(move || {
+                let errors = ErrorScopes::begin(&device);
+                let pipeline =
+                    build.then(|| picture_pipeline(&device, Some(cache.cache()), format));
+                let failed = errors.finish().is_some();
+                // Only the next start is slower without it.
+                let _ = cache.save();
+                pipeline.filter(|_| !failed)
+            })
+            .ok();
     }
 
     /// The texture holding `draw`'s picture at `cell` pixels per cell, `size` pixels: a kept
@@ -2197,12 +2277,9 @@ impl Gpu {
                 continue;
             }
             if let Some(pipeline) = &self.pictures.pipeline {
-                let filter = self.pictures.image_mips.get_or_insert_with(|| {
-                    mip_pipeline(&self.device, &pipeline.mip_layout, IMAGE_FORMAT)
-                });
                 generate_mips(
                     &mut encoder,
-                    filter,
+                    &pipeline.image_mip_pipeline,
                     (&image.levels, &image.mips),
                     self.timing.as_mut(),
                 );
@@ -2319,6 +2396,7 @@ impl Gpu {
         self.retained_valid = true;
         self.output.shown = self.output.scale;
         self.pictures.textures.commit();
+        self.prepare_pictures();
         if let Some(telemetry) = &mut self.telemetry {
             telemetry.present_call_ns = elapsed_ns(present_start);
         }
@@ -2350,6 +2428,7 @@ fn segment_ranges(
 
 fn mip_pipeline(
     device: &wgpu::Device,
+    cache: Option<&wgpu::PipelineCache>,
     layout: &wgpu::BindGroupLayout,
     format: wgpu::TextureFormat,
 ) -> wgpu::RenderPipeline {
@@ -2385,11 +2464,15 @@ fn mip_pipeline(
         depth_stencil: None,
         multisample: Default::default(),
         multiview_mask: None,
-        cache: None,
+        cache,
     })
 }
 
-fn picture_pipeline(device: &wgpu::Device, format: wgpu::TextureFormat) -> PicturePipeline {
+fn picture_pipeline(
+    device: &wgpu::Device,
+    cache: Option<&wgpu::PipelineCache>,
+    format: wgpu::TextureFormat,
+) -> PicturePipeline {
     let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("native picture"),
         entries: &[
@@ -2458,7 +2541,7 @@ fn picture_pipeline(device: &wgpu::Device, format: wgpu::TextureFormat) -> Pictu
         depth_stencil: None,
         multisample: Default::default(),
         multiview_mask: None,
-        cache: None,
+        cache,
     });
     // Trilinear and anisotropic: a picture minified in perspective stays unaliased toward
     // its far side.
@@ -2483,8 +2566,14 @@ fn picture_pipeline(device: &wgpu::Device, format: wgpu::TextureFormat) -> Pictu
             count: None,
         }],
     });
-    let mip_pipeline = mip_pipeline(device, &mip_layout, format);
+    let mip_pipeline = mip_pipeline(device, cache, &mip_layout, format);
+    let image_mip_pipeline = if format == IMAGE_FORMAT {
+        mip_pipeline.clone()
+    } else {
+        self::mip_pipeline(device, cache, &mip_layout, IMAGE_FORMAT)
+    };
     PicturePipeline {
+        image_mip_pipeline,
         layout,
         map_layout,
         pipeline,
@@ -2925,7 +3014,7 @@ mod tests {
             matrix[0], matrix[1], matrix[2], matrix[3], matrix[4], matrix[5], 0.1, 0.0, 1.0,
         ];
         let map = uv_map(perspective, bounds, cell, [tw, th]).unwrap();
-        let pipeline = picture_pipeline(device, format);
+        let pipeline = picture_pipeline(device, None, format);
         // The second map of two, so that its offset counts.
         let mut maps = PictureMaps {
             maps: vec![[[0.0; 4]; 3], map],

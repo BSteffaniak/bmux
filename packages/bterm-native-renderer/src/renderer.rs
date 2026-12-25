@@ -35,6 +35,10 @@ pub struct RendererOptions {
     /// (`WGPU_ADAPTER_NAME`, `BMUX_RENDER_ADAPTER`, ...); a program with settings passes
     /// `bmux_render_policy::gpu_request` of them.
     pub gpu: AdapterRequest,
+    /// Where compiled pipelines are kept for the next start. With it, those that only pictures
+    /// and images need are compiled on another thread after the first frame; without it, by
+    /// default, within the first frame that needs them.
+    pub pipeline_cache: Option<std::path::PathBuf>,
 }
 impl Default for RendererOptions {
     fn default() -> Self {
@@ -46,6 +50,7 @@ impl Default for RendererOptions {
             font_size: 16.0,
             scale_factor: 1.0,
             gpu: crate::device::environment_request(),
+            pipeline_cache: None,
         }
     }
 }
@@ -145,7 +150,12 @@ impl NativeRenderer {
         options.font_size = typography.font_size;
         let text = TextRasterizer::with_typography(&typography)?;
         let geometry = RendererGeometry::resolve(&text, &typography, options.scale_factor)?;
-        let gpu = Gpu::new(target, options.size, &options.gpu, policy)?;
+        let gpu = Gpu::new(
+            target,
+            options.size,
+            (&options.gpu, options.pipeline_cache.as_deref()),
+            policy,
+        )?;
         Ok(Self::assemble(gpu, text, options, typography, geometry))
     }
 
@@ -204,7 +214,10 @@ impl NativeRenderer {
         };
         let text = TextRasterizer::with_typography(&typography)?;
         let geometry = RendererGeometry::resolve(&text, &typography, options.scale_factor)?;
-        let gpu = Gpu::offscreen(options.size, &options.gpu)?;
+        let gpu = Gpu::offscreen(
+            options.size,
+            (&options.gpu, options.pipeline_cache.as_deref()),
+        )?;
         Ok(Self::assemble(gpu, text, options, typography, geometry))
     }
 
@@ -380,6 +393,12 @@ impl NativeRenderer {
     /// the window system may want to know (winit's `pre_present_notify`).
     pub fn set_before_present(&mut self, notify: impl Fn() + Send + Sync + 'static) {
         self.gpu.set_before_present(Box::new(notify));
+    }
+    /// Bytes of compiled pipelines this start had from an earlier one: 0 for a cold start, or on
+    /// a GPU that keeps none ([`RendererOptions::pipeline_cache`]).
+    #[must_use]
+    pub fn cached_pipeline_bytes(&self) -> usize {
+        self.gpu.cached_pipeline_bytes()
     }
     /// What it draws with, as `key=value` fields for logs and telemetry: the adapter, its kind,
     /// API and driver, and the CPU's SIMD level.

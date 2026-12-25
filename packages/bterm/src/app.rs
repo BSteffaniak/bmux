@@ -320,6 +320,8 @@ pub struct Application<W: AttachWorker> {
     present_policy: bterm_native_renderer::PresentPolicy,
     /// Which GPU draws the window (`[rendering]`, `[rendering.bterm]`, the environment).
     gpu: bmux_render_policy::AdapterRequest,
+    /// Where its compiled pipelines are kept for the next start.
+    pipeline_cache: Option<PathBuf>,
     /// When new output is shown, and whether anybody can see the window.
     pacer: OutputPacer,
     /// When presentation keeps failing, the renderer is rebuilt rather than the window
@@ -386,6 +388,7 @@ impl<W: AttachWorker> Application<W> {
             retry: RetryBudget::default(),
             present_policy: bterm_native_renderer::PresentPolicy::default(),
             gpu: RendererOptions::default().gpu,
+            pipeline_cache: None,
             pacer: OutputPacer::default(),
             recovery_due: None,
             recovery_attempts: 0,
@@ -561,6 +564,7 @@ impl<W: AttachWorker> Application<W> {
                 scale_factor: metrics.scale_factor as f32,
                 font_size: typography.font_size,
                 gpu: self.gpu.clone(),
+                pipeline_cache: self.pipeline_cache.clone(),
             },
             typography,
             self.present_policy,
@@ -1509,6 +1513,7 @@ fn start(
     );
     let palette = crate::configuration::terminal_palette(&configuration.bmux, &native.cursor);
     let gpu = window_gpu(&configuration.bmux);
+    let pipeline_cache = configuration.inputs.paths.cache_dir.join("pipelines");
     let preference_target = request.preference_target(&configuration)?;
     let preferences = crate::zoom_preferences::PreferenceStore::for_configuration(
         &configuration,
@@ -1567,7 +1572,11 @@ fn start(
         native,
         preferences,
         size_file,
-        (palette, gpu),
+        Drawing {
+            palette,
+            gpu,
+            pipeline_cache,
+        },
     )
 }
 
@@ -2348,6 +2357,13 @@ pub fn run_window(worker: impl AttachWorker) -> Result<()> {
     run_window_with_options(worker, WindowOptions::default())
 }
 
+/// How the window is drawn, as its configuration has it.
+struct Drawing {
+    palette: bterm_native_renderer::TerminalPalette,
+    gpu: bmux_render_policy::AdapterRequest,
+    pipeline_cache: PathBuf,
+}
+
 fn run_window_prepared(
     event_loop: bterm_native_platform::NativeEventLoop,
     worker: impl AttachWorker,
@@ -2355,15 +2371,13 @@ fn run_window_prepared(
     native: crate::configuration::NativeConfiguration,
     preferences: crate::zoom_preferences::PreferenceStore,
     size_file: Option<PathBuf>,
-    (palette, gpu): (
-        bterm_native_renderer::TerminalPalette,
-        bmux_render_policy::AdapterRequest,
-    ),
+    drawing: Drawing,
 ) -> Result<()> {
     let mut application = Application::configured(worker, native, Some(preferences))?;
     application.size_file = size_file;
-    application.palette = palette;
-    application.gpu = gpu;
+    application.palette = drawing.palette;
+    application.gpu = drawing.gpu;
+    application.pipeline_cache = Some(drawing.pipeline_cache);
     event_loop
         .run(options, application)
         .context("run native window")

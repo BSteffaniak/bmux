@@ -320,6 +320,54 @@ fn shrunk_images_show_the_mean_of_their_pixels() {
     }
 }
 
+/// With a cache folder the pipelines of images are compiled beside the first frame, an image in
+/// that frame or right after it still shows, and the next start finds them compiled.
+#[test]
+fn a_second_start_finds_its_pipelines_compiled() {
+    let directory =
+        std::env::temp_dir().join(format!("bterm-pipeline-cache-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&directory);
+    let place = Rect::new(0, 0, 8, 4);
+    let color = [255, 0, 0, 255];
+    let mut kept = Vec::new();
+    for first_frame in [true, false, false] {
+        let options = RendererOptions {
+            size: PhysicalSize {
+                width: 480,
+                height: 360,
+            },
+            pipeline_cache: Some(directory.clone()),
+            ..RendererOptions::default()
+        };
+        let mut renderer = match switchy_async::owned::block_on(NativeRenderer::offscreen(options))
+        {
+            Ok(renderer) => renderer,
+            Err(error) => {
+                native_render_tests::no_adapter::<()>(&error);
+                return;
+            }
+        };
+        if !renderer.context().granted().pipeline_cache {
+            return;
+        }
+        kept.push(renderer.cached_pipeline_bytes());
+        if !first_frame {
+            draw_background(&mut renderer);
+            assert!(renderer.gpu.pipelines_built().is_some());
+        }
+        let payload = solid(color, 32, 32);
+        let frame = prepare(area(&renderer), PictureCapabilities::default(), |cx| {
+            show(cx, "image", &payload, place);
+        });
+        draw(&mut renderer, &frame);
+        assert_eq!(middle(&renderer, place), color);
+        // Dropped at once: that waits for the thread, which leaves the file whole.
+    }
+    std::fs::remove_dir_all(&directory).unwrap();
+    assert_eq!(kept[0], 0);
+    assert!(kept[1] > 0 && kept[2] > 0, "{kept:?}");
+}
+
 /// One key may stand for two contents in a frame: in the window, and in a zoomed pane.
 #[test]
 fn one_key_shows_two_contents() {
