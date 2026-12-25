@@ -13,6 +13,7 @@ replays exactly on the same build.
 | [`pty`](pty/README.md)                             | `bmux_pty` against a simulated kernel                                                                                                              |
 | [`pane-runtime`](pane-runtime/README.md)           | the pane runtime plugin on simulated tasks, threads, time and processes                                                                            |
 | [`local-terminal`](local-terminal/README.md)       | the plugin-less local terminal's server, over in-memory streams                                                                                    |
+| [`server`](server/README.md)                       | the real server and its clients over simulated local sockets, with the server killed and restarted under them                                      |
 
 This is a Cargo workspace of its own, excluded from bmux's main one, so the
 `simulator` features its members enable never reach bmux's real builds.
@@ -29,6 +30,7 @@ cargo sim pty --regression                         # its pinned seeds
 cargo sim pane-runtime --check                     # is everything it links deterministic?
 cargo sim pane-runtime --coverage                  # did a crate claimed never to run, run?
 cargo sim pane-runtime --clock-reads               # did a run read the real clock?
+cargo sim --status                                 # how much of bmux do they cover?
 ```
 
 `cargo sim NAME [ARGS]` (an alias for `cargo xtask sim`) builds and runs member
@@ -56,6 +58,15 @@ lists them
 reads and
 `foldhash` seeding its hashers are allowed, `SIMULATOR_CLOCK_READS_ALLOW` adds
 more.
+
+`cargo sim --status` lists every crate of bmux by how far the simulations cover
+it: run
+under a seed (`simulated`), run in part (`partial`), only linked (`linked`) or
+not reached
+(`uncovered`), with what in it no seed controls. It fails if a crate covers less
+than
+`coverage.txt` records; after covering more, record it with `cargo sim --status
+--update`.
 
 Cargo runs in this directory, so builds read `.cargo/config.toml`: `getrandom`
 (uuid, rand's

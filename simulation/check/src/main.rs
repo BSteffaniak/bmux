@@ -7,6 +7,9 @@
 //! claims that crates NAME links never run (local crates' `runs = false`, external crates'
 //! `not-run` audits) instead, against an `llvm-cov export` of its coverage-instrumented runs.
 //!
+//! `sim-check --status [--update]` (run by `cargo sim --status`) reports how much of bmux the
+//! simulations cover, and fails if a crate covers less than `simulation/coverage.txt` records.
+//!
 //! A separate program, so the check's own dependencies stay out of the simulations' graphs.
 
 #![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
@@ -21,6 +24,13 @@ fn main() -> ExitCode {
         names.drain(at..(at + 2).min(names.len()));
         export
     });
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).parent().map_or_else(
+        || Path::new("Cargo.toml").to_path_buf(),
+        |dir| dir.join("Cargo.toml"),
+    );
+    if names.first().is_some_and(|arg| arg == "--status") {
+        return status(&manifest, &names[1..]);
+    }
     if names.is_empty() || coverage.as_ref().is_some_and(Option::is_none) {
         eprintln!(
             "usage: sim-check NAME... [--coverage EXPORT]; or cargo sim NAME --check, \
@@ -28,10 +38,6 @@ fn main() -> ExitCode {
         );
         return ExitCode::FAILURE;
     }
-    let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).parent().map_or_else(
-        || Path::new("Cargo.toml").to_path_buf(),
-        |dir| dir.join("Cargo.toml"),
-    );
     if let Some(Some(export)) = coverage {
         return check_claims(&manifest, &names, Path::new(&export));
     }
@@ -54,6 +60,32 @@ fn main() -> ExitCode {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
+    }
+}
+
+/// Report how much of bmux the simulations cover, against (or, with `--update`, into) the record.
+fn status(manifest: &Path, args: &[String]) -> ExitCode {
+    let update = match args {
+        [] => false,
+        [arg] if arg == "--update" => true,
+        _ => {
+            eprintln!("usage: cargo sim --status [--update]");
+            return ExitCode::FAILURE;
+        }
+    };
+    match switchy_cargo::status::check(manifest, update) {
+        Ok((report, held)) => {
+            println!("{report}");
+            if held {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            }
+        }
+        Err(error) => {
+            eprintln!("{error}");
+            ExitCode::FAILURE
+        }
     }
 }
 

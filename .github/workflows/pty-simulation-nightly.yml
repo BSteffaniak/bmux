@@ -52,6 +52,7 @@ jobs:
           cargo sim pty --regression
           cargo sim pane-runtime --regression
           cargo sim local-terminal --regression
+          cargo sim server --regression
 
       # Every run draws its own scheduling strategy, weak memory, and (pane runtime) profile:
       # actions, concurrent drivers, kernel and file faults, power loss, programs, clock rate.
@@ -79,6 +80,10 @@ jobs:
             SIMULATOR_RUNS="${RUNS_INPUT:-2000}" \
             SIMULATOR_VERIFY_DETERMINISM=process \
             cargo sim local-terminal | tee "$RUNNER_TEMP/local-terminal-simulation.log" || status=1
+          env ${{ matrix.env }} \
+            SIMULATOR_RUNS="${RUNS_INPUT:-2000}" \
+            SIMULATOR_VERIFY_DETERMINISM=process \
+            cargo sim server | tee "$RUNNER_TEMP/server-simulation.log" || status=1
           exit "$status"
 
       - name: Upload the log of a failure
@@ -138,7 +143,7 @@ jobs:
       - name: Regression seeds and a verified fleet
         shell: bash
         run: |
-          for simulation in pty pane-runtime local-terminal; do
+          for simulation in pty pane-runtime local-terminal server; do
             cargo sim "$simulation" --regression
             SIMULATOR_RUNS=200 SIMULATOR_VERIFY_DETERMINISM=process cargo sim "$simulation"
           done
@@ -147,7 +152,7 @@ jobs:
         shell: bash
         run: |
           mkdir -p "$RUNNER_TEMP/digests"
-          for simulation in pty pane-runtime local-terminal; do
+          for simulation in pty pane-runtime local-terminal server; do
             for seed in $(seq 1 25); do
               SIMULATOR_RUNS=1 SIMULATOR_SEED="$seed" SIMULATOR_EPOCH_OFFSET=1000000000 \
                 SIMULATOR_DIGEST_OUT="$RUNNER_TEMP/digests/$simulation-$seed.txt" \
@@ -192,7 +197,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        simulation: [pane-runtime, pty, local-terminal]
+        simulation: [pane-runtime, pty, local-terminal, server]
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -219,7 +224,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        simulation: [pane-runtime, pty, local-terminal]
+        simulation: [pane-runtime, pty, local-terminal, server]
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

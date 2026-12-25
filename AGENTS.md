@@ -151,16 +151,23 @@ build -p <plugin-crate> ...`).
 Simulations live in `simulation/`, a separate Cargo workspace (never add it to
 the main one: its simulator features would reach real builds). If a change
 touches `simulation/**`, `packages/pty/**`, `packages/local-terminal/**`,
-`plugins/pane-runtime-plugin/**` or the switchy crates they use, run:
+`packages/server/**`, `packages/client/**`, `packages/ipc/**`,
+`packages/config/**`, `plugins/pane-runtime-plugin/**` or the switchy crates they
+use, run:
 
 - `cargo clippy --manifest-path simulation/Cargo.toml --all-targets -- -D warnings`
 - `cargo test --manifest-path simulation/Cargo.toml -p pane-runtime --test platform`
-- `cargo sim pane-runtime --check`, `cargo sim pty --check` and `cargo sim local-terminal --check`
+- `cargo sim pane-runtime --check`, `cargo sim pty --check`, `cargo sim local-terminal --check`
+  and `cargo sim server --check`
   (also after changing any crate the simulations link, or the dependencies of one)
 - `cargo sim pty --regression`
 - `SIMULATOR_RUNS=500 SIMULATOR_VERIFY_DETERMINISM=process cargo sim pty`
 - `SIMULATOR_RUNS=300 SIMULATOR_VERIFY_DETERMINISM=process cargo sim pane-runtime`
 - `SIMULATOR_RUNS=300 SIMULATOR_VERIFY_DETERMINISM=process cargo sim local-terminal`
+- `SIMULATOR_RUNS=300 SIMULATOR_VERIFY_DETERMINISM=process cargo sim server`
+- `cargo sim --status` (how much of bmux the simulations cover; it fails if a crate is
+  covered less than `simulation/coverage.txt` records. After covering more, run it with
+  `--update` and commit the record)
 
 Code the pane runtime simulation runs must stay deterministic: tasks, timers and
 `select!` through `switchy_async`, threads and locks through `switchy_thread`,
@@ -371,5 +378,6 @@ Agents should report test execution in final response using this format:
 - `scripts/android.sh install` / `scripts/android.sh test` - PASS/FAIL (if required)
 - `cargo sim pane-runtime` (300 verified runs) - PASS/FAIL (if required)
 - `cargo sim local-terminal` (300 verified runs) - PASS/FAIL (if required)
+- `cargo sim server` (300 verified runs) - PASS/FAIL (if required)
 
 If any required command is skipped, explain why.

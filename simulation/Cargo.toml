@@ -2,7 +2,7 @@
 # `cargo sim <name>`. A workspace of its own (excluded from the main one) so the
 # `simulator` features its members enable never reach bmux's real builds.
 [workspace]
-members  = ["check", "consensus", "consensus-cluster", "local-terminal", "pane-runtime", "pty", "support"]
+members  = ["check", "consensus", "consensus-cluster", "local-terminal", "pane-runtime", "pty", "server", "support"]
 resolver = "3"
 
 [workspace.package]
@@ -17,18 +17,23 @@ sim_support = { path = "support" }
 bmux_cluster_plugin = { path = "../plugins/cluster-plugin", default-features = false }
 bmux_cluster_plugin_api = { path = "../plugins/cluster-plugin-api", default-features = false }
 bmux_cpu_dispatch   = { path = "../packages/cpu-dispatch", default-features = false }
+bmux_config = { path = "../packages/config", default-features = false }
+bmux_client         = { path = "../packages/client", default-features = false }
+bmux_ipc            = { path = "../packages/ipc", default-features = false }
 bmux_local_terminal = { path = "../packages/local-terminal", default-features = false }
 bmux_pane_runtime_plugin = { path = "../plugins/pane-runtime-plugin", default-features = false }
 bmux_pty            = { path = "../packages/pty", default-features = false }
+bmux_server         = { path = "../packages/server", default-features = false }
 bmux_simvar_tui     = { path = "../packages/simvar-tui", default-features = false }
 bmux_tui            = { path = "../packages/tui", default-features = false }
 bmux_tui_components = { path = "../packages/tui-components", default-features = false }
 switchy_async       = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
+switchy_env = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
 switchy_fs          = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
+switchy_local_socket = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
 switchy_uuid        = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
 simvar              = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
 switchy_deflate     = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
-switchy_env         = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
 switchy_pty         = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
 switchy_random      = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
 switchy_cargo       = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master" }

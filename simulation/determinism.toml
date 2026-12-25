@@ -34,6 +34,12 @@ forbid = [
     "redb::backends::FileBackend",
 ]
 
+# What `cargo sim --status` measures, and the committed record its `--check` holds it to.
+[status]
+product     = "../Cargo.toml"
+record      = "coverage.txt"
+simulations = ["consensus", "consensus-cluster", "local-terminal", "pane-runtime", "pty", "server"]
+
 # Every crate the simulations link from a registry or git repository, as with `cargo vet`: a
 # crate (or version) not covered here fails the check until it is audited.
 #
@@ -1701,6 +1707,12 @@ reason = "The switchy simulators and the simvar harness: they provide the contro
 
 [[audit]]
 name = "switchy_network"
+version = "*"
+verdict = "controlled"
+reason = "The switchy simulators and the simvar harness: they provide the controlled versions."
+
+[[audit]]
+name = "switchy_local_socket"
 version = "*"
 verdict = "controlled"
 reason = "The switchy simulators and the simvar harness: they provide the controlled versions."

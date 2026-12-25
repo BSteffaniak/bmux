@@ -1,0 +1,12 @@
+# Seeds `cargo sim server --regression` runs (each in its own process, replayed to verify
+# determinism). Each line is `SEED [EPOCH] [NAME=VALUE ...] # note`. Add a seed when its failure
+# led to a fix.
+1
+2
+3
+42
+1337
+13159342511175687856 49746698904524 # one failed accept (out of file descriptors) ended the server and its sessions
+5675279719462396902 13806600929771 # a large answer to a slow reader took over five seconds in all, and its connection was closed
+6595450485906798159 17623260551889 # the same
+17585072598319972115 42623637112718 # programs starting at once each made the machine another identity

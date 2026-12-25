@@ -424,6 +424,12 @@ jobs:
           cargo sim pane-runtime --check
           cargo sim pty --check
           cargo sim local-terminal --check
+          cargo sim server --check
+
+      # No crate may be covered less than simulation/coverage.txt records.
+      - name: How much of bmux the simulations cover
+        shell: bash
+        run: cargo sim --status
 
       - name: Pane runtime platform conformance, as every operating system
         shell: bash
@@ -435,6 +441,7 @@ jobs:
           cargo sim pty --regression
           cargo sim pane-runtime --regression
           cargo sim local-terminal --regression
+          cargo sim server --regression
 
       # Each run is replayed alone in a fresh, perturbed process, and must observe exactly
       # the same (schedule, processes and terminal output, file tree, random draws, clock).
@@ -458,6 +465,13 @@ jobs:
           SIMULATOR_RUNS: "300"
           SIMULATOR_VERIFY_DETERMINISM: process
         run: cargo sim local-terminal
+
+      - name: Server runs, determinism verified
+        shell: bash
+        env:
+          SIMULATOR_RUNS: "300"
+          SIMULATOR_VERIFY_DETERMINISM: process
+        run: cargo sim server
 
       # Every schedule of each scenario that departs from the default once, under one and two
       # executor workers (the nightly explores two departures).

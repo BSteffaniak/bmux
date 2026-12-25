@@ -235,10 +235,13 @@ mod tests;
 /// `cargo sim NAME [ARGS]`: run simulation NAME from the `simulation` workspace (its own
 /// workspace, so its simulator features never reach this one), passing ARGS to it.
 /// Configuration is simvar's `SIMULATOR_*` environment, which passes through.
+///
+/// `cargo sim --status [--update]` reports instead how much of bmux the simulations cover, and
+/// fails if a crate covers less than `simulation/coverage.txt` records (`--update` writes it).
 fn simulate(args: &[String]) -> Result<()> {
     let Some(name) = args.first() else {
         return Err(error(
-            "usage: cargo sim NAME [ARGS]; see simulation/README.md",
+            "usage: cargo sim NAME [ARGS] | cargo sim --status [--update]; see simulation/README.md",
         ));
     };
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -274,7 +277,9 @@ fn simulate(args: &[String]) -> Result<()> {
         .current_dir(root.join("simulation"))
         .args(["run", "--release", "--manifest-path"])
         .arg(root.join("simulation").join("Cargo.toml"));
-    if args[1..].iter().any(|arg| arg == "--check") {
+    if name == "--status" {
+        command.args(["--package", "sim-check", "--"]).args(args);
+    } else if args[1..].iter().any(|arg| arg == "--check") {
         // `cargo sim NAME --check`: check what NAME links is deterministic (sim-check), rather
         // than running it.
         command.args(["--package", "sim-check", "--", name]);
