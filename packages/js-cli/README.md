@@ -1,9 +1,9 @@
 # bmux_js_cli
 
 The command line of `bmux js`, a script runner on bmux's own JavaScript engine.
-bmux has it from the plugin [`bmux.js`](../../plugins/js-plugin/README.md);
-`bmux-js` is the same as a program of its own. It needs no server, configuration
-or terminal.
+It runs TypeScript too, whose types it erases and does not check. bmux has it
+from the plugin [`bmux.js`](../../plugins/js-plugin/README.md); `bmux-js` is the
+same as a program of its own. It needs no server, configuration or terminal.
 
 ```sh
 bmux js FILE [ARGS…]        # or: bmux js run FILE [ARGS…]
@@ -13,7 +13,9 @@ bmux js -  [ARGS…]          # run standard input
 bmux js                     # a prompt; without a terminal, standard input
 ```
 
-What scripts can use is described in [`bmux_js_host`](../js-host/README.md).
+What scripts can use is described in [`bmux_js_host`](../js-host/README.md), as
+is how TypeScript and imports are read. Code for `-e` and `-p`, standard input
+and the prompt may be TypeScript as well.
 
 ## The prompt
 

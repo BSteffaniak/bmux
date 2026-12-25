@@ -17,7 +17,7 @@ pub struct Cli {
     pub time_limit: Option<f64> [.long().value_name("SECONDS")],
     /// Stop the script when it runs this long without returning to the event loop.
     pub turn_limit: Option<f64> [.long().value_name("SECONDS")],
-    /// The script file (.js, .mjs or .cjs) and its arguments.
+    /// The script file (.js, .mjs, .cjs, or TypeScript: .ts, .mts, .cts) and its arguments.
     pub script: Vec<OsString> [.value_name("FILE [ARGS]").num_args(0, usize::MAX).trailing_var_arg(true).allow_hyphen_values(true)],
 }
 }
@@ -27,7 +27,7 @@ impl Parser for Cli {
         Self::augment_args(
             Command::new("bmux js")
                 .version(env!("CARGO_PKG_VERSION"))
-                .about("Run JavaScript on bmux's own engine: `bmux js FILE`, `bmux js run FILE` or `bmux js -e CODE`; without either, a prompt (or standard input, also as `-`)"),
+                .about("Run JavaScript or TypeScript on bmux's own engine: `bmux js FILE`, `bmux js run FILE` or `bmux js -e CODE`; without either, a prompt (or standard input, also as `-`). TypeScript's types are erased, not checked."),
         )
     }
 }

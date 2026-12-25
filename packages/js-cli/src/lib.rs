@@ -2,7 +2,7 @@
 #![warn(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo)]
 #![allow(clippy::multiple_crate_versions)]
 
-//! The command line of `bmux js`: runs JavaScript files and code on `bmux_js`.
+//! The command line of `bmux js`: runs JavaScript and TypeScript files and code on `bmux_js`.
 
 mod args;
 mod editor;

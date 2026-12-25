@@ -1,7 +1,7 @@
 [package]
 authors     = { workspace = true }
 categories  = ["command-line-utilities", "development-tools"]
-description = "Command line of `bmux js`: runs JavaScript files on bmux_js"
+description = "Command line of `bmux js`: runs JavaScript and TypeScript files on bmux_js"
 edition     = { workspace = true }
 keywords    = ["bmux", "command-line", "ecmascript", "javascript", "runtime"]
 license     = { workspace = true }

@@ -1,7 +1,7 @@
 # bmux_js_plugin
 
-The `bmux.js` plugin: `bmux js`, a script runner and prompt on bmux's own
-JavaScript engine. bmux does not contain it; install it with
+The `bmux.js` plugin: `bmux js`, a runner of JavaScript and TypeScript and a
+prompt on bmux's own engine. bmux does not contain it; install it with
 
 ```sh
 bmux plugin install bmux.js

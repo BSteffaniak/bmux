@@ -55,6 +55,16 @@ fn files_run_with_their_arguments() {
 }
 
 #[test]
+fn typescript_runs() {
+    let expected = std::fs::read_to_string(corpus().join("typescript.ts.out")).unwrap();
+    assert_eq!(run(&["typescript.ts"]), (0, expected, String::new()));
+    let (code, out, _) = run(&["-p", "(1 as number) + 1"]);
+    assert_eq!((code, out.as_str()), (0, "2\n"));
+    let (_, help, _) = run(&["--help"]);
+    assert!(help.contains("erased, not checked"), "{help}");
+}
+
+#[test]
 fn exit_codes_say_how_a_run_ended() {
     for (arguments, expected, report) in [
         (&["-e", "1"][..], 0, ""),
