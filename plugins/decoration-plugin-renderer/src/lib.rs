@@ -79,9 +79,10 @@ struct DecorationRendererCache {
     /// after-content), hashed once per scene rather than at every frame's revision query.
     layer_revisions: BTreeMap<Uuid, [u64; 2]>,
     scene_rx: Option<switchy_async::sync::watch::Receiver<Arc<SceneReplica>>>,
-    /// The replica's surfaces as the server drew them; `surfaces` holds them as drawn now,
-    /// with their pulses applied.
-    base: BTreeMap<Uuid, Arc<SurfaceDecoration>>,
+    /// While anything pulses, the replica's surfaces as the server drew them: `surfaces` then
+    /// holds them with their pulses applied. `None` while nothing does: `surfaces` is what the
+    /// server drew, and a new scene costs no second map.
+    base: Option<BTreeMap<Uuid, Arc<SurfaceDecoration>>>,
     animations: Arc<RelayedAnimations>,
     animations_rx: Option<switchy_async::sync::watch::Receiver<Arc<RelayedAnimations>>>,
     /// The clock pulses are drawn on, from this renderer's start.
@@ -141,14 +142,26 @@ impl DecorationRendererCache {
     /// only new or changed surfaces are hashed again.
     fn replace(&mut self, scene: &SceneReplica) {
         self.revision = scene.revision;
-        self.base = scene.surfaces.clone();
         self.animation_frame = None;
-        self.animate(Instant::now(), true);
+        if self.animations.surfaces.is_empty() {
+            self.base = None;
+            self.hold(scene.surfaces.clone());
+        } else {
+            self.base = Some(scene.surfaces.clone());
+            self.animate(Instant::now(), true);
+        }
     }
 
     /// Draw the pulsing surfaces at the step `now` falls in, when that is a new step (or
     /// `force`d: a new scene or new pulses).
     fn animate(&mut self, now: Instant, force: bool) {
+        if self.animations.surfaces.is_empty() {
+            self.animation_frame = None;
+            if let Some(base) = self.base.take() {
+                self.hold(base);
+            }
+            return;
+        }
         let epoch = *self.animation_epoch.get_or_insert(now);
         let frame = self.animation_step.map(|step| {
             let elapsed = now.saturating_duration_since(epoch);
@@ -166,6 +179,7 @@ impl DecorationRendererCache {
             });
         let surfaces = self
             .base
+            .get_or_insert_with(|| self.surfaces.clone())
             .iter()
             .map(|(id, surface)| {
                 let drawn = match self.animations.surfaces.get(id) {
@@ -267,7 +281,9 @@ impl DecorationRendererCache {
 
     fn forget_surface(&mut self, surface_id: &Uuid) {
         self.surfaces.remove(surface_id);
-        self.base.remove(surface_id);
+        if let Some(base) = &mut self.base {
+            base.remove(surface_id);
+        }
         self.layer_revisions.remove(surface_id);
         let suffix = format!(":{surface_id}");
         self.visual_last_revision
@@ -2772,9 +2788,12 @@ mod tests {
         .unwrap();
         renderer.refresh_state();
         assert_eq!(renderer.next_frame_at(), None, "nothing pulses yet");
+        let keeps_base = || renderer.cache.lock().unwrap().base.is_some();
+        assert!(!keeps_base(), "a scene without pulses costs no second map");
 
         relay_scene_animations_on(&bus, breathing(pulsing));
         renderer.refresh_state();
+        assert!(keeps_base());
         let layer = RenderExtensionLayer::AfterPaneContent;
         let fg = |renderer: &DecorationRenderExtension| {
             let cache = renderer.cache.lock().unwrap();
@@ -2823,6 +2842,7 @@ mod tests {
         forget_relayed_animations_on(&bus);
         renderer.refresh_state();
         assert_eq!(renderer.next_frame_at(), None);
+        assert!(!keeps_base());
         assert_eq!(
             fg(&renderer),
             Some(SceneColor::Rgb {
