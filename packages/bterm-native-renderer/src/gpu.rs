@@ -622,14 +622,13 @@ fn atlas_bind(
 /// `WGPU_DEBUG`, `WGPU_VALIDATION`, ...), on every platform. A `WGPU_BACKEND` naming no known
 /// backend is ignored.
 ///
-/// Android never labels GPU objects by default: the Android emulator's Vulkan driver crashes
-/// in `vkSetDebugUtilsObjectNameEXT`, which wgpu calls for every label in debug builds.
-/// `WGPU_DEBUG=1` still turns labels on.
+/// GPU objects are not labelled by default, which wgpu does in debug builds with
+/// `vkSetDebugUtilsObjectNameEXT`: that call crashes in Vulkan loaders before 1.4.345 while
+/// another thread makes or drops a device, and in the Android emulator's driver always.
+/// `WGPU_DEBUG=1` turns labels on.
 fn instance_descriptor() -> wgpu::InstanceDescriptor {
     let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
-    if cfg!(target_os = "android") {
-        descriptor.flags.remove(wgpu::InstanceFlags::DEBUG);
-    }
+    descriptor.flags.remove(wgpu::InstanceFlags::DEBUG);
     let backends = descriptor.backends;
     let mut descriptor = descriptor.with_env();
     if descriptor.backends.is_empty() {
@@ -2290,9 +2289,10 @@ mod tests {
         if std::env::var_os(ENVIRONMENT_CHILD).is_some() {
             let descriptor = instance_descriptor();
             println!(
-                "backends={:?} validation={}",
+                "backends={:?} validation={} labels={}",
                 descriptor.backends,
-                descriptor.flags.contains(wgpu::InstanceFlags::VALIDATION)
+                descriptor.flags.contains(wgpu::InstanceFlags::VALIDATION),
+                descriptor.flags.contains(wgpu::InstanceFlags::DEBUG)
             );
             // No backend reaches a GPU here, so the choice fails and says for what.
             if descriptor.backends == wgpu::Backends::NOOP {
@@ -2309,7 +2309,12 @@ mod tests {
                 .args(["--exact", "gpu::tests::wgpu_environment_is_honoured"])
                 .args(["--nocapture", "--test-threads=1"])
                 .env(ENVIRONMENT_CHILD, "1");
-            for name in ["WGPU_BACKEND", "WGPU_ADAPTER_NAME", "WGPU_VALIDATION"] {
+            for name in [
+                "WGPU_BACKEND",
+                "WGPU_ADAPTER_NAME",
+                "WGPU_VALIDATION",
+                "WGPU_DEBUG",
+            ] {
                 command.env_remove(name);
             }
             let output = command.envs(variables.iter().copied()).output().unwrap();
@@ -2324,6 +2329,9 @@ mod tests {
             "{vulkan}"
         );
         assert!(child(&[("WGPU_VALIDATION", "1")]).contains("validation=true"));
+        // Labels crash older Vulkan loaders, so only when asked for.
+        assert!(child(&[]).contains("labels=false"));
+        assert!(child(&[("WGPU_DEBUG", "1")]).contains("labels=true"));
         // A value naming no backend would leave no adapter at all: ignored.
         assert!(child(&[("WGPU_BACKEND", "")]).contains(&every));
         let named = child(&[("WGPU_BACKEND", "noop"), ("WGPU_ADAPTER_NAME", "lavapipe")]);

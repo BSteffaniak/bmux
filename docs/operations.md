@@ -45,7 +45,9 @@ For one run, `BMUX_RENDER_BACKEND`, `BMUX_RENDER_ADAPTER`,
 and `BMUX_RENDER_SIMD` override these; with a renderer's name in the middle
 (`BMUX_RENDER_BTERM_ADAPTER`) only for that renderer. `BMUX_GPU=off`, `software`
 or `hardware` is a shorthand, and wgpu's own `WGPU_ADAPTER_NAME`,
-`WGPU_POWER_PREF` and `WGPU_BACKEND` work too.
+`WGPU_POWER_PREF` and `WGPU_BACKEND` work too. `WGPU_DEBUG=1` names GPU objects for
+debuggers such as RenderDoc. It is off even in debug builds, because Vulkan loaders
+before 1.4.345 can crash on it while another thread makes or drops a device.
 
 `simd` under `[rendering]` also limits the SIMD kernels of the CLI and the server,
 from their next start. `BMUX_CPU_TIER` limits every kernel for one run, over any

@@ -16,9 +16,15 @@ pub fn backend_groups() -> [Backends; 2] {
     [allowed & PRIMARY, allowed & Backends::GL]
 }
 
-/// wgpu's defaults with its environment overrides, except that Android never labels GPU
-/// objects: the Android emulator's Vulkan driver crashes in `vkSetDebugUtilsObjectNameEXT`,
-/// which wgpu calls for every label in debug builds. `WGPU_DEBUG=1` still turns labels on.
+/// wgpu's defaults with its environment overrides, except that GPU objects are not labelled,
+/// which wgpu does in debug builds with `vkSetDebugUtilsObjectNameEXT`. That call crashes in
+/// Vulkan loaders before 1.4.345 while another thread makes or drops a device (the two take
+/// different locks), and in the Android emulator's driver always. `WGPU_DEBUG=1` turns labels on.
+fn flags() -> wgpu::InstanceFlags {
+    (wgpu::InstanceFlags::default() - wgpu::InstanceFlags::DEBUG).with_env()
+}
+
+/// An instance with [`flags`].
 ///
 /// One thread at a time: the Vulkan loader crashes when two scan for drivers at once.
 pub fn instance(
@@ -28,10 +34,7 @@ pub fn instance(
     static LOADING: Mutex<()> = Mutex::new(());
     let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
     descriptor.backends = backends;
-    if cfg!(target_os = "android") {
-        descriptor.flags.remove(wgpu::InstanceFlags::DEBUG);
-    }
-    descriptor.flags = descriptor.flags.with_env();
+    descriptor.flags = flags();
     descriptor.backend_options = descriptor.backend_options.with_env();
     descriptor.display = display;
     let _loading = LOADING.lock().unwrap_or_else(PoisonError::into_inner);

@@ -27,6 +27,32 @@ fn context() -> GpuContext {
         .context
 }
 
+/// Labels must stay off by default: naming an object crashes in Vulkan loaders before 1.4.345
+/// (Ubuntu 26.04 has 1.4.341) while another thread makes or drops a device.
+#[test]
+fn devices_come_and_go_while_others_make_buffers() {
+    if skipped() {
+        return;
+    }
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                for _ in 0..8 {
+                    let context = context();
+                    for _ in 0..500 {
+                        drop(context.device().create_buffer(&wgpu::BufferDescriptor {
+                            label: Some("one of many"),
+                            size: 256,
+                            usage: wgpu::BufferUsages::COPY_DST,
+                            mapped_at_creation: false,
+                        }));
+                    }
+                }
+            });
+        }
+    });
+}
+
 #[test]
 fn a_software_context_is_what_was_asked_for() {
     if skipped() {

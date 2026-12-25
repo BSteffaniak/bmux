@@ -23,7 +23,9 @@ through the separate `bmux-gpu-probe` executable.
 - `check_device` draws and computes a known pattern and compares it with the CPU.
 
 `WGPU_BACKEND` limits which APIs are used at all. The variables that choose an
-adapter are read by `bmux_render_policy`.
+adapter are read by `bmux_render_policy`. GPU objects are labelled only with
+`WGPU_DEBUG=1`: Vulkan loaders before 1.4.345 can crash on labels while another
+thread makes or drops a device.
 
 The tests run on whatever adapters exist and require a software one (lavapipe,
 WARP). `BMUX_GPU_TESTS=off` skips them on a machine without.
