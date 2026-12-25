@@ -802,6 +802,50 @@ fn unchanged_output_is_presented_only_for_an_exposure() {
     renderer.verify_retained_output(&frame).unwrap();
 }
 
+/// The window is told of the frames that go to it and of no others: a notice without a frame
+/// would have a Wayland window wait for an answer that never comes.
+#[test]
+fn the_window_is_told_only_of_frames_that_are_presented() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let Some(mut renderer) = renderer() else {
+        return;
+    };
+    let told = std::sync::Arc::new(AtomicUsize::new(0));
+    let count = told.clone();
+    renderer.set_before_present(move || {
+        count.fetch_add(1, Ordering::Relaxed);
+    });
+    let area = area(&renderer);
+    let still = prepare(area, PictureCapabilities::default(), |_| {});
+    // Equal content in a snapshot of its own, as a program that repaints everything sends it.
+    let again = prepare(area, PictureCapabilities::default(), |_| {});
+    let changed = prepare(area, PictureCapabilities::default(), |cx| {
+        cx.fill(
+            LocalRect::new(0, 0, 3, 1),
+            " ",
+            Style::new().bg(Color::Rgb(0, 200, 0)),
+        );
+    });
+    for (frame, expected) in [
+        (&still, 1),
+        (&still, 1),
+        (&again, 1),
+        (&changed, 2),
+        (&changed, 2),
+    ] {
+        renderer.present_shared(frame.clone()).unwrap();
+        assert_eq!(told.load(Ordering::Relaxed), expected);
+        assert_eq!(renderer.presented_frames(), expected as u64);
+    }
+    assert_eq!(
+        pixel(&renderer.readback().unwrap(), 2, 2),
+        [0, 200, 0, 255],
+        "the change is drawn"
+    );
+    renderer.present_exposure(changed).unwrap();
+    assert_eq!(told.load(Ordering::Relaxed), 3, "an exposure is a frame");
+}
+
 /// Consecutive frames draw from alternating instance buffers, so each waits only for the frame
 /// two back: the previous frame's submission is still tracked (not waited for) while the
 /// next is encoded, and every frame draws exactly what a full rebuild would.

@@ -8563,6 +8563,7 @@ dependencies = [
  "switchy_async",
  "switchy_error_derive",
  "wgpu",
+ "winit",
 ]
 
 [[package]]

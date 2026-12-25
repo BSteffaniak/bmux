@@ -125,6 +125,21 @@ impl NativeRenderer {
     pub async fn new(target: SurfaceTarget, options: RendererOptions) -> Result<Self, RenderError> {
         Self::with_present_policy(target, options, PresentPolicy::default()).await
     }
+    /// A renderer for a program's own winit window, telling the window of each frame that
+    /// really goes to it. The program must not call `pre_present_notify` itself: see
+    /// [`Self::set_before_present`], which this has done already.
+    ///
+    /// # Errors
+    /// As [`Self::new`].
+    #[cfg(feature = "winit")]
+    pub async fn for_window(
+        window: std::sync::Arc<winit::window::Window>,
+        options: RendererOptions,
+    ) -> Result<Self, RenderError> {
+        let mut renderer = Self::new(window.clone(), options).await?;
+        renderer.set_before_present(move || window.pre_present_notify());
+        Ok(renderer)
+    }
     /// As [`Self::new`], with the surface paced by `policy`.
     pub async fn with_present_policy(
         target: SurfaceTarget,

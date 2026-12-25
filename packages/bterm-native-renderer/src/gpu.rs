@@ -2448,10 +2448,11 @@ impl Gpu {
         settled?;
         let present_start = self.telemetry.as_ref().map(|_| std::time::Instant::now());
         let suboptimal = output.as_ref().is_some_and(|(_, suboptimal)| *suboptimal);
+        // Without a window too, so that tests see which frames it is told of.
+        if let Some(notify) = &self.before_present {
+            notify();
+        }
         if let Some((frame, _)) = output {
-            if let Some(notify) = &self.before_present {
-                notify();
-            }
             self.queue.present(frame);
         }
         // Run completion callbacks (device loss among them) without blocking; the frame after

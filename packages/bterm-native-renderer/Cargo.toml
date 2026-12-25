@@ -26,6 +26,7 @@ swash                 = { workspace = true }
 switchy_async         = { workspace = true, features = ["owned-driver"] }
 switchy_error_derive  = { workspace = true }
 wgpu                  = { workspace = true }
+winit                 = { workspace = true, optional = true }
 
 [dev-dependencies]
 # The headless benchmark counts the render thread's allocations.
@@ -70,6 +71,8 @@ fail-on-warnings = [
     "bmux_perf_telemetry/fail-on-warnings",
     "bmux_render_policy/fail-on-warnings",
 ]
+# `NativeRenderer::for_window`: a program's own winit window.
+winit = ["dep:winit"]
 
 [package.metadata.cargo-machete]
 ignored = [
