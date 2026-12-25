@@ -1,0 +1,26 @@
+[package]
+authors     = { workspace = true }
+categories  = ["development-tools"]
+description = "Finds the files that import and require name, by Node's rules for paths and packages"
+edition     = { workspace = true }
+keywords    = ["bmux", "ecmascript", "javascript", "modules", "npm"]
+license     = { workspace = true }
+name        = "bmux_js_resolve"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = { workspace = true }
+
+[dependencies]
+switchy_url = { workspace = true }
+
+[features]
+default          = []
+fail-on-warnings = ["switchy_url/fail-on-warnings"]
+
+[dev-dependencies]
+bmux_test_tmp = { workspace = true }
+
+# Never part of a simulation run.
+[package.metadata.switchy.simulation]
+reason = "Finds modules for `bmux js`; never inside a run."
+runs   = false

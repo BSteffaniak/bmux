@@ -1,0 +1,743 @@
+# What names in `import` and `require` lead to, with Node's answers.
+#
+# Groups begin with `==`. Each has files (`file PATH CONTENT`; `closed` for one that cannot be
+# read), directories (`dir PATH`) and links (`link PATH TARGET`), then questions: `import FROM NAME`
+# or `require FROM NAME`. What follows `=>` is written by `node packages/js-resolve/tests/record.mjs`,
+# with the version of this Node. Where bmux means to differ, ` but ` and its answer follow.
+node v24.18.0
+
+== names of files
+file main.js
+file a.mjs
+file b.cjs
+file c.json {}
+file d.js
+file e.mts
+file f.cts
+file g.ts
+file h.node
+file i.wasm
+file j.txt
+file bare
+
+file dir/index.js
+file sub/x.js
+dir empty
+import main.js ./a.mjs => a.mjs module
+import main.js ./a.mjs?one#two => a.mjs?one#two module
+import main.js ./sub/../a.mjs => a.mjs module
+import main.js ./b.cjs => b.cjs commonjs
+import main.js ./c.json => c.json json
+import main.js ./d.js => d.js unsaid
+import main.js ./d => ERR_MODULE_NOT_FOUND
+import main.js ./e.mts => e.mts module-typescript
+import main.js ./f.cts => f.cts commonjs-typescript
+import main.js ./g.ts => g.ts unsaid
+import main.js ./h.node => h.node unsaid
+import main.js ./i.wasm => i.wasm wasm
+import main.js ./j.txt => j.txt unsaid
+import main.js ./bare => bare unsaid
+import main.js ./dir => ERR_UNSUPPORTED_DIR_IMPORT
+import main.js ./dir/ => ERR_UNSUPPORTED_DIR_IMPORT
+import main.js ./dir/index => ERR_MODULE_NOT_FOUND
+import main.js . => ERR_UNSUPPORTED_DIR_IMPORT
+import main.js .. => ERR_UNSUPPORTED_DIR_IMPORT
+import sub/x.js .. => ERR_UNSUPPORTED_DIR_IMPORT
+import main.js ./sub%2fx.js => ERR_INVALID_MODULE_SPECIFIER
+import main.js ./sub%5Cx.js => ERR_INVALID_MODULE_SPECIFIER
+import main.js ./%64.js => d.js unsaid
+import main.js ./none.js => ERR_MODULE_NOT_FOUND
+import main.js ./d.js/ => ERR_UNSUPPORTED_DIR_IMPORT
+import main.js .x => ERR_INVALID_MODULE_SPECIFIER
+import main.js ../ => ERR_UNSUPPORTED_DIR_IMPORT
+import main.js ./none/ => ERR_UNSUPPORTED_DIR_IMPORT
+import main.js ./a.mjs?x/../b => a.mjs?x/../b module
+import main.js https://a.b/c.js => https://a.b/c.js but ERR_UNSUPPORTED_ESM_URL_SCHEME
+import main.js data:text/javascript,1 => data:text/javascript,1 but ERR_UNSUPPORTED_ESM_URL_SCHEME
+import main.js pkg:x => pkg:x but ERR_UNSUPPORTED_ESM_URL_SCHEME
+require main.js ./a.mjs => a.mjs
+require main.js ./a.mjs?one => MODULE_NOT_FOUND
+require main.js ./b => MODULE_NOT_FOUND
+require main.js ./b.cjs => b.cjs
+require main.js ./c => c.json
+require main.js ./d => d.js
+require main.js ./d.js => d.js
+require main.js ./d.js/ => MODULE_NOT_FOUND
+require main.js ./g => MODULE_NOT_FOUND
+require main.js ./h => h.node
+require main.js ./j.txt => j.txt
+require main.js ./bare => bare
+require main.js ./dir => dir/index.js
+require main.js ./dir/ => dir/index.js
+require main.js ./dir/index => dir/index.js
+require main.js ./empty => MODULE_NOT_FOUND
+require main.js ./sub/.. => MODULE_NOT_FOUND
+require main.js ./sub%2fx.js => MODULE_NOT_FOUND
+require main.js ./%64.js => MODULE_NOT_FOUND
+require main.js ./none => MODULE_NOT_FOUND
+require sub/x.js ../d => d.js
+require sub/x.js .. => MODULE_NOT_FOUND
+
+== a file before a directory
+file main.js
+file a.js
+file a/index.js
+file b/index.json {}
+file c/index.node
+file d.json {}
+file d/index.js
+require main.js ./a => a.js
+require main.js ./a/ => a/index.js
+require main.js ./b => b/index.json
+require main.js ./c => c/index.node
+require main.js ./d => d.json
+require main.js ./d/ => d/index.js
+
+== built-in modules
+file main.js
+file node_modules/fs/index.js
+file node_modules/test/index.js
+file node_modules/test/package.json {}
+file node_modules/punycode/index.js
+import main.js fs => node:fs
+import main.js node:fs => node:fs
+import main.js fs/promises => node:fs/promises
+import main.js node:fs/promises => node:fs/promises
+import main.js fs/nope => ERR_MODULE_NOT_FOUND
+import main.js fs/ => ERR_UNSUPPORTED_DIR_IMPORT
+import main.js test => node_modules/test/index.js unsaid
+import main.js node:test => node:test
+import main.js sqlite => ERR_MODULE_NOT_FOUND
+import main.js process => node:process
+import main.js node:nope => node:nope but ERR_UNKNOWN_BUILTIN_MODULE
+import main.js node: => node: but ERR_UNKNOWN_BUILTIN_MODULE
+import main.js _http_agent => node:_http_agent
+require main.js fs => fs
+require main.js node:fs => node:fs
+require main.js fs/promises => fs/promises
+require main.js fs/ => node_modules/fs/index.js
+require main.js fs/index => node_modules/fs/index.js
+require main.js test => node_modules/test/index.js
+require main.js node:test => node:test
+require main.js sqlite => MODULE_NOT_FOUND
+require main.js punycode/ => node_modules/punycode/index.js
+require main.js node:nope => MODULE_NOT_FOUND but ERR_UNKNOWN_BUILTIN_MODULE
+
+== packages found upwards
+file app/src/main.js
+file app/node_modules/near/package.json {}
+file app/node_modules/near/index.js
+file node_modules/near/index.js
+file node_modules/far/index.js
+file node_modules/@scope/pkg/index.js
+file node_modules/@scope/pkg/sub/x.js
+file node_modules/@scope/index.js
+file node_modules/file.js
+file app/node_modules/far2.js
+file node_modules/far/node_modules/inner/index.js
+file node_modules/far/node_modules/near/index.js
+file node_modules/node_modules/odd/index.js
+dir app/node_modules/void
+file node_modules/void/index.js
+import app/src/main.js near => app/node_modules/near/index.js unsaid
+import app/src/main.js far => node_modules/far/index.js unsaid
+import app/src/main.js far/index.js => node_modules/far/index.js unsaid
+import app/src/main.js far/index => ERR_MODULE_NOT_FOUND
+import app/src/main.js @scope/pkg => node_modules/@scope/pkg/index.js unsaid
+import app/src/main.js @scope/pkg/sub/x.js => node_modules/@scope/pkg/sub/x.js unsaid
+import app/src/main.js @scope => ERR_INVALID_MODULE_SPECIFIER
+import app/src/main.js @scope/ => node_modules/@scope/index.js unsaid
+import app/src/main.js @scope/none => ERR_MODULE_NOT_FOUND
+import app/src/main.js @/x => ERR_MODULE_NOT_FOUND
+import app/src/main.js file.js => ERR_MODULE_NOT_FOUND
+import app/src/main.js none => ERR_MODULE_NOT_FOUND
+import app/src/main.js inner => ERR_MODULE_NOT_FOUND
+import app/src/main.js void => ERR_MODULE_NOT_FOUND
+import app/src/main.js odd => ERR_MODULE_NOT_FOUND
+import app/src/main.js far/ => ERR_UNSUPPORTED_DIR_IMPORT
+import app/src/main.js far/../far/index.js => node_modules/far/index.js unsaid
+import app/src/main.js far/%69ndex.js => node_modules/far/index.js unsaid
+import app/src/main.js far/index.js?q => node_modules/far/index.js?q unsaid
+import app/src/main.js fa%72 => ERR_INVALID_MODULE_SPECIFIER
+import app/src/main.js fa\r => ERR_INVALID_MODULE_SPECIFIER
+import node_modules/far/index.js inner => node_modules/far/node_modules/inner/index.js unsaid
+import node_modules/far/index.js near => node_modules/far/node_modules/near/index.js unsaid
+import node_modules/far/node_modules/inner/index.js near => node_modules/far/node_modules/near/index.js unsaid
+import node_modules/far/node_modules/inner/index.js inner => node_modules/far/node_modules/inner/index.js unsaid
+require app/src/main.js near => app/node_modules/near/index.js
+require app/src/main.js far => node_modules/far/index.js
+require app/src/main.js far/index => node_modules/far/index.js
+require app/src/main.js far/ => node_modules/far/index.js
+require app/src/main.js @scope/pkg => node_modules/@scope/pkg/index.js
+require app/src/main.js @scope/pkg/sub/x => node_modules/@scope/pkg/sub/x.js
+require app/src/main.js @scope => node_modules/@scope/index.js
+require app/src/main.js @scope/none => MODULE_NOT_FOUND
+require app/src/main.js file.js => node_modules/file.js
+require app/src/main.js file => node_modules/file.js
+require app/src/main.js far2 => app/node_modules/far2.js
+require app/src/main.js none => MODULE_NOT_FOUND
+require app/src/main.js inner => MODULE_NOT_FOUND
+require app/src/main.js void => node_modules/void/index.js
+require app/src/main.js odd => MODULE_NOT_FOUND
+require app/src/main.js far/%69ndex.js => MODULE_NOT_FOUND
+require app/src/main.js far/../far/index.js => node_modules/far/index.js
+require app/src/main.js .x => MODULE_NOT_FOUND
+require node_modules/far/index.js inner => node_modules/far/node_modules/inner/index.js
+require node_modules/far/node_modules/inner/index.js near => node_modules/far/node_modules/near/index.js
+require node_modules/far/node_modules/inner/index.js inner => node_modules/far/node_modules/inner/index.js
+
+== main
+file main.js
+file node_modules/plain/package.json {"main": "lib/a.js"}
+file node_modules/plain/lib/a.js
+file node_modules/plain/index.js
+file node_modules/short/package.json {"main": "./lib/a"}
+file node_modules/short/lib/a.js
+file node_modules/folder/package.json {"main": "lib"}
+file node_modules/folder/lib/index.js
+file node_modules/folder2/package.json {"main": "lib/"}
+file node_modules/folder2/lib/index.json {}
+file node_modules/wrong/package.json {"main": "gone.js"}
+file node_modules/wrong/index.js
+file node_modules/lost/package.json {"main": "gone.js"}
+file node_modules/number/package.json {"main": 5}
+file node_modules/number/index.js
+file node_modules/blank/package.json {"main": ""}
+file node_modules/blank/index.js
+file node_modules/up/package.json {"main": "../plain/lib/a.js"}
+file node_modules/abs/package.json {"main": "/lib/a.js"}
+file node_modules/abs/lib/a.js
+file node_modules/abs/index.js
+file node_modules/json/package.json {"main": "data"}
+file node_modules/json/data.json {}
+file node_modules/onlyjson/index.json {}
+file node_modules/escape/package.json {"main": "a%62.js"}
+file node_modules/escape/a%62.js
+file node_modules/escape/ab.js
+file node_modules/dot/package.json {"main": "."}
+file node_modules/dot/index.js
+file node_modules/isdir/package.json {"main": "x"}
+file node_modules/isdir/x.js
+file node_modules/isdir/x/index.js
+import main.js plain => node_modules/plain/lib/a.js unsaid
+import main.js short => node_modules/short/lib/a.js unsaid
+import main.js folder => node_modules/folder/lib/index.js unsaid
+import main.js folder2 => node_modules/folder2/lib/index.json json
+import main.js wrong => node_modules/wrong/index.js unsaid
+import main.js lost => ERR_MODULE_NOT_FOUND
+import main.js number => node_modules/number/index.js unsaid
+import main.js blank => node_modules/blank/index.js unsaid
+import main.js up => node_modules/plain/lib/a.js unsaid
+import main.js abs => node_modules/abs/index.js unsaid
+import main.js json => node_modules/json/data.json json
+import main.js onlyjson => node_modules/onlyjson/index.json json
+import main.js escape => node_modules/escape/a%2562.js unsaid
+import main.js dot => node_modules/dot/index.js unsaid
+import main.js isdir => node_modules/isdir/x.js unsaid
+import main.js ./node_modules/plain => ERR_UNSUPPORTED_DIR_IMPORT
+require main.js plain => node_modules/plain/lib/a.js
+require main.js plain/ => node_modules/plain/lib/a.js
+require main.js short => node_modules/short/lib/a.js
+require main.js folder => node_modules/folder/lib/index.js
+require main.js folder2 => node_modules/folder2/lib/index.json
+require main.js wrong => node_modules/wrong/index.js
+require main.js lost => MODULE_NOT_FOUND
+require main.js number => node_modules/number/index.js
+require main.js blank => node_modules/blank/index.js
+require main.js up => node_modules/plain/lib/a.js
+require main.js abs => node_modules/abs/index.js
+require main.js json => node_modules/json/data.json
+require main.js onlyjson => node_modules/onlyjson/index.json
+require main.js escape => node_modules/escape/a%62.js
+require main.js dot => node_modules/dot/index.js
+require main.js isdir => node_modules/isdir/x.js
+require main.js ./node_modules/plain => node_modules/plain/lib/a.js
+
+== exports
+file main.js
+file node_modules/one/package.json {"exports": "./a.js", "main": "./b.js"}
+file node_modules/one/a.js
+file node_modules/one/b.js
+file node_modules/map/package.json {"exports": {".": "./a.js", "./b": "./lib/b.js", "./b.js": "./lib/b.js", "./gone": "./gone.js", "./dir": "./lib", "./no": null, "./short": "./a", "./package.json": "./package.json", "./slash/": "./lib/"}}
+file node_modules/map/a.js
+file node_modules/map/lib/b.js
+file node_modules/nomain/package.json {"exports": {"./b": "./b.js"}, "main": "./b.js"}
+file node_modules/nomain/b.js
+file node_modules/empty/package.json {"exports": {}}
+file node_modules/empty/index.js
+file node_modules/null/package.json {"exports": null}
+file node_modules/null/index.js
+file node_modules/false/package.json {"exports": false}
+file node_modules/false/index.js
+file node_modules/number/package.json {"exports": 3}
+file node_modules/number/index.js
+file node_modules/blank/package.json {"exports": ""}
+file node_modules/blank/index.js
+file node_modules/mixed/package.json {"exports": {".": "./a.js", "import": "./a.js"}}
+file node_modules/mixed/a.js
+file node_modules/array/package.json {"exports": ["not-a-path", "./a.js"]}
+file node_modules/array/a.js
+file node_modules/arrays/package.json {"exports": {".": [], "./null": [null, "./a.js"], "./nulls": [null, null], "./bad": ["x", "y"], "./gone": ["./gone.js", "./a.js"], "./cond": [{"nope": "./x.js"}, "./a.js"], "./deep": [["../x.js", {"default": "./a.js"}]], "./badnull": ["x", null], "./nullbad": [null, "x"]}}
+file node_modules/arrays/a.js
+import main.js one => node_modules/one/a.js unsaid
+import main.js one/a.js => ERR_PACKAGE_PATH_NOT_EXPORTED
+import main.js one/ => ERR_PACKAGE_PATH_NOT_EXPORTED
+import main.js map => node_modules/map/a.js unsaid
+import main.js map/b => node_modules/map/lib/b.js unsaid
+import main.js map/b.js => node_modules/map/lib/b.js unsaid
+import main.js map/b.js?x => ERR_PACKAGE_PATH_NOT_EXPORTED
+import main.js map/c => ERR_PACKAGE_PATH_NOT_EXPORTED
+import main.js map/gone => ERR_MODULE_NOT_FOUND
+import main.js map/dir => ERR_UNSUPPORTED_DIR_IMPORT
+import main.js map/no => ERR_PACKAGE_PATH_NOT_EXPORTED
+import main.js map/short => ERR_MODULE_NOT_FOUND
+import main.js map/package.json => node_modules/map/package.json json
+import main.js map/slash/b.js => ERR_PACKAGE_PATH_NOT_EXPORTED
+import main.js map/slash/ => ERR_PACKAGE_PATH_NOT_EXPORTED
+import main.js map/lib/b.js => ERR_PACKAGE_PATH_NOT_EXPORTED
+import main.js nomain => ERR_PACKAGE_PATH_NOT_EXPORTED
+import main.js empty => ERR_PACKAGE_PATH_NOT_EXPORTED
+import main.js null => node_modules/null/index.js unsaid
+import main.js false => node_modules/false/index.js unsaid
+import main.js number => node_modules/number/index.js unsaid
+import main.js blank => ERR_INVALID_PACKAGE_TARGET
+import main.js mixed => ERR_INVALID_PACKAGE_CONFIG
+import main.js array => node_modules/array/a.js unsaid
+import main.js arrays => ERR_PACKAGE_PATH_NOT_EXPORTED
+import main.js arrays/null => node_modules/arrays/a.js unsaid
+import main.js arrays/nulls => ERR_PACKAGE_PATH_NOT_EXPORTED
+import main.js arrays/bad => ERR_INVALID_PACKAGE_TARGET
+import main.js arrays/gone => ERR_MODULE_NOT_FOUND
+import main.js arrays/cond => node_modules/arrays/a.js unsaid
+import main.js arrays/deep => node_modules/arrays/a.js unsaid
+import main.js arrays/badnull => ERR_PACKAGE_PATH_NOT_EXPORTED
+import main.js arrays/nullbad => ERR_INVALID_PACKAGE_TARGET
+require main.js one => node_modules/one/a.js
+require main.js one/a.js => ERR_PACKAGE_PATH_NOT_EXPORTED
+require main.js one/ => ERR_PACKAGE_PATH_NOT_EXPORTED
+require main.js map => node_modules/map/a.js
+require main.js map/b => node_modules/map/lib/b.js
+require main.js map/gone => MODULE_NOT_FOUND
+require main.js map/dir => MODULE_NOT_FOUND
+require main.js map/no => ERR_PACKAGE_PATH_NOT_EXPORTED
+require main.js map/short => MODULE_NOT_FOUND
+require main.js nomain => ERR_PACKAGE_PATH_NOT_EXPORTED
+require main.js empty => ERR_PACKAGE_PATH_NOT_EXPORTED
+require main.js null => node_modules/null/index.js
+require main.js false => node_modules/false/index.js
+require main.js number => node_modules/number/index.js
+require main.js blank => ERR_INVALID_PACKAGE_TARGET
+require main.js mixed => ERR_INVALID_PACKAGE_CONFIG
+require main.js array => node_modules/array/a.js
+require main.js arrays => ERR_PACKAGE_PATH_NOT_EXPORTED
+require main.js arrays/null => node_modules/arrays/a.js
+require main.js arrays/bad => ERR_INVALID_PACKAGE_TARGET
+require main.js arrays/gone => MODULE_NOT_FOUND
+require main.js ./node_modules/map => MODULE_NOT_FOUND
+require main.js ./node_modules/map/lib/b => node_modules/map/lib/b.js
+
+== conditions
+file main.js
+file node_modules/dual/package.json {"exports": {"import": "./i.mjs", "require": "./r.cjs"}}
+file node_modules/dual/i.mjs
+file node_modules/dual/r.cjs
+file node_modules/order/package.json {"exports": {"default": "./d.js", "import": "./i.mjs", "require": "./r.cjs"}}
+file node_modules/order/d.js
+file node_modules/nested/package.json {"exports": {".": {"browser": "./b.js", "node": {"import": {"types": "./x.d.ts", "default": "./i.mjs"}}, "default": "./d.js"}}}
+file node_modules/nested/i.mjs
+file node_modules/nested/d.js
+file node_modules/sync/package.json {"exports": {"module-sync": "./s.mjs", "default": "./d.js"}}
+file node_modules/sync/s.mjs
+file node_modules/addons/package.json {"exports": {"node-addons": "./n.js", "default": "./d.js"}}
+file node_modules/addons/n.js
+file node_modules/addons/d.js
+file node_modules/other/package.json {"exports": {"browser": "./b.js", "deno": "./d.js"}}
+file node_modules/other/b.js
+file node_modules/stop/package.json {"exports": {"node": null, "default": "./d.js"}}
+file node_modules/stop/d.js
+file node_modules/digits/package.json {"exports": {"import": "./d.js", "1": "./d.js"}}
+file node_modules/digits/d.js
+file node_modules/digits2/package.json {"exports": {".": {"import": "./d.js", "require": "./d.js", "0": "./d.js"}, "./x": {"node": {"01": "./d.js", "-1": "./d.js", "default": "./d.js"}}}}
+file node_modules/digits2/d.js
+file node_modules/bad/package.json {"exports": {"import": 5, "default": "./d.js"}}
+file node_modules/bad/d.js
+import main.js dual => node_modules/dual/i.mjs module
+import main.js order => node_modules/order/d.js unsaid
+import main.js nested => node_modules/nested/i.mjs module
+import main.js sync => node_modules/sync/s.mjs module
+import main.js addons => node_modules/addons/n.js unsaid but node_modules/addons/d.js unsaid
+import main.js other => ERR_PACKAGE_PATH_NOT_EXPORTED
+import main.js stop => ERR_PACKAGE_PATH_NOT_EXPORTED
+import main.js digits => ERR_INVALID_PACKAGE_CONFIG
+import main.js digits2 => ERR_INVALID_PACKAGE_CONFIG
+import main.js digits2/x => node_modules/digits2/d.js unsaid
+import main.js bad => ERR_INVALID_PACKAGE_TARGET
+require main.js dual => node_modules/dual/r.cjs
+require main.js order => node_modules/order/d.js
+require main.js nested => node_modules/nested/d.js
+require main.js sync => node_modules/sync/s.mjs
+require main.js addons => node_modules/addons/n.js but node_modules/addons/d.js
+require main.js other => ERR_PACKAGE_PATH_NOT_EXPORTED
+require main.js stop => ERR_PACKAGE_PATH_NOT_EXPORTED
+require main.js digits => ERR_INVALID_PACKAGE_CONFIG
+require main.js digits2 => ERR_INVALID_PACKAGE_CONFIG
+require main.js bad => node_modules/bad/d.js
+
+== patterns
+file main.js
+file node_modules/p/package.json {"exports": {"./*": "./any/*.js", "./lib/*": "./lib/*", "./lib/*.js": "./js/*.js", "./lib/deep/*": "./deep/*", "./lib/private/*": null, "./twice/*": "./t/*/*.js", "./a*b": "./ab/*.js", "./two/*/*": "./any/x.js", "./exact": "./any/exact.js", "./none/*": "./gone.js", "./cond/*": {"import": "./i/*.js", "require": "./r/*.js"}, "./star/*": "./s/x.js"}}
+file node_modules/p/any/x.js
+file node_modules/p/any/exact.js
+file node_modules/p/any/a/b.js
+file node_modules/p/lib/x.mjs
+file node_modules/p/js/x.js
+file node_modules/p/deep/x.mjs
+file node_modules/p/t/x/x.js
+file node_modules/p/ab/c.js
+file node_modules/p/i/x.js
+file node_modules/p/r/x.js
+file node_modules/p/s/x.js
+file node_modules/p/secret.js
+import main.js p/x => node_modules/p/any/x.js unsaid
+import main.js p/exact => node_modules/p/any/exact.js unsaid
+import main.js p/a/b => ERR_MODULE_NOT_FOUND
+import main.js p/lib/x.mjs => node_modules/p/lib/x.mjs module
+import main.js p/lib/x.js => node_modules/p/js/x.js unsaid
+import main.js p/lib/deep/x.mjs => node_modules/p/deep/x.mjs module
+import main.js p/lib/private/x => ERR_PACKAGE_PATH_NOT_EXPORTED
+import main.js p/twice/x => node_modules/p/t/x/x.js unsaid
+import main.js p/acb => node_modules/p/ab/c.js unsaid
+import main.js p/ab => ERR_MODULE_NOT_FOUND
+import main.js p/two/a/b => ERR_MODULE_NOT_FOUND
+import main.js p/none/x => ERR_MODULE_NOT_FOUND
+import main.js p/cond/x => node_modules/p/i/x.js unsaid
+import main.js p/star/whatever => node_modules/p/s/x.js unsaid
+import main.js p/lib/ => ERR_MODULE_NOT_FOUND
+import main.js p/* => ERR_MODULE_NOT_FOUND
+import main.js p/lib/../secret.js => ERR_INVALID_MODULE_SPECIFIER
+import main.js p/lib/%2e%2e/secret.js => ERR_INVALID_MODULE_SPECIFIER
+import main.js p/lib/./x.mjs => ERR_INVALID_MODULE_SPECIFIER
+import main.js p/lib//x.mjs => node_modules/p/lib/x.mjs module
+import main.js p/lib/node_modules/x => ERR_INVALID_MODULE_SPECIFIER
+import main.js p/lib/NODE_modules/x => ERR_INVALID_MODULE_SPECIFIER
+import main.js p/lib/%6eode_modules/x => ERR_INVALID_MODULE_SPECIFIER
+import main.js p/lib/a%2fb => ERR_INVALID_MODULE_SPECIFIER
+import main.js p/lib/a\..\b => ERR_INVALID_MODULE_SPECIFIER
+import main.js p/lib/.../x => ERR_MODULE_NOT_FOUND
+import main.js p/x?y => ERR_MODULE_NOT_FOUND
+require main.js p/x => node_modules/p/any/x.js
+require main.js p/lib/x.js => node_modules/p/js/x.js
+require main.js p/lib/deep/x.mjs => node_modules/p/deep/x.mjs
+require main.js p/lib/private/x => ERR_PACKAGE_PATH_NOT_EXPORTED
+require main.js p/cond/x => node_modules/p/r/x.js
+require main.js p/lib/../secret.js => ERR_INVALID_MODULE_SPECIFIER
+require main.js p/lib/%2e%2e/secret.js => ERR_INVALID_MODULE_SPECIFIER
+require main.js p/lib//x.mjs => node_modules/p/lib/x.mjs
+require main.js p/lib/a%2fb => ERR_INVALID_MODULE_SPECIFIER
+require main.js p/x?y => MODULE_NOT_FOUND
+
+== targets that leave the package
+file main.js
+file node_modules/secret.js
+file node_modules/t/node_modules/q/index.js
+file node_modules/t/a/b.js
+file node_modules/t/package.json {"exports": {"./up": "../secret.js", "./up2": "./../secret.js", "./up3": "./a/../../secret.js", "./up4": "./%2e%2e/secret.js", "./up5": "./.%2E/secret.js", "./in": "./a/../a/b.js", "./dot": "./a/./b.js", "./empty": "./a//b.js", "./nm": "./node_modules/q/index.js", "./nm2": "./NODE_MODULES/q/index.js", "./nm3": "./a/node_modulesx/b.js", "./back": "./a\\..\\..\\secret.js", "./back2": "./a\\b.js", "./enc": "./a%2fb.js", "./enc2": "./a%5cb.js", "./abs": "/a/b.js", "./url": "file:///a.js", "./bare": "a/b.js", "./pkg": "q", "./slash": "./a/b.js/", "./self": ".", "./blank": "", "./node": "node:fs", "./query": "./a/b.js?x", "./hash": "./a/b.js#x", "./percent": "./a/%62.js", "./badpercent": "./a/%zz.js", "./null": "./a/%00.js"}}
+import main.js t/up => ERR_INVALID_PACKAGE_TARGET
+import main.js t/up2 => ERR_INVALID_PACKAGE_TARGET
+import main.js t/up3 => ERR_INVALID_PACKAGE_TARGET
+import main.js t/up4 => ERR_INVALID_PACKAGE_TARGET
+import main.js t/up5 => ERR_INVALID_PACKAGE_TARGET
+import main.js t/in => ERR_INVALID_PACKAGE_TARGET
+import main.js t/dot => ERR_INVALID_PACKAGE_TARGET
+import main.js t/empty => node_modules/t/a/b.js unsaid
+import main.js t/nm => ERR_INVALID_PACKAGE_TARGET
+import main.js t/nm2 => ERR_INVALID_PACKAGE_TARGET
+import main.js t/nm3 => ERR_MODULE_NOT_FOUND
+import main.js t/back => ERR_INVALID_PACKAGE_TARGET
+import main.js t/back2 => node_modules/t/a/b.js unsaid
+import main.js t/enc => ERR_INVALID_MODULE_SPECIFIER
+import main.js t/enc2 => ERR_INVALID_MODULE_SPECIFIER
+import main.js t/abs => ERR_INVALID_PACKAGE_TARGET
+import main.js t/url => ERR_INVALID_PACKAGE_TARGET
+import main.js t/bare => ERR_INVALID_PACKAGE_TARGET
+import main.js t/pkg => ERR_INVALID_PACKAGE_TARGET
+import main.js t/slash => ERR_UNSUPPORTED_DIR_IMPORT
+import main.js t/self => ERR_INVALID_PACKAGE_TARGET
+import main.js t/blank => ERR_INVALID_PACKAGE_TARGET
+import main.js t/node => ERR_INVALID_PACKAGE_TARGET
+import main.js t/query => node_modules/t/a/b.js?x unsaid
+import main.js t/hash => node_modules/t/a/b.js#x unsaid
+import main.js t/percent => node_modules/t/a/b.js unsaid
+import main.js t/badpercent => URIError but ERR_MODULE_NOT_FOUND
+import main.js t/null => ERR_UNSUPPORTED_DIR_IMPORT but ERR_UNSUPPORTED_ESM_URL_SCHEME
+require main.js t/up => ERR_INVALID_PACKAGE_TARGET
+require main.js t/up3 => ERR_INVALID_PACKAGE_TARGET
+require main.js t/up4 => ERR_INVALID_PACKAGE_TARGET
+require main.js t/in => ERR_INVALID_PACKAGE_TARGET
+require main.js t/empty => node_modules/t/a/b.js
+require main.js t/nm => ERR_INVALID_PACKAGE_TARGET
+require main.js t/back => ERR_INVALID_PACKAGE_TARGET
+require main.js t/back2 => node_modules/t/a/b.js
+require main.js t/enc => ERR_INVALID_MODULE_SPECIFIER
+require main.js t/abs => ERR_INVALID_PACKAGE_TARGET
+require main.js t/bare => ERR_INVALID_PACKAGE_TARGET
+require main.js t/slash => MODULE_NOT_FOUND
+require main.js t/node => ERR_INVALID_PACKAGE_TARGET
+require main.js t/query => node_modules/t/a/b.js
+require main.js t/percent => node_modules/t/a/b.js
+
+== imports
+file package.json {"name": "app", "imports": {"#a": "./a.js", "#dep": "dep", "#dep2": {"node": "dep/sub.js"}, "#gone": "./gone.js", "#none": "none", "#x/*": "./x/*.js", "#d/*": "dep/*.js", "#null": null, "#up": "../up.js", "#nm": "./node_modules/dep/index.js", "#fs": "fs", "#nfs": "node:fs", "#url": "https://a.b/c.js", "#self": "app", "#again": "#a", "#array": ["../x", "./a.js"], "#": "./a.js", "#/s": "./a.js", "#cond": {"browser": "./b.js"}, "#abs": "/a.js", "#exact": "./a.js", "#exact*": "./x/y.js", "#i": "@bad", "#wide/*": "./*"}}
+file main.js
+file a.js
+file x/y.js
+file sub/deep.js
+file node_modules/dep/index.js
+file node_modules/dep/sub.js
+file node_modules/dep/inner.js
+file node_modules/typed/package.json {"type": "module"}
+file node_modules/typed/m.js
+import main.js #a => a.js unsaid
+import sub/deep.js #a => a.js unsaid
+import main.js #dep => node_modules/dep/index.js unsaid
+import main.js #dep2 => node_modules/dep/sub.js unsaid
+import main.js #gone => ERR_MODULE_NOT_FOUND
+import main.js #none => ERR_MODULE_NOT_FOUND
+import main.js #x/y => x/y.js unsaid
+import main.js #x/ => ERR_INVALID_MODULE_SPECIFIER
+import main.js #x/../a => ERR_INVALID_MODULE_SPECIFIER
+import main.js #d/sub => node_modules/dep/sub.js unsaid
+import main.js #null => ERR_PACKAGE_IMPORT_NOT_DEFINED
+import main.js #up => ERR_INVALID_PACKAGE_TARGET
+import main.js #nm => ERR_INVALID_PACKAGE_TARGET
+import main.js #fs => node:fs
+import main.js #nfs => ERR_INVALID_PACKAGE_TARGET
+import main.js #url => ERR_INVALID_PACKAGE_TARGET
+import main.js #self => ERR_MODULE_NOT_FOUND
+import main.js #again => ERR_MODULE_NOT_FOUND
+import main.js #array => a.js unsaid
+import main.js # => ERR_INVALID_MODULE_SPECIFIER
+import main.js #/s => a.js unsaid
+import main.js #cond => ERR_PACKAGE_IMPORT_NOT_DEFINED
+import main.js #abs => ERR_INVALID_PACKAGE_TARGET
+import main.js #exact => a.js unsaid
+import main.js #exact2 => x/y.js unsaid
+import main.js #i => ERR_INVALID_MODULE_SPECIFIER
+import main.js #nope => ERR_PACKAGE_IMPORT_NOT_DEFINED
+import main.js #wide/a.js => a.js unsaid
+import main.js #wide/node_modules/dep/index.js => ERR_INVALID_MODULE_SPECIFIER
+import main.js #wide/../../x => ERR_INVALID_MODULE_SPECIFIER
+import node_modules/dep/index.js #a => ERR_PACKAGE_IMPORT_NOT_DEFINED
+import node_modules/typed/m.js #a => ERR_PACKAGE_IMPORT_NOT_DEFINED
+require main.js #a => a.js
+require sub/deep.js #a => a.js
+require main.js #dep => node_modules/dep/index.js
+require main.js #gone => MODULE_NOT_FOUND
+require main.js #none => MODULE_NOT_FOUND
+require main.js #x/y => x/y.js
+require main.js #null => ERR_PACKAGE_IMPORT_NOT_DEFINED
+require main.js #up => ERR_INVALID_PACKAGE_TARGET
+require main.js #fs => ERR_INVALID_URL_SCHEME but fs
+require main.js #nfs => ERR_INVALID_PACKAGE_TARGET
+require main.js # => ERR_INVALID_MODULE_SPECIFIER
+require main.js #nope => ERR_PACKAGE_IMPORT_NOT_DEFINED
+require main.js #i => ERR_INVALID_MODULE_SPECIFIER
+require node_modules/dep/index.js #a => MODULE_NOT_FOUND
+
+== a package that names itself
+file package.json {"name": "app", "exports": {".": "./main.js", "./x": "./lib/x.js"}}
+file main.js
+file lib/x.js
+file node_modules/app/index.js
+file node_modules/noex/package.json {"name": "noex", "main": "a.js"}
+file node_modules/noex/a.js
+file node_modules/@s/p/package.json {"name": "@s/p", "exports": "./a.js"}
+file node_modules/@s/p/a.js
+file node_modules/@s/p/sub/package.json {"type": "commonjs"}
+file node_modules/@s/p/sub/b.js
+import main.js app => main.js unsaid
+import lib/x.js app/x => lib/x.js unsaid
+import lib/x.js app/y => ERR_PACKAGE_PATH_NOT_EXPORTED
+import node_modules/noex/a.js noex => node_modules/noex/a.js unsaid
+import node_modules/noex/a.js app => node_modules/app/index.js unsaid
+import node_modules/@s/p/a.js @s/p => node_modules/@s/p/a.js unsaid
+import node_modules/@s/p/sub/b.js @s/p => node_modules/@s/p/a.js unsaid
+require main.js app => main.js
+require lib/x.js app/x => lib/x.js
+require lib/x.js app/y => ERR_PACKAGE_PATH_NOT_EXPORTED
+require node_modules/noex/a.js noex => node_modules/noex/a.js
+require node_modules/noex/a.js app => node_modules/app/index.js
+require node_modules/@s/p/a.js @s/p => node_modules/@s/p/a.js
+
+== links
+file app/main.js
+file store/a@1/node_modules/a/package.json {"exports": "./a.js", "type": "module"}
+file store/a@1/node_modules/a/a.js
+file store/a@1/node_modules/a/other.js
+file store/b@1/node_modules/b/index.js
+link store/a@1/node_modules/b ../../b@1/node_modules/b
+link app/node_modules/a ../../store/a@1/node_modules/a
+file packages/work/package.json {"name": "work", "main": "src/index.ts", "type": "module"}
+file packages/work/src/index.ts
+link app/node_modules/@w/work ../../../packages/work
+link app/node_modules/dangling ../nowhere
+link app/node_modules/loop loop
+file outside.js
+file app/node_modules/out/package.json {"exports": "./link.js"}
+link app/node_modules/out/link.js ../../../outside.js
+link app/linked.js ../outside.js
+link app/loop.js loop.js
+import app/main.js a => store/a@1/node_modules/a/a.js module
+import store/a@1/node_modules/a/a.js b => store/b@1/node_modules/b/index.js unsaid
+import app/main.js b => ERR_MODULE_NOT_FOUND
+import app/main.js @w/work => packages/work/src/index.ts module-typescript
+import app/main.js dangling => ERR_MODULE_NOT_FOUND
+import app/main.js loop => ERR_MODULE_NOT_FOUND
+import app/main.js out => outside.js unsaid
+import app/main.js ./linked.js?q => outside.js?q unsaid
+import app/main.js ./loop.js => ERR_MODULE_NOT_FOUND
+require app/main.js a => store/a@1/node_modules/a/a.js
+require store/a@1/node_modules/a/a.js b => store/b@1/node_modules/b/index.js
+require app/main.js @w/work => packages/work/src/index.ts
+require app/main.js dangling => MODULE_NOT_FOUND
+require app/main.js loop => MODULE_NOT_FOUND
+require app/main.js out => outside.js
+require app/main.js ./linked => outside.js
+
+== the kind of a file
+file main.js
+file node_modules/untyped/package.json {}
+file node_modules/untyped/a.js
+file node_modules/untyped/a.ts
+file node_modules/untyped/a.mjs
+file node_modules/untyped/bare
+file node_modules/bare/a.js
+file node_modules/module/package.json {"type": "module"}
+file node_modules/module/a.js
+file node_modules/module/a.cjs
+file node_modules/module/a.ts
+file node_modules/module/a.json {}
+file node_modules/module/bare
+file node_modules/module/.hidden
+file node_modules/module/a.b.js
+file node_modules/module/a.JS
+file node_modules/module/sub/a.js
+file node_modules/module/cjs/package.json {"type": "commonjs"}
+file node_modules/module/cjs/a.js
+file node_modules/module/cjs/deep/a.js
+file node_modules/module/none/package.json {}
+file node_modules/module/none/a.js
+file node_modules/module/node_modules/in/a.js
+file node_modules/script/package.json {"type": "commonjs"}
+file node_modules/script/a.js
+file node_modules/script/bare
+file node_modules/strange/package.json {"type": "Module"}
+file node_modules/strange/a.js
+file node_modules/number/package.json {"type": 1}
+file node_modules/number/a.js
+file node_modules/name/package.json {"name": 1}
+file node_modules/name/a.js
+file node_modules/kinds/package.json {"type": null}
+file node_modules/kinds/a.js
+import main.js untyped/a.js => node_modules/untyped/a.js unsaid
+import main.js untyped/a.ts => node_modules/untyped/a.ts unsaid
+import main.js untyped/a.mjs => node_modules/untyped/a.mjs module
+import main.js untyped/bare => node_modules/untyped/bare unsaid
+import main.js bare/a.js => node_modules/bare/a.js unsaid
+import main.js module/a.js => node_modules/module/a.js module
+import main.js module/a.cjs => node_modules/module/a.cjs commonjs
+import main.js module/a.ts => node_modules/module/a.ts module-typescript
+import main.js module/a.json => node_modules/module/a.json json
+import main.js module/bare => node_modules/module/bare module
+import main.js module/.hidden => node_modules/module/.hidden module
+import main.js module/a.b.js => node_modules/module/a.b.js module
+import main.js module/a.JS => node_modules/module/a.JS unsaid
+import main.js module/sub/a.js => node_modules/module/sub/a.js module
+import main.js module/cjs/a.js => node_modules/module/cjs/a.js commonjs
+import main.js module/cjs/deep/a.js => node_modules/module/cjs/deep/a.js commonjs
+import main.js module/none/a.js => node_modules/module/none/a.js unsaid
+import main.js module/node_modules/in/a.js => node_modules/module/node_modules/in/a.js unsaid
+import main.js script/a.js => node_modules/script/a.js commonjs
+import main.js script/bare => node_modules/script/bare commonjs
+import main.js strange/a.js => node_modules/strange/a.js unsaid
+import main.js number/a.js => ERR_INVALID_PACKAGE_CONFIG
+import main.js name/a.js => ERR_INVALID_PACKAGE_CONFIG
+import main.js kinds/a.js => ERR_INVALID_PACKAGE_CONFIG
+
+== a package above does not say what a package without package.json is
+file package.json {"type": "module", "imports": {"#a": "./main.js"}}
+file main.js
+file node_modules/bare/a.js
+import main.js ./main.js => main.js module
+import main.js bare/a.js => node_modules/bare/a.js unsaid
+import node_modules/bare/a.js #a => ERR_PACKAGE_IMPORT_NOT_DEFINED
+require node_modules/bare/a.js #a => MODULE_NOT_FOUND
+
+== package.json files that cannot be used
+file main.js
+file node_modules/broken/package.json {"main": "a.js"
+file node_modules/broken/a.js
+file node_modules/broken/index.js
+file node_modules/zero/package.json
+file node_modules/zero/index.js
+file node_modules/list/package.json ["a"]
+file node_modules/list/index.js
+file node_modules/word/package.json true
+file node_modules/word/index.js
+file node_modules/after/package.json {"main": "a.js"} x
+file node_modules/after/a.js
+file node_modules/after/index.js
+file node_modules/comma/package.json {"main": "a.js",}
+file node_modules/comma/a.js
+file node_modules/late/package.json {"main": "a.js", "x": }
+file node_modules/late/a.js
+file node_modules/inner/package.json {"exports": {".": ./a.js}}
+file node_modules/inner/a.js
+file node_modules/quote/package.json {'main': 'a.js'}
+file node_modules/quote/a.js
+file node_modules/twice/package.json {"main": "a.js", "main": "b.js", "exports": null}
+file node_modules/twice/a.js
+file node_modules/twice/b.js
+file node_modules/twice2/package.json {"exports": {".": "./a.js", "./x": "./a.js", ".": "./b.js"}}
+file node_modules/twice2/a.js
+file node_modules/twice2/b.js
+file node_modules/escapes/package.json {"\u006dain": "\u0061.js"}
+file node_modules/escapes/a.js
+dir node_modules/folder/package.json
+file node_modules/folder/index.js
+file node_modules/mark/package.json ﻿{"main": "a.js"}
+file node_modules/mark/a.js
+file node_modules/lower/package.json {"main": "a.js", "x": tru}
+file node_modules/lower/a.js
+file node_modules/bytes/package.json {"main": "a\q.js"}
+file node_modules/bytes/a.js
+closed node_modules/closed/package.json {"main": "a.js"}
+file node_modules/closed/index.js
+file node_modules/closed/a.js
+import main.js broken => ERR_INVALID_PACKAGE_CONFIG
+import main.js broken/a.js => ERR_INVALID_PACKAGE_CONFIG
+import main.js zero => ERR_INVALID_PACKAGE_CONFIG
+import main.js list => ERR_INVALID_PACKAGE_CONFIG
+import main.js word => ERR_INVALID_PACKAGE_CONFIG
+import main.js after => ERR_INVALID_PACKAGE_CONFIG
+import main.js comma => ERR_INVALID_PACKAGE_CONFIG
+import main.js late => ERR_INVALID_PACKAGE_CONFIG
+import main.js inner => SyntaxError but ERR_INVALID_PACKAGE_CONFIG
+import main.js quote => ERR_INVALID_PACKAGE_CONFIG
+import main.js twice => node_modules/twice/b.js unsaid
+import main.js twice2 => node_modules/twice2/b.js unsaid
+import main.js escapes => ERR_MODULE_NOT_FOUND but node_modules/escapes/a.js unsaid
+import main.js folder => node_modules/folder/index.js unsaid
+import main.js mark => node_modules/mark/a.js unsaid
+import main.js lower => node_modules/lower/a.js unsaid but ERR_INVALID_PACKAGE_CONFIG
+import main.js bytes => ERR_MODULE_NOT_FOUND but ERR_INVALID_PACKAGE_CONFIG
+import main.js closed => node_modules/closed/index.js unsaid but ERR_INVALID_PACKAGE_CONFIG
+require main.js broken => ERR_INVALID_PACKAGE_CONFIG
+require main.js broken/a.js => ERR_INVALID_PACKAGE_CONFIG
+require main.js ./node_modules/broken/a.js => node_modules/broken/a.js
+require main.js ./node_modules/broken => ERR_INVALID_PACKAGE_CONFIG
+require main.js zero => ERR_INVALID_PACKAGE_CONFIG
+require main.js after => ERR_INVALID_PACKAGE_CONFIG
+require main.js folder => node_modules/folder/index.js
+require main.js closed => node_modules/closed/index.js but ERR_INVALID_PACKAGE_CONFIG
+import node_modules/broken/a.js #x => ERR_INVALID_PACKAGE_CONFIG
