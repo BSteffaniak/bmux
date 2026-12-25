@@ -5,7 +5,6 @@ mod cell_pixels;
 
 pub use cell_pixels::{cell_pixel_height, cell_pixel_width};
 
-use bmux_attach_image_protocol::AttachPaneImageDelta;
 use bmux_attach_layout_protocol::{
     AttachPaneChunk, AttachPaneInputMode, AttachPaneMouseProtocol, AttachScene, PaneLayoutNode,
     PaneSummary,
@@ -307,16 +306,6 @@ pub trait BmuxPaneRuntimeClientExt {
         max_bytes: usize,
     ) -> impl Future<Output = ClientResult<PaneOutputBatchResult>> + Send;
 
-    // Used by the attach runtime binary path; `cargo check -p bmux_cli` checks the
-    // library target separately and reports this trait item as otherwise unused.
-    #[allow(dead_code)]
-    fn attach_pane_images(
-        &mut self,
-        session_id: Uuid,
-        pane_ids: Vec<Uuid>,
-        since_sequences: Vec<u64>,
-    ) -> impl Future<Output = ClientResult<Vec<AttachPaneImageDelta>>> + Send;
-
     fn attach_snapshot(
         &mut self,
         session_id: Uuid,
@@ -576,25 +565,6 @@ impl BmuxPaneRuntimeClientExt for bmux_client::BmuxClient {
             }),
             Ok(Err(err)) => typed_server_error("attach-pane-output-batch", &err),
             Err(err) => typed_dispatch_error("attach-pane-output-batch", &err),
-        }
-    }
-
-    async fn attach_pane_images(
-        &mut self,
-        session_id: Uuid,
-        pane_ids: Vec<Uuid>,
-        since_sequences: Vec<u64>,
-    ) -> ClientResult<Vec<AttachPaneImageDelta>> {
-        match AttachState::client::attach_pane_images(self, session_id, pane_ids, since_sequences)
-            .await
-        {
-            Ok(Ok(images)) => serde_json::from_slice::<Vec<AttachPaneImageDelta>>(&images.encoded)
-                .map_err(|e| ClientError::ServerError {
-                    code: ErrorCode::Internal,
-                    message: format!("decode pane-images deltas: {e}"),
-                }),
-            Ok(Err(err)) => typed_server_error("attach-pane-images", &err),
-            Err(err) => typed_dispatch_error("attach-pane-images", &err),
         }
     }
 
@@ -894,25 +864,6 @@ impl BmuxPaneRuntimeClientExt for bmux_client::StreamingBmuxClient {
             }),
             Ok(Err(err)) => typed_server_error("attach-pane-output-batch", &err),
             Err(err) => typed_dispatch_error("attach-pane-output-batch", &err),
-        }
-    }
-
-    async fn attach_pane_images(
-        &mut self,
-        session_id: Uuid,
-        pane_ids: Vec<Uuid>,
-        since_sequences: Vec<u64>,
-    ) -> ClientResult<Vec<AttachPaneImageDelta>> {
-        match AttachState::client::attach_pane_images(self, session_id, pane_ids, since_sequences)
-            .await
-        {
-            Ok(Ok(images)) => serde_json::from_slice::<Vec<AttachPaneImageDelta>>(&images.encoded)
-                .map_err(|e| ClientError::ServerError {
-                    code: ErrorCode::Internal,
-                    message: format!("decode pane-images deltas: {e}"),
-                }),
-            Ok(Err(err)) => typed_server_error("attach-pane-images", &err),
-            Err(err) => typed_dispatch_error("attach-pane-images", &err),
         }
     }
 

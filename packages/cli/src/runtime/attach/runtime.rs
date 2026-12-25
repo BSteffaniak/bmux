@@ -2616,12 +2616,6 @@ use super::tui_surface::component_theme;
 use crate::connection::CliAttachEndpointConnector;
 #[cfg(test)]
 use crate::pane_runtime_client::attach_pane_frames_streaming;
-#[cfg(any(
-    feature = "image-sixel",
-    feature = "image-kitty",
-    feature = "image-iterm2"
-))]
-use crate::pane_runtime_client::start_attach_pane_images_streaming;
 use crate::pane_runtime_client::{
     AttachGrantTarget, BmuxPaneRuntimeClientExt, GrantAndOpenError, PaneFrameResult,
     StreamingAttachInputExt, attach_pane_frame_push_streaming, attach_pane_frames_streaming_cached,
@@ -4443,6 +4437,14 @@ struct PostHydrationSyncOutcome {
     image_fetch_pending: bool,
 }
 
+/// The longest a frame waits for the server to say where images are.
+#[cfg(any(
+    feature = "image-sixel",
+    feature = "image-kitty",
+    feature = "image-iterm2"
+))]
+const IMAGE_PLACEMENT_WAIT: Duration = Duration::from_millis(20);
+
 /// Perform post-hydration layout synchronization after a retarget (or
 /// follow-target switch) whose snapshot hydration already populated
 /// `cached_layout_state`, pane grids, and viewport ownership.
@@ -4456,6 +4458,12 @@ async fn sync_post_hydration_layout_and_subscriptions(
     client: &mut StreamingBmuxClient,
     view_state: &mut AttachViewState,
     attach_input_processor: &mut InputProcessor,
+    #[cfg(any(
+        feature = "image-sixel",
+        feature = "image-kitty",
+        feature = "image-iterm2"
+    ))]
+    image_fetch: &mut super::image_fetch::ImageFetch,
 ) -> PostHydrationSyncOutcome {
     let published_layout = view_state.cached_layout_state.clone();
     attach_input_processor.set_scroll_mode(view_state.scrollback_active());
@@ -4474,8 +4482,14 @@ async fn sync_post_hydration_layout_and_subscriptions(
         feature = "image-iterm2"
     ))]
     {
+        // Asked for from the start; what is shown stays until the answer replaces it.
         view_state.image_sequences.clear();
-        view_state.pane_images.clear();
+        if let Some(layout_state) = published_layout.as_ref() {
+            view_state
+                .pane_images
+                .retain(|id, _| layout_state.panes.iter().any(|pane| pane.id == *id));
+        }
+        image_fetch.cancel();
     }
 
     // 1. Publish local layout snapshot synchronously and start remote
@@ -4517,31 +4531,18 @@ async fn sync_post_hydration_layout_and_subscriptions(
         feature = "image-kitty",
         feature = "image-iterm2"
     ))]
-    let (images_fut, remaining_image_fetch_pending) = if view_state.presentation_only
-        || view_state.observer.is_some()
-        || view_state.host_image_caps.any_supported()
+    let (images_fut, mut image_fetch_pending) = if image_fetch.answers_are_small()
+        && (view_state.presentation_only
+            || view_state.observer.is_some()
+            || view_state.host_image_caps.any_supported())
     {
-        let dirty_panes: Vec<Uuid> = if view_state.dirty.pane_dirty_ids.is_empty() {
-            view_state.pane_buffers.keys().copied().collect()
-        } else {
-            view_state.dirty.pane_dirty_ids.iter().copied().collect()
-        };
-        let sequences: Vec<u64> = dirty_panes
-            .iter()
-            .map(|id| view_state.image_sequences.get(id).copied().unwrap_or(0))
-            .collect();
-        (
-            Some(
-                start_attach_pane_images_streaming(
-                    client,
-                    view_state.attached_id,
-                    dirty_panes,
-                    sequences,
-                )
-                .await,
-            ),
-            false,
-        )
+        let asked = images_to_ask_for(view_state);
+        let request = asked.clone();
+        let answer = start_pipelined_typed_call(client, move |capture| {
+            super::image_fetch::request_answer(capture, request, false)
+        })
+        .await;
+        (Some((asked, answer)), false)
     } else {
         (None, true)
     };
@@ -4561,7 +4562,7 @@ async fn sync_post_hydration_layout_and_subscriptions(
         },
         async {
             match images_fut {
-                Some(fut) => Some(fut.await),
+                Some((asked, answer)) => Some((asked, answer.await)),
                 None => None,
             }
         },
@@ -4591,25 +4592,27 @@ async fn sync_post_hydration_layout_and_subscriptions(
     ))]
     {
         let mut images_updated = false;
-        if let Some(Ok(deltas)) = images_result {
-            for delta in deltas {
-                if !delta.added.is_empty() || !delta.removed.is_empty() {
-                    view_state
-                        .image_sequences
-                        .insert(delta.pane_id, delta.sequence);
-                    let images = view_state.pane_images.entry(delta.pane_id).or_default();
-                    if !delta.removed.is_empty() {
-                        images.retain(|img| !delta.removed.contains(&img.id));
-                    }
-                    images.extend(delta.added);
-                    view_state.last_fast_path_meta = None;
-                    images_updated = true;
+        if let Some((asked, answer)) = images_result {
+            match answer {
+                Ok(answer) => {
+                    let services = background_services(view_state);
+                    let applied =
+                        image_fetch.answered(view_state, services.as_ref(), &asked, answer);
+                    images_updated = applied.updated;
+                    image_fetch_pending = applied.ask_again;
                 }
+                Err(error) => {
+                    switchy_log::debug!(%error, "asking for pane images failed");
+                    image_fetch_pending = true;
+                }
+            }
+            if images_updated {
+                view_state.last_fast_path_meta = None;
             }
         }
         PostHydrationSyncOutcome {
             images_updated,
-            image_fetch_pending: remaining_image_fetch_pending,
+            image_fetch_pending,
         }
     }
     #[cfg(not(any(
@@ -4622,6 +4625,50 @@ async fn sync_post_hydration_layout_and_subscriptions(
             images_updated: false,
         }
     }
+}
+
+/// The images of the panes that changed, or of all panes, since what the view has of them.
+#[cfg(any(
+    feature = "image-sixel",
+    feature = "image-kitty",
+    feature = "image-iterm2"
+))]
+fn images_to_ask_for(view_state: &AttachViewState) -> super::image_fetch::Asked {
+    let panes: Vec<Uuid> = if view_state.dirty.pane_dirty_ids.is_empty() {
+        view_state.pane_buffers.keys().copied().collect()
+    } else {
+        view_state.dirty.pane_dirty_ids.iter().copied().collect()
+    };
+    let since = panes
+        .iter()
+        .map(|id| view_state.image_sequences.get(id).copied().unwrap_or(0))
+        .collect();
+    super::image_fetch::Asked {
+        session: view_state.attached_id,
+        panes,
+        since,
+    }
+}
+
+/// Whether `client`'s server is, or may be, on another machine.
+#[cfg(any(
+    feature = "image-sixel",
+    feature = "image-kitty",
+    feature = "image-iterm2"
+))]
+fn is_remote(client: &StreamingBmuxClient) -> bool {
+    client.locality() != bmux_ipc::compression_policy::ConnectionLocality::Local
+}
+
+/// The attachment's service route for work that waits its turn.
+#[cfg(any(
+    feature = "image-sixel",
+    feature = "image-kitty",
+    feature = "image-iterm2"
+))]
+fn background_services(view_state: &AttachViewState) -> Option<bmux_plugin::AsyncServiceClient> {
+    let services = view_state.async_services.clone();
+    services.map(bmux_plugin::AsyncServiceClient::with_backpressure)
 }
 
 fn aggregate_extension_render_stats(
@@ -7814,6 +7861,19 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
         feature = "image-iterm2"
     ))]
     let mut image_fetch_pending = view_state.presentation_only || view_state.observer.is_some();
+    #[cfg(any(
+        feature = "image-sixel",
+        feature = "image-kitty",
+        feature = "image-iterm2"
+    ))]
+    let mut image_fetch = super::image_fetch::ImageFetch::new(is_remote(&client));
+    // Fetched images joined the view since the last frame.
+    #[cfg(any(
+        feature = "image-sixel",
+        feature = "image-kitty",
+        feature = "image-iterm2"
+    ))]
+    let mut images_arrived = false;
 
     // Seed the renderers with the view's whole scene. Reading it also restarts what the view
     // pushes (deltas, relayed as they arrive, each marking the frame dirty) from a whole scene.
@@ -8830,6 +8890,47 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                 }
             }
 
+            // After everything else the server is asked: images wait for keys and frames.
+            progress = async {
+                #[cfg(any(
+                    feature = "image-sixel",
+                    feature = "image-kitty",
+                    feature = "image-iterm2"
+                ))]
+                {
+                    image_fetch.progress().await
+                }
+                #[cfg(not(any(
+                    feature = "image-sixel",
+                    feature = "image-kitty",
+                    feature = "image-iterm2"
+                )))]
+                {
+                    std::future::pending::<()>().await;
+                }
+            } => {
+                only_draws = true;
+                #[cfg(any(
+                    feature = "image-sixel",
+                    feature = "image-kitty",
+                    feature = "image-iterm2"
+                ))]
+                {
+                    let services = background_services(&view_state);
+                    let applied = image_fetch.apply(&mut view_state, services.as_ref(), progress);
+                    images_arrived |= applied.updated;
+                    image_fetch_pending |= applied.ask_again;
+                }
+                #[cfg(not(any(
+                    feature = "image-sixel",
+                    feature = "image-kitty",
+                    feature = "image-iterm2"
+                )))]
+                {
+                    let () = progress;
+                }
+            }
+
             frontend_event = frontend_bindings.next() => {
                 match frontend_event? {
                     super::frontend_bindings::FrontendEvent::Prompt(prompt) => {
@@ -9373,9 +9474,15 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
             ))]
             {
                 view_state.image_sequences.clear();
-                view_state.pane_images.clear();
-                // Geometry changes invalidate placements, not uploaded content.
-                // The next frame reconciles visibility/crops against the new layout.
+                if let Some(layout_state) = view_state.cached_layout_state.as_ref() {
+                    let panes = &layout_state.panes;
+                    view_state
+                        .pane_images
+                        .retain(|id, _| panes.iter().any(|pane| pane.id == *id));
+                }
+                image_fetch.cancel();
+                // Geometry changes invalidate placements, not uploaded content: what is shown
+                // stays until the answer replaces it.
                 image_fetch_pending = true;
             }
         } } else if !view_state.input_suspended
@@ -9385,6 +9492,12 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                 &mut client,
                 &mut view_state,
                 &mut attach_input_processor,
+                #[cfg(any(
+                    feature = "image-sixel",
+                    feature = "image-kitty",
+                    feature = "image-iterm2"
+                ))]
+                &mut image_fetch,
             )
             .await;
             if sync_outcome.images_updated {
@@ -9669,45 +9782,43 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                 feature = "image-iterm2"
             ))]
             {
-                let mut updated = false;
+                let mut updated = std::mem::take(&mut images_arrived);
                 if image_fetch_pending
+                    && image_fetch.idle()
                     && (view_state.presentation_only
                         || view_state.observer.is_some()
                         || view_state.host_image_caps.any_supported())
+                    && let Some(services) = background_services(&view_state)
                 {
                     image_fetch_pending = false;
-                    let dirty_panes: Vec<Uuid> = if view_state.dirty.pane_dirty_ids.is_empty() {
-                        view_state.pane_buffers.keys().copied().collect()
+                    let asked = images_to_ask_for(&view_state);
+                    // An answer from this machine is in time for the frame that shows the output
+                    // the images moved with.
+                    let answer = if image_fetch.answers_at_once() {
+                        let request = asked.clone();
+                        let answer = start_pipelined_typed_call(&mut client, move |capture| {
+                            super::image_fetch::request_answer(capture, request, false)
+                        })
+                        .await;
+                        switchy_async::time::timeout(IMAGE_PLACEMENT_WAIT, answer)
+                            .await
+                            .ok()
+                            .and_then(Result::ok)
                     } else {
-                        view_state.dirty.pane_dirty_ids.iter().copied().collect()
+                        None
                     };
-                    let sequences: Vec<u64> = dirty_panes
-                        .iter()
-                        .map(|id| view_state.image_sequences.get(id).copied().unwrap_or(0))
-                        .collect();
-                    if let Ok(deltas) = client
-                        .attach_pane_images(view_state.attached_id, dirty_panes, sequences)
-                        .await
-                    {
-                        for delta in deltas {
-                            if !delta.added.is_empty() || !delta.removed.is_empty() {
-                                view_state
-                                    .image_sequences
-                                    .insert(delta.pane_id, delta.sequence);
-                                // Apply delta incrementally: remove deleted images,
-                                // then append newly added ones.
-                                let images =
-                                    view_state.pane_images.entry(delta.pane_id).or_default();
-                                if !delta.removed.is_empty() {
-                                    images.retain(|img| !delta.removed.contains(&img.id));
-                                }
-                                images.extend(delta.added);
-                                view_state.last_fast_path_meta = None;
-                                frame_needs_render = true;
-                                updated = true;
-                            }
-                        }
+                    if let Some(answer) = answer {
+                        let applied =
+                            image_fetch.answered(&mut view_state, Some(&services), &asked, answer);
+                        updated |= applied.updated;
+                        image_fetch_pending = applied.ask_again;
+                    } else {
+                        image_fetch.ask(&services, asked);
                     }
+                }
+                if updated {
+                    view_state.last_fast_path_meta = None;
+                    frame_needs_render = true;
                 }
                 updated
             }
@@ -9965,6 +10076,12 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
     barrier_sync.reset();
     catalog_refresh.cancel();
     owner_refresh.cancel();
+    #[cfg(any(
+        feature = "image-sixel",
+        feature = "image-kitty",
+        feature = "image-iterm2"
+    ))]
+    image_fetch.reconnected(is_remote(&client));
     unrendered_paint = None;
     render_deferred = false;
     // Theme the new connection's decoration view, as attaching did.
@@ -35763,6 +35880,12 @@ server_timeout = 2345
             &mut client,
             &mut view_state,
             &mut input_processor,
+            #[cfg(any(
+                feature = "image-sixel",
+                feature = "image-kitty",
+                feature = "image-iterm2"
+            ))]
+            &mut super::super::image_fetch::ImageFetch::new(false),
         )
         .await;
 

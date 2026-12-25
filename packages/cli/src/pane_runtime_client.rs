@@ -1,9 +1,3 @@
-#[cfg(any(
-    feature = "image-sixel",
-    feature = "image-kitty",
-    feature = "image-iterm2"
-))]
-use bmux_attach_image_protocol::AttachPaneImageDelta;
 use bmux_client::ClientError;
 use bmux_ipc::ErrorCode;
 use bmux_pane_runtime_plugin_api::{
@@ -5323,40 +5317,6 @@ pub async fn start_paced_frame_push_streaming(
             Err(error) if error.is_service_absent() => Ok(None),
             Ok(Err(err)) => typed_server_error("attach-paced-frames-v1 subscribe", &err),
             Err(err) => typed_dispatch_error("attach-paced-frames-v1 subscribe", &err),
-        }
-    })
-    .await
-}
-
-/// Start an `attach-pane-images` delta query on `client` without waiting for
-/// its reply so it can overlap in flight with independent post-retarget RPCs.
-#[cfg(any(
-    feature = "image-sixel",
-    feature = "image-kitty",
-    feature = "image-iterm2"
-))]
-pub async fn start_attach_pane_images_streaming(
-    client: &mut bmux_client::StreamingBmuxClient,
-    session_id: Uuid,
-    pane_ids: Vec<Uuid>,
-    since_sequences: Vec<u64>,
-) -> std::pin::Pin<Box<dyn Future<Output = ClientResult<Vec<AttachPaneImageDelta>>> + Send>> {
-    start_pipelined_typed_call(client, move |mut capture| async move {
-        match AttachState::client::attach_pane_images(
-            &mut capture,
-            session_id,
-            pane_ids,
-            since_sequences,
-        )
-        .await
-        {
-            Ok(Ok(images)) => serde_json::from_slice::<Vec<AttachPaneImageDelta>>(&images.encoded)
-                .map_err(|e| ClientError::ServerError {
-                    code: ErrorCode::Internal,
-                    message: format!("decode pane-images deltas: {e}"),
-                }),
-            Ok(Err(err)) => typed_server_error("attach-pane-images", &err),
-            Err(err) => typed_dispatch_error("attach-pane-images", &err),
         }
     })
     .await

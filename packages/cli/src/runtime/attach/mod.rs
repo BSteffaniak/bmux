@@ -11,6 +11,18 @@ pub mod events;
 pub mod frontend_bindings;
 pub mod headless;
 mod host_views;
+#[cfg(any(
+    feature = "image-sixel",
+    feature = "image-kitty",
+    feature = "image-iterm2"
+))]
+mod image_fetch;
+#[cfg(any(
+    feature = "image-sixel",
+    feature = "image-kitty",
+    feature = "image-iterm2"
+))]
+mod image_pace;
 pub mod input;
 pub mod ipc_policy;
 mod kept_presentations;

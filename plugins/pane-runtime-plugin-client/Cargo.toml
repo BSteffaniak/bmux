@@ -11,7 +11,6 @@ repository  = { workspace = true }
 version     = { workspace = true }
 
 [dependencies]
-bmux_attach_image_protocol   = { workspace = true }
 bmux_attach_layout_protocol  = { workspace = true }
 bmux_attach_token_state      = { workspace = true }
 bmux_client                  = { workspace = true }
@@ -35,7 +34,6 @@ switchy_async = { workspace = true, features = ["macros", "rt-multi-thread", "te
 default = []
 
 fail-on-warnings = [
-    "bmux_attach_image_protocol/fail-on-warnings",
     "bmux_attach_layout_protocol/fail-on-warnings",
     "bmux_attach_token_state/fail-on-warnings",
     "bmux_client/fail-on-warnings",
