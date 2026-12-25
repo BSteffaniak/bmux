@@ -653,6 +653,11 @@ pub fn make_readable(path: &Path) -> std::io::Result<()> {
     set_mode(path, 0o644)
 }
 
+// Systems without file modes do nothing here; the callers handle the same result on all.
+#[cfg_attr(
+    not(unix),
+    allow(clippy::missing_const_for_fn, clippy::unnecessary_wraps)
+)]
 fn set_mode(path: &Path, mode: u32) -> std::io::Result<()> {
     #[cfg(unix)]
     {
