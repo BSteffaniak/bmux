@@ -1,3 +1,8 @@
+#[cfg(any(
+    feature = "image-sixel",
+    feature = "image-kitty",
+    feature = "image-iterm2"
+))]
 use bmux_attach_image_protocol::AttachPaneImageDelta;
 use bmux_client::ClientError;
 use bmux_ipc::ErrorCode;
