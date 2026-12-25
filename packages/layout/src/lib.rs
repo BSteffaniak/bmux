@@ -749,6 +749,11 @@ impl LayoutTree {
         // The text it goes on from there. (What was shown stays shown: laid out without it,
         // the content no longer says so.)
         let mut resumed = fragmentation::Resumed::default();
+        // How many pages ended where they started, and what lagged behind the last one of
+        // them that was a power of two: what lags changes on each, and coming back to it
+        // means they go round in circles.
+        let mut stays = 0_usize;
+        let mut circle: Option<fragmentation::Carry> = None;
         loop {
             let name = flow.name_at(from);
             let index = pages.len();
@@ -874,7 +879,7 @@ impl LayoutTree {
                 let (mut next, mut slice) = (next, slice);
                 // Every page but the first moves on: down the content, or in what lags
                 // behind (which may take a page alone).
-                if going_on == at.carry {
+                if going_on == at.carry || circle.as_ref() == Some(&going_on) {
                     let end = slice.end;
                     (next, slice) = fragmentation::move_on(&at, next, slice, page_area.height);
                     if slice.end > end {
@@ -890,6 +895,15 @@ impl LayoutTree {
             let Some((next, end, going_on)) = next else {
                 return pages;
             };
+            if end > start || next.y > from {
+                stays = 0;
+                circle = None;
+            } else {
+                stays += 1;
+                if stays.is_power_of_two() {
+                    circle = Some(going_on.clone());
+                }
+            }
             forced = next.forced;
             carry = going_on;
             start = end;

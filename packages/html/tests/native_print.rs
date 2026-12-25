@@ -295,3 +295,23 @@ fn a_float_on_a_page_of_another_width_prints_to_its_end() {
         .expect("the native engine prints");
     assert_eq!(pages.len(), 3);
 }
+
+/// Repeated headers and footers leave nested tables next to no room in their columns: the
+/// content was cut into thousands of slivers, and with pages of two widths the same two
+/// came again and again.
+#[test]
+fn pages_with_next_to_no_room_come_to_their_end() {
+    for html in [
+        r#"<table border=1><td style="box-decoration-break:clone;columns:3;column-fill:auto;height:200px;break-inside:avoid"><table style="height:3000px"><thead><td>h</thead><tr style="height:900px;1fr"><td height=29><table><tfoot><td>h</tfoot><tr style="break-before:page;height:900px">"#,
+        r#"<!doctype html><style>@page x{size:300px 200px}</style><table border=1><thead></thead><td 1fr">display:inline-block"><td style="box-decoration-break:clone;columns:3;column-fill:auto;height:200px;break-inside:avoid"><fieldset height=56>dolor ipsum amet</fieldset><table style="page:x;box-decoration-break:clone"><tfoot><td>h</tfoot><tr></tr><td><p style="orphans:3"><table style="margin:4px flex-wrap:wrap;break-before:page"><td style="break-after:page;min-height:120px;page:y"></table><table break-before:column"><thead><tr><td>h</td></tr></thead><tr><td style="page:x"><td style="position:relative;top:30px"><img width=46 height=29><table><tfoot><tr><td>h</td></tr></tfoot><tr></tr>width:40%"><td style="height:3000px;page:x"><table><tr><td><img width=33 height=54></td></tr></table> <fieldset style="break-before:avoid;margin:-6px 0">"#,
+    ] {
+        let document = HtmlEngine::native()
+            .load(html, None, PagePolicy::default())
+            .unwrap();
+        let pages = document
+            .paginate(PrintSetup::a4(CellPixels::DEFAULT))
+            .unwrap()
+            .expect("the native engine prints");
+        assert!(pages.len() < 40, "{} pages", pages.len());
+    }
+}
