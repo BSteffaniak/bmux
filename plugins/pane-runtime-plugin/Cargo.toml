@@ -124,6 +124,7 @@ image-registry = [
 simulator = [
     "bmux_client/simulator",
     "bmux_ipc/simulator",
+    "bmux_plugin/simulator",
     "bmux_plugin_sdk/simulator",
     "bmux_pty/simulator",
     "bmux_terminal_grid/record",

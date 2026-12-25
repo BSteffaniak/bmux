@@ -56,6 +56,7 @@ device-seal = []
 simulator = [
     "bmux_config/simulator",
     "bmux_ipc/simulator",
+    "bmux_plugin/simulator",
     "bmux_plugin_runtime/simulator",
     "bmux_plugin_sdk/simulator",
     "switchy_async/thread-simulator",

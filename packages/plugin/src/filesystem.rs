@@ -1,29 +1,55 @@
 //! Filesystem publication primitives. Callers own transaction locking and format validation.
 use std::io::{self, Write as _};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+use switchy_fs::sync::{self, OpenOptions};
 
 /// Publish a complete, flushed file without replacing existing state.
 ///
 /// # Errors
 /// Returns filesystem errors, including an existing destination.
 pub fn publish_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let parent = path
-        .parent()
-        .ok_or_else(|| io::Error::other("missing parent"))?;
-    let mut stage = switchy_fs::standard::temp_dir::NamedTempFile::new_in(parent)?;
-    stage.write_all(bytes)?;
-    stage.as_file().sync_all()?;
-    #[cfg(windows)]
-    {
-        // Close the staging handle before moving it on Windows.
-        let stage = stage.into_temp_path();
-        rename_new(&stage, path)
+    let staged = stage(path, bytes)?;
+    names::publish_new(&staged.stage.0, path)?;
+    sync_parent(path)
+}
+
+/// Create directory `path` and any missing parents, and make all of them durable: a directory
+/// lost to a power cut takes along every file published in it.
+///
+/// One that exists is no exception: whoever made it, another program perhaps, may not have
+/// flushed it. This flushes up to every ancestor, so call it once for a directory, not for
+/// each file.
+///
+/// # Errors
+/// Returns errors creating a directory, or flushing `path`'s parent or one created here.
+pub fn create_dir_all_durable(path: &Path) -> io::Result<()> {
+    let existing = path
+        .ancestors()
+        .find(|directory| directory.as_os_str().is_empty() || switchy_fs::exists(directory))
+        .map(Path::to_owned);
+    sync::create_dir_all(path)?;
+    let mut ours = true;
+    for (depth, directory) in path.ancestors().enumerate() {
+        ours &= existing.as_deref() != Some(directory);
+        let Some(parent) = directory.parent() else {
+            break;
+        };
+        let relative = parent.as_os_str().is_empty();
+        let parent = if relative { Path::new(".") } else { parent };
+        if let Err(error) = names::sync_directory(parent) {
+            // A directory this user may not open, or on a file system that does not flush
+            // directories, is the system's own and older than `path`.
+            if ours || depth == 0 {
+                return Err(error);
+            }
+            break;
+        }
+        if relative {
+            break;
+        }
     }
-    #[cfg(not(windows))]
-    {
-        stage.persist_noclobber(path).map_err(|error| error.error)?;
-        sync_parent(path)
-    }
+    Ok(())
 }
 
 /// Atomically replace a value after flushing its complete contents.
@@ -41,8 +67,17 @@ pub fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
 /// Staging does the slow part of [`replace`], so a caller that serializes
 /// writers can hold its lock for [`Staged::replace`] alone.
 pub struct Staged {
-    stage: switchy_fs::standard::temp_dir::NamedTempFile,
-    path: std::path::PathBuf,
+    stage: StagingFile,
+    path: PathBuf,
+}
+
+/// A staging file, removed when dropped (one that was published has another name by then).
+struct StagingFile(PathBuf);
+
+impl Drop for StagingFile {
+    fn drop(&mut self) {
+        let _ = sync::remove_file(&self.0);
+    }
 }
 
 /// Write and flush `bytes` for `path` without publishing them.
@@ -53,9 +88,18 @@ pub fn stage(path: &Path, bytes: &[u8]) -> io::Result<Staged> {
     let parent = path
         .parent()
         .ok_or_else(|| io::Error::other("missing parent"))?;
-    let mut stage = switchy_fs::standard::temp_dir::NamedTempFile::new_in(parent)?;
-    stage.write_all(bytes)?;
-    stage.as_file().sync_all()?;
+    // Unique to this write: concurrent writers, in other processes too, never share one.
+    let name = parent.join(format!(".tmp-{}", switchy_uuid::new_v4()));
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&name)?;
+    let stage = StagingFile(name);
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    // Closed before it is moved, which Windows needs.
+    drop(file);
     Ok(Staged {
         stage,
         path: path.to_owned(),
@@ -68,52 +112,8 @@ impl Staged {
     /// # Errors
     /// Returns publication errors; the previous file is kept.
     pub fn replace(self) -> io::Result<()> {
-        #[cfg(windows)]
-        {
-            use windows_sys::Win32::Storage::FileSystem::MOVEFILE_REPLACE_EXISTING;
-            let stage = self.stage.into_temp_path();
-            windows_move(&stage, &self.path, MOVEFILE_REPLACE_EXISTING)
-        }
-        #[cfg(not(windows))]
-        {
-            self.stage
-                .persist(&self.path)
-                .map_err(|error| error.error)?;
-            Ok(())
-        }
+        names::replace(&self.stage.0, &self.path)
     }
-}
-
-#[cfg(windows)]
-fn windows_move(source: &Path, destination: &Path, flags: u32) -> io::Result<()> {
-    use std::os::windows::ffi::OsStrExt as _;
-    use windows_sys::Win32::Storage::FileSystem::{MOVEFILE_WRITE_THROUGH, MoveFileExW};
-    fn wide(path: &Path) -> io::Result<Vec<u16>> {
-        let mut value: Vec<u16> = path.as_os_str().encode_wide().collect();
-        if value.contains(&0) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "path contains NUL",
-            ));
-        }
-        value.push(0);
-        Ok(value)
-    }
-    let source = wide(source)?;
-    let destination = wide(destination)?;
-    // No COPY_ALLOWED: publication must be a same-filesystem move.
-    // SAFETY: the NUL-terminated buffers remain live throughout the call.
-    if unsafe {
-        MoveFileExW(
-            source.as_ptr(),
-            destination.as_ptr(),
-            flags | MOVEFILE_WRITE_THROUGH,
-        )
-    } == 0
-    {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(())
 }
 
 /// Rename canonical state without replacement, durably publishing the name.
@@ -124,25 +124,12 @@ fn windows_move(source: &Path, destination: &Path, flags: u32) -> io::Result<()>
 /// # Errors
 /// Returns filesystem errors; a failure after rename requires retry/recovery.
 pub fn rename_new(source: &Path, destination: &Path) -> io::Result<()> {
-    #[cfg(windows)]
-    {
-        windows_move(source, destination, 0)
+    names::move_new(source, destination)?;
+    sync_parent(destination)?;
+    if source.parent() != destination.parent() {
+        sync_parent(source)?;
     }
-    #[cfg(not(windows))]
-    {
-        if destination.try_exists()? {
-            return Err(io::Error::new(
-                io::ErrorKind::AlreadyExists,
-                "destination exists",
-            ));
-        }
-        std::fs::rename(source, destination)?;
-        sync_parent(destination)?;
-        if source.parent() != destination.parent() {
-            sync_parent(source)?;
-        }
-        Ok(())
-    }
+    Ok(())
 }
 
 /// Make a published name durable. Windows moves are written through already.
@@ -153,11 +140,99 @@ pub fn sync_parent(path: &Path) -> io::Result<()> {
     let parent = path
         .parent()
         .ok_or_else(|| io::Error::other("missing parent"))?;
-    #[cfg(windows)]
-    let _ = parent;
-    #[cfg(not(windows))]
-    std::fs::File::open(parent)?.sync_all()?;
-    Ok(())
+    names::sync_directory(parent)
+}
+
+/// How this system gives a file another name.
+#[cfg(any(not(windows), feature = "simulator"))]
+mod names {
+    use std::io;
+    use std::path::Path;
+
+    use switchy_fs::sync;
+
+    pub(super) fn publish_new(stage: &Path, path: &Path) -> io::Result<()> {
+        sync::rename_noreplace(stage, path)
+    }
+
+    pub(super) fn replace(stage: &Path, path: &Path) -> io::Result<()> {
+        sync::rename(stage, path)
+    }
+
+    pub(super) fn move_new(source: &Path, destination: &Path) -> io::Result<()> {
+        match sync::symlink_metadata(destination) {
+            Ok(_) => Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "destination exists",
+            )),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                sync::rename(source, destination)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    pub(super) fn sync_directory(directory: &Path) -> io::Result<()> {
+        sync::sync_directory(directory)
+    }
+}
+
+/// How this system gives a file another name: moves that are written through.
+#[cfg(all(windows, not(feature = "simulator")))]
+mod names {
+    use std::io;
+    use std::os::windows::ffi::OsStrExt as _;
+    use std::path::Path;
+
+    use windows_sys::Win32::Storage::FileSystem::{
+        MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
+    };
+
+    pub(super) fn publish_new(stage: &Path, path: &Path) -> io::Result<()> {
+        move_file(stage, path, 0)
+    }
+
+    pub(super) fn replace(stage: &Path, path: &Path) -> io::Result<()> {
+        move_file(stage, path, MOVEFILE_REPLACE_EXISTING)
+    }
+
+    pub(super) fn move_new(source: &Path, destination: &Path) -> io::Result<()> {
+        move_file(source, destination, 0)
+    }
+
+    #[allow(clippy::unnecessary_wraps)] // As the other systems' is.
+    pub(super) const fn sync_directory(_directory: &Path) -> io::Result<()> {
+        Ok(())
+    }
+
+    fn move_file(source: &Path, destination: &Path, flags: u32) -> io::Result<()> {
+        fn wide(path: &Path) -> io::Result<Vec<u16>> {
+            let mut value: Vec<u16> = path.as_os_str().encode_wide().collect();
+            if value.contains(&0) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "path contains NUL",
+                ));
+            }
+            value.push(0);
+            Ok(value)
+        }
+        let source = wide(source)?;
+        let destination = wide(destination)?;
+        // No COPY_ALLOWED: publication must be a same-filesystem move.
+        // SAFETY: the NUL-terminated buffers remain live throughout the call.
+        if unsafe {
+            MoveFileExW(
+                source.as_ptr(),
+                destination.as_ptr(),
+                flags | MOVEFILE_WRITE_THROUGH,
+            )
+        } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -200,6 +275,17 @@ mod tests {
         staged.replace().unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), b"replacement");
         assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn durable_directories_are_made_with_their_parents_and_may_exist() {
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let path = root.path().join("a").join("b");
+        create_dir_all_durable(&path).unwrap();
+        create_dir_all_durable(&path).unwrap();
+        assert!(path.is_dir());
+        publish_new(&path.join("state"), b"x").unwrap();
+        assert!(create_dir_all_durable(&path.join("state")).is_err());
     }
 
     #[test]

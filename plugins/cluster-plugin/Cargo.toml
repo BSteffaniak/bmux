@@ -76,6 +76,7 @@ fail-on-warnings = [
 simulator = [
     "bmux_config/simulator",
     "bmux_ipc/simulator",
+    "bmux_plugin/simulator",
     "bmux_plugin_sdk/simulator",
     "dep:switchy_simulation",
     "switchy_async/thread-simulator",

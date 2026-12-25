@@ -43,7 +43,7 @@ use declaration::provides::{
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use switchy_thread::sync::{Arc, Mutex, RwLock};
 use switchy_uuid::Uuid;
 
 // ── Domain helpers ───────────────────────────────────────────────────
@@ -902,8 +902,8 @@ impl StoredPermissions {
 /// `permissions-v1` first, and update `cached` atomically before returning.
 #[derive(Default)]
 struct PolicyStore {
-    cached: std::sync::RwLock<Option<Arc<StoredPermissions>>>,
-    mutation: std::sync::Mutex<()>,
+    cached: RwLock<Option<Arc<StoredPermissions>>>,
+    mutation: Mutex<()>,
 }
 
 impl PolicyStore {

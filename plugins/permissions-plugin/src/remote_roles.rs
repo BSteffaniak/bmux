@@ -8,8 +8,10 @@ use bmux_permissions_plugin_api::remote_role_types::RemoteRole;
 use bmux_plugin::HostRuntimeApi;
 use bmux_plugin_sdk::{RouteAccess, StorageGetRequest, StorageSetRequest};
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use switchy_thread::sync::{
+    Arc, Mutex, RwLock,
+    atomic::{AtomicBool, Ordering},
+};
 use switchy_uuid::Uuid;
 
 type Roles = Arc<RwLock<BTreeMap<Uuid, RemoteRole>>>;

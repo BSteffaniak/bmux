@@ -1,8 +1,7 @@
 //! Snapshot-owned durable catalog. Entries belong to exact runtime targets;
 //! retaining another entry never authorizes restoring it into this runtime.
-use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use bmux_plugin::filesystem;
 use bmux_snapshot_plugin_api::envelope::CombinedSnapshotEnvelope;
@@ -10,6 +9,8 @@ use bmux_snapshot_runtime::{
     SnapshotOrchestratorError as Error, SnapshotOrchestratorResult as Result,
 };
 use serde_json::{Value, json};
+use switchy_fs::sync::{self, File, OpenOptions};
+use switchy_time::Instant;
 
 /// How often a save prepares the file again after another target's save got in
 /// first, before it writes with the lock held.
@@ -51,7 +52,7 @@ impl ManagedCatalog {
             .path
             .parent()
             .ok_or_else(|| Error::Other("snapshot catalog has no parent".into()))?;
-        std::fs::create_dir_all(parent).map_err(|error| io(&error))?;
+        sync::create_dir_all(parent).map_err(|error| io(&error))?;
         let file = OpenOptions::new()
             .read(true)
             .write(true)
@@ -63,8 +64,11 @@ impl ManagedCatalog {
         loop {
             match file.try_lock() {
                 Ok(()) => return Ok(file),
-                Err(std::fs::TryLockError::WouldBlock) if Instant::now() < deadline => {
-                    std::thread::sleep(Duration::from_millis(10));
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::WouldBlock
+                        && Instant::now() < deadline =>
+                {
+                    switchy_thread::thread::sleep(Duration::from_millis(10));
                 }
                 Err(error) => {
                     return Err(Error::Other(format!(
@@ -77,7 +81,7 @@ impl ManagedCatalog {
 
     /// The file's contents, `None` when there is no file.
     fn read_bytes(&self) -> Result<Option<Vec<u8>>> {
-        match std::fs::read(&self.path) {
+        match sync::read(&self.path) {
             Ok(bytes) => Ok(Some(bytes)),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(error) => Err(io(&error)),
@@ -184,7 +188,7 @@ impl ManagedCatalog {
         let bytes =
             serde_json::to_vec_pretty(&catalog).map_err(|error| Error::Codec(error.to_string()))?;
         if let Some(parent) = self.path.parent() {
-            std::fs::create_dir_all(parent).map_err(|error| io(&error))?;
+            sync::create_dir_all(parent).map_err(|error| io(&error))?;
         }
         filesystem::stage(&self.path, &bytes).map_err(|error| io(&error))
     }
@@ -203,7 +207,7 @@ impl ManagedCatalog {
             .keys()
             .cloned()
             .collect::<Vec<_>>();
-        let legacy = match std::fs::symlink_metadata(&self.legacy) {
+        let legacy = match sync::symlink_metadata(&self.legacy) {
             Ok(_) => format!(
                 "legacy snapshot retained at {} (explicit recovery only)",
                 self.legacy.display()

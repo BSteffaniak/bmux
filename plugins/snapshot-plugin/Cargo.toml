@@ -32,7 +32,11 @@ switchy_async = { workspace = true, features = [
     "time",
     "util",
 ] }
+switchy_env = { workspace = true, features = ["std"] }
+switchy_fs = { workspace = true, features = ["std", "sync"] }
 switchy_log = { workspace = true }
+switchy_thread = { workspace = true, features = ["std"] }
+switchy_time = { workspace = true, features = ["std"] }
 
 [dev-dependencies]
 bmux_contexts_plugin_api   = { workspace = true }
@@ -40,7 +44,6 @@ bmux_plugin_test           = { workspace = true }
 bmux_test_support          = { workspace = true }
 bmux_workspaces_plugin     = { workspace = true }
 bmux_workspaces_plugin_api = { workspace = true }
-switchy_fs                 = { workspace = true, features = ["std"] }
 
 [features]
 # Package this crate as a dynamic library for one component. Only the

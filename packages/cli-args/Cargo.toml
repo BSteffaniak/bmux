@@ -15,3 +15,7 @@ bmux_terminal = { workspace = true }
 
 [features]
 fail-on-warnings = ["bmux_terminal/fail-on-warnings"]
+
+[package.metadata.switchy.simulation]
+reason = "parses a command line and prints its help and errors: plugins link it for their CLI commands, which no simulation runs"
+runs = false

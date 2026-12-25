@@ -462,7 +462,7 @@ impl ReservationStore {
         // may be platform aliases and are not ownership evidence.
         validate_authority_directory(root)?;
         // Durably: a store whose directory a power cut loses forgets every launch it admitted.
-        crate::atomic_state::create_dir_all_durable(root).map_err(failed)?;
+        bmux_plugin::filesystem::create_dir_all_durable(root).map_err(failed)?;
         crate::platform::files::restrict_directory(root).map_err(failed)?;
         Ok(Self {
             root: root.to_path_buf(),

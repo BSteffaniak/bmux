@@ -42,7 +42,7 @@ serde_json              = { workspace = true }
 switchy_digest          = { workspace = true }
 switchy_env             = { workspace = true, features = ["std"] }
 switchy_error_derive    = { workspace = true }
-switchy_fs              = { workspace = true, features = ["std"] }
+switchy_fs              = { workspace = true, features = ["std", "sync"] }
 switchy_log             = { workspace = true }
 switchy_regex           = { workspace = true }
 switchy_time            = { workspace = true, features = ["std"] }
@@ -81,6 +81,19 @@ default = []
 # hosts (loader, registry, scoped runtime) build without terminal UI crates.
 tui = ["dep:bmux_cell_geometry", "dep:bmux_presentation_state", "dep:bmux_tui"]
 
+# In a simulation: its filesystem, clock and threads.
+simulator = [
+    "bmux_ipc/simulator",
+    "bmux_plugin_runtime/simulator",
+    "bmux_plugin_sdk/simulator",
+    "switchy_async/thread-simulator",
+    "switchy_env/simulator",
+    "switchy_fs/simulator",
+    "switchy_thread/simulator",
+    "switchy_time/simulator",
+    "switchy_uuid/simulator",
+]
+
 # Development features
 fail-on-warnings = [
     "bmux_cell_geometry?/fail-on-warnings",
@@ -100,7 +113,7 @@ fail-on-warnings = [
 [package.metadata.switchy.simulation]
 # Hosting bundled plugins. Not: installing, finding and verifying plugins, and dynamic libraries.
 # (`cargo sim server --coverage` fails if a line of another file runs.)
-os-named-in = ["loader.rs"]
+os-named-in = ["filesystem.rs", "loader.rs"]
 only = [
     "activation_ports.rs",
     "activation_registrations.rs",
@@ -108,6 +121,7 @@ only = [
     "connection_principals.rs",
     "event_bus.rs",
     "extension_points.rs",
+    "filesystem.rs",
     "host_connections.rs",
     "host_lifecycle.rs",
     "host_ports.rs",

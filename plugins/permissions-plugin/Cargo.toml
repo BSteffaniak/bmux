@@ -23,6 +23,7 @@ bmux_sessions_plugin_api     = { workspace = true }
 serde                        = { workspace = true, features = ["derive", "std"] }
 serde_json                   = { workspace = true }
 switchy_log                  = { workspace = true }
+switchy_thread               = { workspace = true, features = ["std"] }
 switchy_uuid                 = { workspace = true }
 
 [dev-dependencies]

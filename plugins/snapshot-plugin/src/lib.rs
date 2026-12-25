@@ -41,8 +41,6 @@ mod participant;
 pub use bmux_snapshot_plugin_api::envelope::{CombinedSnapshotEnvelope, SectionV1};
 pub use orchestrator::BmuxSnapshotOrchestrator;
 
-use std::sync::Arc;
-
 use bmux_plugin_sdk::ComponentRole;
 use bmux_plugin_sdk::author::{self, Activation, Call, Deactivation, Declarations, Plugin};
 use bmux_plugin_sdk::host_points::extension_points::lifecycle_v1 as lifecycle;
@@ -60,6 +58,7 @@ use declaration::provides::{
     snapshot_participant_state_v1, snapshot_state,
 };
 use switchy_log::{debug, warn};
+use switchy_thread::sync::Arc;
 
 /// The combined snapshot's file (`bmux-snapshot-v1.json`), under the host
 /// data directory's `runtime`.
@@ -76,7 +75,7 @@ const MAX_PARTICIPANTS: usize = 256;
 type Admission = switchy_async::sync::RwLock<bool>;
 
 pub struct SnapshotPlugin {
-    orchestrator: std::sync::RwLock<Option<Arc<BmuxSnapshotOrchestrator>>>,
+    orchestrator: switchy_thread::sync::RwLock<Option<Arc<BmuxSnapshotOrchestrator>>>,
     /// Participant restores are admitted only during the startup step.
     restore_admitted: Admission,
     /// Participant quiesce is admitted only during the shutdown step.
@@ -87,7 +86,7 @@ pub struct SnapshotPlugin {
 impl Default for SnapshotPlugin {
     fn default() -> Self {
         Self {
-            orchestrator: std::sync::RwLock::new(None),
+            orchestrator: switchy_thread::sync::RwLock::new(None),
             restore_admitted: Admission::new(false),
             quiesce_admitted: Admission::new(false),
             client_preflight: None,
@@ -96,8 +95,11 @@ impl Default for SnapshotPlugin {
 }
 
 fn slot_mut<T>(
-    slot: &std::sync::RwLock<T>,
-) -> std::result::Result<std::sync::RwLockWriteGuard<'_, T>, bmux_plugin_sdk::PluginCommandError> {
+    slot: &switchy_thread::sync::RwLock<T>,
+) -> std::result::Result<
+    switchy_thread::sync::RwLockWriteGuard<'_, T>,
+    bmux_plugin_sdk::PluginCommandError,
+> {
     slot.write()
         .map_err(|_| bmux_plugin_sdk::PluginCommandError::failed("plugin state lock poisoned"))
 }
@@ -137,12 +139,14 @@ impl Settings {
 /// The exact managed target and public identity this server runs as, when
 /// it is managed: both or neither must be set, and nonempty.
 fn managed_target() -> author::Result<Option<(String, String)>> {
+    // As the system has it: a value that is not UTF-8 is refused, not taken for a missing one.
+    let read = |name| switchy_env::var_os(name).map(std::ffi::OsString::into_string);
     match (
-        std::env::var("BMUX_MANAGED_TARGET_ID"),
-        std::env::var("BMUX_MANAGED_TARGET_IDENTITY"),
+        read("BMUX_MANAGED_TARGET_ID"),
+        read("BMUX_MANAGED_TARGET_IDENTITY"),
     ) {
-        (Err(std::env::VarError::NotPresent), Err(std::env::VarError::NotPresent)) => Ok(None),
-        (Ok(target), Ok(identity)) if !target.is_empty() && !identity.is_empty() => {
+        (None, None) => Ok(None),
+        (Some(Ok(target)), Some(Ok(identity))) if !target.is_empty() && !identity.is_empty() => {
             Ok(Some((target, identity)))
         }
         _ => Err(author::Error::failed(

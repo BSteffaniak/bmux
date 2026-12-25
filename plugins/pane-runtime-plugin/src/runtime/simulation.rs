@@ -1063,7 +1063,7 @@ fn register_execution_service(
     if let Some(domain) = records.and_then(std::path::Path::parent) {
         let domain = domain.join("executions");
         // A server's state directory, made before its first activation, survives a power cut.
-        if crate::atomic_state::create_dir_all_durable(&domain).is_ok() {
+        if bmux_plugin::filesystem::create_dir_all_durable(&domain).is_ok() {
             let mut durable = Some(domain.as_path());
             while let Some(directory) = durable {
                 let _ = switchy_fs::sync::sync_directory(directory);

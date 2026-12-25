@@ -10,8 +10,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
 
+use bmux_plugin::filesystem;
 use bmux_plugin::owned_extensions::OwnedExtensions;
 use bmux_snapshot_plugin_api::extension_points::participant_v1 as participant_point;
 use bmux_snapshot_runtime::{
@@ -19,6 +19,10 @@ use bmux_snapshot_runtime::{
     SnapshotOrchestratorResult, SnapshotStatusReport,
 };
 use switchy_log::warn;
+use switchy_thread::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
+};
 
 use crate::participant::Participant;
 use bmux_snapshot_plugin_api::envelope::{CombinedSnapshotEnvelope, SectionV1};
@@ -74,6 +78,8 @@ pub struct BmuxSnapshotOrchestrator {
     contributions: Option<OwnedExtensions>,
     managed_catalog: Option<Arc<crate::managed_catalog::ManagedCatalog>>,
     status: Mutex<Status>,
+    /// Whether the directory saved to was made durable by this instance.
+    durable_directory: Arc<AtomicBool>,
     // Serializes collection and replacement, not just file IO. Once finalized,
     // no writer may observe host teardown state or reopen persistence.
     finalized: switchy_async::sync::Mutex<bool>,
@@ -93,6 +99,7 @@ impl BmuxSnapshotOrchestrator {
             path,
             dirty_flag: Arc::new(SnapshotDirtyFlag::new()),
             contributions: None,
+            durable_directory: Arc::new(AtomicBool::new(false)),
             finalized: switchy_async::sync::Mutex::new(false),
             debounce: Mutex::new(None),
             debounce_ms: None,
@@ -246,9 +253,13 @@ impl BmuxSnapshotOrchestrator {
         let envelope = CombinedSnapshotEnvelope::build(sections)?;
         let catalog = self.managed_catalog.clone();
         let target = path.clone();
-        on_pool("snapshot-write", move || match catalog {
-            Some(catalog) => catalog.save(&envelope),
-            None => write_envelope_atomic(&target, &envelope),
+        let durable_directory = Arc::clone(&self.durable_directory);
+        on_pool("snapshot-write", move || {
+            prepare_directory(&target, &durable_directory)?;
+            match catalog {
+                Some(catalog) => catalog.save(&envelope),
+                None => write_envelope_atomic(&target, &envelope),
+            }
         })
         .await?;
         if let Ok(mut status) = self.status.lock() {
@@ -332,7 +343,7 @@ impl BmuxSnapshotOrchestrator {
             if let Some(catalog) = catalog {
                 return catalog.load();
             }
-            match std::fs::read(&path) {
+            match switchy_fs::sync::read(&path) {
                 Ok(bytes) => {
                     let envelope: CombinedSnapshotEnvelope = serde_json::from_slice(&bytes)
                         .map_err(|e| SnapshotOrchestratorError::Codec(e.to_string()))?;
@@ -631,7 +642,7 @@ impl BmuxSnapshotOrchestrator {
         let snapshot_exists = if let Some(observation) = &managed_observation {
             observation.as_ref().is_ok_and(Option::is_some)
         } else {
-            self.path.as_ref().is_some_and(|path| path.exists())
+            self.path.as_ref().is_some_and(switchy_fs::exists)
         };
         let (last_write, last_restore, last_err) = self
             .status
@@ -673,21 +684,29 @@ fn write_envelope_atomic(
     write_bytes_atomic(path, &bytes)
 }
 
-pub(crate) fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> SnapshotOrchestratorResult<()> {
+/// Make the directory of `path`, durably the first time this instance saves there.
+fn prepare_directory(path: &Path, durable: &AtomicBool) -> SnapshotOrchestratorResult<()> {
     let parent = path
         .parent()
         .ok_or_else(|| SnapshotOrchestratorError::Other("snapshot path has no parent".into()))?;
-    std::fs::create_dir_all(parent)
+    if durable.load(Ordering::SeqCst) && switchy_fs::exists(parent) {
+        return Ok(());
+    }
+    filesystem::create_dir_all_durable(parent)
         .map_err(|error| SnapshotOrchestratorError::Io(error.to_string()))?;
-    bmux_plugin::filesystem::replace(path, bytes)
+    durable.store(true, Ordering::SeqCst);
+    Ok(())
+}
+
+pub(crate) fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> SnapshotOrchestratorResult<()> {
+    filesystem::replace(path, bytes)
         .map_err(|error| SnapshotOrchestratorError::Io(error.to_string()))
 }
 
 #[allow(clippy::cast_possible_truncation)]
 fn epoch_millis_now() -> u64 {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
+    switchy_time::now()
+        .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as u64)
 }
 

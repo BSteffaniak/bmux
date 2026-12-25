@@ -29,9 +29,9 @@ switchy_uuid              = { workspace = true, features = ["serde"] }
 
 # What simulations run of this crate (see switchy_cargo; `cargo sim NAME --check`).
 [package.metadata.switchy.simulation]
-# The pane runtime links this crate for the participant point it contributes to: only the
-# generated contract in lib.rs. The offline snapshot utility runs in the CLI, never in a run.
-only = ["lib.rs"]
+# The contract and the saved envelope. The offline snapshot utility runs in the CLI, never in a
+# run.
+only = ["envelope.rs", "lib.rs"]
 
 [package.metadata.cargo-machete]
 # `bmux_plugin_schema_macros::schema!` generates references to SDK transport
