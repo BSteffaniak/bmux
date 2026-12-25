@@ -1718,6 +1718,28 @@ pub(super) fn registered_plugin_infos_from_loaded(
         .collect()
 }
 
+/// The plugins an activating plugin is told of: those loaded here, then the
+/// bundled ones this process has no part of (a client-only plugin in a server)
+/// or does not enable.
+fn registered_plugin_infos_for_activation(
+    loaded_plugins: &[ProductionPlugin],
+    config: &BmuxConfig,
+) -> Result<Vec<bmux_plugin_sdk::RegisteredPluginInfo>> {
+    let mut bundled = PluginRegistry::new();
+    register_selected_bundled_plugins(&mut bundled, &config.plugins.sources)?;
+    let mut infos = registered_plugin_infos_from_loaded(loaded_plugins);
+    let loaded = infos
+        .iter()
+        .map(|info| info.id.clone())
+        .collect::<std::collections::BTreeSet<_>>();
+    infos.extend(
+        registered_plugin_infos_from_registry(&bundled)
+            .into_iter()
+            .filter(|info| !loaded.contains(&info.id)),
+    );
+    Ok(infos)
+}
+
 /// The manifest a native dynamic plugin was selected from.
 fn dynamic_manifest(plugin: &bmux_plugin::RegisteredPlugin) -> Option<String> {
     (!plugin.bundled_static && plugin.manifest.runtime == PluginRuntime::Native)
@@ -2246,7 +2268,7 @@ pub(super) async fn activate_loaded_plugins(
         .iter()
         .map(|plugin| plugin.declaration.id.as_str().to_string())
         .collect::<Vec<_>>();
-    let registered_plugins = registered_plugin_infos_from_loaded(loaded_plugins);
+    let registered_plugins = registered_plugin_infos_for_activation(loaded_plugins, config)?;
     let mut activated_count = 0_usize;
     for plugin in starting {
         if !plugin.declaration.lifecycle.activate_on_startup {
