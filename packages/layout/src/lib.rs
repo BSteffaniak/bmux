@@ -160,6 +160,9 @@ pub struct LayoutStats {
     pub layouts: usize,
     /// Layout cache hits.
     pub cache_hits: usize,
+    /// Times a multi-column container's columns were planned for a column of the container it
+    /// is in, or for a page (answers used again do not count).
+    pub column_plans: usize,
 }
 
 /// The viewport (initial containing block). Axes may be intrinsic: a `MaxContent` width
@@ -456,6 +459,7 @@ impl LayoutTree {
         self.stats = LayoutStats {
             layouts: 0,
             cache_hits: 0,
+            column_plans: 0,
         };
     }
 
@@ -759,6 +763,7 @@ impl LayoutTree {
             let info = engine::Kept {
                 tree: &self.boxes,
                 cache: flow.cache.as_deref().unwrap_or_default(),
+                plans: fragmentation::PlanMemo::default(),
             };
             let lead = if index == 0 {
                 0.0
@@ -808,6 +813,7 @@ impl LayoutTree {
             };
             let sheet = sheet_of(&flow, &info, &slice, page_area);
             pages.push(page_of(&request, spec, &sheet, mode));
+            self.stats.column_plans += info.plans.made();
             let Some(next) = next else {
                 return pages;
             };
@@ -848,6 +854,7 @@ impl LayoutTree {
         let info = engine::Kept {
             tree: &self.boxes,
             cache: cache.as_deref().unwrap_or_default(),
+            plans: fragmentation::PlanMemo::default(),
         };
         let inline = if self.boxes.writing_mode().is_vertical() {
             area.height

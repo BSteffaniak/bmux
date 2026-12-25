@@ -2,6 +2,9 @@
 
 mod common;
 
+use bmux_layout::geom::{AvailableSpace, Size};
+use bmux_layout::text::MonospaceMeasurer;
+use bmux_layout::{LayoutTree, markup};
 use common::{assert_xywh, layout};
 
 #[test]
@@ -287,4 +290,32 @@ fn column_sets_in_outer_columns_fill_each_outer_column() {
     assert_xywh(doc.xywh(9), (0.0, 70.0, 25.0, 20.0));
     assert_xywh(doc.xywh(10), (25.0, 70.0, 25.0, 20.0));
     assert_xywh(doc.xywh(11), (50.0, 0.0, 25.0, 20.0));
+}
+
+/// Planning the columns of nested multi-column containers asks each one the same things
+/// again and again; without the answers kept, every level made it several times the work
+/// (seconds for five levels).
+#[test]
+fn nested_columns_are_planned_once_for_each_room() {
+    let words = "word ".repeat(120);
+    let plans = |depth: usize| {
+        let mut markup = String::from(r#"<div style="font-size:10px;line-height:10px">"#);
+        for _ in 0..depth {
+            markup += &format!(r#"<div style="columns:2;column-gap:4px"><p>{words}</p>"#);
+        }
+        markup += &format!(r#"<p>{words}</p><img width="10" height="300"><p>{words}</p>"#);
+        markup += &"</div>".repeat(depth + 1);
+        let (source, _) = markup::parse(&markup);
+        let mut layout = LayoutTree::new(&source);
+        layout.layout(
+            Size::new(
+                AvailableSpace::Definite(800.0),
+                AvailableSpace::Definite(600.0),
+            ),
+            &MonospaceMeasurer::ahem(),
+        );
+        layout.stats().column_plans
+    };
+    let plans = [2, 3, 4].map(plans);
+    assert!(plans[0] > 0 && plans[2] < 6000, "{plans:?}");
 }

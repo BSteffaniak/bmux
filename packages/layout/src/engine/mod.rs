@@ -814,9 +814,15 @@ pub struct Kept<'a> {
     pub tree: &'a BoxTree,
     /// Their caches.
     pub cache: &'a [BoxCache],
+    /// The plans made of them.
+    pub plans: crate::fragmentation::PlanMemo,
 }
 
 impl crate::fragmentation::BreakInfo for Kept<'_> {
+    fn plans(&self) -> Option<&crate::fragmentation::PlanMemo> {
+        Some(&self.plans)
+    }
+
     fn breaks(&self, id: BoxId) -> crate::fragmentation::BoxBreaks {
         crate::fragmentation::BreakInfo::breaks(self.tree, id)
     }

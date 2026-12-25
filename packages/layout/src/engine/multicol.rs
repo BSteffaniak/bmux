@@ -323,6 +323,7 @@ pub fn layout_multicol(
     let info = super::Kept {
         tree,
         cache: &*e.cache,
+        plans: fragmentation::PlanMemo::default(),
     };
     let mut sets = Vec::with_capacity(spanners.len() + 1);
     // Where each set starts in the content.
@@ -368,6 +369,7 @@ pub fn layout_multicol(
             ));
         }
     }
+    e.stats.column_plans += info.plans.made();
     drop(fragmenting);
     // Baselines stay in the first column of the set holding them; sets and spanners give
     // theirs in the content's order.

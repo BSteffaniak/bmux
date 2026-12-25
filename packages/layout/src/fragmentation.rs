@@ -35,6 +35,7 @@
 use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use bmux_css::properties::keywords::{BreakBetween, BreakInside};
@@ -101,6 +102,51 @@ pub trait BreakInfo {
     /// fragmenting the container plans its columns again in each outer fragmentainer.
     fn column_flow(&self, _fragment: &Fragment) -> Option<&ColumnFlow> {
         None
+    }
+
+    /// The plans already made of multi-column containers' columns, when the fragments asked
+    /// about stay alive as long as it does.
+    fn plans(&self) -> Option<&PlanMemo> {
+        None
+    }
+}
+
+/// What the multi-column containers of some content hold in the fragmentainers planned so
+/// far.
+///
+/// Planning a fragmentainer asks a container the same thing again and again (how far its
+/// content reaches, its pieces, where it goes on from), and each answer plans the containers
+/// nested in it: without the answers kept, every level of nesting multiplies the work.
+/// Fragments are known by their addresses, so it must not outlive the content it is for.
+#[derive(Debug, Default)]
+pub struct PlanMemo {
+    plans: RefCell<BTreeMap<Box<[u32]>, Rc<ColumnsPlan>>>,
+    /// The balanced heights found ([`balanced`]).
+    heights: RefCell<BTreeMap<Box<[u32]>, f32>>,
+    made: std::cell::Cell<usize>,
+}
+
+impl PlanMemo {
+    /// The most plans kept (it starts over past them).
+    const MOST: usize = 4096;
+
+    /// How many plans were made.
+    #[must_use]
+    pub const fn made(&self) -> usize {
+        self.made.get()
+    }
+
+    fn get(&self, key: &[u32]) -> Option<Rc<ColumnsPlan>> {
+        self.plans.borrow().get(key).map(Rc::clone)
+    }
+
+    fn keep(&self, key: Box<[u32]>, plan: &Rc<ColumnsPlan>) {
+        let mut plans = self.plans.borrow_mut();
+        if plans.len() >= Self::MOST {
+            plans.clear();
+        }
+        plans.insert(key, Rc::clone(plan));
+        self.made.set(self.made.get() + 1);
     }
 }
 
@@ -261,6 +307,48 @@ pub struct ColumnsResume {
     pub part: usize,
     /// Where a column set's content goes on from.
     pub at: Resume,
+}
+
+impl ColumnsResume {
+    /// Adds everything it says to `key`.
+    #[allow(clippy::cast_possible_truncation)]
+    // Both halves of an address go in; parts are few.
+    fn key(&self, key: &mut Vec<u32>) {
+        key.push(self.part as u32);
+        self.at.key(key);
+    }
+}
+
+impl Resume {
+    /// Adds everything it says to `key`.
+    #[allow(clippy::cast_possible_truncation)]
+    // Both halves of an address go in; what lags is few.
+    fn key(&self, key: &mut Vec<u32>) {
+        let address = |key: &mut Vec<u32>, at: usize| {
+            key.extend([at as u32, (at as u64 >> 32) as u32]);
+        };
+        let Self {
+            start,
+            origin,
+            carry: Carry { flows, columns },
+            started,
+        } = self;
+        key.extend([
+            start.to_bits(),
+            origin.to_bits(),
+            u32::from(*started),
+            flows.len() as u32,
+        ]);
+        for (&flow, from) in flows {
+            address(key, flow);
+            key.push(from.to_bits());
+        }
+        key.push(columns.len() as u32);
+        for (&container, resume) in columns {
+            address(key, container);
+            resume.key(key);
+        }
+    }
 }
 
 /// Content whose boxes say nothing about breaking (every value its initial one).
@@ -540,7 +628,7 @@ impl Carry {
                 // A multi-column container going on: where its content goes on from, and
                 // what lags in a spanner going on.
                 let plan = columns_plan(f, top, window, info, flow);
-                let Some(mut next) = plan.next else {
+                let Some(mut next) = plan.next.clone() else {
                     return false;
                 };
                 // (In the spanner's own offsets: kept with the container's resume, apart
@@ -2249,12 +2337,51 @@ pub(crate) fn move_on(
 /// `count` columns (column balancing); `cap` when nothing shorter does.
 #[must_use]
 pub fn balanced(content: &Content<'_>, from: &Resume, count: usize, cap: f32) -> f32 {
-    let fits = |height: f32| plan_from(content, from, height, count).1.is_none();
     let rest = (content.end - from.origin).max(0.0);
     #[allow(clippy::cast_precision_loss)]
     // Column counts are small.
-    let mut lo = (rest / count.max(1) as f32).min(cap);
-    let mut hi = rest.max(lo).min(cap);
+    let lo = (rest / count.max(1) as f32).min(cap);
+    let hi = rest.max(lo).min(cap);
+    let memo = content.info.plans().map(|memo| {
+        let address = content.items.as_ptr() as u64;
+        #[allow(clippy::cast_possible_truncation)]
+        // Both halves go in; column counts are small.
+        let mut key = vec![
+            address as u32,
+            (address >> 32) as u32,
+            count as u32,
+            lo.to_bits(),
+            hi.to_bits(),
+        ];
+        from.key(&mut key);
+        (&memo.heights, key.into_boxed_slice())
+    });
+    if let Some(height) = memo
+        .as_ref()
+        .and_then(|(heights, key)| heights.borrow().get(key).copied())
+    {
+        return height;
+    }
+    let height = balanced_between(content, from, count, (lo, hi), rest);
+    if let Some((heights, key)) = memo {
+        let mut heights = heights.borrow_mut();
+        if heights.len() >= PlanMemo::MOST {
+            heights.clear();
+        }
+        heights.insert(key, height);
+    }
+    height
+}
+
+/// [`balanced`], from the least to the most the columns can be, for `rest` of the content.
+fn balanced_between(
+    content: &Content<'_>,
+    from: &Resume,
+    count: usize,
+    (mut lo, mut hi): (f32, f32),
+    rest: f32,
+) -> f32 {
+    let fits = |height: f32| plan_from(content, from, height, count).1.is_none();
     if fits(lo) {
         return lo;
     }
@@ -2494,7 +2621,7 @@ fn columns_piece(
     let left = fragment.border.left + fragment.padding.left;
     let mut children = Vec::new();
     out.column_rules.clear();
-    for placed in plan.placed {
+    for placed in &plan.placed {
         match placed {
             Placed::Row {
                 set,
@@ -2502,14 +2629,14 @@ fn columns_piece(
                 height,
                 slices,
             } => {
-                let ColumnPart::Set(set) = &flow.parts[set] else {
+                let ColumnPart::Set(set) = &flow.parts[*set] else {
                     continue;
                 };
                 for (column, piece) in slices.iter().enumerate() {
                     let x = left + flow.column_x(column);
                     children.extend(cut(&set.items, info, piece).into_iter().map(
                         |(at, fragment)| Child {
-                            offset: Point::new(x + at.x, y + at.y),
+                            offset: Point::new(x + at.x, *y + at.y),
                             fragment,
                         },
                     ));
@@ -2523,16 +2650,16 @@ fn columns_piece(
                         };
                         out.column_rules.push(Rect::new(
                             left + edge + (flow.gap - flow.rule) / 2.0,
-                            y,
+                            *y,
                             flow.rule,
-                            height,
+                            *height,
                         ));
                     }
                 }
             }
             Placed::Piece(at, fragment) => children.push(Child {
                 offset: Point::new(left + at.x, at.y),
-                fragment,
+                fragment: Arc::clone(fragment),
             }),
         }
     }
@@ -2555,6 +2682,7 @@ fn columns_piece(
 
 /// What one part of a multi-column container's content places in a fragmentainer
 /// ([`columns_plan`]), at a block offset from the container piece's top.
+#[derive(Debug)]
 enum Placed {
     /// A row of column set `set`'s columns, `height` tall.
     Row {
@@ -2569,6 +2697,7 @@ enum Placed {
 
 /// What multi-column container `fragment` (at `top`) holds in fragmentainer `slice`,
 /// planned again from its kept content ([`ColumnFlow`]).
+#[derive(Debug)]
 struct ColumnsPlan {
     /// The parts it places.
     placed: Vec<Placed>,
@@ -2591,15 +2720,13 @@ struct ColumnsPlan {
 /// fragmentainer's own end, and otherwise a row of columns as tall as the room left down to
 /// the fragmentainer's end. A spanner is cut as any box is, in a window of its own that
 /// matches the room left.
-#[allow(clippy::too_many_lines)]
-// One walk over the parts keeps the place in the piece and the resume in one place.
 fn columns_plan(
     fragment: &Fragment,
     top: f32,
     slice: &Slice,
     info: &dyn BreakInfo,
     flow: &ColumnFlow,
-) -> ColumnsPlan {
+) -> Rc<ColumnsPlan> {
     let cut_top = top < slice.start - EPSILON;
     let clone = box_breaks(info, fragment).clone;
     let content_top = top + content_offset(fragment);
@@ -2627,11 +2754,94 @@ fn columns_plan(
     } else {
         local(slice.end).min(bound)
     };
+    let bottom = local(content_bottom);
     let resume = if cut_top {
         slice.carry.resume(fragment).cloned().unwrap_or_default()
     } else {
         ColumnsResume::default()
     };
+    // The plan comes from these alone (and, for spanners, their tops).
+    let memo = info.plans().map(|memo| {
+        let address = std::ptr::from_ref(fragment) as u64;
+        let spans = flow.spanners().next().is_some();
+        #[allow(clippy::cast_possible_truncation)]
+        // Both halves go in.
+        let mut key = vec![
+            address as u32,
+            (address >> 32) as u32,
+            if spans { top.to_bits() } else { 0 },
+            u32::from(cut_top) | (u32::from(ends_here) << 1),
+            end.to_bits(),
+            bound.to_bits(),
+            bottom.to_bits(),
+        ];
+        resume.key(&mut key);
+        (memo, key.into_boxed_slice())
+    });
+    if let Some(plan) = memo.as_ref().and_then(|(memo, key)| memo.get(key)) {
+        return plan;
+    }
+    let plan = columns_plan_from(
+        info,
+        flow,
+        &Room {
+            cut_top,
+            ends_here,
+            inner_top,
+            end,
+            bound,
+            content_top,
+            content_height: content_bottom - content_top,
+            bottom,
+        },
+        &resume,
+    );
+    let plan = Rc::new(plan);
+    if let Some((memo, key)) = memo {
+        memo.keep(key, &plan);
+    }
+    plan
+}
+
+/// The room a multi-column container has in a fragmentainer (offsets in its piece unless
+/// they say otherwise).
+struct Room {
+    /// Whether it goes on from an earlier fragmentainer.
+    cut_top: bool,
+    /// Whether it ends in the fragmentainer as laid out.
+    ends_here: bool,
+    /// Where its content starts.
+    inner_top: f32,
+    /// Where its content ends at most.
+    end: f32,
+    /// Where the fragmentainer ends for content going on.
+    bound: f32,
+    /// Its content box's top and height as laid out.
+    content_top: f32,
+    content_height: f32,
+    /// Its content box's laid-out bottom.
+    bottom: f32,
+}
+
+/// [`columns_plan`] of the content going on from `resume` in `room`.
+#[allow(clippy::too_many_lines)]
+// One walk over the parts keeps the place in the piece and the resume in one place.
+fn columns_plan_from(
+    info: &dyn BreakInfo,
+    flow: &ColumnFlow,
+    room: &Room,
+    resume: &ColumnsResume,
+) -> ColumnsPlan {
+    let Room {
+        cut_top,
+        ends_here,
+        inner_top,
+        end,
+        bound,
+        content_top,
+        content_height,
+        bottom,
+    } = *room;
     let mut plan = ColumnsPlan {
         placed: Vec::new(),
         next: None,
@@ -2761,8 +2971,8 @@ fn columns_plan(
     }
     // The parts ended; the box itself may go on (a definite height).
     let rest = previous.map_or_else(
-        || local(content_bottom).max(at_y),
-        |bottom| at_y + (content_bottom - content_top - bottom).max(0.0),
+        || bottom.max(at_y),
+        |laid| at_y + (content_height - laid).max(0.0),
     );
     if !ends_here && rest > end + EPSILON {
         plan.next = Some(ColumnsResume {
