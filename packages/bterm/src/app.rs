@@ -1027,6 +1027,8 @@ impl<W: AttachWorker> Application<W> {
                         let presents = &mut self.idle.presents;
                         let presented_pointer = &mut self.presented_pointer;
                         let link_hover = self.link_hover;
+                        // The window lost what it showed: shown again even if nothing changed.
+                        let exposed = matches!(event, PlatformEvent::RedrawRequested);
                         let accepted = pending.present_with_telemetry(|delivery, frame_telemetry| {
                             let admission = FrameAdmission {
                                 drawable: active && !metrics.physical_size.is_empty(),
@@ -1043,7 +1045,12 @@ impl<W: AttachWorker> Application<W> {
                                     .ok_or_else(|| "native renderer unavailable".to_string())?;
                                 // Output shows a cursor in its hidden phase.
                                 renderer.set_cursor_blink_on(true);
-                                let rendered = renderer.present_shared(std::sync::Arc::clone(&delivery.prepared));
+                                let prepared = std::sync::Arc::clone(&delivery.prepared);
+                                let rendered = if exposed {
+                                    renderer.present_exposure(prepared)
+                                } else {
+                                    renderer.present_shared(prepared)
+                                };
                                 *frame_telemetry = renderer.last_frame_telemetry();
                                 rendered.map_err(|error| error.to_string())?;
                                 bmux_plugin_sdk::perf_telemetry::trace::mark("bterm.presented", |fields| {
