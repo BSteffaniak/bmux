@@ -1,11 +1,20 @@
 [parallelization]
 chunked = 5
 
+# The restart tests run bash, fish and Nushell from PATH. Hosted runners have bash;
+# fish comes with bmux_pane_runtime_plugin's dependencies on Ubuntu. Ubuntu has no
+# Nushell package, and its runners keep Homebrew off PATH.
 [[config]]
 os = "ubuntu"
 
+[[config.dependencies]]
+command = "/home/linuxbrew/.linuxbrew/bin/brew install nushell && sudo ln -sf /home/linuxbrew/.linuxbrew/bin/nu /usr/local/bin/nu"
+
 [[config]]
 os = "macos"
+
+[[config.dependencies]]
+command = "brew install fish nushell"
 
 [[config]]
 os = "windows"

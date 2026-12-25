@@ -120,19 +120,26 @@ async fn layout_root(
     value.get("layout_root").expect("layout root").clone()
 }
 
-fn bash_path() -> String {
+/// The path of a shell these tests need. A machine without it fails at once and
+/// by name: typed into a pane, a missing shell only looks like a prompt that
+/// never comes.
+fn shell_path(shell: &str) -> String {
     let resolved = std::process::Command::new("which")
-        .arg("bash")
+        .arg(shell)
         .output()
-        .expect("resolve bash from PATH");
+        .expect("run which");
     assert!(
         resolved.status.success(),
-        "bash required for restart coverage"
+        "{shell} required for restart coverage"
     );
     String::from_utf8(resolved.stdout)
-        .expect("bash path is UTF-8")
+        .expect("shell path is UTF-8")
         .trim()
         .to_owned()
+}
+
+fn bash_path() -> String {
+    shell_path("bash")
 }
 
 /// Nested shells re-execute the shipped `bmux` binary as their lifecycle
@@ -180,16 +187,7 @@ async fn shell_application_session_survives_real_daemon_restart() {
 
 #[switchy_async::test]
 async fn fish_application_session_survives_real_daemon_restart() {
-    let resolved = std::process::Command::new("which")
-        .arg("fish")
-        .output()
-        .expect("resolve fish from PATH");
-    assert!(
-        resolved.status.success(),
-        "fish required for restart coverage"
-    );
-    let fish = String::from_utf8(resolved.stdout).unwrap();
-    round_trip(true, fish.trim()).await;
+    round_trip(true, &shell_path("fish")).await;
 }
 
 #[switchy_async::test]
@@ -276,6 +274,9 @@ async fn nested_round_trip(
     restarts: usize,
     nested: &[&str],
 ) {
+    for nested_shell in nested {
+        shell_path(nested_shell);
+    }
     let mut server = support::ServerEnv::new("application-resurrection");
     server.isolate_shell_config();
     server.share_shell_callback_images();
