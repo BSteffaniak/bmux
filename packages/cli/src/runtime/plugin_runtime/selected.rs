@@ -262,6 +262,28 @@ impl KernelServices {
         .await
     }
 
+    /// Hands `request` to the server as this caller's, with the timeout it set.
+    async fn invoke_on_server(
+        &self,
+        authority: &crate::runtime::plugin_kernel::AuthenticatedServiceInvocation,
+        admission: bmux_plugin_runtime::AdmissionGuard,
+        kind: bmux_ipc::InvokeServiceKind,
+        request: bmux_plugin_sdk::HostServiceOwnedRequest,
+    ) -> bmux_plugin_sdk::Result<Vec<u8>> {
+        authority
+            .invoke_service_async(
+                admission,
+                &self.declaration.id,
+                request.capability,
+                kind,
+                request.interface,
+                request.operation,
+                request.payload,
+                request.timeout,
+            )
+            .await
+    }
+
     async fn invoke_owned(
         self,
         invocation: bmux_plugin_runtime::InvocationScope,
@@ -306,16 +328,9 @@ impl KernelServices {
                 let _parent = authority.callback_parent()?.ok_or_else(|| {
                     failure("nested plugin command requires live callback dependency")
                 })?;
-                return authority
-                    .invoke_service_async(
-                        admission,
-                        &self.declaration.id,
-                        request.capability,
-                        bmux_ipc::InvokeServiceKind::Command,
-                        request.interface,
-                        request.operation,
-                        request.payload,
-                    )
+                let kind = bmux_ipc::InvokeServiceKind::Command;
+                return self
+                    .invoke_on_server(authority, admission, kind, request)
                     .await;
             }
             return self
@@ -365,16 +380,8 @@ impl KernelServices {
                     return Err(failure("unsupported host service kind"));
                 }
             };
-            return authority
-                .invoke_service_async(
-                    admission,
-                    &self.declaration.id,
-                    request.capability,
-                    kind,
-                    request.interface,
-                    request.operation,
-                    request.payload,
-                )
+            return self
+                .invoke_on_server(authority, admission, kind, request)
                 .await;
         }
 

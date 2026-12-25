@@ -529,6 +529,147 @@ mod tests {
         ));
     }
 
+    /// A plugin's asynchronous host call with `timeout`, inside a client request
+    /// that has `client` left, served by a provider that takes `serving` (`None`:
+    /// never answers): what it came to, how long it waited on the paused clock,
+    /// the time the provider saw it had left, and the real time all this took.
+    async fn timed_host_call(
+        serving: Option<std::time::Duration>,
+        timeout: Option<std::time::Duration>,
+        client: Option<std::time::Duration>,
+    ) -> (
+        bmux_plugin_sdk::Result<Vec<u8>>,
+        std::time::Duration,
+        Option<std::time::Duration>,
+        std::time::Duration,
+    ) {
+        let real_start = std::time::Instant::now();
+        let directory = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let server = bmux_server::BmuxServer::new(bmux_ipc::IpcEndpoint::unix_socket(
+            directory.path().join("s"),
+        ));
+        let seen = Arc::new(std::sync::Mutex::new(None));
+        let observed = Arc::clone(&seen);
+        server
+            .register_service_handler(
+                "example.slow",
+                bmux_ipc::InvokeServiceKind::Query,
+                "slow/v1",
+                "read",
+                move |_, context, _| {
+                    *observed.lock().unwrap() = context
+                        .request_deadline()
+                        .map(|deadline| deadline.duration_since(std::time::Instant::now()));
+                    async move {
+                        match serving {
+                            Some(serving) => switchy_async::time::sleep(serving).await,
+                            None => std::future::pending().await,
+                        }
+                        Ok(b"served".to_vec())
+                    }
+                },
+            )
+            .unwrap();
+        let owner = bmux_plugin_runtime::InstanceScope::new(PluginRuntimeScopeId::new());
+        let activation = owner
+            .begin_activation(bmux_plugin_runtime::PluginConcurrencyConfig::Concurrent)
+            .unwrap();
+        activation.mark_active().unwrap();
+        let invocation = activation.begin_invocation().unwrap();
+        let caller = bmux_plugin::PluginManifest::from_toml_str(
+            "id='example.owner'\nname='Owner'\nversion='1.0.0'\n\
+            required_capabilities=['example.slow']\n",
+        )
+        .unwrap()
+        .to_declaration()
+        .unwrap();
+        let context = server
+            .host_service_context()
+            .with_request_deadline(client.map(|remaining| std::time::Instant::now() + remaining));
+        let request = bmux_plugin_sdk::HostServiceOwnedRequest::new(
+            "example.slow",
+            bmux_plugin_sdk::ServiceKind::Query,
+            "slow/v1",
+            "read",
+            Vec::new(),
+        )
+        .with_timeout(timeout);
+        let started = switchy_async::time::Instant::now();
+        let reply = KernelServices {
+            declaration: Arc::new(caller),
+            instance: owner.id(),
+            authority: Some(
+                crate::runtime::plugin_kernel::AuthenticatedServiceInvocation::new(context),
+            ),
+            services: Vec::new().into(),
+            builtins: Arc::new(std::sync::OnceLock::new()),
+            command_route: None,
+            runtime: test_runtime(),
+        }
+        .invoke_owned(invocation, request)
+        .await;
+        let deadline = *seen.lock().unwrap();
+        (reply, started.elapsed(), deadline, real_start.elapsed())
+    }
+
+    /// `actual` is what remained of `limit` at some point of a test that has run for `real`:
+    /// deadlines are read from the real clock, however slow this machine is, while waits pass
+    /// on the paused one, whose timers fire up to a millisecond late.
+    #[track_caller]
+    fn assert_rest_of(
+        limit: std::time::Duration,
+        real: std::time::Duration,
+        actual: std::time::Duration,
+    ) {
+        let late = std::time::Duration::from_millis(2);
+        assert!(
+            (limit.saturating_sub(real)..=limit + late).contains(&actual),
+            "{actual:?} is not what remained of {limit:?} within {real:?}"
+        );
+    }
+
+    #[switchy_async::test(start_paused = true)]
+    async fn an_async_host_call_waits_as_long_as_its_own_timeout_allows() {
+        let seconds = std::time::Duration::from_secs;
+        // Longer than the 30 s a call that sets no timeout gets.
+        let (reply, took, deadline, real) =
+            timed_host_call(Some(seconds(45)), Some(seconds(600)), None).await;
+        assert_eq!(reply.unwrap(), b"served");
+        assert!(took >= seconds(45), "{took:?}");
+        let deadline = deadline.expect("the provider sees the deadline");
+        assert_rest_of(seconds(600), real, deadline);
+    }
+
+    #[switchy_async::test(start_paused = true)]
+    async fn an_async_host_call_nobody_answers_ends_at_the_tightest_limit() {
+        let seconds = std::time::Duration::from_secs;
+        for (timeout, client, limit) in [
+            (Some(12), None, 12),
+            // The client request's own deadline is only ever tightened.
+            (Some(600), Some(25), 25),
+            (Some(12), Some(25), 12),
+            (None, Some(25), 25),
+        ] {
+            let (reply, took, deadline, real) =
+                timed_host_call(None, timeout.map(seconds), client.map(seconds)).await;
+            assert!(
+                matches!(reply, Err(bmux_plugin_sdk::PluginError::HostTimeout { .. })),
+                "{reply:?}"
+            );
+            assert_rest_of(seconds(limit), real, took);
+            let deadline = deadline.expect("the provider sees the deadline");
+            assert_rest_of(seconds(limit), real, deadline);
+        }
+        // Neither sets a limit: the host's default, which is no deadline.
+        let (reply, took, deadline, _) = timed_host_call(None, None, None).await;
+        assert!(
+            matches!(reply, Err(bmux_plugin_sdk::PluginError::HostTimeout { .. })),
+            "{reply:?}"
+        );
+        assert_rest_of(seconds(30), std::time::Duration::ZERO, took);
+        assert_eq!(deadline, None);
+    }
+
     /// A call whose invocation stopped admitting work between its caller's
     /// check and dispatch (an activation's setup invocation closing as the
     /// activation settles) is refused with the typed pre-dispatch rejection.

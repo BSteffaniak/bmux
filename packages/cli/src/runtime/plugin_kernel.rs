@@ -1280,7 +1280,10 @@ impl AuthenticatedServiceInvocation {
     /// Ownership of `admission` moves into the spawned effect future so
     /// dropping or timing out the awaiting future never releases admission
     /// before the effect settles.
-    #[allow(clippy::too_many_arguments)]
+    ///
+    /// `timeout` is the one the call set, held to like
+    /// [`Self::with_call_timeout`]'s.
+    #[allow(clippy::too_many_arguments)] // One request, attributed and admitted.
     pub(in crate::runtime) async fn invoke_service_async(
         &self,
         admission: bmux_plugin_runtime::AdmissionGuard,
@@ -1290,6 +1293,7 @@ impl AuthenticatedServiceInvocation {
         interface_id: String,
         operation: String,
         payload: Vec<u8>,
+        timeout: Option<std::time::Duration>,
     ) -> bmux_plugin_sdk::Result<Vec<u8>> {
         let protocol = |details| bmux_plugin_sdk::PluginError::ServiceProtocol { details };
         let timed_out = |details| bmux_plugin_sdk::PluginError::HostTimeout { details };
@@ -1309,7 +1313,11 @@ impl AuthenticatedServiceInvocation {
             operation,
             payload,
         };
-        let authority = self.clone().with_plugin_caller(caller);
+        let authority = self
+            .clone()
+            .with_plugin_caller(caller)
+            .with_call_timeout(timeout);
+        let deadline = authority.context.request_deadline();
         let (sender, receiver) = switchy_async::sync::oneshot::channel();
         let work = async move {
             let _admission = admission;
@@ -1349,8 +1357,8 @@ impl AuthenticatedServiceInvocation {
             let _ = sender.send(result);
         };
         self.runtime.spawn(HOLDING_HOST_SLOT.scope((), work));
-        let deadline_bound = self.context.request_deadline().is_some();
-        let reply_wait = nested_reply_wait(self.context.request_deadline(), Instant::now());
+        let deadline_bound = deadline.is_some();
+        let reply_wait = nested_reply_wait(deadline, Instant::now());
         let sleep = {
             let _entered = self.runtime.enter();
             switchy_async::time::sleep(reply_wait)
@@ -4833,6 +4841,7 @@ mod tests {
                 "fast/v1".into(),
                 "echo".into(),
                 b"ping".to_vec(),
+                None,
             )
             .await
             .unwrap();
@@ -4848,6 +4857,7 @@ mod tests {
                 "fail/v1".into(),
                 "boom".into(),
                 Vec::new(),
+                None,
             )
             .await
             .unwrap_err();
@@ -4866,6 +4876,7 @@ mod tests {
                     "fast/v1".into(),
                     "echo".into(),
                     Vec::new(),
+                    None,
                 )
                 .await
                 .is_err()
@@ -4889,6 +4900,7 @@ mod tests {
                 "hang/v1".into(),
                 "wait".into(),
                 Vec::new(),
+                None,
             )
             .await
             .unwrap_err();
