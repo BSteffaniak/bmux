@@ -1443,8 +1443,6 @@ pub struct DiagnosticsConfig {
     pub persist: bool,
     /// Minimum event level captured when no component override applies.
     pub min_level: DiagnosticTraceLevel,
-    /// Maximum persisted JSONL events retained after pruning.
-    pub max_events: usize,
     /// Component-specific capture policy keyed by semantic component name.
     #[config_doc(nested, map_key = "<component>")]
     pub components: BTreeMap<String, DiagnosticsComponentConfig>,
@@ -1459,7 +1457,6 @@ impl Default for DiagnosticsConfig {
             enabled: true,
             persist: true,
             min_level: DiagnosticTraceLevel::Warn,
-            max_events: 1_000,
             components: BTreeMap::new(),
             targets: BTreeMap::new(),
         }
@@ -4322,6 +4319,19 @@ mod tests {
             "[plugins.native_service]\ninitial_response_bytes = 0\nmax_response_bytes = 1\n",
         )
         .expect("stale retired section must not break config loading");
+        config.validate().expect("retired values are not validated");
+    }
+
+    #[test]
+    fn retired_diagnostics_max_events_is_ignored_like_other_unknown_keys() {
+        // It never did anything; the events file is limited by its size.
+        let config: BmuxConfig =
+            bmux_toml::from_str("[diagnostics]\nmax_events = 5\npersist = false\n")
+                .expect("a retired key must not break config loading");
+        assert!(
+            !config.diagnostics.persist,
+            "the rest of the section counts"
+        );
         config.validate().expect("retired values are not validated");
     }
 
