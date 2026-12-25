@@ -2,12 +2,14 @@
 #![warn(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo)]
 #![allow(clippy::multiple_crate_versions)]
 
-//! Domain-agnostic diagnostic log writers: segmented files, and writes on a
-//! thread of their own.
+//! Domain-agnostic diagnostic log writers: segmented files, a size-limited log
+//! that processes share, and writes on a thread of their own.
 
 mod background;
+mod shared;
 
 pub use background::{BackgroundGuard, BackgroundWriter, QueueLimit};
+pub use shared::{SegmentLimit, SharedLog};
 
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
@@ -328,11 +330,7 @@ impl DiagnosticLogState {
 
     fn should_rotate(&self, incoming_len: usize) -> bool {
         self.segment_limit_bytes > 0
-            && self.segment_bytes > 0
-            && self
-                .segment_bytes
-                .saturating_add(u64::try_from(incoming_len).unwrap_or(u64::MAX))
-                > self.segment_limit_bytes
+            && exceeds(self.segment_limit_bytes, self.segment_bytes, incoming_len)
     }
 
     fn open_next_segment(&mut self) -> Result<(), DiagnosticLogError> {
@@ -500,6 +498,12 @@ fn create_dir_all(path: &Path) -> Result<(), DiagnosticLogError> {
         path: path.display().to_string(),
         source,
     })
+}
+
+/// Whether a segment of `bytes` must be left for a new one to keep to `limit`
+/// with `incoming` more. An empty one never: nothing else would hold them.
+fn exceeds(limit: u64, bytes: u64, incoming: usize) -> bool {
+    bytes > 0 && bytes.saturating_add(u64::try_from(incoming).unwrap_or(u64::MAX)) > limit
 }
 
 fn mb_to_bytes(mb: usize) -> u64 {

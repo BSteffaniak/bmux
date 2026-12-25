@@ -1438,7 +1438,8 @@ pub enum ClipboardRemoteSyncMode {
 pub struct DiagnosticsConfig {
     /// Enable the operational diagnostics event sink.
     pub enabled: bool,
-    /// Persist selected diagnostics to `$BMUX_STATE_DIR/diagnostics/events.jsonl`.
+    /// Persist selected diagnostics to `$BMUX_STATE_DIR/diagnostics/events.jsonl`,
+    /// then `events.1.jsonl` and so on. The newest two files are kept, of 16 MiB each.
     pub persist: bool,
     /// Minimum event level captured when no component override applies.
     pub min_level: DiagnosticTraceLevel,

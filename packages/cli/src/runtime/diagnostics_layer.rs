@@ -1,17 +1,15 @@
 use std::collections::BTreeMap;
-use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
-use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use bmux_config::{DiagnosticTraceLevel, DiagnosticsConfig};
-use bmux_diagnostic_log::{BackgroundGuard, BackgroundWriter, QueueLimit};
+use bmux_diagnostic_log::{BackgroundGuard, BackgroundWriter, QueueLimit, SegmentLimit, SharedLog};
 use serde::Serialize;
 use switchy_log::field::{Field, Fields, Visit};
 use switchy_log::registry::{Layer, Scope};
 use switchy_log::{Event, Level, SpanData};
 
-/// Appends events to `diagnostics/events.jsonl`. Whoever logs only queues the
+/// Appends events to `diagnostics/events.jsonl` and the segments that follow
+/// it, which the server and its clients share. Whoever logs only queues the
 /// line: a slow disk holds up the writer's thread, never a pane or a client.
 #[derive(Debug)]
 pub(super) struct OperationalDiagnosticsLayer {
@@ -19,33 +17,12 @@ pub(super) struct OperationalDiagnosticsLayer {
     writer: BackgroundWriter,
 }
 
-/// The file events go to, created by the first of them.
-struct EventsFile {
-    path: PathBuf,
-    file: Option<fs::File>,
-}
-
-impl Write for EventsFile {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        if self.file.is_none() {
-            if let Some(parent) = self.path.parent() {
-                fs::create_dir_all(parent)?;
-            }
-            let file = OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&self.path)?;
-            self.file = Some(file);
-        }
-        self.file
-            .as_mut()
-            .map_or_else(|| Ok(bytes.len()), |file| file.write(bytes))
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
+/// What the events of all processes take on disk at most: 32 MiB. `bmux
+/// diagnostics watch` opens no segment beyond 16 MiB.
+const EVENTS_LIMIT: SegmentLimit = SegmentLimit {
+    bytes: 16 * 1024 * 1024,
+    segments: 2,
+};
 
 #[derive(Debug, Clone, Default)]
 struct DiagnosticFields {
@@ -71,10 +48,10 @@ impl OperationalDiagnosticsLayer {
         if !config.enabled || !config.persist {
             return None;
         }
-        let events = EventsFile {
-            path: state_dir.join("diagnostics").join("events.jsonl"),
-            file: None,
-        };
+        let events = SharedLog::new(
+            state_dir.join("diagnostics").join("events.jsonl"),
+            EVENTS_LIMIT,
+        );
         let (writer, guard) =
             BackgroundWriter::start("bmux-diagnostics", QueueLimit::default(), events, |count| {
                 dropped_event(count).line()
@@ -245,6 +222,8 @@ const fn config_level_rank(level: DiagnosticTraceLevel) -> u8 {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use std::fs;
+    use std::io::{Seek, SeekFrom, Write};
     use std::time::Duration;
     use switchy_log::filter::Filter;
     use switchy_log::registry::Registry;
@@ -289,6 +268,31 @@ mod tests {
             assert_eq!(event["message"], "the disk is slow");
             assert_eq!(event["fields"]["number"], number.to_string());
         }
+    }
+
+    #[test]
+    fn the_newest_events_of_a_file_from_before_the_limit_are_kept() {
+        let state = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let directory = state.path().join("diagnostics");
+        fs::create_dir_all(&directory).unwrap();
+        let old = directory.join("events.jsonl");
+        // Sparse: it takes no space.
+        let mut file = fs::File::create(&old).unwrap();
+        file.seek(SeekFrom::Start(700 * 1024 * 1024)).unwrap();
+        file.write_all(b"\nnewest\n").unwrap();
+        drop(file);
+
+        let (layer, guard) =
+            OperationalDiagnosticsLayer::new(DiagnosticsConfig::default(), state.path()).unwrap();
+        let writer = layer.writer().clone();
+        let registry = Registry::new(Filter::try_new("trace").unwrap(), vec![Box::new(layer)]);
+        switchy_log::with_default(registry, || switchy_log::warn!("new"));
+        assert!(writer.flush(Duration::from_secs(30)));
+        drop(guard);
+        assert!(!old.exists());
+        let events = fs::read_to_string(directory.join("events.1.jsonl")).unwrap();
+        assert!(events.starts_with("newest\n{"), "{events}");
+        assert_eq!(events.lines().count(), 2, "{events}");
     }
 
     #[test]
