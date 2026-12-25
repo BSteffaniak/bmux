@@ -69,11 +69,18 @@ impl CaptureHandshake {
     ) -> (Vec<u8>, Vec<u8>) {
         let mut output = Vec::with_capacity(bytes.len());
         let mut replies = Vec::new();
-        for &byte in bytes {
-            if self.pending.is_empty() && byte != PREFIX[0] {
-                output.push(byte);
-                continue;
+        let mut rest = bytes;
+        loop {
+            if self.pending.is_empty() {
+                // Nothing before the next escape can begin a request.
+                let plain = memchr::memchr(PREFIX[0], rest).unwrap_or(rest.len());
+                output.extend_from_slice(&rest[..plain]);
+                rest = &rest[plain..];
             }
+            let Some((&byte, after)) = rest.split_first() else {
+                break;
+            };
+            rest = after;
             self.pending.push(byte);
             if self.pending.len() <= PREFIX.len() && !PREFIX.starts_with(&self.pending) {
                 output.append(&mut self.pending);
@@ -234,6 +241,57 @@ mod tests {
         let (output, replies) = CaptureHandshake::default().process(host, request.as_bytes(), pane);
         assert_eq!(output, request.as_bytes());
         assert_eq!(replies, [] as [u8; 0]);
+    }
+
+    /// Read whole, split in two at every byte (so also right before and after every escape) and in
+    /// reads of every small size, output gives the same bytes and one answer per request.
+    #[test]
+    fn requests_and_escapes_split_across_reads_give_the_same_output_and_answers() {
+        let host = crate::runtime::PaneRuntimeHost::detached();
+        let host = &host;
+        let pane = crate::ids::new_uuid();
+        let nonces = [crate::ids::new_uuid(), crate::ids::new_uuid()];
+        let mut bytes = b"plain \x1b[31mred\x1b[m \x1b]633;A\x07".to_vec();
+        let mut expected = bytes.clone();
+        for (nonce, after) in nonces.iter().zip([
+            // An unmarked request, a request cut short by its successor, and lone escapes.
+            &b"\x1b]633;bmux-input-capture-v1;other;x\x07 \x1b]633;bmux-input\x1b"[..],
+            &b"\x1b_Gf=32;AAAA\x1b\\end\x1b[1mtext"[..],
+        ]) {
+            bytes.extend_from_slice(
+                format!("\x1b]633;bmux-input-capture-v1;marker;{nonce}\x07").as_bytes(),
+            );
+            bytes.extend_from_slice(after);
+            expected.extend_from_slice(after);
+            // Plain bytes end the cut-short request before the next one begins.
+            bytes.extend_from_slice(b" next ");
+            expected.extend_from_slice(b" next ");
+        }
+        let read = |reads: &mut dyn Iterator<Item = &[u8]>| {
+            let mut parser = CaptureHandshake::with_marker("marker");
+            let (mut output, mut replies) = (Vec::new(), Vec::new());
+            for read in reads {
+                let (public, reply) = parser.process(host, read, pane);
+                output.extend(public);
+                replies.extend(reply);
+            }
+            assert_eq!(parser.pending, [] as [u8; 0]);
+            (output, replies)
+        };
+        let whole = read(&mut std::iter::once(&bytes[..]));
+        assert_eq!(whole.0, expected);
+        let answers = String::from_utf8(whole.1.clone()).unwrap();
+        assert_eq!(answers.matches("bmux-input-capture-v1:").count(), 2);
+        for nonce in nonces {
+            assert!(answers.contains(&nonce.to_string()));
+        }
+        for at in 0..=bytes.len() {
+            let (first, second) = bytes.split_at(at);
+            assert_eq!(read(&mut [first, second].into_iter()), whole, "split at {at}");
+        }
+        for size in 1..64 {
+            assert_eq!(read(&mut bytes.chunks(size)), whole, "reads of {size}");
+        }
     }
 
     #[test]
