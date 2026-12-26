@@ -25,7 +25,13 @@ type RecordingEventEnvelope = ProtocolRecordingEventEnvelope<bmux_ipc::Event, bm
 const MANIFEST_FILE_NAME: &str = "manifest.json";
 const DEFAULT_ROLLING_SEGMENT_MAX_AGE_SECS: u64 = 2;
 const RECORDING_QUEUE_CAPACITY: usize = 64;
-const MAX_RECORDING_PAYLOAD_BYTES: u64 = 4 * 1024 * 1024;
+/// The largest encoded event a recording keeps whole.
+const MAX_RECORDING_EVENT_BYTES: usize = 4 * 1024 * 1024;
+/// Raw bytes (output, input) longer than this are recorded as several events.
+const RECORDING_BYTES_CHUNK: usize = 2 * 1024 * 1024;
+/// The source and name of the custom event written in place of one that was too large.
+const OMITTED_EVENT_SOURCE: &str = "bmux.recording";
+const OMITTED_EVENT_NAME: &str = "event-omitted";
 
 #[derive(Debug)]
 pub struct RecordingRuntime {
@@ -614,59 +620,17 @@ impl RecordingRuntime {
             return Ok(false);
         }
 
-        // Sample the clock BEFORE incrementing seq to ensure that if thread A
-        // gets seq=N and thread B gets seq=N+1, A's mono_ns <= B's mono_ns
-        // (because A read the clock first in wall-clock time, before B could
-        // observe the incremented counter).
-        let elapsed = active.started_at.elapsed();
-        let seq = active.seq.fetch_add(1, Ordering::SeqCst).saturating_add(1);
-        let envelope = RecordingEventEnvelope {
-            seq,
-            #[allow(clippy::cast_possible_truncation)]
-            mono_ns: elapsed.as_nanos().min(u128::from(u64::MAX)) as u64,
-            wall_epoch_ms: epoch_millis_now(),
-            session_id: meta.session_id,
-            pane_id: meta.pane_id,
-            client_id: meta.client_id,
-            kind,
-            payload,
-        };
-        if active.capture_failed.load(Ordering::SeqCst) {
-            bmux_error::bail!("recording capture previously failed; output is incomplete");
-        }
-        let encoded =
-            bmux_codec::to_vec(&envelope).context("failed encoding bounded recording event")?;
-        if encoded.len() > usize::try_from(MAX_RECORDING_PAYLOAD_BYTES)? {
-            active.capture_failed.store(true, Ordering::SeqCst);
-            writer_ack::fail(
-                &active.progress,
-                "recording event exceeds bounded capture payload limit",
-            );
-            bmux_error::bail!("recording event exceeds bounded capture payload limit");
-        }
-        let payload_bytes = payload_size(&envelope.payload);
-        let live_output = match envelope.payload {
-            RecordingPayload::Bytes { data }
-                if active.live_output && kind == RecordingEventKind::PaneOutputRaw =>
-            {
-                Some(data)
+        // Raw bytes are a stream: cut anywhere, the events read in order are the same bytes.
+        match payload {
+            RecordingPayload::Bytes { data } if data.len() > RECORDING_BYTES_CHUNK => {
+                for chunk in data.chunks(RECORDING_BYTES_CHUNK) {
+                    let payload = RecordingPayload::Bytes {
+                        data: chunk.to_vec(),
+                    };
+                    active.record(kind, payload, meta)?;
+                }
             }
-            _ => None,
-        };
-        let queued = QueuedEvent {
-            seq,
-            wall_epoch_ms: envelope.wall_epoch_ms,
-            kind,
-            payload_bytes,
-            live_output,
-            encoded,
-        };
-        // The independent writer never takes the runtime lock. Blocking here
-        // applies bounded backpressure rather than silently dropping output.
-        if let Err(error) = active.sender.send(queued) {
-            active.capture_failed.store(true, Ordering::SeqCst);
-            writer_ack::fail(&active.progress, "recording capture queue unavailable");
-            bmux_error::bail!("recording capture queue unavailable: {error}; output is incomplete");
+            payload => active.record(kind, payload, meta)?,
         }
         Ok(true)
     }
@@ -767,6 +731,85 @@ impl RecordingRuntime {
         let plan = self.prepare_cut(output_root.to_path_buf(), window, name, without_input)?;
         execute_recording_cut(plan)
     }
+}
+
+impl ActiveRecording {
+    /// Encode one event and queue it for the writer. An event too large to keep whole is
+    /// replaced by a small one that says what was left out, and the recording goes on.
+    fn record(
+        &self,
+        kind: RecordingEventKind,
+        payload: RecordingPayload,
+        meta: RecordMeta,
+    ) -> Result<()> {
+        if self.capture_failed.load(Ordering::SeqCst) {
+            bmux_error::bail!("recording capture previously failed; output is incomplete");
+        }
+        // Sample the clock BEFORE incrementing seq to ensure that if thread A
+        // gets seq=N and thread B gets seq=N+1, A's mono_ns <= B's mono_ns
+        // (because A read the clock first in wall-clock time, before B could
+        // observe the incremented counter).
+        let elapsed = self.started_at.elapsed();
+        let seq = self.seq.fetch_add(1, Ordering::SeqCst).saturating_add(1);
+        let mut envelope = RecordingEventEnvelope {
+            seq,
+            #[allow(clippy::cast_possible_truncation)]
+            mono_ns: elapsed.as_nanos().min(u128::from(u64::MAX)) as u64,
+            wall_epoch_ms: epoch_millis_now(),
+            session_id: meta.session_id,
+            pane_id: meta.pane_id,
+            client_id: meta.client_id,
+            kind,
+            payload,
+        };
+        let mut encoded =
+            bmux_codec::to_vec(&envelope).context("failed encoding bounded recording event")?;
+        if encoded.len() > MAX_RECORDING_EVENT_BYTES {
+            envelope.payload = omitted_event(kind, encoded.len())?;
+            envelope.kind = RecordingEventKind::Custom;
+            encoded =
+                bmux_codec::to_vec(&envelope).context("failed encoding omitted recording event")?;
+        }
+        let payload_bytes = payload_size(&envelope.payload);
+        let live_output = match envelope.payload {
+            RecordingPayload::Bytes { data }
+                if self.live_output && kind == RecordingEventKind::PaneOutputRaw =>
+            {
+                Some(data)
+            }
+            _ => None,
+        };
+        let queued = QueuedEvent {
+            seq,
+            wall_epoch_ms: envelope.wall_epoch_ms,
+            kind: envelope.kind,
+            payload_bytes,
+            live_output,
+            encoded,
+        };
+        // The independent writer never takes the runtime lock. Blocking here
+        // applies bounded backpressure rather than silently dropping output.
+        if let Err(error) = self.sender.send(queued) {
+            self.capture_failed.store(true, Ordering::SeqCst);
+            writer_ack::fail(&self.progress, "recording capture queue unavailable");
+            bmux_error::bail!("recording capture queue unavailable: {error}; output is incomplete");
+        }
+        Ok(())
+    }
+}
+
+/// What a recording says where an event of `encoded_bytes` was too large to keep.
+fn omitted_event(kind: RecordingEventKind, encoded_bytes: usize) -> Result<RecordingPayload> {
+    let detail = serde_json::json!({
+        "kind": kind,
+        "bytes": encoded_bytes,
+        "limit": MAX_RECORDING_EVENT_BYTES,
+    });
+    Ok(RecordingPayload::Custom {
+        source: OMITTED_EVENT_SOURCE.to_string(),
+        name: OMITTED_EVENT_NAME.to_string(),
+        payload: serde_json::to_vec(&detail)?,
+    })
 }
 
 /// Execute a prepared recording cut.
@@ -1887,8 +1930,20 @@ mod tests {
         dir
     }
 
+    /// The events of a recording, read segment by segment.
+    fn events_of(summary: &RecordingSummary) -> Vec<super::RecordingEventEnvelope> {
+        summary
+            .segments
+            .iter()
+            .flat_map(|segment| {
+                super::read_recording_events(&Path::new(&summary.path).join(segment))
+                    .expect("segment should be readable")
+            })
+            .collect()
+    }
+
     #[test]
-    fn oversized_capture_cannot_finalize_as_success() {
+    fn a_five_mib_image_is_left_out_by_name_and_the_text_after_it_is_kept() {
         let root = temp_dir();
         let mut runtime = RecordingRuntime::new(root.clone(), 8, 1);
         runtime
@@ -1896,23 +1951,80 @@ mod tests {
                 None,
                 false,
                 None,
-                RecordingProfile::Functional,
-                vec![RecordingEventKind::PaneOutputRaw],
+                RecordingProfile::Full,
+                vec![
+                    RecordingEventKind::PaneOutputRaw,
+                    RecordingEventKind::PaneImage,
+                ],
             )
             .unwrap();
-        let result = runtime.record(
-            RecordingEventKind::PaneOutputRaw,
-            RecordingPayload::Bytes {
-                data: vec![0; 4 * 1024 * 1024 + 1],
-            },
-            RecordMeta {
-                session_id: None,
-                pane_id: None,
-                client_id: None,
-            },
+        let raw = (0..5 * 1024 * 1024_u32)
+            .map(|index| u8::try_from(index % 251).unwrap())
+            .collect::<Vec<_>>();
+        let output = |data: Vec<u8>| {
+            runtime
+                .record(
+                    RecordingEventKind::PaneOutputRaw,
+                    RecordingPayload::Bytes { data },
+                    RecordMeta::default(),
+                )
+                .expect("output is recorded")
+        };
+        assert!(output(raw.clone()));
+        assert!(
+            runtime
+                .record(
+                    RecordingEventKind::PaneImage,
+                    RecordingPayload::Image {
+                        protocol: 1,
+                        position_row: 0,
+                        position_col: 0,
+                        cell_rows: 40,
+                        cell_cols: 100,
+                        pixel_width: 1000,
+                        pixel_height: 1300,
+                        data: raw.clone(),
+                    },
+                    RecordMeta::default(),
+                )
+                .expect("an oversized image does not fail the recording")
         );
-        assert!(result.is_err());
-        assert!(runtime.stop(None).is_err());
+        assert!(output(b"text after the image".to_vec()));
+        assert!(runtime.status().active.is_some());
+
+        let stopped = runtime.stop(None).expect("the recording finishes");
+        let events = events_of(&stopped);
+        let bytes = events
+            .iter()
+            .filter_map(|event| match &event.payload {
+                RecordingPayload::Bytes { data } => Some(data.clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .concat();
+        assert_eq!(bytes.len(), raw.len() + b"text after the image".len());
+        assert!(bytes.starts_with(&raw) && bytes.ends_with(b"text after the image"));
+        let omitted = events
+            .iter()
+            .find_map(|event| match &event.payload {
+                RecordingPayload::Custom {
+                    source,
+                    name,
+                    payload,
+                } => Some((event.kind, source.as_str(), name.as_str(), payload)),
+                _ => None,
+            })
+            .expect("the image is named where it was left out");
+        assert_eq!(omitted.0, RecordingEventKind::Custom);
+        assert_eq!((omitted.1, omitted.2), ("bmux.recording", "event-omitted"));
+        let detail: serde_json::Value = serde_json::from_slice(omitted.3).unwrap();
+        assert_eq!(detail["kind"], "pane_image");
+        assert!(detail["bytes"].as_u64().unwrap() > 5 * 1024 * 1024);
+        assert_eq!(
+            stopped.event_count,
+            events.len() as u64,
+            "every kept event is counted"
+        );
         fs::remove_dir_all(root).unwrap();
     }
 
