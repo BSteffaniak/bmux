@@ -285,7 +285,7 @@ fn keeps_to_the_settings(home: &Home) {
     let project = work.join("bmux.toml");
     let text = format!("[plugins.settings.\"bmux.js\"]\n{allow}\n");
     std::fs::write(&project, text).expect("write the project's settings");
-    install(1, "There is no package-lock.json");
+    install(1, "/work/package.json");
     std::fs::remove_file(&project).expect("remove the project's settings");
     std::fs::write(&config, before).expect("restore settings");
 }
