@@ -443,24 +443,32 @@ impl TrustStore {
         Ok(events)
     }
 
-    /// Finish approvals interrupted between their steps: a pending device whose
-    /// grant exists becomes active; one without a grant is removed.
+    /// Finish what was interrupted between granting a role and recording it here.
+    /// `granted` is the role a principal is held to, so it wins: a pending device
+    /// with one becomes active, one without is removed, and an active device whose
+    /// recorded role differs gets the one it is held to.
     ///
     /// # Errors
     ///
-    /// Fails when `grant_exists` fails or a device can't be activated or
+    /// Fails when `granted` fails or a device can't be activated, changed, or
     /// removed.
-    pub fn recover(&self, grant_exists: impl Fn(Uuid) -> Result<bool>) -> Result<()> {
-        let pending: Vec<_> = self
-            .list()
-            .into_iter()
-            .filter(|device| device.state == DeviceState::Pending)
-            .collect();
-        for device in pending {
-            if grant_exists(device.principal)? {
+    pub fn recover(&self, granted: impl Fn(Uuid) -> Result<Option<Role>>) -> Result<()> {
+        for device in self.list() {
+            if device.state == DeviceState::Revoked {
+                continue;
+            }
+            let role = granted(device.principal)?;
+            if device.state == DeviceState::Pending {
+                if role.is_none() {
+                    self.discard_pending(&device.key)?;
+                    continue;
+                }
                 self.activate(&device.key)?;
-            } else {
-                self.discard_pending(&device.key)?;
+            }
+            if let Some(role) = role
+                && role != device.role
+            {
+                self.set_role(&device.key, role)?;
             }
         }
         Ok(())
@@ -661,10 +669,39 @@ mod tests {
         drop(store);
         let store = TrustStore::open(root.path()).unwrap();
         store
-            .recover(|principal| Ok(principal == granted.principal))
+            .recover(|principal| Ok((principal == granted.principal).then_some(Role::Full)))
             .unwrap();
         assert_eq!(store.active_principal(&key(1)), Some(granted.principal));
         assert!(store.get(&key(2)).is_none());
+    }
+
+    /// The power went between granting a new role and recording it: the device
+    /// list must show what the device may do, not what it once could.
+    #[test]
+    fn recovery_records_the_role_a_device_is_held_to() {
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let store = TrustStore::open(root.path()).unwrap();
+        for n in 1..=3 {
+            store.stage_pending(&key(n), "a", Role::ViewOnly).unwrap();
+            store.activate(&key(n)).unwrap();
+        }
+        let promoted = store.get(&key(1)).unwrap().principal;
+        let ungranted = store.get(&key(2)).unwrap().principal;
+        store.revoke(&key(3), RevokedBy::Owner).unwrap();
+        store
+            .recover(|principal| {
+                Ok(if principal == ungranted {
+                    None
+                } else {
+                    Some(Role::Full)
+                })
+            })
+            .unwrap();
+        let promoted_now = store.get(&key(1)).unwrap();
+        assert_eq!(promoted_now.role, Role::Full);
+        assert_eq!(promoted_now.principal, promoted);
+        assert_eq!(store.get(&key(2)).unwrap().role, Role::ViewOnly);
+        assert_eq!(store.get(&key(3)).unwrap().state, DeviceState::Revoked);
     }
 
     #[test]

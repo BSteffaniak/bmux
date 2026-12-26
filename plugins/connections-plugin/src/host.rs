@@ -303,8 +303,8 @@ impl Host {
         let trust = Arc::new(TrustStore::open(&storage::connections_dir(
             &self.state_dir,
         )?)?);
-        if let Err(error) = trust.recover(|principal| Ok(grants.get(principal)?.is_some())) {
-            switchy_log::warn!("pending device recovery deferred: {error:#}");
+        if let Err(error) = trust.recover(|principal| grants.get(principal)) {
+            switchy_log::warn!("device recovery deferred: {error:#}");
         }
         // Links hand their session streams to the server through the host
         // runtime; a host that cannot take them (one from before pipes,
@@ -479,7 +479,7 @@ impl Host {
         }
         let _lock = HostLock::acquire(&self.state_dir)?;
         let trust = TrustStore::open(&storage::connections_dir(&self.state_dir)?)?;
-        trust.recover(|principal| Ok(grants.get(principal)?.is_some()))?;
+        trust.recover(|principal| grants.get(principal))?;
         f(&trust)
     }
 
