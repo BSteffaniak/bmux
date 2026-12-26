@@ -21,6 +21,7 @@ use bmux_cluster_plugin_api::cluster_types::{
 };
 use bmux_frontend_runtime::AttachState;
 use serial_test::serial;
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -29,32 +30,30 @@ const WORKER_ALIAS: &str = "frames-worker";
 const WORKSPACE_NAME: &str = "frames";
 const PRINCIPAL: &str = "principal:frame-replication-test";
 /// How long a pushed change may take to reach the rendered state.
-const PUSH_DEADLINE: Duration = crate::support::HANG_GUARD;
+pub const PUSH_DEADLINE: Duration = crate::support::HANG_GUARD;
 /// How long the leader's reconciler may take to launch an execution.
-const LAUNCH_DEADLINE: Duration = crate::support::HANG_GUARD;
+pub const LAUNCH_DEADLINE: Duration = crate::support::HANG_GUARD;
 
-/// Dials the attach's endpoint targets. The node is its own worker, so its saved-host alias
-/// names this same server: the attach side reaches it over the local socket, while the
-/// server's own cluster calls go through the paired transport. Anything else is refused.
+/// Dials the attach's endpoint targets: `local` and the saved-host aliases of the nodes. The
+/// attach side reaches each over its local socket, while the servers' own cluster calls go
+/// through the paired transport. Anything else is refused.
 #[derive(Debug)]
-struct ServerConfigConnector {
-    socket: PathBuf,
+pub struct ServerConfigConnector {
+    sockets: BTreeMap<String, PathBuf>,
 }
 
 impl ServerConfigConnector {
-    fn new(server: &ServerEnv) -> Self {
-        Self {
-            socket: server.runtime_dir.join("server.sock"),
+    /// The attach's own server, and every node by its alias.
+    pub fn new<'a>(
+        local: &ServerEnv,
+        nodes: impl IntoIterator<Item = (&'a str, &'a ServerEnv)>,
+    ) -> Self {
+        let socket = |server: &ServerEnv| server.runtime_dir.join("server.sock");
+        let mut sockets = BTreeMap::from([("local".to_string(), socket(local))]);
+        for (alias, server) in nodes {
+            sockets.insert(alias.to_string(), socket(server));
         }
-    }
-
-    fn resolves_locally(target: &str) -> Result<(), String> {
-        if target == "local" || target == WORKER_ALIAS {
-            return Ok(());
-        }
-        Err(format!(
-            "attach endpoint target '{target}' is not this node's saved host"
-        ))
+        Self { sockets }
     }
 }
 
@@ -65,9 +64,11 @@ impl AttachEndpointConnector for ServerConfigConnector {
         client_name: &'static str,
     ) -> AttachEndpointConnectFuture<'a> {
         Box::pin(async move {
-            Self::resolves_locally(target)?;
+            let socket = self.sockets.get(target).ok_or_else(|| {
+                format!("attach endpoint target '{target}' is no node's saved host")
+            })?;
             BmuxClient::connect(
-                &bmux_ipc::IpcEndpoint::UnixSocket(self.socket.clone()),
+                &bmux_ipc::IpcEndpoint::UnixSocket(socket.clone()),
                 crate::support::HANG_GUARD,
                 client_name,
             )
@@ -77,7 +78,7 @@ impl AttachEndpointConnector for ServerConfigConnector {
     }
 }
 
-async fn local_connection(server: &ServerEnv) -> BmuxClient {
+pub async fn local_connection(server: &ServerEnv) -> BmuxClient {
     BmuxClient::connect(
         &bmux_ipc::IpcEndpoint::UnixSocket(server.runtime_dir.join("server.sock")),
         crate::support::HANG_GUARD,
@@ -105,7 +106,7 @@ fn command(request: ControlCommandRequest) -> ControlCommand {
     }
 }
 
-async fn mutate(client: &mut BmuxClient, request: ControlCommandRequest) -> u64 {
+pub async fn mutate(client: &mut BmuxClient, request: ControlCommandRequest) -> u64 {
     let response =
         bmux_cluster_plugin_api::cluster_control_command::client::mutate(client, command(request))
             .await
@@ -119,7 +120,7 @@ async fn mutate(client: &mut BmuxClient, request: ControlCommandRequest) -> u64 
     response.control_revision
 }
 
-async fn control_view(client: &mut BmuxClient) -> ControlStateView {
+pub async fn control_view(client: &mut BmuxClient) -> ControlStateView {
     bmux_cluster_plugin_api::cluster_control_state::client::read_linearizable(client)
         .await
         .expect("dispatch control read")
@@ -128,7 +129,7 @@ async fn control_view(client: &mut BmuxClient) -> ControlStateView {
 
 /// Runs `sh`, which prints `ready:<word>` (assembled at run time, so the marker never appears in
 /// the command line), then answers each input line with `SEEN:<LINE>`.
-fn marker_launch(word: &str) -> WorkerLaunchSpec {
+pub fn marker_launch(word: &str) -> WorkerLaunchSpec {
     WorkerLaunchSpec {
         program: Some("/bin/sh".to_string()),
         args: vec![
@@ -323,7 +324,10 @@ fn has_stream(state: &AttachState, execution_id: switchy_uuid::Uuid) -> bool {
         .any(|cursor| cursor.stream_id.as_str() == stream_id)
 }
 
-fn execution_stream(state: &AttachState, execution_id: switchy_uuid::Uuid) -> AttachStreamCursor {
+pub fn execution_stream(
+    state: &AttachState,
+    execution_id: switchy_uuid::Uuid,
+) -> AttachStreamCursor {
     let stream_id = format!("execution:{execution_id}");
     let streams = state.resume_state().streams;
     streams
@@ -335,10 +339,10 @@ fn execution_stream(state: &AttachState, execution_id: switchy_uuid::Uuid) -> At
 
 /// What the provider pushed while waiting for a condition.
 #[derive(Debug, Default)]
-struct Pushed {
-    scenes: usize,
-    resets: usize,
-    frames: usize,
+pub struct Pushed {
+    pub scenes: usize,
+    pub resets: usize,
+    pub frames: usize,
 }
 
 impl Pushed {
@@ -358,23 +362,28 @@ impl Pushed {
 }
 
 /// The provider's session as a renderer holds it: events applied to an `AttachState`.
-struct Attached {
-    session: Box<dyn AttachSession>,
-    state: AttachState,
+pub struct Attached {
+    pub session: Box<dyn AttachSession>,
+    pub state: AttachState,
     command_sequence: u64,
 }
 
 impl Attached {
-    async fn open(server: &ServerEnv, cluster_id: &str) -> Self {
+    pub async fn open(
+        server: &ServerEnv,
+        connector: ServerConfigConnector,
+        cluster_id: &str,
+        workspace: &str,
+    ) -> Self {
         let provider = bmux_cluster_plugin_client::attach_provider();
-        let target = AttachTarget::parse(format!("cluster://{cluster_id}/{WORKSPACE_NAME}"));
+        let target = AttachTarget::parse(format!("cluster://{cluster_id}/{workspace}"));
         assert!(provider.supports(&target));
         let resolved = provider.resolve(&target).expect("resolve cluster target");
         // As the CLI opens it: the server connection in hand, and an endpoint connector for
         // the workers and the ingress's control pushes.
         let context = AttachProviderOpenContext {
             fallback_client: Some(local_connection(server).await),
-            endpoint_connector: Some(std::sync::Arc::new(ServerConfigConnector::new(server))),
+            endpoint_connector: Some(std::sync::Arc::new(connector)),
             viewport: None,
         };
         let opened =
@@ -398,7 +407,7 @@ impl Attached {
     }
 
     /// Apply the provider's events until `done` holds, failing after `deadline`.
-    async fn apply_until(
+    pub async fn apply_until(
         &mut self,
         deadline: Duration,
         what: &str,
@@ -426,7 +435,8 @@ impl Attached {
         pushed
     }
 
-    async fn type_line(&mut self, execution_id: switchy_uuid::Uuid, line: &str) {
+    /// Types `line` at the pane, and tells whether the provider accepted it.
+    pub async fn try_line(&mut self, execution_id: switchy_uuid::Uuid, line: &str) -> bool {
         let stream = execution_stream(&self.state, execution_id);
         self.command_sequence += 1;
         self.session
@@ -437,7 +447,15 @@ impl Attached {
                 payload: AttachInputPayload::Bytes(format!("{line}\r").into_bytes()),
             })
             .await
-            .expect("input reaches the worker");
+            .expect("the provider answers for the input")
+            .accepted
+    }
+
+    async fn type_line(&mut self, execution_id: switchy_uuid::Uuid, line: &str) {
+        assert!(
+            self.try_line(execution_id, line).await,
+            "input reaches the worker"
+        );
     }
 
     async fn resize(&mut self, columns: u16, rows: u16) {
@@ -462,14 +480,18 @@ async fn replicate(server: &ServerEnv) {
     pane.await_ready(&mut client, first).await;
     // A ready execution's program may not have printed yet: watch its marker arrive through a
     // first attach, so the next attach's snapshot has a known screen to carry.
-    let mut watching = Attached::open(server, &pane.cluster_id).await;
+    let open = || {
+        let connector = ServerConfigConnector::new(server, [(WORKER_ALIAS, server)]);
+        Attached::open(server, connector, &pane.cluster_id, WORKSPACE_NAME)
+    };
+    let mut watching = open().await;
     watching
         .apply_until(PUSH_DEADLINE, "pane output", |state| {
             shows(state, "ready:one")
         })
         .await;
     watching.session.detach().await.expect("detach");
-    let mut attached = Attached::open(server, &pane.cluster_id).await;
+    let mut attached = open().await;
 
     // A new attach's initial snapshot carries the pane's current screen.
     assert!(

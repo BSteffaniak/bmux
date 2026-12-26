@@ -1,0 +1,478 @@
+//! A workspace over two machines, attached to through a third, while the machines sleep, stop
+//! and come back: real servers, of which some are stopped by signal, as a machine that sleeps
+//! keeps its connections and answers nothing.
+//!
+//! The panes are placed through the internal control API: `cluster workspace create` makes one
+//! pane only.
+use crate::cluster_frame_replication::{
+    Attached, LAUNCH_DEADLINE, PUSH_DEADLINE, ServerConfigConnector, control_view,
+    local_connection, marker_launch, mutate,
+};
+use crate::cluster_paired_membership::{enrollment_token, host, join, pair_mesh};
+use crate::harness::Host;
+use bmux_attach_layout_protocol::{PaneLayoutNode, PaneSplitDirection};
+use bmux_client::BmuxClient;
+use bmux_cluster_plugin_api::cluster_types::{
+    ControlCommandRequest, ExecutionAssignment, ExecutionId, LogicalPaneId, LogicalPaneRecord,
+    LogicalTabId, LogicalTabRecord, PaneAvailability, PaneRestartPolicy, PlacementIntent,
+    WorkspaceId,
+};
+use serial_test::serial;
+use std::collections::BTreeSet;
+use std::time::{Duration, Instant};
+
+const NAMES: [&str; 3] = ["node-a", "node-b", "node-c"];
+const WORKSPACE: &str = "two-machines";
+/// What a pane that no machine holds up takes at most, on a loaded machine too. It is less than
+/// the time after which a silent machine is given up, so nothing waited for that.
+const AT_ONCE: Duration = Duration::from_secs(4);
+
+/// Three nodes: the ingress, and a worker for each pane.
+struct Nodes {
+    hosts: [Host; 3],
+    asleep: BTreeSet<usize>,
+}
+
+impl Nodes {
+    /// Every node votes: two of them can go on without the third.
+    fn start() -> Self {
+        let hosts = NAMES.map(host);
+        pair_mesh(&[
+            (&hosts[0], NAMES[0]),
+            (&hosts[1], NAMES[1]),
+            (&hosts[2], NAMES[2]),
+        ]);
+        hosts[0].ok(
+            &["cluster", "init", "--endpoint", NAMES[0]],
+            "initialize the cluster",
+        );
+        for index in 1..3 {
+            let token = enrollment_token(&hosts[0], NAMES[0], true);
+            join(&hosts[0], &hosts[index], &token, NAMES[0], NAMES[index]);
+        }
+        Self {
+            hosts,
+            asleep: BTreeSet::new(),
+        }
+    }
+
+    fn signal(&self, index: usize, signal: &str) {
+        let pid = self.hosts[index].env.server_pid().expect("server runs");
+        let status = std::process::Command::new("kill")
+            .args([format!("-{signal}"), pid.to_string()])
+            .status()
+            .expect("run kill");
+        assert!(status.success(), "kill -{signal} {pid}: {status}");
+    }
+
+    fn sleep(&mut self, index: usize) {
+        self.signal(index, "STOP");
+        self.asleep.insert(index);
+    }
+
+    fn wake(&mut self, index: usize) {
+        self.signal(index, "CONT");
+        self.asleep.remove(&index);
+    }
+
+    async fn attach(&self, cluster_id: &str) -> Attached {
+        let ingress = &self.hosts[0].env;
+        let nodes = NAMES
+            .into_iter()
+            .zip(self.hosts.iter().map(|host| &host.env));
+        let connector = ServerConfigConnector::new(ingress, nodes);
+        Attached::open(ingress, connector, cluster_id, WORKSPACE).await
+    }
+}
+
+impl Drop for Nodes {
+    /// A stopped server would not retire.
+    fn drop(&mut self) {
+        for index in std::mem::take(&mut self.asleep) {
+            self.signal(index, "CONT");
+        }
+    }
+}
+
+struct Pane {
+    id: switchy_uuid::Uuid,
+    execution: switchy_uuid::Uuid,
+}
+
+/// A workspace of two panes side by side.
+struct Workspace {
+    cluster_id: String,
+    left: Pane,
+    right: Pane,
+}
+
+impl Workspace {
+    /// The workspace, whose panes run on the nodes at `left_on` and `right_on`.
+    async fn create(nodes: &Nodes, left_on: usize, right_on: usize) -> Self {
+        let mut node_ids = Vec::new();
+        let mut cluster_id = None;
+        for host in &nodes.hosts {
+            let mut client = local_connection(&host.env).await;
+            let identity = bmux_cluster_plugin_api::cluster_query::client::identity(&mut client)
+                .await
+                .expect("read cluster identity");
+            node_ids.push(identity.node_id);
+            cluster_id = identity.cluster_id;
+        }
+        let mut client = local_connection(&nodes.hosts[0].env).await;
+        let id = switchy_uuid::Uuid::new_v4;
+        let workspace_id = WorkspaceId { value: id() };
+        let tab_id = LogicalTabId { value: id() };
+        let (left, right) = (id(), id());
+        let mut revision = mutate(
+            &mut client,
+            ControlCommandRequest::CreateWorkspace {
+                workspace_id: workspace_id.clone(),
+                name: Some(WORKSPACE.to_string()),
+            },
+        )
+        .await;
+        let layout = PaneLayoutNode::Split {
+            direction: PaneSplitDirection::Vertical,
+            ratio_percent: 50,
+            first: Box::new(PaneLayoutNode::Leaf { pane_id: left }),
+            second: Box::new(PaneLayoutNode::Leaf { pane_id: right }),
+        };
+        revision = mutate(
+            &mut client,
+            ControlCommandRequest::PutTab {
+                tab: LogicalTabRecord {
+                    tab_id: tab_id.clone(),
+                    workspace_id: workspace_id.clone(),
+                    name: Some("main".to_string()),
+                    layout_schema_version: 1,
+                    layout: bmux_codec::to_vec(&layout).expect("encode the layout"),
+                    revision: 0,
+                },
+                expected_workspace_revision: revision,
+            },
+        )
+        .await;
+        for (pane_id, name, node_id) in [
+            (left, "left", &node_ids[left_on]),
+            (right, "right", &node_ids[right_on]),
+        ] {
+            let pane = LogicalPaneRecord {
+                pane_id: LogicalPaneId { value: pane_id },
+                workspace_id: workspace_id.clone(),
+                tab_id: tab_id.clone(),
+                name: Some(name.to_string()),
+                restart_policy: PaneRestartPolicy::Manual,
+                placement: PlacementIntent {
+                    explicit_node_id: Some(node_id.clone()),
+                    required_labels: Vec::new(),
+                    preferred_labels: Vec::new(),
+                },
+                availability: PaneAvailability::Pending,
+                availability_reason: None,
+                execution: None,
+                revision: 0,
+            };
+            revision = mutate(
+                &mut client,
+                ControlCommandRequest::PutPane {
+                    pane,
+                    expected_workspace_revision: revision,
+                },
+            )
+            .await;
+        }
+        let left = launch(&mut client, left, &node_ids[left_on], "left").await;
+        let right = launch(&mut client, right, &node_ids[right_on], "right").await;
+        Self {
+            cluster_id: cluster_id.expect("the last node joined the cluster"),
+            left,
+            right,
+        }
+    }
+}
+
+/// Launches the pane's program on `node_id` and waits until the cluster says it runs.
+async fn launch(
+    client: &mut BmuxClient,
+    id: switchy_uuid::Uuid,
+    node_id: &str,
+    word: &str,
+) -> Pane {
+    let execution = switchy_uuid::Uuid::new_v4();
+    let record = |view: bmux_cluster_plugin_api::cluster_types::ControlStateView| {
+        view.panes
+            .into_iter()
+            .find(|pane| pane.pane_id.value == id)
+            .expect("logical pane exists")
+    };
+    let pane = record(control_view(client).await);
+    mutate(
+        client,
+        ControlCommandRequest::AssignExecution {
+            pane_id: pane.pane_id,
+            expected_revision: pane.revision,
+            expected_generation: 0,
+            assignment: ExecutionAssignment {
+                node_id: node_id.to_string(),
+                generation: 1,
+                execution_id: ExecutionId { value: execution },
+            },
+            launch_spec: Some(marker_launch(word)),
+        },
+    )
+    .await;
+    let deadline = Instant::now() + LAUNCH_DEADLINE;
+    loop {
+        let pane = record(control_view(client).await);
+        if pane.availability == PaneAvailability::Ready {
+            return Pane { id, execution };
+        }
+        assert!(
+            Instant::now() < deadline,
+            "pane {word} is not ready in time: {pane:?}"
+        );
+        switchy_async::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+impl Attached {
+    /// What `pane` shows.
+    fn screen(&mut self, pane: &Pane) -> String {
+        screen_of(&mut self.state, pane)
+    }
+
+    /// Waits until `pane` shows `text`; tells how long that took.
+    async fn wait(&mut self, pane: &Pane, text: &str) -> Duration {
+        let start = Instant::now();
+        self.apply_until(PUSH_DEADLINE, text, |state| {
+            screen_of(state, pane).contains(text)
+        })
+        .await;
+        start.elapsed()
+    }
+
+    /// `pane` answers what is typed there, at once.
+    async fn answers(&mut self, pane: &Pane, word: &str) {
+        let start = Instant::now();
+        assert!(
+            self.try_line(pane.execution, word).await,
+            "input is accepted"
+        );
+        self.wait(pane, &format!("SEEN:{}", word.to_uppercase()))
+            .await;
+        let took = start.elapsed();
+        assert!(took < AT_ONCE, "typing {word:?} took {took:?}");
+    }
+
+    /// `pane` refuses what is typed there, at once, and shows that it did.
+    async fn refuses(&mut self, pane: &Pane, word: &str, count: usize) {
+        let start = Instant::now();
+        assert!(
+            !self.try_line(pane.execution, word).await,
+            "input to a machine that is down is not accepted"
+        );
+        self.wait(pane, &format!("Input refused: {count}")).await;
+        let took = start.elapsed();
+        assert!(took < AT_ONCE, "refusing {word:?} took {took:?}");
+    }
+
+    /// `pane` says that `machine` is unreachable, and nothing about the program's end.
+    async fn unreachable(&mut self, pane: &Pane, machine: &str) {
+        self.wait(pane, &format!("{machine} is unreachable")).await;
+        let screen = self.screen(pane);
+        assert!(screen.contains("may still be running"), "{screen}");
+        for word in ["dead", "exited", "lost"] {
+            assert!(!screen.contains(word), "{word}: {screen}");
+        }
+    }
+}
+
+fn screen_of(state: &mut bmux_frontend_runtime::AttachState, pane: &Pane) -> String {
+    state
+        .buffers_mut()
+        .get(&pane.id)
+        .map_or_else(String::new, |buffer| {
+            let grid = buffer.terminal_grid.grid();
+            bmux_terminal_grid::visible_text(grid, 0, grid.height())
+        })
+}
+
+fn run(test: impl Future<Output = ()>) {
+    switchy_async::runtime::Builder::new_multi_thread()
+        .worker_threads(4)
+        .enable_all()
+        .build()
+        .expect("test runtime")
+        .block_on(test);
+}
+
+/// A machine falls asleep under an open workspace: its pane says so and refuses input, the other
+/// pane goes on, also for one who attaches now, and the pane comes back when the machine wakes.
+/// Then both sleep, which leaves the cluster without a quorum, and the view stays.
+#[test]
+#[serial]
+fn panes_of_a_sleeping_machine_say_so_and_come_back() {
+    run(async {
+        let mut nodes = Nodes::start();
+        let Workspace {
+            cluster_id,
+            left,
+            right,
+        } = Workspace::create(&nodes, 1, 2).await;
+        let mut attached = nodes.attach(&cluster_id).await;
+        attached.wait(&left, "ready:left").await;
+        attached.wait(&right, "ready:right").await;
+        attached.answers(&right, "before").await;
+
+        nodes.sleep(2);
+        // Nobody knows yet that it sleeps, and the other pane is not held up.
+        attached.answers(&left, "meanwhile").await;
+        attached.unreachable(&right, "node-c").await;
+        attached.refuses(&right, "kept", 1).await;
+        attached.refuses(&right, "kept", 2).await;
+        attached.answers(&left, "still").await;
+        assert!(attached.screen(&right).contains("node-c is unreachable"));
+
+        // One who attaches now gets the healthy pane at once.
+        let start = Instant::now();
+        let mut late = nodes.attach(&cluster_id).await;
+        late.wait(&left, "SEEN:STILL").await;
+        let took = start.elapsed();
+        assert!(took < AT_ONCE, "attaching took {took:?}");
+        late.answers(&left, "late").await;
+        late.unreachable(&right, "node-c").await;
+        late.refuses(&right, "kept", 1).await;
+
+        nodes.wake(2);
+        for viewer in [&mut attached, &mut late] {
+            viewer.wait(&right, "SEEN:BEFORE").await;
+            assert!(!viewer.screen(&right).contains("unreachable"));
+        }
+        attached.answers(&right, "after").await;
+        late.wait(&right, "SEEN:AFTER").await;
+        for viewer in [&mut attached, &mut late] {
+            let screen = viewer.screen(&right);
+            assert!(
+                !screen.contains("SEEN:KEPT"),
+                "refused input was sent later: {screen}"
+            );
+        }
+        late.session.detach().await.expect("detach");
+
+        nodes.sleep(1);
+        nodes.sleep(2);
+        attached.unreachable(&left, "node-b").await;
+        attached.unreachable(&right, "node-c").await;
+        attached.refuses(&left, "kept", 1).await;
+        attached.refuses(&right, "kept", 1).await;
+        nodes.wake(1);
+        nodes.wake(2);
+        attached.wait(&left, "SEEN:LATE").await;
+        attached.wait(&right, "SEEN:AFTER").await;
+        attached.answers(&left, "again").await;
+        attached.answers(&right, "again").await;
+        for pane in [&left, &right] {
+            let screen = attached.screen(pane);
+            assert!(!screen.contains("SEEN:KEPT"), "{screen}");
+        }
+        attached.session.detach().await.expect("detach");
+    });
+}
+
+/// The workspace opens while the only machine its panes run on sleeps, in a terminal too, and
+/// shows the panes once that is awake.
+#[test]
+#[serial]
+fn a_workspace_opens_while_all_its_panes_are_unreachable() {
+    run(async {
+        let mut nodes = Nodes::start();
+        let Workspace {
+            cluster_id,
+            left,
+            right,
+        } = Workspace::create(&nodes, 2, 2).await;
+        // The programs have printed.
+        let mut attached = nodes.attach(&cluster_id).await;
+        attached.wait(&left, "ready:left").await;
+        attached.wait(&right, "ready:right").await;
+        attached.session.detach().await.expect("detach");
+
+        nodes.sleep(2);
+        let mut attached = nodes.attach(&cluster_id).await;
+        attached.unreachable(&left, "node-c").await;
+        attached.unreachable(&right, "node-c").await;
+        attached.refuses(&left, "kept", 1).await;
+
+        let target = format!("cluster://{cluster_id}/{WORKSPACE}");
+        let mut terminal = nodes.hosts[0].terminal("all-down", &["attach", &target]);
+        terminal.wait_screen("both panes say so", PUSH_DEADLINE, |screen| {
+            screen.matches("node-c is unreachable").count() == 2
+        });
+        terminal.send(b"kept\r");
+        terminal.wait_text("Input refused", PUSH_DEADLINE);
+        println!("{}", terminal.text());
+
+        nodes.wake(2);
+        terminal.wait_text("ready:left", PUSH_DEADLINE);
+        terminal.wait_text("ready:right", PUSH_DEADLINE);
+        println!("{}", terminal.text());
+        attached.wait(&left, "ready:left").await;
+        attached.wait(&right, "ready:right").await;
+        attached.answers(&left, "after").await;
+        attached.answers(&right, "after").await;
+        for pane in [&left, &right] {
+            let screen = attached.screen(pane);
+            assert!(!screen.contains("SEEN:KEPT"), "{screen}");
+        }
+        attached.session.detach().await.expect("detach");
+    });
+}
+
+/// What is typed before anybody knows that the machine sleeps is on its way: the pane says that
+/// it may not have arrived, and the view goes on. Then the machine's server is killed, which
+/// closes connections where a sleeping one is silent, and started again.
+#[test]
+#[serial]
+fn a_machine_that_stops_takes_only_its_own_pane_with_it() {
+    run(async {
+        let mut nodes = Nodes::start();
+        let Workspace {
+            cluster_id,
+            left,
+            right,
+        } = Workspace::create(&nodes, 1, 2).await;
+        let mut attached = nodes.attach(&cluster_id).await;
+        attached.wait(&left, "ready:left").await;
+        attached.wait(&right, "ready:right").await;
+
+        nodes.sleep(2);
+        let start = Instant::now();
+        assert!(!attached.try_line(right.execution, "early").await);
+        let took = start.elapsed();
+        assert!(took < Duration::from_secs(10), "giving up took {took:?}");
+        attached.wait(&right, "may not have arrived").await;
+        assert!(attached.try_line(left.execution, "going on").await);
+        attached.wait(&left, "SEEN:GOING ON").await;
+        nodes.wake(2);
+        attached.wait(&right, "ready:right").await;
+        attached.answers(&right, "awake").await;
+        println!("{}", attached.screen(&right));
+
+        nodes.hosts[2].env.kill();
+        attached.unreachable(&right, "node-c").await;
+        attached.refuses(&right, "kept", 1).await;
+        attached.answers(&left, "alone").await;
+        nodes.hosts[2].env.restart();
+        // The program ended with its server: what the machine says of it takes the notice's
+        // place.
+        attached
+            .apply_until(PUSH_DEADLINE, "the restarted machine answers", |state| {
+                !screen_of(state, &right).contains("unreachable")
+            })
+            .await;
+        println!("{}", attached.screen(&right));
+        attached.answers(&left, "last").await;
+        attached.session.detach().await.expect("detach");
+    });
+}

@@ -39,6 +39,14 @@ mod cluster_frame_replication;
 ))]
 mod cluster_paired_membership;
 
+// A workspace over several machines while some of them sleep, stop or come back.
+#[cfg(all(
+    unix,
+    feature = "bundled-plugin-cluster",
+    feature = "bundled-plugin-connections"
+))]
+mod cluster_unreachable_worker;
+
 use serial_test::serial;
 use support::{ServerEnv, assert_success};
 
