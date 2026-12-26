@@ -1169,13 +1169,17 @@ pub struct VoteDecision {
 impl HardState {
     /// Evaluate one authenticated vote request without performing any effects.
     /// The caller serializes this with pending hard-state writes and steps down
-    /// on higher terms. Membership is the effective durable-log configuration.
+    /// on higher terms.
+    ///
+    /// Whether this node or the candidate is a voter does not matter, as this
+    /// node's log may not say so yet: a leader that logged the change which
+    /// makes this node a voter, and restarted before sending it, needs this
+    /// vote to lead again. The candidate counts only its configuration's votes,
+    /// and one missing a committed entry has an older log than one of them.
     #[must_use]
     pub fn evaluate_vote(
         self,
-        local: NodeId,
         last_log: Option<LogIdentity>,
-        membership: &Membership,
         request: RequestVote,
     ) -> VoteDecision {
         let mut next = self;
@@ -1185,18 +1189,10 @@ impl HardState {
                 voted_for: None,
             };
         }
-        let voter = |id| {
-            membership
-                .configurations()
-                .iter()
-                .any(|set| set.contains(&id))
-        };
         let plausible_log = request
             .last_log
             .is_none_or(|identity| identity.term <= request.term);
         let granted = request.term == next.term
-            && voter(local)
-            && voter(request.candidate)
             && plausible_log
             && next
                 .voted_for
@@ -1271,9 +1267,7 @@ impl VoteGate {
     /// this incarnation instead of reusing a completion identity.
     pub fn request(
         &mut self,
-        local: NodeId,
         last_log: Option<LogIdentity>,
-        membership: &Membership,
         request: RequestVote,
     ) -> Result<VoteAction, VoteGateError> {
         if self.stopped {
@@ -1282,9 +1276,7 @@ impl VoteGate {
         if self.pending.is_some() {
             return Err(VoteGateError::Busy);
         }
-        let decision = self
-            .durable
-            .evaluate_vote(local, last_log, membership, request);
+        let decision = self.durable.evaluate_vote(last_log, request);
         let Some(hard_state) = decision.persist else {
             return Ok(VoteAction::Reply(decision.response));
         };
@@ -1737,7 +1729,6 @@ mod tests {
     #[test]
     fn vote_gate_releases_only_matching_durable_completion() {
         let node = NodeId::from(1);
-        let membership = Membership::new(vec![vec![node]], vec![(node, String::new())]).unwrap();
         let original = HardState {
             term: Term(0),
             voted_for: None,
@@ -1748,16 +1739,11 @@ mod tests {
             candidate: node,
             last_log: None,
         };
-        let VoteAction::Persist { id, hard_state } =
-            gate.request(node, None, &membership, request).unwrap()
-        else {
+        let VoteAction::Persist { id, hard_state } = gate.request(None, request).unwrap() else {
             panic!("reply before persistence");
         };
         assert_eq!(gate.durable, original);
-        assert_eq!(
-            gate.request(node, None, &membership, request),
-            Err(VoteGateError::Busy)
-        );
+        assert_eq!(gate.request(None, request), Err(VoteGateError::Busy));
         assert_eq!(
             gate.complete(
                 VoteEffectId {
@@ -1773,14 +1759,12 @@ mod tests {
         assert_eq!(gate.durable, hard_state);
         assert_eq!(gate.complete(id, true), Ok(None));
         assert!(matches!(
-            gate.request(node, None, &membership, request).unwrap(),
+            gate.request(None, request).unwrap(),
             VoteAction::Reply(VoteResponse { granted: true, .. })
         ));
         let VoteAction::Persist { id: next, .. } = gate
             .request(
-                node,
                 None,
-                &membership,
                 RequestVote {
                     term: Term(2),
                     ..request
@@ -1797,32 +1781,19 @@ mod tests {
             Err(VoteGateError::StorageFailure)
         );
         assert_eq!(gate.complete(next, true), Err(VoteGateError::Stopped));
-        assert_eq!(
-            gate.request(node, None, &membership, request),
-            Err(VoteGateError::Stopped)
-        );
+        assert_eq!(gate.request(None, request), Err(VoteGateError::Stopped));
         let mut exhausted = VoteGate::new(42, original);
         exhausted.sequence = u64::MAX;
         assert_eq!(
-            exhausted.request(node, None, &membership, request),
+            exhausted.request(None, request),
             Err(VoteGateError::EffectExhausted)
         );
     }
 
     #[test]
     fn vote_decisions_preserve_term_and_single_candidate_authority() {
-        let local = NodeId::from(1);
         let candidate = NodeId::from(2);
         let other = NodeId::from(3);
-        let membership = Membership::new(
-            vec![vec![local, candidate, other]],
-            vec![
-                (local, String::new()),
-                (candidate, String::new()),
-                (other, String::new()),
-            ],
-        )
-        .unwrap();
         let state = HardState {
             term: Term(1),
             voted_for: None,
@@ -1832,7 +1803,7 @@ mod tests {
             candidate,
             last_log: None,
         };
-        let decision = state.evaluate_vote(local, None, &membership, request);
+        let decision = state.evaluate_vote(None, request);
         assert!(decision.response.granted);
         let persisted = decision.persist.unwrap();
         assert_eq!(
@@ -1842,13 +1813,11 @@ mod tests {
                 voted_for: Some(candidate)
             }
         );
-        let retry = persisted.evaluate_vote(local, None, &membership, request);
+        let retry = persisted.evaluate_vote(None, request);
         assert!(retry.response.granted);
         assert_eq!(retry.persist, None);
         let conflict = persisted.evaluate_vote(
-            local,
             None,
-            &membership,
             RequestVote {
                 candidate: other,
                 ..request
@@ -1857,9 +1826,7 @@ mod tests {
         assert!(!conflict.response.granted);
         assert_eq!(conflict.persist, None);
         let obsolete = persisted.evaluate_vote(
-            local,
             None,
-            &membership,
             RequestVote {
                 term: Term(1),
                 ..request
@@ -1873,9 +1840,7 @@ mod tests {
             leader: candidate,
         };
         let newer = persisted.evaluate_vote(
-            local,
             Some(log),
-            &membership,
             RequestVote {
                 term: Term(3),
                 ..request
@@ -1889,18 +1854,6 @@ mod tests {
                 voted_for: None
             })
         );
-        let outsider = state.evaluate_vote(
-            local,
-            None,
-            &membership,
-            RequestVote {
-                candidate: NodeId::from(4),
-                ..request
-            },
-        );
-        assert!(!outsider.response.granted);
-        let learner = state.evaluate_vote(NodeId::from(4), None, &membership, request);
-        assert!(!learner.response.granted);
     }
 
     #[test]

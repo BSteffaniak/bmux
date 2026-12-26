@@ -1096,13 +1096,10 @@ impl Engine {
         if term > self.hard_state.term {
             self.step_down(term, None, effects);
         }
-        let membership = self.effective_membership();
-        let response = match membership {
-            Some(stored) => {
+        let response = match self.effective_membership() {
+            Some(_) => {
                 let decision = self.hard_state.evaluate_vote(
-                    self.id,
                     self.log.last(),
-                    &stored.membership,
                     RequestVote {
                         term,
                         candidate: from,
@@ -1118,7 +1115,8 @@ impl Engine {
                 }
                 decision.response
             }
-            // Uninitialized membership observes the term but never votes.
+            // Uninitialized membership observes the term but never votes: no
+            // change makes a node a voter before it has the log up to it.
             None => crate::consensus_model::VoteResponse {
                 term: self.hard_state.term,
                 granted: false,

@@ -419,6 +419,38 @@ fn learner_never_campaigns_and_is_promoted_through_joint_consensus() {
 }
 
 #[test]
+fn a_leader_that_restarts_before_sending_a_voter_change_is_elected_by_the_new_voter() {
+    // A single voter with a learner logs the change that makes the learner a
+    // voter, and restarts before the learner has it.
+    let mut cluster = Cluster::new(&[1], &[2]);
+    let mut leader = founded(&[1], &[2]);
+    leader.hard_state = HardState {
+        term: Term(1),
+        voted_for: Some(node(1)),
+    };
+    leader.entries.push(Entry {
+        identity: LogIdentity {
+            term: Term(1),
+            leader: node(1),
+            index: LogIndex(1),
+        },
+        payload: EntryPayload::Membership(membership(&[1, 2], &[])),
+    });
+    let (engine, effects) = Engine::recover(node(1), Config::default(), leader).unwrap();
+    cluster.engines.insert(node(1), engine);
+    cluster.route(node(1), effects);
+
+    cluster.elect(1);
+    cluster.settle();
+    assert!(cluster.engine(1).is_leader());
+    let known = cluster.engine(2).effective_membership().unwrap();
+    assert_eq!(
+        known.membership.configurations(),
+        membership(&[1, 2], &[]).configurations()
+    );
+}
+
+#[test]
 fn removed_leader_steps_down_after_final_configuration_commits() {
     let mut cluster = Cluster::new(&[1, 2, 3, 4], &[]);
     cluster.elect(1);
