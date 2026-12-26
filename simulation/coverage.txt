@@ -28,6 +28,7 @@ simulated bmux_cpu_dispatch
 simulated bmux_error
 simulated bmux_event_models
 simulated bmux_fingerprint
+partial bmux_image
 simulated bmux_ipc
 simulated bmux_keybind
 simulated bmux_keyboard
@@ -71,6 +72,7 @@ simulated bmux_tabs_plugin_api
 simulated bmux_terminal_grid
 simulated bmux_terminal_protocol
 simulated bmux_toml
+partial bmux_tui
 simulated bmux_unicode_segmentation
 simulated bmux_wipe
 simulated bmux_workspaces_plugin
