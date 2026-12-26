@@ -441,7 +441,7 @@ async fn installed_plugins_follow_their_selection() {
             compatibility,
         );
     };
-    let ours = bmux_plugin::HOST_COMPATIBILITY;
+    let ours = bmux_plugin::HOST_BUILD;
 
     select(Some(&one), ours);
     server.start();
@@ -519,7 +519,7 @@ async fn an_attached_client_follows_the_change() {
     let [one, two, stuck] = ["one", "two", "stuck"].map(|edition| {
         ["backend", "frontend"].map(|component| build_component(edition, component, Some(&root)))
     });
-    let ours = bmux_plugin::HOST_COMPATIBILITY;
+    let ours = bmux_plugin::HOST_BUILD;
     select(&root, &one, ours);
     server.start();
     let session = format!("live-{}", server.server_pid().expect("server pid"));
@@ -624,7 +624,7 @@ impl Repository {
                 sources: vec![bmux_plugin_repository::PublishSource {
                     install_root: packaged.to_owned(),
                     target: bmux_plugin::HOST_TARGET.to_owned(),
-                    compatibility: bmux_plugin::HOST_COMPATIBILITY.to_owned(),
+                    compatibility: bmux_plugin::HOST_BUILD.to_owned(),
                 }],
                 name: "Test plugins".to_owned(),
                 description: "What this test publishes".to_owned(),

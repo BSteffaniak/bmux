@@ -66,7 +66,7 @@ fn source(text: &str, build: &str) -> PublishSource {
 fn publishing(arguments: &[String]) -> author::Result<PublishOptions> {
     let needed =
         |name: &str| option(arguments, name).ok_or_else(|| failed(format!("{name} is missing")));
-    let build = option(arguments, "--build").unwrap_or(bmux_plugin::HOST_COMPATIBILITY);
+    let build = option(arguments, "--build").unwrap_or(bmux_plugin::HOST_BUILD);
     let days = option(arguments, "--days")
         .map_or(Ok(DAYS), str::parse::<u64>)
         .map_err(|_| failed("--days is not a number of days"))?;

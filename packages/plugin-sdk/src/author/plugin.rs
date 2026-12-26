@@ -1683,6 +1683,13 @@ pub fn packaged(
     {
         definition.metadata.manifest_toml = Some(restricted);
     }
+    if let Some(manifest) = &mut definition.metadata.manifest_toml {
+        // Top-level keys come before the first table.
+        manifest.insert_str(
+            0,
+            &format!("plugin_interface = {}\n", crate::PLUGIN_INTERFACE),
+        );
+    }
     definition
 }
 

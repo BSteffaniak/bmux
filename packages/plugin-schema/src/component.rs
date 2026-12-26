@@ -39,6 +39,9 @@ pub struct Component {
     /// Declared only by a plugin whose deactivation leaves nothing behind;
     /// without it, a change to the plugin waits for a restart.
     pub live_reload: bool,
+    /// `exact-host;` — the plugin works only with the exact host build it was
+    /// made with, instead of every host with its plugin interface.
+    pub exact_host: bool,
     /// `bundled-only "<reason>";` — the implementation needs host
     /// facilities plug-rt does not proxy, so it may only be linked into
     /// the host. It is a packaging constraint, not part of any contract.

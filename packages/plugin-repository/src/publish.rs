@@ -71,7 +71,8 @@ pub struct PublishSource {
     pub install_root: PathBuf,
     /// The target triple its libraries were built for.
     pub target: String,
-    /// The compatibility string of the host build they were built for.
+    /// The compatibility string of the host build they were built with. Only for
+    /// libraries that need that very build; the others record their interface.
     pub compatibility: String,
 }
 
@@ -269,7 +270,7 @@ fn add_library(
         declaration_sha256: facts.declaration_sha256.clone(),
         abi_version: facts.abi_version,
         abi_capabilities: facts.abi_capabilities,
-        compatibility: source.compatibility.clone(),
+        compatibility: facts.compatibility(&source.compatibility),
     };
     let release = release_of(&facts, options);
     let listed = releases

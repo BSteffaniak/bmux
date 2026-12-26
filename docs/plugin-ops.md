@@ -84,9 +84,11 @@ bmux plugin repository key my-plugins.key
 bmux plugin repository publish ./repository --source ./packaged --name "My plugins" --publisher "Me" --key my-plugins.key
 ```
 
-A plugin fits only the bmux build it was made with, so publish for each build
-your
-users run; `--keep` keeps the plugins for earlier ones.
+A plugin works with every bmux that has the plugin interface it was built with,
+so
+publish it again only when it changes or that interface does. The rare plugin
+declared `exact-host` needs a build for each bmux; `--keep` keeps those for
+earlier ones.
 
 ## Navigation Map
 

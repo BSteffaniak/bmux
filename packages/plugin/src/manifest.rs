@@ -85,6 +85,10 @@ pub struct PluginCliHelp {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "each is an independent key of the declaration"
+)]
 pub struct PluginManifest {
     pub id: String,
     pub name: String,
@@ -104,6 +108,13 @@ pub struct PluginManifest {
     /// plugin that does not declare it changes only when the host restarts.
     #[serde(default)]
     pub live_reload: bool,
+    /// The [`bmux_plugin_sdk::PLUGIN_INTERFACE`] the library was built with.
+    /// Absent in one from before libraries recorded it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugin_interface: Option<u32>,
+    /// Whether the plugin works only with the exact host build it was made with.
+    #[serde(default)]
+    pub exact_host: bool,
     #[serde(default)]
     pub execution_class: PluginExecutionClass,
     #[serde(default)]

@@ -85,7 +85,7 @@ async fn a_packaged_plugin_is_published_and_installed_over_http() {
         directory.path().join("cache"),
         directory.path().join("plugins"),
         target,
-        vec!["this-build".into()],
+        bmux_plugin::host_compatibility(),
     );
     config.clock = Clock::new(|| NOW);
     let host = PluginRepositories::new(config);

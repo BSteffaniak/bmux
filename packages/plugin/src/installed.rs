@@ -97,12 +97,57 @@ const fn published_capability_profiles(version: u32) -> &'static [u64] {
 /// The target triple this loader loads libraries for.
 pub const HOST_TARGET: &str = env!("BMUX_PLUGIN_TARGET");
 
-/// Which builds of a plugin this host loads: a library installed for another
-/// build is not used, because the messages between them may differ.
+/// This build of the host, for the few plugins that work only with the build
+/// they were made with (`exact-host`).
 ///
 /// Published builds are told apart by `BMUX_BUILD_ID`, set when they are
 /// compiled. Development builds of one version accept each other's plugins.
-pub const HOST_COMPATIBILITY: &str = env!("BMUX_PLUGIN_COMPATIBILITY");
+pub const HOST_BUILD: &str = env!("BMUX_PLUGIN_HOST_BUILD");
+
+const INTERFACE_PREFIX: &str = "interface-";
+
+/// How installers and repositories write that a library works with every host of
+/// plugin interface `interface`.
+#[must_use]
+pub fn interface_compatibility(interface: u32) -> String {
+    format!("{INTERFACE_PREFIX}{interface}")
+}
+
+/// Whether `compatibility` names a plugin interface, not one host build.
+#[must_use]
+pub fn is_interface_compatibility(compatibility: &str) -> bool {
+    compatibility.starts_with(INTERFACE_PREFIX)
+}
+
+/// What a library this host loads may have been built for, preferred first.
+#[must_use]
+pub fn host_compatibility() -> Vec<String> {
+    vec![
+        interface_compatibility(bmux_plugin_sdk::PLUGIN_INTERFACE),
+        HOST_BUILD.to_owned(),
+    ]
+}
+
+/// Why this host does not load a library built for `built_for`, if it does not.
+fn incompatible(built_for: &str) -> Option<String> {
+    let ours = bmux_plugin_sdk::PLUGIN_INTERFACE;
+    match built_for
+        .strip_prefix(INTERFACE_PREFIX)
+        .and_then(|interface| interface.parse::<u32>().ok())
+    {
+        Some(interface) if interface == ours => None,
+        Some(interface) if interface > ours => Some(format!(
+            "it needs a newer bmux (plugin interface {interface}; this one has {ours})"
+        )),
+        Some(interface) => Some(format!(
+            "it needs an update by its author (it was made for plugin interface {interface}; this bmux has {ours})"
+        )),
+        None if built_for == HOST_BUILD => None,
+        None => Some(format!(
+            "it works only with bmux {built_for}, and this is {HOST_BUILD}; update it"
+        )),
+    }
+}
 
 /// Why an install root could not be read.
 #[derive(Debug, switchy_error_derive::Error)]
@@ -170,12 +215,7 @@ impl InstalledPlugin {
             .as_ref()
             .and_then(|selection| selection.current.as_ref())
             .and_then(|current| current.compatibility.as_deref());
-        match built_for {
-            Some(built_for) if built_for != HOST_COMPATIBILITY => Err(format!(
-                "it was built for bmux {built_for}, and this is {HOST_COMPATIBILITY}; update it"
-            )),
-            _ => Ok(()),
-        }
+        built_for.and_then(incompatible).map_or(Ok(()), Err)
     }
 }
 
@@ -849,6 +889,20 @@ fn invalid(path: &Path, reason: impl Into<String>) -> InstalledArtifactError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_library_is_loaded_for_its_interface_and_only_a_strict_one_for_its_build() {
+        let ours = bmux_plugin_sdk::PLUGIN_INTERFACE;
+        for fits in host_compatibility() {
+            assert_eq!(incompatible(&fits), None);
+        }
+        let newer = incompatible(&interface_compatibility(ours + 1)).unwrap();
+        assert!(newer.contains("newer bmux"), "{newer}");
+        let older = incompatible(&interface_compatibility(ours - 1)).unwrap();
+        assert!(older.contains("update by its author"), "{older}");
+        let other = incompatible("9.9.9+other").unwrap();
+        assert!(other.contains("only with bmux 9.9.9+other"), "{other}");
+    }
 
     #[test]
     fn published_profiles_are_the_packagers() {

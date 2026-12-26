@@ -108,7 +108,7 @@ async fn publish(packaged: &Path, folder: &Path) -> String {
             sources: vec![bmux_plugin_repository::PublishSource {
                 install_root: packaged.to_owned(),
                 target: bmux_plugin::HOST_TARGET.to_owned(),
-                compatibility: bmux_plugin::HOST_COMPATIBILITY.to_owned(),
+                compatibility: bmux_plugin::HOST_BUILD.to_owned(),
             }],
             name: "Test plugins".to_owned(),
             description: "What this test publishes".to_owned(),

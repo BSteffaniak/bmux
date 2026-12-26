@@ -650,6 +650,7 @@ installation-local `entry` and optional `artifact_sha256` pin. See
 | `native_abi`, `plugin_api`                | `component { native-abi "1.1"; plugin-api "1.0" "2.0"; }`      |
 | `provider_priority`, `enabled_by_default` | `component { provider-priority 5; disabled-by-default; }`      |
 | `live_reload`                             | `component { live-reload; }`                                   |
+| `exact_host`                              | `component { exact-host; }` (rarely needed)                    |
 | `services`, `contracts`, `*_capabilities` | `provide` / `require` world entries                            |
 | `provided_features`                       | `provide feature <id>;`                                        |
 | `ready_signals`                           | `provide signal <name> "description";`                         |

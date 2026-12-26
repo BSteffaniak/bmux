@@ -1,0 +1,325 @@
+{
+  "create": {
+    "runtime_scope": "00000000-0000-0000-0000-000000000001",
+    "instance": "00000000-0000-0000-0000-000000000002",
+    "role": "backend",
+    "cli_command": "hello"
+  },
+  "operations": [
+    {
+      "operation": "activate",
+      "context": {
+        "scope": {
+          "runtime_scope": "00000000-0000-0000-0000-000000000001",
+          "instance": "00000000-0000-0000-0000-000000000002",
+          "role": "backend",
+          "cli_command": "hello"
+        },
+        "activation": "00000000-0000-0000-0000-000000000004",
+        "native": {
+          "plugin_id": "example.plugin",
+          "required_capabilities": [
+            "example.read"
+          ],
+          "provided_capabilities": [
+            "example.write"
+          ],
+          "services": [
+            {
+              "capability": "example.read",
+              "kind": "query",
+              "interface_id": "example/v1",
+              "provider": {
+                "Plugin": "example.provider"
+              }
+            }
+          ],
+          "available_capabilities": [
+            "example.read"
+          ],
+          "enabled_plugins": [
+            "example.plugin"
+          ],
+          "plugin_search_roots": [
+            "/plugins"
+          ],
+          "registered_plugins": [
+            {
+              "id": "example.plugin",
+              "display_name": "Example",
+              "version": "1.0.0",
+              "bundled_static": false,
+              "required_capabilities": [],
+              "provided_capabilities": [],
+              "commands": [
+                "hello"
+              ],
+              "command_schemas": [],
+              "dynamic_manifest": "/plugins/plugin.toml"
+            }
+          ],
+          "host": {
+            "product_name": "bmux",
+            "product_version": "0.0.1",
+            "plugin_api_version": {
+              "major": 1,
+              "minor": 0
+            },
+            "plugin_abi_version": {
+              "major": 1,
+              "minor": 1
+            }
+          },
+          "connection": {
+            "config_dir": "/c",
+            "config_dir_candidates": [
+              "/c"
+            ],
+            "runtime_dir": "/r",
+            "data_dir": "/d",
+            "state_dir": "/s"
+          },
+          "settings": "{\"a\":1}",
+          "plugin_settings_map": {},
+          "host_kernel_bridge": null
+        }
+      }
+    },
+    {
+      "operation": "command",
+      "context": {
+        "invocation_id": "00000000-0000-0000-0000-000000000003",
+        "context": {
+          "plugin_id": "example.plugin",
+          "required_capabilities": [
+            "example.read"
+          ],
+          "provided_capabilities": [
+            "example.write"
+          ],
+          "services": [
+            {
+              "capability": "example.read",
+              "kind": "query",
+              "interface_id": "example/v1",
+              "provider": {
+                "Plugin": "example.provider"
+              }
+            }
+          ],
+          "available_capabilities": [
+            "example.read"
+          ],
+          "enabled_plugins": [
+            "example.plugin"
+          ],
+          "plugin_search_roots": [
+            "/plugins"
+          ],
+          "command": "hello",
+          "arguments": [
+            "--now"
+          ],
+          "registered_plugins": [
+            {
+              "id": "example.plugin",
+              "display_name": "Example",
+              "version": "1.0.0",
+              "bundled_static": false,
+              "required_capabilities": [],
+              "provided_capabilities": [],
+              "commands": [
+                "hello"
+              ],
+              "command_schemas": [],
+              "dynamic_manifest": "/plugins/plugin.toml"
+            }
+          ],
+          "active_keybindings": [
+            {
+              "scope": "global",
+              "chord": "Ctrl-A q",
+              "action": "quit"
+            }
+          ],
+          "host": {
+            "product_name": "bmux",
+            "product_version": "0.0.1",
+            "plugin_api_version": {
+              "major": 1,
+              "minor": 0
+            },
+            "plugin_abi_version": {
+              "major": 1,
+              "minor": 1
+            }
+          },
+          "connection": {
+            "config_dir": "/c",
+            "config_dir_candidates": [
+              "/c"
+            ],
+            "runtime_dir": "/r",
+            "data_dir": "/d",
+            "state_dir": "/s"
+          },
+          "settings": "{\"a\":1}",
+          "plugin_settings_map": {},
+          "host_kernel_bridge": null,
+          "caller_client_id": null,
+          "invocation_source": "cli"
+        }
+      }
+    },
+    {
+      "operation": "invoke",
+      "context": {
+        "invocation_id": "00000000-0000-0000-0000-000000000003",
+        "context": {
+          "plugin_id": "example.plugin",
+          "request": {
+            "caller_plugin_id": "example.caller",
+            "service": {
+              "capability": "example.read",
+              "kind": "query",
+              "interface_id": "example/v1",
+              "provider": {
+                "Plugin": "example.provider"
+              }
+            },
+            "operation": "get",
+            "payload": [
+              1,
+              2
+            ]
+          },
+          "required_capabilities": [
+            "example.read"
+          ],
+          "provided_capabilities": [
+            "example.write"
+          ],
+          "services": [
+            {
+              "capability": "example.read",
+              "kind": "query",
+              "interface_id": "example/v1",
+              "provider": {
+                "Plugin": "example.provider"
+              }
+            }
+          ],
+          "available_capabilities": [
+            "example.read"
+          ],
+          "enabled_plugins": [
+            "example.plugin"
+          ],
+          "plugin_search_roots": [
+            "/plugins"
+          ],
+          "host": {
+            "product_name": "bmux",
+            "product_version": "0.0.1",
+            "plugin_api_version": {
+              "major": 1,
+              "minor": 0
+            },
+            "plugin_abi_version": {
+              "major": 1,
+              "minor": 1
+            }
+          },
+          "connection": {
+            "config_dir": "/c",
+            "config_dir_candidates": [
+              "/c"
+            ],
+            "runtime_dir": "/r",
+            "data_dir": "/d",
+            "state_dir": "/s"
+          },
+          "settings": "{\"a\":1}",
+          "plugin_settings_map": {},
+          "host_kernel_bridge": null,
+          "caller_client_id": null,
+          "cancellation": {}
+        }
+      }
+    },
+    {
+      "operation": "event",
+      "context": {
+        "kind": "example/event"
+      }
+    },
+    {
+      "operation": "registrations"
+    },
+    {
+      "operation": "extension",
+      "context": {
+        "invocation_id": "00000000-0000-0000-0000-000000000003",
+        "contract": "example/v1",
+        "payload": [
+          1
+        ]
+      }
+    }
+  ],
+  "outcomes": [
+    {
+      "outcome": "unit"
+    },
+    {
+      "outcome": "command",
+      "value": {
+        "exit_code": 1,
+        "error": "failed",
+        "metadata": {
+          "key": "value"
+        }
+      }
+    },
+    {
+      "outcome": "service",
+      "value": {
+        "payload": [
+          1
+        ],
+        "error": {
+          "code": "refused",
+          "message": "no"
+        }
+      }
+    },
+    {
+      "outcome": "bytes",
+      "value": [
+        1,
+        2
+      ]
+    },
+    {
+      "outcome": "registrations",
+      "value": {
+        "contributions": [],
+        "contracts": [
+          {
+            "kind": "event",
+            "interface": "example/v1",
+            "version": 1,
+            "name": "changed"
+          }
+        ]
+      }
+    },
+    {
+      "outcome": "error",
+      "value": {
+        "code": 3,
+        "message": "failed"
+      }
+    }
+  ]
+}

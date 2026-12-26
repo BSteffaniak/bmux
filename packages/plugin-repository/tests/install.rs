@@ -344,6 +344,52 @@ async fn builds_for_other_hosts_are_listed_with_the_reason() {
 }
 
 #[switchy_async::test]
+async fn a_library_fits_its_interface_unless_it_wants_its_exact_host() {
+    let repository = Repository::with(&[
+        plugin("example.any", "1.0.0").works_with("plugin_interface = 1\n"),
+        plugin("example.exact", "1.0.0").works_with("plugin_interface = 1\nexact_host = true\n"),
+    ])
+    .await;
+    let offered = async |compatibility: [&str; 2]| {
+        let host = Host::configured(|config| {
+            config.compatibility = compatibility.map(str::to_owned).to_vec();
+        });
+        host.approve(&repository).await;
+        let plugins = host.catalog().await.unwrap().plugins;
+        ["example.any", "example.exact"].map(|id| {
+            let listed = plugins.iter().find(|plugin| plugin.plugin_id == id);
+            listed.unwrap().availability
+        })
+    };
+    let (yes, no) = (Availability::Compatible, Availability::OtherHostBuild);
+    assert_eq!(offered(["interface-1", support::BUILD]).await, [yes, yes]);
+    assert_eq!(offered(["interface-1", "host-build-2"]).await, [yes, no]);
+    assert_eq!(offered(["interface-2", "host-build-2"]).await, [no, no]);
+
+    // The index cannot claim another interface than the library records.
+    repository.amend(|index| {
+        for plugin in &mut index.plugins {
+            plugin.artifacts[0].compatibility = "interface-2".into();
+        }
+    });
+    let host = Host::configured(|config| config.compatibility = vec!["interface-2".into()]);
+    host.approve(&repository).await;
+    for id in ["example.any", "example.exact"] {
+        let plan = host.plan(request(id)).await.unwrap();
+        assert!(
+            matches!(
+                host.stage(&plan).await,
+                Err(Error::Record {
+                    field: "plugin interface",
+                    ..
+                })
+            ),
+            "{id}"
+        );
+    }
+}
+
+#[switchy_async::test]
 async fn an_older_usable_release_is_offered_when_the_newest_is_not() {
     let repository = Repository::with(&[
         plugin("example.one", "1.0.0"),

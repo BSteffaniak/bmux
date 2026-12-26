@@ -9,7 +9,7 @@
 //! |--------------------------|------------------------------------------------------|
 //! | `id`                     | the package id (`plugin <id> version N;`)            |
 //! | `version`                | the implementing crate's Cargo version               |
-//! | `name`, `description`, `homepage`, `provider_priority`, `enabled_by_default`, `live_reload`, `execution_class`, `component_roles`, `bundled_only`, `native_abi`, `plugin_api` | `component { ... }` |
+//! | `name`, `description`, `homepage`, `provider_priority`, `enabled_by_default`, `live_reload`, `exact_host`, `execution_class`, `component_roles`, `bundled_only`, `native_abi`, `plugin_api` | `component { ... }` |
 //! | `services`               | `provide <iface>` (capability, kind, `@reentrant` ops, `@access` classes) and `provide opaque` |
 //! | `contracts`              | every provided service: wire id, major = `@interface-version` or 1 |
 //! | `provided_capabilities`  | provided services' capabilities and `provide capability` |
@@ -600,6 +600,9 @@ fn component_settings(
     if component.live_reload {
         table.insert("live_reload".into(), true.into());
     }
+    if component.exact_host {
+        table.insert("exact_host".into(), true.into());
+    }
     put(
         table,
         "execution_class",
@@ -1189,6 +1192,7 @@ mod tests {
         assert_eq!(value["component_roles"], strings(&["backend".into()]));
         assert_eq!(value["bundled_only"].as_str(), Some("opens sockets"));
         assert!(!value.contains_key("live_reload"), "opt-in only");
+        assert!(!value.contains_key("exact_host"), "opt-in only");
         assert_eq!(
             value["provided_capabilities"],
             strings(&[
@@ -1320,6 +1324,7 @@ mod tests {
             native-abi \"1.1\";
             disabled-by-default;
             live-reload;
+            exact-host;
         }
         cli-shared-namespace server;
         @access(input)
@@ -1355,6 +1360,7 @@ mod tests {
         assert_eq!(value["native_abi"]["minimum"].as_str(), Some("1.1"));
         assert_eq!(value["enabled_by_default"].as_bool(), Some(false));
         assert_eq!(value["live_reload"].as_bool(), Some(true));
+        assert_eq!(value["exact_host"].as_bool(), Some(true));
         assert_eq!(value["provided_features"], strings(&["acme.files".into()]));
         assert_eq!(
             value["ready_signals"][0]["description"].as_str(),

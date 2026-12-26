@@ -1401,6 +1401,7 @@ impl Parser<'_> {
             }
             "disabled-by-default" => component.disabled_by_default = true,
             "live-reload" => component.live_reload = true,
+            "exact-host" => component.exact_host = true,
             "bundled-only" => {
                 component.bundled_only =
                     Some(self.expect_string("expected the reason the plugin is bundled-only")?);

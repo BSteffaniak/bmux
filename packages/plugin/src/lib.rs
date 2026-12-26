@@ -118,11 +118,12 @@ pub use host_runtime::{
     HostRuntimeApi, InvocationKernelDispatch, InvocationKernelPort, ServiceCaller,
 };
 pub use installed::{
-    ARTIFACT_RECEIPT_FILE, ARTIFACT_RECEIPT_SCHEMA_VERSION, HOST_COMPATIBILITY, HOST_TARGET,
+    ARTIFACT_RECEIPT_FILE, ARTIFACT_RECEIPT_SCHEMA_VERSION, HOST_BUILD, HOST_TARGET,
     InstalledArtifact, InstalledArtifactError, InstalledDescriptor, InstalledPlugin,
     PLUGIN_SELECTION_FILE, PLUGIN_SELECTION_FORMAT, PluginSelection, SelectedComponents,
     SelectedVersion, SelectionOrigin, discover_installed_artifacts, discover_installed_components,
-    discover_installed_plugins, read_plugin_selection, selected_version_artifacts,
+    discover_installed_plugins, host_compatibility, interface_compatibility,
+    is_interface_compatibility, read_plugin_selection, selected_version_artifacts,
     share_installed_plugins,
 };
 pub use loader::scoped::{

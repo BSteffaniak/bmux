@@ -40,6 +40,8 @@ pub struct Plugin {
     /// Id, version requirement and whether it is required.
     pub dependencies: Vec<(&'static str, &'static str, bool)>,
     pub live_reload: bool,
+    /// What the library says about the hosts it works with, as TOML keys.
+    pub works_with: &'static str,
     /// Distinguishes builds of one version.
     pub build: &'static str,
 }
@@ -52,6 +54,7 @@ pub fn plugin(id: &'static str, version: &'static str) -> Plugin {
         capabilities: &["example.read"],
         dependencies: Vec::new(),
         live_reload: true,
+        works_with: "",
         build: "a",
     }
 }
@@ -72,6 +75,11 @@ impl Plugin {
         self
     }
 
+    pub const fn works_with(mut self, keys: &'static str) -> Self {
+        self.works_with = keys;
+        self
+    }
+
     pub const fn build(mut self, build: &'static str) -> Self {
         self.build = build;
         self
@@ -81,8 +89,8 @@ impl Plugin {
         use std::fmt::Write as _;
         let mut text = format!(
             "id = {:?}\nname = \"The {} plugin\"\nversion = {:?}\ndescription = \"Does things\"\n\
-             component_roles = [{role:?}]\nrequired_capabilities = {:?}\nlive_reload = {}\n",
-            self.id, self.id, self.version, self.capabilities, self.live_reload
+             component_roles = [{role:?}]\nrequired_capabilities = {:?}\nlive_reload = {}\n{}",
+            self.id, self.id, self.version, self.capabilities, self.live_reload, self.works_with
         );
         for (id, requirement, required) in &self.dependencies {
             write!(

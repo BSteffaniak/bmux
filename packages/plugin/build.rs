@@ -16,5 +16,5 @@ fn main() {
         "BMUX_BUILD_ID must be a short text without spaces"
     );
     let version = std::env::var("CARGO_PKG_VERSION").unwrap_or_default();
-    println!("cargo:rustc-env=BMUX_PLUGIN_COMPATIBILITY={version}+{build}");
+    println!("cargo:rustc-env=BMUX_PLUGIN_HOST_BUILD={version}+{build}");
 }

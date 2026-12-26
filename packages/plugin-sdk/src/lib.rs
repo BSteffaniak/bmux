@@ -267,6 +267,15 @@ pub const CURRENT_PLUGIN_API_VERSION: ApiVersion = ApiVersion::new(1, 0);
 /// Stable native entrypoint ABI version exposed by this crate.
 pub const CURRENT_PLUGIN_ABI_VERSION: ApiVersion = ApiVersion::new(1, 1);
 
+/// The version of everything that passes between a host and a plugin library:
+/// the function tables, the messages in them and what they mean.
+///
+/// A library records the one it was built with, and every host with the same one
+/// loads it, whatever either's version. So this changes only when libraries
+/// already built stop working. Add to the interface instead: a new optional
+/// field, capability bit, operation or `/v2` contract leaves them working.
+pub const PLUGIN_INTERFACE: u32 = 1;
+
 /// Route inbound commands to handler expressions.
 ///
 /// Generates the `match` on `ctx.command.as_str()` and produces a standard

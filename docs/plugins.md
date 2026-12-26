@@ -829,8 +829,10 @@ Security properties:
   with the user's privileges, so they are not a sandbox against plugin code
   that bypasses the API (for example by opening its own socket connection).
 
-Compatibility: dynamic plugins are rebuilt together with the host. There is
-no backwards-compatibility path for libraries built against an older SDK:
+Compatibility: a plugin library works with every bmux that has the plugin
+interface it was built with (`PLUGIN_INTERFACE`), whatever the versions of
+either; a plugin declared `exact-host` works only with its own build. Libraries
+from before the interface was recorded count as made for one build. In them,
 the former opt-in relay export, the unbound "legacy bridge" downgrade and the
 `bmux_plugin_take_command_outcome_v1` export are gone. Dynamic artifacts
 advertise callback authority in their shared descriptor so the host can bind

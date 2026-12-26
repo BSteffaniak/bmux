@@ -98,6 +98,7 @@ component_setting
               | "native-abi" string string? | "plugin-api" string string?
               | "provider-priority" integer | "disabled-by-default"
               | "live-reload"
+              | "exact-host"
               | "bundled-only" string ) ";"
 cli_command
            := "cli-command" word string ( ";" | "{" cli_item* "}" )
@@ -866,7 +867,8 @@ Declares the plugin component the package describes: its display `name`
 (required to generate a manifest), `description`, `homepage`, component
 `roles` (default `backend`), `execution` class (default `native-standard`),
 `native-abi`/`plugin-api` version ranges, `provider-priority`,
-`disabled-by-default`, `live-reload` and `bundled-only "<reason>"`:
+`disabled-by-default`, `live-reload`, `exact-host` and
+`bundled-only "<reason>"`:
 
 ```bpdl
 component {
@@ -885,6 +887,11 @@ provides or requires. Removing the constraint is deleting that one line.
 deactivation stops all its work, releases what it holds outside the process and
 leaves nothing the next version cannot take over. Without it, a change to the
 plugin waits for a restart.
+
+`exact-host` says the plugin works only with the exact bmux build it was made
+with. Leave it out unless the plugin depends on something outside the plugin
+interface: without it, every bmux with the same plugin interface loads the
+plugin, and with it each bmux release needs a new build.
 
 ### `cli-command`, `cli-help`, `cli-shared-namespace`, `keybinding`
 

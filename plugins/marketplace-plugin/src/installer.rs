@@ -149,7 +149,7 @@ impl Installer {
             own.join("indexes"),
             root.clone(),
             bmux_plugin::HOST_TARGET,
-            vec![bmux_plugin::HOST_COMPATIBILITY.to_owned()],
+            bmux_plugin::host_compatibility(),
         );
         config.builtin = crate::official::repositories();
         config.user_agent = Some("bmux".to_owned());

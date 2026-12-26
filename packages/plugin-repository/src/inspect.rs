@@ -24,6 +24,10 @@ pub struct LibraryFacts {
     /// Sorted.
     pub dependencies: Vec<Dependency>,
     pub live_reload: bool,
+    /// The plugin interface it was built with; none in an older library.
+    pub plugin_interface: Option<u32>,
+    /// Whether it works only with the host build it was made with.
+    pub exact_host: bool,
     pub abi_version: u32,
     pub abi_capabilities: u64,
     pub library_sha256: String,
@@ -118,6 +122,8 @@ pub fn inspect(library: &[u8]) -> Result<LibraryFacts> {
         ),
         dependencies,
         live_reload: manifest.live_reload,
+        plugin_interface: manifest.plugin_interface,
+        exact_host: manifest.exact_host,
         abi_version: record.abi_version,
         abi_capabilities: record.capabilities,
         library_sha256: switchy_digest::sha256_hex(library),
@@ -153,6 +159,16 @@ pub fn verify_library(
 }
 
 impl LibraryFacts {
+    /// The compatibility string of hosts that may load the library: those with
+    /// its plugin interface or, when it says that it needs that or says
+    /// nothing, only the host `build` it was made with.
+    #[must_use]
+    pub fn compatibility(&self, build: &str) -> String {
+        self.plugin_interface
+            .filter(|_| !self.exact_host)
+            .map_or_else(|| build.to_owned(), bmux_plugin::interface_compatibility)
+    }
+
     /// Refuse a library that says anything else than the signed index does.
     fn agree_with(&self, release: &Release, artifact: &Artifact) -> Result<()> {
         let sorted = |values: &[String]| {
@@ -183,6 +199,12 @@ impl LibraryFacts {
             (
                 "live reload support",
                 self.live_reload == release.live_reload,
+            ),
+            (
+                "plugin interface",
+                self.compatibility(&artifact.compatibility) == artifact.compatibility
+                    && !(self.exact_host
+                        && bmux_plugin::is_interface_compatibility(&artifact.compatibility)),
             ),
             (
                 "declaration",
