@@ -712,3 +712,30 @@ fn long_content_taller_than_a_page_shows_every_part_once() {
     let shown = sheets("20px", &body).concat();
     assert_eq!(shown.chars().filter(|c| *c == 'b').count(), COUNT / 3);
 }
+
+/// Columns that still go on where all else on their page has ended take the whole page: they
+/// moved on by a pixel per page and column.
+#[test]
+fn columns_going_on_alone_fill_their_pages() {
+    let document = |html: &str| {
+        let document = HtmlEngine::native()
+            .load(html, None, PagePolicy::default())
+            .unwrap();
+        let pages = document.paginate(PrintSetup::a4(CellPixels::DEFAULT));
+        pages.unwrap().expect("the native engine prints").len()
+    };
+    let positioned = "<table><td colspan=2 style='min-height:120px'><table border=1>\
+        <tr style='position:absolute;columns:2'><td><b><p style='float:left'></b>\
+        <section style='columns:3;height:200px'><b style='writing-mode:vertical-rl'>\
+        <table style='height:3000px'>";
+    let named = "<style>@page x{margin:1cm}@page y{}</style><table><tr style='display:flex;page:x'>\
+        <tr><td style='break-before:left;columns:3;height:200px'><table border=1><td rowspan=1>\
+        <img width=40 height=46>amet ipsum sit <thead><td></thead><td style='display:grid'>\
+        <img width=28 height=1147><div style='writing-mode:vertical-rl'>lorem consectetur \
+        consectetur ipsum ipsum sit dolor dolor sit<td>amet dolor sit lorem sit lorem sit amet \
+        sit <td colspan=2><div style='columns:3;height:200px'>";
+    for html in [positioned, named] {
+        let pages = document(html);
+        assert!(pages < 10, "{pages}");
+    }
+}

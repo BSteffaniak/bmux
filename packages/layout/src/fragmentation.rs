@@ -3860,9 +3860,11 @@ fn columns_plan(
     // A container that goes on past the break as laid out fills to the break; one whose
     // laid-out end is in the fragmentainer (its columns may hold less than they laid out)
     // may fill to the fragmentainer's own end, and goes on from there. Neither passes the
-    // fragmentainer's end (a break past it is content overflowing it).
+    // fragmentainer's end (a break past it is content overflowing it). One going on where all
+    // else has ended has the fragmentainer to itself.
     let ends_here = top + fragment.size.height <= slice.end + EPSILON;
-    let end = if ends_here {
+    let alone = cut_top && slice.end <= slice.start + EPSILON;
+    let end = if ends_here || alone {
         bound
     } else {
         local(slice.end).min(bound)
