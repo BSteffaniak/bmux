@@ -47,10 +47,14 @@ pub fn limit_free_memory(bytes: usize) {
             .any(|name| std::env::var_os(name).is_some());
         if !set {
             let bytes = i32::try_from(bytes).unwrap_or(i32::MAX);
-            // SAFETY: `mallopt` takes the allocator's lock and sets two of its parameters.
+            // SAFETY: `mallopt` takes the allocator's lock and sets three of its parameters.
             unsafe {
                 libc::mallopt(libc::M_TRIM_THRESHOLD, bytes);
                 libc::mallopt(libc::M_MMAP_THRESHOLD, bytes);
+                // No fast bins: a small block freed into one is not joined with the free
+                // memory around it, and keeps the heap before it from shrinking. When a
+                // thread ends its cached blocks go there, and nothing joins them later.
+                libc::mallopt(libc::M_MXFAST, 0);
             }
         }
     }

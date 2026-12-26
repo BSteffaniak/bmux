@@ -404,9 +404,13 @@ fn freed_blocks_go_back_to_the_system() {
     crate::limit_free_memory(4 << 20);
     drop(std::hint::black_box(vec![1_u8; 24 << 20]));
     let full = std::thread::spawn(move || {
+        // Small blocks on both sides: freed, they must not keep the heap from shrinking.
+        let before = std::hint::black_box(vec![1_u8; 32]);
         let blocks: Vec<Vec<u8>> = (0..TOTAL / BLOCK).map(|_| vec![1; BLOCK]).collect();
+        let after = std::hint::black_box(vec![1_u8; 32]);
         let full = resident();
         drop(blocks);
+        drop((before, after));
         full
     })
     .join()

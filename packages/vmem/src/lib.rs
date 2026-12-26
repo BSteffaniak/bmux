@@ -81,8 +81,13 @@ pub fn release_free_memory() {
 ///
 /// glibc has a heap for every few threads and starts with a low limit, but raises it, up to
 /// 64 MiB a heap, when a large block is freed; [`release_free_memory`] does not shrink the
-/// heaps of threads. Blocks larger than `bytes` get mappings of their own, which end with
-/// them. Limits set in the environment stay.
+/// heaps of threads. Blocks larger than `bytes` that no free block has room for get mappings
+/// of their own, which end with them. A heap shrinks down to its last block in use; a small
+/// freed one that the thread's cache holds counts as such until the thread ends. Limits set in
+/// the environment stay.
+///
+/// Small blocks join the free memory around them as soon as they are freed, which makes
+/// allocating many of them somewhat slower.
 pub fn limit_free_memory(bytes: usize) {
     backend::limit_free_memory(bytes);
 }
