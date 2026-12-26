@@ -356,7 +356,8 @@ fn step(shared: &Shared, input: Option<Vec<u8>>, flush: u32, most: usize) -> Out
     }
     let left = all.len() - *at;
     if progress != Ok(Progress::Full) {
-        *all = Vec::new();
+        // Its memory goes too, not only its contents.
+        drop(std::mem::take(all));
         *at = 0;
     }
     let weight = packer.weight().saturating_add(all.capacity());
