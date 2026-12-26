@@ -1705,6 +1705,16 @@ pub struct AttachMouseSelectionDrag {
     pub pane_id: Uuid,
     pub anchor: AttachScrollbackPosition,
     pub active: bool,
+    /// The pointer is past an edge of the pane, which scrolls it.
+    pub scroll: Option<AttachSelectionScroll>,
+}
+
+/// Scrolling under a selection dragged past the pane's top or bottom edge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AttachSelectionScroll {
+    /// Rows per step: up when negative.
+    pub rows: isize,
+    pub due: Instant,
 }
 
 /// A copy of `pane`'s selection that waits for the view to be scrolled.
@@ -2761,6 +2771,7 @@ mod tests {
         AttachMouseSelectionDrag {
             pane_id: Uuid::from_u128(4),
             anchor: AttachScrollbackPosition { line: 0, col: 0 },
+            scroll: None,
             active: false,
         }
     }

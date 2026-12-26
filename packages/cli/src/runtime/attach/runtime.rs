@@ -2620,11 +2620,11 @@ use super::state::{
     ATTACH_RESIZE_BURST_CADENCE, AttachDirtyFlags, AttachDirtySource, AttachEventAction,
     AttachExitReason, AttachInputHookCapture, AttachInputHooksFingerprint, AttachMouseFloatingDrag,
     AttachMouseResizeAxisDrag, AttachMouseResizeDrag, AttachMouseSelectionDrag, AttachPointerOwner,
-    AttachResizePacer, AttachScrollbackCursor, AttachScrollbackPosition, AttachUiEffect,
-    AttachUiMode, AttachUiReduction, AttachViewState, CachedAttachInputHooks, ClipboardReadPayload,
-    DeferredCopy, LocalPresentationFingerprint, LocalRowsFingerprint, PaneRenderBuffer,
-    PaneScrollbackView, PendingClipboardRead, PreRenderInputPreemptor, PresentedFastPathMeta,
-    ScrollbackPin,
+    AttachResizePacer, AttachScrollbackCursor, AttachScrollbackPosition, AttachSelectionScroll,
+    AttachUiEffect, AttachUiMode, AttachUiReduction, AttachViewState, CachedAttachInputHooks,
+    ClipboardReadPayload, DeferredCopy, LocalPresentationFingerprint, LocalRowsFingerprint,
+    PaneRenderBuffer, PaneScrollbackView, PendingClipboardRead, PreRenderInputPreemptor,
+    PresentedFastPathMeta, ScrollbackPin,
 };
 use super::tui_surface::component_theme;
 use crate::connection::CliAttachEndpointConnector;
@@ -8068,6 +8068,11 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
             epoch_secs_now(),
             attach_config.behavior.scrollback.auto_unfreeze_after,
         );
+        let selection_scroll_due = view_state
+            .mouse
+            .selection_drag
+            .and_then(|drag| drag.scroll)
+            .map(|scroll| scroll.due);
         let resize_flush_deadline = resize_pacer.next_flush_deadline();
         let mouse_resize_flush_deadline = attach_mouse_resize_drag_flush_deadline(&view_state);
         let capture_deadline = if observer_capture_pending {
@@ -8930,6 +8935,19 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
             } => {
                 let outcome = copied.unwrap_or_else(|error| Err(error.to_string()));
                 finish_history_copy(&mut view_state, outcome, Instant::now());
+            }
+
+            // Armed only while a selection is dragged past an edge of its pane.
+            () = async {
+                match selection_scroll_due {
+                    Some(due) => switchy_async::time::sleep_until(due.into()).await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                if scroll_attach_selection_drag(&mut view_state, Instant::now()) {
+                    let _ = attach_try!('attach_loop, view_state, exit_reason, AttachOp::Scrollback,
+                        ensure_pane_scrollback_windows(&mut client, &mut view_state, false));
+                }
             }
 
             clipboard_read = async {
@@ -23193,6 +23211,7 @@ pub fn maybe_begin_attach_mouse_selection_drag(
         pane_id: focus_target,
         anchor,
         active: false,
+        scroll: None,
     });
     true
 }
@@ -23305,6 +23324,7 @@ fn select_attach_word_or_line(
         pane_id,
         anchor,
         active: true,
+        scroll: None,
     });
     view_state.set_transient_status(
         ATTACH_SELECTION_STARTED_STATUS,
@@ -23439,8 +23459,17 @@ fn update_attach_mouse_selection_drag_at(
             ATTACH_TRANSIENT_STATUS_TTL,
         );
     }
+    let scroll =
+        selection_drag_overshoot(view_state, drag.pane_id, row).map(|rows| AttachSelectionScroll {
+            rows,
+            // Moving on does not hurry it: only time does.
+            due: drag
+                .scroll
+                .map_or(now + SELECTION_SCROLL_INTERVAL, |scroll| scroll.due),
+        });
     view_state.mouse.selection_drag = Some(AttachMouseSelectionDrag {
         active: true,
+        scroll,
         ..drag
     });
     mark_pane_scrollback_or_selection_dirty(
@@ -23449,6 +23478,78 @@ fn update_attach_mouse_selection_drag_at(
         was_scrollback_active,
         AttachDirtySource::Selection,
     );
+    true
+}
+
+/// How often a selection dragged past an edge of its pane scrolls, and by how many rows at most:
+/// 160 rows a second.
+const SELECTION_SCROLL_INTERVAL: Duration = Duration::from_millis(50);
+const SELECTION_SCROLL_MAX_ROWS: isize = 8;
+
+/// The rows a selection dragged to the terminal row `row` scrolls by at each step: more the
+/// further it is past the edge, and up when negative.
+fn selection_drag_overshoot(
+    view_state: &AttachViewState,
+    pane_id: Uuid,
+    row: u16,
+) -> Option<isize> {
+    let content = attach_scene_pane_content_rect(view_state, pane_id)?;
+    let bottom = content.y.saturating_add(content.h);
+    let rows = if row < content.y {
+        -isize::from(u8::try_from(content.y - row).unwrap_or(u8::MAX))
+    } else if row >= bottom {
+        isize::from(u8::try_from(row - bottom + 1).unwrap_or(u8::MAX))
+    } else {
+        // The pointer cannot go past the terminal's own edge, so there the edge row scrolls,
+        // unless the selection began in it.
+        let base = attach_scrollback_viewport_base(view_state, pane_id)?;
+        let line = base.line_for_viewport_row(usize::from(row - content.y));
+        let anchor = view_state.scrollback_for(pane_id)?.selection_anchor?;
+        let host_rows = view_state.driver_geometry.map(|geometry| geometry.rows);
+        if anchor.line == line {
+            return None;
+        } else if row == 0 {
+            -1
+        } else if host_rows.is_some_and(|rows| row + 1 >= rows) {
+            1
+        } else {
+            return None;
+        }
+    };
+    Some(rows.clamp(-SELECTION_SCROLL_MAX_ROWS, SELECTION_SCROLL_MAX_ROWS))
+}
+
+/// Scroll the pane under a selection dragged past its edge, when that is due. The selection's
+/// moving end stays at the edge, so it grows by the rows that appear there.
+fn scroll_attach_selection_drag(view_state: &mut AttachViewState, now: Instant) -> bool {
+    let Some(mut drag) = view_state.mouse.selection_drag else {
+        return false;
+    };
+    // The selection or its view was left while the button is held.
+    if !view_state.selection_active_for(drag.pane_id) {
+        drag.scroll = None;
+        view_state.mouse.selection_drag = Some(drag);
+        return false;
+    }
+    let Some(scroll) = drag.scroll.as_mut().filter(|scroll| scroll.due <= now) else {
+        return false;
+    };
+    scroll.due = now + SELECTION_SCROLL_INTERVAL;
+    let rows = scroll.rows;
+    view_state.mouse.selection_drag = Some(drag);
+    // One step at a time: rows still being read are not scrolled past unseen.
+    if awaits_scrolled_view(view_state, drag.pane_id) {
+        return false;
+    }
+    let before = view_state.requested_scroll_offset(drag.pane_id);
+    step_attach_scrollback_for(view_state, drag.pane_id, rows);
+    // At the oldest or newest row there is nothing to show.
+    if view_state.requested_scroll_offset(drag.pane_id) == before {
+        return false;
+    }
+    view_state
+        .dirty
+        .mark_pane_dirty(drag.pane_id, AttachDirtySource::Selection);
     true
 }
 
@@ -23465,6 +23566,10 @@ fn finish_attach_mouse_selection_drag_at(view_state: &mut AttachViewState, now: 
         return false;
     };
     if drag.active {
+        if drag.scroll.is_some() {
+            // What is highlighted now is what was selected: rows still being read stay out.
+            view_state.pending_scroll.remove(&drag.pane_id);
+        }
         let was_scrollback_active = view_state.scrollback_active();
         let release = view_state.mouse.config.selection_release;
         let destination = Destination {
@@ -28502,6 +28607,7 @@ mod tests {
             pane_id: Uuid::from_u128(2),
             anchor: AttachScrollbackPosition { line: 0, col: 0 },
             active: false,
+            scroll: None,
         });
 
         handle_attach_ui_action_at(&RuntimeAction::Quit, &mut view_state, Instant::now());
@@ -31976,6 +32082,7 @@ mod tests {
             pane_id,
             anchor: AttachScrollbackPosition { line: 2, col: 1 },
             active: true,
+            scroll: None,
         });
         assert!(enter_attach_scrollback(&mut view_state));
         if let Some(view) = view_state.focused_scrollback_mut() {
@@ -35499,6 +35606,7 @@ server_timeout = 1234
             pane_id: Uuid::from_u128(2),
             anchor: AttachScrollbackPosition { line: 0, col: 0 },
             active: false,
+            scroll: None,
         });
 
         let error = apply_attach_profile_switch_with_path(
@@ -35549,6 +35657,7 @@ server_timeout = 2345
             pane_id: Uuid::from_u128(2),
             anchor: AttachScrollbackPosition { line: 0, col: 0 },
             active: false,
+            scroll: None,
         });
 
         apply_attach_profile_switch_with_path("two", &mut processor, &mut view_state, &temp_path)
@@ -35743,6 +35852,7 @@ server_timeout = 2345
             pane_id,
             anchor: AttachScrollbackPosition { line: 0, col: 0 },
             active: false,
+            scroll: None,
         });
         view_state.dirty.clear_frame_damage();
 
