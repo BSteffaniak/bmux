@@ -71,6 +71,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::{Read, Write};
 use std::path::Path;
 use std::time::Duration;
+use std::time::SystemTime; // simulation-safe: the type only; its values are switchy_time's
 use switchy_async::sync::watch;
 use switchy_async::sync::{mpsc, oneshot};
 use switchy_log::{debug, trace, warn};
@@ -184,6 +185,9 @@ type SnapshotFreeze = Box<
         + Sync,
 >;
 
+/// How an activation keeps what its panes ran when a stop was asked for.
+type KeepCommands = Box<dyn Fn(SystemTime) + Send + Sync>;
+
 /// The runtime an activation runs, once it exists: the handles its handlers,
 /// commands and snapshots reach it through.
 #[derive(Clone, Default)]
@@ -262,6 +266,8 @@ pub(crate) struct PaneRuntimeHost {
     /// How this activation settles its panes before the final snapshot; set
     /// once the runtime it snapshots exists (see `serve_snapshots`).
     snapshot_freeze: Arc<std::sync::OnceLock<SnapshotFreeze>>,
+    /// Set with `snapshot_freeze`.
+    keep_commands: Arc<std::sync::OnceLock<KeepCommands>>,
     /// This activation's report of saved-state changes to the snapshot plugin.
     snapshot_changes: Arc<std::sync::OnceLock<bmux_plugin::coalesced_report::CoalescedReport>>,
 }
@@ -313,18 +319,25 @@ impl PaneRuntimeHost {
             resurrection: Arc::default(),
             shutdown_owners: Arc::default(),
             snapshot_freeze: Arc::default(),
+            keep_commands: Arc::default(),
             snapshot_changes: Arc::default(),
         }
     }
 
-    /// Serve the snapshot participant from now on: the runtime exists, and
-    /// `freeze` settles its panes before the final snapshot.
-    pub(crate) fn serve_snapshots<F>(&self, freeze: impl Fn() -> F + Send + Sync + 'static)
-    where
+    /// Serve the snapshot participant from now on: the runtime exists,
+    /// `freeze` settles its panes before the final snapshot, and
+    /// `keep_commands` keeps what they ran when a stop was asked for.
+    pub(crate) fn serve_snapshots<F>(
+        &self,
+        freeze: impl Fn() -> F + Send + Sync + 'static,
+        keep_commands: impl Fn(SystemTime) + Send + Sync + 'static,
+    ) where
         F: std::future::Future<Output = Result<()>> + Send + 'static,
     {
         let freeze: SnapshotFreeze = Box::new(move || Box::pin(freeze()));
-        if self.snapshot_freeze.set(freeze).is_err() {
+        if self.snapshot_freeze.set(freeze).is_err()
+            || self.keep_commands.set(Box::new(keep_commands)).is_err()
+        {
             warn!("pane runtime snapshot participant already served");
         }
     }
@@ -332,6 +345,14 @@ impl PaneRuntimeHost {
     /// Whether this activation serves the snapshot participant.
     pub(crate) fn serves_snapshots(&self) -> bool {
         self.snapshot_freeze.get().is_some()
+    }
+
+    /// A signal asked the server to stop at `at`.
+    pub(crate) fn stop_requested(&self, at: SystemTime) {
+        if let Some(keep) = self.keep_commands.get() {
+            keep(at);
+            self.mark_snapshot_dirty();
+        }
     }
 
     /// Settle the panes before the final snapshot.
@@ -2430,6 +2451,20 @@ fn encode_grid_window(
     Ok(encoded)
 }
 
+/// A program that ended this shortly before a signal asked the server to stop
+/// is taken to have got the same signal: the server hears of its own signal
+/// only once it is scheduled, and a service manager signals a group's
+/// processes one by one. A crash would have lost as much to the debounce.
+const ENDED_WITH_STOP: Duration = Duration::from_secs(1);
+
+/// The command a pane ran last, once it ended.
+#[derive(Debug, Clone)]
+struct EndedCommand {
+    command: String,
+    source: Option<PaneCommandSource>,
+    at: SystemTime,
+}
+
 #[derive(Debug, Clone)]
 struct PaneResurrectionRuntime {
     frozen: bool,
@@ -2445,6 +2480,7 @@ struct PaneResurrectionRuntime {
     execution_token: Option<String>,
     active_command: Option<String>,
     active_command_source: Option<PaneCommandSource>,
+    ended: Option<EndedCommand>,
     last_known_cwd: Option<String>,
 }
 
@@ -2465,6 +2501,7 @@ impl PaneResurrectionRuntime {
             execution_token: snapshot.execution_token.clone(),
             active_command: snapshot.active_command.clone(),
             active_command_source: snapshot.active_command_source,
+            ended: None,
             last_known_cwd: snapshot.last_known_cwd.clone(),
         }
     }
@@ -2501,9 +2538,36 @@ impl PaneResurrectionRuntime {
 
     fn forget_exited_command(&mut self) {
         if !self.frozen {
-            self.active_command = None;
-            self.active_command_source = None;
+            self.end_command();
         }
+    }
+
+    /// The pane's command ended.
+    fn end_command(&mut self) {
+        let source = self.active_command_source.take();
+        if let Some(command) = self.active_command.take() {
+            self.ended = Some(EndedCommand {
+                command,
+                source,
+                at: switchy_time::now(),
+            });
+        }
+    }
+
+    /// A signal asked the server to stop at `at`, and may have reached the
+    /// pane's program too: from here on the pane runs what it ran then.
+    fn keep_command(&mut self, at: SystemTime) {
+        if self.frozen {
+            return;
+        }
+        if self.active_command.is_none()
+            && let Some(ended) = self.ended.take()
+            && ended.at + ENDED_WITH_STOP >= at
+        {
+            self.active_command = Some(ended.command);
+            self.active_command_source = ended.source;
+        }
+        self.frozen = true;
     }
 
     /// Whether a snapshot saves what an inspection of the pane finds, rather
@@ -2564,8 +2628,7 @@ impl PaneResurrectionRuntime {
             self.active_command = Some(command);
             self.active_command_source = Some(PaneCommandSource::Inspection);
         } else if self.active_command_source == Some(PaneCommandSource::Inspection) {
-            self.active_command = None;
-            self.active_command_source = None;
+            self.end_command();
         }
         if let Some(cwd) = inspection.cwd {
             self.last_known_cwd = Some(cwd);
@@ -2593,8 +2656,7 @@ impl PaneResurrectionRuntime {
             }
             PaneShellMetadataEvent::Prompt { cwd } => {
                 self.last_known_cwd = Some(cwd);
-                self.active_command = None;
-                self.active_command_source = None;
+                self.end_command();
             }
             PaneShellMetadataEvent::NestedReplay | PaneShellMetadataEvent::AgentReport { .. } => {}
         }
@@ -16302,33 +16364,44 @@ pub(crate) fn activate_pane_runtime(
         process_pane_exit_events(exit_manager, pane_exit_rx, shutdown_rx).await;
     });
 
-    host.serve_snapshots(move || {
-        let states = manager
-            .lock()
-            .map_err(|_| bmux_error::err!("runtime lock poisoned"))
-            .map(|manager| {
-                manager
-                    .runtimes
-                    .values()
-                    .flat_map(|runtime| {
-                        runtime
-                            .panes
-                            .values()
-                            .map(|pane| Arc::clone(&pane.resurrection_state))
-                    })
-                    .collect::<Vec<_>>()
-            });
-        async move {
-            for state in states? {
-                // A linked pane's task commits boundaries and publishes
-                // identities in order with this freeze. Closing drains
-                // descriptor writers as well.
-                resurrection_link::freeze(&state).await?;
+    let stopping = Arc::clone(&manager);
+    host.serve_snapshots(
+        move || {
+            let states = resurrection_states(&manager);
+            async move {
+                for state in states? {
+                    // A linked pane's task commits boundaries and publishes
+                    // identities in order with this freeze. Closing drains
+                    // descriptor writers as well.
+                    resurrection_link::freeze(&state).await?;
+                }
+                Ok(())
             }
-            Ok(())
-        }
-    });
+        },
+        move |at| {
+            for state in resurrection_states(&stopping).unwrap_or_default() {
+                if let Ok(mut state) = state.lock() {
+                    state.keep_command(at);
+                }
+            }
+        },
+    );
     Ok(())
+}
+
+/// The resurrection state of every pane.
+fn resurrection_states(
+    manager: &Mutex<SessionRuntimeManager>,
+) -> Result<Vec<Arc<switchy_thread::sync::Mutex<PaneResurrectionRuntime>>>> {
+    let manager = manager
+        .lock()
+        .map_err(|_| bmux_error::err!("runtime lock poisoned"))?;
+    Ok(manager
+        .runtimes
+        .values()
+        .flat_map(|runtime| runtime.panes.values())
+        .map(|pane| Arc::clone(&pane.resurrection_state))
+        .collect())
 }
 
 #[cfg(test)]
@@ -20020,6 +20093,61 @@ exit 7"#
         .await
         .unwrap();
         assert!(state.lock().unwrap().frozen);
+    }
+
+    /// The signal that stops the server may end a pane's program first, or be
+    /// heard of only after the program's end was.
+    #[test]
+    fn a_command_that_ended_with_the_stop_is_kept() {
+        type End = fn(&mut PaneResurrectionRuntime);
+        fn ran(source: PaneCommandSource) -> PaneResurrectionRuntime {
+            PaneResurrectionRuntime {
+                active_command: Some("editor".into()),
+                active_command_source: Some(source),
+                ..PaneResurrectionRuntime::default()
+            }
+        }
+        let prompt = || PaneShellMetadataEvent::Prompt { cwd: "/".into() };
+        let ends: [(PaneCommandSource, End); 3] = [
+            (PaneCommandSource::Verbatim, |state| {
+                state.apply_event(PaneShellMetadataEvent::Prompt { cwd: "/".into() });
+            }),
+            (
+                PaneCommandSource::Verbatim,
+                PaneResurrectionRuntime::leader_exited,
+            ),
+            (PaneCommandSource::Inspection, |state| {
+                let version = state.inspection_version();
+                state.apply_inspection(
+                    &version,
+                    Some(ProcessInspectionResult {
+                        command: None,
+                        cwd: Some("/".into()),
+                    }),
+                );
+            }),
+        ];
+        for (source, end) in ends {
+            let now = switchy_time::now();
+            for (stop, kept) in [
+                (now, true),
+                (now + ENDED_WITH_STOP / 2, true),
+                (now + Duration::from_hours(1), false),
+            ] {
+                let mut state = ran(source);
+                end(&mut state);
+                assert_eq!(state.active_command, None);
+                state.apply_event(prompt());
+                state.keep_command(stop);
+                assert_eq!(state.active_command.is_some(), kept);
+                assert_eq!(state.active_command_source, kept.then_some(source));
+            }
+            // Heard of in time: the end changes nothing.
+            let mut state = ran(source);
+            state.keep_command(now);
+            end(&mut state);
+            assert_eq!(state.active_command.as_deref(), Some("editor"));
+        }
     }
 
     /// Only what a snapshot would save counts as a change of it.

@@ -29,7 +29,7 @@ const BOOTSTRAP_RECORDING_START_ENV: &str = "BMUX_BOOTSTRAP_RECORDING_START";
 use super::plugin_kernel::RuntimeLoggingHandle;
 use super::{
     ConnectionContext, ConnectionPolicyScope, EFFECTIVE_LOG_LEVEL, LOG_CONTROL,
-    activate_loaded_plugins, active_runtime_name, cleanup_stale_pid_file,
+    activate_loaded_plugins, active_runtime_name, announce_stop_requested, cleanup_stale_pid_file,
     deactivate_loaded_plugins, dispatch_loaded_plugin_event_off_runtime, event_level,
     load_enabled_plugins, map_client_connect_error, plugin_event_bridge_loop, plugin_system_event,
     remove_server_pid_file, resolve_log_level, run_session_attach_with_client,
@@ -897,6 +897,23 @@ async fn run_server_start_inner(
     if neutral.is_some() {
         server.advertise_local_terminal();
     }
+    // Before the server says it is ready. Until here a signal ends the process:
+    // nothing has changed that the last server did not save.
+    let (signalled_tx, signalled_rx) = switchy_async::sync::oneshot::channel();
+    let signalled = move || {
+        let _ = signalled_tx.send(std::time::SystemTime::now());
+    };
+    if let Err(error) = super::shutdown_signals::watch(signalled) {
+        warn!("signals will end the server without a final save: {error}");
+    }
+    let stop_when_signalled = async {
+        if let Ok(at) = signalled_rx.await {
+            announce_stop_requested(&live_plugins.snapshot(), at).await;
+            server.request_shutdown();
+        }
+        std::future::pending::<()>().await;
+    };
+    switchy_async::pin!(stop_when_signalled);
     let mut server_loop = Box::pin(server.run_with_listener(listener, Some(server_ready_tx)));
     let single_terminal = async {
         #[cfg(unix)]
@@ -920,6 +937,7 @@ async fn run_server_start_inner(
     let run_result = switchy_async::select! {
         result = single_terminal => result,
         () = &mut managed_idle => unreachable!("idle watcher remains pending after shutdown request"),
+        () = &mut stop_when_signalled => unreachable!("remains pending after shutdown request"),
         result = &mut server_loop => result,
         result = &mut plugin_bridge => result,
         () = &mut plugin_changes => unreachable!("plugin changes are served until shutdown"),

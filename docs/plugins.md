@@ -556,6 +556,11 @@ collection, replacement and finalization.
 - The plugin's host lifecycle startup step restores the saved file after
   every plugin is active and before the server reports ready; participant
   restores are admitted only during that step.
+- When a signal asks the server to stop, the host first sends plugins that
+  subscribe to it the event `bmux.core/server_stop_requested`, whose payload has
+  the signal's time as `requested_at_epoch_ms`. The signal may have reached what
+  the server runs as well: the pane runtime keeps the commands of panes from
+  then on, and those that ended in the second before.
 - Its persist-phase shutdown step quiesces every participant and saves the
   final snapshot, then seals writes; participant quiesce is admitted only
   during that step.

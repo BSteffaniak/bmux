@@ -68,6 +68,7 @@ mod server_commands;
 mod server_runtime;
 mod session_cli;
 mod session_follow;
+mod shutdown_signals;
 pub mod slot;
 mod slot_cli;
 mod startup_ownership;
@@ -105,8 +106,9 @@ use plugin_kernel::{
     enter_host_kernel_connection, host_kernel_bridge, service_descriptors_from_declarations,
 };
 use plugin_runtime::{
-    activate_loaded_plugins, command_accepts_repeat, compose_runtime_command_state,
-    deactivate_loaded_plugins, dispatch_loaded_plugin_event_off_runtime, effective_enabled_plugins,
+    activate_loaded_plugins, announce_stop_requested, command_accepts_repeat,
+    compose_runtime_command_state, deactivate_loaded_plugins,
+    dispatch_loaded_plugin_event_off_runtime, effective_enabled_plugins,
     install_enabled_client_adapters, load_enabled_plugins, plugin_command_policy_hints,
     plugin_event_bridge_loop, plugin_host_metadata, plugin_system_event,
     resolve_plugin_search_paths, run_external_plugin_command, run_plugin_keybinding_command,
