@@ -6,3 +6,11 @@ os = "macos"
 
 [[config]]
 os = "windows"
+
+# `bmux_terminal` is a `cfg(windows)` dependency; clippier's propagation check reads
+# only untargeted dependency tables, so it calls this valid propagation incorrect.
+[[feature-validation.override]]
+dependency = "bmux_terminal"
+feature    = "fail-on-warnings"
+reason     = "cfg(windows) target dependency, which clippier does not read"
+type       = "allow-incorrect"
