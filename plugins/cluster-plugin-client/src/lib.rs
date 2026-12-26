@@ -3,17 +3,28 @@
 //! A `cluster://` attach shows a workspace's logical layout, read from the ingress node, with the
 //! screens of its panes' executions, which run on worker nodes. The ingress names each
 //! execution's worker and signs a lease to observe it (`cluster-attach-state` `routes`); the
-//! session holds one connection per worker and has the worker push frames of the executions it
-//! runs there (`cluster-worker-stream` `observe`). Each stream's screen is a replica grid kept
+//! session follows each worker over a connection of its own (see [`workers`]) and has it push
+//! frames of the executions it runs there (`cluster-worker-stream` `observe`). Each stream's screen is a replica grid kept
 //! only by those frames, and frames written from it bring the renderer's replica level with it:
 //! frames relay through the session, which neither polls workers nor parses terminal output.
 //! Replicas follow their source's size: a viewport change resizes the workers' panes, whose
 //! frames then carry the new size.
+//!
+//! A pane whose worker cannot be followed shows a notice in place of its screen (see [`notice`])
+//! and refuses input; the other panes go on. It keeps its stream and its focus, so nothing typed
+//! into it lands in another pane, and its screen is back once the worker answers.
 
 #![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
 #![warn(clippy::all, clippy::pedantic)]
 #![allow(clippy::module_name_repetitions)]
 
+mod ingress;
+mod notice;
+mod workers;
+
+use crate::ingress::Ingress;
+use crate::notice::{Notice, PaneNotice};
+use crate::workers::{Followed, OwnedTask, SILENCE_LIMIT, WorkerEvent, Workers};
 use bmux_client::{
     AttachDeltaSequence, AttachDetachOutcome, AttachEndpointConnector, AttachProvider,
     AttachProviderAck, AttachProviderAction, AttachProviderBackend, AttachProviderError,
@@ -23,22 +34,22 @@ use bmux_client::{
     AttachViewRevision, BmuxClient, ResolvedAttachTarget,
 };
 use bmux_cluster_plugin_api::cluster_types::{
-    ExecutionRef, ObservedExecution, WorkerAuthority, WorkerRoute, WorkerServiceError,
+    AttachLayout, ExecutionRef, ObservedExecution, WorkerAuthority, WorkerRoute,
 };
 use bmux_cluster_plugin_api::{
     cluster_attach_command, cluster_attach_state, cluster_control_state, cluster_control_watch,
-    cluster_worker_stream,
 };
-use bmux_pane_runtime_plugin_api::attach_runtime_state::{AttachPaneFrames, PaneFrame};
 use std::any::Any;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
-use switchy_async::sync::{mpsc, oneshot};
+use switchy_async::sync::mpsc;
+use switchy_async::time::Instant;
 
 const CLUSTER_PROVIDER_ID: &str = "bmux.cluster";
 
-/// How long a new stream's worker has to push its first frame (it pushes one at once).
-const HYDRATION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+/// How much longer a view waits for the other panes once the first of them has its screen. Those
+/// that are later than that show that they are being waited for.
+const LATE_PANES_GRACE: std::time::Duration = std::time::Duration::from_millis(500);
 
 /// Waits before each retry of an input write that failed in a way that can pass; the last
 /// failure is returned once they are spent (about 6 s in all).
@@ -51,9 +62,13 @@ const INPUT_RETRY_DELAYS: [std::time::Duration; 6] = [
     std::time::Duration::from_millis(3200),
 ];
 
-/// How long after a worker could not be observed (unreachable, or not yet running the execution),
-/// or the ingress's control subscription failed, the session tries again.
-const OBSERVE_RETRY_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
+/// How long one input may take to reach its worker, retries included. One that takes longer is
+/// refused, so nothing typed arrives long after.
+const INPUT_LIMIT: std::time::Duration = std::time::Duration::from_secs(8);
+
+/// How long after the control state could not be read, or a worker's pane not be resized, the
+/// session tries again.
+const RETRY_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
 
 #[derive(Debug)]
 pub struct ClusterAttachProvider;
@@ -198,15 +213,29 @@ fn initial_viewport(viewport: Option<(u16, u16)>) -> (u16, u16) {
 struct StreamReplica {
     generation: u64,
     grid: bmux_terminal_grid::TerminalGrid,
-    /// The last worker frame applied; `None` until the first.
+    /// The last worker frame applied; `None` until the first, and again once the worker is down.
     upstream: Option<bmux_terminal_grid::ReplicaCursor>,
-    /// Where the renderer's replica stands: frames for it are written since. Its epoch is the
-    /// stream cursor's offset.
-    downstream: bmux_terminal_grid::ReplicaCursor,
-    /// Where the renderer's replica will stand once it takes the snapshot last built, which may
+    /// What the renderer's replica holds: frames for it are written since.
+    downstream: Downstream,
+    /// What the renderer's replica will hold once it takes the snapshot last built, which may
     /// never reach it (the view that built it was abandoned).
-    snapshotted: Option<bmux_terminal_grid::ReplicaCursor>,
+    snapshotted: Option<Downstream>,
     sync_update_active: bool,
+}
+
+/// What the renderer's replica of a stream holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Downstream {
+    /// The stream's screen, up to this cursor, whose epoch is the stream cursor's offset.
+    Screen(bmux_terminal_grid::ReplicaCursor),
+    /// A notice in its place.
+    Notice(Notice),
+}
+
+impl Default for Downstream {
+    fn default() -> Self {
+        Self::Screen(bmux_terminal_grid::ReplicaCursor::default())
+    }
 }
 
 impl StreamReplica {
@@ -220,7 +249,7 @@ impl StreamReplica {
             )
             .map_err(|error| provider_reason(format!("stream grid failed: {error}")))?,
             upstream: None,
-            downstream: bmux_terminal_grid::ReplicaCursor::default(),
+            downstream: Downstream::default(),
             snapshotted: None,
             sync_update_active: false,
         })
@@ -246,38 +275,56 @@ impl StreamReplica {
         Ok(())
     }
 
-    /// The whole screen for a renderer's new replica; the renderer's replica stands where it
-    /// leaves it once the snapshot is adopted ([`adopt_snapshot_replicas`]).
+    /// What a renderer's new replica starts with: the whole screen, or `notice` in its place.
+    /// The renderer's replica holds it once the snapshot is adopted
+    /// ([`adopt_snapshot_replicas`]).
     fn snapshot(
         &mut self,
         stream_id: AttachStreamId,
         surface_id: switchy_uuid::Uuid,
-    ) -> AttachStreamSnapshot {
-        let mut frame = Vec::new();
-        let next = self
-            .grid
-            .write_frame_since(bmux_terminal_grid::ReplicaCursor::default(), 0, &mut frame)
-            .next;
-        self.snapshotted = Some(next);
-        AttachStreamSnapshot {
+        notice: Option<Notice>,
+    ) -> Result<AttachStreamSnapshot, AttachSessionError> {
+        let (frame, offset, sync_update_active, holds) = if let Some(notice) = notice {
+            let (frame, offset) = notice.frame()?;
+            (frame, offset, false, Downstream::Notice(notice))
+        } else {
+            let mut frame = Vec::new();
+            let next = self
+                .grid
+                .write_frame_since(bmux_terminal_grid::ReplicaCursor::default(), 0, &mut frame)
+                .next;
+            (
+                frame,
+                next.epoch,
+                self.sync_update_active,
+                Downstream::Screen(next),
+            )
+        };
+        self.snapshotted = Some(holds);
+        Ok(AttachStreamSnapshot {
             cursor: AttachStreamCursor {
                 stream_id,
                 surface_id,
                 generation: self.generation,
-                offset: next.epoch,
+                offset,
             },
-            sync_update_active: self.sync_update_active,
+            sync_update_active,
             frame,
-        }
+        })
     }
 
     /// The frame bringing the renderer's replica at `cursor` level with this one; `cursor`
     /// advances past it.
     fn relay(&mut self, cursor: &mut AttachStreamCursor) -> bmux_client::AttachStreamFrame {
+        // In place of a notice the renderer gets the whole screen.
+        let since = match &self.downstream {
+            Downstream::Screen(since) => *since,
+            Downstream::Notice(_) => bmux_terminal_grid::ReplicaCursor::default(),
+        };
         let mut frame = Vec::new();
-        let summary = self.grid.write_frame_since(self.downstream, 0, &mut frame);
+        let summary = self.grid.write_frame_since(since, 0, &mut frame);
         let base = cursor.clone();
-        self.downstream = summary.next;
+        self.downstream = Downstream::Screen(summary.next);
         cursor.offset = summary.next.epoch;
         bmux_client::AttachStreamFrame {
             cursor: base,
@@ -286,6 +333,29 @@ impl StreamReplica {
             sync_update_active: self.sync_update_active,
             frame,
         }
+    }
+
+    /// The frame that shows `notice` to the renderer, unless its replica at `cursor` does
+    /// already.
+    fn relay_notice(
+        &mut self,
+        cursor: &mut AttachStreamCursor,
+        notice: Notice,
+    ) -> Result<Option<bmux_client::AttachStreamFrame>, AttachSessionError> {
+        if matches!(&self.downstream, Downstream::Notice(shown) if *shown == notice) {
+            return Ok(None);
+        }
+        let (frame, offset) = notice.frame()?;
+        let base = cursor.clone();
+        self.downstream = Downstream::Notice(notice);
+        cursor.offset = offset;
+        Ok(Some(bmux_client::AttachStreamFrame {
+            cursor: base,
+            end_offset: offset,
+            reset: true,
+            sync_update_active: false,
+            frame,
+        }))
     }
 }
 
@@ -317,7 +387,7 @@ fn relay_frames(
         .filter_map(|cursor| {
             let replica = replicas
                 .get_mut(&cursor.stream_id)
-                .filter(|replica| replica.generation == cursor.generation)?;
+                .filter(|replica| replica.generation == cursor.generation && replica.hydrated())?;
             Some(bmux_client::AttachProviderChange::StreamFrame(
                 replica.relay(cursor),
             ))
@@ -332,261 +402,68 @@ struct ObserveTarget {
     authority: WorkerAuthority,
 }
 
-/// Why streams could not be observed.
-enum ObserveError {
-    /// The worker refused: the execution moved, ended, or is not running there yet.
-    Worker(WorkerServiceError),
-    /// The worker could not be reached, or its connection closed.
-    Link(String),
-    /// Anything else, which the session cannot recover from.
-    Failed(AttachSessionError),
+/// A pane of the layout with a ready execution, which is followed as a stream.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ReadyPane {
+    followed: Followed,
+    node_id: String,
+    name: Option<String>,
 }
 
-impl From<AttachSessionError> for ObserveError {
-    fn from(error: AttachSessionError) -> Self {
-        Self::Failed(error)
-    }
-}
-
-impl ObserveError {
-    fn into_session_error(self) -> AttachSessionError {
-        match self {
-            Self::Worker(error) => provider_reason(format!("worker observation failed: {error:?}")),
-            Self::Link(reason) => provider_reason(format!("worker connection failed: {reason}")),
-            Self::Failed(error) => error,
-        }
-    }
-}
-
-enum LinkCommand {
-    Observe {
-        authorities: Vec<WorkerAuthority>,
-        reply: oneshot::Sender<Result<Result<Vec<ObservedExecution>, WorkerServiceError>, String>>,
-    },
-}
-
-/// What a worker connection reports to the session.
-enum LinkEvent {
-    /// Frames the worker pushed, as one batch.
-    Frames { link: u64, frames: Vec<PaneFrame> },
-    /// The connection closed, or can no longer be followed.
-    Closed { link: u64 },
-}
-
-/// One connection to a worker, which pushes it frames of the executions it observes.
-struct WorkerLink {
-    id: u64,
-    commands: mpsc::UnboundedSender<LinkCommand>,
-    /// The worker's panes this connection observes, and the streams they are.
-    observed: BTreeMap<switchy_uuid::Uuid, AttachStreamId>,
-    task: switchy_async::task::JoinHandle<()>,
-}
-
-impl Drop for WorkerLink {
-    fn drop(&mut self) {
-        // Closing the connection ends the worker's observation of it.
-        self.task.abort();
-    }
-}
-
-/// The session's worker connections, by endpoint, and the events they report.
-struct WorkerLinks {
-    connector: Arc<dyn AttachEndpointConnector>,
-    links: BTreeMap<String, WorkerLink>,
-    next_id: u64,
-    events_tx: mpsc::UnboundedSender<LinkEvent>,
-    events: mpsc::UnboundedReceiver<LinkEvent>,
-}
-
-impl WorkerLinks {
-    fn new(connector: Arc<dyn AttachEndpointConnector>) -> Self {
-        let (events_tx, events) = mpsc::unbounded_channel();
-        Self {
-            connector,
-            links: BTreeMap::new(),
-            next_id: 0,
-            events_tx,
-            events,
-        }
-    }
-
-    /// A link, while it is current.
-    fn current(&self, link: u64) -> Option<&WorkerLink> {
-        self.links.values().find(|candidate| candidate.id == link)
-    }
-
-    /// Close a link; false when it was already replaced or closed.
-    fn remove(&mut self, link: u64) -> bool {
-        let before = self.links.len();
-        self.links.retain(|_, candidate| candidate.id != link);
-        self.links.len() != before
-    }
-
-    async fn connect(&mut self, endpoint: &str, name: &'static str) -> Result<WorkerLink, String> {
-        let client = self.connector.connect(endpoint, name).await?;
-        let mut client =
-            bmux_client::StreamingBmuxClient::from_client(client).map_err(|e| e.to_string())?;
-        client
-            .enable_event_push()
-            .await
-            .map_err(|error| error.to_string())?;
-        self.next_id += 1;
-        let id = self.next_id;
-        let (commands, receiver) = mpsc::unbounded_channel();
-        let task = switchy_async::task::spawn(run_worker_link(
-            id,
-            client,
-            receiver,
-            self.events_tx.clone(),
-        ));
-        Ok(WorkerLink {
-            id,
-            commands,
-            observed: BTreeMap::new(),
-            task,
-        })
-    }
-
-    /// Have the worker at `endpoint` push frames of `targets` (replacing what it pushed this
-    /// session before), connecting first if needed.
-    async fn observe(
-        &mut self,
-        endpoint: &str,
-        targets: &[ObserveTarget],
-    ) -> Result<(), ObserveError> {
-        if !self.links.contains_key(endpoint) {
-            let link = self
-                .connect(endpoint, "bmux-cli-cluster-observe")
-                .await
-                .map_err(ObserveError::Link)?;
-            self.links.insert(endpoint.to_string(), link);
-        }
-        let (reply, replied) = oneshot::channel();
-        let sent = self.links.get(endpoint).is_some_and(|link| {
-            link.commands
-                .send(LinkCommand::Observe {
-                    authorities: targets
-                        .iter()
-                        .map(|target| target.authority.clone())
-                        .collect(),
-                    reply,
-                })
-                .is_ok()
-        });
-        let replied = if sent {
-            replied
-                .await
-                .unwrap_or_else(|_| Err("worker connection closed".to_string()))
-        } else {
-            Err("worker connection closed".to_string())
-        };
-        let observed = match replied {
-            Ok(Ok(observed)) => observed,
-            Ok(Err(error)) => return Err(ObserveError::Worker(error)),
-            Err(reason) => {
-                self.links.remove(endpoint);
-                return Err(ObserveError::Link(reason));
-            }
-        };
-        let panes = observed_panes(targets, observed)?;
-        if let Some(link) = self.links.get_mut(endpoint) {
-            link.observed = panes;
-        }
-        Ok(())
-    }
-}
-
-/// A worker connection: forwards the frames the worker pushes, and sends the session's requests.
-async fn run_worker_link(
-    id: u64,
-    mut client: bmux_client::StreamingBmuxClient,
-    mut commands: mpsc::UnboundedReceiver<LinkCommand>,
-    events: mpsc::UnboundedSender<LinkEvent>,
-) {
-    loop {
-        switchy_async::select! {
-            command = commands.recv() => {
-                match command {
-                    Some(LinkCommand::Observe { authorities, reply }) => {
-                        let result =
-                            cluster_worker_stream::client::observe(&mut client, authorities, 0)
-                                .await
-                                .map_err(|error| error.to_string());
-                        let _ = reply.send(result);
-                    }
-                    None => return,
-                }
-            }
-            event = client.event_receiver().recv() => {
-                let Some(event) = event else {
-                    let _ = events.send(LinkEvent::Closed { link: id });
-                    return;
-                };
-                let bmux_client::ServerEvent::PluginBusEvent { kind, payload } = event else {
-                    continue;
-                };
-                if kind != bmux_pane_runtime_plugin_api::FRAME_PUSH_KIND {
-                    continue;
-                }
-                // Frames that cannot be read leave the replicas behind: the connection is
-                // replaced, and the new one is sent reset frames.
-                let Ok(batch) = bmux_ipc::decode::<AttachPaneFrames>(&payload) else {
-                    let _ = events.send(LinkEvent::Closed { link: id });
-                    return;
-                };
-                if events
-                    .send(LinkEvent::Frames { link: id, frames: batch.frames })
-                    .is_err()
-                {
-                    return;
-                }
-            }
-        }
-    }
-}
-
-/// The ready executions of a layout's panes, as streams.
-fn ready_executions(
+/// The panes of a layout with a ready execution.
+fn ready_panes(
     layout: &bmux_cluster_plugin_api::cluster_types::AttachLayout,
-) -> Result<Vec<(AttachStreamId, ExecutionRef)>, AttachSessionError> {
+) -> Result<Vec<ReadyPane>, AttachSessionError> {
     layout
         .panes
         .iter()
         .filter(|pane| {
             pane.availability == bmux_cluster_plugin_api::cluster_types::PaneAvailability::Ready
         })
-        .filter_map(|pane| pane.execution.as_ref())
-        .map(|assignment| {
-            Ok((
-                AttachStreamId::new(format!("execution:{}", assignment.execution_id.value))?,
-                ExecutionRef {
-                    execution_id: assignment.execution_id.clone(),
-                    generation: assignment.generation,
+        .filter_map(|pane| Some((pane, pane.execution.as_ref()?)))
+        .map(|(pane, assignment)| {
+            Ok(ReadyPane {
+                followed: Followed {
+                    stream_id: AttachStreamId::new(format!(
+                        "execution:{}",
+                        assignment.execution_id.value
+                    ))?,
+                    execution: ExecutionRef {
+                        execution_id: assignment.execution_id.clone(),
+                        generation: assignment.generation,
+                    },
                 },
-            ))
+                node_id: assignment.node_id.clone(),
+                name: pane.name.clone(),
+            })
         })
         .collect()
 }
 
-/// `routes` for `executions` grouped by worker endpoint, each checked to be for the execution
-/// generation it was asked for.
+/// The endpoint of worker `node_id` and what to observe there, from the `routes` to `followed`,
+/// each checked to be to that worker and for the execution generation it was asked for.
 fn route_plan(
-    executions: &[(AttachStreamId, ExecutionRef)],
+    node_id: &str,
+    followed: &[Followed],
     routes: Vec<WorkerRoute>,
-) -> Result<BTreeMap<String, Vec<ObserveTarget>>, AttachSessionError> {
-    if routes.len() != executions.len() {
+) -> Result<(String, Vec<ObserveTarget>), AttachSessionError> {
+    if routes.len() != followed.len() {
         return Err(provider_reason(format!(
             "ingress returned {} worker routes for {} executions",
             routes.len(),
-            executions.len()
+            followed.len()
         )));
     }
-    let mut plan: BTreeMap<String, Vec<ObserveTarget>> = BTreeMap::new();
+    let mut endpoint = None;
+    let mut targets = Vec::with_capacity(routes.len());
     let mut seen = BTreeSet::new();
     for route in routes {
-        let (stream_id, execution) = executions
+        let Followed {
+            stream_id,
+            execution,
+        } = followed
             .iter()
-            .find(|(_, execution)| execution.execution_id == route.execution_id)
+            .find(|followed| followed.execution.execution_id == route.execution_id)
             .ok_or_else(|| {
                 provider_reason(format!(
                     "ingress routed execution {} that was not asked for",
@@ -608,13 +485,23 @@ fn route_plan(
                 execution.execution_id.value
             )));
         }
-        plan.entry(route.endpoint).or_default().push(ObserveTarget {
+        if route.node_id != node_id
+            || *endpoint.get_or_insert_with(|| route.endpoint.clone()) != route.endpoint
+        {
+            return Err(provider_reason(format!(
+                "execution {} runs on another worker now",
+                execution.execution_id.value
+            )));
+        }
+        targets.push(ObserveTarget {
             stream_id: stream_id.clone(),
             execution: execution.clone(),
             authority: route.authority,
         });
     }
-    Ok(plan)
+    let endpoint =
+        endpoint.ok_or_else(|| provider_reason("no execution to route was named".to_string()))?;
+    Ok((endpoint, targets))
 }
 
 /// The worker panes whose pushed frames are `targets`' streams, checked to be exactly the
@@ -662,9 +549,16 @@ fn observed_panes(
 }
 
 struct ClusterAttachSession {
-    /// The ingress: requests, and the control revisions it pushes.
-    client: bmux_client::StreamingBmuxClient,
-    links: WorkerLinks,
+    ingress: Ingress,
+    /// The control revisions the ingress pushes; they end with its connection.
+    revisions: mpsc::UnboundedReceiver<u64>,
+    workers: Workers,
+    /// The panes with a stream from a worker, by stream.
+    panes: BTreeMap<AttachStreamId, ShownPane>,
+    /// The machines' names, by node id.
+    machines: BTreeMap<String, String>,
+    /// Streams whose screens changed since the renderer was told.
+    changed: BTreeSet<AttachStreamId>,
     cluster: String,
     workspace_id: switchy_uuid::Uuid,
     tab_id: bmux_cluster_plugin_api::cluster_types::LogicalTabId,
@@ -683,11 +577,70 @@ struct ClusterAttachSession {
     unzoomed_scene: Option<bmux_attach_layout_protocol::AttachScene>,
     zoomed_pane: Option<switchy_uuid::Uuid>,
     viewport: (u16, u16),
-    /// The layout may have changed: read it before waiting again.
-    check_layout: bool,
-    /// When the streams must be observed again (a worker connection closed or fell out of step).
-    reobserve_at: Option<switchy_async::time::Instant>,
+    /// When to read the layout, which may have changed.
+    layout_at: Option<Instant>,
+    /// The layout must be taken even if it did not change: the viewport did.
+    relayout: bool,
+    layout_read: Option<LayoutRead>,
+    /// How many resizes of workers' panes this attach asked for: each has an id of its own.
+    resizes: u64,
+    resized_tx: mpsc::UnboundedSender<Resized>,
+    resized: mpsc::UnboundedReceiver<Resized>,
     detached: bool,
+}
+
+/// A layout being read, so that waiting for it holds up no pane.
+struct LayoutRead {
+    _reading: OwnedTask,
+    layout: switchy_async::sync::oneshot::Receiver<Result<AttachLayout, LayoutError>>,
+}
+
+/// Why the layout could not be read.
+#[derive(Debug)]
+enum LayoutError {
+    /// The cluster cannot say now (it has no quorum or leader): the view stays as it is.
+    Unavailable(String),
+    /// The workspace has no such layout, or the ingress is gone.
+    Failed(AttachSessionError),
+}
+
+impl From<LayoutError> for AttachSessionError {
+    fn from(error: LayoutError) -> Self {
+        match error {
+            LayoutError::Unavailable(reason) => provider_reason(reason),
+            LayoutError::Failed(error) => error,
+        }
+    }
+}
+
+/// A pane whose screen a worker pushes, as this session shows it.
+struct ShownPane {
+    node_id: String,
+    name: Option<String>,
+    /// How many inputs were refused since its worker is down.
+    refused: usize,
+    /// An input was on its way when the worker went down.
+    unconfirmed: bool,
+    /// The size it has here, which its worker is to give it.
+    wanted: Option<(u16, u16)>,
+    /// The size its worker last gave it for this session.
+    given: Option<(u16, u16)>,
+    resizing: Option<OwnedTask>,
+    resize_at: Option<Instant>,
+}
+
+/// The outcome of asking a worker for a pane's size.
+struct Resized {
+    stream_id: AttachStreamId,
+    size: (u16, u16),
+    outcome: Result<(), String>,
+}
+
+/// What became of one input.
+enum Delivery {
+    Sent,
+    /// The pane's worker went down before it confirmed the input, which may have arrived.
+    Unconfirmed,
 }
 
 impl std::fmt::Debug for ClusterAttachSession {
@@ -762,9 +715,20 @@ impl ClusterAttachSession {
         .await
         .map_err(provider_error)?
         .map_err(|error| provider_reason(format!("logical layout failed: {error:?}")))?;
+        let (ingress, revisions) = Ingress::share(client);
+        let (resized_tx, resized) = mpsc::unbounded_channel();
         let mut session = Self {
-            client,
-            links: WorkerLinks::new(connector),
+            workers: Workers::new(
+                connector,
+                ingress.clone(),
+                record.workspace_id.clone(),
+                principal_id.clone(),
+            ),
+            ingress,
+            revisions,
+            panes: BTreeMap::new(),
+            machines: machine_names(&view),
+            changed: BTreeSet::new(),
             cluster,
             workspace_id,
             tab_id: layout.tab_id.clone(),
@@ -785,8 +749,12 @@ impl ClusterAttachSession {
             unzoomed_scene: None,
             zoomed_pane: None,
             viewport,
-            check_layout: false,
-            reobserve_at: None,
+            layout_at: None,
+            relayout: false,
+            layout_read: None,
+            resizes: 0,
+            resized_tx,
+            resized,
             detached: false,
         };
         let (layout, built) = session.build_consistent_snapshot(layout).await?;
@@ -813,6 +781,8 @@ impl ClusterAttachSession {
         self.replicas
             .retain(|id, _| streams.iter().any(|cursor| &cursor.stream_id == id));
         adopt_snapshot_replicas(&mut self.replicas, snapshot);
+        self.panes
+            .retain(|id, _| streams.iter().any(|cursor| &cursor.stream_id == id));
         self.scene = snapshot.scene.clone();
         self.control_revision = layout.control_revision;
         self.tab_id = layout.tab_id.clone();
@@ -849,27 +819,41 @@ impl ClusterAttachSession {
 
     /// Writes `batch` to its worker through the ingress. The ingress checks that the execution
     /// generation is still the pane's and fences the write with a fresh lease. A failure that
-    /// can pass (the worker briefly unreachable, a lease overtaken or expired, the reply lost)
-    /// is retried with the same command, which the worker applies at most once; any other
-    /// failure, or one that outlasts the retries, is returned: input is never dropped silently.
-    async fn deliver_input(&mut self, batch: InputBatch) -> Result<(), AttachSessionError> {
+    /// can pass (a lease overtaken or expired, the reply lost) is retried with the same command,
+    /// which the worker applies at most once; any other failure, or one that outlasts the
+    /// retries, is returned: input is never dropped silently. Input for a worker that is down is
+    /// refused, also when it goes down meanwhile: it is never kept for when the worker is back.
+    async fn deliver_input(&mut self, batch: InputBatch) -> Result<Delivery, AttachSessionError> {
         let execution_id = stream_execution_id(&batch.stream_id)?;
         let command_id = command_id(&self.attach_nonce, batch.command_sequence, &batch.stream_id);
-        let workspace = self.workspace();
+        let deadline = Instant::now() + INPUT_LIMIT;
         let mut retry_delays = INPUT_RETRY_DELAYS.iter();
         loop {
-            let failure = match cluster_attach_command::client::input(
-                &mut self.client,
-                workspace.clone(),
-                command_id.clone(),
-                execution_id.clone(),
-                batch.generation,
-                self.principal_id.clone(),
-                batch.data.clone(),
-            )
-            .await
-            {
-                Ok(Ok(_)) => return Ok(()),
+            let mut ingress = self.ingress.clone();
+            let workspace = self.workspace();
+            let principal_id = self.principal_id.clone();
+            let (command_id, execution_id) = (command_id.clone(), execution_id.clone());
+            let (generation, data) = (batch.generation, batch.data.clone());
+            let sending = async move {
+                cluster_attach_command::client::input(
+                    &mut ingress,
+                    workspace,
+                    command_id,
+                    execution_id,
+                    generation,
+                    principal_id,
+                    data,
+                )
+                .await
+            };
+            let Some(sent) = self
+                .while_followed(&batch.stream_id, deadline, sending)
+                .await?
+            else {
+                return Ok(Delivery::Unconfirmed);
+            };
+            let failure = match sent {
+                Ok(Ok(_)) => return Ok(Delivery::Sent),
                 Ok(Err(error)) if !input_error_is_transient(&error) => {
                     return Err(provider_reason(format!("worker input failed: {error:?}")));
                 }
@@ -888,8 +872,82 @@ impl ClusterAttachSession {
                 retry_in_ms = delay.as_millis(),
                 "cluster attach input retry: {failure}"
             );
-            switchy_async::time::sleep(*delay).await;
+            let wait = switchy_async::time::sleep(*delay);
+            if self
+                .while_followed(&batch.stream_id, deadline, wait)
+                .await?
+                .is_none()
+            {
+                return Ok(Delivery::Unconfirmed);
+            }
         }
+    }
+
+    /// What `work` for `stream_id` returns, or `None` once the stream's worker is down.
+    ///
+    /// # Errors
+    /// `work` is not done by `deadline`.
+    async fn while_followed<T>(
+        &mut self,
+        stream_id: &AttachStreamId,
+        deadline: Instant,
+        work: impl Future<Output = T> + Send,
+    ) -> Result<Option<T>, AttachSessionError> {
+        let mut work = std::pin::pin!(work);
+        loop {
+            self.tick();
+            if self.workers.down(stream_id).is_some() {
+                return Ok(None);
+            }
+            let due = self
+                .workers
+                .next_due()
+                .map_or(deadline, |due| due.min(deadline));
+            switchy_async::select! {
+                biased;
+                done = &mut work => return Ok(Some(done)),
+                event = self.workers.event() => self.apply_worker_event(event),
+                () = switchy_async::time::sleep_until(due) => {
+                    if Instant::now() >= deadline {
+                        return Err(provider_reason(format!(
+                            "worker input took longer than {} s",
+                            INPUT_LIMIT.as_secs()
+                        )));
+                    }
+                }
+            }
+        }
+    }
+
+    /// Whether input for `stream_id` can only be refused: its screen is not there.
+    fn refuses_input(&self, stream_id: &AttachStreamId) -> bool {
+        self.replicas
+            .get(stream_id)
+            .is_some_and(|replica| !replica.hydrated())
+    }
+
+    /// Why input for `stream_id` was refused. Its notice shows the count.
+    fn refuse_input(&mut self, stream_id: &AttachStreamId) -> String {
+        let Some(pane) = self.panes.get_mut(stream_id) else {
+            return "input was not sent: its pane is not there".to_string();
+        };
+        pane.refused = pane.refused.saturating_add(1);
+        format!(
+            "input was not sent: {} does not answer",
+            machine_name(&self.machines, &pane.node_id)
+        )
+    }
+
+    /// Input for `stream_id` was on its way when its worker went down.
+    fn lose_input(&mut self, stream_id: &AttachStreamId) -> String {
+        let Some(pane) = self.panes.get_mut(stream_id) else {
+            return "input may not have arrived: its pane is gone".to_string();
+        };
+        pane.unconfirmed = true;
+        format!(
+            "input may not have arrived: {} stopped answering",
+            machine_name(&self.machines, &pane.node_id)
+        )
     }
 
     fn workspace(&self) -> bmux_cluster_plugin_api::cluster_types::WorkspaceId {
@@ -898,197 +956,226 @@ impl ClusterAttachSession {
         }
     }
 
-    async fn current_layout(
-        &mut self,
-    ) -> Result<bmux_cluster_plugin_api::cluster_types::AttachLayout, AttachSessionError> {
+    /// The layout of the tab in view, for the current viewport.
+    fn read_layout(
+        &self,
+        tab_id: bmux_cluster_plugin_api::cluster_types::LogicalTabId,
+    ) -> impl Future<Output = Result<AttachLayout, LayoutError>> + Send + 'static {
+        let mut ingress = self.ingress.clone();
         let workspace = self.workspace();
-        cluster_attach_state::client::layout(
-            &mut self.client,
-            workspace,
-            Some(self.tab_id.clone()),
-            self.viewport.0,
-            self.viewport.1,
-        )
-        .await
-        .map_err(provider_error)?
-        .map_err(|error| provider_reason(format!("logical layout read failed: {error:?}")))
+        let (columns, rows) = self.viewport;
+        async move {
+            use bmux_cluster_plugin_api::cluster_types::ControlServiceError;
+            match cluster_attach_state::client::layout(
+                &mut ingress,
+                workspace,
+                Some(tab_id),
+                columns,
+                rows,
+            )
+            .await
+            {
+                Ok(Ok(layout)) => Ok(layout),
+                Ok(Err(
+                    error @ (ControlServiceError::NotLeader { .. }
+                    | ControlServiceError::RuntimeUnavailable { .. }
+                    | ControlServiceError::QuorumUnavailable { .. }),
+                )) => Err(LayoutError::Unavailable(format!(
+                    "logical layout read failed: {error:?}"
+                ))),
+                Ok(Err(error)) => Err(LayoutError::Failed(provider_reason(format!(
+                    "logical layout read failed: {error:?}"
+                )))),
+                // Whether the connection ended is what the pushed revisions tell.
+                Err(error) => Err(LayoutError::Unavailable(error.to_string())),
+            }
+        }
     }
 
-    /// The layout, when its control revision advanced past the session's.
+    /// Start reading the layout once that is due.
     ///
-    /// Read when the ingress pushes a newer control revision (arrangement changes are
-    /// committed through cluster consensus there), and once after each subscription, for
-    /// changes made while unsubscribed. Nothing is polled.
-    async fn changed_layout(
+    /// It is read when the ingress pushes a newer control revision (arrangement changes are
+    /// committed through cluster consensus there), and when a worker knows another execution of a
+    /// pane. Nothing is polled.
+    fn start_layout_read(&mut self) {
+        if self.layout_read.is_some() || self.layout_at.is_none_or(|at| at > Instant::now()) {
+            return;
+        }
+        self.layout_at = None;
+        let (read, layout) = switchy_async::sync::oneshot::channel();
+        let reading = self.read_layout(self.tab_id.clone());
+        self.layout_read = Some(LayoutRead {
+            _reading: OwnedTask::spawn(async move {
+                let _ = read.send(reading.await);
+            }),
+            layout,
+        });
+    }
+
+    /// Take a layout that was read: `None` when it changes nothing. Dropping the wait loses no
+    /// change: the layout is read again then.
+    async fn take_layout(
         &mut self,
-    ) -> Result<Option<bmux_cluster_plugin_api::cluster_types::AttachLayout>, AttachSessionError>
-    {
-        let layout = self.current_layout().await?;
+        read: Result<AttachLayout, LayoutError>,
+    ) -> Result<Option<bmux_client::AttachProviderEvent>, AttachSessionError> {
+        let retry = Some(Instant::now() + RETRY_INTERVAL);
+        let unavailable = |reason: String| {
+            switchy_log::warn!("cluster attach keeps its layout: {reason}");
+        };
+        let layout = match read {
+            Ok(layout) => layout,
+            Err(LayoutError::Unavailable(reason)) => {
+                unavailable(reason);
+                self.layout_at = retry;
+                return Ok(None);
+            }
+            Err(LayoutError::Failed(error)) => return Err(error),
+        };
         if layout.control_revision < self.control_revision {
             return Err(provider_reason(format!(
                 "cluster control revision regressed from {} to {}",
                 self.control_revision, layout.control_revision
             )));
         }
-        Ok((layout.control_revision > self.control_revision).then_some(layout))
-    }
-
-    /// Have each stream's worker push its frames to this session: routes and leases from the
-    /// ingress, then one connection per worker. Connections no stream needs close. Until this
-    /// succeeds, a pending re-observation stays pending (also when the call is cancelled).
-    async fn observe(
-        &mut self,
-        executions: &[(AttachStreamId, ExecutionRef)],
-    ) -> Result<(), ObserveError> {
-        if executions.is_empty() {
-            self.links.links.clear();
-            self.reobserve_at = None;
-            return Ok(());
+        if layout.control_revision == self.control_revision && !self.relayout {
+            return Ok(None);
         }
-        let workspace = self.workspace();
-        let routes = cluster_attach_state::client::routes(
-            &mut self.client,
-            workspace,
-            self.principal_id.clone(),
-            executions
-                .iter()
-                .map(|(_, execution)| execution.clone())
-                .collect(),
-        )
-        .await
-        .map_err(provider_error)?
-        .map_err(ObserveError::Worker)?;
-        let plan = route_plan(executions, routes)?;
-        self.links
-            .links
-            .retain(|endpoint, _| plan.contains_key(endpoint));
-        for (endpoint, targets) in &plan {
-            self.links.observe(endpoint, targets).await?;
-        }
-        self.reobserve_at = None;
-        Ok(())
-    }
-
-    /// Observe the session's streams again after a worker connection closed or fell out of step:
-    /// a new connection is sent reset frames. When the workers cannot be observed, the layout
-    /// says whether the executions moved on (reconciled at once) or not (tried again later).
-    async fn reobserve(
-        &mut self,
-    ) -> Result<Option<bmux_client::AttachProviderEvent>, AttachSessionError> {
-        let executions = self
-            .streams
-            .iter()
-            .filter(|cursor| cursor.stream_id.as_str().starts_with("execution:"))
-            .map(|cursor| {
-                Ok((
-                    cursor.stream_id.clone(),
-                    ExecutionRef {
-                        execution_id: stream_execution_id(&cursor.stream_id)?,
-                        generation: cursor.generation,
-                    },
-                ))
-            })
-            .collect::<Result<Vec<_>, AttachSessionError>>()?;
-        let error = match self.observe(&executions).await {
-            Ok(()) => return Ok(None),
-            Err(ObserveError::Failed(error)) => return Err(error),
-            Err(error) => error,
-        };
-        if let Some(layout) = self.changed_layout().await? {
-            return self.reconcile_layout(layout).await.map(Some);
-        }
-        match error {
-            ObserveError::Worker(
-                WorkerServiceError::NotFound { .. } | WorkerServiceError::StaleGeneration { .. },
-            ) => Err(provider_reason(
-                "worker stream ended without an authoritative control-state transition".to_string(),
-            )),
-            ObserveError::Worker(WorkerServiceError::Unavailable { .. })
-            | ObserveError::Link(_) => {
-                self.reobserve_at =
-                    Some(switchy_async::time::Instant::now() + OBSERVE_RETRY_INTERVAL);
+        self.layout_at = retry;
+        match self.reconcile_layout(layout).await {
+            Ok(event) => {
+                self.layout_at = None;
+                self.relayout = false;
+                Ok(Some(event))
+            }
+            Err(LayoutError::Unavailable(reason)) => {
+                unavailable(reason);
                 Ok(None)
             }
-            error => Err(error.into_session_error()),
+            Err(LayoutError::Failed(error)) => Err(error),
         }
     }
 
-    /// Apply what a worker connection reported; streams whose screens changed join `changed`.
-    fn apply_link_event(&mut self, event: LinkEvent, changed: &mut BTreeSet<AttachStreamId>) {
-        match event {
-            LinkEvent::Frames { link, frames } => {
-                // A closed or replaced connection's frames are dropped, as are frames of panes
-                // it no longer observes.
-                let Some(current) = self.links.current(link) else {
-                    return;
-                };
-                let frames: Vec<(AttachStreamId, PaneFrame)> = frames
-                    .into_iter()
-                    .filter_map(|frame| {
-                        let stream_id = current.observed.get(&frame.pane_id)?.clone();
-                        Some((stream_id, frame))
-                    })
-                    .collect();
-                for (stream_id, frame) in frames {
-                    let Some(replica) = self.replicas.get_mut(&stream_id) else {
-                        continue;
-                    };
-                    if replica
-                        .apply_upstream(&frame.encoded, frame.sync_update_active)
-                        .is_err()
-                    {
-                        // The connection's frames no longer follow this replica; a new
-                        // connection is sent reset frames.
-                        self.links.remove(link);
-                        self.reobserve_at = Some(switchy_async::time::Instant::now());
-                        return;
-                    }
-                    changed.insert(stream_id);
-                }
-            }
-            LinkEvent::Closed { link } => {
-                if self.links.remove(link) {
-                    self.reobserve_at = Some(switchy_async::time::Instant::now());
-                }
+    /// Give up on workers that are silent for too long, and ask those again that are due.
+    fn tick(&mut self) {
+        let lost = self.workers.tick();
+        self.worker_down(&lost);
+    }
+
+    /// The worker of `streams` is down: their screens are what it last sent, not what they show.
+    fn worker_down(&mut self, streams: &[AttachStreamId]) {
+        for stream_id in streams {
+            if let Some(replica) = self.replicas.get_mut(stream_id) {
+                replica.upstream = None;
             }
         }
     }
 
-    /// Wait until every stream of `executions` has its first frame (a worker pushes one as soon
-    /// as it observes a pane), observing again if a connection fails meanwhile.
-    async fn await_first_frames(
-        &mut self,
-        executions: &[(AttachStreamId, ExecutionRef)],
-    ) -> Result<(), AttachSessionError> {
-        let deadline = switchy_async::time::Instant::now() + HYDRATION_TIMEOUT;
+    /// Apply what a worker's connection reported.
+    fn apply_worker_event(&mut self, event: WorkerEvent) {
+        let applied = self.workers.apply(event);
+        if applied.moved {
+            self.layout_at.get_or_insert_with(Instant::now);
+        }
+        for stream_id in &applied.following {
+            if let Some(pane) = self.panes.get_mut(stream_id) {
+                pane.refused = 0;
+                pane.unconfirmed = false;
+                // Its size there may have changed since.
+                pane.given = None;
+                pane.resize_at = None;
+            }
+        }
+        self.worker_down(&applied.down);
+        for (stream_id, frame) in applied.frames {
+            let Some(replica) = self.replicas.get_mut(&stream_id) else {
+                continue;
+            };
+            if replica
+                .apply_upstream(&frame.encoded, frame.sync_update_active)
+                .is_err()
+            {
+                self.workers.restart(&stream_id);
+                return;
+            }
+            self.changed.insert(stream_id);
+        }
+    }
+
+    /// The notice shown in place of `stream_id`'s screen, while there is none.
+    fn notice(&self, stream_id: &AttachStreamId, size: (u16, u16)) -> Option<Notice> {
+        if self
+            .replicas
+            .get(stream_id)
+            .is_none_or(StreamReplica::hydrated)
+        {
+            return None;
+        }
+        let pane = self.panes.get(stream_id)?;
+        Some(Notice::of_pane(
+            &PaneNotice {
+                machine: machine_name(&self.machines, &pane.node_id),
+                pane: pane.name.as_deref(),
+                down: self.workers.down(stream_id),
+                refused: pane.refused,
+                unconfirmed: pane.unconfirmed,
+            },
+            size,
+        ))
+    }
+
+    /// Wait until each of `panes` has its screen or its worker is down. The ones that are late
+    /// hold back the others only for a moment.
+    async fn await_screens(&mut self, panes: &[ReadyPane]) {
+        let mut limit = Instant::now() + SILENCE_LIMIT;
+        let mut some_shown = false;
         loop {
-            if self.reobserve_at.is_some() {
-                self.observe(executions)
-                    .await
-                    .map_err(ObserveError::into_session_error)?;
-            }
-            if executions.iter().all(|(stream_id, _)| {
-                self.replicas
-                    .get(stream_id)
+            self.tick();
+            let shown = |session: &Self, pane: &ReadyPane| {
+                session
+                    .replicas
+                    .get(&pane.followed.stream_id)
                     .is_some_and(StreamReplica::hydrated)
+            };
+            if panes.iter().all(|pane| {
+                shown(self, pane) || self.workers.down(&pane.followed.stream_id).is_some()
             }) {
-                return Ok(());
+                return;
             }
-            let event = switchy_async::time::timeout_at(deadline, self.links.events.recv())
-                .await
-                .map_err(|_| {
-                    provider_reason("workers did not send their panes' screens in time".to_string())
-                })?
-                .ok_or_else(|| provider_reason("worker connections ended".to_string()))?;
-            // The snapshot being built carries these screens whole.
-            self.apply_link_event(event, &mut BTreeSet::new());
+            if !some_shown && panes.iter().any(|pane| shown(self, pane)) {
+                some_shown = true;
+                limit = limit.min(Instant::now() + LATE_PANES_GRACE);
+            }
+            if Instant::now() >= limit {
+                return;
+            }
+            let due = self.workers.next_due().map_or(limit, |due| due.min(limit));
+            switchy_async::select! {
+                event = self.workers.event() => self.apply_worker_event(event),
+                () = switchy_async::time::sleep_until(due) => {}
+            }
         }
     }
 
-    /// Observe `layout`'s streams and build its snapshot from their screens.
+    /// Read the machines' names again when a pane runs on one that is not known.
+    async fn name_machines(&mut self, panes: &[ReadyPane]) {
+        if panes
+            .iter()
+            .all(|pane| self.machines.contains_key(&pane.node_id))
+        {
+            return;
+        }
+        // Without an answer they go by their node ids.
+        if let Ok(Ok(view)) =
+            cluster_control_state::client::read_linearizable(&mut self.ingress).await
+        {
+            self.machines = machine_names(&view);
+        }
+    }
+
+    /// Follow `layout`'s streams and build its snapshot from their screens.
     async fn build_snapshot(
         &mut self,
-        layout: &bmux_cluster_plugin_api::cluster_types::AttachLayout,
+        layout: &AttachLayout,
     ) -> Result<AttachProviderSnapshot, AttachSessionError> {
         if layout.panes.is_empty() {
             return Err(provider_reason(
@@ -1096,8 +1183,14 @@ impl ClusterAttachSession {
             ));
         }
         validate_unique_snapshot_streams(layout)?;
-        let executions = ready_executions(layout)?;
-        for (stream_id, execution) in &executions {
+        let panes = ready_panes(layout)?;
+        self.name_machines(&panes).await;
+        let mut wanted: BTreeMap<String, Vec<Followed>> = BTreeMap::new();
+        for pane in &panes {
+            let Followed {
+                stream_id,
+                execution,
+            } = &pane.followed;
             if self
                 .replicas
                 .get(stream_id)
@@ -1106,12 +1199,27 @@ impl ClusterAttachSession {
                 self.replicas
                     .insert(stream_id.clone(), StreamReplica::new(execution.generation)?);
             }
+            let shown = self
+                .panes
+                .entry(stream_id.clone())
+                .or_insert_with(|| ShownPane::new(pane.node_id.clone()));
+            shown.node_id.clone_from(&pane.node_id);
+            shown.name.clone_from(&pane.name);
+            wanted
+                .entry(pane.node_id.clone())
+                .or_default()
+                .push(pane.followed.clone());
         }
-        self.observe(&executions)
-            .await
-            .map_err(ObserveError::into_session_error)?;
-        self.await_first_frames(&executions).await?;
-        assemble_cluster_snapshot(layout, &mut self.replicas)
+        self.workers.follow(wanted);
+        self.await_screens(&panes).await;
+        let mut notices = BTreeMap::new();
+        for pane in &panes {
+            let stream_id = &pane.followed.stream_id;
+            if let Some(notice) = self.notice(stream_id, layout_size(layout, stream_id)) {
+                notices.insert(stream_id.clone(), notice);
+            }
+        }
+        assemble_cluster_snapshot(layout, &mut self.replicas, notices)
     }
 
     /// A snapshot of `layout`, or of the layout it became if the control state changed while the
@@ -1124,52 +1232,33 @@ impl ClusterAttachSession {
             bmux_cluster_plugin_api::cluster_types::AttachLayout,
             AttachProviderSnapshot,
         ),
-        AttachSessionError,
+        LayoutError,
     > {
         const MAX_ATTEMPTS: usize = 4;
         for _ in 0..MAX_ATTEMPTS {
             let built = self.build_snapshot(&layout).await;
-            let confirmed = cluster_attach_state::client::layout(
-                &mut self.client,
-                layout.workspace_id.clone(),
-                Some(layout.tab_id.clone()),
-                self.viewport.0,
-                self.viewport.1,
-            )
-            .await
-            .map_err(provider_error)?
-            .map_err(|error| {
-                provider_reason(format!(
-                    "logical layout confirmation failed during snapshot assembly: {error:?}"
-                ))
-            })?;
+            let confirmed = self.read_layout(layout.tab_id.clone()).await?;
             if confirmed.control_revision < layout.control_revision {
-                return Err(provider_reason(format!(
+                return Err(LayoutError::Failed(provider_reason(format!(
                     "cluster control revision regressed from {} to {} during snapshot assembly",
                     layout.control_revision, confirmed.control_revision
-                )));
+                ))));
             }
             if confirmed.control_revision == layout.control_revision {
-                return Ok((layout, built?));
+                return Ok((layout, built.map_err(LayoutError::Failed)?));
             }
             layout = confirmed;
         }
-        Err(provider_reason(
+        Err(LayoutError::Failed(provider_reason(
             "cluster control state changed continuously during attach snapshot assembly"
                 .to_string(),
-        ))
+        )))
     }
 
     async fn reconcile_layout(
         &mut self,
-        layout: bmux_cluster_plugin_api::cluster_types::AttachLayout,
-    ) -> Result<bmux_client::AttachProviderEvent, AttachSessionError> {
-        if layout.control_revision <= self.control_revision {
-            return Err(provider_reason(format!(
-                "cluster control revision did not advance during reconciliation: current {}, received {}",
-                self.control_revision, layout.control_revision
-            )));
-        }
+        layout: AttachLayout,
+    ) -> Result<bmux_client::AttachProviderEvent, LayoutError> {
         let focused = match self.scene.focus {
             bmux_attach_layout_protocol::AttachFocusTarget::Pane { pane_id }
             | bmux_attach_layout_protocol::AttachFocusTarget::Surface {
@@ -1178,7 +1267,8 @@ impl ClusterAttachSession {
             bmux_attach_layout_protocol::AttachFocusTarget::None => None,
         };
         let (layout, mut built) = self.build_consistent_snapshot(layout).await?;
-        let base_scene = cluster_scene_from_layout(&layout, focused)?;
+        let base_scene =
+            cluster_scene_from_layout(&layout, focused).map_err(LayoutError::Failed)?;
         let (scene, next_unzoomed_scene, next_zoomed_pane) =
             if let Some(zoomed_pane) = self.zoomed_pane {
                 match zoom_cluster_scene(&base_scene, zoomed_pane, self.viewport) {
@@ -1188,21 +1278,6 @@ impl ClusterAttachSession {
             } else {
                 (base_scene, None, None)
             };
-        let reconciliation_id = format!("reconcile:{}", layout.control_revision);
-        // The workers' panes take the scene's sizes; their frames then carry them.
-        resize_cluster_scene_workers(
-            &mut self.client,
-            self.workspace_id,
-            &built
-                .streams
-                .iter()
-                .map(|stream| stream.cursor.clone())
-                .collect::<Vec<_>>(),
-            &scene,
-            &self.principal_id,
-            &reconciliation_id,
-        )
-        .await?;
         built.scene = scene;
 
         let base_view_revision = self.view_revision;
@@ -1219,28 +1294,19 @@ impl ClusterAttachSession {
         self.adopt(&layout, &built);
         self.unzoomed_scene = next_unzoomed_scene;
         self.zoomed_pane = next_zoomed_pane;
+        // The workers' panes take the scene's sizes; their frames then carry them.
+        self.size_panes();
         Ok(bmux_client::AttachProviderEvent::Delta(delta))
     }
 
     async fn replace_attached_tab(
         &mut self,
         tab_id: bmux_cluster_plugin_api::cluster_types::LogicalTabId,
-        action_command_id: &str,
     ) -> Result<(), AttachSessionError> {
         if tab_id == self.tab_id {
             return Ok(());
         }
-        let workspace = self.workspace();
-        let layout = cluster_attach_state::client::layout(
-            &mut self.client,
-            workspace,
-            Some(tab_id),
-            self.viewport.0,
-            self.viewport.1,
-        )
-        .await
-        .map_err(provider_error)?
-        .map_err(|error| provider_reason(format!("logical tab selection failed: {error:?}")))?;
+        let layout = self.read_layout(tab_id).await?;
         if layout.control_revision < self.control_revision {
             return Err(provider_reason(format!(
                 "cluster control revision regressed from {} to {} during tab selection",
@@ -1248,13 +1314,6 @@ impl ClusterAttachSession {
             )));
         }
         let (layout, built) = self.build_consistent_snapshot(layout).await?;
-        resize_cluster_layout_workers(
-            &mut self.client,
-            &layout,
-            &self.principal_id,
-            action_command_id,
-        )
-        .await?;
         let base_view_revision = self.view_revision;
         self.view_revision = AttachViewRevision(self.view_revision.0.saturating_add(1));
         self.event_sequence = AttachDeltaSequence(self.event_sequence.0.saturating_add(1));
@@ -1271,6 +1330,8 @@ impl ClusterAttachSession {
             .push_back(bmux_client::AttachProviderEvent::Delta(delta));
         self.unzoomed_scene = None;
         self.zoomed_pane = None;
+        // The workers' panes take the tab's sizes; their frames then carry them.
+        self.size_panes();
         Ok(())
     }
 
@@ -1278,9 +1339,8 @@ impl ClusterAttachSession {
         &mut self,
         action: &str,
         arguments: &[String],
-        action_command_id: &str,
     ) -> Result<bool, AttachSessionError> {
-        let view = cluster_control_state::client::read_linearizable(&mut self.client)
+        let view = cluster_control_state::client::read_linearizable(&mut self.ingress)
             .await
             .map_err(provider_error)?
             .map_err(|error| provider_reason(format!("control-state read failed: {error:?}")))?;
@@ -1300,16 +1360,11 @@ impl ClusterAttachSession {
         if selected.tab_id == self.tab_id {
             return Ok(false);
         }
-        self.replace_attached_tab(selected.tab_id.clone(), action_command_id)
-            .await?;
+        self.replace_attached_tab(selected.tab_id.clone()).await?;
         Ok(true)
     }
 
-    async fn toggle_zoom(
-        &mut self,
-        pane_id: switchy_uuid::Uuid,
-        action_command_id: &str,
-    ) -> Result<(), AttachSessionError> {
+    fn toggle_zoom(&mut self, pane_id: switchy_uuid::Uuid) -> Result<(), AttachSessionError> {
         let was_zoomed = self.zoomed_pane;
         let previous_unzoomed = self.unzoomed_scene.clone();
         let scene = if was_zoomed == Some(pane_id) {
@@ -1322,16 +1377,6 @@ impl ClusterAttachSession {
                 .unwrap_or_else(|| self.scene.clone());
             zoom_cluster_scene(&base, pane_id, self.viewport)?
         };
-        // The workers' panes take the zoomed sizes; their frames then carry them.
-        resize_cluster_scene_workers(
-            &mut self.client,
-            self.workspace_id,
-            &self.streams,
-            &scene,
-            &self.principal_id,
-            action_command_id,
-        )
-        .await?;
         if was_zoomed == Some(pane_id) {
             self.zoomed_pane = None;
             self.unzoomed_scene = None;
@@ -1340,7 +1385,90 @@ impl ClusterAttachSession {
             self.zoomed_pane = Some(pane_id);
         }
         self.enqueue_scene(scene);
+        // The workers' panes take the zoomed sizes; their frames then carry them.
+        self.size_panes();
         Ok(())
+    }
+
+    /// Have the workers give their panes the sizes these have in the scene, also those they have
+    /// already: another viewer may have asked for others since.
+    fn size_panes(&mut self) {
+        for cursor in &self.streams {
+            let Some(pane) = self.panes.get_mut(&cursor.stream_id) else {
+                continue;
+            };
+            pane.wanted = Some(surface_size(&self.scene, cursor.surface_id));
+            pane.given = None;
+            pane.resize_at = None;
+        }
+        self.start_resizes();
+    }
+
+    /// Ask for the sizes that are due, one at a time for each pane. A worker that is not followed
+    /// is asked once it is.
+    fn start_resizes(&mut self) {
+        let now = Instant::now();
+        let workspace = self.workspace();
+        for cursor in &self.streams {
+            let Some(pane) = self.panes.get_mut(&cursor.stream_id) else {
+                continue;
+            };
+            let Some(size) = pane.wanted.filter(|wanted| pane.given != Some(*wanted)) else {
+                continue;
+            };
+            if pane.resizing.is_some()
+                || pane.resize_at.is_some_and(|at| at > now)
+                || !self.workers.linked(&cursor.stream_id)
+            {
+                continue;
+            }
+            let Ok(execution_id) = stream_execution_id(&cursor.stream_id) else {
+                continue;
+            };
+            self.resizes = self.resizes.saturating_add(1);
+            let request = bmux_cluster_plugin_api::cluster_types::AttachResizeRequest {
+                workspace_id: workspace.clone(),
+                command_id: resize_command_id(&self.attach_nonce, self.resizes),
+                execution_id,
+                generation: cursor.generation,
+                principal_id: self.principal_id.clone(),
+                cols: size.0,
+                rows: size.1,
+            };
+            let mut ingress = self.ingress.clone();
+            let resized = self.resized_tx.clone();
+            let stream_id = cursor.stream_id.clone();
+            pane.resizing = Some(OwnedTask::spawn(async move {
+                let outcome =
+                    match cluster_attach_command::client::resize(&mut ingress, request).await {
+                        Ok(Ok(_)) => Ok(()),
+                        Ok(Err(error)) => Err(format!("{error:?}")),
+                        Err(error) => Err(error.to_string()),
+                    };
+                let _ = resized.send(Resized {
+                    stream_id,
+                    size,
+                    outcome,
+                });
+            }));
+        }
+    }
+
+    fn take_resized(&mut self, resized: Resized) {
+        let Some(pane) = self.panes.get_mut(&resized.stream_id) else {
+            return;
+        };
+        pane.resizing = None;
+        match resized.outcome {
+            Ok(()) => pane.given = Some(resized.size),
+            Err(reason) => {
+                switchy_log::warn!(
+                    stream = resized.stream_id.as_str(),
+                    "cluster attach resizes a pane again: {reason}"
+                );
+                pane.resize_at = Some(Instant::now() + RETRY_INTERVAL);
+            }
+        }
     }
 
     fn resume_state(&self) -> AttachResumeState {
@@ -1369,74 +1497,182 @@ impl ClusterAttachSession {
             ));
     }
 
-    /// One delta of frames for the streams whose screens changed, if any did.
-    fn frames_delta(
+    /// One delta for the streams whose screens or notices changed, if any did.
+    fn changes_delta(
         &mut self,
-        changed: &BTreeSet<AttachStreamId>,
-    ) -> Option<bmux_client::AttachProviderEvent> {
-        let frames = relay_frames(&mut self.streams, &mut self.replicas, changed);
-        if frames.is_empty() {
-            return None;
+    ) -> Result<Option<bmux_client::AttachProviderEvent>, AttachSessionError> {
+        let streams = std::mem::take(&mut self.changed);
+        let mut changes = relay_frames(&mut self.streams, &mut self.replicas, &streams);
+        for index in 0..self.streams.len() {
+            let cursor = &self.streams[index];
+            let size = surface_size(&self.scene, cursor.surface_id);
+            let Some(notice) = self.notice(&cursor.stream_id, size) else {
+                continue;
+            };
+            let cursor = &mut self.streams[index];
+            if let Some(replica) = self.replicas.get_mut(&cursor.stream_id)
+                && let Some(frame) = replica.relay_notice(cursor, notice)?
+            {
+                changes.push(bmux_client::AttachProviderChange::StreamFrame(frame));
+            }
+        }
+        if changes.is_empty() {
+            return Ok(None);
         }
         self.event_sequence = AttachDeltaSequence(self.event_sequence.0.saturating_add(1));
-        Some(bmux_client::AttachProviderEvent::Delta(
+        Ok(Some(bmux_client::AttachProviderEvent::Delta(
             bmux_client::AttachProviderDelta {
                 sequence: self.event_sequence,
                 base_view_revision: self.view_revision,
                 view_revision: self.view_revision,
-                changes: frames,
+                changes,
                 resume: self.resume_state(),
             },
-        ))
+        )))
     }
 
-    /// Wait for the next frames or the next scheduled check, then return the delta it produced.
+    /// When something is to be done without an event.
+    fn next_due(&self) -> Option<Instant> {
+        let layout = self.layout_at.filter(|_| self.layout_read.is_none());
+        let resizes = self
+            .panes
+            .iter()
+            .filter(|(stream_id, pane)| {
+                pane.resizing.is_none()
+                    && pane.wanted.is_some()
+                    && pane.wanted != pane.given
+                    && self.workers.linked(stream_id)
+            })
+            .filter_map(|(_, pane)| pane.resize_at);
+        resizes.chain(layout).chain(self.workers.next_due()).min()
+    }
+
+    /// What changed since the last call, or the wait for the next event or scheduled step.
     async fn next_change(
         &mut self,
     ) -> Result<Option<bmux_client::AttachProviderEvent>, AttachSessionError> {
-        if std::mem::take(&mut self.check_layout)
-            && let Some(layout) = self.changed_layout().await?
-        {
-            return self.reconcile_layout(layout).await.map(Some);
+        self.tick();
+        self.start_layout_read();
+        self.start_resizes();
+        if let Some(delta) = self.changes_delta()? {
+            return Ok(Some(delta));
         }
-        let now = switchy_async::time::Instant::now();
-        if self.reobserve_at.is_some_and(|at| at <= now) {
-            return self.reobserve().await;
-        }
+        let due = self.next_due();
         let sleep = async {
-            match self.reobserve_at {
+            match due {
                 Some(at) => switchy_async::time::sleep_until(at).await,
                 None => std::future::pending().await,
             }
         };
+        let layout_read = self.layout_read.as_mut();
+        let layout = async {
+            match layout_read {
+                Some(read) => (&mut read.layout).await,
+                None => std::future::pending().await,
+            }
+        };
         switchy_async::select! {
-            event = self.links.events.recv() => {
-                let event = event
-                    .ok_or_else(|| provider_reason("worker connections ended".to_string()))?;
+            event = self.workers.event() => {
+                self.apply_worker_event(event);
                 // Everything already pushed goes out as one delta.
-                let mut changed = BTreeSet::new();
-                self.apply_link_event(event, &mut changed);
-                while let Ok(event) = self.links.events.try_recv() {
-                    self.apply_link_event(event, &mut changed);
+                while let Some(event) = self.workers.ready_event() {
+                    self.apply_worker_event(event);
                 }
-                Ok(self.frames_delta(&changed))
+                Ok(None)
             }
             // The ingress pushes each control revision it applies (see `open`).
-            event = self.client.event_receiver().recv() => {
-                let event = event
+            revision = self.revisions.recv() => {
+                let revision = revision
                     .ok_or_else(|| provider_reason("ingress connection closed".to_string()))?;
-                if let bmux_client::ServerEvent::PluginBusEvent { kind, payload } = event
-                    && kind == bmux_cluster_plugin_api::CONTROL_APPLIED_KIND
-                    && bmux_ipc::decode::<u64>(&payload)
-                        .is_ok_and(|revision| revision > self.control_revision)
-                {
-                    self.check_layout = true;
+                if revision > self.control_revision {
+                    self.layout_at = Some(Instant::now());
                 }
+                Ok(None)
+            }
+            read = layout => {
+                self.layout_read = None;
+                let read = read.unwrap_or_else(|_| {
+                    Err(LayoutError::Unavailable("the layout read ended".to_string()))
+                });
+                self.take_layout(read).await
+            }
+            Some(resized) = self.resized.recv() => {
+                self.take_resized(resized);
                 Ok(None)
             }
             () = sleep => Ok(None),
         }
     }
+}
+
+impl ShownPane {
+    const fn new(node_id: String) -> Self {
+        Self {
+            node_id,
+            name: None,
+            refused: 0,
+            unconfirmed: false,
+            wanted: None,
+            given: None,
+            resizing: None,
+            resize_at: None,
+        }
+    }
+}
+
+/// What each member's machine is called: its endpoint, which is the name it joined under.
+fn machine_names(
+    view: &bmux_cluster_plugin_api::cluster_types::ControlStateView,
+) -> BTreeMap<String, String> {
+    view.members
+        .iter()
+        .map(|member| {
+            let name = member
+                .endpoint
+                .as_deref()
+                .filter(|endpoint| !endpoint.trim().is_empty())
+                .unwrap_or(&member.node_id);
+            (member.node_id.clone(), name.to_string())
+        })
+        .collect()
+}
+
+fn machine_name<'a>(machines: &'a BTreeMap<String, String>, node_id: &'a str) -> &'a str {
+    machines.get(node_id).map_or(node_id, String::as_str)
+}
+
+/// The size of a surface's content, at least one cell.
+fn surface_size(
+    scene: &bmux_attach_layout_protocol::AttachScene,
+    surface_id: switchy_uuid::Uuid,
+) -> (u16, u16) {
+    scene
+        .surfaces
+        .iter()
+        .find(|surface| surface.id == surface_id)
+        .map_or((1, 1), |surface| {
+            (surface.content_rect.w.max(1), surface.content_rect.h.max(1))
+        })
+}
+
+/// The size `layout` gives the pane of `stream_id`, at least one cell.
+fn layout_size(layout: &AttachLayout, stream_id: &AttachStreamId) -> (u16, u16) {
+    layout
+        .panes
+        .iter()
+        .find(|pane| {
+            pane.execution.as_ref().is_some_and(|assignment| {
+                stream_id.as_str().strip_prefix("execution:")
+                    == Some(assignment.execution_id.value.to_string().as_str())
+            })
+        })
+        .and_then(|pane| {
+            layout
+                .rects
+                .iter()
+                .find(|rect| rect.pane_id == pane.pane_id)
+        })
+        .map_or((1, 1), |rect| (rect.width.max(1), rect.height.max(1)))
 }
 
 impl AttachSession for ClusterAttachSession {
@@ -1478,8 +1714,13 @@ impl AttachSession for ClusterAttachSession {
         inputs: Vec<AttachProviderInput>,
     ) -> AttachSessionFuture<'_, AttachProviderAck> {
         Box::pin(async move {
+            let mut refusal = None;
             let mut encoded = Vec::with_capacity(inputs.len());
             for input in inputs {
+                if self.refuses_input(&input.stream_id) {
+                    refusal = Some(self.refuse_input(&input.stream_id));
+                    continue;
+                }
                 let data = self.encode_input(input.payload, &input.stream_id)?;
                 encoded.push(EncodedInput {
                     command_sequence: input.command_sequence,
@@ -1489,12 +1730,15 @@ impl AttachSession for ClusterAttachSession {
                 });
             }
             for batch in input_batches(encoded) {
-                self.deliver_input(batch).await?;
+                let stream_id = batch.stream_id.clone();
+                if let Delivery::Unconfirmed = self.deliver_input(batch).await? {
+                    refusal = Some(self.lose_input(&stream_id));
+                }
             }
             Ok(AttachProviderAck {
                 command_id: None,
-                accepted: true,
-                message: None,
+                accepted: refusal.is_none(),
+                message: refusal,
             })
         })
     }
@@ -1505,23 +1749,31 @@ impl AttachSession for ClusterAttachSession {
     ) -> AttachSessionFuture<'_, AttachProviderAck> {
         Box::pin(async move {
             let next_viewport = (viewport.columns, viewport.rows);
-            let workspace = self.workspace();
-            let layout = cluster_attach_state::client::layout(
-                &mut self.client,
-                workspace.clone(),
-                Some(self.tab_id.clone()),
-                viewport.columns,
-                viewport.rows,
-            )
-            .await
-            .map_err(provider_error)?
-            .map_err(|error| provider_reason(format!("logical layout resize failed: {error:?}")))?;
-            if layout.control_revision != self.control_revision {
-                return Err(provider_reason(
-                    "logical layout changed during viewport resize; wait for scene reconciliation"
-                        .to_string(),
-                ));
-            }
+            self.viewport = next_viewport;
+            // Until the scene has this size, whoever asks next lays it out.
+            self.relayout = true;
+            self.layout_read = None;
+            let read =
+                switchy_async::time::timeout(SILENCE_LIMIT, self.read_layout(self.tab_id.clone()))
+                    .await
+                    .unwrap_or_else(|_| {
+                        Err(LayoutError::Unavailable(
+                            "logical layout read took too long".to_string(),
+                        ))
+                    });
+            let layout = match read {
+                Ok(layout) if layout.control_revision == self.control_revision => layout,
+                // The view follows once the control state can be read, or was reconciled.
+                Ok(_) | Err(LayoutError::Unavailable(_)) => {
+                    self.layout_at = Some(Instant::now());
+                    return Ok(AttachProviderAck {
+                        command_id: None,
+                        accepted: true,
+                        message: None,
+                    });
+                }
+                Err(LayoutError::Failed(error)) => return Err(error),
+            };
             let focused = match self.scene.focus {
                 bmux_attach_layout_protocol::AttachFocusTarget::Pane { pane_id }
                 | bmux_attach_layout_protocol::AttachFocusTarget::Surface {
@@ -1535,40 +1787,15 @@ impl AttachSession for ClusterAttachSession {
             } else {
                 base_scene.clone()
             };
-            // The workers' panes take the new sizes; their frames then carry them.
-            for (cursor, cols, rows) in provider_stream_viewports(&scene, &self.streams)? {
-                if !cursor.stream_id.as_str().starts_with("execution:") {
-                    continue;
-                }
-                let execution_id = stream_execution_id(&cursor.stream_id)?;
-                let resize_id = command_id(
-                    &self.attach_nonce,
-                    viewport.command_sequence,
-                    &cursor.stream_id,
-                );
-                cluster_attach_command::client::resize(
-                    &mut self.client,
-                    bmux_cluster_plugin_api::cluster_types::AttachResizeRequest {
-                        workspace_id: workspace.clone(),
-                        command_id: resize_id,
-                        execution_id,
-                        generation: cursor.generation,
-                        principal_id: self.principal_id.clone(),
-                        cols,
-                        rows,
-                    },
-                )
-                .await
-                .map_err(provider_error)?
-                .map_err(|error| provider_reason(format!("worker resize failed: {error:?}")))?;
-            }
-            self.viewport = next_viewport;
             if self.zoomed_pane.is_some() {
                 self.unzoomed_scene = Some(base_scene);
             }
             if scene != self.scene {
                 self.enqueue_scene(scene);
             }
+            self.relayout = false;
+            // The workers' panes take the new sizes; their frames then carry them.
+            self.size_panes();
             Ok(AttachProviderAck {
                 command_id: None,
                 accepted: true,
@@ -1616,7 +1843,7 @@ impl AttachSession for ClusterAttachSession {
                 });
             return Box::pin(async move {
                 let pane_id = pane_id?;
-                self.toggle_zoom(pane_id, &scoped_id).await?;
+                self.toggle_zoom(pane_id)?;
                 Ok(AttachProviderAck {
                     command_id: Some(action.command_id),
                     accepted: true,
@@ -1626,9 +1853,7 @@ impl AttachSession for ClusterAttachSession {
         }
         if matches!(action.action.as_str(), "tab-next" | "tab-prev" | "tab-goto") {
             return Box::pin(async move {
-                let changed = self
-                    .select_tab(&action.action, &action.arguments, &scoped_id)
-                    .await?;
+                let changed = self.select_tab(&action.action, &action.arguments).await?;
                 Ok(AttachProviderAck {
                     command_id: Some(action.command_id),
                     accepted: true,
@@ -1642,7 +1867,7 @@ impl AttachSession for ClusterAttachSession {
                 .parse::<switchy_uuid::Uuid>()
                 .unwrap_or_else(|_| command_id_from_text(&scoped_id));
             let response = cluster_attach_command::client::action(
-                &mut self.client,
+                &mut self.ingress,
                 bmux_cluster_plugin_api::cluster_types::AttachActionRequest {
                     workspace_id: bmux_cluster_plugin_api::cluster_types::WorkspaceId {
                         value: self.workspace_id,
@@ -1672,7 +1897,7 @@ impl AttachSession for ClusterAttachSession {
     fn detach(&mut self) -> AttachSessionFuture<'_, AttachDetachOutcome> {
         let already = std::mem::replace(&mut self.detached, true);
         // Workers stop pushing once their connections close.
-        self.links.links.clear();
+        self.workers.clear();
         Box::pin(async move {
             Ok(if already {
                 AttachDetachOutcome::AlreadyDetached
@@ -1773,105 +1998,6 @@ fn zoom_cluster_scene(
     Ok(zoomed)
 }
 
-async fn resize_cluster_scene_workers(
-    client: &mut bmux_client::StreamingBmuxClient,
-    workspace_id: switchy_uuid::Uuid,
-    streams: &[AttachStreamCursor],
-    scene: &bmux_attach_layout_protocol::AttachScene,
-    principal_id: &str,
-    action_command_id: &str,
-) -> Result<(), AttachSessionError> {
-    for (cursor, cols, rows) in provider_stream_viewports(scene, streams)? {
-        if !cursor.stream_id.as_str().starts_with("execution:") {
-            continue;
-        }
-        cluster_attach_command::client::resize(
-            client,
-            bmux_cluster_plugin_api::cluster_types::AttachResizeRequest {
-                workspace_id: bmux_cluster_plugin_api::cluster_types::WorkspaceId {
-                    value: workspace_id,
-                },
-                command_id: bmux_cluster_plugin_api::cluster_types::CommandId {
-                    value: action_stream_command_id(action_command_id, &cursor.stream_id),
-                },
-                execution_id: stream_execution_id(&cursor.stream_id)?,
-                generation: cursor.generation,
-                principal_id: principal_id.to_string(),
-                cols,
-                rows,
-            },
-        )
-        .await
-        .map_err(provider_error)?
-        .map_err(|error| provider_reason(format!("worker resize failed: {error:?}")))?;
-    }
-    Ok(())
-}
-
-async fn resize_cluster_layout_workers(
-    client: &mut bmux_client::StreamingBmuxClient,
-    layout: &bmux_cluster_plugin_api::cluster_types::AttachLayout,
-    principal_id: &str,
-    action_command_id: &str,
-) -> Result<(), AttachSessionError> {
-    for pane in &layout.panes {
-        let Some(assignment) = pane.execution.as_ref() else {
-            continue;
-        };
-        if pane.availability != bmux_cluster_plugin_api::cluster_types::PaneAvailability::Ready {
-            continue;
-        }
-        let rect = layout
-            .rects
-            .iter()
-            .find(|rect| rect.pane_id == pane.pane_id)
-            .ok_or_else(|| provider_reason("logical layout is missing a pane rect".to_string()))?;
-        let stream_id =
-            AttachStreamId::new(format!("execution:{}", assignment.execution_id.value))?;
-        cluster_attach_command::client::resize(
-            client,
-            bmux_cluster_plugin_api::cluster_types::AttachResizeRequest {
-                workspace_id: layout.workspace_id.clone(),
-                command_id: bmux_cluster_plugin_api::cluster_types::CommandId {
-                    value: action_stream_command_id(action_command_id, &stream_id),
-                },
-                execution_id: assignment.execution_id.clone(),
-                generation: assignment.generation,
-                principal_id: principal_id.to_string(),
-                cols: rect.width.max(1),
-                rows: rect.height.max(1),
-            },
-        )
-        .await
-        .map_err(provider_error)?
-        .map_err(|error| provider_reason(format!("worker resize failed: {error:?}")))?;
-    }
-    Ok(())
-}
-
-fn provider_stream_viewports(
-    scene: &bmux_attach_layout_protocol::AttachScene,
-    streams: &[AttachStreamCursor],
-) -> Result<Vec<(AttachStreamCursor, u16, u16)>, AttachSessionError> {
-    streams
-        .iter()
-        .map(|cursor| {
-            let surface = scene
-                .surfaces
-                .iter()
-                .find(|surface| surface.id == cursor.surface_id)
-                .ok_or_else(|| {
-                    provider_reason("resized layout dropped an active stream".to_string())
-                })?;
-            Ok((
-                cursor.clone(),
-                surface.content_rect.w.max(1),
-                surface.content_rect.h.max(1),
-            ))
-        })
-        .collect()
-}
-
 fn cluster_scene_from_layout(
     layout: &bmux_cluster_plugin_api::cluster_types::AttachLayout,
     preferred_focus: Option<switchy_uuid::Uuid>,
@@ -1959,11 +2085,12 @@ fn validate_unique_snapshot_streams(
     Ok(())
 }
 
-/// `layout`'s snapshot: each ready pane's screen from its stream's replica (hydrated), each
-/// other pane's status as a screen of its own.
+/// `layout`'s snapshot: each ready pane's screen from its stream's replica (hydrated), or its
+/// notice, and each other pane's status as a screen of its own.
 fn assemble_cluster_snapshot(
     layout: &bmux_cluster_plugin_api::cluster_types::AttachLayout,
     replicas: &mut BTreeMap<AttachStreamId, StreamReplica>,
+    mut notices: BTreeMap<AttachStreamId, Notice>,
 ) -> Result<AttachProviderSnapshot, AttachSessionError> {
     if layout.panes.is_empty() {
         return Err(provider_reason(
@@ -1980,9 +2107,10 @@ fn assemble_cluster_snapshot(
         if let Some(assignment) = assignment {
             let stream_id =
                 AttachStreamId::new(format!("execution:{}", assignment.execution_id.value))?;
+            let notice = notices.remove(&stream_id);
             let replica = replicas
                 .get_mut(&stream_id)
-                .filter(|replica| replica.hydrated())
+                .filter(|replica| replica.hydrated() || notice.is_some())
                 .ok_or_else(|| {
                     provider_reason(format!(
                         "screen is missing for ready pane {}",
@@ -1995,7 +2123,7 @@ fn assemble_cluster_snapshot(
                     pane.pane_id.value, replica.generation, assignment.generation
                 )));
             }
-            streams.push(replica.snapshot(stream_id, pane.pane_id.value));
+            streams.push(replica.snapshot(stream_id, pane.pane_id.value, notice)?);
             focus_pane.get_or_insert(pane.pane_id.value);
         } else {
             let rect = layout
@@ -2040,24 +2168,13 @@ fn status_stream(
             .as_deref()
             .map_or_else(String::new, |reason| format!(": {reason}"))
     );
-    let mut grid = bmux_terminal_grid::TerminalGridStream::new(
-        rect.width.max(1),
-        rect.height.max(1),
-        bmux_terminal_grid::GridLimits::default(),
-    )
-    .map_err(|error| provider_reason(format!("status grid failed: {error}")))?;
-    grid.process(message.as_bytes());
-    let mut frame = Vec::new();
-    let next = grid
-        .grid_mut()
-        .write_frame_since(bmux_terminal_grid::ReplicaCursor::default(), 0, &mut frame)
-        .next;
+    let (frame, offset) = Notice::new(message, (rect.width.max(1), rect.height.max(1))).frame()?;
     Ok(AttachStreamSnapshot {
         cursor: AttachStreamCursor {
             stream_id: AttachStreamId::new(format!("status:{}", pane.pane_id.value))?,
             surface_id: pane.pane_id.value,
             generation: 0,
-            offset: next.epoch,
+            offset,
         },
         sync_update_active: false,
         frame,
@@ -2428,19 +2545,21 @@ const fn input_error_is_transient(
     )
 }
 
-fn action_stream_command_id(
-    action_command_id: &str,
-    stream_id: &AttachStreamId,
-) -> switchy_uuid::Uuid {
+/// The id of the `count`th resize this attach asks for.
+fn resize_command_id(
+    attach_nonce: &switchy_uuid::Uuid,
+    count: u64,
+) -> bmux_cluster_plugin_api::cluster_types::CommandId {
     let mut digest = switchy_digest::Sha256::new();
-    digest.update(b"bmux.cluster.attach-action-stream.v1\0");
-    digest.update(action_command_id.as_bytes());
-    digest.update(b"\0");
-    digest.update(stream_id.as_str().as_bytes());
+    digest.update(b"bmux.cluster.attach-resize.v1\0");
+    digest.update(attach_nonce.as_bytes());
+    digest.update(count.to_be_bytes());
     let bytes: [u8; 16] = digest.finalize()[..16]
         .try_into()
         .expect("SHA-256 prefix length");
-    switchy_uuid::Uuid::from_bytes(bytes)
+    bmux_cluster_plugin_api::cluster_types::CommandId {
+        value: switchy_uuid::Uuid::from_bytes(bytes),
+    }
 }
 
 fn command_id_from_text(value: &str) -> switchy_uuid::Uuid {
@@ -2707,23 +2826,9 @@ mod tests {
             },
             surfaces: vec![surface(1, 0, 30), surface(2, 30, 50)],
         };
-        let streams = [
-            AttachStreamCursor {
-                stream_id: AttachStreamId::new("one").unwrap(),
-                surface_id: switchy_uuid::Uuid::from_u128(1),
-                generation: 1,
-                offset: 0,
-            },
-            AttachStreamCursor {
-                stream_id: AttachStreamId::new("two").unwrap(),
-                surface_id: switchy_uuid::Uuid::from_u128(2),
-                generation: 1,
-                offset: 0,
-            },
-        ];
-        let viewports = provider_stream_viewports(&scene, &streams).unwrap();
-        assert_eq!((viewports[0].1, viewports[0].2), (30, 18));
-        assert_eq!((viewports[1].1, viewports[1].2), (50, 18));
+        let size = |id| surface_size(&scene, switchy_uuid::Uuid::from_u128(id));
+        assert_eq!(size(1), (30, 18));
+        assert_eq!(size(2), (50, 18));
     }
 
     #[test]
@@ -3039,7 +3144,7 @@ mod tests {
         worker.grid.process(b"ready output");
         let mut replicas = BTreeMap::from([(execution_stream(5), StreamReplica::new(7).unwrap())]);
         assert!(
-            assemble_cluster_snapshot(&layout, &mut replicas).is_err(),
+            assemble_cluster_snapshot(&layout, &mut replicas, BTreeMap::new()).is_err(),
             "a ready pane needs its screen"
         );
         replicas
@@ -3047,7 +3152,7 @@ mod tests {
             .unwrap()
             .apply_upstream(&worker.push(), false)
             .unwrap();
-        let built = assemble_cluster_snapshot(&layout, &mut replicas).unwrap();
+        let built = assemble_cluster_snapshot(&layout, &mut replicas, BTreeMap::new()).unwrap();
 
         assert_eq!(built.view_revision, AttachViewRevision(11));
         assert_eq!(built.scene.surfaces.len(), 2);
@@ -3083,7 +3188,7 @@ mod tests {
             .unwrap()
             .apply_upstream(&WorkerPane::new(30, 20).push(), false)
             .unwrap();
-        assert!(assemble_cluster_snapshot(&layout, &mut replicas).is_err());
+        assert!(assemble_cluster_snapshot(&layout, &mut replicas, BTreeMap::new()).is_err());
     }
 
     /// One ready pane's stream as a session relays it to a renderer.
@@ -3154,6 +3259,7 @@ mod tests {
                     revision,
                 ),
                 &mut self.replicas,
+                BTreeMap::new(),
             )
             .unwrap()
         }
@@ -3265,6 +3371,68 @@ mod tests {
         assert_eq!(screen(&replica.grid), screen(relayed.worker.grid.grid()));
     }
 
+    /// A pane whose worker is down shows a notice, and its whole screen again once it is back.
+    #[test]
+    fn a_notice_takes_the_place_of_a_screen_and_gives_it_back() {
+        let mut worker = WorkerPane::new(60, 20);
+        worker.grid.process(b"\x1b[?1000hbefore");
+        let mut relayed = Relayed::hydrate(worker, 7);
+        let down = workers::Down::Unreachable {
+            reason: "no\x1b[2Janswer".to_string(),
+        };
+        let notice = |refused| {
+            Notice::of_pane(
+                &PaneNotice {
+                    machine: "node-b",
+                    pane: Some("shell"),
+                    down: Some(&down),
+                    refused,
+                    unconfirmed: false,
+                },
+                (60, 20),
+            )
+        };
+        let show = |relayed: &mut Relayed, refused| {
+            let replica = relayed.replicas.get_mut(&relayed.stream).unwrap();
+            replica.upstream = None;
+            let frame = replica
+                .relay_notice(&mut relayed.streams[0], notice(refused))
+                .unwrap()?;
+            let sequence = AttachDeltaSequence(relayed.delta.sequence.0 + 1);
+            relayed.delta.sequence = sequence;
+            relayed.delta.base_view_revision = relayed.delta.view_revision;
+            relayed.delta.changes = vec![bmux_client::AttachProviderChange::StreamFrame(frame)];
+            relayed.delta.resume.event_sequence = sequence;
+            relayed.delta.resume.streams.clone_from(&relayed.streams);
+            relayed.state.apply_delta(&relayed.delta).unwrap();
+            let grid = relayed.state.buffers_mut()[&relayed.pane]
+                .terminal_grid
+                .grid();
+            assert_eq!(
+                grid.protocol_state().mouse_mode(),
+                bmux_terminal_grid::MouseProtocolMode::None,
+                "a click selects the pane"
+            );
+            Some(bmux_terminal_grid::visible_text(grid, 0, grid.height()))
+        };
+        let text = show(&mut relayed, 0).unwrap();
+        assert!(text.contains("node-b is unreachable"), "{text}");
+        assert!(text.contains("may still be running"), "{text}");
+        assert!(text.contains("no [2Janswer"), "{text}");
+        assert!(!text.contains("before"), "{text}");
+        assert!(!text.contains("refused"), "{text}");
+        assert!(show(&mut relayed, 0).is_none(), "nothing new to show");
+        let text = show(&mut relayed, 2).unwrap();
+        assert!(text.contains("Input refused: 2"), "{text}");
+
+        // The worker is followed again over a new connection, which starts with a whole screen.
+        relayed.worker.observer = bmux_terminal_grid::ReplicaCursor::default();
+        relayed.worker.grid.process(b" and after");
+        relayed.push(false);
+        assert!(relayed.deliver().reset);
+        relayed.assert_level();
+    }
+
     /// A new generation replaces the stream with the new execution's screen, which then relays.
     #[test]
     fn a_new_generation_replaces_the_relayed_stream() {
@@ -3351,67 +3519,63 @@ mod tests {
         }
     }
 
-    fn execution_ref(execution: u128, generation: u64) -> (AttachStreamId, ExecutionRef) {
-        (
-            execution_stream(execution),
-            ExecutionRef {
+    fn followed(execution: u128, generation: u64) -> Followed {
+        Followed {
+            stream_id: execution_stream(execution),
+            execution: ExecutionRef {
                 execution_id: bmux_cluster_plugin_api::cluster_types::ExecutionId {
                     value: switchy_uuid::Uuid::from_u128(execution),
                 },
                 generation,
             },
-        )
+        }
     }
 
     #[test]
-    fn worker_routes_are_grouped_by_endpoint_and_fenced_to_requested_generations() {
-        let executions = [
-            execution_ref(1, 4),
-            execution_ref(2, 9),
-            execution_ref(3, 1),
-        ];
-        let plan = route_plan(
-            &executions,
-            vec![route(1, 4, "a"), route(2, 9, "b"), route(3, 1, "a")],
-        )
-        .unwrap();
-        assert_eq!(plan.len(), 2);
-        assert_eq!(
-            plan["a"]
-                .iter()
-                .map(|target| target.stream_id.clone())
-                .collect::<Vec<_>>(),
-            vec![execution_stream(1), execution_stream(3)]
-        );
-        assert_eq!(plan["b"][0].authority, authority(2, 9));
+    fn worker_routes_are_to_one_worker_and_fenced_to_requested_generations() {
+        let panes = [followed(1, 4), followed(2, 9)];
+        let (endpoint, targets) =
+            route_plan("worker", &panes, vec![route(1, 4, "a"), route(2, 9, "a")]).unwrap();
+        assert_eq!(endpoint, "a");
+        assert_eq!(targets.len(), 2);
+        assert_eq!(targets[1].stream_id, execution_stream(2));
+        assert_eq!(targets[1].authority, authority(2, 9));
 
-        let fenced = |routes: Vec<WorkerRoute>| route_plan(&executions, routes).is_err();
-        assert!(fenced(vec![route(1, 4, "a"), route(2, 9, "b")]), "missing");
+        let fenced = |routes: Vec<WorkerRoute>| route_plan("worker", &panes, routes).is_err();
+        assert!(fenced(vec![route(1, 4, "a")]), "missing");
         assert!(
-            fenced(vec![route(1, 4, "a"), route(2, 8, "b"), route(3, 1, "a")]),
+            fenced(vec![route(1, 4, "a"), route(2, 8, "a")]),
             "stale generation"
         );
-        let mut mismatched = route(2, 9, "b");
+        let mut mismatched = route(2, 9, "a");
         mismatched.authority = authority(2, 8);
         assert!(
-            fenced(vec![route(1, 4, "a"), mismatched, route(3, 1, "a")]),
+            fenced(vec![route(1, 4, "a"), mismatched]),
             "lease for another generation"
         );
         assert!(
-            fenced(vec![route(1, 4, "a"), route(1, 4, "b"), route(3, 1, "a")]),
+            fenced(vec![route(1, 4, "a"), route(1, 4, "a")]),
             "duplicate"
         );
         assert!(
-            fenced(vec![route(1, 4, "a"), route(7, 9, "b"), route(3, 1, "a")]),
+            fenced(vec![route(1, 4, "a"), route(7, 9, "a")]),
             "unrequested"
         );
+        assert!(
+            fenced(vec![route(1, 4, "a"), route(2, 9, "b")]),
+            "another endpoint"
+        );
+        let mut elsewhere = route(2, 9, "a");
+        elsewhere.node_id = "other".to_string();
+        assert!(fenced(vec![route(1, 4, "a"), elsewhere]), "another worker");
     }
 
     #[test]
     fn observed_panes_must_be_exactly_the_requested_executions() {
-        let executions = [execution_ref(1, 4), execution_ref(2, 9)];
-        let plan = route_plan(&executions, vec![route(1, 4, "a"), route(2, 9, "a")]).unwrap();
-        let targets = &plan["a"];
+        let panes = [followed(1, 4), followed(2, 9)];
+        let (_, targets) =
+            route_plan("worker", &panes, vec![route(1, 4, "a"), route(2, 9, "a")]).unwrap();
+        let targets = targets.as_slice();
         let observed = |execution: u128, generation: u64, pane: u128| ObservedExecution {
             execution_id: bmux_cluster_plugin_api::cluster_types::ExecutionId {
                 value: switchy_uuid::Uuid::from_u128(execution),

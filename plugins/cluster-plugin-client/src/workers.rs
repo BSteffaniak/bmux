@@ -1,0 +1,771 @@
+//! The machines that run a workspace's panes, each followed on its own.
+//!
+//! One task per machine asks the ingress for the way there, connects, has the machine push its
+//! panes' frames and passes them on. Tasks run side by side, and at most [`MAX_ASKED_AT_ONCE`]
+//! ask at the same time, so a machine that is asleep holds up only its own panes. One that cannot
+//! be followed is *down* here, which is what this session sees and never a claim about the pane's
+//! process, and is asked again until it answers.
+//!
+//! A machine shows all panes it is asked for or none. When it refuses several, each is asked for
+//! by itself, so that one it no longer runs does not hide the others.
+
+use crate::ingress::Ingress;
+use crate::{ObserveTarget, observed_panes, route_plan};
+use bmux_client::{AttachEndpointConnector, AttachStreamId, StreamingBmuxClient};
+use bmux_cluster_plugin_api::cluster_types::{ExecutionRef, WorkerServiceError, WorkspaceId};
+use bmux_cluster_plugin_api::{cluster_attach_state, cluster_worker_stream};
+use bmux_pane_runtime_plugin_api::attach_runtime_state::{AttachPaneFrames, PaneFrame};
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Duration;
+use switchy_async::sync::{Semaphore, mpsc};
+use switchy_async::time::Instant;
+
+/// How many machines are asked for their panes at the same time.
+const MAX_ASKED_AT_ONCE: usize = 16;
+
+/// How long a machine may be silent before it is down (ADR-0004: unavailable after 5 seconds
+/// without contact).
+pub const SILENCE_LIMIT: Duration = Duration::from_secs(5);
+
+/// How often a machine that sends nothing is asked for a sign of life (ADR-0004).
+const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(1);
+
+/// How many heartbeats in a row may pass without a sign of life. Counted rather than timed, so
+/// that a viewer that was itself stopped for a while does not take its machines for silent.
+const MISSED_HEARTBEATS: u64 = SILENCE_LIMIT.as_secs() / HEARTBEAT_INTERVAL.as_secs();
+
+/// How long one attempt to follow a machine may take. A slow one that is shown as down already
+/// may still succeed.
+const ATTEMPT_LIMIT: Duration = Duration::from_secs(15);
+
+/// Waits before a machine is asked again, by how many attempts failed in a row; the last one
+/// goes on for as long as it stays down.
+const RETRY_DELAYS: [Duration; 3] = [
+    Duration::from_secs(1),
+    Duration::from_secs(2),
+    Duration::from_secs(4),
+];
+
+/// Why a machine's panes cannot be followed now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Down {
+    /// It gave no answer, or none can be asked for. Its panes may well be running.
+    Unreachable { reason: String },
+    /// It answered that it cannot show them.
+    Refused { reason: String },
+}
+
+/// What the tasks report to the session.
+pub enum WorkerEvent {
+    /// The task's machine pushes the panes named here from now on.
+    Following {
+        task: u64,
+        panes: BTreeMap<switchy_uuid::Uuid, AttachStreamId>,
+    },
+    /// Frames a machine pushed, as one batch.
+    Frames { task: u64, frames: Vec<PaneFrame> },
+    /// The task ended.
+    Ended { task: u64, end: End },
+}
+
+/// How a task ended.
+#[derive(Debug, PartialEq, Eq)]
+pub enum End {
+    /// The machine could not be followed.
+    Failed {
+        down: Down,
+        /// The machine or the ingress knows another execution of a pane.
+        moved: bool,
+    },
+    /// The connection it was followed over ended.
+    Closed { reason: String },
+    /// The machine stopped answering.
+    Silent,
+}
+
+/// One pane to follow.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Followed {
+    pub stream_id: AttachStreamId,
+    pub execution: ExecutionRef,
+}
+
+/// A task that is ended when it is dropped, which closes its connection.
+pub struct OwnedTask(switchy_async::task::JoinHandle<()>);
+
+impl OwnedTask {
+    pub fn spawn(future: impl Future<Output = ()> + Send + 'static) -> Self {
+        Self(switchy_async::task::spawn(future))
+    }
+}
+
+impl Drop for OwnedTask {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+/// A connection a machine pushes frames over: the panes it names, and since when.
+struct Link {
+    panes: BTreeMap<switchy_uuid::Uuid, AttachStreamId>,
+    since: Instant,
+}
+
+/// Panes of one machine, followed together.
+struct Group {
+    node: String,
+    followed: Vec<Followed>,
+    /// The task that asks for them or passes their frames on, by its number.
+    task: Option<(u64, OwnedTask)>,
+    link: Option<Link>,
+    /// Since when the machine has been asked without an answer; it is down once that takes too
+    /// long.
+    silent_since: Option<Instant>,
+    down: Option<Down>,
+    failures: usize,
+    retry_at: Option<Instant>,
+}
+
+/// The machines of the panes in view.
+pub struct Workers {
+    connector: Arc<dyn AttachEndpointConnector>,
+    ingress: Ingress,
+    workspace: WorkspaceId,
+    principal_id: String,
+    asking: Arc<Semaphore>,
+    groups: Vec<Group>,
+    next_task: u64,
+    events_tx: mpsc::UnboundedSender<WorkerEvent>,
+    events: mpsc::UnboundedReceiver<WorkerEvent>,
+}
+
+/// What an event changed for the session.
+#[derive(Debug, Default)]
+pub struct Applied {
+    /// Frames to apply, in order.
+    pub frames: Vec<(AttachStreamId, PaneFrame)>,
+    /// Streams now followed over a new connection.
+    pub following: Vec<AttachStreamId>,
+    /// Streams whose machine is down since this event.
+    pub down: Vec<AttachStreamId>,
+    /// The layout may have changed.
+    pub moved: bool,
+}
+
+impl Workers {
+    pub fn new(
+        connector: Arc<dyn AttachEndpointConnector>,
+        ingress: Ingress,
+        workspace: WorkspaceId,
+        principal_id: String,
+    ) -> Self {
+        let (events_tx, events) = mpsc::unbounded_channel();
+        Self {
+            connector,
+            ingress,
+            workspace,
+            principal_id,
+            asking: Arc::new(Semaphore::new(MAX_ASKED_AT_ONCE)),
+            groups: Vec::new(),
+            next_task: 0,
+            events_tx,
+            events,
+        }
+    }
+
+    /// Follow exactly `wanted`, by node id. Panes followed already go on as they are; new ones
+    /// are asked for at once.
+    pub fn follow(&mut self, mut wanted: BTreeMap<String, Vec<Followed>>) {
+        for group in &mut self.groups {
+            let wanted = wanted.get_mut(&group.node);
+            group.followed.retain(|followed| {
+                wanted
+                    .as_ref()
+                    .is_some_and(|wanted| wanted.contains(followed))
+            });
+            if let Some(wanted) = wanted {
+                wanted.retain(|pane| !group.followed.contains(pane));
+            }
+        }
+        self.groups.retain(|group| !group.followed.is_empty());
+        for (node, followed) in wanted {
+            if !followed.is_empty() {
+                self.ask_for(node, followed);
+            }
+        }
+    }
+
+    /// Stop following every machine.
+    pub fn clear(&mut self) {
+        self.groups.clear();
+    }
+
+    /// Why the machine of `stream_id` is down, if it is.
+    pub fn down(&self, stream_id: &AttachStreamId) -> Option<&Down> {
+        self.group_of(stream_id)?.down.as_ref()
+    }
+
+    /// Whether frames of `stream_id` can arrive now.
+    pub fn linked(&self, stream_id: &AttachStreamId) -> bool {
+        self.group_of(stream_id)
+            .is_some_and(|group| group.link.is_some())
+    }
+
+    fn group_of(&self, stream_id: &AttachStreamId) -> Option<&Group> {
+        self.groups.iter().find(|group| group.follows(stream_id))
+    }
+
+    /// The next event. Dropping the wait loses none.
+    pub async fn event(&mut self) -> WorkerEvent {
+        loop {
+            // There is a sender here, so the channel never ends.
+            if let Some(event) = self.events.recv().await {
+                return event;
+            }
+        }
+    }
+
+    /// An event that is there already.
+    pub fn ready_event(&mut self) -> Option<WorkerEvent> {
+        self.events.try_recv().ok()
+    }
+
+    /// When [`Self::tick`] next has something to do.
+    pub fn next_due(&self) -> Option<Instant> {
+        self.groups
+            .iter()
+            .flat_map(|group| {
+                let silent = group
+                    .silent_since
+                    .filter(|_| group.down.is_none())
+                    .map(|since| since + SILENCE_LIMIT);
+                [silent, group.retry_at]
+            })
+            .flatten()
+            .min()
+    }
+
+    /// Ask machines again whose wait is over, and give up on those silent for too long; returns
+    /// the streams of the latter.
+    pub fn tick(&mut self) -> Vec<AttachStreamId> {
+        let now = Instant::now();
+        let mut lost = Vec::new();
+        for index in 0..self.groups.len() {
+            let group = &mut self.groups[index];
+            if group.down.is_none()
+                && group
+                    .silent_since
+                    .is_some_and(|since| since + SILENCE_LIMIT <= now)
+            {
+                group.down = Some(silent());
+                lost.extend(group.streams());
+            }
+            if group.retry_at.is_some_and(|at| at <= now) {
+                self.ask(index);
+            }
+        }
+        lost
+    }
+
+    /// Take `event` into account. Events of tasks that were replaced are dropped.
+    pub fn apply(&mut self, event: WorkerEvent) -> Applied {
+        let mut applied = Applied::default();
+        let task = match &event {
+            WorkerEvent::Following { task, .. }
+            | WorkerEvent::Frames { task, .. }
+            | WorkerEvent::Ended { task, .. } => *task,
+        };
+        let Some(index) = self.groups.iter().position(|group| {
+            group
+                .task
+                .as_ref()
+                .is_some_and(|(running, _)| *running == task)
+        }) else {
+            return applied;
+        };
+        let group = &mut self.groups[index];
+        match event {
+            WorkerEvent::Following { panes, .. } => {
+                applied.following.extend(panes.values().cloned());
+                group.link = Some(Link {
+                    panes,
+                    since: Instant::now(),
+                });
+                group.silent_since = None;
+                group.down = None;
+                group.failures = 0;
+            }
+            WorkerEvent::Frames { frames, .. } => {
+                if let Some(link) = &group.link {
+                    applied.frames = frames
+                        .into_iter()
+                        .filter_map(|frame| Some((link.panes.get(&frame.pane_id)?.clone(), frame)))
+                        .collect();
+                }
+            }
+            WorkerEvent::Ended { end, .. } => {
+                switchy_log::warn!(
+                    node = group.node.as_str(),
+                    ?end,
+                    "cluster attach does not follow a worker"
+                );
+                self.end(index, end, &mut applied);
+            }
+        }
+        applied
+    }
+
+    /// The frames of `stream_id` no longer follow its replica: a new connection is sent whole
+    /// screens.
+    pub fn restart(&mut self, stream_id: &AttachStreamId) {
+        if let Some(group) = self
+            .groups
+            .iter_mut()
+            .find(|group| group.follows(stream_id))
+        {
+            group.unlink();
+        }
+    }
+
+    fn end(&mut self, index: usize, end: End, applied: &mut Applied) {
+        let group = &mut self.groups[index];
+        match end {
+            // It may only have been cut off, so the machine is asked again before its panes are
+            // given up.
+            End::Closed { .. } => group.unlink(),
+            End::Silent => {
+                group.unlink();
+                group.down = Some(silent());
+                applied.down.extend(group.streams());
+            }
+            End::Failed { down, moved } => {
+                applied.moved = moved;
+                group.task = None;
+                if group.followed.len() > 1 && matches!(down, Down::Refused { .. }) {
+                    let group = self.groups.remove(index);
+                    for pane in group.followed {
+                        self.ask_for(group.node.clone(), vec![pane]);
+                    }
+                    return;
+                }
+                let delay = RETRY_DELAYS[group.failures.min(RETRY_DELAYS.len() - 1)];
+                group.failures = group.failures.saturating_add(1);
+                group.retry_at = Some(Instant::now() + delay);
+                group.down = Some(down);
+                applied.down.extend(group.streams());
+            }
+        }
+    }
+
+    /// Follow `followed`, which run on `node`, together.
+    fn ask_for(&mut self, node: String, followed: Vec<Followed>) {
+        self.groups.push(Group {
+            node,
+            followed,
+            task: None,
+            link: None,
+            silent_since: None,
+            down: None,
+            failures: 0,
+            retry_at: None,
+        });
+        self.ask(self.groups.len() - 1);
+    }
+
+    /// Start asking the machine of the group at `index`.
+    fn ask(&mut self, index: usize) {
+        self.next_task += 1;
+        let task = self.next_task;
+        let group = &mut self.groups[index];
+        group.retry_at = None;
+        group.silent_since.get_or_insert_with(Instant::now);
+        let asking = Asking {
+            task,
+            node: group.node.clone(),
+            followed: group.followed.clone(),
+            connector: Arc::clone(&self.connector),
+            ingress: self.ingress.clone(),
+            workspace: self.workspace.clone(),
+            principal_id: self.principal_id.clone(),
+            permits: Arc::clone(&self.asking),
+            events: self.events_tx.clone(),
+        };
+        group.task = Some((task, OwnedTask::spawn(asking.run())));
+    }
+}
+
+impl Group {
+    fn streams(&self) -> impl Iterator<Item = AttachStreamId> + '_ {
+        self.followed
+            .iter()
+            .map(|followed| followed.stream_id.clone())
+    }
+
+    fn follows(&self, stream_id: &AttachStreamId) -> bool {
+        self.followed
+            .iter()
+            .any(|followed| followed.stream_id == *stream_id)
+    }
+
+    /// Give up the connection and ask the machine again: at once, unless the connection did not
+    /// even last a moment.
+    fn unlink(&mut self) {
+        let now = Instant::now();
+        self.task = None;
+        self.silent_since = Some(now);
+        let lasted = self
+            .link
+            .take()
+            .is_some_and(|link| now.duration_since(link.since) >= RETRY_DELAYS[0]);
+        self.retry_at = Some(if lasted { now } else { now + RETRY_DELAYS[0] });
+    }
+}
+
+fn silent() -> Down {
+    Down::Unreachable {
+        reason: format!("no answer for {} seconds", SILENCE_LIMIT.as_secs()),
+    }
+}
+
+fn unreachable(reason: impl std::fmt::Display) -> End {
+    End::Failed {
+        down: Down::Unreachable {
+            reason: reason.to_string(),
+        },
+        moved: false,
+    }
+}
+
+fn refused(reason: impl std::fmt::Display, moved: bool) -> End {
+    End::Failed {
+        down: Down::Refused {
+            reason: reason.to_string(),
+        },
+        moved,
+    }
+}
+
+const fn names_another_execution(error: &WorkerServiceError) -> bool {
+    matches!(
+        error,
+        WorkerServiceError::NotFound { .. } | WorkerServiceError::StaleGeneration { .. }
+    )
+}
+
+struct Asking {
+    task: u64,
+    node: String,
+    followed: Vec<Followed>,
+    connector: Arc<dyn AttachEndpointConnector>,
+    ingress: Ingress,
+    workspace: WorkspaceId,
+    principal_id: String,
+    permits: Arc<Semaphore>,
+    events: mpsc::UnboundedSender<WorkerEvent>,
+}
+
+impl Asking {
+    async fn run(mut self) {
+        let asked = {
+            let _asking = self.permits.clone().acquire_owned().await;
+            switchy_async::time::timeout(ATTEMPT_LIMIT, self.connect())
+                .await
+                .unwrap_or_else(|_| {
+                    Err(unreachable(format!(
+                        "no answer within {} seconds",
+                        ATTEMPT_LIMIT.as_secs()
+                    )))
+                })
+        };
+        let end = match asked {
+            Ok((client, panes)) => {
+                let task = self.task;
+                if self
+                    .events
+                    .send(WorkerEvent::Following { task, panes })
+                    .is_err()
+                {
+                    return;
+                }
+                self.pass_frames_on(client).await
+            }
+            Err(end) => end,
+        };
+        let _ = self.events.send(WorkerEvent::Ended {
+            task: self.task,
+            end,
+        });
+    }
+
+    /// A connection to the machine, which pushes it the frames of the panes returned.
+    async fn connect(
+        &mut self,
+    ) -> Result<
+        (
+            StreamingBmuxClient,
+            BTreeMap<switchy_uuid::Uuid, AttachStreamId>,
+        ),
+        End,
+    > {
+        let routes = cluster_attach_state::client::routes(
+            &mut self.ingress,
+            self.workspace.clone(),
+            self.principal_id.clone(),
+            self.followed
+                .iter()
+                .map(|followed| followed.execution.clone())
+                .collect(),
+        )
+        .await
+        .map_err(unreachable)?
+        .map_err(|error| match error {
+            WorkerServiceError::Unavailable { reason } => unreachable(reason),
+            error => refused(describe(&error), names_another_execution(&error)),
+        })?;
+        let (endpoint, targets) = route_plan(&self.node, &self.followed, routes)
+            // The ingress knows the panes to run elsewhere, or answered for other ones.
+            .map_err(|error| refused(error, true))?;
+        let client = self
+            .connector
+            .connect(&endpoint, "bmux-cli-cluster-observe")
+            .await
+            .map_err(unreachable)?;
+        let mut client = StreamingBmuxClient::from_client(client).map_err(unreachable)?;
+        client.enable_event_push().await.map_err(unreachable)?;
+        let observed = cluster_worker_stream::client::observe(
+            &mut client,
+            targets
+                .iter()
+                .map(|target: &ObserveTarget| target.authority.clone())
+                .collect(),
+            0,
+        )
+        .await
+        .map_err(unreachable)?
+        .map_err(|error| refused(describe(&error), names_another_execution(&error)))?;
+        let panes = observed_panes(&targets, observed).map_err(|error| refused(error, false))?;
+        Ok((client, panes))
+    }
+
+    /// Pass on the frames the machine pushes until its connection ends or it falls silent. A
+    /// machine that sleeps closes nothing, so it is asked for signs of life.
+    async fn pass_frames_on(&self, mut client: StreamingBmuxClient) -> End {
+        let closed = |reason: String| End::Closed { reason };
+        let (alive_tx, mut alive) = mpsc::unbounded_channel();
+        let mut heartbeat_at = Instant::now() + HEARTBEAT_INTERVAL;
+        let mut missed = 0;
+        let mut awaited = None;
+        loop {
+            switchy_async::select! {
+                event = client.event_receiver().recv() => {
+                    let Some(event) = event else {
+                        return closed(client
+                            .disconnect_reason()
+                            .unwrap_or_else(|| "the connection ended".to_string()));
+                    };
+                    missed = 0;
+                    let bmux_client::ServerEvent::PluginBusEvent { kind, payload } = event else {
+                        continue;
+                    };
+                    if kind != bmux_pane_runtime_plugin_api::FRAME_PUSH_KIND {
+                        continue;
+                    }
+                    // Frames that cannot be read leave the replicas behind: a new connection is
+                    // sent whole screens.
+                    let Ok(batch) = bmux_ipc::decode::<AttachPaneFrames>(&payload) else {
+                        return closed("its frames cannot be read".to_string());
+                    };
+                    let task = self.task;
+                    if self
+                        .events
+                        .send(WorkerEvent::Frames { task, frames: batch.frames })
+                        .is_err()
+                    {
+                        return closed("the attach ended".to_string());
+                    }
+                }
+                answered = alive.recv() => {
+                    awaited = None;
+                    if answered == Some(true) {
+                        missed = 0;
+                    }
+                }
+                () = switchy_async::time::sleep_until(heartbeat_at) => {
+                    heartbeat_at = Instant::now() + HEARTBEAT_INTERVAL;
+                    missed += 1;
+                    if missed > MISSED_HEARTBEATS {
+                        return End::Silent;
+                    }
+                    if awaited.is_some() {
+                        continue;
+                    }
+                    let sent = switchy_async::time::timeout(
+                        SILENCE_LIMIT,
+                        client.start_request(bmux_ipc::Request::Ping),
+                    )
+                    .await;
+                    match sent {
+                        Ok(Ok(reply)) => {
+                            let alive = alive_tx.clone();
+                            awaited = Some(OwnedTask::spawn(async move {
+                                let _ = alive.send(reply.await.is_ok());
+                            }));
+                        }
+                        Ok(Err(error)) => return closed(error.to_string()),
+                        Err(_) => return End::Silent,
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A worker's refusal, as its panes show it.
+fn describe(error: &WorkerServiceError) -> String {
+    match error {
+        WorkerServiceError::NotFound { .. } => "it does not run this pane".to_string(),
+        WorkerServiceError::StaleGeneration { .. } => {
+            "it runs another generation of this pane".to_string()
+        }
+        WorkerServiceError::InvalidRequest { reason }
+        | WorkerServiceError::LocalRuntime { reason }
+        | WorkerServiceError::Unavailable { reason } => reason.clone(),
+        error => format!("{error:?}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bmux_client::AttachEndpointConnectFuture;
+    use bmux_cluster_plugin_api::cluster_types::ExecutionId;
+
+    #[derive(Debug)]
+    struct NoConnector;
+
+    impl AttachEndpointConnector for NoConnector {
+        fn connect<'a>(
+            &'a self,
+            _target: &'a str,
+            _client_name: &'static str,
+        ) -> AttachEndpointConnectFuture<'a> {
+            Box::pin(async { Err("no connector".to_string()) })
+        }
+    }
+
+    fn pane(id: u128) -> Followed {
+        let id = switchy_uuid::Uuid::from_u128(id);
+        Followed {
+            stream_id: AttachStreamId::new(format!("execution:{id}")).unwrap(),
+            execution: ExecutionRef {
+                execution_id: ExecutionId { value: id },
+                generation: 1,
+            },
+        }
+    }
+
+    fn workers() -> (Workers, mpsc::UnboundedReceiver<String>) {
+        let (ingress, asked) = Ingress::silent();
+        let workers = Workers::new(
+            Arc::new(NoConnector),
+            ingress,
+            WorkspaceId {
+                value: switchy_uuid::Uuid::nil(),
+            },
+            "principal:test".to_string(),
+        );
+        (workers, asked)
+    }
+
+    fn task_of(workers: &Workers, pane: &Followed) -> u64 {
+        let group = workers.group_of(&pane.stream_id).unwrap();
+        group.task.as_ref().unwrap().0
+    }
+
+    #[switchy_async::test]
+    async fn machines_are_asked_side_by_side_up_to_the_limit() {
+        let (mut workers, mut asked) = workers();
+        workers.follow(
+            (0..MAX_ASKED_AT_ONCE as u128 + 4)
+                .map(|id| (format!("node-{id}"), vec![pane(id)]))
+                .collect(),
+        );
+        // None is answered, and still each of these is asked.
+        for _ in 0..MAX_ASKED_AT_ONCE {
+            assert_eq!(asked.recv().await.as_deref(), Some("routes"));
+        }
+        let more = switchy_async::time::timeout(Duration::from_millis(200), asked.recv()).await;
+        assert!(more.is_err(), "more than the limit were asked: {more:?}");
+    }
+
+    #[switchy_async::test]
+    async fn a_silent_machine_is_down_only_after_the_silence_limit() {
+        let (mut workers, _asked) = workers();
+        workers.follow(BTreeMap::from([("node".to_string(), vec![pane(1)])]));
+        assert_eq!(workers.tick(), []);
+        assert!(workers.down(&pane(1).stream_id).is_none());
+        workers.groups[0].silent_since = Instant::now().checked_sub(SILENCE_LIMIT);
+        assert_eq!(workers.tick(), [pane(1).stream_id]);
+        assert_eq!(workers.down(&pane(1).stream_id), Some(&silent()));
+        assert!(workers.tick().is_empty(), "it is reported once");
+    }
+
+    #[switchy_async::test]
+    async fn a_refused_pane_does_not_hide_the_others_of_its_machine() {
+        let (mut workers, _asked) = workers();
+        workers.follow(BTreeMap::from([(
+            "node".to_string(),
+            vec![pane(1), pane(2)],
+        )]));
+        let refusal = || refused("it does not run this pane", true);
+        let task = task_of(&workers, &pane(1));
+        assert_eq!(task, task_of(&workers, &pane(2)));
+        let applied = workers.apply(WorkerEvent::Ended {
+            task,
+            end: refusal(),
+        });
+        assert!(applied.moved);
+        assert!(applied.down.is_empty(), "each is asked for by itself first");
+        let (first, second) = (task_of(&workers, &pane(1)), task_of(&workers, &pane(2)));
+        assert_ne!(first, second);
+
+        workers.apply(WorkerEvent::Following {
+            task: second,
+            panes: BTreeMap::from([(switchy_uuid::Uuid::from_u128(20), pane(2).stream_id)]),
+        });
+        let applied = workers.apply(WorkerEvent::Ended {
+            task: first,
+            end: refusal(),
+        });
+        assert_eq!(applied.down, [pane(1).stream_id]);
+        assert!(workers.down(&pane(1).stream_id).is_some());
+        assert!(workers.down(&pane(2).stream_id).is_none());
+        assert!(workers.linked(&pane(2).stream_id));
+        assert!(
+            workers.next_due().is_some(),
+            "the refused one is asked again"
+        );
+    }
+
+    #[switchy_async::test]
+    async fn new_panes_leave_followed_ones_alone() {
+        let (mut workers, _asked) = workers();
+        workers.follow(BTreeMap::from([("node".to_string(), vec![pane(1)])]));
+        let task = task_of(&workers, &pane(1));
+        workers.follow(BTreeMap::from([(
+            "node".to_string(),
+            vec![pane(1), pane(2)],
+        )]));
+        assert_eq!(task_of(&workers, &pane(1)), task);
+        assert_ne!(task_of(&workers, &pane(2)), task);
+        workers.follow(BTreeMap::from([("node".to_string(), vec![pane(2)])]));
+        assert!(workers.group_of(&pane(1).stream_id).is_none());
+        // What a dropped task still reports is not taken for another's.
+        let applied = workers.apply(WorkerEvent::Ended {
+            task,
+            end: End::Silent,
+        });
+        assert_eq!(applied.down, []);
+    }
+}
