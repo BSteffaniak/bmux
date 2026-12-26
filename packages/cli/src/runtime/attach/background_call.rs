@@ -6,10 +6,46 @@
 //! one more event, forwarding keys and applying frames meanwhile.
 
 use std::future::Future;
+use std::time::{Duration, Instant};
 
 use switchy_async::sync::oneshot;
 
 pub(super) use oneshot::error::RecvError;
+
+/// When to repeat a call that failed: after a short wait, twice as long after each further
+/// failure in a row.
+#[derive(Debug, Default)]
+pub(super) struct Backoff {
+    until: Option<Instant>,
+    failures: u32,
+}
+
+impl Backoff {
+    pub(super) const FIRST: Duration = Duration::from_millis(250);
+    pub(super) const LONGEST: Duration = Duration::from_secs(30);
+
+    /// The call failed at `now`.
+    pub(super) fn failed(&mut self, now: Instant) {
+        let wait = Self::FIRST.saturating_mul(1 << self.failures.min(16));
+        self.failures = self.failures.saturating_add(1);
+        self.until = Some(now + wait.min(Self::LONGEST));
+    }
+
+    /// The call was answered.
+    pub(super) fn answered(&mut self) {
+        *self = Self::default();
+    }
+
+    /// Until when the call waits; `None` when it can be made.
+    pub(super) const fn until(&self) -> Option<Instant> {
+        self.until
+    }
+
+    /// At `now`, the wait may be over.
+    pub(super) fn elapse(&mut self, now: Instant) {
+        self.until = self.until.filter(|until| now < *until);
+    }
+}
 
 /// At most one background call of a kind, and its result once it comes back.
 pub(super) struct BackgroundCall<T> {
@@ -83,6 +119,30 @@ impl<T: Send + 'static> BackgroundCall<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_call_that_keeps_failing_is_repeated_ever_less_often() {
+        let start = Instant::now();
+        let mut backoff = Backoff::default();
+        assert_eq!(backoff.until(), None);
+        let mut waits = Vec::new();
+        let mut now = start;
+        for _ in 0..40 {
+            backoff.failed(now);
+            let until = backoff.until().unwrap();
+            waits.push(until - now);
+            backoff.elapse(now);
+            assert_eq!(backoff.until(), Some(until), "not over yet");
+            now = until;
+            backoff.elapse(now);
+            assert_eq!(backoff.until(), None);
+        }
+        assert_eq!(waits[..3], [1, 2, 4].map(|times| Backoff::FIRST * times));
+        assert_eq!(waits[39], Backoff::LONGEST);
+        backoff.answered();
+        backoff.failed(now);
+        assert_eq!(backoff.until(), Some(now + Backoff::FIRST));
+    }
 
     #[switchy_async::test]
     async fn a_call_finishes_once_and_then_waits_forever() {

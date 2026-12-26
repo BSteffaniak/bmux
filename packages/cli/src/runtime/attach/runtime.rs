@@ -3466,6 +3466,7 @@ fn apply_paced_frame_push_result(
 ) -> bool {
     match result {
         Ok(Some(subscription)) => {
+            view_state.output_push.retry.answered();
             if subscription.enabled {
                 view_state.output_push.paced = true;
                 view_state
@@ -3487,10 +3488,16 @@ fn apply_paced_frame_push_result(
             view_state.output_push.paced_unsupported = true;
             false
         }
-        Err(error) => {
-            switchy_log::warn!(%error, "pacing pushed pane frames; pushing them unpaced");
-            view_state.output_push.paced_unsupported = true;
+        // A refusal says nothing about the next one: push them unpaced for now.
+        Err(error) if error.class() == bmux_ipc::ErrorClass::Rejected => {
+            switchy_log::warn!(%error, "pacing pushed pane frames refused; pushing them unpaced");
+            view_state.output_push.paced_unsupported = error.is_service_absent();
             false
+        }
+        Err(error) => {
+            switchy_log::warn!(%error, "asking for pushed pane frames; asking again later");
+            view_state.output_push.failed(wanted, Instant::now());
+            true
         }
     }
 }
@@ -3508,8 +3515,20 @@ async fn apply_unpaced_output_push_fallback(
     )
     .await
     {
-        Ok(true) => view_state.output_push.panes = wanted,
-        Ok(false) if wanted.is_empty() => view_state.output_push.panes.clear(),
+        Ok(true) => {
+            view_state.output_push.retry.answered();
+            view_state.output_push.paced = false;
+            view_state.output_push.awaiting_reset.clear();
+            view_state.output_push.panes = wanted;
+        }
+        Ok(false) if wanted.is_empty() => {
+            view_state.output_push.retry.answered();
+            view_state.output_push.panes.clear();
+        }
+        Err(error) if !error.is_service_absent() => {
+            switchy_log::warn!(%error, "asking for pushed pane frames; asking again later");
+            view_state.output_push.failed(&wanted, Instant::now());
+        }
         Ok(false) | Err(_) => {
             view_state.output_push.unsupported = true;
             view_state.output_push.panes.clear();
@@ -3519,14 +3538,14 @@ async fn apply_unpaced_output_push_fallback(
 
 /// Have the server push frames for the panes whose output this client reads, asking only when
 /// that set changes. Pushes are paced (at most [`ATTACH_PACED_FRAME_WINDOW`] the loop has not
-/// applied) when the server can pace them. A server that cannot push is not asked again; frames
-/// are then read.
+/// applied) when the server can pace them. A server that cannot push is not asked again; one that
+/// did not answer is, after a wait. Frames are read meanwhile.
 async fn update_output_push(
     client: &mut StreamingBmuxClient,
     view_state: &mut AttachViewState,
     scene: &bmux_attach_layout_protocol::AttachScene,
 ) {
-    if view_state.output_push.unsupported {
+    if view_state.output_push.unsupported || view_state.output_push.retry.until().is_some() {
         return;
     }
     let wanted: std::collections::BTreeSet<Uuid> = output_batch_pane_ids(scene, view_state)
@@ -4529,7 +4548,10 @@ async fn sync_post_hydration_layout_and_subscriptions(
     // 2. Start `attach-paced-frames-v1/subscribe` in parallel if the set of
     //    pushed panes changed.
     let wanted_push: Option<std::collections::BTreeSet<Uuid>> =
-        if !view_state.output_push.unsupported && !view_state.output_push.paced_unsupported {
+        if !view_state.output_push.unsupported
+            && !view_state.output_push.paced_unsupported
+            && view_state.output_push.retry.until().is_none()
+        {
             published_layout.as_ref().and_then(|layout| {
                 let wanted: std::collections::BTreeSet<Uuid> =
                     output_batch_pane_ids(&layout.scene, view_state)
@@ -8152,6 +8174,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
         super::producer_barriers::ProducerBarrierSync::new()
     };
     let mut catalog_refresh = super::background_call::BackgroundCall::new();
+    let mut catalog_retry = super::background_call::Backoff::default();
     let mut owner_refresh = super::background_call::BackgroundCall::new();
     let output_caught_up = terminal.output_caught_up();
     // A frame was due while the host was still taking the last one; render it when it catches up.
@@ -8258,13 +8281,15 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
         }
         // The status catalog is refreshed in the background, so a tab switch's first frame
         // and the keys typed after it never wait on it.
-        if view_state.catalog_needs_refresh
+        if (view_state.catalog_needs_refresh || view_state.catalog_needs_reconcile)
             && !catalog_refresh.running()
+            && catalog_retry.until().is_none()
             && let Some(services) = view_state.async_services.as_ref()
         {
             view_state.catalog_needs_refresh = false;
             let since = view_state.control_catalog_revision;
-            catalog_refresh.start(services, move |mut services| async move {
+            let services = services.clone().with_backpressure();
+            catalog_refresh.start(&services, move |mut services| async move {
                 control_catalog_state::client::snapshot(&mut services, Some(since))
                     .await
                     .map_err(|error| error.to_string())
@@ -8280,6 +8305,10 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
             view_state.async_services.as_ref(),
         );
         let barrier_read_at = barrier_sync.next_read(now, !producer_fences.is_empty());
+        let call_retry_at = [catalog_retry.until(), view_state.output_push.retry.until()]
+            .into_iter()
+            .flatten()
+            .min();
         // This pass only draws: the last one's leftovers, an expired status, or a plugin's surface
         // (the status line is one). None of these can make a refused layout come.
         let mut only_draws = false;
@@ -8866,23 +8895,51 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                         .mark_extension_dirty(AttachDirtySource::SceneChanged);
                 }
             }
-            // A background read of the input producer barriers came back: apply it.
             catalog = catalog_refresh.finished() => {
                 match catalog {
-                    Ok(Ok(snapshot)) => apply_background_catalog_snapshot(&mut view_state, snapshot),
-                    Ok(Err(error)) => warn!(
-                        attached_context_id = ?view_state.attached_context_id,
-                        attached_session_id = %view_state.attached_id,
-                        "attach.status_catalog.refresh_failed: {error}"
-                    ),
-                    Err(_) => {}
+                    Ok(Ok(snapshot)) => {
+                        catalog_retry.answered();
+                        apply_background_catalog_snapshot(&mut view_state, snapshot);
+                        reconcile_after_catalog_change(&mut client, &mut view_state).await;
+                    }
+                    Ok(Err(error)) => {
+                        warn!(
+                            attached_context_id = ?view_state.attached_context_id,
+                            attached_session_id = %view_state.attached_id,
+                            "attach.status_catalog.refresh_failed: {error}"
+                        );
+                        // Of the server's answer the service route hands on only the text.
+                        if bmux_plugin_sdk::is_service_absent(bmux_ipc::ErrorCode::NotFound, &error) {
+                            view_state.catalog_needs_reconcile = false;
+                        } else {
+                            view_state.catalog_needs_refresh = true;
+                            catalog_retry.failed(Instant::now());
+                        }
+                    }
+                    Err(_) => {
+                        view_state.catalog_needs_refresh = true;
+                        catalog_retry.failed(Instant::now());
+                    }
                 }
+            }
+            // Armed only while a call that failed waits to be repeated; the next pass makes it.
+            () = async {
+                match call_retry_at {
+                    Some(at) => switchy_async::time::sleep_until(at.into()).await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                let now = Instant::now();
+                catalog_retry.elapse(now);
+                view_state.output_push.retry.elapse(now);
+                only_draws = true;
             }
             owner = owner_refresh.finished() => {
                 if let Ok(owner) = owner {
                     super::viewport_owner::refreshed(&mut view_state, owner);
                 }
             }
+            // A background read of the input producer barriers came back: apply it.
             read = barrier_sync.read_finished() => {
                 if let Some(barriers) = barrier_sync.finish(read, Instant::now()) {
                     let _ = attach_try!('attach_loop, view_state, exit_reason, AttachOp::InputBarriers,
@@ -10458,6 +10515,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
     // again as the loop runs (output push, input barriers), or re-read here.
     barrier_sync.reset();
     catalog_refresh.cancel();
+    catalog_retry.answered();
     owner_refresh.cancel();
     #[cfg(any(
         feature = "image-sixel",
@@ -11075,8 +11133,7 @@ async fn handle_attach_stream_server_event(
                     full_resync,
                     ..
                 }) => {
-                    handle_control_catalog_changed(client, view_state, revision, full_resync)
-                        .await;
+                    note_catalog_changed(view_state, revision, full_resync);
                 }
                 Err(error) => {
                     switchy_log::warn!(
@@ -11891,7 +11948,11 @@ fn resume_view_after_reconnect(
     view_state.pointer_grid_available = None;
     view_state.post_hydration_layout_sync_pending = false;
     view_state.retarget_settled_view_change = None;
-    view_state.catalog_needs_refresh = false;
+    // The new connection's server may have started again, and its catalog with it: nothing held
+    // is newer than what it says. Read again until an answer comes.
+    view_state.control_catalog_revision = 0;
+    view_state.catalog_needs_refresh = true;
+    view_state.catalog_needs_reconcile = false;
     view_state.cached_input_hooks = None;
     // Registered again (or found unsupported) on the new connection.
     view_state.output_push = super::state::OutputPush::default();
@@ -18777,30 +18838,38 @@ async fn handle_attached_session_removed(
     )))
 }
 
-async fn handle_control_catalog_changed(
+/// The catalog changed on the server: the loop reads it in the background, and then
+/// [`reconcile_after_catalog_change`] acts on it.
+const fn note_catalog_changed(view_state: &mut AttachViewState, revision: u64, full_resync: bool) {
+    if full_resync {
+        // Whatever revision comes next is the one to take.
+        view_state.control_catalog_revision = 0;
+    }
+    if revision > view_state.control_catalog_revision {
+        view_state.catalog_needs_refresh = true;
+        view_state.catalog_needs_reconcile = true;
+    }
+}
+
+/// Once the catalog that changed is here, follow this context to the session it is in now. Not
+/// while a newer one is due: that one decides.
+async fn reconcile_after_catalog_change(
     client: &mut StreamingBmuxClient,
     view_state: &mut AttachViewState,
-    revision: u64,
-    full_resync: bool,
 ) {
-    if full_resync || revision > view_state.control_catalog_revision {
-        if let Err(error) = refresh_attach_status_catalog(client, view_state).await {
-            view_state.set_transient_status(
-                format!("catalog refresh failed: {error:#}"),
-                Instant::now(),
-                ATTACH_TRANSIENT_STATUS_TTL,
-            );
-        } else if let Err(error) = reconcile_attached_session_from_catalog(client, view_state).await
-        {
-            view_state.set_transient_status(
-                format!(
-                    "catalog reconcile failed: {}",
-                    map_attach_client_error(error)
-                ),
-                Instant::now(),
-                ATTACH_TRANSIENT_STATUS_TTL,
-            );
-        }
+    if view_state.catalog_needs_refresh || !std::mem::take(&mut view_state.catalog_needs_reconcile)
+    {
+        return;
+    }
+    if let Err(error) = reconcile_attached_session_from_catalog(client, view_state).await {
+        view_state.set_transient_status(
+            format!(
+                "catalog reconcile failed: {}",
+                map_attach_client_error(error)
+            ),
+            Instant::now(),
+            ATTACH_TRANSIENT_STATUS_TTL,
+        );
     }
 }
 

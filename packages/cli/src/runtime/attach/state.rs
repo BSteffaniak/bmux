@@ -986,6 +986,9 @@ pub struct OutputPush {
     pub(super) panes: std::collections::BTreeSet<Uuid>,
     /// The server cannot push: frames are read instead, without asking again.
     pub(super) unsupported: bool,
+    /// Asking failed without saying so (a slow server, say): when to ask again. Frames are
+    /// read meanwhile.
+    pub(super) retry: super::background_call::Backoff,
     /// Pushed frames not yet applied.
     pub(super) received: Vec<crate::pane_runtime_client::PaneFrameResult>,
     /// The server cannot pace pushes (`attach-paced-frames-v1`): they are pushed unpaced.
@@ -1000,6 +1003,13 @@ pub struct OutputPush {
 }
 
 impl OutputPush {
+    /// Asking for the frames of `wanted` failed at `now`, which does not say that the server
+    /// cannot push: it is asked again later. Panes pushed before still are; others are read.
+    pub(super) fn failed(&mut self, wanted: &std::collections::BTreeSet<Uuid>, now: Instant) {
+        self.panes.retain(|pane_id| wanted.contains(pane_id));
+        self.retry.failed(now);
+    }
+
     /// A paced push of `stream` numbered `sequence` was received with these frames.
     pub(super) fn receive_paced(
         &mut self,
@@ -1160,6 +1170,9 @@ pub struct AttachViewState {
     /// Deferred status-catalog refresh scheduled off the pre-render critical
     /// path (e.g. after a retarget) and executed after the next frame paints.
     pub(super) catalog_needs_refresh: bool,
+    /// The catalog said it changed: once it is read, follow this context to the session it is
+    /// now in.
+    pub(super) catalog_needs_reconcile: bool,
     /// Cached sorted extension input hooks, invalidated on extension/scene/layout
     /// changes so steady-state typing does a zero-allocation slice check.
     pub(super) cached_input_hooks: Option<CachedAttachInputHooks>,
@@ -1905,6 +1918,7 @@ impl AttachViewState {
             post_hydration_layout_sync_pending: false,
             retarget_settled_view_change: None,
             catalog_needs_refresh: false,
+            catalog_needs_reconcile: false,
             cached_input_hooks: None,
             output_push: OutputPush::default(),
             background_repaint_pacer: BackgroundRepaintPacer::default(),
