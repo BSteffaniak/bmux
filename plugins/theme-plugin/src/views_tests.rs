@@ -650,6 +650,80 @@ fn an_expired_preview_restores_after_its_opening_call_returned() {
     );
 }
 
+/// The clients plugin's word on who is attached.
+fn attached(
+    clients: &[u128],
+) -> switchy_async::sync::watch::Receiver<Arc<clients_watching_v1::Watching>> {
+    switchy_async::sync::watch::channel(Arc::new(Watching {
+        watched: Vec::new(),
+        unwatched: clients
+            .iter()
+            .map(|client| switchy_uuid::Uuid::from_u128(*client))
+            .collect(),
+    }))
+    .1
+}
+
+/// The detach watcher runs by the clock only while time can tell it something.
+#[test]
+fn views_of_attached_clients_need_no_clock() {
+    let preferences = Preferences::default();
+    let _router = install_test_service_router(router(&preferences, &Arc::new(Mutex::new(0))));
+    let plugin = ThemePlugin::default();
+    assert!(!block(needs_watching(&plugin.views, None)), "no view");
+    plugin.view(&host(&context(1))).expect("view");
+    assert!(!block(needs_watching(&plugin.views, Some(&attached(&[1])))));
+    assert!(
+        block(needs_watching(&plugin.views, Some(&attached(&[2])))),
+        "its client detached and may still be connected"
+    );
+    assert!(
+        block(needs_watching(&plugin.views, None)),
+        "nobody tells who is attached"
+    );
+}
+
+/// The running watcher, asleep while its client is attached, retires the view
+/// when the client is gone, without a second's wait once that is announced.
+#[test]
+fn a_sleeping_watcher_retires_a_view_whose_client_left() {
+    let client = switchy_uuid::Uuid::from_u128(1);
+    let bus = Arc::new(bmux_plugin::EventBus::new());
+    let watching = |clients: &[switchy_uuid::Uuid]| Watching {
+        watched: clients.to_vec(),
+        unwatched: Vec::new(),
+    };
+    bus.register_state_channel(clients_watching_v1::STATE_KIND, watching(&[client]));
+    let sink = Arc::new(Capture::default());
+    sink.liveness.lock().expect("liveness").insert(client, true);
+    let plugin = ThemePlugin::with_runtime(Arc::clone(&bus), sink.clone());
+    let runtime = switchy_async::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("test runtime");
+    runtime.block_on(async {
+        plugin.watch_detach();
+        plugin.view(&host(&context(1))).expect("view");
+        switchy_async::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert_eq!(plugin.views.lock().expect("views").len(), 1);
+
+        sink.liveness
+            .lock()
+            .expect("liveness")
+            .insert(client, false);
+        bus.publish_state(&clients_watching_v1::STATE_KIND, watching(&[]))
+            .expect("who is attached is published");
+        let retired = async {
+            while !plugin.views.lock().expect("views").is_empty() {
+                switchy_async::time::sleep(std::time::Duration::from_millis(1)).await;
+            }
+        };
+        switchy_async::time::timeout(std::time::Duration::from_secs(30), retired)
+            .await
+            .expect("the view is retired");
+    });
+}
+
 /// A preview whose owner stopped renewing it (its attachment is stuck and
 /// makes no theme call) reverts on the server: the expiry restores the
 /// owner's checkpoint through the activation's own services, naming the
@@ -698,6 +772,9 @@ fn an_expired_preview_with_no_owner_call_is_restored() {
     );
     token.expect("preview begins");
     let view = plugin.view(&host(&a)).expect("view");
+    // While a preview is open, the watcher looks by the clock.
+    let attached = attached(&[1]);
+    assert!(block(needs_watching(&plugin.views, Some(&attached))));
     // Not yet expired: nothing to restore.
     let activation = crate::tests::routed_services(None);
     block(expire_unattended_previews(&plugin.views, &activation));

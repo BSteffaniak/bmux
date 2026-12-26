@@ -5,6 +5,7 @@ use super::{
     control_contract, load_theme_catalog, picker_selection_name, resolve_live_selection,
     scoped_theme_settings_for_target, try_parse_settings,
 };
+use bmux_clients_plugin_api::clients_watching_v1::{self, Watching};
 use bmux_plugin::HostRuntimeApi;
 use bmux_plugin_sdk::HostConnectionInfo;
 use bmux_plugin_sdk::author::{self, Activation, Call, Deactivation, Declarations, Plugin};
@@ -28,6 +29,8 @@ pub struct ThemePlugin {
     views: Arc<Mutex<BTreeMap<String, Arc<View>>>>,
     default: Arc<Mutex<Option<Snapshot>>>,
     detach_task: Mutex<Option<DetachTask>>,
+    /// Wakes the detach watcher: a view or a preview began.
+    watch_views: Arc<switchy_async::sync::Notify>,
     preview_sequence: Arc<std::sync::atomic::AtomicU64>,
     /// The external settings providers every view shares (`providers`).
     providers: Arc<super::providers::ExternalProviders>,
@@ -145,6 +148,7 @@ impl ThemePlugin {
             .lock()
             .map_err(|_| author::Error::failed("theme view registry requires recovery"))?;
         Ok(Arc::clone(views.entry(owner).or_insert_with(|| {
+            self.watch_views.notify_one();
             Arc::new(View {
                 operation: Arc::default(),
                 state: ThemeView {
@@ -279,35 +283,33 @@ impl ThemePlugin {
             .and_then(|host| host.clone());
         let sink = self.selected_sink();
         let providers = Arc::clone(&self.providers);
-        let mut events = bus
-            .subscribe::<bmux_clients_plugin_api::clients_events::ClientEvent>(
-                &bmux_clients_plugin_api::clients_events::EVENT_KIND,
-            )
-            .ok();
+        let watch_views = Arc::clone(&self.watch_views);
         *task = Some(DetachTask(bmux_plugin_sdk::rt::spawn_named(
             "theme-view-detach",
             async move {
-                let mut tick =
-                    bmux_plugin_sdk::rt::time::interval(std::time::Duration::from_secs(1));
+                // Who is attached. `None` without the clients plugin.
+                let mut attached = None;
+                // An incompatible channel fails at once and every time: then the clock serves.
+                let mut refused = false;
+                let watching = clients_watching_v1::STATE_KIND;
                 loop {
-                    let detached = switchy_async::select! {
-                        _ = tick.tick() => None,
-                        event = async { match events.as_mut() {
-                            Some(events) => events.recv().await,
-                            None => std::future::pending().await,
-                        }} => if let Ok(event) = event { match event.as_ref() {
-                                bmux_clients_plugin_api::clients_events::ClientEvent::Detached { client_id } => Some(client_id.to_string()),
-                                _ => continue,
+                    let timed = needs_watching(&views, attached.as_ref()).await;
+                    switchy_async::select! {
+                        () = bmux_plugin_sdk::rt::time::sleep(std::time::Duration::from_secs(1)), if timed => {}
+                        () = watch_views.notified() => continue,
+                        ready = bus.subscribe_state_when_registered::<Watching>(&watching), if attached.is_none() && !refused => {
+                            match ready {
+                                Ok((_, receiver)) => attached = Some(receiver),
+                                Err(_) => refused = true,
                             }
-                        } else { events = bus.subscribe::<bmux_clients_plugin_api::clients_events::ClientEvent>(&bmux_clients_plugin_api::clients_events::EVENT_KIND).ok(); None }
-                    };
-                    let mut retired = Vec::new();
-                    if let Some(owner) = detached
-                        && let Ok(mut registry) = views.lock()
-                        && let Some(view) = registry.remove(&owner)
-                    {
-                        retired.push(view);
+                            continue;
+                        }
+                        changed = async { match attached.as_mut() {
+                            Some(attached) => attached.changed().await.is_ok(),
+                            None => std::future::pending().await,
+                        }} => if !changed { attached = None; },
                     }
+                    let mut retired = Vec::new();
                     // Transport liveness works even when the optional clients facade is absent.
                     if let Some(sink) = &sink {
                         retired.extend(retire_disconnected(&views, sink.as_ref()));
@@ -596,6 +598,7 @@ impl ThemeControlV1 for ThemePlugin {
     ) -> author::Result<Result<u64, String>> {
         let (view, host, _operation) = self.enter_control(cx).await?;
         let result = view.state.begin_preview(&host, expected_revision).await;
+        self.watch_views.notify_one();
         view.publish().await;
         Ok(result)
     }
@@ -710,6 +713,28 @@ fn select_default(
     *default = Some(snapshot.clone());
     drop(default);
     Ok(snapshot)
+}
+
+/// Whether the clock has something to tell the detach watcher: a preview can expire, or a view's
+/// owner is not known to be attached, so its connection may end without a word.
+async fn needs_watching(
+    views: &Mutex<BTreeMap<String, Arc<View>>>,
+    attached: Option<&switchy_async::sync::watch::Receiver<Arc<Watching>>>,
+) -> bool {
+    let views = match views.lock() {
+        Ok(views) => views.values().cloned().collect::<Vec<_>>(),
+        Err(_) => return false,
+    };
+    let attached = attached.map(|attached| attached.borrow().clone());
+    for view in views {
+        let known = attached.as_ref().is_some_and(|attached| {
+            attached.watched.contains(&view.owner) || attached.unwatched.contains(&view.owner)
+        });
+        if !known || view.state.preview.lock().await.is_some() {
+            return true;
+        }
+    }
+    false
 }
 
 // Snapshot before consulting the sink: no transport calls under the registry lock.
