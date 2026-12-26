@@ -3535,8 +3535,8 @@ impl<F: ReaderFilters, I: ReaderImages> SequenceObserver for ReaderObserver<'_, 
         let Some(values) = sequence.values() else {
             return;
         };
-        let cursor = grid_cursor_position(grid);
         if sequence.action() == 'n' && *values == [6] {
+            let cursor = grid_cursor_position(grid);
             trace!(
                 tracked_row = cursor.0.saturating_add(1),
                 tracked_col = cursor.1.saturating_add(1),
@@ -3550,10 +3550,7 @@ impl<F: ReaderFilters, I: ReaderImages> SequenceObserver for ReaderObserver<'_, 
             &values,
             sequence.intermediates(),
             sequence.action(),
-            cursor,
-            grid.protocol_state().bracketed_paste,
-            grid.synchronized_update(),
-            grid.keyboard_flags(),
+            grid,
             self.replies,
         );
     }
@@ -3597,12 +3594,8 @@ impl<F: ReaderFilters, I: ReaderImages> SequenceObserver for ReaderObserver<'_, 
     }
 
     fn dcs(&mut self, grid: &TerminalGrid, intermediates: &[u8], _action: char, data: &[u8]) {
-        self.engine.answer_dcs(
-            intermediates,
-            data,
-            grid.cursor_appearance().shape,
-            self.replies,
-        );
+        self.engine
+            .answer_dcs(intermediates, data, grid, self.replies);
     }
 
     fn pointer_query(
@@ -25270,6 +25263,41 @@ exit 7"#
     /// A pane's program pushes, pops and sets kitty keyboard flags on its grid, per screen,
     /// and its query is answered with the active screen's flags.
     #[cfg(feature = "kitty-keyboard")]
+    /// Modes, settings and the version are answered from the grid at the byte each query ends
+    /// at, in order, however the output is split into reads.
+    #[test]
+    fn protocol_reply_answers_mode_and_setting_queries_where_they_arrive() {
+        let output = b"\x1b[?25$p\x1b[?25l\x1b[?25$p\x1b[?25h\x1b[?25$p\
+            \x1b[?1003;1006h\x1b[?1000;1003;1006;1049$p\x1b[?1049h\x1b[?1049$p\x1b[4h\x1b[4$p\
+            \x1bP$qm\x1b\\\x1b[1;38;2;1;2;3m\x1bP$qm\x1b\\\x1b[m\x1bP$qr\x1b\\\x1b[2;9r\x1bP$qr\x1b\\\
+            \x1b[>q\x1bP+q5463\x1b\\";
+        let expected = format!(
+            "\x1b[?25;1$y\x1b[?25;2$y\x1b[?25;1$y\
+             \x1b[?1000;2$y\x1b[?1003;1$y\x1b[?1006;1$y\x1b[?1049;2$y\x1b[?1049;1$y\x1b[4;1$y\
+             \x1bP1$r0m\x1b\\\x1bP1$r0;1;38:2::1:2:3m\x1b\\\x1bP1$r1;24r\x1b\\\x1bP1$r2;9r\x1b\\\
+             \x1bP>|bmux({})\x1b\\\x1bP1+r5463\x1b\\",
+            env!("CARGO_PKG_VERSION")
+        );
+        for size in [1, 7, output.len()] {
+            let mut engine = TerminalProtocolEngine::new(ProtocolProfile::Bmux);
+            let mut tracker = PaneCursorTracker::new(24, 80);
+            let mut replies = Vec::new();
+            for chunk in output.chunks(size) {
+                replies.extend(protocol_reply_for_chunk(
+                    &mut engine,
+                    &mut tracker.reader,
+                    &mut tracker.terminal_grid,
+                    chunk,
+                ));
+            }
+            assert_eq!(
+                String::from_utf8_lossy(&replies),
+                expected,
+                "chunks of {size}"
+            );
+        }
+    }
+
     #[test]
     fn protocol_reply_answers_kitty_keyboard_queries_from_the_grid() {
         let mut engine = TerminalProtocolEngine::new(ProtocolProfile::Bmux);

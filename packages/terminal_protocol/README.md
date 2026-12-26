@@ -26,21 +26,26 @@ which features bmux can use in that terminal.
 - **`ProtocolTraceEvent`**: Timestamped record of a query or reply with decoded details
 - **`ProtocolTraceBuffer`**: Ring buffer of trace events for diagnostic output
 
-## DEC mode reports (DECRQM)
+## Mode and setting queries
 
-`CSI ? Ps $ p` is answered per profile with `CSI ? Ps ; status $ y` (0 unknown,
-1 set,
-2 reset). Two modes depend on the pane rather than the profile:
+The engine answers from the terminal itself, as it is at the query's last byte:
+the caller hands it a `QueriedTerminal`, which `bmux_terminal_grid::TerminalGrid`
+implements.
 
-- **2026 (synchronized output)** is supported by the `Bmux`, `Xterm` and `Screen` profiles:
-  it reports 1 while the application has a synchronized update open and 2 otherwise, so
-  applications that probe for it before using it do so. `Conservative` reports 0.
-- **2004 (bracketed paste)** reports the pane's current state when the engine supports bracketed paste.
-
-**2048 (in-band resize notifications)** is reported as 0 by every profile: panes
-are not
-sent in-band resize reports. Kitty keyboard support is negotiated separately
-(`CSI ? u`).
+- **DECRQM**, `CSI ? Ps $ p` (DEC modes) and `CSI Ps $ p` (ANSI modes): 1 set, 2
+  reset, for every mode the grid applies and on every profile; 0 for any other,
+  such as 2048 (in-band resize notifications). 2004 is 0 when the engine is told
+  that bracketed paste is unsupported. 1004 (focus reports) is a fixed 2 on the
+  `Bmux` and `Xterm` profiles: the grid does not follow it. Kitty keyboard
+  support is negotiated separately (`CSI ? u`).
+- **1048** reads back as last set, for the active screen: 1 once a cursor is
+  saved (by DECSC and entering 1049 too), 2 once resetting the mode restores it.
+- **DECRQSS**: `m` (the rendition, colors beyond the 16 ANSI ones written with
+  colons), `r` (the scroll margins) and ` q` (the cursor's shape).
+- **XTGETTCAP**: one reply for each name asked, `0+r` with the name for one that
+  is unknown. The names are those editors ask for: `Tc`, `RGB`, `setrgbf`,
+  `setrgbb`, `Co`, underline styles and colors, the cursor's shape and the keys.
+- **XTVERSION** (`CSI > q`): `bmux(VERSION)`.
 
 ## Kitty keyboard protocol
 
