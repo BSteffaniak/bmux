@@ -3311,6 +3311,12 @@ async fn run_interactive_dsl_command(
     Ok(())
 }
 
+/// A split's share for its first pane, as a percentage.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // Within 0..=100.
+fn split_ratio_percent(ratio: f64) -> u32 {
+    (ratio * 100.0).round().clamp(0.0, 100.0) as u32
+}
+
 fn playbook_recording_event_kinds() -> Vec<RecordingEventKind> {
     vec![
         RecordingEventKind::PaneInputRaw,
@@ -3785,10 +3791,7 @@ async fn dispatch_step(
             Ok(None)
         }
 
-        Action::SplitPane {
-            direction,
-            ratio: _,
-        } => {
+        Action::SplitPane { direction, ratio } => {
             let sid = require_session(*session_id)?;
             require_attached(*attached)?;
             let ipc_dir = match direction {
@@ -3800,7 +3803,7 @@ async fn dispatch_step(
                 Some(ipc_to_windows_selector(SessionSelector::ById(sid))),
                 None,
                 ipc_split_to_windows_direction(ipc_dir),
-                None,
+                ratio.map(split_ratio_percent),
             )
             .await
             .map_err(|e| bmux_error::err!("split-pane transport failed: {e}"))?

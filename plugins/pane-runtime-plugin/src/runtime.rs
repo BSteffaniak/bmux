@@ -13507,8 +13507,10 @@ impl bmux_pane_runtime_state::SessionRuntimeManagerApi for ServerSessionRuntimeA
         session_id: SessionId,
         target: Option<PaneSelector>,
         direction: PaneSplitDirection,
+        ratio_percent: u8,
     ) -> bmux_pane_runtime_state::RuntimeFuture<'_, bmux_error::Result<Uuid>> {
-        Box::pin(self.split_fresh_shell(session_id, target, direction, None, 0.5, || Ok(())))
+        let ratio = f32::from(ratio_percent.clamp(10, 90)) / 100.0;
+        Box::pin(self.split_fresh_shell(session_id, target, direction, None, ratio, || Ok(())))
     }
 
     fn launch_pane(
