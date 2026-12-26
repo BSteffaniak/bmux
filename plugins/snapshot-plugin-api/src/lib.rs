@@ -13,6 +13,7 @@
 
 pub mod envelope;
 pub mod offline_snapshot;
+pub mod session_sections;
 
 bmux_plugin_schema_macros::schema! {
     source: "bpdl/snapshot-plugin.bpdl",
