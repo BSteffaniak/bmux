@@ -94,6 +94,29 @@ impl PerformanceCaptureSettings {
         }
     }
 
+    /// These settings after the configuration changed from `before` to `after`: what is the same
+    /// in both stays, since it may have been set while bmux runs.
+    #[must_use]
+    pub fn with_changes(self, before: &Self, after: &Self) -> Self {
+        fn pick<T: PartialEq>(current: T, before: &T, after: T) -> T {
+            if *before == after { current } else { after }
+        }
+        Self {
+            level: pick(self.level, &before.level, after.level),
+            window_ms: pick(self.window_ms, &before.window_ms, after.window_ms),
+            max_events_per_sec: pick(
+                self.max_events_per_sec,
+                &before.max_events_per_sec,
+                after.max_events_per_sec,
+            ),
+            max_payload_bytes_per_sec: pick(
+                self.max_payload_bytes_per_sec,
+                &before.max_payload_bytes_per_sec,
+                after.max_payload_bytes_per_sec,
+            ),
+        }
+    }
+
     #[must_use]
     pub fn from_runtime_settings(settings: &PerformanceRuntimeSettings) -> Self {
         Self {
@@ -359,4 +382,32 @@ impl PerformanceEventRateLimiter {
 fn epoch_millis_now() -> u64 {
     let now = system_now().duration_since(UNIX_EPOCH).unwrap_or_default();
     now.as_millis() as u64
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_changed_configuration_leaves_what_was_set_at_runtime() {
+        let before = PerformanceCaptureSettings::default();
+        let running = PerformanceCaptureSettings {
+            level: PerformanceRecordingLevel::Trace,
+            window_ms: 5,
+            ..before
+        };
+        let after = PerformanceCaptureSettings {
+            window_ms: 70,
+            max_events_per_sec: 9,
+            ..before
+        };
+        assert_eq!(
+            running.with_changes(&before, &after),
+            PerformanceCaptureSettings {
+                level: PerformanceRecordingLevel::Trace,
+                ..after
+            }
+        );
+        assert_eq!(running.with_changes(&before, &before), running);
+    }
 }

@@ -51,6 +51,7 @@ bmux_clients_plugin_api         = { workspace = true }
 bmux_codec                      = { workspace = true }
 bmux_color                      = { workspace = true }
 bmux_config                     = { workspace = true }
+bmux_config_composition         = { workspace = true }
 bmux_context_state              = { workspace = true }
 bmux_contexts_plugin_api        = { workspace = true }
 bmux_control_catalog_plugin_api = { workspace = true }

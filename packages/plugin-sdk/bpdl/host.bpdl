@@ -172,6 +172,30 @@ interface host-plugin-problems {
     query problems() -> list<plugin-problem>;
 }
 
+@capability(PLUGINS_READ)
+@interface-version(1)
+@access(owner-local)
+interface host-plugin-settings {
+    /// A plugin that did not take its changed settings, and why.
+    record refused-settings {
+        id: string,
+        reason: string,
+        /// Whether it goes on with its previous settings. One that gave no
+        /// answer does not run any more.
+        runs: bool,
+        /// The settings it goes on with, so that its parts in the clients can
+        /// go on with the same: a TOML document that has them under
+        /// `settings`, and is empty when there are none. Absent when it does
+        /// not run any more.
+        kept: string?,
+    }
+
+    /// The plugins that did not take the settings the configuration has now.
+    /// `host-plugins-events` is published again after every change of
+    /// settings.
+    query refused() -> list<refused-settings>;
+}
+
 @capability(PLUGINS_MANAGE)
 @interface-version(1)
 @access(owner-local)

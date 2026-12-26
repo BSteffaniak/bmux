@@ -48,6 +48,8 @@ struct Queue {
     missed: u64,
     /// Whether a task delivers what waits.
     delivering: bool,
+    /// Since when the plugin works on an event.
+    working: Option<Instant>,
     closed: bool,
 }
 
@@ -76,6 +78,11 @@ impl EventQueue {
         let mut queue = self.lock();
         queue.closed = true;
         queue.waiting.clear();
+    }
+
+    /// For how long the plugin has worked on one event.
+    fn working_for(&self) -> Option<Duration> {
+        self.lock().working.map(|since| since.elapsed())
     }
 
     /// The next event and how many were missed before it. Without one, the
@@ -154,6 +161,32 @@ pub(in crate::runtime) async fn dispatch_event<T: EventTarget>(
     failures
 }
 
+/// Queue `event` for `plugin`, also when it does not subscribe to it, and wait
+/// for its answer. `None` when it works on one event, this one or one before
+/// it, for longer than `limit`: it may never answer. Until a worker is free for
+/// it no time counts, since that says nothing about the plugin.
+pub(super) async fn ask_plugin<T: EventTarget>(
+    plugin: &T,
+    event: PluginEvent,
+    limit: Duration,
+) -> Option<std::result::Result<(), String>> {
+    let (sender, mut handled) = oneshot::channel();
+    enqueue(
+        plugin,
+        Queued {
+            event: Arc::new(event),
+            state: Arc::new(current_command_state()),
+            handled: Some(sender),
+        },
+    );
+    loop {
+        let left = limit.checked_sub(plugin.queue().working_for().unwrap_or_default())?;
+        if let Ok(answer) = switchy_async::time::timeout(left, &mut handled).await {
+            return Some(answer.unwrap_or_else(|_| Err("it takes no more events".to_string())));
+        }
+    }
+}
+
 /// Tell `plugins` they stop, wait for them to handle it, and deliver nothing
 /// after it.
 pub(in crate::runtime) async fn dispatch_stopping_event<T: EventTarget>(plugins: &[T]) {
@@ -219,10 +252,14 @@ async fn deliver<T: EventTarget>(plugin: T) {
         let started = Instant::now();
         // The plugin may wait for services that this runtime's tasks answer.
         let (target, handling) = (plugin.clone(), Arc::clone(&event));
-        let result = dispatch_plugin_callback(state, move || target.handle(&handling))
-            .await
-            .and_then(std::convert::identity)
-            .map_err(|error| format!("{error:#}"));
+        let result = dispatch_plugin_callback(state, move || {
+            target.queue().lock().working = Some(Instant::now());
+            target.handle(&handling)
+        })
+        .await
+        .and_then(std::convert::identity)
+        .map_err(|error| format!("{error:#}"));
+        plugin.queue().lock().working = None;
         debug!(
             plugin_id = plugin.plugin_id(),
             event_kind = event.kind.as_str(),
@@ -379,6 +416,39 @@ mod tests {
         release.send(()).unwrap();
         plugins[0].until_got("closed").await;
         assert_eq!(plugins[0].got(), ["starting", "created", "closed"]);
+    }
+
+    /// While all workers are busy a plugin was not asked yet, so it is not late either.
+    #[test]
+    fn the_time_to_answer_counts_only_while_the_plugin_works() {
+        let runtime = switchy_async::runtime::Builder::new_multi_thread()
+            .max_blocking_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let limit = Duration::from_millis(200);
+            let (free, busy) = mpsc::channel::<()>();
+            let worker = switchy_async::task::spawn_blocking(move || busy.recv());
+            let plugin = Fake::failing("asked", "for-others");
+            let asked = plugin.clone();
+            let answer = switchy_async::task::spawn(async move {
+                ask_plugin(&asked, event("for-others"), limit).await
+            });
+            switchy_async::time::sleep(3 * limit).await;
+            assert!(!answer.is_finished());
+            free.send(()).unwrap();
+            worker.await.unwrap().unwrap();
+            assert_eq!(answer.await.unwrap(), Some(Err("no good".to_string())));
+
+            // It hangs with this event or with one before it.
+            for waits in ["settings", "earlier"] {
+                let (plugin, release) = Fake::hanging("hanging", waits);
+                queue_event(std::slice::from_ref(&plugin), event("earlier"));
+                assert_eq!(ask_plugin(&plugin, event("settings"), limit).await, None);
+                drop(release);
+            }
+        });
     }
 
     #[switchy_async::test]

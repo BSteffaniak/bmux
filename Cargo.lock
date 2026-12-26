@@ -5285,6 +5285,7 @@ dependencies = [
  "bmux_color",
  "bmux_command_palette_plugin",
  "bmux_config",
+ "bmux_config_composition",
  "bmux_connections_admin",
  "bmux_connections_plugin",
  "bmux_connections_plugin_api",

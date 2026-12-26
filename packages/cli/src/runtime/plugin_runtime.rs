@@ -8,7 +8,9 @@ pub(super) use event_queue::{
     STARTING_WAIT, STOP_EVENTS_LIMIT, dispatch_event, dispatch_stopping_event,
 };
 pub(super) use live::{LiveFacts, LivePlugin, LivePlugins, PluginSnapshot};
-pub(super) use live_change::{PluginChanges, PluginHost, PluginProblems, running_plugins};
+pub(super) use live_change::{
+    ConfigChanges, PluginChanges, PluginHost, PluginProblems, SettingsRefusals, running_plugins,
+};
 pub(super) use owned_frontends::OwnedFrontends;
 #[cfg(feature = "bundled-plugin-recording")]
 pub(super) mod recording_binding;
@@ -5597,7 +5599,7 @@ allow_hyphen_values=true
             context.provided_capabilities,
             vec!["example.provider.write".to_string()]
         );
-        assert_eq!(context.services.len(), 11);
+        assert_eq!(context.services.len(), 12);
         assert!(
             context
                 .services
@@ -5757,7 +5759,7 @@ allow_hyphen_values=true
                 "example.provider.write".to_string()
             ]
         );
-        assert_eq!(context.services.len(), 12);
+        assert_eq!(context.services.len(), 13);
         assert!(
             context
                 .services
