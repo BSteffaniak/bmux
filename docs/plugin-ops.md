@@ -76,7 +76,10 @@ A running bmux changes a plugin that supports it at once, and otherwise says
 that
 the server has to restart. When a new version does not start, the one before
 runs again. When the old version does not stop, nothing takes its place until
-the restart.
+the restart. A plugin that starts but does not handle the events that tell it so
+(`server_starting`, `server_started`) stays. `bmux plugin install` says what
+went wrong and fails, and `bmux plugin installed` shows it too: restart the
+server to try again, or remove the plugin.
 
 ### Publishing a Plugin
 

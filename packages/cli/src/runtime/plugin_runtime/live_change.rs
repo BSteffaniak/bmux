@@ -91,12 +91,13 @@ pub(in crate::runtime) struct PluginHost<'a> {
     /// Plugins whose instance did not stop: why, and the instance itself,
     /// whose work may still run.
     stuck: BTreeMap<String, (String, ProductionPlugin)>,
-    /// Plugins that did not start.
+    /// Plugins that did not start, or that run but did not handle that.
     failed: installed::Problems,
     problems: PluginProblems,
 }
 
-/// The installed plugins a host does not run although it should, and why.
+/// The plugins a host does not run although it should, and those that run with
+/// a problem, and why.
 #[derive(Clone, Default)]
 pub(in crate::runtime) struct PluginProblems(Arc<Mutex<installed::Problems>>);
 
@@ -208,10 +209,16 @@ impl<'a> PluginHost<'a> {
                     Err(error) => Err(error),
                 },
             };
-            if let Err(error) = started {
-                let error = format!("{error:#}");
-                warn!(plugin_id = id, error, "installed plugin did not start");
-                self.failed.insert(id.clone(), error);
+            match started {
+                Ok(None) => {}
+                Ok(Some(problem)) => {
+                    self.failed.insert(id.clone(), problem);
+                }
+                Err(error) => {
+                    let error = format!("{error:#}");
+                    warn!(plugin_id = id, error, "installed plugin did not start");
+                    self.failed.insert(id.clone(), error);
+                }
             }
         }
         self.report_problems(left_out, &registry);
@@ -332,19 +339,21 @@ impl<'a> PluginHost<'a> {
                 if let Err(reason) = self.stop(&running).await {
                     return Ok(self.keep_stuck(running, reason));
                 }
+                self.runs(plugin_id, None);
                 self.settle(&plan)?;
                 self.announce();
                 Ok(Change::Stopped)
             }
             (None, Some(installed)) => {
                 let next = self.load(installed, &plan).await?;
-                let result = self.start(next, &plan, Moment::Running).await;
-                if let Err(error) = result {
-                    return self.nothing_runs(plugin_id, &format!("{error:#}"));
+                match self.start(next, &plan, Moment::Running).await {
+                    Ok(problem) => {
+                        self.runs(plugin_id, problem);
+                        self.announce();
+                        Ok(Change::Started)
+                    }
+                    Err(error) => self.nothing_runs(plugin_id, &format!("{error:#}")),
                 }
-                self.runs(plugin_id);
-                self.announce();
-                Ok(Change::Started)
             }
             (Some(running), Some(installed)) => {
                 self.replace(plugin_id, running, installed, &plan).await
@@ -375,10 +384,13 @@ impl<'a> PluginHost<'a> {
             return Ok(self.keep_stuck(running, reason));
         }
         drop(running);
-        let Err(error) = self.start(next, plan, Moment::Running).await else {
-            self.runs(plugin_id);
-            self.announce();
-            return Ok(Change::Replaced);
+        let error = match self.start(next, plan, Moment::Running).await {
+            Ok(problem) => {
+                self.runs(plugin_id, problem);
+                self.announce();
+                return Ok(Change::Replaced);
+            }
+            Err(error) => error,
         };
         let error = format!("{error:#}");
         if self.stuck.contains_key(plugin_id) {
@@ -393,7 +405,8 @@ impl<'a> PluginHost<'a> {
             Err(failed) => Err(failed),
         };
         match restored {
-            Ok(()) => {
+            Ok(problem) => {
+                self.runs(plugin_id, problem);
                 self.announce();
                 Ok(Change::RolledBack { error })
             }
@@ -517,10 +530,17 @@ impl<'a> PluginHost<'a> {
     }
 
     /// Start `plugin` among the running ones. On failure it is stopped
-    /// again, or kept as stuck when that fails too.
-    async fn start(&mut self, plugin: ProductionPlugin, plan: &Plan, moment: Moment) -> Result<()> {
-        let Err(error) = self.bring_up(&plugin, plan, moment).await else {
-            return Ok(());
+    /// again, or kept as stuck when that fails too. Returns what a running
+    /// plugin made of being started, if that was a problem.
+    async fn start(
+        &mut self,
+        plugin: ProductionPlugin,
+        plan: &Plan,
+        moment: Moment,
+    ) -> Result<Option<String>> {
+        let error = match self.bring_up(&plugin, plan, moment).await {
+            Ok(problem) => return Ok(problem),
+            Err(error) => error,
         };
         if let Err(reason) = self.stop(&plugin).await {
             // A failed activation already tore the instance down, and doing it
@@ -533,7 +553,12 @@ impl<'a> PluginHost<'a> {
     }
 
     /// The steps the server's own startup takes for every plugin, for one.
-    async fn bring_up(&self, plugin: &ProductionPlugin, plan: &Plan, moment: Moment) -> Result<()> {
+    async fn bring_up(
+        &self,
+        plugin: &ProductionPlugin,
+        plan: &Plan,
+        moment: Moment,
+    ) -> Result<Option<String>> {
         let plugin_id = plugin.declaration.id.as_str();
         let points = self.server.extension_points();
         plugin.bind_owned_extensions(&points);
@@ -557,6 +582,7 @@ impl<'a> PluginHost<'a> {
             .contribute_extensions(&points)
             .await
             .with_context(|| format!("plugin '{plugin_id}' extension contributions"))?;
+        let mut problems = Vec::new();
         for event in ["server_starting", "server_started"] {
             // The host's lifecycle steps run between the two, as at startup.
             if event == "server_started" && moment == Moment::Running {
@@ -568,10 +594,15 @@ impl<'a> PluginHost<'a> {
                 .await?;
             }
             // As at startup, an event it does not handle does not end it.
-            dispatch_event(&alone, plugin_system_event(event), STARTING_WAIT).await;
+            let failures = dispatch_event(&alone, plugin_system_event(event), STARTING_WAIT).await;
+            problems.extend(
+                failures
+                    .iter()
+                    .map(|failure| format!("it failed to handle '{event}': {}", failure.reason)),
+            );
         }
         crate::runtime::bootstrap::forward_plugin_publications(self.server, &plugin.declaration);
-        Ok(())
+        Ok((!problems.is_empty()).then(|| problems.join("; ")))
     }
 
     /// Let the host's facts and in-process lookups follow a plugin's removal.
@@ -606,14 +637,20 @@ impl<'a> PluginHost<'a> {
         Change::NeedsRestart { reason }
     }
 
-    /// `plugin_id` runs now; forget that it did not before.
-    fn runs(&mut self, plugin_id: &str) {
+    /// `plugin_id` runs now, maybe with a `problem`; forget what was before.
+    fn runs(&mut self, plugin_id: &str, problem: Option<String>) {
         self.failed.remove(plugin_id);
-        self.problems
+        let mut problems = self
+            .problems
             .0
             .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(plugin_id);
+            .unwrap_or_else(PoisonError::into_inner);
+        problems.remove(plugin_id);
+        if let Some(problem) = problem {
+            problems.insert(plugin_id.to_string(), problem.clone());
+            drop(problems);
+            self.failed.insert(plugin_id.to_string(), problem);
+        }
     }
 
     /// The outcome when no instance of `plugin_id` runs after a failed start.

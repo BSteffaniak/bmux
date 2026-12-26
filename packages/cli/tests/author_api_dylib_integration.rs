@@ -794,6 +794,24 @@ async fn running(client: &mut bmux_client::BmuxClient) -> Vec<String> {
     ids.filter(|id| id.starts_with("example.")).collect()
 }
 
+/// What the server says is wrong with its plugins.
+async fn problems(
+    client: &mut bmux_client::BmuxClient,
+) -> Vec<bmux_plugin_sdk::host_points::host_plugin_problems::PluginProblem> {
+    use bmux_plugin_sdk::host_points::host_plugin_problems;
+    let answer = client
+        .invoke_service_raw(
+            "bmux.plugins.read",
+            bmux_ipc::InvokeServiceKind::Query,
+            host_plugin_problems::INTERFACE_ID_STR,
+            host_plugin_problems::OP_PROBLEMS.as_str(),
+            bmux_plugin_sdk::encode_service_message(&()).unwrap(),
+        )
+        .await
+        .expect("plugin problems");
+    bmux_plugin_sdk::decode_service_message(&answer).expect("plugin problems")
+}
+
 /// Answers every request, except as `on_activate` and `on_event` say.
 fn answering(on_activate: &str, on_event: &str) -> String {
     format!(
@@ -859,21 +877,9 @@ run(App(), layout=split("right", 22))
         .build()
         .expect("test runtime");
     runtime.block_on(async {
-        use bmux_plugin_sdk::host_points::host_plugin_problems::{self, PluginProblem};
         let mut client = connect(&sandbox, "left-out-test").await;
         assert_eq!(running(&mut client).await, ["example.works"]);
-        let answer = client
-            .invoke_service_raw(
-                "bmux.plugins.read",
-                bmux_ipc::InvokeServiceKind::Query,
-                host_plugin_problems::INTERFACE_ID_STR,
-                host_plugin_problems::OP_PROBLEMS.as_str(),
-                bmux_plugin_sdk::encode_service_message(&()).unwrap(),
-            )
-            .await
-            .expect("plugin problems");
-        let problems: Vec<PluginProblem> =
-            bmux_plugin_sdk::decode_service_message(&answer).expect("plugin problems");
+        let problems = problems(&mut client).await;
         for (id, reason) in [
             ("example.crashes", "ended without answering"),
             ("example.hangs", "timed out"),
@@ -889,6 +895,96 @@ run(App(), layout=split("right", 22))
             );
         }
     });
+}
+
+/// A plugin that hangs in an event, with a deadline far beyond the test's, can
+/// be replaced while the server goes on serving, and does not keep it from
+/// stopping. That its new instance does not handle being started is one of the
+/// problems the server tells of.
+#[test]
+fn a_hung_process_plugin_delays_neither_the_server_nor_its_stop() {
+    use bmux_plugin_sdk::host_points::{host_plugins_commands, host_plugins_types::Change};
+    /// The waits for events (10 s, then twice 5 s) and for calls (5 s and
+    /// 1 s), and as much again for a busy machine.
+    const BOUND: Duration = Duration::from_secs(60);
+    /// Much less than any of these waits, were one to hold the server up.
+    const RESPONSIVE: Duration = Duration::from_secs(4);
+
+    let mut sandbox = process_plugins(&[(
+        "example.hangs",
+        &answering("pass", "protocol.log('hangs'); time.sleep(3600)"),
+        "",
+    )]);
+    let manifest = sandbox.env.root().join("plugins/example.hangs/plugin.toml");
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    std::fs::write(&manifest, format!("live_reload = true\n{text}")).unwrap();
+    sandbox.server_env = vec![("BMUX_PROCESS_PLUGIN_TIMEOUT_MS", "3600000")];
+    sandbox.start();
+    let runtime = switchy_async::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("test runtime");
+    runtime.block_on(async {
+        let mut changing = connect(&sandbox, "changing").await;
+        let mut watching = connect(&sandbox, "watching").await;
+        let started = Instant::now();
+        let request = host_plugins_commands::client::SyncRequest {
+            plugin_id: "example.hangs".to_string(),
+            reload: true,
+        };
+        let sync = host_plugins_commands::OP_SYNC;
+        let change = switchy_async::time::timeout(
+            BOUND,
+            changing.invoke_service_raw(
+                "bmux.plugins.manage",
+                bmux_ipc::InvokeServiceKind::Command,
+                host_plugins_commands::INTERFACE_ID_STR,
+                sync.as_str(),
+                bmux_plugin_sdk::encode_service_message(&request).unwrap(),
+            ),
+        );
+        switchy_async::pin!(change);
+        let mut slowest = Duration::ZERO;
+        let change = loop {
+            switchy_async::select! {
+                change = &mut change => break change,
+                () = switchy_async::time::sleep(POLL) => {
+                    let asked = Instant::now();
+                    running(&mut watching).await;
+                    slowest = slowest.max(asked.elapsed());
+                }
+            }
+        };
+        let change: Change = bmux_plugin_sdk::decode_service_message(
+            &change
+                .unwrap_or_else(|_| panic!("still changing after {:?}", started.elapsed()))
+                .expect("sync"),
+        )
+        .expect("a change");
+        assert!(slowest < RESPONSIVE, "an answer took {slowest:?}");
+        assert_eq!(change, Change::Replaced);
+        let problems = problems(&mut watching).await;
+        assert!(
+            matches!(&problems[..], [problem] if problem.id == "example.hangs"
+                && problem.reason.contains("server_starting")
+                && problem.reason.contains("server_started")),
+            "{problems:?}"
+        );
+        assert_eq!(running(&mut watching).await, ["example.hangs"]);
+    });
+    drop(runtime);
+
+    let stopping = Instant::now();
+    let _ = sandbox.run(&["server", "stop"]);
+    let mut server = sandbox.server.take().expect("the server");
+    while server.try_wait().expect("inspect server").is_none() {
+        if stopping.elapsed() > BOUND {
+            let _ = server.kill();
+            let _ = server.wait();
+            panic!("the server did not stop: {}", sandbox.evidence());
+        }
+        std::thread::sleep(POLL);
+    }
 }
 
 /// A dylib plugin draws attach UI by publishing its presentation as retained

@@ -159,14 +159,16 @@ interface host-plugins-state {
 @interface-version(1)
 @access(owner-local)
 interface host-plugin-problems {
-    /// A plugin that should run but does not, and why.
+    /// A plugin that should run but does not, or that runs but did not
+    /// handle being started, and why.
     record plugin-problem {
         id: string,
         reason: string,
     }
 
     /// The plugins that were installed or that the configuration enables, but
-    /// that do not run.
+    /// that do not run, and those that `sync` or the host's start left running
+    /// with a problem.
     query problems() -> list<plugin-problem>;
 }
 

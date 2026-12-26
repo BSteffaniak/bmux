@@ -129,7 +129,8 @@ interface marketplace-types {
         parts: list<part>,
         /// The version the server runs now.
         running: string?,
-        /// Why it does not run, or cannot be read.
+        /// Why it does not run, or cannot be read, or what is wrong although
+        /// it runs.
         problem: string?,
     }
 

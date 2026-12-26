@@ -137,14 +137,19 @@ fn print_json(value: &impl serde::Serialize) -> Outcome {
     Ok(0)
 }
 
-fn report(results: &[PluginResult]) -> i32 {
+async fn report(place: &Place, results: &[PluginResult]) -> i32 {
+    let troubled = place.troubled(results).await;
     let mut code = 0;
     for result in results {
-        let (text, good) = show::result(result);
+        let problem = troubled.get(&result.id);
+        let (text, good) = show::result(result, problem);
         if good {
             println!("{text}");
         } else {
             eprintln!("{text}");
+            if problem.is_some() {
+                eprintln!("To remove it: bmux plugin remove {}", result.id);
+            }
             code = 1;
         }
     }
@@ -293,7 +298,7 @@ async fn carry_out(place: &Place, plan: &Planned, arguments: &[String]) -> Outco
         .carry_out(&plan.token, progress())
         .await
         .map_err(|error| failure(&error))?;
-    Ok(report(&results))
+    Ok(report(place, &results).await)
 }
 
 pub async fn install(cx: &Call, context: &NativeCommandContext) -> Outcome {
@@ -392,7 +397,7 @@ pub async fn remove(cx: &Call, context: &NativeCommandContext) -> Outcome {
         .remove(id, force, progress())
         .await
         .map_err(|error| failure(&error))?;
-    Ok(report(&results))
+    Ok(report(&place, &results).await)
 }
 
 pub async fn rollback(cx: &Call, context: &NativeCommandContext) -> Outcome {
@@ -403,7 +408,7 @@ pub async fn rollback(cx: &Call, context: &NativeCommandContext) -> Outcome {
         .roll_back(id, progress())
         .await
         .map_err(|error| failure(&error))?;
-    Ok(report(&results))
+    Ok(report(&place, &results).await)
 }
 
 pub async fn installed(cx: &Call, context: &NativeCommandContext) -> Outcome {
