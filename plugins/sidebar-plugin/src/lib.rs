@@ -497,6 +497,8 @@ struct CompanionState {
     /// Optimistically highlighted tab while an `activate-tab` click is in
     /// flight; reconciled when authoritative selection or an error arrives.
     optimistic_selected: Option<OptimisticSelection>,
+    /// Wakes the presentation when an optimistic selection starts, which time alone ends.
+    selection_started: std::sync::Arc<switchy_async::sync::Notify>,
     /// This attachment's projection of its personal tab view, when it has
     /// one; it decides which tabs are listed and in what order.
     personal: Option<personal_view::PersonalViewProjection>,
@@ -768,6 +770,7 @@ impl CompanionState {
             },
             selected_context_id: None,
             optimistic_selected: None,
+            selection_started: std::sync::Arc::new(switchy_async::sync::Notify::new()),
             personal: None,
             snapshot: tabs_list::TabListSnapshot {
                 tabs: Vec::new(),
@@ -1582,6 +1585,12 @@ impl CompanionState {
             })
     }
 
+    /// Whether time alone changes what the sidebar shows: an age it tells, or
+    /// a selection that is taken back when the server does not confirm it.
+    fn waits_for_time(&self) -> bool {
+        self.optimistic_selected.is_some() || self.activity.time_sensitive()
+    }
+
     /// Take the runtime's appearance (the theme) for everything the sidebar
     /// paints.
     fn apply_appearance(&mut self, appearance: &bmux_appearance::RuntimeAppearance) {
@@ -1674,6 +1683,7 @@ impl CompanionState {
             context_id: target,
             requested_at: std::time::Instant::now(),
         });
+        self.selection_started.notify_one();
         self.rebuild_snapshot();
         true
     }
@@ -2006,12 +2016,15 @@ impl SidebarPresentation {
         let mut sidebar = Self::mount(companion, presentation);
         let ui = sidebar.ui.handle();
         sidebar.task = Some(rt::spawn_named("sidebar-presentation", async move {
-            // Ages and working/done states change with time alone.
+            // Ages and working/done states change with time alone. Without
+            // any, nothing ticks.
             let mut tick = rt::time::interval(std::time::Duration::from_secs(1));
             // The working spinner's frames, only while one can be on screen.
             let mut frame = spinner_frames();
+            let selection_started = ui.read(|companion| companion.selection_started.clone());
             loop {
                 let animating = ui.read(CompanionState::animates).unwrap_or(false);
+                let timed = ui.read(CompanionState::waits_for_time).unwrap_or(false);
                 let mut changes = Changes::default();
                 switchy_async::select! {
                     result = tabs_rx.changed() => {
@@ -2037,7 +2050,9 @@ impl SidebarPresentation {
                     appearance = next_appearance(&mut appearance_rx) => {
                         changes.appearance = Some(appearance);
                     }
-                    _ = tick.tick() => {
+                    // The tick that ends the selection is needed from now on.
+                    () = notified(selection_started.as_deref()) => continue,
+                    _ = tick.tick(), if timed => {
                         // Late ticks are skipped, not caught up in a burst.
                         tick.reset();
                         changes.ticked = true;
@@ -2923,6 +2938,14 @@ impl CompanionState {
             self.remeasure(!ticked && !status_changed);
         }
         true
+    }
+}
+
+/// Completes when `started` is notified; never without one.
+async fn notified(started: Option<&switchy_async::sync::Notify>) {
+    match started {
+        Some(started) => started.notified().await,
+        None => std::future::pending().await,
     }
 }
 
