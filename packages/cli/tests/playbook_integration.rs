@@ -942,6 +942,8 @@ fn parse_and_validate_fixtures() {
         "render_assert_exact_trace_single_line.dsl",
         "render_assert_status_only.dsl",
         "render_assert_focus_change.dsl",
+        "pane_indexes_count_from_one.dsl",
+        "pane_index_zero.dsl",
         "render_assert_split_pane.dsl",
         "render_assert_resize_viewport.dsl",
         "render_assert_alt_screen_transition.dsl",
@@ -998,6 +1000,20 @@ fn playbook_render_assert_status_only() {
 #[test]
 fn playbook_render_assert_focus_change() {
     assert_render_fixture_passes("render_assert_focus_change.dsl");
+}
+
+#[test]
+fn pane_steps_count_panes_from_one() {
+    let (json, success) = run_playbook_fixture("pane_indexes_count_from_one.dsl");
+    assert!(success, "{json:#}");
+}
+
+#[test]
+fn there_is_no_pane_zero() {
+    let (json, success) = run_playbook_fixture("pane_index_zero.dsl");
+    assert!(!success, "{json:#}");
+    let error = json.to_string();
+    assert!(error.contains("pane index '0' not found"), "{json:#}");
 }
 
 #[test]
