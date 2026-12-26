@@ -1451,10 +1451,7 @@ async fn serve_pairing(
     )
     .await?;
     // The request expires on the session's clock; wait as long on the host's.
-    let deadline = rt::time::Instant::now()
-        + submitted
-            .expires_at
-            .saturating_duration_since(Instant::now());
+    let deadline = rt::time::Instant::now() + submitted.remaining();
     let decision = switchy_async::select! {
         decision = submitted.decision => decision.unwrap_or(Decision::Refused(Refusal::Expired)),
         () = rt::time::sleep_until(deadline) => {

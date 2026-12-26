@@ -54,9 +54,8 @@ use async_trait::async_trait;
 use bmux_error::{Context as _, Result};
 use bmux_plugin_runtime::rt::quic::p2p::{P2pConnection, P2pEndpoint};
 use bmux_plugin_runtime::rt::{self, quic};
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::io;
-use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 use switchy_async::io::DuplexStream;
 use switchy_async::sync::mpsc;
@@ -78,6 +77,7 @@ use switchy_connect::{Backend, Channel, DialContext};
 use switchy_p2p::{
     AddrHint, CloseReason, ConnectError, EndpointEvent, Observer, PeerAddr, PeerId, TransportLimits,
 };
+use switchy_thread::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 /// The ALPN of a link's channels: `switchy-link/1:bmux/session/2`.
 #[must_use]
@@ -644,10 +644,10 @@ struct Channels {
 /// Which device each client endpoint key's channels speak for, while it has
 /// channels.
 #[derive(Default)]
-struct Devices(Mutex<HashMap<PeerId, Channels>>);
+struct Devices(Mutex<BTreeMap<PeerId, Channels>>);
 
 impl Devices {
-    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<PeerId, Channels>> {
+    fn lock(&self) -> MutexGuard<'_, BTreeMap<PeerId, Channels>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 

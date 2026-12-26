@@ -49,6 +49,7 @@ simulated bmux_raster
 partial bmux_recording_bridge
 simulated bmux_recording_protocol
 simulated bmux_recording_runtime
+simulated bmux_remote_transport
 simulated bmux_render_policy
 simulated bmux_replay_marker
 simulated bmux_scene_protocol

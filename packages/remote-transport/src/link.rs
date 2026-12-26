@@ -38,7 +38,7 @@ impl Secret {
     /// Fails when the operating system can't supply secure randomness.
     pub fn generate() -> Result<Self> {
         let mut bytes = [0; 32];
-        switchy_random::os_fill_bytes(&mut bytes)
+        crate::randomness::fill(&mut bytes)
             .map_err(|_| bmux_error::err!("no secure randomness"))?;
         Ok(Self(bytes))
     }

@@ -14,9 +14,10 @@ use crate::link::Secret;
 use crate::trust::Role;
 use bmux_plugin_runtime::rt;
 use protocol::{DeviceMessage, Refusal};
-use std::collections::{BTreeMap, HashMap, VecDeque};
-use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::collections::{BTreeMap, VecDeque};
+use std::time::Duration;
+use switchy_thread::sync::{Mutex, MutexGuard, PoisonError};
+use switchy_time::Instant;
 use switchy_uuid::Uuid;
 
 pub const DEFAULT_TTL: Duration = Duration::from_secs(600);
@@ -69,7 +70,7 @@ struct Session {
     expires_at: Instant,
     failed_attempts: u32,
     /// Failed proofs by source (bounded by [`MAX_FAILED_ATTEMPTS`]).
-    failed_by_source: HashMap<String, u32>,
+    failed_by_source: BTreeMap<String, u32>,
     /// Every device key that proved the secret (at most two: the second
     /// ends the session).
     provers: Vec<bmux_plugin_runtime::rt::quic::PublicKey>,
@@ -116,8 +117,16 @@ impl Approval {
 pub struct Submitted {
     pub request_id: String,
     pub phrase: String,
-    pub expires_at: Instant,
+    expires_at: Instant,
     pub decision: switchy_async::sync::oneshot::Receiver<Decision>,
+}
+
+impl Submitted {
+    /// How much longer the owner has to decide.
+    #[must_use]
+    pub fn remaining(&self) -> Duration {
+        self.expires_at.saturating_duration_since(Instant::now())
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -134,10 +143,8 @@ pub struct Sessions {
 }
 
 impl Sessions {
-    fn lock(&self) -> std::sync::MutexGuard<'_, Option<Session>> {
-        self.state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    fn lock(&self) -> MutexGuard<'_, Option<Session>> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Open a session, ending any previous one.
@@ -166,7 +173,7 @@ impl Sessions {
             name,
             expires_at: Instant::now() + ttl,
             failed_attempts: 0,
-            failed_by_source: HashMap::new(),
+            failed_by_source: BTreeMap::new(),
             provers: Vec::new(),
             waiting: BTreeMap::new(),
             events: VecDeque::new(),

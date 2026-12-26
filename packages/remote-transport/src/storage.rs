@@ -7,14 +7,19 @@ use bmux_error::{Context, Result, bail};
 use std::ffi::{CStr, CString};
 use std::path::{Path, PathBuf};
 
-#[cfg(unix)]
+// A simulation has Unix's directory handles on every system.
+#[cfg(any(unix, feature = "simulator"))]
 mod unix;
-#[cfg(windows)]
+#[cfg(all(windows, not(feature = "simulator")))]
 mod windows;
-#[cfg(unix)]
+#[cfg(any(unix, feature = "simulator"))]
 pub use unix::PrivateDirectory;
-#[cfg(windows)]
+#[cfg(all(windows, not(feature = "simulator")))]
 pub use windows::PrivateDirectory;
+#[cfg(any(unix, feature = "simulator"))]
+type LockFile = switchy_fs::sync::File;
+#[cfg(all(windows, not(feature = "simulator")))]
+type LockFile = std::fs::File; // simulation-safe: Windows only, never simulated
 
 /// Largest private record accepted.
 pub const RECORD_LIMIT: u64 = 1_048_576;
@@ -29,9 +34,8 @@ pub fn connections_dir(state_dir: &Path) -> Result<PathBuf> {
     if !state_dir.is_absolute() {
         bail!("connections storage requires an absolute state directory");
     }
-    std::fs::create_dir_all(state_dir).context("create state directory")?;
-    let root = state_dir
-        .canonicalize()
+    switchy_fs::sync::create_dir_all(state_dir).context("create state directory")?;
+    let root = switchy_fs::sync::canonicalize(state_dir)
         .context("resolve state directory")?
         .join("connections");
     PrivateDirectory::open(&root)?;
@@ -123,7 +127,7 @@ impl RecordStore {
 
 /// A held exclusive lock file; released on drop.
 pub struct HeldLock {
-    _file: std::fs::File,
+    _file: LockFile,
 }
 
 /// Take `name` in `directory` without waiting.

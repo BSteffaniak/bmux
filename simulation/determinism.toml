@@ -38,7 +38,7 @@ forbid = [
 [status]
 product     = "../Cargo.toml"
 record      = "coverage.txt"
-simulations = ["consensus", "consensus-cluster", "local-terminal", "pane-runtime", "pty", "server"]
+simulations = ["consensus", "consensus-cluster", "local-terminal", "pane-runtime", "pty", "remote", "server"]
 
 # Every crate the simulations link from a registry or git repository, as with `cargo vet`: a
 # crate (or version) not covered here fails the check until it is audited.
@@ -60,6 +60,12 @@ name = "aead"
 version = "=0.5.2"
 verdict = "not-run"
 reason = "Linked through aes-gcm; none of it runs in a run: no line ran in 200 runs of consensus-cluster (three and five voters) or in the consensus model check's random walks on macOS (2026-12-09), and `cargo sim consensus-cluster --coverage` checks that."
+
+[[audit]]
+name = "aead"
+version = "=0.6.1"
+verdict = "not-run"
+reason = "Linked through snow, the Noise handshake of switchy_connect's encrypted channels (link upgrades, published shares); the remote simulation runs none of it yet: it covers the QUIC layer and the host's stored state."
 
 [[audit]]
 name = "aes"
@@ -140,6 +146,12 @@ verdict = "pure"
 reason = "Flag types."
 
 [[audit]]
+name = "blake2"
+version = "=0.11.0"
+verdict = "not-run"
+reason = "Linked through snow, the Noise handshake of switchy_connect's encrypted channels (link upgrades, published shares); the remote simulation runs none of it yet: it covers the QUIC layer and the host's stored state."
+
+[[audit]]
 name = "blake3"
 version = "=1.8.7"
 verdict = "not-run"
@@ -182,6 +194,12 @@ verdict = "not-run"
 reason = "Linked through rand; none of it runs in a run: no line ran in 200 runs of consensus-cluster (three and five voters) or in the consensus model check's random walks on macOS (2026-12-09), and `cargo sim consensus-cluster --coverage` checks that."
 
 [[audit]]
+name = "chacha20poly1305"
+version = "=0.11.0"
+verdict = "not-run"
+reason = "Linked through snow, the Noise handshake of switchy_connect's encrypted channels (link upgrades, published shares); the remote simulation runs none of it yet: it covers the QUIC layer and the host's stored state."
+
+[[audit]]
 name = "chrono"
 version = "^0.4"
 verdict = "not-run"
@@ -192,6 +210,12 @@ name = "cipher"
 version = "=0.4.4"
 verdict = "not-run"
 reason = "Linked through aes, aes-gcm, ctr; none of it runs in a run: no line ran in 200 runs of consensus-cluster (three and five voters) or in the consensus model check's random walks on macOS (2026-12-09), and `cargo sim consensus-cluster --coverage` checks that."
+
+[[audit]]
+name = "cipher"
+version = "=0.5.3"
+verdict = "not-run"
+reason = "Linked through snow, the Noise handshake of switchy_connect's encrypted channels (link upgrades, published shares); the remote simulation runs none of it yet: it covers the QUIC layer and the host's stored state."
 
 [[audit]]
 name = "cmov"
@@ -248,6 +272,12 @@ verdict = "restricted"
 reason = "FFI declarations for macOS's Core Foundation (coverage cannot see calls into them), reached only through core-foundation and security-framework, which never run. Forbidden in scanned crates (`core_foundation_sys`)."
 
 [[audit]]
+name = "cpubits"
+version = "=0.1.1"
+verdict = "not-run"
+reason = "In the lockfile for snow's optional P-256 support, which nothing enables: not even built."
+
+[[audit]]
 name = "cpufeatures"
 version = "^0.3"
 verdict = "pure"
@@ -264,6 +294,12 @@ name = "crc32fast"
 version = "^1"
 verdict = "pure"
 reason = "CRC-32."
+
+[[audit]]
+name = "crypto-bigint"
+version = "=0.7.12"
+verdict = "not-run"
+reason = "In the lockfile for snow's optional P-256 support, which nothing enables: not even built."
 
 [[audit]]
 name = "crypto-common"
@@ -297,9 +333,9 @@ reason = "Linked through iroh; none of it runs in a run: no line ran in 200 runs
 
 [[audit]]
 name = "curve25519-dalek"
-version = "=5.0.0"
+version = "=5.1.0"
 verdict = "pure"
-reason = "Curve25519 arithmetic, run deriving node identities (ed25519 public keys) in consensus-cluster and consensus. Scanned clean by `switchy_cargo --scan-external` (2026-12-09); its CPU-feature backends compute the same results."
+reason = "Curve25519 arithmetic, run deriving node identities (ed25519 public keys) in consensus-cluster and consensus, and the keys of machines in remote. Scanned clean by `switchy_cargo --scan-external` (2026-12-26); its CPU-feature backends compute the same results."
 
 [[audit]]
 name = "data-encoding"
@@ -350,6 +386,12 @@ verdict = "restricted"
 reason = "macOS's Grand Central Dispatch, reached only through ctrlc's handler (a semaphore). Forbidden in scanned crates (`dispatch2`)."
 
 [[audit]]
+name = "ecdsa"
+version = "=0.17.1"
+verdict = "not-run"
+reason = "In the lockfile for snow's optional P-256 support, which nothing enables: not even built."
+
+[[audit]]
 name = "ed25519"
 version = "=3.0.0"
 verdict = "not-run"
@@ -366,6 +408,12 @@ name = "either"
 version = "^1"
 verdict = "pure"
 reason = "A sum type."
+
+[[audit]]
+name = "elliptic-curve"
+version = "=0.14.3"
+verdict = "not-run"
+reason = "In the lockfile for snow's optional P-256 support, which nothing enables: not even built."
 
 [[audit]]
 name = "embedded-io"
@@ -408,6 +456,12 @@ name = "fastrand"
 version = "^2"
 verdict = "restricted"
 reason = "Thread-local generator seeded from the OS. No scanned crate may call it (rand-like entry points are forbidden); reached only inside other dependencies."
+
+[[audit]]
+name = "ff"
+version = "=0.14.0"
+verdict = "not-run"
+reason = "In the lockfile for snow's optional P-256 support, which nothing enables: not even built."
 
 [[audit]]
 name = "fixedbitset"
@@ -548,6 +602,12 @@ verdict = "not-run"
 reason = "Linked through aes-gcm; none of it runs in a run: no line ran in 200 runs of consensus-cluster (three and five voters) or in the consensus model check's random walks on macOS (2026-12-09), and `cargo sim consensus-cluster --coverage` checks that."
 
 [[audit]]
+name = "group"
+version = "=0.14.0"
+verdict = "not-run"
+reason = "In the lockfile for snow's optional P-256 support, which nothing enables: not even built."
+
+[[audit]]
 name = "h2"
 version = "^0.4"
 verdict = "not-run"
@@ -570,6 +630,18 @@ name = "hex"
 version = "^0.4"
 verdict = "pure"
 reason = "Encodes and decodes hexadecimal text."
+
+[[audit]]
+name = "hkdf"
+version = "=0.13.0"
+verdict = "not-run"
+reason = "In the lockfile for snow's optional P-256 support, which nothing enables: not even built."
+
+[[audit]]
+name = "hmac"
+version = "=0.13.0"
+verdict = "not-run"
+reason = "In the lockfile for snow's optional P-256 support, which nothing enables: not even built."
 
 [[audit]]
 name = "hostname"
@@ -738,6 +810,12 @@ name = "inout"
 version = "=0.1.4"
 verdict = "not-run"
 reason = "Linked through cipher; none of it runs in a run: no line ran in 200 runs of consensus-cluster (three and five voters) or in the consensus model check's random walks on macOS (2026-12-09), and `cargo sim consensus-cluster --coverage` checks that."
+
+[[audit]]
+name = "inout"
+version = "=0.2.6"
+verdict = "not-run"
+reason = "Linked through snow, the Noise handshake of switchy_connect's encrypted channels (link upgrades, published shares); the remote simulation runs none of it yet: it covers the QUIC layer and the host's stored state."
 
 [[audit]]
 name = "ipnet"
@@ -1148,6 +1226,12 @@ verdict = "not-run"
 reason = "Linked through opentelemetry-otlp, opentelemetry-proto, switchy_telemetry; none of it runs in a run: no line ran in 300 guided runs of each simulation on Linux and macOS (2026-11-25), and `cargo sim NAME --coverage` checks that nightly."
 
 [[audit]]
+name = "p256"
+version = "=0.14.0"
+verdict = "not-run"
+reason = "In the lockfile for snow's optional P-256 support, which nothing enables: not even built."
+
+[[audit]]
 name = "papaya"
 version = "=0.2.5"
 verdict = "not-run"
@@ -1202,6 +1286,12 @@ verdict = "not-run"
 reason = "Linked through netdev; none of it runs in a run: no line ran in 200 runs of consensus-cluster (three and five voters) or in the consensus model check's random walks on macOS (2026-12-09), and `cargo sim consensus-cluster --coverage` checks that."
 
 [[audit]]
+name = "poly1305"
+version = "=0.9.1"
+verdict = "not-run"
+reason = "Linked through snow, the Noise handshake of switchy_connect's encrypted channels (link upgrades, published shares); the remote simulation runs none of it yet: it covers the QUIC layer and the host's stored state."
+
+[[audit]]
 name = "polyval"
 version = "=0.6.2"
 verdict = "not-run"
@@ -1242,6 +1332,18 @@ name = "ppv-lite86"
 version = "^0.2"
 verdict = "not-run"
 reason = "Linked through rand_chacha; none of it runs in a run: no line ran in 300 guided runs of each simulation on Linux and macOS (2026-11-25), and `cargo sim NAME --coverage` checks that nightly."
+
+[[audit]]
+name = "primefield"
+version = "=0.14.0"
+verdict = "not-run"
+reason = "In the lockfile for snow's optional P-256 support, which nothing enables: not even built."
+
+[[audit]]
+name = "primeorder"
+version = "=0.14.0"
+verdict = "not-run"
+reason = "In the lockfile for snow's optional P-256 support, which nothing enables: not even built."
 
 [[audit]]
 name = "prost"
@@ -1301,7 +1403,7 @@ reason = "Linked through noq-proto; none of it runs in a run: no line ran in 200
 name = "redb"
 version = "=4.1.0"
 verdict = "restricted"
-reason = "The owned consensus store: runs in consensus-cluster, on the cluster plugin's own StorageBackend over switchy_fs. Its file backend (Database::create and ::open, backends::FileBackend: std::fs, pread/pwrite) is forbidden in scanned crates; the plugin opens databases only with Builder::create_with_backend (the builder's path-taking create and open are method calls the scan cannot tell from switchy_fs's, and are not used). Its std locks and condition variable are taken only by the one storage worker using each database, which never waits on them. Its RandomState maps are internal lookups; iterating them orders per-table root updates in a commit, which left no observation different in process-verified runs (SIMULATOR_VERIFY_DETERMINISM=process). Scanned by `switchy_cargo --scan-external` (2026-12-09)."
+reason = "The owned consensus store: runs in consensus-cluster, on the cluster plugin's own StorageBackend over switchy_fs. Its file backend (Database::create and ::open, backends::FileBackend: std::fs, pread/pwrite) is forbidden in scanned crates; the plugin opens databases only with Builder::create_with_backend (the builder's path-taking create and open are method calls the scan cannot tell from switchy_fs's, and are not used). Its std locks and condition variable are taken only by the one storage worker using each database, which never waits on them. The remote transport's trust store runs in the remote simulation the same way, on its own backend, one user of the database at a time behind a switchy_thread lock. Its RandomState maps are internal lookups; iterating them orders per-table root updates in a commit, which left no observation different in process-verified runs (SIMULATOR_VERIFY_DETERMINISM=process). Scanned by `switchy_cargo --scan-external` (2026-12-09)."
 
 [[audit]]
 name = "regex"
@@ -1416,6 +1518,12 @@ name = "scopeguard"
 version = "^1"
 verdict = "pure"
 reason = "Scope guards."
+
+[[audit]]
+name = "sec1"
+version = "=0.8.1"
+verdict = "not-run"
+reason = "In the lockfile for snow's optional P-256 support, which nothing enables: not even built."
 
 [[audit]]
 name = "security-framework"
@@ -1580,6 +1688,12 @@ verdict = "pure"
 reason = "Inline vectors."
 
 [[audit]]
+name = "snow"
+version = "=0.10.3"
+verdict = "not-run"
+reason = "The Noise handshake of switchy_connect's encrypted channels (link upgrades, published shares); the remote simulation runs none of it yet: it covers the QUIC layer and the host's stored state."
+
+[[audit]]
 name = "socket-pktinfo"
 version = "^0.4"
 verdict = "not-run"
@@ -1650,6 +1764,12 @@ name = "switchy_async"
 version = "*"
 verdict = "controlled"
 reason = "The switchy simulators and the simvar harness: they provide the controlled versions."
+
+[[audit]]
+name = "switchy_connect"
+version = "*"
+verdict = "not-run"
+reason = "Links and forwarding, linked through bmux_remote_transport. Written on switchy's tasks, time and randomness and tested on its simulator, but the remote simulation opens no link yet; audit it (its HashMaps in pool.rs, its std locks) when it does."
 
 [[audit]]
 name = "switchy_database"
@@ -2036,6 +2156,12 @@ verdict = "not-run"
 reason = "Linked through polyval; none of it runs in a run: no line ran in 200 runs of consensus-cluster (three and five voters) or in the consensus model check's random walks on macOS (2026-12-09), and `cargo sim consensus-cluster --coverage` checks that."
 
 [[audit]]
+name = "universal-hash"
+version = "=0.6.1"
+verdict = "not-run"
+reason = "Linked through snow, the Noise handshake of switchy_connect's encrypted channels (link upgrades, published shares); the remote simulation runs none of it yet: it covers the QUIC layer and the host's stored state."
+
+[[audit]]
 name = "untrusted"
 version = "=0.9.0"
 verdict = "pure"
@@ -2088,6 +2214,12 @@ name = "winnow"
 version = "^1"
 verdict = "pure"
 reason = "Parser combinators."
+
+[[audit]]
+name = "wnaf"
+version = "=0.14.1"
+verdict = "not-run"
+reason = "In the lockfile for snow's optional P-256 support, which nothing enables: not even built."
 
 [[audit]]
 name = "writeable"

@@ -62,13 +62,13 @@ use bmux_plugin_runtime::rt::{self, quic};
 use std::future::Future;
 use std::net::SocketAddr;
 use std::pin::Pin;
-use std::sync::Arc;
 use std::time::Duration;
 use switchy_connect::admission::Credential;
 use switchy_connect::forward::{
     DatagramSocket, Destination, ForwardConfig, ForwardLimits, ForwardRoute, Requester, ServeError,
 };
 use switchy_connect::p2p::P2pSession;
+use switchy_thread::sync::Arc;
 
 pub use switchy_connect::forward::{
     Forwarded, Forwarding, MAX_DATAGRAM, MAX_REASON, MAX_TARGET, OPEN, OPEN_DATAGRAMS, Refusal,

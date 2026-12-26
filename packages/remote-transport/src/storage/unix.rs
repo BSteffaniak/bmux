@@ -1,15 +1,34 @@
+//! Private directories over directory handles, on Unix and in simulations.
 #[cfg(test)]
 use super::RecordStore;
 use bmux_error::{Context, Result, bail};
 use std::ffi::{CStr, CString};
-use std::fs::{DirBuilder, File, OpenOptions};
-use std::io::{Read, Write};
-use std::os::fd::{AsRawFd, FromRawFd};
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+use std::io::{ErrorKind, Read, Write};
 use std::path::Path;
+use switchy_fs::Metadata;
+use switchy_fs::sync::{Dir, File, OpenOptions, current_uid};
 
 pub struct PrivateDirectory {
-    handle: File,
+    handle: Dir,
+}
+
+/// Open an existing entry, or fail: never through a link, and never waiting on a
+/// FIFO planted under its name.
+const fn existing() -> OpenOptions {
+    OpenOptions::new()
+        .read(true)
+        .nofollow(true)
+        .nonblocking(true)
+}
+
+/// Create the entry, owner-only, or fail when it exists.
+const fn created() -> OpenOptions {
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .nofollow(true)
+        .nonblocking(true)
 }
 
 impl PrivateDirectory {
@@ -17,123 +36,103 @@ impl PrivateDirectory {
     ///
     /// # Errors
     ///
-    /// Fails when the directory can't be created or opened, is a link, isn't
-    /// owned by the current user with no group/other access, or its parent
-    /// can't be synced.
+    /// Fails when the directory can't be created or opened, it or its parent is
+    /// a link, it isn't owned by the current user with no group/other access, or
+    /// its parent can't be synced.
     pub fn open(path: &Path) -> Result<Self> {
-        match DirBuilder::new().mode(0o700).create(path) {
+        let parent = path.parent().context("identity directory needs a parent")?;
+        let name = path
+            .file_name()
+            .context("identity directory needs a name")?;
+        let parent = Dir::open(parent).context("open the private directory's parent")?;
+        match parent.create_dir_at(name, 0o700) {
             Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
             Err(error) => return Err(error).context("create private identity directory"),
         }
-        let handle = OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY)
-            .open(path)?;
-        check_private(&handle, true)?;
+        let handle = parent.open_dir_at(name)?;
+        check_private(&handle.metadata()?, true)?;
         // Persist the directory entry even when another initializer created it.
-        File::open(path.parent().context("identity directory needs a parent")?)?.sync_all()?;
+        parent.sync()?;
         Ok(Self { handle })
     }
 
     pub(crate) fn lock(&self, name: &CStr) -> Result<File> {
-        // Open a fresh description per transaction to serialize threads as well
-        // as processes. Publish once with O_EXCL, then open existing names without
-        // O_CREAT: concurrent O_CREAT and flock can race with ENOENT on macOS.
-        // Never unlink the shared lock name.
-        let lock = match self.open_file(
-            name,
-            libc::O_RDWR | libc::O_CREAT | libc::O_EXCL | libc::O_NONBLOCK,
-        ) {
-            Ok(lock) => lock,
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                self.open_file(name, libc::O_RDWR | libc::O_NONBLOCK)?
-            }
-            Err(error) => return Err(error).context("create pairing store lock"),
-        };
-        check_private(&lock, false)?;
-        loop {
-            // SAFETY: lock owns a live descriptor, released on every return path.
-            if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) } == 0 {
-                return Ok(lock);
-            }
-            let error = std::io::Error::last_os_error();
-            if error.kind() != std::io::ErrorKind::Interrupted {
-                return Err(error).context("lock pairing store");
-            }
-        }
+        let lock = self.lock_file(name).context("create pairing store lock")?;
+        check_private(&lock.metadata()?, false)?;
+        lock.lock().context("lock pairing store")?;
+        Ok(lock)
     }
 
     /// Take an exclusive lock without waiting; `None` when another holder has it.
     pub(crate) fn try_lock(&self, name: &CStr) -> Result<Option<File>> {
-        let lock = match self.open_file(
-            name,
-            libc::O_RDWR | libc::O_CREAT | libc::O_EXCL | libc::O_NONBLOCK,
-        ) {
-            Ok(lock) => lock,
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                self.open_file(name, libc::O_RDWR | libc::O_NONBLOCK)?
-            }
-            Err(error) => return Err(error).context("create private lock"),
-        };
-        check_private(&lock, false)?;
+        let lock = self.lock_file(name).context("create private lock")?;
+        check_private(&lock.metadata()?, false)?;
         loop {
-            // SAFETY: lock owns a live descriptor, released on every return path.
-            if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
-                return Ok(Some(lock));
+            match lock.try_lock() {
+                Ok(()) => return Ok(Some(lock)),
+                Err(error) => match error.kind() {
+                    ErrorKind::Interrupted => {}
+                    ErrorKind::WouldBlock => return Ok(None),
+                    _ => return Err(error).context("lock private record"),
+                },
             }
-            let error = std::io::Error::last_os_error();
-            match error.kind() {
-                std::io::ErrorKind::Interrupted => {}
-                std::io::ErrorKind::WouldBlock => return Ok(None),
-                _ => return Err(error).context("lock private record"),
+        }
+    }
+
+    /// A fresh handle on the lock file `name`, created when missing.
+    ///
+    /// Fresh per transaction, to serialize threads as well as processes. Publish once
+    /// exclusively, then open existing names without creating: concurrent creation and
+    /// locking can race with `ENOENT` on macOS. Never unlink the shared lock name.
+    fn lock_file(&self, name: &CStr) -> std::io::Result<File> {
+        match self.open_file(name, &created().read(true)) {
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => {
+                self.open_file(name, &existing().write(true))
             }
+            result => result,
         }
     }
 
     pub(crate) fn remove_record(&self, name: &CStr) -> Result<()> {
-        // SAFETY: checked directory and static single-component name.
-        if unsafe { libc::unlinkat(self.handle.as_raw_fd(), name.as_ptr(), 0) } != 0 {
-            return Err(std::io::Error::last_os_error()).context("remove pairing record");
-        }
-        self.handle.sync_all()?;
+        self.handle
+            .remove_file_at(entry(name)?)
+            .context("remove pairing record")?;
+        self.handle.sync()?;
         Ok(())
     }
 
     pub(crate) fn read_record(&self, name: &CStr, limit: u64) -> Result<Option<Vec<u8>>> {
-        let mut file = match self.open_file(name, libc::O_RDONLY | libc::O_NONBLOCK) {
+        let mut file = match self.open_file(name, &existing()) {
             Ok(file) => file,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error).context("open persistent endpoint identity"),
         };
-        check_private(&file, false)?;
+        check_private(&file.metadata()?, false)?;
         let mut bytes = Vec::new();
         (&mut file).take(limit + 1).read_to_end(&mut bytes)?;
         if u64::try_from(bytes.len())? > limit {
             bail!("private record exceeds size limit");
         }
         file.sync_all()?;
-        self.handle.sync_all()?;
+        self.handle.sync()?;
         Ok(Some(bytes))
     }
 
     /// Atomically create `name` unless it exists; returns the winning bytes.
     pub(crate) fn publish_record(&self, name: &CStr, bytes: &[u8]) -> Result<Vec<u8>> {
         let temporary = CString::new(format!(".publish-{}", switchy_uuid::Uuid::new_v4()))?;
-        let mut file = self.open_file(&temporary, libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL)?;
+        let mut file = self.open_file(&temporary, &created())?;
         let result = self.publish_from(name, &temporary, &mut file, bytes);
-        // SAFETY: directory fd and the NUL-terminated name remain valid for this call.
         // Only remove a temporary entry we successfully created, never the destination.
-        let cleanup = unsafe { libc::unlinkat(self.handle.as_raw_fd(), temporary.as_ptr(), 0) };
-        // A rename-based publish (Android) already consumed the temporary entry.
-        let cleanup_error = (cleanup != 0)
-            .then(std::io::Error::last_os_error)
-            .filter(|error| error.kind() != std::io::ErrorKind::NotFound);
+        let cleanup = match self.handle.remove_file_at(entry(&temporary)?) {
+            // A rename-based publish (Android) already consumed the temporary entry.
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+            cleanup => cleanup,
+        };
         let winner = result?;
-        if let Some(error) = cleanup_error {
-            return Err(error).context("remove temporary identity record");
-        }
-        self.handle.sync_all()?;
+        cleanup.context("remove temporary identity record")?;
+        self.handle.sync()?;
         Ok(winner)
     }
 
@@ -146,112 +145,64 @@ impl PrivateDirectory {
     ) -> Result<Vec<u8>> {
         file.write_all(bytes)?;
         file.sync_all()?;
-        let result = self.link_new(temporary, name);
-        if result != 0 {
-            let error = std::io::Error::last_os_error();
-            if error.kind() != std::io::ErrorKind::AlreadyExists {
-                return Err(error).context("publish private record");
-            }
+        match self.link_new(temporary, name) {
+            Ok(()) => {}
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error).context("publish private record"),
         }
         self.read_record(name, 65_536)?
             .context("published record disappeared")
     }
 
-    /// Give `temporary`'s file the name `name` unless `name` exists (EEXIST then);
-    /// returns the call's result (0 on success, errno set otherwise).
+    /// Give `temporary`'s file the name `name`, atomically failing with `EEXIST`
+    /// rather than replacing a concurrent winner.
     #[cfg(not(target_os = "android"))]
-    fn link_new(&self, temporary: &CStr, name: &CStr) -> libc::c_int {
-        // SAFETY: both names are valid C strings; the directory fd is live. linkat
-        // atomically fails with EEXIST rather than replacing a concurrent winner.
-        unsafe {
-            libc::linkat(
-                self.handle.as_raw_fd(),
-                temporary.as_ptr(),
-                self.handle.as_raw_fd(),
-                name.as_ptr(),
-                0,
-            )
-        }
+    fn link_new(&self, temporary: &CStr, name: &CStr) -> std::io::Result<()> {
+        self.handle
+            .hard_link_at(entry(temporary)?, &self.handle, entry(name)?)
     }
 
     /// Android forbids apps hard links in their data directories (`SELinux` denies
     /// `link`), so move the temporary into place instead, as atomically and with the
-    /// same EEXIST when a concurrent winner got there first.
+    /// same `EEXIST` when a concurrent winner got there first.
     #[cfg(target_os = "android")]
-    fn link_new(&self, temporary: &CStr, name: &CStr) -> libc::c_int {
-        const RENAME_NOREPLACE: libc::c_uint = 1;
-        // SAFETY: renameat2 with live directory descriptors and valid NUL-terminated
-        // names; RENAME_NOREPLACE refuses to replace an existing entry.
-        let result = unsafe {
-            libc::syscall(
-                libc::SYS_renameat2,
-                self.handle.as_raw_fd(),
-                temporary.as_ptr(),
-                self.handle.as_raw_fd(),
-                name.as_ptr(),
-                RENAME_NOREPLACE,
-            )
-        };
-        // The syscall returns 0 or -1.
-        libc::c_int::try_from(result).unwrap_or(-1)
+    fn link_new(&self, temporary: &CStr, name: &CStr) -> std::io::Result<()> {
+        self.handle
+            .rename_noreplace_at(entry(temporary)?, &self.handle, entry(name)?)
     }
 
     pub(crate) fn replace_record(&self, name: &CStr, bytes: &[u8]) -> Result<()> {
         let temporary = CString::new(format!(".pairing-{}", switchy_uuid::Uuid::new_v4()))?;
-        let mut file = self.open_file(&temporary, libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL)?;
+        let mut file = self.open_file(&temporary, &created())?;
         let result = (|| -> Result<()> {
             file.write_all(bytes)?;
             file.sync_all()?;
-            // SAFETY: live directory descriptor and valid NUL-terminated names.
-            if unsafe {
-                libc::renameat(
-                    self.handle.as_raw_fd(),
-                    temporary.as_ptr(),
-                    self.handle.as_raw_fd(),
-                    name.as_ptr(),
-                )
-            } != 0
-            {
-                return Err(std::io::Error::last_os_error()).context("replace pairing record");
-            }
-            self.handle.sync_all()?;
+            self.handle
+                .rename_at(entry(&temporary)?, &self.handle, entry(name)?)
+                .context("replace pairing record")?;
+            self.handle.sync()?;
             Ok(())
         })();
         if result.is_err() {
-            // SAFETY: remove only our own temporary name, never the destination.
-            unsafe {
-                libc::unlinkat(self.handle.as_raw_fd(), temporary.as_ptr(), 0);
-            }
+            // Remove only our own temporary name, never the destination.
+            let _ = self.handle.remove_file_at(entry(&temporary)?);
         }
         result
     }
 
-    fn open_file(&self, name: &CStr, flags: libc::c_int) -> std::io::Result<File> {
-        // SAFETY: name is NUL-terminated, the parent fd is live, mode is supplied
-        // for O_CREAT. Directory-relative IO pins the checked private directory.
-        // C variadic arguments require integer promotion: mode_t is u16 on macOS,
-        // so pass c_uint explicitly rather than the platform-dependent mode_t.
-        let fd = unsafe {
-            libc::openat(
-                self.handle.as_raw_fd(),
-                name.as_ptr(),
-                flags | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-                0o600 as libc::c_uint,
-            )
-        };
-        if fd < 0 {
-            return Err(std::io::Error::last_os_error());
-        }
-        // SAFETY: openat returned a fresh owned descriptor.
-        Ok(unsafe { File::from_raw_fd(fd) })
+    /// Directory-relative IO pins the checked private directory.
+    fn open_file(&self, name: &CStr, options: &OpenOptions) -> std::io::Result<File> {
+        self.handle.open_file_at(entry(name)?, options)
     }
 }
 
-fn check_private(file: &File, directory: bool) -> Result<()> {
-    let metadata = file.metadata()?;
-    // SAFETY: geteuid has no preconditions and does not access Rust memory.
-    let uid = unsafe { libc::geteuid() };
-    if metadata.uid() != uid
+/// A record's name as one entry of its directory.
+fn entry(name: &CStr) -> std::io::Result<&str> {
+    name.to_str().map_err(std::io::Error::other)
+}
+
+fn check_private(metadata: &Metadata, directory: bool) -> Result<()> {
+    if metadata.uid() != Some(current_uid()?)
         || metadata.mode() & 0o077 != 0
         || (directory && !metadata.is_dir())
         || (!directory && !metadata.is_file())
@@ -380,10 +331,8 @@ mod tests {
     fn directory_relative_creation_preserves_private_mode() {
         let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let directory = PrivateDirectory::open(&root.path().join("private")).unwrap();
-        let file = directory
-            .open_file(c"created", libc::O_RDWR | libc::O_CREAT | libc::O_EXCL)
-            .unwrap();
-        check_private(&file, false).unwrap();
+        let file = directory.open_file(c"created", &created()).unwrap();
+        check_private(&file.metadata().unwrap(), false).unwrap();
         assert_eq!(file.metadata().unwrap().mode() & 0o777, 0o600);
     }
 
@@ -399,5 +348,24 @@ mod tests {
         let store = store(root.path());
         symlink(&target, path.join("count.json")).unwrap();
         assert!(store.transaction(|_| Ok(())).is_err());
+    }
+
+    /// Opening a FIFO for reading waits for a writer that never comes, unless the open
+    /// refuses to wait.
+    #[test]
+    fn a_fifo_in_place_of_a_record_or_lock_is_refused_without_waiting() {
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let directory = PrivateDirectory::open(&root.path().join("private")).unwrap();
+        for name in ["record", "lock"] {
+            let made = std::process::Command::new("mkfifo")
+                .args(["-m", "600"])
+                .arg(root.path().join("private").join(name))
+                .status()
+                .unwrap();
+            assert!(made.success());
+        }
+        assert!(directory.read_record(c"record", 16).is_err());
+        assert!(directory.lock(c"lock").is_err());
+        assert!(directory.try_lock(c"lock").is_err());
     }
 }

@@ -24,7 +24,7 @@ struct KeyRecord {
 
 /// The record of a newly generated key.
 fn generate(purpose: &str) -> Result<Vec<u8>> {
-    let secret = bmux_plugin_runtime::rt::quic::SecretKey::generate();
+    let secret = crate::randomness::secret_key();
     Ok(serde_json::to_vec(&KeyRecord {
         version: 1,
         purpose: purpose.to_owned(),

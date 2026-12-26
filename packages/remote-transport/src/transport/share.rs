@@ -45,12 +45,12 @@ use bmux_error::{Context, Result, ensure};
 use bmux_plugin_runtime::rt::quic::p2p::P2pConnection;
 use bmux_plugin_runtime::rt::{self, quic};
 use std::net::SocketAddr;
-use std::sync::Arc;
 use std::time::Duration;
 use switchy_connect::Session;
 use switchy_connect::forward::ForwardRoute;
 use switchy_connect::p2p::P2pSession;
 use switchy_connect::publish::{PublishConfig, Publisher, SlugScheme};
+use switchy_thread::sync::Arc;
 
 pub use switchy_connect::publish::SECRET_LEN;
 

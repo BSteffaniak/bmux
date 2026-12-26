@@ -4,12 +4,15 @@
 //! no locks beyond a short `RwLock`). Every change is written through to redb
 //! before it becomes visible, and published to subscribers (the listener's
 //! live-connection registry).
+use crate::trust_file::TrustFile;
 use bmux_error::{Context, Result, bail};
 use redb::{Database, ReadableDatabase, ReadableTable, ReadableTableMetadata, TableDefinition};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::sync::{RwLock, RwLockWriteGuard};
+use switchy_thread::sync::{
+    Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard,
+};
 use switchy_uuid::Uuid;
 
 const DEVICES: TableDefinition<&str, &[u8]> = TableDefinition::new("devices");
@@ -80,14 +83,16 @@ pub enum TrustChange {
 pub struct TrustStore {
     // Fields drop in this order: `closed` relies on the database (and its file
     // lock) going before `events`.
-    database: Database,
+    /// One user at a time, so nobody waits inside redb, whose own locks a simulation
+    /// doesn't see. Taken after `devices`, by whoever needs both.
+    database: Mutex<Database>,
     devices: RwLock<BTreeMap<String, Device>>,
     events: switchy_async::sync::broadcast::Sender<TrustChange>,
 }
 
 #[must_use]
 pub fn now_secs() -> u64 {
-    std::time::SystemTime::now()
+    switchy_time::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_secs())
 }
@@ -102,25 +107,13 @@ impl TrustStore {
     /// device record or one stored under another key.
     pub fn open(directory: &Path) -> Result<Self> {
         let path = directory.join("trust.redb");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            std::fs::OpenOptions::new()
-                .create(true)
-                .truncate(false)
-                .write(true)
-                .mode(0o600)
-                .custom_flags(libc::O_NOFOLLOW)
-                .open(&path)
-                .context("create trust store")?;
-        }
-        let database = Database::create(&path).context("open trust store")?;
+        let file = TrustFile::open(&path).context("open trust store file")?;
+        let database = Database::builder()
+            .create_with_backend(file)
+            .context("open trust store")?;
         let mut devices = BTreeMap::new();
         {
-            let write = database.begin_write()?;
-            write.open_table(DEVICES)?;
-            write.open_table(AUDIT)?;
-            write.commit()?;
+            create_tables(&database)?;
             let read = database.begin_read()?;
             let table = read.open_table(DEVICES)?;
             for entry in table.iter()? {
@@ -135,7 +128,7 @@ impl TrustStore {
         }
         let (events, _) = switchy_async::sync::broadcast::channel(EVENT_CAPACITY);
         Ok(Self {
-            database,
+            database: Mutex::new(database),
             devices: RwLock::new(devices),
             events,
         })
@@ -155,21 +148,20 @@ impl TrustStore {
         async move { while !matches!(changes.recv().await, Err(RecvError::Closed)) {} }
     }
 
-    fn read(&self) -> std::sync::RwLockReadGuard<'_, BTreeMap<String, Device>> {
-        self.devices
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    fn read(&self) -> RwLockReadGuard<'_, BTreeMap<String, Device>> {
+        self.devices.read().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn database(&self) -> MutexGuard<'_, Database> {
+        self.database.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// The device map under the write lock, with the database: every change
     /// reads and writes through it, so no change works from a stale copy.
     fn locked(&self) -> Locked<'_> {
         Locked {
-            devices: self
-                .devices
-                .write()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-            database: &self.database,
+            devices: self.devices.write().unwrap_or_else(PoisonError::into_inner),
+            store: self,
         }
     }
 
@@ -401,7 +393,8 @@ impl TrustStore {
     }
 
     fn append(&self, event: &crate::audit::Event) -> Result<()> {
-        let write = self.database.begin_write()?;
+        let database = self.database();
+        let write = database.begin_write()?;
         {
             let mut table = write.open_table(AUDIT)?;
             let next = table.last()?.map_or(0, |(key, _)| key.value() + 1);
@@ -413,6 +406,7 @@ impl TrustStore {
             }
         }
         write.commit()?;
+        drop(database);
         Ok(())
     }
 
@@ -423,7 +417,8 @@ impl TrustStore {
     ///
     /// Fails when the audit table can't be read.
     pub fn audit(&self, limit: usize) -> Result<Vec<crate::audit::Event>> {
-        let read = self.database.begin_read()?;
+        let database = self.database();
+        let read = database.begin_read()?;
         let table = read.open_table(AUDIT)?;
         let mut events = Vec::new();
         for entry in table.iter()?.rev().take(limit) {
@@ -432,6 +427,8 @@ impl TrustStore {
                 events.push(event);
             }
         }
+        drop((table, read));
+        drop(database);
         events.reverse();
         Ok(events)
     }
@@ -460,33 +457,45 @@ impl TrustStore {
     }
 }
 
+fn create_tables(database: &Database) -> Result<()> {
+    let write = database.begin_write()?;
+    write.open_table(DEVICES)?;
+    write.open_table(AUDIT)?;
+    write.commit()?;
+    Ok(())
+}
+
 /// The device map and database under the store's write lock.
 struct Locked<'a> {
     devices: RwLockWriteGuard<'a, BTreeMap<String, Device>>,
-    database: &'a Database,
+    store: &'a TrustStore,
 }
 
 impl Locked<'_> {
     /// Persist `device`, then update memory (still under the lock).
     fn put(&mut self, device: Device) -> Result<()> {
-        let write = self.database.begin_write()?;
+        let database = self.store.database();
+        let write = database.begin_write()?;
         {
             let mut table = write.open_table(DEVICES)?;
             table.insert(device.key.as_str(), serde_json::to_vec(&device)?.as_slice())?;
         }
         write.commit()?;
+        drop(database);
         self.devices.insert(device.key.clone(), device);
         Ok(())
     }
 
     /// Remove `key` from the database, then from memory.
     fn remove(&mut self, key: &str) -> Result<()> {
-        let write = self.database.begin_write()?;
+        let database = self.store.database();
+        let write = database.begin_write()?;
         {
             let mut table = write.open_table(DEVICES)?;
             table.remove(key)?;
         }
         write.commit()?;
+        drop(database);
         self.devices.remove(key);
         Ok(())
     }

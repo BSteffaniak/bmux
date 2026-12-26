@@ -38,6 +38,7 @@ bmux_pane_runtime_plugin_api = { path = "../plugins/pane-runtime-plugin-api", de
 bmux_pane_runtime_plugin_client = { path = "../plugins/pane-runtime-plugin-client", default-features = false }
 bmux_session_models = { path = "../packages/session/models", default-features = false }
 bmux_plugin_runtime = { path = "../packages/plugin-runtime", default-features = false }
+bmux_remote_transport = { path = "../packages/remote-transport", default-features = false }
 bmux_plugin_sdk = { path = "../packages/plugin-sdk", default-features = false }
 bmux_plugin_test = { path = "../packages/plugin-test", default-features = false }
 bmux_sessions_plugin = { path = "../plugins/sessions-plugin", default-features = false }

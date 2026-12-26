@@ -34,10 +34,12 @@ use bmux_error::{Context, Result};
 use bmux_plugin_runtime::rt::io::Duplex;
 use bmux_plugin_runtime::rt::quic::p2p::P2pEndpoint;
 use bmux_plugin_runtime::rt::{self, quic};
-use std::collections::HashMap;
+use bmux_plugin_runtime::run_shared::RunShared;
+use std::collections::BTreeMap;
 use std::net::SocketAddr;
-use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use switchy_thread::sync::{Arc, Mutex, PoisonError};
+use switchy_time::Instant;
 
 /// How long a host found without `bmux/session/2` is dialed on
 /// `bmux/session/1` before `bmux/session/2` is tried again.
@@ -50,15 +52,12 @@ const LEGACY_RECHECK: Duration = Duration::from_mins(5);
 /// path (the QUIC Initial packets that carry it are not authenticated) costs
 /// at most a few minutes of `bmux/session/1`, never the process lifetime.
 #[derive(Default)]
-struct LegacyHosts(Mutex<HashMap<quic::PublicKey, Instant>>);
+struct LegacyHosts(Mutex<BTreeMap<quic::PublicKey, Instant>>);
 
 impl LegacyHosts {
     /// Whether `host` is to be dialed on `bmux/session/1` at `now`.
     fn is_legacy(&self, host: &quic::PublicKey, now: Instant) -> bool {
-        let mut hosts = self
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut hosts = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         hosts.retain(|_, until| now < *until);
         hosts.contains_key(host)
     }
@@ -67,7 +66,7 @@ impl LegacyHosts {
     fn mark(&self, host: quic::PublicKey, now: Instant) {
         self.0
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or_else(PoisonError::into_inner)
             .insert(host, now + LEGACY_RECHECK);
     }
 }
@@ -131,7 +130,8 @@ pub struct ConnectionManager {
     device_endpoint: switchy_async::sync::OnceCell<quic::Endpoint>,
     /// Hosts found not to speak `bmux/session/2`.
     legacy_hosts: LegacyHosts,
-    connections: switchy_async::sync::Mutex<HashMap<(quic::PublicKey, Protocol), quic::Connection>>,
+    connections:
+        switchy_async::sync::Mutex<BTreeMap<(quic::PublicKey, Protocol), quic::Connection>>,
     /// Links to hosts, over one endpoint per home (the first is
     /// [`Self::endpoint`]).
     dialer: switchy_async::sync::OnceCell<super::links::Dialer>,
@@ -139,7 +139,7 @@ pub struct ConnectionManager {
 
 /// What a cached connection to a host carries. Each is its own QUIC
 /// connection, since a connection speaks one ALPN.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Protocol {
     /// bmux sessions (`bmux/session/2`, or `/1` for an older host).
     Session,
@@ -167,33 +167,32 @@ pub fn unsupported_protocol(error: &bmux_error::Error) -> bool {
     })
 }
 
-type Shared = Mutex<HashMap<quic::PublicKey, Arc<ConnectionManager>>>;
+type Managers = BTreeMap<quic::PublicKey, Arc<ConnectionManager>>;
 
-/// Every device key's process-wide manager.
-fn managers() -> std::sync::MutexGuard<'static, HashMap<quic::PublicKey, Arc<ConnectionManager>>> {
-    static MANAGERS: OnceLock<Shared> = OnceLock::new();
-    MANAGERS
-        .get_or_init(Shared::default)
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+/// What `read` makes of every device key's process-wide manager.
+fn with_managers<R>(read: impl FnOnce(&mut Managers) -> R) -> R {
+    // simulation-safe: one per run
+    static MANAGERS: RunShared<Mutex<Managers>> = RunShared::new(Mutex::default);
+    MANAGERS.with(|managers| read(&mut managers.lock().unwrap_or_else(PoisonError::into_inner)))
 }
 
 impl ConnectionManager {
     /// The process-wide manager for this device key.
     #[must_use]
     pub fn shared(secret: &quic::SecretKey, transport: &ClientTransport) -> Arc<Self> {
-        let mut managers = managers();
-        Arc::clone(
-            managers
-                .entry(secret.public())
-                .or_insert_with(|| Self::new(secret, transport)),
-        )
+        with_managers(|managers| {
+            Arc::clone(
+                managers
+                    .entry(secret.public())
+                    .or_insert_with(|| Self::new(secret, transport)),
+            )
+        })
     }
 
     fn new(secret: &quic::SecretKey, transport: &ClientTransport) -> Arc<Self> {
         Arc::new(Self {
             device: secret.clone(),
-            session: quic::SecretKey::generate(),
+            session: crate::randomness::secret_key(),
             transport: transport.clone(),
             endpoint: switchy_async::sync::OnceCell::new(),
             device_endpoint: switchy_async::sync::OnceCell::new(),
@@ -757,7 +756,7 @@ impl ConnectionManager {
     /// relay connection, which hold a phone's radio awake.
     #[must_use = "the released manager closes only when the future runs"]
     pub fn release_shared(secret: &quic::SecretKey) -> impl Future<Output = ()> + Send + use<> {
-        let released = managers().remove(&secret.public());
+        let released = with_managers(|managers| managers.remove(&secret.public()));
         async move {
             if let Some(manager) = released {
                 manager.close().await;
@@ -766,7 +765,7 @@ impl ConnectionManager {
     }
 
     async fn close(&self) {
-        let connections: Vec<_> = self.connections.lock().await.drain().collect();
+        let connections = std::mem::take(&mut *self.connections.lock().await);
         for (_, connection) in connections {
             connection.close(super::close::DONE, b"released");
         }

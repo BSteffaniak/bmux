@@ -6,8 +6,9 @@
 //! carry secrets: no pairing links or phrases, only public device keys and
 //! untrusted display names.
 use serde::{Deserialize, Serialize};
-use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use switchy_thread::sync::{Mutex, PoisonError};
+use switchy_time::Instant;
 
 /// Most entries kept; older ones are dropped as new ones arrive.
 pub const CAPACITY: u64 = 1_000;
@@ -93,12 +94,10 @@ impl Default for RefusalLimiter {
 impl RefusalLimiter {
     /// Whether one more refusal may be recorded now.
     pub fn admit(&self) -> bool {
-        let mut window = self
-            .window
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if window.0.elapsed() >= REFUSAL_WINDOW {
-            *window = (Instant::now(), 0);
+        let mut window = self.window.lock().unwrap_or_else(PoisonError::into_inner);
+        let now = Instant::now();
+        if now.duration_since(window.0) >= REFUSAL_WINDOW {
+            *window = (now, 0);
         }
         if window.1 >= REFUSALS_PER_WINDOW {
             return false;

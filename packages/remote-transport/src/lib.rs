@@ -28,10 +28,12 @@ pub mod identity;
 pub mod known_hosts;
 pub mod link;
 pub mod pairing;
+mod randomness;
 pub mod relay;
 pub mod storage;
 pub mod transport;
 pub mod trust;
+mod trust_file;
 
 /// Run `future` with the host IO grant a host process would give its own
 /// dialing (tests run as the host).
