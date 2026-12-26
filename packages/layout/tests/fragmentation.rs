@@ -840,6 +840,28 @@ fn a_long_box_beside_one_moved_to_the_next_page_shows_once() {
     }
 }
 
+/// A multi-column container that fits a page is kept as it was laid out, also when its content
+/// reaches above its top: planned again at the page's height, its overflowing columns would
+/// not end with it.
+#[test]
+fn a_multicol_reaching_above_its_top_keeps_its_columns() {
+    let expected: Vec<String> = (1..=60).map(|w| format!("w{w}")).collect();
+    for above in ["", "line-height:4px"] {
+        let markup = format!(
+            r#"<div style="font-size:10px;line-height:10px;orphans:1;widows:1"><div style="columns:2;column-gap:0;column-fill:auto;width:60px;height:12px;border-top:1px solid"><div style="{above}">{}</div></div></div>"#,
+            expected.join(" "),
+        );
+        let (pages, _) = pages_with(&markup, &mut |_| PageSpec {
+            size: PAGE,
+            margins: Sides::ZERO,
+        });
+        assert_eq!(pages.len(), 1, "{above}");
+        let mut found = words(&pages);
+        found.sort_by_key(|word| word[1..].parse::<usize>().unwrap_or(0));
+        assert_eq!(found, expected, "{above}");
+    }
+}
+
 /// Boxes positioned against a multi-column container show once on its pages, beside its
 /// columns: on the page their top is on, whole or (taller than a page) in slices.
 #[test]

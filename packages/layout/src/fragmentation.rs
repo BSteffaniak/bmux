@@ -1047,9 +1047,8 @@ impl Carry {
                 // before it, and planned again otherwise (its columns may go on past its
                 // laid-out end).
                 let starts_here = top >= window.start - EPSILON && top < window.end - EPSILON;
-                if (starts_here
-                    && reach_bottom <= window.end + EPSILON
-                    && reach_top >= window.start - EPSILON)
+                if top >= window.end - EPSILON
+                    || (starts_here && reach_bottom <= window.end + EPSILON)
                     || (!carried && reach_bottom <= window.start + EPSILON)
                 {
                     return false;
@@ -3574,7 +3573,11 @@ fn piece(
     // container's content too).
     let carried = slice.carry.goes_on(fragment, top, slice.start);
     let starts_here = !carried && top >= slice.start - EPSILON && top < slice.end - EPSILON;
-    if starts_here && reach_bottom <= slice.end + EPSILON && reach_top >= slice.start - EPSILON {
+    let flow = column_flow(fragment, info);
+    // (What a multi-column container has above its top is not on an earlier fragmentainer: its
+    // columns are planned from its top on.)
+    let from_here = reach_top >= slice.start - EPSILON || flow.is_some();
+    if starts_here && reach_bottom <= slice.end + EPSILON && from_here {
         return Some((origin, Arc::clone(fragment), 0.0));
     }
     if !breakable(fragment, info) {
@@ -3586,7 +3589,10 @@ fn piece(
     if (!carried && reach_bottom <= slice.start + EPSILON) || reach_top >= slice.end - EPSILON {
         return None;
     }
-    if let Some(flow) = column_flow(fragment, info) {
+    if let Some(flow) = flow {
+        if top >= slice.end - EPSILON {
+            return None;
+        }
         // Continuing from an earlier fragmentainer only while its columns do (the last row
         // placed the rest).
         let ended =
