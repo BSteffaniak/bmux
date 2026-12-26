@@ -324,6 +324,17 @@ async fn apply_change(host: &impl Host, change: SelectionChange) -> Result<(), S
     outcome
 }
 
+/// Replace the entries of clients that are not `live` with `saved` ones.
+fn replace_saved<T>(
+    live: &std::collections::BTreeSet<ClientId>,
+    current: &mut std::collections::BTreeMap<ClientId, T>,
+    mut saved: std::collections::BTreeMap<ClientId, T>,
+) {
+    saved.retain(|client, _| !live.contains(client));
+    current.retain(|client, _| live.contains(client));
+    current.append(&mut saved);
+}
+
 impl FollowStateAdapter {
     fn with_read<T>(&self, f: impl FnOnce(&FollowState) -> T, fallback: T) -> T {
         self.inner.read().map_or(fallback, |guard| f(&guard))
@@ -534,16 +545,35 @@ impl FollowStateWriter for FollowStateAdapter {
                     let revision = state.selection_revisions.entry(*client).or_default();
                     *revision = revision.saturating_add(1);
                 }
-                state.connected_clients = snapshot.connected_clients;
-                state.selected_contexts = snapshot.selected_contexts;
-                state.selected_sessions = snapshot.selected_sessions;
-                state.follows = snapshot
-                    .follows
-                    .into_iter()
-                    .map(|(id, entry)| (id, entry.into()))
-                    .collect();
-                state.attached_stream_sessions = snapshot.attached_stream_sessions;
-                state.attach_detach_allowed = snapshot.attach_detach_allowed;
+                // The clients connected now stay, as they are.
+                let live = state.connected_clients.clone();
+                replace_saved(
+                    &live,
+                    &mut state.selected_contexts,
+                    snapshot.selected_contexts,
+                );
+                replace_saved(
+                    &live,
+                    &mut state.selected_sessions,
+                    snapshot.selected_sessions,
+                );
+                let follows = snapshot.follows.into_iter();
+                replace_saved(
+                    &live,
+                    &mut state.follows,
+                    follows.map(|(id, entry)| (id, entry.into())).collect(),
+                );
+                replace_saved(
+                    &live,
+                    &mut state.attached_stream_sessions,
+                    snapshot.attached_stream_sessions,
+                );
+                replace_saved(
+                    &live,
+                    &mut state.attach_detach_allowed,
+                    snapshot.attach_detach_allowed,
+                );
+                state.connected_clients.extend(snapshot.connected_clients);
             },
             (),
         );
@@ -2185,6 +2215,30 @@ mod presence_tests {
         assert_eq!(
             set_view_visible(&events, None, false),
             Err(PresenceError::NoCurrentClient)
+        );
+    }
+
+    /// Restoring saved clients does not touch those connected now.
+    #[test]
+    fn restoring_keeps_the_connected_clients() {
+        let (live, saved) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        let adapter = |events: ClientEvents| FollowStateAdapter {
+            inner: events.state.clone().unwrap(),
+            events,
+            snapshot_changes: None,
+        };
+        let mut snapshot = adapter(events_with(&[live, saved])).snapshot();
+        snapshot
+            .selected_contexts
+            .insert(ClientId(live), Some(saved));
+        let current = adapter(events_with(&[live]));
+        current.restore_snapshot(snapshot);
+        assert!(current.is_connected(ClientId(live)) && current.is_connected(ClientId(saved)));
+        assert_eq!(current.selected_context(ClientId(live)), Some(live));
+        assert_eq!(current.selected_context(ClientId(saved)), Some(saved));
+        assert_eq!(
+            current.attached_stream_session(ClientId(live)),
+            Some(SessionId(live))
         );
     }
 
