@@ -393,12 +393,11 @@ What differs from Node:
 
 The types of `.ts`, `.mts` and `.cts` files are erased, not checked:
 [`bmux_ts`](../ts/README.md) describes what it reads, what it turns into code
-(enums, namespaces, parameter properties) and what is an error (decorators and
-JSX). No `tsconfig.json` is read. Imported names that only types use are
-dropped.
+(enums, namespaces, parameter properties) and what is an error (decorators).
+Imported names that only types use are dropped. Of `tsconfig.json`, only the
+settings for JSX count, and only for files that can have it.
 
-Lines in errors and stack traces are those of the source. So are columns, except
-in lines after generated code.
+Lines and columns in errors and stack traces are those of the source.
 
 Code from the command line and inputs of a prompt are read as TypeScript when
 they are not JavaScript. So `a<b>(c)` is two comparisons there, but a call in a
@@ -408,14 +407,41 @@ Imports name files as in Node, with their extension. When there is no such file,
 TypeScript, the command line and prompts also find what bundlers and compilers
 mean:
 
-| Import              | Finds                                                |
-| ------------------- | ---------------------------------------------------- |
-| `./a.js`, `./a.mjs` | `./a.ts`, `./a.mts`                                  |
-| `./a`               | `./a.ts`, `./a.js`, `./a/index.ts` or `./a/index.js` |
+| Import             | Finds                                                      |
+| ------------------ | ---------------------------------------------------------- |
+| `./a.js`           | `./a.ts` or `./a.tsx`                                      |
+| `./a.mjs`, `a.jsx` | `./a.mts`, `./a.tsx`                                       |
+| `./a`              | `./a.ts`, `.tsx`, `.js` or `.jsx`, or such a `./a/index.*` |
 
-JavaScript files have to name files as they are. As in Node, packages cannot
+JavaScript files have to name files as they are, except `.jsx` files. As in
+Node, packages cannot
 have TypeScript files; those of a workspace, which `node_modules` only links to,
 can.
+
+### JSX
+
+`.tsx` files are TypeScript with JSX, `.jsx` files JavaScript with it. What the
+elements call says the nearest `tsconfig.json` or `jsconfig.json`, with what it
+`extends`:
+
+- `jsx`: `react` calls `React.createElement`, `react-jsx` and `react-jsxdev`
+  import `react/jsx-runtime` and `react/jsx-dev-runtime`. `preserve` and
+  `react-native` leave JSX to another program, so they are errors.
+- `jsxFactory`, `jsxFragmentFactory` and `jsxImportSource`.
+
+Comments at the start of a file go before that: `/** @jsxImportSource preact
+*/`,
+`@jsxRuntime`, `@jsx` and `@jsxFrag`. Where nothing says it, elements call
+`React.createElement`, as with esbuild, tsx and Deno, and `React` has to be
+imported.
+
+`references` and `include` of a `tsconfig.json` are not followed. A restricted
+program gets the settings of its own project without more permissions, but a
+file
+they extend has to be readable. Packages can have `.jsx` files, for which no
+settings count.
+
+JSX in `.js` files, on the command line and in prompts is an error.
 
 ## Prompts
 

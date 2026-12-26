@@ -215,7 +215,6 @@ fn what_require_refuses_says_why() {
         "require",
         &[
             ("code.node", ""),
-            ("main.jsx", ""),
             ("lib/waits.mjs", "await 1;"),
             ("lib/needs-waits.mjs", "import './waits.mjs';"),
             ("lib/imports-main.mjs", "import '../cycle.js';"),
@@ -234,10 +233,6 @@ fn what_require_refuses_says_why() {
         (
             "require('./code.node')",
             "Native code cannot be loaded: 'code.node'",
-        ),
-        (
-            "require('./main.jsx')",
-            "JSX is not supported: 'main.jsx' imported from main.jsx",
         ),
         (
             "require('dgram')",

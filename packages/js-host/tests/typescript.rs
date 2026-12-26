@@ -74,14 +74,6 @@ fn errors_name_the_place_in_the_source() {
             "throws.ts",
             "Uncaught TypeError: where\n    at fail (throws.ts:3:41)\n    at throws.ts:5:1\n",
         ),
-        (
-            "element.tsx",
-            "Cannot run 'element.tsx': JSX is not supported\n",
-        ),
-        (
-            "imports-element.ts",
-            "Uncaught [Error: JSX is not supported: 'element.tsx' imported from imports-element.ts] {\n  code: 'ERR_UNKNOWN_FILE_EXTENSION'\n}\n",
-        ),
     ] {
         let run = relative(name);
         assert_eq!((run.code, run.out.as_str()), (1, ""), "{name}");

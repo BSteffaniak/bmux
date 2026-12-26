@@ -5,8 +5,8 @@ use crate::lexer::is_line_end;
 /// JavaScript made from a TypeScript source.
 #[derive(Debug, Clone)]
 pub struct JavaScript {
-    /// The JavaScript. It has the lines of the source, and its columns except after generated
-    /// code.
+    /// The JavaScript. It has the columns of the source except after generated code, and its lines
+    /// unless the key of an element takes more than one: that moves behind the children.
     pub code: String,
     /// The source has imports or exports. They may have been of types only, and left none.
     pub is_module: bool,
@@ -23,6 +23,12 @@ struct Segment {
 }
 
 impl JavaScript {
+    /// Whether some of the code is generated, so that offsets in it are not those of the source.
+    #[must_use]
+    pub const fn has_generated_code(&self) -> bool {
+        !self.segments.is_empty()
+    }
+
     /// The byte offset in the source of what is at a byte offset in the code.
     #[must_use]
     pub fn source_offset(&self, offset: usize) -> usize {
@@ -45,6 +51,10 @@ enum Change {
         semicolon: bool,
     },
     Text(String),
+    /// Nothing but the line ends of it stays here.
+    Cut,
+    /// The part of the source from the first to the second offset, with its changes, comes here.
+    Paste(usize, usize),
 }
 
 #[derive(Debug)]
@@ -52,6 +62,8 @@ struct Edit {
     start: usize,
     end: usize,
     change: Change,
+    /// It is for an element, not for a type.
+    element: bool,
 }
 
 /// Changes to parts of the source that do not overlap, in any order.
@@ -81,6 +93,7 @@ impl Edits {
             start,
             end,
             change: Change::Blank { semicolon },
+            element: false,
         });
     }
 
@@ -90,7 +103,46 @@ impl Edits {
             start,
             end,
             change: Change::Text(text.into()),
+            element: false,
         });
+    }
+
+    fn push_for_element(&mut self, start: usize, end: usize, change: Change) {
+        self.edits.push(Edit {
+            start,
+            end,
+            change,
+            element: true,
+        });
+    }
+
+    /// [`Self::replace`] for an element.
+    pub fn element(&mut self, start: usize, end: usize, text: impl Into<String>) {
+        self.push_for_element(start, end, Change::Text(text.into()));
+    }
+
+    /// Moves the part of the source from `start` to `end` to `to`, which is after it, and leaves out
+    /// what is between `cut` and its start.
+    pub fn move_for_element(&mut self, cut: usize, (start, end): (usize, usize), to: usize) {
+        self.push_for_element(cut, end, Change::Cut);
+        self.push_for_element(to, to, Change::Paste(start, end));
+    }
+
+    /// Text for elements that comes before everything else at `at`.
+    pub fn insert_first(&mut self, at: usize, text: String) {
+        let edit = Edit {
+            start: at,
+            end: at,
+            change: Change::Text(text),
+            element: true,
+        };
+        self.edits.insert(0, edit);
+    }
+
+    /// Where the first change is that is not for an element.
+    pub fn first_of_types(&self) -> Option<usize> {
+        let edits = self.edits.iter().filter(|edit| !edit.element);
+        edits.map(|edit| edit.start).min()
     }
 
     /// Text inserted in one place comes in the order of the calls.
@@ -115,41 +167,80 @@ impl Edits {
 
     pub fn apply(mut self, source: &str) -> JavaScript {
         self.edits.sort_by_key(|edit| (edit.start, edit.end));
-        let mut code = String::with_capacity(source.len() + source.len() / 16);
-        let mut segments = Vec::new();
-        let mut at = 0;
-        for edit in self.edits {
+        let mut output = Output {
+            source,
+            edits: &self.edits,
+            code: String::with_capacity(source.len() + source.len() / 16),
+            segments: Vec::new(),
+        };
+        output.part(0, source.len(), 0);
+        JavaScript {
+            code: output.code,
+            is_module: false,
+            segments: output.segments,
+        }
+    }
+}
+
+struct Output<'a> {
+    source: &'a str,
+    edits: &'a [Edit],
+    code: String,
+    segments: Vec<Segment>,
+}
+
+impl Output<'_> {
+    fn segment(&mut self, source: usize, generated: bool) {
+        self.segments.push(Segment {
+            code: self.code.len(),
+            source,
+            generated,
+        });
+    }
+
+    /// Adds a part of the source with its changes, of which `next` is the first.
+    fn part(&mut self, start: usize, end: usize, mut next: usize) {
+        let (source, edits) = (self.source, self.edits);
+        let mut at = start;
+        while let Some(edit) = edits.get(next) {
+            next += 1;
+            if edit.start >= end && end < source.len() {
+                break;
+            }
             debug_assert!(at <= edit.start, "changes overlap at {}", edit.start);
             if at > edit.start {
                 continue;
             }
-            code.push_str(&source[at..edit.start]);
+            self.code.push_str(&source[at..edit.start]);
             let old = &source[edit.start..edit.end];
-            match edit.change {
-                Change::Blank { semicolon } => push_blank(&mut code, old, semicolon),
-                Change::Text(text) => {
-                    segments.push(Segment {
-                        code: code.len(),
-                        source: edit.start,
-                        generated: true,
-                    });
-                    code.push_str(&text);
-                    code.extend(old.chars().filter(|c| is_line_end(*c)));
-                    segments.push(Segment {
-                        code: code.len(),
-                        source: edit.end,
-                        generated: false,
-                    });
+            let text = match &edit.change {
+                Change::Blank { semicolon } => {
+                    push_blank(&mut self.code, old, *semicolon);
+                    at = edit.end;
+                    continue;
                 }
-            }
+                Change::Text(text) => text.as_str(),
+                Change::Cut => {
+                    // The changes in it come where it goes.
+                    next += edits[next..].partition_point(|inner| inner.start < edit.end);
+                    ""
+                }
+                Change::Paste(start, end) => {
+                    self.segment(*start, false);
+                    let first = edits.partition_point(|edit| edit.start < *start);
+                    self.part(*start, *end, first);
+                    self.segment(edit.end, false);
+                    at = edit.end;
+                    continue;
+                }
+            };
+            self.segment(edit.start, true);
+            self.code.push_str(text);
+            self.code.extend(old.chars().filter(|c| is_line_end(*c)));
+            self.segment(edit.end, false);
             at = edit.end;
         }
-        code.push_str(&source[at..]);
-        JavaScript {
-            code,
-            is_module: false,
-            segments,
-        }
+        self.code.push_str(&source[at..end]);
     }
 }
 

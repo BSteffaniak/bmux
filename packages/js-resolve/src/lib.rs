@@ -19,6 +19,7 @@ mod json;
 mod names;
 mod package;
 mod require;
+mod tsconfig;
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -32,6 +33,7 @@ pub use builtin::NAMES;
 pub use commonjs::{Exports, commonjs_exports};
 pub use error::{Code, Error};
 pub use names::{path_to_url, set_file, shown, url_to_path};
+pub use tsconfig::ElementSettings;
 
 use package::Package;
 
@@ -91,9 +93,9 @@ pub enum Kind {
 /// says, and it depends on what the file contains.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Format {
-    /// `.js`, `.mjs`, `.cjs`, or a name without an extension.
+    /// `.js`, `.jsx`, `.mjs`, `.cjs`, or a name without an extension.
     JavaScript(Option<Kind>),
-    /// `.ts`, `.mts` or `.cts`.
+    /// `.ts`, `.tsx`, `.mts` or `.cts`.
     TypeScript(Option<Kind>),
     /// `.json`.
     Json,
@@ -148,10 +150,10 @@ impl<F: Files> Resolver<F> {
             return by_package().map(Format::JavaScript);
         };
         Ok(match extension.to_str().unwrap_or_default() {
-            "js" => Format::JavaScript(by_package()?),
+            "js" | "jsx" => Format::JavaScript(by_package()?),
             "mjs" => Format::JavaScript(Some(Kind::Module)),
             "cjs" => Format::JavaScript(Some(Kind::CommonJs)),
-            "ts" => Format::TypeScript(by_package()?),
+            "ts" | "tsx" => Format::TypeScript(by_package()?),
             "mts" => Format::TypeScript(Some(Kind::Module)),
             "cts" => Format::TypeScript(Some(Kind::CommonJs)),
             "json" => Format::Json,

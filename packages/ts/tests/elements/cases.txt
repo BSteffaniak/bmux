@@ -1,0 +1,3869 @@
+What TypeScript makes of elements, recorded by record.mjs.
+TypeScript 5.9.3
+=== 
+x = <a/>;
+---
+x = React.createElement("a", null);
+=== jsx=react-jsx
+x = <a/>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx("a", {});
+=== jsx=react-jsxdev
+x = <a/>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("a", {}, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <a></a>;
+---
+x = React.createElement("a", null);
+=== jsx=react-jsx
+x = <a></a>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx("a", {});
+=== jsx=react-jsxdev
+x = <a></a>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("a", {}, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <a b/>;
+---
+x = React.createElement("a", { b: true });
+=== jsx=react-jsx
+x = <a b/>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx("a", { b: true });
+=== jsx=react-jsxdev
+x = <a b/>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("a", { b: true }, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <a b="c"/>;
+---
+x = React.createElement("a", { b: "c" });
+=== jsx=react-jsx
+x = <a b="c"/>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx("a", { b: "c" });
+=== jsx=react-jsxdev
+x = <a b="c"/>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("a", { b: "c" }, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <a b='c"d' e="f'g"/>;
+---
+x = React.createElement("a", { b: 'c"d', e: "f'g" });
+=== jsx=react-jsx
+x = <a b='c"d' e="f'g"/>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx("a", { b: 'c"d', e: "f'g" });
+=== jsx=react-jsxdev
+x = <a b='c"d' e="f'g"/>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("a", { b: 'c"d', e: "f'g" }, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <a b={c}/>;
+---
+x = React.createElement("a", { b: c });
+=== jsx=react-jsx
+x = <a b={c}/>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx("a", { b: c });
+=== jsx=react-jsxdev
+x = <a b={c}/>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("a", { b: c }, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <a b={}/>;
+---
+x = React.createElement("a", { b: true });
+=== jsx=react-jsx
+x = <a b={}/>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx("a", { b: true });
+=== jsx=react-jsxdev
+x = <a b={}/>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("a", { b: true }, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <a b={/* c */}/>;
+---
+x = React.createElement("a", { b: true });
+=== jsx=react-jsx
+x = <a b={/* c */}/>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx("a", { b: true });
+=== jsx=react-jsxdev
+x = <a b={/* c */}/>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("a", { b: true }, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <a>b</a>;
+---
+x = React.createElement("a", null, "b");
+=== jsx=react-jsx
+x = <a>b</a>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx("a", { children: "b" });
+=== jsx=react-jsxdev
+x = <a>b</a>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("a", { children: "b" }, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <a>{b}</a>;
+---
+x = React.createElement("a", null, b);
+=== jsx=react-jsx
+x = <a>{b}</a>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx("a", { children: b });
+=== jsx=react-jsxdev
+x = <a>{b}</a>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("a", { children: b }, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <a>{}</a>;
+---
+x = React.createElement("a", null);
+=== jsx=react-jsx
+x = <a>{}</a>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx("a", {});
+=== jsx=react-jsxdev
+x = <a>{}</a>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("a", {}, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <a>{/* b */}</a>;
+---
+x = React.createElement("a", null);
+=== jsx=react-jsx
+x = <a>{/* b */}</a>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx("a", {});
+=== jsx=react-jsxdev
+x = <a>{/* b */}</a>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("a", {}, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <a>{b}{c}</a>;
+---
+x = React.createElement("a", null,
+    b,
+    c);
+=== jsx=react-jsx
+x = <a>{b}{c}</a>;
+---
+import { jsxs as _jsxs } from "react/jsx-runtime";
+x = _jsxs("a", { children: [b, c] });
+=== jsx=react-jsxdev
+x = <a>{b}{c}</a>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("a", { children: [b, c] }, void 0, true, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <a>{...b}</a>;
+---
+x = React.createElement("a", null, ...b);
+=== jsx=react-jsx
+x = <a>{...b}</a>;
+---
+import { jsxs as _jsxs } from "react/jsx-runtime";
+x = _jsxs("a", { children: [...b] });
+=== jsx=react-jsxdev
+x = <a>{...b}</a>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("a", { children: [...b] }, void 0, true, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <a>{...b}{c}</a>;
+---
+x = React.createElement("a", null,
+    ...b,
+    c);
+=== jsx=react-jsx
+x = <a>{...b}{c}</a>;
+---
+import { jsxs as _jsxs } from "react/jsx-runtime";
+x = _jsxs("a", { children: [...b, c] });
+=== jsx=react-jsxdev
+x = <a>{...b}{c}</a>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("a", { children: [...b, c] }, void 0, true, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <a> {b} </a>;
+---
+x = React.createElement("a", null,
+    " ",
+    b,
+    " ");
+=== jsx=react-jsx
+x = <a> {b} </a>;
+---
+import { jsxs as _jsxs } from "react/jsx-runtime";
+x = _jsxs("a", { children: [" ", b, " "] });
+=== jsx=react-jsxdev
+x = <a> {b} </a>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("a", { children: [" ", b, " "] }, void 0, true, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <a>{b} </a>;
+---
+x = React.createElement("a", null,
+    b,
+    " ");
+=== jsx=react-jsx
+x = <a>{b} </a>;
+---
+import { jsxs as _jsxs } from "react/jsx-runtime";
+x = _jsxs("a", { children: [b, " "] });
+=== jsx=react-jsxdev
+x = <a>{b} </a>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("a", { children: [b, " "] }, void 0, true, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <a><b/></a>;
+---
+x = React.createElement("a", null,
+    React.createElement("b", null));
+=== jsx=react-jsx
+x = <a><b/></a>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx("a", { children: _jsx("b", {}) });
+=== jsx=react-jsxdev
+x = <a><b/></a>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("a", { children: _jsxDEV("b", {}, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 8 }, this) }, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <a><b/><c/></a>;
+---
+x = React.createElement("a", null,
+    React.createElement("b", null),
+    React.createElement("c", null));
+=== jsx=react-jsx
+x = <a><b/><c/></a>;
+---
+import { jsx as _jsx, jsxs as _jsxs } from "react/jsx-runtime";
+x = _jsxs("a", { children: [_jsx("b", {}), _jsx("c", {})] });
+=== jsx=react-jsxdev
+x = <a><b/><c/></a>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("a", { children: [_jsxDEV("b", {}, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 8 }, this), _jsxDEV("c", {}, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 12 }, this)] }, void 0, true, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <a><b>c</b>d<e>{f}</e></a>;
+---
+x = React.createElement("a", null,
+    React.createElement("b", null, "c"),
+    "d",
+    React.createElement("e", null, f));
+=== jsx=react-jsx
+x = <a><b>c</b>d<e>{f}</e></a>;
+---
+import { jsx as _jsx, jsxs as _jsxs } from "react/jsx-runtime";
+x = _jsxs("a", { children: [_jsx("b", { children: "c" }), "d", _jsx("e", { children: f })] });
+=== jsx=react-jsxdev
+x = <a><b>c</b>d<e>{f}</e></a>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("a", { children: [_jsxDEV("b", { children: "c" }, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 8 }, this), "d", _jsxDEV("e", { children: f }, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 17 }, this)] }, void 0, true, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <a b=<c/> d=<e>f</e> g=<></>/>;
+---
+x = React.createElement("a", { b: React.createElement("c", null), d: React.createElement("e", null, "f"), g: React.createElement(React.Fragment, null) });
+=== jsx=react-jsx
+x = <a b=<c/> d=<e>f</e> g=<></>/>;
+---
+import { jsx as _jsx, Fragment as _Fragment } from "react/jsx-runtime";
+x = _jsx("a", { b: _jsx("c", {}), d: _jsx("e", { children: "f" }), g: _jsx(_Fragment, {}) });
+=== jsx=react-jsxdev
+x = <a b=<c/> d=<e>f</e> g=<></>/>;
+---
+import { jsxDEV as _jsxDEV, Fragment as _Fragment } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("a", { b: _jsxDEV("c", {}, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 10 }, this), d: _jsxDEV("e", { children: "f" }, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 17 }, this), g: _jsxDEV(_Fragment, {}, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 28 }, this) }, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <></>;
+---
+x = React.createElement(React.Fragment, null);
+=== jsx=react-jsx
+x = <></>;
+---
+import { Fragment as _Fragment, jsx as _jsx } from "react/jsx-runtime";
+x = _jsx(_Fragment, {});
+=== jsx=react-jsxdev
+x = <></>;
+---
+import { Fragment as _Fragment, jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV(_Fragment, {}, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <>a</>;
+---
+x = React.createElement(React.Fragment, null, "a");
+=== jsx=react-jsx
+x = <>a</>;
+---
+import { Fragment as _Fragment, jsx as _jsx } from "react/jsx-runtime";
+x = _jsx(_Fragment, { children: "a" });
+=== jsx=react-jsxdev
+x = <>a</>;
+---
+import { Fragment as _Fragment, jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV(_Fragment, { children: "a" }, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <>{a}<b/></>;
+---
+x = React.createElement(React.Fragment, null,
+    a,
+    React.createElement("b", null));
+=== jsx=react-jsx
+x = <>{a}<b/></>;
+---
+import { jsx as _jsx, Fragment as _Fragment, jsxs as _jsxs } from "react/jsx-runtime";
+x = _jsxs(_Fragment, { children: [a, _jsx("b", {})] });
+=== jsx=react-jsxdev
+x = <>{a}<b/></>;
+---
+import { jsxDEV as _jsxDEV, Fragment as _Fragment } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV(_Fragment, { children: [a, _jsxDEV("b", {}, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 10 }, this)] }, void 0, true, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <><></></>;
+---
+x = React.createElement(React.Fragment, null,
+    React.createElement(React.Fragment, null));
+=== jsx=react-jsx
+x = <><></></>;
+---
+import { Fragment as _Fragment, jsx as _jsx } from "react/jsx-runtime";
+x = _jsx(_Fragment, { children: _jsx(_Fragment, {}) });
+=== jsx=react-jsxdev
+x = <><></></>;
+---
+import { Fragment as _Fragment, jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV(_Fragment, { children: _jsxDEV(_Fragment, {}, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 7 }, this) }, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <a b="c" d={e} f>g</a>;
+---
+x = React.createElement("a", { b: "c", d: e, f: true }, "g");
+=== jsx=react-jsx
+x = <a b="c" d={e} f>g</a>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx("a", { b: "c", d: e, f: true, children: "g" });
+=== jsx=react-jsxdev
+x = <a b="c" d={e} f>g</a>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("a", { b: "c", d: e, f: true, children: "g" }, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <a b="c">{d}{e}</a>;
+---
+x = React.createElement("a", { b: "c" },
+    d,
+    e);
+=== jsx=react-jsx
+x = <a b="c">{d}{e}</a>;
+---
+import { jsxs as _jsxs } from "react/jsx-runtime";
+x = _jsxs("a", { b: "c", children: [d, e] });
+=== jsx=react-jsxdev
+x = <a b="c">{d}{e}</a>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("a", { b: "c", children: [d, e] }, void 0, true, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <a {...b}/>;
+---
+x = React.createElement("a", { ...b });
+=== jsx=react-jsx
+x = <a {...b}/>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx("a", { ...b });
+=== jsx=react-jsxdev
+x = <a {...b}/>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("a", { ...b }, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <a {...b} c/>;
+---
+x = React.createElement("a", { ...b, c: true });
+=== jsx=react-jsx
+x = <a {...b} c/>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx("a", { ...b, c: true });
+=== jsx=react-jsxdev
+x = <a {...b} c/>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("a", { ...b, c: true }, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <a c {...b}/>;
+---
+x = React.createElement("a", { c: true, ...b });
+=== jsx=react-jsx
+x = <a c {...b}/>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx("a", { c: true, ...b });
+=== jsx=react-jsxdev
+x = <a c {...b}/>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("a", { c: true, ...b }, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <a {...b} {...c}>d</a>;
+---
+x = React.createElement("a", { ...b, ...c }, "d");
+=== jsx=react-jsx
+x = <a {...b} {...c}>d</a>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx("a", { ...b, ...c, children: "d" });
+=== jsx=react-jsxdev
+x = <a {...b} {...c}>d</a>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("a", { ...b, ...c, children: "d" }, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== differs
+x = <a {...b, c}/>;
+---
+x = React.createElement("a", { ...(b, c) });
+=== differs jsx=react-jsx
+x = <a {...b, c}/>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx("a", { ...(b, c) });
+=== differs jsx=react-jsxdev
+x = <a {...b, c}/>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("a", { ...(b, c) }, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <a {...{b: 1}}/>;
+---
+x = React.createElement("a", { b: 1 });
+=== jsx=react-jsx
+x = <a {...{b: 1}}/>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx("a", { b: 1 });
+=== jsx=react-jsxdev
+x = <a {...{b: 1}}/>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("a", { b: 1 }, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <a {...{b: 1, c}} d/>;
+---
+x = React.createElement("a", { b: 1, c, d: true });
+=== jsx=react-jsx
+x = <a {...{b: 1, c}} d/>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx("a", { b: 1, c, d: true });
+=== jsx=react-jsxdev
+x = <a {...{b: 1, c}} d/>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("a", { b: 1, c, d: true }, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <a {...{}}/>;
+---
+x = React.createElement("a", {});
+=== jsx=react-jsx
+x = <a {...{}}/>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx("a", {});
+=== jsx=react-jsxdev
+x = <a {...{}}/>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("a", {}, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <a {...{}} b/>;
+---
+x = React.createElement("a", { b: true });
+=== jsx=react-jsx
+x = <a {...{}} b/>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx("a", { b: true });
+=== jsx=react-jsxdev
+x = <a {...{}} b/>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("a", { b: true }, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <a b {...{}}/>;
+---
+x = React.createElement("a", { b: true });
+=== jsx=react-jsx
+x = <a b {...{}}/>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx("a", { b: true });
+=== jsx=react-jsxdev
+x = <a b {...{}}/>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("a", { b: true }, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <a {...{}}>b</a>;
+---
+x = React.createElement("a", {}, "b");
+=== jsx=react-jsx
+x = <a {...{}}>b</a>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx("a", { children: "b" });
+=== jsx=react-jsxdev
+x = <a {...{}}>b</a>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("a", { children: "b" }, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <a {...{b() { return 1; }, get c() { return 2; }, ["d"]: 3}} e/>;
+---
+x = React.createElement("a", { b() { return 1; }, get c() { return 2; }, ["d"]: 3, e: true });
+=== jsx=react-jsx
+x = <a {...{b() { return 1; }, get c() { return 2; }, ["d"]: 3}} e/>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx("a", { b() { return 1; }, get c() { return 2; }, ["d"]: 3, e: true });
+=== jsx=react-jsxdev
+x = <a {...{b() { return 1; }, get c() { return 2; }, ["d"]: 3}} e/>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("a", { b() { return 1; }, get c() { return 2; }, ["d"]: 3, e: true }, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <a {...{...b}}/>;
+---
+x = React.createElement("a", { ...b });
+=== jsx=react-jsx
+x = <a {...{...b}}/>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx("a", { ...b });
+=== jsx=react-jsxdev
+x = <a {...{...b}}/>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("a", { ...b }, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <a {...{...b, c: 1}} d/>;
+---
+x = React.createElement("a", { ...b, c: 1, d: true });
+=== jsx=react-jsx
+x = <a {...{...b, c: 1}} d/>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx("a", { ...b, c: 1, d: true });
+=== jsx=react-jsxdev
+x = <a {...{...b, c: 1}} d/>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("a", { ...b, c: 1, d: true }, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <a {...{__proto__: b}}/>;
+---
+x = React.createElement("a", { ...{ __proto__: b } });
+=== jsx=react-jsx
+x = <a {...{__proto__: b}}/>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx("a", { ...{ __proto__: b } });
+=== jsx=react-jsxdev
+x = <a {...{__proto__: b}}/>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("a", { ...{ __proto__: b } }, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <a {...{"__proto__": b}} c/>;
+---
+x = React.createElement("a", { ...{ "__proto__": b }, c: true });
+=== jsx=react-jsx
+x = <a {...{"__proto__": b}} c/>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx("a", { ...{ "__proto__": b }, c: true });
+=== jsx=react-jsxdev
+x = <a {...{"__proto__": b}} c/>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("a", { ...{ "__proto__": b }, c: true }, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <a {...{__proto__}}/>;
+---
+x = React.createElement("a", { __proto__ });
+=== jsx=react-jsx
+x = <a {...{__proto__}}/>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx("a", { __proto__ });
+=== jsx=react-jsxdev
+x = <a {...{__proto__}}/>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("a", { __proto__ }, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <a {...{["__proto__"]: b}}/>;
+---
+x = React.createElement("a", { ["__proto__"]: b });
+=== jsx=react-jsx
+x = <a {...{["__proto__"]: b}}/>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx("a", { ["__proto__"]: b });
+=== jsx=react-jsxdev
+x = <a {...{["__proto__"]: b}}/>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("a", { ["__proto__"]: b }, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <a {...{b: 1}.c}/>;
+---
+x = React.createElement("a", { ...{ b: 1 }.c });
+=== jsx=react-jsx
+x = <a {...{b: 1}.c}/>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx("a", { ...{ b: 1 }.c });
+=== jsx=react-jsxdev
+x = <a {...{b: 1}.c}/>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("a", { ...{ b: 1 }.c }, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <a {...({b: 1})}/>;
+---
+x = React.createElement("a", { ...({ b: 1 }) });
+=== jsx=react-jsx
+x = <a {...({b: 1})}/>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx("a", { ...({ b: 1 }) });
+=== jsx=react-jsxdev
+x = <a {...({b: 1})}/>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("a", { ...({ b: 1 }) }, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <a {...{b: 1} as T}/>;
+---
+x = React.createElement("a", { ...{ b: 1 } });
+=== jsx=react-jsx
+x = <a {...{b: 1} as T}/>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx("a", { ...{ b: 1 } });
+=== jsx=react-jsxdev
+x = <a {...{b: 1} as T}/>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("a", { ...{ b: 1 } }, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <a key="b"/>;
+---
+x = React.createElement("a", { key: "b" });
+=== jsx=react-jsx
+x = <a key="b"/>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx("a", {}, "b");
+=== jsx=react-jsxdev
+x = <a key="b"/>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("a", {}, "b", false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <a key/>;
+---
+x = React.createElement("a", { key: true });
+=== jsx=react-jsx
+x = <a key/>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx("a", {}, true);
+=== jsx=react-jsxdev
+x = <a key/>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("a", {}, true, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <a key={b}/>;
+---
+x = React.createElement("a", { key: b });
+=== jsx=react-jsx
+x = <a key={b}/>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx("a", {}, b);
+=== jsx=react-jsxdev
+x = <a key={b}/>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("a", {}, b, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <a key={}/>;
+---
+x = React.createElement("a", { key: true });
+=== jsx=react-jsx
+x = <a key={}/>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx("a", {}, true);
+=== jsx=react-jsxdev
+x = <a key={}/>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("a", {}, true, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <a key=<b/>/>;
+---
+x = React.createElement("a", { key: React.createElement("b", null) });
+=== jsx=react-jsx
+x = <a key=<b/>/>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx("a", {}, _jsx("b", {}));
+=== jsx=react-jsxdev
+x = <a key=<b/>/>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("a", {}, _jsxDEV("b", {}, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 12 }, this), false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <a key="b" c="d"/>;
+---
+x = React.createElement("a", { key: "b", c: "d" });
+=== jsx=react-jsx
+x = <a key="b" c="d"/>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx("a", { c: "d" }, "b");
+=== jsx=react-jsxdev
+x = <a key="b" c="d"/>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("a", { c: "d" }, "b", false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <a c="d" key="b"/>;
+---
+x = React.createElement("a", { c: "d", key: "b" });
+=== jsx=react-jsx
+x = <a c="d" key="b"/>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx("a", { c: "d" }, "b");
+=== jsx=react-jsxdev
+x = <a c="d" key="b"/>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("a", { c: "d" }, "b", false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <a b={1} key={c} d={2}>e</a>;
+---
+x = React.createElement("a", { b: 1, key: c, d: 2 }, "e");
+=== jsx=react-jsx
+x = <a b={1} key={c} d={2}>e</a>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx("a", { b: 1, d: 2, children: "e" }, c);
+=== jsx=react-jsxdev
+x = <a b={1} key={c} d={2}>e</a>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("a", { b: 1, d: 2, children: "e" }, c, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <a b={1} key={c} d={2}>{e}{f}</a>;
+---
+x = React.createElement("a", { b: 1, key: c, d: 2 },
+    e,
+    f);
+=== jsx=react-jsx
+x = <a b={1} key={c} d={2}>{e}{f}</a>;
+---
+import { jsxs as _jsxs } from "react/jsx-runtime";
+x = _jsxs("a", { b: 1, d: 2, children: [e, f] }, c);
+=== jsx=react-jsxdev
+x = <a b={1} key={c} d={2}>{e}{f}</a>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("a", { b: 1, d: 2, children: [e, f] }, c, true, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <a key={<b key={<c key={d}/>} e={f}/>}><g key="h"/></a>;
+---
+x = React.createElement("a", { key: React.createElement("b", { key: React.createElement("c", { key: d }), e: f }) },
+    React.createElement("g", { key: "h" }));
+=== jsx=react-jsx
+x = <a key={<b key={<c key={d}/>} e={f}/>}><g key="h"/></a>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx("a", { children: _jsx("g", {}, "h") }, _jsx("b", { e: f }, _jsx("c", {}, d)));
+=== jsx=react-jsxdev
+x = <a key={<b key={<c key={d}/>} e={f}/>}><g key="h"/></a>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("a", { children: _jsxDEV("g", {}, "h", false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 44 }, this) }, _jsxDEV("b", { e: f }, _jsxDEV("c", {}, d, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 21 }, this), false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 13 }, this), false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <a {...b} key="c"/>;
+---
+x = React.createElement("a", { ...b, key: "c" });
+=== jsx=react-jsx
+x = <a {...b} key="c"/>;
+---
+import { createElement as _createElement } from "react";
+x = _createElement("a", { ...b, key: "c" });
+=== jsx=react-jsxdev
+x = <a {...b} key="c"/>;
+---
+import { createElement as _createElement } from "react";
+x = _createElement("a", { ...b, key: "c" });
+=== 
+x = <a key="c" {...b}/>;
+---
+x = React.createElement("a", { key: "c", ...b });
+=== jsx=react-jsx
+x = <a key="c" {...b}/>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx("a", { ...b }, "c");
+=== jsx=react-jsxdev
+x = <a key="c" {...b}/>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("a", { ...b }, "c", false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <a {...{b: 1}} key="c"/>;
+---
+x = React.createElement("a", { b: 1, key: "c" });
+=== jsx=react-jsx
+x = <a {...{b: 1}} key="c"/>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx("a", { b: 1 }, "c");
+=== jsx=react-jsxdev
+x = <a {...{b: 1}} key="c"/>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("a", { b: 1 }, "c", false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <a {...{...b}} key="c">d</a>;
+---
+x = React.createElement("a", { ...b, key: "c" }, "d");
+=== jsx=react-jsx
+x = <a {...{...b}} key="c">d</a>;
+---
+import { createElement as _createElement } from "react";
+x = _createElement("a", { ...b, key: "c" }, "d");
+=== jsx=react-jsxdev
+x = <a {...{...b}} key="c">d</a>;
+---
+import { createElement as _createElement } from "react";
+x = _createElement("a", { ...b, key: "c" }, "d");
+=== 
+x = <a {...b} key="c">{d}{e}</a>;
+---
+x = React.createElement("a", { ...b, key: "c" },
+    d,
+    e);
+=== jsx=react-jsx
+x = <a {...b} key="c">{d}{e}</a>;
+---
+import { createElement as _createElement } from "react";
+x = _createElement("a", { ...b, key: "c" },
+    d,
+    e);
+=== jsx=react-jsxdev
+x = <a {...b} key="c">{d}{e}</a>;
+---
+import { createElement as _createElement } from "react";
+x = _createElement("a", { ...b, key: "c" },
+    d,
+    e);
+=== 
+x = <a key={b! as T} c/>;
+---
+x = React.createElement("a", { key: b, c: true });
+=== jsx=react-jsx
+x = <a key={b! as T} c/>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx("a", { c: true }, b);
+=== jsx=react-jsxdev
+x = <a key={b! as T} c/>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("a", { c: true }, b, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <a x:key="b" key-c="d" KEY="e"/>;
+---
+x = React.createElement("a", { "x:key": "b", "key-c": "d", KEY: "e" });
+=== jsx=react-jsx
+x = <a x:key="b" key-c="d" KEY="e"/>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx("a", { "x:key": "b", "key-c": "d", KEY: "e" });
+=== jsx=react-jsxdev
+x = <a x:key="b" key-c="d" KEY="e"/>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("a", { "x:key": "b", "key-c": "d", KEY: "e" }, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <a-b/>;
+---
+x = React.createElement("a-b", null);
+=== jsx=react-jsx
+x = <a-b/>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx("a-b", {});
+=== jsx=react-jsxdev
+x = <a-b/>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("a-b", {}, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <a-b-c-1 d-e/>;
+---
+x = React.createElement("a-b-c-1", { "d-e": true });
+=== jsx=react-jsx
+x = <a-b-c-1 d-e/>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx("a-b-c-1", { "d-e": true });
+=== jsx=react-jsxdev
+x = <a-b-c-1 d-e/>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("a-b-c-1", { "d-e": true }, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <A/>;
+---
+x = React.createElement(A, null);
+=== jsx=react-jsx
+x = <A/>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx(A, {});
+=== jsx=react-jsxdev
+x = <A/>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV(A, {}, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <A>b</A>;
+---
+x = React.createElement(A, null, "b");
+=== jsx=react-jsx
+x = <A>b</A>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx(A, { children: "b" });
+=== jsx=react-jsxdev
+x = <A>b</A>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV(A, { children: "b" }, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <A.b/>;
+---
+x = React.createElement(A.b, null);
+=== jsx=react-jsx
+x = <A.b/>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx(A.b, {});
+=== jsx=react-jsxdev
+x = <A.b/>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV(A.b, {}, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <A.b.c d>e</A.b.c>;
+---
+x = React.createElement(A.b.c, { d: true }, "e");
+=== jsx=react-jsx
+x = <A.b.c d>e</A.b.c>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx(A.b.c, { d: true, children: "e" });
+=== jsx=react-jsxdev
+x = <A.b.c d>e</A.b.c>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV(A.b.c, { d: true, children: "e" }, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <a.b/>;
+---
+x = React.createElement(a.b, null);
+=== jsx=react-jsx
+x = <a.b/>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx(a.b, {});
+=== jsx=react-jsxdev
+x = <a.b/>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV(a.b, {}, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <_a/>;
+---
+x = React.createElement(_a, null);
+=== jsx=react-jsx
+x = <_a/>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx(_a, {});
+=== jsx=react-jsxdev
+x = <_a/>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV(_a, {}, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <$/>;
+---
+x = React.createElement($, null);
+=== jsx=react-jsx
+x = <$/>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx($, {});
+=== jsx=react-jsxdev
+x = <$/>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV($, {}, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <a1/>;
+---
+x = React.createElement("a1", null);
+=== jsx=react-jsx
+x = <a1/>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx("a1", {});
+=== jsx=react-jsxdev
+x = <a1/>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("a1", {}, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <aB/>;
+---
+x = React.createElement("aB", null);
+=== jsx=react-jsx
+x = <aB/>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx("aB", {});
+=== jsx=react-jsxdev
+x = <aB/>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("aB", {}, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <this/>;
+---
+x = React.createElement(this, null);
+=== jsx=react-jsx
+x = <this/>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx(this, {});
+=== jsx=react-jsxdev
+x = <this/>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV(this, {}, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <this.a/>;
+---
+x = React.createElement(this.a, null);
+=== jsx=react-jsx
+x = <this.a/>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx(this.a, {});
+=== jsx=react-jsxdev
+x = <this.a/>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV(this.a, {}, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <this-a/>;
+---
+x = React.createElement("this-a", null);
+=== jsx=react-jsx
+x = <this-a/>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx("this-a", {});
+=== jsx=react-jsxdev
+x = <this-a/>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("this-a", {}, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <a:b/>;
+---
+x = React.createElement("a:b", null);
+=== jsx=react-jsx
+x = <a:b/>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx("a:b", {});
+=== jsx=react-jsxdev
+x = <a:b/>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("a:b", {}, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <A:B c:d="e" f:g/>;
+---
+x = React.createElement("A:B", { "c:d": "e", "f:g": true });
+=== jsx=react-jsx
+x = <A:B c:d="e" f:g/>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx("A:B", { "c:d": "e", "f:g": true });
+=== jsx=react-jsxdev
+x = <A:B c:d="e" f:g/>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("A:B", { "c:d": "e", "f:g": true }, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <a:b-c d-e:f-g="1">h</a:b-c>;
+---
+x = React.createElement("a:b-c", { "d-e:f-g": "1" }, "h");
+=== jsx=react-jsx
+x = <a:b-c d-e:f-g="1">h</a:b-c>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx("a:b-c", { "d-e:f-g": "1", children: "h" });
+=== jsx=react-jsxdev
+x = <a:b-c d-e:f-g="1">h</a:b-c>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("a:b-c", { "d-e:f-g": "1", children: "h" }, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = < a . b / >;
+---
+x = React.createElement(a.b, null);
+=== jsx=react-jsx
+x = < a . b / >;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx(a.b, {});
+=== jsx=react-jsxdev
+x = < a . b / >;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV(a.b, {}, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <a : b />;
+---
+x = React.createElement("a:b", null);
+=== jsx=react-jsx
+x = <a : b />;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx("a:b", {});
+=== jsx=react-jsxdev
+x = <a : b />;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("a:b", {}, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <a b : c = "d"/>;
+---
+x = React.createElement("a", { "b:c": "d" });
+=== jsx=react-jsx
+x = <a b : c = "d"/>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx("a", { "b:c": "d" });
+=== jsx=react-jsxdev
+x = <a b : c = "d"/>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("a", { "b:c": "d" }, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = < a > b </ a >;
+---
+x = React.createElement("a", null, " b ");
+=== jsx=react-jsx
+x = < a > b </ a >;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx("a", { children: " b " });
+=== jsx=react-jsxdev
+x = < a > b </ a >;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("a", { children: " b " }, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <a class="b" for="c" default if={1}/>;
+---
+x = React.createElement("a", { class: "b", for: "c", default: true, if: 1 });
+=== jsx=react-jsx
+x = <a class="b" for="c" default if={1}/>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx("a", { class: "b", for: "c", default: true, if: 1 });
+=== jsx=react-jsxdev
+x = <a class="b" for="c" default if={1}/>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("a", { class: "b", for: "c", default: true, if: 1 }, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <a $b _c d1 é/>;
+---
+x = React.createElement("a", { "$b": true, _c: true, d1: true, "\u00E9": true });
+=== jsx=react-jsx
+x = <a $b _c d1 é/>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx("a", { "$b": true, _c: true, d1: true, "\u00E9": true });
+=== jsx=react-jsxdev
+x = <a $b _c d1 é/>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("a", { "$b": true, _c: true, d1: true, "\u00E9": true }, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <é/>;
+---
+x = React.createElement(é, null);
+=== jsx=react-jsx
+x = <é/>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx(é, {});
+=== jsx=react-jsxdev
+x = <é/>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV(é, {}, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <a __proto__={b}/>;
+---
+x = React.createElement("a", { __proto__: b });
+=== jsx=react-jsx
+x = <a __proto__={b}/>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx("a", { __proto__: b });
+=== jsx=react-jsxdev
+x = <a __proto__={b}/>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("a", { __proto__: b }, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <var/>;
+---
+x = React.createElement("var", null);
+=== jsx=react-jsx
+x = <var/>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx("var", {});
+=== jsx=react-jsxdev
+x = <var/>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("var", {}, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <class.a/>;
+---
+x = React.createElement(class.a, null);
+=== jsx=react-jsx
+x = <class.a/>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx(class.a, {});
+=== jsx=react-jsxdev
+x = <class.a/>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV(class.a, {}, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <a>b c</a>;
+---
+x = React.createElement("a", null, "b c");
+=== jsx=react-jsx
+x = <a>b c</a>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx("a", { children: "b c" });
+=== jsx=react-jsxdev
+x = <a>b c</a>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("a", { children: "b c" }, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <a>  b  </a>;
+---
+x = React.createElement("a", null, "  b  ");
+=== jsx=react-jsx
+x = <a>  b  </a>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx("a", { children: "  b  " });
+=== jsx=react-jsxdev
+x = <a>  b  </a>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("a", { children: "  b  " }, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <a>
+  b
+</a>;
+---
+x = React.createElement("a", null, "b");
+=== jsx=react-jsx
+x = <a>
+  b
+</a>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx("a", { children: "b" });
+=== jsx=react-jsxdev
+x = <a>
+  b
+</a>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("a", { children: "b" }, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <a>
+  b
+  c
+</a>;
+---
+x = React.createElement("a", null, "b c");
+=== jsx=react-jsx
+x = <a>
+  b
+  c
+</a>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx("a", { children: "b c" });
+=== jsx=react-jsxdev
+x = <a>
+  b
+  c
+</a>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("a", { children: "b c" }, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <a>
+
+  b  
+
+
+  c  
+
+</a>;
+---
+x = React.createElement("a", null, "b c");
+=== jsx=react-jsx
+x = <a>
+
+  b  
+
+
+  c  
+
+</a>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx("a", { children: "b c" });
+=== jsx=react-jsxdev
+x = <a>
+
+  b  
+
+
+  c  
+
+</a>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("a", { children: "b c" }, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <a>  b
+  c  </a>;
+---
+x = React.createElement("a", null, "  b c  ");
+=== jsx=react-jsx
+x = <a>  b
+  c  </a>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx("a", { children: "  b c  " });
+=== jsx=react-jsxdev
+x = <a>  b
+  c  </a>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("a", { children: "  b c  " }, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <a>  
+  b {c} d
+  e {f}
+</a>;
+---
+x = React.createElement("a", null,
+    "b ",
+    c,
+    " d e ",
+    f);
+=== jsx=react-jsx
+x = <a>  
+  b {c} d
+  e {f}
+</a>;
+---
+import { jsxs as _jsxs } from "react/jsx-runtime";
+x = _jsxs("a", { children: ["b ", c, " d e ", f] });
+=== jsx=react-jsxdev
+x = <a>  
+  b {c} d
+  e {f}
+</a>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("a", { children: ["b ", c, " d e ", f] }, void 0, true, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <a>
+  <b/>
+  <c/>
+</a>;
+---
+x = React.createElement("a", null,
+    React.createElement("b", null),
+    React.createElement("c", null));
+=== jsx=react-jsx
+x = <a>
+  <b/>
+  <c/>
+</a>;
+---
+import { jsx as _jsx, jsxs as _jsxs } from "react/jsx-runtime";
+x = _jsxs("a", { children: [_jsx("b", {}), _jsx("c", {})] });
+=== jsx=react-jsxdev
+x = <a>
+  <b/>
+  <c/>
+</a>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("a", { children: [_jsxDEV("b", {}, void 0, false, { fileName: _jsxFileName, lineNumber: 2, columnNumber: 3 }, this), _jsxDEV("c", {}, void 0, false, { fileName: _jsxFileName, lineNumber: 3, columnNumber: 3 }, this)] }, void 0, true, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <a>
+  {b}
+  {" "}
+  {c}
+</a>;
+---
+x = React.createElement("a", null,
+    b,
+    " ",
+    c);
+=== jsx=react-jsx
+x = <a>
+  {b}
+  {" "}
+  {c}
+</a>;
+---
+import { jsxs as _jsxs } from "react/jsx-runtime";
+x = _jsxs("a", { children: [b, " ", c] });
+=== jsx=react-jsxdev
+x = <a>
+  {b}
+  {" "}
+  {c}
+</a>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("a", { children: [b, " ", c] }, void 0, true, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <a> </a>;
+---
+x = React.createElement("a", null, " ");
+=== jsx=react-jsx
+x = <a> </a>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx("a", { children: " " });
+=== jsx=react-jsxdev
+x = <a> </a>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("a", { children: " " }, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <a>  <b/> </a>;
+---
+x = React.createElement("a", null,
+    "  ",
+    React.createElement("b", null),
+    " ");
+=== jsx=react-jsx
+x = <a>  <b/> </a>;
+---
+import { jsx as _jsx, jsxs as _jsxs } from "react/jsx-runtime";
+x = _jsxs("a", { children: ["  ", _jsx("b", {}), " "] });
+=== jsx=react-jsxdev
+x = <a>  <b/> </a>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("a", { children: ["  ", _jsxDEV("b", {}, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 10 }, this), " "] }, void 0, true, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <a> 
+ </a>;
+---
+x = React.createElement("a", null);
+=== jsx=react-jsx
+x = <a> 
+ </a>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx("a", {});
+=== jsx=react-jsxdev
+x = <a> 
+ </a>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("a", {}, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <a>	b	
+	c</a>;
+---
+x = React.createElement("a", null, "\tb c");
+=== jsx=react-jsx
+x = <a>	b	
+	c</a>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx("a", { children: "\tb c" });
+=== jsx=react-jsxdev
+x = <a>	b	
+	c</a>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("a", { children: "\tb c" }, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <a>␍
+  b␍
+  c␍
+</a>;
+---
+x = React.createElement("a", null, "b c");
+=== jsx=react-jsx
+x = <a>␍
+  b␍
+  c␍
+</a>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx("a", { children: "b c" });
+=== jsx=react-jsxdev
+x = <a>␍
+  b␍
+  c␍
+</a>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("a", { children: "b c" }, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <a> b 
+ c</a>;
+---
+x = React.createElement("a", null, "\u00A0b c");
+=== jsx=react-jsx
+x = <a> b 
+ c</a>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx("a", { children: "\u00A0b c" });
+=== jsx=react-jsxdev
+x = <a> b 
+ c</a>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("a", { children: "\u00A0b c" }, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <a>​b​
+c​</a>;
+---
+x = React.createElement("a", null, "\u200Bb c\u200B");
+=== jsx=react-jsx
+x = <a>​b​
+c​</a>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx("a", { children: "\u200Bb c\u200B" });
+=== jsx=react-jsxdev
+x = <a>​b​
+c​</a>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("a", { children: "\u200Bb c\u200B" }, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <a> b c</a>;
+---
+x = React.createElement("a", null, "b c");
+=== jsx=react-jsx
+x = <a> b c</a>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx("a", { children: "b c" });
+=== jsx=react-jsxdev
+x = <a> b c</a>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("a", { children: "b c" }, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <a>
+</a>;
+---
+x = React.createElement("a", null);
+=== jsx=react-jsx
+x = <a>
+</a>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx("a", {});
+=== jsx=react-jsxdev
+x = <a>
+</a>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("a", {}, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <a>　
+﻿b</a>;
+---
+x = React.createElement("a", null, "b");
+=== jsx=react-jsx
+x = <a>　
+﻿b</a>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx("a", { children: "b" });
+=== jsx=react-jsxdev
+x = <a>　
+﻿b</a>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("a", { children: "b" }, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <a>"b" 'c' `d` \e \n // f /* g */</a>;
+---
+x = React.createElement("a", null, "\"b\" 'c' `d` \\e \\n // f /* g */");
+=== jsx=react-jsx
+x = <a>"b" 'c' `d` \e \n // f /* g */</a>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx("a", { children: "\"b\" 'c' `d` \\e \\n // f /* g */" });
+=== jsx=react-jsxdev
+x = <a>"b" 'c' `d` \e \n // f /* g */</a>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("a", { children: "\"b\" 'c' `d` \\e \\n // f /* g */" }, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <a>𝒳 é</a>;
+---
+x = React.createElement("a", null, "\uD835\uDCB3 \u00E9");
+=== jsx=react-jsx
+x = <a>𝒳 é</a>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx("a", { children: "\uD835\uDCB3 \u00E9" });
+=== jsx=react-jsxdev
+x = <a>𝒳 é</a>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("a", { children: "\uD835\uDCB3 \u00E9" }, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <a>b; c = d</a>;
+---
+x = React.createElement("a", null, "b; c = d");
+=== jsx=react-jsx
+x = <a>b; c = d</a>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx("a", { children: "b; c = d" });
+=== jsx=react-jsxdev
+x = <a>b; c = d</a>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("a", { children: "b; c = d" }, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <a>&lt;&gt;&amp;&quot;&apos;&nbsp;&copy;</a>;
+---
+x = React.createElement("a", null, "<>&\"'\u00A0\u00A9");
+=== jsx=react-jsx
+x = <a>&lt;&gt;&amp;&quot;&apos;&nbsp;&copy;</a>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx("a", { children: "<>&\"'\u00A0\u00A9" });
+=== jsx=react-jsxdev
+x = <a>&lt;&gt;&amp;&quot;&apos;&nbsp;&copy;</a>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("a", { children: "<>&\"'\u00A0\u00A9" }, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <a>&lt &unknown; &; &#; &#x; &#xg; &AMP; &Amp;</a>;
+---
+x = React.createElement("a", null, "&lt &unknown; &; &#; &#x; &#xg; &AMP; &Amp;");
+=== jsx=react-jsx
+x = <a>&lt &unknown; &; &#; &#x; &#xg; &AMP; &Amp;</a>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx("a", { children: "&lt &unknown; &; &#; &#x; &#xg; &AMP; &Amp;" });
+=== jsx=react-jsxdev
+x = <a>&lt &unknown; &; &#; &#x; &#xg; &AMP; &Amp;</a>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("a", { children: "&lt &unknown; &; &#; &#x; &#xg; &AMP; &Amp;" }, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <a>&#65;&#x42;&#x1F600;&#0;&#xd83d;&#128512;</a>;
+---
+x = React.createElement("a", null, "AB\uD83D\uDE00\0\uD83D\uD83D\uDE00");
+=== jsx=react-jsx
+x = <a>&#65;&#x42;&#x1F600;&#0;&#xd83d;&#128512;</a>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx("a", { children: "AB\uD83D\uDE00\0\uD83D\uD83D\uDE00" });
+=== jsx=react-jsxdev
+x = <a>&#65;&#x42;&#x1F600;&#0;&#xd83d;&#128512;</a>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("a", { children: "AB\uD83D\uDE00\0\uD83D\uD83D\uDE00" }, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <a>&nbsp;
+&nbsp;b&#10;c&#32;
+</a>;
+---
+x = React.createElement("a", null, "\u00A0 \u00A0b\nc ");
+=== jsx=react-jsx
+x = <a>&nbsp;
+&nbsp;b&#10;c&#32;
+</a>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx("a", { children: "\u00A0 \u00A0b\nc " });
+=== jsx=react-jsxdev
+x = <a>&nbsp;
+&nbsp;b&#10;c&#32;
+</a>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("a", { children: "\u00A0 \u00A0b\nc " }, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <a b="&lt;&#65;&nbsp;&no; \n \" c='&quot;&apos;'/>;
+---
+x = React.createElement("a", { b: "<A\u00A0&no; \\n \\", c: '"\'' });
+=== jsx=react-jsx
+x = <a b="&lt;&#65;&nbsp;&no; \n \" c='&quot;&apos;'/>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx("a", { b: "<A\u00A0&no; \\n \\", c: '"\'' });
+=== jsx=react-jsxdev
+x = <a b="&lt;&#65;&nbsp;&no; \n \" c='&quot;&apos;'/>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("a", { b: "<A\u00A0&no; \\n \\", c: '"\'' }, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <a b="c
+  d"/>;
+---
+x = React.createElement("a", { b: "c\n  d" });
+=== jsx=react-jsx
+x = <a b="c
+  d"/>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx("a", { b: "c\n  d" });
+=== jsx=react-jsxdev
+x = <a b="c
+  d"/>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("a", { b: "c\n  d" }, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <a b="c␍
+	d"/>;
+---
+x = React.createElement("a", { b: "c\r\n\td" });
+=== jsx=react-jsx
+x = <a b="c␍
+	d"/>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx("a", { b: "c\r\n\td" });
+=== jsx=react-jsxdev
+x = <a b="c␍
+	d"/>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("a", { b: "c\r\n\td" }, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <a b=""/>;
+---
+x = React.createElement("a", { b: "" });
+=== jsx=react-jsx
+x = <a b=""/>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx("a", { b: "" });
+=== jsx=react-jsxdev
+x = <a b=""/>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("a", { b: "" }, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <a b="é𝒳 "/>;
+---
+x = React.createElement("a", { b: "\u00E9\uD835\uDCB3\u2028" });
+=== jsx=react-jsx
+x = <a b="é𝒳 "/>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx("a", { b: "\u00E9\uD835\uDCB3\u2028" });
+=== jsx=react-jsxdev
+x = <a b="é𝒳 "/>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("a", { b: "\u00E9\uD835\uDCB3\u2028" }, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <a b="&amp;lt;">&amp;lt;</a>;
+---
+x = React.createElement("a", { b: "&lt;" }, "&lt;");
+=== jsx=react-jsx
+x = <a b="&amp;lt;">&amp;lt;</a>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx("a", { b: "&lt;", children: "&lt;" });
+=== jsx=react-jsxdev
+x = <a b="&amp;lt;">&amp;lt;</a>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("a", { b: "&lt;", children: "&lt;" }, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <a>&hellip;&Alpha;&alefsym;&euro;&zwj;</a>;
+---
+x = React.createElement("a", null, "\u2026\u0391\u2135\u20AC\u200D");
+=== jsx=react-jsx
+x = <a>&hellip;&Alpha;&alefsym;&euro;&zwj;</a>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx("a", { children: "\u2026\u0391\u2135\u20AC\u200D" });
+=== jsx=react-jsxdev
+x = <a>&hellip;&Alpha;&alefsym;&euro;&zwj;</a>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("a", { children: "\u2026\u0391\u2135\u20AC\u200D" }, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = a ? <b/> : <c/>;
+---
+x = a ? React.createElement("b", null) : React.createElement("c", null);
+=== jsx=react-jsx
+x = a ? <b/> : <c/>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = a ? _jsx("b", {}) : _jsx("c", {});
+=== jsx=react-jsxdev
+x = a ? <b/> : <c/>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = a ? _jsxDEV("b", {}, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 8 }, this) : _jsxDEV("c", {}, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 15 }, this);
+=== 
+x = a ? (<b/>) : (c) => <d/>;
+---
+x = a ? (React.createElement("b", null)) : (c) => React.createElement("d", null);
+=== jsx=react-jsx
+x = a ? (<b/>) : (c) => <d/>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = a ? (_jsx("b", {})) : (c) => _jsx("d", {});
+=== jsx=react-jsxdev
+x = a ? (<b/>) : (c) => <d/>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = a ? (_jsxDEV("b", {}, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 10 }, this)) : (c) => _jsxDEV("d", {}, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 24 }, this);
+=== 
+x = a && <b/>;
+---
+x = a && React.createElement("b", null);
+=== jsx=react-jsx
+x = a && <b/>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = a && _jsx("b", {});
+=== jsx=react-jsxdev
+x = a && <b/>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = a && _jsxDEV("b", {}, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 9 }, this);
+=== 
+x = a || <b/> || c;
+---
+x = a || React.createElement("b", null) || c;
+=== jsx=react-jsx
+x = a || <b/> || c;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = a || _jsx("b", {}) || c;
+=== jsx=react-jsxdev
+x = a || <b/> || c;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = a || _jsxDEV("b", {}, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 9 }, this) || c;
+=== 
+f(<a/>, <b/>);
+---
+f(React.createElement("a", null), React.createElement("b", null));
+=== jsx=react-jsx
+f(<a/>, <b/>);
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+f(_jsx("a", {}), _jsx("b", {}));
+=== jsx=react-jsxdev
+f(<a/>, <b/>);
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+f(_jsxDEV("a", {}, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 3 }, this), _jsxDEV("b", {}, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 8 }, this));
+=== 
+x = [<a/>, <b/>];
+---
+x = [React.createElement("a", null), React.createElement("b", null)];
+=== jsx=react-jsx
+x = [<a/>, <b/>];
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = [_jsx("a", {}), _jsx("b", {})];
+=== jsx=react-jsxdev
+x = [<a/>, <b/>];
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = [_jsxDEV("a", {}, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 6 }, this), _jsxDEV("b", {}, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 11 }, this)];
+=== 
+x = {a: <b/>, c: <d>e</d>};
+---
+x = { a: React.createElement("b", null), c: React.createElement("d", null, "e") };
+=== jsx=react-jsx
+x = {a: <b/>, c: <d>e</d>};
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = { a: _jsx("b", {}), c: _jsx("d", { children: "e" }) };
+=== jsx=react-jsxdev
+x = {a: <b/>, c: <d>e</d>};
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = { a: _jsxDEV("b", {}, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 8 }, this), c: _jsxDEV("d", { children: "e" }, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 17 }, this) };
+=== 
+const f = () => <a/>;
+---
+const f = () => React.createElement("a", null);
+=== jsx=react-jsx
+const f = () => <a/>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+const f = () => _jsx("a", {});
+=== jsx=react-jsxdev
+const f = () => <a/>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+const f = () => _jsxDEV("a", {}, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 16 }, this);
+=== 
+const f = (b: T): U => <a>{b}</a>;
+---
+const f = (b) => React.createElement("a", null, b);
+=== jsx=react-jsx
+const f = (b: T): U => <a>{b}</a>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+const f = (b) => _jsx("a", { children: b });
+=== jsx=react-jsxdev
+const f = (b: T): U => <a>{b}</a>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+const f = (b) => _jsxDEV("a", { children: b }, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 23 }, this);
+=== 
+const f = async (b) => <a>{await b}</a>;
+---
+const f = async (b) => React.createElement("a", null, await b);
+=== jsx=react-jsx
+const f = async (b) => <a>{await b}</a>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+const f = async (b) => _jsx("a", { children: await b });
+=== jsx=react-jsxdev
+const f = async (b) => <a>{await b}</a>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+const f = async (b) => _jsxDEV("a", { children: await b }, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 23 }, this);
+=== 
+function f() { return <a/>; }
+---
+function f() { return React.createElement("a", null); }
+=== jsx=react-jsx
+function f() { return <a/>; }
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+function f() { return _jsx("a", {}); }
+=== jsx=react-jsxdev
+function f() { return <a/>; }
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+function f() { return _jsxDEV("a", {}, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 22 }, this); }
+=== 
+function f() { return (
+    <a>
+      b
+    </a>
+  ); }
+---
+function f() {
+    return (React.createElement("a", null, "b"));
+}
+=== jsx=react-jsx
+function f() { return (
+    <a>
+      b
+    </a>
+  ); }
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+function f() {
+    return (_jsx("a", { children: "b" }));
+}
+=== jsx=react-jsxdev
+function f() { return (
+    <a>
+      b
+    </a>
+  ); }
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+function f() {
+    return (_jsxDEV("a", { children: "b" }, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 24 }, this));
+}
+=== 
+class A { b = <c/>; d(): T { return <e f={this.g}/>; } }
+---
+class A {
+    b = React.createElement("c", null);
+    d() { return React.createElement("e", { f: this.g }); }
+}
+=== jsx=react-jsx
+class A { b = <c/>; d(): T { return <e f={this.g}/>; } }
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+class A {
+    b = _jsx("c", {});
+    d() { return _jsx("e", { f: this.g }); }
+}
+=== jsx=react-jsxdev
+class A { b = <c/>; d(): T { return <e f={this.g}/>; } }
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+class A {
+    b = _jsxDEV("c", {}, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 14 }, this);
+    d() { return _jsxDEV("e", { f: this.g }, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 36 }, this); }
+}
+=== 
+function* f() { yield <a/>; }
+---
+function* f() { yield React.createElement("a", null); }
+=== jsx=react-jsx
+function* f() { yield <a/>; }
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+function* f() { yield _jsx("a", {}); }
+=== jsx=react-jsxdev
+function* f() { yield <a/>; }
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+function* f() { yield _jsxDEV("a", {}, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 22 }, this); }
+=== 
+x = `${<a/>}`;
+---
+x = `${React.createElement("a", null)}`;
+=== jsx=react-jsx
+x = `${<a/>}`;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = `${_jsx("a", {})}`;
+=== jsx=react-jsxdev
+x = `${<a/>}`;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = `${_jsxDEV("a", {}, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 8 }, this)}`;
+=== 
+x = <a>{`b${<c/>}d`}</a>;
+---
+x = React.createElement("a", null, `b${React.createElement("c", null)}d`);
+=== jsx=react-jsx
+x = <a>{`b${<c/>}d`}</a>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx("a", { children: `b${_jsx("c", {})}d` });
+=== jsx=react-jsxdev
+x = <a>{`b${<c/>}d`}</a>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("a", { children: `b${_jsxDEV("c", {}, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 13 }, this)}d` }, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <a>{b.map((c: T) => <d key={c.e}>{c.f as string}</d>)}</a>;
+---
+x = React.createElement("a", null, b.map((c) => React.createElement("d", { key: c.e }, c.f)));
+=== jsx=react-jsx
+x = <a>{b.map((c: T) => <d key={c.e}>{c.f as string}</d>)}</a>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx("a", { children: b.map((c) => _jsx("d", { children: c.f }, c.e)) });
+=== jsx=react-jsxdev
+x = <a>{b.map((c: T) => <d key={c.e}>{c.f as string}</d>)}</a>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("a", { children: b.map((c) => _jsxDEV("d", { children: c.f }, c.e, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 24 }, this)) }, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <a>{b ? <c/> : null}{d && <e/>}</a>;
+---
+x = React.createElement("a", null,
+    b ? React.createElement("c", null) : null,
+    d && React.createElement("e", null));
+=== jsx=react-jsx
+x = <a>{b ? <c/> : null}{d && <e/>}</a>;
+---
+import { jsx as _jsx, jsxs as _jsxs } from "react/jsx-runtime";
+x = _jsxs("a", { children: [b ? _jsx("c", {}) : null, d && _jsx("e", {})] });
+=== jsx=react-jsxdev
+x = <a>{b ? <c/> : null}{d && <e/>}</a>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("a", { children: [b ? _jsxDEV("c", {}, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 12 }, this) : null, d && _jsxDEV("e", {}, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 30 }, this)] }, void 0, true, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <a b={() => { return <c/>; }}/>;
+---
+x = React.createElement("a", { b: () => { return React.createElement("c", null); } });
+=== jsx=react-jsx
+x = <a b={() => { return <c/>; }}/>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx("a", { b: () => { return _jsx("c", {}); } });
+=== jsx=react-jsxdev
+x = <a b={() => { return <c/>; }}/>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("a", { b: () => { return _jsxDEV("c", {}, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 25 }, this); } }, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = typeof <a/>;
+---
+x = typeof React.createElement("a", null);
+=== jsx=react-jsx
+x = typeof <a/>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = typeof _jsx("a", {});
+=== jsx=react-jsxdev
+x = typeof <a/>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = typeof _jsxDEV("a", {}, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 11 }, this);
+=== 
+x = !<a/>;
+---
+x = !React.createElement("a", null);
+=== jsx=react-jsx
+x = !<a/>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = !_jsx("a", {});
+=== jsx=react-jsxdev
+x = !<a/>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = !_jsxDEV("a", {}, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 6 }, this);
+=== 
+x = <a/> as T;
+---
+x = React.createElement("a", null);
+=== jsx=react-jsx
+x = <a/> as T;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx("a", {});
+=== jsx=react-jsxdev
+x = <a/> as T;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("a", {}, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = (<a/>)!;
+---
+x = (React.createElement("a", null));
+=== jsx=react-jsx
+x = (<a/>)!;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = (_jsx("a", {}));
+=== jsx=react-jsxdev
+x = (<a/>)!;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = (_jsxDEV("a", {}, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 6 }, this));
+=== 
+x = f(<a/> as T, b);
+---
+x = f(React.createElement("a", null), b);
+=== jsx=react-jsx
+x = f(<a/> as T, b);
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = f(_jsx("a", {}), b);
+=== jsx=react-jsxdev
+x = f(<a/> as T, b);
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = f(_jsxDEV("a", {}, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 7 }, this), b);
+=== 
+x = a < b;
+---
+x = a < b;
+=== jsx=react-jsx
+x = a < b;
+---
+x = a < b;
+=== jsx=react-jsxdev
+x = a < b;
+---
+x = a < b;
+=== 
+x = a < b > (c);
+---
+x = a(c);
+=== jsx=react-jsx
+x = a < b > (c);
+---
+x = a(c);
+=== jsx=react-jsxdev
+x = a < b > (c);
+---
+x = a(c);
+=== 
+x = f<T>(<a/>);
+---
+x = f(React.createElement("a", null));
+=== jsx=react-jsx
+x = f<T>(<a/>);
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = f(_jsx("a", {}));
+=== jsx=react-jsxdev
+x = f<T>(<a/>);
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = f(_jsxDEV("a", {}, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 10 }, this));
+=== 
+x = <a b={/>/}>{/<\/a>/}</a>;
+---
+x = React.createElement("a", { b: />/ }, /<\/a>/);
+=== jsx=react-jsx
+x = <a b={/>/}>{/<\/a>/}</a>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx("a", { b: />/, children: /<\/a>/ });
+=== jsx=react-jsxdev
+x = <a b={/>/}>{/<\/a>/}</a>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("a", { b: />/, children: /<\/a>/ }, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <a b={"}"}>{"</a>"}{'{'}</a>;
+---
+x = React.createElement("a", { b: "}" },
+    "</a>",
+    '{');
+=== jsx=react-jsx
+x = <a b={"}"}>{"</a>"}{'{'}</a>;
+---
+import { jsxs as _jsxs } from "react/jsx-runtime";
+x = _jsxs("a", { b: "}", children: ["</a>", '{'] });
+=== jsx=react-jsxdev
+x = <a b={"}"}>{"</a>"}{'{'}</a>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("a", { b: "}", children: ["</a>", '{'] }, void 0, true, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+export default <a/>;
+---
+export default React.createElement("a", null);
+=== jsx=react-jsx
+export default <a/>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+export default _jsx("a", {});
+=== jsx=react-jsxdev
+export default <a/>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+export default _jsxDEV("a", {}, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 15 }, this);
+=== 
+export const b = <a/>;
+---
+export const b = React.createElement("a", null);
+=== jsx=react-jsx
+export const b = <a/>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+export const b = _jsx("a", {});
+=== jsx=react-jsxdev
+export const b = <a/>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+export const b = _jsxDEV("a", {}, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 17 }, this);
+=== 
+for (const a of <b/>) {}
+---
+for (const a of React.createElement("b", null)) { }
+=== jsx=react-jsx
+for (const a of <b/>) {}
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+for (const a of _jsx("b", {})) { }
+=== jsx=react-jsxdev
+for (const a of <b/>) {}
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+for (const a of _jsxDEV("b", {}, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 16 }, this)) { }
+=== 
+x = <a b={(c, d)}/>;
+---
+x = React.createElement("a", { b: (c, d) });
+=== jsx=react-jsx
+x = <a b={(c, d)}/>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx("a", { b: (c, d) });
+=== jsx=react-jsxdev
+x = <a b={(c, d)}/>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("a", { b: (c, d) }, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <A<T>/>;
+---
+x = React.createElement(A, null);
+=== jsx=react-jsx
+x = <A<T>/>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx(A, {});
+=== jsx=react-jsxdev
+x = <A<T>/>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV(A, {}, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <A<T> b/>;
+---
+x = React.createElement(A, { b: true });
+=== jsx=react-jsx
+x = <A<T> b/>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx(A, { b: true });
+=== jsx=react-jsxdev
+x = <A<T> b/>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV(A, { b: true }, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <A<T, U<V>> b="c">d</A>;
+---
+x = React.createElement(A, { b: "c" }, "d");
+=== jsx=react-jsx
+x = <A<T, U<V>> b="c">d</A>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx(A, { b: "c", children: "d" });
+=== jsx=react-jsxdev
+x = <A<T, U<V>> b="c">d</A>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV(A, { b: "c", children: "d" }, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <A.b<T>>c</A.b>;
+---
+x = React.createElement(A.b, null, "c");
+=== jsx=react-jsx
+x = <A.b<T>>c</A.b>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx(A.b, { children: "c" });
+=== jsx=react-jsxdev
+x = <A.b<T>>c</A.b>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV(A.b, { children: "c" }, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+const f = <T,>(a: T) => a;
+---
+const f = (a) => a;
+=== jsx=react-jsx
+const f = <T,>(a: T) => a;
+---
+const f = (a) => a;
+=== jsx=react-jsxdev
+const f = <T,>(a: T) => a;
+---
+const f = (a) => a;
+=== 
+const f = <T, U>(a: T): U => <b>{a}</b>;
+---
+const f = (a) => React.createElement("b", null, a);
+=== jsx=react-jsx
+const f = <T, U>(a: T): U => <b>{a}</b>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+const f = (a) => _jsx("b", { children: a });
+=== jsx=react-jsxdev
+const f = <T, U>(a: T): U => <b>{a}</b>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+const f = (a) => _jsxDEV("b", { children: a }, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 29 }, this);
+=== 
+const f = <T extends U>(a: T) => a;
+---
+const f = (a) => a;
+=== jsx=react-jsx
+const f = <T extends U>(a: T) => a;
+---
+const f = (a) => a;
+=== jsx=react-jsxdev
+const f = <T extends U>(a: T) => a;
+---
+const f = (a) => a;
+=== 
+const f = <T extends U = V>(a: T): T => a;
+---
+const f = (a) => a;
+=== jsx=react-jsx
+const f = <T extends U = V>(a: T): T => a;
+---
+const f = (a) => a;
+=== jsx=react-jsxdev
+const f = <T extends U = V>(a: T): T => a;
+---
+const f = (a) => a;
+=== 
+const f = <const T,>(a: T) => a;
+---
+const f = (a) => a;
+=== jsx=react-jsx
+const f = <const T,>(a: T) => a;
+---
+const f = (a) => a;
+=== jsx=react-jsxdev
+const f = <const T,>(a: T) => a;
+---
+const f = (a) => a;
+=== 
+const f = <const T extends U>(a: T) => a;
+---
+const f = (a) => a;
+=== jsx=react-jsx
+const f = <const T extends U>(a: T) => a;
+---
+const f = (a) => a;
+=== jsx=react-jsxdev
+const f = <const T extends U>(a: T) => a;
+---
+const f = (a) => a;
+=== 
+const f = async <T,>(a: T) => a;
+---
+const f = async (a) => a;
+=== jsx=react-jsx
+const f = async <T,>(a: T) => a;
+---
+const f = async (a) => a;
+=== jsx=react-jsxdev
+const f = async <T,>(a: T) => a;
+---
+const f = async (a) => a;
+=== 
+const f = <T = U,>(a: T) => a;
+---
+const f = (a) => a;
+=== jsx=react-jsx
+const f = <T = U,>(a: T) => a;
+---
+const f = (a) => a;
+=== jsx=react-jsxdev
+const f = <T = U,>(a: T) => a;
+---
+const f = (a) => a;
+=== 
+x = <T extends/>;
+---
+x = React.createElement(T, { extends: true });
+=== jsx=react-jsx
+x = <T extends/>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx(T, { extends: true });
+=== jsx=react-jsxdev
+x = <T extends/>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV(T, { extends: true }, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <T extends={true}>a</T>;
+---
+x = React.createElement(T, { extends: true }, "a");
+=== jsx=react-jsx
+x = <T extends={true}>a</T>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx(T, { extends: true, children: "a" });
+=== jsx=react-jsxdev
+x = <T extends={true}>a</T>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV(T, { extends: true, children: "a" }, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <T extends>a</T>;
+---
+x = React.createElement(T, { extends: true }, "a");
+=== jsx=react-jsx
+x = <T extends>a</T>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx(T, { extends: true, children: "a" });
+=== jsx=react-jsxdev
+x = <T extends>a</T>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV(T, { extends: true, children: "a" }, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <const a/>;
+---
+x = React.createElement("const", { a: true });
+=== jsx=react-jsx
+x = <const a/>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx("const", { a: true });
+=== jsx=react-jsxdev
+x = <const a/>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("const", { a: true }, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <a b={c as T} d={e!}>{f satisfies T}</a>;
+---
+x = React.createElement("a", { b: c, d: e }, f);
+=== jsx=react-jsx
+x = <a b={c as T} d={e!}>{f satisfies T}</a>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx("a", { b: c, d: e, children: f });
+=== jsx=react-jsxdev
+x = <a b={c as T} d={e!}>{f satisfies T}</a>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("a", { b: c, d: e, children: f }, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <a b={<T,>(c: T) => c}/>;
+---
+x = React.createElement("a", { b: (c) => c });
+=== jsx=react-jsx
+x = <a b={<T,>(c: T) => c}/>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx("a", { b: (c) => c });
+=== jsx=react-jsxdev
+x = <a b={<T,>(c: T) => c}/>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("a", { b: (c) => c }, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+x = <a b={A.b}/>;
+---
+x = React.createElement("a", { b: A.b });
+=== jsx=react-jsx
+x = <a b={A.b}/>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx("a", { b: A.b });
+=== jsx=react-jsxdev
+x = <a b={A.b}/>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("a", { b: A.b }, void 0, false, { fileName: _jsxFileName, lineNumber: 1, columnNumber: 4 }, this);
+=== 
+import React from "react";
+x = <a/>;
+---
+import React from "react";
+x = React.createElement("a", null);
+=== differs jsx=react-jsx
+import React from "react";
+x = <a/>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+import React from "react";
+x = _jsx("a", {});
+=== differs jsx=react-jsxdev
+import React from "react";
+x = <a/>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+import React from "react";
+x = _jsxDEV("a", {}, void 0, false, { fileName: _jsxFileName, lineNumber: 2, columnNumber: 4 }, this);
+=== 
+import * as React from "react";
+x = <a/>;
+---
+import * as React from "react";
+x = React.createElement("a", null);
+=== differs jsx=react-jsx
+import * as React from "react";
+x = <a/>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+import * as React from "react";
+x = _jsx("a", {});
+=== differs jsx=react-jsxdev
+import * as React from "react";
+x = <a/>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+import * as React from "react";
+x = _jsxDEV("a", {}, void 0, false, { fileName: _jsxFileName, lineNumber: 2, columnNumber: 4 }, this);
+=== 
+import { A, B, type C } from "a";
+x = <A b={B}/>;
+---
+import { A, B } from "a";
+x = React.createElement(A, { b: B });
+=== jsx=react-jsx
+import { A, B, type C } from "a";
+x = <A b={B}/>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+import { A, B } from "a";
+x = _jsx(A, { b: B });
+=== jsx=react-jsxdev
+import { A, B, type C } from "a";
+x = <A b={B}/>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+import { A, B } from "a";
+x = _jsxDEV(A, { b: B }, void 0, false, { fileName: _jsxFileName, lineNumber: 2, columnNumber: 4 }, this);
+=== 
+import { A } from "a";
+x = <A.b/>;
+---
+import { A } from "a";
+x = React.createElement(A.b, null);
+=== jsx=react-jsx
+import { A } from "a";
+x = <A.b/>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+import { A } from "a";
+x = _jsx(A.b, {});
+=== jsx=react-jsxdev
+import { A } from "a";
+x = <A.b/>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+import { A } from "a";
+x = _jsxDEV(A.b, {}, void 0, false, { fileName: _jsxFileName, lineNumber: 2, columnNumber: 4 }, this);
+=== differs
+import { a } from "a";
+x = <a/>;
+---
+import { a } from "a";
+x = React.createElement("a", null);
+=== differs jsx=react-jsx
+import { a } from "a";
+x = <a/>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+import { a } from "a";
+x = _jsx("a", {});
+=== differs jsx=react-jsxdev
+import { a } from "a";
+x = <a/>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+import { a } from "a";
+x = _jsxDEV("a", {}, void 0, false, { fileName: _jsxFileName, lineNumber: 2, columnNumber: 4 }, this);
+=== 
+import { b } from "a";
+x = <a b/>;
+---
+x = React.createElement("a", { b: true });
+=== jsx=react-jsx
+import { b } from "a";
+x = <a b/>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx("a", { b: true });
+=== jsx=react-jsxdev
+import { b } from "a";
+x = <a b/>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("a", { b: true }, void 0, false, { fileName: _jsxFileName, lineNumber: 2, columnNumber: 4 }, this);
+=== 
+import { b } from "a";
+x = <a>b</a>;
+---
+x = React.createElement("a", null, "b");
+=== jsx=react-jsx
+import { b } from "a";
+x = <a>b</a>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = _jsx("a", { children: "b" });
+=== jsx=react-jsxdev
+import { b } from "a";
+x = <a>b</a>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+x = _jsxDEV("a", { children: "b" }, void 0, false, { fileName: _jsxFileName, lineNumber: 2, columnNumber: 4 }, this);
+=== 
+import type { A } from "a";
+import React from "react";
+x = <a/>;
+---
+import React from "react";
+x = React.createElement("a", null);
+=== differs jsx=react-jsx
+import type { A } from "a";
+import React from "react";
+x = <a/>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+import React from "react";
+x = _jsx("a", {});
+=== differs jsx=react-jsxdev
+import type { A } from "a";
+import React from "react";
+x = <a/>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+import React from "react";
+x = _jsxDEV("a", {}, void 0, false, { fileName: _jsxFileName, lineNumber: 3, columnNumber: 4 }, this);
+=== 
+"use client";
+import { A } from "a";
+x = <A/>;
+---
+"use client";
+import { A } from "a";
+x = React.createElement(A, null);
+=== jsx=react-jsx
+"use client";
+import { A } from "a";
+x = <A/>;
+---
+"use client";
+import { jsx as _jsx } from "react/jsx-runtime";
+import { A } from "a";
+x = _jsx(A, {});
+=== jsx=react-jsxdev
+"use client";
+import { A } from "a";
+x = <A/>;
+---
+"use client";
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+import { A } from "a";
+x = _jsxDEV(A, {}, void 0, false, { fileName: _jsxFileName, lineNumber: 3, columnNumber: 4 }, this);
+=== jsx=react-jsx
+const _jsx = 1;
+x = <a/>;
+---
+import { jsx as _jsx_1 } from "react/jsx-runtime";
+const _jsx = 1;
+x = _jsx_1("a", {});
+=== jsx=react-jsxdev
+const _jsx = 1;
+x = <a/>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+const _jsx = 1;
+x = _jsxDEV("a", {}, void 0, false, { fileName: _jsxFileName, lineNumber: 2, columnNumber: 4 }, this);
+=== jsx=react-jsx
+const _jsx = 1, _jsx_1 = 2, _jsxs = 3;
+x = <a>{b}{c}</a>;
+y = <a/>;
+---
+import { jsxs as _jsxs_1, jsx as _jsx_2 } from "react/jsx-runtime";
+const _jsx = 1, _jsx_1 = 2, _jsxs = 3;
+x = _jsxs_1("a", { children: [b, c] });
+y = _jsx_2("a", {});
+=== jsx=react-jsxdev
+const _jsx = 1, _jsx_1 = 2, _jsxs = 3;
+x = <a>{b}{c}</a>;
+y = <a/>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+const _jsx = 1, _jsx_1 = 2, _jsxs = 3;
+x = _jsxDEV("a", { children: [b, c] }, void 0, true, { fileName: _jsxFileName, lineNumber: 2, columnNumber: 4 }, this);
+y = _jsxDEV("a", {}, void 0, false, { fileName: _jsxFileName, lineNumber: 3, columnNumber: 4 }, this);
+=== jsx=react-jsx
+const _Fragment = 1;
+x = <></>;
+---
+import { Fragment as _Fragment_1, jsx as _jsx } from "react/jsx-runtime";
+const _Fragment = 1;
+x = _jsx(_Fragment_1, {});
+=== jsx=react-jsxdev
+const _Fragment = 1;
+x = <></>;
+---
+import { Fragment as _Fragment_1, jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+const _Fragment = 1;
+x = _jsxDEV(_Fragment_1, {}, void 0, false, { fileName: _jsxFileName, lineNumber: 2, columnNumber: 4 }, this);
+=== jsx=react-jsx
+x = <a {...b} key="c"/>;
+y = <d>e</d>;
+z = <><f/><g/></>;
+---
+import { jsx as _jsx, Fragment as _Fragment, jsxs as _jsxs } from "react/jsx-runtime";
+import { createElement as _createElement } from "react";
+x = _createElement("a", { ...b, key: "c" });
+y = _jsx("d", { children: "e" });
+z = _jsxs(_Fragment, { children: [_jsx("f", {}), _jsx("g", {})] });
+=== jsx=react-jsxdev
+x = <a {...b} key="c"/>;
+y = <d>e</d>;
+z = <><f/><g/></>;
+---
+import { jsxDEV as _jsxDEV, Fragment as _Fragment } from "react/jsx-dev-runtime";
+import { createElement as _createElement } from "react";
+const _jsxFileName = "a.tsx";
+x = _createElement("a", { ...b, key: "c" });
+y = _jsxDEV("d", { children: "e" }, void 0, false, { fileName: _jsxFileName, lineNumber: 2, columnNumber: 4 }, this);
+z = _jsxDEV(_Fragment, { children: [_jsxDEV("f", {}, void 0, false, { fileName: _jsxFileName, lineNumber: 3, columnNumber: 7 }, this), _jsxDEV("g", {}, void 0, false, { fileName: _jsxFileName, lineNumber: 3, columnNumber: 11 }, this)] }, void 0, true, { fileName: _jsxFileName, lineNumber: 3, columnNumber: 4 }, this);
+=== jsx=react-jsx
+const _jsxDEV = 1, _jsxFileName = 2, _createElement = 3;
+x = <a {...b} key="c"/>;
+y = <d/>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+import { createElement as _createElement_1 } from "react";
+const _jsxDEV = 1, _jsxFileName = 2, _createElement = 3;
+x = _createElement_1("a", { ...b, key: "c" });
+y = _jsx("d", {});
+=== jsx=react-jsxdev
+const _jsxDEV = 1, _jsxFileName = 2, _createElement = 3;
+x = <a {...b} key="c"/>;
+y = <d/>;
+---
+import { jsxDEV as _jsxDEV_1 } from "react/jsx-dev-runtime";
+import { createElement as _createElement_1 } from "react";
+const _jsxFileName_1 = "a.tsx";
+const _jsxDEV = 1, _jsxFileName = 2, _createElement = 3;
+x = _createElement_1("a", { ...b, key: "c" });
+y = _jsxDEV_1("d", {}, void 0, false, { fileName: _jsxFileName_1, lineNumber: 3, columnNumber: 4 }, this);
+=== factory=h fragment=F
+const { h, F, p, React } = q;
+x = <a b/>;
+---
+const { h, F, p, React } = q;
+x = h("a", { b: true });
+=== factory=p.h fragment=p.F
+const { h, F, p, React } = q;
+x = <a b/>;
+---
+const { h, F, p, React } = q;
+x = p.h("a", { b: true });
+=== factory=p.q.h fragment=F
+const { h, F, p, React } = q;
+x = <a b/>;
+---
+const { h, F, p, React } = q;
+x = p.q.h("a", { b: true });
+=== jsx=react-jsx source=preact
+const { h, F, p, React } = q;
+x = <a b/>;
+---
+import { jsx as _jsx } from "preact/jsx-runtime";
+const { h, F, p, React } = q;
+x = _jsx("a", { b: true });
+=== jsx=react-jsxdev source=@scope/p
+const { h, F, p, React } = q;
+x = <a b/>;
+---
+import { jsxDEV as _jsxDEV } from "@scope/p/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+const { h, F, p, React } = q;
+x = _jsxDEV("a", { b: true }, void 0, false, { fileName: _jsxFileName, lineNumber: 2, columnNumber: 4 }, this);
+=== factory=h fragment=F
+const { h, F, p, React } = q;
+x = <><b/></>;
+---
+const { h, F, p, React } = q;
+x = h(F, null,
+    h("b", null));
+=== factory=p.h fragment=p.F
+const { h, F, p, React } = q;
+x = <><b/></>;
+---
+const { h, F, p, React } = q;
+x = p.h(p.F, null,
+    p.h("b", null));
+=== factory=p.q.h fragment=F
+const { h, F, p, React } = q;
+x = <><b/></>;
+---
+const { h, F, p, React } = q;
+x = p.q.h(F, null,
+    p.q.h("b", null));
+=== jsx=react-jsx source=preact
+const { h, F, p, React } = q;
+x = <><b/></>;
+---
+import { jsx as _jsx, Fragment as _Fragment } from "preact/jsx-runtime";
+const { h, F, p, React } = q;
+x = _jsx(_Fragment, { children: _jsx("b", {}) });
+=== jsx=react-jsxdev source=@scope/p
+const { h, F, p, React } = q;
+x = <><b/></>;
+---
+import { jsxDEV as _jsxDEV, Fragment as _Fragment } from "@scope/p/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+const { h, F, p, React } = q;
+x = _jsxDEV(_Fragment, { children: _jsxDEV("b", {}, void 0, false, { fileName: _jsxFileName, lineNumber: 2, columnNumber: 7 }, this) }, void 0, false, { fileName: _jsxFileName, lineNumber: 2, columnNumber: 4 }, this);
+=== 
+/** @jsx h */
+const { h, F, p, React } = q;
+x = <a b/>;
+---
+/** @jsx h */
+const { h, F, p, React } = q;
+x = h("a", { b: true });
+=== jsx=react-jsx
+/** @jsx h */
+const { h, F, p, React } = q;
+x = <a b/>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+/** @jsx h */
+const { h, F, p, React } = q;
+x = _jsx("a", { b: true });
+=== jsx=react-jsxdev
+/** @jsx h */
+const { h, F, p, React } = q;
+x = <a b/>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+/** @jsx h */
+const { h, F, p, React } = q;
+x = _jsxDEV("a", { b: true }, void 0, false, { fileName: _jsxFileName, lineNumber: 3, columnNumber: 4 }, this);
+=== 
+/** @jsx h
+ * @jsxFrag F
+ */
+const { h, F, p, React } = q;
+x = <a b/>;
+---
+/** @jsx h
+ * @jsxFrag F
+ */
+const { h, F, p, React } = q;
+x = h("a", { b: true });
+=== jsx=react-jsx
+/** @jsx h
+ * @jsxFrag F
+ */
+const { h, F, p, React } = q;
+x = <a b/>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+/** @jsx h
+ * @jsxFrag F
+ */
+const { h, F, p, React } = q;
+x = _jsx("a", { b: true });
+=== jsx=react-jsxdev
+/** @jsx h
+ * @jsxFrag F
+ */
+const { h, F, p, React } = q;
+x = <a b/>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+/** @jsx h
+ * @jsxFrag F
+ */
+const { h, F, p, React } = q;
+x = _jsxDEV("a", { b: true }, void 0, false, { fileName: _jsxFileName, lineNumber: 5, columnNumber: 4 }, this);
+=== 
+/** @jsx p.h */
+/** @jsxFrag p.F */
+const { h, F, p, React } = q;
+x = <a b/>;
+---
+/** @jsx p.h */
+/** @jsxFrag p.F */
+const { h, F, p, React } = q;
+x = p.h("a", { b: true });
+=== jsx=react-jsx
+/** @jsx p.h */
+/** @jsxFrag p.F */
+const { h, F, p, React } = q;
+x = <a b/>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+/** @jsx p.h */
+/** @jsxFrag p.F */
+const { h, F, p, React } = q;
+x = _jsx("a", { b: true });
+=== jsx=react-jsxdev
+/** @jsx p.h */
+/** @jsxFrag p.F */
+const { h, F, p, React } = q;
+x = <a b/>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+/** @jsx p.h */
+/** @jsxFrag p.F */
+const { h, F, p, React } = q;
+x = _jsxDEV("a", { b: true }, void 0, false, { fileName: _jsxFileName, lineNumber: 4, columnNumber: 4 }, this);
+=== 
+/* @jsx h */ /* @jsx p */
+const { h, F, p, React } = q;
+x = <a b/>;
+---
+/* @jsx h */ /* @jsx p */
+const { h, F, p, React } = q;
+x = h("a", { b: true });
+=== jsx=react-jsx
+/* @jsx h */ /* @jsx p */
+const { h, F, p, React } = q;
+x = <a b/>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+/* @jsx h */ /* @jsx p */
+const { h, F, p, React } = q;
+x = _jsx("a", { b: true });
+=== jsx=react-jsxdev
+/* @jsx h */ /* @jsx p */
+const { h, F, p, React } = q;
+x = <a b/>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+/* @jsx h */ /* @jsx p */
+const { h, F, p, React } = q;
+x = _jsxDEV("a", { b: true }, void 0, false, { fileName: _jsxFileName, lineNumber: 3, columnNumber: 4 }, this);
+=== 
+/** @jsxImportSource p */
+const { h, F, p, React } = q;
+x = <a b/>;
+---
+import { jsx as _jsx } from "p/jsx-runtime";
+/** @jsxImportSource p */
+const { h, F, p, React } = q;
+x = _jsx("a", { b: true });
+=== jsx=react-jsx
+/** @jsxImportSource p */
+const { h, F, p, React } = q;
+x = <a b/>;
+---
+import { jsx as _jsx } from "p/jsx-runtime";
+/** @jsxImportSource p */
+const { h, F, p, React } = q;
+x = _jsx("a", { b: true });
+=== jsx=react-jsxdev
+/** @jsxImportSource p */
+const { h, F, p, React } = q;
+x = <a b/>;
+---
+import { jsxDEV as _jsxDEV } from "p/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+/** @jsxImportSource p */
+const { h, F, p, React } = q;
+x = _jsxDEV("a", { b: true }, void 0, false, { fileName: _jsxFileName, lineNumber: 3, columnNumber: 4 }, this);
+=== 
+/** @jsxImportSource p */ /** @jsxImportSource q */
+const { h, F, p, React } = q;
+x = <a b/>;
+---
+import { jsx as _jsx } from "q/jsx-runtime";
+/** @jsxImportSource p */ /** @jsxImportSource q */
+const { h, F, p, React } = q;
+x = _jsx("a", { b: true });
+=== jsx=react-jsx
+/** @jsxImportSource p */ /** @jsxImportSource q */
+const { h, F, p, React } = q;
+x = <a b/>;
+---
+import { jsx as _jsx } from "q/jsx-runtime";
+/** @jsxImportSource p */ /** @jsxImportSource q */
+const { h, F, p, React } = q;
+x = _jsx("a", { b: true });
+=== jsx=react-jsxdev
+/** @jsxImportSource p */ /** @jsxImportSource q */
+const { h, F, p, React } = q;
+x = <a b/>;
+---
+import { jsxDEV as _jsxDEV } from "q/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+/** @jsxImportSource p */ /** @jsxImportSource q */
+const { h, F, p, React } = q;
+x = _jsxDEV("a", { b: true }, void 0, false, { fileName: _jsxFileName, lineNumber: 3, columnNumber: 4 }, this);
+=== 
+/** @jsxRuntime automatic */
+const { h, F, p, React } = q;
+x = <a b/>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+/** @jsxRuntime automatic */
+const { h, F, p, React } = q;
+x = _jsx("a", { b: true });
+=== jsx=react-jsx
+/** @jsxRuntime automatic */
+const { h, F, p, React } = q;
+x = <a b/>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+/** @jsxRuntime automatic */
+const { h, F, p, React } = q;
+x = _jsx("a", { b: true });
+=== jsx=react-jsxdev
+/** @jsxRuntime automatic */
+const { h, F, p, React } = q;
+x = <a b/>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+/** @jsxRuntime automatic */
+const { h, F, p, React } = q;
+x = _jsxDEV("a", { b: true }, void 0, false, { fileName: _jsxFileName, lineNumber: 3, columnNumber: 4 }, this);
+=== 
+/** @jsxRuntime classic */
+const { h, F, p, React } = q;
+x = <a b/>;
+---
+/** @jsxRuntime classic */
+const { h, F, p, React } = q;
+x = React.createElement("a", { b: true });
+=== jsx=react-jsx
+/** @jsxRuntime classic */
+const { h, F, p, React } = q;
+x = <a b/>;
+---
+/** @jsxRuntime classic */
+const { h, F, p, React } = q;
+x = React.createElement("a", { b: true });
+=== jsx=react-jsxdev
+/** @jsxRuntime classic */
+const { h, F, p, React } = q;
+x = <a b/>;
+---
+/** @jsxRuntime classic */
+const { h, F, p, React } = q;
+x = React.createElement("a", { b: true });
+=== 
+/** @jsxRuntime classic */ /** @jsxImportSource p */
+const { h, F, p, React } = q;
+x = <a b/>;
+---
+/** @jsxRuntime classic */ /** @jsxImportSource p */
+const { h, F, p, React } = q;
+x = React.createElement("a", { b: true });
+=== jsx=react-jsx
+/** @jsxRuntime classic */ /** @jsxImportSource p */
+const { h, F, p, React } = q;
+x = <a b/>;
+---
+/** @jsxRuntime classic */ /** @jsxImportSource p */
+const { h, F, p, React } = q;
+x = React.createElement("a", { b: true });
+=== jsx=react-jsxdev
+/** @jsxRuntime classic */ /** @jsxImportSource p */
+const { h, F, p, React } = q;
+x = <a b/>;
+---
+/** @jsxRuntime classic */ /** @jsxImportSource p */
+const { h, F, p, React } = q;
+x = React.createElement("a", { b: true });
+=== 
+// @jsx h
+const { h, F, p, React } = q;
+x = <a b/>;
+---
+// @jsx h
+const { h, F, p, React } = q;
+x = React.createElement("a", { b: true });
+=== jsx=react-jsx
+// @jsx h
+const { h, F, p, React } = q;
+x = <a b/>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+// @jsx h
+const { h, F, p, React } = q;
+x = _jsx("a", { b: true });
+=== jsx=react-jsxdev
+// @jsx h
+const { h, F, p, React } = q;
+x = <a b/>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+// @jsx h
+const { h, F, p, React } = q;
+x = _jsxDEV("a", { b: true }, void 0, false, { fileName: _jsxFileName, lineNumber: 3, columnNumber: 4 }, this);
+=== 
+/** @JSX h */
+const { h, F, p, React } = q;
+x = <a b/>;
+---
+/** @JSX h */
+const { h, F, p, React } = q;
+x = h("a", { b: true });
+=== jsx=react-jsx
+/** @JSX h */
+const { h, F, p, React } = q;
+x = <a b/>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+/** @JSX h */
+const { h, F, p, React } = q;
+x = _jsx("a", { b: true });
+=== jsx=react-jsxdev
+/** @JSX h */
+const { h, F, p, React } = q;
+x = <a b/>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+/** @JSX h */
+const { h, F, p, React } = q;
+x = _jsxDEV("a", { b: true }, void 0, false, { fileName: _jsxFileName, lineNumber: 3, columnNumber: 4 }, this);
+=== 
+/** @jsx 1 */
+const { h, F, p, React } = q;
+x = <a b/>;
+---
+/** @jsx 1 */
+const { h, F, p, React } = q;
+x = React.createElement("a", { b: true });
+=== jsx=react-jsx
+/** @jsx 1 */
+const { h, F, p, React } = q;
+x = <a b/>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+/** @jsx 1 */
+const { h, F, p, React } = q;
+x = _jsx("a", { b: true });
+=== jsx=react-jsxdev
+/** @jsx 1 */
+const { h, F, p, React } = q;
+x = <a b/>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+/** @jsx 1 */
+const { h, F, p, React } = q;
+x = _jsxDEV("a", { b: true }, void 0, false, { fileName: _jsxFileName, lineNumber: 3, columnNumber: 4 }, this);
+=== 
+/** a
+ * @param b @jsx h
+ */
+const { h, F, p, React } = q;
+x = <a b/>;
+---
+/** a
+ * @param b @jsx h
+ */
+const { h, F, p, React } = q;
+x = React.createElement("a", { b: true });
+=== jsx=react-jsx
+/** a
+ * @param b @jsx h
+ */
+const { h, F, p, React } = q;
+x = <a b/>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+/** a
+ * @param b @jsx h
+ */
+const { h, F, p, React } = q;
+x = _jsx("a", { b: true });
+=== jsx=react-jsxdev
+/** a
+ * @param b @jsx h
+ */
+const { h, F, p, React } = q;
+x = <a b/>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+/** a
+ * @param b @jsx h
+ */
+const { h, F, p, React } = q;
+x = _jsxDEV("a", { b: true }, void 0, false, { fileName: _jsxFileName, lineNumber: 5, columnNumber: 4 }, this);
+=== 
+/** @jsx
+ h */
+const { h, F, p, React } = q;
+x = <a b/>;
+---
+/** @jsx
+ h */
+const { h, F, p, React } = q;
+x = h("a", { b: true });
+=== jsx=react-jsx
+/** @jsx
+ h */
+const { h, F, p, React } = q;
+x = <a b/>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+/** @jsx
+ h */
+const { h, F, p, React } = q;
+x = _jsx("a", { b: true });
+=== jsx=react-jsxdev
+/** @jsx
+ h */
+const { h, F, p, React } = q;
+x = <a b/>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+/** @jsx
+ h */
+const { h, F, p, React } = q;
+x = _jsxDEV("a", { b: true }, void 0, false, { fileName: _jsxFileName, lineNumber: 4, columnNumber: 4 }, this);
+=== 
+"use strict";
+/** @jsx h */
+const { h, F, p, React } = q;
+x = <a b/>;
+---
+"use strict";
+/** @jsx h */
+const { h, F, p, React } = q;
+x = React.createElement("a", { b: true });
+=== jsx=react-jsx
+"use strict";
+/** @jsx h */
+const { h, F, p, React } = q;
+x = <a b/>;
+---
+"use strict";
+import { jsx as _jsx } from "react/jsx-runtime";
+/** @jsx h */
+const { h, F, p, React } = q;
+x = _jsx("a", { b: true });
+=== jsx=react-jsxdev
+"use strict";
+/** @jsx h */
+const { h, F, p, React } = q;
+x = <a b/>;
+---
+"use strict";
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+/** @jsx h */
+const { h, F, p, React } = q;
+x = _jsxDEV("a", { b: true }, void 0, false, { fileName: _jsxFileName, lineNumber: 4, columnNumber: 4 }, this);
+=== 
+// a
+
+/* b */ /** @jsx h */
+const { h, F, p, React } = q;
+x = <a b/>;
+---
+// a
+/* b */ /** @jsx h */
+const { h, F, p, React } = q;
+x = h("a", { b: true });
+=== jsx=react-jsx
+// a
+
+/* b */ /** @jsx h */
+const { h, F, p, React } = q;
+x = <a b/>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+// a
+/* b */ /** @jsx h */
+const { h, F, p, React } = q;
+x = _jsx("a", { b: true });
+=== jsx=react-jsxdev
+// a
+
+/* b */ /** @jsx h */
+const { h, F, p, React } = q;
+x = <a b/>;
+---
+import { jsxDEV as _jsxDEV } from "react/jsx-dev-runtime";
+const _jsxFileName = "a.tsx";
+// a
+/* b */ /** @jsx h */
+const { h, F, p, React } = q;
+x = _jsxDEV("a", { b: true }, void 0, false, { fileName: _jsxFileName, lineNumber: 5, columnNumber: 4 }, this);
+=== 
+/** @jsx h */ /** @jsxFrag F */
+const { h, F, p, React } = q;
+x = <>a</>;
+---
+/** @jsx h */ /** @jsxFrag F */
+const { h, F, p, React } = q;
+x = h(F, null, "a");
+=== 
+/** @jsxFrag F */
+const { h, F, p, React } = q;
+x = <>a</>;
+---
+/** @jsxFrag F */
+const { h, F, p, React } = q;
+x = React.createElement(F, null, "a");
+=== 
+/** @jsxRuntime automatic */
+const { h, F, p, React } = q;
+x = <>a</>;
+---
+import { Fragment as _Fragment, jsx as _jsx } from "react/jsx-runtime";
+/** @jsxRuntime automatic */
+const { h, F, p, React } = q;
+x = _jsx(_Fragment, { children: "a" });
+=== file=a.jsx
+import React from "react";
+import { a } from "b";
+x = <c d={e < f} g={h > i}/>;
+---
+import React from "react";
+import { a } from "b";
+x = React.createElement("c", { d: e < f, g: h > i });
+=== file=a.jsx jsx=react-jsx
+import React from "react";
+import { a } from "b";
+x = <c d={e < f} g={h > i}/>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+import React from "react";
+import { a } from "b";
+x = _jsx("c", { d: e < f, g: h > i });
+=== file=a.jsx
+x = a < b > (c);
+---
+x = a < b > (c);
+=== file=a.jsx jsx=react-jsx
+x = a < b > (c);
+---
+x = a < b > (c);
+=== file=a.jsx
+x = a ? (b) : (c) => <d/>;
+---
+x = a ? (b) : (c) => React.createElement("d", null);
+=== file=a.jsx jsx=react-jsx
+x = a ? (b) : (c) => <d/>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+x = a ? (b) : (c) => _jsx("d", {});
+=== file=a.jsx
+x = <a {...b} key="c">d</a>;
+---
+x = React.createElement("a", { ...b, key: "c" }, "d");
+=== file=a.jsx jsx=react-jsx
+x = <a {...b} key="c">d</a>;
+---
+import { createElement as _createElement } from "react";
+x = _createElement("a", { ...b, key: "c" }, "d");
+=== file=a.jsx
+const f = async (a) => <b>{await a}</b>;
+---
+const f = async (a) => React.createElement("b", null, await a);
+=== file=a.jsx jsx=react-jsx
+const f = async (a) => <b>{await a}</b>;
+---
+import { jsx as _jsx } from "react/jsx-runtime";
+const f = async (a) => _jsx("b", { children: await a });
+=== file=a.jsx
+x = a < (b >> c);
+---
+x = a < (b >> c);
+=== file=a.jsx jsx=react-jsx
+x = a < (b >> c);
+---
+x = a < (b >> c);
+=== file=a.jsx
+x = async < b > (c);
+---
+x = async < b > (c);
+=== file=a.jsx jsx=react-jsx
+x = async < b > (c);
+---
+x = async < b > (c);
+=== 
+x = <a>;
+---
+error
+=== 
+x = <a></b>;
+---
+error
+=== 
+x = <a><b></a></b>;
+---
+error
+=== 
+x = <>;
+---
+error
+=== 
+x = <a></>;
+---
+error
+=== 
+x = <></a>;
+---
+error
+=== 
+x = <a>></a>;
+---
+error
+=== 
+x = <a>}</a>;
+---
+error
+=== 
+x = <a b=c/>;
+---
+error
+=== 
+x = <a b=1/>;
+---
+error
+=== 
+x = <a "b"/>;
+---
+error
+=== 
+x = <a {b}/>;
+---
+error
+=== 
+x = <a {...}/>;
+---
+error
+=== 
+x = <a>{b</a>;
+---
+error
+=== 
+x = <a b="c/>;
+---
+error
+=== 
+x = <a/><b/>;
+---
+error
+=== 
+x = <a/>
+<b/>;
+---
+error
+=== 
+x = <a:b.c/>;
+---
+error
+=== 
+x = <a.b:c/>;
+---
+error
+=== 
+x = <a:b:c/>;
+---
+error
+=== 
+x = <a.b></a.c>;
+---
+error
+=== 
+x = <a:b></a:c>;
+---
+error
+=== 
+x = <a..b/>;
+---
+error
+=== 
+x = <a/>.b;
+---
+error
+=== 
+x = <a b={c d}/>;
+---
+error
+=== 
+x = <T>a;
+---
+error
+=== 
+x = <T>(a) => a;
+---
+error
+=== 
+x = <1/>;
+---
+error
+=== 
+x = <a b=/>;
+---
+error
+=== 
+x = <a/ >b;
+---
+error
+=== 
+x = <a></a b>;
+---
+error
+=== 
+x = < /a>;
+---
+error
+=== 
+x = <a \u0062/>;
+---
+error
+=== 
+x = <a.#b/>;
+---
+error

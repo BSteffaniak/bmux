@@ -101,7 +101,7 @@ pub const fn is_line_end(c: char) -> bool {
     matches!(c, '\n' | '\r' | '\u{2028}' | '\u{2029}')
 }
 
-const fn is_name_part(c: char) -> bool {
+pub const fn is_name_part(c: char) -> bool {
     match c {
         'a'..='z' | 'A'..='Z' | '0'..='9' | '_' | '$' => true,
         // Which other characters names may have is left to the engine.
@@ -266,6 +266,51 @@ impl<'a> Lexer<'a> {
             };
             self.at += 1 + length;
         }
+    }
+
+    /// The name in an element that `first` starts, which can have `-` in it.
+    pub fn element_name(&mut self, first: Token<'a>) -> Token<'a> {
+        let rest = &self.source[first.start..];
+        let length = rest.find(|c| c != '-' && !is_name_part(c));
+        self.at = first.start + length.unwrap_or(rest.len());
+        self.token(Kind::Name, first.start, first.on_new_line)
+    }
+
+    /// The string of an attribute, if one comes: it goes to the next quote of its kind.
+    pub fn element_string(&mut self) -> Result<Option<Token<'a>>, SyntaxError> {
+        let on_new_line = self.skip_blanks()?;
+        let start = self.at;
+        let Some(quote @ ('"' | '\'')) = self.rest().chars().next() else {
+            return Ok(None);
+        };
+        let Some(length) = self.rest()[1..].find(quote) else {
+            return Err(SyntaxError {
+                message: "unterminated string".into(),
+                offset: start,
+                unfinished: true,
+                too_deep: false,
+            });
+        };
+        self.at += length + 2;
+        Ok(Some(self.token(Kind::String, start, on_new_line)))
+    }
+
+    /// The text of an element up to a `<` or `{`, or the end of the source.
+    pub fn element_text(&mut self) -> Result<&'a str, SyntaxError> {
+        let rest = self.rest();
+        let length = rest.find(['<', '{', '>', '}']).unwrap_or(rest.len());
+        self.at += length;
+        match rest[length..].chars().next() {
+            Some(c @ ('>' | '}')) => fail(
+                format!("unexpected '{c}' in the text of an element: write {{'{c}'}}"),
+                self.at,
+            ),
+            _ => Ok(&rest[..length]),
+        }
+    }
+
+    pub fn is_at(&self, text: &str) -> bool {
+        self.rest().starts_with(text)
     }
 
     fn number(&mut self) -> Result<Kind, SyntaxError> {

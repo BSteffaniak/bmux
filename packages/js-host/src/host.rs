@@ -28,7 +28,7 @@ use crate::prompt::PromptState;
 use crate::schedule::Shapes;
 use crate::system::{Stream, System};
 use crate::timers::{Callback, Timer, Timers, delay};
-use crate::typescript::{self, Code};
+use crate::typescript::{self, Code, Unread};
 use crate::works::Works;
 
 const PRELUDE: &str = include_str!("prelude.js");
@@ -173,6 +173,8 @@ pub struct State {
     me: Weak<Self>,
     /// The name and code compiled last, which a syntax error is in.
     pub compiling: RefCell<(String, Rc<Code>)>,
+    /// The scripts whose JavaScript has other columns than their source, by name.
+    pub origins: RefCell<BTreeMap<String, Rc<Code>>>,
     /// What the error of the last TypeScript module that cannot be read says to scripts, and
     /// its report.
     pub unreadable: RefCell<(String, String)>,
@@ -369,6 +371,7 @@ impl Host {
             fatal: RefCell::default(),
             show: RefCell::default(),
             compiling: RefCell::default(),
+            origins: RefCell::default(),
             unreadable: RefCell::default(),
             json: RefCell::default(),
             json_parse: RefCell::default(),
@@ -395,6 +398,11 @@ impl Host {
         install_timers(&mut rt, &state);
         rt.offer_prepare_stack_trace();
         rt.set_module_host(Box::new(Modules(Rc::clone(&state))));
+        let scripts = Rc::clone(&state);
+        rt.set_code_origin(move |name, offset| {
+            let origins = scripts.origins.borrow();
+            origins.get(name).map(|code| code.origin(offset))
+        });
         let meta = Rc::clone(&state);
         rt.set_import_meta_hook(Some(Rc::new(move |rt, object, name| {
             modules::import_meta(&meta, rt, object, name)
@@ -438,9 +446,6 @@ impl Host {
         let real = self.state.machine.program_file(path);
         let real = real.map_err(|error| refused(&error.to_string()))?;
         let url = path_to_url(&real).ok_or_else(|| refused("not a Unicode path"))?;
-        if typescript::has_elements(&real) {
-            return Err(refused("JSX is not supported"));
-        }
         let source = self.state.machine.read(&real);
         let source = source.map_err(|error| refused(&error.to_string()))?;
         let format = self.state.resolver.format(&real);
@@ -460,6 +465,16 @@ impl Host {
         let (code, kind) = match format {
             Format::TypeScript(_) if is_in_node_modules(&real) => {
                 return Err(refused("packages cannot have TypeScript files"));
+            }
+            Format::TypeScript(kind) | Format::JavaScript(kind)
+                if typescript::has_elements(&real) =>
+            {
+                let elements = self.state.read_elements(&real, &source, kind);
+                let (code, kind) = elements.map_err(|why| match why {
+                    Unread::Settings(message) => refused(&message),
+                    Unread::Syntax(error) => Stop::Error(syntax_report(&error, &script, &source)),
+                })?;
+                (code, Some(kind))
             }
             Format::TypeScript(kind) => {
                 let code = Code::typescript(source.clone(), false)
@@ -548,7 +563,7 @@ impl Host {
 
     /// Evaluates a script. The inner error says why it is none.
     fn eval(&mut self, code: &Rc<Code>, name: &str) -> Result<Result<Value, SyntaxError>, Stop> {
-        *self.state.compiling.borrow_mut() = (name.to_string(), Rc::clone(code));
+        self.state.compile_next(name, code);
         self.guarded(|rt, _| match rt.eval_script(code.javascript(), name) {
             Err(JsError::Syntax(error)) => Ok(Err(error)),
             result => result.map(Ok),
@@ -557,7 +572,7 @@ impl Host {
 
     /// Runs the main file as a `CommonJS` module, unless it cannot be one.
     fn run_commonjs(&mut self, code: &Rc<Code>, path: &str) -> Result<Option<SyntaxError>, Stop> {
-        *self.state.compiling.borrow_mut() = (path.to_string(), Rc::clone(code));
+        self.state.compile_next(path, code);
         self.guarded(|rt, state| {
             let function = match commonjs::compile(rt, code, path) {
                 Err(JsError::Syntax(error)) => return Ok(Some(error)),
@@ -635,7 +650,7 @@ impl Host {
             }
         }
         *self.state.main.borrow_mut() = module.to_string();
-        *self.state.compiling.borrow_mut() = (module.to_string(), Rc::clone(code));
+        self.state.compile_next(module, code);
         let started = self.guarded(|rt, state| {
             match rt.start_module(code.javascript(), module) {
                 // Not one in what it imports.

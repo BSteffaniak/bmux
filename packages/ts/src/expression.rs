@@ -1,7 +1,7 @@
 //! Expressions.
 
 use crate::lexer::{Kind, Token, is_line_end};
-use crate::parser::{Parsed, Parser, SuperCall};
+use crate::parser::{Parsed, Parser, SuperCall, fail};
 
 /// What an expression turned out to be.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -197,6 +197,9 @@ impl<'a> Parser<'a> {
                 | (Kind::Name, "typeof" | "void" | "delete") => {}
                 (Kind::Name, "new") if !self.peek().is(".") => {}
                 (Kind::Name, "await") if self.at_await() => {}
+                (Kind::Punctuator, "<") if self.elements.is_some() => {
+                    return self.element_or_arrow();
+                }
                 (Kind::Punctuator, "<") => return self.assertion_or_arrow(),
                 _ => break,
             }
@@ -248,6 +251,49 @@ impl<'a> Parser<'a> {
         self.unary()?;
         self.erase_assertion(start, end, operand);
         Ok(Shape::Other)
+    }
+
+    /// `<a>b</a>`, or `<T,>(a) => b`: without a comma or `extends` it would be an element.
+    fn element_or_arrow(&mut self) -> Parsed<Shape> {
+        if self.at_generic_arrow() {
+            let start = self.token.start;
+            self.type_parameters()?;
+            let end = self.previous_end;
+            let open = self.token;
+            if self.parentheses(false)? != Shape::Arrow {
+                return self.expected("'=>'");
+            }
+            self.erase_arrow_parameters(start, end, open);
+            return Ok(Shape::Arrow);
+        }
+        self.element()?;
+        self.bump()?;
+        let next = self.peek();
+        if self.at("<") && (next.kind == Kind::Name || next.is(">")) {
+            return fail(
+                "elements next to each other need one around them, such as <>...</>",
+                self.token.start,
+            );
+        }
+        Ok(Shape::Other)
+    }
+
+    fn at_generic_arrow(&self) -> bool {
+        let (mut name, mut lexer) = self.lexer.peek();
+        if self.is_javascript() {
+            return false;
+        }
+        if name.is_word("const") {
+            (name, lexer) = lexer.peek();
+        }
+        let (next, lexer) = lexer.peek();
+        name.is_identifier()
+            && (next.is(",")
+                || next.is("=")
+                || (next.is_word("extends") && {
+                    let bound = lexer.peek().0;
+                    !(bound.is("=") || bound.is(">") || bound.is("/"))
+                }))
     }
 
     /// Blanks the `<T>` from `start` to `end`, before an operand that ends with the last token.
@@ -323,7 +369,7 @@ impl<'a> Parser<'a> {
     pub fn operand_of_extends(&mut self) -> Parsed<()> {
         self.primary()?;
         self.postfix()?;
-        if self.at_open_angle() {
+        if !self.is_javascript() && self.at_open_angle() {
             let start = self.token.start;
             // The guess was that these are none.
             self.no_type_arguments.remove(&start);
@@ -343,6 +389,9 @@ impl<'a> Parser<'a> {
 
     /// Blanks type arguments, if that is what the `<` starts.
     fn guess_type_arguments(&mut self) -> bool {
+        if self.is_javascript() {
+            return false;
+        }
         let start = self.token.start;
         let mark = self.mark();
         if self.type_arguments().is_ok()
@@ -490,7 +539,7 @@ impl<'a> Parser<'a> {
             self.reference()?;
             return self.parentheses(true);
         }
-        if next.is("<") {
+        if next.is("<") && !self.is_javascript() {
             let mark = self.mark();
             self.bump()?;
             let start = self.token.start;
@@ -547,7 +596,7 @@ impl<'a> Parser<'a> {
         let close = self.token.start;
         self.expect(")")?;
         only_parameters &= !after_async;
-        if self.at(":") {
+        if self.at(":") && !self.is_javascript() {
             if !self.context.colon_ends || only_parameters {
                 self.arrow_with_type(close, after_async)?;
                 return Ok(Shape::Arrow);
@@ -638,7 +687,8 @@ impl<'a> Parser<'a> {
         self.expect("}")
     }
 
-    fn property(&mut self) -> Parsed<()> {
+    /// A member of an object.
+    pub fn property(&mut self) -> Parsed<()> {
         if self.eat("...")? {
             return self.assignment();
         }

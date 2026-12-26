@@ -1,7 +1,7 @@
 # bmux_js_cli
 
 The command line of `bmux js`, a script runner on bmux's own JavaScript engine.
-It runs TypeScript too, whose types it erases and does not check. bmux has it
+It runs TypeScript and JSX too. Types are erased, not checked. bmux has it
 from the plugin [`bmux.js`](../../plugins/js-plugin/README.md); `bmux-js` is the
 same as a program of its own. It needs no server, configuration or terminal.
 
@@ -140,7 +140,8 @@ Three things are not covered:
   optional, only it is removed. What scripts did elsewhere stays.
 - The project's own scripts, such as `postinstall` and `prepare`, do not run.
 
-`bmux js` cannot load native add-ons, so what is built this way is for Node, or a
+`bmux js` cannot load native add-ons, so what is built this way is for Node, or
+a
 program that is started.
 
 ## Access

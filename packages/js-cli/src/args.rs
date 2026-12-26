@@ -29,7 +29,7 @@ pub struct Cli {
     pub allow_net: bool [.long()],
     /// Let a restricted script run programs and act on other processes.
     pub allow_child_process: bool [.long()],
-    /// The script file (.js, .mjs, .cjs, or TypeScript: .ts, .mts, .cts) and its arguments.
+    /// The script file (.js, .mjs, .cjs, .jsx, or TypeScript: .ts, .mts, .cts, .tsx) and its arguments.
     pub script: Vec<OsString> [.value_name("FILE [ARGS]").num_args(0, usize::MAX).trailing_var_arg(true).allow_hyphen_values(true)],
 }
 }

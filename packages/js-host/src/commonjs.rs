@@ -17,7 +17,7 @@ use bmux_js_resolve::{
 
 use crate::host::{State, position, syntax_report, without_mark};
 use crate::modules::{exception, failure, unread};
-use crate::typescript::{self, Code};
+use crate::typescript::{self, Code, Unread};
 
 const LOADER: &str = include_str!("commonjs.js");
 /// The name of the loader, which stack traces leave out.
@@ -98,16 +98,24 @@ impl State {
             let code = Some("ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING");
             return Err(fail(code, message));
         }
-        if typescript::has_elements(path) {
-            let message = format!("JSX is not supported: {}", file());
-            return Err(fail(Some("ERR_UNKNOWN_FILE_EXTENSION"), message));
-        }
         let source = self
             .machine
             .read(path)
             .map_err(|why| unread(&why, &file()))?;
         let source = without_mark(&source);
         let (code, said) = match format {
+            Format::TypeScript(kind) | Format::JavaScript(kind)
+                if typescript::has_elements(path) =>
+            {
+                let read = self.read_elements(path, source, kind);
+                let (code, kind) = read.map_err(|why| match why {
+                    Unread::Settings(message) => fail(Some("ERR_INVALID_TSCONFIG"), message),
+                    Unread::Syntax(error) => {
+                        self.syntax_failure(&error, &path.to_string_lossy(), source)
+                    }
+                })?;
+                (code, Some(kind))
+            }
             Format::TypeScript(kind) => (self.typescript_module(path, source)?, kind),
             Format::JavaScript(kind) => (Code::plain(source.to_string()), kind),
             _ => (Code::plain(source.to_string()), None),
@@ -271,8 +279,19 @@ impl State {
         code: &Rc<Code>,
         path: &str,
     ) -> JsResult<Value> {
-        *self.compiling.borrow_mut() = (path.to_string(), Rc::clone(code));
+        self.compile_next(path, code);
         compile(rt, code, path).map_err(|error| self.thrown(rt, error))
+    }
+
+    /// Notes that `code` is compiled now, as `name`.
+    pub fn compile_next(&self, name: &str, code: &Rc<Code>) {
+        let mut origins = self.origins.borrow_mut();
+        if code.has_generated_code() {
+            origins.insert(name.to_string(), Rc::clone(code));
+        } else {
+            origins.remove(name);
+        }
+        *self.compiling.borrow_mut() = (name.to_string(), Rc::clone(code));
     }
 
     /// What a script gets for the failure of a module it needs at once. For syntax errors, that

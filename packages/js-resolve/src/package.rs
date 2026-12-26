@@ -22,6 +22,8 @@ pub struct Package {
     pub exports: Option<Json>,
     /// An object.
     pub imports: Option<Json>,
+    /// Its `tsconfig`: the settings that other packages extend by its name.
+    pub settings: Option<String>,
 }
 
 impl Package {
@@ -93,6 +95,7 @@ fn parse(directory: &Path, text: &str) -> Result<Package, String> {
         kind: None,
         exports: None,
         imports: None,
+        settings: None,
     };
     for (key, value) in entries {
         match (key.as_str(), value) {
@@ -105,6 +108,7 @@ fn parse(directory: &Path, text: &str) -> Result<Package, String> {
                 }
             }
             ("name" | "type", _) => return Err(format!("\"{key}\" is no string")),
+            ("tsconfig", Json::String(file)) => package.settings = Some(file),
             ("main", Json::String(main)) => package.main = Some(main),
             ("exports", value @ (Json::String(_) | Json::Array(_) | Json::Object(_))) => {
                 package.exports = Some(value);

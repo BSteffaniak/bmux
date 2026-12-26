@@ -214,9 +214,9 @@ impl Machine {
         project.or_else(|| (!self.is_too_wide(directory)).then(|| directory.to_path_buf()))
     }
 
-    /// The `package.json` of the project the program belongs to: `None` if `path` is another
-    /// file. Needs nothing, but is only for finding modules, not for scripts: what kind of module
-    /// the program is depends on it.
+    /// The `package.json` or `tsconfig.json` of the project the program belongs to: `None` if
+    /// `path` is another file. Needs nothing, but is only for finding and reading modules, not for
+    /// scripts: what kind of module the program is depends on it.
     pub fn own_manifest(&self, path: &Path, limit: usize) -> Option<io::Result<Vec<u8>>> {
         self.is_own_manifest(path)
             .then(|| self.system.read_start(path, limit))
@@ -227,7 +227,9 @@ impl Machine {
         let project = self.program().project.as_ref();
         project.is_some_and(|project| {
             path.parent() == Some(project)
-                && path.file_name() == Some(OsStr::new(MANIFEST))
+                && [MANIFEST, "tsconfig.json", "jsconfig.json"]
+                    .iter()
+                    .any(|name| path.file_name() == Some(OsStr::new(name)))
                 && self.system.kind(path) == Some(FileKind::File)
         })
     }

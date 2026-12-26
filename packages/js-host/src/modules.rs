@@ -285,7 +285,7 @@ impl State {
                 ErrorCode::ModuleNotFound | ErrorCode::DirectoryImport
             )
             && let Some(url) = &error.url
-            && (in_no_file || typescript::is_typescript(Path::new(base.pathname())))
+            && (in_no_file || typescript::is_compiled(Path::new(base.pathname())))
             && let Some(other) = self.file_typescript_means(url)
         {
             return Ok(other);
@@ -335,11 +335,7 @@ impl State {
         let format = self.resolver.format(&path).map_err(failure)?;
         let source = match format {
             Format::WebAssembly | Format::Addon | Format::Unknown => {
-                let message = if typescript::has_elements(&path) {
-                    "JSX is not supported"
-                } else {
-                    "Files with this extension cannot be imported"
-                };
+                let message = "Files with this extension cannot be imported";
                 let code = Some("ERR_UNKNOWN_FILE_EXTENSION");
                 return Err(fail(code, format!("{message}: {file}")));
             }
@@ -355,14 +351,14 @@ impl State {
                 let program = self.program(&path, referrer)?;
                 if program.kind == Kind::Module {
                     let javascript = program.code.javascript().to_string();
-                    *self.compiling.borrow_mut() = (name.to_string(), program.code);
+                    self.compile_next(name, &program.code);
                     return Ok(javascript);
                 }
                 self.commonjs_as_module(name, path, &program.code, referrer)?
             }
         };
         let code = Rc::new(Code::plain(source.clone()));
-        *self.compiling.borrow_mut() = (name.to_string(), code);
+        self.compile_next(name, &code);
         Ok(source)
     }
 

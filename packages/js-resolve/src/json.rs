@@ -28,7 +28,30 @@ impl Json {
 
 /// The value `text` holds, or what is wrong and where.
 pub fn parse(text: &str) -> Result<Json, String> {
-    let mut reader = Reader { text, at: 0 };
+    read(text, false)
+}
+
+/// Like [`parse`], for settings that people write: with comments and commas after the last
+/// value. Without anything in it, the text is an empty object.
+pub fn parse_settings(text: &str) -> Result<Json, String> {
+    let mut reader = Reader {
+        text,
+        at: 0,
+        by_hand: true,
+    };
+    reader.space();
+    if reader.peek().is_none() {
+        return Ok(Json::Object(Vec::new()));
+    }
+    read(text, true)
+}
+
+fn read(text: &str, by_hand: bool) -> Result<Json, String> {
+    let mut reader = Reader {
+        text,
+        at: 0,
+        by_hand,
+    };
     let result = reader.value(0).and_then(|value| {
         reader.space();
         match reader.peek() {
@@ -50,6 +73,8 @@ type Read<T> = Result<T, &'static str>;
 struct Reader<'a> {
     text: &'a str,
     at: usize,
+    /// It may have comments and commas before a closing bracket.
+    by_hand: bool,
 }
 
 impl Reader<'_> {
@@ -58,8 +83,31 @@ impl Reader<'_> {
     }
 
     fn space(&mut self) {
-        while matches!(self.peek(), Some(b' ' | b'\t' | b'\n' | b'\r')) {
-            self.at += 1;
+        loop {
+            while matches!(self.peek(), Some(b' ' | b'\t' | b'\n' | b'\r')) {
+                self.at += 1;
+            }
+            if !self.by_hand || self.peek() != Some(b'/') {
+                return;
+            }
+            let rest = &self.text[self.at..];
+            self.at += if rest.starts_with("//") {
+                rest.find('\n').unwrap_or(rest.len())
+            } else if rest.starts_with("/*")
+                && let Some(end) = rest[2..].find("*/")
+            {
+                end + 4
+            } else {
+                return;
+            };
+        }
+    }
+
+    /// Whether `bracket` comes after a comma, where that is allowed.
+    fn ends_after_comma(&mut self, bracket: u8) -> bool {
+        self.by_hand && {
+            self.space();
+            self.eat(bracket)
         }
     }
 
@@ -112,6 +160,9 @@ impl Reader<'_> {
             if !self.eat(b',') {
                 return Err("',' or ']' is missing");
             }
+            if self.ends_after_comma(b']') {
+                return Ok(Json::Array(items));
+            }
         }
     }
 
@@ -146,6 +197,9 @@ impl Reader<'_> {
             }
             if !self.eat(b',') {
                 return Err("',' or '}' is missing");
+            }
+            if self.ends_after_comma(b'}') {
+                return Ok(Json::Object(entries));
             }
         }
     }

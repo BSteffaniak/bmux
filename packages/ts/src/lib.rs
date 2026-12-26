@@ -9,12 +9,18 @@
 //! source map. Enums, namespaces, parameter properties and `import x = …` become the code they
 //! stand for, on the lines they were on.
 //!
+//! Elements (JSX) become calls, as `tsc` makes them, where [`Options::elements`] says how.
+//!
 //! The parser finds where types begin and end. It leaves most rules of JavaScript itself to the
 //! engine that runs the result.
 
 mod class;
+mod comments;
 mod constant;
 mod edit;
+mod element_text;
+mod elements;
+mod entities;
 mod enums;
 mod expression;
 mod function;
@@ -37,6 +43,41 @@ pub struct Options {
     /// Keep imported names that no value uses. Otherwise they are taken for types and dropped,
     /// and with the last name of an import the import itself, as `tsc` does.
     pub keep_unused_imports: bool,
+    /// Read elements (JSX), as in `.tsx` and `.jsx` files. Without this `<a>` is a type.
+    pub elements: Option<Elements>,
+}
+
+/// What becomes of elements. Comments at the start of the source can say otherwise, as for `tsc`:
+/// `@jsx`, `@jsxFrag`, `@jsxImportSource` and `@jsxRuntime`.
+#[derive(Debug, Clone, Default)]
+pub struct Elements {
+    /// The source is JavaScript, as in `.jsx` files: types are errors, and all imports stay.
+    pub javascript: bool,
+    /// Which functions they call.
+    pub runtime: ElementRuntime,
+    /// What [`ElementRuntime::Classic`] calls instead of `React.createElement`.
+    pub factory: Option<String>,
+    /// What a fragment is for it instead of `React.Fragment`.
+    pub fragment: Option<String>,
+    /// The package that is imported instead of `react`. With one, the runtime is automatic.
+    pub import_source: Option<String>,
+    /// The name of the file, which [`ElementRuntime::Development`] passes on.
+    pub file_name: String,
+    /// Whether the source runs as an ES module, so that it gets an `import` and no `require`.
+    /// Otherwise that depends on whether it has imports or exports.
+    pub is_module: Option<bool>,
+}
+
+/// The `jsx` of a `tsconfig.json`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ElementRuntime {
+    /// `react`: `React.createElement`, which has to be in scope.
+    #[default]
+    Classic,
+    /// `react-jsx`: functions of `react/jsx-runtime`, which is imported.
+    Automatic,
+    /// `react-jsxdev`: `react/jsx-dev-runtime`, which gets the place of each element.
+    Development,
 }
 
 impl Default for Options {
@@ -44,6 +85,7 @@ impl Default for Options {
         Self {
             stack_bytes: 512 << 10,
             keep_unused_imports: false,
+            elements: None,
         }
     }
 }
@@ -97,8 +139,7 @@ impl std::error::Error for SyntaxError {}
 ///
 /// # Errors
 ///
-/// * The source is not TypeScript, uses what is not supported (decorators, JSX), or nests too
-///   deeply.
+/// * The source is not TypeScript, uses what is not supported (decorators), or nests too deeply.
 pub fn to_javascript(source: &str, options: &Options) -> Result<JavaScript, SyntaxError> {
     parser::Parser::new(source, options).run()
 }

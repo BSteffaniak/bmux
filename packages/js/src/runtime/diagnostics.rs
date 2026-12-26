@@ -182,6 +182,20 @@ impl RejectionTracker {
     }
 }
 
+type Origin = dyn Fn(&str, u32) -> Option<(std::sync::Arc<str>, u32)>;
+
+/// What [`Runtime::set_code_origin`] was given.
+#[derive(Clone, Default)]
+pub(crate) struct CodeOrigin(Option<Rc<Origin>>);
+
+impl std::fmt::Debug for CodeOrigin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("CodeOrigin")
+            .field(&self.0.is_some())
+            .finish()
+    }
+}
+
 /// Line starts (and checkpoints within long lines) of one source text.
 #[derive(Debug)]
 pub struct SourceIndex {
@@ -422,8 +436,23 @@ impl Runtime {
         self.source_position(code, code.span.0)
     }
 
+    /// Lets stack traces show where the code of scripts comes from, if a host made it from other
+    /// source: `origin` gets the name of a script and a byte offset in its code, and returns that
+    /// source and the byte offset in it. Without a result, the code is the source.
+    pub fn set_code_origin(
+        &mut self,
+        origin: impl Fn(&str, u32) -> Option<(std::sync::Arc<str>, u32)> + 'static,
+    ) {
+        self.traces.origin = CodeOrigin(Some(Rc::new(origin)));
+    }
+
     fn source_position(&mut self, code: &FunctionCode, offset: u32) -> Option<(u32, u32)> {
-        let source = code.source()?;
+        let origin = self.traces.origin.0.as_ref();
+        let origin = origin.and_then(|origin| origin(code.script_name(), offset));
+        let (source, offset) = match &origin {
+            Some((source, offset)) => (source, *offset),
+            None => (code.source()?, offset),
+        };
         let cache = &mut self.traces.sources;
         let i = cache
             .iter()

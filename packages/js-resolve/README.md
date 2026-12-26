@@ -9,7 +9,8 @@ let found = resolver.import("left-pad", &module_url)?; // or `require(name, &pat
 let format = resolver.format(&path)?; // module, CommonJS, TypeScript, JSON, or unsaid
 ```
 
-It runs nothing, reads only `package.json` files, and keeps those it read. A
+It runs nothing, reads only `package.json` files (and for `element_settings`
+`tsconfig.json`), and keeps those it read. A
 name leads to one of Node's own modules (`Resolved::Builtin`; whether it exists
 here is up to the caller) or to a file without symbolic links.
 
@@ -24,7 +25,7 @@ here is up to the caller) or to a file without symbolic links.
   `module-sync`, `default`, and `import` or `require`. Without `exports`, `main`
   and then `index`.
 - The nearest `package.json` up to a `node_modules` says with `type` what a
-  `.js` or `.ts` file is.
+  `.js`, `.jsx`, `.ts` or `.tsx` file is.
 
 Where a target in `exports` or `imports` may lead is limited as in Node: inside
 the package, not into its `node_modules`, and to names without encoded slashes.
@@ -46,6 +47,15 @@ What differs from Node:
 
 The rules follow Node's `lib/internal/modules` (MIT licensed, © Node.js
 contributors).
+
+## Settings for JSX
+
+`element_settings(directory)` finds what the nearest `tsconfig.json` or
+`jsconfig.json` says about JSX: `jsx`, `jsxFactory`, `jsxFragmentFactory` and
+`jsxImportSource`, with comments, trailing commas and `extends` (paths,
+packages,
+arrays) as TypeScript has them. A file may have 1 MB, and 100 may be read for
+one.
 
 ## Exports of CommonJS modules
 

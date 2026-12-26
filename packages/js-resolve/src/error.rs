@@ -25,6 +25,8 @@ pub enum Code {
     InvalidPackage,
     /// A `package.json` is there but cannot be read.
     UnreadablePackage,
+    /// A `tsconfig.json` cannot be read, or means nothing.
+    InvalidSettings,
     /// `node:` with a name that Node has not.
     UnknownBuiltin,
     /// A URL that does not name a file here.
@@ -47,6 +49,7 @@ impl Code {
             Self::NotExported => "ERR_PACKAGE_PATH_NOT_EXPORTED",
             Self::ImportNotDefined => "ERR_PACKAGE_IMPORT_NOT_DEFINED",
             Self::InvalidPackage | Self::UnreadablePackage => "ERR_INVALID_PACKAGE_CONFIG",
+            Self::InvalidSettings => "ERR_INVALID_TSCONFIG",
             Self::UnknownBuiltin => "ERR_UNKNOWN_BUILTIN_MODULE",
             Self::UnsupportedUrl => "ERR_UNSUPPORTED_ESM_URL_SCHEME",
             Self::AccessDenied => "ERR_ACCESS_DENIED",

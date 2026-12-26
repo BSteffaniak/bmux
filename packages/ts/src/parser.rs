@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::constant::Value;
 use crate::edit::Edits;
+use crate::elements::ElementState;
 use crate::lexer::{Kind, Lexer, Token};
 use crate::modules::Modules;
 use crate::{JavaScript, Options, SyntaxError};
@@ -95,7 +96,10 @@ pub struct Parser<'a> {
     pub modules: Modules<'a>,
     /// There was an import or export.
     pub is_module: bool,
-    /// Places of a `<` that starts no type arguments, and of a `)` that has no type after it.
+    /// What elements become, if the source can have them.
+    pub elements: Option<ElementState<'a>>,
+    /// Places of a `<` that starts no type arguments, of a `)` that has no type after it, and of a
+    /// `{` that is not all of what an element spreads.
     pub no_type_arguments: BTreeSet<usize>,
     /// Places of a `(` in a type, and whether a `=>` comes after its `)`.
     pub function_types: BTreeMap<usize, bool>,
@@ -118,9 +122,15 @@ pub struct Mark<'a> {
     scopes: usize,
     enums: usize,
     path: usize,
+    calls: usize,
 }
 
 impl Mark<'_> {
+    /// Where its next token starts.
+    pub const fn start(&self) -> usize {
+        self.token.start
+    }
+
     pub const fn context(&self) -> Context {
         self.context
     }
@@ -157,6 +167,7 @@ impl<'a> Parser<'a> {
             exported: BTreeMap::new(),
             modules: Modules::default(),
             is_module: false,
+            elements: ElementState::new(source, options),
             no_type_arguments: BTreeSet::new(),
             function_types: BTreeMap::new(),
             read_again: 0,
@@ -167,13 +178,43 @@ impl<'a> Parser<'a> {
     pub fn run(mut self) -> Parsed<JavaScript> {
         self.token = self.lexer.next()?;
         self.push_scope(ScopeKind::Top);
+        while self.elements.is_some() && self.at_directive() {
+            self.statement()?;
+        }
+        let first_statement = self.token.start;
         while self.token.kind != Kind::End {
             self.statement()?;
         }
-        self.finish_modules();
+        if !self.is_javascript() {
+            self.finish_modules();
+        } else if let Some(at) = self.edits.first_of_types() {
+            return fail("types and other TypeScript need a .ts or .tsx file", at);
+        }
+        self.import_element_functions(first_statement);
         let mut result = self.edits.apply(self.source);
         result.is_module = self.is_module;
         Ok(result)
+    }
+
+    /// Whether a statement like `"use strict"` comes.
+    fn at_directive(&self) -> bool {
+        let next = self.peek();
+        let ends = next.on_new_line
+            && match next.kind {
+                Kind::Punctuator => {
+                    matches!(next.text, "{" | "}" | "@" | "#" | "!" | "~" | "++" | "--")
+                }
+                Kind::Name => !matches!(next.text, "in" | "instanceof"),
+                Kind::Template => false,
+                _ => true,
+            };
+        self.token.kind == Kind::String && (next.is(";") || next.kind == Kind::End || ends)
+    }
+
+    /// The source is JavaScript, though with elements.
+    pub fn is_javascript(&self) -> bool {
+        let elements = self.options.elements.as_ref();
+        elements.is_some_and(|elements| elements.javascript)
     }
 
     /// Every part that can be in itself starts with this.
@@ -296,6 +337,10 @@ impl<'a> Parser<'a> {
             scopes: self.scopes.len(),
             enums: self.enums.len(),
             path: self.path.len(),
+            calls: match &self.elements {
+                Some(elements) => elements.calls.len(),
+                None => 0,
+            },
         }
     }
 
@@ -318,6 +363,9 @@ impl<'a> Parser<'a> {
         self.references.truncate(mark.references);
         self.bound.truncate(mark.bound);
         self.super_calls.truncate(mark.super_calls);
+        if let Some(elements) = &mut self.elements {
+            elements.calls.truncate(mark.calls);
+        }
     }
 
     // Edits.

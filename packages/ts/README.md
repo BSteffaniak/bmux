@@ -1,7 +1,7 @@
 # bmux_ts
 
-Turns TypeScript into JavaScript by erasing its types. It checks nothing, and
-has no dependencies.
+Turns TypeScript into JavaScript by erasing its types, and elements (JSX) into
+calls. It checks nothing, and has no dependencies.
 
 ```rust
 let source = "const a = (b: number): number => b + 1;";
@@ -12,7 +12,8 @@ assert_eq!(result.code, "const a = (b        )         => b + 1;");
 
 Types become blanks, so lines, columns and byte offsets stay what they were, and
 errors and stack traces need no source map. `JavaScript::source_offset` finds
-the place in the source for the lines that do have generated code.
+the place in the source for code that has generated parts
+(`JavaScript::has_generated_code`).
 
 ## What it reads
 
@@ -33,7 +34,46 @@ All of TypeScript 5's syntax, except what is listed below:
 These are errors:
 
 - Decorators and `accessor` fields.
-- JSX, so `.tsx` files: there `<a>` is no type.
+- Without `Options::elements`, JSX: `<a>` is a type then.
+
+## Elements
+
+With `Options::elements`, the source is that of a `.tsx` file, or with
+`Elements::javascript` of a `.jsx` file: JavaScript, in which types are errors
+and all imports stay. `<a b="c">d</a>` becomes, depending on
+`Elements::runtime`:
+
+| Runtime       | `jsx` in `tsconfig.json` | Call                                                   |
+| ------------- | ------------------------ | ------------------------------------------------------ |
+| `Classic`     | `react`                  | `React.createElement("a", { b: "c" }, "d")`            |
+| `Automatic`   | `react-jsx`              | `_jsx("a", { b: "c", children: "d" })`, and its import |
+| `Development` | `react-jsxdev`           | `_jsxDEV` with the place of the element                |
+
+The other fields are `jsxFactory`, `jsxFragmentFactory` and `jsxImportSource`.
+The comments a file starts with can change all of them as for TypeScript:
+`@jsx`,
+`@jsxFrag`, `@jsxImportSource` and `@jsxRuntime`, in `/* */` only.
+
+The calls are those that TypeScript 5.9 makes; `tests/elements` has recordings.
+That goes for white space, entities, names with `-` and `:`, spread attributes
+and children, and the `key`, which the automatic runtime gets after the
+children.
+So a key moves; if it takes more than one line, those after it move down.
+
+In `.tsx` files `<T>(a) => b` is no function, as in TypeScript: write `<T,>` or
+`<T extends U>`.
+
+What differs from TypeScript:
+
+- The place that `_jsxDEV` gets is that of the `<`. TypeScript takes the end of
+  what comes before it, so maybe another line.
+- `React` stays imported for `React.Fragment` when only `@jsx` names another
+  factory. With the automatic runtime, a `React` that nothing uses is dropped as
+  any other name is. TypeScript keeps it, and loads it for nothing.
+- The strings of attributes never have escapes. TypeScript reads some if there is
+  a blank after the `=`.
+- `<a-b.c/>`, a comma in `{a, b}`, two `key`s around a spread object, and entities
+  of characters that do not exist are errors.
 
 ## Types among imports
 

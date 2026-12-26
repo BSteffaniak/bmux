@@ -150,7 +150,7 @@ impl Host {
         self.state.timers.borrow_mut().begin_round(now);
         let (code, awaits) = self.read_input(source, &name)?;
         let code = Rc::new(code);
-        *self.state.compiling.borrow_mut() = (name.clone(), Rc::clone(&code));
+        self.state.compile_next(&name, &code);
         let value = self.guarded(|rt, _| rt.eval_input(code.javascript(), &name, awaits))?;
         let promise = match value {
             InputValue::Done(value) => {

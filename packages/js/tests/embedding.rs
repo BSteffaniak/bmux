@@ -3,6 +3,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use bmux_js::host::SettledState;
 use bmux_js::inspect::ObjectView;
@@ -311,6 +312,21 @@ fn hidden_scripts_are_not_in_stack_traces() {
         rt.display_value(&stack),
         "Error: x\n    at g (outer.js:1:28)\n    at outer.js:1:1"
     );
+}
+
+#[test]
+fn stack_traces_can_be_of_the_source_that_code_was_made_from() {
+    let source: Arc<str> = "\n\n  <x/>".into();
+    let mut rt = runtime();
+    rt.set_code_origin(move |name, offset| {
+        (name == "made.js" && offset > 0).then(|| (Arc::clone(&source), 4))
+    });
+    let mut stack = |name| {
+        let stack = rt.eval_script("0, new Error('x').stack", name).unwrap();
+        rt.display_value(&stack)
+    };
+    assert_eq!(stack("made.js"), "Error: x\n    at made.js:3:3");
+    assert_eq!(stack("other.js"), "Error: x\n    at other.js:1:4");
 }
 
 /// Gives each module's own importers what they ask for.
