@@ -1251,6 +1251,18 @@ impl CompactCells {
     fn encode(cells: &[Cell]) -> Option<Self> {
         let len = u32::try_from(cells.len()).ok()?;
         let style = cells.first().map_or(StyleId::DEFAULT, |cell| cell.style);
+        if let Some(bytes) = Self::one_style_ascii(cells, style) {
+            return Some(Self {
+                projected: u32::try_from(projected_cells(cells)).ok()?,
+                bytes,
+                len,
+                text_len: len,
+                style,
+                runs: 0,
+                wide: 0,
+                ends: false,
+            });
+        }
         // Measure the line, so its one allocation is made at its size.
         let (mut text_len, mut single, mut wide, mut runs) = (0_usize, true, 0_usize, 0_usize);
         let mut current = style;
@@ -1313,10 +1325,7 @@ impl CompactCells {
                 current = cell.style;
             }
         }
-        let projected = cells
-            .iter()
-            .rposition(|cell| !cell.is_discardable_blank())
-            .map_or(0, |last| last + 1);
+        let projected = projected_cells(cells);
         Some(Self {
             bytes: bytes.into_boxed_slice(),
             len,
@@ -1327,6 +1336,42 @@ impl CompactCells {
             ends: ends > 0,
             projected: u32::try_from(projected).ok()?,
         })
+    }
+
+    /// The text of `cells` if each is one ASCII character of `style`, as most lines are: read and
+    /// written in one pass, which ends with the first block of cells that holds any other.
+    fn one_style_ascii(cells: &[Cell], style: StyleId) -> Option<Box<[u8]>> {
+        const BLOCK: usize = 32;
+        // Told at once of most lines with several styles or other text.
+        let ends = [cells.first(), cells.last()];
+        if !(ends.into_iter().flatten()).all(|cell| cell.style == style && cell.text().len() == 1) {
+            return None;
+        }
+        let mut bytes = Vec::with_capacity(cells.len());
+        for block in cells.chunks(BLOCK) {
+            let mut text = [0_u8; BLOCK];
+            // Gathered without a branch a cell.
+            let mut other = 0_u8;
+            for (byte, cell) in text.iter_mut().zip(block) {
+                // One byte of text is one ASCII character.
+                let one = match &cell.text {
+                    CellText::Inline { len, bytes } => {
+                        *byte = bytes[0];
+                        *len == 1
+                    }
+                    CellText::Heap(_) => false,
+                };
+                other |= u8::from(!one)
+                    | u8::from(cell.width != 1)
+                    | u8::from(cell.wide_continuation)
+                    | u8::from(cell.style != style);
+            }
+            if other != 0 {
+                return None;
+            }
+            bytes.extend_from_slice(&text[..block.len()]);
+        }
+        Some(bytes.into_boxed_slice())
     }
 
     fn text(&self) -> &str {
@@ -1554,6 +1599,12 @@ impl LogicalLine {
     }
 
     fn projected_row_count(&self, width: usize) -> usize {
+        if let LineCells::Compact(compact) = &self.cells
+            && compact.wide == 0
+        {
+            // A division: cheaper than remembering it.
+            return compact.projected_row_count(width);
+        }
         let cached = *self
             .cached_projection
             .lock()
@@ -5464,11 +5515,15 @@ fn trim_trailing_blank_cells(mut cells: Vec<Cell>) -> Vec<Cell> {
 
 /// `cells` up to the last one that shows something.
 fn without_trailing_blanks(cells: &[Cell]) -> &[Cell] {
-    let end = cells
+    &cells[..projected_cells(cells)]
+}
+
+/// How many cells come before the trailing blank ones.
+fn projected_cells(cells: &[Cell]) -> usize {
+    cells
         .iter()
         .rposition(|cell| !cell.is_discardable_blank())
-        .map_or(0, |last| last + 1);
-    &cells[..end]
+        .map_or(0, |last| last + 1)
 }
 
 fn projected_row_count(cells: &[Cell], width: usize) -> usize {

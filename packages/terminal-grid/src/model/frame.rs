@@ -456,7 +456,12 @@ impl TerminalGrid {
         let moves_at = out.len();
         put_placeholder(out);
         if !reset {
-            for (_, movement) in self.damage.moves.iter().filter(|(epoch, _)| *epoch > since) {
+            // In the order of their epochs: the log keeps thousands, a frame needs its last few.
+            let unsent = self
+                .damage
+                .moves
+                .partition_point(|(epoch, _)| *epoch <= since);
+            for (_, movement) in self.damage.moves.range(unsent..) {
                 out.push(movement.screen.code());
                 put(out, u64::from(movement.top));
                 put(out, u64::from(movement.bottom));
