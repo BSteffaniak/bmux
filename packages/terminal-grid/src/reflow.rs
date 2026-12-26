@@ -414,7 +414,7 @@ pub(crate) fn row_for_logical_column_retained(
     (logical == target).then(|| projected_logical_line_row_count_retained(cells, width, retain))
 }
 
-fn projection_cells(cells: &[Cell], retain: bool) -> &[Cell] {
+pub(crate) fn projection_cells(cells: &[Cell], retain: bool) -> &[Cell] {
     if retain {
         return cells;
     }

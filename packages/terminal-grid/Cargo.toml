@@ -11,13 +11,14 @@ repository  = { workspace = true }
 version     = { workspace = true }
 
 [dependencies]
-bmux_cell_geometry        = { workspace = true }
-bmux_codec                = { workspace = true }
-bmux_terminal_protocol    = { workspace = true }
-bmux_unicode_segmentation = { workspace = true }
-memchr                    = { workspace = true }
-serde                     = { workspace = true, features = ["derive", "std", "rc"] }
-switchy_error_derive      = { workspace = true }
+bmux_cell_geometry            = { workspace = true }
+bmux_codec                    = { workspace = true }
+bmux_terminal_protocol        = { workspace = true }
+bmux_unicode_segmentation     = { workspace = true }
+memchr                        = { workspace = true }
+serde                         = { workspace = true, features = ["derive", "std", "rc"] }
+switchy_error_derive          = { workspace = true }
+switchy_unicode_normalization = { workspace = true }
 
 [dev-dependencies]
 # Counts the benchmarks' instructions and cycles.
@@ -37,6 +38,7 @@ fail-on-warnings = [
     "bmux_codec/fail-on-warnings",
     "bmux_terminal_protocol/fail-on-warnings",
     "bmux_unicode_segmentation/fail-on-warnings",
+    "switchy_unicode_normalization/fail-on-warnings",
 ]
 # Streams record what they take in, so a simulation can check a grid against a replay
 # (`TerminalGridStream::check_record`).

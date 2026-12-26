@@ -206,6 +206,10 @@ pub struct GridSnapshot {
     /// padded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub open_history_blanks: Option<u32>,
+    /// Where each of `rows` begins: its logical line, counted from the first there ever was, and
+    /// the column in that line ([`TerminalGrid::row_places`]). Only in windows of a live history.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub row_places: Option<Vec<(u64, u32)>>,
     pub cursor: CursorSnapshot,
     /// The main screen's saved cursor, its `visible` telling whether mode 1048 is reported
     /// set. Snapshots taken before each screen had its own hold the one both shared, which
@@ -359,6 +363,19 @@ impl GridSnapshot {
             .expect("snapshot allocation failed")
     }
 
+    /// Name the rows of this snapshot of `grid`, taken at `scrollback_offset`, by their place in
+    /// the history.
+    #[must_use]
+    pub fn with_row_places(mut self, grid: &TerminalGrid, scrollback_offset: usize) -> Self {
+        self.row_places = Some(
+            grid.row_places(scrollback_offset, self.rows.len())
+                .into_iter()
+                .map(|place| (place.line, u32::try_from(place.column).unwrap_or(u32::MAX)))
+                .collect(),
+        );
+        self
+    }
+
     /// Admit snapshot payload before projection. The budget includes conservative
     /// row/cell/run storage and palette costs, but excludes allocator overhead.
     #[must_use]
@@ -445,6 +462,7 @@ impl GridSnapshot {
             ),
             total_scrolled_rows: Some(grid.total_scrolled_rows()),
             open_history_blanks: Some(grid.open_history_blanks()),
+            row_places: None,
             cursor: cursor_snapshot(grid.cursor()),
             saved_cursor: main_saved_position(&saved.main),
             saved_pending_wrap: saved.main.pending_wrap,

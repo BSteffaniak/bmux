@@ -281,6 +281,7 @@ dependencies = [
  "memchr",
  "serde",
  "switchy_error_derive",
+ "switchy_unicode_normalization",
 ]
 
 [[package]]
@@ -906,6 +907,11 @@ source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#ae29d9b1eebf6
 dependencies = [
  "switchy_async",
 ]
+
+[[package]]
+name = "switchy_unicode_normalization"
+version = "0.6.0"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#ae29d9b1eebf659f571b86344bb345e4944a292f"
 
 [[package]]
 name = "switchy_uuid"

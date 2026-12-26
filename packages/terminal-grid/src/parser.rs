@@ -360,6 +360,18 @@ impl TerminalGridStream {
         snapshot
     }
 
+    /// [`Self::try_snapshot`] for a view of the history, with [`crate::GridSnapshot::row_places`].
+    #[must_use]
+    pub fn try_history_window(
+        &self,
+        offset: usize,
+        rows: usize,
+        budget: usize,
+    ) -> Option<crate::GridSnapshot> {
+        self.try_snapshot(offset, rows, budget)
+            .map(|snapshot| snapshot.with_row_places(&self.grid, offset))
+    }
+
     /// Fallible snapshot capture including admission of parser-prefix storage.
     #[must_use]
     pub fn try_snapshot(

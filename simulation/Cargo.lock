@@ -1676,6 +1676,7 @@ dependencies = [
  "memchr",
  "serde",
  "switchy_error_derive",
+ "switchy_unicode_normalization",
 ]
 
 [[package]]
