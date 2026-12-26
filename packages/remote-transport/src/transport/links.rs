@@ -310,7 +310,7 @@ fn link_log() -> LinkLog {
 /// overrides.
 fn node<K>(secret: &quic::SecretKey, tuning: &RoutePolicyOverrides) -> NodeBuilder<K>
 where
-    K: Eq + std::hash::Hash + Clone + Send + Sync + 'static,
+    K: Ord + Clone + Send + Sync + 'static,
 {
     NodeBuilder::new(connector_secret(secret))
         .policy_overrides(*tuning)
