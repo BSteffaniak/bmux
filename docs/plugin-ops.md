@@ -55,7 +55,8 @@ bmux plugin install ./libcool.so
 
 bmux takes the libraries for your system from the newest GitHub release that has
 some, or the one you named, reads what they are from the files themselves and
-asks before it installs them. `bmux plugin update` looks for newer releases of
+asks before it installs them. In the marketplace screen, paste such a link into
+the search, or press `ctrl+l`; the link of a repository offers to add it. `bmux plugin update` looks for newer releases of
 what came from GitHub; for a plugin from an address or a file, install the newer
 file. Nothing vouches for such a plugin but the place it is at. To accept only
 signed repositories, put this into `bmux.toml`:

@@ -8,8 +8,10 @@ use std::sync::{Arc, Mutex};
 
 use bmux_plugin::interface_compatibility;
 use bmux_plugin_repository::{
-    Availability, Conflict, Error, InstallPlan, PluginFiles, RepositoryLocation,
+    Availability, Conflict, Error, InstallPlan, Parts, PlanRequest, PluginFiles, PluginRequest,
+    RepositoryLocation,
 };
+use bmux_plugin_sdk::definition::ComponentRole;
 use serde_json::{Value, json};
 use support::{BUILD, Host, Plugin, Repository, Server, plugin};
 
@@ -220,6 +222,47 @@ async fn a_project_without_plain_files_says_what_it_has() {
         let error = plan(&host, files).await.unwrap_err();
         assert!(error.to_string().contains(reason), "{error}");
     }
+}
+
+#[switchy_async::test]
+async fn one_part_can_be_taken_from_a_release() {
+    let library = |part| cool("1.0.0").library(part);
+    let github = GitHub::new(vec![(
+        false,
+        vec![("a.so", library("backend")), ("b.so", library("frontend"))],
+    )]);
+    let host = github.host();
+    let part = async |version: &str| {
+        let request = PlanRequest {
+            plugins: vec![PluginRequest {
+                version: Some(version.to_owned()),
+                ..PluginRequest::new("example.cool")
+            }],
+            parts: Parts::Only(ComponentRole::Frontend),
+            ..PlanRequest::default()
+        };
+        let files = PluginFiles::parse("github:me/cool").unwrap();
+        host.plan_some_files(files, request).await.unwrap()
+    };
+    // The server got a version that is not there any more.
+    assert_ne!(part("0.9.0").await.conflicts, []);
+    let planned = part("1.0.0").await;
+    assert_eq!(planned.conflicts, []);
+    let [component] = &planned.steps[0].components[..] else {
+        panic!("{planned:?}");
+    };
+    assert_eq!(component.component, ComponentRole::Frontend);
+    host.apply(&planned).await.unwrap();
+    assert_eq!(host.active("example.cool").await.unwrap(), "1.0.0");
+}
+
+#[switchy_async::test]
+async fn a_folder_with_an_index_is_not_plain_files() {
+    let repository = Repository::with(&[cool("1.0.0")]).await;
+    let host = Host::configured(accepting);
+    let location = repository.location().to_string();
+    let error = plan(&host, &location).await.unwrap_err();
+    assert!(error.to_string().contains("as a repository"), "{error}");
 }
 
 #[switchy_async::test]

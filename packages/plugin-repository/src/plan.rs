@@ -247,7 +247,27 @@ impl PluginRepositories {
         change_origin: bool,
         present: BTreeMap<String, String>,
     ) -> Result<InstallPlan> {
-        self.run(move |inner| inner.plan_files(files, change_origin, present))
+        let request = PlanRequest {
+            present,
+            ..PlanRequest::default()
+        };
+        self.run(move |inner| inner.plan_files(files, request, change_origin))
+            .await
+    }
+
+    /// Plan installing just what `request` names of the plugins at `files`,
+    /// wherever it says they come from; every one when it names none. Otherwise
+    /// as [`Self::plan_files`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::plan_files`].
+    pub async fn plan_some_files(
+        &self,
+        files: PluginFiles,
+        request: PlanRequest,
+    ) -> Result<InstallPlan> {
+        self.run(move |inner| inner.plan_files(files, request, false))
             .await
     }
 
@@ -332,8 +352,8 @@ impl Inner {
     fn plan_files(
         &self,
         files: PluginFiles,
+        mut request: PlanRequest,
         change_origin: bool,
-        present: BTreeMap<String, String>,
     ) -> Result<InstallPlan> {
         if self.config.signed_only {
             return Err(Error::SignedOnly);
@@ -359,25 +379,20 @@ impl Inner {
                 .index()?,
         };
         repository.record.revision = Some(index.revision);
-        let plugins = index
-            .plugins
-            .iter()
-            .map(|release| PluginRequest {
-                plugin_id: release.id.clone(),
-                repository: Some(id.clone()),
-                version: None,
+        if request.plugins.is_empty() {
+            let all = index.plugins.iter().map(|release| PluginRequest {
                 change_origin,
-            })
-            .collect();
+                ..PluginRequest::new(release.id.clone())
+            });
+            request.plugins.extend(all);
+        }
+        for plugin in &mut request.plugins {
+            plugin.repository = Some(id.clone());
+        }
         let mut repositories = self.load_repositories()?;
         repositories.retain(|repository| repository.info.id != id);
         let (info, index) = Self::describe(&repository, Ok(index));
         repositories.push(LoadedRepository { info, index });
-        let request = PlanRequest {
-            plugins,
-            present,
-            parts: Parts::All,
-        };
         Ok(InstallPlan {
             files: made,
             ..self.plan_from(request, &repositories)?

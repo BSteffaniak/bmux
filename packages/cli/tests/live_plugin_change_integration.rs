@@ -740,7 +740,7 @@ async fn the_marketplace_screen_installs_on_both_machines() {
 
     // One question for both machines, after this one trusts the key too.
     press(&["Tab"]);
-    shows("Type to search plugins");
+    shows("Type to search, or");
     enter("live");
     shows(&repository.fingerprint());
     press(&["y"]);
@@ -750,7 +750,7 @@ async fn the_marketplace_screen_installs_on_both_machines() {
     press(&["Escape"]);
     // The search is still there: the first press clears it.
     press(&["Escape"]);
-    shows("Type to search plugins");
+    shows("Type to search, or");
     closed();
     shows("panel one");
     assert!(
@@ -768,6 +768,21 @@ async fn the_marketplace_screen_installs_on_both_machines() {
     press(&["Escape"]);
     closed();
     shows("panel two");
+
+    // A link instead, which is asked about because the plugin came from
+    // elsewhere. A folder of the server's machine is of no use to this one.
+    let plain = plain_files(&one, &server.root().join("plain"));
+    press(&["ctrl+alt+p"]);
+    shows("Discover");
+    enter(&plain);
+    shows("Change where it comes from?");
+    press(&["y"]);
+    shows("only the place it is at vouches");
+    shows("is not installed here");
+    press(&["y"]);
+    shows("is in use");
+    press(&["Escape"]);
+    closed();
 
     drop(drive);
     server.finish();

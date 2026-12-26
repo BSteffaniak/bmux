@@ -172,6 +172,9 @@ impl Inner {
         match files {
             PluginFiles::GitHub { owner, repository } => self.find_release(owner, repository),
             PluginFiles::Http(url) => one(&files.name(), url),
+            PluginFiles::Local(path) if path.join(INDEX_FILE).is_file() => {
+                Err(is_repository(files))
+            }
             PluginFiles::Local(path) if path.is_dir() => {
                 let mut found = Vec::new();
                 for entry in fs::read_dir(path).map_err(io(path))? {
@@ -241,9 +244,7 @@ impl Inner {
         // Newest first already, which a stable sort keeps.
         releases.sort_by_key(|release| release.prerelease);
         if releases.is_empty() && has_index {
-            return Err(Error::Files(format!(
-                "{place} offers its plugins as a repository; add that instead"
-            )));
+            return Err(is_repository(&place));
         }
         let assets = releases
             .into_iter()
@@ -266,6 +267,13 @@ impl Inner {
                 .collect(),
         })
     }
+}
+
+/// Files with an index are to be used with it, which may be signed.
+fn is_repository(files: &PluginFiles) -> Error {
+    Error::Files(format!(
+        "{files} offers its plugins as a repository; add that instead"
+    ))
 }
 
 /// Whether a file of this name can be a library for `target`: it has the

@@ -64,6 +64,8 @@ pub enum Item {
     Unlisted(String),
     Repository(String),
     AddRepository,
+    /// Whatever is at a link: the one typed, or one to ask for.
+    Link(Option<String>),
 }
 
 impl Item {
@@ -91,7 +93,14 @@ pub enum Ask {
     Update(Vec<String>),
     Remove(String),
     RollBack(String),
+    /// One of `versions`, instead of the newest.
+    PickVersion {
+        plugin: PluginRequest,
+        versions: Vec<String>,
+    },
     AddRepository,
+    /// Install what is at a link, or add it when it is a repository.
+    Link(Option<String>),
     RemoveRepository(String),
     ApproveKey(String),
 }
@@ -395,26 +404,14 @@ impl Screen {
         let Some(data) = self.data() else {
             return Vec::new();
         };
+        if let Some(link) = link(self.search.text()) {
+            return vec![Row::Item(Item::Link(Some(link)))];
+        }
         let query = self.search.text().trim().to_lowercase();
         let words = query.split_whitespace().collect::<Vec<_>>();
         let mut rows = Vec::new();
         if self.tab == Tab::Repositories {
-            rows.extend(
-                data.repositories
-                    .iter()
-                    .filter(|repository| {
-                        rank(
-                            &words,
-                            repository.name.as_deref().unwrap_or_default(),
-                            &repository.location,
-                            repository.description.as_deref().unwrap_or_default(),
-                        )
-                        .is_some()
-                    })
-                    .map(|repository| Row::Item(Item::Repository(repository.id.clone()))),
-            );
-            rows.push(Row::Item(Item::AddRepository));
-            return rows;
+            return repository_rows(&data.repositories, &words);
         }
         let mut found = self
             .offers()
@@ -631,6 +628,8 @@ impl Screen {
                 ("Review the new key", Ask::ApproveKey(id.clone()))
             }
             Item::AddRepository => ("Add a repository", Ask::AddRepository),
+            Item::Link(Some(link)) => ("Look at it", Ask::Link(Some(link.clone()))),
+            Item::Link(None) => ("Install from a link", Ask::Link(None)),
         })
     }
 
@@ -646,6 +645,12 @@ impl Screen {
                 if here.is_none() && self.installed(id).is_some() && plugin.unavailable.is_none() {
                     let ask = Ask::Install(vec![request(plugin, true)]);
                     others.push(("Use this one instead".to_owned(), "ctrl+o", ask));
+                } else if plugin.versions.len() > 1 {
+                    let ask = Ask::PickVersion {
+                        plugin: request(plugin, false),
+                        versions: plugin.versions.clone(),
+                    };
+                    others.push(("Another version".to_owned(), "ctrl+t", ask));
                 }
                 here
             }
@@ -681,7 +686,10 @@ impl Screen {
             return;
         }
         let Some(item) = self.at() else { return };
-        let acts = matches!(item, Item::UpdateAll | Item::Featured | Item::AddRepository);
+        let acts = matches!(
+            item,
+            Item::UpdateAll | Item::Featured | Item::AddRepository | Item::Link(_)
+        );
         if Frame::of(cx).details.is_none() && !self.reading && !acts {
             self.reading = true;
             self.details_top = 0;
@@ -831,6 +839,8 @@ impl Screen {
             "r" if modifiers.control => self.put(Ask::Refresh),
             "b" if modifiers.control => self.other("ctrl+b"),
             "o" if modifiers.control => self.other("ctrl+o"),
+            "t" if modifiers.control => self.other("ctrl+t"),
+            "l" if modifiers.control => self.put(Ask::Link(None)),
             "delete" => self.other("del"),
             _ => self.typed(key, modifiers, cx),
         }
@@ -860,6 +870,38 @@ fn request(plugin: &Listing, change_origin: bool) -> PluginRequest {
         version: None,
         change_origin,
     }
+}
+
+fn repository_rows(repositories: &[Repository], words: &[&str]) -> Vec<Row> {
+    repositories
+        .iter()
+        .filter(|repository| {
+            rank(
+                words,
+                repository.name.as_deref().unwrap_or_default(),
+                &repository.location,
+                repository.description.as_deref().unwrap_or_default(),
+            )
+            .is_some()
+        })
+        .map(|repository| Item::Repository(repository.id.clone()))
+        .chain([Item::AddRepository, Item::Link(None)])
+        .map(Row::Item)
+        .collect()
+}
+
+/// The link `text` is: a GitHub project, an address or a path on the server.
+pub fn link(text: &str) -> Option<String> {
+    let text = text.trim();
+    if text.starts_with("github.com/") {
+        return Some(format!("https://{text}"));
+    }
+    let kinds = ["github:", "http://", "https://", "/"];
+    let is_link = kinds
+        .iter()
+        .any(|kind| text.strip_prefix(kind).is_some_and(|rest| !rest.is_empty()))
+        || std::path::Path::new(text).is_absolute() && text.len() > 1;
+    is_link.then(|| text.to_owned())
 }
 
 /// How well something fits a search, best first; `None` when a word of it is

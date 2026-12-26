@@ -24,10 +24,12 @@ use std::time::Duration;
 
 use bmux_attach_input_protocol::kept::{KeptPresentation, follow_state};
 use bmux_marketplace_plugin_api::marketplace_types::{
-    Machine, MarketplaceError, Part, PlannedPlugin, PluginRequest, PluginResult, ResultKind,
+    Machine, MarketplaceError, Part, PlannedPlugin, PluginRequest, PluginResult, RepositoryOffer,
+    ResultKind,
 };
 use bmux_plugin::layout::{PluginLayoutId, PluginLayoutRequest};
 use bmux_plugin::surface::PluginSurfaceTarget;
+use bmux_plugin_repository::PluginFiles;
 use bmux_plugin_sdk::PluginHostServices;
 use bmux_plugin_sdk::host_points::host_installed_events;
 use bmux_plugin_sdk::host_points::host_plugin_problems::PluginProblem;
@@ -37,7 +39,7 @@ use switchy_async::sync::mpsc;
 
 use crate::convert::{describe, other};
 use crate::installer::{Host, HostFuture, Installer};
-use crate::place::{Place, Planned, Progress};
+use crate::place::{Place, Planned, Progress, plain_files};
 use crate::show;
 use look::Palette;
 use screen::{Answer, Ask, Data, Dialog, Line, Screen};
@@ -265,7 +267,9 @@ impl Flows {
             Ask::Update(named) => self.update(named).await,
             Ask::Remove(id) => self.remove(&id).await,
             Ask::RollBack(id) => self.roll_back(&id).await,
+            Ask::PickVersion { plugin, versions } => self.pick_version(plugin, &versions).await,
             Ask::AddRepository => self.add_repository().await,
+            Ask::Link(link) => self.link(link).await,
             Ask::RemoveRepository(id) => self.remove_repository(&id).await,
             Ask::ApproveKey(id) => self.approve_key(&id).await,
         };
@@ -313,10 +317,118 @@ impl Flows {
 
     async fn install(&self, requests: Vec<PluginRequest>) -> Step<()> {
         let server = self.server()?;
+        let change_origin = requests.iter().any(|request| request.change_origin);
         let plan = self
             .during("Working out what that takes", server.plan_install(requests))
             .await?;
-        self.carry_out(&server, plan).await
+        self.carry_out(&server, plan, change_origin).await
+    }
+
+    async fn pick_version(&self, plugin: PluginRequest, versions: &[String]) -> Step<()> {
+        let question = Dialog::new(
+            format!("Which version of {}?", self.name(&plugin.id)),
+            vec![Line::Text(versions.join(", "))],
+        );
+        let question = question.asking("Choose").input("Its number");
+        let Some(Answer::Text(version)) = self.ask(question).await else {
+            return Ok(());
+        };
+        if !versions.contains(&version) {
+            return Err(other(format!("there is no version {version}")).into());
+        }
+        let version = Some(version);
+        self.install(vec![PluginRequest { version, ..plugin }])
+            .await
+    }
+
+    /// Install what is at `given`, or at a link asked for.
+    async fn link(&self, given: Option<String>) -> Step<()> {
+        let location = if let Some(given) = given {
+            given
+        } else {
+            let question = Dialog::new(
+                "Install from a link",
+                vec![
+                    Line::Text("Where the plugin is:".to_owned()),
+                    Line::Muted(
+                        "github:OWNER/REPO, https://example.org/plugin.so or a path on the server"
+                            .to_owned(),
+                    ),
+                ],
+            );
+            let question = question.asking("Look").input("Its address");
+            let Some(Answer::Text(typed)) = self.ask(question).await else {
+                return Ok(());
+            };
+            screen::link(&typed).unwrap_or(typed)
+        };
+        self.take(&location).await
+    }
+
+    /// Add the repository at `location` or, when there is none, install the
+    /// plain files there.
+    async fn take(&self, location: &str) -> Step<()> {
+        let server = self.server()?;
+        let no_repository = match self
+            .during("Looking at what is there", server.probe(location))
+            .await
+        {
+            Ok(offer) => {
+                if self.add(&server, offer).await? {
+                    self.screen.update(|screen| {
+                        screen.search.clear();
+                        screen.notice = Some("The repository is added".to_owned());
+                    });
+                }
+                return Ok(());
+            }
+            Err(error) => describe(&error),
+        };
+        let read = self
+            .during(
+                "Reading the plugin",
+                server.plan_install_files(location, false),
+            )
+            .await;
+        let plan = match read {
+            Ok(plan) => plan,
+            Err(error) => {
+                let no_files = describe(&error);
+                let mut lines = vec![Line::Bad(no_files.clone())];
+                if no_repository != no_files {
+                    let why = format!("Nor is it a repository: {no_repository}");
+                    lines.push(Line::Muted(why));
+                }
+                self.tell("There is nothing to install", lines);
+                return Ok(());
+            }
+        };
+        if plan.conflicts.is_empty() {
+            return self.carry_out(&server, plan, false).await;
+        }
+        // Perhaps only because it is here already, from another place.
+        let instead = self
+            .during(
+                "Reading the plugin",
+                server.plan_install_files(location, true),
+            )
+            .await?;
+        if !instead.conflicts.is_empty() {
+            return self.carry_out(&server, plan, false).await;
+        }
+        let mut lines = plan
+            .conflicts
+            .iter()
+            .map(|conflict| Line::Warn(conflict.clone()))
+            .collect::<Vec<_>>();
+        lines.push(Line::Text(format!(
+            "From now on it would come from {location}."
+        )));
+        let question = Dialog::new("Change where it comes from?", lines);
+        if self.confirm(question.asking("Change it").careful()).await {
+            self.carry_out(&server, instead, true).await?;
+        }
+        Ok(())
     }
 
     async fn update(&self, named: Vec<String>) -> Step<()> {
@@ -324,7 +436,7 @@ impl Flows {
         let plan = self
             .during("Looking for updates", server.plan_updates(named))
             .await?;
-        self.carry_out(&server, plan).await
+        self.carry_out(&server, plan, false).await
     }
 
     /// This machine, when the server is on another one.
@@ -335,14 +447,17 @@ impl Flows {
 
     /// Show `plan`, with what this machine needs beside it, and carry both
     /// out once confirmed.
-    async fn carry_out(&self, server: &Place, plan: Planned) -> Step<()> {
+    async fn carry_out(&self, server: &Place, plan: Planned, change_origin: bool) -> Step<()> {
         let machine = server.machine().await?;
         let here = self.other_machine(server).await?;
         let ours = match &here {
-            Some(_) if plan.conflicts.is_empty() => self.client_parts(server, &plan.steps).await?,
-            _ => None,
+            Some(_) if plan.conflicts.is_empty() => {
+                self.client_parts(server, &plan.steps, change_origin)
+                    .await?
+            }
+            _ => Ours::default(),
         };
-        let lines = plans((&plan, &machine), ours.as_ref().zip(here.as_ref()));
+        let lines = plans((&plan, &machine), here.as_ref().map(|here| (&ours, here)));
         if !plan.conflicts.is_empty() {
             self.tell("That is not possible", lines);
             return Ok(());
@@ -375,19 +490,28 @@ impl Flows {
             .iter()
             .map(|result| self.outcome(result))
             .collect::<Vec<_>>();
-        if let (Some(ours), Some(here)) = (ours, here)
-            && ours.conflicts.is_empty()
-            && !ours.steps.is_empty()
-        {
+        let ready = ours
+            .plans
+            .iter()
+            .filter(|ours| ours.conflicts.is_empty() && !ours.steps.is_empty())
+            .collect::<Vec<_>>();
+        if let Some(here) = here.filter(|_| !ready.is_empty()) {
             if failed {
                 let text = format!("Nothing was changed on {}.", here.name);
                 lines.push(Line::Muted(text));
             } else {
-                lines.extend(self.install_here(&ours, &here).await);
+                for ours in ready {
+                    lines.extend(self.install_here(ours, &here).await);
+                }
             }
         }
         lines.extend(shortcuts(&results));
-        self.screen.update(|screen| screen.marked.clear());
+        self.screen.update(|screen| {
+            screen.marked.clear();
+            if screen::link(screen.search.text()).is_some() {
+                screen.search.clear();
+            }
+        });
         let title = if failed {
             "Not everything worked"
         } else {
@@ -428,39 +552,30 @@ impl Flows {
         }
     }
 
-    /// The plan for the clients' part of `steps` on this machine; none when
-    /// there is nothing to install or the person does not trust its source.
-    async fn client_parts(&self, server: &Place, steps: &[PlannedPlugin]) -> Step<Option<Planned>> {
-        let wanted = steps
+    /// What the clients' part of `steps` takes on this machine. Nothing is
+    /// planned from a source the person does not trust.
+    async fn client_parts(
+        &self,
+        server: &Place,
+        steps: &[PlannedPlugin],
+        change_origin: bool,
+    ) -> Step<Ours> {
+        let mut ours = Ours::default();
+        // By where it comes from: repositories together, and each place of
+        // plain files.
+        let mut wanted = BTreeMap::<_, (Option<PluginFiles>, Vec<&PlannedPlugin>)>::new();
+        for step in steps
             .iter()
             .filter(|step| step.parts.contains(&Part::Client))
-            .collect::<Vec<_>>();
+        {
+            let files = plain_files(step);
+            let place = files.as_ref().map(|_| step.location.as_str());
+            let (_, steps) = wanted.entry(place).or_insert((files, Vec::new()));
+            steps.push(step);
+        }
         if wanted.is_empty() {
-            return Ok(None);
+            return Ok(ours);
         }
-        let known = self
-            .during("Reading this machine's repositories", self.client.refresh())
-            .await?;
-        let missing = wanted
-            .iter()
-            .filter(|step| known.iter().all(|known| known.id != step.repository))
-            .map(|step| (step.repository.as_str(), step.location.as_str()))
-            .collect::<BTreeMap<_, _>>();
-        let place = Place::Here(Arc::clone(&self.client));
-        for location in missing.into_values() {
-            if !self.add_from(&place, location).await? {
-                return Ok(None);
-            }
-        }
-        let requests = wanted
-            .iter()
-            .map(|step| PluginRequest {
-                id: step.id.clone(),
-                repository: Some(step.repository.clone()),
-                version: Some(step.version.clone()),
-                change_origin: false,
-            })
-            .collect();
         let mut there = server
             .installed()
             .await?
@@ -472,8 +587,69 @@ impl Flows {
                 .iter()
                 .map(|step| (step.id.clone(), step.version.clone())),
         );
-        let plan = self.client.plan_client_parts(requests, there).await?;
-        Ok(Some(place.planned(plan).await?))
+        let place = Place::Here(Arc::clone(&self.client));
+        for (files, steps) in wanted.into_values() {
+            let names = steps
+                .iter()
+                .map(|step| view::name(&step.name))
+                .collect::<Vec<_>>()
+                .join(", ");
+            if files.is_none() && !self.trusts(&place, &steps).await? {
+                continue;
+            }
+            // A path means something else on this machine.
+            if let Some(PluginFiles::Local(_)) = files {
+                ours.missing.push(format!(
+                    "The clients' part of {names} is not installed here: its files are on the \
+                     server's machine. From a GitHub release or a website both get it."
+                ));
+                continue;
+            }
+            let from_files = files.is_some();
+            let requests = steps
+                .iter()
+                .map(|step| PluginRequest {
+                    id: step.id.clone(),
+                    repository: Some(step.repository.clone()),
+                    version: Some(step.version.clone()),
+                    change_origin,
+                })
+                .collect();
+            let plan = self
+                .client
+                .plan_client_parts(files, requests, there.clone());
+            match self.during("Reading the clients' part", plan).await {
+                Ok(plan) => ours.plans.push(place.planned(plan).await?),
+                Err(error) if from_files => ours.missing.push(format!(
+                    "The clients' part of {names} is not installed here: {}",
+                    describe(&error)
+                )),
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Ok(ours)
+    }
+
+    /// Whether this machine has the repositories of `steps`, after asking to
+    /// add those it lacks.
+    async fn trusts(&self, here: &Place, steps: &[&PlannedPlugin]) -> Step<bool> {
+        let known = self
+            .during("Reading this machine's repositories", self.client.refresh())
+            .await?;
+        let missing = steps
+            .iter()
+            .filter(|step| known.iter().all(|known| known.id != step.repository))
+            .map(|step| (step.repository.as_str(), step.location.as_str()))
+            .collect::<BTreeMap<_, _>>();
+        for location in missing.into_values() {
+            let offer = self
+                .during("Reading the repository", here.probe(location))
+                .await?;
+            if !self.add(here, offer).await? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     async fn remove(&self, id: &str) -> Step<()> {
@@ -575,21 +751,14 @@ impl Flows {
         let Some(Answer::Text(location)) = self.ask(question).await else {
             return Ok(());
         };
-        let server = self.server()?;
-        if self.add_from(&server, &location).await? {
-            self.screen
-                .update(|screen| screen.notice = Some("The repository is added".to_owned()));
-        }
-        Ok(())
+        self.take(&screen::link(&location).unwrap_or(location))
+            .await
     }
 
-    /// Show what `location` offers and add it to `place` once its key is
+    /// Show what a repository offers and add it to `place` once its key is
     /// approved. Whether it was.
-    async fn add_from(&self, place: &Place, location: &str) -> Step<bool> {
+    async fn add(&self, place: &Place, offer: RepositoryOffer) -> Step<bool> {
         let machine = place.machine().await?;
-        let offer = self
-            .during("Reading the repository", place.probe(location))
-            .await?;
         let mut lines = vec![Line::Heading(offer.name.clone())];
         if !offer.description.is_empty() {
             lines.push(Line::Text(offer.description.clone()));
@@ -705,13 +874,25 @@ impl Future for Slot<'_> {
     }
 }
 
+/// What a change takes on this machine, when the server is on another one.
+#[derive(Default)]
+struct Ours {
+    plans: Vec<Planned>,
+    /// What cannot be had here, and why.
+    missing: Vec<String>,
+}
+
 /// What each plan does on its machine, for a person to confirm.
-fn plans(server: (&Planned, &Machine), client: Option<(&Planned, &Machine)>) -> Vec<Line> {
-    let both = client.is_some();
+fn plans(server: (&Planned, &Machine), client: Option<(&Ours, &Machine)>) -> Vec<Line> {
     let mut lines = Vec::new();
+    let ours = client.iter().flat_map(|(ours, here)| {
+        let plans = ours.plans.iter();
+        plans.map(|plan| ((plan, *here), "for this client"))
+    });
     let plans = std::iter::once((server, "for the server"))
-        .chain(client.map(|client| (client, "for this client")))
+        .chain(ours)
         .collect::<Vec<_>>();
+    let both = plans.len() > 1;
     for ((plan, machine), part) in &plans {
         if !plan.steps.is_empty() {
             lines.push(Line::Heading(if both {
@@ -736,6 +917,9 @@ fn plans(server: (&Planned, &Machine), client: Option<(&Planned, &Machine)>) -> 
         for conflict in &plan.conflicts {
             lines.push(Line::Bad(format!("On {}: {conflict}", machine.name)));
         }
+    }
+    if let Some((ours, _)) = client {
+        lines.extend(ours.missing.iter().cloned().map(Line::Warn));
     }
     if plans.iter().any(|((plan, _), _)| !plan.steps.is_empty()) {
         lines.push(Line::Gap);

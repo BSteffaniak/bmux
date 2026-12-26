@@ -351,7 +351,7 @@ fn search(
 ) -> Option<(u16, u16)> {
     let hint = match screen.tab {
         Tab::Repositories => "Type to search repositories",
-        _ => "Type to search plugins",
+        _ => "Type to search, or paste a link",
     };
     let place = (frame.search, look.raised, look.bg);
     let caret = field(&screen.search, hint, "❯ ", look, place, parts);
@@ -446,7 +446,7 @@ fn nothing(screen: &Screen, look: &Palette, area: Rect, parts: &mut Placed) {
             ("✓", look.good, "Everything is up to date".to_owned())
         }
         None => {
-            let text = "Plugins come from repositories. Add one in the Repositories tab.";
+            let text = "Paste a link to a plugin, or add a repository in the Repositories tab.";
             ("○", look.faint, text.to_owned())
         }
     };
@@ -540,6 +540,12 @@ fn entry(screen: &Screen, look: &Palette, item: &Item) -> Entry {
             "+",
             "Add a repository".to_owned(),
             "Get plugins from somebody else".to_owned(),
+        ),
+        Item::Link(Some(link)) => action("↓", "Install from this link".to_owned(), link.clone()),
+        Item::Link(None) => action(
+            "↓",
+            "Install from a link".to_owned(),
+            "A GitHub project, an address or a file".to_owned(),
         ),
         Item::Unlisted(id) => Entry {
             tile: tile(id, id.rsplit('.').next().unwrap_or(id)),
@@ -760,6 +766,21 @@ fn details(screen: &Screen, look: &Palette, item: &Item, cells: u16) -> Details 
                 ("Website", "https://example.org/plugins"),
                 ("GitHub", "github:OWNER/REPO"),
                 ("Folder", "/path/on/the/server"),
+            ] {
+                prose.fact(what, how);
+            }
+        }
+        Item::Link(_) => {
+            prose.text(
+                "A plugin needs no repository: its files are enough. You see what is there \
+                 before anything is installed, and its updates come from the same place.",
+                look.fg,
+            );
+            prose.gap();
+            for (what, how) in [
+                ("GitHub", "github:OWNER/REPO"),
+                ("Website", "https://example.org/plugin.so"),
+                ("File", "/path/on/the/server"),
             ] {
                 prose.fact(what, how);
             }
@@ -1171,6 +1192,7 @@ fn hints(screen: &Screen, frame: &Frame) -> Vec<(&'static str, String)> {
     if frame.details.is_some() {
         hints.push(("shift+↑↓", "scroll details".to_owned()));
     }
+    hints.push(("ctrl+l", "install from a link".to_owned()));
     hints.push(("ctrl+r", "refresh".to_owned()));
     hints
 }

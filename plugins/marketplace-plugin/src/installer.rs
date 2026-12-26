@@ -330,9 +330,11 @@ impl Installer {
     }
 
     /// Plan installing just the clients' part of `plugins` here, for a server
-    /// on another machine that has the plugins in `there`.
+    /// on another machine that has the plugins in `there`. From `files`, when
+    /// they are plain ones.
     pub async fn plan_client_parts(
         &self,
+        files: Option<PluginFiles>,
         plugins: Vec<PluginRequest>,
         there: BTreeMap<String, String>,
     ) -> Result<Plan> {
@@ -344,7 +346,11 @@ impl Installer {
             present,
             parts: Parts::Only(ComponentRole::Frontend),
         };
-        let plan = self.repositories.plan(request).await.map_err(lib)?;
+        let plan = match files {
+            Some(files) => self.repositories.plan_some_files(files, request).await,
+            None => self.repositories.plan(request).await,
+        }
+        .map_err(lib)?;
         Ok(self.keep_plan(plan))
     }
 

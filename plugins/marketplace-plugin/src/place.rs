@@ -9,6 +9,7 @@ use bmux_marketplace_plugin_api::marketplace_types::{
     PluginRequest, PluginResult, Repository, RepositoryOffer,
 };
 use bmux_plugin::AsyncServiceClient;
+use bmux_plugin_repository::{PluginFiles, RepositoryLocation};
 use bmux_plugin_sdk::author;
 use bmux_plugin_sdk::{PluginHostServices, TypedDispatchClient, TypedDispatchClientError};
 
@@ -342,14 +343,20 @@ fn finished(job: Option<JobState>) -> Result<Vec<PluginResult>> {
     }
 }
 
+/// The plain files `step` comes from; none for a repository's.
+pub fn plain_files(step: &PlannedPlugin) -> Option<PluginFiles> {
+    let files = PluginFiles::parse(&step.location).ok()?;
+    let id = RepositoryLocation::Files(files.clone()).id();
+    (id == step.repository).then_some(files)
+}
+
 /// The repository `named` by its id, name or location.
 pub fn find_repository<'a>(repositories: &'a [Repository], named: &str) -> Result<&'a Repository> {
     let mut found = repositories.iter().filter(|repository| {
         repository.id == named
             || repository.location.trim_end_matches('/') == named.trim_end_matches('/')
             || repository.name.as_deref() == Some(named)
-            || bmux_plugin_repository::RepositoryLocation::parse(named)
-                .is_ok_and(|location| location.id() == repository.id)
+            || RepositoryLocation::parse(named).is_ok_and(|location| location.id() == repository.id)
     });
     match (found.next(), found.next()) {
         (Some(repository), None) => Ok(repository),

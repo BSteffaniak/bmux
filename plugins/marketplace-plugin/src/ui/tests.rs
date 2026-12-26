@@ -288,6 +288,51 @@ fn one_offer_is_enough_when_the_others_are_no_use() {
 }
 
 #[test]
+fn a_link_is_offered_to_install_from() {
+    for (typed, link) in [
+        ("github:me/cool", "github:me/cool"),
+        ("github.com/me/Cool", "https://github.com/me/Cool"),
+        ("https://example.org/cool.so", "https://example.org/cool.so"),
+        ("/plugins/cool.so", "/plugins/cool.so"),
+    ] {
+        let mut test = Test::new();
+        test.send(Msg::Paste(typed.to_owned()));
+        assert_eq!(test.rows().len(), 1, "{typed}");
+        test.press(&["enter"]);
+        assert_eq!(test.asked(), Some(Ask::Link(Some(link.to_owned()))));
+    }
+    let mut test = Test::new();
+    test.send(Msg::Paste("https://".to_owned()));
+    assert_eq!(test.rows(), Vec::<String>::new());
+    let control = AttachInputModifiers {
+        control: true,
+        ..NONE
+    };
+    test.send(Msg::Key("l".to_owned(), control));
+    assert_eq!(test.asked(), Some(Ask::Link(None)));
+}
+
+#[test]
+fn another_version_can_be_picked() {
+    let mut test = Test::new();
+    let mut data = data();
+    for plugin in &mut data.plugins {
+        plugin.versions.push("1.5.0".to_owned());
+    }
+    test.screen.show(data);
+    let control = AttachInputModifiers {
+        control: true,
+        ..NONE
+    };
+    test.send(Msg::Key("t".to_owned(), control));
+    let Some(Ask::PickVersion { plugin, versions }) = test.asked() else {
+        panic!("nothing was asked");
+    };
+    assert_eq!(plugin.id, "bmux.clipboard");
+    assert_eq!(versions, ["2.0.0", "1.5.0"]);
+}
+
+#[test]
 fn nothing_is_asked_of_a_bundled_plugin() {
     let mut test = Test::new();
     test.press(&["end"]);
