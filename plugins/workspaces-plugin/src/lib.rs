@@ -16,6 +16,10 @@ pub mod declaration {
                 schema: ::bmux_snapshot_plugin_api::export_schema,
                 crate_path: ::bmux_snapshot_plugin_api,
             },
+            host: {
+                schema: ::bmux_plugin_sdk::export_host_schema,
+                crate_path: ::bmux_plugin_sdk::host_points,
+            },
         },
     }
 }
@@ -27,6 +31,7 @@ use bmux_contexts_plugin_api::{contexts_activation_v1, contexts_commands, contex
 use bmux_plugin::EventBus;
 use bmux_plugin_sdk::author::{self, Activation, Call, Deactivation, Declarations, Plugin};
 use bmux_plugin_sdk::definition::{PluginFuture, PluginHostServices};
+use bmux_plugin_sdk::host_points::extension_points::connections_v1 as connections;
 use bmux_plugin_sdk::{
     EXIT_OK, HostServiceOwnedRequest, NativeCommandContext, PluginCommandError, ServiceKind,
     StorageGetRequest, StorageGetResponse, StorageKey, StorageSetRequest, TypedDispatchClient,
@@ -43,7 +48,7 @@ use declaration::provides::{
     workspaces_commands::v1::WorkspacesCommands, workspaces_state::v1::WorkspacesState,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 use switchy_uuid::Uuid;
@@ -55,6 +60,11 @@ const ACTIVE_BY_CLIENT_KEY: &str = "workspaces.active_by_client";
 const PREVIOUS_BY_CLIENT_KEY: &str = "workspaces.previous_by_client";
 
 const HISTORY_KEY: &str = "workspaces.navigation_history.v1";
+const PRINCIPAL_HISTORY_KEY: &str = "workspaces.principal_navigation.v1";
+
+/// How often closing a workspace looks again for tabs that joined it while
+/// its tabs were moving out.
+const MOVE_OUT_PASSES: usize = 8;
 
 /// Debounce window for coalescing rapid workspace navigation history writes so
 /// tab clicks and workspace switches never block on synchronous `fsync()`.
@@ -70,6 +80,32 @@ struct NavigationHistory {
     previous_by_client: HashMap<Uuid, Uuid>,
 }
 
+/// The workspace one viewer was last recorded in, and the one before.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+struct Navigation {
+    active: Uuid,
+    previous: Option<Uuid>,
+}
+
+/// Where each principal last was. Client ids are new for every connection,
+/// so this is what lets a new attachment return to its previous workspace.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PrincipalHistory {
+    version: u32,
+    by_principal: HashMap<Uuid, Navigation>,
+}
+
+/// A connected client the host announced.
+#[derive(Debug)]
+struct Connection {
+    principal: Uuid,
+    /// Where its principal was when it connected. It only answers
+    /// `last-workspace`, until the client has navigation of its own.
+    inherited: Option<Navigation>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 struct WorkspaceRecord {
     id: Uuid,
@@ -82,6 +118,50 @@ struct WorkspaceState {
     active_by_client: HashMap<Uuid, Uuid>,
     previous_by_client: HashMap<Uuid, Uuid>,
     selected_context_by_client_workspace: HashMap<(Uuid, Uuid), Uuid>,
+    navigation_by_principal: HashMap<Uuid, Navigation>,
+    connections: HashMap<Uuid, Connection>,
+    replacement: Option<Replacement>,
+}
+
+/// The workspace added to take the tabs of the only one while that closes.
+/// Kept when the close fails, so the next try finishes the same one.
+#[derive(Debug)]
+struct Replacement {
+    closing: Uuid,
+    record: WorkspaceRecord,
+}
+
+/// The workspace that stands in where none is known: the default one or,
+/// when that was closed, the first.
+fn home_workspace(records: &[WorkspaceRecord]) -> Uuid {
+    if records.iter().any(|record| record.id.is_nil()) {
+        return Uuid::nil();
+    }
+    records.first().map_or_else(Uuid::nil, |record| record.id)
+}
+
+/// The first name `workspace-N` no workspace has. The default one is the first.
+fn free_name(records: &[WorkspaceRecord]) -> String {
+    let mut number = 2_usize;
+    loop {
+        let name = format!("workspace-{number}");
+        if records.iter().all(|record| record.name != name) {
+            return name;
+        }
+        number += 1;
+    }
+}
+
+/// The workspace `context` belongs to. A tab whose workspace is gone (new
+/// sessions name the default one, closed or not) belongs to
+/// [`home_workspace`].
+fn membership(records: &[WorkspaceRecord], context: &contexts_state::ContextSummary) -> Uuid {
+    let id = context_workspace_id(context);
+    if records.iter().any(|record| record.id == id) {
+        id
+    } else {
+        home_workspace(records)
+    }
 }
 
 impl WorkspaceState {
@@ -106,52 +186,154 @@ impl WorkspaceState {
             })
     }
 
+    fn exists(&self, workspace_id: Uuid) -> bool {
+        self.records.iter().any(|record| record.id == workspace_id)
+    }
+
+    /// The workspace recorded for a client that has no selected tab.
     fn active_id(&self, client_id: Uuid) -> Uuid {
         self.active_by_client
             .get(&client_id)
             .copied()
-            .filter(|id| self.records.iter().any(|workspace| workspace.id == *id))
-            .unwrap_or_else(Uuid::nil)
+            .filter(|id| self.exists(*id))
+            .unwrap_or_else(|| home_workspace(&self.records))
     }
 
-    fn select(&mut self, client_id: Uuid, workspace_id: Uuid) -> bool {
-        let current = self.active_id(client_id);
-        if current != workspace_id {
-            self.previous_by_client.insert(client_id, current);
-            self.active_by_client.insert(client_id, workspace_id);
-            return true;
+    /// The workspace a client is in, for navigation: its selected tab's, as
+    /// listing answers. A selection that cannot be resolved falls back to the
+    /// recorded one, so navigation can always leave it.
+    fn current_id(
+        &self,
+        client_id: Uuid,
+        selection: Option<Uuid>,
+        contexts: &[contexts_state::ContextSummary],
+    ) -> Uuid {
+        let history = self.active_id(client_id);
+        effective_workspace(selection, contexts, &self.records, history).unwrap_or(history)
+    }
+
+    /// Record that a client goes from `current` to `workspace_id`; returns
+    /// whether anything recorded changed. When it is there already, it comes
+    /// from the one it was recorded in: its tab moved, or it followed someone.
+    fn select(&mut self, client_id: Uuid, current: Uuid, workspace_id: Uuid) -> bool {
+        if current == workspace_id && self.active_id(client_id) == workspace_id {
+            return false;
         }
-        false
-    }
-
-    fn remove(&mut self, workspace_id: Uuid) -> Uuid {
-        let fallback_id = self
-            .records
-            .iter()
-            .find(|record| record.id != workspace_id)
-            .map(|record| record.id);
-        let fallback_id = if let Some(fallback_id) = fallback_id {
-            fallback_id
+        let from = if current == workspace_id {
+            self.active_by_client.get(&client_id).copied()
         } else {
-            let replacement_id = Uuid::new_v4();
-            self.records.push(WorkspaceRecord {
-                id: replacement_id,
-                name: DEFAULT_WORKSPACE_NAME.to_string(),
-            });
-            replacement_id
+            Some(current)
         };
-        self.records.retain(|record| record.id != workspace_id);
-        for active in self.active_by_client.values_mut() {
-            if *active == workspace_id {
-                *active = fallback_id;
+        if let Some(from) = from.filter(|id| *id != workspace_id && self.exists(*id)) {
+            self.previous_by_client.insert(client_id, from);
+        }
+        self.active_by_client.insert(client_id, workspace_id);
+        self.remember_for_principal(client_id);
+        true
+    }
+
+    /// The navigation recorded for a client itself.
+    fn navigation(&self, client_id: Uuid) -> Option<Navigation> {
+        Some(Navigation {
+            active: *self.active_by_client.get(&client_id)?,
+            previous: self.previous_by_client.get(&client_id).copied(),
+        })
+    }
+
+    fn inherited(&self, client_id: Uuid) -> Option<Navigation> {
+        self.connections.get(&client_id)?.inherited
+    }
+
+    /// The workspace a client was in before `current`. One it was recorded in
+    /// but left another way (its tab moved, it follows someone) counts.
+    fn previous_id(&self, client_id: Uuid, current: Uuid) -> Option<Uuid> {
+        let left = |navigation: Navigation| {
+            [Some(navigation.active), navigation.previous]
+                .into_iter()
+                .flatten()
+                .find(|id| *id != current && self.exists(*id))
+        };
+        match self.navigation(client_id) {
+            Some(own) if own.previous.is_some() => left(own),
+            // Its own record starts here: its principal's says what came before.
+            own => own
+                .and_then(left)
+                .or_else(|| self.inherited(client_id).and_then(left)),
+        }
+    }
+
+    fn remember_for_principal(&mut self, client_id: Uuid) {
+        let Some(mut navigation) = self.navigation(client_id) else {
+            return;
+        };
+        navigation.previous = self.previous_id(client_id, navigation.active);
+        if let Some(connection) = self.connections.get(&client_id) {
+            self.navigation_by_principal
+                .insert(connection.principal, navigation);
+        }
+    }
+
+    fn connect(&mut self, client_id: Uuid, principal: Uuid) {
+        let inherited = self.navigation_by_principal.get(&principal).copied();
+        self.connections.insert(
+            client_id,
+            Connection {
+                principal,
+                inherited,
+            },
+        );
+    }
+
+    /// Forget a client whose connection ended, after handing its navigation
+    /// to its principal; returns whether anything recorded changed.
+    fn disconnect(&mut self, client_id: Uuid) -> bool {
+        self.remember_for_principal(client_id);
+        self.connections.remove(&client_id);
+        self.selected_context_by_client_workspace
+            .retain(|(client, _), _| *client != client_id);
+        let active = self.active_by_client.remove(&client_id);
+        let previous = self.previous_by_client.remove(&client_id);
+        active.is_some() || previous.is_some()
+    }
+
+    /// Forget every client that is not `connected`; returns whether there
+    /// was one.
+    fn retain_clients(&mut self, connected: &HashSet<Uuid>) -> bool {
+        let before = self.active_by_client.len() + self.previous_by_client.len();
+        self.active_by_client.retain(|id, _| connected.contains(id));
+        self.previous_by_client
+            .retain(|id, _| connected.contains(id));
+        self.active_by_client.len() + self.previous_by_client.len() != before
+    }
+
+    /// Publish `records`, which no longer hold `workspace_id`, and point
+    /// everything that named it to `fallback_id`.
+    fn remove(&mut self, workspace_id: Uuid, fallback_id: Uuid, records: Vec<WorkspaceRecord>) {
+        self.records = records;
+        self.replacement = None;
+        self.selected_context_by_client_workspace
+            .retain(|(_, workspace), _| *workspace != workspace_id);
+        let inherited = self
+            .connections
+            .values_mut()
+            .filter_map(|connection| connection.inherited.as_mut());
+        let navigation = self
+            .navigation_by_principal
+            .values_mut()
+            .chain(inherited)
+            .flat_map(|navigation| {
+                std::iter::once(&mut navigation.active).chain(navigation.previous.as_mut())
+            });
+        for id in self
+            .active_by_client
+            .values_mut()
+            .chain(self.previous_by_client.values_mut())
+            .chain(navigation)
+        {
+            if *id == workspace_id {
+                *id = fallback_id;
             }
         }
-        for previous in self.previous_by_client.values_mut() {
-            if *previous == workspace_id {
-                *previous = fallback_id;
-            }
-        }
-        fallback_id
     }
 
     fn navigation_history(&self) -> NavigationHistory {
@@ -159,6 +341,13 @@ impl WorkspaceState {
             version: 1,
             active_by_client: self.active_by_client.clone(),
             previous_by_client: self.previous_by_client.clone(),
+        }
+    }
+
+    fn principal_history(&self) -> PrincipalHistory {
+        PrincipalHistory {
+            version: 1,
+            by_principal: self.navigation_by_principal.clone(),
         }
     }
 }
@@ -222,11 +411,7 @@ impl HistoryPersistence {
         if target_gen <= self.persisted_gen.load(Ordering::Acquire) {
             return Ok(false);
         }
-        let history = {
-            let guard = state.read().map_err(|_| lock_poisoned())?;
-            guard.navigation_history()
-        };
-        save_navigation_history(host, &history).await?;
+        save_history(state, host).await?;
         self.persisted_gen.fetch_max(target_gen, Ordering::Release);
         Ok(true)
     }
@@ -238,14 +423,27 @@ impl HistoryPersistence {
     ) -> Result<(), WorkspaceCommandError> {
         let _guard = self.writes.lock().await;
         let target_gen = self.dirty_gen.load(Ordering::Acquire);
-        let history = {
-            let guard = state.read().map_err(|_| lock_poisoned())?;
-            guard.navigation_history()
-        };
-        save_navigation_history(host, &history).await?;
+        save_history(state, host).await?;
         self.persisted_gen.fetch_max(target_gen, Ordering::Release);
         Ok(())
     }
+}
+
+/// Save the navigation of the connected clients and of every principal.
+async fn save_history(
+    state: &RwLock<WorkspaceState>,
+    host: &impl Host,
+) -> Result<(), WorkspaceCommandError> {
+    let (history, principals) = {
+        let guard = state.read().map_err(|_| lock_poisoned())?;
+        (guard.navigation_history(), guard.principal_history())
+    };
+    // Principals first: what a client that left did is theirs before the
+    // client is forgotten.
+    if !principals.by_principal.is_empty() {
+        save_principal_history(host, &principals).await?;
+    }
+    save_navigation_history(host, &history).await
 }
 
 /// This activation's workspace event publisher. Without a host-supplied bus
@@ -331,7 +529,10 @@ impl Plugin for WorkspacesPlugin {
             .commands::<dyn declaration::Commands>()
             // The snapshot plugin saves and restores the workspace catalog
             // through its participant point, in either packaging mode.
-            .extend::<participant::Point>();
+            .extend::<participant::Point>()
+            // A client's navigation starts from its principal's and goes
+            // with its connection, in either packaging mode.
+            .extend::<connections::Point>();
     }
 
     async fn activate(&self, cx: &mut Activation) -> author::Result<()> {
@@ -346,17 +547,31 @@ impl Plugin for WorkspacesPlugin {
         let history = load_navigation_history(&host)
             .await
             .map_err(PluginCommandError::failed)?;
+        let navigation_by_principal = load_principal_history(&host)
+            .await
+            .map_err(PluginCommandError::failed)?;
         let mut state = WorkspaceState {
             records,
             active_by_client: history.active_by_client,
             previous_by_client: history.previous_by_client,
-            selected_context_by_client_workspace: HashMap::new(),
+            navigation_by_principal,
+            ..WorkspaceState::default()
         };
         state.ensure_default();
+        // Client ids are new for each connection: the file holds clients of
+        // earlier ones, unless this plugin starts beside connected clients.
+        let cleaned = state.retain_clients(&connected_clients(&host).await);
         save_catalog(&host, &state.records)
             .await
             .map_err(|error| PluginCommandError::failed(format!("{error:?}")))?;
         let state = Arc::new(RwLock::new(state));
+        if cleaned {
+            events
+                .persistence
+                .save_immediately(&state, &host)
+                .await
+                .map_err(|error| PluginCommandError::failed(format!("{error:?}")))?;
+        }
         self.snapshot
             .install(snapshot::participant(&context, Arc::clone(&state)))?;
         events.states.install(&state);
@@ -383,12 +598,43 @@ impl Plugin for WorkspacesPlugin {
         let Some(host) = cx.native().host_service_port.clone() else {
             return Ok(());
         };
-        events
-            .persistence
-            .flush_if_dirty(&state, &host)
-            .await
-            .map_err(|error| PluginCommandError::failed(format!("{error:?}")))?;
+        // Best effort: a dynamic library's host services are closed by now,
+        // and the last switches' history is not worth a failed teardown.
+        if let Err(error) = events.persistence.flush_if_dirty(&state, &host).await {
+            switchy_log::warn!(?error, "workspace navigation history not saved");
+        }
         Ok(())
+    }
+}
+
+// The behaviors are async by signature; each changes this plugin's own state
+// and awaits nothing.
+#[allow(clippy::unused_async_trait_impl)]
+impl connections::Behavior for WorkspacesPlugin {
+    async fn connected(&self, _cx: &Call, client: Uuid, principal: Uuid) -> author::Result<()> {
+        let state = self.events().state().map_err(author::Error::failed)?;
+        state
+            .write()
+            .map_err(|_| author::Error::failed("workspace state lock poisoned"))?
+            .connect(client, principal);
+        Ok(())
+    }
+
+    async fn disconnected(&self, _cx: &Call, client: Uuid) -> author::Result<()> {
+        let events = self.events();
+        let state = events.state().map_err(author::Error::failed)?;
+        let changed = state
+            .write()
+            .map_err(|_| author::Error::failed("workspace state lock poisoned"))?
+            .disconnect(client);
+        if changed {
+            events.persistence.mark_dirty();
+        }
+        Ok(())
+    }
+
+    async fn attached(&self, _cx: &Call, _client: Uuid) -> author::Result<bool> {
+        Ok(false)
     }
 }
 
@@ -520,17 +766,17 @@ impl WorkspacesCommands for WorkspacesPlugin {
 
     async fn next_workspace(&self, cx: &Call) -> CommandResult {
         let host = cx.require_host("next-workspace")?.clone();
-        Ok(cycle_workspace(&self.events(), &host, 1).await)
+        Ok(step_current_client(&self.events(), &host, Step::Next).await)
     }
 
     async fn prev_workspace(&self, cx: &Call) -> CommandResult {
         let host = cx.require_host("prev-workspace")?.clone();
-        Ok(cycle_workspace(&self.events(), &host, -1).await)
+        Ok(step_current_client(&self.events(), &host, Step::Previous).await)
     }
 
     async fn last_workspace(&self, cx: &Call) -> CommandResult {
         let host = cx.require_host("last-workspace")?.clone();
-        Ok(last_workspace(&self.events(), &host).await)
+        Ok(step_current_client(&self.events(), &host, Step::Last).await)
     }
 
     async fn move_tab_to_workspace(
@@ -619,8 +865,7 @@ fn client_id(caller_client_id: Option<Uuid>) -> Result<Uuid, WorkspaceCommandErr
     })
 }
 
-fn validate_name(name: Option<String>, ordinal: usize) -> Result<String, WorkspaceCommandError> {
-    let name = name.unwrap_or_else(|| format!("workspace-{ordinal}"));
+fn validate_name(name: &str) -> Result<String, WorkspaceCommandError> {
     let trimmed = name.trim();
     if trimmed.is_empty() {
         return Err(WorkspaceCommandError::InvalidName {
@@ -712,31 +957,27 @@ async fn set_context_workspace(
         .map_err(|reason| WorkspaceCommandError::Failed { reason })
 }
 
+/// The workspace of the selected tab, or `history` without one.
 fn effective_workspace(
     selection: Option<Uuid>,
     contexts: &[contexts_state::ContextSummary],
+    records: &[WorkspaceRecord],
     history: Uuid,
 ) -> Result<Uuid, String> {
     selection.map_or(Ok(history), |id| {
         contexts
             .iter()
             .find(|context| context.id == id)
-            .map(context_workspace_id)
+            .map(|context| membership(records, context))
             .ok_or_else(|| {
                 "selected context is unavailable; workspace selection requires recovery".to_string()
             })
     })
 }
 
-async fn selected_workspace(
-    host: &impl Host,
-    contexts: &[contexts_state::ContextSummary],
-    caller_client_id: Option<Uuid>,
-    history: Uuid,
-) -> Result<Uuid, String> {
-    let Some(caller_id) = caller_client_id else {
-        return Ok(history);
-    };
+/// The tab the calling client has selected: what every answer about its
+/// current workspace starts from.
+async fn selected_tab(host: &impl Host, caller_id: Uuid) -> Result<Option<Uuid>, String> {
     let summary = clients_state::v1::Client::remote(host.clone())
         .current_client()
         .await
@@ -745,7 +986,19 @@ async fn selected_workspace(
     if summary.id != caller_id {
         return Err("client selection identity mismatch".to_string());
     }
-    effective_workspace(summary.selected_context_id, contexts, history)
+    Ok(summary.selected_context_id)
+}
+
+/// The clients connected now. None when the clients plugin cannot answer:
+/// at a server's start nothing is connected yet.
+async fn connected_clients(host: &impl Host) -> HashSet<Uuid> {
+    clients_state::v1::Client::remote(host.clone())
+        .list_clients()
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .map(|client| client.id)
+        .collect()
 }
 
 async fn list_workspaces(
@@ -779,13 +1032,15 @@ async fn list_workspaces_for_client(
             .map_err(|_| "workspace state lock poisoned".to_string())?;
         (
             guard.records.clone(),
-            caller_client_id.map_or_else(Uuid::nil, |id| guard.active_id(id)),
+            caller_client_id
+                .map_or_else(|| home_workspace(&guard.records), |id| guard.active_id(id)),
         )
     };
-    let active = selected_workspace(host, &contexts, caller_client_id, history).await?;
-    if !records.iter().any(|record| record.id == active) {
-        return Err("selected workspace is unavailable; recovery required".to_string());
-    }
+    let selection = match caller_client_id {
+        Some(id) => selected_tab(host, id).await?,
+        None => None,
+    };
+    let active = effective_workspace(selection, &contexts, &records, history)?;
     Ok(records
         .iter()
         .map(|workspace| WorkspaceSummary {
@@ -793,7 +1048,7 @@ async fn list_workspaces_for_client(
             name: workspace.name.clone(),
             tab_ids: contexts
                 .iter()
-                .filter(|context| context_workspace_id(context) == workspace.id)
+                .filter(|context| membership(&records, context) == workspace.id)
                 .map(|context| context.id)
                 .collect(),
             active: workspace.id == active,
@@ -847,9 +1102,9 @@ async fn new_workspace_for_client(
         .map_err(|reason| WorkspaceCommandError::Failed { reason })?;
     let record = {
         let _writes = events.writes.lock().await;
-        let name = {
-            let guard = state.read().map_err(|_| lock_poisoned())?;
-            validate_name(name, guard.records.len().saturating_add(1))?
+        let name = match name {
+            Some(name) => validate_name(&name)?,
+            None => free_name(&state.read().map_err(|_| lock_poisoned())?.records),
         };
         let record = WorkspaceRecord {
             id: Uuid::new_v4(),
@@ -883,22 +1138,26 @@ async fn rename_workspace(
     let state = events
         .state()
         .map_err(|reason| WorkspaceCommandError::Failed { reason })?;
-    let (id, name, records) = {
-        let mut guard = state.write().map_err(|_| lock_poisoned())?;
-        let id = guard
-            .resolve(selector)
-            .map(|record| record.id)
-            .ok_or(WorkspaceCommandError::NotFound)?;
-        let name = validate_name(Some(name), guard.records.len())?;
-        let record = guard
-            .records
-            .iter_mut()
-            .find(|record| record.id == id)
-            .ok_or(WorkspaceCommandError::NotFound)?;
-        record.name.clone_from(&name);
-        (id, name, guard.records.clone())
+    let (id, name) = {
+        // A close saves the catalog late: without this lock either write
+        // could undo the other.
+        let _writes = events.writes.lock().await;
+        let (id, mut proposed) = {
+            let guard = state.read().map_err(|_| lock_poisoned())?;
+            let id = guard
+                .resolve(selector)
+                .map(|record| record.id)
+                .ok_or(WorkspaceCommandError::NotFound)?;
+            (id, guard.records.clone())
+        };
+        let name = validate_name(&name)?;
+        for record in proposed.iter_mut().filter(|record| record.id == id) {
+            record.name.clone_from(&name);
+        }
+        save_catalog(host, &proposed).await?;
+        state.write().map_err(|_| lock_poisoned())?.records = proposed;
+        (id, name)
     };
-    save_catalog(host, &records).await?;
     events.emit(WorkspaceEvent::Renamed {
         workspace_id: id,
         name,
@@ -909,43 +1168,165 @@ async fn rename_workspace(
     })
 }
 
+/// Close a workspace: its tabs move to another one first, then its record
+/// goes and the catalog is saved. Until that save it stays a complete
+/// workspace, so a failure on the way leaves one that can be closed again.
 async fn kill_workspace(
     events: &WorkspaceEvents,
     host: &impl Host,
     selector: &WorkspaceSelector,
 ) -> Result<WorkspaceAck, WorkspaceCommandError> {
-    let contexts = list_contexts(host)
-        .await
-        .map_err(|reason| WorkspaceCommandError::Failed { reason })?;
     let state = events
         .state()
         .map_err(|reason| WorkspaceCommandError::Failed { reason })?;
-    let (id, fallback_id, records) = {
+    let (id, renamed) = {
+        // Tabs calls back only for reads, which never take this lock.
         let _writes = events.writes.lock().await;
-        let (id, fallback_id, records) = {
-            let mut guard = state.write().map_err(|_| lock_poisoned())?;
+        let (id, other) = {
+            let guard = state.read().map_err(|_| lock_poisoned())?;
             let id = guard
                 .resolve(selector)
                 .map(|record| record.id)
                 .ok_or(WorkspaceCommandError::NotFound)?;
-            let fallback_id = guard.remove(id);
-            (id, fallback_id, guard.records.clone())
+            let mut ids = guard.records.iter().map(|record| record.id);
+            let other = ids.find(|other| *other != id);
+            drop(guard);
+            (id, other)
         };
-        events.persistence.mark_dirty();
-        events.persistence.save_immediately(&state, host).await?;
-        (id, fallback_id, records)
+        let fallback_id = match other {
+            Some(other) => other,
+            None => add_replacement(events, host, &state, id).await?,
+        };
+        let mut proposed = state.read().map_err(|_| lock_poisoned())?.records.clone();
+        move_tabs(host, fallback_id, |context| {
+            membership(&proposed, context) == id
+        })
+        .await?;
+        proposed.retain(|record| record.id != id);
+        let renamed = {
+            let guard = state.read().map_err(|_| lock_poisoned())?;
+            name_replacement(guard.replacement.as_ref(), id, &mut proposed)
+        };
+        save_catalog(host, &proposed).await?;
+        state
+            .write()
+            .map_err(|_| lock_poisoned())?
+            .remove(id, fallback_id, proposed);
+        // A tab that joined after the last look names a workspace that is
+        // gone now. Nothing new can join that.
+        if let Err(error) = move_tabs(host, fallback_id, |context| {
+            context_workspace_id(context) == id
+        })
+        .await
+        {
+            // The tabs plugin places what is left when it next publishes.
+            switchy_log::warn!(?error, "tabs left in a closed workspace");
+        }
+        (id, renamed)
     };
-    for context in contexts
-        .iter()
-        .filter(|context| context_workspace_id(context) == id)
-    {
-        set_context_workspace(host, context, fallback_id).await?;
-    }
-    save_catalog(host, &records).await?;
+    // The workspace is gone. History that fails to save stays dirty, and the
+    // background writer or deactivation saves it.
+    events.persistence.mark_dirty();
+    let _ = events.persistence.save_immediately(&state, host).await;
     events.emit(WorkspaceEvent::Removed { workspace_id: id });
+    if let Some(record) = renamed {
+        events.emit(WorkspaceEvent::Renamed {
+            workspace_id: record.id,
+            name: record.name,
+        });
+    }
     Ok(WorkspaceAck {
         id,
         selected_context_id: None,
+    })
+}
+
+/// Add the workspace that takes the tabs of `closing`, the only one, while
+/// that closes. Both exist until then and a snapshot takes no name twice, so
+/// it only gets the default name once the other is gone
+/// ([`name_replacement`]). The caller holds the writer lock.
+async fn add_replacement(
+    events: &WorkspaceEvents,
+    host: &impl Host,
+    state: &RwLock<WorkspaceState>,
+    closing: Uuid,
+) -> Result<Uuid, WorkspaceCommandError> {
+    let name = {
+        let guard = state.read().map_err(|_| lock_poisoned())?;
+        let mut names = guard.records.iter().map(|record| &record.name);
+        if names.any(|name| name == DEFAULT_WORKSPACE_NAME) {
+            free_name(&guard.records)
+        } else {
+            DEFAULT_WORKSPACE_NAME.to_string()
+        }
+    };
+    let record = WorkspaceRecord {
+        id: Uuid::new_v4(),
+        name,
+    };
+    persist_new_workspace(host, state, record.clone()).await?;
+    state.write().map_err(|_| lock_poisoned())?.replacement = Some(Replacement {
+        closing,
+        record: record.clone(),
+    });
+    let id = record.id;
+    events.emit(WorkspaceEvent::Created {
+        workspace_id: id,
+        name: record.name,
+    });
+    Ok(id)
+}
+
+/// Give the replacement the default name when it is all that is left once
+/// `closed` is gone, unless someone renamed it; returns it when that changed
+/// its name.
+fn name_replacement(
+    replacement: Option<&Replacement>,
+    closed: Uuid,
+    left: &mut [WorkspaceRecord],
+) -> Option<WorkspaceRecord> {
+    let replacement = replacement.filter(|replacement| replacement.closing == closed)?;
+    let [record] = left else {
+        return None;
+    };
+    if *record != replacement.record || record.name == DEFAULT_WORKSPACE_NAME {
+        return None;
+    }
+    DEFAULT_WORKSPACE_NAME.clone_into(&mut record.name);
+    Some(record.clone())
+}
+
+/// Move every tab that is `leaving` to `fallback_id`, those that come to be
+/// meanwhile included. A tab closed meanwhile needs no move.
+async fn move_tabs(
+    host: &impl Host,
+    fallback_id: Uuid,
+    leaving: impl Fn(&contexts_state::ContextSummary) -> bool,
+) -> Result<(), WorkspaceCommandError> {
+    let mut failure = None;
+    for _ in 0..MOVE_OUT_PASSES {
+        let mut tabs = list_contexts(host)
+            .await
+            .map_err(|reason| WorkspaceCommandError::Failed { reason })?;
+        tabs.retain(&leaving);
+        if tabs.is_empty() {
+            return Ok(());
+        }
+        // A tab that failed to move and is still here stops the close.
+        if let Some((tab, error)) = failure.take()
+            && tabs.iter().any(|context| context.id == tab)
+        {
+            return Err(error);
+        }
+        for context in &tabs {
+            if let Err(error) = set_context_workspace(host, context, fallback_id).await {
+                failure = Some((context.id, error));
+                break;
+            }
+        }
+    }
+    Err(WorkspaceCommandError::Failed {
+        reason: "tabs keep joining the workspace while it closes; try again".to_string(),
     })
 }
 
@@ -960,11 +1341,12 @@ async fn switch_workspace(
 
 fn most_recent_context_in_workspace(
     contexts: &[contexts_state::ContextSummary],
+    records: &[WorkspaceRecord],
     workspace_id: Uuid,
 ) -> Option<Uuid> {
     contexts
         .iter()
-        .find(|context| context_workspace_id(context) == workspace_id)
+        .find(|context| membership(records, context) == workspace_id)
         .map(|context| context.id)
 }
 
@@ -981,7 +1363,13 @@ async fn activate_tab_for_client(
         .iter()
         .find(|context| context.id == context_id)
         .ok_or(WorkspaceCommandError::NotFound)?;
-    let workspace_id = context_workspace_id(target);
+    let workspace_id = {
+        let state = events
+            .state()
+            .map_err(|reason| WorkspaceCommandError::Failed { reason })?;
+        let guard = state.read().map_err(|_| lock_poisoned())?;
+        membership(&guard.records, target)
+    };
     select_workspace_target_with_contexts(
         events,
         host,
@@ -1053,50 +1441,49 @@ async fn select_workspace_target_with_contexts(
     let state = events
         .state()
         .map_err(|reason| WorkspaceCommandError::Failed { reason })?;
-    let current_context = contexts_state::v1::Client::remote(host.clone())
-        .current_context()
-        .await
-        .ok()
-        .flatten();
-    let (workspace_id, remembered) = {
+    // Navigation goes on when the selection cannot be read or resolved: it
+    // is how a client leaves such a state.
+    let selection = selected_tab(host, client_id).await.ok().flatten();
+    let (workspace_id, current, target) = {
         let mut guard = state.write().map_err(|_| lock_poisoned())?;
-        if let Some(context) = current_context {
+        let current = guard.current_id(client_id, selection, &contexts);
+        if let Some(id) = selection
+            && contexts.iter().any(|context| context.id == id)
+        {
             guard
                 .selected_context_by_client_workspace
-                .insert((client_id, context_workspace_id(&context)), context.id);
+                .insert((client_id, current), id);
         }
         let workspace_id = guard
             .resolve(selector)
             .map(|record| record.id)
             .ok_or(WorkspaceCommandError::NotFound)?;
-        let remembered = if exact_context_id.is_some() {
-            None
+        let is_member = |id: Uuid| {
+            contexts.iter().any(|context| {
+                context.id == id && membership(&guard.records, context) == workspace_id
+            })
+        };
+        let target = if let Some(id) = exact_context_id {
+            if !is_member(id) {
+                return Err(WorkspaceCommandError::NotFound);
+            }
+            Some(id)
         } else {
             guard
                 .selected_context_by_client_workspace
                 .get(&(client_id, workspace_id))
                 .copied()
-                .filter(|id| {
-                    contexts.iter().any(|context| {
-                        context.id == *id && context_workspace_id(context) == workspace_id
-                    })
+                .filter(|id| is_member(*id))
+                .or_else(|| {
+                    most_recent_context_in_workspace(&contexts, &guard.records, workspace_id)
                 })
         };
-        (workspace_id, remembered)
+        drop(guard);
+        (workspace_id, current, target)
     };
-    let context_id = if let Some(id) = exact_context_id {
-        if !contexts
-            .iter()
-            .any(|context| context.id == id && context_workspace_id(context) == workspace_id)
-        {
-            return Err(WorkspaceCommandError::NotFound);
-        }
-        id
-    } else {
-        match remembered.or_else(|| most_recent_context_in_workspace(&contexts, workspace_id)) {
-            Some(id) => id,
-            None => create_workspace_context(host, workspace_id).await?,
-        }
+    let context_id = match target {
+        Some(id) => id,
+        None => create_workspace_context(host, workspace_id).await?,
     };
     if exact_context_id.is_some() {
         activate_exact_target(host, context_id).await?;
@@ -1105,7 +1492,7 @@ async fn select_workspace_target_with_contexts(
     }
     let history_changed = {
         let mut guard = state.write().map_err(|_| lock_poisoned())?;
-        guard.select(client_id, workspace_id)
+        guard.select(client_id, current, workspace_id)
     };
     if history_changed {
         events.persistence.mark_dirty();
@@ -1121,39 +1508,35 @@ async fn select_workspace_target_with_contexts(
     })
 }
 
-/// The workspace `offset` places away from the client's active one,
-/// wrapping at either end.
-fn cycle_target(events: &WorkspaceEvents, client_id: Uuid, offset: isize) -> Result<Uuid, String> {
-    let state = events.state()?;
-    let guard = state
-        .read()
-        .map_err(|_| "workspace state lock poisoned".to_string())?;
-    let current = guard.active_id(client_id);
-    let index = guard
-        .records
-        .iter()
-        .position(|record| record.id == current)
-        .unwrap_or(0);
-    let len = guard.records.len();
-    let target = if offset < 0 {
-        index
-            .checked_sub(1)
-            .unwrap_or_else(|| len.saturating_sub(1))
-    } else {
-        index.saturating_add(1) % len
-    };
-    Ok(guard.records[target].id)
+/// Which workspace a client goes to from the one it is in.
+#[derive(Debug, Clone, Copy)]
+enum Step {
+    Next,
+    Previous,
+    /// Back to the workspace it was in before.
+    Last,
 }
 
-async fn cycle_workspace(
+/// Go one step from the workspace the client's selected tab is in, which is
+/// the one listing marks active.
+async fn step_workspace(
     events: &WorkspaceEvents,
     host: &impl Host,
-    offset: isize,
+    client_id: Uuid,
+    step: Step,
 ) -> Result<WorkspaceAck, WorkspaceCommandError> {
-    let client_id = client_id(resolve_client_id(host).await)?;
-    let target = cycle_target(events, client_id, offset)
+    let contexts = list_contexts(host)
+        .await
         .map_err(|reason| WorkspaceCommandError::Failed { reason })?;
-    switch_workspace_for_client(
+    let selection = selected_tab(host, client_id).await.ok().flatten();
+    let target = {
+        let state = events
+            .state()
+            .map_err(|reason| WorkspaceCommandError::Failed { reason })?;
+        let guard = state.read().map_err(|_| lock_poisoned())?;
+        step_target(&guard, client_id, selection, &contexts, step)?
+    };
+    select_workspace_target_with_contexts(
         events,
         host,
         &WorkspaceSelector {
@@ -1161,42 +1544,46 @@ async fn cycle_workspace(
             name: None,
         },
         client_id,
+        None,
+        contexts,
     )
     .await
 }
 
-fn previous_workspace(
-    events: &WorkspaceEvents,
+/// The workspace `step` leads to, wrapping at either end of the list.
+fn step_target(
+    state: &WorkspaceState,
     client_id: Uuid,
+    selection: Option<Uuid>,
+    contexts: &[contexts_state::ContextSummary],
+    step: Step,
 ) -> Result<Uuid, WorkspaceCommandError> {
-    let state = events
-        .state()
-        .map_err(|reason| WorkspaceCommandError::Failed { reason })?;
-    state
-        .read()
-        .map_err(|_| lock_poisoned())?
-        .previous_by_client
-        .get(&client_id)
-        .copied()
-        .ok_or(WorkspaceCommandError::NoPreviousWorkspace)
+    let current = state.current_id(client_id, selection, contexts);
+    let index = state
+        .records
+        .iter()
+        .position(|record| record.id == current)
+        .ok_or(WorkspaceCommandError::NotFound)?;
+    let len = state.records.len();
+    let index = match step {
+        Step::Next => (index + 1) % len,
+        Step::Previous => index.checked_sub(1).unwrap_or(len - 1),
+        Step::Last => {
+            return state
+                .previous_id(client_id, current)
+                .ok_or(WorkspaceCommandError::NoPreviousWorkspace);
+        }
+    };
+    Ok(state.records[index].id)
 }
 
-async fn last_workspace(
+async fn step_current_client(
     events: &WorkspaceEvents,
     host: &impl Host,
+    step: Step,
 ) -> Result<WorkspaceAck, WorkspaceCommandError> {
     let client_id = client_id(resolve_client_id(host).await)?;
-    let previous = previous_workspace(events, client_id)?;
-    switch_workspace_for_client(
-        events,
-        host,
-        &WorkspaceSelector {
-            id: Some(previous),
-            name: None,
-        },
-        client_id,
-    )
-    .await
+    step_workspace(events, host, client_id, step).await
 }
 
 async fn move_tab(
@@ -1205,6 +1592,9 @@ async fn move_tab(
     context_id: Uuid,
     selector: &WorkspaceSelector,
 ) -> Result<WorkspaceAck, WorkspaceCommandError> {
+    // The workspace must not close before the tab is in it. A close moves its
+    // tabs without coming back here.
+    let _writes = events.writes.lock().await;
     let workspace_id = {
         let state = events
             .state()
@@ -1270,6 +1660,32 @@ async fn save_navigation_history(
     )
     .await
     .map_err(|reason| WorkspaceCommandError::Failed { reason })
+}
+
+async fn load_principal_history(host: &impl Host) -> Result<HashMap<Uuid, Navigation>, String> {
+    let key = StorageKey::new(PRINCIPAL_HISTORY_KEY).map_err(|error| error.to_string())?;
+    let Some(value) = storage_get(host, key).await? else {
+        return Ok(HashMap::new());
+    };
+    let history: PrincipalHistory =
+        serde_json::from_slice(&value).map_err(|error| error.to_string())?;
+    if history.version != 1 {
+        return Err(format!(
+            "unsupported workspace principal navigation version {}",
+            history.version
+        ));
+    }
+    Ok(history.by_principal)
+}
+
+async fn save_principal_history(
+    host: &impl Host,
+    history: &PrincipalHistory,
+) -> Result<(), WorkspaceCommandError> {
+    let failed = |reason| WorkspaceCommandError::Failed { reason };
+    let value = serde_json::to_vec(history).map_err(|error| failed(error.to_string()))?;
+    let key = StorageKey::new(PRINCIPAL_HISTORY_KEY).map_err(|error| failed(error.to_string()))?;
+    storage_set(host, key, value).await.map_err(failed)
 }
 
 async fn load_client_workspace_map(
@@ -1383,25 +1799,14 @@ async fn run_command(
             let client_id = command_client_id(context)?;
             switch_workspace_for_client(events, host, &selector, client_id).await
         }
-        "next-workspace" => command_cycle(events, host, context, 1).await?,
-        "prev-workspace" => command_cycle(events, host, context, -1).await?,
+        "next-workspace" => {
+            step_workspace(events, host, command_client_id(context)?, Step::Next).await
+        }
+        "prev-workspace" => {
+            step_workspace(events, host, command_client_id(context)?, Step::Previous).await
+        }
         "last-workspace" => {
-            let client_id = command_client_id(context)?;
-            let previous = previous_workspace(events, client_id).map_err(|error| match error {
-                WorkspaceCommandError::NoPreviousWorkspace => "no previous workspace".to_string(),
-                WorkspaceCommandError::Failed { reason } => reason,
-                other => format!("{other:?}"),
-            })?;
-            switch_workspace_for_client(
-                events,
-                host,
-                &WorkspaceSelector {
-                    id: Some(previous),
-                    name: None,
-                },
-                client_id,
-            )
-            .await
+            step_workspace(events, host, command_client_id(context)?, Step::Last).await
         }
         "rename-workspace" => {
             let selector = parse_selector_argument(context, 0)?;
@@ -1422,7 +1827,10 @@ async fn run_command(
         }
         command => return Err(format!("unsupported command '{command}'")),
     }
-    .map_err(|error| format!("{error:?}"))?;
+    .map_err(|error| match error {
+        WorkspaceCommandError::NoPreviousWorkspace => "no previous workspace".to_string(),
+        other => format!("{other:?}"),
+    })?;
     record_outcome(cx, &ack);
     Ok(())
 }
@@ -1431,26 +1839,6 @@ fn command_client_id(context: &NativeCommandContext) -> Result<Uuid, String> {
     context
         .caller_client_id
         .ok_or_else(|| "workspace operation requires caller client id".to_string())
-}
-
-async fn command_cycle(
-    events: &WorkspaceEvents,
-    host: &impl Host,
-    context: &NativeCommandContext,
-    offset: isize,
-) -> Result<Result<WorkspaceAck, WorkspaceCommandError>, String> {
-    let client_id = command_client_id(context)?;
-    let target = cycle_target(events, client_id, offset)?;
-    Ok(switch_workspace_for_client(
-        events,
-        host,
-        &WorkspaceSelector {
-            id: Some(target),
-            name: None,
-        },
-        client_id,
-    )
-    .await)
 }
 
 fn parse_selector_argument(
@@ -1610,10 +1998,21 @@ mod tests {
         }
     }
 
+    /// Changes the tabs once, in the middle of an operation.
+    type TabsHook = Box<dyn FnOnce(&mut Vec<contexts_state::ContextSummary>) + Send>;
+
     struct MockHost {
         current_client_id: Mutex<Uuid>,
         contexts: Mutex<Vec<contexts_state::ContextSummary>>,
         selected_contexts: Mutex<Vec<Uuid>>,
+        /// Each client's selected tab, as the clients plugin records it.
+        selections: Mutex<HashMap<Uuid, Uuid>>,
+        /// A tab `place-tab` fails to move.
+        unmovable: Mutex<Option<Uuid>>,
+        /// What happens to the tabs just after `place-tab` moved one.
+        on_place: Mutex<Option<TabsHook>>,
+        /// What happens to the tabs just before the catalog is saved.
+        on_save: Mutex<Option<TabsHook>>,
         storage: Mutex<BTreeMap<String, Vec<u8>>>,
         list_contexts_calls: std::sync::atomic::AtomicUsize,
         storage_set_calls: std::sync::atomic::AtomicUsize,
@@ -1625,6 +2024,10 @@ mod tests {
                 current_client_id: Mutex::new(current_client_id),
                 contexts: Mutex::new(contexts),
                 selected_contexts: Mutex::new(Vec::new()),
+                selections: Mutex::new(HashMap::new()),
+                unmovable: Mutex::new(None),
+                on_place: Mutex::new(None),
+                on_save: Mutex::new(None),
                 storage: Mutex::new(BTreeMap::new()),
                 list_contexts_calls: std::sync::atomic::AtomicUsize::new(0),
                 storage_set_calls: std::sync::atomic::AtomicUsize::new(0),
@@ -1636,6 +2039,12 @@ mod tests {
                 .current_client_id
                 .lock()
                 .expect("current client lock should succeed") = client_id;
+        }
+
+        fn record_selection(&self, context_id: Uuid) {
+            let client = *self.current_client_id.lock().unwrap();
+            self.selections.lock().unwrap().insert(client, context_id);
+            self.selected_contexts.lock().unwrap().push(context_id);
         }
     }
 
@@ -1670,7 +2079,7 @@ mod tests {
                         let result: Result<ClientSummary, ClientQueryError> = Ok(ClientSummary {
                             id,
                             selected_session_id: None,
-                            selected_context_id: None,
+                            selected_context_id: self.selections.lock().unwrap().get(&id).copied(),
                             following_client_id: None,
                             following_global: false,
                         });
@@ -1688,10 +2097,7 @@ mod tests {
                     }
                     ("contexts-activation-v1", "activate") => {
                         let request: bmux_contexts_plugin_api::contexts_activation_v1::client::ActivateRequest = decode_service_message(&payload)?;
-                        self.selected_contexts
-                            .lock()
-                            .unwrap()
-                            .push(request.context_id);
+                        self.record_selection(request.context_id);
                         let result: Result<
                             ContextAck,
                             bmux_contexts_plugin_api::contexts_commands::SelectContextError,
@@ -1714,10 +2120,7 @@ mod tests {
                                 .ok_or_else(|| PluginError::ServiceProtocol {
                                     details: "test select requires an id".to_string(),
                                 })?;
-                        self.selected_contexts
-                            .lock()
-                            .expect("selected contexts lock should succeed")
-                            .push(id);
+                        self.record_selection(id);
                         let result: Result<
                             ContextAck,
                             bmux_contexts_plugin_api::contexts_commands::SelectContextError,
@@ -1730,14 +2133,27 @@ mod tests {
                     ("tabs-placement-v1", "place-tab") => {
                         let request: bmux_tabs_plugin_api::tabs_placement_v1::client::PlaceTabRequest =
                         decode_service_message(&payload)?;
+                        if *self.unmovable.lock().unwrap() == Some(request.context_id) {
+                            return encode_service_message(&Err::<(), String>(
+                                "injected placement failure".into(),
+                            ));
+                        }
                         let mut contexts = self.contexts.lock().unwrap();
-                        let context = contexts
+                        let Some(context) = contexts
                             .iter_mut()
                             .find(|context| context.id == request.context_id)
-                            .unwrap();
+                        else {
+                            return encode_service_message(&Err::<(), String>(
+                                "unknown tab".into(),
+                            ));
+                        };
                         context
                             .attributes
                             .insert("workspace".into(), request.workspace_id.to_string());
+                        let hook = self.on_place.lock().unwrap().take();
+                        if let Some(hook) = hook {
+                            hook(&mut contexts);
+                        }
                         drop(contexts);
                         encode_service_message(&Ok::<(), String>(()))
                     }
@@ -1785,6 +2201,12 @@ mod tests {
                     ("storage-command/v1", "set") => {
                         self.storage_set_calls.fetch_add(1, Ordering::Relaxed);
                         let request: StorageSetRequest = decode_service_message(&payload)?;
+                        if request.key == snapshot::catalog_key() {
+                            let hook = self.on_save.lock().unwrap().take();
+                            if let Some(hook) = hook {
+                                hook(&mut self.contexts.lock().unwrap());
+                            }
+                        }
                         self.storage
                             .lock()
                             .expect("storage lock should succeed")
@@ -1852,7 +2274,7 @@ mod tests {
             name: "second".to_string(),
         });
 
-        state.select(first_client, workspace_id);
+        assert!(state.select(first_client, Uuid::nil(), workspace_id));
 
         assert_eq!(state.active_id(first_client), workspace_id);
         assert_eq!(
@@ -1880,7 +2302,14 @@ mod tests {
             attributes: first.attributes.clone(),
         };
         assert_eq!(
-            most_recent_context_in_workspace(&[first.clone(), second], workspace_id),
+            most_recent_context_in_workspace(
+                &[first.clone(), second],
+                &[WorkspaceRecord {
+                    id: workspace_id,
+                    name: "second".into(),
+                }],
+                workspace_id
+            ),
             Some(first.id)
         );
     }
@@ -1947,22 +2376,96 @@ mod tests {
         assert!(load_navigation_history(&host).await.is_err());
     }
 
+    fn record(id: Uuid) -> WorkspaceRecord {
+        WorkspaceRecord {
+            id,
+            name: format!("workspace-{id}"),
+        }
+    }
+
     #[test]
     fn effective_workspace_follows_selected_context_not_saved_history() {
         let other = Uuid::from_u128(4);
+        let records = [record(Uuid::nil()), record(other)];
         let target = context(100, other);
+        let of = |contexts: &[contexts_state::ContextSummary], history| {
+            effective_workspace(Some(target.id), contexts, &records, history)
+        };
         assert_eq!(
-            effective_workspace(Some(target.id), std::slice::from_ref(&target), Uuid::nil())
-                .unwrap(),
+            of(std::slice::from_ref(&target), Uuid::nil()).unwrap(),
             other
         );
-        assert!(effective_workspace(Some(target.id), &[], Uuid::nil()).is_err());
-        let moved = context(100, Uuid::nil());
+        assert!(of(&[], Uuid::nil()).is_err());
         assert_eq!(
-            effective_workspace(Some(target.id), &[moved], other).unwrap(),
+            of(&[context(100, Uuid::nil())], other).unwrap(),
             Uuid::nil()
         );
-        assert_eq!(effective_workspace(None, &[], other).unwrap(), other);
+        assert_eq!(
+            effective_workspace(None, &[], &records, other).unwrap(),
+            other
+        );
+        // A tab of a workspace that is gone belongs to one that is there.
+        assert_eq!(
+            effective_workspace(
+                Some(target.id),
+                std::slice::from_ref(&target),
+                &records[..1],
+                other
+            )
+            .unwrap(),
+            Uuid::nil()
+        );
+        assert_eq!(membership(&records[1..], &context(1, Uuid::nil())), other);
+    }
+
+    #[test]
+    fn unnamed_workspaces_take_the_first_free_number() {
+        let named = |name: &str| WorkspaceRecord {
+            id: Uuid::new_v4(),
+            name: name.into(),
+        };
+        let mut records = vec![named("default")];
+        assert_eq!(free_name(&records), "workspace-2");
+        records.push(named("workspace-3"));
+        assert_eq!(free_name(&records), "workspace-2");
+        records.push(named("workspace-2"));
+        assert_eq!(free_name(&records), "workspace-4");
+    }
+
+    #[test]
+    fn last_workspace_never_leads_to_the_current_or_a_closed_one() {
+        let (client, principal) = (Uuid::from_u128(1), Uuid::from_u128(9));
+        let [a, b, closed] = [2, 3, 4].map(Uuid::from_u128);
+        let mut state = WorkspaceState {
+            records: vec![record(a), record(b)],
+            navigation_by_principal: HashMap::from([(
+                principal,
+                Navigation {
+                    active: closed,
+                    previous: Some(b),
+                },
+            )]),
+            ..WorkspaceState::default()
+        };
+        assert_eq!(state.previous_id(client, a), None);
+        state.connect(client, principal);
+        assert_eq!(state.previous_id(client, a), Some(b));
+        assert_eq!(state.previous_id(client, b), None);
+        // The client's first record is where it already is: what its
+        // principal did before still counts, now and for the next client.
+        assert!(state.select(client, b, b));
+        assert_eq!(state.previous_id(client, a), Some(b));
+        assert!(state.select(client, b, a));
+        assert_eq!(state.previous_id(client, a), Some(b));
+        assert!(state.disconnect(client));
+        assert!(!state.disconnect(client));
+        assert_eq!(
+            state.navigation_by_principal[&principal],
+            Navigation {
+                active: a,
+                previous: Some(b),
+            }
+        );
     }
 
     #[test]
@@ -1983,49 +2486,262 @@ mod tests {
         let first_client = Uuid::from_u128(1);
         let second_client = Uuid::from_u128(2);
         let mut state = WorkspaceState {
-            records: vec![
-                WorkspaceRecord {
-                    id: removed,
-                    name: "removed".to_string(),
-                },
-                WorkspaceRecord {
-                    id: fallback,
-                    name: "fallback".to_string(),
-                },
-            ],
+            records: vec![record(removed), record(fallback)],
             active_by_client: HashMap::from([(first_client, removed), (second_client, fallback)]),
             previous_by_client: HashMap::from([(first_client, fallback), (second_client, removed)]),
-            selected_context_by_client_workspace: HashMap::new(),
+            navigation_by_principal: HashMap::from([(
+                Uuid::from_u128(9),
+                Navigation {
+                    active: fallback,
+                    previous: Some(removed),
+                },
+            )]),
+            ..WorkspaceState::default()
         };
+        state.connect(first_client, Uuid::from_u128(9));
 
-        let actual_fallback = state.remove(removed);
+        state.remove(removed, fallback, vec![record(fallback)]);
 
-        assert_eq!(actual_fallback, fallback);
         assert!(state.active_by_client.values().all(|id| *id == fallback));
         assert!(state.previous_by_client.values().all(|id| *id == fallback));
+        let repaired = Navigation {
+            active: fallback,
+            previous: Some(fallback),
+        };
+        assert_eq!(state.navigation_by_principal[&Uuid::from_u128(9)], repaired);
+        assert_eq!(state.inherited(first_client), Some(repaired));
+    }
+
+    /// The tabs plugin fails on the second of three tabs. What moved stays
+    /// moved, the workspace stays usable, and the next try finishes.
+    #[switchy_async::test]
+    async fn a_close_that_fails_between_tabs_can_be_tried_again() {
+        let closing = Uuid::from_u128(20);
+        let host = Arc::new(MockHost::new(
+            Uuid::from_u128(1),
+            vec![
+                context(101, closing),
+                context(102, closing),
+                context(103, closing),
+            ],
+        ));
+        *host.unmovable.lock().unwrap() = Some(Uuid::from_u128(102));
+        let states = Arc::new(StateSlot::default());
+        install_workspace_state(
+            &states,
+            WorkspaceState {
+                records: vec![record(Uuid::nil()), record(closing)],
+                ..WorkspaceState::default()
+            },
+        );
+        let events = WorkspaceEvents::new(None, states);
+        let transport = Transport(Arc::clone(&host));
+        let selector = WorkspaceSelector {
+            id: Some(closing),
+            name: None,
+        };
+        let tabs = async || -> Vec<usize> {
+            list_workspaces(&events, &transport)
+                .await
+                .unwrap()
+                .iter()
+                .map(|workspace| workspace.tab_ids.len())
+                .collect()
+        };
+
+        assert_eq!(
+            kill_workspace(&events, &transport, &selector).await,
+            Err(WorkspaceCommandError::Failed {
+                reason: "injected placement failure".into()
+            })
+        );
+        assert_eq!(tabs().await, [1, 2]);
+        *host.unmovable.lock().unwrap() = None;
+        kill_workspace(&events, &transport, &selector)
+            .await
+            .unwrap();
+        assert_eq!(tabs().await, [3]);
+        assert_eq!(
+            kill_workspace(&events, &transport, &selector).await,
+            Err(WorkspaceCommandError::NotFound)
+        );
+    }
+
+    /// A workspace plugin instance with `records`, on `host`.
+    fn instance(
+        host: &Arc<MockHost>,
+        records: Vec<WorkspaceRecord>,
+    ) -> (WorkspaceEvents, Transport<MockHost>) {
+        let states = Arc::new(StateSlot::default());
+        install_workspace_state(
+            &states,
+            WorkspaceState {
+                records,
+                ..WorkspaceState::default()
+            },
+        );
+        (
+            WorkspaceEvents::new(None, states),
+            Transport(Arc::clone(host)),
+        )
+    }
+
+    const fn selector(id: Uuid) -> WorkspaceSelector {
+        WorkspaceSelector {
+            id: Some(id),
+            name: None,
+        }
+    }
+
+    fn workspaces_of(host: &MockHost) -> Vec<(u128, Uuid)> {
+        let contexts = host.contexts.lock().unwrap();
+        contexts
+            .iter()
+            .map(|context| (context.id.as_u128(), context_workspace_id(context)))
+            .collect()
+    }
+
+    /// The client's tab moves to another workspace, and the client selects
+    /// another tab there. It still came from where it was before the move.
+    #[switchy_async::test]
+    async fn last_workspace_returns_to_the_one_the_tab_moved_out_of() {
+        let client = Uuid::from_u128(1);
+        let [home, a, b] = [0, 2, 3].map(Uuid::from_u128);
+        let host = Arc::new(MockHost::new(
+            client,
+            vec![context(101, a), context(102, a), context(103, b)],
+        ));
+        let (events, transport) = instance(&host, vec![record(a), record(b), record(home)]);
+        host.record_selection(Uuid::from_u128(101));
+        activate_tab_for_client(&events, &transport, Uuid::from_u128(101), client)
+            .await
+            .unwrap();
+        let last = async || step_workspace(&events, &transport, client, Step::Last).await;
+        assert_eq!(
+            last().await,
+            Err(WorkspaceCommandError::NoPreviousWorkspace)
+        );
+
+        move_tab(&events, &transport, Uuid::from_u128(101), &selector(b))
+            .await
+            .unwrap();
+        activate_tab_for_client(&events, &transport, Uuid::from_u128(103), client)
+            .await
+            .unwrap();
+        assert_eq!(last().await.unwrap().id, a);
+        assert_eq!(last().await.unwrap().id, b);
+    }
+
+    /// While the workspace closes, one tab joins it and another exits; one
+    /// more joins after the last look, just before the record goes.
+    #[switchy_async::test]
+    async fn a_close_takes_along_tabs_that_come_and_go_meanwhile() {
+        let closing = Uuid::from_u128(20);
+        let host = Arc::new(MockHost::new(
+            Uuid::from_u128(1),
+            vec![context(101, closing), context(102, closing)],
+        ));
+        *host.on_place.lock().unwrap() = Some(Box::new(move |tabs| {
+            tabs.retain(|tab| tab.id != Uuid::from_u128(102));
+            tabs.push(context(103, closing));
+        }));
+        *host.on_save.lock().unwrap() = Some(Box::new(move |tabs| {
+            tabs.push(context(104, closing));
+        }));
+        let (events, transport) = instance(&host, vec![record(Uuid::nil()), record(closing)]);
+        kill_workspace(&events, &transport, &selector(closing))
+            .await
+            .unwrap();
+        assert_eq!(
+            workspaces_of(&host),
+            [101, 103, 104].map(|tab| (tab, Uuid::nil()))
+        );
+    }
+
+    /// A move that waits for a close finds the workspace gone.
+    #[switchy_async::test]
+    async fn a_tab_never_moves_into_a_workspace_that_is_closing() {
+        let closing = Uuid::from_u128(20);
+        let host = Arc::new(MockHost::new(
+            Uuid::from_u128(1),
+            vec![context(101, Uuid::nil())],
+        ));
+        let (events, transport) = instance(&host, vec![record(Uuid::nil()), record(closing)]);
+        let target = selector(closing);
+        let writes = events.writes.lock().await;
+        let mut moving =
+            std::pin::pin!(move_tab(&events, &transport, Uuid::from_u128(101), &target));
+        let waits = std::future::poll_fn(|cx| {
+            std::task::Poll::Ready(moving.as_mut().poll(cx).is_pending())
+        })
+        .await;
+        assert!(waits);
+        let state = events.state().unwrap();
+        state
+            .write()
+            .unwrap()
+            .remove(closing, Uuid::nil(), vec![record(Uuid::nil())]);
+        drop(writes);
+        assert_eq!(moving.await, Err(WorkspaceCommandError::NotFound));
+        assert_eq!(workspaces_of(&host), [(101, Uuid::nil())]);
+    }
+
+    /// The only workspace fails to close after one of its tabs moved to the
+    /// replacement. The next try still leaves one named `default`.
+    #[switchy_async::test]
+    async fn the_only_workspace_leaves_a_default_one_after_a_second_try() {
+        let host = Arc::new(MockHost::new(
+            Uuid::from_u128(1),
+            vec![context(101, Uuid::nil()), context(102, Uuid::nil())],
+        ));
+        *host.unmovable.lock().unwrap() = Some(Uuid::from_u128(102));
+        let default = WorkspaceRecord {
+            id: Uuid::nil(),
+            name: DEFAULT_WORKSPACE_NAME.into(),
+        };
+        let (events, transport) = instance(&host, vec![default]);
+        let names = || -> Vec<String> {
+            let state = events.state().unwrap();
+            let records = state.read().unwrap().records.clone();
+            records.into_iter().map(|record| record.name).collect()
+        };
+        assert!(
+            kill_workspace(&events, &transport, &selector(Uuid::nil()))
+                .await
+                .is_err()
+        );
+        assert_eq!(names(), ["default", "workspace-2"]);
+
+        *host.unmovable.lock().unwrap() = None;
+        kill_workspace(&events, &transport, &selector(Uuid::nil()))
+            .await
+            .unwrap();
+        assert_eq!(names(), ["default"]);
+        let tabs = workspaces_of(&host);
+        assert!(tabs.iter().all(|(_, id)| !id.is_nil() && *id == tabs[0].1));
     }
 
     #[test]
-    fn removing_only_workspace_creates_replacement_and_repairs_clients() {
-        let removed = Uuid::from_u128(10);
-        let client = Uuid::from_u128(1);
-        let mut state = WorkspaceState {
-            records: vec![WorkspaceRecord {
-                id: removed,
-                name: "only".to_string(),
-            }],
-            active_by_client: HashMap::from([(client, removed)]),
-            previous_by_client: HashMap::from([(client, removed)]),
-            selected_context_by_client_workspace: HashMap::new(),
+    fn a_replacement_keeps_a_name_it_was_given_and_company() {
+        let (closed, id) = (Uuid::nil(), Uuid::from_u128(7));
+        let replacement = Replacement {
+            closing: closed,
+            record: record(id),
         };
-        let replacement = state.remove(removed);
-
-        assert_ne!(replacement, removed);
-        assert_eq!(state.records[0].id, replacement);
-        assert_eq!(state.records[0].name, DEFAULT_WORKSPACE_NAME);
-        assert_eq!(state.records.len(), 1);
-        assert_eq!(state.active_id(client), replacement);
-        assert_eq!(state.previous_by_client.get(&client), Some(&replacement));
+        let named = |closed, mut left: Vec<WorkspaceRecord>| {
+            name_replacement(Some(&replacement), closed, &mut left).map(|record| record.name)
+        };
+        assert_eq!(named(closed, vec![record(id)]), Some("default".into()));
+        assert_eq!(named(id, vec![record(id)]), None);
+        assert_eq!(
+            named(closed, vec![record(id), record(Uuid::from_u128(8))]),
+            None
+        );
+        let given = WorkspaceRecord {
+            id,
+            name: "mine".into(),
+        };
+        assert_eq!(named(closed, vec![given]), None);
     }
 
     #[switchy_async::test]
@@ -2118,7 +2834,7 @@ mod tests {
                 ],
                 active_by_client: HashMap::new(),
                 previous_by_client: HashMap::new(),
-                selected_context_by_client_workspace: HashMap::new(),
+                ..WorkspaceState::default()
             },
         );
 
@@ -2207,7 +2923,7 @@ mod tests {
                     (deleting_client, removed_workspace),
                     (viewing_client, fallback_workspace),
                 ]),
-                selected_context_by_client_workspace: HashMap::new(),
+                ..WorkspaceState::default()
             },
         );
 
