@@ -2032,7 +2032,8 @@ fn spawn_catalog_observer(
                             Err(bmux_plugin::EventBusError::Closed) => return Ok(()),
                             Err(error) => return Err(error.to_string()),
                         });
-                        continue;
+                        // Nothing told of changes made before this.
+                        CatalogStep::Publish
                     }
                     ready = subscribe_catalog::<WorkspaceEvent>(bus.as_deref(), &workspaces_kind), if workspaces.is_none() => {
                         workspaces = Some(match ready {
@@ -2042,7 +2043,8 @@ fn spawn_catalog_observer(
                             Err(bmux_plugin::EventBusError::Closed) => return Ok(()),
                             Err(error) => return Err(error.to_string()),
                         });
-                        continue;
+                        // Nothing told of changes made before this.
+                        CatalogStep::Publish
                     }
                     event = receive_catalog_event(&mut contexts) => {
                         match event {
@@ -2184,6 +2186,7 @@ async fn apply_catalog_batch(shared: &TabsSharedState, steps: &[CatalogStep]) {
         }
     }
     if should_publish {
+        rehome_tabs(caller, &shared.runtime_state).await;
         publish_tab_list_snapshot(caller, &shared.runtime_state).await;
     }
     // Tab create/rename/close, selection and workspace changes can change
@@ -2204,8 +2207,8 @@ async fn subscribe_catalog<E: bmux_plugin_sdk::EventPayload>(
 }
 
 /// The activation's first publication: retire the old global marker, recover
-/// any interrupted tab placements from a previous run, and publish the tab
-/// list from the persisted order.
+/// any interrupted tab placements from a previous run, place tabs whose
+/// workspace is gone, and publish the tab list from the persisted order.
 async fn initial_publish(shared: &TabsSharedState) {
     let caller = &shared.caller;
     if let Err(error) = retire_global_active_marker(caller).await {
@@ -2219,6 +2222,7 @@ async fn initial_publish(shared: &TabsSharedState) {
     if let Err(error) = recover_tab_placements(&tab_states(&shared.runtime_state), caller).await {
         log_tab_rename_error(caller, format!("tab placement recovery required: {error}")).await;
     }
+    rehome_tabs(caller, &shared.runtime_state).await;
     publish_tab_list_snapshot(caller, &shared.runtime_state).await;
 }
 
@@ -2252,6 +2256,12 @@ async fn handle_context_event_mutation(
                         .find(|context| context.id == *context_id)
                 })
                 .map_or_else(Uuid::nil, |context| context_workspace_id(&context));
+            if let Some(open) = OpenWorkspaces::list(caller).await
+                && !open.ids.contains(&workspace_id)
+            {
+                rehome_tab(caller, &shared.runtime_state, *context_id, open.home).await;
+                return false;
+            }
             let _ = append_context_to_workspace_order(
                 &tab_states(&shared.runtime_state),
                 caller,
@@ -2301,6 +2311,68 @@ async fn handle_context_event_mutation(
             true
         }
         ContextEvent::SessionActiveContextChanged { .. } => false,
+    }
+}
+
+/// The workspaces that exist, and the one for tabs that name another: a new
+/// session's tab names the default workspace, which may be closed, and a
+/// restored tab the one it was in.
+struct OpenWorkspaces {
+    ids: BTreeSet<Uuid>,
+    home: Uuid,
+}
+
+impl OpenWorkspaces {
+    /// `None` when the workspaces plugin cannot tell.
+    async fn list(caller: &impl Host) -> Option<Self> {
+        let mut client = dispatch_client(caller);
+        let workspaces =
+            bmux_workspaces_plugin_api::workspaces_state::client::list_workspaces(&mut client)
+                .await
+                .ok()?;
+        // This runs for no client, so the active one is where tabs without a
+        // workspace are listed.
+        let home = workspaces.iter().find(|workspace| workspace.active)?.id;
+        Some(Self {
+            ids: workspaces.iter().map(|workspace| workspace.id).collect(),
+            home,
+        })
+    }
+}
+
+async fn rehome_tab(
+    caller: &impl Host,
+    runtime_state: &TabRuntimeStateHandle,
+    context_id: Uuid,
+    home: Uuid,
+) {
+    if let Err(error) = place_tab(caller, runtime_state, context_id, home).await {
+        log_tab_rename_error(
+            caller,
+            format!("placing tab {context_id} in an open workspace failed: {error}"),
+        )
+        .await;
+    }
+}
+
+/// Place every tab whose workspace is gone in an open one. Restored tabs are
+/// announced by nothing, so the catalog observer looks before it publishes.
+async fn rehome_tabs(caller: &impl Host, runtime_state: &TabRuntimeStateHandle) {
+    // Tabs first: a workspace exists before a tab can name it, so one that
+    // the later list misses was closed.
+    let Ok(contexts) = list_contexts(caller).await else {
+        return;
+    };
+    if contexts.is_empty() {
+        return;
+    }
+    let Some(open) = OpenWorkspaces::list(caller).await else {
+        return;
+    };
+    for context in contexts {
+        if !open.ids.contains(&context_workspace_id(&context)) {
+            rehome_tab(caller, runtime_state, context.id, open.home).await;
+        }
     }
 }
 
@@ -2374,6 +2446,20 @@ async fn complete_tab_placement(
         .into_iter()
         .find(|context| context.id == context_id)
         .ok_or_else(|| format!("tab disappeared during placement: {context_id}"))?;
+    // Before the tab leaves: a retry then still knows where it was. Views show
+    // it once it has arrived. It keeps running and stays discoverable when
+    // this fails.
+    if let Err(error) = personal_views::join_moved_tab(
+        caller,
+        Arc::clone(states),
+        context_id,
+        context_workspace_id(&context),
+        workspace_id,
+    )
+    .await
+    {
+        log_tab_rename_error(caller, error).await;
+    }
     let mut attributes = context.attributes;
     attributes.insert("workspace".into(), workspace_id.to_string());
     contexts_commands::client::set_context_attributes(
@@ -4872,17 +4958,12 @@ fn on_last_tab_closed_setting(settings: Option<&bmux_toml::Value>) -> Result<&'s
     }
 }
 
-async fn kill_active_workspace(caller: &impl Host) -> Result<(), String> {
+async fn kill_workspace(caller: &impl Host, workspace_id: Uuid) -> Result<(), String> {
     let mut client = dispatch_client(caller);
-    let current =
-        bmux_workspaces_plugin_api::workspaces_state::client::current_workspace(&mut client)
-            .await
-            .map_err(|error| typed_service_error("workspaces-state/current-workspace", error))?
-            .ok_or_else(|| "no active workspace".to_string())?;
     let result = bmux_workspaces_plugin_api::workspaces_commands::client::kill_workspace(
         &mut client,
         bmux_workspaces_plugin_api::workspaces_state::WorkspaceSelector {
-            id: Some(current.id),
+            id: Some(workspace_id),
             name: None,
         },
     )
@@ -4918,7 +4999,10 @@ async fn close_current_tab_in_order(
     settings: Option<&bmux_toml::Value>,
     personal: PersonalOrder<'_>,
 ) -> Result<TabAck, String> {
-    let workspace_tabs = list_contexts_in_active_workspace(caller).await?;
+    // Asked before the close: a client without a tab left is in no particular
+    // workspace.
+    let workspace_id = active_workspace_id(caller).await;
+    let workspace_tabs = filter_contexts_for_workspace(list_contexts(caller).await?, workspace_id);
     let current_id = caller_current_tab(caller, &workspace_tabs)
         .await?
         .ok_or_else(|| "no current tab to close".to_string())?;
@@ -4953,7 +5037,7 @@ async fn close_current_tab_in_order(
 
     close_context(caller, context_selector_by_id(current_id), false).await?;
     if workspace_tabs.len() == 1 && on_last_tab_closed_setting(settings)? == "delete" {
-        kill_active_workspace(caller).await?;
+        kill_workspace(caller, workspace_id).await?;
     }
 
     publish_tab_list_snapshot(caller, runtime_state).await;
@@ -6117,6 +6201,7 @@ mod tests {
         created_contexts: Mutex<Vec<SessionSummary>>,
         creates: Mutex<Vec<Option<String>>>,
         kills: Mutex<Vec<ContextCloseRequest>>,
+        killed_workspaces: Mutex<Vec<Uuid>>,
         selects: Mutex<Vec<Uuid>>,
         renames: Mutex<Vec<(Uuid, String)>>,
         storage: Mutex<BTreeMap<String, Vec<u8>>>,
@@ -6152,6 +6237,7 @@ mod tests {
                 fail_current_client: false,
                 creates: Mutex::new(Vec::new()),
                 kills: Mutex::new(Vec::new()),
+                killed_workspaces: Mutex::new(Vec::new()),
                 selects: Mutex::new(Vec::new()),
                 renames: Mutex::new(Vec::new()),
                 storage: Mutex::new(BTreeMap::new()),
@@ -6179,6 +6265,7 @@ mod tests {
                 fail_current_client: true,
                 creates: Mutex::new(Vec::new()),
                 kills: Mutex::new(Vec::new()),
+                killed_workspaces: Mutex::new(Vec::new()),
                 selects: Mutex::new(Vec::new()),
                 renames: Mutex::new(Vec::new()),
                 storage: Mutex::new(BTreeMap::new()),
@@ -6206,6 +6293,7 @@ mod tests {
                 fail_current_client: false,
                 creates: Mutex::new(Vec::new()),
                 kills: Mutex::new(Vec::new()),
+                killed_workspaces: Mutex::new(Vec::new()),
                 selects: Mutex::new(Vec::new()),
                 renames: Mutex::new(Vec::new()),
                 storage: Mutex::new(BTreeMap::new()),
@@ -6261,6 +6349,19 @@ mod tests {
             #[allow(clippy::result_large_err)]
             let mock_response = || -> bmux_plugin_sdk::Result<Vec<u8>> {
                 match (interface_id, operation) {
+                    ("workspaces-commands", "kill-workspace") => {
+                        use bmux_workspaces_plugin_api::workspaces_commands as commands;
+                        let request: commands::client::KillWorkspaceRequest =
+                            decode_service_message(&payload)?;
+                        let id = request.selector.id.expect("closed by id");
+                        self.killed_workspaces.lock().unwrap().push(id);
+                        encode_service_message(&Ok::<_, commands::WorkspaceCommandError>(
+                            commands::WorkspaceAck {
+                                id,
+                                selected_context_id: None,
+                            },
+                        ))
+                    }
                     ("workspaces-state", "current-workspace") => {
                         let selected = *self.selected_session_id.lock().unwrap();
                         let workspace = self
@@ -8470,6 +8571,24 @@ mod tests {
         };
         assert_eq!(kill_count, 1);
         assert!(first_kill_matches);
+    }
+
+    /// The client selects nothing once its last tab is closed, so the
+    /// workspace to close is the one that tab was in.
+    #[switchy_async::test]
+    async fn closing_the_last_tab_closes_its_own_workspace() {
+        let workspace = Uuid::from_u128(0x22);
+        let mut sessions = sample_sessions();
+        sessions.truncate(1);
+        sessions[0]
+            .attributes
+            .insert("workspace".into(), workspace.to_string());
+        let host = MockHost::with_sessions(sessions);
+
+        close_current_tab(&host, &runtime_state(), None)
+            .await
+            .unwrap();
+        assert_eq!(*host.killed_workspaces.lock().unwrap(), [workspace]);
     }
 
     #[switchy_async::test]

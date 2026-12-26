@@ -71,7 +71,10 @@ impl tabs_placement_v1::v1::TabsPlacementV1 for TabsPlugin {
         workspace_id: Uuid,
     ) -> author::Result<Result<(), String>> {
         let host = host(cx, "place-tab")?;
-        Ok(place_tab(&host, &self.runtime_state, context_id, workspace_id).await)
+        let placed = place_tab(&host, &self.runtime_state, context_id, workspace_id).await;
+        // Attachments may show the tab in another workspace now.
+        self.attachments.schedule();
+        Ok(placed)
     }
 }
 

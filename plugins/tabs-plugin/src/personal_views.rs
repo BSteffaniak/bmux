@@ -1374,6 +1374,57 @@ impl<'a, S: HostRuntimeApi + ?Sized> Repository<'a, S> {
         Ok(CreatedTabJoin::Joined { view_id, member_id })
     }
 
+    /// Add a tab that moves from workspace `from` to `to` to every view that
+    /// arranges `to`, at the end and with its label. A view that arranges
+    /// `from` without the tab does not show it, and still does not. One that
+    /// never arranged `to` picks the tab up when it is seeded. Idempotent.
+    ///
+    /// # Errors
+    /// As [`Self::prune_deleted_context`].
+    pub fn join_moved_tab(
+        &self,
+        context_id: Uuid,
+        from: Uuid,
+        to: Uuid,
+    ) -> std::result::Result<usize, String> {
+        let holds = |workspace: &StoredWorkspace| {
+            workspace
+                .members
+                .iter()
+                .position(|member| member.context_id == context_id)
+        };
+        self.update_every_owner(&format!("adding moved tab {context_id} to"), |document| {
+            let mut changed = false;
+            for view in &mut document.views {
+                let label = match view.workspace(from) {
+                    Some(source) => match holds(source) {
+                        Some(index) => source.members[index].label.clone(),
+                        None => continue,
+                    },
+                    None => None,
+                };
+                let Some(index) = view.workspace_index(to) else {
+                    continue;
+                };
+                if holds(&view.workspaces[index]).is_some() {
+                    continue;
+                }
+                if view.member_count() >= MAX_MEMBERS_PER_VIEW {
+                    return Err(limit("members"));
+                }
+                let member_id = view.fresh_member_id();
+                view.workspaces[index].members.push(StoredMember {
+                    member_id,
+                    context_id,
+                    label,
+                });
+                view.bump()?;
+                changed = true;
+            }
+            Ok(changed)
+        })
+    }
+
     /// Remove a confirmed-deleted tab from every indexed owner's views.
     /// Idempotent; owners already without the reference are not rewritten.
     /// One owner's failure does not stop the others.
@@ -1382,24 +1433,9 @@ impl<'a, S: HostRuntimeApi + ?Sized> Repository<'a, S> {
     /// The index could not be read, or one or more owners failed (each
     /// listed with its error).
     pub fn prune_deleted_context(&self, context_id: Uuid) -> std::result::Result<usize, String> {
-        let _guard = self
-            .transaction()
-            .map_err(|error| format!("personal views unavailable: {error}"))?;
-        let index = self
-            .read_index_uncached()
-            .map_err(|error| format!("personal view index: {error:?}"))?;
-        let mut pruned = 0;
-        let mut failures = Vec::new();
-        for owner in index
-            .owners
-            .iter()
-            .copied()
-            .filter_map(Owner::from_resolved_principal)
-        {
-            let prune = || -> Result<bool> {
-                let Some(mut document) = self.load_uncached(owner)? else {
-                    return Ok(false);
-                };
+        self.update_every_owner(
+            &format!("pruning deleted tab {context_id} from"),
+            |document| {
                 let mut changed = false;
                 for view in &mut document.views {
                     let before = view.member_count();
@@ -1413,22 +1449,54 @@ impl<'a, S: HostRuntimeApi + ?Sized> Repository<'a, S> {
                         changed = true;
                     }
                 }
+                Ok(changed)
+            },
+        )
+    }
+
+    /// Apply `update` to every indexed owner's document and commit those it
+    /// reports as changed; returns how many. One owner's failure does not
+    /// stop the others.
+    fn update_every_owner(
+        &self,
+        what: &str,
+        update: impl Fn(&mut OwnerDocument) -> Result<bool>,
+    ) -> std::result::Result<usize, String> {
+        let _guard = self
+            .transaction()
+            .map_err(|error| format!("personal views unavailable: {error}"))?;
+        let index = self
+            .read_index_uncached()
+            .map_err(|error| format!("personal view index: {error:?}"))?;
+        let mut updated = 0;
+        let mut failures = Vec::new();
+        for owner in index
+            .owners
+            .iter()
+            .copied()
+            .filter_map(Owner::from_resolved_principal)
+        {
+            let apply = || -> Result<bool> {
+                let Some(mut document) = self.load_uncached(owner)? else {
+                    return Ok(false);
+                };
+                let changed = update(&mut document)?;
                 if changed {
                     self.commit(owner, &document)?;
                 }
                 Ok(changed)
             };
-            match prune() {
-                Ok(true) => pruned += 1,
+            match apply() {
+                Ok(true) => updated += 1,
                 Ok(false) => {}
                 Err(error) => failures.push(format!("{}: {error:?}", owner.0)),
             }
         }
         if failures.is_empty() {
-            Ok(pruned)
+            Ok(updated)
         } else {
             Err(format!(
-                "pruning deleted tab {context_id} from personal views failed for {}",
+                "{what} personal views failed for {}",
                 failures.join(", ")
             ))
         }
@@ -1702,6 +1770,23 @@ pub async fn prune_deleted_context(
 ) -> std::result::Result<usize, String> {
     on_repository(caller, Some(states), move |repository| {
         repository.prune_deleted_context(context_id)
+    })
+    .await?
+}
+
+/// Add a tab moving between workspaces to the views that arrange its new one.
+///
+/// # Errors
+/// See [`Repository::join_moved_tab`].
+pub async fn join_moved_tab(
+    caller: &impl crate::Host,
+    states: Arc<TabsHost>,
+    context_id: Uuid,
+    from: Uuid,
+    to: Uuid,
+) -> std::result::Result<usize, String> {
+    on_repository(caller, Some(states), move |repository| {
+        repository.join_moved_tab(context_id, from, to)
     })
     .await?
 }
