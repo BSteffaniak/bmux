@@ -160,6 +160,7 @@ mod output;
 mod raster;
 mod scene;
 mod shade;
+mod standing;
 mod surfaces;
 mod target;
 mod texture;

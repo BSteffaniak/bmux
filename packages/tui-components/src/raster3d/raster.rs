@@ -12,14 +12,16 @@ use super::effects::{LightScratch, prepare_sprite, prepare_streak};
 use super::fill::{self, Look, Prim, TexturedLook, array, map, packed_color};
 use super::frame::FrameBuffer;
 use super::mesh::{Material, Mesh, Shading, Triangle};
-use super::scene::Draw;
+use super::scene::{Draw, Run};
 use super::texture::{Texture, TextureMaterial, TexturedQuad};
 use super::transform::{Affine, transform_normal};
 use super::view::{Containment, Environment, Plane, View};
 use crate::world::Vec3;
 
 mod prepared;
+pub(super) use prepared::Placed;
 pub use prepared::PreparedMesh;
+use prepared::prepare_placed;
 
 /// The most vertices a triangle clipped by six planes can have.
 const MAX_CLIPPED: usize = 9;
@@ -869,28 +871,31 @@ fn prepare_half(
 
 bmux_cpu_dispatch::dispatch! {
     tiers: [Avx2Fma];
-    /// Prepare recorded `draws`, the first of them the frame's `first`th: a prim's texture is
-    /// that of the draw of its number.
+    /// Prepare the recorded draws of `run`: a prim's texture is that of the draw of its number.
     pub(super) fn scene_prims(
         geometry: &mut Geometry,
         view: &View,
         environment: &Environment,
-        draws: &[Draw],
-        first: usize,
+        run: &Run<'_>,
     ) {
         let light = Light::new(environment);
-        for (index, draw) in (first..).zip(draws) {
+        for (index, draw) in run.draws.iter().enumerate() {
             match draw {
                 Draw::Mesh(draw) => {
-                    let (mesh, instance) = (&draw.mesh, &draw.instance);
-                    prepare_mesh(geometry, view, &light, mesh, instance, draw.coverage);
+                    let (mesh, instance, coverage) = (&draw.mesh, &draw.instance, draw.coverage);
+                    if let Some(placed) = run.placed(index, draw, view) {
+                        let look = (instance.tint, instance.tag, coverage);
+                        prepare_placed(geometry, view, &light, mesh, placed, look);
+                    } else {
+                        prepare_mesh(geometry, view, &light, mesh, instance, coverage);
+                    }
                 }
                 Draw::Quad(draw) => {
                     let quad = QuadPrims {
                         quad: &draw.quad,
                         material: &draw.material,
                         size: draw.texture.size(),
-                        texture: u32::try_from(index).unwrap_or(u32::MAX),
+                        texture: u32::try_from(run.first + index).unwrap_or(u32::MAX),
                         tag: draw.tag,
                     };
                     prepare_quad(geometry, view, &light, &quad);

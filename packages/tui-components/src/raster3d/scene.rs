@@ -9,8 +9,9 @@ use bmux_tui::geometry::Size;
 use super::asset::{Asset, AssetKey, MeshRef, TextureRef};
 use super::effects::{PointLight, Sprite, Streak};
 use super::finish::{Background, ColorGrade, Finish, SpeedLines};
-use super::raster::Instance;
+use super::raster::{Instance, Placed};
 use super::shade::Effect;
+use super::standing::Standing;
 use super::texture::{TextureMaterial, TexturedQuad};
 use super::view::{Environment, View};
 
@@ -61,10 +62,25 @@ pub struct QuadDraw {
 /// nothing, and lets a backend keep what it made of them. A backend that sees the same parts
 /// from the same place again may not even draw them.
 ///
+/// The CPU keeps where a part's meshes lie in the world, from the first frame that shows them
+/// until the part and its clones are dropped or it is recorded anew: some 40 bytes a triangle of
+/// terrain. All parts of the process together keep at most 32 MB, first come, first served:
+/// nothing kept makes way for another part. Past that, a mesh looks the same and is drawn at the
+/// cost of one outside of parts, until dropped parts make room. So let go of parts far away, and
+/// record what changes with every frame into the frame instead.
+///
 /// It is an [`Asset`]: clones share it, and [`Self::update`] records a change under a new
 /// version.
 #[derive(Debug, Clone, Default)]
-pub struct Part(Asset<Vec<Draw>>);
+pub struct Part(Asset<Recorded>);
+
+/// What a part holds.
+#[derive(Debug, Clone, Default)]
+struct Recorded {
+    draws: Vec<Draw>,
+    /// Where they lie, worked out when they are drawn.
+    standing: Standing,
+}
 
 impl Part {
     /// The part of what `record` draws into it.
@@ -72,14 +88,18 @@ impl Part {
     pub fn record(record: impl FnOnce(&mut PartRecorder<'_>)) -> Self {
         let mut draws = Vec::new();
         record(&mut PartRecorder(&mut draws));
-        Self(Asset::new(draws))
+        Self(Asset::new(Recorded {
+            draws,
+            standing: Standing::default(),
+        }))
     }
 
     /// Record it again, from nothing.
     pub fn update(&mut self, record: impl FnOnce(&mut PartRecorder<'_>)) {
-        self.0.update(|draws| {
-            draws.clear();
-            record(&mut PartRecorder(draws));
+        self.0.update(|recorded| {
+            recorded.standing = Standing::default();
+            recorded.draws.clear();
+            record(&mut PartRecorder(&mut recorded.draws));
         });
     }
 
@@ -92,7 +112,25 @@ impl Part {
     /// Its draws, in the order they were recorded.
     #[must_use]
     pub fn draws(&self) -> &[Draw] {
-        &self.0
+        &self.0.draws
+    }
+}
+
+/// Draws of a scene that lie together.
+pub(super) struct Run<'s> {
+    /// The number of the first in the order of [`SceneList::all_draws`].
+    pub first: usize,
+    pub draws: &'s [Draw],
+    /// The part they are of, and which of its draws is the first.
+    part: Option<(&'s Part, usize)>,
+}
+
+impl<'s> Run<'s> {
+    /// Where `draw`, the run's `index`th, lies in the world, if its part keeps that.
+    pub(super) fn placed(&self, index: usize, draw: &MeshDraw, view: &View) -> Option<&'s Placed> {
+        let (part, start) = self.part?;
+        let Recorded { draws, standing } = &*part.0;
+        standing.placed(start + index, draws.len(), draw, view)
     }
 }
 
@@ -245,25 +283,28 @@ impl SceneList {
     }
 
     /// The draws numbered `range` in the order of [`Self::all_draws`], as runs that lie
-    /// together, each with its first one's number.
-    pub(super) fn numbered(&self, range: Range<usize>) -> impl Iterator<Item = (usize, &[Draw])> {
+    /// together.
+    pub(super) fn numbered(&self, range: Range<usize>) -> impl Iterator<Item = Run<'_>> {
         let mut end = 0;
         self.parts
             .iter()
-            .map(Part::draws)
-            .chain(std::iter::once(&self.draws[..]))
-            .filter_map(move |draws| {
+            .map(|part| (part.draws(), Some(part)))
+            .chain(std::iter::once((&self.draws[..], None)))
+            .filter_map(move |(draws, part)| {
                 let start = end;
                 end += draws.len();
                 let (from, to) = (range.start.max(start), range.end.min(end));
-                (from < to).then(|| (from, &draws[from - start..to - start]))
+                (from < to).then(|| Run {
+                    first: from,
+                    draws: &draws[from - start..to - start],
+                    part: part.map(|part| (part, from - start)),
+                })
             })
     }
 
     /// The draw of `number`.
     pub(super) fn numbered_one(&self, number: usize) -> Option<&Draw> {
-        let (_, draws) = self.numbered(number..number + 1).next()?;
-        draws.first()
+        self.numbered(number..number + 1).next()?.draws.first()
     }
 
     /// The point lights, in the order they were recorded.

@@ -28,7 +28,7 @@ use bmux_raster3d_gpu::GpuBackend;
 use bmux_tui::geometry::Size;
 use bmux_tui::image::{ImagePayload, ImagePixelFormat};
 use bmux_tui_components::raster3d::{
-    Affine, CpuBackend, Environment, Fog, FrameBuffer, Instance, Mesh, MeshRef, PointLight,
+    Affine, CpuBackend, Environment, Fog, FrameBuffer, Instance, Mesh, MeshRef, Part, PointLight,
     PreparedMesh, Rasterizer, Recorder, RenderBackend, RenderSpec, SceneList, Transform, View,
     Wait,
 };
@@ -89,7 +89,7 @@ impl Block {
 
 struct World {
     /// Terrain and horizon: they never move.
-    ground: Vec<(MeshRef, PreparedMesh)>,
+    ground: Vec<(MeshRef, PreparedMesh, Part)>,
     cube: MeshRef,
     blocks: Vec<Block>,
     lights: Vec<PointLight>,
@@ -155,7 +155,9 @@ impl World {
             .map(|mesh| {
                 let mesh = Arc::new(mesh);
                 let prepared = PreparedMesh::new(Arc::clone(&mesh), Affine::IDENTITY);
-                (MeshRef::new((*mesh).clone()), prepared)
+                let mesh = MeshRef::new((*mesh).clone());
+                let part = Part::record(|part| part.draw(&mesh, &Instance::IDENTITY));
+                (mesh, prepared, part)
             })
             .collect();
         let unit = Mesh::cuboid(
@@ -236,8 +238,8 @@ enum Path {
 /// Record a frame of `world`, seen through `view`.
 fn record(world: &World, frame: u32, recorder: &mut Recorder, view: &View) -> Arc<SceneList> {
     recorder.begin(view, &environment());
-    for (mesh, _) in &world.ground {
-        recorder.draw(mesh, &Instance::IDENTITY);
+    for (_, _, part) in &world.ground {
+        recorder.part(part);
     }
     let instances = world.blocks.iter().map(|block| block.instance(frame));
     recorder.draw_many(&world.cube, instances);
@@ -256,7 +258,7 @@ impl Path {
                     .zip(views)
                     .map(|(buffer, view)| {
                         raster.begin(buffer, view, &environment);
-                        for (mesh, prepared) in &world.ground {
+                        for (mesh, prepared, _) in &world.ground {
                             if *prepare {
                                 raster.draw_prepared(buffer, view, &environment, prepared, None);
                             } else {

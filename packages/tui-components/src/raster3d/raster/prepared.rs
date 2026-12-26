@@ -23,7 +23,7 @@ pub struct PreparedMesh {
 
 /// Where a mesh's vertices and faces lie in the world.
 #[derive(Debug)]
-struct Placed {
+pub(in crate::raster3d) struct Placed {
     sphere: Option<(Vec3, f64)>,
     positions: Box<[Vec3]>,
     normals: Box<[Option<Vec3>]>,
@@ -32,10 +32,14 @@ struct Placed {
 }
 
 impl Placed {
-    fn new(mesh: &Mesh, transform: &Affine) -> Self {
-        let sphere = mesh
-            .bounding_sphere()
-            .map(|(center, radius)| (transform.apply(center), radius * transform.stretch()));
+    /// The sphere around `mesh` through `transform`.
+    pub(in crate::raster3d) fn sphere(mesh: &Mesh, transform: &Affine) -> Option<(Vec3, f64)> {
+        let (center, radius) = mesh.bounding_sphere()?;
+        Some((transform.apply(center), radius * transform.stretch()))
+    }
+
+    pub(in crate::raster3d) fn new(mesh: &Mesh, transform: &Affine) -> Self {
+        let sphere = Self::sphere(mesh, transform);
         let positions: Box<[_]> = mesh
             .vertices()
             .iter()
@@ -66,6 +70,17 @@ impl Placed {
             normals,
             faces,
         }
+    }
+
+    /// The heap payload `mesh` will have.
+    pub(in crate::raster3d) fn bytes_for(mesh: &Mesh) -> usize {
+        let (vertices, triangles) = (mesh.vertices().len(), mesh.triangles().len());
+        let normals = if mesh.material().shading == Shading::Gouraud {
+            vertices * size_of::<Option<Vec3>>()
+        } else {
+            0
+        };
+        (vertices + triangles) * size_of::<Vec3>() + normals
     }
 
     /// Its heap payload.
@@ -173,19 +188,21 @@ bmux_cpu_dispatch::dispatch! {
         look: (Option<Rgb>, u32),
     ) {
         let light = Light::new(environment);
+        let look = (look.0, look.1, 1.0);
         prepare_placed(geometry, view, &light, &prepared.mesh, &prepared.placed, look);
     }
 }
 
-/// Prepare the triangles of `mesh`, which lies as `placed` says, with the tint and tag of `look`.
+/// Prepare the triangles of `mesh`, which lies as `placed` says, with the tint, the tag and the
+/// coverage of `look`: the same as `prepare_mesh`.
 #[inline(always)]
-fn prepare_placed(
+pub(super) fn prepare_placed(
     geometry: &mut Geometry,
     view: &View,
     light: &Light,
     mesh: &Mesh,
     placed: &Placed,
-    (tint, tag): (Option<Rgb>, u32),
+    (tint, tag, coverage): (Option<Rgb>, u32, f64),
 ) {
     let Some((center, radius)) = placed.sphere else {
         return;
@@ -196,6 +213,11 @@ fn prepare_placed(
         return;
     }
     geometry.stats.instances_drawn += 1;
+    let material = mesh.material();
+    let setup = Setup::new(view, light, material, tint, tag, coverage);
+    if setup.coverage <= 0.0 {
+        return;
+    }
     geometry.transformed.clear();
     // Loops, here and below: a closure handed to an iterator is not compiled for this function's
     // vector instructions unless it happens to be inlined.
@@ -221,8 +243,6 @@ fn prepare_placed(
             outcodes.push(mask);
         }
     }
-    let material = mesh.material();
-    let setup = Setup::new(view, light, material, tint, tag, 1.0);
     for (triangle, &normal) in mesh.triangles().iter().zip(&placed.faces) {
         geometry.stats.triangles_submitted += 1;
         let faces = StandingFace {

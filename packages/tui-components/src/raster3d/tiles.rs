@@ -137,9 +137,8 @@ impl Chunk {
         self.geometry.clear();
         self.geometry.stats = RasterStats::default();
         if let Some(view) = &frame.view {
-            for (first, draws) in scene.numbered(range) {
-                let environment = scene.environment();
-                scene_prims(&mut self.geometry, view, environment, draws, first);
+            for run in scene.numbered(range) {
+                scene_prims(&mut self.geometry, view, scene.environment(), &run);
             }
         }
         self.bins.sort(&self.geometry.prims, frame.size, frame.tile);
@@ -164,7 +163,7 @@ fn runs(
     count: usize,
 ) -> impl Iterator<Item = Range<usize>> {
     let costs = |range| {
-        let draws = scene.numbered(range).flat_map(|(_, draws)| draws);
+        let draws = scene.numbered(range).flat_map(|run| run.draws);
         draws.map(cost)
     };
     let total: usize = costs(range.clone()).sum();
