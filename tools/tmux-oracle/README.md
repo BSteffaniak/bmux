@@ -8,6 +8,8 @@ detached tmux pane and fed to a `TerminalGridStream`. The oracle compares:
 
 - visible text (`capture-pane -p`, trailing blanks trimmed);
 - wrapped lines joined (`capture-pane -p -J`) against bmux's soft-wrap flags;
+- the scrollback and screen, wrapped lines joined (`capture-pane -p -J -S -`),
+  for scenarios with `history = true`;
 - every cell's text and attributes (`capture-pane -p -e -N`, decoded by a
   fresh grid);
 - cursor position and visibility, alternate screen, insert/origin/wrap modes,
