@@ -9743,10 +9743,14 @@ impl SessionRuntimeManager {
                                     fence_input_for_reader.send(PaneRuntimeCommand::InputFence(sent)).is_ok()
                                         && received.recv_timeout(Duration::from_secs(2)).is_ok()
                                 });
-                                if !capture_reply.is_empty() {
-                                    if let Ok(mut writer) = writer_for_reader.lock() {
-                                        if writer.write_all(&capture_reply).is_err() || writer.flush().is_err() { break; }
-                                    } else { break; }
+                                // Written by the pane's input task, as any reply: this
+                                // reader never waits for a program that is not reading.
+                                if !capture_reply.is_empty()
+                                    && fence_input_for_reader
+                                        .send(PaneRuntimeCommand::Reply(capture_reply))
+                                        .is_err()
+                                {
+                                    break;
                                 }
                                 // Serialize the watermark with geometry and the
                                 // entire retained parser publication, not merely read.
@@ -16855,6 +16859,78 @@ mod tests {
             .unwrap_or_else(|_| panic!("the job never ended: {:?}", foreground.current()));
         eprintln!("job end seen after {ended:?}");
         observer.abort();
+    }
+
+    /// The answer to a capture request waits behind input its program does not
+    /// read; what the program prints does not wait for it.
+    #[cfg(unix)]
+    #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_capture_answer_nobody_reads_does_not_stop_the_panes_output() {
+        use std::os::unix::fs::PermissionsExt;
+        let host = crate::runtime::PaneRuntimeHost::detached();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let shell = root.path().join("deaf-shell");
+        let (go, read) = (root.path().join("go"), root.path().join("read"));
+        std::fs::write(
+            &shell,
+            format!(
+                "#!/bin/sh\nstty raw -echo\nprintf READY\nwhile [ ! -e '{}' ]; do sleep 0.02; done\n\
+                 printf '\\033]633;bmux-input-capture-v1;%s;{}\\007AFTER' \"$BMUX_SHELL_MARKER\"\n\
+                 while [ ! -e '{}' ]; do sleep 0.02; done\n\
+                 head -c 1048576 >/dev/null\nprintf DRAINED\nexec sleep 60\n",
+                go.display(),
+                crate::ids::new_uuid(),
+                read.display(),
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let (exit_tx, _exit_rx) = mpsc::unbounded_channel();
+        let mut manager = SessionRuntimeManager::new(
+            host.clone(),
+            shell.to_str().unwrap().into(),
+            "xterm-256color".into(),
+            protocol_profile_for_term("xterm-256color"),
+            true,
+            None,
+            PanePaddingConfig::default(),
+            exit_tx,
+        );
+        let session_id = SessionId(crate::ids::new_uuid());
+        let mut prepared = manager
+            .prepare_fresh_program_runtime(session_id, None, None, (24, 80))
+            .unwrap();
+        prepared.wait_until_ready().await.unwrap();
+        manager
+            .commit_fresh_runtime(session_id, &mut prepared)
+            .unwrap();
+        let pane = manager.runtimes[&session_id].panes.values().next().unwrap();
+        let _cleanup = ExecutionTestCleanup(Arc::clone(&pane.execution));
+        let printed = async |text: &[u8]| {
+            bmux_plugin_sdk::rt::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
+                loop {
+                    let output = pane.output_buffer.lock().unwrap().read_at(0, 65_536).bytes;
+                    if output.windows(text.len()).any(|window| window == text) {
+                        break;
+                    }
+                    bmux_plugin_sdk::rt::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .is_ok()
+        };
+        assert!(printed(b"READY").await);
+        // More than a terminal holds for a program that does not read.
+        pane.input_tx
+            .send(PaneRuntimeCommand::Input(vec![b'x'; 1 << 20]))
+            .unwrap();
+        bmux_plugin_sdk::rt::time::sleep(Duration::from_millis(200)).await;
+        std::fs::write(&go, "").unwrap();
+        let shown = printed(b"AFTER").await;
+        // Read the input in any case: a write nobody reads outlives the pane.
+        std::fs::write(&read, "").unwrap();
+        assert!(printed(b"DRAINED").await);
+        assert!(shown, "the output waited for the program to read its input");
     }
 
     /// Panes running jobs share one reading of the machine's processes per
