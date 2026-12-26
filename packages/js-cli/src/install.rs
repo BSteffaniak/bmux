@@ -28,7 +28,7 @@ struct Cli {
     omit: Vec<String> [.long().value_name("KIND")],
     /// Take packages for which the lock file has only a SHA-1 hash, which can be forged.
     allow_sha1: bool [.long()],
-    /// Replace a node_modules that has packages nobody installed; it is kept as node_modules.old.
+    /// Replace a `node_modules` that has packages nobody installed; it is kept as `node_modules.old`.
     replace: bool [.long()],
     /// Allow packages of ten times the usual size: 2.5 GB, 10 GB unpacked, 1,000,000 files.
     raise_limits: bool [.long()],
