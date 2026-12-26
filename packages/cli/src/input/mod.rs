@@ -804,7 +804,8 @@ impl InputProcessor {
         let mut released = pending.released.into_iter().peekable();
         for (index, decoded) in pending.decoded.into_iter().enumerate() {
             bytes.extend_from_slice(&decoded.raw);
-            if reports_releases {
+            // A press that sent nothing is owed no release.
+            if reports_releases && !decoded.raw.is_empty() {
                 self.held.insert(
                     decoded.stroke.binding().key,
                     HeldKey {
@@ -2678,5 +2679,196 @@ mod tests {
             Vec::<RuntimeAction>::new(),
             "the second pane never got the press"
         );
+    }
+
+    /// A binding on a function key fires, whether or not the pane has an encoding for the key
+    /// (F13 has no legacy one); unbound, the key goes to the pane or nowhere.
+    #[test]
+    fn plain_function_keys_can_be_bound() {
+        let global = global_bindings(&[
+            ("f5", RuntimeAction::ShowHelp),
+            ("f13", RuntimeAction::Detach),
+        ]);
+        let keymap = Keymap::from_parts("ctrl+a", Some(50), &BTreeMap::new(), &global)
+            .expect("valid keymap");
+        let mut processor = new_processor(keymap);
+        let mut press = |n| {
+            let actions =
+                processor.process_terminal_event(key_event(KeyCode::F(n), KeyModifiers::NONE));
+            let release = key_with_kind(KeyCode::F(n), KeyEventKind::Release);
+            assert_eq!(processor.process_terminal_event(release), []);
+            actions
+        };
+        assert_eq!(press(5), [RuntimeAction::ShowHelp]);
+        assert_eq!(press(13), [RuntimeAction::Detach]);
+        assert_eq!(
+            press(6),
+            [RuntimeAction::ForwardToPane(b"\x1b[17~".to_vec())]
+        );
+        assert_eq!(press(14), []);
+    }
+
+    /// F13 has no legacy bytes, so a program that asked only for event types (`CSI > 2 u`) sees
+    /// neither its press nor a release it could not match to one.
+    #[test]
+    fn a_press_without_bytes_has_no_release() {
+        let mut processor = kitty_processor(0b10);
+        for kind in [KeyEventKind::Press, KeyEventKind::Release] {
+            let event = key_with_kind(KeyCode::F(13), kind);
+            assert_eq!(processor.process_terminal_event(event), []);
+        }
+    }
+
+    /// One key: what a legacy host sends for it, what a kitty host sends (with the flags bmux
+    /// pushes there), and what a program gets without kitty flags and with `CSI > 1 u`.
+    #[cfg(all(unix, feature = "kitty-keyboard"))]
+    struct HostKey {
+        name: &'static str,
+        legacy_host: &'static str,
+        kitty_host: &'static str,
+        legacy_program: &'static str,
+        kitty_program: &'static str,
+    }
+
+    #[cfg(all(unix, feature = "kitty-keyboard"))]
+    const fn host_key(
+        name: &'static str,
+        legacy_host: &'static str,
+        kitty_host: &'static str,
+        legacy_program: &'static str,
+        kitty_program: &'static str,
+    ) -> HostKey {
+        HostKey {
+            name,
+            legacy_host,
+            kitty_host,
+            legacy_program,
+            kitty_program,
+        }
+    }
+
+    #[cfg(all(unix, feature = "kitty-keyboard"))]
+    #[rustfmt::skip]
+    const HOST_KEYS: &[HostKey] = &[
+        host_key("f1", "\x1bOP", "\x1b[P", "\x1bOP", "\x1bOP"),
+        host_key("f3", "\x1bOR", "\x1b[13~", "\x1bOR", "\x1bOR"),
+        host_key("f4", "\x1bOS", "\x1b[S", "\x1bOS", "\x1bOS"),
+        host_key("f5", "\x1b[15~", "\x1b[15~", "\x1b[15~", "\x1b[15~"),
+        host_key("f6", "\x1b[17~", "\x1b[17~", "\x1b[17~", "\x1b[17~"),
+        host_key("f7", "\x1b[18~", "\x1b[18~", "\x1b[18~", "\x1b[18~"),
+        host_key("f8", "\x1b[19~", "\x1b[19~", "\x1b[19~", "\x1b[19~"),
+        host_key("f9", "\x1b[20~", "\x1b[20~", "\x1b[20~", "\x1b[20~"),
+        host_key("f10", "\x1b[21~", "\x1b[21~", "\x1b[21~", "\x1b[21~"),
+        host_key("f11", "\x1b[23~", "\x1b[23~", "\x1b[23~", "\x1b[23~"),
+        host_key("f12", "\x1b[24~", "\x1b[24~", "\x1b[24~", "\x1b[24~"),
+        host_key("shift+f3", "\x1b[1;2R", "\x1b[13;2~", "\x1b[1;2R", "\x1b[13;2~"),
+        host_key("ctrl+f3", "\x1b[1;5R", "\x1b[13;5~", "\x1b[1;5R", "\x1b[13;5~"),
+        host_key("shift+f1", "\x1b[1;2P", "\x1b[1;2P", "\x1b[1;2P", "\x1b[1;2P"),
+        host_key("shift+f5", "\x1b[15;2~", "\x1b[15;2~", "\x1b[15;2~", "\x1b[15;2~"),
+        host_key("ctrl+f12", "\x1b[24;5~", "\x1b[24;5~", "\x1b[24;5~", "\x1b[24;5~"),
+        host_key("left", "\x1b[D", "\x1b[D", "\x1b[D", "\x1b[D"),
+        host_key("ctrl+left", "\x1b[1;5D", "\x1b[1;5D", "\x1b[1;5D", "\x1b[1;5D"),
+        host_key("alt+up", "\x1b[1;3A", "\x1b[1;3A", "\x1b[1;3A", "\x1b[1;3A"),
+        host_key("shift+home", "\x1b[1;2H", "\x1b[1;2H", "\x1b[1;2H", "\x1b[1;2H"),
+        host_key("ctrl+end", "\x1b[1;5F", "\x1b[1;5F", "\x1b[1;5F", "\x1b[1;5F"),
+        host_key("ctrl+pgup", "\x1b[5;5~", "\x1b[5;5~", "\x1b[5;5~", "\x1b[5;5~"),
+        host_key("shift+del", "\x1b[3;2~", "\x1b[3;2~", "\x1b[3;2~", "\x1b[3;2~"),
+        host_key("ctrl+c", "\x03", "\x1b[99;5u", "\x03", "\x1b[99;5u"),
+        host_key("ctrl+space", "\0", "\x1b[32;5u", "\0", "\x1b[32;5u"),
+        host_key("ctrl+\\", "\x1c", "\x1b[92;5u", "\x1c", "\x1b[92;5u"),
+        host_key("ctrl+]", "\x1d", "\x1b[93;5u", "\x1d", "\x1b[93;5u"),
+        host_key("ctrl+alt+]", "\x1b\x1d", "\x1b[93;7u", "\x1b\x1d", "\x1b[93;7u"),
+        host_key("backspace", "\x7f", "\x7f", "\x7f", "\x7f"),
+    ];
+
+    /// Keys only a kitty host tells apart from others, which a legacy host sends the bytes of:
+    /// name, host, legacy program, kitty program.
+    #[cfg(all(unix, feature = "kitty-keyboard"))]
+    #[rustfmt::skip]
+    const KITTY_HOST_KEYS: &[(&str, &str, &str, &str)] = &[
+        // Ctrl+Space, Ctrl+^ and Ctrl+_ typed with Shift on a US keyboard.
+        ("ctrl+@", "\x1b[50:64;6u", "\0", "\x1b[50;6u"),
+        ("ctrl+^", "\x1b[54:94;6u", "\x1e", "\x1b[54;6u"),
+        ("ctrl+_", "\x1b[45:95;6u", "\x1f", "\x1b[45;6u"),
+        // The same bytes for the shifted keys beside the letters.
+        ("ctrl+`", "\x1b[96;5u", "\0", "\x1b[96;5u"),
+        ("ctrl+~", "\x1b[96:126;6u", "\x1e", "\x1b[96;6u"),
+        ("ctrl+{", "\x1b[91:123;6u", "\x1b", "\x1b[91;6u"),
+        ("ctrl+|", "\x1b[92:124;6u", "\x1c", "\x1b[92;6u"),
+        ("ctrl+}", "\x1b[93:125;6u", "\x1d", "\x1b[93;6u"),
+        // The digit aliases.
+        ("ctrl+2", "\x1b[50;5u", "\0", "\x1b[50;5u"),
+        ("ctrl+3", "\x1b[51;5u", "\x1b", "\x1b[51;5u"),
+        ("ctrl+4", "\x1b[52;5u", "\x1c", "\x1b[52;5u"),
+        ("ctrl+5", "\x1b[53;5u", "\x1d", "\x1b[53;5u"),
+        ("ctrl+6", "\x1b[54;5u", "\x1e", "\x1b[54;5u"),
+        ("ctrl+7", "\x1b[55;5u", "\x1f", "\x1b[55;5u"),
+        ("ctrl+8", "\x1b[56;5u", "\x7f", "\x1b[56;5u"),
+        // Escape and Backspace.
+        ("ctrl+[", "\x1b[91;5u", "\x1b", "\x1b[91;5u"),
+        ("shift+backspace", "\x1b[127;2u", "\x7f", "\x1b[127;2u"),
+    ];
+
+    /// A legacy host's Ctrl+^ and Ctrl+_, which do not say which keys typed them.
+    #[cfg(all(unix, feature = "kitty-keyboard"))]
+    const LEGACY_HOST_KEYS: &[(&str, &str, &str, &str)] = &[
+        ("ctrl+^", "\x1e", "\x1e", "\x1b[94;5u"),
+        ("ctrl+_", "\x1f", "\x1f", "\x1b[95;5u"),
+    ];
+
+    /// From the bytes a host terminal sends, through its decoder and the input processor, to
+    /// the bytes the pane's program reads.
+    #[cfg(all(unix, feature = "kitty-keyboard"))]
+    #[test]
+    fn host_bytes_reach_the_program_in_the_encoding_it_expects() {
+        let pane_bytes = |sent: &str, kitty_host: bool, keyboard_flags: u8| {
+            let keymap = Keymap::from_parts("ctrl+a", Some(50), &BTreeMap::new(), &BTreeMap::new())
+                .expect("valid keymap");
+            let mut processor = InputProcessor::new(keymap, kitty_host).with_clock(manual_now);
+            processor.set_pane_input_mode(false, false, keyboard_flags);
+            let actions = bmux_terminal::event::decode_input(sent.as_bytes())
+                .into_iter()
+                .flat_map(|event| processor.process_terminal_event(event))
+                .collect();
+            String::from_utf8(forwarded(actions)).unwrap()
+        };
+        let legacy = HOST_KEYS
+            .iter()
+            .map(|key| {
+                let HostKey {
+                    name,
+                    legacy_host,
+                    legacy_program,
+                    kitty_program,
+                    ..
+                } = *key;
+                (name, legacy_host, legacy_program, kitty_program)
+            })
+            .chain(LEGACY_HOST_KEYS.iter().copied())
+            .map(|key| (false, key));
+        let kitty = HOST_KEYS
+            .iter()
+            .map(|key| {
+                let HostKey {
+                    name,
+                    kitty_host,
+                    legacy_program,
+                    kitty_program,
+                    ..
+                } = *key;
+                (name, kitty_host, legacy_program, kitty_program)
+            })
+            .chain(KITTY_HOST_KEYS.iter().copied())
+            .map(|key| (true, key));
+        for (kitty_host, (name, sent, legacy_program, kitty_program)) in legacy.chain(kitty) {
+            for (keyboard_flags, expected) in [(0, legacy_program), (1, kitty_program)] {
+                assert_eq!(
+                    pane_bytes(sent, kitty_host, keyboard_flags),
+                    expected,
+                    "{name} from a host with kitty keys {kitty_host} to a program with flags \
+                     {keyboard_flags}"
+                );
+            }
+        }
     }
 }
