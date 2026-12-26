@@ -182,7 +182,7 @@ fn emit_index(trace_hash: u64) {
 fn emit(scheduler: SchedulerView) {
     let trace_hash = scheduler.trace_hash;
     simvar::emit(Arc::new(scheduler));
-    for payload in EXTRA.get().map(|extra| extra()).unwrap_or_default() {
+    for payload in EXTRA.get().map_or_default(|extra| extra()) {
         simvar::emit(payload);
     }
     let kernel = simulator::snapshot();
@@ -312,7 +312,7 @@ pub fn finish_run() {
         emit(view(&snapshot));
     } else {
         // Every run's own telemetry (its invariants, for one) feeds the fleet's totals.
-        for payload in EXTRA.get().map(|extra| extra()).unwrap_or_default() {
+        for payload in EXTRA.get().map_or_default(|extra| extra()) {
             simvar::emit(payload);
         }
         emit_index(snapshot.trace_hash);
@@ -360,8 +360,7 @@ impl Screen {
         let mut lines = self
             .state
             .screen_window(0..usize::from(cols).min(columns), 0..usize::from(rows))
-            .map(|window| window.lines)
-            .unwrap_or_default();
+            .map_or_default(|window| window.lines);
         while lines
             .last()
             .is_some_and(|line| line.spans.iter().all(|s| s.content.trim().is_empty()))
@@ -377,8 +376,7 @@ impl Screen {
         let mut lines = self
             .state
             .screen_window(0..usize::from(cols).min(columns), 0..usize::from(rows))
-            .map(|window| window.lines)
-            .unwrap_or_default();
+            .map_or_default(|window| window.lines);
         while lines
             .last()
             .is_some_and(|line| line.spans.iter().all(|s| s.content.trim().is_empty()))

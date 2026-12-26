@@ -458,13 +458,12 @@ impl Shared {
             );
         }
         let records: Vec<String> = switchy_fs::sync::read_dir_sorted(&self.records)
-            .map(|entries| {
+            .map_or_default(|entries| {
                 entries
                     .into_iter()
                     .map(|entry| entry.file_name().to_string_lossy().into_owned())
                     .collect()
-            })
-            .unwrap_or_default();
+            });
         if !records.is_empty() && self.profile.faults.file == 0 {
             self.violated(
                 Invariant::NothingLeft,

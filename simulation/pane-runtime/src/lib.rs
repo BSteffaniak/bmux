@@ -111,13 +111,12 @@ impl SimBootstrap for PaneRuntimeBootstrap {
             return Vec::new();
         }
         guide::profile_for(simvar::switchy::random::simulator::seed())
-            .map(|profile| {
+            .map_or_default(|profile| {
                 vec![(
                     "PANE_RUNTIME_SIM_PROFILE".to_owned(),
                     profile.to_string().replace(' ', ","),
                 )]
             })
-            .unwrap_or_default()
     }
 
     fn build_sim(&self, mut config: SimConfig) -> SimConfig {

@@ -130,9 +130,9 @@ impl Scoped {
             return String::new();
         }
         let filesystem = self.filesystem.clone();
-        with_filesystem(&filesystem, || self.inner.read())
-            .map(|state| format!(" [rev={} ws={}]", state.revision, state.workspaces.len()))
-            .unwrap_or_default()
+        with_filesystem(&filesystem, || self.inner.read()).map_or_default(|state| {
+            format!(" [rev={} ws={}]", state.revision, state.workspaces.len())
+        })
     }
 }
 

@@ -116,7 +116,7 @@ impl SimView for PanesView {
     fn entities(&self, run: RunId) -> Vec<Entity> {
         self.latest
             .get(&run)
-            .map(|telemetry| {
+            .map_or_default(|telemetry| {
                 telemetry
                     .panes
                     .iter()
@@ -135,7 +135,6 @@ impl SimView for PanesView {
                     })
                     .collect()
             })
-            .unwrap_or_default()
     }
 
     fn card(&self, run: RunId, entity: &str, _width: u16) -> Vec<Line> {
