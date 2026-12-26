@@ -205,7 +205,7 @@ pub struct ImageRegistry {
     /// Height used for subsequent live scroll projections.
     viewport_height: u16,
     next_id: u64,
-    /// Monotonic sequence counter; incremented on every mutation.
+    /// Monotonic sequence counter; incremented on every change of the live images.
     sequence: u64,
     /// Maximum number of images kept per pane.
     max_images: usize,
@@ -541,7 +541,8 @@ impl ImageRegistry {
             *self = *normal;
         }
         self.next_id = next_id;
-        self.sequence = sequence + 1;
+        // Without images on either screen clients see no change ([`Self::note_live_change`]).
+        self.sequence = sequence + u64::from(!old_ids.is_empty() || !self.images.is_empty());
         self.change_log = log;
         for image_id in old_ids {
             self.change_log.push(ChangeLogEntry::Removed {
@@ -876,6 +877,10 @@ impl ImageRegistry {
                 return Err(error);
             }
         };
+        if self.images.is_empty() && projected.is_empty() {
+            // Only images above the screen moved: no change to tell clients of.
+            return Ok(());
+        }
         self.sequence += 1;
         for old in &self.images {
             if !projected.iter().any(|image| image.id == old.id) {
@@ -1420,6 +1425,14 @@ impl ImageRegistry {
         self.sequence
     }
 
+    /// The live images are about to go. Without any, clients see no change, so the sequence stays:
+    /// a new one has every client ask what changed, and wait for the answer before it draws.
+    const fn note_live_change(&mut self) {
+        if !self.images.is_empty() {
+            self.sequence += 1;
+        }
+    }
+
     /// Clear the active display while preserving placements entirely in history.
     pub fn clear_display(&mut self) {
         let retained = self
@@ -1428,7 +1441,7 @@ impl ImageRegistry {
             .filter(|(_, (image, row))| row.saturating_add(i64::from(image.cell_size.rows)) <= 0)
             .map(|(id, value)| (*id, value.clone()))
             .collect();
-        self.sequence += 1;
+        self.note_live_change();
         for image in &self.images {
             self.change_log.push(ChangeLogEntry::Removed {
                 sequence: self.sequence,
@@ -1452,7 +1465,7 @@ impl ImageRegistry {
 
     /// Remove all images (e.g., on screen clear).
     pub fn clear(&mut self) {
-        self.sequence += 1;
+        self.note_live_change();
         for img in &self.images {
             self.change_log.push(ChangeLogEntry::Removed {
                 sequence: self.sequence,
@@ -3197,6 +3210,55 @@ mod tests {
             .map(|image| image.position.row)
             .collect();
         assert_eq!(visible, [1, 5]);
+    }
+
+    /// Text without images scrolls, erases and switches screens all the time: none of it is an
+    /// image change, or every client would ask for images with every frame it draws.
+    #[test]
+    fn screen_changes_without_live_images_keep_the_sequence() {
+        let mut registry = ImageRegistry::new(10, 0);
+        let screen_changes = |registry: &mut ImageRegistry| {
+            registry.scroll_up(3).unwrap();
+            registry.clear_display();
+            registry.set_alternate_screen(true);
+            registry.scroll_up(1).unwrap();
+            registry.scroll_region_up(5, 1).unwrap();
+            registry.clear_display();
+            registry.set_alternate_screen(false);
+        };
+        let before = registry.sequence();
+        screen_changes(&mut registry);
+        registry.clear();
+        registry.reset();
+        assert_eq!(registry.sequence(), before);
+
+        // An image wholly in history moves on without clients being told; leaving the screen,
+        // each change of it is told.
+        registry.add_image(
+            ImageProtocol::Sixel,
+            ImagePayload::default(),
+            ImagePosition { row: 0, col: 0 },
+            ImageCellSize { rows: 2, cols: 5 },
+            ImagePixelSize {
+                width: 40,
+                height: 32,
+            },
+        );
+        let shown = registry.sequence();
+        assert_ne!(shown, before);
+        registry.set_alternate_screen(true);
+        assert_eq!(registry.delta_since(shown).removed.len(), 1);
+        let hidden = registry.sequence();
+        registry.set_alternate_screen(false);
+        assert_eq!(registry.delta_since(hidden).added.len(), 1);
+        let shown = registry.sequence();
+        registry.scroll_up(2).unwrap();
+        let gone = registry.sequence();
+        assert_eq!(registry.delta_since(shown).removed.len(), 1);
+        assert!(gone > shown);
+        screen_changes(&mut registry);
+        assert_eq!(registry.sequence(), gone);
+        assert!(!registry.holds_nothing(), "its history is kept");
     }
 
     #[test]
