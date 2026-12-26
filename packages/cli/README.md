@@ -378,7 +378,7 @@ timeout_profile = "traditional"
 timeout_ms = 275
 ```
 
-## Window Commands
+## Tab Commands
 
 Top-level and grouped forms are exact aliases.
 
@@ -394,24 +394,42 @@ bmux kill-all-tabs --session dev
 bmux kill-all-tabs --session dev --force-local
 
 # grouped aliases
-bmux window new --session dev --name editor
-bmux window list --session dev
-bmux window list --session dev --json
-bmux window switch active --session dev
-bmux window kill active --session dev
-bmux window kill active --session dev --force-local
-bmux window kill-all --session dev
-bmux window kill-all --session dev --force-local
+bmux tab new --session dev --name editor
+bmux tab list --session dev
+bmux tab list --session dev --json
+bmux tab switch active --session dev
+bmux tab kill active --session dev
+bmux tab kill active --session dev --force-local
+bmux tab kill-all --session dev
+bmux tab kill-all --session dev --force-local
 ```
 
-Window target values for `switch`/`kill` support:
+Tab target values for `switch`/`kill` support:
 
-- window name
-- window UUID
-- `active`
+- tab name
+- tab UUID
+- `active`: the tab of `--session`, or without it of the session the calling
+  client has selected (a command run from a shell has none, so it needs
+  `--session`)
 
-When `--session` is omitted, window commands use the currently attached session
-context.
+`--session` takes a session name or UUID, and the command then acts on that
+session only. An unknown session, or a name several sessions share, is an error
+and changes nothing. `new-tab --session` creates the tab in the workspace of that
+session's tab; the new tab runs a session of its own. A session started with
+`session new` has no tab, so `list-tabs` and `kill-all-tabs` find nothing in it;
+end it with `kill-session`.
+
+The pane commands `focus-pane-in-direction`, `split-pane`, `resize-pane`,
+`zoom-pane`, `list-floating-panes`, `close-active-pane` and `restart-pane` take
+`--session` too.
+
+When `--session` is omitted, `list-tabs` and `list-floating-panes` list those of
+every session and **`kill-all-tabs` closes every tab**. The other pane commands
+act in the session the calling client has selected.
+
+Commands run through `bmux plugin run` or a key binding are checked like those
+typed at a shell: an argument the command does not declare is an error, and the
+command does not run.
 
 ## Follow Commands
 
