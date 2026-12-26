@@ -496,3 +496,32 @@ fn the_planning_budget_does_not_depend_on_earlier_layouts() {
     let after = rects(&mut layout, 8000.0);
     assert_eq!(after, rects(&mut LayoutTree::new(&source), 8000.0));
 }
+
+/// What starts above the first column's top (a negative margin, a relative position) shows
+/// there, like in a box without columns.
+#[test]
+fn content_above_the_first_column_shows() {
+    fn first(f: &bmux_layout::fragment::Fragment, y: f32, out: &mut Vec<(String, f32)>) {
+        if let bmux_layout::fragment::FragmentKind::Text(text) = &f.kind {
+            out.push((text.as_str().trim().to_string(), y));
+        }
+        for child in &f.children {
+            first(&child.fragment, y + child.offset.y, out);
+        }
+    }
+    for above in ["margin-top:-8px", "position:relative;top:-8px"] {
+        let doc = layout(
+            &format!(
+                r#"<div style="font-size:10px;line-height:10px;padding-top:20px"><div style="columns:2;column-gap:0;width:60px;border-top:1px solid"><div style="{above}">aa bb cc dd ee ff</div></div></div>"#
+            ),
+            300.0,
+        );
+        let mut found = Vec::new();
+        let root = doc.tree.get(0).expect("a document");
+        first(&root.fragment, 0.0, &mut found);
+        assert!(
+            found.contains(&("aa".to_string(), 13.0)),
+            "{above}: {found:?}"
+        );
+    }
+}

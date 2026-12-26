@@ -2695,6 +2695,22 @@ pub fn plan_from(
     height: f32,
     most: usize,
 ) -> (Vec<Slice>, Option<Resume>) {
+    let (mut slices, rest) = plan_slices(content, from, height, most);
+    // The first one holds what is above the content's start too (a negative margin, a
+    // relative position).
+    if let Some(first) = slices.first_mut().filter(|_| !from.started) {
+        first.start = f32::NEG_INFINITY;
+    }
+    (slices, rest)
+}
+
+/// The slices of [`plan_from`], each from where the one before ended.
+fn plan_slices(
+    content: &Content<'_>,
+    from: &Resume,
+    height: f32,
+    most: usize,
+) -> (Vec<Slice>, Option<Resume>) {
     let mut slices = Vec::new();
     let mut at = from.clone();
     while slices.len() < most {
@@ -3467,7 +3483,8 @@ fn columns_plan_from(
 /// Where a piece at `y` sits in `slice`: a fragment starting in the truncated margin before
 /// the slice's origin (a float placed there) moves down to the origin.
 fn gap_top(y: f32, slice: &Slice) -> f32 {
-    if y < slice.origin && y >= slice.start - EPSILON {
+    // (Above the content's start there is no margin: [`plan_from`].)
+    if y < slice.origin && slice.start.is_finite() && y >= slice.start - EPSILON {
         slice.origin
     } else {
         y
