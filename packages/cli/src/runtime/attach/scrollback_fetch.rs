@@ -216,6 +216,15 @@ pub struct Loaded {
 }
 
 /// Images' bytes to fetch: these of the server's `epoch`.
+// Without an image feature no window lacks images, and nothing fetches them.
+#[cfg_attr(
+    not(any(
+        feature = "image-sixel",
+        feature = "image-kitty",
+        feature = "image-iterm2"
+    )),
+    allow(dead_code)
+)]
 #[derive(Debug)]
 pub struct MissingImages {
     pub epoch: Uuid,
