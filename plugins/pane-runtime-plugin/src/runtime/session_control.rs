@@ -10,9 +10,10 @@
 //! session (SIGKILL, OOM), the next activation for the same runtime sweeps the
 //! recorded sessions before admitting new panes; see [`recover`].
 use std::path::{Path, PathBuf};
-use switchy_thread::sync::atomic::{AtomicBool, Ordering};
+use switchy_thread::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use switchy_thread::sync::{Arc, Mutex};
 
+use super::durable_capture::{DEFAULT_LIMIT_BYTES, MAX_LIMIT_BYTES, MIN_LIMIT_BYTES};
 use crate::platform::session as backend;
 
 pub(super) use backend::Preparation;
@@ -27,6 +28,8 @@ pub(crate) struct SessionAuthority {
     /// Who this activation's records name as their server; see [`recover`].
     owner: backend::Owner,
     sweep_on_exit: AtomicBool,
+    /// Raw output bytes each execution's capture keeps.
+    capture_limit_bytes: AtomicU64,
     /// Shared with each session's control (see [`Self::abandon`]).
     abandoned: Arc<AtomicBool>,
 }
@@ -37,6 +40,7 @@ impl Default for SessionAuthority {
             records: Mutex::new(None),
             owner: backend::Owner::new(),
             sweep_on_exit: AtomicBool::new(true),
+            capture_limit_bytes: AtomicU64::new(DEFAULT_LIMIT_BYTES),
             abandoned: Arc::new(AtomicBool::new(false)),
         }
     }
@@ -47,6 +51,11 @@ impl SessionAuthority {
     /// Program executions always sweep.
     pub(crate) fn sweep_on_exit(&self) -> bool {
         self.sweep_on_exit.load(Ordering::SeqCst)
+    }
+
+    /// Raw output bytes a new execution's capture keeps.
+    pub(crate) fn capture_limit_bytes(&self) -> u64 {
+        self.capture_limit_bytes.load(Ordering::SeqCst)
     }
 
     fn records(&self) -> Option<PathBuf> {
@@ -83,12 +92,14 @@ impl SessionAuthority {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ExecutionSettings {
     pub(crate) sweep_on_exit: bool,
+    pub(crate) capture_limit_bytes: u64,
 }
 
 impl Default for ExecutionSettings {
     fn default() -> Self {
         Self {
             sweep_on_exit: true,
+            capture_limit_bytes: DEFAULT_LIMIT_BYTES,
         }
     }
 }
@@ -113,6 +124,18 @@ impl ExecutionSettings {
                         .as_bool()
                         .ok_or("pane runtime `execution.sweep_on_exit` must be a boolean")?;
                 }
+                "capture_limit_bytes" => {
+                    parsed.capture_limit_bytes = value
+                        .as_integer()
+                        .and_then(|bytes| u64::try_from(bytes).ok())
+                        .filter(|bytes| (MIN_LIMIT_BYTES..=MAX_LIMIT_BYTES).contains(bytes))
+                        .ok_or_else(|| {
+                            format!(
+                                "pane runtime `execution.capture_limit_bytes` must be an integer \
+                                 from {MIN_LIMIT_BYTES} to {MAX_LIMIT_BYTES}"
+                            )
+                        })?;
+                }
                 other => {
                     return Err(format!(
                         "unknown pane runtime `execution` setting `{other}`"
@@ -135,6 +158,9 @@ pub(crate) fn activate(
     authority
         .sweep_on_exit
         .store(settings.sweep_on_exit, Ordering::SeqCst);
+    authority
+        .capture_limit_bytes
+        .store(settings.capture_limit_bytes, Ordering::SeqCst);
     let runtime_dir = Path::new(&context.connection.runtime_dir);
     if runtime_dir.is_absolute() {
         authority.install_records(runtime_dir.join(RECORDS));
@@ -379,6 +405,20 @@ mod tests {
                 .unwrap()
                 .sweep_on_exit
         );
+    }
+
+    #[test]
+    fn settings_parse_the_capture_limit_within_its_bounds() {
+        let parse = |bytes: &str| {
+            let settings: bmux_toml::Value =
+                bmux_toml::from_str(&format!("[execution]\ncapture_limit_bytes = {bytes}\n"))
+                    .unwrap();
+            ExecutionSettings::parse(Some(&settings)).map(|settings| settings.capture_limit_bytes)
+        };
+        assert_eq!(parse("1048576"), Ok(1_048_576));
+        for refused in ["0", "-1", "65535", "268435457", "'64 MiB'"] {
+            assert!(parse(refused).is_err(), "{refused}");
+        }
     }
 
     #[test]
