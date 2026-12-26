@@ -7,6 +7,10 @@
 
 use std::cell::Cell;
 use std::hash::{Hash, Hasher};
+#[cfg(not(target_arch = "wasm32"))]
+use std::time::Instant;
+#[cfg(target_arch = "wasm32")]
+use web_time::Instant;
 
 use bmux_keyboard::{KeyCode, KeyStroke};
 use bmux_tui::component::{
@@ -29,6 +33,7 @@ use crate::scroll_view::{
 };
 use crate::scrollbar::ScrollbarStyles;
 use crate::scrollbar_layout::ScrollbarAxisLayoutMode;
+use crate::type_to_find::{TypeToFind, TypeToFindOutcome};
 
 /// One selectable list item.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -174,6 +179,9 @@ pub struct SelectableListKeyboardPolicy {
     pub arrows_move_focus: bool,
     /// Whether Home and End move to the first/last enabled item.
     pub home_end_move_focus: bool,
+    /// Whether `PageUp` and `PageDown` move focus by a page, skipping disabled
+    /// items. Otherwise they scroll and leave the focus where it is.
+    pub page_moves_focus: bool,
     /// Whether focus wraps at list edges.
     pub wrap: bool,
     /// Whether Enter selects the focused item.
@@ -189,6 +197,7 @@ impl SelectableListKeyboardPolicy {
         Self {
             arrows_move_focus: true,
             home_end_move_focus: true,
+            page_moves_focus: false,
             wrap: false,
             enter_selects: true,
             space_selects: true,
@@ -515,6 +524,66 @@ impl<'a> SelectableList<'a> {
         let layout = self.layout(&LayoutId::new("list"), area);
         if let Some(viewport) = resolved_viewport(&layout) {
             self.scroll_view().reconcile(viewport, &mut state.scroll);
+        }
+    }
+
+    /// Scroll the minimum amount that shows item `index` in `area`.
+    pub fn reveal(&self, area: Rect, state: &mut SelectableListState, index: usize) {
+        let layout = self.layout(&LayoutId::new("list"), area);
+        if let Some(viewport) = resolved_viewport(&layout) {
+            self.ensure_visible(viewport, state, index);
+        }
+    }
+
+    /// Offer one event to a type-to-find query, moving the focus to the item it finds.
+    ///
+    /// Items are found by their first line. Returns [`SelectableListOutcome::Ignored`] when
+    /// the event types nothing: handle it with [`Self::handle_event`] then. A typed character
+    /// that finds nothing is [`SelectableListOutcome::Redraw`]. See [`crate::type_to_find`].
+    pub fn type_to_find(
+        &self,
+        area: Rect,
+        state: &mut SelectableListState,
+        finder: &mut TypeToFind,
+        event: &Event,
+        now: Instant,
+    ) -> SelectableListOutcome {
+        let layout = self.layout(&LayoutId::new("list"), area);
+        self.type_to_find_with_layout(&layout, state, finder, event, now)
+    }
+
+    pub(crate) fn type_to_find_with_layout(
+        &self,
+        layout: &LayoutNode,
+        state: &mut SelectableListState,
+        finder: &mut TypeToFind,
+        event: &Event,
+        now: Instant,
+    ) -> SelectableListOutcome {
+        if state.interaction.disabled || !self.layout_matches_items(layout) {
+            return SelectableListOutcome::Ignored;
+        }
+        let Some(viewport) = resolved_viewport(layout) else {
+            return SelectableListOutcome::Ignored;
+        };
+        let found = finder.handle_event(
+            event,
+            now,
+            state.focused.or(state.selected),
+            self.items.len(),
+            |index| {
+                let item = &self.items[index];
+                (!item.disabled).then(|| {
+                    item.lines
+                        .first()
+                        .map_or_else(String::new, Line::plain_text)
+                })
+            },
+        );
+        match found {
+            TypeToFindOutcome::Ignored => SelectableListOutcome::Ignored,
+            TypeToFindOutcome::Unmatched => SelectableListOutcome::Redraw,
+            TypeToFindOutcome::Matched(index) => self.focus_index(viewport, state, index),
         }
     }
 
@@ -920,6 +989,9 @@ impl<'a> SelectableList<'a> {
             KeyCode::Space | KeyCode::Char(' ') if self.policy.keyboard.space_selects => {
                 self.select_focused(viewport, state)
             }
+            KeyCode::PageUp | KeyCode::PageDown if self.policy.keyboard.page_moves_focus => {
+                self.page_focus(viewport, state, stroke.key == KeyCode::PageDown)
+            }
             KeyCode::PageUp => Self::scroll_by(viewport, state, page.saturating_neg()),
             KeyCode::PageDown => Self::scroll_by(viewport, state, page),
             KeyCode::Char(_)
@@ -962,8 +1034,9 @@ impl<'a> SelectableList<'a> {
             mouse.kind,
             MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
         ) {
+            // The whole area, so the wheel also scrolls over the scrollbar's gutter.
             return scroll_outcome(scroll_view.handle_event(
-                content_area,
+                area,
                 viewport,
                 &mut state.scroll,
                 &event,
@@ -1083,6 +1156,36 @@ impl<'a> SelectableList<'a> {
         SelectableListOutcome::Focused(next)
     }
 
+    fn page_focus(
+        &self,
+        viewport: &LayoutNode,
+        state: &mut SelectableListState,
+        forward: bool,
+    ) -> SelectableListOutcome {
+        crate::row_navigation::page(
+            self.items.len(),
+            state.focused.or(state.selected),
+            forward,
+            viewport.size.height,
+            |index| self.items[index].height(),
+            |index| self.is_enabled_item(index),
+        )
+        .map_or(SelectableListOutcome::Ignored, |index| {
+            self.focus_index(viewport, state, index)
+        })
+    }
+
+    fn focus_index(
+        &self,
+        viewport: &LayoutNode,
+        state: &mut SelectableListState,
+        index: usize,
+    ) -> SelectableListOutcome {
+        state.set_focused(Some(index));
+        self.ensure_visible(viewport, state, index);
+        SelectableListOutcome::Focused(index)
+    }
+
     fn focus_edge(
         &self,
         viewport: &LayoutNode,
@@ -1090,9 +1193,9 @@ impl<'a> SelectableList<'a> {
         first: bool,
     ) -> SelectableListOutcome {
         let next = if first {
-            self.items.iter().position(|item| !item.disabled)
+            crate::row_navigation::first(self.items.len(), |index| !self.items[index].disabled)
         } else {
-            self.items.iter().rposition(|item| !item.disabled)
+            crate::row_navigation::last(self.items.len(), |index| !self.items[index].disabled)
         };
         let Some(index) = next else {
             return SelectableListOutcome::Ignored;
@@ -1462,6 +1565,23 @@ impl<'a, 'state> SelectableListComponent<'a, 'state> {
         let outcome = self
             .list
             .handle_event_with_layout(layout, area, &mut state, &event);
+        self.state.set(state);
+        outcome
+    }
+
+    /// Offer one event to a type-to-find query through resolved component geometry. See
+    /// [`SelectableList::type_to_find`].
+    pub fn type_to_find(
+        &self,
+        finder: &mut TypeToFind,
+        event: &Event,
+        now: Instant,
+        layout: &LayoutNode,
+    ) -> SelectableListOutcome {
+        let mut state = self.state.get();
+        let outcome = self
+            .list
+            .type_to_find_with_layout(layout, &mut state, finder, event, now);
         self.state.set(state);
         outcome
     }

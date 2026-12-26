@@ -94,7 +94,7 @@ pub mod raster3d;
 mod raster3d_bench;
 #[cfg(feature = "resident-window")]
 pub mod resident_window;
-#[cfg(feature = "table")]
+#[cfg(any(feature = "selectable-list", feature = "table", feature = "tree-view"))]
 mod row_navigation;
 #[cfg(feature = "scroll-view")]
 pub mod scroll_view;
@@ -140,6 +140,8 @@ pub mod theme;
 pub mod toast_stack;
 #[cfg(feature = "tree-view")]
 pub mod tree_view;
+#[cfg(feature = "type-to-find")]
+pub mod type_to_find;
 #[cfg(feature = "uniform-list")]
 pub mod uniform_list;
 #[cfg(feature = "virtual-list")]

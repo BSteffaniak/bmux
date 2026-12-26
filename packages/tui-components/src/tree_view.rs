@@ -15,6 +15,10 @@ use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
+#[cfg(not(target_arch = "wasm32"))]
+use std::time::Instant;
+#[cfg(target_arch = "wasm32")]
+use web_time::Instant;
 
 use bmux_keyboard::KeyCode;
 use bmux_tui::component::{
@@ -31,6 +35,8 @@ use bmux_tui::style::{Color, Modifier, Style};
 use bmux_tui::text::{TrailingAlign, TrailingPlacement, place_trailing};
 
 use crate::common::{ComponentMousePolicy, InteractionState, u16_saturating};
+use crate::row_navigation;
+use crate::type_to_find::{TypeToFind, TypeToFindOutcome};
 
 /// One tree item in caller-provided preorder.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -783,7 +789,13 @@ impl<'a> TreeView<'a> {
         )
     }
 
-    fn handle_key_event(&self, state: &mut TreeViewState, event: &Event) -> TreeViewOutcome {
+    /// Handle one key event; `page` is the number of rows in view.
+    fn handle_key_event(
+        &self,
+        state: &mut TreeViewState,
+        event: &Event,
+        page: u64,
+    ) -> TreeViewOutcome {
         if state.interaction.disabled {
             return TreeViewOutcome::Ignored;
         }
@@ -794,6 +806,29 @@ impl<'a> TreeView<'a> {
                 match stroke.key {
                     KeyCode::Up => self.move_selection(state, visible, -1),
                     KeyCode::Down => self.move_selection(state, visible, 1),
+                    KeyCode::PageUp | KeyCode::PageDown => {
+                        let row = row_navigation::page(
+                            visible.len(),
+                            state.selected_visible,
+                            stroke.key == KeyCode::PageDown,
+                            page,
+                            |_| 1,
+                            |row| self.row_enabled(visible, row),
+                        );
+                        self.focus_row(state, visible, row)
+                    }
+                    KeyCode::Home => {
+                        let row = row_navigation::first(visible.len(), |row| {
+                            self.row_enabled(visible, row)
+                        });
+                        self.focus_row(state, visible, row)
+                    }
+                    KeyCode::End => {
+                        let row = row_navigation::last(visible.len(), |row| {
+                            self.row_enabled(visible, row)
+                        });
+                        self.focus_row(state, visible, row)
+                    }
                     KeyCode::Left => self.collapse_selected(state, visible),
                     KeyCode::Right => self.expand_selected(state, visible),
                     KeyCode::Enter if self.policy.keyboard.enter_selects => {
@@ -1091,13 +1126,54 @@ impl<'a> TreeView<'a> {
                 current.saturating_add(1).min(visible.len() - 1)
             }
         });
-        if current == Some(next) {
+        self.focus_row(state, visible, Some(next))
+    }
+
+    const fn row_enabled(&self, visible: &[usize], row: usize) -> bool {
+        !self.items[visible[row]].disabled
+    }
+
+    /// Move the selection to visible `row`, if it is another row.
+    fn focus_row(
+        &self,
+        state: &mut TreeViewState,
+        visible: &[usize],
+        row: Option<usize>,
+    ) -> TreeViewOutcome {
+        let Some(row) = row.filter(|&row| state.selected_visible != Some(row)) else {
+            return TreeViewOutcome::Ignored;
+        };
+        let source = visible[row];
+        select(state, row, &self.items[source]);
+        TreeViewOutcome::Focused {
+            visible: row,
+            source,
+        }
+    }
+
+    fn type_to_find(
+        &self,
+        state: &mut TreeViewState,
+        finder: &mut TypeToFind,
+        event: &Event,
+        now: Instant,
+    ) -> TreeViewOutcome {
+        if state.interaction.disabled {
             return TreeViewOutcome::Ignored;
         }
-        select(state, next, &self.items[visible[next]]);
-        TreeViewOutcome::Focused {
-            visible: next,
-            source: visible[next],
+        let projection = self.projection(state);
+        let visible = projection.visible.as_slice();
+        let found = finder.handle_event(event, now, state.selected_visible, visible.len(), |row| {
+            let item = &self.items[visible[row]];
+            (!item.disabled).then_some(item.label.as_str())
+        });
+        match found {
+            TypeToFindOutcome::Ignored => TreeViewOutcome::Ignored,
+            TypeToFindOutcome::Matched(row) if state.selected_visible != Some(row) => {
+                self.focus_row(state, visible, Some(row))
+            }
+            // The character was used, though the selection stays.
+            TypeToFindOutcome::Matched(_) | TypeToFindOutcome::Unmatched => TreeViewOutcome::Redraw,
         }
     }
 
@@ -1370,8 +1446,31 @@ impl<'a, 'state> TreeViewComponent<'a, 'state> {
             let hit = Self::hit_row(layout, cx, area, rows, mouse.position);
             self.tree.handle_mouse_hit(&mut state, *mouse, hit)
         } else {
-            self.tree.handle_key_event(&mut state, event)
+            let shown = cx.visible_rect(LogicalRect::new(
+                0,
+                0,
+                layout.size.width,
+                layout.size.height,
+            ));
+            self.tree
+                .handle_key_event(&mut state, event, shown.height.into())
         }
+    }
+
+    /// Offer one event to a type-to-find query, moving the selection to the visible row it
+    /// finds.
+    ///
+    /// Returns [`TreeViewOutcome::Ignored`] when the event types nothing: handle it with
+    /// [`Self::handle_event`] then. A typed character that moves nothing is
+    /// [`TreeViewOutcome::Redraw`]. See [`crate::type_to_find`].
+    pub fn type_to_find(
+        &self,
+        finder: &mut TypeToFind,
+        event: &Event,
+        now: Instant,
+    ) -> TreeViewOutcome {
+        self.tree
+            .type_to_find(&mut self.state.borrow_mut(), finder, event, now)
     }
 
     /// Map a terminal point to the logical row under it, using the same
@@ -3561,5 +3660,105 @@ mod rich_and_scale_tests {
         assert_eq!(restored.selected_id(), None);
         restored.clear_selection();
         assert_eq!(restored.selected_visible(), None);
+    }
+}
+
+#[cfg(test)]
+mod navigation_tests {
+    use std::cell::RefCell;
+    use std::time::Instant;
+
+    use bmux_keyboard::{KeyCode, KeyStroke};
+    use bmux_tui::component::{Component, Constraints, EventCx, LayoutCx};
+    use bmux_tui::event::Event;
+    use bmux_tui::geometry::Rect;
+
+    use super::{TreeViewComponent, TreeViewItem, TreeViewOutcome, TreeViewState};
+    use crate::type_to_find::TypeToFind;
+
+    fn items() -> Vec<TreeViewItem> {
+        let mut items = vec![
+            TreeViewItem::new("note", "Note", 0).disabled(true),
+            TreeViewItem::new("closed", "Closed", 0).expandable(true),
+            TreeViewItem::new("hidden", "Hidden", 1),
+        ];
+        items.extend((0..20).map(|row| {
+            TreeViewItem::new(format!("r{row}"), format!("Row {row}"), 0).disabled(row == 3)
+        }));
+        items.push(TreeViewItem::new("end", "End", 0).disabled(true));
+        items
+    }
+
+    #[test]
+    fn page_and_end_keys_move_the_selection_and_skip_disabled_rows() {
+        let items = items();
+        let state = RefCell::new(TreeViewState::new(None));
+        let tree = TreeViewComponent::new("tree", &items, &state);
+        let layout = tree.layout(Constraints::for_width(20), &mut LayoutCx::new());
+        let mut root = EventCx::new(&layout);
+        let mut send = |key| {
+            let event = Event::Key(KeyStroke::simple(key));
+            // Five rows of the tree are in view.
+            root.with_transform(0, 0, 0, 0, Rect::new(0, 0, 20, 5), |cx| {
+                tree.handle_event(&event, &layout, cx)
+            })
+        };
+        for (key, id) in [
+            (KeyCode::Home, "closed"),
+            (KeyCode::PageDown, "r2"),
+            (KeyCode::PageDown, "r6"),
+            (KeyCode::PageUp, "r2"),
+            (KeyCode::End, "r19"),
+            (KeyCode::PageUp, "r15"),
+            (KeyCode::Home, "closed"),
+        ] {
+            assert!(
+                matches!(send(key), TreeViewOutcome::Focused { .. }),
+                "{key:?}"
+            );
+            assert_eq!(state.borrow().selected_id(), Some(id), "{key:?}");
+        }
+        assert_eq!(send(KeyCode::Home), TreeViewOutcome::Ignored);
+        assert_eq!(send(KeyCode::PageUp), TreeViewOutcome::Ignored);
+    }
+
+    #[test]
+    fn typing_finds_enabled_rows_that_are_visible() {
+        let items = items();
+        let state = RefCell::new(TreeViewState::new(None));
+        let tree = TreeViewComponent::new("tree", &items, &state);
+        let mut finder = TypeToFind::new();
+        let now = Instant::now();
+        let mut send =
+            |key| tree.type_to_find(&mut finder, &Event::Key(KeyStroke::simple(key)), now);
+        for ch in "row 1".chars() {
+            assert_ne!(send(KeyCode::Char(ch)), TreeViewOutcome::Ignored);
+        }
+        assert_eq!(state.borrow().selected_id(), Some("r1"));
+        assert_eq!(send(KeyCode::Down), TreeViewOutcome::Ignored);
+        for ch in ['h', 'n'] {
+            assert_eq!(send(KeyCode::Char(ch)), TreeViewOutcome::Redraw);
+        }
+        assert_eq!(state.borrow().selected_id(), Some("r1"));
+        state.borrow_mut().set_disabled(true);
+        assert_eq!(send(KeyCode::Char('c')), TreeViewOutcome::Ignored);
+    }
+
+    #[test]
+    fn empty_trees_and_trees_out_of_view_are_safe() {
+        for items in [Vec::new(), items()] {
+            let state = RefCell::new(TreeViewState::new(None));
+            let tree = TreeViewComponent::new("tree", &items, &state);
+            let layout = tree.layout(Constraints::for_width(20), &mut LayoutCx::new());
+            for key in [KeyCode::PageDown, KeyCode::End, KeyCode::PageUp] {
+                EventCx::new(&layout).with_transform(0, 0, 0, 0, Rect::new(0, 0, 0, 0), |cx| {
+                    tree.handle_event(&Event::Key(KeyStroke::simple(key)), &layout, cx)
+                });
+            }
+            assert_eq!(
+                state.borrow().selected_visible().is_some(),
+                !items.is_empty()
+            );
+        }
     }
 }

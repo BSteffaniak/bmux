@@ -324,7 +324,7 @@ resident-window = []
 scroll-view = ["keyboard-input", "scrollbar"]
 scrollbar = []
 select-dropdown = ["selectable-list"]
-selectable-list = ["keyboard-input", "scroll-view"]
+selectable-list = ["keyboard-input", "scroll-view", "type-to-find"]
 source-viewer = ["dep:bmux_unicode_segmentation", "dep:bmux_cell_geometry"]
 sparkline = []
 spinner = []
@@ -344,7 +344,9 @@ text-input = [
 text-input-box = ["text-input", "form-field"]
 text-view = ["scroll-view"]
 toast-stack = ["keyboard-input"]
-tree-view = ["keyboard-input"]
+tree-view = ["keyboard-input", "type-to-find"]
+# Finding an item by typing the start of its label.
+type-to-find = ["keyboard-input", "dep:bmux_unicode_segmentation"]
 uniform-list = ["keyboard-input", "scroll-view"]
 virtual-list = ["scroll-view", "resident-window"]
 # Components on planes placed in 3D, drawn in perspective.
@@ -414,6 +416,7 @@ all = [
     "text-view",
     "toast-stack",
     "tree-view",
+    "type-to-find",
     "uniform-list",
     "virtual-list",
     "world",

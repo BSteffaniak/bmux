@@ -2,6 +2,10 @@
 
 use std::cell::Cell;
 use std::hash::{Hash, Hasher};
+#[cfg(not(target_arch = "wasm32"))]
+use std::time::Instant;
+#[cfg(target_arch = "wasm32")]
+use web_time::Instant;
 
 use bmux_keyboard::{KeyCode, KeyStroke};
 use bmux_tui::component::{
@@ -21,6 +25,7 @@ use crate::selectable_list::{
     SelectableList, SelectableListItem, SelectableListOutcome, SelectableListPolicy,
     SelectableListState, SelectableListStyles,
 };
+use crate::type_to_find::TypeToFind;
 
 /// One selectable menu item.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -128,6 +133,7 @@ pub struct MenuPolicy {
     /// Whether Escape cancels/dismisses the menu.
     pub escape_cancels: bool,
     /// Whether printable character keys are reported as typeahead requests.
+    /// [`Menu::type_to_find`] moves the focus by itself and does not need this.
     pub typeahead: bool,
     /// Navigation semantics for pointer, focus, and selection.
     pub navigation: MenuNavigation,
@@ -311,6 +317,50 @@ impl<'a> Menu<'a> {
     /// Handle one input event.
     pub fn handle_event(&self, area: Rect, state: &mut MenuState, event: &Event) -> MenuOutcome {
         self.handle_event_with_layout(area, state, event, None)
+    }
+
+    /// Offer one event to a type-to-find query, moving the focus to the item it finds.
+    ///
+    /// Section headers and disabled items are skipped. Returns [`MenuOutcome::Ignored`] when
+    /// the event types nothing: handle it with [`Self::handle_event`] then. A typed character
+    /// that finds nothing is [`MenuOutcome::Redraw`]. See [`crate::type_to_find`].
+    pub fn type_to_find(
+        &self,
+        area: Rect,
+        state: &mut MenuState,
+        finder: &mut TypeToFind,
+        event: &Event,
+        now: Instant,
+    ) -> MenuOutcome {
+        self.type_to_find_with_layout(area, None, state, finder, event, now)
+    }
+
+    fn type_to_find_with_layout(
+        &self,
+        area: Rect,
+        layout: Option<&LayoutNode>,
+        state: &mut MenuState,
+        finder: &mut TypeToFind,
+        event: &Event,
+        now: Instant,
+    ) -> MenuOutcome {
+        let items = self.list_items();
+        let list = SelectableList::new(&items).policy(self.policy.list);
+        let outcome = if let Some(layout) = layout {
+            list.type_to_find_with_layout(layout, &mut state.list, finder, event, now)
+        } else {
+            list.type_to_find(area, &mut state.list, finder, event, now)
+        };
+        match outcome {
+            SelectableListOutcome::Focused(index) => {
+                self.synchronize_active_item(area, state, event);
+                MenuOutcome::Focused(index)
+            }
+            SelectableListOutcome::Redraw | SelectableListOutcome::Selected(_) => {
+                MenuOutcome::Redraw
+            }
+            SelectableListOutcome::Ignored => MenuOutcome::Ignored,
+        }
     }
 
     fn handle_event_with_layout(
@@ -569,6 +619,28 @@ impl<'a, 'state> MenuComponent<'a, 'state> {
         let outcome = self
             .menu
             .handle_event_with_layout(area, &mut state, &event, Some(layout));
+        self.state.set(state);
+        outcome
+    }
+
+    /// Offer one event to a type-to-find query through resolved component geometry. See
+    /// [`Menu::type_to_find`].
+    pub fn type_to_find(
+        &self,
+        finder: &mut TypeToFind,
+        event: &Event,
+        now: Instant,
+        layout: &LayoutNode,
+    ) -> MenuOutcome {
+        let mut state = self.state.get();
+        let outcome = self.menu.type_to_find_with_layout(
+            crate::common::local_area_of(layout.size),
+            Some(layout),
+            &mut state,
+            finder,
+            event,
+            now,
+        );
         self.state.set(state);
         outcome
     }
@@ -1616,5 +1688,50 @@ mod tests {
             MenuItem::new("open", "Open"),
             MenuItem::new("close", "Close"),
         ]
+    }
+}
+
+#[cfg(test)]
+mod type_to_find_tests {
+    use std::time::Instant;
+
+    use bmux_keyboard::{KeyCode, KeyStroke};
+    use bmux_tui::event::Event;
+    use bmux_tui::geometry::Rect;
+
+    use super::{Menu, MenuItem, MenuOutcome, MenuPolicy, MenuState};
+    use crate::type_to_find::TypeToFind;
+
+    #[test]
+    fn typing_moves_the_active_item_past_sections_and_scrolls_to_it() {
+        let items = [
+            MenuItem::new("copy", "Copy"),
+            MenuItem::new("panes", "Panes").section(true),
+            MenuItem::new("paste", "Paste").disabled(true),
+            MenuItem::new("pin", "Pin pane"),
+            MenuItem::new("quit", "Quit"),
+        ];
+        let menu = Menu::new(&items).policy(MenuPolicy::context_menu());
+        let area = Rect::new(0, 0, 14, 2);
+        let mut state = MenuState::new(Some(0));
+        let mut finder = TypeToFind::new();
+        let now = Instant::now();
+        let mut send = |state: &mut MenuState, key| {
+            let event = Event::Key(KeyStroke::simple(key));
+            menu.type_to_find(area, state, &mut finder, &event, now)
+        };
+        assert_eq!(
+            send(&mut state, KeyCode::Char('p')),
+            MenuOutcome::Focused(3)
+        );
+        assert_eq!(
+            state.selected(),
+            Some(3),
+            "a context menu has one active item"
+        );
+        assert_eq!(state.list.vertical_scroll(), 2);
+        assert_eq!(send(&mut state, KeyCode::Enter), MenuOutcome::Ignored);
+        assert_eq!(send(&mut state, KeyCode::Char('z')), MenuOutcome::Redraw);
+        assert_eq!(state.focused(), Some(3));
     }
 }
