@@ -1,9 +1,11 @@
 use std::cell::{Cell, RefCell};
+use std::time::Instant;
 
 use bmux_text_edit::TextEditBuffer;
 use bmux_tui::buffer::Buffer;
-use bmux_tui::component::{Component, Constraints, LayoutCx, LogicalSize};
+use bmux_tui::component::{Component, Constraints, EventCx, LayoutCx, LogicalSize};
 use bmux_tui::composition::TextBlock;
+use bmux_tui::event::Event;
 use bmux_tui::frame::Frame;
 use bmux_tui::geometry::{Insets, Rect, Size};
 use bmux_tui::paint::{LocalRect, PaintCx};
@@ -35,6 +37,9 @@ use bmux_tui_components::progress_bar::{
     ProgressBarComponent, ProgressBarPolicy, ProgressBarValue, ProgressLabelPlacement,
 };
 use bmux_tui_components::scroll_view::{ScrollViewComponent, ScrollViewState};
+use bmux_tui_components::select_dropdown::{
+    SelectDropdownComponent, SelectDropdownOutcome, SelectDropdownState, SelectOption,
+};
 use bmux_tui_components::sparkline::{SparklineComponent, SparklinePolicy};
 use bmux_tui_components::stepper::{StepItem, StepStatus, StepperComponent, StepperPolicy};
 use bmux_tui_components::table::{TableColumn, TableComponent, TableRow, TableState};
@@ -43,9 +48,142 @@ use bmux_tui_components::text_input_box::{TextInputBoxComponent, TextInputBoxPol
 use bmux_tui_components::toast_stack::{
     ToastItem, ToastSeverity, ToastStackComponent, ToastStackPolicy, ToastStackState,
 };
+use bmux_tui_components::type_to_find::TypeToFind;
 
 pub const WIDTH: u16 = 72;
 pub const HEIGHT: u16 = 30;
+
+/// Hit-region and focus id of the gallery's select.
+pub const SELECT_ID: &str = "gallery.select";
+
+/// The select's closed row and, while it is open, up to six option rows. They overhang the
+/// gallery's height, so a short screen shows the list scrolling in the rows that are left.
+const SELECT_AREA: Rect = Rect::new(1, 28, 30, 7);
+
+/// Thirty cities; the third of every ten is disabled.
+const CITIES: [&str; 30] = [
+    "Amsterdam",
+    "Athens",
+    "Auckland",
+    "Bangkok",
+    "Berlin",
+    "Bogotá",
+    "Cairo",
+    "Chicago",
+    "Copenhagen",
+    "Dakar",
+    "Delhi",
+    "Dublin",
+    "Helsinki",
+    "Istanbul",
+    "Jakarta",
+    "Lagos",
+    "Lima",
+    "Lisbon",
+    "Madrid",
+    "Montréal",
+    "Nairobi",
+    "Oslo",
+    "Paris",
+    "Prague",
+    "São Paulo",
+    "Vienna",
+    "Zürich",
+    "上海",
+    "東京",
+    "東大阪",
+];
+
+/// The gallery's interactive select: more options than rows, with type-to-find.
+pub struct GallerySelect {
+    options: Vec<SelectOption>,
+    state: Cell<SelectDropdownState>,
+    finder: TypeToFind,
+    /// The screen last painted on, which clips the list.
+    screen: Cell<Rect>,
+}
+
+impl GallerySelect {
+    /// A closed select with Vienna, the 26th option, chosen.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            options: CITIES
+                .iter()
+                .enumerate()
+                .map(|(index, city)| SelectOption::new(*city, *city).disabled(index % 10 == 2))
+                .collect(),
+            state: Cell::new(SelectDropdownState::new(Some(25))),
+            finder: TypeToFind::new(),
+            screen: Cell::new(Rect::new(0, 0, 0, 0)),
+        }
+    }
+
+    /// Set whether the select has the focus, closing it when it does not. Returns whether
+    /// anything changed.
+    pub fn set_focused(&mut self, focused: bool) -> bool {
+        let before = self.state.get();
+        let state = self.state.get_mut();
+        state.interaction.focused = focused;
+        if !focused && state.is_open() {
+            state.set_open(false);
+        }
+        *state != before
+    }
+
+    fn component(&self) -> SelectDropdownComponent<'_, '_> {
+        SelectDropdownComponent::new(SELECT_ID, &self.options, &self.state)
+    }
+
+    const fn constraints() -> Constraints {
+        Constraints::new(
+            SELECT_AREA.width as u64,
+            SELECT_AREA.width as u64,
+            0,
+            Some(SELECT_AREA.height as u64),
+        )
+    }
+
+    fn paint(&self, cx: &mut PaintCx<'_, '_>) {
+        let screen = cx.area();
+        self.screen
+            .set(Rect::new(0, 0, screen.width, screen.height));
+        let component = self.component();
+        let layout = component.layout(Self::constraints(), &mut LayoutCx::new());
+        cx.with_child(
+            i32::from(SELECT_AREA.x),
+            i64::from(SELECT_AREA.y),
+            LocalRect::new(0, 0, SELECT_AREA.width, SELECT_AREA.height),
+            |cx| component.paint(&layout, cx),
+        );
+    }
+
+    /// Offer one event to type-to-find and then to the select itself.
+    pub fn handle_event(&mut self, event: &Event, now: Instant) -> SelectDropdownOutcome {
+        let mut finder = std::mem::take(&mut self.finder);
+        let component = self.component();
+        let layout = component.layout(Self::constraints(), &mut LayoutCx::new());
+        let outcome = EventCx::new(&layout).with_transform(
+            0,
+            0,
+            i32::from(SELECT_AREA.x),
+            i64::from(SELECT_AREA.y),
+            SELECT_AREA.intersection(self.screen.get()),
+            |cx| match component.type_to_find(&mut finder, event, now, &layout, cx) {
+                SelectDropdownOutcome::Ignored => component.handle_event(event, &layout, cx),
+                found => found,
+            },
+        );
+        self.finder = finder;
+        outcome
+    }
+}
+
+impl Default for GallerySelect {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 pub fn render_gallery() -> Buffer {
     let mut buffer = Buffer::empty(Rect::new(0, 0, WIDTH, HEIGHT));
@@ -64,6 +202,15 @@ pub fn render_gallery_into(cx: &mut PaintCx<'_, '_>) {
 /// section resolves its own component layout and paints into a translated
 /// child of that context.
 pub fn render_gallery_interactive(cx: &mut PaintCx<'_, '_>, focused: Option<&str>) {
+    render_gallery_with(cx, focused, &GallerySelect::new());
+}
+
+/// Render the gallery with the caller's select, whose open list covers what is below it.
+pub fn render_gallery_with(
+    cx: &mut PaintCx<'_, '_>,
+    focused: Option<&str>,
+    select: &GallerySelect,
+) {
     let theme = ModalTheme::dark(Color::Cyan);
 
     render_buttons(cx, focused);
@@ -82,6 +229,7 @@ pub fn render_gallery_interactive(cx: &mut PaintCx<'_, '_>, focused: Option<&str
     render_chart(cx);
     render_canvas(cx);
     render_recent_text_polish(cx);
+    select.paint(cx);
 }
 
 fn render_buttons(cx: &mut PaintCx<'_, '_>, focused_id: Option<&str>) {
@@ -484,13 +632,22 @@ pub fn rows(buffer: &Buffer) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Instant;
+
+    use bmux_keyboard::{KeyCode, KeyStroke};
     use bmux_tui::buffer::Buffer;
+    use bmux_tui::event::Event;
     use bmux_tui::frame::Frame;
     use bmux_tui::geometry::Rect;
     use bmux_tui::interaction::InteractionRouter;
     use bmux_tui::paint::PaintCx;
 
-    use super::{HEIGHT, WIDTH, render_gallery, render_gallery_interactive, rows};
+    use bmux_tui_components::select_dropdown::SelectDropdownOutcome;
+
+    use super::{
+        GallerySelect, HEIGHT, SELECT_ID, WIDTH, render_gallery, render_gallery_interactive,
+        render_gallery_with, rows,
+    };
 
     #[test]
     fn gallery_committed_scene_routes_exact_pointer_coordinates() {
@@ -596,6 +753,51 @@ mod tests {
             assert_eq!(region.role, "status");
             assert_eq!(region.area, area);
         }
+    }
+
+    #[test]
+    fn select_opens_on_its_choice_scrolls_and_finds_by_typing() {
+        let key = |key| Event::Key(KeyStroke::simple(key));
+        let now = Instant::now();
+        let mut select = GallerySelect::new();
+        select.set_focused(true);
+        // Two rows are left for the list on the shorter screen, six on the taller.
+        for height in [31, 40] {
+            let paint = |select: &GallerySelect| {
+                let mut buffer = Buffer::empty(Rect::new(0, 0, WIDTH, height));
+                let mut frame = Frame::new(&mut buffer);
+                render_gallery_with(&mut PaintCx::new(&mut frame), Some(SELECT_ID), select);
+                rows(&buffer)
+            };
+            assert!(paint(&select)[28].contains("Vienna ▾"));
+            assert_eq!(
+                select.handle_event(&key(KeyCode::Down), now),
+                SelectDropdownOutcome::Opened
+            );
+            let rendered = paint(&select);
+            assert!(rendered[28].contains("Vienna ▴"));
+            assert!(rendered[29..].iter().any(|row| row.contains("> Vienna")));
+            assert_eq!(
+                select.handle_event(&key(KeyCode::Down), now),
+                SelectDropdownOutcome::Focused(26)
+            );
+            let rendered = paint(&select);
+            assert!(
+                rendered[29..].iter().any(|row| row.contains("Zürich")),
+                "{height}: {rendered:#?}"
+            );
+            assert_eq!(
+                select.handle_event(&key(KeyCode::Char('東')), now),
+                SelectDropdownOutcome::Focused(28)
+            );
+            assert_eq!(
+                select.handle_event(&key(KeyCode::Escape), now),
+                SelectDropdownOutcome::Closed
+            );
+        }
+        select.handle_event(&key(KeyCode::Down), now);
+        assert!(select.set_focused(false), "losing the focus closes it");
+        assert!(rows(&render_gallery())[28].contains("Vienna ▾"));
     }
 
     #[test]

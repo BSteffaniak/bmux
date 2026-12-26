@@ -743,6 +743,38 @@ per side; lines over 2,000 graphemes return `None`.
 The whole-document APIs (`diff_viewer_rows*`, `diff_viewer_document_*`) render
 their card rows through `layout_diff_row` with unchanged output.
 
+## Moving through lists
+
+* An open select scrolls in the rows below its closed row: those its parent
+  assigns and the clip shows. Painting, hit regions, keys and the wheel share
+  that one area, it opens on the selected option, and a scrollbar shows while
+  options overflow. Up and Down open a closed select; set
+  `SelectDropdownPolicy::arrows_open` to `false` to leave them to the form.
+* `PageUp`, `PageDown`, `Home` and `End` move the selection in tables, trees and
+  open selects, skipping disabled rows; a page keeps one row of overlap. A
+  `SelectableList` scrolls by pages without moving its focus unless
+  `SelectableListKeyboardPolicy::page_moves_focus` is on.
+* `TableComponent::header_click` returns the column whose header an event
+  clicks. Tables otherwise ignore such clicks, so ask before `handle_event`. The
+  table changes nothing itself: the caller sorts its rows and sets the column's
+  sort indicator.
+
+`type_to_find::TypeToFind` finds an item by the start of its label in lists,
+menus, selects and trees. The caller keeps it beside the control's state and
+passes the time. Offer an event to it first:
+
+```rust,ignore
+let outcome = match tree.type_to_find(&mut finder, &event, now) {
+    TreeViewOutcome::Ignored => tree.handle_event(&event, &layout, cx),
+    found => found,
+};
+```
+
+Labels match by grapheme, ignoring case. Repeating one letter goes through the
+items that start with it, a pause (`TypeToFind::timeout`, one second by default)
+starts a new query, and disabled items are skipped. While a query is active,
+Space belongs to it instead of choosing an item.
+
 ## Rich and large tree views
 
 The `tree-view` feature's `TreeViewItem` carries a plain `label` or a styled

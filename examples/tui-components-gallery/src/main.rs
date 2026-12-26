@@ -1,4 +1,5 @@
 use std::io::{Stdout, stdout};
+use std::time::Instant;
 
 use bmux_error::Result;
 use bmux_keyboard::{KeyCode, KeyStroke, Modifiers};
@@ -8,7 +9,8 @@ use bmux_tui::interaction::InteractionRouter;
 use bmux_tui::paint::PaintCx;
 use bmux_tui::terminal::Terminal;
 use bmux_tui::terminal_io::{TerminalGuard, terminal_size};
-use bmux_tui_components_gallery::render_gallery_interactive;
+use bmux_tui_components::select_dropdown::SelectDropdownOutcome;
+use bmux_tui_components_gallery::{GallerySelect, SELECT_ID, render_gallery_with};
 use bmux_tui_runtime::{
     Lifecycle, PointerContextPresenter, Program, Runtime, RuntimeConfig, RuntimeEvent,
     TerminalInput, TerminalPresenter, Update,
@@ -16,13 +18,27 @@ use bmux_tui_runtime::{
 
 struct GalleryProgram {
     interactions: InteractionRouter,
+    select: GallerySelect,
 }
 
 impl GalleryProgram {
     fn new() -> Self {
         Self {
             interactions: InteractionRouter::new(),
+            select: GallerySelect::new(),
         }
+    }
+
+    fn select_focused(&self) -> bool {
+        self.interactions
+            .focused()
+            .is_some_and(|id| id.as_str() == SELECT_ID)
+    }
+
+    /// Offer an event to the select: every pointer event, and keys while it has the focus.
+    fn select_handles(&mut self, event: &Event) -> bool {
+        (matches!(event, Event::Mouse(_)) || self.select_focused())
+            && self.select.handle_event(event, Instant::now()) != SelectDropdownOutcome::Ignored
     }
 }
 
@@ -35,13 +51,22 @@ impl Program for GalleryProgram {
         event: RuntimeEvent<Self::Message>,
     ) -> Result<Update<Self::Message>, Self::Error> {
         match event {
+            // Before the quit keys: Escape closes the open select, and letters search it.
+            RuntimeEvent::Terminal(event @ Event::Key(_)) if self.select_handles(&event) => {
+                Ok(Update::redraw())
+            }
             RuntimeEvent::Terminal(Event::Key(stroke)) if should_quit(stroke) => Ok(Update {
                 lifecycle: Lifecycle::Exit,
                 ..Update::none()
             }),
             RuntimeEvent::Terminal(event) => {
                 let previous_pointer_context = self.interactions.pointer_context();
+                let selected = matches!(event, Event::Mouse(_)) && self.select_handles(&event);
                 let routed = self.interactions.route(event);
+                let focused = self.select_focused();
+                if self.select.set_focused(focused) || selected {
+                    return Ok(Update::redraw());
+                }
                 if previous_pointer_context != self.interactions.pointer_context() {
                     return Ok(Update::redraw());
                 }
@@ -127,12 +152,13 @@ async fn main() -> Result<()> {
 }
 
 fn render_gallery_program(program: &mut GalleryProgram, cx: &mut PaintCx<'_, '_>) {
-    render_gallery_interactive(
+    render_gallery_with(
         cx,
         program
             .interactions
             .focused()
             .map(bmux_tui::hit::HitId::as_str),
+        &program.select,
     );
 }
 
