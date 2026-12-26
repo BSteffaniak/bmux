@@ -1010,6 +1010,40 @@ async fn after_a_lost_release_a_selection_is_the_other_panes() {
 }
 
 #[test]
+fn a_press_that_closed_what_it_was_on_goes_no_further() {
+    let (mut view, _handle, host, layout) = fixture();
+    publish_row(&mut view, 1, "| build");
+    render(&mut view, &layout);
+    let menu = identity(&view);
+    assert!(admitted(
+        &button(menu, KeyPhase::Press, (1, 1)),
+        &mut view,
+        &host
+    ));
+    view.presentation_surfaces.remove_owner("test.panel");
+    view.dirty
+        .mark_retained_surfaces_dirty(AttachDirtySource::SceneChanged);
+    render(&mut view, &layout);
+    // The user sees the pane that was under it, whose program knows of no press.
+    let pane = identity(&view);
+    assert_ne!(pane, menu);
+    assert!(!admitted(&drag(pane, (2, 1)), &mut view, &host));
+    assert!(!admitted(
+        &button(pane, KeyPhase::Release, (2, 1)),
+        &mut view,
+        &host
+    ));
+    // The next press is the pane's.
+    for event in [
+        button(pane, KeyPhase::Press, (2, 1)),
+        drag(pane, (3, 1)),
+        button(pane, KeyPhase::Release, (3, 1)),
+    ] {
+        assert!(admitted(&event, &mut view, &host));
+    }
+}
+
+#[test]
 fn a_late_release_does_not_reach_what_appeared_under_the_pointer() {
     let (mut view, _handle, host, layout) = fixture();
     let id = identity(&view);

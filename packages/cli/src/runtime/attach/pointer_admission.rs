@@ -238,18 +238,14 @@ pub(super) fn admit(
                 view.pointer_admission.held.remove(index);
             }
             let (column, row) = inside(view, host, column, row);
-            // A release over something the user did not see there only ends its gesture. With
-            // no gesture left to end, it must not reach what is there now.
-            let ends_something = owned(view, button) || under(view, column, row) == press.under;
-            (ends_something || unchanged(view, host, identity, column, row, Precision::Exact))
-                .then_some(NativeAttachEvent::Mouse {
-                    identity,
-                    column,
-                    row,
-                    button,
-                    phase,
-                    modifiers,
-                })
+            continues(view, press, column, row).then_some(NativeAttachEvent::Mouse {
+                identity,
+                column,
+                row,
+                button,
+                phase,
+                modifiers,
+            })
         }
         NativeAttachEvent::Motion {
             identity,
@@ -259,11 +255,16 @@ pub(super) fn admit(
             modifiers,
         } => {
             let (column, row) = if let Some(button) = drag {
-                view.pointer_admission
+                let press = *view
+                    .pointer_admission
                     .held
                     .iter()
                     .find(|held| held.button == button)?;
-                inside(view, host, column, row)
+                let (column, row) = inside(view, host, column, row);
+                if !continues(view, press, column, row) {
+                    return None;
+                }
+                (column, row)
             } else if unchanged(view, host, identity, column, row, Precision::Exact) {
                 (column, row)
             } else {
@@ -302,6 +303,13 @@ fn under(view: &AttachViewState, column: u16, row: u16) -> (Option<Uuid>, Option
             .map(|hit| hit.surface_id),
         super::runtime::attach_scene_pane_at(view, column, row),
     )
+}
+
+/// Whether a drag or release at a cell still belongs to `press`. With no gesture left (what was
+/// pressed closed at once, say), it must not reach something else: a program there would hear
+/// of a button it was never told is down.
+fn continues(view: &AttachViewState, press: HeldPress, column: u16, row: u16) -> bool {
+    owned(view, press.button) || under(view, column, row) == press.under
 }
 
 /// Whether a drag, a capture or a pane still owns the gesture of `button`.
