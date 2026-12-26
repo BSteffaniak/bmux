@@ -750,10 +750,10 @@ fn a_capacity_makes_room_before_the_first_draw() {
     }
 }
 
-/// Meshes that stand still are placed once. It never shows: not in a pixel, not in what was
-/// counted, whatever else moves, and they are let go when nobody draws them any more.
+/// What a backend drew before never shows: not in a pixel, not in what was counted, whatever
+/// moves and whatever stands still.
 #[test]
-fn what_stands_still_is_placed_once() {
+fn frames_drawn_before_never_show() {
     let ground = |shading| {
         let mut mesh = Mesh::new();
         let steps = 12_u32;
@@ -817,14 +817,5 @@ fn what_stands_still_is_placed_once() {
         if step < 4 {
             assert_eq!(drawn.stats(), whole.stats(), "step {step}");
         }
-        let (count, bytes) = kept.standing_meshes();
-        assert_eq!(count, if step == 0 { 0 } else { 4 }, "step {step}");
-        assert_eq!(bytes > 0, step > 0);
     }
-    recorder.begin_blank(cells, [1, 2], &environment);
-    let nothing = recorder.finish();
-    for _ in 0..=120 {
-        kept.render(&nothing, &spec).expect("drawn");
-    }
-    assert_eq!(kept.standing_meshes(), (0, 0));
 }

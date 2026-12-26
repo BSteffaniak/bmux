@@ -12,7 +12,6 @@ use super::backend::{BackendInfo, RenderBackend, RenderError, Ticket, Wait};
 use super::encode::{CellPixels, Coloring, Diffusion, Grid, finish, samples_supported};
 use super::frame::{ColorHold, FrameBuffer};
 use super::output::{CellFrame, Dither, RenderSpec, Rendered};
-use super::placements::{Placements, Standing};
 use super::raster::RasterStats;
 use super::scene::SceneList;
 use super::tiles::{From, Job, Outputs, Tiles};
@@ -57,9 +56,6 @@ pub struct CpuBackend {
     holds: BTreeMap<u32, ColorHold>,
     /// The parts of the last frame of each stream that had any.
     parts: BTreeMap<u32, Parts>,
-    placements: Placements,
-    /// Lists of standing draws, for reuse.
-    standing: Vec<Standing>,
     frames: Spares<FrameBuffer>,
     cells: Spares<CellFrame>,
     images: Spares<[u8]>,
@@ -137,12 +133,6 @@ impl CpuBackend {
     pub const fn simd(mut self, limit: Limit) -> Self {
         self.simd = Some(limit);
         self
-    }
-
-    /// How many meshes' places are kept, and their bytes.
-    #[cfg(test)]
-    pub(super) fn standing_meshes(&self) -> (usize, usize) {
-        self.placements.kept()
     }
 
     /// Split frames of any size among this backend's threads.
@@ -223,13 +213,6 @@ impl CpuBackend {
             }),
             hold,
             pixels,
-            standing: {
-                let drawn = parts.as_ref().is_some_and(|parts| !parts.draw);
-                let first = if drawn { scene.part_draws() } else { 0 };
-                let mut standing = self.standing.pop().unwrap_or_default();
-                self.placements.find(&scene, first, &mut standing);
-                standing
-            },
             parts,
             scene,
             spec,
@@ -322,12 +305,10 @@ impl CpuBackend {
             hold,
             image,
             parts,
-            standing,
             pixels: _,
             reads_scene: _,
         } = buffers;
         let mut rendered = Rendered::new(stats);
-        self.standing.push(standing);
         if let Some(parts) = parts.filter(|parts| parts.draw)
             && let Some(kept) = self.parts.get_mut(&spec.stream)
             && kept.shown_by(&scene, spec.samples)
@@ -363,10 +344,6 @@ impl CpuBackend {
     /// Draw every frame submitted and not drawn, all at once but for frames whose cells follow
     /// others' of the same stream.
     fn draw_waiting(&mut self) {
-        let submitted = |waiting: &Waiting| matches!(waiting.state, State::Submitted(..));
-        if self.waiting.iter().any(submitted) {
-            self.placements.begin();
-        }
         loop {
             let mut drawing = std::mem::take(&mut self.drawing);
             for index in 0..self.waiting.len() {
@@ -437,8 +414,6 @@ struct Buffers {
     image: Option<Arc<[u8]>>,
     /// The scene's parts on their own, if they are worth it.
     parts: Option<PartsFrame>,
-    /// The draws whose meshes' places are known.
-    standing: Standing,
     /// Whether the frame must be drawn before the rest, because an effect reads all of it.
     reads_scene: bool,
 }
@@ -454,7 +429,6 @@ impl Buffers {
         Some(Job {
             scene: &self.scene,
             samples: self.spec.samples,
-            standing: &self.standing,
             from: From::PartsAlone,
             outputs: Outputs {
                 frame: Arc::get_mut(&mut parts.frame),
@@ -470,7 +444,6 @@ impl Buffers {
         Job {
             scene: &self.scene,
             samples: self.spec.samples,
-            standing: &self.standing,
             from: parts.map_or(From::Nothing, |parts| From::Parts(&parts.frame)),
             outputs: Outputs {
                 frame: self.frame.as_mut().and_then(Arc::get_mut),
@@ -491,7 +464,6 @@ impl Buffers {
         Some(Job {
             scene: &self.scene,
             samples: self.spec.samples,
-            standing: &self.standing,
             from: From::Drawn(drawn),
             outputs: Self::outputs(
                 &self.spec,

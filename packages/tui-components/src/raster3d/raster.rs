@@ -5,8 +5,6 @@
 // only inlining into the dispatched kernels does (see `bmux_cpu_dispatch`'s documentation).
 #![allow(clippy::inline_always)]
 
-use std::sync::Arc;
-
 use bmux_color::Rgb;
 use bmux_tui::geometry::Size;
 
@@ -21,9 +19,7 @@ use super::view::{Containment, Environment, Plane, View};
 use crate::world::Vec3;
 
 mod prepared;
-pub(super) use prepared::Placed;
 pub use prepared::PreparedMesh;
-use prepared::prepare_placed;
 
 /// The most vertices a triangle clipped by six planes can have.
 const MAX_CLIPPED: usize = 9;
@@ -881,23 +877,12 @@ bmux_cpu_dispatch::dispatch! {
         environment: &Environment,
         draws: &[Draw],
         first: usize,
-        standing: &[(usize, Arc<Placed>)],
     ) {
-        // Those of these draws whose meshes stand still, in the same order.
-        let mut standing = &standing[standing.partition_point(|(number, _)| *number < first)..];
         let light = Light::new(environment);
         for (index, draw) in (first..).zip(draws) {
             match draw {
                 Draw::Mesh(draw) => {
                     let (mesh, instance) = (&draw.mesh, &draw.instance);
-                    if let [(number, placed), rest @ ..] = standing
-                        && *number == index
-                    {
-                        let look = (instance.tint, instance.tag);
-                        prepare_placed(geometry, view, &light, mesh, placed, look);
-                        standing = rest;
-                        continue;
-                    }
                     prepare_mesh(geometry, view, &light, mesh, instance, draw.coverage);
                 }
                 Draw::Quad(draw) => {

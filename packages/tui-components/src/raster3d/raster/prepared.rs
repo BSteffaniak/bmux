@@ -1,6 +1,6 @@
 //! View-independent geometry for one immutable mesh placement.
 
-use std::mem::{size_of, size_of_val};
+use std::mem::size_of_val;
 use std::sync::Arc;
 
 use super::{
@@ -23,7 +23,7 @@ pub struct PreparedMesh {
 
 /// Where a mesh's vertices and faces lie in the world.
 #[derive(Debug)]
-pub(in super::super) struct Placed {
+struct Placed {
     sphere: Option<(Vec3, f64)>,
     positions: Box<[Vec3]>,
     normals: Box<[Option<Vec3>]>,
@@ -32,7 +32,7 @@ pub(in super::super) struct Placed {
 }
 
 impl Placed {
-    pub(in super::super) fn new(mesh: &Mesh, transform: &Affine) -> Self {
+    fn new(mesh: &Mesh, transform: &Affine) -> Self {
         let sphere = mesh
             .bounding_sphere()
             .map(|(center, radius)| (transform.apply(center), radius * transform.stretch()));
@@ -69,18 +69,8 @@ impl Placed {
     }
 
     /// Its heap payload.
-    pub(in super::super) fn bytes(&self) -> usize {
+    fn bytes(&self) -> usize {
         size_of_val(&*self.positions) + size_of_val(&*self.normals) + size_of_val(&*self.faces)
-    }
-
-    /// [`Self::bytes`] of `mesh`, before it is placed.
-    pub(in super::super) fn bytes_for(mesh: &Mesh) -> usize {
-        let normals = match mesh.material().shading {
-            Shading::Gouraud => mesh.vertices().len(),
-            _ => 0,
-        };
-        (mesh.vertices().len() + mesh.triangles().len()) * size_of::<Vec3>()
-            + normals * size_of::<Option<Vec3>>()
     }
 }
 
@@ -189,7 +179,7 @@ bmux_cpu_dispatch::dispatch! {
 
 /// Prepare the triangles of `mesh`, which lies as `placed` says, with the tint and tag of `look`.
 #[inline(always)]
-pub(super) fn prepare_placed(
+fn prepare_placed(
     geometry: &mut Geometry,
     view: &View,
     light: &Light,

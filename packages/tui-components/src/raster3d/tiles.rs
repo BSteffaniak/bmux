@@ -20,7 +20,6 @@ use super::encode::{CellPixels, Coloring, Grid, encode_row, hold_row, resolve_ro
 use super::fill::{self, Prim, Target};
 use super::frame::{ColorHold, FrameBuffer, Palette, held, pack, unpack};
 use super::output::{CellEncoding, CellFrame, CellOptions, Dither, RasterCell};
-use super::placements::Standing;
 use super::raster::{Geometry, RasterStats, scene_prims};
 use super::scene::{Draw, SceneList};
 use super::view::View;
@@ -57,8 +56,6 @@ pub(super) struct Job<'j> {
     /// Samples per pixel, across and down: powers of two.
     pub samples: [u16; 2],
     pub from: From<'j>,
-    /// The draws whose meshes' places are known.
-    pub standing: &'j Standing,
     pub outputs: Outputs<'j>,
 }
 
@@ -142,14 +139,7 @@ impl Chunk {
         if let Some(view) = &frame.view {
             for (first, draws) in scene.numbered(range) {
                 let environment = scene.environment();
-                scene_prims(
-                    &mut self.geometry,
-                    view,
-                    environment,
-                    draws,
-                    first,
-                    frame.standing,
-                );
+                scene_prims(&mut self.geometry, view, environment, draws, first);
             }
         }
         self.bins.sort(&self.geometry.prims, frame.size, frame.tile);
@@ -241,7 +231,6 @@ impl Tiles {
                     scene,
                     samples,
                     from,
-                    standing,
                     outputs,
                 } = job;
                 let view = scene.view().and_then(|view| view.sampled(samples));
@@ -276,7 +265,6 @@ impl Tiles {
                     size,
                     samples,
                     from,
-                    standing,
                     tile,
                     chunks: &slot.chunks[..used],
                     lights: lit.then_some(&slot.lights),
@@ -486,7 +474,6 @@ struct Frame<'f> {
     samples: [u16; 2],
     /// What there is of it already.
     from: From<'f>,
-    standing: &'f Standing,
     /// How high its tiles are.
     tile: usize,
     /// Its draws, prepared in runs.

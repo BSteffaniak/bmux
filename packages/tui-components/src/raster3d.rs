@@ -157,7 +157,6 @@ mod glyphs;
 mod grid;
 mod mesh;
 mod output;
-mod placements;
 mod raster;
 mod scene;
 mod shade;
