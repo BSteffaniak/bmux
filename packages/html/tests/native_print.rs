@@ -731,6 +731,26 @@ fn columns_go_on_after_a_break_above_their_content() {
     }
 }
 
+/// Text in columns that goes on on a page of another width goes on from the first of it in
+/// every column.
+#[test]
+fn columns_laid_out_again_for_another_page_keep_their_text() {
+    for count in (40..=130).step_by(6) {
+        let words: String = (0..count).map(|n| format!("wo{n:03}rd ")).collect();
+        let html = format!(
+            "<!DOCTYPE html><style>@page x{{margin:2cm}}</style><table><td style='width:50%'>h<td style='columns:2;page:x'>first<table style='break-inside:avoid' border=1><td>{words}</table></table>"
+        );
+        let document = HtmlEngine::native()
+            .load(&html, None, PagePolicy::default())
+            .unwrap();
+        let shown = printed(&document).concat();
+        let lost: Vec<usize> = (0..count)
+            .filter(|n| shown.matches(&format!("wo{n:03}rd")).count() != 1)
+            .collect();
+        assert!(lost.is_empty(), "of {count}: {lost:?}");
+    }
+}
+
 /// Boxes with so many parts that each page looks only at those near it show every part once,
 /// in whatever order they are.
 #[test]

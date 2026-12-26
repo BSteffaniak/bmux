@@ -4705,9 +4705,38 @@ impl Resumed {
         for (origin, f) in items {
             Self::default().walk(f, origin.y, info, carry, y, &mut texts);
         }
-        self.left
+        // (Text after the first still to come may be above it, in the columns beside it.)
+        self.left.iter().all(|(node, from)| {
+            texts.left.get(node).is_some_and(|left| left <= from)
+                && texts.shown.get(node).is_none_or(|shown| shown < from)
+        })
+    }
+
+    /// Where a page starting at `y` of `items`, laid out with this, starts to show all the
+    /// text still to come: where the first of it is may be further down one column than the
+    /// text the next one starts with.
+    #[must_use]
+    pub fn above_all(&self, items: &[(Point, Arc<Fragment>)], info: &dyn BreakInfo, y: f32) -> f32 {
+        fn visit(of: &Resumed, f: &Fragment, top: f32, info: &dyn BreakInfo, y: f32) -> f32 {
+            if reach(f, top).0 >= y - EPSILON || box_breaks(info, f).table_part != TablePart::None {
+                return y;
+            }
+            if let (FragmentKind::Text(text), Some(node)) = (&f.kind, f.node) {
+                let left = of.left.get(&node);
+                return if left.is_some_and(|&from| text.source_range.start >= from) {
+                    top
+                } else {
+                    y
+                };
+            }
+            children(f)
+                .map(|(offset, child)| visit(of, child, top + offset.y, info, y))
+                .fold(y, f32::min)
+        }
+        items
             .iter()
-            .all(|(node, from)| texts.left.get(node).is_some_and(|left| left <= from))
+            .map(|(origin, f)| visit(self, f, origin.y, info, y))
+            .fold(y, f32::min)
     }
 
     /// The offset of text that was all shown.
