@@ -16809,7 +16809,7 @@ mod tests {
                 execution.terminal_session_ended.load(Ordering::SeqCst),
                 execution.terminal_owner_retired.load(Ordering::SeqCst),
                 execution.cleanup_failed.load(Ordering::SeqCst),
-                execution.durable_capture_complete());
+                execution.capture_state().complete);
         });
         assert_eq!(execution.outcome.lock().unwrap().0, Some(0));
         assert!(!execution.cleanup_failed.load(Ordering::SeqCst));
