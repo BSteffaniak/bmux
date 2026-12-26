@@ -335,15 +335,27 @@ impl Typing {
             }),
         })
         .await;
-        while self.view().await.panes[0].availability != PaneAvailability::Ready {
-            let leader = leader_of(&self.cluster).await;
-            let launched = crate::worker_reconciler::reconcile_once(
-                self.cluster.callers[leader].as_ref(),
-                &self.cluster.identities[leader],
-                &self.cluster.registries[leader],
-            )
-            .await;
-            assert!(launched.is_ok(), "{launched:?}");
+        // Every node reconciles; only the one that leads launches.
+        let reconcilers: Vec<_> = (0..self.cluster.callers.len())
+            .map(|index| {
+                bmux_plugin_sdk::rt::spawn(crate::worker_reconciler::run(
+                    self.cluster.callers[index].clone(),
+                    self.cluster.identities[index].clone(),
+                    self.cluster.registries[index].clone(),
+                ))
+            })
+            .collect();
+        loop {
+            let view = self.view().await;
+            if view.panes[0].availability == PaneAvailability::Ready
+                && view.pending_workflows.is_empty()
+            {
+                break;
+            }
+            sleep(Duration::from_millis(10)).await;
+        }
+        for reconciler in reconcilers {
+            reconciler.abort();
         }
     }
 
