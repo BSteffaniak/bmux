@@ -10,6 +10,8 @@ use std::fmt::Write as _;
 use std::time::Duration;
 use switchy_uuid::Uuid;
 
+use crate::program::step::{ProgramStep, escape_text};
+
 /// Top-level playbook definition parsed from either TOML or line DSL.
 #[derive(Debug, Clone)]
 pub struct Playbook {
@@ -369,8 +371,14 @@ pub enum Action {
         contains: Option<String>,
         not_contains: Option<String>,
         matches: Option<String>,
+        /// The whole text, blanks at the ends of rows and rows at the end aside.
+        equals: Option<String>,
+        /// The `@resource` that holds the whole screen, styles and cursor too.
+        resource: Option<String>,
         scrollback: bool,
     },
+    /// Start, drive or check a program with the same output in every run.
+    Program(ProgramStep),
     /// Assert layout structure.
     AssertLayout { pane_count: u32 },
     /// Assert cursor position in a pane.
@@ -811,6 +819,7 @@ impl Action {
             Self::Sleep { .. } => "sleep",
             Self::Snapshot { .. } => "snapshot",
             Self::AssertScreen { .. } => "assert-screen",
+            Self::Program(step) => step.name(),
             Self::AssertLayout { .. } => "assert-layout",
             Self::AssertCursor { .. } => "assert-cursor",
             Self::ResizeViewport { .. } => "resize-viewport",
@@ -911,6 +920,8 @@ impl Action {
                 contains,
                 not_contains,
                 matches,
+                equals,
+                resource,
                 scrollback,
             } => {
                 let mut line = "assert-screen".to_string();
@@ -926,11 +937,18 @@ impl Action {
                 if let Some(m) = matches {
                     write!(line, " matches='{}'", escape_single_quote(m)).unwrap();
                 }
+                if let Some(text) = equals {
+                    write!(line, " equals='{}'", escape_text(text)).unwrap();
+                }
+                if let Some(name) = resource {
+                    write!(line, " resource='{}'", escape_single_quote(name)).unwrap();
+                }
                 if *scrollback {
                     line.push_str(" scrollback=true");
                 }
                 line
             }
+            Self::Program(step) => step.to_dsl(),
             Self::AssertLayout { pane_count } => {
                 format!("assert-layout pane_count={pane_count}")
             }
@@ -1468,12 +1486,21 @@ mod tests {
     }
 
     #[test]
+    fn to_dsl_round_trip_assert_screen_resource() {
+        let line = "assert-screen pane=2 resource='SCREEN'";
+        let action = crate::parse_dsl::parse_action_line(line).unwrap();
+        assert_eq!(action.to_dsl(), line);
+    }
+
+    #[test]
     fn to_dsl_round_trip_assert_screen() {
         let action = Action::AssertScreen {
             pane: Some(1),
             contains: Some("hello".to_string()),
             not_contains: Some("error".to_string()),
             matches: Some("\\d+".to_string()),
+            equals: Some("a 'b'\n漢 \\".to_string()),
+            resource: None,
             scrollback: true,
         };
         let (_, parsed) = round_trip(&action);
@@ -1483,9 +1510,13 @@ mod tests {
                 contains,
                 not_contains,
                 matches,
+                equals,
+                resource,
                 scrollback,
             } => {
                 assert_eq!(pane, Some(1));
+                assert_eq!(equals.as_deref(), Some("a 'b'\n漢 \\"));
+                assert!(resource.is_none());
                 assert_eq!(contains.as_deref(), Some("hello"));
                 assert_eq!(not_contains.as_deref(), Some("error"));
                 assert_eq!(matches.as_deref(), Some("\\d+"));

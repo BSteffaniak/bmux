@@ -146,6 +146,26 @@ pub fn parse_key(token: &str) -> Result<KeyPress> {
     Ok(KeyPress { key, mods })
 }
 
+/// As `press` takes it: `q`, `Enter`, `C-c`.
+impl std::fmt::Display for KeyPress {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        for (held, prefix) in [
+            (self.mods.ctrl, "C-"),
+            (self.mods.alt, "A-"),
+            (self.mods.shift, "S-"),
+        ] {
+            if held {
+                formatter.write_str(prefix)?;
+            }
+        }
+        match self.key {
+            Key::Char(c) => write!(formatter, "{c}"),
+            Key::F(number) => write!(formatter, "F{number}"),
+            key => write!(formatter, "{key:?}"),
+        }
+    }
+}
+
 fn parse_key_name(name: &str) -> Option<Key> {
     let mut chars = name.chars();
     if let (Some(c), None) = (chars.next(), chars.next()) {
