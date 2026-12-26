@@ -644,16 +644,19 @@ fn pages_with_little_room_take_no_slices() {
 #[test]
 fn text_running_down_shows_every_glyph_once() {
     let letters = "abcdefghijklmnopqrstuvwxyz".repeat(2);
+    let ukrainian = "абвгґдеєжзиіїйклмнопрстуфхцчшщьюя".repeat(2);
     for top in [0, 3, 8, 13] {
         for size in [900, 400] {
-            let body = format!(
-                "<body style='margin:{top}px 0 0'><div style='writing-mode:vertical-rl;height:{size}px'>{letters}</div>"
-            );
-            let mut shown: Vec<char> = sheets("22px", &body).concat().chars().collect();
-            shown.sort_unstable();
-            let mut want: Vec<char> = letters.chars().collect();
-            want.sort_unstable();
-            assert_eq!(shown, want, "{top} {size}");
+            for letters in [&letters, &ukrainian] {
+                let body = format!(
+                    "<body style='margin:{top}px 0 0'><div style='writing-mode:vertical-rl;height:{size}px'>{letters}</div>"
+                );
+                let mut shown: Vec<char> = sheets("22px", &body).concat().chars().collect();
+                shown.sort_unstable();
+                let mut want: Vec<char> = letters.chars().collect();
+                want.sort_unstable();
+                assert_eq!(shown, want, "{top} {size}");
+            }
         }
     }
     // Columns of letters that do not end at the same heights.
