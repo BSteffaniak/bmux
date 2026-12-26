@@ -235,6 +235,8 @@ pub struct ServerEnv {
     pub teardown_timeout_secs: Option<u64>,
     /// What the server logs, if not its default level.
     pub log_level: Option<&'static str>,
+    /// The manifest of a slot called `dev` that all commands run in.
+    pub slot_manifest: Option<PathBuf>,
 }
 
 impl ServerEnv {
@@ -280,6 +282,7 @@ impl ServerEnv {
             shell_home: None,
             teardown_timeout_secs: None,
             log_level: None,
+            slot_manifest: None,
         }
     }
 
@@ -355,6 +358,14 @@ impl ServerEnv {
             .env("BMUX_DATA_DIR", &self.data_dir)
             .env("BMUX_STATE_DIR", &self.state_dir)
             .env("BMUX_LOG_DIR", &self.log_dir);
+        if let Some(manifest) = &self.slot_manifest {
+            // The slot has a directory of its own, and may have a shared file under it.
+            command
+                .env_remove("BMUX_CONFIG_DIR")
+                .env_remove("BMUX_NO_BASE_CONFIG")
+                .env("BMUX_SLOTS_MANIFEST", manifest)
+                .env("BMUX_SLOT_NAME", "dev");
+        }
         command
     }
 
