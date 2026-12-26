@@ -1309,9 +1309,17 @@ fn validate_lease_duration(authority: &WorkerAuthority) -> Result<(), WorkerServ
     Ok(())
 }
 
+/// The leases accepted for one execution at the highest term seen: the last of each node that
+/// issued one. Every ingress issues and counts its own, so their sequences say nothing about
+/// each other. A pane that changes hands gets a new generation, which ends them all.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct AcceptedLeases {
+    term: u64,
+    issuers: BTreeMap<String, AcceptedLease>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct AcceptedLease {
-    term: u64,
     sequence: u64,
     lease_id: switchy_uuid::Uuid,
     accepted_monotonic_ms: u64,
@@ -1330,12 +1338,13 @@ pub struct WorkerExecutionAuthority {
 
 #[derive(Debug, Clone, Default)]
 pub struct WorkerFenceState {
-    accepted: BTreeMap<switchy_uuid::Uuid, AcceptedLease>,
+    accepted: BTreeMap<switchy_uuid::Uuid, AcceptedLeases>,
 }
 
 impl WorkerFenceState {
-    /// Validates one worker mutation and advances the per-execution fencing
-    /// watermark only after signature and scope checks succeed.
+    /// Validates one worker mutation and advances the fencing watermark of the
+    /// execution (its term) and the issuer (its sequence) only after signature
+    /// and scope checks succeed.
     ///
     /// `monotonic_now_ms` must come from a process-local monotonic clock. A new
     /// process starts with an empty `WorkerFenceState`, invalidating old cached
@@ -1356,17 +1365,19 @@ impl WorkerFenceState {
         validate_scope(expected, authority, required_class)?;
         validate_lease_duration(authority)?;
 
-        if let Some(previous) = self.accepted.get(&authority.execution_id.value) {
-            if authority.control_term < previous.term {
+        if let Some(accepted) = self.accepted.get(&authority.execution_id.value) {
+            if authority.control_term < accepted.term {
                 return Err(WorkerServiceError::StaleTerm {
-                    expected_minimum: previous.term,
+                    expected_minimum: accepted.term,
                     received: authority.control_term,
                 });
             }
-            if authority.control_term == previous.term {
+            if authority.control_term == accepted.term
+                && let Some(previous) = accepted.issuers.get(&authority.issuer_node_id)
+            {
                 if authority.lease_sequence < previous.sequence {
                     return Err(WorkerServiceError::StaleTerm {
-                        expected_minimum: previous.term,
+                        expected_minimum: accepted.term,
                         received: authority.control_term,
                     });
                 }
@@ -1386,10 +1397,20 @@ impl WorkerFenceState {
             }
         }
 
-        self.accepted.insert(
-            authority.execution_id.value,
-            AcceptedLease {
+        let accepted = self
+            .accepted
+            .entry(authority.execution_id.value)
+            .or_insert_with(|| AcceptedLeases {
                 term: authority.control_term,
+                issuers: BTreeMap::new(),
+            });
+        if accepted.term != authority.control_term {
+            accepted.term = authority.control_term;
+            accepted.issuers.clear();
+        }
+        accepted.issuers.insert(
+            authority.issuer_node_id.clone(),
+            AcceptedLease {
                 sequence: authority.lease_sequence,
                 lease_id: authority.lease_id,
                 accepted_monotonic_ms: monotonic_now_ms,
@@ -1830,6 +1851,34 @@ mod tests {
             ),
             Err(WorkerServiceError::LeaseExpired)
         );
+    }
+
+    /// Two nodes issue leases for one pane, each by a count of its own: neither holds up the
+    /// other, an older lease of either is still refused, and a new term ends both.
+    #[test]
+    fn leases_are_ordered_per_issuer_within_a_term() {
+        let expected = expected();
+        let mut state = WorkerFenceState::default();
+        let mut accept = |issuer: &str, term, sequence| {
+            let mut lease = authority(term, sequence);
+            lease.issuer_node_id = issuer.to_string();
+            state.validate_mutation(
+                &expected,
+                &lease,
+                WorkerOperationClass::Interactive,
+                10,
+                &VerifiedLease::assumed(),
+            )
+        };
+        let refused = |result| matches!(result, Err(WorkerServiceError::StaleTerm { .. }));
+        accept("node:a", 1, 500).unwrap();
+        accept("node:b", 1, 3).unwrap();
+        accept("node:a", 1, 501).unwrap();
+        assert!(refused(accept("node:b", 1, 2)), "b's own order holds");
+        assert!(refused(accept("node:a", 1, 500)), "a's own order holds");
+        accept("node:b", 2, 1).unwrap();
+        assert!(refused(accept("node:a", 1, 502)), "the term is over");
+        accept("node:a", 2, 1).unwrap();
     }
 
     #[test]

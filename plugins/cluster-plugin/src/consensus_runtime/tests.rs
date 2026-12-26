@@ -243,6 +243,57 @@ async fn a_follower_waits_for_the_next_leader_and_gives_up_without_a_quorum() {
     }
 }
 
+/// A follower that restarts comes back in the term it left when the leader reaches it in time.
+/// Workers then still know the leases it issued before, so its next ones must rank above them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_restarted_follower_issues_leases_above_its_earlier_ones() {
+    let network = MemoryNetwork::default();
+    let roots = [
+        TempDir::new().unwrap(),
+        TempDir::new().unwrap(),
+        TempDir::new().unwrap(),
+    ];
+    let ids = [NodeId::from(41), NodeId::from(42), NodeId::from(43)];
+    let mut nodes = Vec::new();
+    for index in 0..3 {
+        nodes.push(start_node(roots[index].path(), ids[index], &network, index == 0).await);
+    }
+    assert_eq!(wait_for_leader(&[&nodes[0]]).await, ids[0]);
+    nodes[0]
+        .change_voters(ids.iter().map(|id| (*id, endpoint(*id))).collect())
+        .await
+        .unwrap();
+    let mut revision = 1;
+    nodes[0].mutate(command(1, 1)).await.unwrap();
+    let mut follower = nodes.remove(1);
+    let mut last = (0, 0);
+    for _ in 0..3 {
+        wait_for_revision(&follower, revision).await;
+        for _ in 0..30 {
+            let lease = follower.next_lease();
+            // The sequence alone rises, whatever the term does on a slow machine.
+            assert!(
+                lease.0 >= last.0 && lease.1 > last.1,
+                "{lease:?} after {last:?}"
+            );
+            last = lease;
+        }
+        follower.shutdown().await.unwrap();
+        network.unregister(ids[1]);
+        revision += 1;
+        let leader = wait_for_leader(&[&nodes[0], &nodes[1]]).await;
+        let leader = nodes.iter().find(|node| node.node_id() == leader).unwrap();
+        leader
+            .mutate(command(revision.into(), revision.into()))
+            .await
+            .unwrap();
+        follower = start_node(roots[1].path(), ids[1], &network, false).await;
+    }
+    for node in nodes.iter().chain([&follower]) {
+        node.shutdown().await.unwrap();
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn founder_commits_dedups_and_recovers_after_restart() {
     let root = TempDir::new().unwrap();
