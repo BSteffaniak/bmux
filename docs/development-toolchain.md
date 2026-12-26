@@ -4,6 +4,8 @@
 its locked rust-overlay revision, not the current rustup stable channel. Update
 that input deliberately with `nix flake update rust-overlay`, then validate the
 new compiler. There is no independently maintained rust-toolchain.toml.
+`msrv` in `clippy.toml` names the same version, so that a newer Clippy does not
+suggest what the locked compiler lacks; raise it with the input.
 
 ## Terminals, scripts, and agents
 

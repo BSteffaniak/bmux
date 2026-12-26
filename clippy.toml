@@ -1,3 +1,6 @@
+# The Rust version flake.lock selects: a newer Clippy must not ask for standard library functions
+# (or their `const`) that it lacks. Raise it with the rust-overlay input.
+msrv = "1.99.0"
 # Postcard advertises optional embedded-io 0.4/0.6 adapters; neither is enabled
 # in our build. Cargo metadata still reports both to Clippy's cargo lint.
 allowed-duplicate-crates = ["embedded-io"]
