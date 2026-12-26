@@ -555,7 +555,12 @@ mod tests {
                 command.env("BMUX_SHELL_MARKER", marker);
             }
             let mut child = command.stdin(std::process::Stdio::piped()).spawn().unwrap();
-            std::io::Write::write_all(child.stdin.as_mut().unwrap(), input.as_bytes()).unwrap();
+            // Without a marker the script ends without reading, so its input may already be closed.
+            if let Err(error) =
+                std::io::Write::write_all(child.stdin.as_mut().unwrap(), input.as_bytes())
+            {
+                assert_eq!(error.kind(), std::io::ErrorKind::BrokenPipe, "{error}");
+            }
             assert!(child.wait().unwrap().success());
             std::fs::read_to_string(&out).ok()
         };

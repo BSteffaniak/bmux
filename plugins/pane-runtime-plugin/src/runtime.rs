@@ -27775,8 +27775,10 @@ exit 7"#
     /// A caller whose deadline passes while the runtime starts gets
     /// `RuntimeStartPending`; the start goes on, and the next start of the
     /// session joins it rather than spawning a second first pane.
+    ///
+    /// On one thread: the start cannot run before its caller has looked at the deadline.
     #[cfg(unix)]
-    #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+    #[switchy_async::test]
     async fn a_start_outlasting_its_caller_finishes_and_is_joined() {
         use bmux_pane_runtime_state::SessionRuntimeManagerApi as _;
         let host = crate::runtime::PaneRuntimeHost::detached();
