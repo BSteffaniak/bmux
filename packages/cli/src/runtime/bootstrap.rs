@@ -793,13 +793,16 @@ async fn run_server_start_inner(
         plugin_host.problems(),
     )?;
     register_express_interactive_service_routes(&server)?;
-    Box::pin(activate_loaded_plugins(
+    let left_out = Box::pin(activate_loaded_plugins(
         &loaded_plugins,
         &loaded_plugins,
         &config,
         &paths,
     ))
     .await?;
+    plugin_host.leave_out(left_out);
+    // The rest of the startup is about those that are active.
+    let loaded_plugins = live_plugins.snapshot();
     for plugin in loaded_plugins.iter() {
         plugin
             .contribute_extensions(&extension_points)

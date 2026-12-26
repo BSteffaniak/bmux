@@ -43,6 +43,8 @@ fn build_cdylib(example: &str) -> PathBuf {
 struct Sandbox {
     env: support::ServerEnv,
     server: Option<Child>,
+    /// What the server's environment has besides.
+    server_env: Vec<(&'static str, &'static str)>,
 }
 
 impl Sandbox {
@@ -68,7 +70,11 @@ impl Sandbox {
             "[plugins]\nenabled = [{enabled}]\nsearch_paths = [{:?}]\n",
             env.root().join("plugins").display().to_string()
         ));
-        Self { env, server: None }
+        Self {
+            env,
+            server: None,
+            server_env: Vec::new(),
+        }
     }
 
     /// A sandbox whose plugins are copied directories (a process plugin's
@@ -205,6 +211,7 @@ impl Sandbox {
             .command(&["server", "start", "--foreground-internal"])
             // Plugins' `info` records reach the server's logger.
             .env("BMUX_LOG_LEVEL", "info")
+            .envs(self.server_env.iter().copied())
             .stdout(stdout)
             .stderr(stderr)
             .spawn()
@@ -731,6 +738,156 @@ kind = "example.crashes/ui"
             .expect("send input");
         let second = shown(&mut client).await;
         assert_ne!(first, second, "another process shows the UI");
+    });
+}
+
+/// The start of a test plugin's script, which can import `bmux_ui`.
+fn sdk_import() -> String {
+    let sdk = workspace_root().join("packages/plugin-ui-python");
+    format!("import sys\nsys.path.insert(0, {:?})\n", sdk.display())
+}
+
+/// A sandbox with process plugins given as id, script and manifest lines.
+fn process_plugins(plugins: &[(&str, &str, &str)]) -> Sandbox {
+    let sources = support::TempDirGuard::new("process-plugins");
+    let dirs: Vec<(&str, PathBuf)> = plugins
+        .iter()
+        .map(|(id, script, manifest)| {
+            let script = format!("{}{script}", sdk_import());
+            write_process_plugin(sources.path(), id, &script, manifest);
+            (*id, sources.path().join(id))
+        })
+        .collect();
+    let dirs: Vec<(&str, &Path)> = dirs.iter().map(|(id, dir)| (*id, dir.as_path())).collect();
+    Sandbox::with_plugin_dirs(&dirs)
+}
+
+async fn connect(sandbox: &Sandbox, name: &str) -> bmux_client::BmuxClient {
+    let env = &sandbox.env;
+    let paths = bmux_config::ConfigPaths::new(
+        env.config_dir.clone(),
+        env.runtime_dir.clone(),
+        env.data_dir.clone(),
+        env.state_dir.clone(),
+    );
+    bmux_client::BmuxClient::connect_with_paths_and_timeout(&paths, name, support::HANG_GUARD)
+        .await
+        .expect("connect")
+}
+
+/// The plugins the server runs, of those written for a test.
+async fn running(client: &mut bmux_client::BmuxClient) -> Vec<String> {
+    use bmux_plugin_sdk::host_points::{host_plugins_state, host_plugins_types::RunningPlugin};
+    let answer = client
+        .invoke_service_raw(
+            "bmux.plugins.read",
+            bmux_ipc::InvokeServiceKind::Query,
+            host_plugins_state::INTERFACE_ID_STR,
+            host_plugins_state::OP_RUNNING.as_str(),
+            bmux_plugin_sdk::encode_service_message(&()).unwrap(),
+        )
+        .await
+        .expect("running plugins");
+    let plugins: Vec<RunningPlugin> =
+        bmux_plugin_sdk::decode_service_message(&answer).expect("running plugins");
+    let ids = plugins.into_iter().map(|plugin| plugin.id);
+    ids.filter(|id| id.starts_with("example.")).collect()
+}
+
+/// Answers every request, except as `on_activate` and `on_event` say.
+fn answering(on_activate: &str, on_event: &str) -> String {
+    format!(
+        r#"
+import os, time
+from bmux_ui import protocol
+
+while (payload := protocol.read_frame(sys.stdin.buffer)) is not None:
+    request = protocol.decode_request(payload)
+    id = request.fields["invocation_id"]
+    if request.name == "Event":
+        {on_event}
+        answer = protocol.event_response(id)
+    else:
+        if "deactivate" not in request.fields["symbol"]:
+            {on_activate}
+        answer = protocol.lifecycle_response(id)
+    protocol.write_frame(sys.stdout.buffer, answer)
+"#
+    )
+}
+
+/// The server starts without a process plugin that crashes, hangs or fails in
+/// its activation, and without those that need it, and says why.
+#[test]
+fn a_process_plugin_that_does_not_activate_is_left_out() {
+    let needs = |id: &str| {
+        format!("[[dependencies]]\nplugin_id = {id:?}\nversion_req = \"^0.1\"\nrequired = true\n")
+    };
+    let mut sandbox = process_plugins(&[
+        ("example.crashes", &answering("os._exit(3)", "pass"), ""),
+        ("example.hangs", &answering("time.sleep(600)", "pass"), ""),
+        (
+            "example.refuses",
+            r#"
+from bmux_ui import run, split
+
+class App:
+    def view(self):
+        raise ValueError("nothing to show")
+
+run(App(), layout=split("right", 22))
+"#,
+            "",
+        ),
+        (
+            "example.needs-one",
+            &answering("pass", "pass"),
+            &needs("example.crashes"),
+        ),
+        (
+            "example.needs-another",
+            &answering("pass", "pass"),
+            &needs("example.needs-one"),
+        ),
+        ("example.works", &answering("pass", "pass"), ""),
+    ]);
+    // Enough for a plugin that answers on a busy machine.
+    sandbox.server_env = vec![("BMUX_PROCESS_PLUGIN_TIMEOUT_MS", "10000")];
+    sandbox.start();
+    let runtime = switchy_async::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("test runtime");
+    runtime.block_on(async {
+        use bmux_plugin_sdk::host_points::host_plugin_problems::{self, PluginProblem};
+        let mut client = connect(&sandbox, "left-out-test").await;
+        assert_eq!(running(&mut client).await, ["example.works"]);
+        let answer = client
+            .invoke_service_raw(
+                "bmux.plugins.read",
+                bmux_ipc::InvokeServiceKind::Query,
+                host_plugin_problems::INTERFACE_ID_STR,
+                host_plugin_problems::OP_PROBLEMS.as_str(),
+                bmux_plugin_sdk::encode_service_message(&()).unwrap(),
+            )
+            .await
+            .expect("plugin problems");
+        let problems: Vec<PluginProblem> =
+            bmux_plugin_sdk::decode_service_message(&answer).expect("plugin problems");
+        for (id, reason) in [
+            ("example.crashes", "ended without answering"),
+            ("example.hangs", "timed out"),
+            ("example.refuses", "nothing to show"),
+            ("example.needs-one", "it needs 'example.crashes'"),
+            ("example.needs-another", "it needs 'example.needs-one'"),
+        ] {
+            assert!(
+                problems
+                    .iter()
+                    .any(|problem| problem.id == id && problem.reason.contains(reason)),
+                "{id}: {problems:#?}"
+            );
+        }
     });
 }
 
