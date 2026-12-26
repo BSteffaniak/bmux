@@ -564,12 +564,16 @@ async fn resolve_target_pane_id(
         return Ok(None);
     };
     let panes = list_panes(caller, Some(session_id)).await?.panes;
-    panes
-        .into_iter()
-        .enumerate()
-        .find(|(idx, _)| u32::try_from(*idx).ok() == Some(index))
-        .map(|(_, pane)| Some(pane.id))
+    pane_at_index(&panes, index)
+        .map(Some)
         .ok_or_else(|| format!("pane index '{index}' not found"))
+}
+
+/// The pane at an index of a selector, which counts from 1 as pane indexes do
+/// everywhere. There is no pane 0.
+fn pane_at_index(panes: &[api_pane_runtime_state::PaneSummary], index: u32) -> Option<Uuid> {
+    let position = usize::try_from(index.checked_sub(1)?).ok()?;
+    panes.get(position).map(|pane| pane.id)
 }
 
 async fn focus_pane(
@@ -7175,6 +7179,24 @@ mod tests {
             .await
             .expect("resolve by id should succeed");
         assert_eq!(resolved_id, alpha_id);
+    }
+
+    #[test]
+    fn pane_indexes_count_from_one() {
+        let ids = [Uuid::new_v4(), Uuid::new_v4()];
+        let panes = ids.map(|id| api_pane_runtime_state::PaneSummary {
+            id,
+            name: None,
+            shell: "sh".into(),
+            active_command: None,
+            cwd: None,
+            focused: false,
+        });
+        assert_eq!(pane_at_index(&panes, 0), None);
+        assert_eq!(pane_at_index(&panes, 1), Some(ids[0]));
+        assert_eq!(pane_at_index(&panes, 2), Some(ids[1]));
+        assert_eq!(pane_at_index(&panes, 3), None);
+        assert_eq!(pane_at_index(&panes, u32::MAX), None);
     }
 
     #[switchy_async::test]
