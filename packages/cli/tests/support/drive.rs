@@ -50,53 +50,36 @@ impl Drive {
         report
     }
 
-    /// Attach a 100x30 terminal to `session` of `server`, which sees exactly
-    /// that server's directories, with `extra` environment.
+    /// Attach a 100x30 terminal to `session` of `server`, with exactly the environment of that
+    /// server's commands and `extra`.
     pub fn attach(
         &self,
         server: &super::support::ServerEnv,
         session: &str,
         extra: &[(&str, &str)],
     ) {
-        let env = [
-            ("BMUX_NO_BASE_CONFIG", "1".to_owned()),
-            ("BMUX_RUNTIME_NAME", "default".to_owned()),
-            ("BMUX_TARGET", "local".to_owned()),
-            ("BMUX_RUNTIME_DIR", server.runtime_dir.display().to_string()),
-            ("BMUX_CONFIG_DIR", server.config_dir.display().to_string()),
-            ("BMUX_DATA_DIR", server.data_dir.display().to_string()),
-            ("BMUX_STATE_DIR", server.state_dir.display().to_string()),
-            ("BMUX_LOG_DIR", server.log_dir.display().to_string()),
-        ]
-        .into_iter()
-        .chain(extra.iter().map(|(key, value)| (*key, (*value).to_owned())))
-        .map(|(key, value)| format!("{key}={value}"))
-        .collect::<Vec<_>>();
-        let binary = super::support::bmux_binary();
+        let mut command = server.command(&["attach", session]);
+        command.envs(extra.iter().copied());
+        let text = |word: &std::ffi::OsStr| word.to_str().expect("utf-8").to_owned();
         // A killed test cannot run `drop`: the session ends with this process.
         let owner = std::process::id().to_string();
-        let mut start = vec![
-            "start",
-            "--owner-pid",
-            &owner,
-            "--name",
-            "attach",
-            "--size",
-            "100x30",
-            "--timeout",
-            "60",
-            "--no-screen",
-        ];
-        for entry in &env {
-            start.extend(["--env", entry.as_str()]);
-        }
-        start.extend([
-            "--",
-            binary.to_str().expect("utf-8 binary path"),
-            "attach",
-            session,
-        ]);
-        self.ok(&start, "start the attach client");
+        let mut words = ["start", "--owner-pid", &owner, "--name", "attach"]
+            .into_iter()
+            .chain(["--size", "100x30", "--timeout", "60", "--no-screen"])
+            .chain(["--", "env"])
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        // `env` takes what to leave out first. The drive has directories of its own there.
+        let unset = command.get_envs().filter(|(_, value)| value.is_none());
+        words.extend(unset.flat_map(|(name, _)| ["-u".to_owned(), text(name)]));
+        let set = command
+            .get_envs()
+            .filter_map(|(name, value)| Some((name, value?)));
+        words.extend(set.map(|(name, value)| format!("{}={}", text(name), text(value))));
+        words.push(text(command.get_program()));
+        words.extend(command.get_args().map(text));
+        let words = words.iter().map(String::as_str).collect::<Vec<_>>();
+        self.ok(&words, "start the attach client");
     }
 }
 

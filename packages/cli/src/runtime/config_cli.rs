@@ -1,8 +1,10 @@
+use bmux_config::live::{changed_settings, reload_rules};
 use bmux_config::{
     BmuxConfig, CompositionResolution, ConfigCheck, ConfigLoadOverrides, ConfigPaths,
     ConfigProblem, ConfigScopeTarget, ScopedConfigLoadRequest, check_config_files,
     check_config_text, load_config_text, quoted_key, update_file,
 };
+use bmux_config_composition::{Reload, dotted, keys};
 use bmux_error::{Context, Result};
 use bmux_keybind::{RuntimeAction, parse_action};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -213,12 +215,43 @@ fn change_config(key: &str, change: Change<'_>) -> Result<u8> {
     }
     if !edit.remaining.is_empty() {
         eprintln!(
-            "bmux warning: {} has other problems:\n{}",
+            "bmux warning: {} has other problems:\n{}\n\
+             a running bmux that did not start with them takes no change until they are right",
             path.display(),
             problem_lines(&edit.remaining)
         );
     }
+    for setting in awaiting_restart(&edit, &active.paths) {
+        eprintln!("{setting} takes effect after bmux is restarted");
+    }
     Ok(0)
+}
+
+/// The settings that `edit` changes and that a running bmux keeps as they are.
+fn awaiting_restart(edit: &ConfigEdit, paths: &ConfigPaths) -> Vec<String> {
+    let changed = changed_settings(&edit.before, &edit.after);
+    if changed.is_empty() {
+        return Vec::new();
+    }
+    // Of the plugins, only those that say so take changed settings while they run.
+    let registry = scan_available_plugins(&edit.after, paths).ok();
+    let rules = registry.as_ref().map_or_else(
+        || reload_rules(None),
+        |registry| {
+            reload_rules(Some(
+                &mut registry
+                    .iter()
+                    .filter(|plugin| !plugin.declaration.lifecycle.live_settings)
+                    .map(|plugin| plugin.declaration.id.as_str()),
+            ))
+        },
+    );
+    changed
+        .iter()
+        .map(|path| keys(&path.iter().map(String::as_str).collect::<Vec<_>>()))
+        .filter(|path| rules.class(path) == Reload::Restart)
+        .map(|path| dotted(&path))
+        .collect()
 }
 
 /// Refuse `edit` if the plugins it selects do not work together and it is to blame; else a
