@@ -1,3 +1,4 @@
+use crate::recording_runtime::maintenance::recording_outcome;
 use bmux_error::{Context, Result};
 use bmux_fonts::Face;
 use bmux_fonts::FontPreset;
@@ -520,7 +521,8 @@ fn load_display_track_events(
         .with_context(|| format!("failed reading display track {}", path.display()))?;
     let result = read_frames(&bytes)
         .map_err(|e| bmux_error::err!("failed parsing display track {}: {e}", path.display()))?;
-    if result.bytes_remaining > 0 {
+    // A recording that failed or was interrupted ends wherever its writers stopped.
+    if result.bytes_remaining > 0 && recording_outcome(recording_dir).is_none() {
         bmux_error::bail!(
             "display track {} is incomplete: {} trailing bytes; refusing partial export",
             path.display(),
@@ -3852,6 +3854,19 @@ mod tests {
             assert!(error.to_string().contains("refusing partial export"));
             assert!(!output.exists(), "rejected export must not create a GIF");
         }
+        // What an interrupted recording kept is exported: its writers stopped mid-frame.
+        std::fs::write(
+            recording_dir.join("manifest.json"),
+            format!(
+                r#"{{"summary":{{"format_version":{RECORDING_FORMAT_VERSION}}},"outcome":{{"state":"interrupted","reason":"test"}}}}"#
+            ),
+        )
+        .expect("manifest should be written");
+        assert_eq!(
+            load_display_track_events(&recording_dir, client_id)
+                .expect("the whole frames of an interrupted track should load"),
+            vec![event]
+        );
         std::fs::remove_dir_all(&recording_dir).expect("test recording should be removed");
     }
 

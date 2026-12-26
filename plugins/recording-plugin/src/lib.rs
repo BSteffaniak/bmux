@@ -47,6 +47,7 @@ mod process_runtime;
 mod process_store;
 pub mod recording_runtime;
 mod services;
+use recording_runtime::maintenance;
 pub use recording_runtime::{
     CutWindow, RecordingCutError, RecordingRuntime, cut_missing_active_recording_dir,
     execute_recording_cut, prune_old_recordings,
@@ -694,6 +695,8 @@ pub struct RecordingOwner {
     task_panicked: Arc<std::sync::atomic::AtomicBool>,
     lifecycle: Arc<switchy_async::sync::Mutex<()>>,
     activation_claimed: Arc<std::sync::atomic::AtomicBool>,
+    /// Removes the directories of deleted and pruned recordings.
+    remove_tree: Arc<maintenance::RemoveTree>,
     /// A dynamic activation's attachment to the host recording bridge.
     capture: Option<Arc<host_capture::HostCapture>>,
 }
@@ -727,6 +730,7 @@ impl RecordingOwner {
             task_panicked: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             lifecycle: Arc::new(switchy_async::sync::Mutex::new(())),
             activation_claimed: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            remove_tree: Arc::new(maintenance::remove_tree),
             capture: None,
         }
     }
@@ -861,30 +865,33 @@ impl RecordingOwner {
         if config.rolling_auto_start && config.rolling_defaults.is_available() {
             auto_start_rolling(&rolling, &config.rolling_defaults)?;
         }
+        let recordings_dir = config.recordings_dir.clone();
+        let rolling_recordings_dir = config.rolling_recordings_dir.clone();
+        let retention_days = config.retention_days;
         drop(config);
+        let remove_tree = Arc::clone(&self.remove_tree);
         let stop = Arc::new(switchy_async::sync::Notify::new());
         let stopped = Arc::clone(&stop);
         let task = rt::spawn_named("recording-prune", async move {
+            // The first pass settles what earlier servers left. No pass takes a runtime lock:
+            // output goes on while directories are removed.
             loop {
-                let manual = Arc::clone(&manual);
+                let (recordings_dir, rolling_recordings_dir) =
+                    (recordings_dir.clone(), rolling_recordings_dir.clone());
+                let remove_tree = Arc::clone(&remove_tree);
                 let pruned = rt::spawn_blocking_named("recording-prune-pass", move || {
-                    manual
-                        .lock()
-                        .map(|runtime| runtime.prune(None).map(|_| ()))
-                        .map_err(|_| ())
+                    maintenance::sweep_set_aside(&rolling_recordings_dir, &*remove_tree);
+                    maintenance::prune_recordings(&recordings_dir, retention_days, &*remove_tree)
                 })
                 .await;
                 match pruned {
-                    Ok(Ok(Err(error))) => {
-                        switchy_log::warn!(%error, "recording prune failed");
-                    }
-                    Ok(Err(())) => {
-                        switchy_log::warn!("recording prune skipped: manual runtime poisoned");
+                    Ok(Err(error)) => {
+                        switchy_log::warn!(error = %format!("{error:#}"), "recording prune failed");
                     }
                     Err(error) => {
                         switchy_log::warn!(%error, "recording prune pass did not run");
                     }
-                    Ok(Ok(Ok(()))) => {}
+                    Ok(Ok(_)) => {}
                 }
                 switchy_async::select! {
                     () = stopped.notified() => return,
@@ -1144,41 +1151,64 @@ impl RecordingOwner {
             .map_err(|_| bmux_error::err!("recording cut filesystem lock is poisoned"))?;
         execute_recording_cut(plan)
     }
-    fn handle_delete(&self, recording_id: switchy_uuid::Uuid) -> Option<switchy_uuid::Uuid> {
+    /// Run `work` with the manual runtime locked.
+    fn with_manual<T>(
+        &self,
+        work: impl FnOnce(&mut RecordingRuntime) -> bmux_error::Result<T>,
+    ) -> bmux_error::Result<T> {
         let handle = self.manual_handle();
-        let guard = handle.read().ok()?;
-        let mut runtime = guard.0.lock().ok()?;
-        runtime.delete(recording_id).ok().map(|summary| summary.id)
+        let guard = handle
+            .read()
+            .map_err(|_| bmux_error::err!("recording runtime handle lock is poisoned"))?;
+        let mut runtime = guard
+            .0
+            .lock()
+            .map_err(|_| bmux_error::err!("recording runtime lock is poisoned"))?;
+        work(&mut runtime)
     }
-    fn handle_delete_all(&self) -> usize {
-        let handle = self.manual_handle();
-        let Ok(guard) = handle.read() else {
-            return 0;
-        };
-        let Ok(mut runtime) = guard.0.lock() else {
-            return 0;
-        };
-        runtime.delete_all().unwrap_or(0)
+    // Deleting, listing and pruning hold the runtime's lock only for what the runtime knows.
+    // Every output chunk takes that lock, so directories are read and removed without it.
+    fn handle_delete(
+        &self,
+        recording_id: switchy_uuid::Uuid,
+    ) -> bmux_error::Result<switchy_uuid::Uuid> {
+        let root = self.with_manual(|runtime| {
+            runtime.stop_before_delete(Some(recording_id))?;
+            Ok(runtime.root_dir().to_path_buf())
+        })?;
+        let (summary, dir) = maintenance::set_aside_recording(&root, recording_id)?;
+        maintenance::remove_set_aside(&dir, &*self.remove_tree)?;
+        Ok(summary.id)
     }
-    fn handle_list(&self) -> Vec<RecordingSummary> {
-        let handle = self.manual_handle();
-        let Ok(guard) = handle.read() else {
-            return Vec::new();
-        };
-        let Ok(runtime) = guard.0.lock() else {
-            return Vec::new();
-        };
-        runtime.list().unwrap_or_default()
+    fn handle_delete_all(&self) -> bmux_error::Result<usize> {
+        let root = self.with_manual(|runtime| {
+            runtime.stop_before_delete(None)?;
+            Ok(runtime.root_dir().to_path_buf())
+        })?;
+        maintenance::delete_all_recordings(&root, &*self.remove_tree)
     }
-    fn handle_prune(&self, older_than_days: Option<u64>) -> usize {
-        let handle = self.manual_handle();
-        let Ok(guard) = handle.read() else {
-            return 0;
-        };
-        let Ok(runtime) = guard.0.lock() else {
-            return 0;
-        };
-        runtime.prune(older_than_days).unwrap_or(0)
+    fn handle_list(&self) -> bmux_error::Result<Vec<RecordingSummary>> {
+        let (root, active) = self.with_manual(|runtime| {
+            Ok((runtime.root_dir().to_path_buf(), runtime.status().active))
+        })?;
+        RecordingRuntime::list_with_active(&root, active)
+    }
+    fn handle_prune(&self, older_than_days: Option<u64>) -> bmux_error::Result<usize> {
+        let (root, retention_days) = self.with_manual(|runtime| {
+            Ok((runtime.root_dir().to_path_buf(), runtime.retention_days()))
+        })?;
+        maintenance::prune_recordings(
+            &root,
+            older_than_days.unwrap_or(retention_days),
+            &*self.remove_tree,
+        )
+    }
+    /// The answer of an operation that has no error to answer with.
+    fn or_logged<T: Default>(operation: &str, result: bmux_error::Result<T>) -> T {
+        result.unwrap_or_else(|error| {
+            switchy_log::warn!(error = %format!("{error:#}"), "recording {operation} failed");
+            T::default()
+        })
     }
     fn handle_rolling_clear(&self, restart_if_active: bool) -> RecordingRollingClearReport {
         let config = self.config_handle();
@@ -1601,14 +1631,14 @@ impl RecordingOwner {
         }
     }
     fn recording_delete_all_generated(&self) -> u64 {
-        u64::try_from(self.handle_delete_all()).unwrap_or(u64::MAX)
+        u64::try_from(Self::or_logged("delete-all", self.handle_delete_all())).unwrap_or(u64::MAX)
     }
     fn recording_delete_generated(
         &self,
         recording_id: switchy_uuid::Uuid,
     ) -> Result<switchy_uuid::Uuid, recording_types::RecordingError> {
         self.handle_delete(recording_id)
-            .ok_or_else(|| generated_failed("recording delete failed"))
+            .map_err(|error| generated_failed(format!("{error:#}")))
     }
     fn recording_job_status_generated(
         &self,
@@ -1625,7 +1655,10 @@ impl RecordingOwner {
         &self.jobs
     }
     fn recording_list_generated(&self) -> Vec<recording_types::RecordingSummary> {
-        self.handle_list().into_iter().map(Into::into).collect()
+        Self::or_logged("list", self.handle_list())
+            .into_iter()
+            .map(Into::into)
+            .collect()
     }
     fn recording_list_jobs_generated(&self) -> Vec<recording_types::RecordingJob> {
         self.recording_jobs()
@@ -1633,7 +1666,8 @@ impl RecordingOwner {
             .map_or_default(|jobs| jobs.values().cloned().collect())
     }
     fn recording_prune_generated(&self, older_than_days: Option<u64>) -> u64 {
-        u64::try_from(self.handle_prune(older_than_days)).unwrap_or(u64::MAX)
+        u64::try_from(Self::or_logged("prune", self.handle_prune(older_than_days)))
+            .unwrap_or(u64::MAX)
     }
     fn recording_queue_cut_generated(
         &self,
@@ -2580,6 +2614,57 @@ mod tests {
         owner.deactivate_owner().await.unwrap();
         assert!(owner.prune.lock().unwrap().is_none());
     }
+    fn record_output(owner: &super::RecordingOwner, data: &[u8]) {
+        use super::RecordingSink as _;
+        super::DualRuntimeSink {
+            manual: owner.manual.read().unwrap().0.clone(),
+            rolling: owner.rolling.read().unwrap().0.clone(),
+        }
+        .record(
+            super::RecordingEventKind::PaneOutputRaw,
+            super::RecordingPayload::Bytes {
+                data: data.to_vec(),
+            },
+            super::RecordMeta::default(),
+        );
+    }
+
+    #[test]
+    fn output_is_recorded_while_a_delete_is_blocked() {
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let mut owner = owner(root.path());
+        let (blocked, removing) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let released = std::sync::Mutex::new(released);
+        owner.remove_tree = std::sync::Arc::new(move |path: &Path| {
+            blocked.send(()).unwrap();
+            released.lock().unwrap().recv().unwrap();
+            super::maintenance::remove_tree(path)
+        });
+        let start = || {
+            owner
+                .handle_start(None, false, None, None, None)
+                .expect("recording starts")
+        };
+        let old = start();
+        owner.handle_stop(None).expect("recording stops");
+        start();
+
+        std::thread::scope(|scope| {
+            let delete = scope.spawn(|| owner.handle_delete(old.id));
+            removing.recv().unwrap();
+            record_output(&owner, b"while the delete waits");
+            let listed = owner.handle_list().unwrap();
+            assert_eq!(listed.len(), 1, "a recording being removed is gone");
+            assert!(!delete.is_finished());
+            release.send(()).unwrap();
+            assert_eq!(delete.join().unwrap().unwrap(), old.id);
+        });
+        let stopped = owner.handle_stop(None).expect("recording stops");
+        assert_eq!(stopped.event_count, 1);
+        assert!(!Path::new(&old.path).exists());
+    }
+
     #[test]
     fn auto_export_output_path_uses_configured_directory() {
         let recording_id = switchy_uuid::Uuid::parse_str("11111111-1111-4111-8111-111111111111")
