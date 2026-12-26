@@ -164,6 +164,13 @@ pub static DOC_PAGES: &[DocPage] = &[
         nav_label: "Configuration Profiles",
     },
     docs_markdown_page! {
+        source: "docs/live-configuration.md",
+        route: "/docs/live-configuration",
+        title: "Changing the Configuration While bmux Runs",
+        section: USAGE,
+        nav_label: "Live Configuration",
+    },
+    docs_markdown_page! {
         source: "docs/tab-presentations.md",
         route: "/docs/tab-presentations",
         title: "Tab Presentations",
