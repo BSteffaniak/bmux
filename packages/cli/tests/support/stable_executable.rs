@@ -157,7 +157,12 @@ fn reap_earlier(root: &Path, name: &str, build: &str) {
         // Move it aside while still holding the exclusive lock, so a process that
         // opened the lock file meanwhile finds it unpublished once it gets its turn.
         let condemned = root.join(format!(".reaped-{other}-{}", std::process::id()));
+        // Windows renames no directory in which a file is open, this lock included. That
+        // also covers a process opening the lock file now: its handle stops the rename.
+        #[cfg(windows)]
+        drop(lock);
         if std::fs::rename(&directory, &condemned).is_ok() {
+            #[cfg(not(windows))]
             drop(lock);
             let _ = std::fs::remove_dir_all(&condemned);
         }
