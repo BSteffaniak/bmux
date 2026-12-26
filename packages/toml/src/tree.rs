@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 
 use crate::Datetime;
 use crate::decode::{ScalarKind, decode_key, decode_scalar};
-use crate::error::{Diagnostic, Diagnostics, Error};
+use crate::error::{Diagnostic, Diagnostics, Error, line_and_column};
 use crate::parser::{Event, EventKind, parse_document, path_too_long};
 use crate::span::Span;
 
@@ -100,6 +100,35 @@ pub(crate) fn parse(input: &str) -> Result<NodeTable<'_>, Error> {
         Some(error) => Err(error),
         None => Ok(root),
     }
+}
+
+/// The one-based line where the item at `path` is written, or where its nearest written
+/// ancestor is. Array elements are named by their index. `None` when `input` is not TOML or
+/// not even the first key is there.
+#[must_use]
+pub fn line_of(input: &str, path: &[&str]) -> Option<usize> {
+    let root = parse(input).ok()?;
+    let (first, rest) = path.split_first()?;
+    let entry = root.entries.get(*first)?;
+    let mut span = entry.key_span;
+    let mut node = &entry.node;
+    for segment in rest {
+        let child = match &node.value {
+            NodeValue::Table(table) => table
+                .entries
+                .get(*segment)
+                .map(|entry| (entry.key_span, &entry.node)),
+            NodeValue::Array(array) => segment
+                .parse::<usize>()
+                .ok()
+                .and_then(|index| array.items.get(index))
+                .map(|item| (item.span, item)),
+            _ => None,
+        };
+        let Some(child) = child else { break };
+        (span, node) = child;
+    }
+    Some(line_and_column(input.as_bytes(), span.start).0 + 1)
 }
 
 struct Builder<'i, 'e> {
@@ -629,5 +658,29 @@ impl<'i> State<'i> {
         self.current_table.implicit = false;
         self.current_table.dotted = false;
         self.current_header = Some(header);
+    }
+}
+
+#[cfg(test)]
+mod line_tests {
+    use super::line_of;
+
+    #[test]
+    fn lines_name_the_key_or_its_nearest_ancestor() {
+        let text =
+            "# é\n[a]\nb = 1\n\n[a.\"c.d\"]\nlist = [\n  1,\n  2,\n]\n[[t]]\nx = 1\n[[t]]\nx = 2\n";
+        for (path, line) in [
+            (&["a"][..], Some(2)),
+            (&["a", "b"], Some(3)),
+            (&["a", "c.d", "list"], Some(6)),
+            (&["a", "c.d", "list", "1"], Some(8)),
+            (&["a", "c.d", "missing"], Some(5)),
+            (&["t", "1", "x"], Some(13)),
+            (&["missing"], None),
+            (&[], None),
+        ] {
+            assert_eq!(line_of(text, path), line, "{path:?}");
+        }
+        assert_eq!(line_of("a = ", &["a"]), None);
     }
 }
