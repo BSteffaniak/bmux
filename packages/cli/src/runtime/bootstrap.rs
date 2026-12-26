@@ -28,9 +28,9 @@ const BOOTSTRAP_RECORDING_START_ENV: &str = "BMUX_BOOTSTRAP_RECORDING_START";
 
 use super::plugin_kernel::RuntimeLoggingHandle;
 use super::{
-    ConnectionContext, ConnectionPolicyScope, EFFECTIVE_LOG_LEVEL, LOG_CONTROL,
+    ConnectionContext, ConnectionPolicyScope, EFFECTIVE_LOG_LEVEL, LOG_CONTROL, STARTING_WAIT,
     activate_loaded_plugins, active_runtime_name, cleanup_stale_pid_file,
-    deactivate_loaded_plugins, dispatch_loaded_plugin_event_off_runtime, event_level,
+    deactivate_loaded_plugins, dispatch_event, dispatch_stopping_event, event_level,
     load_enabled_plugins, map_client_connect_error, plugin_event_bridge_loop, plugin_system_event,
     remove_server_pid_file, resolve_log_level, run_session_attach_with_client,
     scan_available_plugins, server_is_running, validate_enabled_plugins, wait_for_server_running,
@@ -820,11 +820,13 @@ async fn run_server_start_inner(
         &server.shutdown_registry(),
     )?;
     super::dispatch::startup_future_marker("plugins.after_activate", 0);
-    dispatch_loaded_plugin_event_off_runtime(
+    // A plugin that does not handle an event has a problem, not the server.
+    dispatch_event(
         &loaded_plugins,
         plugin_system_event("server_starting"),
+        STARTING_WAIT,
     )
-    .await?;
+    .await;
     for plugin in loaded_plugins.iter() {
         forward_plugin_publications(&server, &plugin.declaration);
     }
@@ -840,11 +842,12 @@ async fn run_server_start_inner(
             server_identity.started_at_epoch_ms,
         )
         .map_err(bmux_error::Error::msg)?;
-    dispatch_loaded_plugin_event_off_runtime(
+    dispatch_event(
         &loaded_plugins,
         plugin_system_event("server_started"),
+        STARTING_WAIT,
     )
-    .await?;
+    .await;
     let ownership = startup_ownership
         .as_ref()
         .context("foreground startup has no lifetime claim")?;
@@ -933,14 +936,7 @@ async fn run_server_start_inner(
     plugin_changes.await;
     // Stop what runs now, which may no longer be what startup activated.
     let loaded_plugins = live_plugins.snapshot();
-    if let Err(error) = dispatch_loaded_plugin_event_off_runtime(
-        &loaded_plugins,
-        plugin_system_event("server_stopping"),
-    )
-    .await
-    {
-        warn!("failed delivering server_stopping plugin event: {error}");
-    }
+    dispatch_stopping_event(&loaded_plugins).await;
     switchy_log::info!("shutdown plugin teardown started");
     let shutdown_result = Box::pin(deactivate_loaded_plugins(
         &loaded_plugins,
