@@ -18,7 +18,11 @@
 //!
 //! Publication requires a fresh output directory in a caller-controlled parent.
 //! A private sibling staging directory is synced and renamed only after every
-//! artifact succeeds. No success is returned for partial or truncated input.
+//! artifact succeeds. No success is returned for partial or truncated input. Only a
+//! GIF that cannot be rendered is left out, and reported, when others were selected.
+//!
+//! Only the selected formats are written, event by event: a recording has no size
+//! limit, so neither has its export. One event and one line per pane are in memory.
 
 use bmux_error::{Context, Result, bail, ensure};
 use bmux_recording_protocol::{
@@ -54,12 +58,16 @@ impl ProcessArtifactScope {
 #[derive(Clone, Debug)]
 pub(crate) struct ProcessArtifactOptions {
     pub scope: ProcessArtifactScope,
+    /// Exceeding a limit is an error, never truncation.
     pub max_frame_bytes: usize,
-    pub max_events: u64,
     pub max_line_chars: usize,
     pub max_panes: usize,
-    /// Per artifact, not per frame. Exceeding a limit is an error, never truncation.
-    pub max_artifact_bytes: u64,
+    /// `output.pty`: the output's bytes.
+    pub raw: bool,
+    /// `output.txt` and `screen.txt`: the output as text, and the screen it ended with.
+    pub text: bool,
+    /// `events.jsonl`, and the ordered capture of a run that has one.
+    pub events: bool,
     /// Existing exact-view GIF exporter, only valid for an unscoped recording.
     /// It retains the existing display-track/profile semantics. Its renderer
     /// currently loads the display track; this option does not promise streaming.
@@ -71,10 +79,11 @@ impl Default for ProcessArtifactOptions {
         Self {
             scope: ProcessArtifactScope::default(),
             max_frame_bytes: 16 * 1024 * 1024,
-            max_events: 1_000_000,
             max_line_chars: 1024 * 1024,
             max_panes: 128,
-            max_artifact_bytes: 1024 * 1024 * 1024,
+            raw: true,
+            text: true,
+            events: true,
             gif_fps: None,
         }
     }
@@ -85,6 +94,8 @@ pub(crate) struct ProcessArtifactReport {
     pub selected_events: u64,
     pub output_bytes: u64,
     pub artifacts: Vec<PathBuf>,
+    /// Why the GIF asked for is not among the artifacts.
+    pub gif_error: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -101,24 +112,6 @@ pub(crate) fn export_process_artifacts(
     output_dir: &Path,
     options: &ProcessArtifactOptions,
     screen: Option<&[u8]>,
-) -> Result<ProcessArtifactReport> {
-    export_process_artifacts_selected(recording_dir, output_dir, options, screen, true, true, true)
-}
-
-// Interactive callers select derived artifacts without changing the historical
-// headless export surface. GIF selection remains options.gif_fps.
-#[allow(
-    clippy::too_many_arguments,
-    reason = "explicit private format selection preserves the existing headless options contract"
-)]
-pub(crate) fn export_process_artifacts_selected(
-    recording_dir: &Path,
-    output_dir: &Path,
-    options: &ProcessArtifactOptions,
-    screen: Option<&[u8]>,
-    include_pty: bool,
-    include_text: bool,
-    include_events: bool,
 ) -> Result<ProcessArtifactReport> {
     validate_options(options)?;
     let summary = read_summary(recording_dir)?;
@@ -139,77 +132,65 @@ pub(crate) fn export_process_artifacts_selected(
         "artifact directory requires a file name"
     );
     let staging = Staging::create(parent)?;
-    let mut raw = artifact_writer(&staging.path.join("output.pty"), options.max_artifact_bytes)?;
-    let mut text = artifact_writer(&staging.path.join("output.txt"), options.max_artifact_bytes)?;
-    let mut events = artifact_writer(
-        &staging.path.join("events.jsonl"),
-        options.max_artifact_bytes,
-    )?;
-    let mut report = export_segments(
-        recording_dir,
-        &summary,
-        options,
-        &mut raw,
-        &mut text,
-        &mut events,
-    )?;
-    finish_writer(raw)?;
-    if let Some(count) = export_raw_source(recording_dir, &staging.path, options)? {
-        report.output_bytes = count;
-    }
-    finish_writer(text)?;
-    finish_writer(events)?;
     let mut names = Vec::new();
-    if recording_dir.join("capture-format.json").try_exists()? {
-        for name in ["capture-format.json", "capture.events", "viewport.json"] {
-            let bytes = fs::read(recording_dir.join(name))?;
-            let mut writer = artifact_writer(&staging.path.join(name), options.max_artifact_bytes)?;
-            writer.write_all(&bytes)?;
-            finish_writer(writer)?;
-            names.push(name);
-        }
+    // Process recordings retain the original PTY source independently of the
+    // presentation events (which may consume bootstrap terminal queries).
+    // Never synthesize event envelopes/timestamps for these additional bytes.
+    let source = recording_dir.join("output.raw");
+    let copy_source = options.raw
+        && options.scope.session.is_none()
+        && options.scope.pane.is_none()
+        && source.try_exists()?;
+    let mut writers = SegmentWriters {
+        raw: open_selected(options.raw && !copy_source, &staging.path, "output.pty")?,
+        text: open_selected(options.text, &staging.path, "output.txt")?,
+        events: open_selected(options.events, &staging.path, "events.jsonl")?,
+    };
+    let mut report = export_segments(recording_dir, &summary, options, &mut writers)?;
+    for writer in [writers.raw, writers.text, writers.events]
+        .into_iter()
+        .flatten()
+    {
+        finish_writer(writer)?;
+    }
+    if copy_source {
+        report.output_bytes = copy_artifact(&source, &staging.path.join("output.pty"))?;
     }
     for (selected, name) in [
-        (include_pty, "output.pty"),
-        (include_text, "output.txt"),
-        (include_events, "events.jsonl"),
+        (options.raw, "output.pty"),
+        (options.text, "output.txt"),
+        (options.events, "events.jsonl"),
     ] {
         if selected {
             names.push(name);
-        } else {
-            fs::remove_file(staging.path.join(name))?;
         }
     }
-    if let Some(screen) = screen {
-        let mut writer =
-            artifact_writer(&staging.path.join("screen.txt"), options.max_artifact_bytes)?;
+    // A capture past its limit has no whole event stream to export.
+    if options.events && recording_dir.join("capture.events").try_exists()? {
+        for name in ["capture-format.json", "capture.events", "viewport.json"] {
+            copy_artifact(&recording_dir.join(name), &staging.path.join(name))?;
+            names.push(name);
+        }
+    }
+    if let Some(screen) = screen.filter(|_| options.text) {
+        let mut writer = artifact_writer(&staging.path.join("screen.txt"))?;
         writer.write_all(screen)?;
         finish_writer(writer)?;
         names.push("screen.txt");
     }
     if let Some(fps) = options.gif_fps {
         let gif_path = staging.path.join("output.gif");
-        crate::export::export_recording_gif_for_recording_dir(
-            recording_dir,
-            summary.id,
-            gif_path.to_str().context("GIF path is not UTF-8")?,
-            fps,
-        )?;
-        let file = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(&gif_path)?;
-        ensure!(
-            file.metadata()?.len() <= options.max_artifact_bytes,
-            "GIF artifact limit exceeded"
-        );
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            file.set_permissions(fs::Permissions::from_mode(0o600))?;
+        match write_gif(recording_dir, summary.id, &gif_path, fps) {
+            Ok(()) => names.push("output.gif"),
+            // Nothing else was asked for.
+            Err(error) if names.is_empty() => return Err(error),
+            Err(error) => {
+                if gif_path.try_exists()? {
+                    fs::remove_file(&gif_path)?;
+                }
+                report.gif_error = Some(format!("{error:#}"));
+            }
         }
-        file.sync_all()?;
-        names.push("output.gif");
     }
     crate::platform::sync_directory(&staging.path)?;
     ensure!(
@@ -220,6 +201,26 @@ pub(crate) fn export_process_artifacts_selected(
     crate::platform::sync_directory(parent).context("syncing artifact parent after publication")?;
     report.artifacts = names.iter().map(|name| output_dir.join(name)).collect();
     Ok(report)
+}
+
+fn write_gif(recording_dir: &Path, id: Uuid, path: &Path, fps: u32) -> Result<()> {
+    crate::export::export_recording_gif_for_recording_dir(
+        recording_dir,
+        id,
+        path.to_str().context("GIF path is not UTF-8")?,
+        fps,
+    )?;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        file.set_permissions(fs::Permissions::from_mode(0o600))?;
+    }
+    file.sync_all()?;
+    Ok(())
 }
 
 fn publish_directory_noreplace(source: &Path, target: &Path) -> Result<()> {
@@ -245,13 +246,22 @@ mod publication_tests {
     }
 }
 
+type ArtifactWriter = BufWriter<File>;
+
+/// The artifacts written from the recording's events; only the selected ones exist.
+struct SegmentWriters {
+    raw: Option<ArtifactWriter>,
+    text: Option<ArtifactWriter>,
+    events: Option<ArtifactWriter>,
+}
+
+/// Also reads through the whole recording when nothing is written from it: a recording
+/// that does not match its manifest is not exported.
 fn export_segments(
     recording_dir: &Path,
     summary: &RecordingSummary,
     options: &ProcessArtifactOptions,
-    raw: &mut impl Write,
-    text: &mut impl Write,
-    events: &mut impl Write,
+    writers: &mut SegmentWriters,
 ) -> Result<ProcessArtifactReport> {
     let mut report = ProcessArtifactReport::default();
     let mut transcripts = BTreeMap::<Option<Uuid>, Transcript>::new();
@@ -278,15 +288,14 @@ fn export_segments(
         let mut reader = BufReader::new(file);
         while let Some(event) = read_event(&mut reader, options.max_frame_bytes)? {
             count = count.checked_add(1).context("event count overflow")?;
-            ensure!(
-                count <= options.max_events,
-                "recording event limit exceeded"
-            );
             if !options.scope.matches(&event) {
                 continue;
             }
-            serde_json::to_writer(&mut *events, &event).context("serializing recording event")?;
-            events.write_all(b"\n")?;
+            if let Some(events) = &mut writers.events {
+                serde_json::to_writer(&mut *events, &event)
+                    .context("serializing recording event")?;
+                events.write_all(b"\n")?;
+            }
             report.selected_events += 1;
             if event.kind != RecordingEventKind::PaneOutputRaw {
                 continue;
@@ -294,11 +303,16 @@ fn export_segments(
             let RecordingPayload::Bytes { data } = &event.payload else {
                 bail!("PaneOutputRaw event {} has a non-byte payload", event.seq);
             };
-            raw.write_all(data)?;
+            if let Some(raw) = &mut writers.raw {
+                raw.write_all(data)?;
+            }
             report.output_bytes = report
                 .output_bytes
                 .checked_add(u64::try_from(data.len())?)
                 .context("output byte count overflow")?;
+            let Some(text) = &mut writers.text else {
+                continue;
+            };
             let pane_count = transcripts.len();
             let transcript = match transcripts.entry(event.pane_id) {
                 std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
@@ -314,8 +328,10 @@ fn export_segments(
         }
     }
     verify_canonical_totals(summary, count, segment_bytes)?;
-    for transcript in transcripts.values_mut() {
-        transcript.finish(text)?;
+    if let Some(text) = &mut writers.text {
+        for transcript in transcripts.values_mut() {
+            transcript.finish(text)?;
+        }
     }
     Ok(report)
 }
@@ -336,39 +352,13 @@ pub(crate) fn verify_canonical_totals(
     Ok(())
 }
 
-fn export_raw_source(
-    recording_dir: &Path,
-    staging: &Path,
-    options: &ProcessArtifactOptions,
-) -> Result<Option<u64>> {
-    // Process recordings retain the original PTY source independently of the
-    // presentation events (which may consume bootstrap terminal queries).
-    // Never synthesize event envelopes/timestamps for these additional bytes.
-    if options.scope.session.is_none()
-        && options.scope.pane.is_none()
-        && recording_dir.join("output.raw").try_exists()?
-    {
-        fs::remove_file(staging.join("output.pty"))?;
-        let mut source = File::open(recording_dir.join("output.raw"))?;
-        let mut raw = artifact_writer(&staging.join("output.pty"), options.max_artifact_bytes)?;
-        let count = std::io::copy(&mut source, &mut raw)?;
-        finish_writer(raw)?;
-        return Ok(Some(count));
-    }
-    Ok(None)
-}
-
 fn validate_options(options: &ProcessArtifactOptions) -> Result<()> {
     ensure!(
         options.scope.execution.is_none(),
         "canonical recording envelope has no execution identity; execution filtering is unsupported"
     );
     ensure!(
-        options.max_frame_bytes > 0
-            && options.max_events > 0
-            && options.max_line_chars > 0
-            && options.max_panes > 0
-            && options.max_artifact_bytes > 0,
+        options.max_frame_bytes > 0 && options.max_line_chars > 0 && options.max_panes > 0,
         "artifact limits must be positive"
     );
     if let Some(fps) = options.gif_fps {
@@ -439,37 +429,26 @@ fn read_event(reader: &mut impl Read, limit: usize) -> Result<Option<ProcessReco
         .context("invalid recording event frame")
 }
 
-struct LimitedWriter {
-    inner: BufWriter<File>,
-    remaining: u64,
+fn artifact_writer(path: &Path) -> Result<ArtifactWriter> {
+    Ok(BufWriter::new(crate::platform::create_new(path)?))
 }
 
-impl Write for LimitedWriter {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        let length = u64::try_from(bytes.len()).map_err(std::io::Error::other)?;
-        if length > self.remaining {
-            return Err(std::io::Error::other("artifact byte limit exceeded"));
-        }
-        let written = self.inner.write(bytes)?;
-        self.remaining -= u64::try_from(written).map_err(std::io::Error::other)?;
-        Ok(written)
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        self.inner.flush()
-    }
+fn open_selected(selected: bool, staging: &Path, name: &str) -> Result<Option<ArtifactWriter>> {
+    selected
+        .then(|| artifact_writer(&staging.join(name)))
+        .transpose()
 }
 
-fn artifact_writer(path: &Path, limit: u64) -> Result<LimitedWriter> {
-    Ok(LimitedWriter {
-        inner: BufWriter::new(crate::platform::create_new(path)?),
-        remaining: limit,
-    })
+fn copy_artifact(source: &Path, target: &Path) -> Result<u64> {
+    let mut writer = artifact_writer(target)?;
+    let count = std::io::copy(&mut File::open(source)?, &mut writer)?;
+    finish_writer(writer)?;
+    Ok(count)
 }
 
-fn finish_writer(mut writer: LimitedWriter) -> Result<()> {
+fn finish_writer(mut writer: ArtifactWriter) -> Result<()> {
     writer.flush()?;
-    writer.inner.get_ref().sync_all()?;
+    writer.get_ref().sync_all()?;
     Ok(())
 }
 
@@ -757,6 +736,69 @@ mod tests {
     }
 
     #[test]
+    fn only_the_selected_formats_are_written() -> Result<()> {
+        let (source, _) = fixture(&[event(1, Uuid::new_v4(), Uuid::new_v4(), b"out\n")])?;
+        for (name, bytes) in [
+            ("output.raw", b"query out\n".as_slice()),
+            ("capture-format.json", b"{}"),
+            ("capture.events", b"frames"),
+            ("viewport.json", b"[80,24]"),
+        ] {
+            fs::write(source.path.join(name), bytes)?;
+        }
+        let none = ProcessArtifactOptions {
+            raw: false,
+            text: false,
+            events: false,
+            // No line fits: only a transcript that is written may fail for it.
+            max_line_chars: 1,
+            ..ProcessArtifactOptions::default()
+        };
+        let raw = ProcessArtifactOptions {
+            raw: true,
+            ..none.clone()
+        };
+        let text = ProcessArtifactOptions {
+            text: true,
+            max_line_chars: 100,
+            ..none.clone()
+        };
+        let events = ProcessArtifactOptions {
+            events: true,
+            ..none.clone()
+        };
+        for (name, options, expected) in [
+            ("none", none, &[] as &[&str]),
+            ("raw", raw, &["output.pty"]),
+            ("text", text, &["output.txt", "screen.txt"]),
+            (
+                "events",
+                events,
+                &[
+                    "capture-format.json",
+                    "capture.events",
+                    "events.jsonl",
+                    "viewport.json",
+                ],
+            ),
+        ] {
+            let output = source.path.join(format!("only-{name}"));
+            let report =
+                export_process_artifacts(&source.path, &output, &options, Some(b"screen"))?;
+            let mut written = fs::read_dir(&output)?
+                .map(|entry| Ok(entry?.file_name().into_string().unwrap()))
+                .collect::<Result<Vec<_>>>()?;
+            written.sort();
+            assert_eq!(written, expected, "{name}");
+            let mut reported = report.artifacts;
+            reported.sort();
+            let expected: Vec<_> = expected.iter().map(|file| output.join(file)).collect();
+            assert_eq!(reported, expected, "{name}");
+        }
+        Ok(())
+    }
+
+    #[test]
     fn exact_bytes_and_binary_json_metadata() -> Result<()> {
         let session = Uuid::new_v4();
         let pane = Uuid::new_v4();
@@ -899,6 +941,9 @@ mod tests {
         write_frame(&mut frame, &display)
             .map_err(|error| bmux_error::Error::msg(error.to_string()))?;
         let options = ProcessArtifactOptions {
+            raw: false,
+            text: false,
+            events: false,
             gif_fps: Some(10),
             ..ProcessArtifactOptions::default()
         };
@@ -917,6 +962,42 @@ mod tests {
     }
 
     #[test]
+    fn a_silent_run_exports_what_was_asked_for_beside_its_gif() -> Result<()> {
+        let (source, summary) = fixture(&[])?;
+        crate::process_display::replay(&source.path, summary.id, 80, 24)?;
+        let output = source.path.join("artifacts");
+        let with_others = ProcessArtifactOptions {
+            gif_fps: Some(24),
+            ..ProcessArtifactOptions::default()
+        };
+        let report = export_process_artifacts(&source.path, &output, &with_others, None)?;
+        let error = report
+            .gif_error
+            .context("a run without output has no GIF")?;
+        assert!(error.contains("no drawable frame"), "{error}");
+        let mut written = fs::read_dir(&output)?
+            .map(|entry| Ok(entry?.path()))
+            .collect::<Result<Vec<_>>>()?;
+        written.sort();
+        let mut reported = report.artifacts;
+        reported.sort();
+        let expected = ["events.jsonl", "output.pty", "output.txt"].map(|name| output.join(name));
+        assert_eq!(written, expected);
+        assert_eq!(reported, expected);
+
+        let only_gif = ProcessArtifactOptions {
+            raw: false,
+            text: false,
+            events: false,
+            ..with_others
+        };
+        let output = source.path.join("only-gif");
+        assert!(export_process_artifacts(&source.path, &output, &only_gif, None).is_err());
+        assert!(!output.exists());
+        Ok(())
+    }
+
+    #[test]
     fn limits_and_bad_version_do_not_publish() -> Result<()> {
         let (source, mut summary) =
             fixture(&[event(1, Uuid::new_v4(), Uuid::new_v4(), b"long output")])?;
@@ -928,10 +1009,6 @@ mod tests {
             },
             ProcessArtifactOptions {
                 max_line_chars: 1,
-                ..ProcessArtifactOptions::default()
-            },
-            ProcessArtifactOptions {
-                max_artifact_bytes: 1,
                 ..ProcessArtifactOptions::default()
             },
         ] {
@@ -964,19 +1041,12 @@ mod tests {
             event(2, session, Uuid::new_v4(), b"b"),
         ])?;
         let output = source.path.join("bounded");
-        for options in [
-            ProcessArtifactOptions {
-                max_events: 1,
-                ..ProcessArtifactOptions::default()
-            },
-            ProcessArtifactOptions {
-                max_panes: 1,
-                ..ProcessArtifactOptions::default()
-            },
-        ] {
-            assert!(export_process_artifacts(&source.path, &output, &options, None).is_err());
-            assert!(!output.exists());
-        }
+        let options = ProcessArtifactOptions {
+            max_panes: 1,
+            ..ProcessArtifactOptions::default()
+        };
+        assert!(export_process_artifacts(&source.path, &output, &options, None).is_err());
+        assert!(!output.exists());
         let mut transcript = Transcript::new(1);
         let mut text = Vec::new();
         transcript.feed(b"\x1b]", &mut text)?;

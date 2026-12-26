@@ -40,6 +40,7 @@ mod support {
 
 use serde_json::Value;
 use serial_test::serial;
+use std::fmt::Write as _;
 use std::fs::{self, File};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -1620,6 +1621,188 @@ fn raw_bytes_transcript_and_export_retries_preserve_evidence() {
         fs::read(first.join("output.pty")).expect("still retained"),
         expected
     );
+}
+
+#[test]
+#[serial]
+fn a_run_past_its_capture_limit_goes_on_and_finishes_incomplete() {
+    let env = RecordingEnv::new();
+    fs::write(
+        env.root.join("config/bmux.toml"),
+        "[plugins.settings.\"bmux.pane_runtime\".execution]\ncapture_limit_bytes = 65536\n",
+    )
+    .expect("write small capture limit");
+    let id = env.start(
+        &format!(
+            "echo first\nseq 1 9500\necho near\n{}seq 1 60000\necho past\n{}echo last\nexit 7\n",
+            gated("more"),
+            gated("end"),
+        ),
+        &[],
+    );
+    let status = || env.json(&["recording", "process", "status", &id, "--json"]);
+    env.wait_screen(&id, "near");
+    let mut seen = Vec::new();
+    read_held(&env, &id, &mut seen);
+    assert!(!seen.is_empty());
+    let near = status();
+    assert!(
+        near["capture_warning"]
+            .as_str()
+            .is_some_and(|warning| warning.contains("three quarters")),
+        "{near:#}"
+    );
+    env.release("more");
+    env.wait_screen(&id, "past");
+    let past = status();
+    assert_eq!(past["phase"], "running", "{past:#}");
+    assert!(
+        past["capture_warning"]
+            .as_str()
+            .is_some_and(|warning| warning.contains("incomplete")),
+        "{past:#}"
+    );
+    // A reader that fell behind what the capture still holds goes on where it was.
+    read_held(&env, &id, &mut seen);
+    assert!(seen.ends_with(b"60000\r\npast\r\n"), "{}", seen.len());
+    env.release("end");
+    let ended = env.wait_exit(&id);
+    assert_eq!(ended["exit_code"], 7, "{ended:#}");
+    assert_eq!(ended["errors"], serde_json::json!([]), "{ended:#}");
+
+    // A GIF would show a run that never was.
+    let gif = env.root.join("gif");
+    let refused = env.run(&[
+        "recording",
+        "process",
+        "finish",
+        &id,
+        "--json",
+        "--export",
+        "gif",
+        "--output",
+        gif.to_str().expect("artifact path UTF-8"),
+    ]);
+    assert!(!refused.status.success());
+    assert!(
+        String::from_utf8_lossy(&refused.stdout).contains("incomplete"),
+        "{refused:?}"
+    );
+    assert!(!gif.exists());
+    // The text the recording holds is whole, and is written even if a GIF is asked for too.
+    let output = env.root.join("artifacts");
+    let partly = env.run(&[
+        "recording",
+        "process",
+        "finish",
+        &id,
+        "--json",
+        "--export",
+        "text",
+        "--export",
+        "gif",
+        "--output",
+        output.to_str().expect("artifact path UTF-8"),
+    ]);
+    assert_eq!(partly.status.code(), Some(1), "{partly:?}");
+    let report = parse_json(&partly);
+    assert!(
+        report["gif_error"]
+            .as_str()
+            .is_some_and(|error| error.contains("incomplete")),
+        "{report:#}"
+    );
+    assert_eq!(
+        report["artifacts"].as_array().map(Vec::len),
+        Some(2),
+        "{report:#}"
+    );
+    assert!(!output.join("output.pty").exists());
+    let finished = status();
+    assert_eq!(finished["capture_finalized"], true, "{finished:#}");
+    assert_eq!(
+        finished["durable_recording_complete"], false,
+        "{finished:#}"
+    );
+    assert!(finished["capture_warning"].is_string(), "{finished:#}");
+    let text = fs::read_to_string(output.join("output.txt")).expect("transcript");
+    assert!(text.trim_end().ends_with("60000\npast\nlast"), "wrong tail");
+    // The same reader reads on to the end of the finalized run, and has all of it.
+    read_held(&env, &id, &mut seen);
+    let mut expected = String::from("first\r\n");
+    for (last, name) in [(9500, "near"), (60000, "past")] {
+        for number in 1..=last {
+            write!(expected, "{number}\r\n").expect("write to a string");
+        }
+        write!(expected, "{name}\r\n").expect("write to a string");
+    }
+    expected.push_str("last\r\n");
+    assert!(
+        seen == expected.as_bytes(),
+        "read {} of {}",
+        seen.len(),
+        expected.len()
+    );
+}
+
+#[test]
+#[serial]
+fn a_silent_program_exports_what_was_asked_for_beside_its_gif() {
+    let env = RecordingEnv::new();
+    let id = env.start("exit 0\n", &[]);
+    env.wait_exit(&id);
+    let output = env.root.join("silent");
+    let partly = env.run(&[
+        "recording",
+        "process",
+        "finish",
+        &id,
+        "--json",
+        "--export",
+        "raw",
+        "--export",
+        "gif",
+        "--output",
+        output.to_str().expect("artifact path UTF-8"),
+    ]);
+    assert_eq!(partly.status.code(), Some(1), "{partly:?}");
+    let report = parse_json(&partly);
+    assert!(
+        report["gif_error"]
+            .as_str()
+            .is_some_and(|error| error.contains("no drawable frame")),
+        "{report:#}"
+    );
+    assert_eq!(
+        fs::read(output.join("output.pty")).expect("raw artifact"),
+        b""
+    );
+    assert!(!output.join("output.gif").exists());
+}
+
+/// Reads on from what was read before, up to an empty read: all the run holds now.
+fn read_held(env: &RecordingEnv, id: &str, seen: &mut Vec<u8>) {
+    loop {
+        let since = seen.len();
+        let read = env.json(&[
+            "recording",
+            "process",
+            "read",
+            id,
+            "--since",
+            &since.to_string(),
+            "--max-bytes",
+            "65536",
+            "--json",
+        ]);
+        assert_eq!(read["complete"], false, "at {since}");
+        let data: Vec<u8> = serde_json::from_value(read["data"].clone()).expect("output bytes");
+        assert_eq!(read["next_cursor"], since + data.len());
+        if data.is_empty() {
+            return;
+        }
+        seen.extend(data);
+    }
 }
 
 #[test]

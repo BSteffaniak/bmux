@@ -141,6 +141,15 @@ interface recording-process-v4 {
         -> result<run-status, process-error>;
 }
 
+// What run-status cannot say; durable process v4 is unchanged.
+@capability(RECORDING_PROCESS_V4)
+@access(owner-local)
+interface recording-process-capture-v1 {
+    // Set when a run's output capture nears its limit, or passed it and dropped its
+    // oldest output: the run is then never durable_recording_complete.
+    command warning(run_id: uuid) -> result<string?, recording-process-v4.process-error>;
+}
+
 interface recording-types {
     enum recording-profile {
         full,
@@ -392,6 +401,7 @@ world recording {
     provide recording-commands;
     provide recording-failures-v1;
     provide recording-process-v4;
+    provide recording-process-capture-v1;
     provide recording-process-presentation-v1;
     provide recording-process-live-presentation-v1;
     provide recording-process-human-input-v1;
