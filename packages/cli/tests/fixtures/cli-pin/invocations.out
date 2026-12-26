@@ -1954,7 +1954,7 @@ Commands:
   status            Check server status
   whoami-principal  Show caller and server control principal identities
   save              Trigger immediate server snapshot save
-  restore           Validate persisted snapshot without applying restore
+  restore           Validate the persisted snapshot, or restore it
   stop              Request graceful server shutdown
   autostart         Manage native per-user server login autostart
   recording         Control hidden rolling recording

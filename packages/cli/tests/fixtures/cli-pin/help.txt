@@ -3021,7 +3021,7 @@ Commands:
   status            Check server status
   whoami-principal  Show caller and server control principal identities
   save              Trigger immediate server snapshot save
-  restore           Validate persisted snapshot without applying restore
+  restore           Validate the persisted snapshot, or restore it
   stop              Request graceful server shutdown
   autostart         Manage native per-user server login autostart
   recording         Control hidden rolling recording
@@ -3045,7 +3045,7 @@ Commands:
   status            Check server status
   whoami-principal  Show caller and server control principal identities
   save              Trigger immediate server snapshot save
-  restore           Validate persisted snapshot without applying restore
+  restore           Validate the persisted snapshot, or restore it
   stop              Request graceful server shutdown
   autostart         Manage native per-user server login autostart
   recording         Control hidden rolling recording
@@ -3069,7 +3069,7 @@ Commands:
   status            Check server status
   whoami-principal  Show caller and server control principal identities
   save              Trigger immediate server snapshot save
-  restore           Validate persisted snapshot without applying restore
+  restore           Validate the persisted snapshot, or restore it
   stop              Request graceful server shutdown
   autostart         Manage native per-user server login autostart
   recording         Control hidden rolling recording
@@ -3369,7 +3369,7 @@ Options:
 
 $ bmux server restore --help
 exit 0 stdout
-Validate persisted snapshot without applying restore
+Validate the persisted snapshot, or restore it
 
 Usage: bmux server restore [OPTIONS]
 
@@ -3377,14 +3377,14 @@ Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
       --dry-run                     Only validate snapshot readability and schema
       --target <connection_target>  Execute command against a configured target (local or remote)
-      --yes                         Confirm replace-restore of current in-memory server state
+      --yes                         Restore the persisted snapshot; refused while a session runs
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
 
 $ bmux server restore -h
 exit 0 stdout
-Validate persisted snapshot without applying restore
+Validate the persisted snapshot, or restore it
 
 Usage: bmux server restore [OPTIONS]
 
@@ -3392,14 +3392,14 @@ Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
       --dry-run                     Only validate snapshot readability and schema
       --target <connection_target>  Execute command against a configured target (local or remote)
-      --yes                         Confirm replace-restore of current in-memory server state
+      --yes                         Restore the persisted snapshot; refused while a session runs
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
 
 $ bmux help server restore
 exit 0 stdout
-Validate persisted snapshot without applying restore
+Validate the persisted snapshot, or restore it
 
 Usage: bmux server restore [OPTIONS]
 
@@ -3407,7 +3407,7 @@ Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
       --dry-run                     Only validate snapshot readability and schema
       --target <connection_target>  Execute command against a configured target (local or remote)
-      --yes                         Confirm replace-restore of current in-memory server state
+      --yes                         Restore the persisted snapshot; refused while a session runs
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
