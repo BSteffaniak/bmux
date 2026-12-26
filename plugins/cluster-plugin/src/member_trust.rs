@@ -17,7 +17,9 @@
 //! before the joiner's membership commits. Saved hosts and devices the owner
 //! created by hand are never changed.
 use crate::ClusterRuntimeOps;
-use crate::membership::{load_cluster_id, load_identity_record, store_identity_record};
+use crate::membership::{
+    enrolled_devices, load_cluster_id, load_identity_record, store_identity_record,
+};
 use bmux_cluster_plugin_api::cluster_types::{ClusterMember, ClusterMemberState, MemberTransport};
 use bmux_connections_plugin_api::{
     hosting_types, peer_trust_commands, peer_trust_state, peer_trust_types,
@@ -25,7 +27,7 @@ use bmux_connections_plugin_api::{
 use bmux_plugin::{ServiceCaller, ServiceCallerDispatchClient};
 use bmux_plugin_sdk::rt::time::Instant;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::time::Duration;
 use switchy_thread::sync::{Arc, Mutex, PoisonError};
@@ -133,6 +135,9 @@ pub struct Plan {
     pub departed: Vec<String>,
     pub leaving: Vec<String>,
     pub release_all: bool,
+    /// Devices of machines this node enrolled ([`enrolled_devices`]): their invite pairings
+    /// are kept past their time, as their joins may be under way.
+    pub enrolled: BTreeSet<String>,
     /// Now, in unix ms: invite pairings pending past this are revoked.
     pub now_unix_ms: u64,
 }
@@ -143,6 +148,7 @@ impl Plan {
         departed: Vec::new(),
         leaving: Vec::new(),
         release_all: true,
+        enrolled: BTreeSet::new(),
         now_unix_ms: 0,
     };
 
@@ -306,7 +312,9 @@ pub async fn apply(
 }
 
 /// Invite pairings: claimed by the member that joined with the device, or
-/// revoked once they expire (or this node leaves) without one.
+/// revoked once they expire (or this node leaves) without one. A machine this
+/// node enrolled keeps its pairing until it is revoked: the change that makes
+/// it a voter may be proposed, and then the cluster may need it to commit.
 async fn settle_pending(
     peers: &(impl PeerTrust + Sync),
     owned: &mut OwnedTrust,
@@ -330,7 +338,9 @@ async fn settle_pending(
                 .entry(joined.node_id.clone())
                 .or_insert_with(|| device_key.clone());
             owned.pending.remove(&device_key);
-        } else if plan.release_all || expires_at <= plan.now_unix_ms {
+        } else if plan.release_all
+            || (expires_at <= plan.now_unix_ms && !plan.enrolled.contains(&device_key))
+        {
             match peers.revoke_device(&device_key).await {
                 Ok(_) => {
                     owned.pending.remove(&device_key);
@@ -376,6 +386,10 @@ where
             Err(error) => return failed(error),
         };
         plan.now_unix_ms = crate::storage::now_unix_ms();
+        plan.enrolled = match enrolled_devices(caller) {
+            Ok(enrolled) => enrolled,
+            Err(error) => return failed(error),
+        };
         let recheck_at = plan.settle(
             Instant::now(),
             &mut passes
@@ -538,6 +552,17 @@ pub fn forget_pending_invite<C: ClusterRuntimeOps>(
         return Ok(());
     }
     store_identity_record(caller, OWNED_STORAGE_KEY, &owned)
+}
+
+/// Whether an invite paired `device_key`, and no member claimed it yet.
+///
+/// # Errors
+/// Fails when cluster storage is unavailable or the record is corrupt.
+pub fn is_pending_invite<C: ClusterRuntimeOps>(
+    caller: &C,
+    device_key: &str,
+) -> Result<bool, String> {
+    load_owned(caller).map(|owned| owned.pending.contains_key(device_key))
 }
 
 /// Whether an invite pairing waits to be claimed or revoked.
@@ -832,6 +857,29 @@ mod tests {
             Some("h2")
         );
         assert_eq!(*fake.devices.lock().unwrap(), vec!["d2".to_string()]);
+    }
+
+    #[switchy_async::test]
+    async fn an_expired_invite_keeps_the_pairing_of_a_machine_still_joining() {
+        let fake = Fake::default();
+        *fake.devices.lock().unwrap() = vec!["joining".to_string(), "never".to_string()];
+        let mut owned = OwnedTrust {
+            pending: [("joining".to_string(), 1), ("never".to_string(), 1)].into(),
+            ..OwnedTrust::default()
+        };
+        let mut due = Plan {
+            enrolled: ["joining".to_string()].into(),
+            now_unix_ms: 2,
+            ..Plan::default()
+        };
+        assert_eq!(apply(&fake, &mut owned, &due).await, Vec::<String>::new());
+        assert_eq!(*fake.devices.lock().unwrap(), vec!["joining".to_string()]);
+        assert!(owned.pending.contains_key("joining") && owned.pending.len() == 1);
+
+        // Its enrollment was revoked.
+        due.enrolled.clear();
+        assert_eq!(apply(&fake, &mut owned, &due).await, Vec::<String>::new());
+        assert!(fake.devices.lock().unwrap().is_empty() && owned.pending.is_empty());
     }
 
     #[switchy_async::test]

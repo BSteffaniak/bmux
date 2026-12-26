@@ -432,7 +432,6 @@ struct PendingJoin {
     issuer_credential_serial: String,
     local_node_id: String,
     local_credential_serial: String,
-    expires_at_unix_ms: u64,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -517,7 +516,6 @@ fn ensure_pending_join_record(
             issuer_credential_serial: issuer_member.credential_serial.clone(),
             local_node_id: local_member.node_id.clone(),
             local_credential_serial: local_member.credential_serial.clone(),
-            expires_at_unix_ms: token.claims.expires_at_unix_ms,
         },
     )
 }
@@ -1482,6 +1480,49 @@ pub fn local_members(caller: &impl ClusterRuntimeOps) -> Result<ClusterMemberLis
     })
 }
 
+/// Keep the records of `members` with this node's own, which it proves itself and looks its
+/// peers up with: a member that joined through another, or changed since, is not otherwise
+/// known here. A record issued or changed here since is kept until `members` catches up, but a
+/// member that left or was revoked is no peer, whatever the clocks say.
+///
+/// # Errors
+/// Fails when cluster storage is unavailable or the record is corrupt.
+pub fn remember_members(
+    caller: &impl ClusterRuntimeOps,
+    members: &[ClusterMember],
+) -> Result<(), String> {
+    fn replaces(member: &ClusterMember, known: &ClusterMember) -> bool {
+        let age = |member: &ClusterMember| {
+            (
+                member.credential_issued_at_unix_ms,
+                member.updated_at_unix_ms,
+            )
+        };
+        let gone = member.credential_serial == known.credential_serial
+            && member.state != ClusterMemberState::Active
+            && known.state == ClusterMemberState::Active;
+        gone || age(member) > age(known)
+    }
+    let _guard = identity_init_guard(caller)?;
+    let Some(mut state) = load_membership_state(caller)? else {
+        return Ok(());
+    };
+    let mut changed = false;
+    for member in members {
+        let known = state.members.get(&member.node_id);
+        if member.cluster_id == state.cluster_id
+            && known.is_none_or(|known| replaces(member, known))
+        {
+            state.members.insert(member.node_id.clone(), member.clone());
+            changed = true;
+        }
+    }
+    if changed {
+        store_membership_state(caller, &state)?;
+    }
+    Ok(())
+}
+
 pub fn list_members(caller: &impl ClusterRuntimeOps) -> Result<ClusterMemberList, String> {
     local_members(caller)
 }
@@ -2344,7 +2385,26 @@ pub fn local_consensus_member(
 
 pub fn clear_pending_join(caller: &impl ClusterRuntimeOps) -> Result<(), String> {
     let _guard = identity_init_guard(caller)?;
+    if load_identity_record(caller, PENDING_JOIN_STORAGE_KEY)?.is_none() {
+        return Ok(());
+    }
     clear_identity_record(caller, PENDING_JOIN_STORAGE_KEY)
+}
+
+/// The devices of machines that redeemed an enrollment of this node's and were not revoked
+/// since: they may be joining, or members.
+pub fn enrolled_devices(caller: &impl ClusterRuntimeOps) -> Result<BTreeSet<String>, String> {
+    let Some(state) = load_membership_state(caller)? else {
+        return Ok(BTreeSet::new());
+    };
+    Ok(state
+        .enrollment_tokens
+        .values()
+        .filter(|enrollment| enrollment.revoked_at_unix_ms.is_none())
+        .filter_map(|enrollment| state.members.get(enrollment.consumed_by.as_ref()?))
+        .filter(|member| member.state == ClusterMemberState::Active)
+        .filter_map(|member| Some(member.transport.as_ref()?.device_key.clone()))
+        .collect())
 }
 
 pub fn peer_authentication_members(
@@ -2367,16 +2427,21 @@ pub fn peer_authentication_members(
             continue;
         }
         let allowed = pending.as_ref().is_some_and(|pending| {
-            pending.expires_at_unix_ms >= now_unix_ms()
-                && pending.cluster_id == state.cluster_id
-                && ((pending.local_node_id == node_id
-                    && state.members.get(node_id).is_some_and(|member| {
+            // For as long as the join is unfinished, however long ago its token expired: once
+            // the voter change is proposed the issuer cannot commit without this node, and
+            // forgetting it would leave the cluster without a quorum for good.
+            pending.cluster_id == state.cluster_id
+                && state.members.get(node_id).is_some_and(|member| {
+                    if node_id == pending.local_node_id {
                         member.credential_serial == pending.local_credential_serial
-                    }))
-                    || (pending.issuer_node_id == node_id
-                        && state.members.get(node_id).is_some_and(|member| {
-                            member.credential_serial == pending.issuer_credential_serial
-                        })))
+                    } else if node_id == pending.issuer_node_id {
+                        member.credential_serial == pending.issuer_credential_serial
+                    } else {
+                        // The issuer vouched for it when it enrolled this node. The leader,
+                        // which sends this node the log, may be any member.
+                        true
+                    }
+                })
         }) || state.enrollment_tokens.values().any(|enrollment| {
             enrollment.consumed_by.as_deref() == Some(node_id)
                 && enrollment.revoked_at_unix_ms.is_none()

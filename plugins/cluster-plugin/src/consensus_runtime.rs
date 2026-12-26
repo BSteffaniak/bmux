@@ -851,14 +851,28 @@ impl ConsensusNode {
     /// Peer credentials for the wire adapter: committed (applied) member records
     /// win; locally enrolled records cover peers whose records have not been
     /// replicated yet (a joining learner, or this node before it catches up).
-    fn refresh_members(&self, caller: &impl crate::ClusterRuntimeOps) {
+    ///
+    /// The committed records are kept with this node's own too (see
+    /// [`crate::membership::remember_members`]).
+    pub(crate) fn refresh_members(&self, caller: &impl crate::ClusterRuntimeOps) {
+        let committed = self.inner.applied.get().state.members;
+        let records = committed.values().cloned().collect::<Vec<_>>();
+        if let Err(error) = crate::membership::remember_members(caller, &records) {
+            switchy_log::warn!(%error, "could not keep the committed member records");
+        }
+        // Committed members know each other from here on.
+        if committed.contains_key(&self.inner.node_id.to_string())
+            && let Err(error) = crate::membership::clear_pending_join(caller)
+        {
+            switchy_log::warn!(%error, "could not clear this node's pending join");
+        }
         let mut merged = crate::membership::local_members(caller).map_or_default(|list| {
             list.members
                 .into_iter()
                 .map(|member| (member.node_id.clone(), member))
                 .collect::<BTreeMap<_, _>>()
         });
-        merged.extend(self.inner.applied.get().state.members);
+        merged.extend(committed);
         self.inner.members.update(
             self.inner.cluster_id.clone(),
             merged.into_values().collect(),
@@ -1340,6 +1354,50 @@ impl ConsensusNode {
                 .await
                 .ok_or_else(|| stalled("committed"))?;
         }
+    }
+
+    /// The machine a signed transition adds as a voter, unless it is a member already. This
+    /// node leads, and checked the transition as [`Self::apply_voter_transition`] does.
+    ///
+    /// # Errors
+    /// Rejects what [`Self::apply_voter_transition`] rejects before it proposes anything.
+    pub async fn joining_voter(
+        &self,
+        authorization: &bmux_cluster_plugin_api::cluster_types::ConsensusVoterChangeAuthorization,
+        proposed: &[bmux_cluster_plugin_api::cluster_types::ClusterMember],
+    ) -> Result<Option<bmux_cluster_plugin_api::cluster_types::ClusterMember>, VoterTransitionError>
+    {
+        let failed = |reason: String| VoterTransitionError::Failed(reason);
+        let view = self.confirmed_view().await.map_err(|error| match error {
+            ConsensusReadError::NotLeader(not_leader) => {
+                VoterTransitionError::NotLeader(not_leader)
+            }
+            error => failed(error.to_string()),
+        })?;
+        let epoch = view
+            .membership
+            .as_ref()
+            .and_then(membership_epoch)
+            .ok_or_else(|| failed("committed membership epoch is unavailable".into()))?;
+        let current = view.state.members.values().cloned().collect::<Vec<_>>();
+        crate::consensus_membership::verify_voter_change_authorization(
+            authorization,
+            &self.inner.cluster_id,
+            &epoch,
+            &current,
+            proposed,
+        )
+        .map_err(failed)?;
+        Ok(proposed
+            .iter()
+            .find(|member| member.node_id == authorization.target_node_id)
+            .filter(|_| {
+                !view
+                    .state
+                    .members
+                    .contains_key(&authorization.target_node_id)
+            })
+            .cloned())
     }
 
     /// Applies a signed exact transition under the membership submission lock.

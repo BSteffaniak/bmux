@@ -434,11 +434,12 @@ impl bmux_cluster_plugin_api::cluster_command::v1::ClusterCommand for ClusterPlu
                 authorization,
             };
         let nodes = &self.nodes;
+        let trust = &self.trust;
         let activation_caller = self.activation_caller().ok();
         let activation_caller = activation_caller.as_ref();
         serving(ctx, async {
             // A peer asks over its remote stream.
-            reconcile_consensus_members(ctx, &req, nodes, activation_caller)
+            reconcile_consensus_members(ctx, &req, nodes, trust, activation_caller)
                 .await
                 .map_err(|failure| {
                     ServiceResponse::error(failure.service_error(), failure.to_string())
@@ -458,10 +459,11 @@ impl bmux_cluster_plugin_api::cluster_command::v1::ClusterCommand for ClusterPlu
                 authorization,
             };
         let nodes = &self.nodes;
+        let trust = &self.trust;
         let activation_caller = self.activation_caller().ok();
         let activation_caller = activation_caller.as_ref();
         serving(ctx, async {
-            remove_consensus_voter(ctx, &req, nodes, activation_caller)
+            remove_consensus_voter(ctx, &req, nodes, trust, activation_caller)
                 .await
                 .map_err(|error| ServiceResponse::error("consensus_remove_voter_failed", error))
         })
@@ -1785,8 +1787,13 @@ impl bmux_cluster_plugin_api::cluster_peer_voter_change::v1::ClusterPeerVoterCha
                 authorization,
             };
         let nodes = &self.nodes;
+        let trust = &self.trust;
+        let activation_caller = self.activation_caller().ok();
+        let activation_caller = activation_caller.as_ref();
         serving(ctx, async {
-            Ok::<_, ServiceResponse>(apply_forwarded_voter_transition(ctx, req, nodes).await)
+            Ok::<_, ServiceResponse>(
+                apply_forwarded_voter_transition(ctx, req, nodes, trust, activation_caller).await,
+            )
         })
         .await
     }

@@ -561,8 +561,10 @@ impl Plugin for ClusterPlugin {
         let trust = self.trust.clone();
         drop(tasks.spawn_with_name("bmux-cluster-consensus-bootstrap", async move {
             if let Err(error) =
-                ensure_persistent_consensus_runtime(caller, state_dir, nodes, bootstrap, preflight, trust)
-                    .await
+                ensure_persistent_consensus_runtime(
+                    caller, state_dir, nodes, bootstrap, preflight, trust,
+                )
+                .await
             {
                 switchy_log::error!(%error, "failed ensuring persistent cluster consensus runtime");
             }
@@ -1006,6 +1008,7 @@ async fn reconcile_consensus_members(
     ctx: &NativeServiceContext,
     req: &bmux_cluster_plugin_api::cluster_command::client::ConsensusReconcileMembersRequest,
     nodes: &consensus_network::ConsensusNodeRegistry,
+    trust: &member_trust::Passes,
     forwarder: Option<&Arc<bmux_plugin::TypedServiceCaller>>,
 ) -> Result<ClusterMemberList, VoterChangeFailure> {
     if req.authorization.action
@@ -1015,7 +1018,46 @@ async fn reconcile_consensus_members(
             "membership reconciliation requires an add authorization".into(),
         ));
     }
-    apply_signed_voter_transition(ctx, &req.authorization, &req.members, nodes, forwarder).await
+    apply_signed_voter_transition(
+        ctx,
+        &req.authorization,
+        &req.members,
+        nodes,
+        trust,
+        forwarder,
+    )
+    .await
+}
+
+/// Applies a signed voter transition at this node, which must lead.
+///
+/// A machine it adds may have joined through another member, and needs the log before it can
+/// be a voter: this node keeps its record and trusts its connection first, as the member that
+/// enrolled it did.
+async fn lead_voter_transition(
+    ctx: &NativeServiceContext,
+    node: &consensus_runtime::ConsensusNode,
+    authorization: &bmux_cluster_plugin_api::cluster_types::ConsensusVoterChangeAuthorization,
+    proposed: Vec<ClusterMember>,
+    trust: &member_trust::Passes,
+    activation_caller: Option<&Arc<bmux_plugin::TypedServiceCaller>>,
+) -> Result<consensus_runtime::VoterTransitionApplied, consensus_runtime::VoterTransitionError> {
+    if authorization.action
+        == bmux_cluster_plugin_api::cluster_types::ConsensusVoterChangeAction::Add
+        && let Some(joining) = node.joining_voter(authorization, &proposed).await?
+    {
+        membership::remember_members(ctx, &[joining])
+            .map_err(consensus_runtime::VoterTransitionError::Failed)?;
+        node.refresh_members(ctx);
+        reconcile_member_trust_now(
+            trust,
+            activation_caller,
+            &node.node_id().to_string(),
+            &proposed,
+        )
+        .await;
+    }
+    node.apply_voter_transition(authorization, proposed).await
 }
 
 /// The service error code of a voter change a leadership change interrupted:
@@ -1065,6 +1107,7 @@ async fn apply_signed_voter_transition(
     authorization: &bmux_cluster_plugin_api::cluster_types::ConsensusVoterChangeAuthorization,
     proposed: &[ClusterMember],
     nodes: &consensus_network::ConsensusNodeRegistry,
+    trust: &member_trust::Passes,
     forwarder: Option<&Arc<bmux_plugin::TypedServiceCaller>>,
 ) -> Result<ClusterMemberList, VoterChangeFailure> {
     use bmux_cluster_plugin_api::cluster_types::ControlServiceError;
@@ -1077,9 +1120,15 @@ async fn apply_signed_voter_transition(
     let deadline = bmux_plugin_sdk::rt::time::Instant::now() + consensus_runtime::QUORUM_WAIT;
     loop {
         let seen = node.status();
-        let refused = match node
-            .apply_voter_transition(authorization, proposed.to_vec())
-            .await
+        let refused = match lead_voter_transition(
+            ctx,
+            &node,
+            authorization,
+            proposed.to_vec(),
+            trust,
+            forwarder,
+        )
+        .await
         {
             Ok(_) => return applied(authoritative_members_via(ctx, nodes, forwarder).await),
             Err(consensus_runtime::VoterTransitionError::Failed(reason)) => {
@@ -1140,6 +1189,8 @@ async fn apply_forwarded_voter_transition(
     ctx: &NativeServiceContext,
     req: bmux_cluster_plugin_api::cluster_peer_voter_change::client::ApplyRequest,
     nodes: &consensus_network::ConsensusNodeRegistry,
+    trust: &member_trust::Passes,
+    activation_caller: Option<&Arc<bmux_plugin::TypedServiceCaller>>,
 ) -> Result<
     bmux_cluster_plugin_api::cluster_types::VoterChangeAck,
     bmux_cluster_plugin_api::cluster_types::ControlServiceError,
@@ -1151,9 +1202,15 @@ async fn apply_forwarded_voter_transition(
         .clone()
         .active(*identity.node_id())
         .map_err(|error| internal(format!("consensus transition unavailable: {error:?}")))?;
-    match node
-        .apply_voter_transition(&req.authorization, req.members)
-        .await
+    match lead_voter_transition(
+        ctx,
+        &node,
+        &req.authorization,
+        req.members,
+        trust,
+        activation_caller,
+    )
+    .await
     {
         Ok(applied) => Ok(bmux_cluster_plugin_api::cluster_types::VoterChangeAck {
             leader_removed_itself: applied
@@ -1178,6 +1235,7 @@ async fn remove_consensus_voter(
     ctx: &NativeServiceContext,
     req: &bmux_cluster_plugin_api::cluster_command::client::ConsensusRemoveVoterRequest,
     nodes: &consensus_network::ConsensusNodeRegistry,
+    trust: &member_trust::Passes,
     activation_caller: Option<&Arc<bmux_plugin::TypedServiceCaller>>,
 ) -> Result<ClusterMemberList, String> {
     if req.authorization.action
@@ -1189,9 +1247,16 @@ async fn remove_consensus_voter(
     let membership = authoritative_members_via(ctx, nodes, activation_caller).await?;
     let proposed =
         consensus_membership::removal_plan(&membership.members, &req.authorization.target_node_id)?;
-    apply_signed_voter_transition(ctx, &req.authorization, &proposed, nodes, activation_caller)
-        .await
-        .map_err(|failure| failure.to_string())
+    apply_signed_voter_transition(
+        ctx,
+        &req.authorization,
+        &proposed,
+        nodes,
+        trust,
+        activation_caller,
+    )
+    .await
+    .map_err(|failure| failure.to_string())
 }
 
 /// Definition for a one-command instance.
@@ -1727,6 +1792,88 @@ mod tests {
                 .value
                 .is_some()
         );
+    }
+
+    /// Two machines that joined one after another through the same member know each other once
+    /// each has the committed records, and stop once one of them is revoked.
+    #[test]
+    fn a_member_proves_itself_to_one_that_joined_after_it() {
+        let issuer = FakeRuntime::default();
+        load_or_create_node_identity(&issuer).unwrap();
+        initialize_cluster(&issuer, None, None).unwrap();
+        let (early, late) = (FakeRuntime::default(), FakeRuntime::default());
+        complete_test_join(&issuer, &early, "early");
+        complete_test_join(&issuer, &late, "late");
+        let node_id = |runtime: &FakeRuntime| {
+            let identity = load_node_identity(runtime).unwrap().unwrap();
+            identity.node_id().to_string()
+        };
+        let committed = || local_members(&issuer).unwrap().members;
+        let proof = || {
+            let request = ClusterPeerChallengeRequest {
+                claimant_node_id: node_id(&early),
+            };
+            let challenge =
+                create_peer_auth_challenge_for_members(&late, &request, &committed()).unwrap();
+            create_peer_auth_proof(&early, challenge)
+        };
+        assert_eq!(proof().unwrap_err(), "peer is not a cluster member");
+        remember_members(&early, &committed()).unwrap();
+        proof().unwrap();
+
+        // A revocation counts even if the clock of the member that made it is behind.
+        let mut revoked = committed();
+        for member in &mut revoked {
+            if member.node_id == node_id(&late) {
+                member.state = ClusterMemberState::Revoked;
+                member.updated_at_unix_ms = 0;
+            }
+        }
+        remember_members(&early, &revoked).unwrap();
+        assert_eq!(proof().unwrap_err(), "peer membership is not active");
+        // And is not undone by the record from before.
+        let mut before = committed();
+        before.retain(|member| member.node_id == node_id(&late));
+        before[0].updated_at_unix_ms = 0;
+        remember_members(&early, &before).unwrap();
+        assert_eq!(proof().unwrap_err(), "peer membership is not active");
+    }
+
+    /// Until its own copy of the cluster's state names it, a joining machine talks to every
+    /// member its issuer vouched for, as any may lead, and to no one else.
+    #[test]
+    fn a_joining_machine_accepts_every_member_its_issuer_vouched_for() {
+        let issuer = FakeRuntime::default();
+        load_or_create_node_identity(&issuer).unwrap();
+        initialize_cluster(&issuer, None, None).unwrap();
+        let (leader, joiner) = (FakeRuntime::default(), FakeRuntime::default());
+        complete_test_join(&issuer, &leader, "leader");
+        let token =
+            create_enrollment_token(&issuer, "joiner", "issuer", Some(60_000), None).unwrap();
+        let signed = decode_and_verify_enrollment_token(&token.token, now_unix_ms()).unwrap();
+        let enrollment = redeem_enrollment(
+            &issuer,
+            &enrollment_request(&joiner, &signed, token.token.clone(), None),
+        )
+        .unwrap();
+        let join = ClusterCommandJoinRequest {
+            token: token.token,
+            issuer: "issuer".to_string(),
+            enrollment_result: enrollment,
+        };
+        adopt_join_result(&joiner, &join).unwrap();
+        let node_id = |runtime: &FakeRuntime| {
+            let identity = load_or_create_node_identity(runtime).unwrap();
+            identity.node_id().to_string()
+        };
+        let accepts = |peer: &FakeRuntime| {
+            peer_authentication_members(&joiner, Vec::new(), &node_id(&joiner), &node_id(peer))
+                .is_ok()
+        };
+        assert!(accepts(&issuer) && accepts(&leader));
+        assert!(!accepts(&FakeRuntime::default()));
+        clear_pending_join(&joiner).unwrap();
+        assert!(!accepts(&issuer) && !accepts(&leader));
     }
 
     fn enrollment_request(

@@ -280,6 +280,20 @@ pub async fn run_cluster_invite(context: &NativeCommandContext) -> Result<i32, S
                     PairingEventKind::Withdrawn => continue,
                     PairingEventKind::Idle | PairingEventKind::Request => {}
                 }
+                // An earlier invite of this machine's paired it, but its join came to nothing
+                // and it may have forgotten this one since. That pairing would refuse this one.
+                if crate::member_trust::is_pending_invite(context, &requester)? {
+                    crate::member_trust::undo_pairing(
+                        context,
+                        &Claim::Device {
+                            device_key: &requester,
+                        },
+                    )
+                    .await
+                    .map_err(|error| {
+                        format!("revoking the new machine's earlier pairing failed: {error}")
+                    })?;
+                }
                 // Recorded before approving: an invite interrupted from here
                 // on leaves a pairing reconciliation revokes unless the
                 // machine joins.
@@ -347,6 +361,15 @@ pub async fn run_cluster_invite(context: &NativeCommandContext) -> Result<i32, S
             return Ok(EXIT_OK);
         }
         if bmux_plugin_sdk::rt::time::Instant::now() >= deadline {
+            if enrolled_devices(context)?.contains(&device_key) {
+                // The cluster may count on it already (see `JoinError::Unfinished`). The
+                // pairing stays noted, and is claimed once the machine is a member.
+                return Err(
+                    "the paired machine has not finished joining; run `bmux cluster join` there \
+                     again, with a new invite"
+                        .to_string(),
+                );
+            }
             // The pairing exists only for the join; do not leave it behind.
             let undone = crate::member_trust::undo_pairing(
                 context,
@@ -428,6 +451,12 @@ pub async fn run_join_invite(context: &NativeCommandContext, text: &str) -> Resu
     .await
     {
         Ok(result) => result,
+        Err(error @ JoinError::Unfinished(_)) => {
+            if paired_now {
+                crate::member_trust::claim(context, &token.claims.issuer_node_id, &paired)?;
+            }
+            return Err(error.to_string());
+        }
         Err(error) if paired_now => {
             // The pairing exists only for the join; do not leave it behind.
             let undo_failure = crate::member_trust::undo_pairing(context, &paired)
@@ -436,7 +465,7 @@ pub async fn run_join_invite(context: &NativeCommandContext, text: &str) -> Resu
                 .map_or_default(|undo| format!(" (forgetting the pairing also failed: {undo})"));
             return Err(format!("{error}{undo_failure}"));
         }
-        Err(error) => return Err(error),
+        Err(error) => return Err(error.to_string()),
     };
     if paired_now {
         // The saved host now belongs to the cluster: it is forgotten when

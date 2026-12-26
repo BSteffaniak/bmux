@@ -109,7 +109,9 @@ pub async fn run_cluster_join(context: &NativeCommandContext) -> Result<i32, Str
         .await
         .ok()
         .map(|(transport, _)| transport);
-    let result = join_with_token(context, token_text, &issuer, endpoint, transport).await?;
+    let result = join_with_token(context, token_text, &issuer, endpoint, transport)
+        .await
+        .map_err(|error| error.to_string())?;
     println!(
         "joined cluster: cluster_id={} node_id={}",
         result.identity.cluster_id.as_deref().unwrap_or("-"),
@@ -134,8 +136,9 @@ pub async fn join_with_token(
     issuer: &str,
     endpoint: Option<String>,
     transport: Option<MemberTransport>,
-) -> Result<ClusterJoinResult, String> {
+) -> Result<ClusterJoinResult, JoinError> {
     let mut attempt = 1;
+    let mut adopted = false;
     loop {
         match join_once(
             context,
@@ -149,10 +152,14 @@ pub async fn join_with_token(
             Err(JoinFailure::LeadershipChanged(reason)) if attempt < JOIN_ATTEMPTS => {
                 switchy_log::info!(%reason, attempt, "a leadership change interrupted the voter promotion; joining again");
                 attempt += 1;
+                adopted = true;
             }
-            Err(JoinFailure::LeadershipChanged(reason) | JoinFailure::Failed(reason)) => {
-                return Err(reason);
-            }
+            Err(JoinFailure::Failed(reason)) if !adopted => return Err(JoinError::Failed(reason)),
+            Err(
+                JoinFailure::LeadershipChanged(reason)
+                | JoinFailure::Unfinished(reason)
+                | JoinFailure::Failed(reason),
+            ) => return Err(JoinError::Unfinished(reason)),
             Ok(result) => return Ok(result),
         }
     }
@@ -164,10 +171,36 @@ pub async fn join_with_token(
 /// voter joins is not making progress, and the join reports why.
 const JOIN_ATTEMPTS: u32 = 3;
 
+/// Why a join did not succeed.
+#[derive(Debug)]
+pub enum JoinError {
+    /// This machine is no part of the cluster.
+    Failed(String),
+    /// This machine recorded the cluster as its own, but was not seen to become a member. The
+    /// voter change that makes it one may be proposed all the same, and then the cluster may
+    /// need this machine for its quorum: neither side may forget the other.
+    Unfinished(String),
+}
+
+impl std::fmt::Display for JoinError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Failed(reason) => formatter.write_str(reason),
+            Self::Unfinished(reason) => write!(
+                formatter,
+                "{reason}; this machine has not finished joining: run the same command again, \
+                 with a new invite if this one expired"
+            ),
+        }
+    }
+}
+
 /// Why one join attempt failed.
 enum JoinFailure {
     /// The promotion met a leadership change; a fresh attempt may finish it.
     LeadershipChanged(String),
+    /// It failed once this machine had recorded the cluster (see [`JoinError::Unfinished`]).
+    Unfinished(String),
     Failed(String),
 }
 
@@ -259,7 +292,11 @@ async fn join_once(
             &result.identity.node_id,
         )
         .await
-        .map_err(|error| format!("pre-promotion mutual peer authentication failed: {error}"))?;
+        .map_err(|error| {
+            JoinFailure::Unfinished(format!(
+                "pre-promotion mutual peer authentication failed: {error}"
+            ))
+        })?;
         let mut remote =
             endpoint::EndpointDispatchClient::for_membership_transition(context, issuer);
         bmux_cluster_plugin_api::cluster_command::client::consensus_reconcile_members(
@@ -274,7 +311,7 @@ async fn join_once(
             if reason.contains(crate::VOTER_CHANGE_LEADERSHIP_CHANGED) {
                 JoinFailure::LeadershipChanged(reason)
             } else {
-                JoinFailure::Failed(reason)
+                JoinFailure::Unfinished(reason)
             }
         })?;
     }
@@ -285,11 +322,21 @@ async fn join_once(
         &result.identity.node_id,
     )
     .await
-    .map_err(|error| format!("post-join mutual peer authentication failed: {error}"))?;
+    .map_err(|error| {
+        JoinFailure::Unfinished(format!(
+            "post-join mutual peer authentication failed: {error}"
+        ))
+    })?;
     if authenticated.node_id != result.member.node_id {
-        return Err("post-join peer authentication returned the wrong claimant".into());
+        return Err(JoinFailure::Unfinished(
+            "post-join peer authentication returned the wrong claimant".into(),
+        ));
     }
-    clear_pending_join(context)?;
+    // A voter needs its pending join until its own copy of the cluster's state names it, which
+    // the leader sends it after this: its runtime clears it then.
+    if !joining_voter {
+        clear_pending_join(context).map_err(JoinFailure::Unfinished)?;
+    }
     Ok(result)
 }
 
