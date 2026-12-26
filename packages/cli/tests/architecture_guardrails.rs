@@ -51,6 +51,7 @@ fn assert_no_domain_markers(source: &str, context: &str) {
         // windows plugin references these.
         "tabs-state",
         "tabs-commands",
+        "tabs-session-commands",
         "tabs-events",
         "Request::NewWindow",
         "Request::ListWindows",
