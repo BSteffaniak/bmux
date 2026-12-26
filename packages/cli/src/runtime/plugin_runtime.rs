@@ -2239,13 +2239,14 @@ fn block_on_future<T>(
 #[allow(clippy::too_many_lines)]
 /// Activate `starting`, in order, among the `loaded_plugins` of this host
 /// (which include them). When one fails, all of `starting` are deactivated
-/// again.
+/// again. Only a process plugin is a program of its own: one that fails is left
+/// out with those that need it, and returned with the reason.
 pub(super) async fn activate_loaded_plugins(
     starting: &[ProductionPlugin],
     loaded_plugins: &[ProductionPlugin],
     config: &BmuxConfig,
     paths: &ConfigPaths,
-) -> Result<()> {
+) -> Result<installed::Problems> {
     let total_started = Instant::now();
     // Snapshot the typed services each plugin exposes before we
     // activate anyone; bundled plugins can have their typed handles
@@ -2278,7 +2279,14 @@ pub(super) async fn activate_loaded_plugins(
         .collect::<Vec<_>>();
     let registered_plugins = registered_plugin_infos_for_activation(loaded_plugins, config)?;
     let mut activated_count = 0_usize;
+    let mut left_out = installed::Problems::new();
     for plugin in starting {
+        if let Some(reason) = needs_one_of(&plugin.declaration, &left_out) {
+            let plugin_id = plugin.declaration.id.as_str();
+            warn!(plugin_id, reason, "plugin left out");
+            left_out.insert(plugin_id.to_string(), reason);
+            continue;
+        }
         if !plugin.declaration.lifecycle.activate_on_startup {
             continue;
         }
@@ -2316,6 +2324,17 @@ pub(super) async fn activate_loaded_plugins(
             // cleanup, and keep it on every cleanup failure reported instead.
             let plugin_id = plugin.declaration.id.as_str();
             switchy_log::error!(plugin_id, %error, "server.startup.plugin.activate.failed");
+            if !plugin.is_scoped() {
+                if let Err(cleanup) = plugin.deactivate_async(&context).await {
+                    warn!(plugin_id, error = %cleanup, "plugin that did not activate did not stop cleanly");
+                }
+                warn!(plugin_id, "plugin left out");
+                left_out.insert(
+                    plugin_id.to_string(),
+                    format!("it did not activate: {error}"),
+                );
+                continue;
+            }
             let cleanup_context = || {
                 format!(
                     "activation failed for '{plugin_id}' ({error}); rolling back startup failed"
@@ -2411,7 +2430,12 @@ pub(super) async fn activate_loaded_plugins(
         bmux_plugin::global_service_locations().mark_local(plugin.declaration.id.as_str());
     }
 
-    install_typed_service_registry(loaded_plugins, config, paths)?;
+    let running: Vec<ProductionPlugin> = loaded_plugins
+        .iter()
+        .filter(|plugin| !left_out.contains_key(plugin.declaration.id.as_str()))
+        .cloned()
+        .collect();
+    install_typed_service_registry(&running, config, paths)?;
     emit_plugin_runtime_phase_timing(
         &PhasePayload::new("plugin.lifecycle.activate_all")
             .field("plugin_count", loaded_plugins.len())
@@ -2420,7 +2444,26 @@ pub(super) async fn activate_loaded_plugins(
             .finish(),
     );
 
-    Ok(())
+    Ok(left_out)
+}
+
+/// Why `plugin` cannot run without the plugins that were `left_out`, if it
+/// cannot.
+fn needs_one_of(
+    plugin: &bmux_plugin::PluginDeclaration,
+    left_out: &installed::Problems,
+) -> Option<String> {
+    plugin
+        .dependencies
+        .iter()
+        .find(|dependency| {
+            dependency.required && left_out.contains_key(dependency.plugin_id.as_str())
+        })
+        .map(|dependency| needs_missing(dependency.plugin_id.as_str()))
+}
+
+fn needs_missing(plugin_id: &str) -> String {
+    format!("it needs '{plugin_id}', which does not run")
 }
 
 /// Tear `stopping` down (see [`tear_down_plugins`]), telling them which

@@ -11,12 +11,13 @@
 //! does not stop cleanly, nothing takes its place: two instances could work
 //! on the same state. When it stopped and the new one does not start, the old
 //! plugin is started again.
+use super::event_queue::EventTarget as _;
 use super::{
     LOADED_PLUGIN_CACHE, LiveFacts, LivePlugins, MISSING, PluginLoading, PluginSnapshot,
     ProductionPlugin, STARTING_WAIT, activate_loaded_plugins, backend_enabled_plugins,
     deactivate_loaded_plugins, dispatch_event, dispatch_stopping_event,
-    install_typed_service_registry, installed, missing_enabled_plugins, plugin_system_event,
-    replace_server_command_state, scan_plugins,
+    install_typed_service_registry, installed, missing_enabled_plugins, needs_missing,
+    plugin_system_event, replace_server_command_state, scan_plugins,
 };
 use crate::runtime::plugin_kernel::{
     HostFacts, available_capability_providers, register_plugin_routes, unregister_plugin_routes,
@@ -90,7 +91,7 @@ pub(in crate::runtime) struct PluginHost<'a> {
     /// Plugins whose instance did not stop: why, and the instance itself,
     /// whose work may still run.
     stuck: BTreeMap<String, (String, ProductionPlugin)>,
-    /// Installed plugins that did not start.
+    /// Plugins that did not start.
     failed: installed::Problems,
     problems: PluginProblems,
 }
@@ -159,6 +160,22 @@ impl<'a> PluginHost<'a> {
         self.problems.clone()
     }
 
+    /// Go on without the plugins startup could not activate. They have no
+    /// process and no work of their own any more.
+    pub fn leave_out(&mut self, plugins: installed::Problems) {
+        for (plugin_id, reason) in plugins {
+            if let Some(plugin) = self.live.get(&plugin_id) {
+                self.forget(&plugin_id);
+                plugin.queue().close();
+                self.server.extension_points().withdraw(&plugin_id);
+                if let Err(error) = unregister_plugin_routes(self.server, &plugin.declaration) {
+                    warn!(plugin_id, error = %format!("{error:#}"), "routes of a plugin left out remain");
+                }
+            }
+            self.failed.insert(plugin_id, reason);
+        }
+    }
+
     /// Start the installed plugins while the host starts, after all others.
     /// One that does not start is left out, with the ones that need it.
     ///
@@ -183,8 +200,8 @@ impl<'a> PluginHost<'a> {
             });
             let started = match missing {
                 Some(dependency) => Err(bmux_error::err!(
-                    "it needs '{}', which does not run",
-                    dependency.plugin_id.as_str()
+                    "{}",
+                    needs_missing(dependency.plugin_id.as_str())
                 )),
                 None => match self.load(plugin, &plan).await {
                     Ok(instance) => self.start(instance, &plan, Moment::Startup).await,
@@ -430,13 +447,18 @@ impl<'a> PluginHost<'a> {
         Ok(loaded)
     }
 
+    /// Resolve `plugin_id` no more.
+    fn forget(&self, plugin_id: &str) {
+        self.live.remove(plugin_id);
+        LOADED_PLUGIN_CACHE.with(|cache| cache.borrow_mut().remove(plugin_id));
+        bmux_plugin::global_service_locations().mark_remote(plugin_id);
+    }
+
     /// Stop `plugin` for good and remove everything it registered. When this
     /// fails its routes are gone, but its work may still run.
     async fn stop(&self, plugin: &ProductionPlugin) -> std::result::Result<(), String> {
         let plugin_id = plugin.declaration.id.as_str();
-        self.live.remove(plugin_id);
-        LOADED_PLUGIN_CACHE.with(|cache| cache.borrow_mut().remove(plugin_id));
-        bmux_plugin::global_service_locations().mark_remote(plugin_id);
+        self.forget(plugin_id);
         let alone = Arc::new(vec![plugin.clone()]);
         dispatch_stopping_event(&alone).await;
         // Teardown cancels whatever still runs; give calls time to finish.
@@ -526,7 +548,11 @@ impl<'a> PluginHost<'a> {
         // starts may be called back. Calls before then are refused.
         register_plugin_routes(self.server, &plugin.declaration, &self.live, &self.facts)?;
         let alone = Arc::new(vec![plugin.clone()]);
-        activate_loaded_plugins(&alone, &self.live.snapshot(), self.config, self.paths).await?;
+        let left_out =
+            activate_loaded_plugins(&alone, &self.live.snapshot(), self.config, self.paths).await?;
+        if let Some(reason) = left_out.get(plugin_id) {
+            bmux_error::bail!("{reason}");
+        }
         plugin
             .contribute_extensions(&points)
             .await
