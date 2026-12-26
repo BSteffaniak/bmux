@@ -293,11 +293,16 @@ impl BmuxSnapshotOrchestrator {
         Ok(())
     }
 
-    /// Refuse saves until [`Self::record_restore_result`] records a success.
+    /// Refuse saves until [`Self::record_restore_result`] records a success, and
+    /// say so in the status: a restore that is abandoned records no result.
     fn block_writes(&self) -> SnapshotOrchestratorResult<()> {
         self.status
             .lock()
-            .map(|mut status| status.writes_allowed = false)
+            .map(|mut status| {
+                status.writes_allowed = false;
+                status.last_restore_error =
+                    Some("a restore did not finish; nothing is saved until one succeeds".into());
+            })
             .map_err(|_| SnapshotOrchestratorError::Other("snapshot status lock poisoned".into()))
     }
 
@@ -1417,8 +1422,13 @@ mod tests {
                 !orchestrator.writes_allowed().unwrap(),
                 "an abandoned restore leaves saves refused"
             );
+            assert!(
+                orchestrator.status().last_restore_error.is_some(),
+                "the status says why nothing is saved"
+            );
             release_tx.send(succeeds).unwrap();
             assert_eq!(restore.await.unwrap().is_ok(), succeeds);
+            assert_eq!(orchestrator.status().last_restore_error.is_none(), succeeds);
             assert_eq!(orchestrator.save_now().await.is_ok(), succeeds);
             if !succeeds {
                 assert_eq!(std::fs::read(&path).unwrap(), source);
