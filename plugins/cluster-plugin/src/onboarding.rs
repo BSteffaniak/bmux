@@ -13,7 +13,7 @@ use crate::invite::Invite;
 use crate::member_trust::Claim;
 use bmux_cluster_plugin_api::cluster_types::{ControlCommandError, ControlServiceError};
 use bmux_cluster_plugin_api::cluster_workspace_types::WorkspaceLaunch;
-use bmux_cluster_plugin_api::{cluster_command, cluster_query, cluster_workspace_command};
+use bmux_cluster_plugin_api::{cluster_command, cluster_query, cluster_workspace_command_v2};
 use bmux_connections_plugin_api::hosting_types::{DeviceRole, PairingEventKind};
 use bmux_connections_plugin_api::saved_host_types::PairingRedemption;
 use bmux_connections_plugin_api::{hosting_commands, hosting_state, pairing_client_commands};
@@ -509,7 +509,7 @@ pub async fn run_cluster_workspace_create(context: &NativeCommandContext) -> Res
     let identity = identity(context).await?;
     let cluster = cluster_reference(&identity)?;
     let mut client = ServiceCallerDispatchClient::new_async(context);
-    let created = cluster_workspace_command::client::create(
+    let placed = cluster_workspace_command_v2::client::create(
         &mut client,
         name.clone(),
         WorkspaceLaunch {
@@ -524,6 +524,10 @@ pub async fn run_cluster_workspace_create(context: &NativeCommandContext) -> Res
     .await
     .map_err(|error| format!("creating workspace '{name}' failed: {error}"))?
     .map_err(|error| describe(&error, &name))?;
+    if let Some(warning) = &placed.warning {
+        eprintln!("warning: {warning}");
+    }
+    let created = placed.workspace;
     let node = created.endpoint.as_deref().unwrap_or(&created.node_id);
     if created.created {
         println!("Workspace '{name}' is running on '{node}'.");

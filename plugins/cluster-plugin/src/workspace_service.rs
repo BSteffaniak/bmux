@@ -11,17 +11,17 @@ use crate::consensus_network::ControlServiceHandle;
 use crate::membership::NodeId;
 use crate::placement::{
     PlacementCandidate, PlacementHealth, PlacementMaintenance, PlacementMembership,
-    PlacementRequest, choose_worker,
+    PlacementRejection, PlacementRequest, choose_worker,
 };
 use bmux_cluster_plugin_api::cluster_types::{
     ClusterConsensusRole, ClusterMember, ClusterMemberState, CommandId, ControlCommand,
     ControlCommandError, ControlCommandRequest, ControlCommandResult, ControlResourceKind,
     ControlServiceError, ControlStateView, ExecutionAssignment, ExecutionId, LogicalPaneId,
-    LogicalPaneRecord, LogicalTabId, LogicalTabRecord, PaneAvailability, PaneRestartPolicy,
-    PlacementIntent, WorkerLaunchSpec, WorkspaceId,
+    LogicalPaneRecord, LogicalTabId, LogicalTabRecord, MemberLivenessState, MemberStatus,
+    PaneAvailability, PaneRestartPolicy, PlacementIntent, WorkerLaunchSpec, WorkspaceId,
 };
 use bmux_cluster_plugin_api::cluster_workspace_types::{
-    WorkspaceCreated, WorkspaceLaunch, WorkspaceSummary,
+    WorkspaceCreated, WorkspaceLaunch, WorkspacePlaced, WorkspaceSummary,
 };
 use bmux_plugin::ServiceCaller;
 
@@ -96,63 +96,212 @@ fn is_worker(member: &ClusterMember) -> bool {
         && member.capabilities.consensus_role == ClusterConsensusRole::Voter
 }
 
+/// How long a member may take to answer before a new pane is not placed on it.
+pub const PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+fn is_named(member: &ClusterMember, requested: &str) -> bool {
+    member.node_id == requested || member.endpoint.as_deref() == Some(requested)
+}
+
+/// What the node `caller` belongs to finds now about each member a new pane
+/// could run on: its credential, its protocol, and whether it answers and
+/// authenticates.
+///
+/// # Errors
+/// Fails when this node's own identity cannot be read.
+pub async fn observe_workers<C>(
+    caller: &std::sync::Arc<C>,
+    view: &ControlStateView,
+    requested: Option<&str>,
+) -> Result<Vec<MemberStatus>, String>
+where
+    C: ServiceCaller + crate::ClusterRuntimeOps + Send + Sync + 'static,
+{
+    let members: Vec<_> = view
+        .members
+        .iter()
+        .filter(|member| {
+            is_worker(member) && requested.is_none_or(|requested| is_named(member, requested))
+        })
+        .cloned()
+        .collect();
+    let status = crate::membership::membership_status_for_members(caller.as_ref(), &members)?;
+    // All at once, so that dead members delay a create by one timeout.
+    let probes: Vec<_> = status
+        .members
+        .into_iter()
+        .map(|unprobed| {
+            let caller = caller.clone();
+            let local_node_id = status.identity.node_id.clone();
+            let member = unprobed.clone();
+            let probe = bmux_plugin_sdk::rt::spawn(async move {
+                crate::endpoint::probe_member_status(
+                    caller.as_ref(),
+                    &local_node_id,
+                    member,
+                    Some(PROBE_TIMEOUT),
+                )
+                .await
+            });
+            (unprobed, probe)
+        })
+        .collect();
+    let mut observed = Vec::with_capacity(probes.len());
+    for (unprobed, probe) in probes {
+        observed.push(probe.await.unwrap_or(unprobed));
+    }
+    Ok(observed)
+}
+
+/// The observations a new pane is placed by: the leader's (ADR-0013), which
+/// starts the pane, or this node's own when the leader is of an earlier release.
+///
+/// # Errors
+/// Fails when no leader answers, or this node's own identity cannot be read.
+pub async fn observe<C>(
+    control: &ControlServiceHandle<C>,
+    view: &ControlStateView,
+    requested: Option<&str>,
+) -> Result<Vec<MemberStatus>, ControlServiceError>
+where
+    C: ServiceCaller + crate::ClusterRuntimeOps + Send + Sync + 'static,
+{
+    match control.observe_workers_or_forward(requested).await? {
+        Some(observed) => Ok(observed),
+        None => observe_workers(control.caller(), view, requested)
+            .await
+            .map_err(invalid),
+    }
+}
+
+/// Whether the leader has given up waiting for this member to answer a launch,
+/// which stays pending until it does.
+fn awaited_by_leader(view: &ControlStateView, member: &ClusterMember) -> bool {
+    view.pending_workflows.iter().any(|workflow| {
+        let ControlCommandRequest::AssignExecution {
+            pane_id,
+            assignment,
+            ..
+        } = &workflow.control_command.request
+        else {
+            return false;
+        };
+        assignment.node_id == member.node_id
+            && view.panes.iter().any(|pane| {
+                pane.pane_id == *pane_id
+                    && pane.execution.as_ref() == Some(assignment)
+                    && pane.availability == PaneAvailability::Unavailable
+            })
+    })
+}
+
+fn candidate(
+    view: &ControlStateView,
+    member: &ClusterMember,
+    status: Option<&MemberStatus>,
+) -> Option<PlacementCandidate> {
+    let usable = status.is_none_or(|status| {
+        // A credential that does not verify, not one a probe disputed.
+        let untrusted =
+            status.liveness == MemberLivenessState::Untrusted && status.reachable == Some(false);
+        status.compatible && !untrusted
+    });
+    let membership = if member.state != ClusterMemberState::Active {
+        PlacementMembership::Inactive
+    } else if !is_worker(member) {
+        PlacementMembership::NotWorker
+    } else if usable {
+        PlacementMembership::ActiveCompatibleWorker
+    } else {
+        PlacementMembership::Incompatible
+    };
+    let health = match status.map(|status| status.liveness) {
+        // It may answer a probe and still not start panes.
+        Some(MemberLivenessState::Local | MemberLivenessState::Reachable)
+            if !awaited_by_leader(view, member) =>
+        {
+            PlacementHealth::Healthy
+        }
+        Some(MemberLivenessState::Unreachable) => PlacementHealth::Unavailable,
+        _ => PlacementHealth::Unknown,
+    };
+    let spread_conflicts = view
+        .panes
+        .iter()
+        .filter(|pane| {
+            pane.execution
+                .as_ref()
+                .is_some_and(|execution| execution.node_id == member.node_id)
+        })
+        .count();
+    Some(PlacementCandidate {
+        node_id: member.node_id.parse::<NodeId>().ok()?,
+        membership,
+        // Members cannot be cordoned or drained yet.
+        maintenance: PlacementMaintenance::Available,
+        labels: std::collections::BTreeMap::new(),
+        capacity_used: None,
+        capacity_total: None,
+        health,
+        locality_rank: 0,
+        spread_conflicts: u32::try_from(spread_conflicts).unwrap_or(u32::MAX),
+    })
+}
+
+/// Why placement passed over a member, for the user.
+fn rejection_reason(rejection: &PlacementRejection, status: Option<&MemberStatus>) -> String {
+    let what = match rejection {
+        PlacementRejection::Inactive => "is not an active member",
+        PlacementRejection::NotWorker => {
+            "cannot run panes (it must be an active voter with the worker role)"
+        }
+        PlacementRejection::Incompatible => "cannot be used",
+        PlacementRejection::Unavailable => "cannot be reached",
+        PlacementRejection::HealthUnknown => "is not confirmed to be reachable from the leader",
+        other => return format!("is not eligible ({other:?})"),
+    };
+    status
+        .and_then(|status| status.reason.as_deref())
+        .map_or_else(|| what.to_string(), |reason| format!("{what}: {reason}"))
+}
+
+/// The member a new pane runs on.
+#[derive(Debug)]
+pub struct Chosen<'a> {
+    pub member: &'a ClusterMember,
+    /// What the user should know about it (ADR-0013: a member of unknown
+    /// health is used only when it is named, and never silently).
+    pub warning: Option<String>,
+}
+
 /// The member to run a new pane on: `requested` (an endpoint or node id), or
-/// the placement policy's choice among workers, spreading panes.
+/// the placement policy's choice among workers, spreading panes. `observed` is
+/// what is known about the members now ([`observe_workers`]).
 ///
 /// # Errors
 /// Returns why no member can be chosen.
 pub fn choose_member<'a>(
     view: &'a ControlStateView,
+    observed: &[MemberStatus],
     requested: Option<&str>,
-) -> Result<&'a ClusterMember, String> {
-    if let Some(requested) = requested.map(str::trim) {
-        let member = view
-            .members
-            .iter()
-            .find(|member| {
-                member.node_id == requested || member.endpoint.as_deref() == Some(requested)
-            })
-            .ok_or_else(|| format!("no cluster member is named '{requested}'"))?;
-        if !is_worker(member) {
-            return Err(format!(
-                "member '{requested}' cannot run panes (it must be an active voter with the worker role)"
-            ));
-        }
-        return Ok(member);
-    }
-    let candidates = view.members.iter().filter_map(|member| {
-        let node_id = member.node_id.parse::<NodeId>().ok()?;
-        let spread_conflicts = view
-            .panes
-            .iter()
-            .filter(|pane| {
-                pane.execution
-                    .as_ref()
-                    .is_some_and(|execution| execution.node_id == member.node_id)
-            })
-            .count();
-        Some(PlacementCandidate {
-            node_id,
-            membership: if is_worker(member) {
-                PlacementMembership::ActiveCompatibleWorker
-            } else if member.state == ClusterMemberState::Active {
-                PlacementMembership::NotWorker
-            } else {
-                PlacementMembership::Inactive
-            },
-            maintenance: PlacementMaintenance::Available,
-            labels: std::collections::BTreeMap::new(),
-            capacity_used: None,
-            capacity_total: None,
-            health: PlacementHealth::Healthy,
-            locality_rank: 0,
-            spread_conflicts: u32::try_from(spread_conflicts).unwrap_or(u32::MAX),
+) -> Result<Chosen<'a>, String> {
+    let explicit = requested
+        .map(|requested| {
+            view.members
+                .iter()
+                .find(|member| is_named(member, requested))
+                .ok_or_else(|| format!("no cluster member is named '{requested}'"))
         })
-    });
+        .transpose()?;
+    let status_of = |node_id: &str| {
+        observed
+            .iter()
+            .find(|status| status.member.node_id == node_id)
+    };
     let decision = choose_worker(
         &PlacementRequest {
             intent: PlacementIntent {
-                explicit_node_id: None,
+                explicit_node_id: explicit.map(|member| member.node_id.clone()),
                 required_labels: Vec::new(),
                 preferred_labels: Vec::new(),
             },
@@ -163,16 +312,60 @@ pub fn choose_member<'a>(
             observation_epoch: 0,
             control_revision: view.revision,
         },
-        candidates,
+        view.members
+            .iter()
+            .filter(|member| explicit.is_none_or(|explicit| explicit.node_id == member.node_id))
+            .filter_map(|member| candidate(view, member, status_of(&member.node_id))),
     );
-    let selected = decision
-        .selected_node_id
-        .ok_or_else(|| "no cluster member can run panes".to_string())?
-        .to_string();
-    view.members
+    let member = |node_id: &NodeId| {
+        let node_id = node_id.to_string();
+        view.members.iter().find(|member| member.node_id == node_id)
+    };
+    if let Some(selected) = &decision.selected_node_id {
+        let member =
+            member(selected).ok_or_else(|| "placement chose an unknown member".to_string())?;
+        let status = status_of(&member.node_id);
+        let unknown = candidate(view, member, status)
+            .is_some_and(|candidate| candidate.health == PlacementHealth::Unknown);
+        let warning = unknown.then(|| {
+            let name = member.endpoint.as_deref().unwrap_or(&member.node_id);
+            let reason = if awaited_by_leader(view, member) {
+                Some("an earlier pane still waits to start there")
+            } else {
+                status.and_then(|status| status.reason.as_deref())
+            };
+            format!(
+                "the health of member '{name}' is unknown{}",
+                reason.map_or_else(String::new, |reason| format!(": {reason}"))
+            )
+        });
+        return Ok(Chosen { member, warning });
+    }
+    let reasons: Vec<_> = decision
+        .candidates
         .iter()
-        .find(|member| member.node_id == selected)
-        .ok_or_else(|| "placement chose an unknown member".to_string())
+        .filter_map(|candidate| {
+            let member = member(&candidate.node_id)?;
+            // Former members are no news.
+            if explicit.is_none() && member.state != ClusterMemberState::Active {
+                return None;
+            }
+            let name = member.endpoint.as_deref().unwrap_or(&member.node_id);
+            let reason =
+                rejection_reason(candidate.rejection.as_ref()?, status_of(&member.node_id));
+            Some(format!("member '{name}' {reason}"))
+        })
+        .collect();
+    Err(if explicit.is_some() && !reasons.is_empty() {
+        reasons.join("; ")
+    } else if reasons.is_empty() {
+        "no cluster member can run panes".to_string()
+    } else {
+        format!(
+            "no cluster member can run panes now: {}",
+            reasons.join("; ")
+        )
+    })
 }
 
 /// The workspaces in `view`, summarized.
@@ -283,54 +476,60 @@ pub async fn create<C>(
     control: &ControlServiceHandle<C>,
     name: &str,
     launch: WorkspaceLaunch,
-) -> Result<WorkspaceCreated, ControlServiceError>
+) -> Result<WorkspacePlaced, ControlServiceError>
 where
-    C: ServiceCaller + Send + Sync + 'static,
+    C: ServiceCaller + crate::ClusterRuntimeOps + Send + Sync + 'static,
 {
     validate_workspace_name(name).map_err(invalid)?;
     if launch.cols == 0 || launch.rows == 0 {
         return Err(invalid("pane dimensions must be positive"));
     }
+    if launch.program.is_none() && !launch.args.is_empty() {
+        return Err(invalid("program arguments require a program"));
+    }
     let view = control.read_linearizable_or_forward().await?;
-    let (workspace_id, mut revision, created) = match existing(&view, name) {
+    let interrupted = match existing(&view, name) {
         Existing::Complete { workspace_id } => {
             return Err(rejected(ControlCommandError::AlreadyExists {
                 resource: ControlResourceKind::Workspace,
                 id: workspace_id.value.to_string(),
             }));
         }
-        Existing::Incomplete { workspace_id } => {
-            let revision = view
-                .workspaces
-                .iter()
-                .find(|workspace| workspace.workspace_id == workspace_id)
-                .map_or(0, |workspace| workspace.revision);
-            (workspace_id, revision, false)
-        }
-        Existing::None => {
-            let workspace_id = WorkspaceId {
-                value: crate::ids::new_uuid(),
-            };
-            let revision = submit(
-                control,
-                command(
-                    workspace_id.value,
-                    "workspace",
-                    ControlCommandRequest::CreateWorkspace {
-                        workspace_id: workspace_id.clone(),
-                        name: Some(name.to_string()),
-                    },
-                ),
-            )
-            .await?;
-            (workspace_id, revision, true)
-        }
+        Existing::Incomplete { workspace_id } => Some(workspace_id),
+        Existing::None => None,
     };
-    let seed = workspace_id.value;
-    let member = choose_member(&view, launch.node.as_deref()).map_err(invalid)?;
+    // Chosen before anything is written: without a member there is no workspace.
+    let requested = launch.node.as_deref().map(str::trim);
+    let observed = observe(control, &view, requested).await?;
+    let Chosen { member, warning } = choose_member(&view, &observed, requested).map_err(invalid)?;
     let node_id = member.node_id.clone();
     let endpoint = member.endpoint.clone();
-
+    let (workspace_id, mut revision, created) = if let Some(workspace_id) = interrupted {
+        let revision = view
+            .workspaces
+            .iter()
+            .find(|workspace| workspace.workspace_id == workspace_id)
+            .map_or(0, |workspace| workspace.revision);
+        (workspace_id, revision, false)
+    } else {
+        let workspace_id = WorkspaceId {
+            value: crate::ids::new_uuid(),
+        };
+        let revision = submit(
+            control,
+            command(
+                workspace_id.value,
+                "workspace",
+                ControlCommandRequest::CreateWorkspace {
+                    workspace_id: workspace_id.clone(),
+                    name: Some(name.to_string()),
+                },
+            ),
+        )
+        .await?;
+        (workspace_id, revision, true)
+    };
+    let seed = workspace_id.value;
     let tab_id = view
         .tabs
         .iter()
@@ -439,15 +638,39 @@ where
         )
         .await?;
     }
-    await_ready(control, &pane_id).await?;
-    Ok(WorkspaceCreated {
-        workspace_id,
-        name: name.to_string(),
-        pane_id,
-        node_id,
-        endpoint,
-        created,
+    await_ready(control, &pane_id)
+        .await
+        .map_err(|error| with_warning(error, warning.as_deref()))?;
+    Ok(WorkspacePlaced {
+        workspace: WorkspaceCreated {
+            workspace_id,
+            name: name.to_string(),
+            pane_id,
+            node_id,
+            endpoint,
+            created,
+        },
+        warning,
     })
+}
+
+/// `error` with the `warning` its answer has no other place for.
+fn with_warning(error: ControlServiceError, warning: Option<&str>) -> ControlServiceError {
+    let Some(warning) = warning else {
+        return error;
+    };
+    let warned = |reason: String| format!("{reason} (warning: {warning})");
+    match error {
+        ControlServiceError::Rejected {
+            error: ControlCommandError::InvalidTransition { reason },
+        } => invalid(warned(reason)),
+        ControlServiceError::RuntimeUnavailable { reason } => {
+            ControlServiceError::RuntimeUnavailable {
+                reason: warned(reason),
+            }
+        }
+        error => error,
+    }
 }
 
 /// Wait until the leader's reconciler reports the pane's execution ready,
@@ -547,10 +770,8 @@ mod tests {
         }
     }
 
-    /// Members do not report how much they can run.
-    #[test]
-    fn a_pane_goes_to_an_active_voting_worker_unless_a_member_is_named() {
-        let member = |digit: &str, endpoint: &str, worker| ClusterMember {
+    fn member(digit: &str, endpoint: &str, worker: bool) -> ClusterMember {
+        ClusterMember {
             cluster_id: "c".into(),
             node_id: format!("node:{}", digit.repeat(64)),
             public_key: "k".into(),
@@ -574,21 +795,175 @@ mod tests {
             joined_at_unix_ms: 0,
             updated_at_unix_ms: 0,
             state: ClusterMemberState::Active,
-        };
+        }
+    }
+
+    fn status(
+        member: &ClusterMember,
+        liveness: MemberLivenessState,
+        reachable: Option<bool>,
+    ) -> MemberStatus {
+        MemberStatus {
+            member: member.clone(),
+            liveness,
+            reachable,
+            compatible: true,
+            trusted: true,
+            authenticated_at_unix_ms: None,
+            observed_at_unix_ms: 0,
+            reason: None,
+        }
+    }
+
+    fn reachable(member: &ClusterMember) -> MemberStatus {
+        status(member, MemberLivenessState::Reachable, Some(true))
+    }
+
+    fn chosen(
+        view: &ControlStateView,
+        observed: &[MemberStatus],
+        requested: Option<&str>,
+    ) -> Result<String, String> {
+        choose_member(view, observed, requested)
+            .map(|chosen| chosen.member.endpoint.clone().unwrap_or_default())
+    }
+
+    /// Members do not report how much they can run.
+    #[test]
+    fn a_pane_goes_to_an_active_voting_worker_unless_a_member_is_named() {
         let mut view = view();
         view.members = vec![member("1", "gateway", false)];
-        assert!(choose_member(&view, None).is_err());
+        assert!(chosen(&view, &[], None).is_err());
         view.members.push(member("2", "worker", true));
-        let endpoint = |chosen: Result<&ClusterMember, String>| chosen.unwrap().endpoint.clone();
-        assert_eq!(
-            endpoint(choose_member(&view, None)).as_deref(),
-            Some("worker")
+        let observed = [reachable(&view.members[1])];
+        assert_eq!(chosen(&view, &observed, None).unwrap(), "worker");
+        assert_eq!(chosen(&view, &observed, Some("worker")).unwrap(), "worker");
+        let error = chosen(&view, &observed, Some("gateway")).unwrap_err();
+        assert!(error.contains("cannot run panes"), "{error}");
+        let error = chosen(&view, &observed, Some("other")).unwrap_err();
+        assert!(error.contains("no cluster member is named"), "{error}");
+    }
+
+    /// A member is chosen for what is known about it, not for its committed
+    /// role alone.
+    #[test]
+    fn a_pane_is_not_placed_on_a_member_known_to_be_unusable() {
+        let mut view = view();
+        // The first wins every tie, so it is passed over for its health.
+        view.members = vec![member("1", "down", true), member("2", "up", true)];
+        let up = reachable(&view.members[1]);
+        for (liveness, reachable, named) in [
+            (MemberLivenessState::Unreachable, Some(false), false),
+            // An expired credential.
+            (MemberLivenessState::Untrusted, Some(false), false),
+            // Not probed, or disputed by a probe: only for who names it.
+            (MemberLivenessState::Unchecked, None, true),
+            (MemberLivenessState::Untrusted, Some(true), true),
+        ] {
+            let observed = [status(&view.members[0], liveness, reachable), up.clone()];
+            assert_eq!(
+                chosen(&view, &observed, None).unwrap(),
+                "up",
+                "{liveness:?}"
+            );
+            assert_eq!(
+                chosen(&view, &observed, Some("down")).is_ok(),
+                named,
+                "{liveness:?}"
+            );
+            if named {
+                let chosen = choose_member(&view, &observed, Some("down")).unwrap();
+                assert!(
+                    chosen
+                        .warning
+                        .as_deref()
+                        .is_some_and(|warning| warning.contains("'down' is unknown")),
+                    "{chosen:?}"
+                );
+            }
+        }
+        let known = [reachable(&view.members[0]), up];
+        for requested in [None, Some("down")] {
+            let chosen = choose_member(&view, &known, requested).unwrap();
+            assert_eq!(chosen.warning, None);
+        }
+        let down = status(
+            &view.members[0],
+            MemberLivenessState::Unreachable,
+            Some(false),
         );
-        assert_eq!(
-            endpoint(choose_member(&view, Some("worker"))).as_deref(),
-            Some("worker")
+        view.members[1].state = ClusterMemberState::Revoked;
+        let error = chosen(&view, &[down], None).unwrap_err();
+        assert!(
+            error.contains("member 'down' cannot be reached") && !error.contains("'up'"),
+            "{error}"
         );
-        assert!(choose_member(&view, Some("gateway")).is_err());
+    }
+
+    /// This node reaches the member, but the leader, which starts panes, waits
+    /// for it.
+    #[test]
+    fn a_pane_is_not_placed_where_the_leader_still_waits_for_a_launch() {
+        let mut view = view();
+        view.members = vec![member("1", "waiting", true), member("2", "up", true)];
+        let observed = [reachable(&view.members[0]), reachable(&view.members[1])];
+        assert_eq!(chosen(&view, &observed, None).unwrap(), "waiting");
+        let assign = |pane: u128, node: &ClusterMember| ExecutionAssignment {
+            node_id: node.node_id.clone(),
+            generation: 1,
+            execution_id: ExecutionId {
+                value: switchy_uuid::Uuid::from_u128(pane),
+            },
+        };
+        let pane = |id: u128, node: &ClusterMember, availability| LogicalPaneRecord {
+            pane_id: LogicalPaneId {
+                value: switchy_uuid::Uuid::from_u128(id),
+            },
+            workspace_id: WorkspaceId {
+                value: switchy_uuid::Uuid::nil(),
+            },
+            tab_id: LogicalTabId {
+                value: switchy_uuid::Uuid::nil(),
+            },
+            name: None,
+            restart_policy: PaneRestartPolicy::Manual,
+            placement: PlacementIntent {
+                explicit_node_id: None,
+                required_labels: Vec::new(),
+                preferred_labels: Vec::new(),
+            },
+            availability,
+            availability_reason: None,
+            execution: Some(assign(id, node)),
+            revision: 1,
+        };
+        // The other member has more panes, so spreading alone prefers this one.
+        view.panes = vec![
+            pane(1, &view.members[0], PaneAvailability::Unavailable),
+            pane(2, &view.members[1], PaneAvailability::Ready),
+            pane(3, &view.members[1], PaneAvailability::Ready),
+        ];
+        // Lost after it ran: that says nothing about the member now.
+        assert_eq!(chosen(&view, &observed, None).unwrap(), "waiting");
+        view.pending_workflows = vec![bmux_cluster_plugin_api::cluster_types::PendingWorkflow {
+            principal_id: PRINCIPAL.into(),
+            control_command: command(
+                switchy_uuid::Uuid::from_u128(9),
+                "assign",
+                ControlCommandRequest::AssignExecution {
+                    pane_id: view.panes[0].pane_id.clone(),
+                    expected_revision: 0,
+                    expected_generation: 0,
+                    assignment: assign(1, &view.members[0]),
+                    launch_spec: None,
+                },
+            ),
+        }];
+        assert_eq!(chosen(&view, &observed, None).unwrap(), "up");
+        assert_eq!(
+            chosen(&view, &observed, Some("waiting")).unwrap(),
+            "waiting"
+        );
     }
 
     #[test]

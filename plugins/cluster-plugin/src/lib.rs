@@ -613,10 +613,12 @@ impl Plugin for ClusterPlugin {
             .provide_with_service_context::<dyn bmux_cluster_plugin_api::cluster_consensus_snapshot::v1::ClusterConsensusSnapshot>()
             .provide_with_service_context::<dyn bmux_cluster_plugin_api::cluster_peer_auth::v1::ClusterPeerAuth>()
             .provide_with_service_context::<dyn bmux_cluster_plugin_api::cluster_peer_read::v1::ClusterPeerRead>()
+            .provide_with_service_context::<dyn bmux_cluster_plugin_api::cluster_peer_observe::v1::ClusterPeerObserve>()
             .provide_with_service_context::<dyn bmux_cluster_plugin_api::cluster_peer_mutate::v1::ClusterPeerMutate>()
             .provide_with_service_context::<dyn bmux_cluster_plugin_api::cluster_peer_lease::v1::ClusterPeerLease>()
             .provide_with_service_context::<dyn bmux_cluster_plugin_api::cluster_peer_voter_change::v1::ClusterPeerVoterChange>()
-            .provide_with_service_context::<dyn bmux_cluster_plugin_api::cluster_workspace_command::v1::ClusterWorkspaceCommand>()
+            .provide_with_service_context::<dyn bmux_cluster_plugin_api::cluster_workspace_command_v1::v1::ClusterWorkspaceCommand>()
+            .provide_with_service_context::<dyn bmux_cluster_plugin_api::cluster_workspace_command_v2::v2::ClusterWorkspaceCommand>()
             .provide_with_service_context::<dyn bmux_cluster_plugin_api::cluster_workspace_state::v1::ClusterWorkspaceState>()
             .provide_with_service_context::<dyn bmux_cluster_plugin_api::cluster_connection_events::v1::ClusterConnectionEvents>();
     }
@@ -3272,7 +3274,7 @@ mod tests {
     #[test]
     fn remote_protocols_are_exact_proof_protocols_with_remote_classes() {
         let operations = admission::remote_protocol_operations();
-        assert_eq!(operations.len(), 24);
+        assert_eq!(operations.len(), 25);
         let declarations = plugin_definition().declarations().unwrap().services;
         for (kind, capability, interface, operation) in operations {
             assert!(admission::remote_protocol(

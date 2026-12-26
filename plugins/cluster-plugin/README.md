@@ -37,7 +37,9 @@ bmux cluster workspace attach dev            # or: bmux attach cluster://home/de
 ```
 
 `--on <node>` picks the member for the first pane, and `--program P --arg A`
-runs a program instead of the worker's shell.
+runs a program instead of the worker's shell. Without `--on`, the pane goes to a
+member the leader can reach now; a member named with `--on` whose health is
+unknown is used with a warning.
 
 The low-level commands below (`cluster init`, `cluster enrollment-token
 create`, `cluster join <token> --issuer`) remain for automation.

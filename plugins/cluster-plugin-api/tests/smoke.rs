@@ -692,17 +692,19 @@ fn owned_snapshot_install_contract_is_separate_and_round_trips() {
 fn generated_contract_declares_all_services() {
     let services = bmux_cluster_plugin_api::service_declarations()
         .expect("cluster service declarations should be valid");
-    assert_eq!(services.len(), 28);
+    assert_eq!(services.len(), 30);
     let service_ids = services
         .iter()
         .map(|service| service.interface_id.as_str())
         .collect::<std::collections::BTreeSet<_>>();
     for interface_id in [
         "cluster-peer-read/v1",
+        "cluster-peer-observe/v1",
         "cluster-peer-mutate/v1",
         "cluster-peer-lease/v1",
         "cluster-peer-voter-change/v1",
         "cluster-workspace-command/v1",
+        "cluster-workspace-command/v2",
         "cluster-workspace-state/v1",
         "cluster-consensus-rpc/v1",
         "cluster-consensus-rpc/v2",
