@@ -504,6 +504,12 @@ the characters paths and URLs are made of), a triple click the line; dragging
 after either extends the selection, and releasing copies it as a dragged
 selection is (`behavior.mouse.selection_release`).
 
+A selection may be
+longer than the screen: copying it reads the rest from the history in the
+background, and the status says when it is done. When history the selection
+covered was dropped meanwhile, or the text is larger than the clipboard takes
+at once, the status names how many lines were copied.
+
 Ctrl-click (Command-click on macOS) opens a hyperlink: an `OSC 8` link, or a
 URL printed as plain text (`https://`, `http://`, `file://`, `ftp://`,
 `mailto:`). The pointer shows a hand over `OSC 8` links.

@@ -135,6 +135,7 @@ impl ScrollbackCache {
                     project_images(&window.images, start, rows)?
                 };
                 Some(PaneScrollbackWindow {
+                    screen_rows: window.screen_rows,
                     images,
                     projection_width: width,
                     row_anchors: if window.row_anchors.is_empty() {
@@ -184,6 +185,7 @@ impl ScrollbackCache {
                     || entry.pin != pin
                     || window.projection_width != width
                     || window.total_scrolled_rows != base.total_scrolled_rows
+                    || window.screen_rows != base.screen_rows
                     || window.palette.styles() != base.palette.styles()
                     || !window.images.is_empty()
                     || window.row_anchors.is_empty() == captured
@@ -200,6 +202,7 @@ impl ScrollbackCache {
             }
         }
         Some(PaneScrollbackWindow {
+            screen_rows: base.screen_rows,
             images: Vec::new(),
             projection_width: width,
             row_anchors: anchors,
@@ -237,6 +240,7 @@ impl ScrollbackCache {
             return;
         }
         let window = PaneScrollbackWindow {
+            screen_rows: source.screen_rows,
             images: source.images.clone(),
             projection_width: source.projection_width,
             row_anchors: source.row_anchors.clone(),
@@ -295,6 +299,7 @@ mod tests {
 
     fn window() -> PaneScrollbackWindow {
         PaneScrollbackWindow {
+            screen_rows: 0,
             images: Vec::new(),
             projection_width: 80,
             row_anchors: Vec::new(),
