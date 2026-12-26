@@ -360,3 +360,117 @@ fn pid_in(metadata: &Path) -> libc::pid_t {
         .and_then(|pid| pid.try_into().ok())
         .expect("a process id")
 }
+
+/// A bmux of its own inside a driven terminal, with its own directories and server.
+struct NestedBmux<'a> {
+    home: &'a Home,
+    env: Vec<(String, String)>,
+}
+
+impl<'a> NestedBmux<'a> {
+    fn start(home: &'a Home, config: &str) -> Self {
+        let root = home.path().join("ui");
+        let mut env = vec![("BMUX_NO_BASE_CONFIG".to_owned(), "1".to_owned())];
+        for name in ["config", "data", "runtime", "state", "log"] {
+            use std::os::unix::fs::PermissionsExt as _;
+            let dir = root.join(name);
+            std::fs::create_dir_all(&dir).expect("create nested bmux directory");
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))
+                .expect("make nested bmux directory private");
+            env.push((
+                format!("BMUX_{}_DIR", name.to_uppercase()),
+                dir.display().to_string(),
+            ));
+        }
+        std::fs::write(root.join("config/bmux.toml"), config).expect("write nested config");
+        let nested = Self { home, env };
+
+        let bmux = stable_executable::cargo_bin(env!("CARGO_BIN_EXE_bmux"));
+        let bmux = bmux.to_str().expect("utf-8 path");
+        let mut args = vec!["start", "--name", "ui", "--size", "100x30"];
+        let pairs: Vec<String> = nested
+            .env
+            .iter()
+            .map(|(name, value)| format!("{name}={value}"))
+            .collect();
+        for pair in &pairs {
+            args.extend(["--env", pair]);
+        }
+        args.extend(["--timeout", "120", "--", bmux]);
+        args.extend(["--runtime", "default", "--target", "local"]);
+        nested.act(&args);
+        // Typing before the first pane shows its prompt would be lost.
+        nested.act(&["wait", "--text", r"\$ ", "--timeout", "120"]);
+        nested
+    }
+
+    #[track_caller]
+    fn act(&self, args: &[&str]) {
+        let report = self.home.json(args);
+        assert_eq!(report["ok"], true, "{args:?}: {report:#}");
+    }
+
+    /// Runs `command` in the focused pane until `shown` is on the screen.
+    #[track_caller]
+    fn run(&self, command: &str, shown: &str) {
+        self.act(&["type", command, "--enter"]);
+        self.act(&["wait", "--text", shown, "--timeout", "60"]);
+    }
+}
+
+impl Drop for NestedBmux<'_> {
+    fn drop(&mut self) {
+        let _ = self.home.drive(&["stop", "--no-screen"]);
+        let _ = Command::new(stable_executable::cargo_bin(env!("CARGO_BIN_EXE_bmux")))
+            .args([
+                "--runtime",
+                "default",
+                "--target",
+                "local",
+                "server",
+                "stop",
+            ])
+            .envs(self.env.iter().map(|(name, value)| (name, value)))
+            .output();
+    }
+}
+
+/// A is on the left, B is above C on the right, and the tmux profile's arrow keys go
+/// where they point.
+#[test]
+fn arrow_keys_focus_the_pane_on_that_side() {
+    let home = Home::new();
+    let ui = NestedBmux::start(
+        &home,
+        "[composition]\nactive_profile = \"tmux_compat\"\n\
+         [general]\ndefault_shell = \"/bin/sh\"\n",
+    );
+    // Each pane's shell knows the pane's name; what it prints says who had focus. The
+    // name is not in the typed line, so the line itself never matches.
+    ui.run("P=A; echo is-$P", "is-A");
+    // The profile stays in its prefix mode after a command, until Escape.
+    ui.act(&["press", "C-b", "%", "Esc"]);
+    ui.run("P=B; echo is-$P", "is-B");
+    ui.act(&["press", "C-b", "\"", "Esc"]);
+    ui.run("P=C; echo is-$P", "is-C");
+
+    for (step, (key, pane)) in [
+        ("Left", "A"),
+        // At the edge focus stays.
+        ("Left", "A"),
+        // C had focus last.
+        ("Right", "C"),
+        ("Up", "B"),
+        ("Left", "A"),
+        ("Right", "B"),
+        ("Down", "C"),
+        // `next` goes round.
+        ("o", "A"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        ui.act(&["press", "C-b", key, "Esc"]);
+        ui.run(&format!("echo {step}-$P"), &format!("{step}-{pane}"));
+    }
+}

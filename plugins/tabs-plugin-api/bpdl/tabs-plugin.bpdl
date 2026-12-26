@@ -224,10 +224,9 @@ interface tabs-commands {
     // pane" semantic.
     command close-active-pane(session: selector?)
         -> result<pane-ack, pane-mutation-error>;
-    // Focus the next/previous pane in the layout relative to the
-    // currently-active pane. The direction is interpreted by the host
-    // today; once the tabs plugin owns focus ordering internally,
-    // this shifts to a plugin-local lookup.
+    // Focus the pane to the left, right, up or down of the active one.
+    // Among several, the one focused last wins; at the layout's edge
+    // focus stays. `horizontal` and `vertical` are invalid here.
     command focus-pane-in-direction(session: selector?, direction: pane-direction)
         -> result<pane-ack, pane-mutation-error>;
 

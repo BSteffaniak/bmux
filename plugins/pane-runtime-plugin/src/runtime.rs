@@ -2,6 +2,7 @@
 
 mod capture_writer;
 mod console_startup;
+mod directional_focus;
 mod durable_capture;
 mod environment;
 pub(crate) mod execution;
@@ -2139,7 +2140,10 @@ impl Drop for PreparedFreshRuntime {
 struct SessionRuntimeHandle {
     panes: BTreeMap<Uuid, PaneRuntimeHandle>,
     layout_root: Option<PaneLayoutNode>,
+    /// Changed through [`Self::set_focus`].
     focused_pane_id: Uuid,
+    /// The panes focused so far, the one focused last at the end.
+    focus_history: Vec<Uuid>,
     zoomed_pane_id: Option<Uuid>,
     floating_surfaces: Vec<FloatingSurfaceRuntime>,
     attached_clients: BTreeSet<ClientId>,
@@ -2154,6 +2158,23 @@ struct SessionRuntimeHandle {
     /// has attached to yet still shows its panes, without the observer
     /// sizing the session or resizing a PTY.
     observer_projections: BTreeMap<ClientId, AttachViewport>,
+}
+
+impl SessionRuntimeHandle {
+    /// Moves focus to `pane_id`: input goes to it, and no longer to a floating pane
+    /// that had it.
+    fn set_focus(&mut self, pane_id: Uuid) {
+        let previous = std::mem::replace(&mut self.focused_pane_id, pane_id);
+        self.focus_history
+            .retain(|id| *id != previous && *id != pane_id && self.panes.contains_key(id));
+        if previous != pane_id && self.panes.contains_key(&previous) {
+            self.focus_history.push(previous);
+        }
+        self.focus_history.push(pane_id);
+        for surface in &mut self.floating_surfaces {
+            surface.cursor_owner = surface.pane_id == pane_id;
+        }
+    }
 }
 
 struct PinReservation {
@@ -6434,10 +6455,7 @@ impl SessionRuntimeManager {
         if (runtime.focused_pane_id == pane_id || focus_is_exited || floating_focus_is_exited)
             && let Some(next_focus) = next_live_focus_after_exit(runtime, pane_id)
         {
-            runtime.focused_pane_id = next_focus;
-            for surface in &mut runtime.floating_surfaces {
-                surface.cursor_owner = surface.pane_id == next_focus;
-            }
+            runtime.set_focus(next_focus);
         }
 
         exited_was_floating
@@ -8437,6 +8455,7 @@ impl SessionRuntimeManager {
                     pane_id: first_pane_id,
                 }),
                 focused_pane_id: first_pane_id,
+                focus_history: Vec::new(),
                 zoomed_pane_id: None,
                 floating_surfaces: Vec::new(),
                 attached_clients: BTreeSet::new(),
@@ -8583,6 +8602,7 @@ impl SessionRuntimeManager {
                 panes: runtime_panes,
                 layout_root: runtime_layout_root,
                 focused_pane_id,
+                focus_history: Vec::new(),
                 zoomed_pane_id: restored_zoomed_pane_id,
                 floating_surfaces,
                 attached_clients: BTreeSet::new(),
@@ -10655,7 +10675,7 @@ impl SessionRuntimeManager {
         session.panes.insert(pane_id, pane);
         session.layout_root = layout;
         session.zoomed_pane_id = None;
-        session.focused_pane_id = pane_id;
+        session.set_focus(pane_id);
         self.register_pane_input(session_id, &self.runtimes[&session_id].panes[&pane_id]);
         self.runtimes[&session_id].panes[&pane_id]
             .publication
@@ -10765,7 +10785,7 @@ impl SessionRuntimeManager {
         session.panes.insert(pane_id, handle);
         session.layout_root = next_layout;
         session.zoomed_pane_id = None;
-        session.focused_pane_id = pane_id;
+        session.set_focus(pane_id);
         self.register_pane_input(session_id, &self.runtimes[&session_id].panes[&pane_id]);
         self.apply_stored_attach_viewport(session_id);
         Ok(pane_id)
@@ -10774,10 +10794,8 @@ impl SessionRuntimeManager {
     fn focus_pane(&mut self, session_id: SessionId, direction: PaneFocusDirection) -> Result<Uuid> {
         let session = self
             .runtimes
-            .get_mut(&session_id)
+            .get(&session_id)
             .ok_or_else(|| bmux_error::err!("runtime not found for session {}", session_id.0))?;
-        // If zoomed, stay zoomed but update to the new focused pane.
-        let was_zoomed = session.zoomed_pane_id.is_some();
         let pane_ids = ordered_pane_ids(session);
         if pane_ids.is_empty() {
             bmux_error::bail!("no panes in session runtime")
@@ -10787,35 +10805,47 @@ impl SessionRuntimeManager {
             .position(|id| *id == session.focused_pane_id)
             .unwrap_or(0);
         let len = pane_ids.len();
-        let next_index = match direction {
-            PaneFocusDirection::Next => (current_index + 1) % len,
-            PaneFocusDirection::Prev => {
-                if current_index == 0 {
-                    len - 1
-                } else {
-                    current_index - 1
+        let pane_id = match direction {
+            PaneFocusDirection::Next => pane_ids[(current_index + 1) % len],
+            PaneFocusDirection::Prev => pane_ids[(current_index + len - 1) % len],
+            PaneFocusDirection::Left
+            | PaneFocusDirection::Right
+            | PaneFocusDirection::Up
+            | PaneFocusDirection::Down => {
+                match directional_focus::pane_beside_focused(session, direction) {
+                    Some(pane_id) => pane_id,
+                    // At the layout's edge focus stays.
+                    None => return Ok(session.focused_pane_id),
                 }
             }
         };
-        session.focused_pane_id = pane_ids[next_index];
-        if was_zoomed {
-            session.zoomed_pane_id = Some(pane_ids[next_index]);
-            self.apply_stored_attach_viewport(session_id);
-        }
-        Ok(self.runtimes[&session_id].focused_pane_id)
+        self.focus_pane_keeping_zoom(session_id, pane_id)
     }
 
     fn focus_pane_target(&mut self, session_id: SessionId, target: &PaneSelector) -> Result<Uuid> {
         let session = self
             .runtimes
-            .get_mut(&session_id)
+            .get(&session_id)
             .ok_or_else(|| bmux_error::err!("runtime not found for session {}", session_id.0))?;
-        // If zoomed, stay zoomed but update to the new focused pane.
-        let was_zoomed = session.zoomed_pane_id.is_some();
         let pane_id = resolve_pane_id_from_selector(session, target)
             .ok_or_else(|| bmux_error::err!("target pane not found"))?;
-        session.focused_pane_id = pane_id;
-        if was_zoomed {
+        self.focus_pane_keeping_zoom(session_id, pane_id)
+    }
+
+    /// Focuses a pane of the session. A zoomed session stays zoomed, on the newly
+    /// focused pane; a floating pane is shown above the zoomed one, which stays.
+    fn focus_pane_keeping_zoom(&mut self, session_id: SessionId, pane_id: Uuid) -> Result<Uuid> {
+        let session = self
+            .runtimes
+            .get_mut(&session_id)
+            .ok_or_else(|| bmux_error::err!("runtime not found for session {}", session_id.0))?;
+        session.set_focus(pane_id);
+        if session.zoomed_pane_id.is_some()
+            && session
+                .layout_root
+                .as_ref()
+                .is_some_and(|layout_root| layout_has_leaf(layout_root, pane_id))
+        {
             session.zoomed_pane_id = Some(pane_id);
             self.apply_stored_attach_viewport(session_id);
         }
@@ -10925,7 +10955,7 @@ impl SessionRuntimeManager {
         {
             let next_focus = next_focus.or_else(|| ordered_pane_ids(session).first().copied());
             if let Some(next_id) = next_focus {
-                session.focused_pane_id = next_id;
+                session.set_focus(next_id);
             }
         }
 
@@ -11019,7 +11049,7 @@ impl SessionRuntimeManager {
             .get_mut(&session_id)
             .ok_or_else(|| bmux_error::err!("runtime not found for session {}", session_id.0))?;
         session.panes.insert(restarted_pane_id, new_pane);
-        session.focused_pane_id = restarted_pane_id;
+        session.set_focus(restarted_pane_id);
         self.register_pane_input(
             session_id,
             &self.runtimes[&session_id].panes[&restarted_pane_id],
@@ -11158,12 +11188,8 @@ impl SessionRuntimeManager {
             .ok_or_else(|| bmux_error::err!("runtime not found for session {}", session_id.0))?;
         let _ = target_pane_id;
         session.panes.insert(pane_id, handle);
-        session
-            .floating_surfaces
-            .iter_mut()
-            .for_each(|surface| surface.cursor_owner = false);
         session.floating_surfaces.push(surface);
-        session.focused_pane_id = pane_id;
+        session.set_focus(pane_id);
         self.register_pane_input(session_id, &self.runtimes[&session_id].panes[&pane_id]);
         self.apply_stored_attach_viewport(session_id);
         Ok(floating_summary(surface))
@@ -11271,7 +11297,7 @@ impl SessionRuntimeManager {
                 }
             }
             if session.panes.contains_key(&pane_id) {
-                session.focused_pane_id = pane_id;
+                session.set_focus(pane_id);
             }
         }
         let surface = found.ok_or_else(|| bmux_error::err!("floating pane not found"))?;
@@ -20011,6 +20037,269 @@ exit 7"#
         assert_eq!(next_focus_after_close(&root, c, c, viewport), Some(b));
     }
 
+    fn split(
+        direction: PaneSplitDirection,
+        ratio: f32,
+        first: PaneLayoutNode,
+        second: PaneLayoutNode,
+    ) -> PaneLayoutNode {
+        PaneLayoutNode::Split {
+            direction,
+            ratio,
+            first: Box::new(first),
+            second: Box::new(second),
+        }
+    }
+
+    /// A manager with one session of these tiled panes, laid out by `layout`, the
+    /// first of them focused.
+    fn manager_with_layout(
+        panes: &[Uuid],
+        layout: PaneLayoutNode,
+    ) -> (SessionRuntimeManager, SessionId) {
+        let session_id = SessionId(crate::ids::new_uuid());
+        let mut runtime = runtime_with_panes(panes);
+        runtime.layout_root = Some(layout);
+        (manager_with_runtime(session_id, runtime), session_id)
+    }
+
+    /// A is on the left. B is above C on the right.
+    fn left_and_stacked_right() -> (SessionRuntimeManager, SessionId, [Uuid; 3]) {
+        let ids = [(); 3].map(|()| crate::ids::new_uuid());
+        let [a, b, c] = ids;
+        let (manager, session_id) = manager_with_layout(
+            &ids,
+            split(
+                PaneSplitDirection::Vertical,
+                0.5,
+                leaf(a),
+                split(PaneSplitDirection::Horizontal, 0.5, leaf(b), leaf(c)),
+            ),
+        );
+        (manager, session_id, ids)
+    }
+
+    /// The pane that input reaches after each move, which is also the focused one.
+    #[track_caller]
+    fn assert_moves(
+        manager: &mut SessionRuntimeManager,
+        session_id: SessionId,
+        moves: &[(PaneFocusDirection, Uuid)],
+    ) {
+        for (step, (direction, expected)) in moves.iter().enumerate() {
+            let focused = manager.focus_pane(session_id, *direction).unwrap();
+            assert_eq!(focused, *expected, "step {step}: {direction:?}");
+            assert_input_reaches(manager, session_id, *expected);
+        }
+    }
+
+    #[track_caller]
+    fn assert_input_reaches(manager: &SessionRuntimeManager, session_id: SessionId, pane: Uuid) {
+        assert_eq!(manager.runtimes[&session_id].focused_pane_id, pane);
+        let scene = manager
+            .build_attach_scene_for_client(session_id, ClientId(Uuid::from_u128(1)))
+            .unwrap();
+        assert_eq!(scene.focus, AttachFocusTarget::Pane { pane_id: pane });
+    }
+
+    #[test]
+    fn focus_moves_to_the_pane_on_that_side_and_stays_at_an_edge() {
+        use PaneFocusDirection::{Down, Left, Right, Up};
+        let (mut manager, session_id, [a, b, c]) = left_and_stacked_right();
+        assert_moves(
+            &mut manager,
+            session_id,
+            &[
+                (Left, a),
+                (Up, a),
+                (Down, a),
+                // Neither B nor C had focus before: the first in the layout.
+                (Right, b),
+                (Right, b),
+                (Up, b),
+                (Down, c),
+                (Down, c),
+                (Left, a),
+                // C had focus last.
+                (Right, c),
+                (Up, b),
+                (Left, a),
+                (Right, b),
+            ],
+        );
+    }
+
+    #[test]
+    fn focus_moves_the_same_without_a_client_and_after_a_click() {
+        use PaneFocusDirection::{Left, Right};
+        let (mut manager, session_id, [a, b, c]) = left_and_stacked_right();
+        manager
+            .runtimes
+            .get_mut(&session_id)
+            .unwrap()
+            .attach_viewport = None;
+        for pane in [b, c] {
+            manager
+                .focus_pane_target(session_id, &PaneSelector::ById(pane))
+                .unwrap();
+            assert_moves(&mut manager, session_id, &[(Left, a), (Right, pane)]);
+        }
+    }
+
+    #[test]
+    fn next_and_previous_still_go_round_all_panes() {
+        use PaneFocusDirection::{Next, Prev};
+        let (mut manager, session_id, [a, b, c]) = left_and_stacked_right();
+        assert_moves(
+            &mut manager,
+            session_id,
+            &[(Next, b), (Next, c), (Next, a), (Prev, c), (Prev, b), (Prev, a)],
+        );
+    }
+
+    #[test]
+    fn focus_moves_across_uneven_nested_splits() {
+        use PaneFocusDirection::{Down, Left, Right, Up};
+        // The left column is split at 30% of its height, the right one at 60%, and the
+        // lower part of the right one again: `top_left` touches only `top_right`, and
+        // `low_left` touches `top_right` and `low_middle`.
+        let ids = [(); 5].map(|()| crate::ids::new_uuid());
+        let [top_left, low_left, top_right, low_middle, low_right] = ids;
+        let (mut manager, session_id) = manager_with_layout(
+            &ids,
+            split(
+                PaneSplitDirection::Vertical,
+                0.4,
+                split(PaneSplitDirection::Horizontal, 0.3, leaf(top_left), leaf(low_left)),
+                split(
+                    PaneSplitDirection::Horizontal,
+                    0.6,
+                    leaf(top_right),
+                    split(PaneSplitDirection::Vertical, 0.7, leaf(low_middle), leaf(low_right)),
+                ),
+            ),
+        );
+        assert_moves(
+            &mut manager,
+            session_id,
+            &[
+                (Down, low_left),
+                (Right, top_right),
+                (Down, low_middle),
+                (Left, low_left),
+                (Right, low_middle),
+                (Right, low_right),
+                // Only `top_right` is above.
+                (Up, top_right),
+                // Used after `low_middle`.
+                (Down, low_right),
+                (Left, low_middle),
+                (Left, low_left),
+                (Up, top_left),
+                (Right, top_right),
+                // Both on the left touch it: this one had focus last.
+                (Left, top_left),
+            ],
+        );
+    }
+
+    #[test]
+    fn focus_in_a_single_pane_stays() {
+        use PaneFocusDirection::{Down, Left, Next, Prev, Right, Up};
+        let pane = crate::ids::new_uuid();
+        let (mut manager, session_id) = manager_with_layout(&[pane], leaf(pane));
+        assert_moves(
+            &mut manager,
+            session_id,
+            &[Left, Right, Up, Down, Next, Prev].map(|direction| (direction, pane)),
+        );
+    }
+
+    #[test]
+    fn a_zoom_follows_focus_through_the_layout_below_it() {
+        use PaneFocusDirection::{Left, Right, Up};
+        let (mut manager, session_id, [a, b, c]) = left_and_stacked_right();
+        manager
+            .focus_pane_target(session_id, &PaneSelector::ById(c))
+            .unwrap();
+        assert_eq!(manager.toggle_zoom(session_id).unwrap(), (c, true));
+        for (direction, pane) in [(Left, a), (Left, a), (Right, c), (Up, b)] {
+            assert_moves(&mut manager, session_id, &[(direction, pane)]);
+            assert_eq!(manager.runtimes[&session_id].zoomed_pane_id, Some(pane));
+        }
+    }
+
+    #[test]
+    fn focus_moves_from_a_floating_pane_into_the_layout_but_not_to_one() {
+        use PaneFocusDirection::{Down, Left, Next, Prev, Right, Up};
+        let (mut manager, session_id, [a, b, c]) = left_and_stacked_right();
+        let floating = crate::ids::new_uuid();
+        let runtime = manager.runtimes.get_mut(&session_id).unwrap();
+        runtime.panes.insert(floating, dummy_pane(floating));
+        // Over the middle of the 120x40 session: all three panes are below it.
+        runtime.floating_surfaces = vec![FloatingSurfaceRuntime {
+            rect: LayoutRect {
+                x: 40,
+                y: 10,
+                w: 40,
+                h: 20,
+            },
+            ..floating_surface(floating, FloatingPaneScope::PerSession)
+        }];
+
+        // Moves between tiled panes pass below it; next and previous reach it.
+        assert_moves(
+            &mut manager,
+            session_id,
+            &[
+                (Right, b),
+                (Left, a),
+                (Prev, floating),
+                (Left, a),
+                (Prev, floating),
+                (Right, b),
+                (Down, c),
+                (Next, floating),
+                (Right, c),
+                (Next, floating),
+                // Above it are A and B: B had focus last.
+                (Up, b),
+            ],
+        );
+
+        // At the screen's edge there is nothing beside it.
+        let runtime = manager.runtimes.get_mut(&session_id).unwrap();
+        runtime.floating_surfaces[0].rect.x = 0;
+        assert_moves(
+            &mut manager,
+            session_id,
+            &[(Prev, a), (Prev, floating), (Left, floating)],
+        );
+    }
+
+    #[test]
+    fn a_floating_pane_above_a_zoomed_pane_leaves_the_zoom() {
+        use PaneFocusDirection::{Left, Prev, Right};
+        let (mut manager, session_id, [a, _, c]) = left_and_stacked_right();
+        let floating = crate::ids::new_uuid();
+        let runtime = manager.runtimes.get_mut(&session_id).unwrap();
+        runtime.panes.insert(floating, dummy_pane(floating));
+        runtime.floating_surfaces =
+            vec![floating_surface(floating, FloatingPaneScope::PerSession)];
+        manager.toggle_zoom(session_id).unwrap();
+
+        assert_moves(&mut manager, session_id, &[(Prev, floating)]);
+        assert_eq!(manager.runtimes[&session_id].zoomed_pane_id, Some(a));
+        // Only the zoomed pane is visible around it, on every side.
+        assert_moves(&mut manager, session_id, &[(Right, a), (Prev, floating)]);
+        assert_moves(&mut manager, session_id, &[(Left, a)]);
+        assert_eq!(manager.runtimes[&session_id].zoomed_pane_id, Some(a));
+        manager
+            .focus_pane_target(session_id, &PaneSelector::ById(c))
+            .unwrap();
+        assert_eq!(manager.runtimes[&session_id].zoomed_pane_id, Some(c));
+    }
+
     #[test]
     fn close_focus_keeps_existing_focus_when_closing_unfocused_pane() {
         let focused = crate::ids::new_uuid();
@@ -20523,6 +20812,7 @@ exit 7"#
                 .copied()
                 .map(|pane_id| PaneLayoutNode::Leaf { pane_id }),
             focused_pane_id: pane_ids[0],
+            focus_history: Vec::new(),
             zoomed_pane_id: None,
             floating_surfaces: Vec::new(),
             attached_clients: BTreeSet::new(),

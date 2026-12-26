@@ -884,7 +884,11 @@ interface pane-runtime-commands {
     ) -> result<pane-ack, pane-command-error>;
 
     // Focus a pane. `target` may be a pane id; when `target` is none,
-    // focus moves in `direction` (up/down/left/right/next/prev).
+    // focus moves in `direction` (up/down/left/right/next/prev):
+    // next and prev go round the panes in order; the others go to the
+    // tiled pane beside the focused one (the one focused last, among
+    // several), and leave focus where it is at the layout's edge. The
+    // acknowledgement names the pane focused afterwards.
     command focus-pane(
         session_id: uuid,
         target: uuid?,
