@@ -265,6 +265,8 @@ impl ActivePrompt {
 pub struct AttachPromptState {
     queue: VecDeque<AttachPromptEnvelope>,
     active: Option<ActivePrompt>,
+    /// Counts the prompts activated so far: which one is active.
+    activations: u64,
     overlay_visible: bool,
     /// Whether an extension drew the border on the last render; the title
     /// then needs an interior row.
@@ -278,7 +280,32 @@ pub enum PromptKeyDisposition {
     Completed(AttachPromptCompletion),
 }
 
+/// What a pointer can hit in the active prompt.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct PromptPointerScene {
+    /// Which prompt it is.
+    pub serial: u64,
+    hits: HitMap,
+}
+
+impl PromptPointerScene {
+    /// The control at `point`.
+    pub(super) fn hit(&self, point: Point) -> Option<String> {
+        self.hits
+            .hit_test(point)
+            .map(|hit| hit.id().as_str().to_owned())
+    }
+}
+
 impl AttachPromptState {
+    /// The active prompt as last laid out for the pointer.
+    pub(super) fn pointer_scene(&self) -> Option<PromptPointerScene> {
+        self.active.as_ref().map(|active| PromptPointerScene {
+            serial: self.activations,
+            hits: active.hits.clone(),
+        })
+    }
+
     #[must_use]
     pub const fn is_active(&self) -> bool {
         self.active.is_some()
@@ -1124,6 +1151,7 @@ impl AttachPromptState {
         }
         if let Some(next) = self.queue.pop_front() {
             self.overlay_visible = true;
+            self.activations += 1;
             self.active = Some(ActivePrompt::from_envelope(next));
         }
     }

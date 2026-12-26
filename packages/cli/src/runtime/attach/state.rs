@@ -1340,6 +1340,7 @@ pub struct AttachViewState {
     pub pane_input_mode_hints: BTreeMap<Uuid, AttachInputModeState>,
     pub cached_layout_state: Option<AttachLayoutState>,
     pub(super) pointer_layout: Option<AttachLayoutState>,
+    pub(super) pointer_admission: super::pointer_admission::PointerAdmission,
     pub last_attach_view_revision: Option<(Uuid, u64)>,
     pub retained_compositor: RetainedCompositor,
     /// IDs of owner-scoped plugin surfaces committed into the retained graph.
@@ -1504,9 +1505,32 @@ pub struct AttachMouseState {
     pub selection_drag: Option<AttachMouseSelectionDrag>,
     pub input_capture: Option<AttachInputHookCapture>,
     pub input_hook_last_dispatched_at: BTreeMap<String, Instant>,
+    /// Buttons whose press a pane's program was sent, until their release is.
+    pub(super) pane_presses: Vec<PanePress>,
+}
+
+/// A button a pane's program was told is down. Its drags and its release go to that program
+/// wherever the pointer is by then, so the program never keeps a button held.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct PanePress {
+    pub button: bmux_terminal::event::MouseButton,
+    pub session: Uuid,
+    pub pane: Uuid,
+    /// The last cell of the pane it was told.
+    pub cell: (u16, u16),
 }
 
 impl AttachMouseState {
+    pub(super) fn pane_press_of(
+        &self,
+        button: bmux_terminal::event::MouseButton,
+    ) -> Option<PanePress> {
+        self.pane_presses
+            .iter()
+            .find(|press| press.button == button)
+            .copied()
+    }
+
     #[must_use]
     pub(crate) fn pointer_owner(&self) -> Option<AttachPointerOwner> {
         if self
@@ -1981,6 +2005,7 @@ impl AttachViewState {
             pane_input_mode_hints: BTreeMap::new(),
             cached_layout_state: None,
             pointer_layout: None,
+            pointer_admission: super::pointer_admission::PointerAdmission::default(),
             last_attach_view_revision: None,
             retained_compositor: RetainedCompositor::new(),
             retained_plugin_surface_ids: BTreeSet::new(),

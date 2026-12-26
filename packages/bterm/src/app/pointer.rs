@@ -21,6 +21,32 @@ pub(super) fn pointer_position(
         .then_some(position)
 }
 
+/// Like [`pointer_position`], for a held button: the nearest position inside the grid. The
+/// pointer may leave the grid, even the window, while the button is down, and whoever took the
+/// press must still learn where it goes and that it was released. `None` only for a pointer or
+/// a cell that has no size or place.
+#[allow(dead_code)] // The window's event handling takes this up in a change of its own.
+pub(super) fn held_position(
+    point: bmux_frontend_runtime::input::PhysicalPoint,
+    viewport: PresentationViewport,
+    cell: [f32; 2],
+) -> Option<[f64; 2]> {
+    if !point.x.is_finite()
+        || !point.y.is_finite()
+        || !cell.iter().all(|value| value.is_finite() && *value > 0.0)
+        || viewport.columns == 0
+        || viewport.rows == 0
+    {
+        return None;
+    }
+    // The last position of the last cell: its far edge already belongs to the next one.
+    let nearest = |position: f64, cells: u16| position.clamp(0.0, f64::from(cells).next_down());
+    Some([
+        nearest(point.x / f64::from(cell[0]), viewport.columns),
+        nearest(point.y / f64::from(cell[1]), viewport.rows),
+    ])
+}
+
 pub(super) fn accumulate_scroll(remainder: &mut [f64; 2], x: f64, y: f64) -> (i16, i16) {
     let mut steps = [0_i16; 2];
     for (axis, delta) in [x, y].into_iter().enumerate() {
@@ -110,6 +136,41 @@ mod tests {
             native_pointer_icon(ResolvedPointerShape::Shape(PointerShape::Default)),
             Some(CursorIcon::Default)
         );
+    }
+
+    #[test]
+    fn a_held_buttons_position_stays_inside_the_grid() {
+        use bmux_frontend_runtime::input::PhysicalPoint;
+        let viewport = PresentationViewport {
+            columns: 80,
+            rows: 24,
+            generation: 1,
+        };
+        let cell = [10.0, 20.0];
+        let held = |x, y| held_position(PhysicalPoint { x, y }, viewport, cell);
+        let inside = PhysicalPoint { x: 15.0, y: 30.0 };
+        assert_eq!(held(15.0, 30.0), pointer_position(inside, viewport, cell));
+        for (x, y, column, row) in [
+            (-40.0, 30.0, 0, 1),
+            (15.0, -0.5, 1, 0),
+            (800.0, 480.0, 79, 23),
+            (1.0e12, 1.0e12, 79, 23),
+        ] {
+            let position = held(x, y).unwrap();
+            assert_eq!(
+                [position[0].floor() as u16, position[1].floor() as u16],
+                [column, row]
+            );
+            let again = PhysicalPoint {
+                x: position[0] * 10.0,
+                y: position[1] * 20.0,
+            };
+            assert!(pointer_position(again, viewport, cell).is_some());
+        }
+        assert_eq!(held(f64::NAN, 0.0), None);
+        assert_eq!(held(0.0, f64::INFINITY), None);
+        let point = PhysicalPoint { x: 1.0, y: 1.0 };
+        assert_eq!(held_position(point, viewport, [0.0, 20.0]), None);
     }
 
     #[test]

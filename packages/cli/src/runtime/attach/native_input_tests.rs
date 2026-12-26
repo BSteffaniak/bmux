@@ -4,14 +4,24 @@ use super::*;
 use bmux_frontend_runtime::input::{KeyPhase, Modifiers, PointerButton};
 use bmux_frontend_runtime::presentation::PresentationIdentity;
 
-fn native_attach_input<'a, T: AttachHost + ?Sized>(
+async fn native_attach_input(
     event: NativeAttachEvent,
-    client: &'a mut StreamingBmuxClient,
-    view: &'a mut AttachViewState,
-    host: &T,
-) -> impl Future<Output = Result<Option<Event>>> + Send + use<'a, T> {
-    let pointer_is_current = native_pointer_event_is_current(&event, view, host);
-    super::native_attach_input(event, client, view, pointer_is_current, true)
+    client: &mut StreamingBmuxClient,
+    view: &mut AttachViewState,
+    host: &NativeAttachHost,
+) -> Result<Option<Event>> {
+    match admit_native_pointer(event, view, host) {
+        Some(event) => super::native_attach_input(event, client, view, true).await,
+        None => Ok(None),
+    }
+}
+
+fn admitted(
+    event: &NativeAttachEvent,
+    view: &mut AttachViewState,
+    host: &NativeAttachHost,
+) -> bool {
+    admit_native_pointer(event.clone(), view, host).is_some()
 }
 
 fn fixture() -> (
@@ -28,6 +38,7 @@ fn fixture() -> (
         can_write: true,
     });
     view.pane_buffers = fixture.pane_buffers;
+    view.cached_layout_state = Some(layout.clone());
     // Test-only authoritative capture-source token fixture; production obtains
     // this through capture_source before/after structured snapshot hydration.
     for pane in view.pane_buffers.keys() {
@@ -532,7 +543,7 @@ fn mouse(identity: PresentationIdentity) -> NativeAttachEvent {
         column: 1,
         row: 1,
         button: PointerButton::Left,
-        phase: KeyPhase::Release,
+        phase: KeyPhase::Press,
         modifiers: Modifiers::default(),
     }
 }
@@ -579,7 +590,7 @@ async fn queued_resize_blocks_projection_until_latest_geometry_is_applied() {
 async fn queued_pointer_is_rejected_after_resize_admission_before_resize_dequeue() {
     let (mut view, handle, mut host, _) = fixture();
     let id = identity(&view);
-    assert!(native_pointer_event_is_current(&mouse(id), &view, &host));
+    assert!(admitted(&mouse(id), &mut view, &host));
     handle.try_send(mouse(id)).unwrap();
     handle
         .try_send(NativeAttachEvent::Resize {
@@ -603,9 +614,85 @@ async fn queued_pointer_is_rejected_after_resize_admission_before_resize_dequeue
     assert_eq!(host.viewport_generation(), Some(8));
 }
 
+fn button(
+    identity: PresentationIdentity,
+    phase: KeyPhase,
+    (column, row): (u16, u16),
+) -> NativeAttachEvent {
+    NativeAttachEvent::Mouse {
+        identity,
+        column,
+        row,
+        button: PointerButton::Left,
+        phase,
+        modifiers: Modifiers::default(),
+    }
+}
+
+fn drag(identity: PresentationIdentity, (column, row): (u16, u16)) -> NativeAttachEvent {
+    NativeAttachEvent::Motion {
+        identity,
+        column,
+        row,
+        drag: Some(PointerButton::Left),
+        modifiers: Modifiers::default(),
+    }
+}
+
+/// A panel in the top left corner with one row to click, called `label`.
+fn publish_row(view: &mut AttachViewState, revision: u64, label: &str) {
+    use bmux_plugin::surface::{
+        PluginSurface, PluginSurfaceId, PluginSurfaceRegion, PluginSurfaceSnapshot,
+        PluginSurfaceTarget,
+    };
+    let owner = "test.panel";
+    view.presentation_surfaces
+        .publish(
+            owner,
+            PluginSurfaceSnapshot {
+                revision,
+                surfaces: vec![PluginSurface {
+                    text_cursor: None,
+                    items: Vec::new(),
+                    id: PluginSurfaceId::new(owner, "list", Uuid::from_u128(0x11)),
+                    revision,
+                    target: PluginSurfaceTarget::Explicit(ExtensionRect::new(0, 0, 12, 3)),
+                    clip_rect: None,
+                    metadata: None,
+                    interactive_regions: vec![
+                        PluginSurfaceRegion::new("row-1", ExtensionRect::new(0, 1, 12, 1))
+                            .endpoint(bmux_plugin::AttachInputEndpoint {
+                                capability: owner.into(),
+                                interface_id: owner.into(),
+                                operation: "input".into(),
+                            }),
+                    ],
+                    accepts_input: true,
+                    layer: 50,
+                    z: 0,
+                    opaque: true,
+                    modal: false,
+                    visible: true,
+                    ops: vec![bmux_plugin::RenderOp::text_run(
+                        0,
+                        1,
+                        label,
+                        bmux_plugin::RenderStyle::new(),
+                    )],
+                }],
+            },
+        )
+        .unwrap();
+    // As the loop does when a producer published.
+    view.dirty
+        .mark_retained_surfaces_dirty(AttachDirtySource::SceneChanged);
+}
+
 #[switchy_async::test]
-async fn expanded_scroll_and_internal_release_recheck_actual_commit() {
+async fn a_click_on_a_frame_a_newer_one_followed_still_counts() {
     let (mut view, handle, mut host, layout) = fixture();
+    publish_row(&mut view, 1, "| build");
+    render(&mut view, &layout);
     let id = identity(&view);
     handle
         .try_send(NativeAttachEvent::Scroll {
@@ -618,32 +705,219 @@ async fn expanded_scroll_and_internal_release_recheck_actual_commit() {
         })
         .unwrap();
     let mut client = disconnected_focus_test_client().await;
+    let first = pop(&mut host).await;
+    assert!(admitted(&first, &mut view, &host));
+    // Only the row's spinner turned meanwhile, twice.
+    for (revision, label) in [(2, "/ build"), (3, "- build")] {
+        publish_row(&mut view, revision, label);
+        render(&mut view, &layout);
+    }
+    assert!(identity(&view).revision > id.revision);
+    let second = pop(&mut host).await;
     assert!(
-        native_attach_input(pop(&mut host).await, &mut client, &mut view, &host)
-            .await
-            .unwrap()
-            .is_some()
+        admitted(&second, &mut view, &host),
+        "the wheel burst goes on"
     );
+    for phase in [KeyPhase::Press, KeyPhase::Release] {
+        assert!(
+            native_attach_input(button(id, phase, (1, 1)), &mut client, &mut view, &host)
+                .await
+                .unwrap()
+                .is_some(),
+            "{phase:?}"
+        );
+    }
+}
+
+#[test]
+fn a_click_on_something_the_user_did_not_see_there_is_dropped() {
+    let (mut view, _handle, host, layout) = fixture();
+    publish_row(&mut view, 1, "| build");
     render(&mut view, &layout);
-    assert_ne!(identity(&view).revision, id.revision);
+    let id = identity(&view);
+    // The row under the pointer became another one, under the same region name.
+    publish_row(&mut view, 2, "| deploy");
+    render(&mut view, &layout);
+    assert!(!admitted(
+        &button(id, KeyPhase::Press, (1, 1)),
+        &mut view,
+        &host
+    ));
     assert!(
-        native_attach_input(pop(&mut host).await, &mut client, &mut view, &host)
+        !admitted(&button(id, KeyPhase::Release, (1, 1)), &mut view, &host),
+        "the release of a dropped press is dropped with it"
+    );
+    assert!(!admitted(&drag(id, (2, 1)), &mut view, &host));
+    let now = identity(&view);
+    assert!(admitted(
+        &button(now, KeyPhase::Press, (1, 1)),
+        &mut view,
+        &host
+    ));
+
+    // Where the panel was, there is a pane now: neither a click nor the wheel means it.
+    let (mut view, _handle, host, layout) = fixture();
+    publish_row(&mut view, 1, "| build");
+    render(&mut view, &layout);
+    let id = identity(&view);
+    view.presentation_surfaces.remove_owner("test.panel");
+    view.dirty
+        .mark_retained_surfaces_dirty(AttachDirtySource::SceneChanged);
+    render(&mut view, &layout);
+    assert!(!admitted(
+        &button(id, KeyPhase::Press, (1, 1)),
+        &mut view,
+        &host
+    ));
+    assert!(!admitted(
+        &NativeAttachEvent::Scroll {
+            identity: id,
+            column: 1,
+            row: 1,
+            delta_x: 0,
+            delta_y: 1,
+            modifiers: Modifiers::default(),
+        },
+        &mut view,
+        &host
+    ));
+}
+
+#[test]
+fn a_click_seen_before_a_pane_border_moved_does_not_drag_it() {
+    let (mut view, _handle, host, mut layout) = fixture();
+    let id = identity(&view);
+    layout.scene.surfaces[0].rect.x += 5;
+    layout.scene.surfaces[0].content_rect.x += 5;
+    view.cached_layout_state = Some(layout.clone());
+    render(&mut view, &layout);
+    let at = (
+        layout.scene.surfaces[0].rect.x,
+        layout.scene.surfaces[0].rect.y,
+    );
+    assert!(!admitted(
+        &button(id, KeyPhase::Press, at),
+        &mut view,
+        &host
+    ));
+    let now = identity(&view);
+    assert!(admitted(
+        &button(now, KeyPhase::Press, at),
+        &mut view,
+        &host
+    ));
+}
+
+/// The panes' programs report the mouse, and the button is down in the focused one.
+async fn pressed_in_a_pane(
+    view: &mut AttachViewState,
+    host: &NativeAttachHost,
+    client: &mut StreamingBmuxClient,
+) -> (Uuid, AttachRect) {
+    let pane = focused_attach_pane_id(view).unwrap();
+    view.pane_buffers
+        .get_mut(&pane)
+        .unwrap()
+        .terminal_grid
+        .process(b"\x1b[?1002h\x1b[?1006h");
+    view.pane_mouse_protocol_hints.insert(
+        pane,
+        bmux_attach_layout_protocol::AttachMouseProtocolState {
+            mode: bmux_attach_layout_protocol::AttachMouseProtocolMode::ButtonMotion,
+            encoding: bmux_attach_layout_protocol::AttachMouseProtocolEncoding::Sgr,
+        },
+    );
+    let rect = attach_scene_pane_content_rect(view, pane).unwrap();
+    let press = button(identity(view), KeyPhase::Press, (rect.x + 1, rect.y + 1));
+    let press = native_attach_input(press, client, view, host)
+        .await
+        .unwrap()
+        .expect("the press counts");
+    let Event::Mouse(press) = press else {
+        panic!("a mouse event");
+    };
+    // The test's client has no server: the write fails after the pane was chosen.
+    let _ = maybe_forward_attach_mouse_event(client, view, press, Some(pane), true, false).await;
+    assert_eq!(view.mouse.pane_presses.len(), 1);
+    (pane, rect)
+}
+
+#[switchy_async::test]
+async fn a_release_after_a_resize_ends_the_drag_inside_the_new_grid() {
+    let (mut view, handle, mut host, _layout) = fixture();
+    let mut client = disconnected_focus_test_client().await;
+    let (pane, rect) = pressed_in_a_pane(&mut view, &host, &mut client).await;
+    let old = identity(&view);
+    handle
+        .try_send(NativeAttachEvent::Resize {
+            columns: 40,
+            rows: 12,
+            viewport_generation: 8,
+        })
+        .unwrap();
+    let _resize = pop(&mut host).await;
+    host.native_resize(40, 12, 8).unwrap();
+    // Nothing of the new size was shown yet; the window still sends the old geometry.
+    assert!(!admitted(
+        &button(old, KeyPhase::Press, (1, 1)),
+        &mut view,
+        &host
+    ));
+    for (event, last) in [
+        (drag(old, (79, 23)), false),
+        (button(old, KeyPhase::Release, (79, 23)), true),
+    ] {
+        let Some(Event::Mouse(mouse)) = native_attach_input(event, &mut client, &mut view, &host)
             .await
             .unwrap()
-            .is_none()
-    );
-    host.queue_native_event(mouse(id));
-    assert!(
-        native_attach_input(pop(&mut host).await, &mut client, &mut view, &host)
-            .await
-            .unwrap()
-            .is_none()
-    );
+        else {
+            panic!("a held button's events count");
+        };
+        assert_eq!((mouse.column, mouse.row), (39, 11));
+        // It is the pane's, at its nearest cell, and nothing else hears of it.
+        let sent = continue_pane_press(&mut client, &mut view, mouse, Instant::now()).await;
+        assert!(sent.is_err(), "it was sent (to a client without a server)");
+        if last {
+            assert!(view.mouse.pane_presses.is_empty());
+        } else {
+            let press = view.mouse.pane_presses[0];
+            assert_eq!(press.pane, pane);
+            let nearest = (
+                39_u16.min(rect.x + rect.w - 1) - rect.x,
+                11_u16.min(rect.y + rect.h - 1) - rect.y,
+            );
+            assert_eq!(press.cell, nearest);
+        }
+    }
+    // The release is spent: another one is nobody's.
+    assert!(!admitted(
+        &button(old, KeyPhase::Release, (1, 1)),
+        &mut view,
+        &host
+    ));
+}
+
+#[test]
+fn a_late_release_does_not_reach_what_appeared_under_the_pointer() {
+    let (mut view, _handle, host, layout) = fixture();
+    let id = identity(&view);
+    assert!(admitted(
+        &button(id, KeyPhase::Press, (1, 1)),
+        &mut view,
+        &host
+    ));
+    publish_row(&mut view, 1, "| build");
+    render(&mut view, &layout);
+    assert!(!admitted(
+        &button(id, KeyPhase::Release, (1, 1)),
+        &mut view,
+        &host
+    ));
 }
 
 #[switchy_async::test]
 async fn suspend_invalidates_pending_scroll_and_handle_clones_share_fence() {
-    let (view, handle, mut host, _) = fixture();
+    let (mut view, handle, mut host, _) = fixture();
     let id = identity(&view);
     handle
         .try_send(NativeAttachEvent::Scroll {
@@ -655,22 +929,14 @@ async fn suspend_invalidates_pending_scroll_and_handle_clones_share_fence() {
             modifiers: Modifiers::default(),
         })
         .unwrap();
-    assert!(native_pointer_event_is_current(
-        &pop(&mut host).await,
-        &view,
-        &host
-    ));
+    assert!(admitted(&pop(&mut host).await, &mut view, &host));
     handle
         .clone()
         .try_send(NativeAttachEvent::Suspend {
             viewport_generation: 8,
         })
         .unwrap();
-    assert!(!native_pointer_event_is_current(
-        &pop(&mut host).await,
-        &view,
-        &host
-    ));
+    assert!(!admitted(&pop(&mut host).await, &mut view, &host));
 }
 
 #[switchy_async::test]
@@ -711,7 +977,7 @@ async fn native_committed_text_failure_is_recoverable_and_reported() {
 
 #[test]
 fn lifecycle_backpressure_fails_closed_for_already_queued_pointer() {
-    let (view, handle, mut host, _) = fixture();
+    let (mut view, handle, mut host, _) = fixture();
     let id = identity(&view);
     for _ in 0..256 {
         handle.try_send(mouse(id)).unwrap();
@@ -725,11 +991,7 @@ fn lifecycle_backpressure_fails_closed_for_already_queued_pointer() {
     );
     assert_eq!(host.viewport_generation(), Some(8));
     let queued = host.events.try_recv().unwrap();
-    assert!(!native_pointer_event_is_current(
-        &queued.event,
-        &view,
-        &host
-    ));
+    assert!(!admitted(&queued.event, &mut view, &host));
 }
 
 #[switchy_async::test]
@@ -783,20 +1045,16 @@ fn epoch_target_generation_revision_and_receipt_must_all_match() {
         },
         PresentationIdentity { revision: 0, ..id },
     ] {
-        assert!(!native_pointer_event_is_current(
-            &mouse(stale),
-            &view,
-            &host
-        ));
+        assert!(!admitted(&mouse(stale), &mut view, &host));
     }
     host.accepted_revision
         .store(0, std::sync::atomic::Ordering::Release);
-    assert!(!native_pointer_event_is_current(&mouse(id), &view, &host));
+    assert!(!admitted(&mouse(id), &mut view, &host));
     host.accepted_revision
         .store(id.revision, std::sync::atomic::Ordering::Release);
     // Changing the live target invalidates old input even before new output.
     view.attached_id = Uuid::new_v4();
-    assert!(!native_pointer_event_is_current(&mouse(id), &view, &host));
+    assert!(!admitted(&mouse(id), &mut view, &host));
 }
 
 async fn reduce_paste(

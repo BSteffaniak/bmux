@@ -1414,33 +1414,29 @@ fn native_identity_is_current<T: AttachHost + ?Sized>(
 
 // Run at reducer dequeue, not enqueue: both external and internally expanded
 // events retain the displayed identity that supplied their cell coordinates.
-fn native_pointer_event_is_current<T: AttachHost + ?Sized>(
-    event: &NativeAttachEvent,
-    view: &AttachViewState,
+fn admit_native_pointer<T: AttachHost + ?Sized>(
+    event: NativeAttachEvent,
+    view: &mut AttachViewState,
     host: &T,
-) -> bool {
-    match event {
-        NativeAttachEvent::Mouse { identity, .. }
-        | NativeAttachEvent::Motion { identity, .. }
-        | NativeAttachEvent::Scroll { identity, .. } => {
-            native_identity_is_current(view, host, *identity)
-        }
-        _ => true,
-    }
+) -> Option<NativeAttachEvent> {
+    let geometry = host.geometry();
+    let host = super::pointer_admission::HostView {
+        viewport_generation: host.viewport_generation(),
+        accepted_revision: host.accepted_revision(),
+        columns: geometry.cols,
+        rows: geometry.rows,
+    };
+    super::pointer_admission::admit(event, view, host)
 }
 
 async fn native_attach_input(
     event: NativeAttachEvent,
     client: &mut StreamingBmuxClient,
     view: &mut AttachViewState,
-    pointer_is_current: bool,
     text_passthrough: bool,
 ) -> Result<Option<Event>> {
     use bmux_frontend_runtime::input::{ImeEvent, InputEvent};
 
-    if !pointer_is_current {
-        return Ok(None);
-    }
     match event {
         NativeAttachEvent::Input(InputEvent::Key(key)) => {
             if let Some(key) = super::input::native_terminal_key(&key) {
@@ -1562,7 +1558,7 @@ fn native_button_event(
     }))
 }
 
-const fn native_mouse_button(
+pub(super) const fn native_mouse_button(
     button: bmux_frontend_runtime::input::PointerButton,
 ) -> Option<MouseButton> {
     use bmux_frontend_runtime::input::PointerButton;
@@ -8145,6 +8141,9 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                             }
                             break 'host_input;
                         }
+                        // Whoever took a press still gets its release.
+                        BannerInput::Drop if matches!(&result, AttachHostEvent::Native(event)
+                            if view_state.pointer_admission.holds(event)) => {}
                         BannerInput::Drop => break 'host_input,
                         BannerInput::Repaint | BannerInput::Close | BannerInput::Other => {}
                     }
@@ -8152,7 +8151,6 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                 view_state.pane_zoom.shared_pointer_root = None;
                 let result = match result {
                     AttachHostEvent::Native(NativeAttachEvent::PointerAt { identity, point, event }) => {
-                        if !native_identity_is_current(&view_state, terminal, identity) { break 'host_input; }
                         let Some(event) = super::pane_zoom_native::expand_pointer(identity, point, event) else { break 'host_input; };
                         view_state.pane_zoom.shared_pointer_root = Some(point);
                         AttachHostEvent::Native(event)
@@ -8312,6 +8310,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                             let button = match button { MouseButton::Left => bmux_frontend_runtime::input::PointerButton::Left,
                                 MouseButton::Middle => bmux_frontend_runtime::input::PointerButton::Middle,
                                 MouseButton::Right => bmux_frontend_runtime::input::PointerButton::Right };
+                            super::pointer_admission::pressed(&mut view_state, button, mouse.column, mouse.row);
                             terminal.queue_native_event(NativeAttachEvent::Mouse { identity: expected, column: mouse.column, row: mouse.row,
                                 button, phase: bmux_frontend_runtime::input::KeyPhase::Release,
                                 modifiers: bmux_frontend_runtime::input::Modifiers::default() });
@@ -8320,9 +8319,12 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                     }
                     AttachHostEvent::Native(event) => {
                         let text_passthrough = native_text_passthrough(&attach_config, attach_input_processor.active_mode_id());
-                        let pointer_is_current = native_pointer_event_is_current(&event, &view_state, terminal);
+                        let Some(event) = admit_native_pointer(event, &mut view_state, terminal) else {
+                            view_state.pane_zoom.shared_pointer_root = None;
+                            break 'host_input;
+                        };
                         let Some(Some(event)) = attach_try!('attach_loop, view_state, exit_reason, AttachOp::Input,
-                            native_attach_input(event, &mut client, &mut view_state, pointer_is_current, text_passthrough).await) else { break 'host_input; };
+                            native_attach_input(event, &mut client, &mut view_state, text_passthrough).await) else { break 'host_input; };
                         event
                     }
                 };
@@ -15661,6 +15663,7 @@ fn render_attach_frame_to_output(
         }
         finish_presented_scroll_tracking(view_state);
         super::pane_zoom_native::commit(view_state, layout_state);
+        super::pointer_admission::PointerAdmission::record(view_state, layout_state);
         present_committed_pointer_shape(view_state)?;
         return result;
     }
@@ -15701,6 +15704,7 @@ fn render_attach_frame_to_output(
     reconcile_presented_interaction(view_state, &previous);
     view_state.pointer_layout = Some(layout_state.clone());
     super::pane_zoom_native::commit(view_state, layout_state);
+    super::pointer_admission::PointerAdmission::record(view_state, layout_state);
     present_committed_pointer_shape(view_state)?;
     view_state.last_fast_path_meta = Some(current_fast_path_meta(view_state));
     result
@@ -19197,6 +19201,14 @@ pub async fn handle_attach_terminal_event(
         .await;
     }
 
+    // A pane's program that was told a button is down gets its drags and its release, whatever
+    // is under the pointer or over the pane by now.
+    if let Event::Mouse(mouse) = &raw_event
+        && continue_pane_press(client, view_state, *mouse, now).await?
+    {
+        return Ok(AttachLoopControl::Continue);
+    }
+
     if view_state.prompt.is_active() {
         let prompt_disposition = match &normalized_event {
             Some(TerminalInputEvent::Key(key))
@@ -22319,9 +22331,94 @@ pub async fn maybe_forward_attach_mouse_event(
         return Ok(false);
     };
 
+    if let MouseEventKind::Down(button) = mouse_event.kind
+        && let Some(local) = pane_local_mouse_event(view_state, mouse_event, focus_target)
+    {
+        view_state
+            .mouse
+            .pane_presses
+            .retain(|press| press.button != button);
+        view_state.mouse.pane_presses.push(super::state::PanePress {
+            button,
+            session: view_state.attached_id,
+            pane: focus_target,
+            cell: (local.column, local.row),
+        });
+    }
     client
         .send_one_way_pane_direct_input(view_state.attached_id, focus_target, bytes)
         .await?;
+    Ok(true)
+}
+
+/// Send a drag or release to the pane whose program was sent the button's press: outside the
+/// pane at its nearest cell, and at the last cell it was told once the pane is not shown.
+/// Returns whether the event was such a pane's.
+async fn continue_pane_press(
+    client: &mut StreamingBmuxClient,
+    view_state: &mut AttachViewState,
+    mouse_event: MouseEvent,
+    now: Instant,
+) -> std::result::Result<bool, ClientError> {
+    let (MouseEventKind::Drag(button) | MouseEventKind::Up(button)) = mouse_event.kind else {
+        return Ok(false);
+    };
+    let Some(press) = view_state.mouse.pane_press_of(button) else {
+        return Ok(false);
+    };
+    record_attach_mouse_event(mouse_event, view_state, now);
+    let mut inside = mouse_event;
+    if let Some(rect) = attach_scene_pane_content_rect(view_state, press.pane)
+        && rect.w > 0
+        && rect.h > 0
+        && !attach_rect_contains(rect, inside.column, inside.row)
+    {
+        inside.column = inside
+            .column
+            .clamp(rect.x, rect.x.saturating_add(rect.w - 1));
+        inside.row = inside.row.clamp(rect.y, rect.y.saturating_add(rect.h - 1));
+        if view_state.pane_zoom.shared_pointer_root.is_some() {
+            view_state.pane_zoom.shared_pointer_root =
+                Some([f64::from(inside.column), f64::from(inside.row)]);
+        }
+    }
+    let local = pane_local_mouse_event(view_state, inside, press.pane).unwrap_or_else(|| {
+        attach_mouse::Event {
+            column: press.cell.0,
+            row: press.cell.1,
+            ..mouse_event_to_shared(inside)
+        }
+    });
+    let bytes = attach_pane_mouse_protocol(view_state, press.pane).and_then(|protocol| {
+        attach_mouse::encode_for_protocol(
+            local,
+            attach_mouse::PaneProtocol {
+                mode: protocol.mode,
+                encoding: protocol.encoding,
+            },
+        )
+    });
+    if matches!(mouse_event.kind, MouseEventKind::Up(_)) {
+        view_state
+            .mouse
+            .pane_presses
+            .retain(|press| press.button != button);
+    } else if let Some(held) = view_state
+        .mouse
+        .pane_presses
+        .iter_mut()
+        .find(|press| press.button == button)
+    {
+        held.cell = (local.column, local.row);
+    }
+    if let Some(bytes) = bytes
+        && view_state.can_write
+        && !view_state.input_suspended
+    {
+        client
+            .send_one_way_pane_direct_input(press.session, press.pane, bytes)
+            .await?;
+    }
     Ok(true)
 }
 
@@ -22336,6 +22433,21 @@ pub fn attach_mouse_forward_bytes_for_target(
     }
     let focus_target = focus_target?;
     let protocol = attach_pane_mouse_protocol(view_state, focus_target)?;
+    attach_mouse::encode_for_protocol(
+        pane_local_mouse_event(view_state, mouse_event, focus_target)?,
+        attach_mouse::PaneProtocol {
+            mode: protocol.mode,
+            encoding: protocol.encoding,
+        },
+    )
+}
+
+/// `mouse_event` in the cells of `focus_target`'s own terminal; `None` outside them.
+fn pane_local_mouse_event(
+    view_state: &AttachViewState,
+    mouse_event: MouseEvent,
+    focus_target: Uuid,
+) -> Option<attach_mouse::Event> {
     // Programs running inside a pane (nvim, tmux, etc.) expect mouse
     // coordinates relative to the pane's own virtual terminal (its PTY
     // interior), not the whole attach UI and not the outer surface bounds
@@ -22351,7 +22463,7 @@ pub fn attach_mouse_forward_bytes_for_target(
         .committed
         .values()
         .any(|projection| projection.source.pane == focus_target);
-    let local_event = if zoomed {
+    if zoomed {
         let position = super::pane_zoom_native::execution_at(
             view_state,
             super::pane_zoom_native::root_point(view_state, mouse_event.column, mouse_event.row),
@@ -22359,17 +22471,10 @@ pub fn attach_mouse_forward_bytes_for_target(
         )?;
         shared_event.column = u16::try_from(position.column).ok()?;
         shared_event.row = u16::try_from(position.row).ok()?;
-        shared_event
+        Some(shared_event)
     } else {
-        attach_mouse::translate_event_to_pane_local(shared_event, pane_content_rect)?
-    };
-    attach_mouse::encode_for_protocol(
-        local_event,
-        attach_mouse::PaneProtocol {
-            mode: protocol.mode,
-            encoding: protocol.encoding,
-        },
-    )
+        attach_mouse::translate_event_to_pane_local(shared_event, pane_content_rect)
+    }
 }
 
 fn attach_scene_pane_content_rect(

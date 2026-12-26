@@ -37,6 +37,7 @@ mod pane_images;
 mod pane_zoom;
 mod pane_zoom_native;
 mod pane_zoom_receipt;
+mod pointer_admission;
 mod pointer_shape;
 mod presentation_hold;
 mod presenter;
