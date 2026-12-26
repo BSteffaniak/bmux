@@ -279,7 +279,7 @@ impl Host {
     }
 
     /// Kill the server and start it again on the same state.
-    #[cfg(feature = "bundled-plugin-ports")]
+    #[cfg(any(feature = "bundled-plugin-ports", feature = "bundled-plugin-cluster"))]
     pub fn restart(&mut self) {
         self.env.restart();
     }
@@ -326,26 +326,34 @@ impl Host {
         term
     }
 
-    /// [`Host::attach`] with the attach a child of `/bin/sh`, not the terminal's own
-    /// process, so a test can stop it (`kill -STOP`): a stopped terminal process reads
-    /// as exited. [`Term::child_pid`] is the attach.
+    /// [`Host::attach`] through [`Host::terminal_under_shell`].
     #[must_use]
     pub fn attach_under_shell(&self, session: &str) -> Term {
+        let mut term = self.terminal_under_shell("host-viewer", &["attach", session]);
+        term.wait_attached();
+        term
+    }
+
+    /// [`Host::terminal`] with the command a child of `/bin/sh`, not the terminal's own
+    /// process, so a test can stop it (`kill -STOP`): a stopped terminal process reads
+    /// as exited. [`Term::child_pid`] is the command.
+    #[must_use]
+    pub fn terminal_under_shell(&self, name: &str, args: &[&str]) -> Term {
         let dirs = self.dirs();
         let root = dirs.config.parent().expect("profile root");
         let binary = bmux_binary();
         let binary = binary.to_str().expect("bmux binary path is UTF-8");
         // Not the command alone: a shell may exec a lone command in place of itself.
         let script = "\"$0\" \"$@\"; status=$?; exit $status";
-        let mut term = Term::start(
-            "host-viewer",
+        let mut shell_args = vec!["-c", script, binary];
+        shell_args.extend(args);
+        Term::start(
+            name,
             Path::new("/bin/sh"),
-            &["-c", script, binary, "attach", session],
+            &shell_args,
             self.env.root(),
             &isolated_env(root, &dirs),
-        );
-        term.wait_attached();
-        term
+        )
     }
 
     /// What the host's own processes last copied to the clipboard, if anything.
