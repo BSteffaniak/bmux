@@ -140,11 +140,13 @@ fn burst(rng: &mut Rng, out: &mut Vec<u8>) {
     }
 }
 
-/// A grid's whole snapshot, revisions included, without what replication does not carry (the
-/// parser's unfinished prefix: a replica does not parse).
+/// A grid's whole snapshot, revisions included, without what replication does not carry, as a
+/// replica does not parse: the parser's unfinished prefix, and the cursor saved on the alternate
+/// screen.
 fn replicated(grid: &TerminalGrid) -> GridSnapshot {
     let mut snapshot = grid.snapshot(0, 100_000);
     snapshot.pending_bytes.clear();
+    snapshot.saved_alternate_cursor = crate::SavedCursorSnapshot::default();
     snapshot
 }
 

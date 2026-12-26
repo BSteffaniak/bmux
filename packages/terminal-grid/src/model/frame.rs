@@ -14,6 +14,9 @@
 //! A replica records the damage its frames bring as a grid that wrote it would, so it can write
 //! frames for replicas of its own: frames relay through it.
 //!
+//! What only the program's further output could bring back is not sent, since a replica parses
+//! none: the cursor saved on the alternate screen, which snapshots carry.
+//!
 //! Frames are bytes, written straight into a caller's buffer ([`TerminalGrid::write_frame_since`])
 //! and applied straight from it ([`TerminalGrid::apply_frame`]), each row decoded into the
 //! storage of the row it replaces: building and applying a frame allocates nothing once the
@@ -22,10 +25,13 @@
 //! small and rare, are `bmux_codec` positional blobs.
 
 use super::{
-    Cell, CellText, Cursor, GridMode, LogicalLine, PhysicalRow, TerminalGrid, ViewportScroll,
-    pending_cells_bytes,
+    Cell, CellText, Cursor, GridMode, LogicalLine, PhysicalRow, SavedCursor, TerminalGrid,
+    TerminalState, ViewportScroll, pending_cells_bytes,
 };
-use crate::snapshot::{CursorSnapshot, ScrollRegionSnapshot, TerminalStateSnapshot};
+use crate::snapshot::{
+    CursorSnapshot, ScrollRegionSnapshot, TerminalStateSnapshot, main_saved_cursor,
+    main_saved_position,
+};
 use crate::style::{Hyperlink, LinkId, Style, StyleId, StylePalette};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
@@ -162,6 +168,7 @@ struct FrameWrap {
 
 /// The grid's terminal state, sent whole in every frame (it is small), written from a borrowed
 /// view of the grid and read back owned: both serialize the same fields in the same order.
+/// What is `saved` is the main screen's.
 #[derive(Serialize)]
 struct FrameStateRef<'a> {
     alternate: bool,
@@ -171,11 +178,25 @@ struct FrameStateRef<'a> {
     characters: crate::CharacterState,
     saved_characters: crate::CharacterState,
     current_style: Style,
-    terminal_state: &'a TerminalStateSnapshot,
+    terminal_state: TerminalStateRef<'a>,
     scroll_region: Option<ScrollRegionSnapshot>,
     protocol: &'a crate::ProtocolState,
     total_scrolled_rows: u64,
     history_truncated: bool,
+}
+
+/// A [`TerminalStateSnapshot`] written from the grid, its tab stops borrowed.
+#[derive(Serialize)]
+// These independently saved DEC/ANSI flags are not mutually exclusive states.
+#[allow(clippy::struct_excessive_bools)]
+struct TerminalStateRef<'a> {
+    version: u8,
+    origin_mode: bool,
+    insert_mode: bool,
+    saved_style: Style,
+    saved_origin_mode: bool,
+    saved_autowrap: bool,
+    tab_stops: &'a Option<Vec<u16>>,
 }
 
 #[derive(Deserialize)]
@@ -575,19 +596,28 @@ impl TerminalGrid {
             col: u16::try_from(cursor.col).unwrap_or(u16::MAX),
             visible: cursor.visible,
         };
+        let saved = &self.saved_cursors.main;
         FrameStateRef {
             alternate: self.mode == GridMode::Alternate,
             cursor: cursor(self.cursor),
-            saved_cursor: cursor(self.saved_cursor),
+            saved_cursor: main_saved_position(saved),
             wrap: FrameWrap {
                 autowrap: self.autowrap,
                 pending: self.pending_wrap,
-                saved_pending: self.saved_pending_wrap,
+                saved_pending: saved.pending_wrap,
             },
             characters: self.characters,
-            saved_characters: self.saved_characters,
+            saved_characters: saved.characters,
             current_style: self.current_style,
-            terminal_state: &self.terminal_state,
+            terminal_state: TerminalStateRef {
+                version: TerminalStateSnapshot::VERSION,
+                origin_mode: self.terminal_state.origin_mode,
+                insert_mode: self.terminal_state.insert_mode,
+                saved_style: saved.style,
+                saved_origin_mode: saved.origin_mode,
+                saved_autowrap: saved.autowrap,
+                tab_stops: &self.terminal_state.tab_stops,
+            },
             scroll_region: self
                 .scroll_region
                 .map(|(top, bottom)| ScrollRegionSnapshot {
@@ -688,7 +718,7 @@ impl TerminalGrid {
         }
         self.apply_history(&mut input, flags, base, next, palette, reset)?;
         let state: FrameState = input.blob()?;
-        self.apply_state(&state)?;
+        self.apply_state(state)?;
         self.protocol.keyboard_modes = if version >= FRAME_VERSION_KEYBOARD_MODES {
             input.blob()?
         } else {
@@ -809,12 +839,7 @@ impl TerminalGrid {
         Ok(())
     }
 
-    fn apply_state(&mut self, state: &FrameState) -> Result<(), FrameApplyError> {
-        let cursor = |cursor: CursorSnapshot| Cursor {
-            row: usize::from(cursor.row),
-            col: usize::from(cursor.col),
-            visible: cursor.visible,
-        };
+    fn apply_state(&mut self, state: FrameState) -> Result<(), FrameApplyError> {
         if usize::from(state.cursor.row) >= self.height
             || usize::from(state.cursor.col) >= self.width
         {
@@ -830,15 +855,24 @@ impl TerminalGrid {
             self.viewport_scroll = ViewportScroll::Unknown;
             self.mode = mode;
         }
-        self.cursor = cursor(state.cursor);
-        self.saved_cursor = cursor(state.saved_cursor);
+        self.cursor = Cursor {
+            row: usize::from(state.cursor.row),
+            col: usize::from(state.cursor.col),
+            visible: state.cursor.visible,
+        };
+        self.saved_cursors.main = main_saved_cursor(
+            state.saved_cursor,
+            state.wrap.saved_pending,
+            state.saved_characters,
+            &state.terminal_state,
+        );
+        // Frames do not carry it: one from a snapshot would not follow the source's.
+        self.saved_cursors.alternate = SavedCursor::default();
         self.autowrap = state.wrap.autowrap;
         self.pending_wrap = state.wrap.pending;
-        self.saved_pending_wrap = state.wrap.saved_pending;
         self.characters = state.characters;
-        self.saved_characters = state.saved_characters;
         self.current_style = state.current_style;
-        self.terminal_state.clone_from(&state.terminal_state);
+        self.terminal_state = TerminalState::from_snapshot(state.terminal_state);
         self.scroll_region = state
             .scroll_region
             .map(|region| (usize::from(region.top), usize::from(region.bottom)));

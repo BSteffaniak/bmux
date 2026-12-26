@@ -31,6 +31,9 @@ mod vt_parser_tests;
 mod pointer_shape_tests;
 
 #[cfg(test)]
+mod saved_cursor_tests;
+
+#[cfg(test)]
 mod state_regression_tests;
 
 #[cfg(test)]
@@ -69,8 +72,8 @@ pub use render::{
     visible_text_lines, visible_text_trimmed,
 };
 pub use snapshot::{
-    CellRunSnapshot, CursorSnapshot, GridSnapshot, RowSnapshot, ScrollRegionSnapshot,
-    TerminalStateSnapshot,
+    CellRunSnapshot, CursorSnapshot, GridSnapshot, RowSnapshot, SavedCursorSnapshot,
+    ScrollRegionSnapshot, TerminalStateSnapshot,
 };
 pub use style::{
     Color, Hyperlink, LinkId, MAX_LINK_ID_BYTES, MAX_LINK_URI_BYTES, Style, StyleId, StylePalette,
