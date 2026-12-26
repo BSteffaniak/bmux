@@ -14,6 +14,7 @@
 //! a busy server nor its runtime's own shutdown keeps the second signal from
 //! ending the process.
 
+use super::plugin_runtime::STOP_EVENTS_LIMIT;
 use std::future::poll_fn;
 use std::io::Write as _;
 use std::task::{Context, Poll};
@@ -86,12 +87,13 @@ fn ignored(signal: libc::c_int) -> std::io::Result<bool> {
 /// Beyond the bounds a shutdown keeps itself.
 const GRACE: Duration = Duration::from_secs(5);
 
-/// How long a shutdown that a signal asked for may take: the plugins' teardown
-/// and the runtime's release each keep [`bmux_plugin_runtime::teardown_timeout`].
-/// With the default that is 65 seconds, less than what service managers are
+/// How long a shutdown that a signal asked for may take: the events that tell
+/// the plugins keep [`STOP_EVENTS_LIMIT`], then the plugins' teardown and the
+/// runtime's release each keep [`bmux_plugin_runtime::teardown_timeout`].
+/// With the default that is 72 seconds, less than what service managers are
 /// told to wait (see `server_autostart`).
 fn limit() -> Duration {
-    bmux_plugin_runtime::teardown_timeout() * 2 + GRACE
+    STOP_EVENTS_LIMIT + bmux_plugin_runtime::teardown_timeout() * 2 + GRACE
 }
 
 /// Why the process ends without its shutdown having ended it.

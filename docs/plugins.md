@@ -674,6 +674,18 @@ and subscription; a mismatch is an `EventBusError::PayloadTypeMismatch`,
 never a guess from the JSON's shape. Channels with a binary wire format
 carry `bmux_plugin_sdk::EventBytes`.
 
+### Host events
+
+The host delivers its own events (`bmux.core/server_starting`,
+`server_started`, `server_stopping`, and what the server reports) to every
+plugin that subscribes to them. Each plugin instance has its own queue: it
+gets its events in order, one at a time, whatever the other plugins do. A
+plugin that is more than 256 events behind misses the oldest ones.
+
+A starting host waits up to 5 seconds, and a stopping one up to 10, for the
+plugins to handle its event. A plugin that fails or takes longer is named in
+the log, and the host goes on.
+
 ## Context model (canonical)
 
 `Context` is the generic, attachable execution resource in core.
