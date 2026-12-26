@@ -109,6 +109,9 @@ whether a tab runs.
   by name or id. The view picker (`plugin:bmux.finder:views`, prefix `V`)
   switches views or creates one. The tab bar names the view when it is not
   the default.
+- A tab that moves to another workspace, by itself or because its own closed,
+  joins the views that already arrange that workspace, with your label. One you
+  removed from your view stays out of it.
 - Switching or deleting a view never touches tabs. An attachment keeps its tab
   when the view it moves to holds it, otherwise moves to that view's first tab
   in the workspace, or has no input target when there is none. Attachments of
