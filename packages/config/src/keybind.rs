@@ -245,7 +245,7 @@ fn default_runtime_bindings() -> BTreeMap<String, String> {
     );
     map.insert(
         "shift+s".to_string(),
-        "plugin:bmux.workspaces:switch-workspace".to_string(),
+        "plugin:bmux.workspaces:next-workspace".to_string(),
     );
     map
 }
