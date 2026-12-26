@@ -37,7 +37,7 @@ import zlib
 
 WINDOWS = sys.platform == "win32"
 MACOS = sys.platform == "darwin"
-SHELLS = {"bash", "zsh", "sh", "dash", "fish", "pwsh", "powershell", "cmd"}
+SHELLS = {"bash", "zsh", "sh", "dash", "fish", "pwsh", "powershell", "cmd", "nu"}
 # What bterm says, in one line and nothing else, when it refuses to run on Windows. Nothing else
 # is excused there.
 UNSUPPORTED = (
@@ -605,6 +605,9 @@ class Smoke:
         if WINDOWS:
             line = (f'"{token}-$({first}*{second}) $([console]::WindowHeight) $([console]::WindowWidth)" > {path}; '
                     "\"$([char]27)[48;2;255;0;255m$(' '*900)$([char]27)[0m\"")
+        elif Path(self.environment["SHELL"]).name == "nu":
+            line = (f'$"{token}-({first} * {second}) (term size | get rows) (term size | get columns)" | save -f {path}; '
+                    "print $\"(ansi --escape '48;2;255;0;255m')('x' | fill --width 900 --alignment right)(ansi reset)\"")
         else:
             line = (f"echo {token}-$(({first}*{second})) $(stty size) > {path}; "
                     "printf '\\033[48;2;255;0;255m%900s\\033[0m\\n' x")
