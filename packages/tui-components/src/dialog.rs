@@ -141,16 +141,18 @@ impl Component for DialogContent<'_, '_> {
     }
 
     fn paint(&self, layout: &LayoutNode, cx: &mut PaintCx<'_, '_>) {
-        for (index, child) in layout.children.iter().enumerate() {
-            let component = if index == 0 {
-                &self.body
-            } else if let Some(actions) = &self.actions {
-                actions
-            } else {
-                continue;
-            };
-            cx.paint_retained(component, child);
-        }
+        cx.with_child_size(0, 0, layout.size, |cx| {
+            for (index, child) in layout.children.iter().enumerate() {
+                let component = if index == 0 {
+                    &self.body
+                } else if let Some(actions) = &self.actions {
+                    actions
+                } else {
+                    continue;
+                };
+                cx.paint_retained(component, child);
+            }
+        });
     }
 
     fn event(&self, event: &Event, layout: &LayoutNode, cx: &mut EventCx<'_>) -> EventOutcome {
@@ -160,7 +162,9 @@ impl Component for DialogContent<'_, '_> {
         let Some(child) = layout.children.get(1) else {
             return EventOutcome::Ignored;
         };
-        cx.with_child(child, |cx| actions.event(event, &child.node, cx))
+        cx.with_bounds(layout.size, |cx| {
+            cx.with_child(child, |cx| actions.event(event, &child.node, cx))
+        })
     }
 }
 

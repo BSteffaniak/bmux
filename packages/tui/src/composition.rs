@@ -35,7 +35,9 @@ fn event_single_child(
         .children
         .first()
         .map_or(crate::event::EventOutcome::Ignored, |resolved| {
-            cx.with_child(resolved, |cx| child.event(event, &resolved.node, cx))
+            cx.with_bounds(layout.size, |cx| {
+                cx.with_child(resolved, |cx| child.event(event, &resolved.node, cx))
+            })
         })
 }
 
@@ -45,15 +47,17 @@ fn event_children(
     layout: &LayoutNode,
     cx: &mut crate::component::EventCx<'_>,
 ) -> crate::event::EventOutcome {
-    children
-        .iter()
-        .rev()
-        .zip(layout.children.iter().rev())
-        .find_map(|(child, resolved)| {
-            let outcome = cx.with_child(resolved, |cx| child.event(event, &resolved.node, cx));
-            outcome.is_handled().then_some(outcome)
-        })
-        .unwrap_or(crate::event::EventOutcome::Ignored)
+    cx.with_bounds(layout.size, |cx| {
+        children
+            .iter()
+            .rev()
+            .zip(layout.children.iter().rev())
+            .find_map(|(child, resolved)| {
+                let outcome = cx.with_child(resolved, |cx| child.event(event, &resolved.node, cx));
+                outcome.is_handled().then_some(outcome)
+            })
+            .unwrap_or(crate::event::EventOutcome::Ignored)
+    })
 }
 
 fn hash_insets(insets: LogicalInsets, state: &mut impl Hasher) {
@@ -2115,9 +2119,11 @@ impl<C: ?Sized + ElementObject> Component for Stack<'_, C> {
     }
 
     fn paint(&self, layout: &LayoutNode, cx: &mut PaintCx<'_, '_>) {
-        for (child, resolved) in self.children.iter().zip(&layout.children) {
-            paint_child(child, resolved, cx);
-        }
+        cx.with_child_size(0, 0, layout.size, |cx| {
+            for (child, resolved) in self.children.iter().zip(&layout.children) {
+                paint_child(child, resolved, cx);
+            }
+        });
     }
 
     fn event(
@@ -2301,7 +2307,7 @@ fn paint_single_child(
     cx: &mut PaintCx<'_, '_>,
 ) {
     if let Some(resolved) = layout.children.first() {
-        paint_child(child, resolved, cx);
+        cx.with_child_size(0, 0, layout.size, |cx| paint_child(child, resolved, cx));
     }
 }
 
@@ -2544,9 +2550,11 @@ impl<C: ?Sized + ElementObject> Component for Row<'_, C> {
     }
 
     fn paint(&self, layout: &LayoutNode, cx: &mut PaintCx<'_, '_>) {
-        for (child, resolved) in self.children.iter().zip(&layout.children) {
-            paint_child(&child.component, resolved, cx);
-        }
+        cx.with_child_size(0, 0, layout.size, |cx| {
+            for (child, resolved) in self.children.iter().zip(&layout.children) {
+                paint_child(&child.component, resolved, cx);
+            }
+        });
     }
 
     fn event(
@@ -2555,17 +2563,19 @@ impl<C: ?Sized + ElementObject> Component for Row<'_, C> {
         layout: &LayoutNode,
         cx: &mut crate::component::EventCx<'_>,
     ) -> crate::event::EventOutcome {
-        self.children
-            .iter()
-            .rev()
-            .zip(layout.children.iter().rev())
-            .find_map(|(child, resolved)| {
-                let outcome = cx.with_child(resolved, |cx| {
-                    child.component.event(event, &resolved.node, cx)
-                });
-                outcome.is_handled().then_some(outcome)
-            })
-            .unwrap_or(crate::event::EventOutcome::Ignored)
+        cx.with_bounds(layout.size, |cx| {
+            self.children
+                .iter()
+                .rev()
+                .zip(layout.children.iter().rev())
+                .find_map(|(child, resolved)| {
+                    let outcome = cx.with_child(resolved, |cx| {
+                        child.component.event(event, &resolved.node, cx)
+                    });
+                    outcome.is_handled().then_some(outcome)
+                })
+                .unwrap_or(crate::event::EventOutcome::Ignored)
+        })
     }
 }
 
@@ -2744,9 +2754,11 @@ impl<C: ?Sized + ElementObject> Component for Column<'_, C> {
     }
 
     fn paint(&self, layout: &LayoutNode, cx: &mut PaintCx<'_, '_>) {
-        for (component, child) in self.children.iter().zip(&layout.children) {
-            paint_child(component, child, cx);
-        }
+        cx.with_child_size(0, 0, layout.size, |cx| {
+            for (component, child) in self.children.iter().zip(&layout.children) {
+                paint_child(component, child, cx);
+            }
+        });
     }
 
     fn event(

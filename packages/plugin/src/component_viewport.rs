@@ -223,17 +223,34 @@ impl ComponentViewport {
             mouse.position.y =
                 Self::unproject_axis(mouse.position.y, self.viewport.y, self.offset.y);
         }
-        component.event(&event, &self.layout, &mut EventCx::new(&self.layout))
+        self.event_in_raster(component, &event)
+    }
+
+    /// Dispatch an event in component coordinates within the cells painting shows.
+    fn event_in_raster(&self, component: &dyn Component, event: &Event) -> EventOutcome {
+        component.event(
+            event,
+            &self.layout,
+            &mut EventCx::with_clip(&self.layout, self.raster),
+        )
     }
 
     /// Dispatch coordinates relative to the published surface allocation.
     pub fn event_local(&self, component: &dyn Component, event: &Event) -> EventOutcome {
+        let origin = if self.logical_offset.is_some() {
+            Point::new(self.viewport.x, self.viewport.y)
+        } else {
+            self.offset
+        };
         let mut event = event.clone();
         if let Event::Mouse(mouse) = &mut event {
-            mouse.position.x = mouse.position.x.saturating_add(self.offset.x);
-            mouse.position.y = mouse.position.y.saturating_add(self.offset.y);
+            mouse.position.x = mouse.position.x.saturating_add(origin.x);
+            mouse.position.y = mouse.position.y.saturating_add(origin.y);
         }
-        component.event(&event, &self.layout, &mut EventCx::new(&self.layout))
+        if self.logical_offset.is_some() {
+            return self.event(component, &event);
+        }
+        self.event_in_raster(component, &event)
     }
 
     pub fn hit_regions(
@@ -392,6 +409,65 @@ mod tests {
             .map(|cell| cell.symbol)
             .collect();
         assert_eq!(row.trim_end(), "end");
+    }
+
+    #[test]
+    fn events_are_clipped_to_the_cells_painting_shows() {
+        use bmux_tui::component::{Constraints, LayoutCx};
+        use bmux_tui::event::{MouseEvent, MouseEventKind};
+        use std::cell::Cell;
+
+        /// Keeps the first visible local cell and the pointer's, as painting and input see them.
+        #[derive(Default)]
+        struct Target {
+            painted: Cell<(i64, i64)>,
+            routed: Cell<(i64, i64)>,
+            pointer: Cell<(i64, i64)>,
+        }
+        impl Component for Target {
+            fn layout(&self, _: Constraints, _: &mut LayoutCx) -> LayoutNode {
+                LayoutNode::leaf("target".into(), LogicalSize::new(20, 50))
+            }
+            fn paint(&self, _: &LayoutNode, cx: &mut PaintCx<'_, '_>) {
+                let shown = cx.area();
+                self.painted
+                    .set((shown.y, shown.y + i64::from(shown.height)));
+            }
+            fn event(
+                &self,
+                event: &Event,
+                layout: &LayoutNode,
+                cx: &mut EventCx<'_>,
+            ) -> EventOutcome {
+                let shown = cx.find_visible_rect(&layout.id).unwrap();
+                let (_, top) = cx.local_point(Point::new(shown.x, shown.y));
+                let (_, bottom) = cx.local_point(Point::new(shown.x, shown.bottom()));
+                self.routed.set((top, bottom));
+                if let Event::Mouse(mouse) = event {
+                    self.pointer.set(cx.local_point(mouse.position));
+                }
+                EventOutcome::Handled
+            }
+        }
+        let mouse = |x, y| Event::Mouse(MouseEvent::new(MouseEventKind::Move, Point::new(x, y)));
+        let area = Rect::new(3, 4, 8, 6);
+        let layout = || Target::default().layout(Constraints::for_width(8), &mut LayoutCx::new());
+        for viewport in [
+            ComponentViewport::new(layout(), area, Point::new(2, 10)).unwrap(),
+            ComponentViewport::with_logical_offset(layout(), area, 2, 10).unwrap(),
+        ] {
+            let target = Target::default();
+            viewport.paint(&target);
+            assert_eq!(target.painted.get(), (10, 16));
+            viewport.event(&target, &mouse(4, 6));
+            assert_eq!(target.routed.get(), (10, 16));
+            assert_eq!(target.pointer.get(), (3, 12));
+            target.routed.set((0, 0));
+            target.pointer.set((0, 0));
+            viewport.event_local(&target, &mouse(1, 2));
+            assert_eq!(target.routed.get(), (10, 16));
+            assert_eq!(target.pointer.get(), (3, 12));
+        }
     }
 
     #[test]

@@ -978,9 +978,11 @@ impl Component for PanelGroupComponent<'_> {
     }
 
     fn paint(&self, layout: &bmux_tui::component::LayoutNode, cx: &mut PaintCx<'_, '_>) {
-        for (_, child, component) in self.laid_out(layout) {
-            cx.paint_retained(component, child);
-        }
+        cx.with_child_size(0, 0, layout.size, |cx| {
+            for (_, child, component) in self.laid_out(layout) {
+                cx.paint_retained(component, child);
+            }
+        });
         self.paint_interaction(layout, cx);
     }
 
@@ -1010,7 +1012,9 @@ impl Component for PanelGroupComponent<'_> {
         }
         // Children are offset from this group, wherever the group itself is placed.
         for (_, child, component) in self.laid_out(layout).into_iter().rev() {
-            let routed = cx.with_child(child, |cx| component.event(event, &child.node, cx));
+            let routed = cx.with_bounds(layout.size, |cx| {
+                cx.with_child(child, |cx| component.event(event, &child.node, cx))
+            });
             if routed != EventOutcome::Ignored {
                 return if focus_press {
                     routed.merge(EventOutcome::Handled)

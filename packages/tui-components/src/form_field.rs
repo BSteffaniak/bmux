@@ -164,7 +164,9 @@ impl Component for FormFieldComponent<'_> {
         let Some(child) = layout.children.first() else {
             return;
         };
-        cx.paint_retained(&self.control, child);
+        cx.with_child_size(0, 0, layout.size, |cx| {
+            cx.paint_retained(&self.control, child);
+        });
         let mut row = child.node.size.height.saturating_add(1);
         if let Some(help) = self.field.help
             && row < layout.size.height
@@ -207,7 +209,9 @@ impl Component for FormFieldComponent<'_> {
         let Some(child) = layout.children.first() else {
             return EventOutcome::Ignored;
         };
-        cx.with_child(child, |cx| self.control.event(event, &child.node, cx))
+        cx.with_bounds(layout.size, |cx| {
+            cx.with_child(child, |cx| self.control.event(event, &child.node, cx))
+        })
     }
 }
 

@@ -650,6 +650,20 @@ impl<'a> EventCx<'a> {
         result
     }
 
+    /// Clip to a container of `size` whose top-left corner is this context's origin, as the
+    /// container's painting is clipped.
+    ///
+    /// Containers route to their children within their own bounds: a child larger than its
+    /// container is painted only there, and [`Self::with_child`] knows the child's size alone.
+    pub fn with_bounds<R>(&mut self, size: LogicalSize, f: impl FnOnce(&mut Self) -> R) -> R {
+        let bounds = translate_logical_rect(
+            LogicalRect::new(0, 0, size.width, size.height),
+            self.translation_x,
+            self.translation_y,
+        );
+        self.with_transform(0, 0, 0, 0, bounds, f)
+    }
+
     /// Route `event` to a child whose local cells map to this context's through
     /// `projection`, clipped to `clip` in the coordinates of the events this
     /// context routes (typically
