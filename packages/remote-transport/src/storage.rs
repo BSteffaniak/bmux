@@ -171,8 +171,20 @@ impl RecordStore {
 }
 
 /// A held exclusive lock file; released on drop.
+///
+/// Released explicitly: the lock belongs to the open file, and a child this process is
+/// starting shares that until it executes. Closing alone would refuse the lock to its next
+/// holder for as long.
 pub struct HeldLock {
-    _file: LockFile,
+    file: LockFile,
+}
+
+impl Drop for HeldLock {
+    fn drop(&mut self) {
+        // On failure (Windows, where children share nothing, locks a range of the file),
+        // closing the file still releases it.
+        let _ = self.file.unlock();
+    }
 }
 
 /// Take `name` in `directory` without waiting.
@@ -184,7 +196,22 @@ pub struct HeldLock {
 /// Fails when the lock file can't be created or opened, isn't owner-only, or
 /// the lock attempt fails for a reason other than being held.
 pub fn try_lock(directory: &PrivateDirectory, name: &CStr) -> Result<Option<HeldLock>> {
-    Ok(directory
-        .try_lock(name)?
-        .map(|file| HeldLock { _file: file }))
+    Ok(directory.try_lock(name)?.map(|file| HeldLock { file }))
+}
+
+#[cfg(all(test, unix, not(feature = "simulator")))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_copy_of_the_open_lock_file_does_not_keep_the_lock() {
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let directory = PrivateDirectory::open(&connections_dir(root.path()).unwrap()).unwrap();
+        let held = try_lock(&directory, c"host.lock").unwrap().unwrap();
+        // What a child has between its fork and its exec.
+        let _copy = held.file.inner().try_clone().unwrap();
+        assert!(try_lock(&directory, c"host.lock").unwrap().is_none());
+        drop(held);
+        assert!(try_lock(&directory, c"host.lock").unwrap().is_some());
+    }
 }
