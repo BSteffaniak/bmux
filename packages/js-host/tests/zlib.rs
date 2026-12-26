@@ -167,19 +167,17 @@ fn streams_that_are_kept_count_as_memory_of_the_script() {
     assert!(run.err.contains("memory"), "{}", run.err);
 }
 
-/// Minutes of work.
+/// Minutes of work: what repeats itself would be done too soon in a release build.
 #[test]
 fn long_work_ends_with_the_program() {
     let data = r#"
-        const zlib = require("zlib"), words = Buffer.alloc(48 << 20);
-        let seed = 1;
-        for (let i = 0; i < 1 << 16; i++) words[i] = 97 + (seed = seed * 48271 % 2147483647) % 7;
-        for (let size = 1 << 16; size < words.length; size *= 2) words.copy(words, size + size / 1024, 0, size);
+        const zlib = require("zlib"), { randomFillSync } = require("crypto");
+        const words = randomFillSync(Buffer.alloc(48 << 20));
     "#;
     for (call, code) in [
         ("zlib.brotliCompressSync(words)", None),
         ("zlib.brotliCompress(words, console.log)", None),
-        ("zlib.createBrotliCompress().end(words)", None),
+        ("zlib.createBrotliCompress().resume().end(words)", None),
         (
             "zlib.brotliCompress(words, console.log); setTimeout(() => process.exit(3), 100)",
             Some(3),
