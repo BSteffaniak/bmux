@@ -185,6 +185,8 @@ impl Flows {
         let mut change = Slot::default();
         let mut check = Slot::default();
         loop {
+            // Nothing moves unless something is under way.
+            let busy = change.0.is_some() || check.0.is_some();
             switchy_async::select! {
                 ask = asked.recv() => match ask {
                     None => return,
@@ -199,7 +201,7 @@ impl Flows {
                 },
                 () = &mut change => {}
                 () = &mut check => {}
-                () = bmux_plugin_sdk::rt::time::sleep(BEAT) => self.beat(),
+                () = bmux_plugin_sdk::rt::time::sleep(BEAT), if busy => self.beat(),
             }
         }
     }
