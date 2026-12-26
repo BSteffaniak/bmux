@@ -216,7 +216,7 @@ fn prepare_fit(
         )?)
     };
     let mut payload = (*raster).clone();
-    crop_to_visible(
+    crate::compositor::clipping::crop_to_visible(
         &mut payload,
         bmux_tui::geometry::Rect::new(0, 0, bounds.width, bounds.height),
         geometry.relative,
@@ -243,8 +243,8 @@ fn prepare_fit(
 
 /// Map items on scoped worker threads, preserving order. Falls back to the
 /// calling thread when parallelism is unavailable (for example on wasm).
-/// No simulation links this crate; workers are joined before returning and
-/// share no locks, so output is independent of scheduling.
+/// Only a terminal's frames use it, which no simulation draws; workers are joined
+/// before returning and share no locks, so output is independent of scheduling.
 #[cfg(feature = "kitty")]
 fn parallel_map<T: Sync, R: Send>(items: &[T], map: impl Fn(&T) -> R + Sync) -> Vec<R> {
     let threads = std::thread::available_parallelism()
@@ -1534,108 +1534,6 @@ fn clipped_destination(
     Some(visible)
 }
 
-pub(crate) fn crop_to_visible(
-    payload: &mut ImagePayload,
-    destination: bmux_tui::geometry::Rect,
-    visible: bmux_tui::geometry::Rect,
-) -> ImagePixelSize {
-    let Some(pixels) = payload.pixels.as_mut() else {
-        return ImagePixelSize {
-            width: 0,
-            height: 0,
-        };
-    };
-    let source_x = proportional_pixels_floor(
-        pixels.width,
-        visible.x.saturating_sub(destination.x),
-        destination.width,
-    );
-    let source_y = proportional_pixels_floor(
-        pixels.height,
-        visible.y.saturating_sub(destination.y),
-        destination.height,
-    );
-    let source_end_x = proportional_pixels(
-        pixels.width,
-        visible.right().saturating_sub(destination.x),
-        destination.width,
-    );
-    let source_end_y = proportional_pixels(
-        pixels.height,
-        visible.bottom().saturating_sub(destination.y),
-        destination.height,
-    );
-    let cropped_width = source_end_x.saturating_sub(source_x);
-    let cropped_height = source_end_y.saturating_sub(source_y);
-    if cropped_width == pixels.width && cropped_height == pixels.height {
-        return ImagePixelSize {
-            width: pixels.width,
-            height: pixels.height,
-        };
-    }
-    payload.raw = None;
-    let bytes_per_pixel = match pixels.format {
-        PixelFormat::Rgb8 => 3,
-        PixelFormat::Rgba8 => 4,
-        PixelFormat::Png => {
-            return ImagePixelSize {
-                width: 0,
-                height: 0,
-            };
-        }
-    };
-    let row_bytes = usize::try_from(pixels.width)
-        .unwrap_or(usize::MAX)
-        .saturating_mul(bytes_per_pixel);
-    let cropped_row_bytes = usize::try_from(cropped_width)
-        .unwrap_or(usize::MAX)
-        .saturating_mul(bytes_per_pixel);
-    let mut data = Vec::with_capacity(
-        cropped_row_bytes.saturating_mul(usize::try_from(cropped_height).unwrap_or(usize::MAX)),
-    );
-    for row in pixels
-        .data
-        .chunks(row_bytes)
-        .skip(usize::try_from(source_y).unwrap_or(usize::MAX))
-        .take(usize::try_from(cropped_height).unwrap_or(usize::MAX))
-    {
-        let start = usize::try_from(source_x)
-            .unwrap_or(usize::MAX)
-            .saturating_mul(bytes_per_pixel)
-            .min(row.len());
-        let end = start.saturating_add(cropped_row_bytes).min(row.len());
-        data.extend_from_slice(&row[start..end]);
-    }
-    pixels.width = cropped_width;
-    pixels.height = cropped_height;
-    pixels.data = data;
-    ImagePixelSize {
-        width: cropped_width,
-        height: cropped_height,
-    }
-}
-
-fn proportional_pixels_floor(pixels: u32, cells: u16, destination_cells: u16) -> u32 {
-    if destination_cells == 0 {
-        return 0;
-    }
-    pixels
-        .saturating_mul(u32::from(cells))
-        .checked_div(u32::from(destination_cells))
-        .unwrap_or(0)
-        .min(pixels)
-}
-
-fn proportional_pixels(pixels: u32, visible_cells: u16, destination_cells: u16) -> u32 {
-    if destination_cells == 0 {
-        return 0;
-    }
-    pixels
-        .saturating_mul(u32::from(visible_cells))
-        .div_ceil(u32::from(destination_cells))
-        .min(pixels)
-}
-
 #[cfg(test)]
 fn decode_payload(
     key: &ImageKey,
@@ -1755,7 +1653,8 @@ fn invalid(key: &ImageKey, reason: impl Into<String>) -> TuiImageError {
 
 #[cfg(test)]
 mod tests {
-    use super::{TuiImageCompositor, crop_to_visible};
+    use super::TuiImageCompositor;
+    use crate::compositor::clipping::crop_to_visible;
     use bmux_tui::geometry::Rect;
     use bmux_tui::image::{
         ImageContribution, ImageKey, ImageLifecycle, ImagePayload, ImagePixelFormat, ImagePlacement,
@@ -3280,7 +3179,7 @@ mod tests {
             let mut actual = compositor.fitted[&placed.key].1.payload.clone();
             if caps.kitty_graphics {
                 let bounds = placed.allocation.unwrap();
-                super::crop_to_visible(
+                crop_to_visible(
                     &mut actual,
                     Rect::new(0, 0, bounds.width, bounds.height),
                     super::relative_destination(&placed),

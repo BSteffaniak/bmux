@@ -413,6 +413,31 @@ impl Shared {
         Board::closed(&format!("{pane:?}"));
     }
 
+    /// Invariant 20, as `pane` closes: an observing client's images. A pane whose reading failed
+    /// may have stopped between taking output in and making its images.
+    async fn check_images(&self, panes: &Panes, pane: Pane, opened: &Opened) {
+        if panes.failure(pane).is_some() || panes.images_level(pane, OBSERVER).is_none() {
+            return;
+        }
+        checked(Invariant::ImagesLevel);
+        let mut last = Ok(());
+        let level = self
+            .settle(|| {
+                last = panes.images_level(pane, OBSERVER).unwrap_or(Ok(()));
+                last.is_ok()
+            })
+            .await;
+        if !level
+            && panes.failure(pane).is_none()
+            && let Err(difference) = last
+        {
+            self.violated(
+                Invariant::ImagesLevel,
+                format!("pane process {}: {difference}", opened.pid),
+            );
+        }
+    }
+
     /// Invariants 13, 14 and 15, as `pane` (whose program was `opened`) closes: its screen,
     /// what it took in, and an observing client's replica of it.
     fn check_screen(&self, panes: &Panes, pane: Pane, opened: &Opened) {
@@ -513,6 +538,7 @@ impl Shared {
                 );
             }
         }
+        self.check_images(panes, pane, opened).await;
         self.check_screen(panes, pane, opened);
         // Its program leads its session (invariant 1), whose serial is the program's: it may
         // have exited (and been reaped), leaving jobs behind in it.

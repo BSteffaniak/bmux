@@ -596,14 +596,14 @@ image-iterm2 = [
     "bmux_image/iterm2",
     "bmux_attach_pipeline/image-iterm2",
     "bmux_decoration_plugin_renderer?/image-iterm2",
-    "bmux_pane_runtime_plugin/image-registry",
+    "bmux_pane_runtime_plugin/image-compression",
 ]
 image-kitty = [
     "dep:bmux_image",
     "bmux_image/kitty",
     "bmux_attach_pipeline/image-kitty",
     "bmux_decoration_plugin_renderer?/image-kitty",
-    "bmux_pane_runtime_plugin/image-registry",
+    "bmux_pane_runtime_plugin/image-compression",
 ]
 image-protocols = [
     "moosicbox_log_runtime/log-bridge",
@@ -617,7 +617,7 @@ image-sixel = [
     "bmux_image/sixel",
     "bmux_attach_pipeline/image-sixel",
     "bmux_decoration_plugin_renderer?/image-sixel",
-    "bmux_pane_runtime_plugin/image-registry",
+    "bmux_pane_runtime_plugin/image-compression",
 ]
 
 [dev-dependencies]

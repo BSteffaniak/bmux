@@ -874,7 +874,11 @@ pub(crate) fn render_image_clipped(
                     raw: None,
                     pixels: Some((*decoded).clone()),
                 };
-                let pixel_size = crate::tui::crop_to_visible(&mut payload, destination, visible);
+                let pixel_size = crate::compositor::clipping::crop_to_visible(
+                    &mut payload,
+                    destination,
+                    visible,
+                );
                 (
                     std::sync::Arc::new(payload.pixels.take().expect("cropped pixels")),
                     pixel_size,

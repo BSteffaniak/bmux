@@ -4,7 +4,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::fmt;
 use std::ops::Deref;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use switchy_thread::sync::atomic::{AtomicU64, Ordering};
 
 /// Bytes that never change. A clone shares them, so passing an image on costs no copy.
 ///

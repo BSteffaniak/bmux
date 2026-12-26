@@ -43,11 +43,14 @@ pub enum Kind {
     /// Reads nothing for a while first, as a busy or stuck program does, so what is typed fills
     /// its terminal and the pane's writes wait (long enough to count as not reading).
     Deaf,
+    /// Shows images of raw pixels first, replaces, scrolls and deletes them, and changes
+    /// screens.
+    Painter,
 }
 
 impl Kind {
     /// Every kind, in the order profiles list them.
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::Shell,
         Self::Stubborn,
         Self::Daemonizer,
@@ -58,6 +61,7 @@ impl Kind {
         Self::Querier,
         Self::AltScreen,
         Self::Deaf,
+        Self::Painter,
     ];
 
     /// Its name in a profile (`p.<name>`).
@@ -74,6 +78,7 @@ impl Kind {
             Self::Querier => "querier",
             Self::AltScreen => "altscreen",
             Self::Deaf => "deaf",
+            Self::Painter => "painter",
         }
     }
 
@@ -82,6 +87,7 @@ impl Kind {
     pub const fn epoch(self) -> u8 {
         match self {
             Self::Deaf => 7,
+            Self::Painter => 8,
             _ => 0,
         }
     }
@@ -228,7 +234,63 @@ pub fn program(process: &mut Process) -> i32 {
             process.sleep(Duration::from_millis(1 + draw(4_000)));
             shell(process, Vec::new())
         }
+        Kind::Painter => {
+            if paint(process).is_err() {
+                return 1;
+            }
+            shell(process, Vec::new())
+        }
     }
+}
+
+/// Show, replace, scroll and delete images, in writes of any size with pauses, ending on the normal screen.
+/// The images ask for no answers, which the shell would read as typed.
+fn paint(process: &mut Process) -> std::io::Result<()> {
+    let mut output = Vec::new();
+    for _ in 0..=draw(20) {
+        match draw(12) {
+            0..=4 => {
+                let rows = 1 + draw(4);
+                // A grey pixel's three bytes in base64.
+                let pixel = ["QUFB", "QkJC", "Q0ND", "RERE"][usize::try_from(draw(4)).unwrap_or(0)];
+                let height = rows * 16;
+                output.extend(
+                    format!("\x1b_Ga=T,q=2,f=24,i={},s=4,v={height};", 1 + draw(2)).as_bytes(),
+                );
+                for _ in 0..4 * height {
+                    output.extend(pixel.as_bytes());
+                }
+                output.extend(b"\x1b\\");
+            }
+            // A few rows, or enough to reach the last one, so that images are cut or scroll off.
+            5 => output.extend((0..=draw(4)).map(|_| b'\n')),
+            6 => output.extend((0..=draw(70)).map(|_| b'\n')),
+            // Those at the top are cut by a scroll of a row or two; the next go there again.
+            7..=9 => {
+                output.extend(b"\x1b[999;1H\n");
+                output.extend((0..draw(2)).map(|_| b'\n'));
+                output.extend(b"\x1b[H");
+            }
+            10 => output.extend(format!("\x1b_Ga=d,d=i,q=2,i={}\x1b\\", 1 + draw(2)).as_bytes()),
+            _ => output.extend(
+                [&b"\x1b[?1049h"[..], b"\x1b[?1049l", b"\x1b[2J"]
+                    [usize::try_from(draw(3)).unwrap_or(0)],
+            ),
+        }
+    }
+    output.extend(b"\x1b[?1049l");
+    let mut rest = output.as_slice();
+    while !rest.is_empty() {
+        let size = usize::try_from(1 + draw(4096)).unwrap_or(1).min(rest.len());
+        let (now, later) = rest.split_at(size);
+        process.write(now)?;
+        rest = later;
+        // Long enough for something else to happen to the pane.
+        if draw(3) == 0 {
+            process.sleep(Duration::from_millis(draw(30)));
+        }
+    }
+    Ok(())
 }
 
 /// Ask for the cursor position and the device's attributes, and read until both answers came

@@ -16,7 +16,7 @@ use bmux_plugin_sdk::definition::ActivationCapabilities;
 use bmux_session_models::{ClientId, SessionId};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use switchy_thread::sync::atomic::Ordering;
 use switchy_thread::sync::{Mutex, MutexGuard};
 use switchy_uuid::Uuid;
 

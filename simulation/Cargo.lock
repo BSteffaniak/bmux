@@ -663,6 +663,33 @@ name = "bmux_fingerprint"
 version = "0.0.1-alpha.5"
 
 [[package]]
+name = "bmux_gif"
+version = "0.0.1-alpha.5"
+dependencies = [
+ "switchy_thread",
+]
+
+[[package]]
+name = "bmux_image"
+version = "0.0.1-alpha.5"
+dependencies = [
+ "bmux_attach_image_protocol",
+ "bmux_cpu_dispatch",
+ "bmux_fingerprint",
+ "bmux_gif",
+ "bmux_ipc",
+ "bmux_raster",
+ "bmux_tui",
+ "libc",
+ "memchr",
+ "serde",
+ "switchy_deflate",
+ "switchy_thread",
+ "switchy_uuid",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "bmux_ipc"
 version = "0.0.1-alpha.5"
 dependencies = [
@@ -720,6 +747,7 @@ dependencies = [
  "bmux_clients_plugin_api",
  "bmux_contexts_plugin_api",
  "bmux_error",
+ "bmux_image",
  "bmux_ipc",
  "bmux_pane_runtime_plugin_api",
  "bmux_pane_runtime_state",
@@ -1047,6 +1075,7 @@ name = "bmux_raster"
 version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_cpu_dispatch",
+ "bmux_gif",
  "libm",
  "switchy_deflate",
 ]

@@ -1,5 +1,5 @@
 //! Bounded cell-geometry clipping for decoded pane image fragments.
-use crate::model::{ImagePayload, PixelBuffer, PixelFormat};
+use crate::model::{ImagePayload, ImagePixelSize, PixelBuffer, PixelFormat};
 #[cfg(any(feature = "kitty", feature = "iterm2"))]
 use bmux_raster::png::{ColorType, Compression, Layout, RowEncoder};
 use bmux_tui::geometry::Rect;
@@ -246,6 +246,109 @@ pub(super) fn subtract(rect: Rect, cover: Rect) -> Vec<Rect> {
     .into_iter()
     .filter(|rect| !rect.is_empty())
     .collect()
+}
+
+/// Cut `payload` to the part of `destination` that is `visible`, and its size then.
+pub(crate) fn crop_to_visible(
+    payload: &mut ImagePayload,
+    destination: bmux_tui::geometry::Rect,
+    visible: bmux_tui::geometry::Rect,
+) -> ImagePixelSize {
+    let Some(pixels) = payload.pixels.as_mut() else {
+        return ImagePixelSize {
+            width: 0,
+            height: 0,
+        };
+    };
+    let source_x = proportional_pixels_floor(
+        pixels.width,
+        visible.x.saturating_sub(destination.x),
+        destination.width,
+    );
+    let source_y = proportional_pixels_floor(
+        pixels.height,
+        visible.y.saturating_sub(destination.y),
+        destination.height,
+    );
+    let source_end_x = proportional_pixels(
+        pixels.width,
+        visible.right().saturating_sub(destination.x),
+        destination.width,
+    );
+    let source_end_y = proportional_pixels(
+        pixels.height,
+        visible.bottom().saturating_sub(destination.y),
+        destination.height,
+    );
+    let cropped_width = source_end_x.saturating_sub(source_x);
+    let cropped_height = source_end_y.saturating_sub(source_y);
+    if cropped_width == pixels.width && cropped_height == pixels.height {
+        return ImagePixelSize {
+            width: pixels.width,
+            height: pixels.height,
+        };
+    }
+    payload.raw = None;
+    let bytes_per_pixel = match pixels.format {
+        PixelFormat::Rgb8 => 3,
+        PixelFormat::Rgba8 => 4,
+        PixelFormat::Png => {
+            return ImagePixelSize {
+                width: 0,
+                height: 0,
+            };
+        }
+    };
+    let row_bytes = usize::try_from(pixels.width)
+        .unwrap_or(usize::MAX)
+        .saturating_mul(bytes_per_pixel);
+    let cropped_row_bytes = usize::try_from(cropped_width)
+        .unwrap_or(usize::MAX)
+        .saturating_mul(bytes_per_pixel);
+    let mut data = Vec::with_capacity(
+        cropped_row_bytes.saturating_mul(usize::try_from(cropped_height).unwrap_or(usize::MAX)),
+    );
+    for row in pixels
+        .data
+        .chunks(row_bytes)
+        .skip(usize::try_from(source_y).unwrap_or(usize::MAX))
+        .take(usize::try_from(cropped_height).unwrap_or(usize::MAX))
+    {
+        let start = usize::try_from(source_x)
+            .unwrap_or(usize::MAX)
+            .saturating_mul(bytes_per_pixel)
+            .min(row.len());
+        let end = start.saturating_add(cropped_row_bytes).min(row.len());
+        data.extend_from_slice(&row[start..end]);
+    }
+    pixels.width = cropped_width;
+    pixels.height = cropped_height;
+    pixels.data = data;
+    ImagePixelSize {
+        width: cropped_width,
+        height: cropped_height,
+    }
+}
+
+fn proportional_pixels_floor(pixels: u32, cells: u16, destination_cells: u16) -> u32 {
+    if destination_cells == 0 {
+        return 0;
+    }
+    pixels
+        .saturating_mul(u32::from(cells))
+        .checked_div(u32::from(destination_cells))
+        .unwrap_or(0)
+        .min(pixels)
+}
+
+fn proportional_pixels(pixels: u32, visible_cells: u16, destination_cells: u16) -> u32 {
+    if destination_cells == 0 {
+        return 0;
+    }
+    pixels
+        .saturating_mul(u32::from(visible_cells))
+        .div_ceil(u32::from(destination_cells))
+        .min(pixels)
 }
 
 pub(crate) fn decoded(image: &crate::model::PaneImage) -> std::io::Result<PixelBuffer> {

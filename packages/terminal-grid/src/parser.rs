@@ -48,6 +48,8 @@ struct StreamRecord {
     start: TerminalGrid,
     start_pending: Vec<u8>,
     fed: Vec<Fed>,
+    /// How many bytes of the output at each index of `fed` were passed on, where not all were.
+    passed_on: std::collections::BTreeMap<usize, u64>,
 }
 
 /// One thing a recording stream took in.
@@ -78,6 +80,7 @@ impl TerminalGridStream {
                 start: grid.clone(),
                 start_pending: Vec::new(),
                 fed: Vec::new(),
+                passed_on: std::collections::BTreeMap::new(),
             },
             grid,
             pending_bytes: Vec::new(),
@@ -171,9 +174,27 @@ impl TerminalGridStream {
         ))
     }
 
+    /// How many things the stream took in so far (the `record` feature).
+    #[cfg(feature = "record")]
+    #[must_use]
+    pub const fn recorded(&self) -> usize {
+        self.record.fed.len()
+    }
+
+    /// Note that `length` bytes of the chunk taken in since the stream had `before` things
+    /// [recorded](Self::recorded), if any, were passed on to whoever reads the stream's bytes:
+    /// strings streamed to an observer (images) are not. The offsets
+    /// [`Self::check_passed_through`] takes count these (the `record` feature).
+    #[cfg(feature = "record")]
+    pub fn note_passed_on(&mut self, before: usize, length: u64) {
+        if self.record.fed.len() > before {
+            self.record.passed_on.insert(before, length);
+        }
+    }
+
     /// Check that `snapshot` (as [`Self::snapshot`] took it with `rows`) shows a state this
     /// stream passed through: the one it was in once it had taken in `offset` bytes of output,
-    /// or after one of the resizes it took in right after them (the `record` feature).
+    /// or after one of the resizes (or images) it took in right after them (the `record` feature).
     ///
     /// # Errors
     ///
@@ -188,15 +209,19 @@ impl TerminalGridStream {
         let wanted = comparable(snapshot.clone());
         let mut replay = self.replay_start();
         let mut taken = 0_u64;
-        let mut fed = self.record.fed.iter().peekable();
+        let mut fed = self.record.fed.iter().enumerate().peekable();
+        let passed_on = |at: usize, bytes: &[u8]| {
+            let noted = self.record.passed_on.get(&at).copied();
+            noted.unwrap_or(bytes.len() as u64)
+        };
         while taken < offset {
-            let Some(next) = fed.next() else {
+            let Some((at, next)) = fed.next() else {
                 return Err(format!(
                     "the snapshot is at output byte {offset}, past the {taken} the stream took in"
                 ));
             };
             if let Fed::Output(bytes) = next {
-                taken += bytes.len() as u64;
+                taken += passed_on(at, bytes);
             }
             replay.replay_one(next)?;
         }
@@ -212,7 +237,11 @@ impl TerminalGridStream {
                 return Ok(());
             }
             match fed.next() {
-                Some(resize @ Fed::Resize(..)) => replay.replay_one(resize)?,
+                Some((_, resize @ Fed::Resize(..))) => replay.replay_one(resize)?,
+                // Images only.
+                Some((at, output @ Fed::Output(bytes))) if passed_on(at, bytes) == 0 => {
+                    replay.replay_one(output)?;
+                }
                 _ => {
                     return Err(format!(
                         "the snapshot at output byte {offset} shows {:?}, but the stream showed \

@@ -171,7 +171,7 @@ pub struct FaultRates {
 /// are in use belongs to a new epoch, drawn after every earlier one, so every earlier field (and
 /// so every regression seed's profile) draws as before it existed. Programs added later name
 /// theirs (`programs::Kind::epoch`).
-const LAST_EPOCH: u8 = 7;
+const LAST_EPOCH: u8 = 8;
 
 /// The draw epoch of [`Profile::managed`].
 const MANAGED_EPOCH: u8 = 5;
@@ -332,7 +332,7 @@ impl Default for Profile {
                 pid_reuse: 0.3,
                 ..FaultRates::default()
             },
-            programs: [1, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+            programs: [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
             sweep: true,
             managed: false,
         }

@@ -8,7 +8,7 @@ repository  = { workspace = true }
 version     = { workspace = true }
 
 [dependencies]
-bmux_pane_runtime_plugin = { workspace = true, features = ["simulator"] }
+bmux_pane_runtime_plugin = { workspace = true, features = ["image-registry", "simulator"] }
 bmux_simvar_tui          = { workspace = true }
 bmux_tui                 = { workspace = true }
 sim_support              = { workspace = true }

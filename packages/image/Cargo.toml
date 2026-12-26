@@ -72,3 +72,22 @@ fail-on-warnings = [
 iterm2 = []
 kitty = []
 sixel = ["dep:bmux_gif"]
+
+# What simulations run of this crate (see switchy_cargo; `cargo sim NAME --check`).
+[package.metadata.switchy.simulation]
+# Following a pane's images from its output. Not: drawing them on a terminal, and asking one what
+# it shows.
+only = [
+    "bytes.rs",
+    "codec/base64.rs",
+    "codec/kitty.rs",
+    "codec/kitty/medium.rs",
+    "codec/mod.rs",
+    "compositor/clipping.rs",
+    "content_cache.rs",
+    "intercept.rs",
+    "lib.rs",
+    "model.rs",
+    "registry.rs",
+    "stream.rs",
+]

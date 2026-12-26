@@ -120,6 +120,10 @@ image-registry = [
     "bmux_image/sixel",
     "bmux_image/kitty",
     "bmux_image/iterm2",
+]
+# Send images' contents compressed to clients that take it.
+image-compression = [
+    "image-registry",
     "bmux_image/compression-lz4",
     "bmux_image/compression-zstd",
 ]

@@ -59,10 +59,13 @@
 //!     `snapshot` action persisting the pane runtime's part of a server snapshot, a server
 //!     started after a crash (or a power cut) restores exactly those panes, each running a new
 //!     program, but for program executions' (never replayed), and never skips a shell's.
+//! 20. A client that takes a pane's images each time it is told they changed ends up showing the
+//!     images the pane shows (made here again from what the program sent), and is never sent one
+//!     without its bytes.
 //!
 //! Panes run programs that misbehave as real ones do (see [`programs`]): they ignore
 //! termination, detach daemons, leave children holding the terminal, exit at once, flood
-//! output, write garbage, query the terminal, or switch screens.
+//! output, write garbage, query the terminal, switch screens, or show images.
 //!
 //! Faults excuse only what they cause: a pane whose program the outside killer killed need
 //! not answer what was typed, and opening may fail while spawns, reads or kills fail.

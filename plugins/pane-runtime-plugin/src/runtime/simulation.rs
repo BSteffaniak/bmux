@@ -60,6 +60,20 @@ pub struct Panes {
 struct Replica {
     grid: bmux_terminal_grid::TerminalGrid,
     cursor: bmux_terminal_grid::ReplicaCursor,
+    /// The pane's images as the client was sent them, and the last change it has; none before
+    /// it asked for any.
+    #[cfg(feature = "image-registry")]
+    images: Option<ReplicaImages>,
+}
+
+/// The images a client was sent of a pane.
+#[cfg(feature = "image-registry")]
+struct ReplicaImages {
+    /// Whose they are: a restarted pane starts over, which clients are told.
+    registry: Arc<Mutex<bmux_image::ImageRegistry>>,
+    shown: std::collections::BTreeMap<u64, bmux_image::PaneImage>,
+    /// The last change taken.
+    sequence: u64,
 }
 
 /// What a server holds.
@@ -603,7 +617,11 @@ impl Panes {
             )
             .expect("a 1x1 grid"),
             cursor: bmux_terminal_grid::ReplicaCursor::default(),
+            #[cfg(feature = "image-registry")]
+            images: None,
         });
+        #[cfg(feature = "image-registry")]
+        take_images(&refs[0], &mut replica.images)?;
         loop {
             let (frames, pending) =
                 super::frames_for_panes(&refs, client_id, usize::MAX, OutputReader::Push, false)
@@ -618,6 +636,55 @@ impl Panes {
                 return Ok(true);
             }
         }
+    }
+
+    /// Whether client `client` shows the images `pane` shows, once it took what it was told of:
+    /// the pane's images made again from what its programs sent. `None` when it does not observe
+    /// the pane.
+    #[cfg(feature = "image-registry")]
+    #[must_use]
+    pub fn images_level(&self, pane: Pane, client: u64) -> Option<Result<(), String>> {
+        let refs =
+            lock(&self.server.manager).pane_data_refs_for_targets(&[(pane.session, pane.pane)]);
+        let pane_ref = refs.first()?;
+        let mut observers = lock(&self.observers);
+        let replica = observers.get_mut(&(pane, client))?;
+        if let Err(problem) = take_images(pane_ref, &mut replica.images) {
+            return Some(Err(problem));
+        }
+        let ReplicaImages {
+            shown,
+            sequence: had,
+            ..
+        } = replica.images.as_ref()?;
+        let expected = lock(&pane_ref.image_registry).projected();
+        Some(match expected {
+            Err(error) => Err(format!("the pane's images cannot be made: {error}")),
+            Ok(expected) => {
+                let describe = |image: &bmux_image::PaneImage| {
+                    let raw = image.payload.raw.as_ref();
+                    (
+                        image.id,
+                        image.position,
+                        image.cell_size,
+                        raw.map(bmux_image::ImageBytes::checksum),
+                    )
+                };
+                let shown = shown.values().map(describe).collect::<Vec<_>>();
+                let expected = expected.iter().map(describe).collect::<Vec<_>>();
+                if shown == expected {
+                    Ok(())
+                } else {
+                    let registry = lock(&pane_ref.image_registry);
+                    let live = registry.images().iter().map(describe).collect::<Vec<_>>();
+                    Err(format!(
+                        "the client shows {shown:?} as of change {had}, the pane {expected:?} \
+                         ({live:?} as of change {})",
+                        registry.sequence()
+                    ))
+                }
+            }
+        })
     }
 
     /// Client `client` stops observing `pane` (as a detaching client): the server forgets its
@@ -1163,4 +1230,34 @@ pub(crate) fn record_release(leader: u64) {
     if let Ok(mut released) = released().lock() {
         released.push(leader);
     }
+}
+
+/// Take what changed in `pane`'s images, as a client does when it is told of them (and once at
+/// first).
+#[cfg(feature = "image-registry")]
+fn take_images(
+    pane: &super::PaneAttachDataRef,
+    images: &mut Option<ReplicaImages>,
+) -> Result<(), String> {
+    images.take_if(|images| !Arc::ptr_eq(&images.registry, &pane.image_registry));
+    if !pane.image_dirty.swap(false, Ordering::SeqCst) && images.is_some() {
+        return Ok(());
+    }
+    let images = images.get_or_insert_with(|| ReplicaImages {
+        registry: Arc::clone(&pane.image_registry),
+        shown: std::collections::BTreeMap::new(),
+        sequence: 0,
+    });
+    let delta = lock(&pane.image_registry).delta_since(images.sequence);
+    for id in delta.removed {
+        images.shown.remove(&id);
+    }
+    for image in delta.added {
+        if image.payload.raw.is_none() {
+            return Err(format!("image {} was sent without its bytes", image.id));
+        }
+        images.shown.insert(image.id, image);
+    }
+    images.sequence = delta.sequence;
+    Ok(())
 }

@@ -23,6 +23,7 @@ pub enum Invariant {
     Reservations,
     ExitCode,
     Resurrection,
+    ImagesLevel,
 }
 
 impl sim_support::invariants::Invariant for Invariant {
@@ -46,6 +47,7 @@ impl sim_support::invariants::Invariant for Invariant {
         Self::Reservations,
         Self::ExitCode,
         Self::Resurrection,
+        Self::ImagesLevel,
     ];
 
     fn statement(self) -> &'static str {
@@ -71,6 +73,7 @@ impl sim_support::invariants::Invariant for Invariant {
             Self::Resurrection => {
                 "a crash's successor restores the panes last persisted but executions"
             }
+            Self::ImagesLevel => "a client shows the images the pane shows",
         }
     }
 }

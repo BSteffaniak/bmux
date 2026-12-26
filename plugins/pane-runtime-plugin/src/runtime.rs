@@ -3061,6 +3061,33 @@ struct FollowImages<'a, 'b> {
     error: Option<std::io::Error>,
 }
 
+/// Run `work` without the registry's lock and give it what was made, until none is left (a resize
+/// meanwhile makes more). The registry's sequence then; none when its lock is poisoned.
+#[cfg(feature = "image-registry")]
+fn finish_images(
+    registry: &switchy_thread::sync::Mutex<bmux_image::ImageRegistry>,
+    mut work: Vec<bmux_image::registry::ImageWork>,
+    pane_id: Uuid,
+) -> Option<u64> {
+    loop {
+        let finished = work
+            .into_iter()
+            .map(bmux_image::registry::ImageWork::run)
+            .collect();
+        let mut registry = registry.lock().ok()?;
+        let errors = registry.finish(finished);
+        work = registry.work();
+        let sequence = registry.sequence();
+        drop(registry);
+        for error in errors {
+            warn!(%pane_id, %error, "an image cannot be shown");
+        }
+        if work.is_empty() {
+            return Some(sequence);
+        }
+    }
+}
+
 #[cfg(feature = "image-registry")]
 impl<'a, 'b> FollowImages<'a, 'b> {
     fn new(images: &'a mut ChunkImages<'b>, grid: &TerminalGrid, scrolled: u64) -> Self {
@@ -8996,7 +9023,8 @@ impl SessionRuntimeManager {
                     // Disabled: zero-capacity registry that drops everything.
                     bmux_image::ImageRegistry::new(0, 0)
                 })
-                .with_viewport_height(initial_rows),
+                .with_viewport_height(initial_rows)
+                .with_deferred_work(),
             ))
         };
         #[cfg(feature = "image-registry")]
@@ -10001,6 +10029,8 @@ impl SessionRuntimeManager {
                                 // the push. Replies are only collected: PTY writes happen
                                 // after the capture locks release.
                                 let Ok(mut grid) = terminal_grid_for_reader.lock() else { break; };
+                                #[cfg(feature = "simulator")]
+                                let recorded = grid.recorded();
                                 #[cfg(feature = "image-registry")]
                                 let mut images = {
                                     let (cpw, cph) =
@@ -10067,6 +10097,8 @@ impl SessionRuntimeManager {
                                 }
                                 let Ok(mut output) = reader_output.lock() else { break; };
                                 output.push_parsed(chunk, ChunkBoundary::of(&grid));
+                                #[cfg(feature = "simulator")]
+                                grid.note_passed_on(recorded, chunk.len() as u64);
                                 drop(output);
                                 drop(grid);
                                 let next_sync = if sync_open {
@@ -10086,21 +10118,6 @@ impl SessionRuntimeManager {
                                 reply.extend_from_slice(&reader_state.pointer_replies);
                                 #[cfg(feature = "image-registry")]
                                 {
-                                    if registry.sequence() != images_before
-                                        && image_dirty_for_reader
-                                            .compare_exchange(
-                                                false,
-                                                true,
-                                                Ordering::SeqCst,
-                                                Ordering::SeqCst,
-                                            )
-                                            .is_ok()
-                                    {
-                                        host.publish_pane_event(PaneEvent::ImageAvailable {
-                                            session_id: session_id.0,
-                                            pane_id,
-                                        });
-                                    }
                                     // An image is copied for recording only while
                                     // something records images.
                                     for event in &image_events {
@@ -10114,8 +10131,12 @@ impl SessionRuntimeManager {
                                             || image_event_to_recording_payload(event),
                                         );
                                     }
-                                    drop(registry);
                                 }
+                                #[cfg(feature = "image-registry")]
+                                let (image_work, mut image_sequence) =
+                                    (registry.work(), registry.sequence());
+                                #[cfg(feature = "image-registry")]
+                                drop(registry);
                                 let (reports, metadata_events): (Vec<_>, Vec<_>) =
                                     std::mem::take(&mut reader_state.metadata_events)
                                         .into_iter()
@@ -10220,6 +10241,37 @@ impl SessionRuntimeManager {
                                     host.publish_terminal_event(
                                         signal.into_event(session_id.0, pane_id),
                                     );
+                                }
+                                // Decoding and encoding take tens of milliseconds for a large
+                                // image, so they hold no lock another pane's clients, a resize
+                                // or a capture wait for.
+                                #[cfg(feature = "image-registry")]
+                                {
+                                    if !image_work.is_empty() {
+                                        let Some(sequence) = finish_images(
+                                            &image_registry_for_reader,
+                                            image_work,
+                                            pane_id,
+                                        ) else {
+                                            break;
+                                        };
+                                        image_sequence = sequence;
+                                    }
+                                    if image_sequence != images_before
+                                        && image_dirty_for_reader
+                                            .compare_exchange(
+                                                false,
+                                                true,
+                                                Ordering::SeqCst,
+                                                Ordering::SeqCst,
+                                            )
+                                            .is_ok()
+                                    {
+                                        host.publish_pane_event(PaneEvent::ImageAvailable {
+                                            session_id: session_id.0,
+                                            pane_id,
+                                        });
+                                    }
                                 }
                                 if !reply.is_empty() {
                                     host.record_lazily(

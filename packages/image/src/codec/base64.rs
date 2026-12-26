@@ -274,7 +274,9 @@ mod x86 {
             // SAFETY: both loads are inside the 28 bytes, and need no alignment.
             let bytes = unsafe {
                 _mm256_inserti128_si256::<1>(
+                    // simulation-safe: only the bytes there reach a result, not the address
                     _mm256_castsi128_si256(_mm_loadu_si128(bytes.as_ptr().cast())),
+                    // simulation-safe: only the bytes there reach a result, not the address
                     _mm_loadu_si128(bytes.as_ptr().add(12).cast()),
                 )
             };
@@ -310,6 +312,7 @@ mod x86 {
                 break;
             };
             // SAFETY: `bytes` is 16 readable bytes; the load needs no alignment.
+            // simulation-safe: only the bytes there reach a result, not the address
             let bytes = unsafe { _mm_loadu_si128(bytes.as_ptr().cast()) };
             let bytes = _mm_shuffle_epi8(bytes, spread());
             let odd = _mm_mulhi_epu16(
@@ -346,6 +349,7 @@ mod x86 {
                 break;
             };
             // SAFETY: `characters` is 32 readable bytes; the load needs no alignment.
+            // simulation-safe: only the bytes there reach a result, not the address
             let characters = unsafe { _mm256_loadu_si256(characters.as_ptr().cast()) };
             // Shuffles use an index's low four bits, and its top bit, which the mask clears.
             let mask = _mm256_set1_epi8(0x2F);
@@ -388,6 +392,7 @@ mod x86 {
                 break;
             };
             // SAFETY: `characters` is 16 readable bytes; the load needs no alignment.
+            // simulation-safe: only the bytes there reach a result, not the address
             let characters = unsafe { _mm_loadu_si128(characters.as_ptr().cast()) };
             // Shuffles use an index's low four bits, and its top bit, which the mask clears.
             let mask = _mm_set1_epi8(0x2F);
@@ -427,6 +432,7 @@ mod arm {
     #[inline]
     fn table(bytes: &[u8; 64]) -> uint8x16x4_t {
         // SAFETY: `bytes` is 64 readable bytes.
+        // simulation-safe: only the bytes there reach a result, not the address
         unsafe { vld1q_u8_x4(bytes.as_ptr()) }
     }
 
@@ -442,6 +448,7 @@ mod arm {
             .zip(out.as_chunks_mut::<64>().0)
         {
             // SAFETY: `bytes` is 48 readable bytes.
+            // simulation-safe: only the bytes there reach a result, not the address
             let uint8x16x3_t(x, y, z) = unsafe { vld3q_u8(bytes.as_ptr()) };
             let a = vshrq_n_u8::<2>(x);
             let b = vandq_u8(vsliq_n_u8::<4>(vshrq_n_u8::<4>(y), x), mask);
@@ -480,6 +487,7 @@ mod arm {
             .zip(out.as_chunks_mut::<48>().0)
         {
             // SAFETY: `characters` is 64 readable bytes.
+            // simulation-safe: only the bytes there reach a result, not the address
             let uint8x16x4_t(a, b, c, d) = unsafe { vld4q_u8(characters.as_ptr()) };
             // The top bit is set for a byte past both tables, or invalid in one.
             let past = vorrq_u8(vorrq_u8(a, b), vorrq_u8(c, d));

@@ -74,12 +74,14 @@ fn forbidden(path: &Path) -> bool {
 
 /// Whether `path` (resolved) is in a temporary directory.
 fn in_temporary_directory(path: &Path) -> bool {
+    // simulation-safe: no simulated program names a file
     let mut roots = vec![std::env::temp_dir(), PathBuf::from("/tmp")];
     if cfg!(target_os = "linux") {
         roots.push(PathBuf::from("/dev/shm"));
     }
     roots
         .into_iter()
+        // simulation-safe: no simulated program names a file
         .filter_map(|root| root.canonicalize().ok())
         .any(|root| path.starts_with(root))
 }
@@ -90,6 +92,7 @@ fn read_file(
     limit: usize,
     temporary: bool,
 ) -> Result<Vec<u8>, &'static str> {
+    // simulation-safe: no simulated program names a file
     let resolved = path.canonicalize().map_err(|_| "ENOENT: no such file")?;
     if temporary {
         let named_temporary = resolved
@@ -106,6 +109,7 @@ fn read_file(
     let bytes = read_regular(&resolved, details, limit, !temporary);
     if temporary && bytes.is_ok() {
         // A temporary file is the program's handoff: it is gone once read.
+        // simulation-safe: no simulated program names a file
         let _ = std::fs::remove_file(&resolved);
     }
     bytes
@@ -120,9 +124,11 @@ fn read_regular(
     require_png: bool,
 ) -> Result<Vec<u8>, &'static str> {
     // Never open anything but a regular file: opening a FIFO would wait for a writer.
+    // simulation-safe: no simulated program names a file
     if !std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_file()) {
         return Err("EINVAL: not a regular file");
     }
+    // simulation-safe: no simulated program names a file
     let mut file = std::fs::File::open(path).map_err(|_| "ENOENT: cannot open file")?;
     let metadata = file.metadata().map_err(|_| "EBADF: cannot inspect file")?;
     if !metadata.is_file() {
@@ -175,6 +181,7 @@ fn read_shared_memory(
     let bytes = read_regular(&path, details, limit, false)?;
     // The object is the program's handoff, consumed once read. One that could not be read is
     // left alone: the name may be another program's object.
+    // simulation-safe: no simulated program names a file
     let _ = std::fs::remove_file(&path);
     Ok(bytes)
 }

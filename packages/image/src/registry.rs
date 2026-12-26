@@ -43,7 +43,7 @@ struct KittyChunkAccumulator {
 #[derive(Clone, Debug)]
 pub struct ImageBudget {
     limit: usize,
-    used: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    used: std::sync::Arc<switchy_thread::sync::atomic::AtomicUsize>,
 }
 
 impl ImageBudget {
@@ -59,7 +59,8 @@ impl ImageBudget {
     /// The bytes the registries of this budget hold now.
     #[must_use]
     pub fn used(&self) -> usize {
-        self.used.load(std::sync::atomic::Ordering::Relaxed)
+        self.used
+            .load(switchy_thread::sync::atomic::Ordering::Relaxed)
     }
 
     /// The most bytes they may hold (0: unlimited).
@@ -101,7 +102,7 @@ impl BudgetCharge {
     /// Charge `bytes` in place of what was charged.
     fn set(&mut self, bytes: usize) {
         if let Some(budget) = &self.budget {
-            use std::sync::atomic::Ordering;
+            use switchy_thread::sync::atomic::Ordering;
             if bytes > self.charged {
                 budget
                     .used
@@ -167,6 +168,10 @@ pub struct ImageRegistry {
     change_log: Vec<ChangeLogEntry>,
     /// Maximum change log entries before compaction.
     max_change_log: usize,
+    /// Whether decoding and encoding are left to the owner (see [`ImageWork`]).
+    deferred: bool,
+    /// Images shown until the one placed over them can be: the new id to the old one.
+    replaced: std::collections::BTreeMap<u64, u64>,
 
     // Kitty-specific state
     #[cfg(feature = "kitty")]
@@ -224,7 +229,7 @@ impl ImageHistorySnapshot {
             if columns < image.cell_size.cols {
                 image.payload.pixels = Some(crate::compositor::clipping::decoded(image)?);
                 image.payload.raw = None;
-                image.pixel_size = crate::tui::crop_to_visible(
+                image.pixel_size = crate::compositor::clipping::crop_to_visible(
                     &mut image.payload,
                     bmux_tui::geometry::Rect::new(0, 0, image.cell_size.cols, image.cell_size.rows),
                     bmux_tui::geometry::Rect::new(0, 0, columns, image.cell_size.rows),
@@ -301,6 +306,9 @@ impl ImageRegistry {
             .ok_or_else(|| std::io::Error::other("image capture budget exhausted"))?;
         let mut registry = Self::with_limits(source.unbudgeted_limits());
         registry.history = source.history.clone();
+        for old in source.replaced.values() {
+            registry.history.remove(old);
+        }
         registry.sequence = source.sequence;
         registry.next_id = source.next_id;
         *budget = remaining;
@@ -339,6 +347,8 @@ impl ImageRegistry {
             charge: BudgetCharge { budget, charged: 0 },
             change_log: Vec::new(),
             max_change_log: 1000,
+            deferred: false,
+            replaced: std::collections::BTreeMap::new(),
             #[cfg(feature = "kitty")]
             kitty_transmitted: std::collections::BTreeMap::new(),
             #[cfg(feature = "kitty")]
@@ -372,6 +382,15 @@ impl ImageRegistry {
         self
     }
 
+    /// Leave the decoding and encoding that showing images takes to the owner: [`Self::work`]
+    /// gives it, to run without the registry's lock, and [`Self::finish`] takes the results. An
+    /// image is not in a delta until then; what it replaces stays.
+    #[must_use]
+    pub const fn with_deferred_work(mut self) -> Self {
+        self.deferred = true;
+        self
+    }
+
     /// Switch screen-local image state, preserving the hidden normal screen.
     /// Placement IDs and change sequence remain monotonic across switches.
     pub fn set_alternate_screen(&mut self, alternate: bool) {
@@ -386,6 +405,7 @@ impl ImageRegistry {
             let mut empty = Self::with_limits(self.unbudgeted_limits());
             empty.charge = self.charge.sibling();
             empty.viewport_height = self.viewport_height;
+            empty.deferred = self.deferred;
             let normal = std::mem::replace(self, empty);
             self.normal_screen = Some(Box::new(normal));
         } else if let Some(normal) = self.normal_screen.take() {
@@ -536,15 +556,17 @@ impl ImageRegistry {
             pixel_size,
         };
 
-        self.history
-            .insert(id, (image.clone(), i64::from(position.row)));
         if position.row < self.viewport_height {
             self.change_log.push(ChangeLogEntry::Added {
                 sequence: self.sequence,
                 image_id: image.id,
             });
-            self.images.push(image);
+            self.images.push(PaneImage {
+                payload: self.live_payload(&image.payload),
+                ..image
+            });
         }
+        self.history.insert(id, (image, i64::from(position.row)));
         self.compact_change_log();
         self.enforce_limits();
     }
@@ -592,6 +614,26 @@ impl ImageRegistry {
         self.compact_change_log();
     }
 
+    /// Remove images whose replacement is gone or can be shown.
+    fn drop_replaced(&mut self) {
+        let done = self
+            .replaced
+            .iter()
+            .filter(|(new, _)| {
+                let waits = |image: &PaneImage| image.id == **new && self.waits(image);
+                self.history
+                    .get(new)
+                    .is_none_or(|(image, _)| image.payload.raw.is_some())
+                    && !self.images.iter().any(waits)
+            })
+            .map(|(&new, &old)| (new, old))
+            .collect::<Vec<_>>();
+        for (new, old) in done {
+            self.replaced.remove(&new);
+            self.remove_image(old);
+        }
+    }
+
     /// Compact the change log if it exceeds the maximum size.
     fn compact_change_log(&mut self) {
         if self.change_log.len() > self.max_change_log {
@@ -632,6 +674,7 @@ impl ImageRegistry {
 
     /// Charge what this registry (and a hidden normal screen) holds to its budget.
     fn settle(&mut self) {
+        self.drop_replaced();
         let held = self.retained_bytes();
         self.charge.set(held);
         if let Some(normal) = self.normal_screen.as_mut() {
@@ -695,7 +738,7 @@ impl ImageRegistry {
                 *row = row.saturating_sub(i64::from(lines));
             }
         }
-        let projected = match self.project_viewport(0, self.viewport_height) {
+        let projected = match self.project_live(self.viewport_height, self.deferred) {
             Ok(projected) => projected,
             Err(error) => {
                 for (id, (_, row)) in &mut self.history {
@@ -734,7 +777,7 @@ impl ImageRegistry {
             }
             return Ok(());
         }
-        let projected = self.project_viewport(0, height)?;
+        let projected = self.project_live(height, false)?;
         // An empty hidden screen still needs the new geometry. Otherwise
         // leaving alternate mode restores a stale height for future images.
         if let Some(normal) = self.normal_screen.as_mut()
@@ -780,7 +823,7 @@ impl ImageRegistry {
         mut map: impl FnMut(i64, u16) -> std::io::Result<(i64, u16)>,
     ) -> std::io::Result<()> {
         if self.normal_screen.is_some() {
-            let projected = self.project_viewport(0, height)?;
+            let projected = self.project_live(height, false)?;
             if let Some(normal) = self.normal_screen.as_mut() {
                 normal.remap_positions(height, map)?;
             }
@@ -804,7 +847,7 @@ impl ImageRegistry {
             *row = mapped_row;
             image.position.col = column;
         }
-        let projected = match self.project_viewport(0, height) {
+        let projected = match self.project_live(height, false) {
             Ok(projected) => projected,
             Err(error) => {
                 for (id, (image, row)) in &mut self.history {
@@ -931,66 +974,183 @@ impl ImageRegistry {
             return Ok(Vec::new());
         }
         let offset = i64::try_from(offset).unwrap_or(i64::MAX);
+        let replaced = self
+            .replaced
+            .values()
+            .collect::<std::collections::BTreeSet<_>>();
+        self.history
+            .iter()
+            .filter(|(id, _)| !replaced.contains(id))
+            .filter_map(|(_, (image, row))| {
+                project_image(image, row.saturating_add(offset), height)
+            })
+            .collect()
+    }
+
+    /// The images on screen, made again from what programs sent (to check what clients show).
+    pub fn projected(&self) -> std::io::Result<Vec<PaneImage>> {
+        let replaced = self
+            .replaced
+            .values()
+            .collect::<std::collections::BTreeSet<_>>();
+        self.images
+            .iter()
+            .filter(|live| !replaced.contains(&live.id))
+            .filter_map(|live| self.history.get(&live.id).map(|source| (live, source)))
+            .filter_map(|(live, (image, row))| {
+                if live.cell_size == image.cell_size {
+                    // Whole, also where it hangs over the last row until the next change.
+                    project_image(image, 0, u16::MAX).map(|whole| {
+                        whole.map(|whole| PaneImage {
+                            position: live.position,
+                            ..whole
+                        })
+                    })
+                } else {
+                    project_image(image, *row, self.viewport_height)
+                }
+            })
+            .collect()
+    }
+
+    /// The live projection at `height` rows. With `later`, images only partly on screen wait for
+    /// [`Self::work`]; whole ones without their bytes do in any deferred registry.
+    fn project_live(&self, height: u16, later: bool) -> std::io::Result<Vec<PaneImage>> {
+        if !self.deferred {
+            return self.project_viewport(0, height);
+        }
         self.history
             .values()
             .filter_map(|(image, row)| {
-                let top = row.saturating_add(offset);
-                let bottom = top.saturating_add(i64::from(image.cell_size.rows));
-                if top >= i64::from(height) || bottom <= 0 {
-                    return None;
-                }
-                let skipped = u16::try_from(top.saturating_neg().max(0)).unwrap_or(u16::MAX);
-                let visible_rows =
-                    u16::try_from(bottom.min(i64::from(height)) - top.max(0)).unwrap_or(0);
-                let clipped = skipped > 0 || visible_rows != image.cell_size.rows;
-                let mut projected = PaneImage {
-                    id: image.id,
-                    protocol: image.protocol,
-                    payload: if clipped {
-                        match crate::compositor::clipping::decoded(image) {
-                            Ok(pixels) => ImagePayload {
-                                raw: None,
-                                pixels: Some(pixels),
-                            },
-                            Err(error) => return Some(Err(error)),
-                        }
-                    } else {
-                        image.payload.clone()
-                    },
+                let shown = ShownRows::of(image, *row, height)?;
+                let payload = if !shown.clipped {
+                    self.live_payload(&image.payload)
+                } else if later {
+                    ImagePayload::default()
+                } else {
+                    return project_image(image, *row, height).map(|projected| {
+                        projected.map(|image| PaneImage {
+                            payload: self.live_payload(&image.payload),
+                            ..image
+                        })
+                    });
+                };
+                Some(Ok(PaneImage {
+                    payload,
                     position: ImagePosition {
-                        row: u16::try_from(top.max(0)).unwrap_or(u16::MAX),
+                        row: shown.top,
                         col: image.position.col,
                     },
-                    cell_size: image.cell_size,
-                    pixel_size: image.pixel_size,
-                };
-                if clipped {
-                    projected.pixel_size = crate::tui::crop_to_visible(
-                        &mut projected.payload,
-                        bmux_tui::geometry::Rect::new(
-                            0,
-                            0,
-                            image.cell_size.cols,
-                            image.cell_size.rows,
-                        ),
-                        bmux_tui::geometry::Rect::new(
-                            0,
-                            skipped,
-                            image.cell_size.cols,
-                            visible_rows,
-                        ),
-                    );
-                }
-                projected.cell_size.rows = visible_rows;
-                if projected.payload.raw.is_none() && projected.payload.pixels.is_some() {
-                    match encode_projected_payload(&projected) {
-                        Ok(raw) => projected.payload.raw = Some(raw.into()),
-                        Err(error) => return Some(Err(error)),
-                    }
-                }
-                Some(Ok(projected))
+                    cell_size: ImageCellSize {
+                        rows: shown.rows,
+                        ..image.cell_size
+                    },
+                    ..*image
+                }))
             })
             .collect()
+    }
+
+    /// The payload of an image in the live projection: only its bytes in a deferred registry,
+    /// and nothing before it has them.
+    fn live_payload(&self, payload: &ImagePayload) -> ImagePayload {
+        if self.deferred {
+            ImagePayload {
+                raw: payload.raw.clone(),
+                pixels: None,
+            }
+        } else {
+            payload.clone()
+        }
+    }
+
+    /// Whether a live image waits for [`Self::work`] to be run.
+    const fn waits(&self, image: &PaneImage) -> bool {
+        self.deferred && image.payload.raw.is_none()
+    }
+
+    /// The decoding and encoding images wait for (see [`Self::with_deferred_work`]).
+    #[must_use]
+    pub fn work(&self) -> Vec<ImageWork> {
+        if !self.deferred {
+            return Vec::new();
+        }
+        let replaced = self
+            .replaced
+            .values()
+            .collect::<std::collections::BTreeSet<_>>();
+        let waiting = self
+            .images
+            .iter()
+            .filter(|image| self.waits(image))
+            .map(|image| (image.id, image.cell_size))
+            .collect::<std::collections::BTreeMap<_, _>>();
+        self.history
+            .iter()
+            .filter(|(id, (image, _))| {
+                !replaced.contains(id) && (waiting.contains_key(id) || image.payload.raw.is_none())
+            })
+            .map(|(id, (image, row))| ImageWork {
+                image: image.clone(),
+                row: *row,
+                height: self.viewport_height,
+                cut: waiting.get(id).is_some_and(|size| *size != image.cell_size),
+            })
+            .collect()
+    }
+
+    /// Take what running [`Self::work`] made. The registry may have changed meanwhile: an image
+    /// that is gone stays gone, and one that moved is work again. Returns why images could not be
+    /// shown; those are removed.
+    pub fn finish(&mut self, finished: Vec<FinishedImage>) -> Vec<std::io::Error> {
+        let mut errors = Vec::new();
+        for FinishedImage { work, result } in finished {
+            let id = work.image.id;
+            let Some((image, row)) = self.history.get_mut(&id) else {
+                continue;
+            };
+            let too_large = |raw: Option<&crate::ImageBytes>| {
+                self.max_image_bytes > 0 && raw.is_some_and(|raw| raw.len() > self.max_image_bytes)
+            };
+            let (whole, shown) = match result {
+                Ok((whole, _)) if too_large(whole.as_ref()) => {
+                    self.remove_image(id);
+                    continue;
+                }
+                Ok(made) => made,
+                Err(error) => {
+                    errors.push(error);
+                    self.remove_image(id);
+                    continue;
+                }
+            };
+            if image.payload.raw.is_none() {
+                image.payload.raw = whole;
+            }
+            let current = *row == work.row
+                && image.position.col == work.image.position.col
+                && self.viewport_height == work.height;
+            if let Some(live) = self.images.iter_mut().find(|live| live.id == id)
+                && live.payload.raw.is_none()
+            {
+                if live.cell_size == image.cell_size {
+                    live.payload.raw = image.payload.raw.clone();
+                } else if let Some(shown) = shown.filter(|_| current) {
+                    *live = shown;
+                    live.payload.pixels = None;
+                } else {
+                    continue;
+                }
+                self.sequence += 1;
+                self.change_log.push(ChangeLogEntry::Added {
+                    sequence: self.sequence,
+                    image_id: id,
+                });
+            }
+        }
+        self.enforce_limits();
+        self.settle();
+        errors
     }
 
     /// Remove placements whose final row is older than retained terminal history.
@@ -1021,12 +1181,16 @@ impl ImageRegistry {
     }
 
     /// Compute a delta since the given sequence number.
+    fn ready(&self) -> impl Iterator<Item = &PaneImage> {
+        self.images.iter().filter(|image| !self.waits(image))
+    }
+
     pub fn delta_since(&self, since_sequence: u64) -> ImageDelta {
         if since_sequence == 0 || since_sequence >= self.sequence {
             // Either first request (full snapshot) or already up to date.
             if since_sequence == 0 {
                 return ImageDelta {
-                    added: self.images.iter().map(sent).collect(),
+                    added: self.ready().map(sent).collect(),
                     removed: Vec::new(),
                     sequence: self.sequence,
                 };
@@ -1052,7 +1216,7 @@ impl ImageRegistry {
             // Change log was compacted past the client's sequence.
             // Fall back to full snapshot.
             return ImageDelta {
-                added: self.images.iter().map(sent).collect(),
+                added: self.ready().map(sent).collect(),
                 removed: Vec::new(),
                 sequence: self.sequence,
             };
@@ -1078,6 +1242,10 @@ impl ImageRegistry {
         let mut removed = Vec::new();
         for id in touched {
             if let Some(image) = self.images.iter().find(|image| image.id == id) {
+                if self.waits(image) {
+                    // What the client has of it stays until the rest is made.
+                    continue;
+                }
                 // Consumers apply removals before additions. Include the ID
                 // even when it survives so a moved/cropped placement replaces
                 // its previous projection rather than accumulating duplicates.
@@ -1141,6 +1309,7 @@ impl ImageRegistry {
         }
         self.images.clear();
         self.history.clear();
+        self.replaced.clear();
         self.compact_change_log();
         #[cfg(feature = "kitty")]
         {
@@ -1151,9 +1320,13 @@ impl ImageRegistry {
         self.settle();
     }
 
-    #[cfg(feature = "kitty")]
+    /// Remove an image, and the one it was to replace.
     fn remove_image(&mut self, id: u64) {
+        if let Some(old) = self.replaced.remove(&id) {
+            self.remove_image(old);
+        }
         let removed_history = self.history.remove(&id).is_some();
+        #[cfg(feature = "kitty")]
         self.kitty_placements
             .retain(|_, retained_id| *retained_id != id);
         let before = self.images.len();
@@ -1310,7 +1483,10 @@ impl ImageRegistry {
         // The existing attach representation carries Kitty PNG
         // payloads. Normalize here without changing the wire format.
         let raw = if format == crate::model::PixelFormat::Png {
-            pixels.data.clone()
+            Some(pixels.data.clone())
+        } else if self.deferred {
+            // Loading checked that the data has the image's size.
+            None
         } else {
             let color = if format == crate::model::PixelFormat::Rgb8 {
                 3u8
@@ -1323,23 +1499,30 @@ impl ImageRegistry {
             if expected != Some(pixels.data.len() as u64) {
                 return Err("EINVAL: image data does not match its size");
             }
-            let (width, height) = (pixels.width, pixels.height);
-            if color == 3 {
-                bmux_raster::encode_png(width, height, color, &pixels.data)
-            } else {
-                bmux_raster::encode_rgba_png(width, height, &pixels.data)
-            }
-            .map_err(|_| "EINVAL: image cannot be encoded")?
+            Some(encode_whole(&pixels).map_err(|_| "EINVAL: image cannot be encoded")?)
         };
         let key = (placement.image_id, placement.placement_id);
-        if let Some(old_id) = self.kitty_placements.remove(&key) {
-            self.remove_image(old_id);
-        }
         let retained_id = self.next_id;
+        if let Some(old_id) = self.kitty_placements.remove(&key) {
+            // Clients keep the image they have until this one can be sent.
+            let kept = if raw.is_some() {
+                None
+            } else if self.has_bytes(old_id) {
+                Some(old_id)
+            } else {
+                self.replaced.remove(&old_id)
+            };
+            if kept != Some(old_id) {
+                self.remove_image(old_id);
+            }
+            if let Some(kept) = kept {
+                self.replaced.insert(retained_id, kept);
+            }
+        }
         self.add_image(
             ImageProtocol::KittyGraphics,
             ImagePayload {
-                raw: Some(raw.into()),
+                raw: raw.map(Into::into),
                 pixels: Some(pixels),
             },
             placement.position,
@@ -1350,6 +1533,13 @@ impl ImageRegistry {
             self.kitty_placements.insert(key, retained_id);
         }
         Ok(())
+    }
+
+    #[cfg(feature = "kitty")]
+    fn has_bytes(&self, id: u64) -> bool {
+        self.history
+            .get(&id)
+            .is_some_and(|(image, _)| image.payload.raw.is_some())
     }
 
     /// Handle a kitty graphics command.
@@ -1582,6 +1772,129 @@ impl ImageRegistry {
     }
 }
 
+/// Decoding and encoding one image waits for: taken from a registry under its lock, run without
+/// it, and given back to [`ImageRegistry::finish`].
+pub struct ImageWork {
+    image: PaneImage,
+    row: i64,
+    height: u16,
+    /// Whether only some of its rows are on screen.
+    cut: bool,
+}
+
+/// What an [`ImageWork`] made.
+pub struct FinishedImage {
+    work: ImageWork,
+    /// The whole image's bytes, and the image as shown when only some of its rows are.
+    result: std::io::Result<(Option<crate::ImageBytes>, Option<PaneImage>)>,
+}
+
+impl ImageWork {
+    #[must_use]
+    pub fn run(mut self) -> FinishedImage {
+        let result = self.make();
+        FinishedImage { work: self, result }
+    }
+
+    fn make(&mut self) -> std::io::Result<(Option<crate::ImageBytes>, Option<PaneImage>)> {
+        let payload = &mut self.image.payload;
+        if payload.raw.is_none()
+            && let Some(pixels) = &payload.pixels
+        {
+            payload.raw = Some(encode_whole(pixels)?.into());
+        }
+        let whole = payload.raw.clone();
+        let shown = if self.cut {
+            project_image(&self.image, self.row, self.height).transpose()?
+        } else {
+            None
+        };
+        Ok((whole, shown))
+    }
+}
+
+/// The PNG of an image's own pixels.
+fn encode_whole(pixels: &crate::model::PixelBuffer) -> std::io::Result<Vec<u8>> {
+    let (width, height) = (pixels.width, pixels.height);
+    match pixels.format {
+        crate::model::PixelFormat::Rgb8 => bmux_raster::encode_png(width, height, 3, &pixels.data),
+        crate::model::PixelFormat::Rgba8 => {
+            bmux_raster::encode_rgba_png(width, height, &pixels.data)
+        }
+        crate::model::PixelFormat::Png => return Ok(pixels.data.clone()),
+    }
+    .map_err(std::io::Error::other)
+}
+
+/// The rows of an image inside a viewport.
+struct ShownRows {
+    top: u16,
+    skipped: u16,
+    rows: u16,
+    clipped: bool,
+}
+
+impl ShownRows {
+    /// Of `image` with its first row at `top`, in a viewport of `height` rows; none when it is
+    /// outside.
+    fn of(image: &PaneImage, top: i64, height: u16) -> Option<Self> {
+        let bottom = top.saturating_add(i64::from(image.cell_size.rows));
+        if top >= i64::from(height) || bottom <= 0 {
+            return None;
+        }
+        let skipped = u16::try_from(top.saturating_neg().max(0)).unwrap_or(u16::MAX);
+        let rows = u16::try_from(bottom.min(i64::from(height)) - top.max(0)).unwrap_or(0);
+        Some(Self {
+            top: u16::try_from(top.max(0)).unwrap_or(u16::MAX),
+            skipped,
+            rows,
+            clipped: skipped > 0 || rows != image.cell_size.rows,
+        })
+    }
+}
+
+/// `image` with its first row at `top` as a viewport of `height` rows shows it, cut to its
+/// visible rows; none when it is outside.
+fn project_image(image: &PaneImage, top: i64, height: u16) -> Option<std::io::Result<PaneImage>> {
+    let shown = ShownRows::of(image, top, height)?;
+    let mut projected = PaneImage {
+        id: image.id,
+        protocol: image.protocol,
+        payload: if shown.clipped {
+            match crate::compositor::clipping::decoded(image) {
+                Ok(pixels) => ImagePayload {
+                    raw: None,
+                    pixels: Some(pixels),
+                },
+                Err(error) => return Some(Err(error)),
+            }
+        } else {
+            image.payload.clone()
+        },
+        position: ImagePosition {
+            row: shown.top,
+            col: image.position.col,
+        },
+        cell_size: image.cell_size,
+        pixel_size: image.pixel_size,
+    };
+    if shown.clipped {
+        projected.pixel_size = crate::compositor::clipping::crop_to_visible(
+            &mut projected.payload,
+            bmux_tui::geometry::Rect::new(0, 0, image.cell_size.cols, image.cell_size.rows),
+            bmux_tui::geometry::Rect::new(0, shown.skipped, image.cell_size.cols, shown.rows),
+        );
+    }
+    projected.cell_size.rows = shown.rows;
+    if projected.payload.raw.is_none() && projected.payload.pixels.is_some() {
+        match encode_projected_payload(&projected) {
+            Ok(raw) => projected.payload.raw = Some(raw.into()),
+            Err(error) => return Some(Err(error)),
+        }
+    }
+    Some(Ok(projected))
+}
+
 /// An image as clients are sent it: without the decoded pixels its bytes were made from.
 fn sent(image: &PaneImage) -> PaneImage {
     let pixels = match image.payload.raw {
@@ -1747,6 +2060,9 @@ fn pixel_size_to_cells(
         cols: (pixel_size.width as u16).div_ceil(cell_pixel_width),
     }
 }
+
+#[cfg(all(test, feature = "kitty"))]
+mod deferred_tests;
 
 #[cfg(test)]
 mod tests {

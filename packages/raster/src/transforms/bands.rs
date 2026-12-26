@@ -33,7 +33,8 @@ pub(super) fn run(
 ) -> Result<()> {
     #[cfg(feature = "threads")]
     if work >= MIN_WORK {
-        // simulation-safe: no simulation turns `threads` on, and the count never shows.
+        // Only drawing on a terminal resamples, which no simulation does.
+        // simulation-safe: so none reaches this; and the count never shows.
         let cores = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
         return run_on(cores.min(MAX_THREADS), rows, row_len, fill, check);
     }
@@ -52,6 +53,7 @@ fn run_on(
 ) -> Result<()> {
     // The operating system's threads, also where switchy's are simulated: these only compute, and
     // who fills which band never shows. (Simulated ones cannot report that they did not start.)
+    // simulation-safe: only stops the threads below early, for the calling thread's error.
     use std::sync::atomic::{AtomicBool, Ordering};
     // simulation-safe: held only to take the next band, and only by the threads below.
     use std::sync::{Mutex, PoisonError};

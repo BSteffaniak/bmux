@@ -104,7 +104,7 @@ pub fn parse_command(body: &[u8], cursor_pos: ImagePosition) -> Option<KittyComm
 
     // Parse key=value pairs from headers.
     let headers_str = std::str::from_utf8(headers).ok()?;
-    let mut params = std::collections::HashMap::new();
+    let mut params = std::collections::BTreeMap::new();
     for pair in headers_str.split(',') {
         if let Some((k, v)) = pair.split_once('=') {
             params.insert(k, v);
@@ -403,7 +403,7 @@ pub fn encode_delete_placement(image_id: u32, placement_id: u32) -> Vec<u8> {
     format!("Ga=d,d=i,i={image_id},p={placement_id},q=2").into_bytes()
 }
 
-fn parse_u32(params: &std::collections::HashMap<&str, &str>, key: &str) -> Option<u32> {
+fn parse_u32(params: &std::collections::BTreeMap<&str, &str>, key: &str) -> Option<u32> {
     params.get(key).and_then(|v| v.parse().ok())
 }
 
