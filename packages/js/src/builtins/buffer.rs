@@ -206,6 +206,24 @@ impl Runtime {
         ))
     }
 
+    /// A buffer that takes `bytes` over.
+    pub(crate) fn buffer_of(&mut self, bytes: Vec<u8>) -> JsResult<Gc> {
+        if bytes.len() as u64 > MAX_BUFFER {
+            return self.range_error("Array buffer allocation failed");
+        }
+        self.check_heap_room(bytes.len())?;
+        let proto = self.intrinsics.array_buffer_prototype;
+        Ok(self.new_object_with(
+            Some(proto),
+            ObjectKind::ArrayBuffer(Box::new(BufferData {
+                bytes,
+                detached: false,
+                max_len: None,
+                shared: false,
+            })),
+        ))
+    }
+
     /// Copies `count` bytes between buffers (`(buffer, offset)`, both in range), as if through
     /// a copy when they are one buffer.
     pub(crate) fn copy_bytes(&mut self, from: (Gc, usize), to: (Gc, usize), count: usize) {

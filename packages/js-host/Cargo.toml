@@ -16,6 +16,7 @@ bmux_js         = { workspace = true }
 bmux_js_resolve = { workspace = true }
 bmux_ts         = { workspace = true }
 bmux_wipe       = { workspace = true }
+brotli          = { workspace = true }
 digest          = { workspace = true }
 getrandom       = { workspace = true }
 hkdf            = { workspace = true }
@@ -30,6 +31,7 @@ sha3            = { workspace = true }
 subtle          = { workspace = true }
 switchy_url     = { workspace = true }
 sysinfo         = { workspace = true }
+zlib-rs         = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
 rustix = { workspace = true, features = [

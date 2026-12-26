@@ -210,7 +210,7 @@ impl Define<'_> {
     }
 
     /// [`Self::later`] for what holds bytes.
-    fn later_holding<T: Send + 'static, F>(
+    pub fn later_holding<T: Send + 'static, F>(
         &mut self,
         name: &str,
         prepare: impl Fn(&mut Runtime, &State, &[Value]) -> JsResult<(Result<Start<T>, Failure>, F)>
@@ -236,14 +236,14 @@ impl Define<'_> {
     pub fn add_long<T: Send + 'static, F>(
         &mut self,
         name: &str,
-        prepare: impl Fn(&Runtime, &[Value]) -> (usize, Task<T>, F) + 'static,
+        prepare: impl Fn(&mut Runtime, &[Value]) -> JsResult<(usize, Task<T>, F)> + 'static,
     ) where
         F: FnOnce(&mut Runtime, &State, T) -> JsResult<Value> + 'static,
     {
         let prepare = Rc::new(prepare);
         let same = Rc::clone(&prepare);
         self.now(name, move |rt, state, args| {
-            let (_, task, finish) = same(rt, args);
+            let (_, task, finish) = same(rt, args)?;
             let mut running = task.aside();
             let result = loop {
                 match running.wait(WAIT) {
@@ -255,7 +255,7 @@ impl Define<'_> {
             done(rt, state, result, finish)
         });
         self.later_holding(name, move |rt, _, args| {
-            let (weight, task, finish) = prepare(rt, args);
+            let (weight, task, finish) = prepare(rt, args)?;
             let start = Start::holding(weight, Kind::Computing, move |_| task);
             Ok((Ok(start), finish))
         });
@@ -668,7 +668,7 @@ const fn size_value(size: usize) -> Value {
 
 /// Ends the script, as the engine does while it runs, when its time is over or somebody
 /// interrupts it.
-fn stop_if_asked(rt: &Runtime, state: &State) -> JsResult<()> {
+pub fn stop_if_asked(rt: &Runtime, state: &State) -> JsResult<()> {
     let is_late = state.deadline.get().is_some_and(|at| Instant::now() >= at);
     if is_late || rt.interrupt_handle().swap(false, Ordering::Relaxed) {
         return Err(Throw::Terminate(Termination::Interrupted));

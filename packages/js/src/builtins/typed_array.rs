@@ -266,15 +266,27 @@ impl Runtime {
         };
         let bp = self.intrinsics.array_buffer_prototype;
         let buffer = self.allocate_buffer(bp, bytes, None, false)?;
-        Ok(self.new_object_with(
+        Ok(self.view_of(kind, proto, buffer, usize::try_from(len).unwrap_or(0)))
+    }
+
+    /// A `Uint8Array` that takes `bytes` over.
+    pub(crate) fn typed_array_of(&mut self, proto: Gc, bytes: Vec<u8>) -> JsResult<Gc> {
+        let len = bytes.len();
+        let buffer = self.buffer_of(bytes)?;
+        Ok(self.view_of(TaKind::Uint8, proto, buffer, len))
+    }
+
+    /// A view of the first `len` elements of a buffer.
+    fn view_of(&mut self, kind: TaKind, proto: Gc, buffer: Gc, len: usize) -> Gc {
+        self.new_object_with(
             Some(proto),
             ObjectKind::TypedArray(Box::new(TypedArrayData {
                 kind,
                 buffer,
                 offset: 0,
-                length: Some(usize::try_from(len).unwrap_or(0)),
+                length: Some(len),
             })),
-        ))
+        )
     }
 }
 

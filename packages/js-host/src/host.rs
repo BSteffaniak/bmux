@@ -18,6 +18,7 @@ use crate::access::Access;
 use crate::builtins::Builtins;
 use crate::commonjs::{self, Imported};
 use crate::console::{self, Console};
+use crate::held::Held;
 use crate::inspect::{InspectOptions, Shows, escape_controls, inspect};
 use crate::machine::Machine;
 use crate::modules::{self, ModuleFiles, Modules};
@@ -163,6 +164,8 @@ pub struct State {
     pub outputs: RefCell<Vec<Rc<process::Output>>>,
     /// What runs on other threads.
     pub works: Works,
+    /// What is kept for objects of Node's modules.
+    pub held: Held,
     /// Node's modules that a script used.
     pub builtins: RefCell<Builtins>,
     /// This.
@@ -350,6 +353,7 @@ impl Host {
             hooks: RefCell::default(),
             outputs: RefCell::default(),
             works: Works::default(),
+            held: Held::default(),
             builtins: RefCell::default(),
             resolver: Resolver::new(ModuleFiles::new(Rc::clone(&machine))),
             machine,

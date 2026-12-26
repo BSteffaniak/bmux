@@ -77,8 +77,9 @@ A module that cannot be parsed is an error whose message says where.
 There are `assert`, `buffer`, `constants`, `crypto`, `diagnostics_channel`,
 `events`, `fs`, `module`, `os`, `path`, `process`, `punycode`, `querystring`,
 `stream`, `stream/consumers`, `stream/promises`, `string_decoder`, `sys`,
-`timers`, `timers/promises`, `tty`, `url` and `util`, with and without `node:`,
-for `require`, `import` and `process.getBuiltinModule`. Each is a file in
+`timers`, `timers/promises`, `tty`, `url`, `util` and `zlib`, with and without
+`node:`, for `require`, `import` and `process.getBuiltinModule`. Each is a file
+in
 `src/builtins/`, compiled when a script first asks for it, so scripts that use
 none pay for none.
 
@@ -262,6 +263,25 @@ What else differs from Node:
 
 - Colors of `inspect` do not follow changes of `inspect.styles`.
 - What `parseEnv` reads after `NAME=` is empty, not the next line.
+
+**`zlib`**
+
+- There is DEFLATE (also as gzip, zlib and raw) and Brotli, by the crates
+  `zlib-rs` and `brotli`, which are written in Rust. There is no Zstandard: its
+  functions and classes are `undefined`, so that programs which look for them see
+  that. The `ZSTD_` constants are there.
+- What is compressed has other bytes than in Node, but either reads what the
+  other wrote. It is about as long, except at `level` 1, where it can be a third
+  longer.
+- What a compressor or decompressor holds counts as memory of the script, so data
+  that unpacks to more than the script may use ends it, unless
+  `maxOutputLength` is less: then that is the error it is in Node.
+- Of the functions with callbacks, four work at a time; the rest waits. `this` is
+  not set in the callbacks.
+- After `params`, a stream that has begun compresses with the default strategy,
+  whichever it was given; the level is the new one.
+- `BROTLI_PARAM_NPOSTFIX` and `BROTLI_PARAM_NDIRECT` do nothing.
+- Streams have no `_outBuffer`, and `_handle` has only `close`, `reset` and `params`.
 
 ## Access
 

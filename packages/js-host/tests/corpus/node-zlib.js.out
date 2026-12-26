@@ -1,0 +1,562 @@
+deflate1 true
+deflate6 true
+deflate9 true
+brotli0 true
+brotli1 true
+brotli5 true
+brotli9 true
+brotli11 true
+large ! Error ERR__ERROR_FORMAT_WINDOW_BITS -13 Decompression failed errno,code
+large true
+constants [ '280ad2a9e023370455eff290503854cc', Infinity, null ]
+codes { '0': 'Z_OK', '1': 'Z_STREAM_END', '2': 'Z_NEED_DICT', Z_OK: 0, Z_STREAM_END: 1, Z_NEED_DICT: 2, Z_ERRNO: -1, Z_STREAM_ERROR: -2, Z_DATA_ERROR: -3, Z_MEM_ERROR: -4, Z_BUF_ERROR: -5, Z_VERSION_ERROR: -6, '-1': 'Z_ERRNO', '-2': 'Z_STREAM_ERROR', '-3': 'Z_DATA_ERROR', '-4': 'Z_MEM_ERROR', '-5': 'Z_BUF_ERROR', '-6': 'Z_VERSION_ERROR' }
+deflate zeros {} [ true, true ]
+deflate words {} [ true, true ]
+deflate noise {} [ true, false ]
+deflate zeros { level: 0 } [ true, false ]
+deflate words { level: 0 } [ true, false ]
+deflate noise { level: 0 } [ true, false ]
+deflate zeros { level: 1, strategy: 2 } [ true, false ]
+deflate words { level: 1, strategy: 2 } [ true, false ]
+deflate noise { level: 1, strategy: 2 } [ true, false ]
+deflate zeros { level: 9, memLevel: 9, windowBits: 9 } [ true, true ]
+deflate words { level: 9, memLevel: 9, windowBits: 9 } [ true, true ]
+deflate noise { level: 9, memLevel: 9, windowBits: 9 } [ true, false ]
+gzip zeros {} [ true, true ]
+gzip words {} [ true, true ]
+gzip noise {} [ true, false ]
+gzip zeros { level: 3, strategy: 3 } [ true, true ]
+gzip words { level: 3, strategy: 3 } [ true, false ]
+gzip noise { level: 3, strategy: 3 } [ true, false ]
+deflateRaw zeros { windowBits: 8 } [ true, true ]
+deflateRaw words { windowBits: 8 } [ true, true ]
+deflateRaw noise { windowBits: 8 } [ true, false ]
+deflateRaw zeros { strategy: 4 } [ true, true ]
+deflateRaw words { strategy: 4 } [ true, true ]
+deflateRaw noise { strategy: 4 } [ true, false ]
+gzip zeros { memLevel: 1 } [ true, true ]
+gzip words { memLevel: 1 } [ true, true ]
+gzip noise { memLevel: 1 } [ true, false ]
+brotliCompress zeros { params: { '1': 0 } } [ true, true ]
+brotliCompress words { params: { '1': 0 } } [ true, true ]
+brotliCompress noise { params: { '1': 0 } } [ true, false ]
+brotliCompress zeros { params: { '1': 1 } } [ true, true ]
+brotliCompress words { params: { '1': 1 } } [ true, true ]
+brotliCompress noise { params: { '1': 1 } } [ true, false ]
+brotliCompress zeros { params: { '1': 2 } } [ true, true ]
+brotliCompress words { params: { '1': 2 } } [ true, true ]
+brotliCompress noise { params: { '1': 2 } } [ true, false ]
+brotliCompress zeros { params: { '1': 5 } } [ true, true ]
+brotliCompress words { params: { '1': 5 } } [ true, true ]
+brotliCompress noise { params: { '1': 5 } } [ true, false ]
+brotliCompress zeros { params: { '1': 9 } } [ true, true ]
+brotliCompress words { params: { '1': 9 } } [ true, true ]
+brotliCompress noise { params: { '1': 9 } } [ true, false ]
+constants { value: 'object', writable: false, enumerable: true, configurable: false }
+codes { value: 'object', writable: false, enumerable: true, configurable: false }
+deflate { value: 'function', writable: true, enumerable: true, configurable: true }
+Deflate { value: 'function', writable: true, enumerable: true, configurable: true }
+crc32 { value: 'function', writable: true, enumerable: true, configurable: true }
+createGzip { value: 'function', writable: false, enumerable: true, configurable: true }
+frozen [ false, true ]
+deflateSync { level: 10 } ! RangeError ERR_OUT_OF_RANGE undefined The value of "options.level" is out of range. It must be >= -1 and <= 9. Received 10 code
+gzipSync { level: 10 } ! RangeError ERR_OUT_OF_RANGE undefined The value of "options.level" is out of range. It must be >= -1 and <= 9. Received 10 code
+inflateSync { level: 10 } ! RangeError ERR_OUT_OF_RANGE undefined The value of "options.level" is out of range. It must be >= -1 and <= 9. Received 10 code
+deflateSync { level: -2 } ! RangeError ERR_OUT_OF_RANGE undefined The value of "options.level" is out of range. It must be >= -1 and <= 9. Received -2 code
+gzipSync { level: -2 } ! RangeError ERR_OUT_OF_RANGE undefined The value of "options.level" is out of range. It must be >= -1 and <= 9. Received -2 code
+inflateSync { level: -2 } ! RangeError ERR_OUT_OF_RANGE undefined The value of "options.level" is out of range. It must be >= -1 and <= 9. Received -2 code
+deflateSync { level: '1' } ! TypeError ERR_INVALID_ARG_TYPE undefined The "options.level" property must be of type number. Received type string ('1') code
+gzipSync { level: '1' } ! TypeError ERR_INVALID_ARG_TYPE undefined The "options.level" property must be of type number. Received type string ('1') code
+inflateSync { level: '1' } ! TypeError ERR_INVALID_ARG_TYPE undefined The "options.level" property must be of type number. Received type string ('1') code
+deflateSync { level: NaN } 'hello hello hello hello'
+gzipSync { level: NaN } 'hello hello hello hello'
+inflateSync { level: NaN } 23
+deflateSync { level: null } ! TypeError ERR_INVALID_ARG_TYPE undefined The "options.level" property must be of type number. Received null code
+gzipSync { level: null } ! TypeError ERR_INVALID_ARG_TYPE undefined The "options.level" property must be of type number. Received null code
+inflateSync { level: null } ! TypeError ERR_INVALID_ARG_TYPE undefined The "options.level" property must be of type number. Received null code
+deflateSync { windowBits: 7 } ! RangeError ERR_OUT_OF_RANGE undefined The value of "options.windowBits" is out of range. It must be >= 8 and <= 15. Received 7 code
+gzipSync { windowBits: 7 } ! RangeError ERR_OUT_OF_RANGE undefined The value of "options.windowBits" is out of range. It must be >= 9 and <= 15. Received 7 code
+inflateSync { windowBits: 7 } ! RangeError ERR_OUT_OF_RANGE undefined The value of "options.windowBits" is out of range. It must be >= 8 and <= 15. Received 7 code
+deflateSync { windowBits: 16 } ! RangeError ERR_OUT_OF_RANGE undefined The value of "options.windowBits" is out of range. It must be >= 8 and <= 15. Received 16 code
+gzipSync { windowBits: 16 } ! RangeError ERR_OUT_OF_RANGE undefined The value of "options.windowBits" is out of range. It must be >= 9 and <= 15. Received 16 code
+inflateSync { windowBits: 16 } ! RangeError ERR_OUT_OF_RANGE undefined The value of "options.windowBits" is out of range. It must be >= 8 and <= 15. Received 16 code
+deflateSync { windowBits: 0 } ! RangeError ERR_OUT_OF_RANGE undefined The value of "options.windowBits" is out of range. It must be >= 8 and <= 15. Received 0 code
+gzipSync { windowBits: 0 } ! RangeError ERR_OUT_OF_RANGE undefined The value of "options.windowBits" is out of range. It must be >= 9 and <= 15. Received 0 code
+inflateSync { windowBits: 0 } 23
+deflateSync { windowBits: 8 } ! Error Z_DATA_ERROR -3 invalid window size errno,code
+gzipSync { windowBits: 8 } ! RangeError ERR_OUT_OF_RANGE undefined The value of "options.windowBits" is out of range. It must be >= 9 and <= 15. Received 8 code
+inflateSync { windowBits: 8 } ! Error Z_DATA_ERROR -3 invalid window size errno,code
+deflateSync { memLevel: 0 } ! RangeError ERR_OUT_OF_RANGE undefined The value of "options.memLevel" is out of range. It must be >= 1 and <= 9. Received 0 code
+gzipSync { memLevel: 0 } ! RangeError ERR_OUT_OF_RANGE undefined The value of "options.memLevel" is out of range. It must be >= 1 and <= 9. Received 0 code
+inflateSync { memLevel: 0 } ! RangeError ERR_OUT_OF_RANGE undefined The value of "options.memLevel" is out of range. It must be >= 1 and <= 9. Received 0 code
+deflateSync { memLevel: 10 } ! RangeError ERR_OUT_OF_RANGE undefined The value of "options.memLevel" is out of range. It must be >= 1 and <= 9. Received 10 code
+gzipSync { memLevel: 10 } ! RangeError ERR_OUT_OF_RANGE undefined The value of "options.memLevel" is out of range. It must be >= 1 and <= 9. Received 10 code
+inflateSync { memLevel: 10 } ! RangeError ERR_OUT_OF_RANGE undefined The value of "options.memLevel" is out of range. It must be >= 1 and <= 9. Received 10 code
+deflateSync { strategy: 5 } ! RangeError ERR_OUT_OF_RANGE undefined The value of "options.strategy" is out of range. It must be >= 0 and <= 4. Received 5 code
+gzipSync { strategy: 5 } ! RangeError ERR_OUT_OF_RANGE undefined The value of "options.strategy" is out of range. It must be >= 0 and <= 4. Received 5 code
+inflateSync { strategy: 5 } ! RangeError ERR_OUT_OF_RANGE undefined The value of "options.strategy" is out of range. It must be >= 0 and <= 4. Received 5 code
+deflateSync { strategy: -1 } ! RangeError ERR_OUT_OF_RANGE undefined The value of "options.strategy" is out of range. It must be >= 0 and <= 4. Received -1 code
+gzipSync { strategy: -1 } ! RangeError ERR_OUT_OF_RANGE undefined The value of "options.strategy" is out of range. It must be >= 0 and <= 4. Received -1 code
+inflateSync { strategy: -1 } ! RangeError ERR_OUT_OF_RANGE undefined The value of "options.strategy" is out of range. It must be >= 0 and <= 4. Received -1 code
+deflateSync { strategy: 'x' } ! TypeError ERR_INVALID_ARG_TYPE undefined The "options.strategy" property must be of type number. Received type string ('x') code
+gzipSync { strategy: 'x' } ! TypeError ERR_INVALID_ARG_TYPE undefined The "options.strategy" property must be of type number. Received type string ('x') code
+inflateSync { strategy: 'x' } ! TypeError ERR_INVALID_ARG_TYPE undefined The "options.strategy" property must be of type number. Received type string ('x') code
+deflateSync { chunkSize: 63 } ! RangeError ERR_OUT_OF_RANGE undefined The value of "options.chunkSize" is out of range. It must be >= 64. Received 63 code
+gzipSync { chunkSize: 63 } ! RangeError ERR_OUT_OF_RANGE undefined The value of "options.chunkSize" is out of range. It must be >= 64. Received 63 code
+inflateSync { chunkSize: 63 } ! RangeError ERR_OUT_OF_RANGE undefined The value of "options.chunkSize" is out of range. It must be >= 64. Received 63 code
+deflateSync { chunkSize: 0 } ! RangeError ERR_OUT_OF_RANGE undefined The value of "options.chunkSize" is out of range. It must be >= 64. Received 0 code
+gzipSync { chunkSize: 0 } ! RangeError ERR_OUT_OF_RANGE undefined The value of "options.chunkSize" is out of range. It must be >= 64. Received 0 code
+inflateSync { chunkSize: 0 } ! RangeError ERR_OUT_OF_RANGE undefined The value of "options.chunkSize" is out of range. It must be >= 64. Received 0 code
+deflateSync { chunkSize: 'a' } ! TypeError ERR_INVALID_ARG_TYPE undefined The "options.chunkSize" property must be of type number. Received type string ('a') code
+gzipSync { chunkSize: 'a' } ! TypeError ERR_INVALID_ARG_TYPE undefined The "options.chunkSize" property must be of type number. Received type string ('a') code
+inflateSync { chunkSize: 'a' } ! TypeError ERR_INVALID_ARG_TYPE undefined The "options.chunkSize" property must be of type number. Received type string ('a') code
+deflateSync { chunkSize: Infinity } ! RangeError ERR_OUT_OF_RANGE undefined The value of "options.chunkSize" is out of range. It must be a finite number. Received Infinity code
+gzipSync { chunkSize: Infinity } ! RangeError ERR_OUT_OF_RANGE undefined The value of "options.chunkSize" is out of range. It must be a finite number. Received Infinity code
+inflateSync { chunkSize: Infinity } ! RangeError ERR_OUT_OF_RANGE undefined The value of "options.chunkSize" is out of range. It must be a finite number. Received Infinity code
+deflateSync { flush: 6 } ! RangeError ERR_OUT_OF_RANGE undefined The value of "options.flush" is out of range. It must be >= 0 and <= 5. Received 6 code
+gzipSync { flush: 6 } ! RangeError ERR_OUT_OF_RANGE undefined The value of "options.flush" is out of range. It must be >= 0 and <= 5. Received 6 code
+inflateSync { flush: 6 } ! RangeError ERR_OUT_OF_RANGE undefined The value of "options.flush" is out of range. It must be >= 0 and <= 5. Received 6 code
+deflateSync { flush: -1 } ! RangeError ERR_OUT_OF_RANGE undefined The value of "options.flush" is out of range. It must be >= 0 and <= 5. Received -1 code
+gzipSync { flush: -1 } ! RangeError ERR_OUT_OF_RANGE undefined The value of "options.flush" is out of range. It must be >= 0 and <= 5. Received -1 code
+inflateSync { flush: -1 } ! RangeError ERR_OUT_OF_RANGE undefined The value of "options.flush" is out of range. It must be >= 0 and <= 5. Received -1 code
+deflateSync { flush: 'a' } ! TypeError ERR_INVALID_ARG_TYPE undefined The "options.flush" property must be of type number. Received type string ('a') code
+gzipSync { flush: 'a' } ! TypeError ERR_INVALID_ARG_TYPE undefined The "options.flush" property must be of type number. Received type string ('a') code
+inflateSync { flush: 'a' } ! TypeError ERR_INVALID_ARG_TYPE undefined The "options.flush" property must be of type number. Received type string ('a') code
+deflateSync { finishFlush: 7 } ! RangeError ERR_OUT_OF_RANGE undefined The value of "options.finishFlush" is out of range. It must be >= 0 and <= 5. Received 7 code
+gzipSync { finishFlush: 7 } ! RangeError ERR_OUT_OF_RANGE undefined The value of "options.finishFlush" is out of range. It must be >= 0 and <= 5. Received 7 code
+inflateSync { finishFlush: 7 } ! RangeError ERR_OUT_OF_RANGE undefined The value of "options.finishFlush" is out of range. It must be >= 0 and <= 5. Received 7 code
+deflateSync { maxOutputLength: 0 } ! RangeError ERR_OUT_OF_RANGE undefined The value of "options.maxOutputLength" is out of range. It must be >= 1 and <= 9007199254740991. Received 0 code
+gzipSync { maxOutputLength: 0 } ! RangeError ERR_OUT_OF_RANGE undefined The value of "options.maxOutputLength" is out of range. It must be >= 1 and <= 9007199254740991. Received 0 code
+inflateSync { maxOutputLength: 0 } ! RangeError ERR_OUT_OF_RANGE undefined The value of "options.maxOutputLength" is out of range. It must be >= 1 and <= 9007199254740991. Received 0 code
+deflateSync { maxOutputLength: 1 } ! RangeError ERR_BUFFER_TOO_LARGE undefined Cannot create a Buffer larger than 1 bytes code
+gzipSync { maxOutputLength: 1 } ! RangeError ERR_BUFFER_TOO_LARGE undefined Cannot create a Buffer larger than 1 bytes code
+inflateSync { maxOutputLength: 1 } ! RangeError ERR_BUFFER_TOO_LARGE undefined Cannot create a Buffer larger than 1 bytes code
+deflateSync { maxOutputLength: 'a' } ! TypeError ERR_INVALID_ARG_TYPE undefined The "options.maxOutputLength" property must be of type number. Received type string ('a') code
+gzipSync { maxOutputLength: 'a' } ! TypeError ERR_INVALID_ARG_TYPE undefined The "options.maxOutputLength" property must be of type number. Received type string ('a') code
+inflateSync { maxOutputLength: 'a' } ! TypeError ERR_INVALID_ARG_TYPE undefined The "options.maxOutputLength" property must be of type number. Received type string ('a') code
+deflateSync { dictionary: 1 } ! TypeError ERR_INVALID_ARG_TYPE undefined The "options.dictionary" property must be an instance of Buffer, TypedArray, DataView, or ArrayBuffer. Received type number (1) code
+gzipSync { dictionary: 1 } ! TypeError ERR_INVALID_ARG_TYPE undefined The "options.dictionary" property must be an instance of Buffer, TypedArray, DataView, or ArrayBuffer. Received type number (1) code
+inflateSync { dictionary: 1 } ! TypeError ERR_INVALID_ARG_TYPE undefined The "options.dictionary" property must be an instance of Buffer, TypedArray, DataView, or ArrayBuffer. Received type number (1) code
+deflateSync { dictionary: 'abc' } ! TypeError ERR_INVALID_ARG_TYPE undefined The "options.dictionary" property must be an instance of Buffer, TypedArray, DataView, or ArrayBuffer. Received type string ('abc') code
+gzipSync { dictionary: 'abc' } ! TypeError ERR_INVALID_ARG_TYPE undefined The "options.dictionary" property must be an instance of Buffer, TypedArray, DataView, or ArrayBuffer. Received type string ('abc') code
+inflateSync { dictionary: 'abc' } ! TypeError ERR_INVALID_ARG_TYPE undefined The "options.dictionary" property must be an instance of Buffer, TypedArray, DataView, or ArrayBuffer. Received type string ('abc') code
+deflateSync { dictionary: <Buffer 68 65 6c 6c 6f> } 'hello hello hello hello'
+gzipSync { dictionary: <Buffer 68 65 6c 6c 6f> } 'hello hello hello hello'
+inflateSync { dictionary: <Buffer 68 65 6c 6c 6f> } 23
+deflateSync { dictionary: Uint8Array(1) [ 1 ] } 'hello hello hello hello'
+gzipSync { dictionary: Uint8Array(1) [ 1 ] } 'hello hello hello hello'
+inflateSync { dictionary: Uint8Array(1) [ 1 ] } 23
+deflateSync {
+  dictionary: ArrayBuffer { [Uint8Contents]: <00 00>, [byteLength]: 2 }
+} 'hello hello hello hello'
+gzipSync {
+  dictionary: ArrayBuffer { [Uint8Contents]: <00 00>, [byteLength]: 2 }
+} 'hello hello hello hello'
+inflateSync {
+  dictionary: ArrayBuffer { [Uint8Contents]: <00 00>, [byteLength]: 2 }
+} 23
+deflateSync null 'hello hello hello hello'
+gzipSync null 'hello hello hello hello'
+inflateSync null 23
+deflateSync undefined 'hello hello hello hello'
+gzipSync undefined 'hello hello hello hello'
+inflateSync undefined 23
+deflateSync 5 'hello hello hello hello'
+gzipSync 5 'hello hello hello hello'
+inflateSync 5 23
+deflateSync 'a' 'hello hello hello hello'
+gzipSync 'a' 'hello hello hello hello'
+inflateSync 'a' 23
+deflateSync { info: true } [ [ 'buffer', 'engine' ], 'Deflate', 23 ]
+gzipSync { info: true } [ [ 'buffer', 'engine' ], 'Gzip', 23 ]
+inflateSync { info: true } [ [ 'buffer', 'engine' ], 'Inflate', 16 ]
+input undefined ! TypeError ERR_INVALID_ARG_TYPE undefined The "buffer" argument must be of type string or an instance of Buffer, TypedArray, DataView, or ArrayBuffer. Received undefined code
+input null ! TypeError ERR_INVALID_ARG_TYPE undefined The "buffer" argument must be of type string or an instance of Buffer, TypedArray, DataView, or ArrayBuffer. Received null code
+input 1 ! TypeError ERR_INVALID_ARG_TYPE undefined The "buffer" argument must be of type string or an instance of Buffer, TypedArray, DataView, or ArrayBuffer. Received type number (1) code
+input {} ! TypeError ERR_INVALID_ARG_TYPE undefined The "buffer" argument must be of type string or an instance of Buffer, TypedArray, DataView, or ArrayBuffer. Received an instance of Object code
+input [] ! TypeError ERR_INVALID_ARG_TYPE undefined The "buffer" argument must be of type string or an instance of Buffer, TypedArray, DataView, or ArrayBuffer. Received an instance of Array code
+input ArrayBuffer { [Uint8Contents]: <00 00 00>, [byteLength]: 3 } <Buffer 00 00 00>
+input Uint16Array(2) [ 1, 2 ] <Buffer 01 00 02 00>
+input DataView {
+  [byteLength]: 3,
+  [byteOffset]: 0,
+  [buffer]: ArrayBuffer { [Uint8Contents]: <00 00 00>, [byteLength]: 3 }
+} <Buffer 00 00 00>
+input SharedArrayBuffer { [Uint8Contents]: <00 00>, [byteLength]: 2 } <Buffer 00 00>
+input 'é' <Buffer c3 a9>
+cb ! TypeError ERR_INVALID_ARG_TYPE undefined The "callback" argument must be of type function. Received undefined code
+cb ! TypeError ERR_INVALID_ARG_TYPE undefined The "callback" argument must be of type function. Received undefined code
+cb ! TypeError ERR_INVALID_ARG_TYPE undefined The "chunk" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received type number (1) code
+cb ! RangeError ERR_OUT_OF_RANGE undefined The value of "options.level" is out of range. It must be >= -1 and <= 9. Received 55 code
+cbmax undefined
+empty gunzipSync ! Error Z_BUF_ERROR -5 unexpected end of file errno,code
+empty inflateSync ! Error Z_BUF_ERROR -5 unexpected end of file errno,code
+empty inflateRawSync ! Error Z_BUF_ERROR -5 unexpected end of file errno,code
+empty unzipSync ! Error Z_BUF_ERROR -5 unexpected end of file errno,code
+one gunzipSync ! Error Z_BUF_ERROR -5 unexpected end of file errno,code
+one inflateSync ! Error Z_BUF_ERROR -5 unexpected end of file errno,code
+one inflateRawSync ! Error Z_DATA_ERROR -3 invalid block type errno,code
+one unzipSync ! Error Z_BUF_ERROR -5 unexpected end of file errno,code
+hdr gunzipSync ! Error Z_BUF_ERROR -5 unexpected end of file errno,code
+hdr inflateSync ! Error Z_DATA_ERROR -3 incorrect header check errno,code
+hdr inflateRawSync ! Error Z_DATA_ERROR -3 invalid block type errno,code
+hdr unzipSync ! Error Z_BUF_ERROR -5 unexpected end of file errno,code
+cut gunzipSync ! Error Z_BUF_ERROR -5 unexpected end of file errno,code
+cut inflateSync ! Error Z_DATA_ERROR -3 incorrect header check errno,code
+cut inflateRawSync ! Error Z_DATA_ERROR -3 invalid block type errno,code
+cut unzipSync ! Error Z_BUF_ERROR -5 unexpected end of file errno,code
+cutb gunzipSync ! Error Z_BUF_ERROR -5 unexpected end of file errno,code
+cutb inflateSync ! Error Z_DATA_ERROR -3 incorrect header check errno,code
+cutb inflateRawSync ! Error Z_DATA_ERROR -3 invalid block type errno,code
+cutb unzipSync ! Error Z_BUF_ERROR -5 unexpected end of file errno,code
+bad gunzipSync ! Error Z_DATA_ERROR -3 incorrect header check errno,code
+bad inflateSync ! Error Z_DATA_ERROR -3 incorrect header check errno,code
+bad inflateRawSync ! Error Z_DATA_ERROR -3 invalid block type errno,code
+bad unzipSync ! Error Z_DATA_ERROR -3 incorrect header check errno,code
+z0 gunzipSync ! Error Z_BUF_ERROR -5 unexpected end of file errno,code
+z0 inflateSync ! Error Z_BUF_ERROR -5 unexpected end of file errno,code
+z0 inflateRawSync ! Error Z_BUF_ERROR -5 unexpected end of file errno,code
+z0 unzipSync ! Error Z_BUF_ERROR -5 unexpected end of file errno,code
+z1 gunzipSync ! Error Z_DATA_ERROR -3 incorrect header check errno,code
+z1 inflateSync ! Error Z_DATA_ERROR -3 incorrect header check errno,code
+z1 inflateRawSync ! Error Z_BUF_ERROR -5 unexpected end of file errno,code
+z1 unzipSync ! Error Z_DATA_ERROR -3 incorrect header check errno,code
+dcut gunzipSync ! Error Z_DATA_ERROR -3 incorrect header check errno,code
+dcut inflateSync ! Error Z_BUF_ERROR -5 unexpected end of file errno,code
+dcut inflateRawSync ! Error Z_DATA_ERROR -3 invalid stored block lengths errno,code
+dcut unzipSync ! Error Z_BUF_ERROR -5 unexpected end of file errno,code
+dsum gunzipSync ! Error Z_DATA_ERROR -3 incorrect header check errno,code
+dsum inflateSync ! Error Z_DATA_ERROR -3 incorrect data check errno,code
+dsum inflateRawSync ! Error Z_DATA_ERROR -3 invalid stored block lengths errno,code
+dsum unzipSync ! Error Z_DATA_ERROR -3 incorrect data check errno,code
+gsum gunzipSync ! Error Z_DATA_ERROR -3 incorrect data check errno,code
+gsum inflateSync ! Error Z_DATA_ERROR -3 incorrect header check errno,code
+gsum inflateRawSync ! Error Z_DATA_ERROR -3 invalid block type errno,code
+gsum unzipSync ! Error Z_DATA_ERROR -3 incorrect data check errno,code
+glen gunzipSync ! Error Z_DATA_ERROR -3 incorrect length check errno,code
+glen inflateSync ! Error Z_DATA_ERROR -3 incorrect header check errno,code
+glen inflateRawSync ! Error Z_DATA_ERROR -3 invalid block type errno,code
+glen unzipSync ! Error Z_DATA_ERROR -3 incorrect length check errno,code
+two gunzipSync 'hello hello hello hellohello hello hello hello'
+two inflateSync ! Error Z_DATA_ERROR -3 incorrect header check errno,code
+two inflateRawSync ! Error Z_DATA_ERROR -3 invalid block type errno,code
+two unzipSync 'hello hello hello hellohello hello hello hello'
+zeros gunzipSync 'hello hello hello hello'
+zeros inflateSync ! Error Z_DATA_ERROR -3 incorrect header check errno,code
+zeros inflateRawSync ! Error Z_DATA_ERROR -3 invalid block type errno,code
+zeros unzipSync 'hello hello hello hello'
+zg gunzipSync 'hello hello hello hello'
+zg inflateSync ! Error Z_DATA_ERROR -3 incorrect header check errno,code
+zg inflateRawSync ! Error Z_DATA_ERROR -3 invalid block type errno,code
+zg unzipSync 'hello hello hello hello'
+trail gunzipSync ! Error Z_DATA_ERROR -3 incorrect header check errno,code
+trail inflateSync ! Error Z_DATA_ERROR -3 incorrect header check errno,code
+trail inflateRawSync ! Error Z_DATA_ERROR -3 invalid block type errno,code
+trail unzipSync ! Error Z_DATA_ERROR -3 incorrect header check errno,code
+trail1 gunzipSync ! Error Z_BUF_ERROR -5 unexpected end of file errno,code
+trail1 inflateSync ! Error Z_DATA_ERROR -3 incorrect header check errno,code
+trail1 inflateRawSync ! Error Z_DATA_ERROR -3 invalid block type errno,code
+trail1 unzipSync ! Error Z_BUF_ERROR -5 unexpected end of file errno,code
+trailhalf gunzipSync ! Error Z_BUF_ERROR -5 unexpected end of file errno,code
+trailhalf inflateSync ! Error Z_DATA_ERROR -3 incorrect header check errno,code
+trailhalf inflateRawSync ! Error Z_DATA_ERROR -3 invalid block type errno,code
+trailhalf unzipSync ! Error Z_BUF_ERROR -5 unexpected end of file errno,code
+dtrail gunzipSync ! Error Z_DATA_ERROR -3 incorrect header check errno,code
+dtrail inflateSync 'hello hello hello hello'
+dtrail inflateRawSync ! Error Z_DATA_ERROR -3 invalid stored block lengths errno,code
+dtrail unzipSync 'hello hello hello hello'
+d2 gunzipSync ! Error Z_DATA_ERROR -3 incorrect header check errno,code
+d2 inflateSync 'hello hello hello hello'
+d2 inflateRawSync ! Error Z_DATA_ERROR -3 invalid stored block lengths errno,code
+d2 unzipSync 'hello hello hello hello'
+rtrail gunzipSync ! Error Z_DATA_ERROR -3 incorrect header check errno,code
+rtrail inflateSync ! Error Z_DATA_ERROR -3 incorrect header check errno,code
+rtrail inflateRawSync 'hello hello hello hello'
+rtrail unzipSync ! Error Z_DATA_ERROR -3 incorrect header check errno,code
+rb gunzipSync ! Error Z_DATA_ERROR -3 incorrect header check errno,code
+rb inflateSync ! Error Z_DATA_ERROR -3 incorrect header check errno,code
+rb inflateRawSync ! Error Z_DATA_ERROR -3 invalid block type errno,code
+rb unzipSync ! Error Z_DATA_ERROR -3 incorrect header check errno,code
+stored gunzipSync ! Error Z_DATA_ERROR -3 incorrect header check errno,code
+stored inflateSync ! Error Z_DATA_ERROR -3 incorrect header check errno,code
+stored inflateRawSync ! Error Z_DATA_ERROR -3 invalid stored block lengths errno,code
+stored unzipSync ! Error Z_DATA_ERROR -3 incorrect header check errno,code
+d gunzipSync ! Error Z_DATA_ERROR -3 incorrect header check errno,code
+d inflateSync 'hello hello hello hello'
+d inflateRawSync ! Error Z_DATA_ERROR -3 invalid stored block lengths errno,code
+d unzipSync 'hello hello hello hello'
+g gunzipSync 'hello hello hello hello'
+g inflateSync ! Error Z_DATA_ERROR -3 incorrect header check errno,code
+g inflateRawSync ! Error Z_DATA_ERROR -3 invalid block type errno,code
+g unzipSync 'hello hello hello hello'
+r gunzipSync ! Error Z_DATA_ERROR -3 incorrect header check errno,code
+r inflateSync ! Error Z_DATA_ERROR -3 incorrect header check errno,code
+r inflateRawSync 'hello hello hello hello'
+r unzipSync ! Error Z_DATA_ERROR -3 incorrect header check errno,code
+finishFlush 2gunzipSync 'hello h'
+finishFlush 0gunzipSync 'hello h'
+finishFlush 5gunzipSync ''
+finishFlush 2inflateSync 'hello hello hello hello'
+finishFlush 0inflateSync 'hello hello hello hello'
+finishFlush 5inflateSync ''
+finishFlush 2inflateRawSync ! Error Z_DATA_ERROR -3 invalid stored block lengths errno,code
+finishFlush 0inflateRawSync ! Error Z_DATA_ERROR -3 invalid stored block lengths errno,code
+finishFlush 5inflateRawSync ! Error Z_DATA_ERROR -3 invalid stored block lengths errno,code
+finishFlush 2unzipSync 'hello h'
+finishFlush 0unzipSync 'hello h'
+finishFlush 5unzipSync ''
+dict [ 'hello hello hello hello', 'hello hello hello hello' ]
+dict ! Error Z_NEED_DICT 2 Missing dictionary errno,code
+dict ! Error Z_NEED_DICT 2 Bad dictionary errno,code
+dict ! Error Z_DATA_ERROR -3 invalid distance too far back errno,code
+dictg 'hello hello hello hello'
+max99999 ! RangeError ERR_BUFFER_TOO_LARGE undefined Cannot create a Buffer larger than 99999 bytes code
+max100000 100000
+max1 ! RangeError ERR_BUFFER_TOO_LARGE undefined Cannot create a Buffer larger than 1 bytes code
+max ! RangeError ERR_BUFFER_TOO_LARGE undefined Cannot create a Buffer larger than 5 bytes code
+crc ! TypeError ERR_INVALID_ARG_TYPE undefined The "data" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received undefined code
+crc ! TypeError ERR_INVALID_ARG_TYPE undefined The "data" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received type number (1) code
+crc ! TypeError ERR_INVALID_ARG_TYPE undefined The "data" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received an instance of Array code
+crc ! TypeError ERR_INVALID_ARG_TYPE undefined The "data" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received an instance of ArrayBuffer code
+crc init undefined 907060870
+crc init a ! TypeError ERR_INVALID_ARG_TYPE undefined The "value" argument must be of type number. Received type string ('a') code
+crc init -1 ! RangeError ERR_OUT_OF_RANGE undefined The value of "value" is out of range. It must be >= 0 && <= 4294967295. Received -1 code
+crc init 4294967296 ! RangeError ERR_OUT_OF_RANGE undefined The value of "value" is out of range. It must be >= 0 && <= 4294967295. Received 4294967296 code
+crc init 1.5 ! RangeError ERR_OUT_OF_RANGE undefined The value of "value" is out of range. It must be an integer. Received 1.5 code
+crc init 0 907060870
+crc init 5 4277152246
+crc [ 0, 235179326, 716160438, 1489118142 ]
+brotliCompressSync { params: { '1': 4 } } 'hello hello hello hello'
+brotliDecompressSync { params: { '1': 4 } } 23
+brotliCompressSync { params: { '1': 44 } } 'hello hello hello hello'
+brotliDecompressSync { params: { '1': 44 } } 23
+brotliCompressSync { params: { '1': '4' } } ! TypeError ERR_INVALID_ARG_TYPE undefined The "options.params[key]" property must be of type number. Received type string ('4') code
+brotliDecompressSync { params: { '1': '4' } } ! TypeError ERR_INVALID_ARG_TYPE undefined The "options.params[key]" property must be of type number. Received type string ('4') code
+brotliCompressSync { params: { '1': -1 } } 'hello hello hello hello'
+brotliDecompressSync { params: { '1': -1 } } 23
+brotliCompressSync { params: { '1': 1.5 } } 'hello hello hello hello'
+brotliDecompressSync { params: { '1': 1.5 } } 23
+brotliCompressSync { params: { '2': 5 } } 'hello hello hello hello'
+brotliDecompressSync { params: { '2': 5 } } ! Error ERR_ZLIB_INITIALIZATION_FAILED undefined Initialization failed code
+brotliCompressSync { params: { '2': 50 } } 'hello hello hello hello'
+brotliDecompressSync { params: { '2': 50 } } ! Error ERR_ZLIB_INITIALIZATION_FAILED undefined Initialization failed code
+brotliCompressSync { params: { '99': 1 } } ! RangeError ERR_BROTLI_INVALID_PARAM undefined 99 is not a valid Brotli parameter code
+brotliDecompressSync { params: { '99': 1 } } ! RangeError ERR_BROTLI_INVALID_PARAM undefined 99 is not a valid Brotli parameter code
+brotliCompressSync { params: { '8': 4 } } 'hello hello hello hello'
+brotliDecompressSync { params: { '8': 4 } } ! Error ERR_ZLIB_INITIALIZATION_FAILED undefined Initialization failed code
+brotliCompressSync { params: { '9': 1 } } ! RangeError ERR_BROTLI_INVALID_PARAM undefined 9 is not a valid Brotli parameter code
+brotliDecompressSync { params: { '9': 1 } } ! RangeError ERR_BROTLI_INVALID_PARAM undefined 9 is not a valid Brotli parameter code
+brotliCompressSync { params: { '10': 1 } } ! RangeError ERR_BROTLI_INVALID_PARAM undefined 10 is not a valid Brotli parameter code
+brotliDecompressSync { params: { '10': 1 } } ! RangeError ERR_BROTLI_INVALID_PARAM undefined 10 is not a valid Brotli parameter code
+brotliCompressSync { params: { '7': 1 } } 'hello hello hello hello'
+brotliDecompressSync { params: { '7': 1 } } ! Error ERR_ZLIB_INITIALIZATION_FAILED undefined Initialization failed code
+brotliCompressSync { params: { '-1': 1 } } ! RangeError ERR_BROTLI_INVALID_PARAM undefined -1 is not a valid Brotli parameter code
+brotliDecompressSync { params: { '-1': 1 } } ! RangeError ERR_BROTLI_INVALID_PARAM undefined -1 is not a valid Brotli parameter code
+brotliCompressSync { params: { a: 1 } } ! RangeError ERR_BROTLI_INVALID_PARAM undefined a is not a valid Brotli parameter code
+brotliDecompressSync { params: { a: 1 } } ! RangeError ERR_BROTLI_INVALID_PARAM undefined a is not a valid Brotli parameter code
+brotliCompressSync { params: 5 } 'hello hello hello hello'
+brotliDecompressSync { params: 5 } 23
+brotliCompressSync { params: { '1': true } } 'hello hello hello hello'
+brotliDecompressSync { params: { '1': true } } 23
+brotliCompressSync { params: { '0': 2, '5': 23 } } 'hello hello hello hello'
+brotliDecompressSync { params: { '0': 2, '5': 23 } } ! Error ERR_ZLIB_INITIALIZATION_FAILED undefined Initialization failed code
+brotliCompressSync { flush: 5 } ! RangeError ERR_OUT_OF_RANGE undefined The value of "options.flush" is out of range. It must be >= 0 and <= 3. Received 5 code
+brotliDecompressSync { flush: 5 } ! RangeError ERR_OUT_OF_RANGE undefined The value of "options.flush" is out of range. It must be >= 0 and <= 3. Received 5 code
+brotliCompressSync { flush: 3 } 'hello hello hello hello'
+brotliDecompressSync { flush: 3 } 23
+brotliCompressSync { flush: -1 } ! RangeError ERR_OUT_OF_RANGE undefined The value of "options.flush" is out of range. It must be >= 0 and <= 3. Received -1 code
+brotliDecompressSync { flush: -1 } ! RangeError ERR_OUT_OF_RANGE undefined The value of "options.flush" is out of range. It must be >= 0 and <= 3. Received -1 code
+brotliCompressSync { finishFlush: 9 } ! RangeError ERR_OUT_OF_RANGE undefined The value of "options.finishFlush" is out of range. It must be >= 0 and <= 3. Received 9 code
+brotliDecompressSync { finishFlush: 9 } ! RangeError ERR_OUT_OF_RANGE undefined The value of "options.finishFlush" is out of range. It must be >= 0 and <= 3. Received 9 code
+brotliCompressSync { chunkSize: 10 } ! RangeError ERR_OUT_OF_RANGE undefined The value of "options.chunkSize" is out of range. It must be >= 64. Received 10 code
+brotliDecompressSync { chunkSize: 10 } ! RangeError ERR_OUT_OF_RANGE undefined The value of "options.chunkSize" is out of range. It must be >= 64. Received 10 code
+brotliCompressSync { maxOutputLength: 3 } ! RangeError ERR_BUFFER_TOO_LARGE undefined Cannot create a Buffer larger than 3 bytes code
+brotliDecompressSync { maxOutputLength: 3 } ! RangeError ERR_BUFFER_TOO_LARGE undefined Cannot create a Buffer larger than 3 bytes code
+brotliCompressSync { maxOutputLength: 0 } ! RangeError ERR_OUT_OF_RANGE undefined The value of "options.maxOutputLength" is out of range. It must be >= 1 and <= 9007199254740991. Received 0 code
+brotliDecompressSync { maxOutputLength: 0 } ! RangeError ERR_OUT_OF_RANGE undefined The value of "options.maxOutputLength" is out of range. It must be >= 1 and <= 9007199254740991. Received 0 code
+brotliCompressSync { info: true } [ [ 'buffer', 'engine' ], 23 ]
+brotliDecompressSync { info: true } [ [ 'buffer', 'engine' ], 20 ]
+empty ! Error Z_BUF_ERROR -5 unexpected end of file errno,code
+cut ! Error Z_BUF_ERROR -5 unexpected end of file errno,code
+cut5 ! Error Z_BUF_ERROR -5 unexpected end of file errno,code
+bad ! Error ERR__ERROR_FORMAT_PADDING_1 -14 Decompression failed errno,code
+bad2 ! Error ERR__ERROR_FORMAT_PADDING_2 -15 Decompression failed errno,code
+trail 'hello hello hello hello'
+two 'hello hello hello hello'
+g ! Error ERR__ERROR_FORMAT_CL_SPACE -6 Decompression failed errno,code
+Deflate [ -1, 0, 16384, 0, false, 'Deflate' ]
+Deflate call true
+Deflate proto 'Deflate,constructor | Zlib,constructor,params | ZlibBase,constructor,_closed,reset,_flush,_final,flush,close,_destroy,_transform,_processChunk'
+Gzip [ -1, 0, 16384, 0, false, 'Gzip' ]
+Gzip call true
+Gzip proto 'Gzip,constructor | Zlib,constructor,params | ZlibBase,constructor,_closed,reset,_flush,_final,flush,close,_destroy,_transform,_processChunk'
+Inflate [ -1, 0, 16384, 0, false, 'Inflate' ]
+Inflate call true
+Inflate proto 'Inflate,constructor | Zlib,constructor,params | ZlibBase,constructor,_closed,reset,_flush,_final,flush,close,_destroy,_transform,_processChunk'
+BrotliCompress [ undefined, undefined, 16384, 0, false, 'BrotliCompress' ]
+BrotliCompress call true
+BrotliCompress proto 'BrotliCompress,constructor | Brotli,constructor | Zlib,constructor,params | ZlibBase,constructor,_closed,reset,_flush,_final,flush,close,_destroy,_transform,_processChunk'
+Unzip [ -1, 0, 16384, 0, false, 'Unzip' ]
+Unzip call true
+Unzip proto 'Unzip,constructor | Zlib,constructor,params | ZlibBase,constructor,_closed,reset,_flush,_final,flush,close,_destroy,_transform,_processChunk'
+len [ [ 1, 'Deflate' ], [ 1, 'crc32' ], [ 3, 'asyncBufferWrapper' ], [ 2, 'syncBufferWrapper' ], [ 1, 'value' ], [ 3, 'asyncBufferWrapper' ] ]
+-- stream
+maxcb [
+  'RangeError',
+  'ERR_BUFFER_TOO_LARGE',
+  'Cannot create a Buffer larger than 1000 bytes',
+  [ 'code' ]
+] undefined
+data 10
+written 23
+data 19
+ended
+finish 
+end 
+close 
+-- error
+error Error,Z_DATA_ERROR,-3,incorrect header check,errno,code
+close 
+true true
+-- cut
+data 23
+finish 
+error Error,Z_BUF_ERROR,-5,unexpected end of file,errno,code
+close 
+-- trail
+data 23
+error Error,Z_DATA_ERROR,-3,incorrect header check,errno,code
+close 
+-- trail0
+data 23
+end 
+error Error,ERR_STREAM_PUSH_AFTER_EOF,,stream.push() after EOF,code
+close 
+-- dtrail
+data 23
+end 
+finish 
+close 
+-- flush
+data 2
+data 15
+flushed 23
+again
+finish 
+data 6
+end 
+close 
+-- flush none
+data 2
+flushed
+finish 
+data 14
+end 
+close 
+-- flush after
+data 2
+finish 
+data 14
+end 
+again undefined
+flushed after end
+close 
+flush closed undefined
+cb
+-- bad flush
+bf ! TypeError ERR_INVALID_ARG_TYPE undefined The "chunk" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received undefined code
+-- params
+params  undefined
+params 10,0 ! RangeError ERR_OUT_OF_RANGE undefined The value of "level" is out of range. It must be >= -1 and <= 9. Received 10 code
+params 1,9 ! RangeError ERR_OUT_OF_RANGE undefined The value of "strategy" is out of range. It must be >= 0 and <= 4. Received 9 code
+params a,1 ! TypeError ERR_INVALID_ARG_TYPE undefined The "level" argument must be of type number. Received type string ('a') code
+params 1 undefined
+params undefined 9 0
+hello hello hello hellohello hello hello hello
+-- params inflate
+p undefined
+cb undefined
+-- params brotli
+p undefined
+data 1
+cb undefined
+-- reset
+hello hello hello hello
+-- reset brotli
+r undefined
+-- close
+close 
+closed
+closed 2
+-- close in write
+close 
+w2 Cannot call write after a stream was destroyed
+w null
+-- destroy
+error Error,,,mine,
+close 
+-- max stream
+data 10000
+finish 
+end 
+close 
+-- info
+null [ 'buffer', 'engine' ] 23
+-- cb errors
+Z_DATA_ERROR -3 incorrect header check undefined
+-- processChunk
+pc 'hello hello hello hello'
+pc cb []
+-- bytes
+set 5
+21 false undefined
+-- chunks
+64,64,64,8
+-- string encodings
+aba
+-- promisify
+hello hello hello hello
+ERR_INVALID_ARG_TYPE
+-- write type
+w ! TypeError ERR_INVALID_ARG_TYPE undefined The "chunk" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received type number (1) code
+w ! TypeError ERR_STREAM_NULL_VALUES undefined May not write null values to stream code
+-- brotli stream
+flushed true
+data 23
+data 23
+finish 
+end 
+close 
+-- brotli cut
+finish 
+error Error,Z_BUF_ERROR,-5,unexpected end of file,errno,code
+close 
+-- brotli bad
+error Error,ERR__ERROR_FORMAT_PADDING_1,-14,Decompression failed,errno,code
+close 
+-- brotli trail
+data 23
+end 
+finish 
+close 
+-- fixed
+hello hello hello hello
+hello hello hello hello
+hello hello hello hello
+hello hello hello hello
+hello hello hello hello
+-- kept handle
+one two three true true
+one two three true true
+-- many
+all
+-- inflate
+true
+-- gunzip
+true
+-- inflateRaw
+true
+-- unzip
+true
+-- brotliDecompress
+true

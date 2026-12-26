@@ -10,6 +10,7 @@ mod crypto;
 mod files;
 mod natives;
 pub mod terminals;
+mod zlib;
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -17,6 +18,7 @@ use std::rc::Rc;
 
 use bmux_js::host::{HostProperty, Rooted};
 use bmux_js::module::ModuleFailure;
+use bmux_js::value::Throw;
 use bmux_js::{JsResult, Runtime, Value};
 use bmux_js_resolve::Code as ErrorCode;
 
@@ -92,6 +94,7 @@ const SOURCES: &[(&str, &str)] = &[
     ("url", include_str!("url.js")),
     ("util", include_str!("util.js")),
     ("util/types", include_str!("util-types.js")),
+    ("zlib", include_str!("zlib.js")),
 ];
 
 /// Modules that are a part of another: `(name, module, property)`, or all of it.
@@ -125,6 +128,32 @@ pub fn names(name: &str) -> Option<&'static str> {
     NAMES
         .lines()
         .find_map(|line| line.strip_prefix(name)?.strip_prefix(": "))
+}
+
+/// The bytes of a value cannot be reached.
+pub struct Unreachable;
+
+impl Unreachable {
+    pub fn thrown(rt: &mut Runtime) -> Throw {
+        Throw::Value(rt.new_error("TypeError", "The bytes of a value cannot be reached"))
+    }
+}
+
+/// The bytes of a view or buffer. A view that lost its part of the buffer has none, as scripts
+/// see it. What else has no bytes here must not pass for empty.
+fn reach<'a>(rt: &'a Runtime, value: Option<&Value>) -> Result<&'a [u8], Unreachable> {
+    let value = value.ok_or(Unreachable)?;
+    match rt.bytes_of(value) {
+        Some(bytes) => Ok(bytes),
+        None if rt.is_lost_view(value) => Ok(&[]),
+        None => Err(Unreachable),
+    }
+}
+
+/// A copy of them.
+fn copied(rt: &mut Runtime, value: Option<&Value>) -> JsResult<Vec<u8>> {
+    let bytes = reach(rt, value).map(<[u8]>::to_vec);
+    bytes.map_err(|_| Unreachable::thrown(rt))
 }
 
 /// The error for a module of Node's that is not here.
@@ -258,6 +287,10 @@ impl State {
                     functions
                 });
                 Ok(functions.value())
+            });
+            let state = Rc::clone(self);
+            rt.define_function(object, "zlib", 0, move |rt, _, _| {
+                Ok(zlib::functions(rt, &state))
             });
             natives::define(rt, self, object);
             terminals::define(rt, self, object);

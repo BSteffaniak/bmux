@@ -386,6 +386,17 @@ impl Runtime {
         Ok(Value::Object(g))
     }
 
+    /// [`Self::new_uint8_array`] of bytes that are given away, which spares the copy.
+    ///
+    /// # Errors
+    ///
+    /// * They exceed the buffer limit.
+    pub fn new_uint8_array_of(&mut self, bytes: Vec<u8>) -> JsResult<Value> {
+        let proto = self.intrinsics.typed_arrays[TaKind::Uint8.index()].1;
+        let g = self.typed_array_of(proto, bytes)?;
+        Ok(Value::Object(g))
+    }
+
     /// The bytes viewed by a typed array or `DataView`, or held by an `ArrayBuffer`.
     #[must_use]
     pub fn view_bytes(&self, value: &Value) -> Option<Vec<u8>> {
@@ -427,6 +438,26 @@ impl Runtime {
             }
             _ => None,
         }
+    }
+
+    /// Whether `value` is a typed array or `DataView` whose part of the buffer is not there any
+    /// more, so that scripts see it with a length of 0: [`Self::bytes_of`] gives nothing then.
+    #[must_use]
+    pub fn is_lost_view(&self, value: &Value) -> bool {
+        let Value::Object(obj) = value else {
+            return false;
+        };
+        let (buffer, end) = match &self.heap.obj(*obj).kind {
+            ObjectKind::TypedArray(view) => {
+                let length = view.length.unwrap_or(0) * view.kind.size();
+                (view.buffer, view.offset + length)
+            }
+            ObjectKind::DataView(view) => (view.buffer, view.offset + view.length.unwrap_or(0)),
+            _ => return false,
+        };
+        // What has a buffer of another kind is not lost, but out of reach.
+        self.buffer(buffer)
+            .is_some_and(|data| data.detached || end > data.bytes.len())
     }
 
     /// The code units of a string in the form it has, one byte each if all are below 256.

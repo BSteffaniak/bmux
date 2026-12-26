@@ -256,7 +256,10 @@ fn every_module_has_the_names_of_nodes() {
     assert_eq!(checked.err, "");
     // Values that are no functions, which are `undefined` here.
     let missing: Vec<_> = checked.out.split_whitespace().collect();
-    let allowed = |name: &str| name.starts_with("constants.");
+    let allowed = |name: &str| {
+        let is_zstd = name.starts_with("zlib.") && name.contains("std");
+        is_zstd || name.starts_with("constants.")
+    };
     assert!(missing.iter().all(|name| allowed(name)), "{missing:?}");
 }
 
