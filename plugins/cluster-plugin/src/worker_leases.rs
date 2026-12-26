@@ -526,7 +526,8 @@ where
     }
 
     /// Asks the leader for a lease and has the worker verify and accept it. A worker `known`
-    /// from the lease before authenticates meanwhile, which saves its round trips.
+    /// from the lease before authenticates meanwhile, which saves its round trips. A worker that
+    /// sleeps is given up soon: input for when it is back must not wait for calls it lost.
     async fn acquire(
         &self,
         key: &LeaseKey,
@@ -545,23 +546,23 @@ where
         });
         let authenticated = async {
             let member = known.as_ref()?;
-            authenticated_worker(self.caller.as_ref(), &self.local_node_id, member)
-                .await
-                .ok()
+            let endpoint =
+                authenticated_worker(self.caller.as_ref(), &self.local_node_id, member).await;
+            Some(endpoint)
         };
         let (grant, authenticated) =
             grant_and_authentication(granted, authenticated, known.as_ref())
                 .await
                 .map_err(|error| lease_error(error, key))?;
         let endpoint = match authenticated {
-            Some(endpoint) => endpoint,
+            Some(endpoint) => endpoint?,
             None => {
                 authenticated_worker(self.caller.as_ref(), &self.local_node_id, &grant.worker)
                     .await?
             }
         };
         let sent = Instant::now();
-        let mut remote = EndpointDispatchClient::new(self.caller.as_ref(), endpoint.clone());
+        let mut remote = EndpointDispatchClient::for_attach(self.caller.as_ref(), endpoint.clone());
         let remaining = bmux_cluster_plugin_api::cluster_worker_command::client::accept_lease(
             &mut remote,
             grant.authority.clone(),
@@ -585,14 +586,14 @@ where
     }
 }
 
-/// The leader's grant, with the endpoint of the worker `known` from the lease before if the grant
-/// names it and it `authenticated`. Once the grant names another, or there is none, what goes on
-/// at the previous address is given up: it may not answer any more.
+/// The leader's grant, with what came of it that the worker `known` from the lease before was
+/// `authenticated`, if the grant names that one. Once the grant names another, or there is none,
+/// what goes on at the previous address is given up: it may not answer any more.
 async fn grant_and_authentication(
     granted: impl Future<Output = Result<WorkerLeaseGrant, ControlServiceError>> + Send,
-    authenticated: impl Future<Output = Option<String>> + Send,
+    authenticated: impl Future<Output = Option<Result<String, WorkerServiceError>>> + Send,
     known: Option<&ClusterMember>,
-) -> Result<(WorkerLeaseGrant, Option<String>), ControlServiceError> {
+) -> Result<(WorkerLeaseGrant, Option<Result<String, WorkerServiceError>>), ControlServiceError> {
     let mut granted = std::pin::pin!(granted);
     let mut authenticated = std::pin::pin!(authenticated);
     let (grant, early) = switchy_async::select! {
@@ -609,7 +610,8 @@ async fn grant_and_authentication(
     Ok((grant, endpoint))
 }
 
-/// The endpoint of an active worker, once it proved to be that member.
+/// The endpoint of an active worker, once it proved to be that member, each call to it within
+/// [`ATTACH_WORKER_TIMEOUT`](crate::endpoint::ATTACH_WORKER_TIMEOUT).
 ///
 /// # Errors
 ///
@@ -638,9 +640,9 @@ pub async fn authenticated_worker<C: ServiceCaller + Sync>(
                 member.node_id
             ))
         })?;
-    crate::endpoint::mutually_authenticate_endpoint(
+    crate::endpoint::mutually_authenticate_via(
         caller,
-        endpoint,
+        || EndpointDispatchClient::for_attach(caller, endpoint),
         &local_node_id.to_string(),
         &member.node_id,
     )

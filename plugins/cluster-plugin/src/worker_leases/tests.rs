@@ -267,7 +267,7 @@ async fn a_grant_for_another_member_record_does_not_wait_for_the_previous_addres
     assert_eq!(endpoint, None);
 
     // It may as well have answered before the grant came.
-    let answered = || std::future::ready(Some("memory://previous".to_string()));
+    let answered = || std::future::ready(Some(Ok("memory://previous".to_string())));
     let (_, endpoint) = grant_and_authentication(granted(), answered(), Some(&moved))
         .await
         .unwrap();
@@ -275,5 +275,16 @@ async fn a_grant_for_another_member_record_does_not_wait_for_the_previous_addres
     let (_, endpoint) = grant_and_authentication(granted(), answered(), Some(&worker))
         .await
         .unwrap();
-    assert_eq!(endpoint.as_deref(), Some("memory://previous"));
+    assert_eq!(endpoint, Some(Ok("memory://previous".to_string())));
+
+    // One that did not answer is not asked again for the same grant.
+    let silent = || {
+        std::future::ready(Some(Err(WorkerServiceError::Unavailable {
+            reason: "no answer".to_string(),
+        })))
+    };
+    let (_, endpoint) = grant_and_authentication(granted(), silent(), Some(&worker))
+        .await
+        .unwrap();
+    assert!(matches!(endpoint, Some(Err(_))), "{endpoint:?}");
 }
