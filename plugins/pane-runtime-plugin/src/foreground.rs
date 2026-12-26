@@ -15,7 +15,7 @@
 use std::time::Duration;
 
 use switchy_thread::sync::Arc;
-use switchy_thread::sync::atomic::{AtomicBool, Ordering};
+use switchy_thread::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use crate::platform::{ProcessEntry, Unobservable};
 
@@ -25,6 +25,10 @@ pub(crate) const MIN_INTERVAL: Duration = Duration::from_millis(100);
 /// Every pane's foreground is looked at, and a job's commands read again, at
 /// least this often.
 pub(crate) const REFRESH_INTERVAL: Duration = Duration::from_secs(1);
+
+/// How many refreshes after its last output a pane counts as active: the first
+/// can come between a command's echo and the command.
+const ACTIVE_REFRESHES: u8 = 2;
 
 /// What runs in a pane's terminal foreground.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -44,6 +48,8 @@ pub(crate) struct PaneForeground {
     requested: AtomicBool,
     /// The job's leader exited or ran another program: read its group again.
     reread: AtomicBool,
+    /// For how many refreshes the pane still counts as active.
+    active: AtomicU8,
     record: switchy_thread::sync::Mutex<(u64, Foreground)>,
 }
 
@@ -62,12 +68,14 @@ impl PaneForeground {
             wake: wake(),
             requested: AtomicBool::new(true),
             reread: AtomicBool::new(false),
+            active: AtomicU8::new(ACTIVE_REFRESHES),
             record: switchy_thread::sync::Mutex::new((0, Foreground::Shell)),
         })
     }
 
     /// Something the pane did may have changed its foreground: look again.
     pub(crate) fn request(&self) {
+        self.active.store(ACTIVE_REFRESHES, Ordering::Release);
         if !self.requested.swap(true, Ordering::AcqRel) {
             self.wake.notify_one();
         }
@@ -84,6 +92,15 @@ impl PaneForeground {
     /// clears it.
     pub(crate) fn take_reread(&self) -> bool {
         self.reread.swap(false, Ordering::AcqRel)
+    }
+
+    /// Whether the pane did something lately; asked once per refresh.
+    pub(crate) fn take_active(&self) -> bool {
+        self.active
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |left| {
+                left.checked_sub(1)
+            })
+            .is_ok()
     }
 
     /// Whether a look was requested since the last one; clears the request.
@@ -296,6 +313,13 @@ mod tests {
         assert!(foreground.take_request(), "a reread is a request");
         assert!(foreground.take_reread());
         assert!(!foreground.take_reread());
+
+        for _ in 0..ACTIVE_REFRESHES {
+            assert!(foreground.take_active());
+        }
+        assert!(!foreground.take_active());
+        foreground.request();
+        assert!(foreground.take_active());
 
         let (revision, state) = foreground.current();
         assert_eq!(state, Foreground::Shell);

@@ -206,16 +206,7 @@ fn layout_from_snapshot(node: &PaneRuntimeSnapshotV1Layout) -> PaneLayoutNode {
 pub(crate) fn changes_report(
     services: bmux_plugin_sdk::PluginHostServices,
 ) -> bmux_plugin::coalesced_report::CoalescedReport {
-    bmux_plugin::coalesced_report::CoalescedReport::new(
-        "pane-runtime-snapshot-changes",
-        move || {
-            let changes =
-                bmux_snapshot_plugin_api::snapshot_changes_v1::v1::Client::remote(services.clone());
-            async move {
-                let _ = changes.mark_dirty().await;
-            }
-        },
-    )
+    bmux_snapshot_runtime::changes_report!("pane-runtime-snapshot-changes", services)
 }
 
 /// The pane runtime's snapshot participant, served from the activation's
