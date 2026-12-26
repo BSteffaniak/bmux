@@ -6,7 +6,8 @@ use crate::consensus_driver::Reply;
 use crate::consensus_engine::Message;
 use crate::control_codec::FeatureActivationCommand;
 use bmux_cluster_plugin_api::cluster_types::{
-    CommandId, ControlCommand, ControlCommandRequest, WorkspaceId,
+    ClusterMemberState, CommandId, ConsensusVoterChangeAuthorization, ControlCommand,
+    ControlCommandRequest, WorkspaceId,
 };
 use switchy_fs::standard::temp_dir::TempDir;
 use switchy_thread::sync::RwLock;
@@ -773,7 +774,8 @@ impl EndpointCluster {
         &self,
         write: impl Fn(ConsensusNode) -> F + Send + Sync,
         lost_leader: impl Fn(&E) -> bool + Send + Sync,
-    ) where
+    ) -> T
+    where
         T: Send,
         E: std::fmt::Debug + Send,
         F: Future<Output = Result<T, E>> + Send,
@@ -785,7 +787,7 @@ impl EndpointCluster {
                 let leader = wait_for_leader(&running).await;
                 let node = running.iter().find(|node| node.node_id() == leader);
                 match write((*node.unwrap()).clone()).await {
-                    Ok(_) => return,
+                    Ok(answer) => return answer,
                     Err(error) if lost_leader(&error) => last = Some(error),
                     Err(error) => panic!("write failed: {error:?}"),
                 }
@@ -793,7 +795,7 @@ impl EndpointCluster {
             }
         })
         .await;
-        assert!(written.is_ok(), "no leader took the write: {last:?}");
+        written.unwrap_or_else(|_| panic!("no leader took the write: {last:?}"))
     }
 
     async fn mutate(&self, id: u128) {
@@ -895,4 +897,114 @@ async fn follower_catches_up_through_a_snapshot_over_generated_providers() {
         .filter(|name| name != "bmux-staging-v1")
         .collect::<Vec<_>>();
     assert!(leftovers.is_empty(), "{leftovers:?}");
+}
+
+/// A voter that asked to leave was taken out of the voters, and the leader stopped before it
+/// published that. Out of the voters it reads no membership epoch, and asks again without one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_voter_taken_out_before_its_record_was_published_can_finish_leaving() {
+    use bmux_cluster_plugin_api::cluster_types::ConsensusVoterChangeAction::Remove;
+    let mut cluster = EndpointCluster::new(3);
+    for index in 0..3 {
+        cluster.start(index).await;
+    }
+    let voters = |count: usize| {
+        (0..count)
+            .map(|index| (cluster.id(index), cluster.callers[index].endpoint.clone()))
+            .collect::<BTreeMap<_, _>>()
+    };
+    cluster.change_voters(voters(3)).await;
+    let members = crate::membership::list_members(cluster.callers[0].as_ref())
+        .unwrap()
+        .members;
+    let leader_id = cluster.id(0).to_string();
+    cluster
+        .on_leader(
+            |node| crate::consensus_membership::publish_members(node, &leader_id, members.clone()),
+            |error: &String| error.contains("NotLeader") || error.contains("QuorumUnavailable"),
+        )
+        .await;
+
+    let leaver = cluster.id(2).to_string();
+    let asks = |action, target: &str| {
+        crate::consensus_membership::authorize_voter_change(
+            &cluster.cluster,
+            action,
+            target,
+            &cluster.identities[2],
+            "unknown",
+            &members,
+            &crate::consensus_membership::removal_plan(&members, target).unwrap(),
+        )
+        .unwrap()
+    };
+    let leave = asks(Remove, &leaver);
+    let transition = |authorization: ConsensusVoterChangeAuthorization| {
+        let proposed =
+            crate::consensus_membership::removal_plan(&members, &authorization.target_node_id)
+                .unwrap();
+        cluster.on_leader(
+            move |node| {
+                let (authorization, proposed) = (authorization.clone(), proposed.clone());
+                async move {
+                    match node.apply_voter_transition(&authorization, proposed).await {
+                        // What it refuses is an answer too.
+                        Err(VoterTransitionError::Failed(reason)) => Ok(Err(reason)),
+                        other => other.map(|_| Ok(())),
+                    }
+                }
+            },
+            |_| true,
+        )
+    };
+    let state_of = |id: &str| {
+        cluster
+            .node(0)
+            .read_stale_view()
+            .unwrap()
+            .members
+            .into_iter()
+            .find(|member| member.node_id == id)
+            .unwrap()
+            .state
+    };
+
+    // While it is a voter, it proves that it knows the membership it changes.
+    let refused = transition(leave.clone()).await.unwrap_err();
+    assert!(refused.contains("stale epoch"), "{refused}");
+
+    cluster.change_voters(voters(2)).await;
+    // It speaks for itself only.
+    let other = cluster.id(1).to_string();
+    let refused = transition(asks(Remove, &other)).await.unwrap_err();
+    assert!(
+        refused.contains("not a current committed voter"),
+        "{refused}"
+    );
+    assert_eq!(state_of(&leaver), ClusterMemberState::Active);
+
+    transition(leave).await.unwrap();
+    let mut revisions = cluster.node(0).revision_watch();
+    while state_of(&leaver) != ClusterMemberState::Left {
+        revisions.changed().await.unwrap();
+    }
+    assert_eq!(state_of(&other), ClusterMemberState::Active);
+
+    for index in 0..3 {
+        cluster.stop(index).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_removed_node_runs_no_more_though_another_of_its_id_does() {
+    let mut cluster = EndpointCluster::new(1);
+    cluster.start(0).await;
+    let first = cluster.node(0).clone();
+    assert!(cluster.registries[0].runs(&first));
+    cluster.stop(0).await;
+    assert!(!cluster.registries[0].runs(&first));
+    cluster.start(0).await;
+    assert!(!cluster.registries[0].runs(&first));
+    assert!(cluster.registries[0].runs(cluster.node(0)));
+    cluster.stop(0).await;
 }

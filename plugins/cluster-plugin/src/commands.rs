@@ -395,15 +395,41 @@ async fn read_authoritative_members(
 }
 
 #[allow(clippy::too_many_lines)]
+/// The endpoint of the member that accepts the leave of `leaving`: the one that enrolled it
+/// while that is active, as any other may be asked. None when no other member is left.
+fn leave_through<'a>(
+    members: &'a [ClusterMember],
+    leaving: &str,
+    enrolled_by: &str,
+) -> Option<&'a str> {
+    members
+        .iter()
+        .filter(|member| member.state == ClusterMemberState::Active && member.node_id != leaving)
+        .filter_map(|member| member.endpoint.as_deref())
+        .min_by_key(|endpoint| *endpoint != enrolled_by)
+}
+
 pub async fn run_cluster_leave(context: &NativeCommandContext) -> Result<i32, String> {
     let mut local = bmux_plugin::ServiceCallerDispatchClient::new_async(context);
     let prepared = bmux_cluster_plugin_api::cluster_command::client::leave_prepare(&mut local)
         .await
         .map_err(|error| format!("cluster leave prepare failed: {error}"))?;
 
-    let committed = read_authoritative_members(context).await?;
+    // The members answer one that left no more, when the leave was interrupted and is asked
+    // for again: they still say so to a request to remove it.
+    let (committed, unanswered) = match read_authoritative_members(context).await {
+        Ok(committed) => (committed, None),
+        Err(error) => (list_members(context)?, Some(error)),
+    };
     let epoch = committed.membership_epoch.as_deref();
     let membership = committed.members;
+    if unanswered.is_none()
+        && membership.iter().any(|member| {
+            member.node_id == prepared.node_id && member.state == ClusterMemberState::Left
+        })
+    {
+        return finish_cluster_leave(context, prepared.leave_id).await;
+    }
     let cluster_id = membership
         .first()
         .map(|member| member.cluster_id.as_str())
@@ -432,7 +458,9 @@ pub async fn run_cluster_leave(context: &NativeCommandContext) -> Result<i32, St
             bmux_cluster_plugin_api::cluster_types::ConsensusVoterChangeAction::Remove,
             &prepared.node_id,
             &local_identity,
-            epoch.ok_or("committed membership epoch unavailable")?,
+            epoch
+                .or_else(|| unanswered.is_some().then_some("unknown"))
+                .ok_or("committed membership epoch unavailable")?,
             &membership,
             &consensus_membership::removal_plan(&membership, &prepared.node_id)?,
         )?)
@@ -440,81 +468,139 @@ pub async fn run_cluster_leave(context: &NativeCommandContext) -> Result<i32, St
         None
     };
 
-    if let Some(issuer) = prepared.issuer_endpoint.as_deref() {
-        let authenticated = async {
-            let members = read_authoritative_members(context)
+    let through = prepared
+        .issuer_endpoint
+        .as_deref()
+        .and_then(|issuer| leave_through(&membership, &prepared.node_id, issuer));
+    if let Some(unanswered) = unanswered {
+        let has_left = match (through, &remove_authorization) {
+            (Some(member), Some(authorization)) => {
+                let mut remote =
+                    endpoint::EndpointDispatchClient::for_membership_transition(context, member);
+                bmux_cluster_plugin_api::cluster_command::client::consensus_remove_voter(
+                    &mut remote,
+                    authorization.clone(),
+                )
                 .await
-                .map_err(endpoint::PeerAuthenticationFailure::Local)?;
-            let expected_issuer_node_id = members
-                .members
-                .iter()
-                .find(|member| member.endpoint.as_deref() == Some(issuer))
-                .map(|member| member.node_id.as_str())
-                .ok_or_else(|| {
-                    endpoint::PeerAuthenticationFailure::Local(
-                        "leave issuer endpoint has no matching member".to_string(),
-                    )
-                })?;
-            endpoint::mutually_authenticate_endpoint(
-                context,
-                issuer,
-                &prepared.node_id,
-                expected_issuer_node_id,
-            )
-            .await
-        }
-        .await
-        .map_err(|error| format!("pre-leave mutual peer authentication failed: {error}"))?;
-        if authenticated.node_id != prepared.node_id {
-            return Err("pre-leave peer authentication returned the wrong claimant".to_string());
-        }
-        if departing_voter {
-            let mut remote =
-                endpoint::EndpointDispatchClient::for_membership_transition(context, issuer);
-            bmux_cluster_plugin_api::cluster_command::client::consensus_remove_voter(
-                &mut remote,
-                remove_authorization.clone().expect("departing voter proof"),
-            )
-            .await
-            .map_err(|error| format!("departing voter removal failed: {error}"))?;
-        }
-        let mut remote = endpoint::EndpointDispatchClient::new(context, issuer);
-        bmux_cluster_plugin_api::cluster_command::client::accept_leave(
-            &mut remote,
-            prepared.leave_id.clone(),
-            prepared.cluster_id.clone(),
-            prepared.node_id.clone(),
-            prepared.signature.clone(),
-        )
-        .await
-        .map_err(|error| format!("remote leave acceptance failed: {error}"))?;
-    } else {
-        if departing_voter {
-            let mut local = bmux_plugin::ServiceCallerDispatchClient::new_async(context);
-            bmux_cluster_plugin_api::cluster_command::client::consensus_remove_voter(
-                &mut local,
-                remove_authorization.clone().expect("departing voter proof"),
-            )
-            .await
-            .map_err(|error| format!("departing voter removal failed: {error}"))?;
-        }
-        let mut local = bmux_plugin::ServiceCallerDispatchClient::new_async(context);
-        bmux_cluster_plugin_api::cluster_command::client::accept_leave(
-            &mut local,
-            prepared.leave_id.clone(),
-            prepared.cluster_id.clone(),
-            prepared.node_id.clone(),
-            prepared.signature.clone(),
-        )
-        .await
-        .map_err(|error| format!("local leave acceptance failed: {error}"))?;
+                .is_ok()
+            }
+            _ => false,
+        };
+        return if has_left {
+            finish_cluster_leave(context, prepared.leave_id).await
+        } else {
+            Err(unanswered)
+        };
     }
+    if let Some(member) = through {
+        leave_at(context, member, &prepared, remove_authorization).await?;
+    } else {
+        leave_here(context, &prepared, remove_authorization).await?;
+    }
+    finish_cluster_leave(context, prepared.leave_id).await
+}
 
-    let mut local = bmux_plugin::ServiceCallerDispatchClient::new_async(context);
-    let result =
-        bmux_cluster_plugin_api::cluster_command::client::leave(&mut local, prepared.leave_id)
+/// Have the member at `issuer` take this one out of the cluster.
+async fn leave_at(
+    context: &NativeCommandContext,
+    issuer: &str,
+    prepared: &ClusterLeaveRequest,
+    remove_authorization: Option<
+        bmux_cluster_plugin_api::cluster_types::ConsensusVoterChangeAuthorization,
+    >,
+) -> Result<(), String> {
+    let authenticated = async {
+        let members = read_authoritative_members(context)
             .await
-            .map_err(|error| format!("cluster leave commit failed: {error}"))?;
+            .map_err(endpoint::PeerAuthenticationFailure::Local)?;
+        let expected_issuer_node_id = members
+            .members
+            .iter()
+            .find(|member| {
+                member.state == ClusterMemberState::Active
+                    && member.endpoint.as_deref() == Some(issuer)
+            })
+            .map(|member| member.node_id.as_str())
+            .ok_or_else(|| {
+                endpoint::PeerAuthenticationFailure::Local(
+                    "leave issuer endpoint has no matching member".to_string(),
+                )
+            })?;
+        endpoint::mutually_authenticate_endpoint(
+            context,
+            issuer,
+            &prepared.node_id,
+            expected_issuer_node_id,
+        )
+        .await
+    }
+    .await
+    .map_err(|error| format!("pre-leave mutual peer authentication failed: {error}"))?;
+    if authenticated.node_id != prepared.node_id {
+        return Err("pre-leave peer authentication returned the wrong claimant".to_string());
+    }
+    if let Some(authorization) = remove_authorization {
+        let mut remote =
+            endpoint::EndpointDispatchClient::for_membership_transition(context, issuer);
+        bmux_cluster_plugin_api::cluster_command::client::consensus_remove_voter(
+            &mut remote,
+            authorization,
+        )
+        .await
+        .map_err(|error| format!("departing voter removal failed: {error}"))?;
+    }
+    let mut remote = endpoint::EndpointDispatchClient::new(context, issuer);
+    bmux_cluster_plugin_api::cluster_command::client::accept_leave(
+        &mut remote,
+        prepared.leave_id.clone(),
+        prepared.cluster_id.clone(),
+        prepared.node_id.clone(),
+        prepared.signature.clone(),
+    )
+    .await
+    .map_err(|error| format!("remote leave acceptance failed: {error}"))?;
+    Ok(())
+}
+
+/// Have this machine take itself out of the cluster, whose last member it is.
+async fn leave_here(
+    context: &NativeCommandContext,
+    prepared: &ClusterLeaveRequest,
+    remove_authorization: Option<
+        bmux_cluster_plugin_api::cluster_types::ConsensusVoterChangeAuthorization,
+    >,
+) -> Result<(), String> {
+    if let Some(authorization) = remove_authorization {
+        let mut local = bmux_plugin::ServiceCallerDispatchClient::new_async(context);
+        bmux_cluster_plugin_api::cluster_command::client::consensus_remove_voter(
+            &mut local,
+            authorization,
+        )
+        .await
+        .map_err(|error| format!("departing voter removal failed: {error}"))?;
+    }
+    let mut local = bmux_plugin::ServiceCallerDispatchClient::new_async(context);
+    bmux_cluster_plugin_api::cluster_command::client::accept_leave(
+        &mut local,
+        prepared.leave_id.clone(),
+        prepared.cluster_id.clone(),
+        prepared.node_id.clone(),
+        prepared.signature.clone(),
+    )
+    .await
+    .map_err(|error| format!("local leave acceptance failed: {error}"))?;
+    Ok(())
+}
+
+/// Have this machine forget the cluster, whose members count it as left.
+async fn finish_cluster_leave(
+    context: &NativeCommandContext,
+    leave_id: String,
+) -> Result<i32, String> {
+    let mut local = bmux_plugin::ServiceCallerDispatchClient::new_async(context);
+    let result = bmux_cluster_plugin_api::cluster_command::client::leave(&mut local, leave_id)
+        .await
+        .map_err(|error| format!("cluster leave commit failed: {error}"))?;
     println!("left cluster: node_id={}", result.node_id);
     Ok(EXIT_OK)
 }

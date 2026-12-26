@@ -548,8 +548,11 @@ impl bmux_cluster_plugin_api::cluster_command::v1::ClusterCommand for ClusterPlu
         let activation_caller = self.activation_caller().ok();
         let activation_caller = activation_caller.as_ref();
         serving(ctx, async {
-            let mut result = redeem_enrollment(ctx, &req)
-                .map_err(|error| ServiceResponse::error("redeem_enrollment_failed", error))?;
+            let failed = |error| ServiceResponse::error("redeem_enrollment_failed", error);
+            let committed = crate::members_for_joiner(ctx, &req, nodes, activation_caller)
+                .await
+                .map_err(failed)?;
+            let mut result = redeem_enrollment(ctx, &req).map_err(failed)?;
             if let Ok(node) = nodes.clone().get(
                 *load_or_create_node_identity(ctx)
                     .map_err(|error| ServiceResponse::error("redeem_enrollment_failed", error))?
@@ -564,13 +567,7 @@ impl bmux_cluster_plugin_api::cluster_command::v1::ClusterCommand for ClusterPlu
                 .await
                 .map_err(|error| ServiceResponse::error("redeem_enrollment_failed", error))?;
             }
-            if result.member.capabilities.consensus_role == ClusterConsensusRole::Voter {
-                // The joiner asks over its remote stream, and this issuer may
-                // not lead (an election moved leadership): forward the read as
-                // this plugin, which may dial the leader.
-                let committed = authoritative_members_via(ctx, nodes, activation_caller)
-                    .await
-                    .map_err(|error| ServiceResponse::error("redeem_enrollment_failed", error))?;
+            if let Some(committed) = committed {
                 let epoch = committed.membership_epoch.as_deref().ok_or_else(|| {
                     ServiceResponse::error(
                         "redeem_enrollment_failed",
@@ -650,12 +647,32 @@ impl bmux_cluster_plugin_api::cluster_command::v1::ClusterCommand for ClusterPlu
         let ctx = admitted(cx)?;
         let req: bmux_cluster_plugin_api::cluster_command::client::LeaveRequest =
             bmux_cluster_plugin_api::cluster_command::client::LeaveRequest { leave_id };
+        let nodes = &self.nodes;
+        let bootstrap = &self.bootstrap;
         let trust = &self.trust;
         let activation_caller = self.activation_caller().ok();
         let activation_caller = activation_caller.as_ref();
         serving(ctx, async {
+            // None starts meanwhile: it would be of the cluster just left.
+            let _start_guard = bootstrap.lock().await;
             let result = commit_leave(ctx, &req.leave_id)
                 .map_err(|error| ServiceResponse::error("leave_failed", error))?;
+            // It is no member's node any more, and this machine may join another cluster.
+            let node = result
+                .node_id
+                .parse()
+                .and_then(|node_id| nodes.remove(node_id))
+                .map_err(|error| ServiceResponse::error("leave_failed", error))?;
+            if let Some(node) = node
+                && let Err(error) = node.shutdown().await
+            {
+                switchy_log::warn!(%error, "stopping the left cluster's consensus node");
+            }
+            if let Some(caller) = activation_caller {
+                self.renew_node_identity(ctx, Arc::clone(caller))
+                    .await
+                    .map_err(|error| ServiceResponse::error("leave_failed", error))?;
+            }
             // No cluster identity remains: release every saved host and
             // device the cluster created on this machine.
             reconcile_member_trust_now(trust, activation_caller, &result.node_id, &[]).await;

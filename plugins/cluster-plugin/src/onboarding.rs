@@ -18,7 +18,9 @@ use bmux_cluster_plugin_api::cluster_workspace_types::WorkspaceLaunch;
 use bmux_cluster_plugin_api::{cluster_command, cluster_query, cluster_workspace_command_v2};
 use bmux_connections_plugin_api::hosting_types::{DeviceRole, PairingEventKind};
 use bmux_connections_plugin_api::saved_host_types::PairingRedemption;
-use bmux_connections_plugin_api::{hosting_commands, hosting_state, pairing_client_commands};
+use bmux_connections_plugin_api::{
+    hosting_commands, hosting_state, pairing_client_commands, peer_pairing_commands,
+};
 use bmux_plugin::{HostRuntimeApi, ServiceCallerDispatchClient, TypedServiceCaller};
 use bmux_plugin_sdk::CoreCliCommandRequest;
 use std::time::Duration;
@@ -233,10 +235,12 @@ pub async fn run_cluster_invite(context: &NativeCommandContext) -> Result<i32, S
             return Err(format!("creating the enrollment token failed: {error}"));
         }
     };
+    let token = decode_and_verify_enrollment_token(&token.token, now_unix_ms())?;
+    let enrollment = token.claims.request_id.clone();
     let invite = Invite {
         link: session.link.clone(),
         issuer_host_key,
-        token: decode_and_verify_enrollment_token(&token.token, now_unix_ms())?,
+        token,
     }
     .encode()?;
     println!("On the machine to add, run (valid for 10 minutes, once):");
@@ -248,7 +252,10 @@ pub async fn run_cluster_invite(context: &NativeCommandContext) -> Result<i32, S
     println!("Waiting for it to join (Ctrl-C to stop)...");
 
     // The invite is the authority: approve the first device that proves its
-    // pairing secret, then wait for that device's machine to join.
+    // pairing secret, then wait for that device's machine to join. A machine
+    // still paired from before (its first join was interrupted, say) does not
+    // pair again, and only redeems the invite's token.
+    let mut cluster_owned = true;
     let device_key = loop {
         let event = hosting_commands::client::next_pairing_event(
             &mut client,
@@ -280,19 +287,14 @@ pub async fn run_cluster_invite(context: &NativeCommandContext) -> Result<i32, S
                     PairingEventKind::Withdrawn => continue,
                     PairingEventKind::Idle | PairingEventKind::Request => {}
                 }
-                // An earlier invite of this machine's paired it, but its join came to nothing
-                // and it may have forgotten this one since. That pairing would refuse this one.
-                if crate::member_trust::is_pending_invite(context, &requester)? {
-                    crate::member_trust::undo_pairing(
-                        context,
-                        &Claim::Device {
-                            device_key: &requester,
-                        },
-                    )
-                    .await
-                    .map_err(|error| {
-                        format!("revoking the new machine's earlier pairing failed: {error}")
-                    })?;
+                // The cluster paired it before, for a join that came to nothing or a membership
+                // it left, and it forgot this machine since. That pairing would refuse this one.
+                if crate::member_trust::is_cluster_owned(context, &requester)? {
+                    crate::member_trust::release_device(context, &requester)
+                        .await
+                        .map_err(|error| {
+                            format!("revoking the new machine's earlier pairing failed: {error}")
+                        })?;
                 }
                 // Recorded before approving: an invite interrupted from here
                 // on leaves a pairing reconciliation revokes unless the
@@ -304,17 +306,15 @@ pub async fn run_cluster_invite(context: &NativeCommandContext) -> Result<i32, S
                         .saturating_add(u64::try_from(INVITE_TTL.as_millis()).unwrap_or(u64::MAX))
                         .saturating_add(INVITE_CLAIM_MARGIN_MS),
                 )?;
-                let decided = hosting_commands::client::decide_pairing(
+                // As a peer, so that a member that forgets this machine and trusts it again
+                // (it left, and joined through another member) is still known here.
+                let decided = peer_pairing_commands::client::approve_peer(
                     &mut client,
                     session.session_id.clone(),
                     request_id,
-                    true,
                 )
                 .await
-                .map_err(|error| format!("approving the new machine failed: {error}"))
-                .and_then(|device| {
-                    device.ok_or_else(|| "the new machine's pairing was not approved".to_string())
-                });
+                .map_err(|error| format!("approving the new machine failed: {error}"));
                 let device = match decided {
                     Ok(device) => device,
                     Err(error) => {
@@ -332,6 +332,13 @@ pub async fn run_cluster_invite(context: &NativeCommandContext) -> Result<i32, S
             PairingEventKind::Ended => return Err(invite_ended(event.reason.as_deref())),
             PairingEventKind::Withdrawn | PairingEventKind::Idle => {}
         }
+        if let Some(device_key) = enrolled_device(context, &enrollment)? {
+            let _ = hosting_commands::client::end_pairing(&mut client, session.session_id).await;
+            // One its owner paired is not the cluster's to revoke.
+            cluster_owned = crate::member_trust::is_cluster_owned(context, &device_key)?;
+            println!("The new machine is paired already; joining...");
+            break device_key;
+        }
     };
     let deadline = bmux_plugin_sdk::rt::time::Instant::now() + INVITE_TTL;
     loop {
@@ -347,13 +354,15 @@ pub async fn run_cluster_invite(context: &NativeCommandContext) -> Result<i32, S
         {
             // The approved device now belongs to the cluster: it is revoked
             // when that member leaves.
-            crate::member_trust::claim(
-                context,
-                &joined.node_id,
-                &Claim::Device {
-                    device_key: &device_key,
-                },
-            )?;
+            if cluster_owned {
+                crate::member_trust::claim(
+                    context,
+                    &joined.node_id,
+                    &Claim::Device {
+                        device_key: &device_key,
+                    },
+                )?;
+            }
             println!(
                 "'{}' joined the cluster.",
                 joined.endpoint.as_deref().unwrap_or(&joined.node_id)
@@ -369,6 +378,9 @@ pub async fn run_cluster_invite(context: &NativeCommandContext) -> Result<i32, S
                      again, with a new invite"
                         .to_string(),
                 );
+            }
+            if !cluster_owned {
+                return Err("the paired machine did not finish joining in time".to_string());
             }
             // The pairing exists only for the join; do not leave it behind.
             let undone = crate::member_trust::undo_pairing(
@@ -412,34 +424,42 @@ pub async fn run_join_invite(context: &NativeCommandContext, text: &str) -> Resu
             "the cluster already has a member named '{node}'; pass --node-name"
         ));
     }
-    // Reach the issuer: pair with it unless this machine already saved it.
+    // Reach the issuer: pair with it unless this machine already saved it, and is known there.
+    // One saved for a cluster may not know this machine: this one may have joined, and been told
+    // of that member, without that member hearing of it, or the member may have forgotten it.
     let saved = endpoint::saved_hosts(context).await?;
     let paired = Claim::Host {
         alias: &issuer,
         host_key: &invite.issuer_host_key,
     };
     let mut paired_now = false;
-    match saved.iter().find(|host| host.alias == issuer) {
-        Some(host) if host.host_key == invite.issuer_host_key => {}
+    let mut client = ServiceCallerDispatchClient::new_async(context);
+    let is_saved = match saved.iter().find(|host| host.alias == issuer) {
+        Some(host) if host.host_key == invite.issuer_host_key => true,
         Some(_) => {
             return Err(format!(
                 "a saved host named '{issuer}' is a different machine; rename it first (`bmux remote rename {issuer} <new>`)"
             ));
         }
-        None => {
-            let mut client = ServiceCallerDispatchClient::new_async(context);
-            pairing_client_commands::client::redeem_pairing(
-                &mut client,
-                PairingRedemption {
-                    link: invite.link,
-                    alias: Some(issuer.clone()),
-                    device_name: Some(node.clone()),
-                },
-            )
+        None => false,
+    };
+    if !is_saved
+        || peer_pairing_commands::client::refused_by(&mut client, issuer.clone())
             .await
-            .map_err(|error| format!("pairing with '{issuer}' failed: {error}"))?;
-            paired_now = true;
-        }
+            .map_err(|error| format!("asking whether '{issuer}' knows this machine: {error}"))?
+    {
+        pairing_client_commands::client::redeem_pairing(
+            &mut client,
+            PairingRedemption {
+                link: invite.link,
+                alias: Some(issuer.clone()),
+                device_name: Some(node.clone()),
+            },
+        )
+        .await
+        .map_err(|error| format!("pairing with '{issuer}' failed: {error}"))?;
+        // One saved before stays whose it was.
+        paired_now = !is_saved;
     }
     let result = match join_with_token(
         context,

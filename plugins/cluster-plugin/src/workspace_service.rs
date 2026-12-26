@@ -295,7 +295,9 @@ pub fn choose_member<'a>(
         .map(|requested| {
             view.members
                 .iter()
-                .find(|member| is_named(member, requested))
+                .filter(|member| is_named(member, requested))
+                // One that left may have had the name of one that joined since.
+                .max_by_key(|member| member.state == ClusterMemberState::Active)
                 .ok_or_else(|| format!("no cluster member is named '{requested}'"))
         })
         .transpose()?;

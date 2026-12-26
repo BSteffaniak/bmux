@@ -18,6 +18,11 @@ const PEER_AUTH_PROTOCOL_VERSION: u16 = 1;
 const PEER_AUTH_CHALLENGE_TTL_MS: u64 = 30_000;
 const CREDENTIAL_ROTATION_TTL_MS: u64 = 30_000;
 const MAX_ACCEPTED_ROTATIONS: usize = 1_024;
+/// The enrollments a node keeps at most: its membership state must stay readable, and each
+/// takes about 2 KiB.
+const MAX_ENROLLMENTS: usize = 256;
+/// How many enrollments that can no longer be used a node still lists.
+const KEPT_SPENT_ENROLLMENTS: usize = 16;
 const MAX_PEER_AUTH_CLOCK_SKEW_MS: u64 = 5_000;
 const MAX_PEER_AUTH_TRACKED_ENTRIES: usize = 1_024;
 const DEFAULT_ENROLLMENT_TTL_MS: u64 = 10 * 60 * 1_000;
@@ -336,6 +341,55 @@ pub struct MembershipState {
     accepted_rotations: BTreeMap<String, StoredCredentialRotation>,
 }
 
+impl MembershipState {
+    /// Forget spent enrollments, so that another can be kept.
+    ///
+    /// # Errors
+    /// Fails when too many are in use.
+    fn make_room_for_enrollment(&mut self, now: u64) -> Result<(), String> {
+        self.forget_spent_enrollments(now);
+        if self.enrollment_tokens.len() < MAX_ENROLLMENTS {
+            return Ok(());
+        }
+        Err(format!(
+            "{MAX_ENROLLMENTS} enrollments of this node are in use; wait for some to expire"
+        ))
+    }
+
+    /// Forget the enrollments that expired, so the state stays small however many this node
+    /// makes. Kept are the last few, for listing, and of each member the newest
+    /// it joined with: this node vouches for it until it is revoked.
+    fn forget_spent_enrollments(&mut self, now: u64) {
+        let mut newest = BTreeMap::<&str, (u64, &str)>::new();
+        for (id, enrollment) in &self.enrollment_tokens {
+            if let Some(node_id) = enrollment.consumed_by.as_deref()
+                && self
+                    .members
+                    .get(node_id)
+                    .is_some_and(|member| member.state == ClusterMemberState::Active)
+            {
+                let this = (enrollment.expires_at_unix_ms, id.as_str());
+                let known = newest.entry(node_id).or_insert(this);
+                *known = this.max(*known);
+            }
+        }
+        let vouched: BTreeSet<&str> = newest.values().map(|(_, id)| *id).collect();
+        let mut spent: Vec<(u64, String)> = self
+            .enrollment_tokens
+            .iter()
+            .filter(|(id, enrollment)| {
+                enrollment.expires_at_unix_ms < now && !vouched.contains(id.as_str())
+            })
+            .map(|(id, enrollment)| (enrollment.expires_at_unix_ms, id.clone()))
+            .collect();
+        spent.sort_unstable();
+        let forgotten = spent.len().saturating_sub(KEPT_SPENT_ENROLLMENTS);
+        for (_, id) in spent.drain(..forgotten) {
+            self.enrollment_tokens.remove(&id);
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct StoredEnrollment {
     request_id: String,
@@ -458,13 +512,15 @@ pub fn adopt_join_result(
     }
     let local_identity = load_or_create_node_identity(caller)?;
     if let Some(existing_cluster) = load_cluster_id(caller)? {
-        return existing_join_result(caller, &token, &local_identity, existing_cluster);
+        return join_again(caller, request, &token, &local_identity, existing_cluster);
     }
     validate_join_result(&token, &local_identity, &request.enrollment_result)?;
 
     let _guard = identity_init_guard(caller)?;
     if let Some(existing_cluster) = load_cluster_id(caller)? {
-        return existing_join_result(caller, &token, &local_identity, existing_cluster);
+        return Err(format!(
+            "this node joined cluster {existing_cluster} meanwhile"
+        ));
     }
     let cluster_id = token.claims.cluster_id.parse::<ClusterId>()?;
     let state = MembershipState {
@@ -520,8 +576,11 @@ fn ensure_pending_join_record(
     )
 }
 
-fn existing_join_result(
+/// Join the cluster this node recorded as its own before: that join was interrupted, or its
+/// answer lost. The issuer vouches for what the members' records are now, this node's included.
+fn join_again(
     caller: &impl ClusterRuntimeOps,
+    request: &ClusterCommandJoinRequest,
     token: &SignedEnrollmentToken,
     identity: &NodeIdentity,
     cluster_id: ClusterId,
@@ -529,7 +588,18 @@ fn existing_join_result(
     if cluster_id.to_string() != token.claims.cluster_id {
         return Err("this node already belongs to a different cluster".to_string());
     }
-    let state = require_membership_state(caller, cluster_id)?;
+    validate_join_result(token, identity, &request.enrollment_result)?;
+    let _guard = identity_init_guard(caller)?;
+    let mut state = require_membership_state(caller, cluster_id)?;
+    state.issuer_endpoint = Some(request.issuer.trim().to_string());
+    state.members.extend(
+        request
+            .enrollment_result
+            .members
+            .iter()
+            .map(|member| (member.node_id.clone(), member.clone())),
+    );
+    store_membership_state(caller, &state)?;
     ensure_pending_join_record(caller, token, identity, &state)?;
     let member = state
         .members
@@ -608,12 +678,36 @@ pub fn commit_leave(
         return Err("prepared leave does not match current cluster membership".to_string());
     }
     clear_local_cluster_membership(caller)?;
-    clear_identity_record(caller, PENDING_LEAVE_STORAGE_KEY)?;
+    finish_leave(caller)?;
     Ok(ClusterLeaveResult {
         leave_id: pending.transaction,
         node_id: pending.node,
         left: true,
     })
+}
+
+/// Finish a leave that has cleared the local membership: this machine's node identity left with
+/// it. A cluster never takes a member back that left, so a machine that joins again does as a
+/// new one.
+fn finish_leave(caller: &impl ClusterRuntimeOps) -> Result<(), String> {
+    clear_identity_record(caller, NODE_IDENTITY_STORAGE_KEY)?;
+    clear_identity_record(caller, PENDING_LEAVE_STORAGE_KEY)
+}
+
+/// Finish a leave that was interrupted once it had cleared the local membership.
+///
+/// # Errors
+/// Fails when cluster storage is unavailable or a record is corrupt.
+pub fn finish_interrupted_leave(caller: &impl ClusterRuntimeOps) -> Result<(), String> {
+    let _guard = identity_init_guard(caller)?;
+    if load_identity_record(caller, PENDING_LEAVE_STORAGE_KEY)?.is_some()
+        && load_cluster_id(caller)?.is_none()
+    {
+        // The rest of it may be there still.
+        clear_local_cluster_membership(caller)?;
+        finish_leave(caller)?;
+    }
+    Ok(())
 }
 
 pub fn accept_leave_prepare(
@@ -740,8 +834,15 @@ fn validate_join_result(
         return Err("issuer returned a different negotiated protocol".to_string());
     }
     verify_membership_credential(&result.member, now_unix_ms())?;
-    if result.member.credential_issuer_node_id != token.claims.issuer_node_id
-        || result.member.credential_issuer_public_key != token.claims.issuer_public_key
+    // One that joined before, unknown to itself, has the credential of that time: maybe another
+    // member's, which the issuer vouches for.
+    let vouched = result.members.iter().any(|member| {
+        member.node_id == result.member.credential_issuer_node_id
+            && member.public_key == result.member.credential_issuer_public_key
+    });
+    if !vouched
+        && (result.member.credential_issuer_node_id != token.claims.issuer_node_id
+            || result.member.credential_issuer_public_key != token.claims.issuer_public_key)
     {
         return Err("membership credential issuer does not match enrollment token".to_string());
     }
@@ -2104,6 +2205,7 @@ pub fn create_enrollment_token(
         });
     }
     let now = now_unix_ms();
+    state.make_room_for_enrollment(now)?;
     let expires_at_unix_ms = now
         .checked_add(ttl_ms)
         .ok_or_else(|| "enrollment expiry overflow".to_string())?;
@@ -2143,7 +2245,86 @@ pub fn create_enrollment_token(
     })
 }
 
-#[allow(clippy::too_many_lines)]
+/// Whether `member` is the active membership of the machine that makes `request`, as it asks for
+/// it. Its addresses may have changed: its keys say who it is.
+pub fn is_joining_machine(
+    member: &ClusterMember,
+    request: &ClusterCommandRedeemEnrollmentRequest,
+    capabilities: &ClusterNodeCapabilities,
+) -> Result<bool, String> {
+    let keys = |transport: &Option<MemberTransport>| {
+        transport
+            .as_ref()
+            .map(|transport| (transport.host_key.clone(), transport.device_key.clone()))
+    };
+    Ok(member.state == ClusterMemberState::Active
+        && member.node_id == request.node_id
+        && member.public_key == request.public_key
+        && member.endpoint == request.endpoint
+        && keys(&member.transport) == keys(&request.transport)
+        && member.capabilities == *capabilities
+        && member.negotiated_protocol
+            == negotiate_protocol(&current_protocol_offer(), &request.protocol)?)
+}
+
+/// The record of the machine that makes `request`, as a member. Its credential is a new one,
+/// unless it joined before, unknown to itself (its join was interrupted, or the answer lost):
+/// the cluster may have committed the one it was given then.
+fn enrolled_member(
+    issuer: &NodeIdentity,
+    cluster_id: ClusterId,
+    state: &MembershipState,
+    request: &ClusterCommandRedeemEnrollmentRequest,
+    claims: &EnrollmentClaims,
+) -> Result<ClusterMember, String> {
+    let now = now_unix_ms();
+    let known = state.members.get(&request.node_id);
+    if let Some(known) = known
+        && is_joining_machine(known, request, &claims.capabilities)?
+        && verify_membership_credential(known, now).is_ok()
+    {
+        return Ok(known.clone());
+    }
+    let mut member = issue_membership_credential(
+        issuer,
+        cluster_id,
+        request.node_id.clone(),
+        request.public_key.clone(),
+        claims.capabilities.clone(),
+        negotiate_protocol(&current_protocol_offer(), &request.protocol)?,
+        now,
+    )?;
+    member.endpoint.clone_from(&request.endpoint);
+    member.transport.clone_from(&request.transport);
+    member.joined_at_unix_ms = known.map_or(now, |known| known.joined_at_unix_ms);
+    Ok(member)
+}
+
+/// What a machine that redeemed an enrollment is told: who enrolled it, its own record and
+/// every member's.
+fn enrollment_result(
+    caller: &impl ClusterRuntimeOps,
+    cluster_id: ClusterId,
+    issuer: &NodeIdentity,
+    member: ClusterMember,
+    state: MembershipState,
+) -> Result<ClusterJoinResult, String> {
+    Ok(ClusterJoinResult {
+        voter_authorization: None,
+        identity: public_identity(
+            cluster_id,
+            load_cluster_name(caller)?,
+            issuer,
+            state
+                .members
+                .get(&issuer.node_id().to_string())
+                .map(|issuer| issuer.capabilities.clone()),
+        ),
+        member,
+        members: state.members.into_values().collect(),
+    })
+}
+
 pub fn redeem_enrollment(
     caller: &impl ClusterRuntimeOps,
     request: &ClusterCommandRedeemEnrollmentRequest,
@@ -2175,7 +2356,7 @@ pub fn redeem_enrollment(
         validate_member_transport(transport)?;
     }
     verify_enrollment_possession(&token, request, request_public_key)?;
-    let negotiated_protocol = negotiate_protocol(&current_protocol_offer(), &request.protocol)?;
+    negotiate_protocol(&current_protocol_offer(), &request.protocol)?;
     let _guard = identity_init_guard(caller)?;
     let cluster_id =
         load_cluster_id(caller)?.ok_or_else(|| "issuer cluster is not initialized".to_string())?;
@@ -2212,28 +2393,10 @@ pub fn redeem_enrollment(
             .get(&request.node_id)
             .cloned()
             .ok_or_else(|| "consumed enrollment token is missing its member record".to_string())?;
-        if member.public_key != request.public_key
-            || member.endpoint != request.endpoint
-            || member.transport != request.transport
-            || member.capabilities != token.claims.capabilities
-            || member.negotiated_protocol != negotiated_protocol
-        {
+        if !is_joining_machine(&member, request, &token.claims.capabilities)? {
             return Err("enrollment retry does not match the committed member".to_string());
         }
-        return Ok(ClusterJoinResult {
-            voter_authorization: None,
-            identity: public_identity(
-                cluster_id,
-                load_cluster_name(caller)?,
-                &local_identity,
-                state
-                    .members
-                    .get(&local_identity.node_id().to_string())
-                    .map(|issuer| issuer.capabilities.clone()),
-            ),
-            member,
-            members: state.members.into_values().collect(),
-        });
+        return enrollment_result(caller, cluster_id, &local_identity, member, state);
     }
     if state.members.values().any(|existing| {
         existing.node_id != request.node_id
@@ -2244,41 +2407,12 @@ pub fn redeem_enrollment(
         return Err("joining endpoint is already assigned to another active member".to_string());
     }
     stored.consumed_by = Some(request.node_id.clone());
-    let now = now_unix_ms();
-    let joined_at = state
-        .members
-        .get(&request.node_id)
-        .map_or(now, |member| member.joined_at_unix_ms);
-    let mut member = issue_membership_credential(
-        &local_identity,
-        cluster_id,
-        request.node_id.clone(),
-        request.public_key.clone(),
-        token.claims.capabilities.clone(),
-        negotiated_protocol,
-        now,
-    )?;
-    member.endpoint = canonical_request_endpoint;
-    member.transport.clone_from(&request.transport);
-    member.joined_at_unix_ms = joined_at;
+    let member = enrolled_member(&local_identity, cluster_id, &state, request, &token.claims)?;
     state
         .members
         .insert(request.node_id.clone(), member.clone());
     store_membership_state(caller, &state)?;
-    Ok(ClusterJoinResult {
-        voter_authorization: None,
-        identity: public_identity(
-            cluster_id,
-            load_cluster_name(caller)?,
-            &local_identity,
-            state
-                .members
-                .get(&local_identity.node_id().to_string())
-                .map(|issuer| issuer.capabilities.clone()),
-        ),
-        member,
-        members: state.members.into_values().collect(),
-    })
+    enrollment_result(caller, cluster_id, &local_identity, member, state)
 }
 
 fn public_identity(
@@ -2389,6 +2523,42 @@ pub fn clear_pending_join(caller: &impl ClusterRuntimeOps) -> Result<(), String>
         return Ok(());
     }
     clear_identity_record(caller, PENDING_JOIN_STORAGE_KEY)
+}
+
+/// Clear this node's pending join once `committed`, its own copy of the cluster's members, has
+/// the membership it joined with: not one from before it left, which its log may still end at.
+pub fn finish_pending_join(
+    caller: &impl ClusterRuntimeOps,
+    committed: &ClusterMember,
+) -> Result<(), String> {
+    let Some(value) = load_identity_record(caller, PENDING_JOIN_STORAGE_KEY)? else {
+        return Ok(());
+    };
+    let pending = serde_json::from_slice::<PendingJoin>(&value)
+        .map_err(|error| format!("pending join state is corrupt: {error}"))?;
+    if committed.state == ClusterMemberState::Active
+        && committed.node_id == pending.local_node_id
+        && committed.credential_serial == pending.local_credential_serial
+    {
+        clear_pending_join(caller)?;
+    }
+    Ok(())
+}
+
+/// The device of the machine that redeemed this node's enrollment `request_id`, once one did.
+pub fn enrolled_device(
+    caller: &impl ClusterRuntimeOps,
+    request_id: &str,
+) -> Result<Option<String>, String> {
+    let Some(state) = load_membership_state(caller)? else {
+        return Ok(None);
+    };
+    Ok(state
+        .enrollment_tokens
+        .values()
+        .find(|enrollment| enrollment.request_id == request_id)
+        .and_then(|enrollment| state.members.get(enrollment.consumed_by.as_ref()?))
+        .and_then(|member| Some(member.transport.as_ref()?.device_key.clone())))
 }
 
 /// The devices of machines that redeemed an enrollment of this node's and were not revoked
@@ -3116,5 +3286,127 @@ mod bootstrap_negotiation_tests {
         let state = crate::control_state::ControlState::new("negotiation-test");
         assert_eq!(state.write_schema_floor, 1);
         assert!(state.activated_features.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod enrollment_tests {
+    use super::*;
+
+    const NOW: u64 = 10_000_000;
+
+    fn member(node_id: &str) -> ClusterMember {
+        let issuer = NodeIdentity::new_for_test(1);
+        let capabilities = ClusterNodeCapabilities {
+            consensus_role: ClusterConsensusRole::Voter,
+            worker: true,
+            ingress: true,
+        };
+        let offer = current_protocol_offer();
+        let mut member = issue_membership_credential(
+            &issuer,
+            ClusterId::generate(),
+            node_id.to_string(),
+            issuer.public_key().to_string(),
+            capabilities,
+            negotiate_protocol(&offer, &offer).unwrap(),
+            NOW,
+        )
+        .unwrap();
+        member.endpoint = Some(node_id.to_string());
+        member.transport = Some(MemberTransport {
+            host_key: "host".to_string(),
+            device_key: "device".to_string(),
+            addrs: vec!["192.0.2.1:1".to_string()],
+            relay: None,
+        });
+        member
+    }
+
+    fn enrollment(expires_at_unix_ms: u64, consumed_by: Option<&str>) -> StoredEnrollment {
+        StoredEnrollment {
+            request_id: "request".to_string(),
+            expires_at_unix_ms,
+            token: "token".to_string(),
+            consumed_by: consumed_by.map(ToString::to_string),
+            revoked_at_unix_ms: None,
+        }
+    }
+
+    #[test]
+    fn spent_enrollments_are_forgotten_but_those_of_members_and_unexpired_ones_stay() {
+        let mut left = member("left");
+        left.state = ClusterMemberState::Left;
+        let mut state = MembershipState {
+            version: CLUSTER_IDENTITY_VERSION,
+            cluster_id: "cluster".to_string(),
+            issuer_endpoint: None,
+            members: [member("joined"), left]
+                .map(|member| (member.node_id.clone(), member))
+                .into(),
+            enrollment_tokens: BTreeMap::new(),
+            accepted_rotations: BTreeMap::new(),
+        };
+        let kept = [
+            ("usable", enrollment(NOW + 1, None)),
+            ("retried", enrollment(NOW + 1, Some("joined"))),
+        ];
+        let gone = [
+            ("joined-first", enrollment(1, Some("joined"))),
+            ("left", enrollment(2, Some("left"))),
+            ("unused", enrollment(3, None)),
+        ];
+        let recent = (0..KEPT_SPENT_ENROLLMENTS).map(|index| {
+            let expired = NOW - 1 - u64::try_from(index).unwrap();
+            (format!("recent-{index}"), enrollment(expired, None))
+        });
+        state.enrollment_tokens = kept
+            .iter()
+            .chain(&gone)
+            .map(|(id, enrollment)| ((*id).to_string(), enrollment.clone()))
+            .chain(recent)
+            .collect();
+        state.forget_spent_enrollments(NOW);
+        assert_eq!(
+            state.enrollment_tokens.len(),
+            kept.len() + KEPT_SPENT_ENROLLMENTS
+        );
+        for (id, _) in kept {
+            assert!(state.enrollment_tokens.contains_key(id), "{id}");
+        }
+        for (id, _) in gone {
+            assert!(!state.enrollment_tokens.contains_key(id), "{id}");
+        }
+
+        // However old, the only one a member joined with stays.
+        state.enrollment_tokens.remove("retried");
+        let only = enrollment(1, Some("joined"));
+        state.enrollment_tokens.insert("only".to_string(), only);
+        state.forget_spent_enrollments(NOW);
+        assert!(state.enrollment_tokens.contains_key("only"));
+    }
+
+    #[test]
+    fn a_machine_that_joins_again_is_known_by_its_keys_not_its_addresses() {
+        let known = member("node");
+        let mut request = ClusterCommandRedeemEnrollmentRequest {
+            token: String::new(),
+            node_id: known.node_id.clone(),
+            public_key: known.public_key.clone(),
+            endpoint: known.endpoint.clone(),
+            transport: known.transport.clone(),
+            protocol: current_protocol_offer(),
+            possession_signature: Vec::new(),
+        };
+        let is_known =
+            |request: &_, member| is_joining_machine(member, request, &known.capabilities).unwrap();
+        let moved = request.transport.as_mut().unwrap();
+        moved.addrs = vec!["192.0.2.9:9".to_string()];
+        assert!(is_known(&request, &known));
+        let mut left = known.clone();
+        left.state = ClusterMemberState::Left;
+        assert!(!is_known(&request, &left));
+        request.transport.as_mut().unwrap().device_key = "another".to_string();
+        assert!(!is_known(&request, &known));
     }
 }

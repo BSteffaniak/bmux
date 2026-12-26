@@ -76,22 +76,19 @@ impl Default for Policy {
     }
 }
 
-pub async fn run<C>(caller: Arc<C>, identity: NodeIdentity, nodes: ConsensusNodeRegistry)
-where
+/// Reconcile while `node`, this machine's own, runs in `nodes`: until its cluster is left.
+pub async fn run<C>(
+    caller: Arc<C>,
+    identity: NodeIdentity,
+    node: ConsensusNode,
+    nodes: ConsensusNodeRegistry,
+) where
     C: ServiceCaller + Send + Sync + 'static,
 {
-    let node_id = *identity.node_id();
     let mut reconciler = Reconciler::new(EndpointWorkerClient(caller), identity, Policy::default());
     let mut delay = RECONCILE_INTERVAL;
-    loop {
-        let passed = match nodes.get(node_id) {
-            Ok(node) => reconciler.pass(&node).await,
-            Err(error) => {
-                reconciler.stand_down();
-                Err(error)
-            }
-        };
-        match passed {
+    while nodes.runs(&node) {
+        match reconciler.pass(&node).await {
             Ok(()) => delay = RECONCILE_INTERVAL,
             Err(error) => {
                 switchy_log::warn!(%error, retry_ms = delay.as_millis(), "cluster pending-workflow reconciliation deferred");

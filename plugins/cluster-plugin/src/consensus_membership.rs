@@ -90,6 +90,31 @@ pub fn removal_plan(current: &[ClusterMember], target: &str) -> Result<Vec<Clust
     Ok(proposed)
 }
 
+/// Whether `auth` is a member's request to remove itself, and it has left already: its request
+/// is answered as done, as one whose answer was lost is sent again.
+#[must_use]
+pub fn has_removed_itself(
+    auth: &ConsensusVoterChangeAuthorization,
+    cluster_id: &str,
+    current: &[ClusterMember],
+) -> bool {
+    current.iter().any(|member| {
+        member.node_id == auth.target_node_id && member.state == ClusterMemberState::Left
+    }) && removes_itself(auth, cluster_id)
+}
+
+/// Whether `auth` is a request to remove a node from the cluster that the node itself signed.
+#[must_use]
+pub fn removes_itself(auth: &ConsensusVoterChangeAuthorization, cluster_id: &str) -> bool {
+    auth.action == ConsensusVoterChangeAction::Remove
+        && auth.actor_node_id == auth.target_node_id
+        && auth.cluster_id == cluster_id
+        && authorization_payload(auth).is_ok_and(|payload| {
+            crate::membership::verify_node_signature(&auth.actor_node_id, &payload, &auth.signature)
+                .is_ok()
+        })
+}
+
 /// Verifies current committed authority, exact plan, freshness and issuer trust.
 /// The caller must serialize verification with the actual consensus membership change.
 /// # Errors
@@ -385,6 +410,11 @@ async fn publish_members_impl(
     locked: bool,
 ) -> Result<(), PublishFailure> {
     members.sort_by(|left, right| left.node_id.cmp(&right.node_id));
+    // Records never go back, so one held here as it is was published. One of a member that left
+    // is refused once another has its endpoint.
+    if let Ok(view) = node.read_stale_view() {
+        members.retain(|member| !view.members.contains(member));
+    }
     for member in members {
         let command = membership_command(member, principal_id).map_err(PublishFailure::Failed)?;
         publish_command(&node, command, locked)
@@ -460,6 +490,7 @@ pub(crate) fn preflight_publication(
 ) -> Result<(), String> {
     let mut members = members.to_vec();
     members.sort_by(|a, b| a.node_id.cmp(&b.node_id));
+    members.retain(|member| state.members.get(&member.node_id) != Some(member));
     for member in members {
         let response = state.apply(&membership_command(member, principal_id)?);
         if let bmux_cluster_plugin_api::cluster_types::ControlCommandResult::Rejected { error } =

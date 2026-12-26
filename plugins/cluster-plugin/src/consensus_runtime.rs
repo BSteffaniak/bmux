@@ -861,8 +861,8 @@ impl ConsensusNode {
             switchy_log::warn!(%error, "could not keep the committed member records");
         }
         // Committed members know each other from here on.
-        if committed.contains_key(&self.inner.node_id.to_string())
-            && let Err(error) = crate::membership::clear_pending_join(caller)
+        if let Some(local) = committed.get(&self.inner.node_id.to_string())
+            && let Err(error) = crate::membership::finish_pending_join(caller, local)
         {
             switchy_log::warn!(%error, "could not clear this node's pending join");
         }
@@ -1426,17 +1426,34 @@ impl ConsensusNode {
                 "a membership transition is already in progress".into(),
             ));
         };
-        if !voters
-            .iter()
-            .any(|id| id.to_string() == authorization.actor_node_id)
+        // One removing itself may be out of the voters already, by a removal that was
+        // interrupted before it published the record: this one finishes it.
+        let removes_actor = authorization.action
+            == bmux_cluster_plugin_api::cluster_types::ConsensusVoterChangeAction::Remove
+            && authorization.actor_node_id == authorization.target_node_id;
+        if !removes_actor
+            && !voters
+                .iter()
+                .any(|id| id.to_string() == authorization.actor_node_id)
         {
             return Err(failed(
                 "voter-change signer is not a current committed voter".into(),
             ));
         }
+        let current = view.state.members.values().cloned().collect::<Vec<_>>();
+        // Out of the voters, it reads no epoch to sign for. What it asks for was granted when its
+        // own proof of it was fresh, and only its record is left to publish.
+        if !voters
+            .iter()
+            .any(|id| id.to_string() == authorization.target_node_id)
+            && crate::consensus_membership::removes_itself(authorization, &self.inner.cluster_id)
+            && let Some(member) = view.state.members.get(&authorization.target_node_id)
+        {
+            let left = crate::membership::leave_record(member).map_err(failed)?;
+            return self.publish_transition(authorization, vec![left]).await;
+        }
         let epoch = membership_epoch(committed)
             .ok_or_else(|| failed("committed membership epoch is unavailable".into()))?;
-        let current = view.state.members.values().cloned().collect::<Vec<_>>();
         crate::consensus_membership::verify_voter_change_authorization(
             authorization,
             &self.inner.cluster_id,
@@ -1492,10 +1509,20 @@ impl ConsensusNode {
             );
             return Ok(VoterTransitionApplied::LeaderRemovedItself);
         }
+        self.publish_transition(authorization, proposed).await
+    }
+
+    /// Commit the records of a voter change whose voters are committed, under the membership
+    /// submission lock.
+    async fn publish_transition(
+        &self,
+        authorization: &bmux_cluster_plugin_api::cluster_types::ConsensusVoterChangeAuthorization,
+        members: Vec<bmux_cluster_plugin_api::cluster_types::ClusterMember>,
+    ) -> Result<VoterTransitionApplied, VoterTransitionError> {
         crate::consensus_membership::publish_members_locked(
             self.clone(),
             &authorization.actor_node_id,
-            proposed,
+            members,
         )
         .await
         .map_err(|failure| match failure {
@@ -1505,7 +1532,9 @@ impl ConsensusNode {
             crate::consensus_membership::PublishFailure::NotLeader(reason) => {
                 VoterTransitionError::LeadershipChanged(reason)
             }
-            crate::consensus_membership::PublishFailure::Failed(reason) => failed(reason),
+            crate::consensus_membership::PublishFailure::Failed(reason) => {
+                VoterTransitionError::Failed(reason)
+            }
         })?;
         Ok(VoterTransitionApplied::Applied)
     }
@@ -1829,6 +1858,12 @@ impl ConsensusNode {
     #[must_use]
     pub fn control_revision(&self) -> u64 {
         *self.inner.applied.revision.borrow()
+    }
+
+    /// Whether `other` is this very node, not one of the same id started before or after it.
+    #[must_use]
+    pub fn is_same(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.inner, &other.inner)
     }
 
     /// The applied control revision as it changes.

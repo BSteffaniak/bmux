@@ -1118,6 +1118,15 @@ impl ConsensusNodeRegistry {
             .map(|nodes| nodes.contains_key(&node_id))
     }
 
+    /// Whether `node` runs here still: it was not removed, as when its cluster is left, nor
+    /// replaced since.
+    #[must_use]
+    pub fn runs(&self, node: &ConsensusNode) -> bool {
+        self.nodes
+            .read()
+            .is_ok_and(|nodes| nodes.values().any(|active| active.is_same(node)))
+    }
+
     /// Resolves the active node or maps absence to the generated service error.
     ///
     /// # Errors

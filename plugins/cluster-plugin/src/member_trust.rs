@@ -98,6 +98,32 @@ pub struct Wanted {
     local: bool,
 }
 
+impl OwnedTrust {
+    /// Pass what the cluster owns for a former member on to the member that joined with the same
+    /// connection since: a machine that left and joined again, which is a new member then.
+    fn hand_over(&mut self, wanted: &[Wanted]) {
+        let former = |node_id: &str| wanted.iter().all(|want| want.node_id != node_id);
+        for want in wanted.iter().filter(|want| !want.local) {
+            let transport = &want.transport;
+            for (node_id, host) in self.hosts.clone() {
+                if former(&node_id)
+                    && host.alias == want.alias
+                    && host.host_key == transport.host_key
+                {
+                    self.hosts.remove(&node_id);
+                    self.hosts.entry(want.node_id.clone()).or_insert(host);
+                }
+            }
+            for (node_id, key) in self.devices.clone() {
+                if former(&node_id) && key == transport.device_key {
+                    self.devices.remove(&node_id);
+                    self.devices.entry(want.node_id.clone()).or_insert(key);
+                }
+            }
+        }
+    }
+}
+
 /// The connections operations reconciliation uses; the production binding
 /// calls the connections plugin's typed services.
 pub trait PeerTrust {
@@ -219,6 +245,7 @@ pub async fn apply(
     let mut problems = Vec::new();
     let wanted = plan.wanted.as_slice();
     let departed = |node_id: &str| plan.release_all || plan.departed.iter().any(|id| id == node_id);
+    owned.hand_over(wanted);
     owned.refused.retain(|node_id, _| {
         !departed(node_id)
             && wanted
@@ -554,15 +581,35 @@ pub fn forget_pending_invite<C: ClusterRuntimeOps>(
     store_identity_record(caller, OWNED_STORAGE_KEY, &owned)
 }
 
-/// Whether an invite paired `device_key`, and no member claimed it yet.
+/// Whether the cluster paired `device_key`, not this machine's owner: by an invite no member
+/// claimed yet, or for a member, maybe one that left.
 ///
 /// # Errors
 /// Fails when cluster storage is unavailable or the record is corrupt.
-pub fn is_pending_invite<C: ClusterRuntimeOps>(
+pub fn is_cluster_owned<C: ClusterRuntimeOps>(
     caller: &C,
     device_key: &str,
 ) -> Result<bool, String> {
-    load_owned(caller).map(|owned| owned.pending.contains_key(device_key))
+    load_owned(caller).map(|owned| {
+        owned.pending.contains_key(device_key)
+            || owned.devices.values().any(|key| key == device_key)
+    })
+}
+
+/// Revoke `device_key`, which the cluster paired, so the device can pair again.
+///
+/// # Errors
+/// Fails when connections refuses it, or cluster storage is unavailable.
+pub async fn release_device<C>(caller: &C, device_key: &str) -> Result<(), String>
+where
+    C: ClusterRuntimeOps + ServiceCaller + Sync,
+{
+    undo_pairing(caller, &Claim::Device { device_key }).await?;
+    let _guard = caller.durable_mutation()?;
+    let mut owned = load_owned(caller)?;
+    owned.pending.remove(device_key);
+    owned.devices.retain(|_, key| key != device_key);
+    store_identity_record(caller, OWNED_STORAGE_KEY, &owned)
 }
 
 /// Whether an invite pairing waits to be claimed or revoked.
@@ -857,6 +904,32 @@ mod tests {
             Some("h2")
         );
         assert_eq!(*fake.devices.lock().unwrap(), vec!["d2".to_string()]);
+    }
+
+    #[switchy_async::test]
+    async fn a_machine_that_joins_again_keeps_the_connection_of_its_former_membership() {
+        let fake = Fake::default();
+        let mut owned = OwnedTrust::default();
+        let member = |node: &str| Plan {
+            wanted: vec![want(node, "desktop", "h2", "d2", false)],
+            ..Plan::default()
+        };
+        assert_eq!(
+            apply(&fake, &mut owned, &member("before")).await,
+            Vec::<String>::new()
+        );
+        // It left, and joined again as a new member with the connection it had.
+        for departed in [Vec::new(), vec!["before".to_string()]] {
+            let again = Plan {
+                departed,
+                ..member("again")
+            };
+            assert_eq!(apply(&fake, &mut owned, &again).await, Vec::<String>::new());
+            assert_eq!(*fake.devices.lock().unwrap(), vec!["d2".to_string()]);
+            assert_eq!(fake.hosts.lock().unwrap().len(), 1);
+            assert!(owned.devices.contains_key("again") && owned.devices.len() == 1);
+            assert!(owned.hosts.contains_key("again") && owned.hosts.len() == 1);
+        }
     }
 
     #[switchy_async::test]

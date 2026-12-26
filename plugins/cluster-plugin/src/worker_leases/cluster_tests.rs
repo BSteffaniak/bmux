@@ -337,12 +337,14 @@ impl Typing {
         .await;
         // Every node reconciles; only the one that leads launches.
         let reconcilers: Vec<_> = (0..self.cluster.callers.len())
-            .map(|index| {
-                bmux_plugin_sdk::rt::spawn(crate::worker_reconciler::run(
+            .filter_map(|index| {
+                let node = self.cluster.nodes[index].clone()?;
+                Some(bmux_plugin_sdk::rt::spawn(crate::worker_reconciler::run(
                     self.cluster.callers[index].clone(),
                     self.cluster.identities[index].clone(),
+                    node,
                     self.cluster.registries[index].clone(),
-                ))
+                )))
             })
             .collect();
         loop {
@@ -770,12 +772,9 @@ async fn revoking_a_member_ends_its_lease() {
             state: ClusterMemberState::Revoked,
         })
         .await;
-    let revision = typing.view().await.revision;
-    wait_for_revision(typing.cluster.node(revoked), revision).await;
-    let refused = typing.send(&ingress, &typing.command_id(), "x").await;
-    assert!(refused.is_err(), "{refused:?}");
 
-    // Another ingress' new lease outranks what the revoked one still holds.
+    // Another ingress' new lease outranks what the revoked one still holds. The members stop
+    // answering the revoked one, which may not hear that it is.
     typing.type_text(&typing.ingress(typing.leader), "c").await;
     let fenced = use_kept().await;
     assert!(
@@ -787,6 +786,8 @@ async fn revoking_a_member_ends_its_lease() {
         ),
         "{fenced:?}"
     );
+    let refused = typing.send(&ingress, &typing.command_id(), "x").await;
+    assert!(refused.is_err(), "{refused:?}");
     typing.type_text(&other, "d").await;
     assert_eq!(typing.pane.text(), "abcd");
     typing.stop().await;

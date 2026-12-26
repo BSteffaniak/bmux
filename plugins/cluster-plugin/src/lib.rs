@@ -355,30 +355,36 @@ async fn ensure_persistent_consensus_runtime(
                 Err(error) => break Err(format!("initial quorum read failed: {error:?}")),
             }
         };
-        if let Err(error) = ready {
+        let founded = match ready {
+            Ok(()) => {
+                consensus_membership::publish_members(
+                    node.clone(),
+                    &identity.node_id().to_string(),
+                    [member],
+                )
+                .await
+            }
+            Err(error) => Err(error),
+        };
+        // Asked for again, it starts afresh.
+        if let Err(error) = founded {
             node.shutdown()
                 .await
                 .map_err(|cleanup| format!("consensus cleanup required: {cleanup}"))?;
             let _ = nodes.remove(node_id);
             return Err(error);
         }
-        consensus_membership::publish_members(
-            node.clone(),
-            &identity.node_id().to_string(),
-            [member],
-        )
-        .await?;
     }
     let trust_caller = Arc::clone(&caller);
     let trust_node = node.clone();
     let local_node_id = node_id.to_string();
+    let trust_nodes = nodes.clone();
     bmux_plugin_sdk::rt::spawn(async move {
-        reconcile_member_trust(trust, trust_caller, trust_node, local_node_id).await;
+        reconcile_member_trust(trust, trust_caller, trust_node, trust_nodes, local_node_id).await;
     });
     bmux_plugin_sdk::rt::spawn(dedup_pruning::run(node.clone()));
-    let reconciler_nodes = nodes.clone();
     bmux_plugin_sdk::rt::spawn(async move {
-        worker_reconciler::run(caller, identity, reconciler_nodes).await;
+        worker_reconciler::run(caller, identity, node, nodes).await;
     });
     switchy_log::info!(%node_id, %endpoint, "cluster consensus node started");
     Ok(())
@@ -413,12 +419,14 @@ async fn reconcile_member_trust(
     trust: member_trust::Passes,
     caller: Arc<bmux_plugin::TypedServiceCaller>,
     node: consensus_runtime::ConsensusNode,
+    nodes: consensus_network::ConsensusNodeRegistry,
     local_node_id: String,
 ) {
     let mut revisions = node.revision_watch();
     let mut last: Option<Vec<ClusterMember>> = None;
     let mut recheck_at: Option<bmux_plugin_sdk::rt::time::Instant> = None;
-    loop {
+    // Once its cluster is left, what the node last knew would trust that cluster's machines again.
+    while nodes.runs(&node) {
         if let Ok(view) = node.read_stale_view()
             && last.as_ref() != Some(&view.members)
         {
@@ -464,7 +472,8 @@ macro_rules! cluster_commands {
             $(
                 // Commands with an async body of their own: the launch
                 // commands, whose prompt failure policy awaits an answer
-                // (`run_prompting_command`), and the launch report.
+                // (`run_prompting_command`), the launch report, and the
+                // invite, which ends when it is cancelled.
                 async fn $own(
                     &self,
                     cx: &bmux_plugin_sdk::author::Call,
@@ -491,6 +500,7 @@ cluster_commands!(
         cluster_up => run_prompting_command,
         cluster_pane_retry => run_prompting_command,
         cluster_report => run_report,
+        cluster_invite => run_invite,
     ];
     cluster_init,
     cluster_enrollment_token_create,
@@ -499,7 +509,6 @@ cluster_commands!(
     cluster_credential_rotate,
     cluster_member_revoke,
     cluster_create,
-    cluster_invite,
     cluster_join,
     cluster_workspace_create,
     cluster_workspace_list,
@@ -648,6 +657,9 @@ impl ClusterPlugin {
     ) -> std::result::Result<(), PluginCommandError> {
         durable_storage::configure(&context.connection.data_dir)
             .map_err(PluginCommandError::failed)?;
+        finish_interrupted_leave(context).map_err(|error| {
+            PluginCommandError::failed(format!("failed finishing the last cluster leave: {error}"))
+        })?;
         let node_identity = load_or_create_node_identity(context).map_err(|error| {
             PluginCommandError::failed(format!(
                 "failed initializing cluster node identity: {error}"
@@ -682,6 +694,42 @@ impl ClusterPlugin {
         }
         let handles = self.typed_handles(caller, &node_identity).await;
         *slot_mut(&self.handles)? = handles.map(Arc::new);
+        Ok(())
+    }
+
+    /// Go on as a new node, whose identity `context` creates: the last one left with its
+    /// cluster.
+    /// Run `cluster invite` until it is done or cancelled. It waits for someone to run a command
+    /// on another machine, and a server that stops waits for it: as when its owner interrupts
+    /// it, reconciliation revokes a pairing it leaves.
+    async fn run_invite(
+        &self,
+        cx: &bmux_plugin_sdk::author::Call,
+        context: NativeCommandContext,
+    ) -> bmux_plugin_sdk::author::Result<i32> {
+        let Some(cancellation) = cx.cancellation() else {
+            return self.run_command(&context).await;
+        };
+        let cancelled = cancellation.waiter();
+        switchy_async::select! {
+            biased;
+            done = self.run_command(&context) => done,
+            () = std::future::poll_fn(|cx| cancelled.poll_cancelled(cx)) => {
+                Err(PluginCommandError::failed("the invite was cancelled"))
+            }
+        }
+    }
+
+    async fn renew_node_identity(
+        &self,
+        context: &NativeServiceContext,
+        caller: Arc<bmux_plugin::TypedServiceCaller>,
+    ) -> Result<(), String> {
+        let identity = load_or_create_node_identity(context)?;
+        *slot_mut(&self.node_identity).map_err(|error| error.to_string())? = Some(identity.clone());
+        *slot_mut(&self.cluster_id).map_err(|error| error.to_string())? = None;
+        let handles = self.typed_handles(caller, &identity).await;
+        *slot_mut(&self.handles).map_err(|error| error.to_string())? = handles.map(Arc::new);
         Ok(())
     }
 
@@ -1102,6 +1150,42 @@ impl VoterChangeFailure {
 /// One a leadership change interrupted after it started is reported as
 /// [`VoterChangeFailure::LeadershipChanged`]: it may have moved the epoch its
 /// authorization was signed for, so only a fresh authorization may finish it.
+/// The committed members a machine asking to join as a voter would join, whose records are kept
+/// here first: it may be one of them already, through another member. None for one that joins
+/// as an observer.
+///
+/// # Errors
+/// Fails when they cannot be read, or the machine is a member with other details.
+async fn members_for_joiner(
+    ctx: &NativeServiceContext,
+    req: &ClusterCommandRedeemEnrollmentRequest,
+    nodes: &consensus_network::ConsensusNodeRegistry,
+    activation_caller: Option<&Arc<bmux_plugin::TypedServiceCaller>>,
+) -> Result<Option<ClusterMemberList>, String> {
+    let token = decode_and_verify_enrollment_token(&req.token, now_unix_ms())?;
+    let capabilities = &token.claims.capabilities;
+    if capabilities.consensus_role != ClusterConsensusRole::Voter {
+        return Ok(None);
+    }
+    // The joiner asks over its remote stream, and this issuer may not lead (an election moved
+    // leadership): forward the read as this plugin, which may dial the leader.
+    let committed = authoritative_members_via(ctx, nodes, activation_caller).await?;
+    if let Some(member) = committed
+        .members
+        .iter()
+        .find(|member| member.node_id == req.node_id)
+        && !is_joining_machine(member, req, capabilities)?
+    {
+        return Err(
+            "enrollment conflicts with this machine's committed membership; have it leave the \
+             cluster first"
+                .to_string(),
+        );
+    }
+    remember_members(ctx, &committed.members)?;
+    Ok(Some(committed))
+}
+
 async fn apply_signed_voter_transition(
     ctx: &NativeServiceContext,
     authorization: &bmux_cluster_plugin_api::cluster_types::ConsensusVoterChangeAuthorization,
@@ -1245,6 +1329,19 @@ async fn remove_consensus_voter(
     }
     // The departing voter asks over its remote stream, and may itself lead.
     let membership = authoritative_members_via(ctx, nodes, activation_caller).await?;
+    if let Some(cluster_id) = membership.cluster_id.as_deref()
+        && consensus_membership::has_removed_itself(
+            &req.authorization,
+            cluster_id,
+            &membership.members,
+        )
+    {
+        // It is no member any more, and learns only that.
+        let mut left = membership;
+        left.members
+            .retain(|member| member.node_id == req.authorization.target_node_id);
+        return Ok(left);
+    }
     let proposed =
         consensus_membership::removal_plan(&membership.members, &req.authorization.target_node_id)?;
     apply_signed_voter_transition(
@@ -3087,7 +3184,7 @@ mod tests {
     }
 
     #[test]
-    fn leave_commit_requires_matching_prepared_transaction_and_preserves_node_key() {
+    fn leave_commit_requires_matching_prepared_transaction_and_retires_the_node() {
         let runtime = FakeRuntime::default();
         let node = load_or_create_node_identity(&runtime).unwrap();
         initialize_cluster(&runtime, None, None).unwrap();
@@ -3111,10 +3208,9 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
-        assert_eq!(
-            load_node_identity(&runtime).unwrap().unwrap().node_id(),
-            node.node_id()
-        );
+        // A cluster takes no member back that left: this machine joins again as a new one.
+        let next = load_or_create_node_identity(&runtime).unwrap();
+        assert_ne!(next.node_id(), node.node_id());
     }
 
     #[test]
