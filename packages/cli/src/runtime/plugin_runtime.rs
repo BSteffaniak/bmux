@@ -1,8 +1,12 @@
+mod event_queue;
 pub(super) mod installed;
 mod kernel_policy;
 mod live;
 mod live_change;
 mod owned_frontends;
+pub(super) use event_queue::{
+    STARTING_WAIT, STOP_EVENTS_LIMIT, dispatch_event, dispatch_stopping_event,
+};
 pub(super) use live::{LiveFacts, LivePlugin, LivePlugins, PluginSnapshot};
 pub(super) use live_change::{PluginChanges, PluginHost, PluginProblems, running_plugins};
 pub(super) use owned_frontends::OwnedFrontends;
@@ -2601,22 +2605,6 @@ impl PluginTeardown for LoadedPluginTeardown<'_> {
     }
 }
 
-/// [`dispatch_loaded_plugin_event`] from async host code: the synchronous
-/// dispatch runs on a blocking worker. Run in place, its waits would poll
-/// runtime resources inside this task without ever yielding, and once the
-/// task's cooperative budget ran out every poll would answer pending with an
-/// immediate wake: a livelock of the calling task.
-pub(super) async fn dispatch_loaded_plugin_event_off_runtime(
-    loaded_plugins: &PluginSnapshot,
-    event: PluginEvent,
-) -> Result<()> {
-    let plugins = std::sync::Arc::clone(loaded_plugins);
-    dispatch_plugin_callback(move || dispatch_loaded_plugin_event(&plugins, &event)).await?
-}
-
-/// How long a stop waits for the plugins to have heard of it.
-const STOP_ANNOUNCEMENT_LIMIT: Duration = Duration::from_secs(2);
-
 /// Tell the plugins that a signal asked the server, at `at`, to stop: it may
 /// have reached the programs the server runs too, so what these did since is
 /// not what the user did. Each plugin hears of it whatever another does.
@@ -2629,49 +2617,7 @@ pub(super) async fn announce_stop_requested(
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| since.as_millis());
     event.payload["requested_at_epoch_ms"] = u64::try_from(at).unwrap_or(u64::MAX).into();
-    let plugins = std::sync::Arc::clone(loaded_plugins);
-    let announced = dispatch_plugin_callback(move || {
-        for plugin in plugins.iter() {
-            if let Err(error) = plugin.dispatch_event(&event) {
-                warn!(plugin_id = plugin.declaration.id.as_str(), %error, "a plugin did not take the stop's announcement");
-            }
-        }
-        Ok(())
-    });
-    match switchy_async::time::timeout(STOP_ANNOUNCEMENT_LIMIT, announced).await {
-        Ok(Ok(_)) => {}
-        Ok(Err(error)) => warn!("the stop was not announced to the plugins: {error:#}"),
-        Err(_) => warn!("the plugins still take the stop's announcement; stopping meanwhile"),
-    }
-}
-
-pub(super) fn dispatch_loaded_plugin_event(
-    loaded_plugins: &[ProductionPlugin],
-    event: &PluginEvent,
-) -> Result<()> {
-    for plugin in loaded_plugins {
-        let started = std::time::Instant::now();
-        switchy_log::debug!(
-            plugin_id = plugin.declaration.id.as_str(),
-            event_kind = event.kind.as_str(),
-            "plugin event dispatch started"
-        );
-        let _ = plugin.dispatch_event(event).with_context(|| {
-            format!(
-                "failed dispatching plugin event '{}' to '{}'",
-                event.kind.as_str(),
-                plugin.declaration.id.as_str()
-            )
-        })?;
-        switchy_log::debug!(
-            plugin_id = plugin.declaration.id.as_str(),
-            event_kind = event.kind.as_str(),
-            elapsed_ms = started.elapsed().as_millis(),
-            "plugin event dispatch completed"
-        );
-    }
-
-    Ok(())
+    dispatch_event(loaded_plugins, event, event_queue::STOP_ANNOUNCEMENT_LIMIT).await;
 }
 
 pub(super) async fn plugin_event_bridge_loop(
@@ -2757,14 +2703,9 @@ pub(super) async fn plugin_event_bridge_loop(
                     if is_pane_output_plugin_event(&event) {
                         continue;
                     }
-                    let plugins = live_plugins.snapshot();
-                    let event = plugin_event_from_server_event(&event)?;
-                    // A synchronous plugin callback can wait on services backed by
-                    // server.run(). Never block that sibling future's polling task.
-                    if let Err(error) = dispatch_plugin_callback(move || {
-                        dispatch_loaded_plugin_event(&plugins, &event)
-                    }).await? {
-                        warn!(%error, "failed dispatching bridged plugin event");
+                    match plugin_event_from_server_event(&event) {
+                        Ok(event) => event_queue::queue_event(&live_plugins.snapshot(), event),
+                        Err(error) => warn!(%error, "server event does not reach plugins"),
                     }
                 }
             }
@@ -2772,13 +2713,23 @@ pub(super) async fn plugin_event_bridge_loop(
     }
 }
 
-async fn dispatch_plugin_callback<F>(callback: F) -> Result<Result<()>>
+/// What this thread's commands resolve against, if it was initialized.
+fn current_command_state() -> Option<RuntimeCommandState> {
+    RUNTIME_COMMAND_STATE_CACHE.with(|slot| slot.borrow().clone())
+}
+
+/// Run `callback` on a blocking worker, with the caller's explicitly pinned
+/// `state` there too: a callback never discovers user roots. In place, its
+/// waits would poll runtime resources inside this task without ever yielding,
+/// and once the task's cooperative budget ran out every poll would answer
+/// pending with an immediate wake: a livelock of the calling task.
+async fn dispatch_plugin_callback<F>(
+    state: Arc<Option<RuntimeCommandState>>,
+    callback: F,
+) -> Result<Result<()>>
 where
     F: FnOnce() -> Result<()> + Send + 'static,
 {
-    // Event callbacks run on a blocking worker. Preserve the explicitly pinned
-    // attach configuration there too; never let a callback discover user roots.
-    let state = RUNTIME_COMMAND_STATE_CACHE.with(|slot| slot.borrow().clone());
     switchy_async::task::spawn_blocking(move || {
         struct RestoreState(Option<RuntimeCommandState>);
         impl Drop for RestoreState {
@@ -2787,8 +2738,7 @@ where
             }
         }
         let _restore = RestoreState(
-            RUNTIME_COMMAND_STATE_CACHE
-                .with(|slot| std::mem::replace(&mut *slot.borrow_mut(), state)),
+            RUNTIME_COMMAND_STATE_CACHE.with(|slot| slot.replace(Arc::unwrap_or_clone(state))),
         );
         callback()
     })
@@ -4053,7 +4003,7 @@ mod tests {
                 .build()
                 .unwrap()
                 .block_on(async move {
-                    dispatch_plugin_callback(move || {
+                    dispatch_plugin_callback(Arc::new(current_command_state()), move || {
                         let callback_state = runtime_command_state()?;
                         assert_eq!(callback_state.paths.config_dir, callback_paths.config_dir);
                         assert_eq!(callback_state.paths.runtime_dir, callback_paths.runtime_dir);
@@ -4075,7 +4025,7 @@ mod tests {
     async fn blocking_plugin_callback_does_not_stall_sibling_service_progress() {
         let (request_tx, request_rx) = switchy_async::sync::oneshot::channel();
         let (response_tx, response_rx) = std::sync::mpsc::channel();
-        let callback = super::dispatch_plugin_callback(move || {
+        let callback = super::dispatch_plugin_callback(Arc::default(), move || {
             request_tx.send(()).expect("request sibling service");
             response_rx
                 .recv_timeout(std::time::Duration::from_secs(2))

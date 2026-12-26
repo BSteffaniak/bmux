@@ -13,9 +13,10 @@
 //! plugin is started again.
 use super::{
     LOADED_PLUGIN_CACHE, LiveFacts, LivePlugins, MISSING, PluginLoading, PluginSnapshot,
-    ProductionPlugin, activate_loaded_plugins, backend_enabled_plugins, deactivate_loaded_plugins,
-    dispatch_loaded_plugin_event_off_runtime, install_typed_service_registry, installed,
-    missing_enabled_plugins, plugin_system_event, replace_server_command_state, scan_plugins,
+    ProductionPlugin, STARTING_WAIT, activate_loaded_plugins, backend_enabled_plugins,
+    deactivate_loaded_plugins, dispatch_event, dispatch_stopping_event,
+    install_typed_service_registry, installed, missing_enabled_plugins, plugin_system_event,
+    replace_server_command_state, scan_plugins,
 };
 use crate::runtime::plugin_kernel::{
     HostFacts, available_capability_providers, register_plugin_routes, unregister_plugin_routes,
@@ -437,12 +438,7 @@ impl<'a> PluginHost<'a> {
         LOADED_PLUGIN_CACHE.with(|cache| cache.borrow_mut().remove(plugin_id));
         bmux_plugin::global_service_locations().mark_remote(plugin_id);
         let alone = Arc::new(vec![plugin.clone()]);
-        if let Err(error) =
-            dispatch_loaded_plugin_event_off_runtime(&alone, plugin_system_event("server_stopping"))
-                .await
-        {
-            warn!(plugin_id, %error, "stopping plugin did not take its stopping event");
-        }
+        dispatch_stopping_event(&alone).await;
         // Teardown cancels whatever still runs; give calls time to finish.
         let deadline = Instant::now() + CALL_GRACE;
         while plugin.has_running_calls() && Instant::now() < deadline {
@@ -545,7 +541,8 @@ impl<'a> PluginHost<'a> {
                 )
                 .await?;
             }
-            dispatch_loaded_plugin_event_off_runtime(&alone, plugin_system_event(event)).await?;
+            // As at startup, an event it does not handle does not end it.
+            dispatch_event(&alone, plugin_system_event(event), STARTING_WAIT).await;
         }
         crate::runtime::bootstrap::forward_plugin_publications(self.server, &plugin.declaration);
         Ok(())

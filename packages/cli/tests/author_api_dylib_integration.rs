@@ -577,6 +577,163 @@ fn a_python_ui_describes_itself_and_takes_its_handlers_back() {
     });
 }
 
+/// A process plugin written for a test: its id, its script and the manifest
+/// lines of its own.
+fn write_process_plugin(root: &Path, id: &str, script: &str, manifest: &str) {
+    let dir = root.join(id);
+    std::fs::create_dir_all(&dir).expect("create plugin dir");
+    std::fs::write(dir.join("plugin.py"), script).expect("write plugin script");
+    std::fs::write(
+        dir.join("plugin.toml"),
+        format!(
+            r#"
+id = "{id}"
+name = "{id}"
+version = "0.1.0"
+runtime = "process"
+entry = "python3"
+entry_args = ["plugin.py"]
+process_persistent_worker = true
+
+[plugin_api]
+minimum = "1.0"
+
+[native_abi]
+minimum = "1.0"
+
+{manifest}
+"#
+        ),
+    )
+    .expect("write plugin manifest");
+}
+
+/// A plugin that hangs in its first event does not keep the server from
+/// starting, nor other plugins from their events. One that crashes comes back
+/// by itself: it is activated again, and so shows its UI again, before any
+/// client asks.
+#[test]
+fn a_hanging_and_a_crashing_plugin_concern_only_themselves() {
+    let sources = support::TempDirGuard::new("process-plugins");
+    let sdk = workspace_root().join("packages/plugin-ui-python");
+    let import = format!("import sys\nsys.path.insert(0, {:?})\n", sdk.display());
+    write_process_plugin(
+        sources.path(),
+        "example.hangs",
+        &format!(
+            "{import}{}",
+            r#"
+import time
+from bmux_ui import protocol
+
+while (payload := protocol.read_frame(sys.stdin.buffer)) is not None:
+    request = protocol.decode_request(payload)
+    if request.name == "Event":
+        protocol.log("hangs in " + request.fields["event"]["kind"])
+        time.sleep(600)
+    protocol.write_frame(
+        sys.stdout.buffer, protocol.lifecycle_response(request.fields["invocation_id"])
+    )
+"#
+        ),
+        "",
+    );
+    write_process_plugin(
+        sources.path(),
+        "example.crashes",
+        &format!(
+            "{import}{}",
+            r#"
+import os
+from bmux_ui import run, split, text
+
+class App:
+    def view(self):
+        return text(str(os.getpid()), key="crash", on_click="crash")
+
+    def update(self, msg):
+        os._exit(1)
+
+run(App(), layout=split("right", 22))
+"#
+        ),
+        r#"
+[[event_publications]]
+delivery = "stream"
+forward_to_streaming_clients = true
+kind = "example.crashes/ui"
+"#,
+    );
+    let dirs = ["example.hangs", "example.crashes"].map(|id| (id, sources.path().join(id)));
+    let plugins = dirs.each_ref().map(|(id, dir)| (*id, dir.as_path()));
+    let mut sandbox = Sandbox::with_plugin_dirs(&plugins);
+    sandbox.start();
+    sandbox.wait_for_log_line(&["example.hangs", "hangs in bmux.core/server_starting"]);
+    sandbox.wait_for_log_line(&["did not handle an event", "example.hangs"]);
+
+    let paths = bmux_config::ConfigPaths::new(
+        sandbox.env.config_dir.clone(),
+        sandbox.env.runtime_dir.clone(),
+        sandbox.env.data_dir.clone(),
+        sandbox.env.state_dir.clone(),
+    );
+    let runtime = switchy_async::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("test runtime");
+    let stream = bmux_plugin_ui::described::ui_description_kind("example.crashes");
+    runtime.block_on(async {
+        let client = bmux_client::BmuxClient::connect_with_paths_and_timeout(
+            &paths,
+            "crash-test",
+            support::HANG_GUARD,
+        )
+        .await
+        .expect("connect");
+        let mut client =
+            bmux_client::StreamingBmuxClient::from_client(client).expect("streaming client");
+        client.enable_event_push().await.expect("enable event push");
+        // The process id the plugin shows.
+        let shown = async |client: &mut bmux_client::StreamingBmuxClient| loop {
+            let event =
+                switchy_async::time::timeout(support::HANG_GUARD, client.event_receiver().recv())
+                    .await
+                    .expect("a description arrives")
+                    .expect("event stream open");
+            if let bmux_client::ServerEvent::PluginBusEvent { kind, payload } = event
+                && kind == stream
+            {
+                let description: bmux_plugin_ui::described::Description =
+                    bmux_plugin_sdk::decode_service_message(&payload).expect("a description");
+                let bmux_plugin_ui::described::NodeKind::Text { text, .. } =
+                    &description.surfaces[0].root.kind
+                else {
+                    panic!("a text");
+                };
+                break text.clone();
+            }
+        };
+        client
+            .emit_on_plugin_bus(format!("{stream}/resync"), Vec::new())
+            .await
+            .expect("resync request");
+        let first = shown(&mut client).await;
+        let fired = bmux_plugin_ui::described::Fired {
+            surface: "main".into(),
+            input: bmux_plugin_ui::described::DescribedInput::Click { id: "crash".into() },
+        };
+        client
+            .emit_on_plugin_bus(
+                bmux_plugin::surface::stream_input_kind(&stream),
+                bmux_plugin_sdk::encode_service_message(&fired).expect("encode input"),
+            )
+            .await
+            .expect("send input");
+        let second = shown(&mut client).await;
+        assert_ne!(first, second, "another process shows the UI");
+    });
+}
+
 /// A dylib plugin draws attach UI by publishing its presentation as retained
 /// state: the server forwards it to streaming clients (replayed to a client
 /// that connects after it was published), and the snapshot it sends lowers

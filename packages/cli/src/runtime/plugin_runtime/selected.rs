@@ -52,6 +52,8 @@ pub(in crate::runtime) struct ProductionPlugin {
     /// Shared by this instance's handles; each running call holds one more
     /// reference to the token inside.
     calls: Arc<CallToken>,
+    /// The host's events that wait for this instance.
+    events: Arc<super::event_queue::EventQueue>,
 }
 
 /// Counts an instance's running calls by the references to it.
@@ -732,6 +734,7 @@ impl ProductionPlugin {
             builtins,
             services: Arc::new(std::sync::OnceLock::new()),
             calls: Arc::default(),
+            events: Arc::default(),
         })
     }
 
@@ -1052,7 +1055,9 @@ impl ProductionPlugin {
             &context.plugin_settings_map,
         )?;
         match &self.backend {
-            Backend::Process(plugin) => plugin.activate(context),
+            Backend::Process(plugin) => {
+                on_blocking_worker(plugin, context, bmux_plugin::LoadedPlugin::activate).await
+            }
             Backend::Scoped(execution) => {
                 let lifecycle_host = Arc::new(KernelServices {
                     declaration: Arc::clone(&self.declaration_arc),
@@ -1187,7 +1192,9 @@ impl ProductionPlugin {
         context: &NativeLifecycleContext,
     ) -> bmux_plugin_sdk::Result<i32> {
         match &self.backend {
-            Backend::Process(plugin) => plugin.deactivate(context),
+            Backend::Process(plugin) => {
+                on_blocking_worker(plugin, context, bmux_plugin::LoadedPlugin::deactivate).await
+            }
             Backend::Scoped(execution) => {
                 let mut context = context.clone();
                 context.host_kernel_bridge = None;
@@ -1202,19 +1209,8 @@ impl ProductionPlugin {
             }
         }
     }
-    pub(in crate::runtime) fn dispatch_event(
-        &self,
-        event: &PluginEvent,
-    ) -> bmux_plugin_sdk::Result<Option<i32>> {
-        if !self.declaration.event_subscriptions.is_empty()
-            && !self
-                .declaration
-                .event_subscriptions
-                .iter()
-                .any(|subscription| subscription.matches(event))
-        {
-            return Ok(None);
-        }
+    /// Handle `event`, whether or not this plugin subscribes to it.
+    fn handle_event(&self, event: &PluginEvent) -> bmux_plugin_sdk::Result<Option<i32>> {
         let _running = CallToken::clone(&self.calls);
         match &self.backend {
             Backend::Process(plugin) => plugin.dispatch_event(event),
@@ -1713,6 +1709,44 @@ impl Drop for DriveDirectOperationOnDrop {
             });
         }
     }
+}
+
+impl super::event_queue::EventTarget for ProductionPlugin {
+    fn plugin_id(&self) -> &str {
+        self.declaration.id.as_str()
+    }
+
+    fn receives(&self, event: &PluginEvent) -> bool {
+        let subscriptions = &self.declaration.event_subscriptions;
+        subscriptions.is_empty()
+            || subscriptions
+                .iter()
+                .any(|subscription| subscription.matches(event))
+    }
+
+    fn handle(&self, event: &PluginEvent) -> bmux_error::Result<()> {
+        match self.handle_event(event)? {
+            None | Some(0) => Ok(()),
+            Some(status) => bmux_error::bail!("it answered with status {status}"),
+        }
+    }
+
+    fn queue(&self) -> &super::event_queue::EventQueue {
+        &self.events
+    }
+}
+
+/// Run a lifecycle `step` of a process plugin, which waits for the process,
+/// beside the calling task: that may be the one that serves everybody.
+async fn on_blocking_worker(
+    plugin: &Arc<bmux_plugin::LoadedPlugin>,
+    context: &NativeLifecycleContext,
+    step: fn(&bmux_plugin::LoadedPlugin, &NativeLifecycleContext) -> bmux_plugin_sdk::Result<i32>,
+) -> bmux_plugin_sdk::Result<i32> {
+    let (plugin, context) = (Arc::clone(plugin), context.clone());
+    switchy_async::task::spawn_blocking(move || step(&plugin, &context))
+        .await
+        .map_err(|error| failure(format!("process plugin lifecycle worker failed: {error}")))?
 }
 
 /// For each stream `plugin` declares, deliver what attach clients send back

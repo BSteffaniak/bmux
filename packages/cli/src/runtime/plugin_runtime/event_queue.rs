@@ -1,0 +1,430 @@
+//! Delivering the host's events to plugins.
+//!
+//! Every plugin instance has a queue of its own: it gets its events in order,
+//! one at a time, and one that is slow, hangs or fails concerns no other and
+//! not the host. A plugin that falls too far behind misses its oldest events.
+use super::{RuntimeCommandState, current_command_state, dispatch_plugin_callback};
+use bmux_error::Result;
+use bmux_plugin_sdk::PluginEvent;
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+use switchy_async::sync::oneshot;
+use switchy_log::{debug, warn};
+
+/// How many events wait for a busy plugin.
+const CAPACITY: usize = 256;
+
+/// How long a starting host waits for a plugin to handle an event about it.
+/// The plugin still handles it afterwards.
+pub(in crate::runtime) const STARTING_WAIT: Duration = Duration::from_secs(5);
+/// The same for a stopping host or plugin, which goes away afterwards.
+const STOPPING_WAIT: Duration = Duration::from_secs(5);
+/// How long a stop waits for the plugins to have heard of the signal that asks
+/// for it.
+pub(super) const STOP_ANNOUNCEMENT_LIMIT: Duration = Duration::from_secs(2);
+/// How long the events of a stop that a signal asked for may take in all, before
+/// the plugins' teardown.
+pub(in crate::runtime) const STOP_EVENTS_LIMIT: Duration =
+    STOP_ANNOUNCEMENT_LIMIT.saturating_add(STOPPING_WAIT);
+
+/// What events are delivered to.
+pub(in crate::runtime) trait EventTarget: Clone + Send + Sync + 'static {
+    fn plugin_id(&self) -> &str;
+    fn receives(&self, event: &PluginEvent) -> bool;
+    /// Handle one event, blocking until it is done.
+    fn handle(&self, event: &PluginEvent) -> Result<()>;
+    fn queue(&self) -> &EventQueue;
+}
+
+/// The events that wait for one plugin instance.
+#[derive(Default)]
+pub(in crate::runtime) struct EventQueue(Mutex<Queue>);
+
+#[derive(Default)]
+struct Queue {
+    waiting: VecDeque<Queued>,
+    /// Events dropped since the last delivery.
+    missed: u64,
+    /// Whether a task delivers what waits.
+    delivering: bool,
+    closed: bool,
+}
+
+struct Queued {
+    event: Arc<PluginEvent>,
+    /// What the sender's commands resolve against, and so the plugin's.
+    state: Arc<Option<RuntimeCommandState>>,
+    /// Who waits for it to be handled. Such an event is never dropped.
+    handled: Option<oneshot::Sender<std::result::Result<(), String>>>,
+}
+
+/// A plugin that did not handle an event.
+#[derive(Debug, PartialEq, Eq)]
+pub(in crate::runtime) struct EventFailure {
+    pub plugin_id: String,
+    pub reason: String,
+}
+
+impl EventQueue {
+    fn lock(&self) -> MutexGuard<'_, Queue> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Take no more events and forget those that wait.
+    pub fn close(&self) {
+        let mut queue = self.lock();
+        queue.closed = true;
+        queue.waiting.clear();
+    }
+
+    /// The next event and how many were missed before it. Without one, the
+    /// delivery ends.
+    fn next(&self) -> Option<(Queued, u64)> {
+        let mut queue = self.lock();
+        let next = queue.waiting.pop_front();
+        queue.delivering = next.is_some();
+        let missed = std::mem::take(&mut queue.missed);
+        drop(queue);
+        next.map(|next| (next, missed))
+    }
+}
+
+/// Queue `event` for every plugin that receives it, without waiting.
+pub(in crate::runtime) fn queue_event<T: EventTarget>(plugins: &[T], event: PluginEvent) {
+    let event = Arc::new(event);
+    let state = Arc::new(current_command_state());
+    for plugin in plugins.iter().filter(|plugin| plugin.receives(&event)) {
+        enqueue(
+            plugin,
+            Queued {
+                event: Arc::clone(&event),
+                state: Arc::clone(&state),
+                handled: None,
+            },
+        );
+    }
+}
+
+/// Queue `event` for every plugin that receives it and wait, for at most
+/// `limit`, until they handled it. What went wrong is logged and returned; it
+/// is a problem of the plugins it names.
+pub(in crate::runtime) async fn dispatch_event<T: EventTarget>(
+    plugins: &[T],
+    event: PluginEvent,
+    limit: Duration,
+) -> Vec<EventFailure> {
+    let event = Arc::new(event);
+    let state = Arc::new(current_command_state());
+    let handling: Vec<_> = plugins
+        .iter()
+        .filter(|plugin| plugin.receives(&event))
+        .map(|plugin| {
+            let (sender, handled) = oneshot::channel();
+            enqueue(
+                plugin,
+                Queued {
+                    event: Arc::clone(&event),
+                    state: Arc::clone(&state),
+                    handled: Some(sender),
+                },
+            );
+            async move {
+                let reason = match switchy_async::time::timeout(limit, handled).await {
+                    Ok(Ok(Ok(()))) => return None,
+                    Ok(Ok(Err(reason))) => reason,
+                    Ok(Err(_)) => "it takes no more events".to_string(),
+                    Err(_) => format!("it did not handle it within {}s", limit.as_secs()),
+                };
+                Some(EventFailure {
+                    plugin_id: plugin.plugin_id().to_string(),
+                    reason,
+                })
+            }
+        })
+        .collect();
+    let failures: Vec<EventFailure> = switchy_async::future::join_all(handling)
+        .await
+        .into_iter()
+        .flatten()
+        .collect();
+    for failure in &failures {
+        log_failure(&failure.plugin_id, &event, &failure.reason);
+    }
+    failures
+}
+
+/// Tell `plugins` they stop, wait for them to handle it, and deliver nothing
+/// after it.
+pub(in crate::runtime) async fn dispatch_stopping_event<T: EventTarget>(plugins: &[T]) {
+    dispatch_event(
+        plugins,
+        super::plugin_system_event("server_stopping"),
+        STOPPING_WAIT,
+    )
+    .await;
+    for plugin in plugins {
+        plugin.queue().close();
+    }
+}
+
+fn enqueue<T: EventTarget>(plugin: &T, queued: Queued) {
+    let mut queue = plugin.queue().lock();
+    if queue.closed {
+        return;
+    }
+    if queue.waiting.len() >= CAPACITY
+        && let Some(oldest) = queue
+            .waiting
+            .iter()
+            .position(|waiting| waiting.handled.is_none())
+    {
+        queue.waiting.remove(oldest);
+        queue.missed += 1;
+        if queue.missed == 1 {
+            warn!(
+                plugin_id = plugin.plugin_id(),
+                waiting = CAPACITY,
+                "plugin is too slow for its events; it misses the oldest"
+            );
+        }
+    }
+    queue.waiting.push_back(queued);
+    let start = !std::mem::replace(&mut queue.delivering, true);
+    drop(queue);
+    if start {
+        switchy_async::task::spawn(deliver(plugin.clone()));
+    }
+}
+
+/// Deliver what waits for `plugin`, until nothing does.
+async fn deliver<T: EventTarget>(plugin: T) {
+    while let Some((queued, missed)) = plugin.queue().next() {
+        let Queued {
+            event,
+            state,
+            handled,
+        } = queued;
+        if missed > 0 {
+            warn!(
+                plugin_id = plugin.plugin_id(),
+                missed, "plugin missed events"
+            );
+        }
+        debug!(
+            plugin_id = plugin.plugin_id(),
+            event_kind = event.kind.as_str(),
+            "plugin event dispatch started"
+        );
+        let started = Instant::now();
+        // The plugin may wait for services that this runtime's tasks answer.
+        let (target, handling) = (plugin.clone(), Arc::clone(&event));
+        let result = dispatch_plugin_callback(state, move || target.handle(&handling))
+            .await
+            .and_then(std::convert::identity)
+            .map_err(|error| format!("{error:#}"));
+        debug!(
+            plugin_id = plugin.plugin_id(),
+            event_kind = event.kind.as_str(),
+            elapsed_ms = started.elapsed().as_millis(),
+            "plugin event dispatch completed"
+        );
+        let unseen = match handled {
+            Some(handled) => handled.send(result).err(),
+            None => Some(result),
+        };
+        if let Some(Err(reason)) = unseen {
+            log_failure(plugin.plugin_id(), &event, &reason);
+        }
+    }
+}
+
+fn log_failure(plugin_id: &str, event: &PluginEvent, reason: &str) {
+    warn!(
+        plugin_id,
+        event_kind = event.kind.as_str(),
+        error = reason,
+        "plugin did not handle an event"
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc;
+
+    /// A plugin that notes the events it gets and does what a test says.
+    #[derive(Clone)]
+    struct Fake {
+        id: &'static str,
+        queue: Arc<EventQueue>,
+        got: Arc<Mutex<Vec<String>>>,
+        /// Handles the event with this name by failing, or by waiting for the
+        /// test to let it go on.
+        fails: Option<&'static str>,
+        hangs: Option<(&'static str, Arc<Mutex<mpsc::Receiver<()>>>)>,
+    }
+
+    impl Fake {
+        fn new(id: &'static str) -> Self {
+            Self {
+                id,
+                queue: Arc::default(),
+                got: Arc::default(),
+                fails: None,
+                hangs: None,
+            }
+        }
+
+        fn failing(id: &'static str, event: &'static str) -> Self {
+            Self {
+                fails: Some(event),
+                ..Self::new(id)
+            }
+        }
+
+        /// It goes on when the returned sender is used or dropped.
+        fn hanging(id: &'static str, event: &'static str) -> (Self, mpsc::Sender<()>) {
+            let (release, held) = mpsc::channel();
+            let fake = Self {
+                hangs: Some((event, Arc::new(Mutex::new(held)))),
+                ..Self::new(id)
+            };
+            (fake, release)
+        }
+
+        fn got(&self) -> Vec<String> {
+            self.got.lock().unwrap().clone()
+        }
+
+        async fn until_got(&self, last: &str) {
+            bmux_test_support::wait::until_async(
+                last,
+                || self.got().last().is_some_and(|got| got == last),
+                || switchy_async::time::sleep(bmux_test_support::wait::POLL_INTERVAL),
+            )
+            .await;
+        }
+    }
+
+    impl EventTarget for Fake {
+        fn plugin_id(&self) -> &str {
+            self.id
+        }
+
+        fn receives(&self, event: &PluginEvent) -> bool {
+            event.kind.as_str() != "for-others"
+        }
+
+        fn handle(&self, event: &PluginEvent) -> Result<()> {
+            let name = event.kind.as_str();
+            self.got.lock().unwrap().push(name.to_string());
+            if let Some((hangs, held)) = &self.hangs
+                && *hangs == name
+            {
+                let _ = held.lock().unwrap().recv();
+            }
+            bmux_error::ensure!(self.fails != Some(name), "no good");
+            Ok(())
+        }
+
+        fn queue(&self) -> &EventQueue {
+            &self.queue
+        }
+    }
+
+    fn event(name: impl Into<String>) -> PluginEvent {
+        PluginEvent {
+            kind: bmux_plugin_sdk::PluginEventKind::from_owned(name.into()),
+            payload: serde_json::Value::Null,
+        }
+    }
+
+    const LONG: Duration = bmux_test_support::wait::HANG_GUARD;
+
+    #[switchy_async::test]
+    async fn a_failing_first_plugin_does_not_keep_an_event_from_the_others() {
+        let plugins = [Fake::failing("first", "starting"), Fake::new("second")];
+        let failures = dispatch_event(&plugins, event("starting"), LONG).await;
+        assert_eq!(
+            failures,
+            [EventFailure {
+                plugin_id: "first".to_string(),
+                reason: "no good".to_string(),
+            }]
+        );
+        assert_eq!(plugins[1].got(), ["starting"]);
+        // It gets the next event all the same.
+        assert_eq!(dispatch_event(&plugins, event("started"), LONG).await, []);
+        assert_eq!(plugins[0].got(), ["starting", "started"]);
+    }
+
+    #[switchy_async::test]
+    async fn a_plugin_that_hangs_at_startup_holds_up_nobody() {
+        let (hanging, release) = Fake::hanging("hanging", "starting");
+        let plugins = [hanging, Fake::new("healthy")];
+        let limit = Duration::from_millis(50);
+        let failures = dispatch_event(&plugins, event("starting"), limit).await;
+        assert_eq!(failures.len(), 1);
+        assert_eq!(failures[0].plugin_id, "hanging");
+
+        queue_event(&plugins, event("created"));
+        queue_event(&plugins, event("for-others"));
+        queue_event(&plugins, event("closed"));
+        plugins[1].until_got("closed").await;
+        assert_eq!(plugins[1].got(), ["starting", "created", "closed"]);
+        assert_eq!(plugins[0].got(), ["starting"]);
+
+        // What it did not get waited for it, in order.
+        release.send(()).unwrap();
+        plugins[0].until_got("closed").await;
+        assert_eq!(plugins[0].got(), ["starting", "created", "closed"]);
+    }
+
+    #[switchy_async::test]
+    async fn each_plugin_gets_its_events_in_order() {
+        let plugins = [Fake::failing("first", "7"), Fake::new("second")];
+        let names: Vec<String> = (0..100).map(|number| number.to_string()).collect();
+        for name in &names {
+            queue_event(&plugins, event(name));
+        }
+        for plugin in &plugins {
+            plugin.until_got("99").await;
+            assert_eq!(plugin.got(), names);
+        }
+    }
+
+    #[switchy_async::test]
+    async fn a_full_queue_loses_its_oldest_events_only() {
+        let (plugin, release) = Fake::hanging("slow", "first");
+        let plugins = [plugin];
+        queue_event(&plugins, event("first"));
+        plugins[0].until_got("first").await;
+        // Somebody waits for this one, so it stays.
+        let awaited = dispatch_event(&plugins, event("awaited"), LONG);
+        let rest = async {
+            for number in 0..CAPACITY + 10 {
+                queue_event(&plugins, event(number.to_string()));
+            }
+            assert_eq!(plugins[0].queue.lock().waiting.len(), CAPACITY);
+            release.send(()).unwrap();
+        };
+        let (failures, ()) = switchy_async::join!(awaited, rest);
+        assert_eq!(failures, []);
+        let last = (CAPACITY + 9).to_string();
+        plugins[0].until_got(&last).await;
+        let mut expected = vec!["first".to_string(), "awaited".to_string()];
+        expected.extend((11..CAPACITY + 10).map(|number| number.to_string()));
+        assert_eq!(plugins[0].got(), expected);
+    }
+
+    #[switchy_async::test]
+    async fn nothing_follows_the_stopping_event() {
+        let plugins = [Fake::new("stopping")];
+        dispatch_stopping_event(&plugins).await;
+        queue_event(&plugins, event("late"));
+        let failures = dispatch_event(&plugins, event("later"), LONG).await;
+        assert_eq!(failures[0].reason, "it takes no more events");
+        assert_eq!(plugins[0].got(), ["bmux.core/server_stopping"]);
+    }
+}
