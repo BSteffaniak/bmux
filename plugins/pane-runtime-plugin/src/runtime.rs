@@ -16054,18 +16054,20 @@ async fn observe_foregrounds(manager: switchy_thread::sync::Weak<Mutex<SessionRu
             continue;
         };
         drop(manager);
-        observe_due_foregrounds(
-            &targets,
+        let targets: Arc<[ForegroundTarget]> = targets.into();
+        let changed = read_due_foregrounds(
+            Arc::clone(&targets),
             refresh,
             crate::platform::ProcessGroups::read,
-            |target, revision| {
-                host.publish_pane_event(PaneEvent::ForegroundChanged {
-                    session_id: target.session_id,
-                    pane_id: target.pane_id,
-                    revision,
-                });
-            },
-        );
+        )
+        .await;
+        for (session_id, pane_id, revision) in changed {
+            host.publish_pane_event(PaneEvent::ForegroundChanged {
+                session_id,
+                pane_id,
+                revision,
+            });
+        }
         if refresh {
             // Every pane's mark is taken, whichever of them has something to save.
             let active = targets
@@ -16077,6 +16079,31 @@ async fn observe_foregrounds(manager: switchy_thread::sync::Weak<Mutex<SessionRu
             }
         }
         bmux_plugin_sdk::rt::time::sleep(MIN_INTERVAL).await;
+    }
+}
+
+/// [`observe_due_foregrounds`] on a blocking thread: reading a busy machine's
+/// processes takes many milliseconds, which would keep this runtime's other
+/// tasks (a key's echo) waiting. Returns the session, pane and new revision of
+/// each foreground that changed.
+async fn read_due_foregrounds(
+    targets: Arc<[ForegroundTarget]>,
+    refresh: bool,
+    read_groups: impl FnOnce() -> crate::platform::ProcessGroups + Send + 'static,
+) -> Vec<(Uuid, Uuid, u64)> {
+    let look = bmux_plugin_sdk::rt::spawn_blocking(move || {
+        let mut changed = Vec::new();
+        observe_due_foregrounds(&targets, refresh, read_groups, |target, revision| {
+            changed.push((target.session_id, target.pane_id, revision));
+        });
+        changed
+    });
+    match look.await {
+        Ok(changed) => changed,
+        Err(error) => {
+            warn!(%error, "the panes' foregrounds could not be read");
+            Vec::new()
+        }
     }
 }
 
@@ -17540,6 +17567,19 @@ mod tests {
         // A leader's exec watch may still ask once for a reread.
         look(false);
         assert_eq!(look(false), 0, "unchanged jobs wait for the refresh");
+        assert!(running());
+
+        // The reading waits for a task that can only run beside it.
+        let (release, released) = std::sync::mpsc::channel();
+        let targets = foreground_targets(&manager).into();
+        let read = read_due_foregrounds(targets, true, move || {
+            released
+                .recv_timeout(bmux_test_support::wait::HANG_GUARD)
+                .expect("the reading kept its task's other work waiting");
+            crate::platform::ProcessGroups::read()
+        });
+        let (changed, ()) = switchy_async::join!(read, async { release.send(()).unwrap() });
+        assert_eq!(changed, [], "the same jobs still run");
         assert!(running());
     }
 
