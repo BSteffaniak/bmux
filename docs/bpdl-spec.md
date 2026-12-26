@@ -890,7 +890,7 @@ plugin waits for a restart.
 
 `live-settings` says the running plugin takes changed settings
 (`[plugins.settings.<id>]`). Its backend gets them in the handler it registers
-with `Declarations::on_settings`; its frontend is started again with them in
+with `Declarations::on_settings`, without which the plugin does not load; its frontend is started again with them in
 every attached client, and when it does not start, the client goes on with the
 settings before. Without it, changed settings wait for a restart, and bmux says
 so.
