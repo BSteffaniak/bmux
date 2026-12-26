@@ -1,0 +1,608 @@
+-- shapes
+ReadStream 'ReadStream' 2 [ 'open', '_construct', '_read', '_destroy', 'close' ] [
+  'constructor',
+  'autoClose',
+  'open',
+  '_construct',
+  '_read',
+  '_destroy',
+  'close',
+  'pending'
+]
+ constructor false true true 'undefined' 'undefined' 2
+ autoClose false false undefined 'function' 'function' undefined
+ open true true true 'undefined' 'undefined' 0
+ _construct true true true 'undefined' 'undefined' 1
+ _read true true true 'undefined' 'undefined' 1
+ _destroy true true true 'undefined' 'undefined' 2
+ close true true true 'undefined' 'undefined' 1
+ pending false true undefined 'function' 'undefined' undefined
+alias true 'Readable' 'Readable'
+create 'createReadStream' 2 true
+WriteStream 'WriteStream' 2 [
+  'open',
+  '_construct',
+  '_write',
+  '_writev',
+  '_destroy',
+  'close',
+  'destroySoon'
+] [
+  'constructor', 'autoClose',
+  'open',        '_construct',
+  '_write',      '_writev',
+  '_destroy',    'close',
+  'destroySoon', 'pending'
+]
+ constructor false true true 'undefined' 'undefined' 2
+ autoClose false false undefined 'function' 'function' undefined
+ open true true true 'undefined' 'undefined' 0
+ _construct true true true 'undefined' 'undefined' 1
+ _write true true true 'undefined' 'undefined' 3
+ _writev true true true 'undefined' 'undefined' 2
+ _destroy true true true 'undefined' 'undefined' 2
+ close true true true 'undefined' 'undefined' 1
+ destroySoon true true true 'undefined' 'undefined' 3
+ pending false true undefined 'function' 'undefined' undefined
+alias true 'Writable' 'Writable'
+create 'createWriteStream' 2 true
+called true false
+-- options
+ReadStream [] {
+  name: 'TypeError',
+  code: 'ERR_INVALID_ARG_TYPE',
+  message: 'The "path" argument must be of type string or an instance of Buffer or URL. Received undefined'
+}
+ReadStream [ null ] {
+  name: 'TypeError',
+  code: 'ERR_INVALID_ARG_TYPE',
+  message: 'The "path" argument must be of type string or an instance of Buffer or URL. Received null'
+}
+ReadStream [ 1 ] {
+  name: 'TypeError',
+  code: 'ERR_INVALID_ARG_TYPE',
+  message: 'The "path" argument must be of type string or an instance of Buffer or URL. Received type number (1)'
+}
+ReadStream [ 'a\x00' ] {
+  name: 'TypeError',
+  code: 'ERR_INVALID_ARG_VALUE',
+  message: "The argument 'path' must be a string, Uint8Array, or URL without null bytes. Received 'a\\x00'"
+}
+ReadStream [ 'a', 1 ] {
+  name: 'TypeError',
+  code: 'ERR_INVALID_ARG_TYPE',
+  message: 'The "options" argument must be one of type string or object. Received type number (1)'
+}
+ReadStream [ 'a', 'nope' ] {
+  name: 'TypeError',
+  code: 'ERR_INVALID_ARG_VALUE',
+  message: "The argument 'encoding' is invalid encoding. Received 'nope'"
+}
+ReadStream [ 'a', { encoding: 'nope' } ] {
+  name: 'TypeError',
+  code: 'ERR_INVALID_ARG_VALUE',
+  message: "The argument 'encoding' is invalid encoding. Received 'nope'"
+}
+ReadStream [ 'a', { start: '1' } ] {
+  name: 'TypeError',
+  code: 'ERR_INVALID_ARG_TYPE',
+  message: `The "start" argument must be of type number. Received type string ('1')`
+}
+ReadStream [ 'a', { start: -1 } ] {
+  name: 'RangeError',
+  code: 'ERR_OUT_OF_RANGE',
+  message: 'The value of "start" is out of range. It must be >= 0 && <= 9007199254740991. Received -1'
+}
+ReadStream [ 'a', { start: 1.5 } ] {
+  name: 'RangeError',
+  code: 'ERR_OUT_OF_RANGE',
+  message: 'The value of "start" is out of range. It must be an integer. Received 1.5'
+}
+ReadStream [ 'a', { end: '1' } ] {
+  name: 'TypeError',
+  code: 'ERR_INVALID_ARG_TYPE',
+  message: `The "end" argument must be of type number. Received type string ('1')`
+}
+ReadStream [ 'a', { end: -1 } ] {
+  name: 'RangeError',
+  code: 'ERR_OUT_OF_RANGE',
+  message: 'The value of "end" is out of range. It must be >= 0 && <= 9007199254740991. Received -1'
+}
+ReadStream [ 'a', { start: 5, end: 4 } ] {
+  name: 'RangeError',
+  code: 'ERR_OUT_OF_RANGE',
+  message: 'The value of "start" is out of range. It must be <= "end" (here: 4). Received 5'
+}
+ReadStream [ 'a', { fd: 'x' } ] {
+  name: 'TypeError',
+  code: 'ERR_INVALID_ARG_TYPE',
+  message: `The "options.fd" property must be of type number or an instance of FileHandle. Received type string ('x')`
+}
+ReadStream [ 'a', { fd: -1 } ] {
+  name: 'RangeError',
+  code: 'ERR_OUT_OF_RANGE',
+  message: 'The value of "fd" is out of range. It must be >= 0 && <= 2147483647. Received -1'
+}
+ReadStream [ 'a', { fd: {} } ] {
+  name: 'TypeError',
+  code: 'ERR_INVALID_ARG_TYPE',
+  message: 'The "options.fd" property must be of type number or an instance of FileHandle. Received an instance of Object'
+}
+ReadStream [ 'a', { fd: 1.5 } ] {
+  name: 'RangeError',
+  code: 'ERR_OUT_OF_RANGE',
+  message: 'The value of "fd" is out of range. It must be an integer. Received 1.5'
+}
+ReadStream [ 'a', { fs: {} } ] {
+  name: 'TypeError',
+  code: 'ERR_INVALID_ARG_TYPE',
+  message: 'The "options.fs.open" property must be of type function. Received undefined'
+}
+ReadStream [ 'a', { fs: { open: [Function: none] } } ] {
+  name: 'TypeError',
+  code: 'ERR_INVALID_ARG_TYPE',
+  message: 'The "options.fs.read" property must be of type function. Received undefined'
+}
+ReadStream [ 'a', { fs: { open: [Function: none], read: [Function: none] } } ] {
+  name: 'TypeError',
+  code: 'ERR_INVALID_ARG_TYPE',
+  message: 'The "options.fs.close" property must be of type function. Received undefined'
+}
+ReadStream [ 'a', { fd: 3, fs: {} } ] {
+  name: 'TypeError',
+  code: 'ERR_INVALID_ARG_TYPE',
+  message: 'The "options.fs.read" property must be of type function. Received undefined'
+}
+ReadStream [ 'a', { signal: 1 } ] {
+  name: 'TypeError',
+  code: 'ERR_INVALID_ARG_TYPE',
+  message: 'The "options.signal" property must be an instance of AbortSignal. Received type number (1)'
+}
+ReadStream [ 'a', { highWaterMark: -1 } ] {
+  name: 'TypeError',
+  code: 'ERR_INVALID_ARG_VALUE',
+  message: "The property 'options.highWaterMark' is invalid. Received -1"
+}
+WriteStream [] {
+  name: 'TypeError',
+  code: 'ERR_INVALID_ARG_TYPE',
+  message: 'The "path" argument must be of type string or an instance of Buffer or URL. Received undefined'
+}
+WriteStream [ {} ] {
+  name: 'TypeError',
+  code: 'ERR_INVALID_ARG_TYPE',
+  message: 'The "path" argument must be of type string or an instance of Buffer or URL. Received an instance of Object'
+}
+WriteStream [ 'a', 1 ] {
+  name: 'TypeError',
+  code: 'ERR_INVALID_ARG_TYPE',
+  message: 'The "options" argument must be one of type string or object. Received type number (1)'
+}
+WriteStream [ 'a', 'nope' ] {
+  name: 'TypeError',
+  code: 'ERR_INVALID_ARG_VALUE',
+  message: "The argument 'encoding' is invalid encoding. Received 'nope'"
+}
+WriteStream [ 'a', { start: '1' } ] {
+  name: 'TypeError',
+  code: 'ERR_INVALID_ARG_TYPE',
+  message: `The "start" argument must be of type number. Received type string ('1')`
+}
+WriteStream [ 'a', { start: -1 } ] {
+  name: 'RangeError',
+  code: 'ERR_OUT_OF_RANGE',
+  message: 'The value of "start" is out of range. It must be >= 0 && <= 9007199254740991. Received -1'
+}
+WriteStream [ 'a', { fd: 'x' } ] {
+  name: 'TypeError',
+  code: 'ERR_INVALID_ARG_TYPE',
+  message: `The "options.fd" property must be of type number or an instance of FileHandle. Received type string ('x')`
+}
+WriteStream [ 'a', { fs: {} } ] {
+  name: 'TypeError',
+  code: 'ERR_INVALID_ARG_TYPE',
+  message: 'The "options.fs.open" property must be of type function. Received undefined'
+}
+WriteStream [ 'a', { fs: { open: [Function: none] } } ] {
+  name: 'TypeError',
+  code: 'ERR_INVALID_ARG_TYPE',
+  message: 'The "options.fs.write" property must be of type function. Received undefined'
+}
+WriteStream [ 'a', { fs: { open: [Function: none], write: 1 } } ] {
+  name: 'TypeError',
+  code: 'ERR_INVALID_ARG_TYPE',
+  message: 'The "options.fs.write" property must be of type function. Received type number (1)'
+}
+WriteStream [ 'a', { fs: { open: [Function: none], writev: 1 } } ] {
+  name: 'TypeError',
+  code: 'ERR_INVALID_ARG_TYPE',
+  message: 'The "options.fs.writev" property must be of type function. Received type number (1)'
+}
+WriteStream [ 'a', { fs: { open: [Function: none], write: [Function: none] } } ] {
+  name: 'TypeError',
+  code: 'ERR_INVALID_ARG_TYPE',
+  message: 'The "options.fs.close" property must be of type function. Received undefined'
+}
+WriteStream [ 'a', { flush: 1 } ] {
+  name: 'TypeError',
+  code: 'ERR_INVALID_ARG_TYPE',
+  message: 'The "options.flush" property must be of type boolean. Received type number (1)'
+}
+WriteStream [
+  'a',
+  {
+    flush: true,
+    fs: {
+      open: [Function: none],
+      write: [Function: none],
+      close: [Function: none]
+    }
+  }
+] {
+  name: 'TypeError',
+  code: 'ERR_INVALID_ARG_TYPE',
+  message: 'The "options.fs.fsync" property must be of type function. Received undefined'
+}
+WriteStream [ 'a', { signal: 1 } ] {
+  name: 'TypeError',
+  code: 'ERR_INVALID_ARG_TYPE',
+  message: 'The "options.signal" property must be an instance of AbortSignal. Received type number (1)'
+}
+-- fields
+read {
+  fd: null,
+  path: 'f',
+  flags: 'r',
+  mode: 438,
+  start: 2,
+  end: Infinity,
+  pos: 2,
+  bytesRead: 0
+} true true 3 'latin1'
+read open 'number'
+read ready
+read data '234'
+read data '567'
+read data '89'
+read end
+read close
+read {
+  fd: null,
+  path: 'f',
+  flags: 'r',
+  mode: 438,
+  start: 2,
+  end: Infinity,
+  pos: 10,
+  bytesRead: 8
+} true true true
+write {
+  fd: null,
+  path: <Buffer 77>,
+  flags: 'w',
+  mode: 384,
+  flush: false,
+  start: undefined,
+  pos: undefined,
+  bytesWritten: 0
+} true true 65536
+wrote true true true
+write open 'number'
+write ready
+write finish
+write close
+write {
+  fd: null,
+  path: <Buffer 77>,
+  flags: 'w',
+  mode: 384,
+  flush: false,
+  start: undefined,
+  pos: undefined,
+  bytesWritten: 6
+} true 'abcdef'
+default 65536 65536
+url '/D/f'
+-- places
+part {} 1 [
+  '0', '1', '2', '3',
+  '4', '5', '6', '7',
+  '8', '9'
+] 10 undefined
+part {} 4 [ '0123', '4567', '89' ] 10 undefined
+part {} undefined [ '0123456789' ] 10 undefined
+part { start: 3 } 1 [
+  '3', '4', '5',
+  '6', '7', '8',
+  '9'
+] 7 10
+part { start: 3 } 4 [ '3456', '789' ] 7 10
+part { start: 3 } undefined [ '3456789' ] 7 10
+part { end: 3 } 1 [ '0', '1', '2', '3' ] 4 undefined
+part { end: 3 } 4 [ '0123' ] 4 undefined
+part { end: 3 } undefined [ '0123' ] 4 undefined
+part { start: 3, end: 5 } 1 [ '3', '4', '5' ] 3 6
+part { start: 3, end: 5 } 4 [ '345' ] 3 6
+part { start: 3, end: 5 } undefined [ '345' ] 3 6
+part { start: 9 } 1 [ '9' ] 1 10
+part { start: 9 } 4 [ '9' ] 1 10
+part { start: 9 } undefined [ '9' ] 1 10
+part { start: 10 } 1 [] 0 10
+part { start: 10 } 4 [] 0 10
+part { start: 10 } undefined [] 0 10
+part { start: 100 } 1 [] 0 100
+part { start: 100 } 4 [] 0 100
+part { start: 100 } undefined [] 0 100
+part { start: 0, end: 0 } 1 [ '0' ] 1 1
+part { start: 0, end: 0 } 4 [ '0' ] 1 1
+part { start: 0, end: 0 } undefined [ '0' ] 1 1
+part { end: 100 } 1 [
+  '0', '1', '2', '3',
+  '4', '5', '6', '7',
+  '8', '9'
+] 10 undefined
+part { end: 100 } 4 [ '0123', '4567', '89' ] 10 undefined
+part { end: 100 } undefined [ '0123456789' ] 10 undefined
+part { start: 4, end: Infinity } 1 [ '4', '5', '6', '7', '8', '9' ] 6 10
+part { start: 4, end: Infinity } 4 [ '4567', '89' ] 6 10
+part { start: 4, end: Infinity } undefined [ '456789' ] 6 10
+place 'r+' 0 'abcde56789' 5 5
+place 'r+' 4 '0123abcde9' 5 9
+place 'r+' 12 '0123456789\x00\x00abcde' 5 17
+place 'a' undefined '0123456789abcde' 5 undefined
+place 'w' 2 '\x00\x00abcde' 5 7
+place error {
+  name: 'Error',
+  code: 'EEXIST',
+  message: "EEXIST: file already exists, open 'p'"
+}
+place 'wx' undefined '0123456789' 0 undefined
+-- errors
+missing error {
+  name: 'Error',
+  code: 'ENOENT',
+  message: "ENOENT: no such file or directory, open 'absent'"
+}
+missing close
+missing kept error {
+  name: 'Error',
+  code: 'ENOENT',
+  message: "ENOENT: no such file or directory, open 'absent'"
+}
+destroyed false
+missing kept close
+directory open 'number'
+directory ready
+directory error {
+  name: 'Error',
+  code: 'EISDIR',
+  message: 'EISDIR: illegal operation on a directory, read'
+}
+directory close
+written {
+  name: 'Error',
+  code: 'ENOENT',
+  message: "ENOENT: no such file or directory, open 'no/such'"
+}
+ended {
+  name: 'Error',
+  code: 'ENOENT',
+  message: "ENOENT: no such file or directory, open 'no/such'"
+}
+write error {
+  name: 'Error',
+  code: 'ENOENT',
+  message: "ENOENT: no such file or directory, open 'no/such'"
+}
+write close
+read only open 'number'
+read only ready
+written {
+  name: 'Error',
+  code: 'EBADF',
+  message: 'EBADF: bad file descriptor, write'
+}
+read only error {
+  name: 'Error',
+  code: 'EBADF',
+  message: 'EBADF: bad file descriptor, write'
+}
+read only close
+abort ReadStream open 'number'
+abort ReadStream ready
+abort ReadStream error {
+  name: 'AbortError',
+  code: 'ABORT_ERR',
+  message: 'The operation was aborted'
+}
+abort ReadStream close
+abort WriteStream open 'number'
+abort WriteStream ready
+abort WriteStream error {
+  name: 'AbortError',
+  code: 'ABORT_ERR',
+  message: 'The operation was aborted'
+}
+abort WriteStream close
+pipeline {
+  name: 'Error',
+  code: 'ENOENT',
+  message: "ENOENT: no such file or directory, open 'absent'"
+}
+pipeline {
+  name: 'Error',
+  code: 'ENOENT',
+  message: "ENOENT: no such file or directory, open 'absent/out'"
+}
+pipeline { name: 'Error', code: undefined, message: 'no' }
+-- closing
+destroy true true false
+destroy at once open 'number'
+destroy at once ready
+destroy at once close
+then null true
+destroy open open 'number'
+destroy true true false
+destroy open ready
+destroy open close
+then null true
+destroy ready open 'number'
+destroy ready ready
+destroy true true false
+destroy ready close
+then null true
+destroy data open 'number'
+destroy data ready
+destroy data data <Buffer 30 31>
+destroy true true false
+destroy data close
+then null true
+destroy error open 'number'
+destroy error ready
+destroy error error { name: 'Error', code: undefined, message: 'mine' }
+destroy error close
+close open 'number'
+close ready
+close close
+closed {
+  name: 'Error',
+  code: 'ERR_STREAM_PREMATURE_CLOSE',
+  message: 'Premature close'
+}
+closed again {
+  name: 'Error',
+  code: 'ERR_STREAM_PREMATURE_CLOSE',
+  message: 'Premature close'
+}
+write close open 'number'
+write close ready
+write close finish
+write close close
+closed
+closed again
+text 'abc'
+write destroy open 'number'
+write destroy ready
+written {
+  name: 'Error',
+  code: 'ERR_STREAM_DESTROYED',
+  message: 'Cannot call write after a stream was destroyed'
+}
+written {
+  name: 'Error',
+  code: 'ERR_STREAM_DESTROYED',
+  message: 'Cannot call write after a stream was destroyed'
+}
+write destroy close
+kept 'number' false false 4
+then null true
+kept 'number' false false
+then null true
+flush open 'number'
+flush ready
+flush finish
+flush close
+text 'saved' true
+-- numbers
+fields undefined undefined undefined 'number' false
+fd '0123'
+rest '456789'
+fd write finish
+fd write close
+text '01234567XYZ'
+closed {
+  name: 'Error',
+  code: 'EBADF',
+  message: 'EBADF: bad file descriptor, fstat'
+}
+fd read data <Buffer 30 31 32 33 34 35 36 37 58 59 5a>
+fd read end
+fd read close
+-- handles
+fields undefined 'number' true
+handle data '1234'
+handle end
+handle close
+handle close
+closed -1
+open true '01abcd6789'
+destroyed true -1
+closed under it close
+handle destroyed data <Buffer 30>
+handle destroyed close
+closed -1
+piped '01234567XYZ' -1
+with fs {
+  name: 'Error',
+  code: 'ERR_METHOD_NOT_IMPLEMENTED',
+  message: 'The FileHandle with fs method is not implemented'
+}
+closed {
+  name: 'RangeError',
+  code: 'ERR_OUT_OF_RANGE',
+  message: 'The value of "fd" is out of range. It must be >= 0 && <= 2147483647. Received -1'
+}
+-- pressure
+room true false true 1000
+drained 0 1000
+size 301000 301000
+sizes [ 65536, 65536, 65536, 65536, 38856 ] 301000
+slow 31 301000
+copy true
+many true 23890
+characters [
+  'aé', '€', '😀a',
+  'é',  '€', '😀a',
+  'é',  '€', '😀'
+]
+-- own
+own read open 'number'
+own read ready
+own read data <Buffer 78 79>
+own read data <Buffer 78 79>
+own read end
+own read close
+calls [
+  [ 'open', 'a', 'r', 438 ],
+  [ 'read', 77, 8, 0, 8, undefined ],
+  [ 'read', 77, 8, 0, 8, undefined ],
+  [ 'read', 77, 8, 0, 8, undefined ],
+  [ 'close', 77 ]
+]
+own write open 'number'
+own write ready
+own write finish
+own write close
+calls [
+  [ 'open', 'b', 'w', 438 ],
+  [ 'write', 77, 'hello', 5 ],
+  [ 'write', 77, 'llo', 7 ],
+  [ 'write', 77, 'llo', 7 ],
+  [ 'write', 77, 'o', 9 ],
+  [ 'write', 77, 'you', 10 ],
+  [ 'write', 77, 'you', 10 ],
+  [ 'write', 77, 'u', 12 ],
+  [ 'close', 77 ]
+] 8
+own writev open 'number'
+own writev ready
+own writev finish
+own writev close
+calls [
+  [ 'open', 'c', 'w', 438 ],
+  [ 'writev', [ 'one', 'two', 'three' ], undefined ],
+  [ 'close', 77 ]
+]
+own close open 'number'
+own close ready
+own close data <Buffer 78 79>
+own close data <Buffer 78 79>
+own close end
+own close error { name: 'Error', code: undefined, message: 'unclosed' }
+own close close
+own open open 'number'
+own open ready
+own open data '01234567XYZ'
+own open end
+own open close
+replaced true true

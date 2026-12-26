@@ -605,12 +605,29 @@
     return [offset, length, position];
   }
 
+  // Small buffers together, to write them at once.
+  function gathered(buffers) {
+    const parts = [];
+    let some = [], size = 0;
+    const flush = () => {
+      if (some.length > 0) parts.push(some.length === 1 ? some[0] : Buffer.concat(some.map(bytesOf), size));
+      some = [];
+      size = 0;
+    };
+    for (const buffer of buffers) {
+      if (size + buffer.byteLength > PART) flush();
+      some.push(buffer);
+      size += buffer.byteLength;
+    }
+    flush();
+    return parts;
+  }
   // Several buffers, one after the other: a short one ends it.
   function each(act) {
     return function* (fd, buffers, position) {
       if (!isArray(buffers) || !buffers.every(isView)) throw invalidType("buffers", "ArrayBufferView[]", buffers);
       let place = typeof position === "number" ? position : -1, total = 0;
-      for (const buffer of buffers) {
+      for (const buffer of act === "write" && buffers.length > 1 ? gathered(buffers) : buffers) {
         const count = yield [act, fd, bytesOf(buffer), 0, buffer.byteLength, place];
         if (count < 0 && total > 0) break;
         total += checked(count, act);
@@ -721,6 +738,8 @@
     },
     // By several: `(...arguments)`.
     steps: { appendFile, mkdtemp, readFile, readdir, realpath, rm, rmdir, symlink, truncate, writeFile },
+    // Marks a `FileHandle`.
+    kHandle: Symbol("kHandle"),
     now, later, stepsNow, stepsLater,
     NONE, read, write, readv, writev, placeIn, writeAll, exists, existsSync, nativeRealpath,
     constants: { __proto__: null, ...files }, isView, toAppending, toData, toFd, toOptions, toPath, unlessAborted, writing,

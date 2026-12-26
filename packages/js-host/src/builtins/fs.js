@@ -129,6 +129,15 @@
   }
 
   Object.assign(exports, { lchmod: undefined, lchmodSync: undefined, Dirent: core.Dirent, Stats: core.Stats, _toUnixTimestamp: core.toUnixTimestamp });
+  // The streams are compiled when a program asks for one. Programs may put others in their place.
+  const streams = () => require("internal/file-streams");
+  for (const [name, Class] of [["ReadStream", "ReadStream"], ["WriteStream", "WriteStream"], ["FileReadStream", "ReadStream"], ["FileWriteStream", "WriteStream"]]) {
+    let other;
+    defineProperty(exports, name, { get: () => other ?? streams()[Class], set(value) { other = value; }, enumerable: true, configurable: true });
+  }
+  // Programs call these with `new` too.
+  add("createReadStream", 2, function (path, options) { return new exports.ReadStream(path, options); });
+  add("createWriteStream", 2, function (path, options) { return new exports.WriteStream(path, options); });
   const { constants } = core;
   defineProperty(exports, "constants", { value: constants, enumerable: true });
   defineProperty(exports, "promises", { get() { return require("fs/promises"); }, enumerable: true, configurable: true });

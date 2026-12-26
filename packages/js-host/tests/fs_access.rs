@@ -116,6 +116,33 @@ fn links_are_not_followed_out() {
 }
 
 #[test]
+fn streams_are_not_led_out() {
+    let tree = Tree::new("streams");
+    let code = "
+        const s = (name, stream) => new Promise((done) => {
+            let r = 'ok';
+            stream.on('error', (e) => { r = `${e.code} ${e.permission}`; }).on('close', () => { console.log(name, r); done(); });
+            if (stream.write) stream.end('mine'); else stream.resume();
+        });
+        (async () => {
+            for (const name of ['to-file', 'to-dir/inner', out + 'file']) {
+                await s('read', fs.createReadStream(name)); await s('write', fs.createWriteStream(name));
+                await s('append', fs.createWriteStream(name, { flags: 'a' }));
+            }
+            await s('new', fs.createWriteStream('to-new'));
+            await s('mine', fs.createWriteStream('file')); await s('mine', fs.createReadStream('file'));
+        })();";
+    let result = tree.tries(code, &["p"], &["p"]);
+    let refused = result.lines().take_while(|line| *line != "mine ok");
+    let refused: Vec<_> = refused.collect();
+    assert_eq!(refused.len(), 10, "{result}");
+    for line in refused {
+        assert!(line.contains(" ERR_ACCESS_DENIED FileSystem"), "{line}");
+    }
+    assert!(result.ends_with("mine ok\nmine ok\n"), "{result}");
+}
+
+#[test]
 fn links_in_an_open_place_can_be_handled_themselves() {
     let tree = Tree::new("itself");
     let code = "

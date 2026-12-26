@@ -48,6 +48,10 @@ const SOURCES: &[(&str, &str)] = &[
     ("internal/compare", include_str!("internal/compare.js")),
     ("internal/deprecate", include_str!("internal/deprecate.js")),
     ("internal/errors", include_str!("internal/errors.js")),
+    (
+        "internal/file-streams",
+        include_str!("internal/file-streams.js"),
+    ),
     ("internal/files", include_str!("internal/files.js")),
     ("internal/inspect", include_str!("internal/inspect.js")),
     (

@@ -20,10 +20,11 @@ use bmux_js::{Gc, JsResult, Runtime, Value};
 
 use super::text;
 use crate::host::State;
-use crate::machine::Failure;
 use crate::machine::files::{Change, Copy, Flags, SmallFile, Stat, Subject, error_number};
 use crate::machine::tasks::Task;
+use crate::machine::{Failure, Machine};
 use crate::modules::denied;
+use crate::works::Start;
 
 /// What `finish` makes of what was done, or the number of the error.
 fn done<T>(
@@ -177,13 +178,28 @@ impl Define<'_> {
     ) where
         F: FnOnce(&mut Runtime, &State, T) -> JsResult<Value> + 'static,
     {
+        self.later_holding(name, move |rt, state, args| {
+            let (task, finish) = prepare(rt, state, args)?;
+            Ok((task.map(Start::from), finish))
+        });
+    }
+
+    /// [`Self::later`] for what holds bytes.
+    fn later_holding<T: Send + 'static, F>(
+        &mut self,
+        name: &str,
+        prepare: impl Fn(&mut Runtime, &State, &[Value]) -> JsResult<(Result<Start<T>, Failure>, F)>
+        + 'static,
+    ) where
+        F: FnOnce(&mut Runtime, &State, T) -> JsResult<Value> + 'static,
+    {
         let state = Rc::clone(self.state);
         self.rt
             .define_function(self.later, name, 0, move |rt, _, args| {
                 let tell = rt.root_table().root(given(args, 0));
                 let args = args.get(1..).unwrap_or_default();
-                let (task, finish) = prepare(rt, &state, args)?;
-                state.works.start(tell, task, |rt, state, result| {
+                let (start, finish) = prepare(rt, &state, args)?;
+                state.works.start(rt, tell, start, |rt, state, result| {
                     done(rt, state, result, finish)
                 });
                 Ok(Value::Undefined)
@@ -471,13 +487,14 @@ fn define_reading(define: &mut Define<'_>) {
         let read = read.map_err(Into::into);
         done(rt, state, read, |_, _, count| Ok(size_value(count)))
     });
-    define.later("read", |rt, state, args| {
+    define.later_holding("read", |rt, state, args| {
         let number = small(rt, args, 0)?;
         let place = position(rt, args, 4)?;
         let into = rt.root_table().root(given(args, 1));
         let size = rt.bytes_of(&into.value()).map_or(0, <[u8]>::len);
         let range = range(rt, args, size)?;
-        let task = state.machine.read_open_later(number, range.len(), place);
+        let start = state.machine.read_open_later(number, range.len(), place);
+        let start = start.map(|(weight, task)| Start::holding(weight, move |_| task));
         let finish = move |rt: &mut Runtime, _: &State, bytes: Vec<u8>| {
             // Its buffer may have been given away or cut meanwhile.
             let into = into.value();
@@ -488,7 +505,7 @@ fn define_reading(define: &mut Define<'_>) {
             }
             Ok(size_value(bytes.len()))
         };
-        then(task, finish)
+        Ok((start.map_err(Into::into), finish))
     });
     // `(number, bytes, offset, length, position)`: how many bytes it wrote.
     define.now("write", |rt, state, args| {
@@ -503,16 +520,30 @@ fn define_reading(define: &mut Define<'_>) {
         let written = written.map_err(Into::into);
         done(rt, state, written, |_, _, count| Ok(size_value(count)))
     });
-    define.later("write", |rt, state, args| {
+    define.later_holding("write", |rt, state, args| {
         let number = small(rt, args, 0)?;
         let place = position(rt, args, 4)?;
         let from = given(args, 1);
         let size = rt.bytes_of(&from).map_or(0, <[u8]>::len);
         let range = range(rt, args, size)?;
-        let bytes = rt.bytes_of(&from).and_then(|all| all.get(range));
-        let bytes = bytes.unwrap_or_default().to_vec();
-        let task = state.machine.write_open_later(number, bytes, place);
-        then(task, |_, _, count| Ok(size_value(count)))
+        let finish = |_: &mut Runtime, _: &State, count| Ok(size_value(count));
+        if Machine::is_written_at_once(number, place) {
+            let bytes = rt.bytes_of(&from).and_then(|all| all.get(range));
+            let written = state
+                .machine
+                .write_open(number, bytes.unwrap_or_default(), None);
+            return Ok((Ok(Task::ready(written).into()), finish));
+        }
+        let from = rt.root_table().root(from);
+        let start = state.machine.write_open_later(number, place).map(|task| {
+            Start::holding(range.len(), move |rt| {
+                // Its buffer may have been given away or cut meanwhile.
+                let from = from.value();
+                let bytes = rt.bytes_of(&from).and_then(|all| all.get(range));
+                task(bytes.unwrap_or_default().to_vec())
+            })
+        });
+        Ok((start.map_err(Into::into), finish))
     });
 }
 

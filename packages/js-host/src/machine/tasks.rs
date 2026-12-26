@@ -30,6 +30,14 @@ impl<T: Send + 'static> Task<T> {
         }
     }
 
+    /// What is done already.
+    pub fn ready(result: io::Result<T>) -> Self {
+        Self {
+            act: Box::new(move || result),
+            at_once: true,
+        }
+    }
+
     /// What acts on a path. In a `restricted` run it cannot be put off: before it happened, the
     /// script could make a link of a directory in the path, which then leads elsewhere than
     /// where the check found.
@@ -41,6 +49,11 @@ impl<T: Send + 'static> Task<T> {
             act: Box::new(act),
             at_once: restricted,
         }
+    }
+
+    /// Whether it may not be put off.
+    pub const fn is_at_once(&self) -> bool {
+        self.at_once
     }
 
     /// Does it.

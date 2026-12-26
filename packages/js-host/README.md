@@ -41,7 +41,7 @@ whole run, and time for one turn. Every host needs a thread with
 
 - Some of Node's own modules (see below).
 
-Not there: `fetch`, and of `fs` streams, `watch`, `cp`, `glob` and `opendir`.
+Not there: `fetch`, and of `fs` `watch`, `cp`, `glob` and `opendir`.
 `using` declarations cannot be parsed, but `Symbol.dispose` and
 `Symbol.asyncDispose` exist.
 
@@ -124,22 +124,28 @@ What else differs from Node:
 
 **`fs`**
 
-- Not there yet: `createReadStream`, `createWriteStream`, `watch`, `watchFile`,
-  `cp`, `glob`, `opendir`, `mkdtempDisposable` and `openAsBlob` in any form, nor
-  `createReadStream`, `createWriteStream`, `readLines` and `readableWebStream` of
-  `FileHandle`.
+- Not there yet: `watch`, `watchFile`, `cp`, `glob`, `opendir`,
+  `mkdtempDisposable` and `openAsBlob` in any form, nor `readLines` and
+  `readableWebStream` of `FileHandle`.
 - Functions with callbacks and promises work on up to four other threads, as in
   Node, so slow disks and pipes do not hold up timers. In a restricted run, what
   names a path is done at once instead, and only its callback comes later:
   otherwise a script could make a link of a directory after the path was checked.
+- What unfinished `read` and `write` calls hold outside of the script's memory is
+  bounded by 16 MB, or one call that needs more; the rest starts as others finish.
+  From a pipe or terminal, one `read` with a callback or promise gives 64 KB at most.
+- `close` of a `FileHandle` ends while a stream over it that was finished with
+  `autoClose: false` is still there; in Node it then never ends. A `WriteStream`
+  to which nothing can be written gives up with another message.
 - Writing to standard output or error with `fs.write` is done at once, in line
   with `console`.
 - At the end of the program (also `process.exit`), work that was started may go on
   for half a second; Node waits until it is done. After a limit or Ctrl-C, only
   what already runs may.
 - `stat` with `throwIfNoEntry: false` calls back with `null` alone, not also with
-  `undefined`. `rm` without a callback throws at once. `readv` and `writev` read
-  and write the buffers one after the other, not in one step.
+  `undefined`. `rm` without a callback throws at once. `readv` reads
+  the buffers one after the other, not in one step, and so does `writev` with
+  what is more than 512 KB.
 - `mkdtemp` with a callback or promise names `XXXXXX` in its errors, as
   `mkdtempSync` does.
 - Errors of promises have no lines `at async` in their `stack`, and

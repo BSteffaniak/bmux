@@ -128,9 +128,12 @@
     sync() { return this.#use("fsync", (fd) => act(acts.fsync, fd)); }
     stat(options) { return this.#use("fstat", (fd) => act(acts.fstat, fd, options)); }
     truncate(len = 0) { return this.#use("ftruncate", (fd) => act(acts.ftruncate, fd, len)); }
+    createReadStream(options) { return new (require("internal/file-streams").ReadStream)(undefined, { ...options, fd: this }); }
+    createWriteStream(options) { return new (require("internal/file-streams").WriteStream)(undefined, { ...options, fd: this }); }
     utimes(atime, mtime) { return this.#use("futimes", (fd) => act(acts.futimes, fd, atime, mtime)); }
   }
-  for (const name of ["createReadStream", "createWriteStream", "readLines", "readableWebStream"]) {
+  defineProperty(FileHandle.prototype, core.kHandle, { value: true });
+  for (const name of ["readLines", "readableWebStream"]) {
     const missing = () => { throw fail(Error, "ERR_METHOD_NOT_IMPLEMENTED", `Node's FileHandle.${name}() is not available in bmux js`); };
     defineProperty(FileHandle.prototype, name, { value: missing, writable: true, configurable: true });
   }

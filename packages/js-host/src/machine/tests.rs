@@ -248,6 +248,7 @@ fn every_method_that_needs_a_permission_refuses_without() {
             "is_in_project",
             "is_own_manifest",
             "is_restricted",
+            "is_written_at_once",
             "keep",
             "may_wait",
             "new",

@@ -44,6 +44,7 @@ fn is_of_other_systems(script: &Path) -> bool {
     let of_unix = [
         "node-fs.js",
         "node-fs-later.js",
+        "node-fs-streams.js",
         "node-os.js",
         "node-process.js",
     ];

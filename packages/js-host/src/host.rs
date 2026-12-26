@@ -1057,7 +1057,7 @@ impl Host {
             Err(Stop::Time(_) | Stop::Memory(_) | Stop::Interrupted)
         );
         let code = self.last_words(result);
-        self.state.works.end(&self.state, !ended);
+        self.state.works.end(&self.rt, &self.state, !ended);
         code
     }
 

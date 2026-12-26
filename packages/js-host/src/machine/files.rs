@@ -23,6 +23,9 @@ use super::{Failure, Machine};
 use crate::access::{Denied, Need};
 use crate::system::Stream;
 
+/// At most as much is read at once from what may wait: what a pipe holds on Linux.
+const PIPE: usize = 65536;
+
 pub use disk::{Copy, Flags, Space, Stat, error_number};
 
 /// The files that are open, by number.
@@ -400,17 +403,24 @@ impl Machine {
         self.opened(number)?.read(into, position)
     }
 
-    /// [`Self::read_open`] of up to `length` bytes as a task, which also waits for them. Needs
-    /// nothing.
+    /// [`Self::read_open`] of up to `length` bytes as a task, which also waits for them, and how
+    /// many bytes it can hold: 0 for what may wait. Needs nothing.
     pub fn read_open_later(
         &self,
         number: i32,
         length: usize,
         position: Option<u64>,
-    ) -> io::Result<Task<Vec<u8>>> {
+    ) -> io::Result<(usize, Task<Vec<u8>>)> {
         let open = self.opened(number)?;
         let ending = Arc::clone(&self.open.ending);
-        Ok(Task::on_open(move || {
+        let (length, weight) = if open.may_wait {
+            // It gives what it has. What waits for it must not keep back other work, which may
+            // be what writes to it.
+            (length.min(PIPE), 0)
+        } else {
+            (length, length)
+        };
+        let task = Task::on_open(move || {
             while open.may_wait && !disk::wait(&open.file) {
                 if ending.load(Ordering::Relaxed) {
                     return Err(io::ErrorKind::Interrupted.into());
@@ -419,8 +429,10 @@ impl Machine {
             let mut bytes = vec![0; length];
             let count = open.read(&mut bytes, position)?;
             bytes.truncate(count);
+            bytes.shrink_to_fit();
             Ok(bytes)
-        }))
+        });
+        Ok((weight, task))
     }
 
     /// Lets the tasks end that wait for something to read. Needs nothing.
@@ -450,20 +462,22 @@ impl Machine {
         Ok(bytes.len())
     }
 
-    /// [`Self::write_open`] as a task. Needs nothing: opening it did.
+    /// [`Self::write_open`] as a task, which is made when the bytes are there. Needs nothing:
+    /// opening it did.
     pub fn write_open_later(
         &self,
         number: i32,
-        bytes: Vec<u8>,
         position: Option<u64>,
-    ) -> io::Result<Task<usize>> {
+    ) -> io::Result<impl FnOnce(Vec<u8>) -> Task<usize> + use<>> {
         let open = self.opened(number)?;
-        if (number == 1 || number == 2) && position.is_none() {
-            // Now, to stay in line with `console`.
-            let written = self.write_open(number, &bytes, None);
-            return Ok(Task::on_open(move || written));
-        }
-        Ok(Task::on_open(move || open.write(&bytes, position)))
+        Ok(move |bytes: Vec<u8>| Task::on_open(move || open.write(&bytes, position)))
+    }
+
+    /// Whether what is written there has to be written at once, to stay in line with
+    /// `console`. Needs nothing.
+    #[must_use]
+    pub const fn is_written_at_once(number: i32, position: Option<u64>) -> bool {
+        (number == 1 || number == 2) && position.is_none()
     }
 
     /// What is known about an open file. Needs nothing: opening it did.
