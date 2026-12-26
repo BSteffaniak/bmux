@@ -464,6 +464,9 @@ where
                     .members
                     .get(&self.local_node_id.to_string())
                     .filter(|member| member.state == ClusterMemberState::Active)?;
+                // The worker accepts no lease of another issuer.
+                let issuer = applied.members.get(&held.authority.issuer_node_id);
+                crate::worker_runtime::require_active_voter(issuer).ok()?;
                 applied
                     .panes
                     .get(&held.authority.pane_id.value)?
