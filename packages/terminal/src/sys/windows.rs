@@ -184,8 +184,13 @@ pub fn enable_mouse_capture() -> io::Result<()> {
 }
 
 /// Restore the input mode recorded by the first mouse capture.
+///
+/// Without a capture there is nothing to restore. That is no error: code that
+/// restores the terminal disables every mode without knowing which are on, and
+/// an error here would keep it from writing the rest.
 pub fn disable_mouse_capture() -> io::Result<()> {
-    let mode = u32::try_from(MODE_BEFORE_MOUSE_CAPTURE.load(Ordering::Relaxed))
-        .map_err(|_| io::Error::other("console mode before mouse capture was never recorded"))?;
-    ConsoleHandle::input()?.set_mode(mode)
+    match u32::try_from(MODE_BEFORE_MOUSE_CAPTURE.load(Ordering::Relaxed)) {
+        Ok(mode) => ConsoleHandle::input()?.set_mode(mode),
+        Err(_) => Ok(()),
+    }
 }
