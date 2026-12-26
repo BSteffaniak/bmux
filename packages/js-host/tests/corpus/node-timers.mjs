@@ -68,6 +68,16 @@ const values = every(1, "q");
 console.log(await values.next(), await values.return("z"), await values.next());
 await attempt("scheduler", () => scheduler.wait("x"));
 
+console.log("## delays no timer can have");
+{
+  const told = [];
+  process.on("warning", ({ name, message }) => told.push(`${name}: ${message}`));
+  for (const delay of [2 ** 31, Infinity, -1, -5, NaN, "x", 0, 0.5, null, undefined, "3", 2 ** 31 - 1]) clearTimeout(setTimeout(() => {}, delay));
+  clearInterval(setInterval(() => {}, -2));
+  await soon();
+  console.log(told);
+}
+
 console.log("## what is not waited for");
 setImmediate(() => console.log("this round")).unref();
 setInterval(() => console.log("never"), 50).unref();

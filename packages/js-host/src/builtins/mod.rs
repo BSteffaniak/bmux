@@ -32,16 +32,24 @@ use crate::schedule;
 /// The files of the modules, by name.
 const SOURCES: &[(&str, &str)] = &[
     ("assert", include_str!("assert.js")),
+    ("async_hooks", include_str!("async_hooks.js")),
     ("buffer", include_str!("buffer.js")),
+    ("child_process", include_str!("child_process.js")),
+    ("console", include_str!("console.js")),
     ("constants", include_str!("constants.js")),
     (
         "diagnostics_channel",
         include_str!("diagnostics_channel.js"),
     ),
     ("crypto", include_str!("crypto.js")),
+    ("dns", include_str!("dns.js")),
+    ("dns/promises", include_str!("dns-promises.js")),
     ("events", include_str!("events.js")),
     ("fs", include_str!("fs.js")),
     ("fs/promises", include_str!("fs-promises.js")),
+    ("http", include_str!("http.js")),
+    ("http2", include_str!("http2.js")),
+    ("https", include_str!("https.js")),
     (
         "internal/assertion-error",
         include_str!("internal/assertion-error.js"),
@@ -71,6 +79,7 @@ const SOURCES: &[(&str, &str)] = &[
         "internal/stream-tools",
         include_str!("internal/stream-tools.js"),
     ),
+    ("internal/stand-ins", include_str!("internal/stand-ins.js")),
     ("internal/standard", include_str!("internal/standard.js")),
     ("internal/streams", include_str!("internal/streams.js")),
     ("internal/system", include_str!("internal/system.js")),
@@ -79,21 +88,30 @@ const SOURCES: &[(&str, &str)] = &[
     ("internal/watching", include_str!("internal/watching.js")),
     ("internal/webcrypto", include_str!("internal/webcrypto.js")),
     ("module", include_str!("module.js")),
+    ("net", include_str!("net.js")),
     ("os", include_str!("os.js")),
     ("path", include_str!("path.js")),
+    ("perf_hooks", include_str!("perf_hooks.js")),
     ("process", include_str!("process.js")),
     ("punycode", include_str!("punycode.js")),
     ("querystring", include_str!("querystring.js")),
+    ("readline", include_str!("readline.js")),
+    ("readline/promises", include_str!("readline-promises.js")),
     ("stream", include_str!("stream.js")),
     ("stream/consumers", include_str!("stream-consumers.js")),
     ("stream/promises", include_str!("stream-promises.js")),
+    ("stream/web", include_str!("stream-web.js")),
     ("string_decoder", include_str!("string_decoder.js")),
     ("timers", include_str!("timers.js")),
     ("timers/promises", include_str!("timers-promises.js")),
+    ("tls", include_str!("tls.js")),
     ("tty", include_str!("tty.js")),
     ("url", include_str!("url.js")),
     ("util", include_str!("util.js")),
     ("util/types", include_str!("util-types.js")),
+    ("v8", include_str!("v8.js")),
+    ("vm", include_str!("vm.js")),
+    ("worker_threads", include_str!("worker_threads.js")),
     ("zlib", include_str!("zlib.js")),
 ];
 
@@ -178,6 +196,18 @@ pub fn costly(name: &str) -> &'static [&'static str] {
             "promises",
         ],
         "crypto" => &["subtle", "webcrypto"],
+        "http" => &[
+            "ClientRequest",
+            "IncomingMessage",
+            "OutgoingMessage",
+            "Server",
+            "ServerResponse",
+            "globalAgent",
+        ],
+        "http2" => &["Http2ServerRequest", "Http2ServerResponse", "constants"],
+        "https" => &["Server", "globalAgent"],
+        "net" => &["Socket", "Stream"],
+        "tls" => &["TLSSocket"],
         "tty" => &["ReadStream", "WriteStream"],
         _ => &[],
     }
@@ -468,7 +498,7 @@ mod tests {
             let known = names(name).is_some();
             assert_eq!(known, !name.starts_with("internal/"), "{name}");
         }
-        assert_eq!(names("net"), None);
+        assert_eq!(names("cluster"), None);
         assert_eq!(names("internal/errors"), None);
     }
 

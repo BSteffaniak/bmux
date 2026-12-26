@@ -23,8 +23,8 @@ whole run, and time for one turn. Every host needs a thread with
   `dirxml`, `table`, `group`, `groupCollapsed`, `groupEnd`, `count`,
   `countReset`, `time`, `timeLog`, `timeEnd`, `clear`, with Node's `%`
   substitutions, and in colors on a terminal that has some.
-- `setTimeout`, `setInterval`, `setImmediate` and their `clear` functions (they
-  return numbers), `queueMicrotask`, `performance.now()` and
+- `setTimeout`, `setInterval`, `setImmediate` and their `clear` functions,
+  `queueMicrotask`, `performance.now()` and
   `performance.timeOrigin`.
 - `process`: `argv`, `env`, `exit()`, `exitCode`, `nextTick()`, `cwd()`,
   `platform`, `arch`, `pid`, and the streams `stdin`, `stdout` and `stderr`.
@@ -74,20 +74,25 @@ A module that cannot be parsed is an error whose message says where.
 
 ## Node's modules
 
-There are `assert`, `buffer`, `constants`, `crypto`, `diagnostics_channel`,
-`events`, `fs`, `module`, `os`, `path`, `process`, `punycode`, `querystring`,
-`stream`, `stream/consumers`, `stream/promises`, `string_decoder`, `sys`,
-`timers`, `timers/promises`, `tty`, `url`, `util` and `zlib`, with and without
-`node:`, for `require`, `import` and `process.getBuiltinModule`. Each is a file
-in
-`src/builtins/`, compiled when a script first asks for it, so scripts that use
-none pay for none.
+There are `assert`, `buffer`, `console`, `constants`, `crypto`,
+`diagnostics_channel`, `events`, `fs`, `module`, `os`, `path`, `process`,
+`punycode`, `querystring`, `stream`, `stream/consumers`, `stream/promises`,
+`string_decoder`, `sys`, `timers`, `timers/promises`, `tty`, `url`, `util` and
+`zlib`, with and without `node:`, for `require`, `import` and
+`process.getBuiltinModule`. Each is a file in `src/builtins/`, compiled when a
+script first asks for it, so scripts that use none pay for none.
 
 They follow Node 24.18.0, and `process.version` and `process.versions.node` say
 so: packages choose what they use by that number, and it is the version whose
 output the tests hold them to. `process.versions.bmux` tells `bmux js` apart.
 
-Other modules cannot be loaded: `ERR_UNKNOWN_BUILTIN_MODULE`, "Node's 'net'
+Others are there so that programs load that only mention them, but they cannot
+act yet: `async_hooks`, `child_process`, `console`, `dns`, `dns/promises`,
+`http`, `http2`, `https`, `net`, `perf_hooks`, `readline`, `readline/promises`,
+`stream/web`, `tls`, `v8`, `vm` and `worker_threads`.
+[Their list](#modules-that-cannot-act-yet) says what works.
+
+The rest cannot be loaded: `ERR_UNKNOWN_BUILTIN_MODULE`, "Node's 'cluster'
 module is not available in bmux js". A function that is missing from a module is
 there, but throws when it is called: `ERR_METHOD_NOT_IMPLEMENTED`, "Node's
 util.diff() is not available in bmux js". Missing values are `undefined`.
@@ -129,6 +134,9 @@ What else differs from Node:
 - What a program puts in place of `process.stdout.write` or `stderr.write` gets
   what is printed, but only one argument. `table` has no colors. What is printed
   just after `stdout.end()` is not lost.
+- `Console` cannot make another console yet. `profile`, `profileEnd`, `timeStamp`
+  and `createTask`, which only a debugger would show, are there once a program
+  asks for the module `console`.
 
 **`crypto`**
 
@@ -232,20 +240,20 @@ What else differs from Node:
 
 **`stream`**
 
-- There are no web streams: no `stream/web`, `toWeb` and `fromWeb` throw, and
-  `pipeline`, `finished` and `compose` take Node's streams, iterables and
-  functions only. `stream/consumers` cannot make a `Blob`.
+- There are no web streams: `stream/web` has only the names of its classes,
+  `toWeb` and `fromWeb` throw, and `pipeline`, `finished` and `compose` take
+  Node's streams, iterables and functions only. `stream/consumers` cannot make a
+  `Blob`.
 - `_readableState` and `_writableState` have the names Node's have, but as plain
   properties, so `inspect` shows more of them.
 
 **`timers`**
 
-- Timers show themselves without the lists Node keeps them in, and setting one
-  with a delay out of range does not warn.
+- Timers show themselves without the lists Node keeps them in.
 
 **`tty`**
 
-- There is no `net`, so `ReadStream` is a `Readable` and `WriteStream` a
+- `net` has no working sockets, so `ReadStream` is a `Readable` and `WriteStream` a
   `Writable`, neither a `Socket`.
 - `columns` and `rows` are the size at the moment they are read. `resize` comes up
   to a quarter of a second late, as the size is looked at that often, and only
@@ -282,6 +290,37 @@ What else differs from Node:
   whichever it was given; the level is the new one.
 - `BROTLI_PARAM_NPOSTFIX` and `BROTLI_PARAM_NDIRECT` do nothing.
 - Streams have no `_outBuffer`, and `_handle` has only `close`, `reset` and `params`.
+
+### Modules that cannot act yet
+
+These have the names of Node's, their constants, and classes that programs can
+extend. What would really act, also most classes when an object is made, throws
+`ERR_METHOD_NOT_IMPLEMENTED` and names the function; functions of `dns/promises`
+reject with it. This works:
+
+- **`async_hooks`**: `AsyncResource`, but without ids of what runs. An
+  `AsyncLocalStorage` can be made and read, but `run` and `enterWith` throw:
+  nothing would carry the store past an `await` yet. `createHook` gives a hook
+  that cannot be enabled. `asyncWrapProviders` is `undefined`.
+- **`child_process`**: `ChildProcess` objects that are not started.
+- **`console`**: all of the global `console`, but not the `Console` class.
+- **`dns`**: `Resolver` objects and `setDefaultResultOrder`.
+- **`http`**, **`https`**: `STATUS_CODES`, `METHODS`, `validateHeaderName`,
+  `validateHeaderValue`, `IncomingMessage`, and agents with their settings.
+  Servers can be made, but `listen` throws. There is no `WebSocket`, as there is
+  no global one.
+- **`http2`**: `constants` and `getDefaultSettings`.
+- **`net`**: `isIP`, `isIPv4`, `isIPv6`, and sockets and servers that cannot
+  `connect` or `listen`.
+- **`perf_hooks`**: `performance`, with `now` and `timeOrigin` alone.
+- **`readline`**: `cursorTo`, `moveCursor`, `clearLine` and `clearScreenDown`.
+- **`tls`**: servers that cannot `listen`. They look at no certificates, and
+  `rootCertificates` is empty.
+- **`v8`**: `startupSnapshot.isBuildingSnapshot`.
+- **`vm`**: `isContext`.
+- **`worker_threads`**: what the main thread is told of itself, and
+  `setEnvironmentData`. `structuredClone` does not mind what was marked with
+  `markAsUncloneable` or `markAsUntransferable`.
 
 ## Access
 

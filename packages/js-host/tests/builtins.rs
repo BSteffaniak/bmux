@@ -54,16 +54,16 @@ fn imports_of_some_names_have_the_same_values() {
 #[test]
 fn what_is_missing_says_so() {
     let modules = run(r#"
-        for (const load of [() => require("net"), () => require("node:http")]) {
+        for (const load of [() => require("cluster"), () => require("node:dgram")]) {
             try { load(); } catch (error) { console.log(error.code, error.message); }
         }
-        import("vm").catch((error) => console.log(error.code, error.message));
+        import("repl").catch((error) => console.log(error.code, error.message));
     "#);
     assert_eq!(
         modules.out,
-        "ERR_UNKNOWN_BUILTIN_MODULE Node's 'net' module is not available in bmux js\n\
-         ERR_UNKNOWN_BUILTIN_MODULE Node's 'http' module is not available in bmux js\n\
-         ERR_UNKNOWN_BUILTIN_MODULE Node's 'vm' module is not available in bmux js\n"
+        "ERR_UNKNOWN_BUILTIN_MODULE Node's 'cluster' module is not available in bmux js\n\
+         ERR_UNKNOWN_BUILTIN_MODULE Node's 'dgram' module is not available in bmux js\n\
+         ERR_UNKNOWN_BUILTIN_MODULE Node's 'repl' module is not available in bmux js\n"
     );
     let function = run(r#"
         try { require("util").diff("a", "b"); } catch (error) { console.log(error.code, error.message); }
@@ -71,6 +71,113 @@ fn what_is_missing_says_so() {
     assert_eq!(
         function.out,
         "ERR_METHOD_NOT_IMPLEMENTED Node's util.diff() is not available in bmux js\n"
+    );
+}
+
+/// What the modules that cannot act yet refuse, and that programs can extend all of their classes.
+#[test]
+fn what_cannot_act_yet_says_so() {
+    let refused = run(r#"
+        const http = require("http"), net = require("net"), dns = require("dns");
+        const { AsyncLocalStorage, createHook } = require("async_hooks");
+        const attempt = (act) => {
+            try { act(); console.log("nothing"); } catch (error) {
+                console.log(error.code, error.message.replace(/^Node's (.*)\(\) is not available in bmux js$/, "$1"));
+            }
+        };
+        attempt(() => http.request("http://localhost"));
+        attempt(() => http.createServer().listen(0));
+        attempt(() => new http.Agent().createConnection({}));
+        attempt(() => new http.ServerResponse({}));
+        attempt(() => http.ServerResponse.prototype.writeHead.call({}, 200));
+        attempt(() => require("https").get("https://localhost"));
+        attempt(() => require("https").createServer().listen(0));
+        attempt(() => net.connect(80));
+        attempt(() => new net.Socket().connect(80));
+        attempt(() => new net.Socket({ fd: 1 }));
+        attempt(() => new (require("tls").TLSSocket)());
+        attempt(() => dns.lookup("localhost", () => {}));
+        attempt(() => new dns.Resolver().resolve4("localhost", () => {}));
+        attempt(() => require("child_process").spawnSync("true"));
+        attempt(() => new (require("child_process").ChildProcess)().spawn());
+        attempt(() => new (class extends require("worker_threads").Worker {})("file"));
+        attempt(() => new (require("worker_threads").MessageChannel)());
+        attempt(() => new (require("vm").Script)("1"));
+        attempt(() => require("vm").runInNewContext("1"));
+        attempt(() => require("v8").serialize(1));
+        attempt(() => require("readline").createInterface({}));
+        attempt(() => new AsyncLocalStorage().run(1, () => {}));
+        attempt(() => createHook({}).enable());
+        attempt(() => new (require("stream/web").ReadableStream)());
+        attempt(() => new (require("console").Console)(process.stdout));
+        const socket = new net.Socket();
+        socket.on("error", (error) => console.log("error", error.code, error.message));
+        socket.write("x");
+        dns.promises.lookup("localhost").catch((error) => console.log("rejected", error.message));
+    "#);
+    let expected = [
+        "http.request",
+        "net.Server.listen",
+        "http.Agent.createConnection",
+        "http.ServerResponse",
+        "http.ServerResponse.writeHead",
+        "https.get",
+        "net.Server.listen",
+        "net.connect",
+        "net.Socket.connect",
+        "net.Socket",
+        "tls.TLSSocket",
+        "dns.lookup",
+        "dns.Resolver.resolve4",
+        "child_process.spawnSync",
+        "child_process.ChildProcess.spawn",
+        "worker_threads.Worker",
+        "worker_threads.MessageChannel",
+        "vm.Script",
+        "vm.runInNewContext",
+        "v8.serialize",
+        "readline.createInterface",
+        "async_hooks.AsyncLocalStorage.run",
+        "async_hooks.AsyncHook.enable",
+        "stream/web.ReadableStream",
+        "console.Console",
+    ];
+    let lines: Vec<_> = refused.out.lines().collect();
+    let expected: Vec<_> = expected
+        .iter()
+        .map(|name| format!("ERR_METHOD_NOT_IMPLEMENTED {name}"))
+        .collect();
+    assert_eq!(lines[..expected.len()], expected, "{}", refused.err);
+    assert_eq!(
+        lines[expected.len()..],
+        [
+            "error ERR_METHOD_NOT_IMPLEMENTED Node's net.Socket.write() is not available in bmux js",
+            "rejected Node's dns.promises.lookup() is not available in bmux js",
+        ]
+    );
+
+    let extended = run(r#"
+        const { builtinModules } = require("module");
+        let classes = 0;
+        for (const name of builtinModules) {
+            if (/^(crypto|buffer|module|assert|constants|zlib|process)/.test(name)) continue;
+            let all;
+            try { all = require(name); } catch (error) {
+                if (error.code !== "ERR_UNKNOWN_BUILTIN_MODULE") throw error;
+                continue;
+            }
+            for (const key of Object.keys(all)) {
+                if (!/^[A-Z]/.test(key) || typeof all[key] !== "function") continue;
+                const Own = class extends all[key] { own() { return true; } };
+                if (Own.prototype.own() && Own.prototype instanceof all[key]) classes++;
+                else console.log(name, key);
+            }
+        }
+        console.log(classes > 70);
+    "#);
+    assert_eq!(
+        (extended.out.as_str(), extended.err.as_str()),
+        ("true\n", "")
     );
 }
 
@@ -258,7 +365,12 @@ fn every_module_has_the_names_of_nodes() {
     let missing: Vec<_> = checked.out.split_whitespace().collect();
     let allowed = |name: &str| {
         let is_zstd = name.starts_with("zlib.") && name.contains("std");
-        is_zstd || name.starts_with("constants.")
+        // Their absence tells programs what there is.
+        let absent = ["http.CloseEvent", "http.MessageEvent", "http.WebSocket"];
+        is_zstd
+            || name.starts_with("constants.")
+            || name == "async_hooks.asyncWrapProviders"
+            || absent.contains(&name)
     };
     assert!(missing.iter().all(|name| allowed(name)), "{missing:?}");
 }

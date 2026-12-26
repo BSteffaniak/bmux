@@ -49,6 +49,14 @@ every AbortError ABORT_ERR The operation was aborted AbortError
 every TypeError ERR_INVALID_ARG_TYPE The "delay" argument must be of type number. Received type string ('x') undefined
 { value: 'q', done: false } { value: 'z', done: true } { value: undefined, done: true }
 scheduler TypeError ERR_INVALID_ARG_TYPE The "delay" argument must be of type number. Received type string ('x') undefined
+## delays no timer can have
+[
+  'TimeoutOverflowWarning: 2147483648 does not fit into a 32-bit signed integer.\n' +
+    'Timeout duration was set to 1.',
+  'TimeoutOverflowWarning: Infinity does not fit into a 32-bit signed integer.\n' +
+    'Timeout duration was set to 1.',
+  'TimeoutNaNWarning: NaN is not a number.\nTimeout duration was set to 1.'
+]
 ## what is not waited for
 this round
 last

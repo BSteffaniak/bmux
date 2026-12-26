@@ -88,10 +88,21 @@ fn set_timer(rt: &mut Runtime, state: &Rc<State>, args: &[Value], repeat: bool) 
     let function = function(rt, state, args)?;
     let shapes = shapes(rt, state)?;
     let ms = match args.get(1) {
+        None | Some(Value::Undefined) => 1.0,
         Some(ms) => rt.to_number(ms)?,
-        None => 1.0,
     };
-    let ms = if is_delay(ms) { ms } else { 1.0 };
+    let ms = if is_delay(ms) {
+        ms
+    } else {
+        // Node warns, but not of what is only less than a millisecond.
+        if !(0.0..1.0).contains(&ms) {
+            let module = state.builtin(rt, "internal/timers")?;
+            let key = rt.key("warn");
+            let warn = rt.get_v(&module, key)?;
+            rt.call(&warn, &Value::Undefined, &[Value::Number(ms)])?;
+        }
+        1.0
+    };
     let given = kept_args(rt, args, 2);
     let object = object(
         rt,

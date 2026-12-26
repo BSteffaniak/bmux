@@ -240,8 +240,8 @@ fn what_require_refuses_says_why() {
             "JSX is not supported: 'main.jsx' imported from main.jsx",
         ),
         (
-            "require('net')",
-            "Node's 'net' module is not available in bmux js",
+            "require('dgram')",
+            "Node's 'dgram' module is not available in bmux js",
         ),
         (
             "require('./lib/needs-waits.mjs')",
