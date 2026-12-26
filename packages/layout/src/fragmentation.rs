@@ -3210,7 +3210,7 @@ pub fn next_mark(
                 *first = Some(first.map_or(at, |first| first.min(at)));
             }
         };
-        let marks = f.box_id.map(|id| info.marks(id)).unwrap_or_default();
+        let marks = f.box_id.map_or_default(|id| info.marks(id));
         if let FragmentKind::Text(text) = &f.kind {
             if !marks.text || text.as_str().trim().is_empty() {
                 return;

@@ -168,7 +168,7 @@ impl Row<'_> {
                 x,
                 y: self.y,
                 color: unpack(*color),
-                depth: (inverse > 0.0).then(|| 1.0 / inverse),
+                depth: (inverse > 0.0).then_some(1.0 / inverse),
                 tag,
                 view: self.view,
             }));
