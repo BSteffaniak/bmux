@@ -73,6 +73,8 @@ pub enum PresentPolicy {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PresentReport {
     pub generation: u64,
+    /// Whether the window got a new picture: not where the output looks as the last one did.
+    pub drawn: bool,
     /// Successful attempt diagnostics only; not scene-commit authority.
     pub telemetry: Option<FrameTelemetry>,
 }
@@ -977,6 +979,7 @@ impl NativeRenderer {
         if regions.is_empty() && shifts.is_empty() && !exposure && self.gpu.output_current() {
             return Ok(PresentReport {
                 generation: 0,
+                drawn: false,
                 telemetry: None,
             });
         }
@@ -995,6 +998,7 @@ impl NativeRenderer {
         self.gpu.present(errors)?;
         Ok(PresentReport {
             generation: 0,
+            drawn: true,
             telemetry: None,
         })
     }

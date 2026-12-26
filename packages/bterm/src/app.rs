@@ -1045,6 +1045,7 @@ impl<W: AttachWorker> Application<W> {
                         // The window lost what it showed: shown again even if nothing changed.
                         let exposed = matches!(event, PlatformEvent::RedrawRequested);
                         let mut cursor_changed = false;
+                        let mut drawn = false;
                         let accepted = pending.present_with_telemetry(|delivery, frame_telemetry| {
                             let admission = FrameAdmission {
                                 drawable: active && !metrics.physical_size.is_empty(),
@@ -1074,7 +1075,7 @@ impl<W: AttachWorker> Application<W> {
                                     renderer.present_shared(prepared)
                                 };
                                 *frame_telemetry = renderer.last_frame_telemetry();
-                                rendered.map_err(|error| error.to_string())?;
+                                drawn = rendered.map_err(|error| error.to_string())?.drawn;
                                 bmux_plugin_sdk::perf_telemetry::trace::mark("bterm.presented", |fields| {
                                     fields.insert("revision".into(), delivery.identity.revision.into());
                                 });
@@ -1169,7 +1170,7 @@ impl<W: AttachWorker> Application<W> {
                                 }
                             }
                         } else {
-                            self.pacer.shown(now, frame);
+                            self.pacer.shown(now, frame, drawn);
                             self.retry = RetryBudget::default();
                             if cursor_changed {
                                 self.note_cursor_activity(std::time::Instant::now());

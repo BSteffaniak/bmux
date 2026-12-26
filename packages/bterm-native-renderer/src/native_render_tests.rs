@@ -791,12 +791,12 @@ fn unchanged_output_is_presented_only_for_an_exposure() {
     };
     let area = area(&renderer);
     let frame = prepare(area, PictureCapabilities::default(), |_| {});
-    renderer.present_shared(frame.clone()).unwrap();
+    assert!(renderer.present_shared(frame.clone()).unwrap().drawn);
     assert_eq!(renderer.presented_frames(), 1);
     let before = renderer.readback().unwrap();
-    renderer.present_shared(frame.clone()).unwrap();
+    assert!(!renderer.present_shared(frame.clone()).unwrap().drawn);
     assert_eq!(renderer.presented_frames(), 1, "nothing changed");
-    renderer.present_exposure(frame.clone()).unwrap();
+    assert!(renderer.present_exposure(frame.clone()).unwrap().drawn);
     assert_eq!(renderer.presented_frames(), 2, "an exposure presents again");
     assert_eq!(renderer.readback().unwrap(), before);
     renderer.verify_retained_output(&frame).unwrap();
