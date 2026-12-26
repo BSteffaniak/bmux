@@ -433,6 +433,7 @@ jobs:
           cargo sim pty --check
           cargo sim local-terminal --check
           cargo sim server --check
+          cargo sim remote --check
 
       # No crate may be covered less than simulation/coverage.txt records.
       - name: How much of bmux the simulations cover
@@ -442,6 +443,10 @@ jobs:
       - name: Pane runtime platform conformance, as every operating system
         shell: bash
         run: cargo test --manifest-path simulation/Cargo.toml -p pane-runtime --test platform
+
+      - name: bmux's QUIC layer on the simulated network
+        shell: bash
+        run: cargo test --manifest-path simulation/Cargo.toml -p remote
 
       - name: Regression seeds (each replayed in a fresh process to verify determinism)
         shell: bash

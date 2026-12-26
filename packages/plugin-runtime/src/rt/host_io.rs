@@ -113,9 +113,9 @@ enum Stream {
     Stdout(switchy_async::os::process::ChildStdout),
     Stderr(switchy_async::os::process::ChildStderr),
     #[cfg(bmux_quic_local)]
-    QuicSend(Box<quic::Tracked<switchy_p2p::iroh::IrohSendStream>>),
+    QuicSend(Box<quic::Tracked<super::quic_local::backend::SendStream>>),
     #[cfg(bmux_quic_local)]
-    QuicRecv(Box<quic::Tracked<switchy_p2p::iroh::IrohRecvStream>>),
+    QuicRecv(Box<quic::Tracked<super::quic_local::backend::RecvStream>>),
     /// Each delivery reads as one byte; end of stream once closed.
     Signal(NativeSignal),
     /// A connected socket: each read is one datagram, each write sends one.

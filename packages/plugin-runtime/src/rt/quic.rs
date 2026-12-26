@@ -7,7 +7,7 @@
 //! [`AsyncWrite`].
 //!
 //! Bundled builds with the `quic` feature drive `switchy_p2p`'s iroh backend
-//! in process. Dynamic
+//! in process (its simulated one with the `simulator` feature). Dynamic
 //! builds hold host objects through the plug-rt table: the host binds and
 //! drives every endpoint on its runtime (Iroh's tasks never run inside the
 //! plugin), and every operation names its objects by id within the plugin's
@@ -45,11 +45,10 @@ pub use iroh_base::{EndpointAddr, EndpointId, PublicKey, RelayUrl, SecretKey, Si
 pub mod p2p;
 
 #[cfg(bmux_quic_local)]
-use super::quic_local;
+use super::quic_local::{self, backend};
 #[cfg(bmux_quic_local)]
 use switchy_p2p::{
     Connection as _, Endpoint as _, Incoming as _, RecvStream as _, SendStream as _,
-    iroh::{IrohConnection, IrohIncoming, IrohRecvStream, IrohSendStream},
 };
 
 /// What to bind.
@@ -402,7 +401,7 @@ impl Endpoint {
     pub fn bound_sockets(&self) -> Vec<SocketAddr> {
         match &self.inner {
             #[cfg(bmux_quic_local)]
-            EndpointInner::Local(endpoint, _) => endpoint.bound_sockets(),
+            EndpointInner::Local(endpoint, _) => endpoint.status().bound,
             EndpointInner::Remote(remote, _) => {
                 Self::remote_info(remote).map_or_else(Vec::new, |(_, bound, _)| bound)
             }
@@ -558,7 +557,7 @@ impl Endpoint {
 
 enum IncomingInner {
     #[cfg(bmux_quic_local)]
-    Local(Box<IrohIncoming>),
+    Local(Box<backend::Incoming>),
     Remote(Remote),
 }
 
@@ -638,7 +637,7 @@ impl Incoming {
 #[derive(Clone)]
 enum ConnectionInner {
     #[cfg(bmux_quic_local)]
-    Local(IrohConnection),
+    Local(backend::Connection),
     Remote(Arc<Remote>),
 }
 
@@ -662,7 +661,7 @@ impl fmt::Debug for Connection {
 
 impl Connection {
     #[cfg(bmux_quic_local)]
-    fn local(connection: IrohConnection) -> Result<Self, ConnectError> {
+    fn local(connection: backend::Connection) -> Result<Self, ConnectError> {
         // The handshake proved the key, so it is always a valid one.
         let remote_id =
             quic_local::public_key(&connection.remote_id()).map_err(|error| ConnectError {
@@ -892,7 +891,7 @@ pub fn hand_off(send: SendStream, recv: RecvStream) -> io::Result<super::io::Han
 
 enum SendInner {
     #[cfg(bmux_quic_local)]
-    Local(IrohSendStream),
+    Local(backend::SendStream),
     Remote(Remote),
 }
 
@@ -909,7 +908,7 @@ pub struct RecvStream {
 
 enum RecvInner {
     #[cfg(bmux_quic_local)]
-    Local(IrohRecvStream),
+    Local(backend::RecvStream),
     Remote(Remote),
 }
 
@@ -932,7 +931,7 @@ fn settled_unit(remote: &Remote, result: io::Result<Result<(), String>>) -> io::
 
 impl SendStream {
     #[cfg(bmux_quic_local)]
-    const fn local(stream: IrohSendStream) -> Self {
+    const fn local(stream: backend::SendStream) -> Self {
         Self {
             inner: SendInner::Local(stream),
         }
@@ -1007,7 +1006,7 @@ impl SendStream {
 
 impl RecvStream {
     #[cfg(bmux_quic_local)]
-    const fn local(stream: IrohRecvStream) -> Self {
+    const fn local(stream: backend::RecvStream) -> Self {
         Self {
             inner: RecvInner::Local(stream),
         }

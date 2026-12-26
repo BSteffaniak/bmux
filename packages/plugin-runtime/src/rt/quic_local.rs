@@ -1,22 +1,28 @@
 //! `switchy_p2p` glue shared by the bundled `rt::quic` facade and the host
 //! side of the boundary (only in images that drive endpoints themselves).
 //!
-//! Endpoints are `switchy_p2p`'s iroh backend ([`IrohEndpoint`]), which owns
-//! the relay policies (fallback relays included), address and route
-//! conversions and close reasons; this module only translates between its
-//! neutral types and plug-rt's wire forms ([`super::quic_wire`]), which keep
-//! their own shapes so the dynamic-plugin boundary does not change.
+//! Endpoints are `switchy_p2p`'s iroh backend, or in a simulation its
+//! simulated one (`backend`), which owns the relay policies (fallback relays
+//! included), address and route conversions and close reasons; this module
+//! only translates between its neutral types and plug-rt's wire forms
+//! ([`super::quic_wire`]), which keep their own shapes so the dynamic-plugin
+//! boundary does not change.
 pub(crate) use super::quic_wire::checked_code;
 use super::quic_wire::{
     BindConfig, CloseReason, ConnectError, ConnectStage, Detail, EndpointContract, IncomingAddr,
-    Observation, ObservedEvent, PathInfo, RelayInfo, RelayMode, TransportLimits, WireAddr,
+    Observation, ObservedEvent, PathInfo, RelayInfo, TransportLimits, WireAddr,
 };
+use backend::{Connection, Endpoint, Incoming};
 use std::{io, ops::Deref};
-use switchy_p2p::iroh::{IrohConfig, IrohConnection, IrohEndpoint, IrohIncoming};
 use switchy_p2p::{
     AddrHint, Connection as _, DialOptions, Endpoint as _, EndpointConfig, Incoming as _, PeerAddr,
     PeerId, SecretKey,
 };
+
+#[cfg(not(feature = "simulator"))]
+pub(crate) use super::quic_native as backend;
+#[cfg(feature = "simulator")]
+pub(crate) use super::quic_simulated as backend;
 
 pub(crate) fn close_reason(reason: switchy_p2p::CloseReason) -> CloseReason {
     use switchy_p2p::CloseReason as P2p;
@@ -67,24 +73,14 @@ pub(crate) const fn limits(limits: &TransportLimits) -> switchy_p2p::TransportLi
 /// Check `config` without binding: a bad relay URL or bind address fails
 /// here.
 pub(crate) fn check(config: &BindConfig) -> io::Result<()> {
-    iroh_config(config).check()
+    backend::check(config)
 }
 
-fn iroh_config(config: &BindConfig) -> IrohConfig {
-    use switchy_p2p::iroh::RelayMode as P2pRelayMode;
-    let mut base = EndpointConfig::new(SecretKey::from_bytes(&config.secret.0))
+/// The identity, protocols and limits of an endpoint bound as `config` says.
+pub(crate) fn endpoint_config(config: &BindConfig) -> EndpointConfig {
+    let mut out = EndpointConfig::new(SecretKey::from_bytes(&config.secret.0))
         .with_protocols(config.alpns.clone());
-    base.limits = limits(&config.transport);
-    let mut out = IrohConfig::new(base).with_relay(match &config.relay {
-        RelayMode::Default => P2pRelayMode::Default,
-        RelayMode::Disabled => P2pRelayMode::Disabled,
-        RelayMode::Custom { urls } => P2pRelayMode::Custom { urls: urls.clone() },
-        RelayMode::Fallback { urls } => P2pRelayMode::Fallback { urls: urls.clone() },
-    });
-    if let Some(addr) = config.bind_addr {
-        out = out.with_bind_addr(addr);
-    }
-    out.external_addrs.clone_from(&config.external_addrs);
+    out.limits = limits(&config.transport);
     out
 }
 
@@ -92,14 +88,14 @@ fn iroh_config(config: &BindConfig) -> IrohConfig {
 /// default limits keep (as iroh's endpoint-wide transport config always did).
 #[derive(Clone)]
 pub(crate) struct LocalEndpoint {
-    endpoint: IrohEndpoint,
+    endpoint: Endpoint,
     pub(crate) transport: TransportLimits,
 }
 
 impl Deref for LocalEndpoint {
-    type Target = IrohEndpoint;
+    type Target = Endpoint;
 
-    fn deref(&self) -> &IrohEndpoint {
+    fn deref(&self) -> &Endpoint {
         &self.endpoint
     }
 }
@@ -108,9 +104,7 @@ impl Deref for LocalEndpoint {
 /// fallback relays join once its own fail it (`switchy_p2p` watches them).
 pub(crate) async fn bind(config: &BindConfig) -> io::Result<LocalEndpoint> {
     Ok(LocalEndpoint {
-        // Boxed: binding is iroh's largest future (about 10 KiB), and every
-        // caller up to a connection would otherwise carry it inline.
-        endpoint: Box::pin(IrohEndpoint::bind(&iroh_config(config))).await?,
+        endpoint: backend::bind(config).await?,
         transport: config.transport,
     })
 }
@@ -129,7 +123,7 @@ pub(crate) fn dial_limits(bound: &TransportLimits, dial: &TransportLimits) -> Tr
 /// Accept exactly `alpns` from now on. A closed endpoint has nothing to
 /// accept, so replacing its ALPNs is not an error (even when it closes
 /// while they are replaced).
-pub(crate) fn set_alpns(endpoint: &IrohEndpoint, alpns: Vec<Vec<u8>>) -> io::Result<()> {
+pub(crate) fn set_alpns(endpoint: &Endpoint, alpns: Vec<Vec<u8>>) -> io::Result<()> {
     match endpoint.set_protocols(alpns) {
         Err(error) if error.kind() == io::ErrorKind::NotConnected => Ok(()),
         other => other,
@@ -160,7 +154,7 @@ pub(crate) fn wire_addr(addr: &PeerAddr) -> WireAddr {
     }
 }
 
-pub(crate) fn relay_info(endpoint: &IrohEndpoint) -> RelayInfo {
+pub(crate) fn relay_info(endpoint: &Endpoint) -> RelayInfo {
     let status = endpoint.status();
     RelayInfo {
         home: status
@@ -183,7 +177,7 @@ pub(crate) fn relay_info(endpoint: &IrohEndpoint) -> RelayInfo {
     }
 }
 
-pub(crate) fn paths(connection: &IrohConnection) -> Vec<PathInfo> {
+pub(crate) fn paths(connection: &Connection) -> Vec<PathInfo> {
     connection
         .routes()
         .into_iter()
@@ -255,7 +249,7 @@ fn detail(value: switchy_p2p::observe::Detail) -> Detail {
     }
 }
 
-pub(crate) fn incoming_addr(incoming: &IrohIncoming) -> IncomingAddr {
+pub(crate) fn incoming_addr(incoming: &Incoming) -> IncomingAddr {
     match incoming.remote() {
         switchy_p2p::IncomingAddr::Direct(addr) => IncomingAddr::Ip { addr },
         switchy_p2p::IncomingAddr::Relayed { peer } => IncomingAddr::Relay {
@@ -274,7 +268,7 @@ pub(crate) async fn connect(
     alpn: &[u8],
     transport: &TransportLimits,
     tag: Option<u64>,
-) -> Result<IrohConnection, ConnectError> {
+) -> Result<Connection, ConnectError> {
     let options = tag.map_or_else(DialOptions::new, |tag| DialOptions::new().with_tag(tag));
     connect_with(endpoint, &peer_addr(addr)?, alpn, transport, options)
         .await
@@ -288,7 +282,7 @@ pub(crate) async fn connect_with(
     alpn: &[u8],
     transport: &TransportLimits,
     options: DialOptions,
-) -> Result<IrohConnection, switchy_p2p::ConnectError> {
+) -> Result<Connection, switchy_p2p::ConnectError> {
     let transport = dial_limits(&endpoint.transport, transport);
     endpoint
         .connect_with(addr, alpn, &limits(&transport), options)
@@ -297,7 +291,7 @@ pub(crate) async fn connect_with(
 
 /// What `switchy_p2p`'s contract reports about `endpoint` beyond plug-rt's
 /// own endpoint info.
-pub(crate) fn contract(endpoint: &IrohEndpoint) -> EndpointContract {
+pub(crate) fn contract(endpoint: &Endpoint) -> EndpointContract {
     EndpointContract {
         closed: endpoint.is_closed(),
         can_look_up: endpoint.can_look_up(),
@@ -307,12 +301,12 @@ pub(crate) fn contract(endpoint: &IrohEndpoint) -> EndpointContract {
 }
 
 /// `connection`'s routes in `switchy_p2p`'s serde form.
-pub(crate) fn routes(connection: &IrohConnection) -> Option<serde_json::Value> {
+pub(crate) fn routes(connection: &Connection) -> Option<serde_json::Value> {
     serde_json::to_value(connection.routes()).ok()
 }
 
 /// Complete an incoming connection's handshake.
-pub(crate) async fn accept(incoming: IrohIncoming) -> Result<IrohConnection, ConnectError> {
+pub(crate) async fn accept(incoming: Incoming) -> Result<Connection, ConnectError> {
     incoming.accept().await.map_err(connect_error)
 }
 

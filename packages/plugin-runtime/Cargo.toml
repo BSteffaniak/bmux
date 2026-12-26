@@ -57,6 +57,7 @@ fail-on-warnings = [
 simulator = [
     "dep:switchy_simulation",
     "switchy_async/thread-simulator",
+    "switchy_p2p?/simulator",
     "switchy_thread/simulator",
     "switchy_udp/simulator",
     "switchy_uuid/simulator",
@@ -77,8 +78,8 @@ dylib-tokio = []
 
 # What simulations run of this crate (see switchy_cargo; `cargo sim NAME --check`).
 [package.metadata.switchy.simulation]
-# What bundled plugins run on. Not: a dynamic library's side of the host table, its host IO,
-# and QUIC. (`cargo sim server --coverage` fails if a line of another file runs.)
+# What bundled plugins run on. Not: a dynamic library's side of the host table and its host IO,
+# and QUIC's native endpoints. (`cargo sim server --coverage` fails if a line of another file runs.)
 # The host routes of the process and network APIs have the sockets each system has, and the
 # signal API the signals.
 os-named-in = ["rt/net.rs", "rt/process.rs", "rt/signal.rs"]
@@ -91,6 +92,11 @@ only = [
     "rt/mod.rs",
     "rt/net.rs",
     "rt/process.rs",
+    "rt/quic.rs",
+    "rt/quic_local.rs",
+    "rt/quic_p2p.rs",
+    "rt/quic_simulated.rs",
+    "rt/quic_wire.rs",
     "rt/scope.rs",
     "rt/services.rs",
     "rt/signal.rs",

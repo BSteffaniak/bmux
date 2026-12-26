@@ -40,6 +40,10 @@ pub mod process;
 pub mod quic;
 #[cfg(bmux_quic_local)]
 mod quic_local;
+#[cfg(all(bmux_quic_local, not(feature = "simulator")))]
+pub(crate) mod quic_native;
+#[cfg(all(bmux_quic_local, feature = "simulator"))]
+pub(crate) mod quic_simulated;
 pub(crate) mod quic_wire;
 mod remote_io;
 pub(crate) mod scope;

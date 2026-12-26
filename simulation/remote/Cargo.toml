@@ -1,0 +1,22 @@
+[package]
+description = "Deterministic simulation of bmux's remote access: endpoints, relays and the links between machines"
+edition     = { workspace = true }
+license     = { workspace = true }
+name        = "remote"
+publish     = { workspace = true }
+repository  = { workspace = true }
+version     = { workspace = true }
+
+[dependencies]
+async-trait         = { workspace = true }
+bmux_plugin_runtime = { workspace = true, features = ["quic", "simulator"] }
+switchy_network     = { workspace = true }
+switchy_p2p         = { workspace = true, features = ["simulator", "test-utils"] }
+# iroh, linked beside the simulated endpoints but never run, reaches `getrandom` 0.4, which
+# simulation builds send to the run's seed through switchy_random's custom backend.
+switchy_random      = { workspace = true, features = ["getrandom"] }
+
+[features]
+default = []
+
+fail-on-warnings = []

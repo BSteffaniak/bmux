@@ -2,7 +2,7 @@
 # `cargo sim <name>`. A workspace of its own (excluded from the main one) so the
 # `simulator` features its members enable never reach bmux's real builds.
 [workspace]
-members  = ["check", "consensus", "consensus-cluster", "local-terminal", "pane-runtime", "pty", "server", "support"]
+members  = ["check", "consensus", "consensus-cluster", "local-terminal", "pane-runtime", "pty", "remote", "server", "support"]
 resolver = "3"
 
 [workspace.package]
@@ -13,6 +13,7 @@ repository = "https://github.com/BSteffaniak/bmux"
 version    = "0.0.0"
 
 [workspace.dependencies]
+async-trait = "0.1"
 sim_support = { path = "support" }
 bmux_cluster_plugin = { path = "../plugins/cluster-plugin", default-features = false }
 bmux_cluster_plugin_api = { path = "../plugins/cluster-plugin-api", default-features = false }
@@ -47,6 +48,8 @@ bmux_tui            = { path = "../packages/tui", default-features = false }
 bmux_tui_components = { path = "../packages/tui-components", default-features = false }
 switchy_async       = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
 switchy_env = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
+switchy_network     = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
+switchy_p2p         = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
 switchy_fs          = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
 switchy_local_socket = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
 switchy_uuid        = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }

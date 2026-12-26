@@ -13,12 +13,9 @@
 // feature); the open requests are part of every build's boundary.
 #![cfg_attr(not(feature = "quic"), allow(dead_code))]
 use serde::{Deserialize, Serialize};
-use std::{
-    collections::BTreeMap,
-    fmt,
-    net::SocketAddr,
-    time::{Duration, SystemTime},
-};
+use std::{collections::BTreeMap, fmt, net::SocketAddr, time::Duration};
+// simulation-safe: carries the time of an event, and never reads the clock
+use std::time::SystemTime;
 
 /// The TLS alert `no_application_protocol`, as QUIC reports it in a
 /// connection close (crypto errors are `0x100 | alert`).

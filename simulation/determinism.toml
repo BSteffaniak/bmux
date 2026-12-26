@@ -566,6 +566,12 @@ verdict = "not-run"
 reason = "Locked through switchy_database, an optional dependency of switchy that no simulation turns on, so no simulation compiles it (`cargo tree -i hashlink` in simulation/, 2026-12-24); `cargo sim NAME --coverage` checks nightly that none of it runs. Its maps iterate in insertion order; only their hash seeds are random."
 
 [[audit]]
+name = "hex"
+version = "^0.4"
+verdict = "pure"
+reason = "Encodes and decodes hexadecimal text."
+
+[[audit]]
 name = "hostname"
 version = "^0.4"
 verdict = "not-run"
@@ -1688,6 +1694,12 @@ verdict = "controlled"
 reason = "The switchy simulators and the simvar harness: they provide the controlled versions."
 
 [[audit]]
+name = "switchy_http_wire"
+version = "*"
+verdict = "not-run"
+reason = "HTTP/1.1 messages of switchy_http's own client; the simulations make no HTTP requests."
+
+[[audit]]
 name = "switchy_http_models"
 version = "*"
 verdict = "controlled"
@@ -1724,6 +1736,12 @@ verdict = "controlled"
 reason = "The switchy simulators and the simvar harness: they provide the controlled versions."
 
 [[audit]]
+name = "switchy_p2p"
+version = "*"
+verdict = "controlled"
+reason = "The switchy simulators and the simvar harness: they provide the controlled versions."
+
+[[audit]]
 name = "switchy_process"
 version = "*"
 verdict = "controlled"
@@ -1746,6 +1764,12 @@ name = "switchy_regex"
 version = "*"
 verdict = "pure"
 reason = "Regular expressions: matches are pure functions of pattern and haystack. Its search caches (one owned by the first searching thread behind an atomic, spares behind a std mutex) and its lazily built one-pass DFA only memoize; which cache a search uses never changes its result, and its state maps are looked up, never iterated. ECMAScript patterns also have a backtracking matcher, compiled on first use, whose budgets count steps and stack entries, never time; a pattern's running step count only decides when it moves to the automata, which find the same matches. A search past its step or slot limit fails, at the same step every time."
+
+[[audit]]
+name = "switchy_rustls"
+version = "*"
+verdict = "not-run"
+reason = "TLS setup of switchy_http's own client; the simulations make no HTTPS requests."
 
 [[audit]]
 name = "switchy_simulation"

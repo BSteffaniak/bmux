@@ -6,6 +6,7 @@
 //! another scope. Iroh runs each endpoint's tasks on the host runtime, which
 //! `open` enters. An endpoint's secret key lives only inside its iroh
 //! endpoint, which drops it when the object is closed.
+use super::super::quic_local::backend::{Connection, Incoming, RecvStream, SendStream};
 use super::super::quic_local::{
     LocalEndpoint, accept, bind, check, checked_code, close_reason, connect, contract,
     incoming_addr, observation, observed_event, paths, relay_info, routes, set_alpns,
@@ -14,7 +15,6 @@ use super::super::quic_local::{
 use super::super::quic_wire::{IncomingAddr, ObserveBatch, QuicInfo};
 use super::{Object, OpenRequest, Opening, PlugRtHost, State, Stream, lock, settled};
 use std::{io, task::Poll};
-use switchy_p2p::iroh::{IrohConnection, IrohIncoming, IrohRecvStream, IrohSendStream};
 use switchy_p2p::observe::Observer;
 use switchy_p2p::{
     Connection as _, ConnectionEvent, Endpoint as _, EndpointEvent, Incoming as _, RecvStream as _,
@@ -88,10 +88,10 @@ where
 pub(super) enum QuicObject {
     Endpoint(LocalEndpoint),
     /// Taken by the accept, refuse or ignore that consumes it.
-    Incoming(Option<Box<IrohIncoming>>),
-    Connection(IrohConnection),
+    Incoming(Option<Box<Incoming>>),
+    Connection(Connection),
     /// A new stream's halves, split into two objects when settled.
-    Pair(Box<(IrohSendStream, IrohRecvStream)>),
+    Pair(Box<(SendStream, RecvStream)>),
     /// A subscription to an endpoint's or connection's observer.
     Observing(Box<Observing>),
 }
@@ -108,7 +108,7 @@ impl QuicObject {
             Self::Endpoint(endpoint) => QuicInfo::Endpoint {
                 id: *endpoint.id().as_bytes(),
                 addr: wire_addr(&endpoint.addr()),
-                bound: endpoint.bound_sockets(),
+                bound: endpoint.status().bound,
                 relay: relay_info(endpoint),
                 contract: Some(contract(endpoint)),
             },
@@ -172,7 +172,7 @@ impl PlugRtHost {
         })
     }
 
-    fn quic_connection(&self, scope: u64, id: u64) -> io::Result<IrohConnection> {
+    fn quic_connection(&self, scope: u64, id: u64) -> io::Result<Connection> {
         self.with_quic(scope, id, |object| match object {
             QuicObject::Connection(connection) => Ok(connection.clone()),
             _ => Err(io::Error::new(
@@ -182,7 +182,7 @@ impl PlugRtHost {
         })
     }
 
-    fn quic_incoming(&self, scope: u64, id: u64) -> io::Result<IrohIncoming> {
+    fn quic_incoming(&self, scope: u64, id: u64) -> io::Result<Incoming> {
         self.with_quic(scope, id, |object| match object {
             QuicObject::Incoming(incoming) => {
                 incoming.take().map(|incoming| *incoming).ok_or_else(|| {
