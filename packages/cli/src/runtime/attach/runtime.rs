@@ -3093,6 +3093,19 @@ impl DisplayCaptureFanout {
         }
     }
 
+    /// Have what was drawn so far written to disk, for a cut that waits for it.
+    fn sync(&mut self) {
+        let mut failed = Vec::new();
+        for (id, writer) in &self.writers {
+            if writer.request_sync().is_err() {
+                failed.push(*id);
+            }
+        }
+        for id in failed {
+            self.close_recording(id);
+        }
+    }
+
     fn close_all(&mut self) {
         let ids: Vec<Uuid> = self.writers.keys().copied().collect();
         for id in ids {
@@ -10617,6 +10630,7 @@ async fn handle_attach_stream_server_event(
                 Ok(bmux_recording_plugin_api::recording_events::RecordingEvent::CutStarted {
                     ..
                 }) => {
+                    display_capture.sync();
                     view_state.set_transient_status(
                         "recording cut started".to_string(),
                         Instant::now(),
@@ -10690,6 +10704,32 @@ async fn handle_attach_stream_server_event(
                         kind = %kind,
                         error = %error,
                         "decoding forwarded recording event payload",
+                    );
+                }
+            }
+        } else if kind.as_str()
+            == bmux_recording_plugin_api::recording_failure_events_v1::EVENT_KIND.as_str()
+        {
+            use bmux_recording_plugin_api::recording_failure_events_v1::FailureEvent;
+            match serde_json::from_slice::<FailureEvent>(payload) {
+                Ok(FailureEvent::Failed { failure }) => {
+                    display_capture.close_recording(failure.recording_id);
+                    let what = if failure.rolling {
+                        "rolling recording"
+                    } else {
+                        "recording"
+                    };
+                    view_state.set_transient_status(
+                        format!("{what} failed: {}", failure.reason),
+                        Instant::now(),
+                        super::ipc_policy::ATTACH_FAILURE_STATUS_TTL,
+                    );
+                }
+                Err(error) => {
+                    switchy_log::warn!(
+                        kind = %kind,
+                        error = %error,
+                        "decoding forwarded recording failure payload",
                     );
                 }
             }

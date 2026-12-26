@@ -27,7 +27,7 @@ use bmux_plugin_sdk::{TypedDispatchClientError, TypedServiceClientError};
 use std::time::{Duration, Instant};
 
 /// How long a policy status message stays up once presented.
-const ATTACH_FAILURE_STATUS_TTL: Duration = Duration::from_secs(3);
+pub(super) const ATTACH_FAILURE_STATUS_TTL: Duration = Duration::from_secs(3);
 
 /// What a failed server request means for the attachment.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

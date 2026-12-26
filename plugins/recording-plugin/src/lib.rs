@@ -36,6 +36,7 @@ mod from_recording;
 mod host_capture;
 mod interactive_command;
 mod interactive_terminal;
+mod jobs;
 mod platform;
 mod process_artifacts;
 mod process_bootstrap;
@@ -48,16 +49,18 @@ mod process_store;
 pub mod recording_runtime;
 mod services;
 pub use recording_runtime::{
-    CutWindow, RecordingCutError, RecordingRuntime, cut_missing_active_recording_dir,
-    execute_recording_cut, prune_old_recordings,
+    CutWindow, RecordingCutError, RecordingFailure, RecordingRuntime,
+    cut_missing_active_recording_dir, execute_recording_cut, prune_old_recordings,
 };
+
+use recording_runtime::{FailureReporter, maintenance};
 
 use bmux_plugin_sdk::author::{self, Activation, Call, Deactivation, Declarations, Plugin};
 use bmux_plugin_sdk::prelude::*;
 use bmux_plugin_sdk::rt;
 use bmux_recording_plugin_api::{
     ManualRecordingStartOptions, RecordingExportFormat, RecordingExportSettings,
-    RecordingPluginConfig, recording_events, recording_types,
+    RecordingPluginConfig, recording_events, recording_failure_events_v1, recording_types,
 };
 use bmux_recording_protocol::{
     RecordingCaptureTarget, RecordingEventKind, RecordingPayload as ProtocolRecordingPayload,
@@ -67,9 +70,9 @@ use bmux_recording_protocol::{
 use bmux_recording_runtime::{
     RecordMeta, RecordingSink, RecordingSinkHandle, RollingRecordingSettings,
 };
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
+use std::time::Instant;
 
 type RecordingPayload = ProtocolRecordingPayload<bmux_ipc::Event, bmux_ipc::ErrorCode>;
 
@@ -156,7 +159,7 @@ impl RecordingSink for DualRuntimeSink {
             .manual
             .lock()
             .map_err(|_| "manual recording lock poisoned")?;
-        if manual.active_capture_target().is_none() {
+        if manual.held_recording().is_none() {
             return Err("manual recording capture owner unavailable".into());
         }
         manual
@@ -166,10 +169,9 @@ impl RecordingSink for DualRuntimeSink {
             .rolling
             .lock()
             .map_err(|_| "rolling recording lock poisoned")?;
+        // The caller asked about the manual recording: a rolling one that failed says so itself.
         if let Some(runtime) = rolling.as_ref() {
-            runtime
-                .record(kind, payload, meta)
-                .map_err(|error| error.to_string())?;
+            let _ = runtime.record(kind, payload, meta);
         }
         Ok(())
     }
@@ -328,6 +330,7 @@ impl Plugin for RecordingPlugin {
         use declaration::provides;
         d.provide::<dyn provides::recording_state::v1::RecordingState>()
             .provide::<dyn provides::recording_commands::v3::RecordingCommands>()
+            .provide::<dyn provides::recording_failures_v1::v1::RecordingFailuresV1>()
             .provide::<dyn provides::recording_process_v4::v1::RecordingProcessV4>()
             .provide::<dyn provides::recording_process_presentation_v1::v1::RecordingProcessPresentationV1>()
             .provide::<dyn provides::recording_process_live_presentation_v1::v1::RecordingProcessLivePresentationV1>()
@@ -665,11 +668,51 @@ pub trait RecordingHost: Send + Sync {
     /// # Errors
     /// Reports rejected or unavailable event publication.
     fn publish(&self, event: recording_events::RecordingEvent) -> Result<(), String>;
+    /// # Errors
+    /// Reports rejected or unavailable event publication.
+    fn publish_failure(
+        &self,
+        event: recording_failure_events_v1::FailureEvent,
+    ) -> Result<(), String>;
 }
 /// The hourly prune task and its stop signal.
 struct PruneWorker {
     stop: Arc<switchy_async::sync::Notify>,
     task: rt::JoinHandle<()>,
+}
+
+/// Settles what earlier servers left, then prunes on a timer until `stopped`. No pass takes a
+/// runtime lock: output goes on while directories are removed.
+async fn prune_regularly(
+    recordings_dir: PathBuf,
+    rolling_recordings_dir: PathBuf,
+    retention_days: u64,
+    remove_tree: Arc<maintenance::RemoveTree>,
+    stopped: Arc<switchy_async::sync::Notify>,
+) {
+    loop {
+        let (recordings_dir, rolling_recordings_dir) =
+            (recordings_dir.clone(), rolling_recordings_dir.clone());
+        let remove_tree = Arc::clone(&remove_tree);
+        let pruned = rt::spawn_blocking_named("recording-prune-pass", move || {
+            maintenance::sweep_set_aside(&rolling_recordings_dir, &*remove_tree);
+            maintenance::prune_recordings(&recordings_dir, retention_days, &*remove_tree)
+        })
+        .await;
+        match pruned {
+            Ok(Err(error)) => {
+                switchy_log::warn!(error = %format!("{error:#}"), "recording prune failed");
+            }
+            Err(error) => {
+                switchy_log::warn!(%error, "recording prune pass did not run");
+            }
+            Ok(Ok(_)) => {}
+        }
+        switchy_async::select! {
+            () = stopped.notified() => return,
+            () = rt::time::sleep(PRUNE_INTERVAL) => {}
+        }
+    }
 }
 
 /// How often completed recordings past retention are pruned.
@@ -678,14 +721,62 @@ const PRUNE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(3600)
 /// Queued cut and export jobs admitted at once.
 const MAX_RECORDING_TASKS: usize = 16;
 
+/// Counts the cuts that still need the rolling recording. A cut is counted while the rolling
+/// runtime is locked. Clearing the recording, and starting another after one that failed, drop
+/// it under that lock once there are none: neither takes an accepted cut's source away.
+#[derive(Default)]
+struct AcceptedCuts {
+    running: Mutex<usize>,
+    done: std::sync::Condvar,
+}
+
+impl AcceptedCuts {
+    fn accept(self: &Arc<Self>) -> AcceptedCut {
+        *self.count() += 1;
+        AcceptedCut(Arc::clone(self))
+    }
+
+    fn any(&self) -> bool {
+        *self.count() > 0
+    }
+
+    fn wait_until_done(&self) {
+        let mut running = self.count();
+        while *running > 0 {
+            running = self
+                .done
+                .wait(running)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+    }
+
+    fn count(&self) -> std::sync::MutexGuard<'_, usize> {
+        self.running
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+/// One accepted cut, until this is dropped.
+struct AcceptedCut(Arc<AcceptedCuts>);
+
+impl Drop for AcceptedCut {
+    fn drop(&mut self) {
+        *self.0.count() -= 1;
+        self.0.done.notify_all();
+    }
+}
+
 #[derive(Clone)]
 pub struct RecordingOwner {
     host: Arc<dyn RecordingHost>,
     config: Arc<RwLock<RecordingPluginConfig>>,
     manual: Arc<RwLock<ManualRecordingRuntimeHandle>>,
     rolling: Arc<RwLock<RollingRecordingRuntimeHandle>>,
-    jobs: Arc<Mutex<BTreeMap<switchy_uuid::Uuid, recording_types::RecordingJob>>>,
+    jobs: Arc<Mutex<jobs::JobBook>>,
     cut_lock: Arc<Mutex<()>>,
+    /// Cuts that were accepted and still need the rolling recording.
+    accepted_cuts: Arc<AcceptedCuts>,
     tasks: Arc<Mutex<Vec<rt::JoinHandle<()>>>>,
     prune: Arc<Mutex<Option<PruneWorker>>>,
     process: Arc<RwLock<Option<process_runtime::ProcessBinding>>>,
@@ -694,32 +785,38 @@ pub struct RecordingOwner {
     task_panicked: Arc<std::sync::atomic::AtomicBool>,
     lifecycle: Arc<switchy_async::sync::Mutex<()>>,
     activation_claimed: Arc<std::sync::atomic::AtomicBool>,
+    /// Removes the directories of deleted and pruned recordings.
+    remove_tree: Arc<maintenance::RemoveTree>,
     /// A dynamic activation's attachment to the host recording bridge.
     capture: Option<Arc<host_capture::HostCapture>>,
 }
 impl RecordingOwner {
     pub fn new(host: Arc<dyn RecordingHost>, config: RecordingPluginConfig) -> Self {
-        let manual = Arc::new(Mutex::new(RecordingRuntime::new(
+        let mut manual = RecordingRuntime::new(
             config.recordings_dir.clone(),
             config.rolling_segment_mb,
             config.retention_days,
+        );
+        manual.report_failures(failure_reporter(&host));
+        let manual = Arc::new(Mutex::new(manual));
+        let rolling = Arc::new(Mutex::new(config.rolling_defaults.is_available().then(
+            || {
+                Self::rolling_runtime(
+                    &host,
+                    &config.rolling_recordings_dir,
+                    config.rolling_segment_mb,
+                    config.rolling_defaults.window_secs,
+                )
+            },
         )));
-        let rolling = Arc::new(Mutex::new(if config.rolling_defaults.is_available() {
-            Some(RecordingRuntime::new_rolling(
-                config.rolling_recordings_dir.clone(),
-                config.rolling_segment_mb,
-                config.rolling_defaults.window_secs,
-            ))
-        } else {
-            None
-        }));
         Self {
             host,
             config: Arc::new(RwLock::new(config)),
             manual: Arc::new(RwLock::new(ManualRecordingRuntimeHandle(manual))),
             rolling: Arc::new(RwLock::new(RollingRecordingRuntimeHandle(rolling))),
-            jobs: Arc::new(Mutex::new(BTreeMap::new())),
+            jobs: Arc::default(),
             cut_lock: Arc::new(Mutex::new(())),
+            accepted_cuts: Arc::default(),
             tasks: Arc::new(Mutex::new(Vec::new())),
             prune: Arc::new(Mutex::new(None)),
             process: Arc::new(RwLock::new(None)),
@@ -727,8 +824,22 @@ impl RecordingOwner {
             task_panicked: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             lifecycle: Arc::new(switchy_async::sync::Mutex::new(())),
             activation_claimed: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            remove_tree: Arc::new(maintenance::remove_tree),
             capture: None,
         }
+    }
+
+    /// A rolling runtime whose failures `host` is told.
+    fn rolling_runtime(
+        host: &Arc<dyn RecordingHost>,
+        root: &Path,
+        segment_mb: usize,
+        window_secs: u64,
+    ) -> RecordingRuntime {
+        let mut runtime =
+            RecordingRuntime::new_rolling(root.to_path_buf(), segment_mb, window_secs);
+        runtime.report_failures(failure_reporter(host));
+        runtime
     }
 
     /// Feed the runtimes from the host bridge `capture` attaches to (a
@@ -861,38 +972,20 @@ impl RecordingOwner {
         if config.rolling_auto_start && config.rolling_defaults.is_available() {
             auto_start_rolling(&rolling, &config.rolling_defaults)?;
         }
-        drop(config);
         let stop = Arc::new(switchy_async::sync::Notify::new());
-        let stopped = Arc::clone(&stop);
-        let task = rt::spawn_named("recording-prune", async move {
-            loop {
-                let manual = Arc::clone(&manual);
-                let pruned = rt::spawn_blocking_named("recording-prune-pass", move || {
-                    manual
-                        .lock()
-                        .map(|runtime| runtime.prune(None).map(|_| ()))
-                        .map_err(|_| ())
-                })
-                .await;
-                match pruned {
-                    Ok(Ok(Err(error))) => {
-                        switchy_log::warn!(%error, "recording prune failed");
-                    }
-                    Ok(Err(())) => {
-                        switchy_log::warn!("recording prune skipped: manual runtime poisoned");
-                    }
-                    Err(error) => {
-                        switchy_log::warn!(%error, "recording prune pass did not run");
-                    }
-                    Ok(Ok(Ok(()))) => {}
-                }
-                switchy_async::select! {
-                    () = stopped.notified() => return,
-                    () = rt::time::sleep(PRUNE_INTERVAL) => {}
-                }
-            }
-        });
+        let task = rt::spawn_named(
+            "recording-prune",
+            prune_regularly(
+                config.recordings_dir.clone(),
+                config.rolling_recordings_dir.clone(),
+                config.retention_days,
+                Arc::clone(&self.remove_tree),
+                Arc::clone(&stop),
+            ),
+        );
         *prune = Some(PruneWorker { stop, task });
+        drop(config);
+        drop(prune);
         Ok(())
     }
     /// Stop the prune task and complete admitted cut and export jobs; a
@@ -956,8 +1049,8 @@ impl RecordingOwner {
                 .0
                 .lock()
                 .map_err(|_| PluginCommandError::failed("manual runtime poisoned"))?;
-            if let Some(active) = runtime.status().active
-                && Path::new(&active.path).join("process-capture").exists()
+            if let Some(held) = runtime.held_recording()
+                && Path::new(&held.path).join("process-capture").exists()
             {
                 return Err(PluginCommandError::unavailable(
                     "recording cleanup required: managed process capture must finish explicitly",
@@ -985,25 +1078,26 @@ impl RecordingOwner {
                 .0,
         );
         author::blocking("recording-stop-writers", move || {
-            {
-                let mut runtime = manual
-                    .lock()
-                    .map_err(|_| PluginCommandError::failed("manual runtime poisoned"))?;
-                if runtime.status().active.is_some() {
-                    runtime
-                        .stop(None)
-                        .map_err(|error| PluginCommandError::failed(format!("{error:#}")))?;
+            // A recording that fails while it is finished was reported, and keeps what it wrote:
+            // nothing is left for its owner to do.
+            let stop = |runtime: &mut RecordingRuntime| {
+                if runtime.held_recording().is_some()
+                    && let Err(error) = runtime.stop(None)
+                {
+                    switchy_log::warn!("{error:#}");
                 }
-            }
-            let mut runtime = rolling
+            };
+            stop(
+                &mut *manual
+                    .lock()
+                    .map_err(|_| PluginCommandError::failed("manual runtime poisoned"))?,
+            );
+            if let Some(runtime) = rolling
                 .lock()
-                .map_err(|_| PluginCommandError::failed("rolling runtime poisoned"))?;
-            if let Some(runtime) = runtime.as_mut()
-                && runtime.status().active.is_some()
+                .map_err(|_| PluginCommandError::failed("rolling runtime poisoned"))?
+                .as_mut()
             {
-                runtime
-                    .stop(None)
-                    .map_err(|error| PluginCommandError::failed(format!("{error:#}")))?;
+                stop(runtime);
             }
             Ok::<(), PluginCommandError>(())
         })
@@ -1096,6 +1190,12 @@ impl RecordingOwner {
         end_epoch_ms: Option<u64>,
         without_input: bool,
     ) -> bmux_error::Result<RecordingSummary> {
+        // Clients write what they drew before this moment, and the cut waits for it.
+        let told_at_ns = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()
+            .and_then(|now| u64::try_from(now.as_nanos()).ok())
+            .unwrap_or(0);
         self.publish_recording_cut_started(
             last_seconds,
             name.clone(),
@@ -1106,6 +1206,7 @@ impl RecordingOwner {
             cut_window(last_seconds, start_epoch_ms, end_epoch_ms),
             name,
             without_input,
+            told_at_ns,
         )
     }
 
@@ -1114,6 +1215,7 @@ impl RecordingOwner {
         window: bmux_error::Result<CutWindow>,
         name: Option<String>,
         without_input: bool,
+        told_at_ns: u64,
     ) -> bmux_error::Result<RecordingSummary> {
         let window = window?;
         let config = self.config_handle();
@@ -1123,7 +1225,7 @@ impl RecordingOwner {
         let output_root = cfg.recordings_dir.clone();
         drop(cfg);
 
-        let plan = {
+        let (mut plan, _accepted) = {
             let handle = self.rolling_handle();
             let guard = handle.read().map_err(|_| {
                 bmux_error::err!("recording rolling runtime handle lock is poisoned")
@@ -1135,8 +1237,12 @@ impl RecordingOwner {
             let runtime = rolling.as_mut().ok_or_else(|| {
                 bmux_error::err!("recording cut requires rolling recording mode to be enabled")
             })?;
-            runtime.prepare_cut(output_root, window, name, without_input)?
+            let plan = runtime.prepare_cut(output_root, window, name, without_input)?;
+            (plan, self.accepted_cuts.accept())
         };
+        // Before the cut's turn: cuts that wait for each other wait for the writers together.
+        plan.displays_told_at(told_at_ns);
+        plan.wait_for_sources();
 
         let _cut_guard = self
             .cut_filesystem_lock()
@@ -1144,41 +1250,64 @@ impl RecordingOwner {
             .map_err(|_| bmux_error::err!("recording cut filesystem lock is poisoned"))?;
         execute_recording_cut(plan)
     }
-    fn handle_delete(&self, recording_id: switchy_uuid::Uuid) -> Option<switchy_uuid::Uuid> {
+    /// Run `work` with the manual runtime locked.
+    fn with_manual<T>(
+        &self,
+        work: impl FnOnce(&mut RecordingRuntime) -> bmux_error::Result<T>,
+    ) -> bmux_error::Result<T> {
         let handle = self.manual_handle();
-        let guard = handle.read().ok()?;
-        let mut runtime = guard.0.lock().ok()?;
-        runtime.delete(recording_id).ok().map(|summary| summary.id)
+        let guard = handle
+            .read()
+            .map_err(|_| bmux_error::err!("recording runtime handle lock is poisoned"))?;
+        let mut runtime = guard
+            .0
+            .lock()
+            .map_err(|_| bmux_error::err!("recording runtime lock is poisoned"))?;
+        work(&mut runtime)
     }
-    fn handle_delete_all(&self) -> usize {
-        let handle = self.manual_handle();
-        let Ok(guard) = handle.read() else {
-            return 0;
-        };
-        let Ok(mut runtime) = guard.0.lock() else {
-            return 0;
-        };
-        runtime.delete_all().unwrap_or(0)
+    // Deleting, listing and pruning hold the runtime's lock only for what the runtime knows.
+    // Every output chunk takes that lock, so directories are read and removed without it.
+    fn handle_delete(
+        &self,
+        recording_id: switchy_uuid::Uuid,
+    ) -> bmux_error::Result<switchy_uuid::Uuid> {
+        let root = self.with_manual(|runtime| {
+            runtime.stop_before_delete(Some(recording_id))?;
+            Ok(runtime.root_dir().to_path_buf())
+        })?;
+        let (summary, dir) = maintenance::set_aside_recording(&root, recording_id)?;
+        maintenance::remove_set_aside(&dir, &*self.remove_tree)?;
+        Ok(summary.id)
     }
-    fn handle_list(&self) -> Vec<RecordingSummary> {
-        let handle = self.manual_handle();
-        let Ok(guard) = handle.read() else {
-            return Vec::new();
-        };
-        let Ok(runtime) = guard.0.lock() else {
-            return Vec::new();
-        };
-        runtime.list().unwrap_or_default()
+    fn handle_delete_all(&self) -> bmux_error::Result<usize> {
+        let root = self.with_manual(|runtime| {
+            runtime.stop_before_delete(None)?;
+            Ok(runtime.root_dir().to_path_buf())
+        })?;
+        maintenance::delete_all_recordings(&root, &*self.remove_tree)
     }
-    fn handle_prune(&self, older_than_days: Option<u64>) -> usize {
-        let handle = self.manual_handle();
-        let Ok(guard) = handle.read() else {
-            return 0;
-        };
-        let Ok(runtime) = guard.0.lock() else {
-            return 0;
-        };
-        runtime.prune(older_than_days).unwrap_or(0)
+    fn handle_list(&self) -> bmux_error::Result<Vec<RecordingSummary>> {
+        let (root, active) = self.with_manual(|runtime| {
+            Ok((runtime.root_dir().to_path_buf(), runtime.status().active))
+        })?;
+        RecordingRuntime::list_with_active(&root, active)
+    }
+    fn handle_prune(&self, older_than_days: Option<u64>) -> bmux_error::Result<usize> {
+        let (root, retention_days) = self.with_manual(|runtime| {
+            Ok((runtime.root_dir().to_path_buf(), runtime.retention_days()))
+        })?;
+        maintenance::prune_recordings(
+            &root,
+            older_than_days.unwrap_or(retention_days),
+            &*self.remove_tree,
+        )
+    }
+    /// The answer of an operation that has no error to answer with.
+    fn or_logged<T: Default>(operation: &str, result: bmux_error::Result<T>) -> T {
+        result.unwrap_or_else(|error| {
+            switchy_log::warn!(error = %format!("{error:#}"), "recording {operation} failed");
+            T::default()
+        })
     }
     fn handle_rolling_clear(&self, restart_if_active: bool) -> RecordingRollingClearReport {
         let config = self.config_handle();
@@ -1199,13 +1328,22 @@ impl RecordingOwner {
             let Ok(guard) = handle.read() else {
                 return clear_report_response(&root, false, false, None, None, &usage_before);
             };
-            let Ok(mut rolling) = guard.0.lock() else {
-                return clear_report_response(&root, false, false, None, None, &usage_before);
+            let mut rolling = loop {
+                let Ok(rolling) = guard.0.lock() else {
+                    return clear_report_response(&root, false, false, None, None, &usage_before);
+                };
+                if !self.accepted_cuts.any() {
+                    break rolling;
+                }
+                // Recording goes on while the cuts finish.
+                drop(rolling);
+                self.accepted_cuts.wait_until_done();
             };
             let Some(runtime) = rolling.as_mut() else {
                 return clear_report_response(&root, false, false, None, None, &usage_before);
             };
-            let Some(active) = runtime.status().active else {
+            // One that failed is cleared and started again as well.
+            let Some(active) = runtime.held_recording() else {
                 return clear_report_response(&root, false, false, None, None, &usage_before);
             };
             let name = active.name.clone();
@@ -1270,24 +1408,43 @@ impl RecordingOwner {
             return None;
         }
 
+        let options_empty = rolling_start_options_is_empty(&options);
         let handle = self.rolling_handle();
         let Ok(guard) = handle.read() else {
             return None;
         };
+        // A run that failed or was stopped goes first: it may fill the disk the new one needs.
+        // Its files are removed without the lock every output chunk takes, and once the cuts
+        // accepted before have what they need of it.
+        loop {
+            let Ok(mut rolling) = guard.0.lock() else {
+                return None;
+            };
+            let Some(runtime) = rolling.as_mut() else {
+                break;
+            };
+            if let Some(active) = runtime.status().active {
+                return options_empty.then_some(active);
+            }
+            if self.accepted_cuts.any() {
+                drop(rolling);
+                self.accepted_cuts.wait_until_done();
+                continue;
+            }
+            if runtime.failure().is_some() {
+                // The failure was reported when it happened.
+                drop(runtime.stop(None));
+            }
+            break;
+        }
+        maintenance::remove_ended_runs(&rolling_dir, &*self.remove_tree);
+
         let Ok(mut rolling) = guard.0.lock() else {
             return None;
         };
-
-        if rolling.is_none() {
-            *rolling = Some(RecordingRuntime::new_rolling(
-                rolling_dir.clone(),
-                segment_mb,
-                resolved.window_secs,
-            ));
-        }
-
-        let options_empty = rolling_start_options_is_empty(&options);
-        let runtime = rolling.as_mut()?;
+        let runtime = rolling.get_or_insert_with(|| {
+            self.new_rolling_runtime(&rolling_dir, segment_mb, resolved.window_secs)
+        });
 
         if let Some(active) = runtime.status().active {
             if options_empty {
@@ -1296,9 +1453,7 @@ impl RecordingOwner {
             return None;
         }
 
-        if runtime.rolling_window_secs() != Some(resolved.window_secs) {
-            *runtime = RecordingRuntime::new_rolling(rolling_dir, segment_mb, resolved.window_secs);
-        }
+        runtime.set_rolling_window_secs(resolved.window_secs);
 
         let Ok(recording) = runtime.start(
             None,
@@ -1348,13 +1503,35 @@ impl RecordingOwner {
             usage,
         }
     }
-    fn handle_rolling_stop(&self) -> Option<switchy_uuid::Uuid> {
+    fn handle_rolling_stop(&self) -> Result<switchy_uuid::Uuid, recording_types::RecordingError> {
         let handle = self.rolling_handle();
-        let guard = handle.read().ok()?;
-        let mut rolling = guard.0.lock().ok()?;
-        let runtime = rolling.as_mut()?;
-        runtime.status().active.as_ref()?;
-        runtime.stop(None).ok().map(|summary| summary.id)
+        let guard = handle
+            .read()
+            .map_err(|_| recording_types::RecordingError::Unavailable)?;
+        let mut rolling = guard
+            .0
+            .lock()
+            .map_err(|_| recording_types::RecordingError::Unavailable)?;
+        let runtime = rolling
+            .as_mut()
+            .ok_or(recording_types::RecordingError::NoActive)?;
+        stop_held_recording(runtime, None).map(|summary| summary.id)
+    }
+    /// The failed recordings the runtimes still hold.
+    fn handle_failures(&self) -> Vec<recording_failure_events_v1::RecordingFailure> {
+        let mut failures = Vec::new();
+        if let Ok(guard) = self.manual_handle().read()
+            && let Ok(runtime) = guard.0.lock()
+        {
+            failures.extend(runtime.failure().map(generated_failure));
+        }
+        if let Ok(guard) = self.rolling_handle().read()
+            && let Ok(runtime) = guard.0.lock()
+            && let Some(runtime) = runtime.as_ref()
+        {
+            failures.extend(runtime.failure().map(generated_failure));
+        }
+        failures
     }
     fn handle_start(
         &self,
@@ -1384,11 +1561,19 @@ impl RecordingOwner {
         };
         runtime.status()
     }
-    fn handle_stop(&self, recording_id: Option<switchy_uuid::Uuid>) -> Option<RecordingSummary> {
+    fn handle_stop(
+        &self,
+        recording_id: Option<switchy_uuid::Uuid>,
+    ) -> Result<RecordingSummary, recording_types::RecordingError> {
         let handle = self.manual_handle();
-        let guard = handle.read().ok()?;
-        let mut runtime = guard.0.lock().ok()?;
-        runtime.stop(recording_id).ok()
+        let guard = handle
+            .read()
+            .map_err(|_| recording_types::RecordingError::Unavailable)?;
+        let mut runtime = guard
+            .0
+            .lock()
+            .map_err(|_| recording_types::RecordingError::Unavailable)?;
+        stop_held_recording(&mut runtime, recording_id)
     }
     fn handle_write_custom_event(
         &self,
@@ -1601,39 +1786,47 @@ impl RecordingOwner {
         }
     }
     fn recording_delete_all_generated(&self) -> u64 {
-        u64::try_from(self.handle_delete_all()).unwrap_or(u64::MAX)
+        u64::try_from(Self::or_logged("delete-all", self.handle_delete_all())).unwrap_or(u64::MAX)
     }
     fn recording_delete_generated(
         &self,
         recording_id: switchy_uuid::Uuid,
     ) -> Result<switchy_uuid::Uuid, recording_types::RecordingError> {
         self.handle_delete(recording_id)
-            .ok_or_else(|| generated_failed("recording delete failed"))
+            .map_err(|error| generated_failed(format!("{error:#}")))
     }
     fn recording_job_status_generated(
         &self,
         job_id: switchy_uuid::Uuid,
-    ) -> Option<recording_types::RecordingJob> {
+    ) -> Result<recording_types::RecordingJob, String> {
         self.recording_jobs()
-            .lock()
-            .ok()
-            .and_then(|jobs| jobs.get(&job_id).cloned())
+            .get(job_id, Instant::now())
+            .ok_or_else(|| {
+                format!(
+                    "no recording job {job_id}: it finished a while ago and its outcome is no \
+                     longer kept, or it never existed. `bmux recording list` shows the \
+                     recordings that cuts made"
+                )
+            })
     }
-    fn recording_jobs(
-        &self,
-    ) -> &Mutex<BTreeMap<switchy_uuid::Uuid, recording_types::RecordingJob>> {
-        &self.jobs
+    /// The jobs. Nothing that holds them can leave them half changed.
+    fn recording_jobs(&self) -> std::sync::MutexGuard<'_, jobs::JobBook> {
+        self.jobs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
     fn recording_list_generated(&self) -> Vec<recording_types::RecordingSummary> {
-        self.handle_list().into_iter().map(Into::into).collect()
+        Self::or_logged("list", self.handle_list())
+            .into_iter()
+            .map(Into::into)
+            .collect()
     }
     fn recording_list_jobs_generated(&self) -> Vec<recording_types::RecordingJob> {
-        self.recording_jobs()
-            .lock()
-            .map_or_default(|jobs| jobs.values().cloned().collect())
+        self.recording_jobs().list(Instant::now())
     }
     fn recording_prune_generated(&self, older_than_days: Option<u64>) -> u64 {
-        u64::try_from(self.handle_prune(older_than_days)).unwrap_or(u64::MAX)
+        u64::try_from(Self::or_logged("prune", self.handle_prune(older_than_days)))
+            .unwrap_or(u64::MAX)
     }
     fn recording_queue_cut_generated(
         &self,
@@ -1658,7 +1851,10 @@ impl RecordingOwner {
         let runtime = rolling.as_ref().ok_or_else(|| {
             generated_failed("recording cut requires rolling recording mode to be enabled")
         })?;
-        let has_active = runtime.status().active.is_some();
+        // What a rolling recording that failed wrote before can still be cut.
+        let has_active = runtime.held_recording().is_some();
+        // Counted from here on, so that nothing clears the recording before the job cuts it.
+        let accepted = self.accepted_cuts.accept();
         let _ = runtime;
         drop(rolling);
         drop(guard);
@@ -1684,17 +1880,6 @@ impl RecordingOwner {
         if tasks.len() >= MAX_RECORDING_TASKS {
             return Err(generated_failed("recording task limit reached"));
         }
-        if self
-            .jobs
-            .lock()
-            .map_err(|_| generated_failed("recording jobs poisoned"))?
-            .len()
-            >= 256
-        {
-            return Err(generated_failed(
-                "recording outcome retention full; new jobs unavailable",
-            ));
-        }
         let job = new_recording_job(recording_types::RecordingJobKind::Cut);
         self.upsert_recording_job(job.clone());
         self.publish_recording_job_updated(&job);
@@ -1703,7 +1888,8 @@ impl RecordingOwner {
         // Cutting and exporting are file and CPU work: the host's blocking
         // pool runs them, owned by this activation.
         tasks.push(rt::spawn_blocking_named("recording-cut-job", move || {
-            let run = std::panic::AssertUnwindSafe(|| owner.run_queued_cut_job(job_id, req));
+            let run =
+                std::panic::AssertUnwindSafe(|| owner.run_queued_cut_job(job_id, req, accepted));
             if std::panic::catch_unwind(run).is_err() {
                 owner
                     .task_panicked
@@ -1748,9 +1934,7 @@ impl RecordingOwner {
     fn recording_rolling_stop_generated(
         &self,
     ) -> Result<switchy_uuid::Uuid, recording_types::RecordingError> {
-        let recording_id = self
-            .handle_rolling_stop()
-            .ok_or(recording_types::RecordingError::NoActive)?;
+        let recording_id = self.handle_rolling_stop()?;
         self.publish_recording_stopped(recording_id);
         Ok(recording_id)
     }
@@ -1778,9 +1962,7 @@ impl RecordingOwner {
         &self,
         recording_id: Option<switchy_uuid::Uuid>,
     ) -> Result<switchy_uuid::Uuid, recording_types::RecordingError> {
-        let summary = self
-            .handle_stop(recording_id)
-            .ok_or(recording_types::RecordingError::NoActive)?;
+        let summary = self.handle_stop(recording_id)?;
         let recording_id = summary.id;
         self.publish_recording_stopped(recording_id);
         self.maybe_auto_export_stopped_recording(&summary);
@@ -1816,19 +1998,27 @@ impl RecordingOwner {
     fn rolling_handle(&self) -> Arc<RwLock<RollingRecordingRuntimeHandle>> {
         Arc::clone(&self.rolling)
     }
-    fn run_queued_cut_job(&self, job_id: switchy_uuid::Uuid, req: QueueCutRequest) {
+    fn run_queued_cut_job(
+        &self,
+        job_id: switchy_uuid::Uuid,
+        req: QueueCutRequest,
+        accepted: AcceptedCut,
+    ) {
         let cutting = self.update_recording_job(job_id, |job| {
             job.status = recording_types::RecordingJobStatus::Cutting;
         });
         self.publish_recording_job_updated(&cutting);
 
-        let summary = match self.announced_cut(
+        let cut = self.announced_cut(
             req.last_seconds,
             req.name,
             req.start_epoch_ms,
             req.end_epoch_ms,
             req.without_input.unwrap_or(false),
-        ) {
+        );
+        // Exporting reads the cut, and not the rolling recording.
+        drop(accepted);
+        let summary = match cut {
             Ok(summary) => summary,
             Err(error) => {
                 let reason = error.to_string();
@@ -2015,6 +2205,22 @@ impl RecordingOwner {
         cx.set_status_message(format!("recording export complete: {}", written.display()));
         Ok(0)
     }
+    /// A rolling runtime for one started while this activation runs: its failures are reported,
+    /// and a dynamic activation's host learns what it keeps.
+    fn new_rolling_runtime(
+        &self,
+        root: &Path,
+        segment_mb: usize,
+        window_secs: u64,
+    ) -> RecordingRuntime {
+        let mut runtime = Self::rolling_runtime(&self.host, root, segment_mb, window_secs);
+        if let Some(capture) = &self.capture
+            && let Err(error) = runtime.report_interest(capture.reporter(host_capture::ROLLING))
+        {
+            switchy_log::warn!("{error:#}");
+        }
+        runtime
+    }
     fn try_restart_rolling(
         &self,
         root: &Path,
@@ -2025,18 +2231,10 @@ impl RecordingOwner {
         let handle = self.rolling_handle();
         let guard = handle.read().ok()?;
         let mut rolling = guard.0.lock().ok()?;
-        if rolling.is_none() {
-            *rolling = Some(RecordingRuntime::new_rolling(
-                root.to_path_buf(),
-                segment_mb,
-                settings.window_secs,
-            ));
-        }
-        let runtime = rolling.as_mut()?;
-        if runtime.rolling_window_secs() != Some(settings.window_secs) {
-            *runtime =
-                RecordingRuntime::new_rolling(root.to_path_buf(), segment_mb, settings.window_secs);
-        }
+        let runtime = rolling.get_or_insert_with(|| {
+            self.new_rolling_runtime(root, segment_mb, settings.window_secs)
+        });
+        runtime.set_rolling_window_secs(settings.window_secs);
         runtime
             .start(
                 None,
@@ -2052,22 +2250,19 @@ impl RecordingOwner {
         job_id: switchy_uuid::Uuid,
         update: impl FnOnce(&mut recording_types::RecordingJob),
     ) -> recording_types::RecordingJob {
-        let mut jobs = self
-            .recording_jobs()
-            .lock()
-            .expect("recording jobs lock should not be poisoned");
-        let job = jobs.entry(job_id).or_insert_with(|| {
+        let now = Instant::now();
+        let mut jobs = self.recording_jobs();
+        let mut job = jobs.get(job_id, now).unwrap_or_else(|| {
             let mut job = new_recording_job(recording_types::RecordingJobKind::Cut);
             job.id = job_id;
             job
         });
-        update(job);
-        job.clone()
+        update(&mut job);
+        jobs.put(job.clone(), now);
+        job
     }
     fn upsert_recording_job(&self, job: recording_types::RecordingJob) {
-        if let Ok(mut jobs) = self.recording_jobs().lock() {
-            jobs.insert(job.id, job);
-        }
+        self.recording_jobs().put(job, Instant::now());
     }
 }
 fn should_queue_recording_cut_for_non_cli(context: &NativeCommandContext) -> bool {
@@ -2148,6 +2343,51 @@ fn parse_string_option(arguments: &[String], long_name: &str) -> Option<String> 
         }
     }
     None
+}
+
+/// Publish a recording's failure, and that it stopped.
+fn failure_reporter(host: &Arc<dyn RecordingHost>) -> FailureReporter {
+    let host = Arc::clone(host);
+    FailureReporter::new(move |failure| {
+        let failed = recording_failure_events_v1::FailureEvent::Failed {
+            failure: generated_failure(failure),
+        };
+        let stopped = recording_events::RecordingEvent::Stopped {
+            recording_id: failure.recording_id,
+        };
+        if let Err(error) = host
+            .publish_failure(failed)
+            .and_then(|()| host.publish(stopped))
+        {
+            switchy_log::warn!(%error, "failed publishing a recording failure");
+        }
+    })
+}
+
+fn generated_failure(failure: &RecordingFailure) -> recording_failure_events_v1::RecordingFailure {
+    recording_failure_events_v1::RecordingFailure {
+        recording_id: failure.recording_id,
+        path: failure.path.display().to_string(),
+        rolling: failure.rolling,
+        reason: failure.reason.clone(),
+        failed_epoch_ms: failure.failed_epoch_ms,
+    }
+}
+
+/// Stop the recording `runtime` holds. One that failed answers with why, once.
+fn stop_held_recording(
+    runtime: &mut RecordingRuntime,
+    recording_id: Option<switchy_uuid::Uuid>,
+) -> Result<RecordingSummary, recording_types::RecordingError> {
+    if runtime
+        .held_recording()
+        .is_none_or(|held| recording_id.is_some_and(|id| id != held.id))
+    {
+        return Err(recording_types::RecordingError::NoActive);
+    }
+    runtime
+        .stop(recording_id)
+        .map_err(|error| generated_failed(format!("{error:#}")))
 }
 
 fn auto_start_manual(
@@ -2441,6 +2681,9 @@ impl RecordingHost for LocalBridgeHost {
         if let Some(events) = &self.events {
             events
                 .register_channel::<recording_events::RecordingEvent>(recording_events::EVENT_KIND);
+            events.register_channel::<recording_failure_events_v1::FailureEvent>(
+                recording_failure_events_v1::EVENT_KIND,
+            );
         }
         self.bridge.install_local(sink)
     }
@@ -2456,6 +2699,18 @@ impl RecordingHost for LocalBridgeHost {
             .map(|_| ())
             .map_err(|error| error.to_string())
     }
+    fn publish_failure(
+        &self,
+        event: recording_failure_events_v1::FailureEvent,
+    ) -> Result<(), String> {
+        let Some(events) = &self.events else {
+            return Ok(());
+        };
+        events
+            .emit(&recording_failure_events_v1::EVENT_KIND, event)
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+    }
 }
 
 /// Default composition, dynamic: the sink is fed from the host bridge this
@@ -2467,11 +2722,15 @@ struct RemoteRecordingHost {
 }
 impl RecordingHost for RemoteRecordingHost {
     fn install_sink(&self, sink: RecordingSinkHandle) -> Result<(), String> {
-        if let Some(events) = &self.events
-            && let Err(error) =
-                events.register_event_channel(recording_events::EVENT_KIND.as_str(), false)
-        {
-            switchy_log::warn!(%error, "recording events channel unavailable");
+        if let Some(events) = &self.events {
+            for kind in [
+                recording_events::EVENT_KIND.as_str(),
+                recording_failure_events_v1::EVENT_KIND.as_str(),
+            ] {
+                if let Err(error) = events.register_event_channel(kind, false) {
+                    switchy_log::warn!(%error, kind, "recording events channel unavailable");
+                }
+            }
         }
         self.capture.attach(sink)
     }
@@ -2479,12 +2738,23 @@ impl RecordingHost for RemoteRecordingHost {
         self.capture.detach()
     }
     fn publish(&self, event: recording_events::RecordingEvent) -> Result<(), String> {
+        self.publish_on(recording_events::EVENT_KIND.as_str(), &event)
+    }
+    fn publish_failure(
+        &self,
+        event: recording_failure_events_v1::FailureEvent,
+    ) -> Result<(), String> {
+        self.publish_on(recording_failure_events_v1::EVENT_KIND.as_str(), &event)
+    }
+}
+impl RemoteRecordingHost {
+    fn publish_on(&self, kind: &str, event: &impl serde::Serialize) -> Result<(), String> {
         let Some(events) = &self.events else {
             return Ok(());
         };
-        let payload = serde_json::to_vec(&event).map_err(|error| error.to_string())?;
+        let payload = serde_json::to_vec(event).map_err(|error| error.to_string())?;
         events
-            .publish_event(recording_events::EVENT_KIND.as_str(), &payload)
+            .publish_event(kind, &payload)
             .map_err(|error| error.to_string())
     }
 }
@@ -2503,7 +2773,12 @@ mod tests {
     use std::collections::BTreeMap;
     use std::path::Path;
 
-    struct Host;
+    /// Keeps what is published.
+    #[derive(Default)]
+    struct Host {
+        events: std::sync::Mutex<Vec<super::recording_events::RecordingEvent>>,
+        failures: std::sync::Mutex<Vec<super::recording_failure_events_v1::FailureEvent>>,
+    }
     impl super::RecordingHost for Host {
         fn install_sink(&self, _sink: super::RecordingSinkHandle) -> Result<(), String> {
             Ok(())
@@ -2511,13 +2786,24 @@ mod tests {
         fn remove_sink(&self) -> Result<(), String> {
             Ok(())
         }
-        fn publish(&self, _event: super::recording_events::RecordingEvent) -> Result<(), String> {
+        fn publish(&self, event: super::recording_events::RecordingEvent) -> Result<(), String> {
+            self.events.lock().unwrap().push(event);
+            Ok(())
+        }
+        fn publish_failure(
+            &self,
+            event: super::recording_failure_events_v1::FailureEvent,
+        ) -> Result<(), String> {
+            self.failures.lock().unwrap().push(event);
             Ok(())
         }
     }
     fn owner(root: &Path) -> super::RecordingOwner {
+        owner_with(root, std::sync::Arc::new(Host::default()))
+    }
+    fn owner_with(root: &Path, host: std::sync::Arc<Host>) -> super::RecordingOwner {
         super::RecordingOwner::new(
-            std::sync::Arc::new(Host),
+            host,
             super::RecordingPluginConfig {
                 recordings_dir: root.join("manual"),
                 rolling_recordings_dir: root.join("rolling"),
@@ -2544,12 +2830,202 @@ mod tests {
         let second = owner(&root.path().join("second"));
         assert!(!std::sync::Arc::ptr_eq(&first.manual, &second.manual));
         assert!(!std::sync::Arc::ptr_eq(&first.cut_lock, &second.cut_lock));
-        first.jobs.lock().unwrap().insert(
-            switchy_uuid::Uuid::new_v4(),
-            super::new_recording_job(super::recording_types::RecordingJobKind::Cut),
-        );
-        assert!(second.jobs.lock().unwrap().is_empty());
+        first.upsert_recording_job(super::new_recording_job(
+            super::recording_types::RecordingJobKind::Cut,
+        ));
+        assert_eq!(first.recording_list_jobs_generated().len(), 1);
+        assert_eq!(second.recording_list_jobs_generated(), []);
     }
+
+    /// Cuts go on however many were made before, and one whose outcome is gone says so.
+    #[switchy_async::test]
+    async fn three_hundred_cuts_are_accepted() {
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let owner = owner(root.path());
+        *owner.rolling.read().unwrap().0.lock().unwrap() =
+            Some(owner.new_rolling_runtime(&root.path().join("rolling"), 8, 300));
+        {
+            let handle = owner.rolling_handle();
+            let handle = handle.read().unwrap();
+            let mut rolling = handle.0.lock().unwrap();
+            let runtime = rolling.as_mut().unwrap();
+            runtime
+                .start(
+                    None,
+                    false,
+                    None,
+                    super::RecordingProfile::Functional,
+                    vec![super::RecordingEventKind::PaneOutputRaw],
+                )
+                .unwrap();
+            runtime
+                .record(
+                    super::RecordingEventKind::PaneOutputRaw,
+                    bmux_recording_protocol::RecordingPayload::Bytes {
+                        data: b"text".to_vec(),
+                    },
+                    super::RecordMeta::default(),
+                )
+                .unwrap();
+        }
+        let mut jobs = Vec::new();
+        for _ in 0..300 {
+            // As many run at once as are let in; the next is asked for again.
+            let job = loop {
+                let queued = owner.recording_queue_cut_generated(super::QueueCutRequest {
+                    last_seconds: None,
+                    name: None,
+                    export_fps: None,
+                    start_epoch_ms: None,
+                    end_epoch_ms: None,
+                    without_input: None,
+                });
+                match queued {
+                    Ok(job) => break job.id,
+                    Err(super::recording_types::RecordingError::Failed { reason })
+                        if reason == "recording task limit reached" =>
+                    {
+                        super::rt::time::sleep(std::time::Duration::from_millis(1)).await;
+                    }
+                    Err(error) => panic!("cut {} is refused: {error:?}", jobs.len()),
+                }
+            };
+            jobs.push(job);
+        }
+        owner.drain_tasks().await.unwrap();
+        let last = owner.recording_job_status_generated(jobs[299]).unwrap();
+        assert_eq!(
+            last.status,
+            super::recording_types::RecordingJobStatus::Completed
+        );
+        let gone = owner.recording_job_status_generated(jobs[0]).unwrap_err();
+        assert!(gone.contains("no longer kept"), "{gone}");
+        assert_eq!(
+            owner.handle_list().unwrap().len(),
+            300,
+            "every cut is there"
+        );
+        super::author::blocking("stop", move || owner.handle_rolling_stop().unwrap())
+            .await
+            .unwrap();
+    }
+    fn start_rolling(owner: &super::RecordingOwner) -> super::RecordingSummary {
+        owner
+            .handle_rolling_start(super::RecordingRollingStartOptions {
+                window_secs: Some(300),
+                name: None,
+                event_kinds: Some(vec![super::RecordingEventKind::PaneOutputRaw]),
+                capture_input: None,
+                capture_output: None,
+                capture_events: None,
+                capture_protocol_replies: None,
+                capture_images: None,
+            })
+            .expect("rolling recording starts")
+    }
+
+    fn queue_cut(owner: &super::RecordingOwner) -> super::recording_types::RecordingJob {
+        owner
+            .recording_queue_cut_generated(super::QueueCutRequest {
+                last_seconds: None,
+                name: None,
+                export_fps: None,
+                start_epoch_ms: None,
+                end_epoch_ms: None,
+                without_input: None,
+            })
+            .unwrap()
+    }
+
+    /// Record until the rolling recording in `run` fails, as on a full disk.
+    fn fail_rolling(owner: &super::RecordingOwner, run: &super::RecordingSummary) {
+        std::fs::create_dir(Path::new(&run.path).join("events_1.bin")).unwrap();
+        for _ in 0..8 {
+            record_output(owner, &vec![b'x'; 1024 * 1024]);
+        }
+        bmux_test_support::wait::until("the failure", || !owner.handle_failures().is_empty());
+    }
+
+    /// A cut that was accepted has its source, also when clearing is asked for right after.
+    #[switchy_async::test]
+    async fn clearing_waits_for_accepted_cuts() {
+        use bmux_recording_protocol::live_files::display_lock_file_name;
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let owner = owner(root.path());
+        let run = start_rolling(&owner);
+        record_output(&owner, b"kept");
+        // An attached client that does not answer: the cut waits for it.
+        let slow = display_lock_file_name(switchy_uuid::Uuid::new_v4());
+        let slow = std::fs::File::create(Path::new(&run.path).join(slow)).unwrap();
+        slow.lock().unwrap();
+        let job = queue_cut(&owner);
+        let clearing = owner.clone();
+        let report = super::author::blocking("clear", move || clearing.handle_rolling_clear(true))
+            .await
+            .unwrap();
+        assert!(report.was_active && report.restarted);
+        assert!(!Path::new(&run.path).exists());
+        owner.drain_tasks().await.unwrap();
+        let job = owner.recording_job_status_generated(job.id).unwrap();
+        assert_eq!(job.error, None);
+        let cut = owner.handle_list().unwrap().remove(0);
+        assert_eq!(Some(cut.id), job.recording_id);
+        assert_eq!(cut.event_count, 1);
+        super::author::blocking("stop", move || owner.handle_rolling_stop().unwrap())
+            .await
+            .unwrap();
+    }
+
+    /// A cut of a failed recording that was accepted has its source, also when its job did not
+    /// begin before rolling recording is started again.
+    #[switchy_async::test]
+    async fn starting_rolling_again_waits_for_accepted_cuts() {
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let owner = owner(root.path());
+        let failed = start_rolling(&owner);
+        record_output(&owner, b"last words");
+        fail_rolling(&owner, &failed);
+        // Accepted, with a job that has not begun: nothing holds the segments yet.
+        let accepted = owner.accepted_cuts.accept();
+        let starting = owner.clone();
+        let start = std::thread::spawn(move || start_rolling(&starting));
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert!(!start.is_finished(), "it waits for the cut");
+        assert_eq!(owner.handle_failures()[0].recording_id, failed.id);
+        let job = queue_cut(&owner);
+        drop(accepted);
+        let next = super::author::blocking("start", move || start.join().unwrap())
+            .await
+            .unwrap();
+        assert_ne!(next.id, failed.id);
+        assert!(!Path::new(&failed.path).exists());
+        owner.drain_tasks().await.unwrap();
+        let job = owner.recording_job_status_generated(job.id).unwrap();
+        assert_eq!(job.error, None);
+        let cut = owner.handle_list().unwrap().remove(0);
+        assert_eq!(Some(cut.id), job.recording_id);
+        assert_eq!(cut.event_count, 9, "everything the failed one wrote");
+        super::author::blocking("stop", move || owner.handle_rolling_stop().unwrap())
+            .await
+            .unwrap();
+    }
+
+    /// A disk filled by a rolling recording has room for the next one.
+    #[test]
+    fn starting_rolling_again_removes_the_run_that_failed() {
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let owner = owner(root.path());
+        let failed = start_rolling(&owner);
+        fail_rolling(&owner, &failed);
+        let next = start_rolling(&owner);
+        let left = std::fs::read_dir(root.path().join("rolling"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect::<Vec<_>>();
+        assert_eq!(left, [Path::new(&next.path)]);
+        owner.handle_rolling_stop().unwrap();
+    }
+
     #[switchy_async::test]
     async fn standalone_activation_preserves_enabled_preference_without_capture_runtime() {
         let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
@@ -2580,6 +3056,106 @@ mod tests {
         owner.deactivate_owner().await.unwrap();
         assert!(owner.prune.lock().unwrap().is_none());
     }
+    fn record_output(owner: &super::RecordingOwner, data: &[u8]) {
+        use super::RecordingSink as _;
+        super::DualRuntimeSink {
+            manual: owner.manual.read().unwrap().0.clone(),
+            rolling: owner.rolling.read().unwrap().0.clone(),
+        }
+        .record(
+            super::RecordingEventKind::PaneOutputRaw,
+            super::RecordingPayload::Bytes {
+                data: data.to_vec(),
+            },
+            super::RecordMeta::default(),
+        );
+    }
+
+    #[switchy_async::test]
+    async fn a_failed_writer_tells_clients_once_and_reaches_stop() {
+        use super::recording_events::RecordingEvent;
+        use super::recording_failure_events_v1::FailureEvent;
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let host = std::sync::Arc::new(Host::default());
+        let owner = owner_with(root.path(), host.clone());
+        let started = owner.handle_start(None, false, None, None, None).unwrap();
+        // The next segment cannot be opened, as on a full disk.
+        std::fs::create_dir(Path::new(&started.path).join("events_1.bin")).unwrap();
+        for _ in 0..8 {
+            record_output(&owner, &vec![b'x'; 1024 * 1024]);
+        }
+        bmux_test_support::wait::until("clients to be told", || {
+            !host.events.lock().unwrap().is_empty()
+        });
+        assert!(owner.recording_status_generated().active.is_none());
+        assert_eq!(owner.recording_capture_targets_generated(), []);
+        let failure = owner.handle_failures().remove(0);
+        assert_eq!(failure.recording_id, started.id);
+        assert!(!failure.rolling);
+
+        let stopped = owner.recording_stop_generated(None).unwrap_err();
+        let super::recording_types::RecordingError::Failed { reason } = stopped else {
+            panic!("stop says why the recording failed, not {stopped:?}");
+        };
+        assert!(reason.contains(&failure.reason), "{reason}");
+        assert_eq!(owner.handle_failures(), []);
+        assert!(matches!(
+            owner.recording_stop_generated(None),
+            Err(super::recording_types::RecordingError::NoActive)
+        ));
+        assert_eq!(
+            *host.failures.lock().unwrap(),
+            [FailureEvent::Failed { failure }]
+        );
+        assert_eq!(
+            *host.events.lock().unwrap(),
+            [RecordingEvent::Stopped {
+                recording_id: started.id
+            }]
+        );
+        // A failed recording does not keep its plugin from being retired.
+        let started = owner.handle_start(None, false, None, None, None).unwrap();
+        std::fs::remove_dir_all(&started.path).unwrap();
+        owner.activate_owner().await.unwrap();
+        owner.deactivate_owner().await.unwrap();
+    }
+
+    #[test]
+    fn output_is_recorded_while_a_delete_is_blocked() {
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let mut owner = owner(root.path());
+        let (blocked, removing) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let released = std::sync::Mutex::new(released);
+        owner.remove_tree = std::sync::Arc::new(move |path: &Path| {
+            blocked.send(()).unwrap();
+            released.lock().unwrap().recv().unwrap();
+            super::maintenance::remove_tree(path)
+        });
+        let start = || {
+            owner
+                .handle_start(None, false, None, None, None)
+                .expect("recording starts")
+        };
+        let old = start();
+        owner.handle_stop(None).expect("recording stops");
+        start();
+
+        std::thread::scope(|scope| {
+            let delete = scope.spawn(|| owner.handle_delete(old.id));
+            removing.recv().unwrap();
+            record_output(&owner, b"while the delete waits");
+            let listed = owner.handle_list().unwrap();
+            assert_eq!(listed.len(), 1, "a recording being removed is gone");
+            assert!(!delete.is_finished());
+            release.send(()).unwrap();
+            assert_eq!(delete.join().unwrap().unwrap(), old.id);
+        });
+        let stopped = owner.handle_stop(None).expect("recording stops");
+        assert_eq!(stopped.event_count, 1);
+        assert!(!Path::new(&old.path).exists());
+    }
+
     #[test]
     fn auto_export_output_path_uses_configured_directory() {
         let recording_id = switchy_uuid::Uuid::parse_str("11111111-1111-4111-8111-111111111111")

@@ -1062,6 +1062,13 @@ pub(super) fn forward_plugin_publications(
                     >(kind)
                 }
                 (k, bmux_plugin_sdk::PluginEventDelivery::Broadcast)
+                    if k == bmux_recording_plugin_api::recording_failure_events_v1::EVENT_KIND.as_str() =>
+                {
+                    server.spawn_plugin_bus_forwarder::<
+                        bmux_recording_plugin_api::recording_failure_events_v1::FailureEvent,
+                    >(kind)
+                }
+                (k, bmux_plugin_sdk::PluginEventDelivery::Broadcast)
                     if k == bmux_pane_runtime_plugin_api::pane_runtime_events::EVENT_KIND.as_str() =>
                 {
                     server.spawn_plugin_bus_forwarder::<
