@@ -278,15 +278,9 @@ pub async fn run_inherited_sandbox_control(target: &str, stop: bool) -> Result<u
     if Path::new(&manifest.paths.root).canonicalize()? != root {
         bail!("sandbox manifest root mismatch");
     }
-    let mut sandbox = SandboxPaths::new(None);
-    sandbox.root_dir = root.clone();
-    sandbox.config_paths = ConfigPaths::new(
-        root.join("config/bmux"),
-        root.join("runtime"),
-        root.join("data/bmux"),
-        root.join("state"),
-    );
-    sandbox.log_dir = root.join("logs");
+    // As the server was given it: Windows names its pipe after the runtime directory's
+    // spelling, which is not the canonical one.
+    let sandbox = SandboxPaths::at_root(PathBuf::from(&manifest.paths.root));
     let descriptor = load(&sandbox)?;
     if !sandbox_socket_alive(&root) {
         bail!(

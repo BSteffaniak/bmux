@@ -84,7 +84,10 @@ fn sandbox_command_for_root(root: &Path) -> Command {
         .env("BMUX_STATE_DIR", root.join("state"))
         .env("BMUX_LOG_DIR", root.join("logs"))
         .env("BMUX_TARGET", "")
-        .env("TMPDIR", root.join("tmp-root"));
+        // Windows looks for the temporary directory in the other two.
+        .env("TMPDIR", root.join("tmp-root"))
+        .env("TMP", root.join("tmp-root"))
+        .env("TEMP", root.join("tmp-root"));
     command
 }
 

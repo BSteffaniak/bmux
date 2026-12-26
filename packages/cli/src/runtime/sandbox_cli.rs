@@ -3288,6 +3288,16 @@ fn apply_sandbox_env(
         .env("TERM", "xterm-256color")
         .env("LANG", "C.UTF-8")
         .env("LC_ALL", "C.UTF-8");
+    // Windows programs look for the temporary directory and the user's name here.
+    #[cfg(windows)]
+    {
+        command
+            .env("TMP", &sandbox.tmp_dir)
+            .env("TEMP", &sandbox.tmp_dir);
+        if let Some(user) = std::env::var_os("USERNAME") {
+            command.env("USERNAME", user);
+        }
+    }
 
     if matches!(env_mode, SandboxEnvModeArg::Clean) {
         if let Ok(path) = std::env::var("PATH") {
@@ -3480,7 +3490,28 @@ fn sandbox_socket_alive(root_dir: &Path) -> bool {
         .is_ok()
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn sandbox_socket_alive(root_dir: &Path) -> bool {
+    // The pipe is named after the runtime directory as the server was given it, and
+    // `root_dir` may spell the same directory differently (canonical, for one).
+    let root = read_manifest(root_dir).map_or_else(
+        |_| root_dir.to_path_buf(),
+        |manifest| PathBuf::from(manifest.paths.root),
+    );
+    let pipe = SandboxPaths::at_root(root).config_paths.server_named_pipe();
+    let busy = i32::try_from(windows_sys::Win32::Foundation::ERROR_PIPE_BUSY).ok();
+    match std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(pipe)
+    {
+        Ok(_) => true,
+        // Every instance of the pipe is taken: a server is there.
+        Err(error) => error.raw_os_error() == busy,
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
 const fn sandbox_socket_alive(_root_dir: &Path) -> bool {
     false
 }
