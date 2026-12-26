@@ -6,7 +6,8 @@
     scripts/perf-bterm-keys.py [--bterm EXECUTABLE] \
         --perf-tools "$CARGO_TARGET_DIR/release/bmux-perf-tools" \
         [--keys 60] [--interval 0.15] [--settle 15] \
-        [--load none|flood|repaint|picture] [--output keys.json]
+        [--load none|flood|repaint|picture] \
+        [--size 3840x2160] [--vulkan-driver ICD.json] [--running-display N] [--output keys.json]
 
 (inside `nix develop`). --bterm is by default the bundle built last (bterm-run/<host>/latest.json
 in the Cargo target directory).
@@ -28,6 +29,11 @@ as fast as it can, `repaint` rewrites all of its cells, and `picture` shows a ne
 PNG every second. The marks of frames do not say whose cells they show, so under load the
 stages from `frame` on are those of the first frame after the echo was applied.
 
+--size is the window's, in pixels. --vulkan-driver names the driver manifest to draw with in place
+of lavapipe's; a GPU cannot show anything on Xvfb, so --running-display then names a private X
+server that can, such as a rootful Xwayland. It must have no window manager. Never name the
+display you work on: keys are typed into whatever has the focus.
+
 Marks are written as they happen (not buffered), since bterm is stopped with a signal.
 Timings on lavapipe include software rendering; compare runs only with each other. It
 reads and signals only processes it started or whose command line or environment names its
@@ -42,6 +48,7 @@ import json
 import os
 from pathlib import Path
 import random
+import re
 import shutil
 import signal
 import struct
@@ -213,6 +220,9 @@ def main():
     parser.add_argument("--settle", type=float, default=15.0)
     parser.add_argument("--load", choices=["none", "flood", "repaint", "picture"], default="none",
                         help="what a second pane draws meanwhile")
+    parser.add_argument("--size", default="960x640", help="the window's size in pixels")
+    parser.add_argument("--vulkan-driver", help="driver manifest (default: lavapipe's)")
+    parser.add_argument("--running-display", type=int, help="a private X server to use, not Xvfb")
     parser.add_argument("--display", type=int, default=0, help="X display number (default: free one)")
     parser.add_argument("--output")
     parser.add_argument("--keep", action="store_true")
@@ -222,8 +232,11 @@ def main():
         parser.error("Linux only")
     if args.keys < 1:
         parser.error("--keys: at least 1")
-    xvfb, xdotool = tool("Xvfb", "xorg.xorgserver"), tool("xdotool", "xdotool")
-    display = args.display or next(n for n in range(140, 400) if not Path(f"/tmp/.X11-unix/X{n}").exists())
+    if not re.fullmatch(r"[1-9]\d*x[1-9]\d*", args.size):
+        parser.error("--size: WIDTHxHEIGHT")
+    width, height = args.size.split("x")
+    xdotool = tool("xdotool", "xdotool")
+    display = args.running_display if args.running_display is not None else args.display or next(n for n in range(140, 400) if not Path(f"/tmp/.X11-unix/X{n}").exists())
     root = Path(tempfile.mkdtemp(prefix="bterm-keys-", dir="/tmp"))
     root.chmod(0o700)
     for name in ["home", "config", "data", "state", "cache", "managed", "xdg"]:
@@ -239,7 +252,7 @@ def main():
         "[keybindings.global]\n"
         '"1" = "split_focused_vertical"\n'
     )
-    icd = lavapipe_icd()
+    icd = args.vulkan_driver or lavapipe_icd()
     env = {key: value for key, value in os.environ.items() if key in ("PATH", "LD_LIBRARY_PATH", "LANG", "LC_ALL")}
     env.update({
         "DISPLAY": f":{display}",
@@ -261,8 +274,11 @@ def main():
         "BMUX_PHASE_TIMING_MODE": "stderr",
         "PERF_KEYS_ROOT": str(root),
     })
-    server = subprocess.Popen(
-        [xvfb, f":{display}", "-screen", "0", "1280x800x24", "-nolisten", "tcp"],
+    server = None if args.running_display is not None else subprocess.Popen(
+        [tool("Xvfb", "xorg.xorgserver"), f":{display}", "-screen", "0", f"{args.size}x24", "-nolisten", "tcp",
+         "-extension", "GLX"],
+        # Its OpenGL library loads every vendor's driver, whether GLX is on or not.
+        env={"PATH": env["PATH"], "__GLX_VENDOR_LIBRARY_NAME": "mesa", "__EGL_VENDOR_LIBRARY_FILENAMES": "/dev/null"},
         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=open(root / "xvfb.log", "wb"),
         start_new_session=True,
     )
@@ -272,8 +288,8 @@ def main():
     try:
         deadline = time.monotonic() + 20
         while not Path(f"/tmp/.X11-unix/X{display}").exists():
-            if server.poll() is not None or time.monotonic() > deadline:
-                raise RuntimeError(f"Xvfb did not start; see {root / 'xvfb.log'}")
+            if (server and server.poll() is not None) or time.monotonic() > deadline:
+                raise RuntimeError(f"no X server; see {root / 'xvfb.log'}")
             time.sleep(0.1)
         bterm = subprocess.Popen(
             [args.bterm, "--managed-root", str(root / "managed"), "--no-bmux-config", "--bmux-config", str(overlay)],
@@ -290,6 +306,14 @@ def main():
         if not windows:
             raise RuntimeError("bterm window not found")
         window = windows[-1]
+        subprocess.run([xdotool, "windowmove", window, "0", "0"], env=xenv, check=True, timeout=10)
+        subprocess.run([xdotool, "windowsize", window, width, height], env=xenv, check=True, timeout=10)
+        time.sleep(2.0)
+        shown = subprocess.run(
+            [xdotool, "getwindowgeometry", "--shell", window], env=xenv, capture_output=True, text=True, check=True,
+        ).stdout
+        if f"WIDTH={width}\nHEIGHT={height}\n" not in shown:
+            raise RuntimeError(f"the window is not {args.size}: {shown.split()}")
         subprocess.run([xdotool, "windowfocus", "--sync", window], env=xenv, check=False, timeout=10)
         keyboard = Keyboard(f":{display}")
         typed = root / "typed"
@@ -330,7 +354,15 @@ def main():
         result.pop("events", None)
         result["inputs"] = [Path(path).name for path in inputs]
         result["keys_typed"] = args.keys
+        # How often the window drew meanwhile: a short wait says little if that was seldom.
+        span = [mark["t_ns"] for mark in keyboard.sent if not mark["setup"]]
+        times = [int(at) for at in re.findall(r'"latency\.bterm\.presented".*?"t_ns":(\d+)', (root / "bterm.stderr").read_text())]
+        shown = sum(span[0] <= at <= span[-1] for at in times)
+        result["frames_per_s"] = round(shown / max(1, span[-1] - span[0]) * 1e9, 1)
         result["load"] = args.load
+        result["size"] = args.size
+        drawing = re.findall(r'^bterm: drawing with gpu="([^"]*)"', (root / "bterm.stderr").read_text(), re.M)
+        result["gpu"] = drawing[-1] if drawing else None
     except Exception as error:  # noqa: BLE001 - reported in the result
         failure = f"{type(error).__name__}: {error}"
     finally:
@@ -349,8 +381,9 @@ def main():
                 pass
         if bterm:
             bterm.wait()
-        os.killpg(server.pid, signal.SIGTERM)
-        server.wait()
+        if server:
+            os.killpg(server.pid, signal.SIGTERM)
+            server.wait()
         for runtime in runtimes:
             shutil.rmtree(runtime, ignore_errors=True)
     result["failure"] = failure

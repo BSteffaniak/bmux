@@ -65,7 +65,9 @@ there leaves out the wait behind a slow frame. The script marks when it sent eac
 (`key.sent`); given those marks, `report-key-latency` counts every `key_to_<stage>` from the
 sending and adds `key_to_input`, the wait itself. Its figures from before 2026-12-26 count from
 `key.input`. `--load flood`, `repaint` or `picture` has a second pane print lines, rewrite all
-its cells, or show a new 4096x4096 PNG every second while the keys are typed.
+its cells, or show a new 4096x4096 PNG every second while the keys are typed. `--size` sets the
+window's size. On lavapipe the wait is mostly the software rasterizer's use of the CPU; with
+`--vulkan-driver` and `--running-display` a GPU draws, on a private X server it can show on.
 
 ### Echo benchmark and `perf/bterm-key-latency.toml`
 
