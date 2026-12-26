@@ -27,7 +27,7 @@ pub fn new_uuid() -> Uuid {
 /// Natively it is iroh's (from the operating system's cryptographic randomness). In a simulated
 /// run its bytes come from the run's seed, like the identifiers above.
 #[must_use]
-pub fn new_secret_key() -> iroh::SecretKey {
+pub fn new_secret_key() -> bmux_plugin_sdk::rt::quic::SecretKey {
     #[cfg(feature = "simulator")]
     {
         let mut bytes = [0_u8; 32];
@@ -35,8 +35,8 @@ pub fn new_secret_key() -> iroh::SecretKey {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .fill_bytes(&mut bytes);
-        iroh::SecretKey::from_bytes(&bytes)
+        bmux_plugin_sdk::rt::quic::SecretKey::from_bytes(&bytes)
     }
     #[cfg(not(feature = "simulator"))]
-    iroh::SecretKey::generate()
+    bmux_plugin_sdk::rt::quic::SecretKey::generate()
 }

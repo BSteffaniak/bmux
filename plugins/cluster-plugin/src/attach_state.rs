@@ -7,7 +7,7 @@ use bmux_cluster_plugin_api::cluster_types::{
     ExecutionRef, WorkerAuthority, WorkerMutationAck, WorkerRoute, WorkerServiceError, WorkspaceId,
 };
 use bmux_plugin::ServiceCaller;
-use std::sync::Arc;
+use switchy_thread::sync::Arc;
 
 pub struct AttachStateServiceHandle<C> {
     caller: Arc<C>,

@@ -44,6 +44,8 @@ pub(crate) mod pane;
 pub mod placement;
 pub mod principal_bootstrap;
 mod providers;
+#[cfg(feature = "simulator")]
+pub mod simulator;
 mod storage;
 pub mod transfer_staging;
 pub mod worker_leases;
@@ -109,21 +111,23 @@ pub(crate) use bmux_plugin_sdk::{NativeCommandContext, StorageGetRequest, Storag
 pub(crate) use serde::{Deserialize, Serialize};
 pub(crate) use std::collections::{BTreeMap, BTreeSet};
 pub(crate) use std::path::PathBuf;
-pub(crate) use std::sync::Arc;
-pub(crate) use std::time::{SystemTime, UNIX_EPOCH};
+pub(crate) use std::time::UNIX_EPOCH;
+pub(crate) use switchy_thread::sync::Arc;
 
 pub(crate) const CLUSTER_PANE_BINDING_PREFIX: &str = "cluster.pane.";
 pub(crate) const CLUSTER_CONNECTION_EVENTS_MAX: usize = 256;
 
 #[derive(Default)]
 pub struct ClusterPlugin {
-    node_identity: std::sync::RwLock<Option<NodeIdentity>>,
-    cluster_id: std::sync::RwLock<Option<ClusterId>>,
+    node_identity: switchy_thread::sync::RwLock<Option<NodeIdentity>>,
+    cluster_id: switchy_thread::sync::RwLock<Option<ClusterId>>,
     nodes: consensus_network::ConsensusNodeRegistry,
-    bootstrap: Arc<tokio::sync::Mutex<()>>,
+    bootstrap: Arc<switchy_async::sync::Mutex<()>>,
     /// This instance's bound on concurrent owned-store recovery copies; never
     /// shared with other plugin instances through process-wide state.
     preflight: owned_vote_store::PreflightAdmission,
+    /// What this instance's member trust passes share.
+    trust: member_trust::Passes,
     /// A one-command CLI instance never hosts the node's consensus runtime:
     /// the server owns the retained consensus history and endpoint, and a second
     /// node in the command process would contend for that exclusive store.
@@ -132,7 +136,7 @@ pub struct ClusterPlugin {
     /// per call and fail closed once deactivation begins, so the persistent
     /// consensus runtime (peer RPCs, reconciler) may outlive the request that
     /// started it. Never a request-scoped caller.
-    activation_caller: std::sync::RwLock<Option<Arc<bmux_plugin::TypedServiceCaller>>>,
+    activation_caller: switchy_thread::sync::RwLock<Option<Arc<bmux_plugin::TypedServiceCaller>>>,
     /// This instance's gateway breaker, cooldown and history state.
     gateway: Arc<gateway::GatewayRuntime>,
     /// The prompt and action ports a frontend host supplied this instance's
@@ -140,16 +144,16 @@ pub struct ClusterPlugin {
     frontend: bmux_plugin::activation_ports::ActivationPorts,
     /// Whether this is a frontend instance: it binds the ports and hosts no
     /// node identity or consensus runtime.
-    is_frontend: std::sync::atomic::AtomicBool,
+    is_frontend: switchy_thread::sync::atomic::AtomicBool,
     /// The worker registry, observing executions for connections (`cluster-worker-stream`), set
     /// when the typed services register.
-    observer: std::sync::RwLock<Option<Arc<dyn worker_runtime::ExecutionObserver>>>,
+    observer: switchy_thread::sync::RwLock<Option<Arc<dyn worker_runtime::ExecutionObserver>>>,
     /// Connections watching the control state (`cluster-control-watch`).
     control_watch: Arc<control_watch::ControlWatch>,
     /// The push sink the activation's host offered.
-    wire_sink: std::sync::RwLock<Option<Arc<dyn bmux_plugin_sdk::WireEventSink>>>,
+    wire_sink: switchy_thread::sync::RwLock<Option<Arc<dyn bmux_plugin_sdk::WireEventSink>>>,
     /// The typed handles this activation's generated providers answer with.
-    handles: std::sync::RwLock<Option<Arc<providers::Handles>>>,
+    handles: switchy_thread::sync::RwLock<Option<Arc<providers::Handles>>>,
 }
 
 const NO_ACTIVATION: &str = "cluster consensus requires an active plugin activation";
@@ -234,8 +238,11 @@ impl ClusterPlugin {
 }
 
 fn slot_mut<T>(
-    slot: &std::sync::RwLock<T>,
-) -> std::result::Result<std::sync::RwLockWriteGuard<'_, T>, bmux_plugin_sdk::PluginCommandError> {
+    slot: &switchy_thread::sync::RwLock<T>,
+) -> std::result::Result<
+    switchy_thread::sync::RwLockWriteGuard<'_, T>,
+    bmux_plugin_sdk::PluginCommandError,
+> {
     slot.write()
         .map_err(|_| bmux_plugin_sdk::PluginCommandError::failed("plugin state lock poisoned"))
 }
@@ -254,11 +261,11 @@ fn slot_mut<T>(
 async fn settled_local_consensus_member(
     caller: &bmux_plugin::TypedServiceCaller,
 ) -> Result<Option<(ClusterId, NodeIdentity, ClusterMember, bool)>, String> {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let deadline = bmux_plugin_sdk::rt::time::Instant::now() + std::time::Duration::from_secs(5);
     loop {
         match local_consensus_member(caller) {
             Ok(member) => return Ok(member),
-            Err(error) if std::time::Instant::now() < deadline => {
+            Err(error) if bmux_plugin_sdk::rt::time::Instant::now() < deadline => {
                 switchy_log::debug!(%error, "retrying local consensus member read");
                 bmux_plugin_sdk::rt::time::sleep(std::time::Duration::from_millis(50)).await;
             }
@@ -271,8 +278,9 @@ async fn ensure_persistent_consensus_runtime(
     caller: Arc<bmux_plugin::TypedServiceCaller>,
     state_dir: PathBuf,
     nodes: consensus_network::ConsensusNodeRegistry,
-    bootstrap: Arc<tokio::sync::Mutex<()>>,
+    bootstrap: Arc<switchy_async::sync::Mutex<()>>,
     preflight: owned_vote_store::PreflightAdmission,
+    trust: member_trust::Passes,
 ) -> Result<(), String> {
     let _start_guard = bootstrap.lock().await;
     let Some((cluster_id, identity, member, single_member)) =
@@ -365,7 +373,7 @@ async fn ensure_persistent_consensus_runtime(
     let trust_node = node.clone();
     let local_node_id = node_id.to_string();
     bmux_plugin_sdk::rt::spawn(async move {
-        reconcile_member_trust(trust_caller, trust_node, local_node_id).await;
+        reconcile_member_trust(trust, trust_caller, trust_node, local_node_id).await;
     });
     bmux_plugin_sdk::rt::spawn(dedup_pruning::run(node.clone()));
     let reconciler_nodes = nodes.clone();
@@ -380,12 +388,13 @@ async fn ensure_persistent_consensus_runtime(
 /// not as the request being served: a redeem arrives on the joiner's remote
 /// stream, whose origin may not change this machine's connections state.
 async fn reconcile_member_trust_now(
+    trust: &member_trust::Passes,
     activation_caller: Option<&Arc<bmux_plugin::TypedServiceCaller>>,
     local_node_id: &str,
     members: &[ClusterMember],
 ) {
     if let Some(caller) = activation_caller {
-        member_trust::reconcile(caller.as_ref(), local_node_id, members).await;
+        member_trust::reconcile(trust, caller.as_ref(), local_node_id, members).await;
     } else {
         switchy_log::warn!(
             "cluster member transport trust skipped: no activation caller in this process"
@@ -401,20 +410,21 @@ const PENDING_INVITE_TICK: std::time::Duration = std::time::Duration::from_secs(
 /// membership: each committed change that alters the member list reconciles
 /// saved hosts and admitted devices. Ends when the consensus node stops.
 async fn reconcile_member_trust(
+    trust: member_trust::Passes,
     caller: Arc<bmux_plugin::TypedServiceCaller>,
     node: consensus_runtime::ConsensusNode,
     local_node_id: String,
 ) {
     let mut revisions = node.revision_watch();
     let mut last: Option<Vec<ClusterMember>> = None;
-    let mut recheck_at: Option<std::time::Instant> = None;
+    let mut recheck_at: Option<bmux_plugin_sdk::rt::time::Instant> = None;
     loop {
         if let Ok(view) = node.read_stale_view()
             && last.as_ref() != Some(&view.members)
         {
             let members = view.members;
             let reconciled =
-                member_trust::reconcile(caller.as_ref(), &local_node_id, &members).await;
+                member_trust::reconcile(&trust, caller.as_ref(), &local_node_id, &members).await;
             recheck_at = reconciled.recheck_at;
             // Retry problems on the next committed change.
             if reconciled.problems.is_empty() {
@@ -426,17 +436,17 @@ async fn reconcile_member_trust(
         // An invite noted since the last pass is found on the next tick.
         let wait = recheck_at
             .map_or(PENDING_INVITE_TICK, |at| {
-                at.saturating_duration_since(std::time::Instant::now())
+                at.saturating_duration_since(bmux_plugin_sdk::rt::time::Instant::now())
             })
             .min(PENDING_INVITE_TICK);
-        tokio::select! {
+        switchy_async::select! {
             changed = revisions.changed() => {
                 if changed.is_err() {
                     return;
                 }
             }
             () = bmux_plugin_sdk::rt::time::sleep(wait) => {
-                if recheck_at.is_some_and(|at| at <= std::time::Instant::now())
+                if recheck_at.is_some_and(|at| at <= bmux_plugin_sdk::rt::time::Instant::now())
                     || member_trust::has_pending_invites(caller.as_ref()).unwrap_or(false)
                 {
                     last = None;
@@ -523,7 +533,7 @@ impl Plugin for ClusterPlugin {
         if cx.lifecycle().scope.role == ComponentRole::Frontend {
             self.frontend.activate(cx.lifecycle())?;
             self.is_frontend
-                .store(true, std::sync::atomic::Ordering::Release);
+                .store(true, switchy_thread::sync::atomic::Ordering::Release);
             // A launch an attachment starts reaches this plugin's storage
             // through the kept activation's host services.
             *slot_mut(&self.activation_caller)? = Some(Arc::new(
@@ -548,9 +558,10 @@ impl Plugin for ClusterPlugin {
         let nodes = self.nodes.clone();
         let bootstrap = Arc::clone(&self.bootstrap);
         let preflight = self.preflight.clone();
+        let trust = self.trust.clone();
         drop(tasks.spawn_with_name("bmux-cluster-consensus-bootstrap", async move {
             if let Err(error) =
-                ensure_persistent_consensus_runtime(caller, state_dir, nodes, bootstrap, preflight)
+                ensure_persistent_consensus_runtime(caller, state_dir, nodes, bootstrap, preflight, trust)
                     .await
             {
                 switchy_log::error!(%error, "failed ensuring persistent cluster consensus runtime");
@@ -673,7 +684,8 @@ impl ClusterPlugin {
     }
 
     fn frontend_only(&self) -> bool {
-        self.is_frontend.load(std::sync::atomic::Ordering::Acquire)
+        self.is_frontend
+            .load(switchy_thread::sync::atomic::Ordering::Acquire)
     }
 
     /// The typed handles this activation's generated providers answer with:
@@ -1252,8 +1264,8 @@ mod tests {
         ServiceRequest,
     };
     use std::fs;
-    use std::sync::Mutex;
-    use std::time::{SystemTime, UNIX_EPOCH};
+    use std::time::UNIX_EPOCH;
+    use switchy_thread::sync::Mutex;
     use switchy_uuid::Uuid;
 
     /// Serve `context` through the plugin's declared providers, as the host does.
@@ -1289,7 +1301,7 @@ mod tests {
 
     #[test]
     fn node_id_is_canonical_copyable_and_cryptographically_valid() {
-        let secret = iroh::SecretKey::generate();
+        let secret = bmux_plugin_sdk::rt::quic::SecretKey::generate();
         let node_id = NodeId::from_secret_key(&secret);
         let encoded = node_id.to_string();
         assert_eq!(encoded.parse::<NodeId>().unwrap(), node_id);
@@ -1745,7 +1757,7 @@ mod tests {
 
     impl ServiceTestConfigDir {
         fn create() -> Self {
-            let nanos = SystemTime::now()
+            let nanos = std::time::SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map_or(0, |duration| duration.as_nanos());
             let dir = std::env::temp_dir().join(format!(
@@ -2719,7 +2731,7 @@ mod tests {
             .as_object_mut()
             .unwrap()
             .remove("capabilities");
-        let remote_key = iroh::SecretKey::generate();
+        let remote_key = bmux_plugin_sdk::rt::quic::SecretKey::generate();
         let remote_id = NodeId::from_secret_key(&remote_key).to_string();
         members.insert(
             remote_id.clone(),
@@ -2902,7 +2914,7 @@ mod tests {
             leave_id: leave_id.clone(),
             cluster_id: cluster_id.clone(),
             node_id: issuer_identity.node_id().to_string(),
-            signature: iroh::SecretKey::generate()
+            signature: bmux_plugin_sdk::rt::quic::SecretKey::generate()
                 .sign(&canonical_leave_claims(&claims).unwrap())
                 .to_bytes()
                 .to_vec(),
@@ -2997,7 +3009,9 @@ mod tests {
         let identity = load_or_create_node_identity(&runtime).unwrap();
         let bytes = runtime.storage_value(NODE_IDENTITY_STORAGE_KEY).unwrap();
         let mut record: StoredNodeIdentity = serde_json::from_slice(&bytes).unwrap();
-        record.public_key = iroh::SecretKey::generate().public().to_string();
+        record.public_key = bmux_plugin_sdk::rt::quic::SecretKey::generate()
+            .public()
+            .to_string();
         runtime.set_storage_value(
             NODE_IDENTITY_STORAGE_KEY,
             serde_json::to_vec(&record).unwrap(),
@@ -3006,7 +3020,8 @@ mod tests {
         assert!(error.contains("public key does not match private key"));
 
         record.public_key = identity.public_key().to_string();
-        record.node_id = NodeId::from_secret_key(&iroh::SecretKey::generate()).to_string();
+        record.node_id =
+            NodeId::from_secret_key(&bmux_plugin_sdk::rt::quic::SecretKey::generate()).to_string();
         runtime.set_storage_value(
             NODE_IDENTITY_STORAGE_KEY,
             serde_json::to_vec(&record).unwrap(),
@@ -3181,7 +3196,7 @@ mod tests {
     #[test]
     fn invalid_revoked_and_cancelled_origins_fail_closed() {
         use bmux_plugin::StreamOrigin;
-        use std::sync::atomic::{AtomicBool, Ordering};
+        use switchy_thread::sync::atomic::{AtomicBool, Ordering};
         let revoked = Arc::new(AtomicBool::new(false));
         let current_revoked = revoked.clone();
         let origin_guard = provenance_router_with(move || {
@@ -3234,8 +3249,11 @@ mod tests {
         let config_dir = fixture.dir.to_str().unwrap();
         let request = ClusterCommandRedeemEnrollmentRequest {
             token: "forged-token".into(),
-            node_id: NodeId::from_secret_key(&iroh::SecretKey::generate()).to_string(),
-            public_key: iroh::SecretKey::generate().public().to_string(),
+            node_id: NodeId::from_secret_key(&bmux_plugin_sdk::rt::quic::SecretKey::generate())
+                .to_string(),
+            public_key: bmux_plugin_sdk::rt::quic::SecretKey::generate()
+                .public()
+                .to_string(),
             endpoint: None,
             transport: None,
             protocol: current_protocol_offer(),
@@ -3326,7 +3344,7 @@ mod tests {
     fn advertised_device_endpoint_preserves_distinct_host_identity() {
         let endpoint = format!(
             "device://{}?device-id={}",
-            iroh::SecretKey::generate().public(),
+            bmux_plugin_sdk::rt::quic::SecretKey::generate().public(),
             Uuid::new_v4()
         );
         assert_eq!(validate_advertised_endpoint(&endpoint).unwrap(), endpoint);

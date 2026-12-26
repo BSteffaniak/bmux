@@ -9,9 +9,10 @@ use bmux_cluster_plugin_api::cluster_types::{
     WorkerExecutionState, WorkerLaunchResult, WorkerOperationClass, WorkerQueryResult,
     WorkerRegistryStats, WorkerServiceError,
 };
+use bmux_plugin_sdk::rt::time::Instant;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use switchy_thread::sync::Mutex;
 
 pub const MAX_CONTROL_LEASE_DURATION_MS: u64 = 5_000;
 /// How long the outcome of an input or resize is kept to answer its retries. The attach client
@@ -168,7 +169,7 @@ impl Drop for LaunchClaim<'_> {
     fn drop(&mut self) {
         self.inner
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or_else(switchy_thread::sync::PoisonError::into_inner)
             .launching
             .remove(&self.execution_id);
     }
@@ -858,7 +859,9 @@ where
         }
     }
 
-    fn lock(&self) -> Result<std::sync::MutexGuard<'_, WorkerRegistryInner>, WorkerServiceError> {
+    fn lock(
+        &self,
+    ) -> Result<switchy_thread::sync::MutexGuard<'_, WorkerRegistryInner>, WorkerServiceError> {
         self.inner
             .lock()
             .map_err(|_| WorkerServiceError::Unavailable {
@@ -972,7 +975,7 @@ fn registry_stats(
 }
 
 pub struct NodeSignatureLeaseVerifier<C> {
-    caller: std::sync::Arc<C>,
+    caller: switchy_thread::sync::Arc<C>,
     local_node_id: crate::membership::NodeId,
     nodes: crate::consensus_network::ConsensusNodeRegistry,
 }
@@ -980,7 +983,7 @@ pub struct NodeSignatureLeaseVerifier<C> {
 impl<C> NodeSignatureLeaseVerifier<C> {
     #[must_use]
     pub const fn new(
-        caller: std::sync::Arc<C>,
+        caller: switchy_thread::sync::Arc<C>,
         local_node_id: crate::membership::NodeId,
         nodes: crate::consensus_network::ConsensusNodeRegistry,
     ) -> Self {
@@ -1165,8 +1168,8 @@ struct StoredWorkerRegistry {
 
 #[derive(Clone)]
 pub struct DurableWorkerRegistry<R, V, C> {
-    registry: std::sync::Arc<WorkerRegistry<R, V>>,
-    caller: std::sync::Arc<C>,
+    registry: switchy_thread::sync::Arc<WorkerRegistry<R, V>>,
+    caller: switchy_thread::sync::Arc<C>,
 }
 
 impl<R, V, C> DurableWorkerRegistry<R, V, C>
@@ -1177,8 +1180,8 @@ where
 {
     #[must_use]
     pub const fn new(
-        registry: std::sync::Arc<WorkerRegistry<R, V>>,
-        caller: std::sync::Arc<C>,
+        registry: switchy_thread::sync::Arc<WorkerRegistry<R, V>>,
+        caller: switchy_thread::sync::Arc<C>,
     ) -> Self {
         Self { registry, caller }
     }
@@ -1244,7 +1247,7 @@ where
 }
 
 pub struct WorkerServiceHandle<R, V, C> {
-    registry: std::sync::Arc<WorkerRegistry<R, V>>,
+    registry: switchy_thread::sync::Arc<WorkerRegistry<R, V>>,
     durable: Option<DurableWorkerRegistry<R, V, C>>,
     started_at: Instant,
 }
@@ -1257,7 +1260,7 @@ where
     #[must_use]
     pub fn new(registry: WorkerRegistry<R, V>) -> Self {
         Self {
-            registry: std::sync::Arc::new(registry),
+            registry: switchy_thread::sync::Arc::new(registry),
             durable: None,
             started_at: Instant::now(),
         }
@@ -1273,7 +1276,7 @@ where
     }
 
     #[must_use]
-    pub const fn registry(&self) -> &std::sync::Arc<WorkerRegistry<R, V>> {
+    pub const fn registry(&self) -> &switchy_thread::sync::Arc<WorkerRegistry<R, V>> {
         &self.registry
     }
 
@@ -2006,15 +2009,16 @@ mod tests {
         LogicalPaneId, WorkerAdoptionSpec, WorkerAuthority, WorkerLaunchSpec, WorkerOperationClass,
         WorkerSignal, WorkspaceId,
     };
-    use std::sync::Mutex as StdMutex;
+    use switchy_thread::sync::Mutex as StdMutex;
 
     #[derive(Clone, Default)]
     struct FakePaneRuntime {
-        calls: std::sync::Arc<StdMutex<Vec<String>>>,
-        existing: std::sync::Arc<StdMutex<BTreeSet<(switchy_uuid::Uuid, switchy_uuid::Uuid)>>>,
-        next: std::sync::Arc<StdMutex<u128>>,
+        calls: switchy_thread::sync::Arc<StdMutex<Vec<String>>>,
+        existing:
+            switchy_thread::sync::Arc<StdMutex<BTreeSet<(switchy_uuid::Uuid, switchy_uuid::Uuid)>>>,
+        next: switchy_thread::sync::Arc<StdMutex<u128>>,
         /// Holds each launch until notified, when set.
-        launch_gate: Option<std::sync::Arc<tokio::sync::Notify>>,
+        launch_gate: Option<switchy_thread::sync::Arc<switchy_async::sync::Notify>>,
     }
 
     impl FakePaneRuntime {
@@ -2400,7 +2404,7 @@ mod tests {
     /// started waits; one whose caller gave up can be started again.
     #[switchy_async::test]
     async fn registry_starts_an_execution_once_when_launches_overlap() {
-        let gate = std::sync::Arc::new(tokio::sync::Notify::new());
+        let gate = switchy_thread::sync::Arc::new(switchy_async::sync::Notify::new());
         let registry = WorkerRegistry::new(
             "node:local",
             FakePaneRuntime {
@@ -2713,9 +2717,9 @@ mod tests {
             }
         }
 
-        let storage = std::sync::Arc::new(MemoryStorage::default());
+        let storage = switchy_thread::sync::Arc::new(MemoryStorage::default());
         let runtime = FakePaneRuntime::default();
-        let registry = std::sync::Arc::new(WorkerRegistry::new(
+        let registry = switchy_thread::sync::Arc::new(WorkerRegistry::new(
             "node:local",
             runtime.clone(),
             AcceptSignature,
@@ -2743,8 +2747,11 @@ mod tests {
         let durable = DurableWorkerRegistry::new(registry, storage.clone());
         durable.persist().unwrap();
 
-        let restored =
-            std::sync::Arc::new(WorkerRegistry::new("node:local", runtime, AcceptSignature));
+        let restored = switchy_thread::sync::Arc::new(WorkerRegistry::new(
+            "node:local",
+            runtime,
+            AcceptSignature,
+        ));
         let durable = DurableWorkerRegistry::new(restored.clone(), storage);
         let stats = durable.restore_and_reconcile().await.unwrap();
         assert_eq!(stats.execution_count, 1);

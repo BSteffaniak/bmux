@@ -490,9 +490,10 @@ impl ControlState {
         crate::membership::verify_membership_credential(replacement, verified_at_unix_ms)?;
         let key = current
             .public_key
-            .parse::<iroh::PublicKey>()
+            .parse::<bmux_plugin_sdk::rt::quic::PublicKey>()
             .map_err(|e| e.to_string())?;
-        let signature = iroh::Signature::try_from(node_signature).map_err(|e| e.to_string())?;
+        let signature = bmux_plugin_sdk::rt::quic::Signature::try_from(node_signature)
+            .map_err(|e| e.to_string())?;
         key.verify(&payload, &signature)
             .map_err(|_| "protocol refresh node signature is invalid")?;
         if replacement.negotiated_protocol.schema_version < u32::from(self.write_schema_floor)

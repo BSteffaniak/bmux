@@ -2567,7 +2567,7 @@ mod tests {
             .unwrap();
         let original = std::fs::read(&path).unwrap();
         let backend = OwnedBackend::open(&path, "cluster-a").unwrap();
-        let (started, wait) = std::sync::mpsc::sync_channel(0);
+        let (started, wait) = switchy_thread::sync::mpsc::sync_channel(0);
         std::thread::scope(|scope| {
             let failing = scope.spawn(|| {
                 backend.operate(|file| {

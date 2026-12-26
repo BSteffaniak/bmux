@@ -17,9 +17,9 @@ use bmux_plugin::ServiceCaller;
 use bmux_plugin_sdk::rt::time::{Instant, sleep_until, timeout};
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 use switchy_async::sync::watch;
+use switchy_thread::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 /// When a lease in use is renewed, or earlier over links on which acquiring one takes long. What
 /// is left of it then (3.5 s) bridges a leader election.
@@ -238,7 +238,7 @@ struct LeaseSlot {
     /// Counts the acquisitions that ended.
     ended: watch::Sender<u64>,
     /// Wakes the task when input wants a lease before the renewal is due.
-    wake: tokio::sync::Notify,
+    wake: switchy_async::sync::Notify,
 }
 
 struct SlotState {
@@ -266,7 +266,7 @@ impl LeaseSlot {
                 failure: None,
             }),
             ended: watch::channel(0).0,
-            wake: tokio::sync::Notify::new(),
+            wake: switchy_async::sync::Notify::new(),
         }
     }
 
@@ -359,7 +359,7 @@ pub struct LeaseKeeper<C> {
 
 impl<C> LeaseKeeper<C> {
     #[must_use]
-    pub const fn new(
+    pub fn new(
         caller: Arc<C>,
         local_node_id: crate::membership::NodeId,
         control: Arc<ControlServiceHandle<C>>,
@@ -368,7 +368,7 @@ impl<C> LeaseKeeper<C> {
             caller,
             local_node_id,
             control,
-            slots: Mutex::new(BTreeMap::new()),
+            slots: Mutex::default(),
         }
     }
 
@@ -493,7 +493,7 @@ where
 
     /// The slot's task: acquires the lease input asked for, and renews it while it is typed
     /// under.
-    async fn keep(keeper: std::sync::Weak<Self>, key: LeaseKey, slot: Arc<LeaseSlot>) {
+    async fn keep(keeper: switchy_thread::sync::Weak<Self>, key: LeaseKey, slot: Arc<LeaseSlot>) {
         let mut not_before = Instant::now();
         while let Some(due) = slot.next_acquisition() {
             let due = due.max(not_before);

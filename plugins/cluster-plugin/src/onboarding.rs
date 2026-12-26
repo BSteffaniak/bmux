@@ -242,6 +242,8 @@ pub async fn run_cluster_invite(context: &NativeCommandContext) -> Result<i32, S
     println!("On the machine to add, run (valid for 10 minutes, once):");
     println!();
     println!("  bmux cluster join {invite}");
+    #[cfg(feature = "simulator")]
+    crate::simulator::printed(&invite);
     println!();
     println!("Waiting for it to join (Ctrl-C to stop)...");
 
@@ -317,7 +319,7 @@ pub async fn run_cluster_invite(context: &NativeCommandContext) -> Result<i32, S
             PairingEventKind::Withdrawn | PairingEventKind::Idle => {}
         }
     };
-    let deadline = std::time::Instant::now() + INVITE_TTL;
+    let deadline = bmux_plugin_sdk::rt::time::Instant::now() + INVITE_TTL;
     loop {
         let members = cluster_query::client::members(&mut client).await;
         if let Ok(members) = members
@@ -344,7 +346,7 @@ pub async fn run_cluster_invite(context: &NativeCommandContext) -> Result<i32, S
             );
             return Ok(EXIT_OK);
         }
-        if std::time::Instant::now() >= deadline {
+        if bmux_plugin_sdk::rt::time::Instant::now() >= deadline {
             // The pairing exists only for the join; do not leave it behind.
             let undone = crate::member_trust::undo_pairing(
                 context,

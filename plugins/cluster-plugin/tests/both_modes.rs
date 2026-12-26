@@ -32,8 +32,12 @@ impl peer_trust_state::v1::PeerTrustState for NoPeers {
         _cx: &Call,
     ) -> author::Result<peer_trust_types::TransportIdentity> {
         Ok(peer_trust_types::TransportIdentity {
-            host_key: iroh::SecretKey::generate().public().to_string(),
-            device_key: iroh::SecretKey::generate().public().to_string(),
+            host_key: bmux_plugin_sdk::rt::quic::SecretKey::generate()
+                .public()
+                .to_string(),
+            device_key: bmux_plugin_sdk::rt::quic::SecretKey::generate()
+                .public()
+                .to_string(),
             addrs: Vec::new(),
             relay: None,
             host_name: "node-a".to_string(),

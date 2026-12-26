@@ -13,8 +13,8 @@ use bmux_cluster_plugin_api::cluster_types::{
 };
 use bmux_connections_plugin_api::{connection_types::ConnectionError, connections_commands};
 use bmux_plugin_sdk::{PluginError, Result as PluginResult, ServiceKind, decode_service_message};
-use std::sync::{Arc, Mutex};
 use switchy_fs::standard::temp_dir::TempDir;
+use switchy_thread::sync::{Arc, Mutex};
 
 fn signed_append_v2_fixture() -> (NodeIdentity, AppendRequest, AppendResponseV2) {
     let sender = NodeIdentity::new_for_test(41);
@@ -249,10 +249,10 @@ struct ForwardingCaller {
     storage: Mutex<std::collections::BTreeMap<String, Vec<u8>>>,
     leader: Mutex<Option<Arc<ControlServiceHandle<Self>>>>,
     forwarded: Mutex<Vec<String>>,
-    drop_next_mutation_response: std::sync::atomic::AtomicBool,
-    incompatible_protocol: std::sync::atomic::AtomicBool,
+    drop_next_mutation_response: switchy_thread::sync::atomic::AtomicBool,
+    incompatible_protocol: switchy_thread::sync::atomic::AtomicBool,
     /// The leader's release does not provide `cluster-peer-observe`.
-    earlier_leader: std::sync::atomic::AtomicBool,
+    earlier_leader: switchy_thread::sync::atomic::AtomicBool,
 }
 
 impl Default for ForwardingCaller {
@@ -271,9 +271,9 @@ impl Default for ForwardingCaller {
             storage: Mutex::default(),
             leader: Mutex::default(),
             forwarded: Mutex::default(),
-            drop_next_mutation_response: std::sync::atomic::AtomicBool::new(false),
-            incompatible_protocol: std::sync::atomic::AtomicBool::new(false),
-            earlier_leader: std::sync::atomic::AtomicBool::new(false),
+            drop_next_mutation_response: switchy_thread::sync::atomic::AtomicBool::new(false),
+            incompatible_protocol: switchy_thread::sync::atomic::AtomicBool::new(false),
+            earlier_leader: switchy_thread::sync::atomic::AtomicBool::new(false),
         }
     }
 }
@@ -299,7 +299,7 @@ impl ForwardingCaller {
         let response = tokio::task::block_in_place(|| runtime.block_on(leader.mutate(command)));
         if self
             .drop_next_mutation_response
-            .swap(false, std::sync::atomic::Ordering::SeqCst)
+            .swap(false, switchy_thread::sync::atomic::Ordering::SeqCst)
         {
             return Err(PluginError::UnsupportedHostOperation {
                 operation: "injected response loss",
@@ -317,7 +317,7 @@ impl ForwardingCaller {
     ) -> PluginResult<Vec<u8>> {
         if self
             .earlier_leader
-            .load(std::sync::atomic::Ordering::SeqCst)
+            .load(switchy_thread::sync::atomic::Ordering::SeqCst)
         {
             return Err(PluginError::UnsupportedHostOperation {
                 operation: "no provider",
@@ -353,7 +353,7 @@ impl ForwardingCaller {
         if operation == "forwarding-protocol" {
             let protocol = if self
                 .incompatible_protocol
-                .load(std::sync::atomic::Ordering::SeqCst)
+                .load(switchy_thread::sync::atomic::Ordering::SeqCst)
             {
                 0u16
             } else {
@@ -374,7 +374,7 @@ impl ForwardingCaller {
         });
         if self
             .drop_next_mutation_response
-            .swap(false, std::sync::atomic::Ordering::SeqCst)
+            .swap(false, switchy_thread::sync::atomic::Ordering::SeqCst)
         {
             return Err(Box::new(PluginError::UnsupportedHostOperation {
                 operation: "injected bounded response loss",
@@ -763,7 +763,7 @@ async fn follower_forwards_mutations_and_linearizable_reads_once() {
     follower_service.mutate(command(1, 100)).await.unwrap();
     caller
         .drop_next_mutation_response
-        .store(true, std::sync::atomic::Ordering::SeqCst);
+        .store(true, switchy_thread::sync::atomic::Ordering::SeqCst);
     let lost = follower_service.mutate(command(2, 200)).await.unwrap_err();
     assert!(matches!(
         lost,
@@ -1114,7 +1114,7 @@ async fn a_pane_is_placed_by_what_the_leader_observes() {
     cluster
         .caller
         .earlier_leader
-        .store(true, std::sync::atomic::Ordering::SeqCst);
+        .store(true, switchy_thread::sync::atomic::Ordering::SeqCst);
     let observed = crate::workspace_service::observe(&cluster.service, &view, None)
         .await
         .unwrap();
@@ -1220,7 +1220,7 @@ async fn assert_incompatible_forwarding(
     caller.forwarded.lock().unwrap().clear();
     caller
         .incompatible_protocol
-        .store(true, std::sync::atomic::Ordering::SeqCst);
+        .store(true, switchy_thread::sync::atomic::Ordering::SeqCst);
     let result = bmux_cluster_plugin_api::cluster_bounded_control_command::ClusterBoundedControlCommandService::mutate(service, command(800, 800)).await;
     assert!(
         matches!(result, Err(ControlServiceError::RuntimeUnavailable { reason }) if reason.contains("unsupported bounded forwarding protocol"))
@@ -1231,7 +1231,7 @@ async fn assert_incompatible_forwarding(
     );
     caller
         .incompatible_protocol
-        .store(false, std::sync::atomic::Ordering::SeqCst);
+        .store(false, switchy_thread::sync::atomic::Ordering::SeqCst);
 }
 
 async fn assert_redirect_stops(
@@ -1294,7 +1294,7 @@ async fn assert_activated_forwarding(
     caller.forwarded.lock().unwrap().clear();
     caller
         .drop_next_mutation_response
-        .store(true, std::sync::atomic::Ordering::SeqCst);
+        .store(true, switchy_thread::sync::atomic::Ordering::SeqCst);
     assert!(matches!(
         ClusterBoundedControlCommandService::mutate(service, command(600, 600)).await,
         Err(ControlServiceError::RuntimeUnavailable { .. })
@@ -1335,7 +1335,7 @@ async fn assert_bounded_forwarding(
     ));
     caller
         .drop_next_mutation_response
-        .store(true, std::sync::atomic::Ordering::SeqCst);
+        .store(true, switchy_thread::sync::atomic::Ordering::SeqCst);
     assert!(matches!(
         bounded().await,
         Err(ControlServiceError::RuntimeUnavailable { .. })

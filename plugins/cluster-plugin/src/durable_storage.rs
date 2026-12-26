@@ -1,11 +1,14 @@
 //! Cluster-owned durable mutation coordination; no daemon-wide lifetime claim.
 use std::cell::RefCell;
 use std::collections::BTreeMap;
-use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
-use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use switchy_thread::sync::{Arc, Condvar, Mutex, PoisonError};
+
+use bmux_plugin_runtime::run_shared::RunShared;
+use bmux_plugin_sdk::rt::time::Instant;
+use switchy_fs::sync::{File, OpenOptions};
 
 /// In-process writer exclusion for one durable store.
 ///
@@ -27,16 +30,17 @@ struct StoreLockGuard(Arc<StoreLock>);
 
 impl StoreLock {
     fn for_store(root: Option<&Path>) -> Result<Arc<Self>, String> {
-        static STORES: OnceLock<Mutex<BTreeMap<Option<PathBuf>, Arc<StoreLock>>>> = OnceLock::new();
+        static STORES: RunShared<Mutex<BTreeMap<Option<PathBuf>, Arc<StoreLock>>>> =
+            RunShared::new(Mutex::default); // simulation-safe: one per run
         let key = match root {
             Some(root) => {
-                std::fs::create_dir_all(root).map_err(|error| error.to_string())?;
-                Some(std::fs::canonicalize(root).map_err(|error| error.to_string())?)
+                switchy_fs::sync::create_dir_all(root).map_err(|error| error.to_string())?;
+                Some(switchy_fs::sync::canonicalize(root).map_err(|error| error.to_string())?)
             }
             None => None,
         };
-        let mut stores = STORES
-            .get_or_init(Mutex::default)
+        let stores = STORES.get();
+        let mut stores = stores
             .lock()
             .map_err(|_| "cluster storage lock table poisoned")?;
         Ok(Arc::clone(stores.entry(key).or_insert_with(|| {
@@ -89,6 +93,7 @@ fn validate_data_dir(data_dir: &str) -> Result<(), String> {
     Ok(())
 }
 
+// simulation-safe: a lease never leaves the thread that took it, nor outlives its call
 thread_local! {
     // The lease this thread already holds, so nested synchronous membership
     // readers reuse it instead of deadlocking on their own store lock. It
@@ -147,7 +152,7 @@ pub fn mutation_at(root: Option<&Path>) -> Result<MutationGuard, String> {
 }
 
 fn acquire(root: &Path, timeout: Duration) -> Result<File, String> {
-    std::fs::create_dir_all(root).map_err(|error| error.to_string())?;
+    switchy_fs::sync::create_dir_all(root).map_err(|error| error.to_string())?;
     let file = OpenOptions::new()
         .read(true)
         .write(true)
@@ -159,8 +164,10 @@ fn acquire(root: &Path, timeout: Duration) -> Result<File, String> {
     loop {
         match file.try_lock() {
             Ok(()) => break,
-            Err(std::fs::TryLockError::WouldBlock) if Instant::now() < deadline => {
-                std::thread::sleep(Duration::from_millis(10));
+            Err(error)
+                if error.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < deadline =>
+            {
+                switchy_thread::thread::sleep(Duration::from_millis(10));
             }
             Err(error) => {
                 return Err(format!(
@@ -170,7 +177,7 @@ fn acquire(root: &Path, timeout: Duration) -> Result<File, String> {
         }
     }
     let contract = root.join("bmux.cluster.writer");
-    match std::fs::read(&contract) {
+    match switchy_fs::sync::read(&contract) {
         Ok(bytes) if bytes == CONTRACT => {}
         Ok(_) => return Err("unsupported or corrupt cluster writer contract".into()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {

@@ -1,5 +1,6 @@
 use bmux_config::{BmuxConfig, ConfigPaths};
 use bmux_error::{Context, Result};
+use bmux_plugin_sdk::rt::time::Instant;
 use bmux_plugin_sdk::{
     NativeCommandContext, PluginCliCommandRequest, PluginCliCommandResponse, TypedDispatchClient,
 };
@@ -7,8 +8,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, IsTerminal};
 use std::path::PathBuf;
-use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use switchy_thread::sync::Mutex;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -568,7 +569,7 @@ fn save_cluster_gateway_runtime_state(
     paths: &ConfigPaths,
     state_map: &BTreeMap<String, ClusterGatewayRuntimeState>,
 ) -> Result<()> {
-    std::fs::create_dir_all(&paths.runtime_dir).with_context(|| {
+    switchy_fs::sync::create_dir_all(&paths.runtime_dir).with_context(|| {
         format!(
             "failed creating runtime dir {}",
             paths.runtime_dir.display()
@@ -588,14 +589,15 @@ fn save_cluster_gateway_runtime_state(
     })
     .context("failed serializing cluster gateway runtime state")?;
     let path = cluster_gateway_runtime_state_path(paths);
-    std::fs::write(&path, encoded).with_context(|| format!("failed writing {}", path.display()))
+    switchy_fs::sync::write(&path, encoded)
+        .with_context(|| format!("failed writing {}", path.display()))
 }
 
 fn load_cluster_gateway_runtime_state(
     paths: &ConfigPaths,
 ) -> Result<BTreeMap<String, ClusterGatewayRuntimeState>> {
     let path = cluster_gateway_runtime_state_path(paths);
-    let content = match std::fs::read_to_string(&path) {
+    let content = match switchy_fs::sync::read_to_string(&path) {
         Ok(content) => content,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             return Ok(BTreeMap::new());
@@ -849,7 +851,7 @@ fn instant_from_unix_ms(now_instant: Instant, now_unix_ms: u64, target_unix_ms: 
 
 fn clear_cluster_gateway_runtime_state(paths: &ConfigPaths) -> Result<bool> {
     let path = cluster_gateway_runtime_state_path(paths);
-    match std::fs::remove_file(&path) {
+    match switchy_fs::sync::remove_file(&path) {
         Ok(()) => Ok(true),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
         Err(error) => Err(error).with_context(|| format!("failed removing {}", path.display())),
@@ -4324,7 +4326,7 @@ fn duration_millis_u64(duration: Duration) -> u64 {
 }
 
 fn current_unix_timestamp_ms_u64() -> u64 {
-    std::time::SystemTime::now()
+    switchy_time::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, duration_millis_u64)
 }

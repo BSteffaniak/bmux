@@ -475,7 +475,7 @@ mod tests {
         cluster_types::{ClusterHostState, ClusterHostStatus, ClusterStatusResult},
     };
     use bmux_plugin_sdk::{PluginError, Result as PluginResult, ServiceKind};
-    use std::sync::Mutex;
+    use switchy_thread::sync::Mutex;
 
     #[derive(Debug, Default)]
     struct RecordingCaller {

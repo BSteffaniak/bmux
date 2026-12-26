@@ -9,10 +9,10 @@ use bmux_plugin_sdk::rt::time::Instant;
 use std::collections::BTreeMap;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::Path;
-use std::sync::Arc;
 use std::time::Duration;
 use switchy_digest::Sha256;
 use switchy_fs::sync::{Dir, File, FileKind, Metadata, OpenOptions};
+use switchy_thread::sync::Arc;
 use switchy_uuid::Uuid;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -55,7 +55,7 @@ struct Incoming {
     progress: Instant,
     sealed: bool,
     failed: bool,
-    validation: Arc<std::sync::atomic::AtomicBool>,
+    validation: Arc<switchy_thread::sync::atomic::AtomicBool>,
 }
 
 /// Owns validation I/O while staging retains the byte/count reservation.
@@ -63,7 +63,7 @@ struct Incoming {
 pub(crate) struct ValidationTicket {
     file: File,
     total: u64,
-    identity: Arc<std::sync::atomic::AtomicBool>,
+    identity: Arc<switchy_thread::sync::atomic::AtomicBool>,
 }
 
 /// A ticket whose canonical validator returned success. This does not grant
@@ -78,7 +78,7 @@ impl ValidationTicket {
         validate(&mut self.file, self.total)?;
         // Retry eligibility is not sealing authority. A retry must validate again.
         self.identity
-            .store(true, std::sync::atomic::Ordering::SeqCst);
+            .store(true, switchy_thread::sync::atomic::Ordering::SeqCst);
         Ok(ValidatedTicket(self))
     }
 }
@@ -424,7 +424,7 @@ impl TransferStaging {
                 progress: now,
                 sealed: false,
                 failed: false,
-                validation: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                validation: Arc::new(switchy_thread::sync::atomic::AtomicBool::new(false)),
             },
         );
         Ok(0)
@@ -495,7 +495,7 @@ impl TransferStaging {
             || (transfer.failed
                 && !transfer
                     .validation
-                    .load(std::sync::atomic::Ordering::SeqCst))
+                    .load(switchy_thread::sync::atomic::Ordering::SeqCst))
             || transfer.offset != transfer.total
             || transfer.hash.clone().finalize() != transfer.digest
         {
@@ -504,7 +504,7 @@ impl TransferStaging {
         transfer.failed = true;
         transfer
             .validation
-            .store(false, std::sync::atomic::Ordering::SeqCst);
+            .store(false, switchy_thread::sync::atomic::Ordering::SeqCst);
         transfer.file.flush()?;
         // switchy_fs handles cannot be duplicated, so validation reads through
         // an independent read-only handle opened in the owned directory, and

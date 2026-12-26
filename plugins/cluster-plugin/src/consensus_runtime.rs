@@ -30,8 +30,8 @@ use bmux_cluster_plugin_api::cluster_types::{
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, PoisonError};
 use std::time::Duration;
+use switchy_thread::sync::{Arc, PoisonError};
 
 // Snapshot staging verifies ownership with Unix uids and modes; Windows
 // staging is refused until it has an owner-SID check.
@@ -287,7 +287,7 @@ fn plugin_state_dir(state_dir: &Path) -> PathBuf {
 /// Reports the legacy store location.
 pub fn reject_legacy_store(state_dir: &Path) -> Result<(), ConsensusRuntimeError> {
     let legacy = plugin_state_dir(state_dir).join(LEGACY_STORE_DIRECTORY);
-    match std::fs::symlink_metadata(&legacy) {
+    match switchy_fs::sync::symlink_metadata(&legacy) {
         Ok(_) => Err(ConsensusRuntimeError::Configuration(format!(
             "legacy OpenRaft consensus state exists at {}; the owned consensus runtime is a \
              fresh-install clean break and never imports, modifies or bypasses it. Retire \
@@ -314,7 +314,7 @@ fn open_or_initialize(
     provisioning: &Provisioning,
     admission: &PreflightAdmission,
 ) -> io::Result<OwnedVoteStore> {
-    match std::fs::symlink_metadata(path) {
+    match switchy_fs::sync::symlink_metadata(path) {
         Ok(_) => return OwnedVoteStore::open_with(path, cluster_id, admission),
         Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
         Err(_) => {}
@@ -322,7 +322,7 @@ fn open_or_initialize(
     let parent = path
         .parent()
         .ok_or_else(|| io::Error::other("owned store path has no parent"))?;
-    std::fs::create_dir_all(parent)?;
+    switchy_fs::sync::create_dir_all(parent)?;
     if let Some(grandparent) = parent.parent() {
         switchy_fs::sync::sync_directory(grandparent)?;
     }
@@ -344,27 +344,27 @@ fn open_or_initialize(
 /// re-walks it without following links and checks every ancestor's ownership.
 /// Leftovers from a previous run are discarded: staging is disposable.
 fn open_staging(path: &Path) -> io::Result<Arc<SnapshotStaging>> {
-    #[cfg(unix)]
-    let builder = {
-        use std::os::unix::fs::DirBuilderExt as _;
-        let mut builder = std::fs::DirBuilder::new();
-        builder.mode(0o700);
-        builder
-    };
-    // Elsewhere the directory inherits its parent's access; `SnapshotStaging`
-    // then refuses it until ownership can be verified on that platform.
-    #[cfg(not(unix))]
-    let builder = std::fs::DirBuilder::new();
-    match builder.create(path) {
-        Ok(()) => {
-            if let Some(parent) = path.parent() {
-                switchy_fs::sync::sync_directory(parent)?;
-            }
-        }
+    let parent = path
+        .parent()
+        .ok_or_else(|| io::Error::other("staging path has no parent"))?;
+    let name = path
+        .file_name()
+        .ok_or_else(|| io::Error::other("staging path has no name"))?;
+    // Where there are no directory handles (Windows) the directory inherits its
+    // parent's access; `SnapshotStaging` then refuses it until ownership can be
+    // verified on that platform.
+    let created = switchy_fs::sync::Dir::open(parent)
+        .and_then(|parent| parent.create_dir_at(name, 0o700))
+        .or_else(|error| match error.kind() {
+            io::ErrorKind::Unsupported => switchy_fs::sync::create_dir(path),
+            _ => Err(error),
+        });
+    match created {
+        Ok(()) => switchy_fs::sync::sync_directory(parent)?,
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
         Err(error) => return Err(error),
     }
-    let resolved = std::fs::canonicalize(path)?;
+    let resolved = switchy_fs::sync::canonicalize(path)?;
     SnapshotStaging::open(
         &resolved,
         SNAPSHOT_STAGING_PER_PEER_BYTES,
@@ -374,18 +374,18 @@ fn open_staging(path: &Path) -> io::Result<Arc<SnapshotStaging>> {
 
 /// Cached applied view, refreshed after every durable application.
 struct AppliedCache {
-    view: std::sync::RwLock<AppliedView>,
+    view: switchy_thread::sync::RwLock<AppliedView>,
     revision: switchy_async::sync::watch::Sender<u64>,
-    changed: tokio::sync::Notify,
+    changed: switchy_async::sync::Notify,
 }
 
 impl AppliedCache {
     fn new(view: AppliedView) -> Self {
         let (revision, _) = switchy_async::sync::watch::channel(view.state.revision);
         Self {
-            view: std::sync::RwLock::new(view),
+            view: switchy_thread::sync::RwLock::new(view),
             revision,
-            changed: tokio::sync::Notify::new(),
+            changed: switchy_async::sync::Notify::new(),
         }
     }
 
@@ -502,23 +502,23 @@ fn endpoint_config() -> Config {
 /// a busy peer is dropped as a lossy network would; the engine retries.
 struct PeerBoundedTransport<T> {
     inner: Arc<T>,
-    busy: std::sync::Mutex<BTreeMap<NodeId, Arc<tokio::sync::Semaphore>>>,
+    busy: switchy_thread::sync::Mutex<BTreeMap<NodeId, Arc<switchy_async::sync::Semaphore>>>,
 }
 
 impl<T: Transport> PeerBoundedTransport<T> {
-    const fn new(inner: Arc<T>) -> Self {
+    fn new(inner: Arc<T>) -> Self {
         Self {
             inner,
-            busy: std::sync::Mutex::new(BTreeMap::new()),
+            busy: switchy_thread::sync::Mutex::default(),
         }
     }
 
-    fn admit(&self, to: NodeId) -> Option<tokio::sync::OwnedSemaphorePermit> {
+    fn admit(&self, to: NodeId) -> Option<switchy_async::sync::OwnedSemaphorePermit> {
         self.busy
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .entry(to)
-            .or_insert_with(|| Arc::new(tokio::sync::Semaphore::new(1)))
+            .or_insert_with(|| Arc::new(switchy_async::sync::Semaphore::new(1)))
             .clone()
             .try_acquire_owned()
             .ok()
@@ -573,20 +573,20 @@ pub struct RpcProviders {
 }
 
 struct Inner {
-    driver: std::sync::Mutex<Option<Arc<Driver<AppliedView>>>>,
-    rpc: std::sync::Mutex<Option<RpcProviders>>,
+    driver: switchy_thread::sync::Mutex<Option<Arc<Driver<AppliedView>>>>,
+    rpc: switchy_thread::sync::Mutex<Option<RpcProviders>>,
     /// Inbound snapshot staging, closed during shutdown before the store.
-    staging: std::sync::Mutex<Option<Arc<SnapshotStaging>>>,
+    staging: switchy_thread::sync::Mutex<Option<Arc<SnapshotStaging>>>,
     status: switchy_async::sync::watch::Receiver<Status>,
     applied: Arc<AppliedCache>,
     members: MemberView,
-    background: std::sync::Mutex<Vec<bmux_plugin_sdk::rt::JoinHandle<()>>>,
+    background: switchy_thread::sync::Mutex<Vec<bmux_plugin_sdk::rt::JoinHandle<()>>>,
     /// Serializes membership transitions with the writes that depend on them.
-    membership_submission: tokio::sync::Mutex<()>,
+    membership_submission: switchy_async::sync::Mutex<()>,
     node_id: NodeId,
     cluster_id: String,
     /// The order of the worker leases this node issued.
-    leases: std::sync::Mutex<crate::worker_leases::LeaseLedger>,
+    leases: switchy_thread::sync::Mutex<crate::worker_leases::LeaseLedger>,
 }
 
 /// One running owned-consensus node.
@@ -720,17 +720,17 @@ impl ConsensusNode {
         let status = driver.watch();
         Ok(Self {
             inner: Arc::new(Inner {
-                driver: std::sync::Mutex::new(Some(Arc::new(driver))),
-                rpc: std::sync::Mutex::new(None),
-                staging: std::sync::Mutex::new(Some(staging)),
+                driver: switchy_thread::sync::Mutex::new(Some(Arc::new(driver))),
+                rpc: switchy_thread::sync::Mutex::new(None),
+                staging: switchy_thread::sync::Mutex::new(Some(staging)),
                 status,
                 applied,
                 members,
-                background: std::sync::Mutex::new(Vec::new()),
-                membership_submission: tokio::sync::Mutex::new(()),
+                background: switchy_thread::sync::Mutex::new(Vec::new()),
+                membership_submission: switchy_async::sync::Mutex::new(()),
                 node_id,
                 cluster_id: cluster_id.to_string(),
-                leases: std::sync::Mutex::default(),
+                leases: switchy_thread::sync::Mutex::default(),
             }),
         })
     }
@@ -826,7 +826,7 @@ impl ConsensusNode {
         let task = bmux_plugin_sdk::rt::spawn(async move {
             loop {
                 let changed = refresher.inner.applied.changed.notified();
-                tokio::select! {
+                switchy_async::select! {
                     () = changed => {}
                     () = bmux_plugin_sdk::rt::time::sleep(MEMBER_REFRESH_INTERVAL) => {}
                 }
@@ -968,7 +968,7 @@ impl ConsensusNode {
         self.status().leader == Some(self.inner.node_id)
     }
 
-    fn leases(&self) -> std::sync::MutexGuard<'_, crate::worker_leases::LeaseLedger> {
+    fn leases(&self) -> switchy_thread::sync::MutexGuard<'_, crate::worker_leases::LeaseLedger> {
         self.inner
             .leases
             .lock()

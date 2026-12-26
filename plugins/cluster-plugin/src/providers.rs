@@ -194,6 +194,7 @@ impl bmux_cluster_plugin_api::cluster_command::v1::ClusterCommand for ClusterPlu
         let nodes = &self.nodes;
         let bootstrap = &self.bootstrap;
         let preflight = &self.preflight;
+        let trust = &self.trust;
         let activation_caller = self.activation_caller().ok();
         let activation_caller = activation_caller.as_ref();
         serving(ctx, async {
@@ -219,8 +220,13 @@ impl bmux_cluster_plugin_api::cluster_command::v1::ClusterCommand for ClusterPlu
                 // This node reaches itself by its endpoint, over the local socket.
                 let local = local_members(ctx)
                     .map_err(|error| ServiceResponse::error("cluster_init_failed", error))?;
-                reconcile_member_trust_now(activation_caller, &identity.node_id, &local.members)
-                    .await;
+                reconcile_member_trust_now(
+                    trust,
+                    activation_caller,
+                    &identity.node_id,
+                    &local.members,
+                )
+                .await;
                 // The node outlives this request: it holds activation services.
                 let caller = activation_caller
                     .cloned()
@@ -232,6 +238,7 @@ impl bmux_cluster_plugin_api::cluster_command::v1::ClusterCommand for ClusterPlu
                     nodes.clone(),
                     Arc::clone(bootstrap),
                     preflight.clone(),
+                    trust.clone(),
                 ))
                 .await
                 .map_err(|error| ServiceResponse::error("cluster_init_failed", error))?;
@@ -477,14 +484,20 @@ impl bmux_cluster_plugin_api::cluster_command::v1::ClusterCommand for ClusterPlu
         let nodes = &self.nodes;
         let bootstrap = &self.bootstrap;
         let preflight = &self.preflight;
+        let trust = &self.trust;
         let activation_caller = self.activation_caller().ok();
         let activation_caller = activation_caller.as_ref();
         serving(ctx, async {
             let result = adopt_join_result(ctx, &req)
                 .map_err(|error| ServiceResponse::error("join_failed", error))?;
             // Reach every member (and be reachable) before consensus starts.
-            reconcile_member_trust_now(activation_caller, &result.member.node_id, &result.members)
-                .await;
+            reconcile_member_trust_now(
+                trust,
+                activation_caller,
+                &result.member.node_id,
+                &result.members,
+            )
+            .await;
             if result.member.capabilities.consensus_role == ClusterConsensusRole::Voter {
                 // The node outlives this request: it holds activation services.
                 let caller = activation_caller
@@ -497,6 +510,7 @@ impl bmux_cluster_plugin_api::cluster_command::v1::ClusterCommand for ClusterPlu
                     nodes.clone(),
                     Arc::clone(bootstrap),
                     preflight.clone(),
+                    trust.clone(),
                 ))
                 .await
                 .map_err(|error| ServiceResponse::error("join_failed", error))?;
@@ -528,6 +542,7 @@ impl bmux_cluster_plugin_api::cluster_command::v1::ClusterCommand for ClusterPlu
             possession_signature,
         };
         let nodes = &self.nodes;
+        let trust = &self.trust;
         let activation_caller = self.activation_caller().ok();
         let activation_caller = activation_caller.as_ref();
         serving(ctx, async {
@@ -602,6 +617,7 @@ impl bmux_cluster_plugin_api::cluster_command::v1::ClusterCommand for ClusterPlu
             // The issuer reaches the joiner (and admits its device) before
             // the joiner asks to be promoted.
             reconcile_member_trust_now(
+                trust,
                 activation_caller,
                 &result.identity.node_id,
                 &result.members,
@@ -632,6 +648,7 @@ impl bmux_cluster_plugin_api::cluster_command::v1::ClusterCommand for ClusterPlu
         let ctx = admitted(cx)?;
         let req: bmux_cluster_plugin_api::cluster_command::client::LeaveRequest =
             bmux_cluster_plugin_api::cluster_command::client::LeaveRequest { leave_id };
+        let trust = &self.trust;
         let activation_caller = self.activation_caller().ok();
         let activation_caller = activation_caller.as_ref();
         serving(ctx, async {
@@ -639,7 +656,7 @@ impl bmux_cluster_plugin_api::cluster_command::v1::ClusterCommand for ClusterPlu
                 .map_err(|error| ServiceResponse::error("leave_failed", error))?;
             // No cluster identity remains: release every saved host and
             // device the cluster created on this machine.
-            reconcile_member_trust_now(activation_caller, &result.node_id, &[]).await;
+            reconcile_member_trust_now(trust, activation_caller, &result.node_id, &[]).await;
             Ok(result)
         })
         .await

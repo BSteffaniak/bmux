@@ -140,7 +140,7 @@ pub fn signing_payload(statement: &BootstrapStatement) -> Result<Vec<u8>, String
     {
         return Err("invalid bootstrap statement identity or version".into());
     }
-    let key: iroh::PublicKey = statement
+    let key: bmux_plugin_sdk::rt::quic::PublicKey = statement
         .principal_public_key
         .parse()
         .map_err(|_| "invalid principal key")?;
@@ -196,7 +196,7 @@ pub fn verify_owned_proof(
         return Err("too many bootstrap approvals".into());
     }
     let payload = signing_payload(statement)?;
-    let principal: iroh::PublicKey = statement
+    let principal: bmux_plugin_sdk::rt::quic::PublicKey = statement
         .principal_public_key
         .parse()
         .map_err(|_| "invalid principal key")?;
@@ -205,7 +205,7 @@ pub fn verify_owned_proof(
         .as_slice()
         .try_into()
         .map_err(|_| "invalid principal signature")?;
-    let signature = iroh::Signature::from_bytes(signature_bytes);
+    let signature = bmux_plugin_sdk::rt::quic::Signature::from_bytes(signature_bytes);
     principal
         .verify(&payload, &signature)
         .map_err(|_| "principal proof failed")?;
@@ -258,7 +258,9 @@ mod tests {
             membership_leader_id: NodeId::from(1).to_string(),
             membership_log_index: 7,
             principal_id: switchy_uuid::Uuid::from_u128(8),
-            principal_public_key: iroh::SecretKey::from_bytes(&[9; 32]).public().to_string(),
+            principal_public_key: bmux_plugin_sdk::rt::quic::SecretKey::from_bytes(&[9; 32])
+                .public()
+                .to_string(),
             command_id: CommandId {
                 value: switchy_uuid::Uuid::from_u128(10),
             },
@@ -310,7 +312,9 @@ mod tests {
                 4 => changed.principal_id = switchy_uuid::Uuid::from_u128(11),
                 5 => {
                     changed.principal_public_key =
-                        iroh::SecretKey::from_bytes(&[12; 32]).public().to_string();
+                        bmux_plugin_sdk::rt::quic::SecretKey::from_bytes(&[12; 32])
+                            .public()
+                            .to_string();
                 }
                 _ => changed.command_id.value = switchy_uuid::Uuid::from_u128(13),
             }
@@ -427,7 +431,7 @@ mod tests {
         }
         let mut proof = BootstrapProof {
             statement,
-            principal_signature: iroh::SecretKey::from_bytes(&[9; 32])
+            principal_signature: bmux_plugin_sdk::rt::quic::SecretKey::from_bytes(&[9; 32])
                 .sign(&payload)
                 .to_bytes()
                 .to_vec(),
@@ -469,7 +473,7 @@ mod tests {
     #[test]
     fn principal_proof_does_not_replace_voter_majority() {
         let statement = statement();
-        let key = iroh::SecretKey::from_bytes(&[9; 32]);
+        let key = bmux_plugin_sdk::rt::quic::SecretKey::from_bytes(&[9; 32]);
         let membership = crate::consensus_model::test_stored_membership(
             3,
             NodeId::from(1),

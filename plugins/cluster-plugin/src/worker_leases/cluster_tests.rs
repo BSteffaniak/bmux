@@ -18,7 +18,7 @@ use bmux_cluster_plugin_api::cluster_types::{
 use bmux_plugin_sdk::rt::time::sleep;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, Ordering};
+use switchy_thread::sync::atomic::{AtomicU64, Ordering};
 
 const WORKSPACE: u128 = 10;
 const TAB: u128 = 20;

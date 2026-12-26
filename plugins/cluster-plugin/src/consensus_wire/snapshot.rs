@@ -28,9 +28,9 @@ use std::future::Future;
 use std::io::{self, Read, Seek};
 use std::path::Path;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
+use switchy_thread::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use switchy_thread::sync::{Arc, Mutex, PoisonError};
 
 /// Raw bytes per chunk, the contract's bound.
 pub(super) const CHUNK_BYTES: usize = 64 * 1024;
@@ -66,8 +66,8 @@ struct Staged {
 /// for the engine, keyed by sender and boundary.
 pub struct SnapshotStaging {
     staged: Mutex<Staged>,
-    validation: tokio::sync::Semaphore,
-    installing: tokio::sync::Semaphore,
+    validation: switchy_async::sync::Semaphore,
+    installing: switchy_async::sync::Semaphore,
     closing: AtomicBool,
     accepted: Mutex<Accepted>,
     receipts: Mutex<VecDeque<Receipt>>,
@@ -86,8 +86,8 @@ impl SnapshotStaging {
                 directory,
                 transfers,
             }),
-            validation: tokio::sync::Semaphore::new(1),
-            installing: tokio::sync::Semaphore::new(1),
+            validation: switchy_async::sync::Semaphore::new(1),
+            installing: switchy_async::sync::Semaphore::new(1),
             closing: AtomicBool::new(false),
             accepted: Mutex::new(Vec::new()),
             receipts: Mutex::new(VecDeque::new()),
@@ -145,7 +145,7 @@ impl SnapshotStaging {
         self.lock().transfers.clear()
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, Staged> {
+    fn lock(&self) -> switchy_thread::sync::MutexGuard<'_, Staged> {
         self.staged.lock().unwrap_or_else(PoisonError::into_inner)
     }
 

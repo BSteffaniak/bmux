@@ -116,7 +116,7 @@ fn is_named(member: &ClusterMember, requested: &str) -> bool {
 /// # Errors
 /// Fails when this node's own identity cannot be read.
 pub async fn observe_workers<C>(
-    caller: &std::sync::Arc<C>,
+    caller: &switchy_thread::sync::Arc<C>,
     view: &ControlStateView,
     requested: Option<&str>,
 ) -> Result<Vec<MemberStatus>, String>

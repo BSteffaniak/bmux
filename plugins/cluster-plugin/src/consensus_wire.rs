@@ -25,9 +25,9 @@ use bmux_cluster_plugin_api::cluster_consensus_vote_types::{VoteRequest, VoteRes
 use bmux_cluster_plugin_api::cluster_types::ClusterMember;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Duration;
+use switchy_thread::sync::atomic::{AtomicU64, Ordering};
+use switchy_thread::sync::{Arc, PoisonError, RwLock};
 
 mod snapshot;
 // Snapshot staging verifies ownership with Unix uids and modes; Windows

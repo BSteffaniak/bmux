@@ -488,7 +488,7 @@ fn validate_bootstrap_record(
     record: &super::PrincipalBootstrapRecord,
     revision: u64,
 ) -> Result<(), StateCodecError> {
-    let key: iroh::PublicKey = record
+    let key: bmux_plugin_sdk::rt::quic::PublicKey = record
         .public_key
         .parse()
         .map_err(|_| StateCodecError::InvalidState("invalid principal key"))?;

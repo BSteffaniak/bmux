@@ -34,8 +34,8 @@ use bmux_cluster_plugin_api::cluster_types::{
 use bmux_plugin::ServiceCaller;
 use bmux_plugin_sdk::rt::{JoinHandle, time::Instant};
 use std::collections::BTreeMap;
-use std::sync::Arc;
 use std::time::Duration;
+use switchy_thread::sync::Arc;
 
 const RECONCILE_INTERVAL: Duration = Duration::from_millis(250);
 const MAX_RECONCILE_BACKOFF: Duration = Duration::from_secs(5);

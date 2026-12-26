@@ -20,7 +20,7 @@ use bmux_cluster_plugin_api::cluster_types::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
-use std::sync::Mutex;
+use switchy_thread::sync::Mutex;
 
 /// Bounds a wait for something that must happen; reaching it means a hang.
 const HANG_GUARD: Duration = Duration::from_secs(120);

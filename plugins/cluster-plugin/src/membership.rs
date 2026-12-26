@@ -1,7 +1,7 @@
 #![allow(clippy::wildcard_imports)] // Private domain modules share crate-private models.
 
 use super::*;
-use iroh::SecretKey;
+use bmux_plugin_sdk::rt::quic::SecretKey;
 use std::fmt;
 use std::str::FromStr;
 use switchy_uuid::Uuid;
@@ -231,8 +231,8 @@ impl NodeId {
         &self.0
     }
 
-    pub(crate) fn public_key(&self) -> Result<iroh::PublicKey, String> {
-        iroh::PublicKey::from_bytes(&self.0)
+    pub(crate) fn public_key(&self) -> Result<bmux_plugin_sdk::rt::quic::PublicKey, String> {
+        bmux_plugin_sdk::rt::quic::PublicKey::from_bytes(&self.0)
             .map_err(|error| format!("invalid node public key: {error}"))
     }
 }
@@ -254,7 +254,7 @@ impl FromStr for NodeId {
             .strip_prefix("node:")
             .ok_or_else(|| "node ID must start with 'node:'".to_string())?;
         let public_key = encoded
-            .parse::<iroh::PublicKey>()
+            .parse::<bmux_plugin_sdk::rt::quic::PublicKey>()
             .map_err(|error| format!("invalid node public key: {error}"))?;
         Ok(Self(*public_key.as_bytes()))
     }
@@ -294,7 +294,7 @@ impl NodeIdentity {
     }
 
     #[must_use]
-    pub fn public_key(&self) -> iroh::PublicKey {
+    pub fn public_key(&self) -> bmux_plugin_sdk::rt::quic::PublicKey {
         self.secret_key.public()
     }
 
@@ -658,12 +658,12 @@ fn verify_leave_request(
 ) -> Result<(), String> {
     let public_key = member
         .public_key
-        .parse::<iroh::PublicKey>()
+        .parse::<bmux_plugin_sdk::rt::quic::PublicKey>()
         .map_err(|error| format!("member public key is invalid: {error}"))?;
     if request.node_id != format!("node:{public_key}") {
         return Err("member node ID does not match member public key".to_string());
     }
-    let signature = iroh::Signature::try_from(request.signature.as_slice())
+    let signature = bmux_plugin_sdk::rt::quic::Signature::try_from(request.signature.as_slice())
         .map_err(|error| format!("invalid leave signature: {error}"))?;
     let claims = LeaveClaims {
         version: CLUSTER_IDENTITY_VERSION,
@@ -933,7 +933,7 @@ pub fn verify_node_signature(
 ) -> Result<(), String> {
     let node_id = node_id.parse::<NodeId>()?;
     let public_key = node_id.public_key()?;
-    let signature = iroh::Signature::try_from(signature)
+    let signature = bmux_plugin_sdk::rt::quic::Signature::try_from(signature)
         .map_err(|error| format!("invalid node signature: {error}"))?;
     public_key
         .verify(payload, &signature)
@@ -1016,12 +1016,13 @@ pub fn revalidate_peer_for_members(
     }
     let claimant_key = claimant
         .public_key
-        .parse::<iroh::PublicKey>()
+        .parse::<bmux_plugin_sdk::rt::quic::PublicKey>()
         .map_err(|error| format!("claimant membership public key is invalid: {error}"))?;
     let claimant_signature_bytes = decode_hex(&proof.claimant_signature)
         .map_err(|error| format!("invalid peer authentication proof signature: {error}"))?;
-    let claimant_signature = iroh::Signature::try_from(claimant_signature_bytes.as_slice())
-        .map_err(|error| format!("invalid peer authentication proof signature: {error}"))?;
+    let claimant_signature =
+        bmux_plugin_sdk::rt::quic::Signature::try_from(claimant_signature_bytes.as_slice())
+            .map_err(|error| format!("invalid peer authentication proof signature: {error}"))?;
     claimant_key
         .verify(&canonical_peer_proof(proof)?, &claimant_signature)
         .map_err(|_| "peer authentication proof signature verification failed".to_string())?;
@@ -1083,11 +1084,11 @@ fn validate_peer_auth_challenge(
     }
     let verifier_key = verifier
         .public_key
-        .parse::<iroh::PublicKey>()
+        .parse::<bmux_plugin_sdk::rt::quic::PublicKey>()
         .map_err(|error| format!("verifier membership public key is invalid: {error}"))?;
     let signature_bytes = decode_hex(&challenge.signature)
         .map_err(|error| format!("invalid peer authentication challenge signature: {error}"))?;
-    let signature = iroh::Signature::try_from(signature_bytes.as_slice())
+    let signature = bmux_plugin_sdk::rt::quic::Signature::try_from(signature_bytes.as_slice())
         .map_err(|error| format!("invalid peer authentication challenge signature: {error}"))?;
     verifier_key
         .verify(&canonical_peer_challenge(challenge)?, &signature)
@@ -1210,7 +1211,7 @@ pub fn create_enrollment_possession_proof(
 fn verify_enrollment_possession(
     token: &SignedEnrollmentToken,
     request: &ClusterCommandRedeemEnrollmentRequest,
-    public_key: iroh::PublicKey,
+    public_key: bmux_plugin_sdk::rt::quic::PublicKey,
 ) -> Result<(), String> {
     let claims = NodePossessionClaims {
         version: CLUSTER_IDENTITY_VERSION,
@@ -1222,8 +1223,9 @@ fn verify_enrollment_possession(
         transport: request.transport.clone(),
         protocol: request.protocol.clone(),
     };
-    let signature = iroh::Signature::try_from(request.possession_signature.as_slice())
-        .map_err(|error| format!("invalid node possession signature: {error}"))?;
+    let signature =
+        bmux_plugin_sdk::rt::quic::Signature::try_from(request.possession_signature.as_slice())
+            .map_err(|error| format!("invalid node possession signature: {error}"))?;
     public_key
         .verify(&canonical_possession_claims(&claims)?, &signature)
         .map_err(|_| "joining node possession proof verification failed".to_string())
@@ -1288,7 +1290,7 @@ pub fn verify_membership_credential(
     let member_node_id = member.node_id.parse::<NodeId>()?;
     let member_public_key = member
         .public_key
-        .parse::<iroh::PublicKey>()
+        .parse::<bmux_plugin_sdk::rt::quic::PublicKey>()
         .map_err(|error| format!("invalid membership public key: {error}"))?;
     if member_node_id.to_string() != format!("node:{member_public_key}") {
         return Err("membership node ID does not match public key".to_string());
@@ -1296,7 +1298,7 @@ pub fn verify_membership_credential(
     let issuer_node_id = member.credential_issuer_node_id.parse::<NodeId>()?;
     let issuer_public_key = member
         .credential_issuer_public_key
-        .parse::<iroh::PublicKey>()
+        .parse::<bmux_plugin_sdk::rt::quic::PublicKey>()
         .map_err(|error| format!("invalid membership credential issuer key: {error}"))?;
     if issuer_node_id.to_string() != format!("node:{issuer_public_key}") {
         return Err("membership credential issuer node ID does not match public key".to_string());
@@ -1314,7 +1316,7 @@ pub fn verify_membership_credential(
     };
     let signature_bytes = decode_hex(&member.credential_signature)
         .map_err(|error| format!("invalid membership credential signature: {error}"))?;
-    let signature = iroh::Signature::try_from(signature_bytes.as_slice())
+    let signature = bmux_plugin_sdk::rt::quic::Signature::try_from(signature_bytes.as_slice())
         .map_err(|error| format!("invalid membership credential signature: {error}"))?;
     issuer_public_key
         .verify(
@@ -1636,10 +1638,10 @@ pub fn accept_credential_rotation(
     };
     let public_key = current
         .public_key
-        .parse::<iroh::PublicKey>()
+        .parse::<bmux_plugin_sdk::rt::quic::PublicKey>()
         .map_err(|error| format!("member public key is invalid: {error}"))?;
     let signature_bytes = decode_hex(&request.signature)?;
-    let signature = iroh::Signature::try_from(signature_bytes.as_slice())
+    let signature = bmux_plugin_sdk::rt::quic::Signature::try_from(signature_bytes.as_slice())
         .map_err(|error| format!("invalid credential rotation signature: {error}"))?;
     public_key
         .verify(&canonical_credential_rotation_claims(&claims)?, &signature)
@@ -1988,7 +1990,7 @@ fn validate_iroh_endpoint(endpoint: &str, reference: &str) -> Result<(), String>
         .split_once('?')
         .map_or(reference, |(endpoint_id, _)| endpoint_id);
     endpoint_id
-        .parse::<iroh::EndpointId>()
+        .parse::<bmux_plugin_sdk::rt::quic::EndpointId>()
         .map(|_| ())
         .map_err(|error| {
             format!("advertised Iroh endpoint '{endpoint}' has an invalid ID: {error}")
@@ -2109,7 +2111,7 @@ pub fn redeem_enrollment(
     let request_node_id = request.node_id.parse::<NodeId>()?;
     let request_public_key = request
         .public_key
-        .parse::<iroh::PublicKey>()
+        .parse::<bmux_plugin_sdk::rt::quic::PublicKey>()
         .map_err(|error| format!("invalid joining public key: {error}"))?;
     if request_node_id.to_string() != format!("node:{request_public_key}") {
         return Err("joining node ID does not match joining public key".to_string());
@@ -2544,12 +2546,12 @@ pub fn decode_and_verify_enrollment_token(
     let issuer_public_key = signed
         .claims
         .issuer_public_key
-        .parse::<iroh::PublicKey>()
+        .parse::<bmux_plugin_sdk::rt::quic::PublicKey>()
         .map_err(|error| format!("invalid enrollment issuer public key: {error}"))?;
     if issuer_node_id.to_string() != format!("node:{issuer_public_key}") {
         return Err("enrollment issuer node ID does not match public key".to_string());
     }
-    let signature = iroh::Signature::try_from(signed.signature.as_slice())
+    let signature = bmux_plugin_sdk::rt::quic::Signature::try_from(signed.signature.as_slice())
         .map_err(|error| format!("invalid enrollment signature: {error}"))?;
     issuer_public_key
         .verify(&canonical_claims(&signed.claims)?, &signature)
@@ -2650,7 +2652,7 @@ pub fn validate_member_transport(transport: &MemberTransport) -> Result<(), Stri
         ("device key", &transport.device_key),
     ] {
         let parsed = key
-            .parse::<iroh::PublicKey>()
+            .parse::<bmux_plugin_sdk::rt::quic::PublicKey>()
             .map_err(|error| format!("invalid member transport {label}: {error}"))?;
         if parsed.to_string() != *key {
             return Err(format!("member transport {label} is not canonical"));

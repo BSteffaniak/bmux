@@ -16,10 +16,10 @@ use std::collections::BTreeMap;
 use std::future::Future;
 use std::io;
 use std::pin::Pin;
-use std::sync::Arc;
 use std::time::Duration;
 use switchy_async::sync::watch;
-use tokio::sync::{mpsc, oneshot};
+use switchy_async::sync::{mpsc, oneshot};
+use switchy_thread::sync::Arc;
 
 #[cfg(test)]
 mod tests;
@@ -202,7 +202,7 @@ enum Completion<V> {
 
 /// A running consensus node.
 pub struct Driver<V> {
-    commands: mpsc::Sender<Command<V>>,
+    commands: mpsc::BoundedSender<Command<V>>,
     status: watch::Receiver<Status>,
     task: Option<bmux_plugin_sdk::rt::JoinHandle<()>>,
 }
@@ -346,8 +346,8 @@ struct Run<S: Storage, T> {
     transport: Arc<T>,
     jitter: Jitter,
     config: DriverConfig,
-    inbox: mpsc::Receiver<Command<S::View>>,
-    loopback: mpsc::WeakSender<Command<S::View>>,
+    inbox: mpsc::BoundedReceiver<Command<S::View>>,
+    loopback: mpsc::WeakBoundedSender<Command<S::View>>,
     status: watch::Sender<Status>,
 }
 
@@ -617,7 +617,7 @@ fn on_completion<V>(
 fn send_snapshot<V: Send + 'static, T: Transport>(
     engine: &mut Engine,
     transport: &Arc<T>,
-    loopback: &mpsc::WeakSender<Command<V>>,
+    loopback: &mpsc::WeakBoundedSender<Command<V>>,
     to: NodeId,
     term: Term,
     seq: u64,
@@ -653,7 +653,7 @@ fn apply_effects<V: Send + 'static, T: Transport>(
     state: &mut Loop<V>,
     operations: &mpsc::UnboundedSender<Operation>,
     transport: &Arc<T>,
-    loopback: &mpsc::WeakSender<Command<V>>,
+    loopback: &mpsc::WeakBoundedSender<Command<V>>,
     jitter: &mut Jitter,
 ) -> bool {
     let mut stopped = false;
@@ -749,7 +749,7 @@ fn apply_effects<V: Send + 'static, T: Transport>(
 fn forward_reply<V: Send + 'static>(
     to: NodeId,
     call: Reply,
-    loopback: mpsc::WeakSender<Command<V>>,
+    loopback: mpsc::WeakBoundedSender<Command<V>>,
 ) {
     bmux_plugin_sdk::rt::spawn(async move {
         if let Some(message) = call.await

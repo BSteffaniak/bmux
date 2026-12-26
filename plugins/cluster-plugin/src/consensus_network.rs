@@ -10,7 +10,7 @@ use bmux_cluster_plugin_api::cluster_types::{
 use bmux_plugin::ServiceCaller;
 use bmux_plugin_sdk::encode_service_message;
 use std::future::Future;
-use std::sync::Arc;
+use switchy_thread::sync::Arc;
 
 pub(crate) const PEER_READ_OPERATION: &str = "cluster-peer-read/v1/read_linearizable";
 pub(crate) const PEER_OBSERVE_OPERATION: &str = "cluster-peer-observe/v1/observe_workers";
@@ -720,8 +720,8 @@ fn staged_reader_stops_after_cancellation() {
     let mut file = switchy_fs::sync::tempfile().unwrap();
     file.write_all(&[1; 16384]).unwrap();
     file.rewind().unwrap();
-    let status = std::sync::atomic::AtomicU8::new(0);
-    let closing = std::sync::atomic::AtomicBool::new(false);
+    let status = switchy_thread::sync::atomic::AtomicU8::new(0);
+    let closing = switchy_thread::sync::atomic::AtomicBool::new(false);
     let mut reader = CancellableTransferReader {
         file: &mut file,
         status: &status,
@@ -729,21 +729,26 @@ fn staged_reader_stops_after_cancellation() {
     };
     let mut bytes = [0; 16384];
     assert_eq!(reader.read(&mut bytes).unwrap(), 8192);
-    closing.store(true, std::sync::atomic::Ordering::SeqCst);
+    closing.store(true, switchy_thread::sync::atomic::Ordering::SeqCst);
     assert!(reader.read_exact(&mut bytes[..1]).is_err());
     assert!(reader.rewind().is_err());
 }
 
 struct CancellableTransferReader<'a> {
     file: &'a mut switchy_fs::sync::File,
-    status: &'a std::sync::atomic::AtomicU8,
-    closing: &'a std::sync::atomic::AtomicBool,
+    status: &'a switchy_thread::sync::atomic::AtomicU8,
+    closing: &'a switchy_thread::sync::atomic::AtomicBool,
 }
 
 impl CancellableTransferReader<'_> {
     fn check(&self) -> std::io::Result<()> {
-        if self.status.load(std::sync::atomic::Ordering::SeqCst) != 0
-            || self.closing.load(std::sync::atomic::Ordering::SeqCst)
+        if self
+            .status
+            .load(switchy_thread::sync::atomic::Ordering::SeqCst)
+            != 0
+            || self
+                .closing
+                .load(switchy_thread::sync::atomic::Ordering::SeqCst)
         {
             // Interrupted is retried by read_exact; cancellation must terminate it.
             return Err(std::io::Error::other("staged validation cancelled"));
@@ -774,8 +779,8 @@ pub fn validate_staged_object(
     file: &mut switchy_fs::sync::File,
     total: u64,
     header: &bmux_cluster_plugin_api::cluster_consensus_transfer_types::TransferHeader,
-    status: &std::sync::atomic::AtomicU8,
-    closing: &std::sync::atomic::AtomicBool,
+    status: &switchy_thread::sync::atomic::AtomicU8,
+    closing: &switchy_thread::sync::atomic::AtomicBool,
 ) -> std::io::Result<()> {
     use bmux_cluster_plugin_api::cluster_consensus_transfer_types::TransferPurpose;
     use std::io::Error;
@@ -1067,7 +1072,7 @@ pub fn authenticate_request(
 
 #[derive(Clone, Default)]
 pub struct ConsensusNodeRegistry {
-    nodes: Arc<std::sync::RwLock<std::collections::BTreeMap<NodeId, ConsensusNode>>>,
+    nodes: Arc<switchy_thread::sync::RwLock<std::collections::BTreeMap<NodeId, ConsensusNode>>>,
 }
 
 impl ConsensusNodeRegistry {
@@ -2298,7 +2303,7 @@ mod tests {
 
     #[derive(Default)]
     struct SnapshotAuthCaller {
-        storage: std::sync::Mutex<std::collections::BTreeMap<String, Vec<u8>>>,
+        storage: switchy_thread::sync::Mutex<std::collections::BTreeMap<String, Vec<u8>>>,
         scope: crate::durable_storage::TestScope,
     }
 

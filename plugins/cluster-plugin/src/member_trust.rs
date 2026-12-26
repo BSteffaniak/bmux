@@ -23,15 +23,26 @@ use bmux_connections_plugin_api::{
     hosting_types, peer_trust_commands, peer_trust_state, peer_trust_types,
 };
 use bmux_plugin::{ServiceCaller, ServiceCallerDispatchClient};
+use bmux_plugin_sdk::rt::time::Instant;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::future::Future;
-use std::sync::{Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use switchy_thread::sync::{Arc, Mutex, PoisonError};
 
-/// When this process first saw each member that left: the start of its
-/// [`LEAVE_GRACE`]. Lost on restart, which only lengthens the grace.
-static LEAVES_SEEN: Mutex<BTreeMap<String, Instant>> = Mutex::new(BTreeMap::new());
+/// What one plugin instance's reconcile passes share.
+#[derive(Debug, Default, Clone)]
+pub struct Passes(Arc<PassesInner>);
+
+#[derive(Debug, Default)]
+struct PassesInner {
+    /// Passes run one at a time, so two member views never interleave their
+    /// connections changes.
+    turn: switchy_async::sync::Mutex<()>,
+    /// When a pass first saw each member that left: the start of its
+    /// [`LEAVE_GRACE`]. Lost on restart, which only lengthens the grace.
+    leaves_seen: Mutex<BTreeMap<String, Instant>>,
+}
 
 const OWNED_STORAGE_KEY: &str = "cluster.transport.owned.v1";
 const OWNED_VERSION: u8 = 1;
@@ -333,10 +344,6 @@ async fn settle_pending(
     }
 }
 
-/// Passes in this process run one at a time, so two member views never
-/// interleave their connections changes.
-static RECONCILING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
 /// Reconcile this node's connections state with `members`. A node that holds
 /// no cluster identity (it left) releases everything the cluster owns,
 /// whatever `members` says.
@@ -344,7 +351,12 @@ static RECONCILING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 /// The cluster's durable mutation lock is held only to read the owned record
 /// and to write back what this pass changed (merged into the record as it is
 /// then), never across the connections calls in between.
-pub async fn reconcile<C>(caller: &C, local_node_id: &str, members: &[ClusterMember]) -> Reconciled
+pub async fn reconcile<C>(
+    passes: &Passes,
+    caller: &C,
+    local_node_id: &str,
+    members: &[ClusterMember],
+) -> Reconciled
 where
     C: ServiceCaller + ClusterRuntimeOps + Sync,
 {
@@ -352,7 +364,7 @@ where
         problems: vec![problem],
         recheck_at: None,
     };
-    let _pass = RECONCILING.lock().await;
+    let _pass = passes.0.turn.lock().await;
     let (plan, before, recheck_at) = {
         let _guard = match caller.durable_mutation() {
             Ok(guard) => guard,
@@ -366,7 +378,11 @@ where
         plan.now_unix_ms = crate::storage::now_unix_ms();
         let recheck_at = plan.settle(
             Instant::now(),
-            &mut LEAVES_SEEN.lock().unwrap_or_else(PoisonError::into_inner),
+            &mut passes
+                .0
+                .leaves_seen
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
         );
         match load_owned(caller) {
             Ok(owned) => (plan, owned, recheck_at),
@@ -665,7 +681,7 @@ impl<C: ServiceCaller + Sync + ?Sized> PeerTrust for Connections<'_, C> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Mutex;
+    use switchy_thread::sync::Mutex;
 
     #[derive(Default)]
     struct Fake {

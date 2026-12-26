@@ -309,14 +309,14 @@ impl<T: HostRuntimeApi + Sync> LaunchOps for T {
 /// activation, which serves this plugin's storage in process.
 pub struct AttachedLaunch {
     route: bmux_plugin::AsyncServiceClient,
-    host: std::sync::Arc<bmux_plugin::TypedServiceCaller>,
+    host: switchy_thread::sync::Arc<bmux_plugin::TypedServiceCaller>,
 }
 
 impl AttachedLaunch {
     #[must_use]
     pub const fn new(
         route: bmux_plugin::AsyncServiceClient,
-        host: std::sync::Arc<bmux_plugin::TypedServiceCaller>,
+        host: switchy_thread::sync::Arc<bmux_plugin::TypedServiceCaller>,
     ) -> Self {
         Self { route, host }
     }
@@ -1301,7 +1301,7 @@ mod probe_authority_tests {
         saved_hosts_state,
     };
     use bmux_plugin_sdk::{Result as PluginResult, ServiceKind};
-    use std::sync::Mutex;
+    use switchy_thread::sync::Mutex;
 
     const PINNED: &str = "pinned-host-key";
 

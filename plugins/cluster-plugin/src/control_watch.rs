@@ -6,8 +6,8 @@
 //! latest revision once.
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use switchy_thread::sync::atomic::{AtomicU64, Ordering};
+use switchy_thread::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use bmux_plugin_sdk::WireEventSink;
 
@@ -66,7 +66,9 @@ impl ControlWatch {
         Ok(revision)
     }
 
-    fn subscribers(&self) -> std::sync::MutexGuard<'_, BTreeMap<switchy_uuid::Uuid, u64>> {
+    fn subscribers(
+        &self,
+    ) -> switchy_thread::sync::MutexGuard<'_, BTreeMap<switchy_uuid::Uuid, u64>> {
         self.subscribers
             .lock()
             .unwrap_or_else(PoisonError::into_inner)

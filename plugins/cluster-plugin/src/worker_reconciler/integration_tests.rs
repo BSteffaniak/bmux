@@ -10,8 +10,8 @@ use bmux_cluster_plugin_api::cluster_types::{
 use bmux_cluster_plugin_api::cluster_worker_command::ClusterWorkerCommandService as _;
 use bmux_cluster_plugin_api::cluster_worker_state::ClusterWorkerStateService as _;
 use std::collections::VecDeque;
-use std::sync::{Arc, Mutex};
 use switchy_fs::standard::temp_dir::TempDir;
+use switchy_thread::sync::{Arc, Mutex};
 
 #[derive(Clone, Default)]
 struct RecordingRuntime {
@@ -192,7 +192,7 @@ struct Workers {
     /// Unanswered calls under way, and the most there were at once.
     unanswered: Arc<Mutex<(usize, usize)>>,
     /// Announces a launch and loses its response, when set.
-    lose_responses: Arc<Mutex<Option<Arc<tokio::sync::Notify>>>>,
+    lose_responses: Arc<Mutex<Option<Arc<switchy_async::sync::Notify>>>>,
 }
 
 impl Workers {
@@ -611,7 +611,7 @@ async fn the_next_leader_recovers_launches_without_starting_one_twice() {
     let waiting = [cluster.add_launch(100, &dead).await];
     let running = [cluster.add_launch(200, &healthy).await];
 
-    let launched = Arc::new(tokio::sync::Notify::new());
+    let launched = Arc::new(switchy_async::sync::Notify::new());
     *cluster.workers.lose_responses.lock().unwrap() = Some(launched.clone());
     let mut reconciler = cluster.reconciler().await;
     cluster

@@ -2,7 +2,7 @@ use super::*;
 use crate::consensus_engine::{Config, Recovered};
 use crate::consensus_model::{Entry, EntryPayload, HardState};
 use std::collections::BTreeSet;
-use std::sync::Mutex;
+use switchy_thread::sync::Mutex;
 
 fn node(id: u64) -> NodeId {
     NodeId::from(id)

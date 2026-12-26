@@ -8,8 +8,8 @@ use crate::control_codec::FeatureActivationCommand;
 use bmux_cluster_plugin_api::cluster_types::{
     CommandId, ControlCommand, ControlCommandRequest, WorkspaceId,
 };
-use std::sync::RwLock;
 use switchy_fs::standard::temp_dir::TempDir;
+use switchy_thread::sync::RwLock;
 
 /// Routes engine messages between registered nodes; isolated nodes neither
 /// send nor receive.
@@ -129,7 +129,7 @@ const HANG_GUARD: Duration = Duration::from_secs(120);
 
 /// Resolves once any of `watches` sees a status newer than the one it last saw.
 async fn any_status_change(watches: &[switchy_async::sync::watch::Receiver<Status>]) {
-    let (changed, mut any) = tokio::sync::mpsc::channel(watches.len().max(1));
+    let (changed, mut any) = switchy_async::sync::mpsc::channel(watches.len().max(1));
     let tasks: Vec<_> = watches
         .iter()
         .map(|watch| {

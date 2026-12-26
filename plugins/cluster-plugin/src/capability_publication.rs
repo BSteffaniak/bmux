@@ -86,10 +86,10 @@ pub fn verify_owned_report(
     crate::membership::verify_membership_credential(member, verified_at_unix_ms)?;
     let key = member
         .public_key
-        .parse::<iroh::PublicKey>()
+        .parse::<bmux_plugin_sdk::rt::quic::PublicKey>()
         .map_err(|e| e.to_string())?;
-    let signature =
-        iroh::Signature::try_from(report.signature.as_slice()).map_err(|e| e.to_string())?;
+    let signature = bmux_plugin_sdk::rt::quic::Signature::try_from(report.signature.as_slice())
+        .map_err(|e| e.to_string())?;
     key.verify(&payload, &signature)
         .map_err(|_| "invalid capability report signature".into())
 }

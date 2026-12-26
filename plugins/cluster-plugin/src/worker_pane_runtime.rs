@@ -10,9 +10,9 @@ use bmux_cluster_plugin_api::cluster_types::{
 };
 use bmux_pane_runtime_plugin_api::{attach_runtime_state, pane_runtime_commands};
 use bmux_plugin::TypedServiceCaller;
-use std::sync::Arc;
+use switchy_thread::sync::Arc;
 
-tokio::task_local! {
+switchy_async::task_local! {
     /// The caller of the service invocation being served, while it is served.
     static INVOCATION_CALLER: Arc<TypedServiceCaller>;
 }
@@ -314,7 +314,7 @@ mod tests {
         CommandId, ExecutionId, LogicalPaneId, WorkerExecution, WorkerExecutionState,
         WorkerOperationClass, WorkspaceId,
     };
-    use std::sync::Mutex;
+    use switchy_thread::sync::Mutex;
 
     struct AcceptLease;
 
