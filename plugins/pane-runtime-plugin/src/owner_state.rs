@@ -38,8 +38,20 @@ pub(crate) trait SessionRecords: Send + Sync {
     /// contexts and its clients' selections of it. False (and nothing else
     /// changed) when it was not recorded.
     fn forget(&self, session: SessionId) -> Pending<'_, bool>;
+    /// Close `session`'s contexts and clear its clients' selections of it,
+    /// recorded or not.
+    fn release(&self, _session: SessionId) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        Box::pin(std::future::ready(()))
+    }
     /// Every recorded session, in the order the records list them.
     fn list(&self) -> Pending<'_, Vec<SessionId>>;
+    /// The name `session` is recorded with, if it has one.
+    fn name(
+        &self,
+        _session: SessionId,
+    ) -> Pin<Box<dyn Future<Output = Option<String>> + Send + '_>> {
+        Box::pin(std::future::ready(None))
+    }
 }
 
 /// No records are kept: without a sessions plugin no session can be made.
@@ -93,6 +105,13 @@ impl SessionRecords for OwnerRecords {
                     bmux_error::bail!("forgetting session {}: {error:?}", session.0)
                 }
             }
+            self.release(session).await;
+            Ok(true)
+        })
+    }
+
+    fn release(&self, session: SessionId) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        Box::pin(async move {
             // Without a contexts or clients plugin there is nothing to clean.
             if let Err(error) =
                 bmux_contexts_plugin_api::contexts_session_removal_v1::v1::Client::remote(
@@ -112,7 +131,24 @@ impl SessionRecords for OwnerRecords {
             {
                 switchy_log::warn!(%error, session_id = %session.0, "ended session's selections not cleared");
             }
-            Ok(true)
+        })
+    }
+
+    fn name(
+        &self,
+        session: SessionId,
+    ) -> Pin<Box<dyn Future<Output = Option<String>> + Send + '_>> {
+        use bmux_sessions_plugin_api::sessions_state;
+        Box::pin(async move {
+            sessions_state::v1::Client::remote(self.0.clone())
+                .get_session(sessions_state::SessionSelector {
+                    id: Some(session.0),
+                    name: None,
+                })
+                .await
+                .ok()?
+                .ok()?
+                .name
         })
     }
 

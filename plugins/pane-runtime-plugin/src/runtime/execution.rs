@@ -1057,9 +1057,10 @@ pub(super) async fn create_reserved_environment(
         if let Err(error) = authorized(authorize(id.0)).await {
             return Err(rollback_prepared(&mut prepared, error).await);
         }
-        if let Err(error) = records.record(id, name).await {
-            return Err(rollback_prepared(&mut prepared, failed(error)).await);
-        }
+        let starting = match host.record_session(id, name).await {
+            Ok(starting) => starting,
+            Err(error) => return Err(rollback_prepared(&mut prepared, failed(error)).await),
+        };
         let commit = handle.0.lock().map_err(failed).and_then(|mut manager| {
             manager
                 .commit_fresh_runtime(id, &mut prepared)
@@ -1072,6 +1073,7 @@ pub(super) async fn create_reserved_environment(
             }
             return Err(error);
         }
+        drop(starting);
         Ok(reference)
     });
     started

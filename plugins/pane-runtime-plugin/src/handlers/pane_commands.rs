@@ -1083,11 +1083,14 @@ async fn new_session_with_runtime(
     // its name. The `name-already-exists` error variant was removed
     // from the BPDL wire type for this reason.
     let session_id = SessionId(crate::ids::new_uuid());
-    if let Err(error) = records.record(session_id, name).await {
-        return Ok(Err(failed_session(format!(
-            "failed creating session: {error:#}"
-        ))));
-    }
+    let starting = match host.record_session(session_id, name).await {
+        Ok(starting) => starting,
+        Err(error) => {
+            return Ok(Err(failed_session(format!(
+                "failed creating session: {error:#}"
+            ))));
+        }
+    };
 
     let started = match host.registered_session_runtime() {
         Some(runtime) => runtime.0.start_runtime_within(session_id, None).await,
@@ -1099,6 +1102,7 @@ async fn new_session_with_runtime(
         let rollback = records.forget(session_id).await.map(|_| ());
         return Ok(Err(runtime_creation_failure(session_id, &error, rollback)));
     }
+    drop(starting);
 
     // NOTE: this handler deliberately does NOT create a context for the
     // new session. Context lifecycle is owned by `bmux.contexts`

@@ -245,6 +245,9 @@ pub(crate) struct PaneRuntimeHost {
     owners: Option<bmux_plugin_sdk::PluginHostServices>,
     /// The records of the sessions this runtime runs.
     session_records: Arc<dyn crate::owner_state::SessionRecords>,
+    /// Sessions on their way to a runtime (see [`StartingSession`]), once for
+    /// each reason.
+    starting_sessions: Arc<Mutex<Vec<SessionId>>>,
     /// Which context runs each session, kept from the contexts plugin.
     session_contexts: Arc<crate::owner_state::SessionContexts>,
     /// Which clients the contexts plugin left with no input target.
@@ -272,6 +275,24 @@ pub(crate) struct PaneRuntimeHost {
     keep_commands: Arc<std::sync::OnceLock<KeepCommands>>,
     /// This activation's report of saved-state changes to the snapshot plugin.
     snapshot_changes: Arc<std::sync::OnceLock<bmux_plugin::coalesced_report::CoalescedReport>>,
+}
+
+/// A session is recorded before its runtime is published. Until then, this
+/// tells it from one whose runtime is gone.
+#[must_use]
+pub(crate) struct StartingSession {
+    starting: Arc<Mutex<Vec<SessionId>>>,
+    session: SessionId,
+}
+
+impl Drop for StartingSession {
+    fn drop(&mut self) {
+        if let Ok(mut starting) = self.starting.lock()
+            && let Some(at) = starting.iter().position(|id| *id == self.session)
+        {
+            starting.swap_remove(at);
+        }
+    }
 }
 
 impl std::fmt::Debug for PaneRuntimeHost {
@@ -310,6 +331,7 @@ impl PaneRuntimeHost {
             client_restrictions: Arc::default(),
             owners: None,
             session_records: Arc::new(crate::owner_state::NoRecords),
+            starting_sessions: Arc::default(),
             session_contexts: Arc::default(),
             cleared_selections: Arc::default(),
             managed_scope: Arc::default(),
@@ -584,8 +606,8 @@ impl PaneRuntimeHost {
         self
     }
 
-    /// Keep session records in `records` (a simulation's fake).
-    #[cfg(feature = "simulator")]
+    /// Keep session records in `records` (a fake).
+    #[cfg(any(test, feature = "simulator"))]
     pub(crate) fn with_session_records(
         mut self,
         records: Arc<dyn crate::owner_state::SessionRecords>,
@@ -597,6 +619,36 @@ impl PaneRuntimeHost {
     /// The records of the sessions this runtime runs.
     pub(crate) fn session_records(&self) -> Arc<dyn crate::owner_state::SessionRecords> {
         Arc::clone(&self.session_records)
+    }
+
+    /// Record a new session. Hold what this returns until its runtime is
+    /// published, or its record forgotten again.
+    pub(crate) async fn record_session(
+        &self,
+        session: SessionId,
+        name: Option<String>,
+    ) -> Result<StartingSession> {
+        let starting = self.session_starts(session);
+        self.session_records.record(session, name).await?;
+        Ok(starting)
+    }
+
+    /// `session` gets its runtime while what this returns is held.
+    fn session_starts(&self, session: SessionId) -> StartingSession {
+        let starting = Arc::clone(&self.starting_sessions);
+        if let Ok(mut sessions) = starting.lock() {
+            sessions.push(session);
+        }
+        StartingSession { starting, session }
+    }
+
+    /// Whether `session` has a runtime, or is getting one.
+    pub(crate) fn session_runs_or_starts(&self, session: SessionId) -> bool {
+        // Asked in this order: a start ends after its runtime is published.
+        self.starting_sessions
+            .lock()
+            .is_ok_and(|starting| starting.contains(&session))
+            || self.session_runtime_handle().0.session_exists(session)
     }
 
     /// Which context runs each session, as this activation keeps it.
@@ -7407,16 +7459,6 @@ fn floating_pane_ids(runtime: &SessionRuntimeHandle) -> BTreeSet<Uuid> {
         .collect()
 }
 
-fn tiled_pane_ids(runtime: &SessionRuntimeHandle) -> BTreeSet<Uuid> {
-    let floating = floating_pane_ids(runtime);
-    runtime
-        .panes
-        .keys()
-        .copied()
-        .filter(|pane_id| !floating.contains(pane_id))
-        .collect()
-}
-
 fn ordered_tiled_pane_ids(runtime: &SessionRuntimeHandle) -> Vec<Uuid> {
     let mut pane_ids = Vec::new();
     if let Some(layout_root) = &runtime.layout_root {
@@ -7463,9 +7505,27 @@ fn floating_summary(surface: FloatingSurfaceRuntime) -> FloatingPaneRuntimeSumma
 }
 
 fn validate_runtime_layout_matches_panes(runtime: &SessionRuntimeHandle) -> Result<()> {
-    let pane_ids = tiled_pane_ids(runtime);
+    validate_layout(
+        runtime.layout_root.as_ref(),
+        runtime.panes.keys().copied(),
+        floating_pane_ids(runtime),
+    )
+}
+
+/// Whether `layout` holds each of `panes` that is not `floating` once, and
+/// nothing else.
+pub(crate) fn validate_layout(
+    layout: Option<&PaneLayoutNode>,
+    panes: impl IntoIterator<Item = Uuid>,
+    floating: impl IntoIterator<Item = Uuid>,
+) -> Result<()> {
+    let floating: BTreeSet<Uuid> = floating.into_iter().collect();
+    let pane_ids: BTreeSet<Uuid> = panes
+        .into_iter()
+        .filter(|pane_id| !floating.contains(pane_id))
+        .collect();
     let mut layout_ids = BTreeSet::new();
-    if let Some(layout_root) = &runtime.layout_root {
+    if let Some(layout_root) = layout {
         collect_runtime_layout_pane_ids(layout_root, &mut layout_ids)?;
     }
     if pane_ids != layout_ids {
@@ -8730,6 +8790,13 @@ impl SessionRuntimeManager {
             .collect::<Vec<_>>();
 
         let runtime_layout_root = layout_root.or_else(|| layout_from_panes(&panes));
+        // Before any program starts: a session refused afterwards would leave
+        // its programs running in no session.
+        validate_layout(
+            runtime_layout_root.as_ref(),
+            panes.iter().map(|pane| pane.id),
+            floating_surfaces.iter().map(|surface| surface.pane_id),
+        )?;
 
         // Re-validate the persisted zoom against the same invariants
         // `toggle_zoom` enforces: the pane must be a tiled pane in this
@@ -8830,12 +8897,7 @@ impl SessionRuntimeManager {
                 observer_projections: BTreeMap::new(),
             },
         );
-        let runtime = self
-            .runtimes
-            .get(&session_id)
-            .expect("runtime inserted before validation");
-        validate_runtime_layout_matches_panes(runtime)?;
-        for pane in runtime.panes.values() {
+        for pane in self.runtimes[&session_id].panes.values() {
             self.register_pane_input(session_id, pane);
         }
 
@@ -12821,6 +12883,8 @@ struct ServerSessionRuntimeAdapter {
 struct RuntimeStartEntry {
     starts: RuntimeStartsInFlight,
     session_id: SessionId,
+    /// The caller may be gone before the start ends.
+    _starting: StartingSession,
 }
 
 impl Drop for RuntimeStartEntry {
@@ -13010,6 +13074,7 @@ impl ServerSessionRuntimeAdapter {
         let entry = RuntimeStartEntry {
             starts: Arc::clone(&self.starts),
             session_id,
+            _starting: self.host.session_starts(session_id),
         };
         drop(bmux_plugin_sdk::rt::spawn(async move {
             let outcome = adapter
@@ -29058,6 +29123,11 @@ exit 7"#
             })
         );
         assert!(adapter.starts.lock().unwrap().contains_key(&session));
+        assert!(!adapter.session_exists(session));
+        assert!(
+            adapter.host.session_runs_or_starts(session),
+            "its caller is gone, but it starts"
+        );
         // Joins the start in flight: a second start would fail "already exists".
         adapter
             .start_runtime_within(session, Some(Duration::from_secs(10)))
@@ -29074,6 +29144,7 @@ exit 7"#
         })
         .await
         .expect("the finished start's entry ends");
+        assert_eq!(*adapter.host.starting_sessions.lock().unwrap(), []);
         let removed = adapter
             .inner
             .lock()
