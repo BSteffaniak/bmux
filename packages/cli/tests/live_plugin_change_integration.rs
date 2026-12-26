@@ -17,7 +17,8 @@ use bmux_ipc::InvokeServiceKind;
 use bmux_plugin_sdk::host_points::host_plugin_problems::PluginProblem;
 use bmux_plugin_sdk::host_points::host_plugins_types::{Change, RunningPlugin};
 use bmux_plugin_sdk::host_points::{
-    host_plugin_problems, host_plugins_commands, host_plugins_events, host_plugins_state,
+    host_plugin_problems, host_plugin_settings, host_plugins_commands, host_plugins_events,
+    host_plugins_state,
 };
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -65,6 +66,7 @@ struct Fixture {
     server: support::ServerEnv,
     manifest: PathBuf,
     editions: PathBuf,
+    config: String,
 }
 
 impl Fixture {
@@ -73,15 +75,23 @@ impl Fixture {
         let editions = server.root().join("plugins").join(PLUGIN);
         std::fs::create_dir_all(&editions).expect("create plugin dir");
         let manifest = editions.join("plugin.toml");
-        server.write_config(&format!(
+        let config = format!(
             "[plugins.sources.\"{PLUGIN}\"]\nsource = \"dynamic\"\nmanifest = {:?}\n",
             manifest.display().to_string()
-        ));
+        );
+        server.write_config(&config);
         Self {
             server,
             manifest,
             editions,
+            config,
         }
+    }
+
+    /// Save the configuration with this label for the plugin.
+    fn label(&self, label: &str) {
+        self.server
+            .write_config(&format!("{}{}", self.config, labelled(label)));
     }
 
     /// Make `edition` the installed one.
@@ -92,6 +102,10 @@ impl Fixture {
     async fn connect(&self, name: &str) -> BmuxClient {
         connect(&self.server, name).await
     }
+}
+
+fn labelled(label: &str) -> String {
+    format!("[plugins.settings.\"{PLUGIN}\"]\nlabel = {label:?}\n")
 }
 
 /// Make the parts of the plugin in `directories` the selected version, or
@@ -213,6 +227,45 @@ async fn edition(client: &mut BmuxClient) -> Result<String, String> {
         &(),
     )
     .await
+}
+
+/// Wait until the server's part of the plugin uses `label`.
+async fn label_becomes(client: &mut BmuxClient, label: &str) {
+    switchy_async::time::timeout(support::HANG_GUARD, async {
+        while label_now(client).await != label {
+            switchy_async::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("the label never became {label}"));
+}
+
+async fn label_now(client: &mut BmuxClient) -> String {
+    let operation = (
+        "example.live.use",
+        InvokeServiceKind::Query,
+        "live-state/v1",
+        "label",
+    );
+    invoke(client, operation, &()).await.expect("label")
+}
+
+/// Wait until the plugin is among those that did not take their settings:
+/// whether it still runs, and why it did not.
+async fn refusal(client: &mut BmuxClient) -> (bool, String) {
+    switchy_async::time::timeout(support::HANG_GUARD, async {
+        loop {
+            let refused = host_plugin_settings::client::refused(client)
+                .await
+                .expect("refused settings");
+            if let Some(refused) = refused.into_iter().find(|refused| refused.id == PLUGIN) {
+                return (refused.runs, refused.reason);
+            }
+            switchy_async::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("a refusal")
 }
 
 async fn bump(client: &mut BmuxClient) -> u64 {
@@ -429,6 +482,78 @@ async fn a_plugin_that_does_not_stop_is_not_replaced() {
 }
 
 #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn settings_a_plugin_refused_do_not_stop_it_later() {
+    let mut fixture = Fixture::new("live-plugin-refuses");
+    let one = package("one", &fixture.editions);
+    let two = package("two", &fixture.editions);
+    fixture.install(&one);
+    fixture.label("calm");
+    fixture.server.start();
+    let mut client = fixture.connect("live-plugin-test").await;
+    assert_eq!(label_now(&mut client).await, "calm");
+    assert_eq!(bump(&mut client).await, 1);
+    fixture.label("bright");
+    label_becomes(&mut client, "bright").await;
+    assert_eq!(bump(&mut client).await, 2, "it was not started again");
+
+    fixture.label("refused");
+    let (runs, reason) = refusal(&mut client).await;
+    assert!(runs && reason.contains("is not taken"), "{reason}");
+    // Another version might take them. This one does not either, and the first
+    // comes back with the settings it accepted.
+    fixture.install(&two);
+    let change = sync(&mut client, false).await;
+    assert!(matches!(change, Change::RolledBack { .. }), "{change:?}");
+    assert_eq!(edition(&mut client).await.unwrap(), "one");
+    assert_eq!(label_now(&mut client).await, "bright");
+    fixture.label("warm");
+    label_becomes(&mut client, "warm").await;
+    assert_eq!(sync(&mut client, false).await, Change::Replaced);
+    assert_eq!(edition(&mut client).await.unwrap(), "two");
+    assert_eq!(label_now(&mut client).await, "warm");
+    drop(client);
+    fixture.server.finish();
+}
+
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_plugin_that_never_answers_about_its_settings_is_given_up() {
+    let mut fixture = Fixture::new("live-plugin-silent");
+    fixture.server.teardown_timeout_secs = Some(2);
+    let one = package("one", &fixture.editions);
+    fixture.install(&one);
+    fixture.server.start();
+    let mut client = fixture.connect("live-plugin-test").await;
+    fixture.label("unanswered");
+    let (runs, reason) = refusal(&mut client).await;
+    assert!(!runs, "{reason}");
+    assert!(edition(&mut client).await.is_err());
+
+    // Everything else goes on: other settings, changes of plugins, and the end.
+    let theme = |name| format!("[plugins.settings.\"bmux.theme\"]\ntheme = \"{name}\"\n");
+    let config = format!("{}{}", fixture.config, labelled("unanswered"));
+    let write = |more: &str| fixture.server.write_config(&format!("{config}{more}"));
+    write(&theme("no-such-theme"));
+    switchy_async::time::timeout(support::HANG_GUARD, async {
+        while host_plugin_settings::client::refused(&mut client)
+            .await
+            .expect("refused settings")
+            .len()
+            != 2
+        {
+            switchy_async::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the theme's answer");
+    let change = sync(&mut client, true).await;
+    assert!(matches!(change, Change::NeedsRestart { .. }), "{change:?}");
+    drop(client);
+    let began = std::time::Instant::now();
+    fixture.server.finish();
+    assert!(began.elapsed() < Duration::from_secs(60));
+}
+
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
 async fn installed_plugins_follow_their_selection() {
     let mut server = support::ServerEnv::new("installed-plugin");
     let root = server.data_dir.join("installed-plugins");
@@ -574,6 +699,26 @@ async fn an_attached_client_follows_the_change() {
         "attached client: {before} KiB, {after} KiB after {RELOADS} changes ({} KiB each)",
         after.saturating_sub(before) / RELOADS as u64
     );
+
+    // The panel starts again with other settings, and goes back when it cannot.
+    server.write_config(&labelled("calm"));
+    shows("panel one calm");
+    server.write_config(&labelled("unshown"));
+    shows("did not start with its new settings");
+    shows("panel one calm");
+    // When something else changes they are not tried again: this notice stays.
+    server.write_config(&format!(
+        "[behavior]\nkitty_keyboard = false\n{}",
+        labelled("unshown")
+    ));
+    let waits = "behavior.kitty_keyboard: takes effect after a restart";
+    shows(waits);
+    switchy_async::time::sleep(Duration::from_secs(2)).await;
+    shows(waits);
+    shows("panel one calm");
+    server.write_config("");
+    gone("panel one calm");
+    shows("panel one");
 
     // The rest of the attachment never noticed.
     drive.ok(
