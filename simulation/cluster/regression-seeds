@@ -1,0 +1,11 @@
+# Seeds `cargo sim cluster --regression` runs (each in its own process, replayed to verify
+# determinism). Each line is `SEED [EPOCH] [NAME=VALUE ...] # note`. Add a seed when its failure
+# led to a fix.
+1
+2
+3
+42
+1337
+3 82961910623287 # a power cut after founding lost the consensus store; joining through a member that does not lead got stuck
+8 35189435852315 # a machine that joined without having the log yet refused every other member
+10 22055589237155 # a new invite was refused because an earlier, unfinished join had paired the machine

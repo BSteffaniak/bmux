@@ -40,7 +40,7 @@ forbid = [
 [status]
 product     = "../Cargo.toml"
 record      = "coverage.txt"
-simulations = ["consensus", "consensus-cluster", "local-terminal", "pane-runtime", "pty", "remote", "server"]
+simulations = ["cluster", "consensus", "consensus-cluster", "local-terminal", "pane-runtime", "pty", "remote", "server"]
 
 # Every crate the simulations link from a registry or git repository, as with `cargo vet`: a
 # crate (or version) not covered here fails the check until it is audited.

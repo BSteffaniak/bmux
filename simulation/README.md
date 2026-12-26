@@ -8,6 +8,7 @@ replays exactly on the same build.
 
 | Simulation                                         | Tests                                                                                                                                              |
 | -------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [`cluster`](cluster/README.md)                     | bmux clusters: several whole hosts with the cluster plugin, joined by invites, through crashes, power cuts, partitions and relay outages           |
 | [`consensus-cluster`](consensus-cluster/README.md) | a three-node consensus cluster (real driver and redb store on the crash-modelling filesystem) under partitions, lossy links and power-loss crashes |
 | [`consensus`](consensus/README.md)                 | the owned consensus engine, model checked: exhaustive search plus seeded random walks with crashes, loss, duplication and membership change        |
 | [`pty`](pty/README.md)                             | `bmux_pty` against a simulated kernel                                                                                                              |

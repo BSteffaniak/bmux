@@ -116,8 +116,13 @@ impl Host {
     pub fn crash(self, power: bool) -> std::io::Result<()> {
         // Its sockets close without a word to anyone.
         switchy_network::node_down(NODE);
-        self.program.end();
-        drop(self);
+        let Self {
+            server,
+            program,
+            plugins,
+        } = self;
+        program.end();
+        program.enter(|| drop((plugins, server)));
         let policy = if power {
             CrashPolicy::power_loss()
         } else {

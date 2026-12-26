@@ -440,6 +440,7 @@ jobs:
           cargo sim local-terminal --check
           cargo sim server --check
           cargo sim remote --check
+          cargo sim cluster --check
 
       # No crate may be covered less than simulation/coverage.txt records.
       - name: How much of bmux the simulations cover
@@ -462,6 +463,7 @@ jobs:
           cargo sim local-terminal --regression
           cargo sim server --regression
           cargo sim remote --regression
+          cargo sim cluster --regression
 
       # Each run is replayed alone in a fresh, perturbed process, and must observe exactly
       # the same (schedule, processes and terminal output, file tree, random draws, clock).
@@ -499,6 +501,14 @@ jobs:
           SIMULATOR_RUNS: "200"
           SIMULATOR_VERIFY_DETERMINISM: process
         run: cargo sim remote
+
+      # Few: each is several whole hosts, for minutes of simulated time.
+      - name: Cluster runs, determinism verified
+        shell: bash
+        env:
+          SIMULATOR_RUNS: "16"
+          SIMULATOR_VERIFY_DETERMINISM: process
+        run: cargo sim cluster
 
       # Every schedule of each scenario that departs from the default once, under one and two
       # executor workers (the nightly explores two departures).

@@ -54,6 +54,7 @@ jobs:
           cargo sim local-terminal --regression
           cargo sim server --regression
           cargo sim remote --regression
+          cargo sim cluster --regression
 
       # Every run draws its own scheduling strategy, weak memory, and (pane runtime) profile:
       # actions, concurrent drivers, kernel and file faults, power loss, programs, clock rate.
@@ -89,6 +90,11 @@ jobs:
             SIMULATOR_RUNS="${RUNS_INPUT:-2000}" \
             SIMULATOR_VERIFY_DETERMINISM=process \
             cargo sim remote | tee "$RUNNER_TEMP/remote-simulation.log" || status=1
+          # Few: each is several whole hosts, for minutes of simulated time.
+          env ${{ matrix.env }} \
+            SIMULATOR_RUNS=100 \
+            SIMULATOR_VERIFY_DETERMINISM=process \
+            cargo sim cluster | tee "$RUNNER_TEMP/cluster-simulation.log" || status=1
           exit "$status"
 
       - name: Upload the log of a failure
@@ -152,13 +158,15 @@ jobs:
             cargo sim "$simulation" --regression
             SIMULATOR_RUNS=200 SIMULATOR_VERIFY_DETERMINISM=process cargo sim "$simulation"
           done
+          cargo sim cluster --regression
+          SIMULATOR_RUNS=16 SIMULATOR_VERIFY_DETERMINISM=process cargo sim cluster
 
       - name: Record digests of fixed seeds
         shell: bash
         run: |
           mkdir -p "$RUNNER_TEMP/digests"
-          for simulation in pty pane-runtime local-terminal server remote; do
-            for seed in $(seq 1 25); do
+          for simulation in pty pane-runtime local-terminal server remote cluster; do
+            for seed in $(seq 1 "$([[ $simulation == cluster ]] && echo 5 || echo 25)"); do
               SIMULATOR_RUNS=1 SIMULATOR_SEED="$seed" SIMULATOR_EPOCH_OFFSET=1000000000 \
                 SIMULATOR_DIGEST_OUT="$RUNNER_TEMP/digests/$simulation-$seed.txt" \
                 cargo sim "$simulation" > /dev/null

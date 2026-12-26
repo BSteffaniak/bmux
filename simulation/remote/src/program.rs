@@ -1,12 +1,15 @@
 //! A program on one of the run's machines: an executor of its own, every task of which runs as
-//! that machine, so what they bind and dial is the machine's.
+//! that machine, so what they bind and dial is the machine's, and in a process of its own.
 
 use std::{future::Future, time::Duration};
 
-use bmux_plugin_runtime::{background::BackgroundTasks, rt::io::HostIo};
+use bmux_plugin_runtime::{
+    background::BackgroundTasks, rt::io::HostIo, run_shared::SimulatedProcess,
+};
 use switchy_async::runtime::Runtime;
+use switchy_fs::simulator::{Filesystem, current_filesystem, with_filesystem};
 use switchy_thread::sync::{
-    Arc,
+    Arc, Mutex, PoisonError,
     atomic::{AtomicBool, Ordering},
 };
 
@@ -34,30 +37,91 @@ impl std::fmt::Display for Unfinished {
 /// A running program. Clones are the same program.
 #[derive(Clone)]
 pub struct Program {
+    node: Arc<str>,
+    disk: Arc<Filesystem>,
+    process: SimulatedProcess,
     runtime: Runtime,
+    /// How many tasks its processor polls in a millisecond.
+    speed: usize,
     ended: Arc<AtomicBool>,
 }
 
+/// Tasks polled in a millisecond, on machines from overloaded to fast.
+const SPEEDS: [usize; 3] = [20, 200, 1_000];
+
+/// The run's programs, and whether something drives them.
+#[derive(Default)]
+struct Programs {
+    running: Vec<Program>,
+    driven: bool,
+}
+
+fn draw(bound: usize) -> usize {
+    let drawn = switchy_simulation::stream("programs")
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .below(bound as u64);
+    usize::try_from(drawn).unwrap_or(0)
+}
+
+/// Drive every program while any runs: each works for a millisecond, in an order of the
+/// seed's. One task does it for all, so they work at once, not one after another.
+async fn drive(programs: Arc<Mutex<Programs>>) {
+    loop {
+        let mut turn = {
+            let mut programs = programs.lock().unwrap_or_else(PoisonError::into_inner);
+            programs
+                .running
+                .retain(|program| !program.has_ended() && !program.runtime.is_shut_down());
+            if programs.running.is_empty() {
+                programs.driven = false;
+                return;
+            }
+            programs.running.clone()
+        };
+        while !turn.is_empty() {
+            let program = turn.swap_remove(draw(turn.len()));
+            program.enter(|| program.runtime.run_ready(program.speed));
+        }
+        switchy_async::task::yield_now().await;
+    }
+}
+
 impl Program {
-    /// Start one on machine `node`.
+    /// Start one on machine `node`, whose disk is the one in use here.
     #[must_use]
     pub fn on(node: &str) -> Self {
+        Self::on_disk(node, current_filesystem())
+    }
+
+    /// Start one on machine `node`, which has a `disk` of its own.
+    #[must_use]
+    pub fn on_disk(node: &str, disk: Arc<Filesystem>) -> Self {
         let program = Self {
+            node: node.into(),
+            disk,
+            process: SimulatedProcess::default(),
             runtime: Runtime::new(),
+            speed: SPEEDS[draw(SPEEDS.len())],
             ended: Arc::new(AtomicBool::new(false)),
         };
-        let pumped = program.clone();
-        // On the run's executor, not the program's: it is the program's processor.
-        drop(switchy_async::task::spawn(switchy_network::in_node(
-            node,
-            async move {
-                while !pumped.has_ended() && !pumped.runtime.is_shut_down() {
-                    pumped.runtime.tick();
-                    switchy_async::task::yield_now().await;
-                }
-            },
-        )));
+        let programs = switchy_simulation::state::<Mutex<Programs>>();
+        let driven = {
+            let mut programs = programs.lock().unwrap_or_else(PoisonError::into_inner);
+            programs.running.push(program.clone());
+            std::mem::replace(&mut programs.driven, true)
+        };
+        if !driven {
+            // On the run's executor, not a program's: it is their processors.
+            drop(switchy_async::task::spawn(drive(programs)));
+        }
         program
+    }
+
+    /// Do `work` as this program: on its machine, with its disk and its process's state.
+    pub fn enter<R>(&self, work: impl FnOnce() -> R) -> R {
+        self.process
+            .enter(|| with_filesystem(&self.disk, || switchy_network::with_node(&*self.node, work)))
     }
 
     /// Whether it was ended.
@@ -99,6 +163,6 @@ impl Program {
     /// End it where it is: its tasks stop and what they held closes.
     pub fn end(&self) {
         self.ended.store(true, Ordering::SeqCst);
-        self.runtime.shutdown_now();
+        self.enter(|| self.runtime.shutdown_now());
     }
 }

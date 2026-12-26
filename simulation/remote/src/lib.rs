@@ -27,7 +27,7 @@
 
 mod device;
 mod host;
-mod program;
+pub mod program;
 
 use std::{io, time::Duration};
 
@@ -38,7 +38,7 @@ use bmux_connections_plugin_api::{
 use bmux_remote_transport::{link::PairingLink, transport::manager::HostRoute, trust::Role};
 use device::{CallError, Device};
 use host::{Host, Notes, OwnerError};
-use program::SETTLE;
+use program::{Program, SETTLE};
 use sim_support::invariants::{checked, violated};
 use simvar::{Sim, SimBootstrap, SimConfig};
 use switchy_network::LinkPolicy;
@@ -119,7 +119,12 @@ impl SimBootstrap for RemoteBootstrap {
 
     fn on_start(&self, sim: &mut impl Sim) {
         sim.client("remote-workload", async move {
-            run_workload().await.map_err(|violations| {
+            // A program too, so the machines get all of the run's own executor.
+            let people = Program::on("people");
+            let ended = people.run(run_workload()).await;
+            people.end();
+            let result = ended.unwrap_or_else(|error| Err(vec![format!("the workload {error}")]));
+            result.map_err(|violations| {
                 Box::new(io::Error::other(violations.join("\n")))
                     as Box<dyn std::error::Error + Send>
             })

@@ -160,7 +160,7 @@ use, run:
 - `cargo test --manifest-path simulation/Cargo.toml -p pane-runtime --test platform`
 - `cargo test --manifest-path simulation/Cargo.toml -p remote`
 - `cargo sim pane-runtime --check`, `cargo sim pty --check`, `cargo sim local-terminal --check`,
-  `cargo sim remote --check` and `cargo sim server --check`
+  `cargo sim remote --check`, `cargo sim cluster --check` and `cargo sim server --check`
   (also after changing any crate the simulations link, or the dependencies of one)
 - `cargo sim pty --regression`
 - `SIMULATOR_RUNS=500 SIMULATOR_VERIFY_DETERMINISM=process cargo sim pty`
@@ -168,6 +168,9 @@ use, run:
 - `SIMULATOR_RUNS=300 SIMULATOR_VERIFY_DETERMINISM=process cargo sim local-terminal`
 - `SIMULATOR_RUNS=300 SIMULATOR_VERIFY_DETERMINISM=process cargo sim server`
 - `SIMULATOR_RUNS=200 SIMULATOR_VERIFY_DETERMINISM=process cargo sim remote`
+- `SIMULATOR_RUNS=16 SIMULATOR_VERIFY_DETERMINISM=process cargo sim cluster` (and
+  `cargo sim cluster --regression`), also for changes to `plugins/cluster-plugin/**`,
+  `plugins/connections-plugin/**` and what they use
 - `cargo sim --status` (how much of bmux the simulations cover; it fails if a crate is
   covered less than `simulation/coverage.txt` records. After covering more, run it with
   `--update` and commit the record)
@@ -383,5 +386,6 @@ Agents should report test execution in final response using this format:
 - `cargo sim local-terminal` (300 verified runs) - PASS/FAIL (if required)
 - `cargo sim server` (300 verified runs) - PASS/FAIL (if required)
 - `cargo sim remote` (200 verified runs) - PASS/FAIL (if required)
+- `cargo sim cluster` (16 verified runs) - PASS/FAIL (if required)
 
 If any required command is skipped, explain why.
