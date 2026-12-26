@@ -3,6 +3,11 @@ mod content;
 mod frame;
 mod saved_cursor;
 pub(crate) use saved_cursor::{SavedCursor, SavedCursors};
+mod search;
+pub use search::{
+    SearchChunk, SearchMatch, SearchNumbering, SearchPlace, SearchStep, SearchText,
+    screen_row_places,
+};
 
 use crate::snapshot::{GridSnapshot, RowSnapshot};
 use crate::style::{Color, Hyperlink, LinkId, Style, StyleId, StylePalette, UnderlineStyle};
@@ -1154,6 +1159,9 @@ pub struct TerminalGrid {
     height: usize,
     limits: GridLimits,
     main_history: VecDeque<LogicalLine>,
+    /// How many lines history dropped, so that a line keeps its number (see
+    /// [`SearchNumbering::Lifetime`]).
+    evicted_lines: u64,
     history_bytes: usize,
     history_truncated: bool,
     /// How many history lines the source of the last frame applied retains, when this grid
@@ -1660,6 +1668,7 @@ impl TerminalGrid {
             height,
             limits,
             main_history: VecDeque::new(),
+            evicted_lines: 0,
             history_bytes: 0,
             history_truncated: false,
             relayed_history: 0,
@@ -1773,6 +1782,7 @@ impl TerminalGrid {
                 ..SynchronizedUpdates::default()
             },
             main_history,
+            evicted_lines: 0,
             main_history_projected_rows: OnceLock::from(main_history_projected_rows),
             pending_history_cells,
             main_rows,
@@ -2759,6 +2769,7 @@ impl TerminalGrid {
                 self.history_truncated |= self.history_line_count() > 0;
                 self.hand_over_history();
                 self.history_bytes = 0;
+                self.evicted_lines += self.main_history.len() as u64;
                 self.main_history.clear();
                 self.main_history_projected_rows = OnceLock::from(0);
                 self.pending_history_cells.clear();
@@ -3167,6 +3178,8 @@ impl TerminalGrid {
         if let Ok(mut reset) = Self::new(width, height, self.limits) {
             self.hand_over_history();
             reset.evicted_text = self.evicted_text.take();
+            // The screen's lines went too, and one that was open.
+            reset.evicted_lines = self.search_settled_line() + u64::from(height) + 1;
             reset.revision = self.revision;
             reset.content_revision = self.content_revision;
             reset.display_erase_revision = self.display_erase_revision.wrapping_add(1);
@@ -4236,6 +4249,7 @@ impl TerminalGrid {
             self.history_truncated = true;
             let cells = self.pending_history_cells.split_off(start);
             self.hand_over_line(&cells, !wrapped);
+            self.evicted_lines += u64::from(!wrapped);
             return;
         }
         self.history_bytes = self
@@ -4257,6 +4271,7 @@ impl TerminalGrid {
         // Without history, a completed line leaves at once.
         if self.limits.scrollback_rows == 0 {
             self.history_truncated = true;
+            self.evicted_lines += 1;
             if self.evicted_text.is_some() {
                 // Decoded only when the evicted text is collected.
                 self.hand_over_line(&line.cells(), true);
@@ -5166,6 +5181,7 @@ impl TerminalGrid {
             interned_style: None,
             synchronized: SynchronizedUpdates::default(),
             main_history,
+            evicted_lines: self.evicted_lines,
             main_history_projected_rows: OnceLock::new(),
             pending_history_cells: try_clone_cells(&self.pending_history_cells)?,
             main_rows,
@@ -5277,6 +5293,7 @@ impl TerminalGrid {
         {
             self.history_truncated = true;
             if let Some(line) = self.main_history.pop_front() {
+                self.evicted_lines += 1;
                 if self.evicted_text.is_some() {
                     // Decoded only when the evicted text is collected.
                     self.hand_over_line(&line.cells(), true);
@@ -5651,6 +5668,7 @@ mod tests {
                 self.history_truncated = true;
                 let cells = self.pending_history_cells.split_off(start);
                 self.hand_over_line(&cells, !wrapped);
+                self.evicted_lines += u64::from(!wrapped);
                 return;
             }
             self.history_bytes = self
@@ -5729,6 +5747,7 @@ mod tests {
             "{at}"
         );
         assert_eq!(fast.total_scrolled_rows, reference.total_scrolled_rows);
+        assert_eq!(fast.evicted_lines, reference.evicted_lines);
         for (row, expected) in fast.main_rows.iter().zip(&reference.main_rows) {
             assert_eq!(row.cells, expected.cells, "{at}");
             assert_eq!(row.wrapped, expected.wrapped, "{at}");

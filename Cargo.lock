@@ -8333,6 +8333,7 @@ dependencies = [
  "serde_json",
  "switchy_deflate",
  "switchy_error_derive",
+ "switchy_unicode_normalization",
 ]
 
 [[package]]
