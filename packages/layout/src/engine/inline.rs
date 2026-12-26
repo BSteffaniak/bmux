@@ -1189,6 +1189,9 @@ fn layout_lines(
         first_line: true,
     };
     let mut deferred_floats: Vec<usize> = Vec::new();
+    // Before this piece, every float is placed or deferred already: a line that goes back to a
+    // break before a float does not take it again.
+    let mut floats_taken = 0;
     let pieces = &prepared.pieces;
     // Each line's working lists, kept across lines and contexts (their allocations are
     // reused; a context laid out inside this one's lines starts from empty lists).
@@ -1227,6 +1230,11 @@ fn layout_lines(
                     break;
                 }
                 PieceKind::Float { item } => {
+                    if state.cursor < floats_taken {
+                        state.cursor += 1;
+                        continue;
+                    }
+                    floats_taken = state.cursor + 1;
                     let id = prepared.items[item].box_id;
                     let size = float_outer_size(e, id, cb);
                     if width + size.width <= avail + EPSILON || !has_content {

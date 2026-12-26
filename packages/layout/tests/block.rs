@@ -140,6 +140,22 @@ fn lines_shorten_next_to_floats() {
     assert_xywh(doc.xywh(0), (0.0, 0.0, 100.0, 30.0));
 }
 
+/// A float whose line goes back to a break before it (the word after it does not fit) is
+/// placed once: beside that line when it fits there, else below it.
+#[test]
+fn a_float_before_a_word_that_wraps_is_placed_once() {
+    for (width, top) in [(10, 0.0), (20, 0.0), (40, 10.0), (90, 10.0)] {
+        let doc = layout(
+            &format!(
+                r#"<div style="width:100px;font-size:10px;line-height:10px">aaa bbb <div style="float:right;width:{width}px;height:5px"></div>cccccccc</div>"#
+            ),
+            300.0,
+        );
+        let tops: Vec<f32> = doc.rects(1).iter().map(|rect| rect.y).collect();
+        assert_eq!(tops, [top], "{width}px wide");
+    }
+}
+
 #[test]
 fn text_align_center_and_right() {
     let doc = layout(
