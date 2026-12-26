@@ -319,8 +319,9 @@ reject with it. This works:
   `connect` or `listen`.
 - **`perf_hooks`**: `performance`, with `now` and `timeOrigin` alone.
 - **`readline`**: `cursorTo`, `moveCursor`, `clearLine` and `clearScreenDown`.
-- **`tls`**: servers that cannot `listen`. They look at no certificates, and
-  `rootCertificates` is empty.
+- **`tls`**: servers that cannot `listen`, and `TLSSocket` objects that cannot be
+  read or written. Servers look at no certificates, and `rootCertificates` is
+  empty.
 - **`v8`**: `startupSnapshot.isBuildingSnapshot`.
 - **`vm`**: `isContext`.
 - **`worker_threads`**: what the main thread is told of itself, and

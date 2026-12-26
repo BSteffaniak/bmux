@@ -75,6 +75,11 @@ console.log(server.setTimeout(5) === server, server.timeout, server.closeAllConn
 server.on("close", () => console.log("closed"));
 console.log(server.close((error) => console.log(error.code, error.message)) === server);
 net.createServer().getConnections((error, count) => console.log(error, count));
+const plain = new (require("stream").PassThrough)();
+const secure = new tls.TLSSocket(plain);
+const wrap = secure._handle._parentWrap;
+console.log(wrap.constructor.name, wrap.stream === plain, wrap instanceof net.Socket, secure.encrypted, secure.authorized, secure.authorizationError, secure.alpnProtocol, secure.servername);
+console.log(secure.secureConnecting, secure.connecting, secure.pending, secure.readyState, socket.pending, socket.readyState);
 
 const message = new http.IncomingMessage(null);
 console.log(message.headers, message.trailers, message.headersDistinct, message.httpVersion, message.url, message.method, message.statusCode, message.complete, message.aborted, message.socket, message.rawHeaders);

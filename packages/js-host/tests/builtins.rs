@@ -95,7 +95,8 @@ fn what_cannot_act_yet_says_so() {
         attempt(() => net.connect(80));
         attempt(() => new net.Socket().connect(80));
         attempt(() => new net.Socket({ fd: 1 }));
-        attempt(() => new (require("tls").TLSSocket)());
+        attempt(() => require("tls").connect({ port: 1 }));
+        attempt(() => new (require("tls").TLSSocket)().getPeerCertificate());
         attempt(() => dns.lookup("localhost", () => {}));
         attempt(() => new dns.Resolver().resolve4("localhost", () => {}));
         attempt(() => require("child_process").spawnSync("true"));
@@ -125,7 +126,8 @@ fn what_cannot_act_yet_says_so() {
         "net.connect",
         "net.Socket.connect",
         "net.Socket",
-        "tls.TLSSocket",
+        "tls.connect",
+        "tls.TLSSocket.getPeerCertificate",
         "dns.lookup",
         "dns.Resolver.resolve4",
         "child_process.spawnSync",

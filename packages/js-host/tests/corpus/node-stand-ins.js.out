@@ -259,6 +259,8 @@ false null false 0 300000 60000 5000 null
 options TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (5)
 true 5 undefined true
 true
+JSStreamSocket true true true false null null null
+true false false open true open
 {} {} [Object: null prototype] {} null  null null false false null []
 { a: 'b' } true null
 false null null false null undefined

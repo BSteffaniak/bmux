@@ -1,7 +1,7 @@
 // Node's `tls`: its constants, and classes that cannot connect or listen.
 (function (natives, require) {
   "use strict";
-  const { closed, inherit, lacking, lazily } = require("internal/stand-ins");
+  const { closed, inherit, lacking, lazily, unavailable } = require("internal/stand-ins");
   const net = require("net");
 
   function Server(options, listener) {
@@ -12,6 +12,25 @@
   }
   inherit(Server, net.Server);
   lacking(Server, "tls.Server", "setSecureContext getTicketKeys setTicketKeys addContext");
+
+  // One can be made: `http2-wrapper` does while it loads, to get at the class of `_parentWrap`.
+  function socket() {
+    const JSStreamSocket = closed("tls.JSStreamSocket", net.Socket);
+    class TLSSocket extends net.Socket {
+      constructor(stream, options) {
+        super(options);
+        this.encrypted = this.secureConnecting = true;
+        this.authorized = false;
+        this.authorizationError = this.alpnProtocol = this.servername = null;
+        const wrap = stream && Object.setPrototypeOf({ stream }, JSStreamSocket.prototype);
+        this._handle = { _parentWrap: wrap };
+      }
+      _read() { this.destroy(unavailable("tls.TLSSocket.read")); }
+      _write(chunk, encoding, callback) { callback(unavailable("tls.TLSSocket.write")); }
+    }
+    lacking(TLSSocket, "tls.TLSSocket", "disableRenegotiation renegotiate exportKeyingMaterial setMaxSendFragment setServername setSession getSession getPeerCertificate getCertificate getPeerX509Certificate getX509Certificate setKeyCert getCipher getSharedSigalgs getEphemeralKeyInfo getFinished getPeerFinished getProtocol getTLSTicket isSessionReused enableTrace");
+    return TLSSocket;
+  }
 
   return lazily({
     CLIENT_RENEG_LIMIT: 3,
@@ -28,6 +47,6 @@
     createServer(options, listener) { return new Server(options, listener); },
   }, {
     SecureContext: () => closed("tls.SecureContext"),
-    TLSSocket: () => closed("tls.TLSSocket", net.Socket, "disableRenegotiation renegotiate exportKeyingMaterial setMaxSendFragment setServername setSession getSession getPeerCertificate getCertificate getPeerX509Certificate getX509Certificate setKeyCert getCipher getSharedSigalgs getEphemeralKeyInfo getFinished getPeerFinished getProtocol getTLSTicket isSessionReused enableTrace"),
+    TLSSocket: socket,
   });
 })

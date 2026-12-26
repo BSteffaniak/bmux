@@ -71,7 +71,12 @@
     };
     inherit(Socket, Duplex);
     Object.defineProperties(Socket.prototype, Object.getOwnPropertyDescriptors({
-      get pending() { return true; },
+      get pending() { return !this._handle || this.connecting; },
+      get readyState() {
+        if (this.connecting) return "opening";
+        if (this.readable) return this.writable ? "open" : "readOnly";
+        return this.writable ? "writeOnly" : "closed";
+      },
       get bytesRead() { return 0; },
       address() { return {}; },
       setNoDelay() { return this; },
