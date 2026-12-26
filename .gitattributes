@@ -1,0 +1,5 @@
+# Text is checked out with LF on every system: tests compare files with generated
+# output byte for byte and search sources for text that spans lines.
+* text=auto eol=lf
+*.bat text eol=crlf
+*.cmd text eol=crlf
