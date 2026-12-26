@@ -21,26 +21,7 @@ use crate::types::{KeyCode, KeyStroke, Modifiers};
 /// command-like modifiers and encodes them on their Kitty modifier bits.
 #[must_use]
 pub const fn modifier_param(mods: Modifiers) -> u8 {
-    let mut param: u8 = 1;
-    if mods.shift {
-        param += 1;
-    }
-    if mods.alt {
-        param += 2;
-    }
-    if mods.ctrl {
-        param += 4;
-    }
-    if mods.super_key {
-        param += 8;
-    }
-    if mods.hyper {
-        param += 16;
-    }
-    if mods.meta {
-        param += 32;
-    }
-    param
+    mods.param()
 }
 
 /// Decode a CSI u modifier parameter value back into modifier flags.
@@ -120,7 +101,7 @@ pub const fn codepoint_to_keycode(cp: u32) -> Option<KeyCode> {
 ///    - Nav keys with tilde: `ESC [ <number> ; <modifier> ~`
 ///    - Home/End: `ESC [ 1 ; <modifier> <H|F>`
 ///
-/// Returns `None` if the key cannot be encoded in CSI u format (e.g., F5+).
+/// Returns `None` if the key cannot be encoded in CSI u format (F13 and up).
 #[must_use]
 pub fn encode(stroke: &KeyStroke) -> Option<Vec<u8>> {
     // The protocol reports a shifted letter by its unshifted key, so
@@ -139,56 +120,8 @@ pub fn encode(stroke: &KeyStroke) -> Option<Vec<u8>> {
         };
     }
 
-    // Fall back to legacy CSI format with modifier parameters.
-    encode_modified_legacy(stroke)
-}
-
-/// Encode navigation/arrow keys with xterm-style modifier parameters.
-fn encode_modified_legacy(stroke: &KeyStroke) -> Option<Vec<u8>> {
-    let modifier = modifier_param(stroke.modifiers);
-
-    match stroke.key {
-        // Arrows: ESC [ 1 ; <mod> <letter>
-        KeyCode::Up => Some(format!("\x1b[1;{modifier}A").into_bytes()),
-        KeyCode::Down => Some(format!("\x1b[1;{modifier}B").into_bytes()),
-        KeyCode::Right => Some(format!("\x1b[1;{modifier}C").into_bytes()),
-        KeyCode::Left => Some(format!("\x1b[1;{modifier}D").into_bytes()),
-        // Home/End: ESC [ 1 ; <mod> <H|F>
-        KeyCode::Home => Some(format!("\x1b[1;{modifier}H").into_bytes()),
-        KeyCode::End => Some(format!("\x1b[1;{modifier}F").into_bytes()),
-        // Tilde keys: ESC [ <number> ; <mod> ~
-        KeyCode::Insert => Some(format!("\x1b[2;{modifier}~").into_bytes()),
-        KeyCode::Delete => Some(format!("\x1b[3;{modifier}~").into_bytes()),
-        KeyCode::PageUp => Some(format!("\x1b[5;{modifier}~").into_bytes()),
-        KeyCode::PageDown => Some(format!("\x1b[6;{modifier}~").into_bytes()),
-        // F-keys with modifier params
-        KeyCode::F(n) => encode_modified_fkey(n, modifier),
-        _ => None,
-    }
-}
-
-fn encode_modified_fkey(n: u8, modifier: u8) -> Option<Vec<u8>> {
-    // F1-F4 use SS3 encoding without modifiers, but with modifiers switch to CSI format.
-    let (number, final_byte) = match n {
-        1 => (1, Some(b'P')),
-        2 => (1, Some(b'Q')),
-        3 => (1, Some(b'R')),
-        4 => (1, Some(b'S')),
-        5 => (15, None),
-        6 => (17, None),
-        7 => (18, None),
-        8 => (19, None),
-        9 => (20, None),
-        10 => (21, None),
-        11 => (23, None),
-        12 => (24, None),
-        _ => return None,
-    };
-
-    Some(final_byte.map_or_else(
-        || format!("\x1b[{number};{modifier}~").into_bytes(),
-        |fb| format!("\x1b[1;{modifier}{}", fb as char).into_bytes(),
-    ))
+    // Arrow, navigation and function keys keep xterm's form with a modifier parameter.
+    crate::legacy::modified_functional(stroke.key, modifier_param(stroke.modifiers))
 }
 
 pub use crate::types::KeyEventKind;

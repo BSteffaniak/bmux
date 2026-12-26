@@ -142,8 +142,12 @@ fn csi_u_encoding_round_trips_every_stroke() {
     }
 }
 
-/// Decode what legacy encoding sent for one key press.
+/// Decode what legacy encoding sent for one key press, as bmux's stream decoders do: the CSI
+/// decoder reads the keys with a number or a modifier parameter, the legacy one the rest.
 fn decode_legacy(encoded: &[u8]) -> Option<KeyStroke> {
+    if let Some(decoded) = csi_u::decode(encoded) {
+        return (decoded.consumed == encoded.len()).then_some(decoded.stroke);
+    }
     match encoded {
         [0x1b, ..] => legacy::decode_escape(encoded)
             .filter(|decoded| decoded.consumed == encoded.len())
@@ -164,6 +168,20 @@ fn modifier_changes_nothing(key: KeyCode, bits: u32) -> bool {
         .any(|flag| legacy_encode(key, bits & !(1 << flag)) == legacy_encode(key, bits))
 }
 
+/// Keys whose legacy bytes are a character or a control byte, not a sequence with a
+/// modifier parameter.
+const fn types_text(key: KeyCode) -> bool {
+    matches!(
+        key,
+        KeyCode::Char(_)
+            | KeyCode::Enter
+            | KeyCode::Tab
+            | KeyCode::Backspace
+            | KeyCode::Escape
+            | KeyCode::Space
+    )
+}
+
 /// The strokes legacy encoding cannot carry through its decoder, and why.
 /// Every stroke a rule matches must really be lost, so a rule the encoder or
 /// decoder outgrows fails instead of hiding a working round trip.
@@ -175,14 +193,19 @@ struct LossyRule {
 const LEGACY_LOSSY: &[LossyRule] = &[
     LossyRule {
         why: "a modifier that changes no byte is dropped: legacy has no super, \
-         hyper or meta, no modified navigation or function keys, and no \
-         shifted or control form of most non-letter keys",
+         hyper or meta for keys that type, and no shifted or control form of \
+         most of those that are not letters",
         loses: modifier_changes_nothing,
     },
     LossyRule {
-        why: "Alt is sent as an ESC prefix, which the legacy decoder leaves to its \
-         caller",
-        loses: |_, bits| modifiers(bits).alt,
+        why: "Alt is sent as an ESC prefix before keys that type, which the legacy \
+         decoder leaves to its caller",
+        loses: |key, bits| modifiers(bits).alt && types_text(key),
+    },
+    LossyRule {
+        why: "several characters share a control byte (Ctrl+/ is Ctrl+_), so the \
+         byte does not name the key",
+        loses: |key, bits| key == KeyCode::Char('/') && modifiers(bits).ctrl,
     },
     LossyRule {
         why: "non-ASCII characters are sent as UTF-8, which the legacy decoder \
@@ -201,10 +224,9 @@ fn legacy_encoding_round_trips_except_declared_losses() {
     for &key in KEYS {
         for bits in 0..1 << MODIFIER_FLAGS {
             let stroke = KeyStroke::with_modifiers(key, modifiers(bits));
-            // Keys without a legacy form (F5 and up) are sent as CSI-u.
-            let Some(encoded) = legacy_encode(key, bits) else {
-                continue;
-            };
+            // Only F13 and up have no legacy form; every key here does.
+            let encoded = legacy_encode(key, bits)
+                .unwrap_or_else(|| panic!("{stroke:?} has no legacy encoding"));
             let decoded = decode_legacy(&encoded);
             match LEGACY_LOSSY.iter().find(|rule| (rule.loses)(key, bits)) {
                 Some(LossyRule { why, .. }) => assert_ne!(

@@ -122,31 +122,30 @@ const fn needs_enhanced_encoding(stroke: &KeyStroke) -> bool {
     let has_command_like_modifier = mods.super_key || mods.hyper || mods.meta;
 
     match stroke.key {
-        // Chars: legacy handles Ctrl+alpha, Alt+char, and Shift+alpha (uppercase).
+        // Chars and Space: legacy has control bytes, the Alt prefix and uppercase.
         // Need CSI u only for command-like modifiers.
-        KeyCode::Char(_) => has_command_like_modifier,
+        KeyCode::Char(_) | KeyCode::Space => has_command_like_modifier,
 
-        // Enter, Backspace, Escape, Space: legacy only handles Alt prefix.
-        // Tab additionally has a widely-supported legacy Shift+Tab sequence
-        // (ESC [ Z), so only Ctrl or command-like modifiers require CSI u there.
-        KeyCode::Tab => mods.ctrl || has_command_like_modifier,
-        KeyCode::Enter | KeyCode::Backspace | KeyCode::Escape | KeyCode::Space => {
-            mods.ctrl || mods.shift || has_command_like_modifier
-        }
+        // Tab has a widely-supported legacy Shift+Tab sequence (ESC [ Z), and
+        // terminals send Shift+Backspace as Backspace, so only Ctrl or
+        // command-like modifiers require CSI u there.
+        KeyCode::Tab | KeyCode::Backspace => mods.ctrl || has_command_like_modifier,
 
-        // Arrows: legacy only handles Shift (param 2).
-        KeyCode::Up | KeyCode::Down | KeyCode::Left | KeyCode::Right => {
-            mods.ctrl || mods.alt || has_command_like_modifier
-        }
+        // Enter, Escape: legacy only handles Alt prefix.
+        KeyCode::Enter | KeyCode::Escape => mods.ctrl || mods.shift || has_command_like_modifier,
 
-        // Navigation + F-keys: legacy has no modifier encoding at all.
-        KeyCode::Home
+        // Arrow, navigation and function keys: legacy carries every modifier.
+        KeyCode::Up
+        | KeyCode::Down
+        | KeyCode::Left
+        | KeyCode::Right
+        | KeyCode::Home
         | KeyCode::End
         | KeyCode::PageUp
         | KeyCode::PageDown
         | KeyCode::Insert
         | KeyCode::Delete
-        | KeyCode::F(_) => true,
+        | KeyCode::F(_) => false,
     }
 }
 
@@ -277,7 +276,7 @@ mod tests {
 
     #[cfg(feature = "csi-u")]
     #[test]
-    fn ctrl_up_enhanced_uses_csi_u() {
+    fn ctrl_up_enhanced_keeps_modifier() {
         let stroke = KeyStroke::with_modifiers(
             KeyCode::Up,
             Modifiers {
@@ -289,8 +288,7 @@ mod tests {
     }
 
     #[test]
-    fn ctrl_up_not_enhanced_drops_modifier() {
-        // Legacy encoding for arrows only handles Shift, so Ctrl+Up becomes plain Up.
+    fn ctrl_up_not_enhanced_keeps_modifier() {
         let stroke = KeyStroke::with_modifiers(
             KeyCode::Up,
             Modifiers {
@@ -298,7 +296,31 @@ mod tests {
                 ..Modifiers::NONE
             },
         );
-        assert_eq!(encode_key(&stroke, false).unwrap(), b"\x1b[A");
+        assert_eq!(encode_key(&stroke, false).unwrap(), b"\x1b[1;5A");
+    }
+
+    /// Shift+Backspace and Ctrl+Space have legacy bytes, so a program that did not ask for
+    /// kitty keys gets those from any host.
+    #[test]
+    fn shift_backspace_and_ctrl_space_are_legacy_bytes() {
+        let shift = Modifiers {
+            shift: true,
+            ..Modifiers::NONE
+        };
+        let ctrl = Modifiers {
+            ctrl: true,
+            ..Modifiers::NONE
+        };
+        for enhanced in [false, true] {
+            for (key, modifiers, bytes) in [
+                (KeyCode::Backspace, shift, b"\x7f"),
+                (KeyCode::Space, ctrl, b"\x00"),
+                (KeyCode::Char(' '), ctrl, b"\x00"),
+            ] {
+                let stroke = KeyStroke::with_modifiers(key, modifiers);
+                assert_eq!(encode_key(&stroke, enhanced).unwrap(), bytes, "{stroke:?}");
+            }
+        }
     }
 
     #[test]

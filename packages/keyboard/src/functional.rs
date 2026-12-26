@@ -210,13 +210,7 @@ impl ModifierKey {
 /// `CSI number ; modifiers[:event] u`, leaving out what is the default.
 fn kitty_code(number: u32, modifiers: Modifiers, kind: KeyEventKind) -> Vec<u8> {
     use std::fmt::Write as _;
-    let modifier = 1
-        + u8::from(modifiers.shift)
-        + 2 * u8::from(modifiers.alt)
-        + 4 * u8::from(modifiers.ctrl)
-        + 8 * u8::from(modifiers.super_key)
-        + 16 * u8::from(modifiers.hyper)
-        + 32 * u8::from(modifiers.meta);
+    let modifier = modifiers.param();
     let event = match kind {
         KeyEventKind::Press => None,
         KeyEventKind::Repeat => Some(2),
