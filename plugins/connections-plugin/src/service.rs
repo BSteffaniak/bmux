@@ -491,7 +491,9 @@ impl pairing_client_commands::v1::PairingClientCommands for ConnectionsInstance 
         let pair = crate::paired_hosts::PairRequest {
             link: request.link,
             alias: request.alias,
-            device_name: request.device_name.unwrap_or_else(crate::machine_name::machine_name),
+            device_name: request
+                .device_name
+                .unwrap_or_else(crate::machine_name::machine_name),
         };
         let paired = crate::paired_hosts::PairedHosts::new(self.config_paths()?)
             .pair(pair, |_| {})

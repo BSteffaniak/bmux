@@ -747,6 +747,20 @@ impl ConnectionManager {
         });
     }
 
+    /// Reach `host` anew from now on: this device was just paired with it, and
+    /// what it has open was let in under the pairing before. If that one was
+    /// revoked, its connections say so whenever their close arrives, which is
+    /// no answer to the next caller. Streams open on them are left as they are.
+    pub async fn paired(&self, host: &quic::PublicKey) {
+        if let Some(dialer) = self.dialer.get() {
+            dialer.forget_host(host);
+        }
+        self.connections
+            .lock()
+            .await
+            .retain(|(cached, _), _| cached != host);
+    }
+
     /// Release this device key's process-wide manager: the next
     /// [`Self::shared`] starts afresh at once, and the returned future closes
     /// the released manager's cached connections and endpoints (streams still

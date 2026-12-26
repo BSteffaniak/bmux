@@ -260,10 +260,9 @@ impl Plugin for ConnectionsInstance {
             *self
                 .shares
                 .write()
-                .unwrap_or_else(switchy_thread::sync::PoisonError::into_inner) = Some(shares::Shares::new(
-                services.clone(),
-                cli::paths_from(&context.connection),
-            ));
+                .unwrap_or_else(switchy_thread::sync::PoisonError::into_inner) = Some(
+                shares::Shares::new(services.clone(), cli::paths_from(&context.connection)),
+            );
         }
         let host = author::blocking("connections-activate", move || {
             Self::activate_host(&context, services)

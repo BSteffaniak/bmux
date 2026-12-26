@@ -103,13 +103,17 @@ fn hosting_with(forward: Option<Arc<dyn Resolver>>) -> Fixture {
 }
 
 fn device() -> Arc<ConnectionManager> {
+    device_with(false)
+}
+
+fn device_with(links: bool) -> Arc<ConnectionManager> {
     ConnectionManager::shared(
         &bmux_plugin_sdk::rt::quic::SecretKey::generate(),
         &crate::transport::manager::ClientTransport {
             relay: RelayPolicy::Disabled,
             bind_addr: Some("127.0.0.1:0".parse().unwrap()),
             link_tuning: bmux_remote_transport::transport::links::RoutePolicyOverrides::default(),
-            links: false,
+            links,
         },
     )
 }
@@ -768,6 +772,29 @@ async fn an_unpaired_device_is_refused_on_session_v2() {
         assert!(refused.is_permanent());
         assert!(!refused.is_revoked());
         blocking(|| fixture.host.stop()).unwrap();
+    })
+    .await;
+}
+
+/// Once paired, a device reaches the host anew: a connection from before belongs
+/// to the pairing before, and may be about to say that one was revoked.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_paired_device_leaves_the_connections_it_had_to_the_host() {
+    host_scope(async move {
+        for links in [false, true] {
+            let mut fixture = hosting();
+            let manager = device_with(links);
+            let paired = pair_device(&fixture, &manager, true).await.unwrap();
+            let before = echo_once(&manager, &mut fixture).await;
+            assert_eq!(manager.live_connections().await, 1, "links: {links}");
+
+            manager.paired(&route(&fixture).host_key).await;
+            assert_eq!(manager.live_connections().await, 0, "links: {links}");
+            let after = echo_once(&manager, &mut fixture).await;
+            assert_ne!(after.connection_id(), before.connection_id());
+            assert_eq!(after.subject_id(), paired.principal);
+            blocking(|| fixture.host.stop()).unwrap();
+        }
     })
     .await;
 }

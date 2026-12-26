@@ -207,12 +207,15 @@ pub async fn pair(
             principal,
             host_name,
             role,
-        } => Ok(Paired {
-            principal,
-            host_name,
-            role,
-            route,
-        }),
+        } => {
+            manager.paired(&link.host_key).await;
+            Ok(Paired {
+                principal,
+                host_name,
+                role,
+                route,
+            })
+        }
         HostMessage::Refused { reason } => bail!("pairing refused: {}", reason.describe()),
         HostMessage::Pending { .. } => bail!("unexpected pairing message"),
     }

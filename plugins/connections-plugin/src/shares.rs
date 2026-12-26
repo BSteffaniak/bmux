@@ -21,8 +21,8 @@ use bmux_remote_transport::transport::forward::{self, Refusal, Resolve, Target, 
 use bmux_remote_transport::transport::share::{HostSession, RelayAddr, SECRET_LEN};
 use std::collections::BTreeMap;
 use std::time::{Duration, UNIX_EPOCH};
-use switchy_thread::sync::{Arc, Mutex};
 use switchy_connect::forward::Destination;
+use switchy_thread::sync::{Arc, Mutex};
 
 /// How long dialing a relay may take.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
@@ -74,7 +74,9 @@ impl Relay {
         }
     }
 
-    fn published(&self) -> switchy_thread::sync::MutexGuard<'_, BTreeMap<String, (String, [u8; SECRET_LEN])>> {
+    fn published(
+        &self,
+    ) -> switchy_thread::sync::MutexGuard<'_, BTreeMap<String, (String, [u8; SECRET_LEN])>> {
         self.published
             .lock()
             .unwrap_or_else(switchy_thread::sync::PoisonError::into_inner)

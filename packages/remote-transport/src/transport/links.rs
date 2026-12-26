@@ -604,6 +604,14 @@ impl Dialer {
         self.node.pool().forget(&route.host_key, &link.link);
     }
 
+    /// Forget `host`'s link, whichever it is.
+    pub fn forget_host(&self, host: &quic::PublicKey) {
+        let pool = self.node.pool();
+        if let Some(link) = pool.existing(host) {
+            pool.forget(host, &link);
+        }
+    }
+
     /// The link to `route`'s host, if one is up.
     #[must_use]
     pub fn existing(&self, route: &HostRoute) -> Option<Arc<HostLink>> {
