@@ -8,12 +8,14 @@
 //! runs.
 
 mod background;
+mod follow;
 mod prune;
 mod shared;
 #[cfg(test)]
 mod tests;
 
 pub use background::{BackgroundGuard, BackgroundWriter, QueueLimit};
+pub use follow::LogFollower;
 pub use shared::{SegmentLimit, SharedLog, newest_segment};
 
 use serde::{Deserialize, Serialize};

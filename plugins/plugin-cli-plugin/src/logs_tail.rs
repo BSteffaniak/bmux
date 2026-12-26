@@ -1,27 +1,29 @@
-use super::logs_watch::active_log_file_path;
 use bmux_config::ConfigPaths;
+use bmux_diagnostic_log::LogFollower;
 use bmux_error::{Context, Result};
 use moosicbox_log_watch::{line_matches_since, parse_since_cutoff};
-use std::io::{self, Read, Seek, Write};
+use std::io::{self, Write};
 use std::time::Duration;
 
 pub fn run_logs_tail(lines: usize, since: Option<&str>, follow: bool) -> Result<u8> {
-    let path = active_log_file_path();
-    if !path.exists() {
+    let logs_dir = ConfigPaths::default().logs_dir();
+    let Some(mut log) = LogFollower::start(logs_dir.join("server"), logs_dir.join("bmux.log"))
+        .context("failed opening the log file")?
+    else {
         println!(
             "no log file in {} (expected prefix: bmux.log)",
-            ConfigPaths::default().logs_dir().display()
+            logs_dir.display()
         );
         return Ok(0);
-    }
+    };
 
     let since_cutoff = match since {
         Some(value) => Some(parse_since_cutoff(value)?),
         None => None,
     };
 
-    let content = std::fs::read_to_string(&path)
-        .with_context(|| format!("failed reading log file {}", path.display()))?;
+    let content = read(&mut log)?;
+    let content = String::from_utf8_lossy(&content);
     let all_lines = content
         .lines()
         .filter(|line| line_matches_since(line, since_cutoff))
@@ -34,38 +36,22 @@ pub fn run_logs_tail(lines: usize, since: Option<&str>, follow: bool) -> Result<
     if !follow {
         return Ok(0);
     }
-
-    let mut file = std::fs::OpenOptions::new()
-        .read(true)
-        .open(&path)
-        .with_context(|| format!("failed opening log file {}", path.display()))?;
-    let mut read_offset = file
-        .metadata()
-        .with_context(|| format!("failed reading metadata for {}", path.display()))?
-        .len();
-
     loop {
-        let metadata = file
-            .metadata()
-            .with_context(|| format!("failed reading metadata for {}", path.display()))?;
-        let file_len = metadata.len();
-        if file_len < read_offset {
-            read_offset = 0;
-        }
-        if file_len > read_offset {
-            file.seek(std::io::SeekFrom::Start(read_offset))
-                .with_context(|| format!("failed seeking {}", path.display()))?;
-            let mut chunk = String::new();
-            file.read_to_string(&mut chunk)
-                .with_context(|| format!("failed reading appended logs from {}", path.display()))?;
-            if !chunk.is_empty() {
-                print!("{chunk}");
-                io::stdout().flush().context("failed flushing log output")?;
-            }
-            read_offset = file_len;
-        }
         std::thread::sleep(Duration::from_millis(250));
+        let appended = read(&mut log)?;
+        if !appended.is_empty() {
+            let mut stdout = io::stdout().lock();
+            stdout
+                .write_all(&appended)
+                .and_then(|()| stdout.flush())
+                .context("failed writing log output")?;
+        }
     }
+}
+
+fn read(log: &mut LogFollower) -> Result<Vec<u8>> {
+    log.read()
+        .with_context(|| format!("failed reading log file {}", log.path().display()))
 }
 
 #[cfg(test)]

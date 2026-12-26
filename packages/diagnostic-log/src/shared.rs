@@ -36,7 +36,7 @@ pub struct SharedLog {
 
 #[derive(Debug)]
 pub struct Segment {
-    number: u64,
+    pub number: u64,
     pub path: PathBuf,
     bytes: u64,
 }
