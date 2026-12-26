@@ -397,6 +397,10 @@ impl AppliedCache {
             .clone()
     }
 
+    fn with<T>(&self, read: impl FnOnce(&AppliedView) -> T) -> T {
+        read(&self.view.read().unwrap_or_else(PoisonError::into_inner))
+    }
+
     fn publish(&self, view: AppliedView) {
         let revision = view.state.revision;
         *self.view.write().unwrap_or_else(PoisonError::into_inner) = view;
@@ -1406,9 +1410,18 @@ impl ConsensusNode {
     /// Returns structured leader, quorum, rejection, runtime, or internal errors.
     pub async fn mutate(
         &self,
-        command: bmux_cluster_plugin_api::cluster_types::ControlCommand,
+        mut command: bmux_cluster_plugin_api::cluster_types::ControlCommand,
     ) -> Result<ControlResponse, ControlServiceError> {
         let _submission = self.inner.membership_submission.lock().await;
+        // The leader dates commands (ADR-0011): retention counts from this, and must not
+        // depend on the clock of whoever asked. A retry still finds its first outcome. A
+        // membership record carries the date its credential is checked at.
+        if !matches!(
+            command.request,
+            bmux_cluster_plugin_api::cluster_types::ControlCommandRequest::UpsertMember { .. }
+        ) {
+            command.issued_at_unix_ms = crate::now_unix_ms();
+        }
         self.mutate_locked(command).await
     }
 
@@ -1698,6 +1711,12 @@ impl ConsensusNode {
     #[must_use]
     pub fn persisted_control_state(&self) -> ControlState {
         self.inner.applied.get().state
+    }
+
+    /// Reads the durably applied state in place, without a quorum confirmation. It is locked
+    /// meanwhile: `read` must be brief.
+    pub fn with_applied<T>(&self, read: impl FnOnce(&ControlState) -> T) -> T {
+        self.inner.applied.with(|view| read(&view.state))
     }
 
     /// The control revision applied now.
