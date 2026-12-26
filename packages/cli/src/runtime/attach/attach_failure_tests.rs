@@ -12,6 +12,7 @@ use bmux_client::AttachOpenInfo;
 use bmux_ipc::transport::ErasedIpcStream;
 use bmux_ipc::{Envelope, EnvelopeKind, ErrorResponse, Response, ResponsePayload};
 use bmux_pane_runtime_plugin_api::attach_runtime_commands as attach_terminal_commands;
+use bmux_pane_runtime_plugin_api::pane_runtime_commands as pane_commands;
 use bmux_test_support::wait::HANG_GUARD;
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1080,6 +1081,8 @@ async fn native_provider_error_exits_still_restore_the_terminal() {
 /// answers them (a network path that died without a reset).
 struct FakeAttachServer {
     operations: Arc<Mutex<Vec<String>>>,
+    /// What each operation in `operations` was asked with.
+    payloads: Arc<Mutex<Vec<Vec<u8>>>>,
     kill: Arc<switchy_async::sync::Notify>,
     silent: Arc<std::sync::atomic::AtomicBool>,
     /// Requests read while `silent`.
@@ -1198,6 +1201,16 @@ fn fake_layout_payload_of(panes: &[Uuid], zoomed: Option<bool>) -> Vec<u8> {
     serde_json::to_vec(&payload).unwrap()
 }
 
+fn agreed(contract: &bmux_ipc::ProtocolContract) -> Response {
+    Response::Ok(ResponsePayload::HelloNegotiated {
+        negotiated: bmux_ipc::NegotiatedProtocol {
+            wire_epoch: contract.wire_epoch,
+            revision: contract.revisions.max,
+            capabilities: Vec::new(),
+        },
+    })
+}
+
 fn fake_reply(operation: &str, session: FakeSession) -> Response {
     use bmux_pane_runtime_plugin_api::attach_runtime_state as state;
     let ok = |payload: Vec<u8>| Response::Ok(ResponsePayload::ServiceInvoked { payload });
@@ -1306,6 +1319,8 @@ impl FakeAttachServer {
     ) -> (bmux_client::BmuxClient, Self) {
         let (client_stream, server_stream) = switchy_async::io::duplex(1 << 20);
         let operations = Arc::new(Mutex::new(Vec::new()));
+        let payloads = Arc::new(Mutex::new(Vec::new()));
+        let asked_with = Arc::clone(&payloads);
         let kill = Arc::new(switchy_async::sync::Notify::new());
         let silent = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let unanswered = Arc::new(AtomicUsize::new(0));
@@ -1335,22 +1350,17 @@ impl FakeAttachServer {
                 }
                 let request: bmux_ipc::Request = bmux_ipc::decode(&envelope.payload).unwrap();
                 let response = match request {
-                    bmux_ipc::Request::Hello { contract, .. } => {
-                        Response::Ok(ResponsePayload::HelloNegotiated {
-                            negotiated: bmux_ipc::NegotiatedProtocol {
-                                wire_epoch: contract.wire_epoch,
-                                revision: contract.revisions.max,
-                                capabilities: Vec::new(),
-                            },
-                        })
-                    }
+                    bmux_ipc::Request::Hello { contract, .. } => agreed(&contract),
                     bmux_ipc::Request::SubscribeEvents => {
                         Response::Ok(ResponsePayload::EventsSubscribed)
                     }
                     bmux_ipc::Request::EnableEventPush => {
                         Response::Ok(ResponsePayload::EventPushEnabled)
                     }
-                    bmux_ipc::Request::InvokeService { operation, .. } => {
+                    bmux_ipc::Request::InvokeService {
+                        operation, payload, ..
+                    } => {
+                        asked_with.lock().unwrap().push(payload);
                         seen.lock().unwrap().push(operation.clone());
                         let answer = scripted.lock().unwrap().get(operation.as_str()).cloned();
                         let usual = || Some(fake_reply(&operation, session));
@@ -1392,6 +1402,7 @@ impl FakeAttachServer {
             client,
             Self {
                 operations,
+                payloads,
                 kill,
                 silent,
                 unanswered,
@@ -1423,6 +1434,25 @@ impl FakeAttachServer {
             ))
             .await
             .unwrap();
+    }
+
+    /// What `operation` was asked with, each time.
+    fn asked<T: serde::de::DeserializeOwned>(&self, operation: &str) -> Vec<T> {
+        let operations = self.operations.lock().unwrap().clone();
+        operations
+            .iter()
+            .zip(self.payloads.lock().unwrap().iter())
+            .filter(|(served, _)| *served == operation)
+            .map(|(_, payload)| bmux_plugin_sdk::decode_service_message(payload).unwrap())
+            .collect()
+    }
+
+    /// The input panes were sent, message by message.
+    fn inputs(&self) -> Vec<(Uuid, Vec<u8>)> {
+        self.asked::<pane_commands::client::PaneDirectInputRequest>("pane-direct-input")
+            .into_iter()
+            .map(|request| (request.pane_id, request.data))
+            .collect()
     }
 
     fn served(&self, operation: &str) -> usize {
@@ -3098,5 +3128,207 @@ async fn an_idle_attachment_sleeps_over_frozen_scrollback() {
     let passes = attachment.idle_passes("frozen scrollback").await;
     assert!(attachment.handle.scrollback_active());
     assert!(passes <= 2, "{passes}");
+    attachment.end().await;
+}
+
+fn pane_takes_input() -> FakeAnswer {
+    let taken = Ok::<_, pane_commands::PaneCommandError>(pane_commands::PaneAck {
+        session_id: FAKE_SESSION,
+        pane_id: FAKE_PANE,
+    });
+    FakeAnswer::Reply(bmux_plugin_sdk::encode_service_message(&taken).unwrap())
+}
+
+// ── A native host's whole attachment ────────────────────────────────────
+
+struct NativeAttachment {
+    server: FakeAttachServer,
+    handle: NativeAttachHandle,
+    /// The servers its reconnects reach; none is left at first.
+    slots: ServerSlots,
+    frames: Arc<Mutex<Vec<(u64, String)>>>,
+    attach: switchy_async::task::JoinHandle<Result<AttachRunOutcome>>,
+}
+
+impl NativeAttachment {
+    async fn start(
+        clipboard: impl FnMut(NativeClipboardRequest) -> Result<Option<String>> + Send + 'static,
+    ) -> Self {
+        let (client, server) = FakeAttachServer::connect(FakeSession::Present).await;
+        server.answer("pane-direct-input", pane_takes_input());
+        let frames = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&frames);
+        let (handle, mut host) = NativeAttachHost::channel(80, 24, 1, move |delivery| {
+            let buffer = delivery.prepared.buffer();
+            let text = (0..24)
+                .filter_map(|row| buffer.row_symbols(row))
+                .collect::<Vec<_>>()
+                .join("\n");
+            seen.lock()
+                .unwrap()
+                .push((delivery.identity.viewport_generation, text));
+            Ok(())
+        })
+        .unwrap();
+        host.set_clipboard(clipboard);
+        let slots: ServerSlots = Arc::default();
+        let next = Arc::clone(&slots);
+        host.set_reconnect(move || {
+            let slot = next.lock().unwrap().pop_front().flatten();
+            async move {
+                let Some((session, server)) = slot else {
+                    bmux_error::bail!("connection refused");
+                };
+                let (client, fake) = FakeAttachServer::connect(session).await;
+                *server.lock().unwrap() = Some(fake);
+                Ok(client)
+            }
+        });
+        let attach = switchy_async::task::spawn(async move {
+            run_native_with_client(
+                client,
+                &FAKE_SESSION.to_string(),
+                BmuxConfig::default(),
+                host,
+            )
+            .await
+        });
+        eventually("the first frame", || {
+            server.served("attach-snapshot-state") > 0 && !frames.lock().unwrap().is_empty()
+        })
+        .await;
+        Self {
+            server,
+            handle,
+            slots,
+            frames,
+            attach,
+        }
+    }
+
+    fn send(&self, event: NativeAttachEvent) {
+        self.handle.try_send(event).unwrap();
+    }
+
+    fn key(&self, character: &str) {
+        use bmux_frontend_runtime::input::{
+            InputEvent, KeyEvent, KeyLocation, KeyPhase, LogicalKey, Modifiers, PhysicalKey,
+        };
+        self.send(NativeAttachEvent::Input(InputEvent::Key(KeyEvent {
+            physical: PhysicalKey::Unidentified,
+            location: KeyLocation::Standard,
+            unmodified: None,
+            logical: LogicalKey::Character(character.into()),
+            phase: KeyPhase::Press,
+            modifiers: Modifiers::default(),
+            text: Some(character.into()),
+        })));
+    }
+
+    fn resize(&self, columns: u16, rows: u16, viewport_generation: u64) {
+        self.send(NativeAttachEvent::Resize {
+            columns,
+            rows,
+            viewport_generation,
+        });
+    }
+
+    /// The last frame, and the viewport it was drawn for.
+    fn shows(&self) -> (u64, String) {
+        self.frames.lock().unwrap().last().cloned().unwrap()
+    }
+
+    /// Lose the connection, with nothing to reconnect to yet.
+    async fn lose_connection(&self) {
+        self.server.kill.notify_one();
+        eventually("the banner", || self.shows().1.contains("connection lost")).await;
+    }
+
+    /// Let the next attempt succeed, and wait until the view is rebuilt from the new server.
+    async fn reconnect(&self) -> FakeAttachServer {
+        let server = Arc::new(Mutex::new(None::<FakeAttachServer>));
+        self.slots
+            .lock()
+            .unwrap()
+            .push_back(Some((FakeSession::Present, Arc::clone(&server))));
+        eventually("the rehydrate on the new connection", || {
+            server
+                .lock()
+                .unwrap()
+                .as_ref()
+                .is_some_and(|server| server.served("attach-snapshot-state") > 0)
+        })
+        .await;
+        eventually("the banner taken down", || {
+            !self.shows().1.contains("connection lost")
+        })
+        .await;
+        server.lock().unwrap().take().unwrap()
+    }
+
+    /// The host closes the view.
+    async fn end(self) {
+        self.send(NativeAttachEvent::Close);
+        switchy_async::time::timeout(HANG_GUARD, self.attach)
+            .await
+            .expect("closing the view ends the attachment")
+            .unwrap()
+            .unwrap();
+    }
+}
+
+fn no_clipboard(_: NativeClipboardRequest) -> Result<Option<String>> {
+    bmux_error::bail!("no clipboard")
+}
+
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_window_resized_while_reconnecting_shows_the_banner_and_then_the_view_at_its_size() {
+    let attachment = NativeAttachment::start(no_clipboard).await;
+    attachment.lose_connection().await;
+    attachment.resize(100, 30, 2);
+    eventually("the banner at the new size", || {
+        let (generation, text) = attachment.shows();
+        generation == 2 && text.contains("connection lost")
+    })
+    .await;
+    let server = attachment.reconnect().await;
+    eventually("the new size at the server", || {
+        server
+            .asked::<attach_terminal_commands::client::AttachSetViewportRequest>(
+                "attach-set-viewport",
+            )
+            .last()
+            .is_some_and(|request| (request.cols, request.rows) == (100, 30))
+    })
+    .await;
+    assert_eq!(attachment.shows().0, 2);
+    attachment.end().await;
+}
+
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn focus_and_visibility_that_changed_while_reconnecting_reach_the_new_connection() {
+    use bmux_clients_plugin_api::clients_presence_commands_v1::client::SetTerminalFocusRequest;
+    use bmux_frontend_runtime::input::InputEvent;
+    let attachment = NativeAttachment::start(no_clipboard).await;
+    attachment.send(NativeAttachEvent::Visibility { visible: false });
+    eventually("the hidden view reported", || {
+        attachment.server.served("set-view-visible") > 0
+    })
+    .await;
+    attachment.lose_connection().await;
+    attachment.send(NativeAttachEvent::Visibility { visible: true });
+    attachment.send(NativeAttachEvent::Input(InputEvent::Focus(false)));
+    // Taken by the time a frame of the size sent after them shows.
+    attachment.resize(100, 30, 2);
+    eventually("the banner at the new size", || attachment.shows().0 == 2).await;
+    let server = attachment.reconnect().await;
+    let focus: Vec<bool> = server
+        .asked::<SetTerminalFocusRequest>("set-terminal-focus")
+        .into_iter()
+        .map(|request| request.focused)
+        .collect();
+    assert_eq!(focus, [false], "the window lost the keyboard");
+    // A new connection counts a view as visible until it hears otherwise.
+    assert_eq!(server.served("set-view-visible"), 0, "the view shows");
     attachment.end().await;
 }

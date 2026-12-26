@@ -7349,10 +7349,183 @@ async fn reattach_attachment(
 /// frames (native, headless), shown in a frame by `present`.
 struct ReconnectBannerHost<'a, T: AttachHost + ?Sized> {
     terminal: &'a mut T,
+    outage: &'a mut OutageChanges,
     layouts: Arc<bmux_plugin::layout::PluginLayoutRegistry>,
     present: &'a mut (
                 dyn FnMut(&mut T, &super::connection_banner::ConnectionBanner) -> Result<()> + Send
             ),
+}
+
+/// What changed about the host while the connection was gone. The attach loop was not there to
+/// act on it, so the attachment catches up once it is back.
+#[derive(Default)]
+struct OutageChanges {
+    /// The host has another size, and nobody has told the server.
+    resized: bool,
+    /// The native host's last word on its viewport, until it is applied.
+    viewport: Option<OutageViewport>,
+    focused: Option<bool>,
+    occluded: Option<bool>,
+    suspended: Option<bool>,
+    /// Buttons that were released: nothing goes on holding them.
+    released: Vec<MouseButton>,
+}
+
+struct OutageViewport {
+    generation: u64,
+    /// The new size; `None` for a host left without a surface.
+    size: Option<(u16, u16)>,
+}
+
+impl OutageChanges {
+    /// Take from `event` what the attachment has to know later.
+    fn note(&mut self, event: &AttachHostEvent) {
+        use bmux_frontend_runtime::input::{InputEvent, KeyPhase};
+        match event {
+            AttachHostEvent::Terminal(Event::Resize(..)) => self.resized = true,
+            AttachHostEvent::Terminal(Event::FocusGained) => self.focused = Some(true),
+            AttachHostEvent::Terminal(Event::FocusLost) => self.focused = Some(false),
+            AttachHostEvent::Terminal(Event::Mouse(MouseEvent {
+                kind: MouseEventKind::Up(button),
+                ..
+            })) => self.released.push(*button),
+            AttachHostEvent::Native(NativeAttachEvent::Resize {
+                columns,
+                rows,
+                viewport_generation,
+            }) => {
+                self.viewport = Some(OutageViewport {
+                    generation: *viewport_generation,
+                    size: Some((*columns, *rows)),
+                });
+            }
+            AttachHostEvent::Native(NativeAttachEvent::Suspend {
+                viewport_generation,
+            }) => {
+                self.viewport = Some(OutageViewport {
+                    generation: *viewport_generation,
+                    size: None,
+                });
+            }
+            AttachHostEvent::Native(NativeAttachEvent::Visibility { visible }) => {
+                self.occluded = Some(!*visible);
+            }
+            AttachHostEvent::Native(NativeAttachEvent::Input(InputEvent::Focus(focused))) => {
+                self.focused = Some(*focused);
+            }
+            AttachHostEvent::Native(
+                NativeAttachEvent::Mouse {
+                    button,
+                    phase: KeyPhase::Release,
+                    ..
+                }
+                | NativeAttachEvent::PointerAt {
+                    event:
+                        NativePanePointer::Mouse {
+                            button,
+                            phase: KeyPhase::Release,
+                            ..
+                        },
+                    ..
+                },
+            ) => self.released.extend(native_mouse_button(*button)),
+            _ => {}
+        }
+    }
+
+    /// Give a native host the size it asked for: until then it shows no frame, not even the
+    /// banner's. A viewport the host has already replaced is left to the event that follows.
+    fn settle_viewport<T: AttachHost + ?Sized>(&mut self, terminal: &mut T) -> Result<()> {
+        let live = terminal.viewport_generation();
+        let Some(viewport) = self
+            .viewport
+            .take()
+            .filter(|viewport| Some(viewport.generation) == live)
+        else {
+            return Ok(());
+        };
+        self.suspended = Some(viewport.size.is_none());
+        if let Some((columns, rows)) = viewport.size {
+            terminal.native_resize(columns, rows, viewport.generation)?;
+            self.resized = true;
+        }
+        Ok(())
+    }
+
+    /// Bring the view level with the host. The server is told by the caller, on the new
+    /// connection; a changed size is returned for that.
+    fn apply(self, view_state: &mut AttachViewState, geometry: TerminalGeometry) -> Option<Event> {
+        if let Some(focused) = self.focused {
+            set_terminal_focused(view_state, focused);
+            if !focused {
+                clear_native_preedit(view_state);
+                view_state.mouse.clear_pointer_gestures();
+                clear_plugin_surface_focus(view_state);
+            }
+        }
+        if let Some(occluded) = self.occluded {
+            view_state.view_visibility.set_occluded(occluded);
+        }
+        if let Some(suspended) = self.suspended {
+            view_state.view_visibility.set_suspended(suspended);
+            if suspended {
+                release_pointer_for_suspend(view_state);
+            }
+        }
+        self.resized
+            .then_some(Event::Resize(geometry.cols, geometry.rows))
+    }
+}
+
+/// The host's window has the keyboard, or lost it: alerts for what this client shows are wanted
+/// only while the user cannot see it.
+fn set_terminal_focused(view_state: &mut AttachViewState, focused: bool) {
+    view_state.terminal_focused = focused;
+    if let Some(alerts) = &view_state.attach_alerts {
+        alerts
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .set_terminal_focused(focused);
+    }
+}
+
+/// The host's surface went away, and the pointer's place over it.
+fn release_pointer_for_suspend(view_state: &mut AttachViewState) {
+    clear_native_preedit(view_state);
+    view_state.mouse.last_position = None;
+    view_state.mouse.clear_pointer_gestures();
+    let _ = view_state.plugin_pointer_router.release_capture();
+    view_state.pointer_shape = None;
+    view_state.last_pointer_shape = None;
+}
+
+/// End the gestures of buttons released while there was no connection: a pane's program that
+/// was sent the press is sent the release now, where it last knew the pointer.
+async fn release_buttons_after_outage(
+    client: &mut StreamingBmuxClient,
+    view_state: &mut AttachViewState,
+    released: Vec<MouseButton>,
+) {
+    for button in released {
+        view_state.pointer_admission.released(button);
+        let Some((column, row)) = view_state.mouse.last_position else {
+            continue;
+        };
+        let release = MouseEvent {
+            kind: MouseEventKind::Up(button),
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        };
+        match continue_pane_press(client, view_state, release, Instant::now()).await {
+            Ok(true) => {}
+            Ok(false) => {
+                view_state.mouse.clear_pointer_gestures();
+                let _ = view_state.plugin_pointer_router.release_capture();
+            }
+            Err(error) => switchy_log::debug!(%error, "releasing a button after reconnecting"),
+        }
+    }
 }
 
 impl<T: AttachHost + ?Sized> super::reconnect::ReconnectHost for ReconnectBannerHost<'_, T> {
@@ -7366,10 +7539,12 @@ impl<T: AttachHost + ?Sized> super::reconnect::ReconnectHost for ReconnectBanner
             AttachExitReason::StreamClosed
         };
         let event = self.terminal.next_event();
+        let outage = &mut *self.outage;
         Box::pin(async move {
             let Some(event) = event.await? else {
                 return Ok(ReconnectInput::Closed(closed));
             };
+            outage.note(&event);
             Ok(match banner_input(&event) {
                 BannerInput::Key(key) => ReconnectInput::Key(key),
                 BannerInput::Repaint => ReconnectInput::Repaint,
@@ -7380,6 +7555,7 @@ impl<T: AttachHost + ?Sized> super::reconnect::ReconnectHost for ReconnectBanner
     }
 
     fn show(&mut self, banner: &super::connection_banner::ConnectionBanner) -> Result<()> {
+        self.outage.settle_viewport(self.terminal)?;
         if self.terminal.presentation_only() {
             return (self.present)(&mut *self.terminal, banner);
         }
@@ -7417,13 +7593,19 @@ fn banner_input(event: &AttachHostEvent) -> BannerInput {
             banner_key(key).map_or(BannerInput::Drop, BannerInput::Key)
         }
         AttachHostEvent::Terminal(Event::Resize(..) | Event::FocusGained)
-        | AttachHostEvent::Native(NativeAttachEvent::Resize { .. }) => BannerInput::Repaint,
+        | AttachHostEvent::Native(
+            NativeAttachEvent::Resize { .. } | NativeAttachEvent::Input(InputEvent::Focus(true)),
+        ) => BannerInput::Repaint,
         AttachHostEvent::Native(NativeAttachEvent::Input(InputEvent::Key(key))) => {
             TerminalKeyEvent::from_native(key)
                 .and_then(|key| key.to_terminal())
                 .as_ref()
                 .and_then(banner_key)
                 .map_or(BannerInput::Drop, BannerInput::Key)
+        }
+        // Losing the keyboard is not input: a banner must not hide it.
+        AttachHostEvent::Native(NativeAttachEvent::Input(InputEvent::Focus(false))) => {
+            BannerInput::Other
         }
         AttachHostEvent::Terminal(Event::Mouse(_) | Event::Paste(_))
         | AttachHostEvent::Native(
@@ -7989,9 +8171,11 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
     let mut rows_published = false;
     // Each pass is one connection to the server: a lost one is reconnected in
     // place (see `reconnect`) and the attach loop resumes on the new one.
+    // The size a host took on while the connection was gone: the new one starts with it.
+    let mut outage_resize: Option<Event> = None;
     'connection: loop {
     let mut resize_pacer = AttachResizePacer::new(ATTACH_RESIZE_BURST_CADENCE);
-    let mut deferred_host_event: Option<AttachHostEvent> = None;
+    let mut deferred_host_event = outage_resize.take().map(AttachHostEvent::Terminal);
     let mut pre_render_preemptor = PreRenderInputPreemptor::default();
     let mut last_tab_selection_published: Option<(usize, Option<Uuid>)> = None;
     // The layout was asked for and did not come. Only something that happens asks again: the
@@ -8266,12 +8450,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                             break 'host_input;
                         }
                         resize_pacer.clear();
-                        clear_native_preedit(&mut view_state);
-                        view_state.mouse.last_position = None;
-                        view_state.mouse.clear_pointer_gestures();
-                        let _ = view_state.plugin_pointer_router.release_capture();
-                        view_state.pointer_shape = None;
-                        view_state.last_pointer_shape = None;
+                        release_pointer_for_suspend(&mut view_state);
                         if let Some(observer) = &mut view_state.observer {
                             observer.set_prepared_viewport_generation(viewport_generation)?;
                         }
@@ -10098,7 +10277,21 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
     let layouts = view_state.presentation_layouts.clone();
     // A presentation-only host shows the banner in a frame over the last view.
     let mut present_banner = |terminal: &mut T, banner: &super::connection_banner::ConnectionBanner| -> Result<()> {
+        // A host between two sizes (or without a surface) shows no frame: the banner comes
+        // with its next size.
+        if terminal.viewport_update_pending() {
+            return Ok(());
+        }
         let geometry = terminal.geometry();
+        if let Some(generation) = terminal.viewport_generation()
+            && let Some(observer) = &mut view_state.observer
+        {
+            observer.set_prepared_viewport_generation(generation)?;
+        }
+        if view_state.driver_geometry != Some(geometry) {
+            view_state.driver_geometry = Some(geometry);
+            view_state.dirty.mark_full_frame(AttachDirtySource::LayoutChanged);
+        }
         super::local_presentation::publish_banner(
             &view_state.presentation_surfaces,
             Some(banner),
@@ -10125,8 +10318,10 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
         )?;
         Ok(())
     };
+    let mut outage = OutageChanges::default();
     let mut host = ReconnectBannerHost {
         terminal: &mut *terminal,
+        outage: &mut outage,
         layouts,
         present: &mut present_banner,
     };
@@ -10168,6 +10363,9 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
         view_state.clipboard_sync_state = super::state::ClipboardSyncState::default();
     }
     view_state.local_transport = local_transport;
+    outage.settle_viewport(terminal)?;
+    let released = std::mem::take(&mut outage.released);
+    outage_resize = outage.apply(&mut view_state, terminal.geometry());
     // The new connection counts this client's view visible and its terminal focused until
     // told otherwise: tell it what is not so.
     view_state.view_visibility.reconnected();
@@ -10177,6 +10375,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
     }
     attach_plugins.reconnected();
     resume_view_after_reconnect(&mut view_state, reattached.info);
+    release_buttons_after_outage(&mut client, &mut view_state, released).await;
     terminal.set_attached_session_id(view_state.attached_id);
     // What this attachment registered with the old connection: registered
     // again as the loop runs (output push, input barriers), or re-read here.
@@ -19141,13 +19340,7 @@ pub async fn handle_attach_terminal_event(
         Some(TerminalInputEvent::FocusLost) => Some(false),
         _ => None,
     } {
-        view_state.terminal_focused = focused;
-        if let Some(alerts) = &view_state.attach_alerts {
-            alerts
-                .write()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .set_terminal_focused(focused);
-        }
+        set_terminal_focused(view_state, focused);
         report_terminal_focus(client, focused).await;
     }
     match &normalized_event {

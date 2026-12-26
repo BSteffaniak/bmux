@@ -145,6 +145,12 @@ impl PointerAdmission {
         })
     }
 
+    /// `button` was released where no event of it was let through.
+    pub(super) fn released(&mut self, button: bmux_terminal::event::MouseButton) {
+        self.held
+            .retain(|held| super::runtime::native_mouse_button(held.button) != Some(button));
+    }
+
     /// Whether `event` drags or releases a button whose press was let through.
     pub(super) fn holds(&self, event: &NativeAttachEvent) -> bool {
         use super::runtime::NativePanePointer;
