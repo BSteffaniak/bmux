@@ -397,6 +397,55 @@ interface pane-runtime-presentation-v1 {
         -> result<pane-runtime-execution-v4.terminal-execution-screen, pane-runtime-execution-v4.terminal-execution-error>;
 }
 
+// An execution's output capture that may be cut. A capture keeps the newest
+// output within its limit; past it, the oldest output is dropped and the program
+// goes on. Offsets count from the capture's start, dropped output included.
+@capability(PANE_RUNTIME_PRESENTATION_V1)
+@access(owner-local)
+interface pane-runtime-capture-v1 {
+    // What the capture holds, at one moment.
+    record capture-extent {
+        // Stream offsets of the oldest event held and of the end.
+        oldest_offset: u64,
+        end_offset: u64,
+        // Raw output bytes dropped, and written in all.
+        dropped_bytes: u64,
+        output_bytes: u64,
+        // Raw output bytes the capture keeps at most.
+        limit_bytes: u64,
+        // Past three quarters of its limit: it may soon drop output.
+        nearly_full: bool,
+        // The output ended. With dropped_bytes above zero the capture is still
+        // incomplete.
+        eof: bool,
+    }
+    // Stored events (as ordered-events-v1) from `offset`. An `offset` above the
+    // one asked for is a gap: what lies between was dropped.
+    record capture-part {
+        extent: capture-extent,
+        offset: u64,
+        data: bytes,
+    }
+    // The end of the main screen's text, its scrollback included.
+    record capture-history {
+        // Logical lines: soft-wrapped rows joined.
+        lines: list<string>,
+        // Lines the terminal still holds, of which `lines` are the last.
+        total: u64,
+        // Older lines left the scrollback.
+        truncated: bool,
+        // The program is on the alternate screen; the lines are under it.
+        alternate_screen: bool,
+    }
+    command extent(execution: pane-runtime-execution-v4.terminal-execution-ref)
+        -> result<capture-extent, pane-runtime-execution-v4.terminal-recovery-error>;
+    command events(execution: pane-runtime-execution-v4.terminal-execution-ref,
+        offset: u64, max_bytes: u32)
+        -> result<capture-part, pane-runtime-execution-v4.terminal-recovery-error>;
+    command history(execution: pane-runtime-execution-v4.terminal-execution-ref, max_lines: u32)
+        -> result<capture-history, pane-runtime-execution-v4.terminal-execution-error>;
+}
+
 // Local views do not own execution sizing. Alternate-screen requests preserve
 // native last-writer policy, conditional on the exact observed source revision.
 // Normal-screen reflow is local and MUST NOT invoke this service.
@@ -2023,6 +2072,7 @@ world pane-runtime {
     provide pane-runtime-live-presentation-v1;
     provide pane-runtime-human-input-v1;
     provide pane-runtime-presentation-v1;
+    provide pane-runtime-capture-v1;
     provide pane-runtime-presentation-wait-v1;
     provide pane-runtime-execution-v4;
     provide pane-runtime-readiness-v1;

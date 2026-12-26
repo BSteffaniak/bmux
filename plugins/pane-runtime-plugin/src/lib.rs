@@ -289,6 +289,7 @@ impl Plugin for PaneRuntimePlugin {
             .provide_with_service_context::<dyn bmux_pane_runtime_plugin_api::pane_runtime_live_presentation_v1::v1::PaneRuntimeLivePresentationV1>()
             .provide_with_service_context::<dyn bmux_pane_runtime_plugin_api::pane_runtime_presentation_wait_v1::v1::PaneRuntimePresentationWaitV1>()
             .provide_with_service_context::<dyn bmux_pane_runtime_plugin_api::pane_runtime_presentation_v1::v1::PaneRuntimePresentationV1>()
+            .provide_with_service_context::<dyn bmux_pane_runtime_plugin_api::pane_runtime_capture_v1::v1::PaneRuntimeCaptureV1>()
             .provide_with_service_context::<dyn bmux_pane_runtime_plugin_api::pane_runtime_output_filters_v1::v1::PaneRuntimeOutputFiltersV1>()
             .provide_with_service_context::<dyn bmux_pane_runtime_plugin_api::pane_runtime_view_size_v1::v1::PaneRuntimeViewSizeV1>()
             .provide_with_service_context::<dyn bmux_pane_runtime_plugin_api::pane_runtime_shared_input_v1::v1::PaneRuntimeSharedInputV1>()

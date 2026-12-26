@@ -22,6 +22,9 @@ use bmux_pane_runtime_plugin_api::attach_runtime_state::{
     HistoryFetchError, HistoryImagesV1, HistorySliceV1, ObservedPane, PaneGridSnapshot,
     PaneGridWindowRequest, PaneOutputCursorRead, PaneScrollbackPin, PaneScrollbackUnpinAck,
 };
+use bmux_pane_runtime_plugin_api::pane_runtime_capture_v1::{
+    self as capture_api, CaptureExtent, CaptureHistory, CapturePart,
+};
 use bmux_pane_runtime_plugin_api::pane_runtime_environment_v1::{self as environment_api};
 use bmux_pane_runtime_plugin_api::pane_runtime_execution_v4::{
     TerminalExecutionError, TerminalExecutionRef, TerminalExecutionScreen,
@@ -578,6 +581,51 @@ impl shared_input_api::v1::PaneRuntimeSharedInputV1 for crate::PaneRuntimePlugin
         settled_admitted(host, ctx, move |host, _| {
             authorized
                 .and_then(|()| crate::runtime::execution::share_input(host, &execution, shared))
+        })
+        .await
+    }
+}
+
+impl capture_api::v1::PaneRuntimeCaptureV1 for crate::PaneRuntimePlugin {
+    async fn extent(&self, cx: &Call, execution: TerminalExecutionRef) -> Recovery<CaptureExtent> {
+        let (host, ctx) = self.admitted(cx).await?;
+        let authorized = spawn::authorize_session(&ctx, execution.session_id, "read").await;
+        settled_admitted(host, ctx, move |host, _| {
+            authorized
+                .map_err(denied)
+                .and_then(|()| crate::runtime::reservations::capture_extent(host, &execution))
+        })
+        .await
+    }
+
+    async fn events(
+        &self,
+        cx: &Call,
+        execution: TerminalExecutionRef,
+        offset: u64,
+        max_bytes: u32,
+    ) -> Recovery<CapturePart> {
+        let (host, ctx) = self.admitted(cx).await?;
+        let authorized = spawn::authorize_session(&ctx, execution.session_id, "read").await;
+        settled_admitted(host, ctx, move |host, _| {
+            authorized.map_err(denied).and_then(|()| {
+                crate::runtime::reservations::capture_part(host, &execution, offset, max_bytes)
+            })
+        })
+        .await
+    }
+
+    async fn history(
+        &self,
+        cx: &Call,
+        execution: TerminalExecutionRef,
+        max_lines: u32,
+    ) -> Execution<CaptureHistory> {
+        let (host, ctx) = self.admitted(cx).await?;
+        let authorized = execution::authorize(&ctx, &execution, "read").await;
+        settled_admitted(host, ctx, move |host, _| {
+            authorized
+                .and_then(|()| crate::runtime::execution::history(host, &execution, max_lines))
         })
         .await
     }

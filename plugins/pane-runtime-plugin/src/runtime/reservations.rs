@@ -696,10 +696,11 @@ pub(super) fn create_capture(
     reference: &ExecutionRef,
 ) -> Result<super::durable_capture::DurableCapture, RecoveryError> {
     with_store(host, |store| {
-        super::durable_capture::DurableCapture::create(
+        super::durable_capture::DurableCapture::create_limited(
             &store
                 .root
                 .join(format!("capture-{}", reference.execution_token)),
+            super::durable_capture::Limits::of(host.sessions().capture_limit_bytes()),
         )
         .map_err(failed)
     })
@@ -813,9 +814,7 @@ pub(crate) fn reconcile(
             Some(if recovering {
                 super::durable_capture::DurableCapture::validate_recovery(&root).map_err(failed)?
             } else {
-                super::durable_capture::DurableCapture::read(&root, 0, 1)
-                    .map_err(failed)?
-                    .0
+                super::durable_capture::DurableCapture::boundary(&root).map_err(failed)?
             })
         } else {
             None
@@ -842,14 +841,23 @@ pub(crate) fn reconcile(
         }
         let complete = boundary
             .as_ref()
-            .is_some_and(|boundary| boundary.eof && boundary.error.is_none());
+            .is_some_and(super::durable_capture::Boundary::complete);
+        // Ended without an error, but holding only the newest output: no later
+        // recovery can complete it.
+        let cut = !complete
+            && boundary
+                .as_ref()
+                .is_some_and(super::durable_capture::Boundary::ended);
         // A launch retired after its server died never reaches capture EOF.
         let orphaned = matches!(stored.receipt.phase, LaunchPhase::Retired)
             && stored.receipt.error.as_deref() == Some(ORPHANED_EXECUTION);
         recovery |= boundary
             .as_ref()
             .is_some_and(|boundary| boundary.error.is_some());
-        let oldest = stored.receipt.reservation.initial_cursor.clone();
+        let mut oldest = stored.receipt.reservation.initial_cursor.clone();
+        oldest.offset = boundary
+            .as_ref()
+            .map_or(0, |boundary| boundary.oldest().raw);
         let mut continuation = oldest.clone();
         continuation.offset = boundary.as_ref().map_or(0, |boundary| boundary.bytes);
         Ok(TerminalReconciliation {
@@ -868,7 +876,7 @@ pub(crate) fn reconcile(
             terminal_session_ended: ended,
             capture_integrity: if complete {
                 TerminalCaptureIntegrity::Complete
-            } else if recovery || orphaned {
+            } else if recovery || orphaned || cut {
                 TerminalCaptureIntegrity::Incomplete
             } else {
                 TerminalCaptureIntegrity::Capturing
@@ -910,6 +918,20 @@ pub(crate) fn capture(
         let (boundary, bytes) =
             super::durable_capture::DurableCapture::read(&root, cursor.offset, max_bytes)
                 .map_err(failed)?;
+        if cursor.offset < boundary.oldest().raw {
+            let mut held = oldest;
+            held.offset = boundary.oldest().raw;
+            return Ok(TerminalCaptureResponse::Gap {
+                value: TerminalCaptureGap {
+                    requested: cursor,
+                    oldest: held.clone(),
+                    continuation: held,
+                    reason: "the capture reached its limit and dropped its oldest output".into(),
+                    encoded_grid: None,
+                    snapshot_cursor: None,
+                },
+            });
+        }
         let mut continuation = cursor.clone();
         continuation.offset += u64::try_from(bytes.len()).map_err(failed)?;
         Ok(TerminalCaptureResponse::Batch {
@@ -944,12 +966,78 @@ pub(crate) fn capture_events(
         if let Some(error) = boundary.error {
             return Err(failed(error));
         }
+        if offset < boundary.oldest().stream {
+            return Err(failed(format!(
+                "capture gap: the capture reached its limit and holds events from offset {}",
+                boundary.oldest().stream
+            )));
+        }
         let continuation = offset + u64::try_from(data.len()).map_err(failed)?;
         Ok(bmux_pane_runtime_plugin_api::pane_runtime_presentation_v1::TerminalEventBatch {
             execution: reference.clone(),
             format: bmux_pane_runtime_plugin_api::pane_runtime_presentation_v1::TerminalCaptureFormat::OrderedEventsV1,
             offset, continuation, data,
             eof: boundary.eof && continuation == boundary.stream_bytes,
+        })
+    })
+}
+
+fn extent_of(
+    boundary: &super::durable_capture::Boundary,
+) -> bmux_pane_runtime_plugin_api::pane_runtime_capture_v1::CaptureExtent {
+    bmux_pane_runtime_plugin_api::pane_runtime_capture_v1::CaptureExtent {
+        oldest_offset: boundary.oldest().stream,
+        end_offset: boundary.stream_bytes,
+        dropped_bytes: boundary.oldest().raw,
+        output_bytes: boundary.bytes,
+        limit_bytes: boundary.limits.raw,
+        nearly_full: boundary.nearly_full(),
+        eof: boundary.eof,
+    }
+}
+
+fn capture_root(
+    store: &ReservationStore,
+    reference: &ExecutionRef,
+) -> Result<std::path::PathBuf, RecoveryError> {
+    find(store, reference)?;
+    Ok(store
+        .root
+        .join(format!("capture-{}", reference.execution_token)))
+}
+
+/// What `reference`'s capture holds now.
+pub(crate) fn capture_extent(
+    host: &crate::runtime::PaneRuntimeHost,
+    reference: &ExecutionRef,
+) -> Result<bmux_pane_runtime_plugin_api::pane_runtime_capture_v1::CaptureExtent, RecoveryError> {
+    with_store(host, |store| {
+        let root = capture_root(store, reference)?;
+        super::durable_capture::DurableCapture::boundary(&root)
+            .map(|boundary| extent_of(&boundary))
+            .map_err(failed)
+    })
+}
+
+/// Stored events from `offset`, or from the oldest held when `offset` was dropped.
+pub(crate) fn capture_part(
+    host: &crate::runtime::PaneRuntimeHost,
+    reference: &ExecutionRef,
+    offset: u64,
+    max_bytes: u32,
+) -> Result<bmux_pane_runtime_plugin_api::pane_runtime_capture_v1::CapturePart, RecoveryError> {
+    with_store(host, |store| {
+        let root = capture_root(store, reference)?;
+        let (boundary, data) =
+            super::durable_capture::DurableCapture::read_events(&root, offset, max_bytes)
+                .map_err(failed)?;
+        if let Some(error) = &boundary.error {
+            return Err(failed(error));
+        }
+        Ok(bmux_pane_runtime_plugin_api::pane_runtime_capture_v1::CapturePart {
+            offset: offset.max(boundary.oldest().stream),
+            extent: extent_of(&boundary),
+            data,
         })
     })
 }
@@ -1036,9 +1124,8 @@ fn validate_fresh_input(
         .root
         .join(format!("capture-{}", reference.execution_token));
     let capture_error = switchy_fs::exists(&capture_root)
-        && super::durable_capture::DurableCapture::read(&capture_root, 0, 1)
+        && super::durable_capture::DurableCapture::boundary(&capture_root)
             .map_err(failed)?
-            .0
             .error
             .is_some();
     validate_input_authority(reference, &launch.receipt, &state, capture_error)?;
@@ -1201,16 +1288,15 @@ pub(crate) fn retire(
         let root = store
             .root
             .join(format!("capture-{}", reference.execution_token));
-        let boundary = super::durable_capture::DurableCapture::read(&root, 0, 1)
-            .map_err(failed)?
-            .0;
+        let boundary =
+            super::durable_capture::DurableCapture::boundary(&root).map_err(failed)?;
         if !boundary.eof
             || boundary.error.is_some()
             || !matches!(stored.receipt.phase, LaunchPhase::Exited)
             || stored.receipt.error.is_some()
         {
             return Err(RecoveryError::RecoveryRequired {
-                reason: "retirement requires retained terminal end and durable complete capture"
+                reason: "retirement requires retained terminal end and durable ended capture"
                     .into(),
             });
         }
