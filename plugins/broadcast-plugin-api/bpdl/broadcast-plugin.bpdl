@@ -15,6 +15,12 @@ interface broadcast-presentation-v1 {
     command status() -> indicator;
 }
 
+// The indicator `status()` returns, published whenever it changes and forwarded
+// to attached clients: showing it takes no polling.
+interface broadcast-indicator-state-v1 {
+    @state events broadcast-presentation-v1.indicator;
+}
+
 @capability(BROADCAST_TURNKEY)
 @access(owner-local)
 interface broadcast-turnkey-v1 {
@@ -113,6 +119,7 @@ world broadcast {
     require optional capability bmux.pane_runtime.read;
 
     provide feature bmux.broadcast;
+    publish "bmux.broadcast/broadcast-indicator-state-v1" state forward;
 }
 
 // ── Component and CLI surface (generated manifest settings) ──

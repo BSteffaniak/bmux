@@ -1,6 +1,7 @@
 @driver real-attach
 @timeout 300000
-@viewport cols=120 rows=30
+# Wide enough for the tabs in one row beside the undo hint and the broadcast indicator.
+@viewport cols=160 rows=30
 @shell sh
 @sandbox-config packages/cli/tests/fixtures/playbooks/personal_view_navigation_real_attach.toml
 new-session name='bootstrap'

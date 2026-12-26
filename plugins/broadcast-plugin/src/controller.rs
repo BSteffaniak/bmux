@@ -139,6 +139,9 @@ pub trait IndicatorPort: Send + Sync {
     fn update(&self, local: &str, remote: &str);
     fn remove(&self);
     fn status(&self) -> bmux_broadcast_plugin_api::broadcast_presentation_v1::Indicator;
+    /// Publish the indicator as state (`broadcast-indicator-state-v1`) on this
+    /// activation's `events`, now and on every change; `None` ends that.
+    fn publish_state(&self, _events: Option<Arc<bmux_plugin::EventBus>>) {}
 }
 pub struct Controller {
     indicator: Arc<dyn IndicatorPort>,

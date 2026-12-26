@@ -24,7 +24,6 @@ mod controller;
 mod deploy;
 mod diagnostics;
 mod indicator;
-mod mirror;
 mod platform;
 mod presentation;
 mod profiles;
@@ -98,8 +97,8 @@ impl PresentationContributor for BroadcastPlugin {
 }
 impl Default for BroadcastPlugin {
     fn default() -> Self {
-        // The backend's indicator answers status queries; an attachment's
-        // presentation mirror publishes the indicator fact where its
+        // The backend's indicator answers status queries and is forwarded as
+        // state; an attachment's presentation mirror publishes the indicator fact where its
         // presentations read it.
         Self::with_indicator(Arc::new(indicator::FactIndicator::default()))
     }
@@ -138,14 +137,7 @@ impl BroadcastPlugin {
         let Some(presentation) = kept else {
             return Ok(());
         };
-        let connection = &cx.native().connection;
-        let paths = bmux_config::ConfigPaths::new(
-            connection.config_dir.clone().into(),
-            connection.runtime_dir.clone().into(),
-            connection.data_dir.clone().into(),
-            connection.state_dir.clone().into(),
-        );
-        let mirror = BroadcastPresentation::install(paths, presentation.port().clone())
+        let mirror = BroadcastPresentation::install(&cx.host()?, presentation.port().clone())
             .map_err(author::Error::failed)?;
         self.presentation.set(presentation, mirror);
         Ok(())
@@ -227,6 +219,7 @@ impl BroadcastPlugin {
             .controller = None;
         self.indicator.update("stopped", "offline");
         self.indicator.remove();
+        self.indicator.publish_state(None);
         Ok(())
     }
 }
@@ -267,6 +260,10 @@ impl Plugin for BroadcastPlugin {
             if let Ok(mut connection) = self.connection.lock() {
                 *connection = Some(cx.native().connection.clone());
             }
+            self.indicator
+                .publish_state(bmux_plugin::activation_event_bus(
+                    &cx.native_with_capabilities(),
+                ));
             self.activate_owner();
             Ok(())
         };

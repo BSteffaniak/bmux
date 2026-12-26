@@ -4,17 +4,21 @@
 //! presentation fact through the attach presentation port it was bound to
 //! (the port of the instance an attachment keeps, for the attach mirror).
 //! Nothing is process-wide.
+use bmux_broadcast_plugin_api::broadcast_indicator_state_v1::STATE_KIND;
 use bmux_broadcast_plugin_api::broadcast_presentation_v1::Indicator;
+use bmux_plugin::EventBus;
 use bmux_plugin::attach_presentation_port::AttachPresentationPort;
 use bmux_presentation_state::{
     PresentationEntityRef, PresentationFact, PresentationFactRole, PresentationFactSnapshot,
 };
-use std::sync::{Mutex, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 
 /// One owner's indicator state plus the port it publishes through.
 pub struct FactIndicator {
     current: Mutex<(&'static str, u64)>,
     port: RwLock<Option<AttachPresentationPort>>,
+    /// Where the indicator is published as state for attached clients.
+    events: RwLock<Option<Arc<EventBus>>>,
 }
 
 impl Default for FactIndicator {
@@ -22,6 +26,7 @@ impl Default for FactIndicator {
         Self {
             current: Mutex::new(("offline", 1)),
             port: RwLock::new(None),
+            events: RwLock::new(None),
         }
     }
 }
@@ -68,11 +73,15 @@ impl FactIndicator {
             .current
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if current.0 != state {
+        let revision = if current.0 == state {
+            current.1
+        } else {
             current.0 = state;
             current.1 = current.1.saturating_add(1);
-        }
-        let revision = current.1;
+            // Published under the lock, so the state retains the last change.
+            self.announce(&current);
+            current.1
+        };
         drop(current);
         let Some(port) = self.port() else {
             return;
@@ -99,6 +108,39 @@ impl FactIndicator {
         }
     }
 
+    /// Publish `current` as state, where one is bound.
+    fn announce(&self, current: &(&'static str, u64)) {
+        let Ok(events) = self.events.read() else {
+            return;
+        };
+        if let Some(events) = events.as_ref()
+            && let Err(error) = events.emit_json(
+                &STATE_KIND,
+                &serde_json::json!({ "state": current.0, "revision": current.1 }),
+            )
+        {
+            switchy_log::warn!(%error, "broadcast indicator state not published");
+        }
+    }
+
+    /// Publish the indicator as state on `events` from now on. The channel
+    /// carries JSON, the form the host forwards to attached clients.
+    pub(crate) fn publish_state(&self, events: Option<Arc<EventBus>>) {
+        if let Some(events) = &events
+            && let Err(error) = events.register_json_state_channel(STATE_KIND)
+        {
+            switchy_log::warn!(%error, "broadcast indicator state not registered");
+        }
+        let current = self
+            .current
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Ok(mut slot) = self.events.write() {
+            *slot = events;
+        }
+        self.announce(&current);
+    }
+
     pub(crate) fn remove(&self) {
         if let Some(port) = self.port()
             && let Err(error) = port.remove_facts()
@@ -118,18 +160,20 @@ impl crate::controller::IndicatorPort for FactIndicator {
     fn status(&self) -> Indicator {
         Self::status(self)
     }
+    fn publish_state(&self, events: Option<Arc<EventBus>>) {
+        Self::publish_state(self, events);
+    }
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use bmux_plugin::attach_presentation_port::{
         AttachPresentationFacts, PRESENTATION_FACTS_KIND, PresentationFactsState,
     };
-    use std::sync::Arc;
 
     /// An attachment's port for `bmux.broadcast`, and the facts it announces.
-    fn attachment() -> (
+    pub(crate) fn attachment() -> (
         AttachPresentationPort,
         Arc<bmux_plugin::EventBus>,
         Arc<bmux_plugin::attach_presentation_port::RegistryPresentationHost>,
@@ -146,6 +190,11 @@ mod tests {
     }
 
     fn facts(events: &bmux_plugin::EventBus) -> usize {
+        shown(events).len()
+    }
+
+    /// The indicator texts an attachment's facts show.
+    pub(crate) fn shown(events: &bmux_plugin::EventBus) -> Vec<String> {
         let (state, _) = events
             .subscribe_state_json(&bmux_plugin::PluginEventKind::from(PRESENTATION_FACTS_KIND))
             .unwrap();
@@ -154,7 +203,13 @@ mod tests {
         state
             .producers
             .get("bmux.broadcast")
-            .map_or(0, |snapshot| snapshot.facts.len())
+            .map_or_else(Vec::new, |snapshot| {
+                snapshot
+                    .facts
+                    .iter()
+                    .map(|fact| fact.short_text.clone())
+                    .collect()
+            })
     }
 
     #[test]

@@ -1,101 +1,51 @@
 //! The broadcast's live indicator on an attachment: the instance the
-//! attachment keeps polls the local server and publishes the indicator as a
-//! presentation fact through its attach presentation port, bundled or as a
-//! dynamic library. Polling is asynchronous and never runs in rendering.
-use bmux_broadcast_plugin_api::broadcast_presentation_v1 as presentation;
-use bmux_config::ConfigPaths;
+//! attachment keeps follows the indicator its server forwards
+//! (`broadcast-indicator-state-v1`) and publishes it as a presentation fact
+//! through its attach presentation port, bundled or as a dynamic library.
+use bmux_attach_input_protocol::kept::{StateSource, follow_state};
+use bmux_broadcast_plugin_api::broadcast_indicator_state_v1::STATE_KIND;
+use bmux_broadcast_plugin_api::broadcast_presentation_v1::Indicator;
 use bmux_plugin_sdk::rt;
-use std::time::Duration;
+use std::sync::Arc;
 /// Owned by the instance an attachment keeps; dropping removes the
 /// attachment's indicator.
 pub struct BroadcastPresentation {
     task: rt::JoinHandle<()>,
-    indicator: std::sync::Arc<crate::indicator::FactIndicator>,
+    indicator: Arc<crate::indicator::FactIndicator>,
 }
 impl BroadcastPresentation {
-    /// Start with the explicitly selected runtime paths (never default
-    /// discovery), publishing the indicator through `port`, the attach
-    /// presentation port of the instance the attachment keeps.
+    /// Follow the indicator the attachment's server forwards to `source`,
+    /// publishing it through `port`, the attach presentation port of the
+    /// instance the attachment keeps. A server that never published one (no
+    /// broadcast plugin) shows none.
     ///
     /// # Errors
-    /// Returns an error when no asynchronous runtime is available.
+    /// Returns an error when no asynchronous runtime is available, or the
+    /// state cannot be followed.
     pub fn install(
-        paths: ConfigPaths,
+        source: &impl StateSource,
         port: bmux_plugin::attach_presentation_port::AttachPresentationPort,
     ) -> Result<Self, String> {
         if !rt::runtime_available() {
             return Err("broadcast mirror needs runtime".to_owned());
         }
-        let indicator = std::sync::Arc::new(crate::indicator::FactIndicator::bound(port));
-        let task_indicator = std::sync::Arc::clone(&indicator);
+        let mut states = follow_state(source, STATE_KIND.as_str(), None::<Indicator>)?;
+        let indicator = Arc::new(crate::indicator::FactIndicator::bound(port));
+        let task_indicator = Arc::clone(&indicator);
         let task = rt::spawn_named("broadcast-indicator-mirror", async move {
-            let indicator = task_indicator;
-            let mut client = None;
-            let mut mirror = crate::mirror::Mirror::default();
-            let mut tick = rt::time::interval(Duration::from_millis(250));
             loop {
-                tick.tick().await;
-                // A late poll skips the ticks it missed.
-                tick.reset();
-                if client.is_none() {
-                    match rt::time::timeout(
-                        Duration::from_secs(1),
-                        bmux_client::BmuxClient::connect_with_paths(&paths, "broadcast-indicator"),
-                    )
-                    .await
-                    {
-                        Ok(Ok(next)) => {
-                            client = Some(next);
-                            mirror.reconnect();
-                        }
-                        _ => {
-                            if mirror.established {
-                                indicator.update("unavailable", "unknown");
-                            } else {
-                                indicator.remove();
-                            }
-                            continue;
-                        }
-                    }
+                let current = Arc::clone(&states.borrow_and_update());
+                if let Some(current) = current.as_ref() {
+                    let (local, remote) = match current.state.as_str() {
+                        "live" => ("running", "live"),
+                        "paused" => ("paused", "paused"),
+                        "offline" => ("stopped", "offline"),
+                        _ => ("unavailable", "unknown"),
+                    };
+                    task_indicator.update(local, remote);
                 }
-                let Some(connection) = client.as_mut() else {
-                    continue;
-                };
-                match rt::time::timeout(
-                    Duration::from_secs(1),
-                    presentation::client::status(connection),
-                )
-                .await
-                {
-                    Ok(Ok(status)) => {
-                        if !mirror.accept(&status.state, status.revision) {
-                            if !["live", "paused", "offline", "unavailable"]
-                                .contains(&status.state.as_str())
-                            {
-                                indicator.update("unavailable", "unknown");
-                                client = None;
-                            }
-                            continue;
-                        }
-                        match status.state.as_str() {
-                            "live" => indicator.update("running", "live"),
-                            "paused" => indicator.update("paused", "paused"),
-                            "offline" => indicator.update("stopped", "offline"),
-                            "unavailable" => indicator.update("unavailable", "unknown"),
-                            _ => {
-                                indicator.update("unavailable", "unknown");
-                                client = None;
-                            }
-                        }
-                    }
-                    _ => {
-                        if mirror.established {
-                            indicator.update("unavailable", "unknown");
-                        } else {
-                            indicator.remove();
-                        }
-                        client = None;
-                    }
+                if states.changed().await.is_err() {
+                    return;
                 }
             }
         });
@@ -106,5 +56,60 @@ impl Drop for BroadcastPresentation {
     fn drop(&mut self) {
         self.task.abort();
         self.indicator.remove();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::indicator::FactIndicator;
+    use crate::indicator::tests::{attachment, shown};
+    use bmux_attach_input_protocol::kept::BusSource;
+
+    /// The server's indicator reaches an attachment as forwarded state, the
+    /// retained value first, and a new server's starts over.
+    #[tokio::test]
+    async fn an_attachment_shows_the_indicator_its_server_forwards() {
+        let server = Arc::new(bmux_plugin::EventBus::new());
+        let owner = FactIndicator::default();
+        owner.publish_state(Some(Arc::clone(&server)));
+        owner.update("stopped", "offline");
+        let (port, attached, _host) = attachment();
+        let mirror =
+            BroadcastPresentation::install(&BusSource(Arc::clone(&attached)), port).unwrap();
+        tokio::task::yield_now().await;
+        assert!(shown(&attached).is_empty(), "nothing forwarded yet");
+        // What the host's JSON state forwarder does with each value.
+        let forward = |server: &bmux_plugin::EventBus| {
+            let (state, _) = server
+                .subscribe_state::<serde_json::Value>(&STATE_KIND)
+                .unwrap();
+            assert!(attached.emit_json(&STATE_KIND, &state).unwrap());
+        };
+        let shows = async |text: &str| {
+            tokio::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
+                while shown(&attached) != [text] {
+                    tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+                }
+            })
+            .await
+            .unwrap_or_else(|_| panic!("{text}: {:?}", shown(&attached)));
+        };
+        forward(&server);
+        shows("OFFLINE").await;
+        owner.update("running", "live");
+        forward(&server);
+        shows("LIVE").await;
+        owner.update("paused", "paused");
+        forward(&server);
+        shows("PAUSED").await;
+
+        // Another server's revisions start over.
+        let next = Arc::new(bmux_plugin::EventBus::new());
+        FactIndicator::default().publish_state(Some(Arc::clone(&next)));
+        forward(&next);
+        shows("OFFLINE").await;
+        drop(mirror);
+        assert!(shown(&attached).is_empty());
     }
 }

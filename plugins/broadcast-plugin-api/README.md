@@ -65,10 +65,16 @@ flow on the same persistent connection before any turnkey request.
 - `sources()` returns bounded active descriptors.
 
 `bmux.broadcast.presentation.v1` / `broadcast_presentation_v1::client::status`
-is proof-free and returns only `Indicator { state, revision }`. States are
+is proof-free and returns only `Indicator { state, revision }`. The retained
+state `broadcast-indicator-state-v1` carries the same record and is forwarded to
+attached clients whenever it changes; follow it rather than polling. States are
 `live|paused|offline|unavailable`; starting/recovering never falsely claim live.
 Reads never initialize the publisher or perform network IO. Consumers must
-validate states/revisions outside rendering and clear/remove stale UI on loss.
+validate states/revisions outside rendering. The forwarded state says nothing
+about the connection it came over: a consumer that knows the connection is lost
+clears its UI. BMUX's own indicator does not know: during an outage it keeps the
+last state it was sent, beside the attachment's "connection lost" banner, until
+the server it reconnects to forwards its own.
 
 ## Committed producer contract
 
