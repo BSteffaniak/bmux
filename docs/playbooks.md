@@ -679,21 +679,28 @@ wait-for-event event=<name> [timeout=<ms>]
 #### `assert-screen`
 
 Assert conditions on the visible screen text. At least one of `contains`,
-`not_contains`, or `matches` is required.
+`not_contains`, `matches`, `equals`, or `resource` is required.
 
 ```
-assert-screen [pane=<u32>] [contains=<string>] [not_contains=<string>] [matches=<regex>]
+assert-screen [pane=<u32>] [contains=<string>] [not_contains=<string>] [matches=<regex>] [equals=<string>] [resource=<name>]
 ```
 
-| Arg            | Type   | Required | Default      | Description                        |
-| -------------- | ------ | -------- | ------------ | ---------------------------------- |
-| `pane`         | u32    | no       | focused pane | Pane index (1-based)               |
-| `contains`     | string | no       | -            | Substring that must be present     |
-| `not_contains` | string | no       | -            | Substring that must NOT be present |
-| `matches`      | regex  | no       | -            | Regex pattern that must match      |
+| Arg            | Type   | Required | Default      | Description                                |
+| -------------- | ------ | -------- | ------------ | ------------------------------------------ |
+| `pane`         | u32    | no       | focused pane | Pane index (1-based)                       |
+| `contains`     | string | no       | -            | Substring that must be present             |
+| `not_contains` | string | no       | -            | Substring that must NOT be present         |
+| `matches`      | regex  | no       | -            | Regex pattern that must match              |
+| `equals`       | string | no       | -            | The whole text, with C-style escapes       |
+| `resource`     | string | no       | -            | A `@resource` that holds the whole screen  |
 
-Checks are evaluated in order: `contains` first, then `not_contains`, then
-`matches`. All specified checks must pass.
+Checks are evaluated in this order. All specified checks must pass.
+
+`equals` ignores blanks at the ends of rows and blank rows at the end, which a
+terminal does not tell from cells that nothing wrote. `resource` compares size,
+cursor, text and styles with a [screen file](#checking-a-screen-exactly).
+Both are for screens that are the same in every run, such as those of
+[programs with the same output in every run](#programs-with-the-same-output-in-every-run).
 
 **On failure:** The error detail includes the full screen text of the target
 pane, allowing the caller to see what was actually on screen.
@@ -1053,11 +1060,16 @@ these providers; its service availability is the caller's responsibility.
 
 ### Best Practices for Deterministic Assertions
 
-1. **Always use `wait-for` before `assert-screen`.** Output arrives
+1. **Test bmux with programs whose output never changes.** The programs of
+   [`start-program`](#programs-with-the-same-output-in-every-run) need no
+   `wait-for`, and their screens can be checked exactly. The rest of this list
+   is for shells and other real programs.
+
+2. **Always use `wait-for` before `assert-screen`.** Output arrives
    asynchronously -- without a sync barrier, assertions may check stale screen
    content.
 
-2. **Match on distinctive output, not prompts.** Shell prompts vary across
+3. **Match on distinctive output, not prompts.** Shell prompts vary across
    machines and shells. Match on your command's output instead:
 
    ```
@@ -1065,20 +1077,228 @@ these providers; its service availability is the caller's responsibility.
    wait-for pattern='UNIQUE_MARKER_123'
    ```
 
-3. **Use `\d+` for non-deterministic numbers.** PIDs, line counts, timestamps:
+4. **Use `\d+` for non-deterministic numbers.** PIDs, line counts, timestamps:
 
    ```
    wait-for pattern='process started, pid=\d+'
    ```
 
-4. **Use `@env-mode clean` for maximum determinism.** This prevents the
+5. **Use `@env-mode clean` for maximum determinism.** This prevents the
    sandbox from inheriting unpredictable environment variables.
 
-5. **Use `@shell sh` for portable playbooks.** `sh` behavior is more
+6. **Use `@shell sh` for portable playbooks.** `sh` behavior is more
    predictable across systems than bash/zsh.
 
-6. **Prefer `contains` over `matches` when possible.** Substring matching is
+7. **Prefer `contains` over `matches` when possible.** Substring matching is
    simpler and less fragile than regex.
+
+---
+
+## Programs with the Same Output in Every Run
+
+A real program such as htop shows something else in every run, so a playbook can
+only match parts of its screen, and still fails now and then. bmux brings
+programs along whose screens a playbook can check to the last cell:
+
+```
+@viewport cols=80 rows=24
+new-session
+start-program name=processes data.count=0 data.process.7='ada 12.5 3.0 vim'
+send-keys keys='M'
+advance ms=1000
+assert-screen contains='vim'
+```
+
+They need no other software on the machine. They run in a real pseudo terminal:
+what they write goes through the pane runtime like any program's output, and
+keys, pastes, mouse events, sizes and signals reach them the same way. Their
+clock, random numbers and data come from the playbook and from nowhere else, so
+the same playbook gives the same bytes in every run, on every system and however
+busy the machine is.
+
+**No `wait-for` and no `sleep` are needed.** A step that can reach a program
+returns once the program has read everything it was sent, has reacted, and its
+pane shows everything it wrote. `assert-screen` can follow at once.
+
+They need a Unix host. On Windows `start-program` fails with a message: the
+console there rewrites what a program writes and answers its queries itself, so
+the bytes would not be the program's. `@driver attach-sim` has no terminal, so
+it has no programs either.
+
+### Starting a Program
+
+#### `start-program`
+
+```
+start-program name=<program>|resource=<name> [split=vertical|horizontal] [pane=<u32>]
+              [seed=<u64>] [clock=<time>] [time=manual|real] [data.<KEY>=<string>]...
+```
+
+| Arg          | Default               | Description                                                             |
+| ------------ | --------------------- | ----------------------------------------------------------------------- |
+| `name`       | -                     | A program from the list below                                           |
+| `resource`   | -                     | A `@resource` that holds a [program of your own](#a-program-of-your-own) |
+| `split`      | -                     | Open a new pane beside the target; without it the program replaces it   |
+| `pane`       | focused pane          | The target pane                                                         |
+| `seed`       | `0`                   | Start of the program's random numbers                                   |
+| `clock`      | `2025-01-01T12:00:00` | The program's date and time at its start; it knows no time zone         |
+| `time`       | `manual`              | `real` lets its clock run with the machine's                            |
+| `data.<KEY>` | -                     | Values the program shows; C-style escapes, so `\n` is a line break      |
+
+The program's pane has the focus afterwards. In TOML, data is a table:
+
+```toml
+[[step]]
+action = "start-program"
+name = "pager"
+data = { text = "one\ntwo", name = "notes" }
+```
+
+| Program     | What it is                                               | Keys                                                                                        | Data                                                                                                                  |
+| ----------- | -------------------------------------------------------- | ------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `processes` | Process viewer in the style of htop                      | arrows, `P` `M` `T` `N` sort, `/` filter, `F9` kill, `q`; mouse                             | `count` of made-up processes (24), `process.PID`=`USER CPU% MEM% COMMAND`, `cores` (4), `cpu.N`, `memory` (MB), `interval` (1000 ms) |
+| `pager`     | Pager as less                                            | arrows, space, `b`, `g`, `G`, `/` search, `n`, `q`; wheel                                   | `text`, or `lines` made-up ones (200); `name`                                                                         |
+| `editor`    | Full-screen editor with line numbers                     | typing, arrows, paste, `Ctrl-S`, `Ctrl-Q`; mouse                                            | `text`, `file`                                                                                                        |
+| `prompt`    | Command line with editing and history on the main screen | as in a shell: `Ctrl-A` `E` `K` `U` `W` `L` `C` `D`, up and down                            | `prompt` (`$ `), `answer.LINE`: what the line LINE prints                                                             |
+| `log`       | Stream of log lines on the main screen                   | space pauses, `q`, `Ctrl-C`                                                                 | `interval` (100 ms), `count` after which it exits, `line` to write one now                                            |
+| `progress`  | Lines scrolling above a bar fixed to the last row        | `Ctrl-C`                                                                                    | `total` (100), `interval` (100 ms), `done` to jump to an item, `fail` to exit with 1 at an item                       |
+| `showcase`  | Colours, attributes, wide text, mouse and an image       | any key, paste or mouse event is shown; `q`                                                 | `image`: `kitty` (default), `sixel` or `none`                                                                         |
+
+`prompt` runs nothing: it knows `echo`, `lines N`, `date`, `clear`, `help`,
+`exit CODE`, and the answers it is given.
+
+### Driving a Program
+
+Every step below takes `pane=<u32>`, the focused pane by default.
+
+| Step                                  | What happens                                                                                                   |
+| ------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| `advance ms=<u64>`                    | This much of the program's time passes. Everything due by then happens, in order                                |
+| `program-data data.<KEY>=<string>...` | Values change; an empty one takes a value away                                                                 |
+| `program-signal signal=<name>`        | The process gets a signal: `HUP`, `INT`, `QUIT`, `KILL`, `USR1`, `USR2` or `TERM`                                |
+| `program-slow ms=<u64> [bytes=<n>]`   | From now on output comes in pieces of about `bytes` (64), one every `ms` of the program's time; `ms=0` ends it |
+| `program-crash`                       | The process dies of a memory fault and leaves its terminal as it was                                           |
+| `program-exit [code=<n>]`             | The program gives the terminal back and exits                                                                  |
+| `assert-program state=<state>`        | Fails unless the program is `running`, `exited [code=<n>]` or `killed [signal=<name>]`                          |
+
+Time stands still unless `advance` moves it, so a slow program shows half a
+screen for as long as the playbook likes:
+
+```
+start-program name=pager data.lines=50
+program-slow ms=10 bytes=40
+send-keys keys='G'
+advance ms=20
+snapshot id='half-drawn'
+program-slow ms=0
+```
+
+Pieces end between characters and escape sequences, never inside one. A signal
+ends a program unless it says otherwise, after it gave the terminal back; `KILL`
+and a crash do not leave it that chance. The pane of a program that ended stays
+with its last screen, and `start-program` can take its place again.
+
+With `time=real` the program runs on its own, for playbooks that people watch or
+that measure something. Its screen then depends on when it is looked at, and
+`advance` is an error. `assert-program state=exited` or `killed` waits for such a
+program to end, until the playbook's timeout.
+
+Programs keep running while the playbook is in another session or tab, and time
+stands still for them there. Steps reach only the panes of the attached session.
+The same holds for panes that a zoomed pane hides: their programs go on once they
+are shown again.
+
+With `@driver real-attach`, `send-attach`, `paste-attach` and `terminal-event`
+reach a program too, and those steps also wait for it.
+
+### Checking a Screen Exactly
+
+`assert-screen equals='...'` compares the whole text. To compare colours,
+attributes, the cursor and the size too, keep the screen in a file:
+
+```
+@resource MENU=menu.toml
+@resource MENU_SCREEN=menu.screen
+new-session
+start-program resource=MENU
+assert-screen resource=MENU_SCREEN
+```
+
+```
+size 30x5
+cursor 1,2
+screen alternate
+|Menu
+|> open
+|  quit
+style 0 0-3 bold
+style 1 0-5 inverse
+```
+
+Rows and columns count from 0, as in `assert-cursor`. Rows start with `|`;
+`style ROW FROM-TO` names every run of cells that does not look plain. Blank
+rows at the end may be left out, and lines that start with `#` are comments. To
+make such a file, start with an empty one: the step fails, and `actual` in the
+JSON result is the file's content. Read it before you keep it. Images are not
+part of it.
+
+### A Program of Your Own
+
+A TOML file describes a program as frames, what keys and signals do on each, and
+what follows after a time:
+
+```toml
+start = "ask"              # the first frame in the file without it
+alternate_screen = true    # false prints frame below frame on the main screen
+
+[data]
+user = "ada"               # start-program's data.user replaces it
+
+[[frame]]
+name = "ask"
+text = """
+{bold fg=yellow}Log in{/} as ${user}?
+"""
+cursor = [0, 14]           # row and column; hidden without it
+[frame.keys]
+y = "wait"                 # a frame,
+q = "exit 3"               # or an exit code
+[frame.signals]
+USR1 = "wait"
+
+[[frame]]
+name = "wait"
+text = "Please wait, it is ${clock}"
+after = 1500               # after so many milliseconds
+then = "done"
+
+[[frame]]
+name = "done"
+text = "Welcome"
+[frame.keys]
+any = "ask"                # every key that is not listed
+```
+
+```
+@resource LOGIN=login.toml
+new-session
+start-program resource=LOGIN data.user=grace
+send-keys keys='y'
+advance ms=1500
+assert-screen equals='Welcome'
+```
+
+- `{bold}` starts a style and `{/}` ends it: `bold`, `dim`, `italic`,
+  `underline`, `inverse`, `strike`, `fg=COLOUR` and `bg=COLOUR` with a name
+  (`red`, `bright-red`), a number up to 255 or `#rrggbb`. Write `{{` for a brace.
+- `${name}` is a value from the data, or `clock`, `date`, `elapsed` (in ms),
+  `cols` or `rows`. Write `$$` for a dollar.
+- Keys have the names `bmux drive press` knows: `q`, `enter`, `ctrl+c`, `f5`.
+- A frame that names itself in `then` repeats, which makes a clock.
+
+`bmux playbook validate` reads these files too and names what is wrong in them.
+[Interactive mode](#interactive-mode-protocol) has no `@resource`, so it runs
+only the programs that bmux brings along and compares no screen files.
 
 ---
 

@@ -1340,7 +1340,7 @@ async fn run_repl(
         let step_start = Instant::now();
         let mut no_display_track: Option<super::display_track::PlaybookDisplayTrackWriter> = None;
         let mut no_visual_interactive: Option<super::engine::VisualInteractiveState> = None;
-        let result = execute_step(
+        let executed = execute_step(
             &step,
             client,
             inspector,
@@ -1358,8 +1358,9 @@ async fn run_repl(
             None,
             step.index,
             step.index.saturating_add(1),
-        )
-        .await;
+        );
+        // Some steps, such as a very long `advance`, know of no deadline.
+        let result = until_session_timeout(deadline, executed).await;
 
         #[allow(clippy::cast_possible_truncation)]
         let elapsed_ms = step_start.elapsed().as_millis() as u64;
@@ -2837,9 +2838,38 @@ async fn server_event_poll_loop(
     }
 }
 
+/// Run a step until the session's timeout. A session without one never gives a
+/// step up: the server could still answer it, in the place of a later request.
+async fn until_session_timeout<T>(
+    deadline: Option<Instant>,
+    step: impl Future<Output = Result<T>>,
+) -> Result<T> {
+    let Some(deadline) = deadline else {
+        return step.await;
+    };
+    crate::rt::timeout_at(deadline, step)
+        .await
+        .unwrap_or_else(|_| Err(bmux_error::err!("session timeout exceeded")))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[switchy_async::test(start_paused = true)]
+    async fn only_a_session_timeout_gives_a_step_up() {
+        const HOUR: Duration = Duration::from_hours(1);
+        let step = || async {
+            crate::rt::sleep(HOUR * 2).await;
+            Ok("done")
+        };
+        assert_eq!(until_session_timeout(None, step()).await.unwrap(), "done");
+        let later = Some(Instant::now() + HOUR * 3);
+        assert_eq!(until_session_timeout(later, step()).await.unwrap(), "done");
+        let sooner = Some(Instant::now() + HOUR);
+        let error = until_session_timeout(sooner, step()).await.unwrap_err();
+        assert_eq!(error.to_string(), "session timeout exceeded");
+    }
 
     #[test]
     fn event_burst_regex_predicate_filters_pane_output() {
