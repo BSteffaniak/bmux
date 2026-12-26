@@ -7,7 +7,7 @@ use serde::de::{
     self, DeserializeOwned, DeserializeSeed, EnumAccess, Expected, MapAccess, SeqAccess,
     Unexpected, VariantAccess, Visitor,
 };
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::sync::OnceLock;
 
 /// Structural serde failure category. Debug prints only the category name.
@@ -112,8 +112,49 @@ impl std::error::Error for DecodeFailure {
     }
 }
 
+/// A table key the target type has no field for, from [`Document::decode_with_unknown`].
+///
+/// Debug redacts both fields, which are explicit trusted access like
+/// [`DecodeFailure::path`]; the key's value is not kept.
+#[derive(Clone, PartialEq, Eq)]
+pub struct UnknownKey {
+    /// Root-relative path of the key.
+    pub path: ValuePath,
+    /// Field names the target type accepts in that table.
+    pub expected: &'static [&'static str],
+}
+impl std::fmt::Debug for UnknownKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("UnknownKey(<redacted>)")
+    }
+}
+
+/// Where a decode is, and the keys it skipped so far.
+#[derive(Default)]
+struct Trail {
+    path: RefCell<ValuePath>,
+    /// Field names of the struct being read.
+    fields: Cell<&'static [&'static str]>,
+    unknown: RefCell<Vec<UnknownKey>>,
+}
+
 pub(crate) fn decode<T: DeserializeOwned>(
     document: &Document,
+) -> std::result::Result<T, Box<DecodeFailure>> {
+    decode_on(document, None)
+}
+
+pub(crate) fn decode_with_unknown<T: DeserializeOwned>(
+    document: &Document,
+) -> std::result::Result<(T, Vec<UnknownKey>), Box<DecodeFailure>> {
+    let trail = Trail::default();
+    let value = decode_on(document, Some(&trail))?;
+    Ok((value, trail.unknown.into_inner()))
+}
+
+fn decode_on<T: DeserializeOwned>(
+    document: &Document,
+    trail: Option<&Trail>,
 ) -> std::result::Result<T, Box<DecodeFailure>> {
     let fail = |kind, path: ValuePath, detail| {
         Box::new(DecodeFailure {
@@ -133,7 +174,11 @@ pub(crate) fn decode<T: DeserializeOwned>(
         path.reverse();
         return Err(fail(ErrorKind::Decode, path, DecodeDetail::Other));
     }
-    T::deserialize(Node::Value(&document.value)).map_err(|error| {
+    let root = Node {
+        kind: Kind::Value(&document.value),
+        trail,
+    };
+    T::deserialize(root).map_err(|error| {
         let mut path = error.reversed;
         path.reverse();
         fail(ErrorKind::Decode, path, error.detail)
@@ -262,16 +307,49 @@ fn datetime_struct_name() -> Option<&'static str> {
 /// Borrowed node mirroring `bmux_toml::Value`'s deserializer so successful results
 /// match [`Document::decode`]; keys deserialize like string values.
 #[derive(Clone, Copy)]
-enum Node<'de> {
+struct Node<'de> {
+    kind: Kind<'de>,
+    /// Kept only when unknown keys are wanted.
+    trail: Option<&'de Trail>,
+}
+#[derive(Clone, Copy)]
+enum Kind<'de> {
     Value(&'de ConfigValue),
     Key(&'de str),
+}
+const fn key_node(key: &str) -> Node<'_> {
+    Node {
+        kind: Kind::Key(key),
+        trail: None,
+    }
+}
+/// `read` the child `value` at `segment`, which locates its failures.
+fn within<'de, T>(
+    trail: Option<&'de Trail>,
+    segment: PathSegment,
+    value: &'de ConfigValue,
+    read: impl FnOnce(Node<'de>) -> Out<T>,
+) -> Out<T> {
+    let node = Node {
+        kind: Kind::Value(value),
+        trail,
+    };
+    let Some(trail) = trail else {
+        return read(node).map_err(|error| error.within(segment));
+    };
+    let fields = trail.fields.get();
+    trail.path.borrow_mut().push(segment.clone());
+    let result = read(node).map_err(|error| error.within(segment));
+    trail.path.borrow_mut().pop();
+    trail.fields.set(fields);
+    result
 }
 impl<'de> de::Deserializer<'de> for Node<'de> {
     type Error = LocatedError;
     fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Out<V::Value> {
-        let value = match self {
-            Self::Key(key) => return visitor.visit_string(key.to_owned()),
-            Self::Value(value) => value,
+        let value = match self.kind {
+            Kind::Key(key) => return visitor.visit_string(key.to_owned()),
+            Kind::Value(value) => value,
         };
         match value {
             ConfigValue::Boolean(v) => visitor.visit_bool(*v),
@@ -280,9 +358,12 @@ impl<'de> de::Deserializer<'de> for Node<'de> {
             ConfigValue::String(v) => visitor.visit_string(v.clone()),
             ConfigValue::Datetime(v) => visitor.visit_string(parse_datetime(v)?.to_string()),
             ConfigValue::Array(values) => {
-                let mut access = Elements(values.iter().enumerate());
+                let mut access = Elements {
+                    iter: values.iter().enumerate(),
+                    trail: self.trail,
+                };
                 let out = visitor.visit_seq(&mut access)?;
-                if access.0.len() == 0 {
+                if access.iter.len() == 0 {
                     Ok(out)
                 } else {
                     Err(de::Error::invalid_length(
@@ -295,6 +376,7 @@ impl<'de> de::Deserializer<'de> for Node<'de> {
                 let mut access = Entries {
                     iter: values.iter(),
                     pending: None,
+                    trail: self.trail,
                 };
                 let out = visitor.visit_map(&mut access)?;
                 if access.iter.len() == 0 {
@@ -314,19 +396,23 @@ impl<'de> de::Deserializer<'de> for Node<'de> {
         _variants: &'static [&'static str],
         visitor: V,
     ) -> Out<V::Value> {
-        match self {
-            Self::Key(variant) => visitor.visit_enum(UnitEnum(variant)),
-            Self::Value(ConfigValue::String(variant)) => visitor.visit_enum(UnitEnum(variant)),
-            Self::Value(ConfigValue::Table(table)) => {
+        match self.kind {
+            Kind::Key(variant) => visitor.visit_enum(UnitEnum(variant)),
+            Kind::Value(ConfigValue::String(variant)) => visitor.visit_enum(UnitEnum(variant)),
+            Kind::Value(ConfigValue::Table(table)) => {
                 let mut entries = table.iter();
                 match (entries.next(), entries.next()) {
-                    (Some((key, value)), None) => visitor.visit_enum(TableEnum { key, value }),
+                    (Some((key, value)), None) => visitor.visit_enum(TableEnum {
+                        key,
+                        value,
+                        trail: self.trail,
+                    }),
                     _ => Err(LocatedError::new(DecodeDetail::InvalidLength {
                         expected: "a table with exactly 1 entry".into(),
                     })),
                 }
             }
-            Self::Value(_) => Err(de::Error::invalid_type(
+            Kind::Value(_) => Err(de::Error::invalid_type(
                 Unexpected::UnitVariant,
                 &"string only",
             )),
@@ -349,8 +435,11 @@ impl<'de> de::Deserializer<'de> for Node<'de> {
         fields: &'static [&'static str],
         visitor: V,
     ) -> Out<V::Value> {
-        match self {
-            Self::Value(ConfigValue::Datetime(text)) if datetime_struct_name() == Some(name) => {
+        if let Some(trail) = self.trail {
+            trail.fields.set(fields);
+        }
+        match self.kind {
+            Kind::Value(ConfigValue::Datetime(text)) if datetime_struct_name() == Some(name) => {
                 de::Deserializer::deserialize_struct(
                     bmux_toml::Value::Datetime(parse_datetime(text)?),
                     name,
@@ -359,13 +448,24 @@ impl<'de> de::Deserializer<'de> for Node<'de> {
                 )
                 .map_err(|_| LocatedError::new(DecodeDetail::Other))
             }
-            node => node.deserialize_any(visitor),
+            _ => self.deserialize_any(visitor),
         }
+    }
+    // How a derived struct skips the value of a key it has no field for.
+    fn deserialize_ignored_any<V: Visitor<'de>>(self, visitor: V) -> Out<V::Value> {
+        let Some(trail) = self.trail else {
+            return self.deserialize_any(visitor);
+        };
+        trail.unknown.borrow_mut().push(UnknownKey {
+            path: trail.path.borrow().clone(),
+            expected: trail.fields.get(),
+        });
+        visitor.visit_unit()
     }
     serde::forward_to_deserialize_any! {
         bool u8 u16 u32 u64 i8 i16 i32 i64 f32 f64 char str string unit seq
         bytes byte_buf map unit_struct tuple_struct
-        tuple ignored_any identifier
+        tuple identifier
     }
 }
 fn parse_datetime(text: &str) -> Out<bmux_toml::Datetime> {
@@ -373,25 +473,30 @@ fn parse_datetime(text: &str) -> Out<bmux_toml::Datetime> {
         .map_err(|_| LocatedError::new(DecodeDetail::Other))
 }
 
-struct Elements<'de>(std::iter::Enumerate<std::slice::Iter<'de, ConfigValue>>);
+struct Elements<'de> {
+    iter: std::iter::Enumerate<std::slice::Iter<'de, ConfigValue>>,
+    trail: Option<&'de Trail>,
+}
 impl<'de> SeqAccess<'de> for Elements<'de> {
     type Error = LocatedError;
     fn next_element_seed<T: DeserializeSeed<'de>>(&mut self, seed: T) -> Out<Option<T::Value>> {
-        let Some((index, value)) = self.0.next() else {
+        let Some((index, value)) = self.iter.next() else {
             return Ok(None);
         };
-        seed.deserialize(Node::Value(value))
-            .map(Some)
-            .map_err(|error| error.within(PathSegment::Index(index)))
+        within(self.trail, PathSegment::Index(index), value, |node| {
+            seed.deserialize(node)
+        })
+        .map(Some)
     }
     fn size_hint(&self) -> Option<usize> {
-        Some(self.0.len())
+        Some(self.iter.len())
     }
 }
 
 struct Entries<'de> {
     iter: std::collections::btree_map::Iter<'de, String, ConfigValue>,
     pending: Option<(&'de String, &'de ConfigValue)>,
+    trail: Option<&'de Trail>,
 }
 impl<'de> MapAccess<'de> for Entries<'de> {
     type Error = LocatedError;
@@ -400,7 +505,7 @@ impl<'de> MapAccess<'de> for Entries<'de> {
             return Ok(None);
         };
         self.pending = Some((key, value));
-        seed.deserialize(Node::Key(key))
+        seed.deserialize(key_node(key))
             .map(Some)
             .map_err(|error| error.within(PathSegment::Key(key.clone())))
     }
@@ -409,8 +514,9 @@ impl<'de> MapAccess<'de> for Entries<'de> {
             .pending
             .take()
             .ok_or_else(|| LocatedError::new(DecodeDetail::Other))?;
-        seed.deserialize(Node::Value(value))
-            .map_err(|error| error.within(PathSegment::Key(key.clone())))
+        within(self.trail, PathSegment::Key(key.clone()), value, |node| {
+            seed.deserialize(node)
+        })
     }
     fn size_hint(&self) -> Option<usize> {
         Some(self.iter.len())
@@ -423,7 +529,7 @@ impl<'de> EnumAccess<'de> for UnitEnum<'de> {
     type Error = LocatedError;
     type Variant = Self;
     fn variant_seed<V: DeserializeSeed<'de>>(self, seed: V) -> Out<(V::Value, Self)> {
-        Ok((seed.deserialize(Node::Key(self.0))?, self))
+        Ok((seed.deserialize(key_node(self.0))?, self))
     }
 }
 impl<'de> VariantAccess<'de> for UnitEnum<'de> {
@@ -460,17 +566,26 @@ impl<'de> VariantAccess<'de> for UnitEnum<'de> {
 struct TableEnum<'de> {
     key: &'de String,
     value: &'de ConfigValue,
+    trail: Option<&'de Trail>,
 }
-impl TableEnum<'_> {
+impl<'de> TableEnum<'de> {
     fn locate(&self, error: LocatedError) -> LocatedError {
         error.within(PathSegment::Key(self.key.clone()))
+    }
+    fn content<T>(&self, read: impl FnOnce(Node<'de>) -> Out<T>) -> Out<T> {
+        within(
+            self.trail,
+            PathSegment::Key(self.key.clone()),
+            self.value,
+            read,
+        )
     }
 }
 impl<'de> EnumAccess<'de> for TableEnum<'de> {
     type Error = LocatedError;
     type Variant = Self;
     fn variant_seed<V: DeserializeSeed<'de>>(self, seed: V) -> Out<(V::Value, Self)> {
-        match seed.deserialize(Node::Key(self.key)) {
+        match seed.deserialize(key_node(self.key)) {
             Ok(variant) => Ok((variant, self)),
             Err(error) => Err(self.locate(error)),
         }
@@ -489,13 +604,12 @@ impl<'de> VariantAccess<'de> for TableEnum<'de> {
         }
     }
     fn newtype_variant_seed<T: DeserializeSeed<'de>>(self, seed: T) -> Out<T::Value> {
-        seed.deserialize(Node::Value(self.value))
-            .map_err(|error| self.locate(error))
+        self.content(|node| seed.deserialize(node))
     }
     fn tuple_variant<V: Visitor<'de>>(self, len: usize, visitor: V) -> Out<V::Value> {
-        let result = match self.value {
+        self.content(|node| match self.value {
             ConfigValue::Array(values) if values.len() == len => {
-                de::Deserializer::deserialize_seq(Node::Value(self.value), visitor)
+                de::Deserializer::deserialize_seq(node, visitor)
             }
             // Tables keyed "0", "1", ... in iteration order, matching `bmux_toml::Value`.
             ConfigValue::Table(values)
@@ -505,35 +619,40 @@ impl<'de> VariantAccess<'de> for TableEnum<'de> {
                         .enumerate()
                         .all(|(index, key)| key.parse::<usize>() == Ok(index)) =>
             {
-                visitor.visit_seq(&mut TableElements(values.iter()))
+                visitor.visit_seq(&mut TableElements {
+                    iter: values.iter(),
+                    trail: node.trail,
+                })
             }
             _ => Err(de::Error::invalid_length(len, &"a matching tuple length")),
-        };
-        result.map_err(|error| self.locate(error))
+        })
     }
     fn struct_variant<V: Visitor<'de>>(
         self,
         fields: &'static [&'static str],
         visitor: V,
     ) -> Out<V::Value> {
-        de::Deserializer::deserialize_struct(Node::Value(self.value), "", fields, visitor)
-            .map_err(|error| self.locate(error))
+        self.content(|node| de::Deserializer::deserialize_struct(node, "", fields, visitor))
     }
 }
 
 /// Table values presented as a tuple sequence, located by their keys.
-struct TableElements<'de>(std::collections::btree_map::Iter<'de, String, ConfigValue>);
+struct TableElements<'de> {
+    iter: std::collections::btree_map::Iter<'de, String, ConfigValue>,
+    trail: Option<&'de Trail>,
+}
 impl<'de> SeqAccess<'de> for TableElements<'de> {
     type Error = LocatedError;
     fn next_element_seed<T: DeserializeSeed<'de>>(&mut self, seed: T) -> Out<Option<T::Value>> {
-        let Some((key, value)) = self.0.next() else {
+        let Some((key, value)) = self.iter.next() else {
             return Ok(None);
         };
-        seed.deserialize(Node::Value(value))
-            .map(Some)
-            .map_err(|error| error.within(PathSegment::Key(key.clone())))
+        within(self.trail, PathSegment::Key(key.clone()), value, |node| {
+            seed.deserialize(node)
+        })
+        .map(Some)
     }
     fn size_hint(&self) -> Option<usize> {
-        Some(self.0.len())
+        Some(self.iter.len())
     }
 }

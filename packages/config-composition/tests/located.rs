@@ -398,3 +398,55 @@ struct ConfigValueShadowRoot {
     #[serde(flatten)]
     all: BTreeMap<String, bmux_toml::Value>,
 }
+
+#[test]
+fn unknown_keys_are_listed_with_what_was_accepted() {
+    #[derive(Debug, serde::Deserialize, Default, PartialEq)]
+    #[serde(default)]
+    struct Inner {
+        size: u32,
+    }
+    #[derive(Debug, serde::Deserialize, PartialEq)]
+    enum Shape {
+        Boxed(Inner),
+    }
+    #[derive(Debug, serde::Deserialize, Default, PartialEq)]
+    #[serde(default)]
+    struct Outer {
+        inner: Inner,
+        list: Vec<Inner>,
+        shape: Option<Shape>,
+        free: std::collections::BTreeMap<String, bmux_toml::Value>,
+    }
+    let value = TomlCodec::parse(
+        "after = 1\nlist = [{ size = 1 }, { sise = 2 }]\n[inner]\nsize = 3\nsizes = { a = 1 }\n\
+         [shape.Boxed]\ncolour = 1\n[free.x]\ny = 1\n[zz]\nsize = 1\n",
+    )
+    .unwrap();
+    let document = Document::new(value, SourceId(0));
+    let (outer, unknown) = document.decode_with_unknown::<Outer>().unwrap();
+    assert_eq!(outer, document.decode_located::<Outer>().unwrap());
+    let key = |key: &str| PathSegment::Key(key.into());
+    let outer_fields: &[&str] = &["inner", "list", "shape", "free"];
+    let found: Vec<_> = unknown
+        .iter()
+        .map(|k| (k.path.clone(), k.expected))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            (vec![key("after")], outer_fields),
+            (vec![key("inner"), key("sizes")], &["size"][..]),
+            (
+                vec![key("list"), PathSegment::Index(1), key("sise")],
+                &["size"][..]
+            ),
+            (
+                vec![key("shape"), key("Boxed"), key("colour")],
+                &["size"][..]
+            ),
+            (vec![key("zz")], outer_fields),
+        ]
+    );
+    assert_eq!(format!("{:?}", unknown[0]), "UnknownKey(<redacted>)");
+}
