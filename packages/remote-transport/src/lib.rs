@@ -1,6 +1,9 @@
 #![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
 #![warn(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo)]
 #![allow(clippy::multiple_crate_versions)]
+// A pairing's future holds an Iroh endpoint, whose types nest deeper than the default
+// limit lets the compiler check on Linux.
+#![recursion_limit = "256"]
 
 //! Remote access for bmux without the rest of bmux: who a device is, which
 //! devices a host trusts, how a device pairs with a host, and the Iroh (QUIC)
