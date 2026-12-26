@@ -1294,6 +1294,10 @@ pub struct AttachViewState {
     pub(super) history_prefetch: std::collections::VecDeque<super::scrollback_fetch::Request>,
     pub(super) scrollback_fetch: Option<super::scrollback_fetch::Fetch>,
     pub(super) scrollback_cache: super::scrollback_cache::ScrollbackCache,
+    /// A selection being copied from the history.
+    pub(super) history_copy: Option<super::history_copy::HistoryCopy>,
+    /// A copy asked for before the view got to where it was scrolled.
+    pub(super) deferred_copy: Option<DeferredCopy>,
     /// Set when leaving frozen scrollback so the next post-event pass drains
     /// output from the preserved per-client server cursor even if the pane has
     /// gone quiet and no fresh output event arrives.
@@ -1701,6 +1705,24 @@ pub struct AttachMouseSelectionDrag {
     pub pane_id: Uuid,
     pub anchor: AttachScrollbackPosition,
     pub active: bool,
+    /// The pointer is past an edge of the pane, which scrolls it.
+    pub scroll: Option<AttachSelectionScroll>,
+}
+
+/// Scrolling under a selection dragged past the pane's top or bottom edge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AttachSelectionScroll {
+    /// Rows per step: up when negative.
+    pub rows: isize,
+    pub due: Instant,
+}
+
+/// A copy of `pane`'s selection that waits for the view to be scrolled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DeferredCopy {
+    pub pane: Uuid,
+    pub(super) destination: super::history_copy::Destination,
+    pub exit: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1979,6 +2001,8 @@ impl AttachViewState {
             history_prefetch: std::collections::VecDeque::new(),
             scrollback_fetch: None,
             scrollback_cache: super::scrollback_cache::ScrollbackCache::default(),
+            history_copy: None,
+            deferred_copy: None,
             scrollback_replay_pending: false,
             left_scrollback_pins: Vec::new(),
             prompt: AttachPromptState::default(),
@@ -2408,7 +2432,16 @@ impl AttachViewState {
                     .and_modify(|(_, latest)| *latest = now)
                     .or_insert((now, now));
             }
-            self.pending_scroll.insert(pane, offset);
+            if self
+                .scrollback_for(pane)
+                .is_some_and(|view| view.offset == offset)
+            {
+                // Already there: nothing will be read that would settle this. A read under way
+                // for another offset no longer matches the view, and is dropped when it ends.
+                self.pending_scroll.remove(&pane);
+            } else {
+                self.pending_scroll.insert(pane, offset);
+            }
         }
     }
 
@@ -2678,6 +2711,7 @@ mod tests {
             .entry(pane)
             .or_default()
             .scrollback_window = Some(bmux_attach_pipeline::PaneScrollbackWindow {
+            screen_rows: 0,
             images: historical,
             projection_width: 80,
             row_anchors: Vec::new(),
@@ -2737,6 +2771,7 @@ mod tests {
         AttachMouseSelectionDrag {
             pane_id: Uuid::from_u128(4),
             anchor: AttachScrollbackPosition { line: 0, col: 0 },
+            scroll: None,
             active: false,
         }
     }

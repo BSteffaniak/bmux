@@ -858,6 +858,10 @@ fn load_attach_config() -> bmux_config::Result<BmuxConfig> {
     })
 }
 
+fn has_native_clipboard() -> bool {
+    native_attach(|scope| scope.clipboard.as_ref().map(|_| ())).is_some()
+}
+
 fn native_clipboard_request(request: NativeClipboardRequest) -> Option<Result<Option<String>>> {
     let callback = native_attach(|scope| scope.clipboard.clone())?;
     Some(
@@ -2577,14 +2581,15 @@ fn fill_missing_image_cell_pixels(caps: &mut bmux_image::host_caps::HostImageCap
 use super::super::prompt::{self, PromptOption, PromptRequest, PromptResponse, PromptValue};
 use super::super::{
     ATTACH_SCROLLBACK_UNAVAILABLE_STATUS, ATTACH_SELECTION_CLEARED_STATUS,
-    ATTACH_SELECTION_COPIED_STATUS, ATTACH_SELECTION_EMPTY_STATUS, ATTACH_SELECTION_STARTED_STATUS,
-    ATTACH_TRANSIENT_STATUS_TTL, BmuxClient, HELP_OVERLAY_SURFACE_ID, InputProcessor,
-    KernelClientFactory, Keymap, RuntimeAction, action_dispatch, attach,
-    attach_quit_failure_status, available_capability_providers, available_service_descriptors,
-    command_accepts_repeat, effective_enabled_plugins, enter_host_kernel_connection,
-    host_kernel_bridge, map_attach_client_error, merged_runtime_keybindings,
-    parse_session_selector, parse_uuid_value, perf_telemetry, plugin_command_policy_hints,
-    plugin_host_metadata, resolve_plugin_search_paths, scan_available_plugins,
+    ATTACH_SELECTION_COPIED_STATUS, ATTACH_SELECTION_COPYING_STATUS, ATTACH_SELECTION_EMPTY_STATUS,
+    ATTACH_SELECTION_STARTED_STATUS, ATTACH_TRANSIENT_STATUS_TTL, BmuxClient,
+    HELP_OVERLAY_SURFACE_ID, InputProcessor, KernelClientFactory, Keymap, RuntimeAction,
+    action_dispatch, attach, attach_quit_failure_status, available_capability_providers,
+    available_service_descriptors, command_accepts_repeat, effective_enabled_plugins,
+    enter_host_kernel_connection, host_kernel_bridge, map_attach_client_error,
+    merged_runtime_keybindings, parse_session_selector, parse_uuid_value, perf_telemetry,
+    plugin_command_policy_hints, plugin_host_metadata, resolve_plugin_search_paths,
+    scan_available_plugins,
 };
 use super::adapters::{AttachClock, SystemAttachClock};
 use super::display_capture;
@@ -2594,6 +2599,7 @@ const ATTACH_LOCAL_PRESENTATION_STATE_KIND: bmux_plugin_sdk::PluginEventKind =
     bmux_plugin_sdk::PluginEventKind::from_static("bmux.attach/local-presentation");
 
 use super::events::{AttachLoopControl, AttachLoopEvent, AttachTerminalEvent};
+use super::history_copy::{Destination, HistoryCopy, SelectionText};
 use super::input::{
     TerminalGeometry, TerminalInputEvent, TerminalKeyEvent, TerminalMouseButton,
     TerminalMouseEvent, TerminalMousePhase,
@@ -2614,10 +2620,11 @@ use super::state::{
     ATTACH_RESIZE_BURST_CADENCE, AttachDirtyFlags, AttachDirtySource, AttachEventAction,
     AttachExitReason, AttachInputHookCapture, AttachInputHooksFingerprint, AttachMouseFloatingDrag,
     AttachMouseResizeAxisDrag, AttachMouseResizeDrag, AttachMouseSelectionDrag, AttachPointerOwner,
-    AttachResizePacer, AttachScrollbackCursor, AttachScrollbackPosition, AttachUiEffect,
-    AttachUiMode, AttachUiReduction, AttachViewState, CachedAttachInputHooks, ClipboardReadPayload,
-    LocalPresentationFingerprint, LocalRowsFingerprint, PaneRenderBuffer, PaneScrollbackView,
-    PendingClipboardRead, PreRenderInputPreemptor, PresentedFastPathMeta, ScrollbackPin,
+    AttachResizePacer, AttachScrollbackCursor, AttachScrollbackPosition, AttachSelectionScroll,
+    AttachUiEffect, AttachUiMode, AttachUiReduction, AttachViewState, CachedAttachInputHooks,
+    ClipboardReadPayload, DeferredCopy, LocalPresentationFingerprint, LocalRowsFingerprint,
+    PaneRenderBuffer, PaneScrollbackView, PendingClipboardRead, PreRenderInputPreemptor,
+    PresentedFastPathMeta, ScrollbackPin,
 };
 use super::tui_surface::component_theme;
 use crate::connection::CliAttachEndpointConnector;
@@ -8048,6 +8055,11 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
             epoch_secs_now(),
             attach_config.behavior.scrollback.auto_unfreeze_after,
         );
+        let selection_scroll_due = view_state
+            .mouse
+            .selection_drag
+            .and_then(|drag| drag.scroll)
+            .map(|scroll| scroll.due);
         let resize_flush_deadline = resize_pacer.next_flush_deadline();
         let mouse_resize_flush_deadline = attach_mouse_resize_drag_flush_deadline(&view_state);
         let capture_deadline = if observer_capture_pending {
@@ -8902,6 +8914,29 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                 }
             } => {}
 
+            copied = async {
+                match view_state.history_copy.as_mut() {
+                    Some(copy) => (&mut copy.task).await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                let outcome = copied.unwrap_or_else(|error| Err(error.to_string()));
+                finish_history_copy(&mut view_state, outcome, Instant::now());
+            }
+
+            // Armed only while a selection is dragged past an edge of its pane.
+            () = async {
+                match selection_scroll_due {
+                    Some(due) => switchy_async::time::sleep_until(due.into()).await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                if scroll_attach_selection_drag(&mut view_state, Instant::now()) {
+                    let _ = attach_try!('attach_loop, view_state, exit_reason, AttachOp::Scrollback,
+                        ensure_pane_scrollback_windows(&mut client, &mut view_state, false));
+                }
+            }
+
             clipboard_read = async {
                 match view_state.pending_clipboard_read.as_mut() {
                     Some(pending) => (&mut pending.task).await,
@@ -9333,6 +9368,11 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
             // The keys of a focused pane go to it again.
             attach_input_processor.set_scroll_mode(view_state.scrollback_active());
         }
+        if view_state.deferred_copy.is_some() {
+            settle_deferred_copy(&mut view_state, now);
+            attach_input_processor.set_scroll_mode(view_state.scrollback_active());
+        }
+        stop_copy_of_left_session(&mut view_state, now);
         // Every way out of a view frees its capture by here, however it was left.
         free_left_scrollback(&mut client, &mut view_state).await;
 
@@ -13069,6 +13109,7 @@ fn enter_manual_copy_mode(view_state: &mut AttachViewState) -> bool {
         let grid = buffer.terminal_grid.grid();
         buffer.retained_screen_copy = true;
         buffer.scrollback_window = Some(PaneScrollbackWindow {
+            screen_rows: 0,
             images,
             projection_width: grid.width(),
             row_anchors: Vec::new(),
@@ -13267,10 +13308,50 @@ pub fn copy_attach_selection_at(
     exit_after_copy: bool,
     now: Instant,
 ) {
+    let destination = Destination {
+        clipboard: true,
+        primary: false,
+    };
+    copy_attach_selection_to(view_state, destination, exit_after_copy, now);
+}
+
+/// Copy the focused pane's selection: from the screen when all of it is there, else from the
+/// history, in the background.
+fn copy_attach_selection_to(
+    view_state: &mut AttachViewState,
+    destination: Destination,
+    exit_after_copy: bool,
+    now: Instant,
+) {
+    if let Some(pane) = view_state.focused_pane_id()
+        && view_state.selection_active_for(pane)
+        && awaits_scrolled_view(view_state, pane)
+    {
+        view_state.deferred_copy = Some(DeferredCopy {
+            pane,
+            destination,
+            exit: exit_after_copy,
+        });
+        return;
+    }
+    let shortfall = match selection_source(view_state) {
+        SelectionSource::Screen => None,
+        SelectionSource::History(request) => {
+            if let Some(services) = view_state.async_services.clone() {
+                start_history_copy(view_state, services, *request, destination, now);
+                if exit_after_copy {
+                    view_state.exit_focused_scrollback();
+                }
+                return;
+            }
+            Some("the rest of the history cannot be read")
+        }
+        SelectionSource::Unreadable => Some("the rest of the history cannot be read"),
+    };
     let Some(text) = selected_attach_text(view_state) else {
         if exit_after_copy {
             view_state.exit_focused_scrollback();
-        } else {
+        } else if destination.clipboard {
             view_state.set_transient_status(
                 ATTACH_SELECTION_EMPTY_STATUS,
                 now,
@@ -13279,31 +13360,265 @@ pub fn copy_attach_selection_at(
         }
         return;
     };
+    let status = match shortfall {
+        None => ATTACH_SELECTION_COPIED_STATUS.to_string(),
+        Some(reason) if text.is_empty() => {
+            view_state.set_transient_status(
+                format!("nothing copied: {reason}"),
+                now,
+                ATTACH_TRANSIENT_STATUS_TTL,
+            );
+            return;
+        }
+        Some(reason) => format!("copied only what is on screen: {reason}"),
+    };
+    if deliver_copied_text(view_state, text, destination, status, now) && exit_after_copy {
+        view_state.exit_focused_scrollback();
+    }
+}
 
-    match copy_text_for_attach(view_state, &text) {
-        Ok(()) => {
-            view_state.set_transient_status(
-                ATTACH_SELECTION_COPIED_STATUS,
-                now,
-                ATTACH_TRANSIENT_STATUS_TTL,
-            );
-            if exit_after_copy {
-                view_state.exit_focused_scrollback();
+/// Hand copied text over and say so with `status`; false when the clipboard did not take it.
+fn deliver_copied_text(
+    view_state: &mut AttachViewState,
+    text: String,
+    destination: Destination,
+    status: String,
+    now: Instant,
+) -> bool {
+    let copied = if destination.clipboard {
+        copy_text_for_attach(view_state, &text)
+    } else {
+        Ok(())
+    };
+    if destination.primary && !text.is_empty() {
+        let _ = native_clipboard_request(NativeClipboardRequest::WritePrimary(text));
+    }
+    if destination.clipboard {
+        let status = match &copied {
+            Ok(()) => status,
+            Err(error) => format_clipboard_service_error(error),
+        };
+        view_state.set_transient_status(status, now, ATTACH_TRANSIENT_STATUS_TTL);
+    }
+    copied.is_ok()
+}
+
+/// Whether `pane`'s view is still on its way to where it was scrolled: its selection ends where
+/// it arrives.
+fn awaits_scrolled_view(view_state: &AttachViewState, pane: Uuid) -> bool {
+    let Some(view) = view_state.scrollback_for(pane) else {
+        return false;
+    };
+    if view_state.async_services.is_none() || view_state.captured_alternate.contains(&pane) {
+        return false;
+    }
+    // The cursor moves the view itself past an edge. Once nothing is being read, as after a
+    // failure, the rows shown are the ones selected.
+    let behind = view_state
+        .pane_buffers
+        .get(&pane)
+        .and_then(|buffer| buffer.scrollback_window.as_ref())
+        .is_some_and(|window| window.scrollback_offset != view.offset)
+        && view_state
+            .scrollback_fetch
+            .as_ref()
+            .is_some_and(|fetch| !fetch.prefetch);
+    let scrolling = behind
+        || view_state.scroll_boundary.contains_key(&pane)
+        || view_state.requested_scroll_offset(pane) != Some(view.offset);
+    // Until its first window arrives, a view numbers its rows by the local grid.
+    let unnumbered = view_state
+        .pane_buffers
+        .get(&pane)
+        .is_some_and(|buffer| buffer.scrollback_window.is_none())
+        && view_state
+            .scrollback_fetch
+            .as_ref()
+            .is_some_and(|fetch| fetch.request.pane == pane)
+        && !matches!(selection_source(view_state), SelectionSource::Screen);
+    scrolling || unnumbered
+}
+
+/// Do the copy that waited for the view to be scrolled, once it is.
+fn settle_deferred_copy(view_state: &mut AttachViewState, now: Instant) {
+    let Some(copy) = view_state.deferred_copy else {
+        return;
+    };
+    if view_state.focused_pane_id() != Some(copy.pane)
+        || !view_state.selection_active_for(copy.pane)
+    {
+        view_state.deferred_copy = None;
+        view_state.set_transient_status(
+            "nothing copied: the selection is gone",
+            now,
+            ATTACH_TRANSIENT_STATUS_TTL,
+        );
+        return;
+    }
+    if !awaits_scrolled_view(view_state, copy.pane) {
+        view_state.deferred_copy = None;
+        copy_attach_selection_to(view_state, copy.destination, copy.exit, now);
+    }
+}
+
+/// Where the text of the focused pane's selection is.
+enum SelectionSource {
+    /// All of it on screen, or there is none.
+    Screen,
+    History(Box<super::history_copy::Request>),
+    /// Some of it is not on screen, and nothing says where it is.
+    Unreadable,
+}
+
+fn selection_source(view_state: &AttachViewState) -> SelectionSource {
+    use super::history_copy::{Request, Source, capture_ends, shows_ends};
+    if view_state.pane_zoom.selection.is_some() || view_state.pane_zoom.history_selection.is_some()
+    {
+        return SelectionSource::Screen;
+    }
+    let Some((pane, view, buffer, height)) = view_state.focused_pane_id().and_then(|pane| {
+        let (_, height) = attach_pane_inner_size(view_state, pane)?;
+        let view = view_state.scrollback_for(pane)?;
+        Some((pane, view, view_state.pane_buffers.get(&pane)?, height))
+    }) else {
+        return SelectionSource::Screen;
+    };
+    let request = |width, source| {
+        SelectionSource::History(Box::new(Request {
+            session: view_state.attached_id,
+            pane,
+            width,
+            limit: copied_text_limit(),
+            source,
+        }))
+    };
+    let window = buffer.scrollback_window.as_ref();
+    if let Some(window) = window.filter(|window| !window.row_anchors.is_empty()) {
+        return match (capture_ends(window, &view), view.pin) {
+            (None, _) => SelectionSource::Screen,
+            (Some(ends), _) if shows_ends(window, &ends) => SelectionSource::Screen,
+            (Some(ends), Some(pin)) => {
+                request(window.projection_width, Source::Frozen { pin, ends })
             }
+            (Some(_), None) => SelectionSource::Unreadable,
+        };
+    }
+    let (shown, base) = buffer.scrollback_render_window(Some(&view), height);
+    let Some((start, end)) = view.selection_bounds(base) else {
+        return SelectionSource::Screen;
+    };
+    let next_line = base.top_line().saturating_add(shown.len() as u64);
+    if start.line >= base.top_line() && end.line < next_line {
+        return SelectionSource::Screen;
+    }
+    match window {
+        Some(window) if view.pin.is_none() => request(
+            buffer.terminal_grid.grid().width(),
+            Source::Live {
+                start,
+                end,
+                scrolled: window.total_scrolled_rows,
+                screen_rows: window.screen_rows,
+                top: base.top_line(),
+                shown,
+            },
+        ),
+        _ => SelectionSource::Unreadable,
+    }
+}
+
+/// How many bytes one copy may hold: what the clipboard service takes in one call, or a bound on
+/// memory where the host itself owns the clipboard.
+fn copied_text_limit() -> usize {
+    if has_native_clipboard() {
+        8 * 1024 * 1024
+    } else {
+        bmux_plugin_sdk::abi::MAX_BUFFER_BYTES - 64 * 1024
+    }
+}
+
+fn start_history_copy(
+    view_state: &mut AttachViewState,
+    services: bmux_plugin::AsyncServiceClient,
+    request: super::history_copy::Request,
+    destination: Destination,
+    now: Instant,
+) {
+    // Selecting something else does not take back a copy that was asked for.
+    if !destination.clipboard
+        && view_state
+            .history_copy
+            .as_ref()
+            .is_some_and(|copy| copy.destination.clipboard)
+    {
+        return;
+    }
+    end_history_copy(view_state);
+    view_state.history_copy = Some(HistoryCopy::start(services, request, destination));
+    if destination.clipboard {
+        view_state.set_transient_status(
+            ATTACH_SELECTION_COPYING_STATUS,
+            now,
+            ATTACH_TRANSIENT_STATUS_TTL,
+        );
+    }
+}
+
+/// Stop reading, and let go of a capture only the copy still held.
+fn end_history_copy(view_state: &mut AttachViewState) -> Option<Destination> {
+    let copy = view_state.history_copy.take()?;
+    if copy.view_left
+        && copy.session == view_state.attached_id
+        && let Some(pin) = copy.pin
+    {
+        view_state.left_scrollback_pins.push((copy.pane, pin));
+    }
+    Some(copy.destination)
+}
+
+/// Hand over the text a background copy read, and say what is missing.
+fn finish_history_copy(
+    view_state: &mut AttachViewState,
+    outcome: super::history_copy::Outcome,
+    now: Instant,
+) {
+    let Some(destination) = end_history_copy(view_state) else {
+        return;
+    };
+    let status = match outcome {
+        Ok(copied) => {
+            let shortfall = copied.shortfall();
+            if copied.rows > 0 {
+                let status = shortfall.unwrap_or_else(|| ATTACH_SELECTION_COPIED_STATUS.into());
+                deliver_copied_text(view_state, copied.text, destination, status, now);
+                return;
+            }
+            shortfall.unwrap_or_else(|| ATTACH_SELECTION_EMPTY_STATUS.into())
         }
-        Err(error) => {
-            view_state.set_transient_status(
-                format_clipboard_service_error(&error),
-                now,
-                ATTACH_TRANSIENT_STATUS_TTL,
-            );
-        }
+        Err(error) => format!("nothing copied: {error}"),
+    };
+    if destination.clipboard {
+        view_state.set_transient_status(status, now, ATTACH_TRANSIENT_STATUS_TTL);
+    }
+}
+
+/// A copy cannot go on once its session is left: the server answers only for the attached one.
+fn stop_copy_of_left_session(view_state: &mut AttachViewState, now: Instant) {
+    if view_state
+        .history_copy
+        .as_ref()
+        .is_some_and(|copy| copy.session != view_state.attached_id)
+    {
+        let stopped = Err("the session was left".to_string());
+        finish_history_copy(view_state, stopped, now);
     }
 }
 
 /// The platform's copy shortcut: copy what is selected, if anything, and keep it selected.
 fn copy_native_selection(view_state: &mut AttachViewState, now: Instant) {
-    if selected_attach_text(view_state).is_some_and(|text| !text.is_empty()) {
+    if !matches!(selection_source(view_state), SelectionSource::Screen)
+        || selected_attach_text(view_state).is_some_and(|text| !text.is_empty())
+    {
         copy_attach_selection_at(view_state, false, now);
         view_state
             .dirty
@@ -13475,8 +13790,8 @@ pub fn extract_attach_text(
         return Some(String::new());
     }
 
-    // Clip the selection to the rows currently on screen. A selection can
-    // extend past the window when the view scrolled mid-drag.
+    // Clip the selection to the rows on screen. Copying reads the rest from
+    // the history (see `selection_source`).
     let height = rows.len();
     let first_line = start.line.max(base.top_line());
     let last_line = end
@@ -13486,17 +13801,12 @@ pub fn extract_attach_text(
         return Some(String::new());
     }
 
-    // Physical rows that soft-wrapped (the application wrote past the right
-    // edge) are joined back into one logical line so the copied text matches
-    // what was originally written, not how the viewport happened to break it.
-    // Only rows that ended with an explicit newline produce a `\n`.
-    let mut lines = Vec::new();
-    let mut logical_line = String::new();
+    let mut text = SelectionText::new(width, usize::MAX);
     for line in first_line..=last_line {
-        let Some(row_index) = base.viewport_row_for_line(line, height) else {
-            continue;
-        };
-        let Some(row) = rows.get(row_index) else {
+        let Some(row) = base
+            .viewport_row_for_line(line, height)
+            .and_then(|index| rows.get(index))
+        else {
             continue;
         };
         let start_col = if line == start.line { start.col } else { 0 };
@@ -13505,38 +13815,9 @@ pub fn extract_attach_text(
         } else {
             width
         };
-        logical_line.push_str(&grid_row_text_range(row, width, start_col, end_col));
-        let continues_on_next_row = row.wrapped() && line < last_line;
-        if !continues_on_next_row {
-            lines.push(std::mem::take(&mut logical_line).trim_end().to_string());
-        }
+        text.push(row, start_col, end_col);
     }
-    Some(lines.join("\n"))
-}
-
-/// Text of `row` between `start_col` and `end_col`, padded with spaces for
-/// columns the row never wrote. Trailing whitespace is intentionally kept so
-/// soft-wrapped rows can be concatenated back into their logical line; callers
-/// trim once per logical line.
-fn grid_row_text_range(
-    row: &bmux_terminal_grid::PhysicalRow,
-    width: usize,
-    start_col: usize,
-    end_col: usize,
-) -> String {
-    let mut text = String::new();
-    let start = start_col.min(width);
-    let end = end_col.min(width);
-    for col in start..end {
-        let Some(cell) = row.cells().get(col) else {
-            text.push(' ');
-            continue;
-        };
-        if !cell.is_wide_continuation() {
-            text.push_str(cell.text());
-        }
-    }
-    text
+    Some(text.finish().0)
 }
 
 pub fn adjust_attach_scrollback_offset(current: usize, delta: isize, max_offset: usize) -> usize {
@@ -17369,7 +17650,12 @@ pub(super) fn ensure_pane_scrollback_windows(
         // Completed history rows are stable during append; a viewport that
         // still overlaps the live screen is mutable and must refresh.
         let mutable_tail = force_refresh && view.pin.is_none() && offset < rows;
-        if mutable_tail {
+        // Rows read before a live pane was resized are numbered otherwise.
+        let resized = view.pin.is_none()
+            && previous.is_some_and(|window| {
+                (window.projection_width, window.rows.len()) != (width, rows)
+            });
+        if mutable_tail || resized {
             view_state.scrollback_cache.invalidate(*pane);
         }
         if boundary.is_none()
@@ -17573,14 +17859,38 @@ fn publish_scrollback_window(
         };
         window = projected;
     }
+    // On a live screen of another size the selection's line number names another row.
+    if pin.is_none()
+        && view_state
+            .pane_buffers
+            .get(&pane_id)
+            .and_then(|buffer| buffer.scrollback_window.as_ref())
+            .is_some_and(|previous| {
+                (previous.screen_rows, previous.projection_width)
+                    != (window.screen_rows, window.projection_width)
+            })
+        && let Some(view) = view_state.scrollback_for_mut(pane_id)
+    {
+        view.selection_anchor = None;
+        view.captured_selection = None;
+        // Also one that was only pressed: it starts from a line number too.
+        view_state
+            .mouse
+            .selection_drag
+            .take_if(|drag| drag.pane_id == pane_id);
+    }
     let previous_base = view_state
         .pane_buffers
         .get(&pane_id)
         .filter(|buffer| buffer.scrollback_window.is_none())
         .map(|buffer| buffer.scrollback_viewport_base(view_state.scrollback_for(pane_id).as_ref()));
+    // The same rows in the window's numbering. The view may have been scrolled before this first
+    // window arrived, so the window's own top is not where the local rows began.
     let next_base = bmux_attach_pipeline::ScrollbackViewportBase::from_scrolled_rows(
         window.total_scrolled_rows,
-        window.scrollback_offset,
+        view_state
+            .scrollback_for(pane_id)
+            .map_or(window.scrollback_offset, |view| view.offset),
     );
     let remapped_view = view_state.scrollback_for(pane_id).map(|mut view| {
         if let Some(previous) = view_state
@@ -17871,6 +18181,15 @@ fn next_scrollback_unfreeze(
 /// Free the server's captures of the scrollback views left, and follow live output again.
 async fn free_left_scrollback(client: &mut StreamingBmuxClient, view_state: &mut AttachViewState) {
     for (pane_id, pin) in std::mem::take(&mut view_state.left_scrollback_pins) {
+        view_state.scrollback_replay_pending = true;
+        // A copy still reads this one, and frees it when it ends.
+        if let Some(copy) = view_state.history_copy.as_mut()
+            && copy.session == view_state.attached_id
+            && (copy.pane, copy.pin) == (pane_id, Some(pin))
+        {
+            copy.view_left = true;
+            continue;
+        }
         let _ = attach_pane_scrollback_unpin_streaming(
             client,
             view_state.attached_id,
@@ -17878,7 +18197,6 @@ async fn free_left_scrollback(client: &mut StreamingBmuxClient, view_state: &mut
             pin.pin_id,
         )
         .await;
-        view_state.scrollback_replay_pending = true;
     }
 }
 
@@ -22864,6 +23182,7 @@ pub fn maybe_begin_attach_mouse_selection_drag(
         pane_id: focus_target,
         anchor,
         active: false,
+        scroll: None,
     });
     true
 }
@@ -22976,6 +23295,7 @@ fn select_attach_word_or_line(
         pane_id,
         anchor,
         active: true,
+        scroll: None,
     });
     view_state.set_transient_status(
         ATTACH_SELECTION_STARTED_STATUS,
@@ -23095,7 +23415,10 @@ fn update_attach_mouse_selection_drag_at(
         return true;
     };
 
-    if let Some(view) = view_state.scrollback_for_mut(drag.pane_id) {
+    // Once set, the anchor is kept by the view, which renumbers it as history windows arrive.
+    if let Some(view) = view_state.scrollback_for_mut(drag.pane_id)
+        && (!drag.active || view.selection_anchor.is_none())
+    {
         view.captured_selection = None;
         view.selection_anchor = Some(drag.anchor);
     }
@@ -23107,8 +23430,17 @@ fn update_attach_mouse_selection_drag_at(
             ATTACH_TRANSIENT_STATUS_TTL,
         );
     }
+    let scroll =
+        selection_drag_overshoot(view_state, drag.pane_id, row).map(|rows| AttachSelectionScroll {
+            rows,
+            // Moving on does not hurry it: only time does.
+            due: drag
+                .scroll
+                .map_or(now + SELECTION_SCROLL_INTERVAL, |scroll| scroll.due),
+        });
     view_state.mouse.selection_drag = Some(AttachMouseSelectionDrag {
         active: true,
+        scroll,
         ..drag
     });
     mark_pane_scrollback_or_selection_dirty(
@@ -23117,6 +23449,78 @@ fn update_attach_mouse_selection_drag_at(
         was_scrollback_active,
         AttachDirtySource::Selection,
     );
+    true
+}
+
+/// How often a selection dragged past an edge of its pane scrolls, and by how many rows at most:
+/// 160 rows a second.
+const SELECTION_SCROLL_INTERVAL: Duration = Duration::from_millis(50);
+const SELECTION_SCROLL_MAX_ROWS: isize = 8;
+
+/// The rows a selection dragged to the terminal row `row` scrolls by at each step: more the
+/// further it is past the edge, and up when negative.
+fn selection_drag_overshoot(
+    view_state: &AttachViewState,
+    pane_id: Uuid,
+    row: u16,
+) -> Option<isize> {
+    let content = attach_scene_pane_content_rect(view_state, pane_id)?;
+    let bottom = content.y.saturating_add(content.h);
+    let rows = if row < content.y {
+        -isize::from(u8::try_from(content.y - row).unwrap_or(u8::MAX))
+    } else if row >= bottom {
+        isize::from(u8::try_from(row - bottom + 1).unwrap_or(u8::MAX))
+    } else {
+        // The pointer cannot go past the terminal's own edge, so there the edge row scrolls,
+        // unless the selection began in it.
+        let base = attach_scrollback_viewport_base(view_state, pane_id)?;
+        let line = base.line_for_viewport_row(usize::from(row - content.y));
+        let anchor = view_state.scrollback_for(pane_id)?.selection_anchor?;
+        let host_rows = view_state.driver_geometry.map(|geometry| geometry.rows);
+        if anchor.line == line {
+            return None;
+        } else if row == 0 {
+            -1
+        } else if host_rows.is_some_and(|rows| row + 1 >= rows) {
+            1
+        } else {
+            return None;
+        }
+    };
+    Some(rows.clamp(-SELECTION_SCROLL_MAX_ROWS, SELECTION_SCROLL_MAX_ROWS))
+}
+
+/// Scroll the pane under a selection dragged past its edge, when that is due. The selection's
+/// moving end stays at the edge, so it grows by the rows that appear there.
+fn scroll_attach_selection_drag(view_state: &mut AttachViewState, now: Instant) -> bool {
+    let Some(mut drag) = view_state.mouse.selection_drag else {
+        return false;
+    };
+    // The selection or its view was left while the button is held.
+    if !view_state.selection_active_for(drag.pane_id) {
+        drag.scroll = None;
+        view_state.mouse.selection_drag = Some(drag);
+        return false;
+    }
+    let Some(scroll) = drag.scroll.as_mut().filter(|scroll| scroll.due <= now) else {
+        return false;
+    };
+    scroll.due = now + SELECTION_SCROLL_INTERVAL;
+    let rows = scroll.rows;
+    view_state.mouse.selection_drag = Some(drag);
+    // One step at a time: rows still being read are not scrolled past unseen.
+    if awaits_scrolled_view(view_state, drag.pane_id) {
+        return false;
+    }
+    let before = view_state.requested_scroll_offset(drag.pane_id);
+    step_attach_scrollback_for(view_state, drag.pane_id, rows);
+    // At the oldest or newest row there is nothing to show.
+    if view_state.requested_scroll_offset(drag.pane_id) == before {
+        return false;
+    }
+    view_state
+        .dirty
+        .mark_pane_dirty(drag.pane_id, AttachDirtySource::Selection);
     true
 }
 
@@ -23133,16 +23537,19 @@ fn finish_attach_mouse_selection_drag_at(view_state: &mut AttachViewState, now: 
         return false;
     };
     if drag.active {
-        publish_primary_selection(view_state);
+        if drag.scroll.is_some() {
+            // What is highlighted now is what was selected: rows still being read stay out.
+            view_state.pending_scroll.remove(&drag.pane_id);
+        }
         let was_scrollback_active = view_state.scrollback_active();
-        match view_state.mouse.config.selection_release {
-            bmux_config::MouseSelectionReleaseBehavior::Select => {}
-            bmux_config::MouseSelectionReleaseBehavior::Copy => {
-                copy_attach_selection_at(view_state, false, now);
-            }
-            bmux_config::MouseSelectionReleaseBehavior::CopyAndExit => {
-                copy_attach_selection_at(view_state, true, now);
-            }
+        let release = view_state.mouse.config.selection_release;
+        let destination = Destination {
+            clipboard: release != bmux_config::MouseSelectionReleaseBehavior::Select,
+            primary: has_native_clipboard(),
+        };
+        if destination != Destination::default() {
+            let exit = release == bmux_config::MouseSelectionReleaseBehavior::CopyAndExit;
+            copy_attach_selection_to(view_state, destination, exit, now);
         }
         mark_pane_scrollback_or_selection_dirty(
             view_state,
@@ -23990,6 +24397,9 @@ mod attach_failure_tests;
 #[cfg(test)]
 #[path = "native_input_tests.rs"]
 mod native_input_tests;
+#[cfg(test)]
+#[path = "selection_copy_tests.rs"]
+mod selection_copy_tests;
 
 #[cfg(test)]
 #[path = "presentation_parity_tests.rs"]
@@ -26676,6 +27086,7 @@ mod tests {
         );
         state.pane_buffers.get_mut(&pane).unwrap().scrollback_window =
             Some(bmux_attach_pipeline::PaneScrollbackWindow {
+                screen_rows: 0,
                 images: vec![bmux_attach_image_protocol::AttachPaneImage {
                     id: 42,
                     protocol: bmux_attach_image_protocol::AttachImageProtocol::Sixel,
@@ -28167,6 +28578,7 @@ mod tests {
             pane_id: Uuid::from_u128(2),
             anchor: AttachScrollbackPosition { line: 0, col: 0 },
             active: false,
+            scroll: None,
         });
 
         handle_attach_ui_action_at(&RuntimeAction::Quit, &mut view_state, Instant::now());
@@ -31641,6 +32053,7 @@ mod tests {
             pane_id,
             anchor: AttachScrollbackPosition { line: 2, col: 1 },
             active: true,
+            scroll: None,
         });
         assert!(enter_attach_scrollback(&mut view_state));
         if let Some(view) = view_state.focused_scrollback_mut() {
@@ -34085,6 +34498,7 @@ mod tests {
         });
         view.cursor = AttachScrollbackCursor { row: 2, col: 4 };
         let window = || PaneScrollbackWindow {
+            screen_rows: 0,
             images: Vec::new(),
             projection_width: 0,
             row_anchors: Vec::new(),
@@ -34094,8 +34508,10 @@ mod tests {
             total_scrolled_rows: 100,
             rows: Vec::new(),
         };
+        // The window begins above the view, which is still at the bottom.
+        assert_eq!(state.scrollback_for(pane).unwrap().offset, 0);
         publish_scrollback_window(&mut state, pane, window());
-        let expected = bmux_attach_pipeline::ScrollbackViewportBase::from_scrolled_rows(100, 3)
+        let expected = bmux_attach_pipeline::ScrollbackViewportBase::from_scrolled_rows(100, 0)
             .line_for_viewport_row(1);
         assert_eq!(
             state.scrollback_for(pane).unwrap().selection_anchor,
@@ -34127,6 +34543,7 @@ mod tests {
             &mut state,
             pane,
             PaneScrollbackWindow {
+                screen_rows: 0,
                 images: Vec::new(),
                 projection_width: 80,
                 row_anchors: vec![bmux_attach_pipeline::CapturedHistoryAnchor {
@@ -34184,6 +34601,7 @@ mod tests {
         }
         if let Some(buffer) = view_state.pane_buffers.get_mut(&pane_id) {
             buffer.scrollback_window = Some(PaneScrollbackWindow {
+                screen_rows: 0,
                 images: Vec::new(),
                 projection_width: 0,
                 row_anchors: Vec::new(),
@@ -34300,9 +34718,11 @@ mod tests {
                     width
                 };
                 expected_lines.push(
-                    grid_row_text_range(row, width, start_col, end_col)
-                        .trim_end()
-                        .to_string(),
+                    crate::runtime::attach::history_copy::grid_row_text_range(
+                        row, width, start_col, end_col,
+                    )
+                    .trim_end()
+                    .to_string(),
                 );
             }
 
@@ -35157,6 +35577,7 @@ server_timeout = 1234
             pane_id: Uuid::from_u128(2),
             anchor: AttachScrollbackPosition { line: 0, col: 0 },
             active: false,
+            scroll: None,
         });
 
         let error = apply_attach_profile_switch_with_path(
@@ -35207,6 +35628,7 @@ server_timeout = 2345
             pane_id: Uuid::from_u128(2),
             anchor: AttachScrollbackPosition { line: 0, col: 0 },
             active: false,
+            scroll: None,
         });
 
         apply_attach_profile_switch_with_path("two", &mut processor, &mut view_state, &temp_path)
@@ -35401,6 +35823,7 @@ server_timeout = 2345
             pane_id,
             anchor: AttachScrollbackPosition { line: 0, col: 0 },
             active: false,
+            scroll: None,
         });
         view_state.dirty.clear_frame_damage();
 

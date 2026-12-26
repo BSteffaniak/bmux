@@ -10,6 +10,7 @@ mod embeds;
 pub mod events;
 pub mod frontend_bindings;
 pub mod headless;
+mod history_copy;
 mod host_views;
 #[cfg(any(
     feature = "image-sixel",
