@@ -48,9 +48,19 @@ struct Entry {
     endpoint: String,
     file: PathBuf,
     stopped: AtomicBool,
+    /// Closed by [`Entry::stop`], which ends the listener's wait.
+    listening: UnixStream,
     state: Mutex<State>,
     changed: Condvar,
     connections: std::sync::atomic::AtomicUsize,
+}
+
+impl Entry {
+    fn stop(&self) {
+        self.stopped.store(true, Ordering::SeqCst);
+        // Fails only when it is closed already.
+        let _ = self.listening.shutdown(std::net::Shutdown::Both);
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -192,11 +202,13 @@ impl Host {
             .and_then(UnixListener::bind)
             .map_err(|e| e.to_string())?;
         listener.set_nonblocking(true).map_err(|e| e.to_string())?;
+        let (listening, stopped) = UnixStream::pair().map_err(|e| e.to_string())?;
         let endpoint = format!("v1:{}", socket.display());
         let entry = Arc::new(Entry {
             endpoint: endpoint.clone(),
             file,
             stopped: AtomicBool::new(false),
+            listening,
             changed: Condvar::new(),
             connections: std::sync::atomic::AtomicUsize::new(0),
             state: Mutex::new(State {
@@ -219,7 +231,7 @@ impl Host {
             }),
         });
         entries.insert(key.to_owned(), Arc::clone(&entry));
-        listen(entry, listener, directory);
+        listen(entry, listener, stopped, directory);
         Ok(
             bmux_application_resurrection_plugin_api::resurrection_launch_v2::PreparedLaunch {
                 endpoint,
@@ -313,7 +325,7 @@ impl Host {
         state.replay_start = false;
         let next = Execution::manual();
         if let Err(error) = save(&entry.file, &next.committed) {
-            entry.stopped.store(true, Ordering::SeqCst);
+            entry.stop();
             return Err(error);
         }
         state.execution.end();
@@ -383,6 +395,7 @@ impl Drop for Host {
 fn listen(
     entry: Arc<Entry>,
     listener: UnixListener,
+    stopped: UnixStream,
     directory: switchy_fs::standard::temp_dir::TempDir,
 ) {
     std::thread::spawn(move || {
@@ -409,7 +422,10 @@ fn listen(
                     });
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                    std::thread::sleep(std::time::Duration::from_millis(20));
+                    if let Err(error) = readable(&listener, &stopped) {
+                        switchy_log::warn!(%error, "resurrection listener ended");
+                        break;
+                    }
                 }
                 Err(_) => break,
             }
@@ -417,8 +433,26 @@ fn listen(
     });
 }
 
+/// Wait until `listener` has a connection or `stopped` was closed.
+fn readable(listener: &UnixListener, stopped: &UnixStream) -> std::io::Result<()> {
+    use std::os::fd::AsRawFd as _;
+    let mut waited = [listener.as_raw_fd(), stopped.as_raw_fd()].map(|fd| libc::pollfd {
+        fd,
+        events: libc::POLLIN,
+        revents: 0,
+    });
+    // SAFETY: `waited` is two valid entries, whose descriptors outlive the call.
+    if unsafe { libc::poll(waited.as_mut_ptr(), 2, -1) } < 0 {
+        let error = std::io::Error::last_os_error();
+        if error.kind() != std::io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+    }
+    Ok(())
+}
+
 fn stop_and_drain(entry: &Entry) -> Result<(), String> {
-    entry.stopped.store(true, Ordering::SeqCst);
+    entry.stop();
     // Serialize with checkpoint replacement. A writer already holding this lock
     // finishes before the successor reads durable state; later writers are fenced.
     let mut state = entry.state.lock().map_err(|e| e.to_string())?;
@@ -904,7 +938,7 @@ fn serve_application(
         *crate::recovery::find_mut(&mut durable, invocation).ok_or("stale nested invocation")? =
             candidate.clone();
         if let Err(error) = save(&entry.file, &durable) {
-            entry.stopped.store(true, Ordering::SeqCst);
+            entry.stop();
             return Err(error);
         }
         scopes::execution_mut(&mut state, invocation)?

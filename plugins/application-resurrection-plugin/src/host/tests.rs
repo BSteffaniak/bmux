@@ -354,6 +354,26 @@ fn versioned_socket_reopens_latest_session_after_host_shutdown() {
     );
 }
 
+/// The listener waits without waking up: a close has to end it.
+#[test]
+fn closing_an_endpoint_ends_its_listener() {
+    let directory = switchy_fs::standard::temp_dir::tempdir().unwrap();
+    let host = Host::new(directory.path().to_owned()).unwrap();
+    let key = switchy_uuid::Uuid::new_v4().to_string();
+    let launch = host
+        .prepare_checked(&key, false, true, false, IdentityCheck::Expected(None))
+        .unwrap();
+    let socket = address(&launch.endpoint);
+    drop(UnixStream::connect(&socket).unwrap());
+    host.close(&key, &launch.endpoint).unwrap();
+    // The listener removes its socket when it ends.
+    let deadline = std::time::Instant::now() + HANG_GUARD;
+    while UnixStream::connect(&socket).is_ok() {
+        assert!(std::time::Instant::now() < deadline, "still listening");
+        std::thread::yield_now();
+    }
+}
+
 #[test]
 fn closed_endpoint_cannot_replace_final_invocation() {
     let directory = switchy_fs::standard::temp_dir::tempdir().unwrap();
