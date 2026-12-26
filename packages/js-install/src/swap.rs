@@ -192,11 +192,7 @@ impl<'a> Swap<'a> {
             scripts_due: false,
             keep_old,
         };
-        #[cfg(any(target_os = "linux", target_os = "android"))]
         write_to_disk(&self.at(NEW))?;
-        #[cfg(all(unix, not(any(target_os = "linux", target_os = "android"))))]
-        rustix::fs::sync();
-        // Windows has no call for that.
         self.say(NEW, &state)?;
         if is_there(&self.at(CURRENT))? {
             self.rename(CURRENT, OLD)?;
@@ -366,11 +362,23 @@ pub fn is_there(path: &Path) -> Result<bool> {
     Ok(kind(path)?.is_some())
 }
 
-/// What was written below `directory` survives a loss of power from here on.
-#[cfg(any(target_os = "linux", target_os = "android"))]
+/// What was written below `directory` survives a loss of power from here on. Windows has no call for
+/// that. This waits for what every program wrote to the file system, so the tests do without.
+#[allow(
+    clippy::missing_const_for_fn,
+    clippy::unnecessary_wraps,
+    reason = "not on every system"
+)]
 fn write_to_disk(directory: &Path) -> Result<()> {
-    let file = File::open(directory).map_err(io("open", directory))?;
-    rustix::fs::syncfs(&file).map_err(|error| io("write", directory)(error.into()))
+    #[cfg(all(any(target_os = "linux", target_os = "android"), not(test)))]
+    {
+        let file = File::open(directory).map_err(io("open", directory))?;
+        rustix::fs::syncfs(&file).map_err(|error| io("write", directory)(error.into()))?;
+    }
+    #[cfg(all(unix, not(any(target_os = "linux", target_os = "android", test))))]
+    rustix::fs::sync();
+    let _ = directory;
+    Ok(())
 }
 
 #[cfg(test)]
