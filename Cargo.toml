@@ -316,8 +316,8 @@ bmux_frontend_runtime = { version = "0.0.1-alpha.5", default-features = false, p
 bmux_js = { version = "0.0.1-alpha.5", default-features = false, path = "packages/js" }
 bmux_js_cli = { version = "0.0.1-alpha.5", default-features = false, path = "packages/js-cli" }
 bmux_js_host = { version = "0.0.1-alpha.5", default-features = false, path = "packages/js-host" }
-bmux_js_resolve = { version = "0.0.1-alpha.5", default-features = false, path = "packages/js-resolve" }
 bmux_js_plugin = { version = "0.0.1-alpha.5", default-features = false, path = "plugins/js-plugin" }
+bmux_js_resolve = { version = "0.0.1-alpha.5", default-features = false, path = "packages/js-resolve" }
 bmux_replay_marker = { version = "0.0.1-alpha.5", default-features = false, path = "packages/replay-marker" }
 bmux_test_support = { version = "0.0.1-alpha.5", default-features = false, path = "packages/test-support" }
 bmux_test_tmp = { version = "0.0.1-alpha.5", default-features = false, path = "packages/test-tmp" }
@@ -388,8 +388,8 @@ bmux_config_doc_derive = { version = "0.0.1-alpha.5", default-features = false, 
 bmux_context_state = { version = "0.0.1-alpha.5", default-features = false, path = "packages/context-state" }
 bmux_cpu_dispatch = { version = "0.0.1-alpha.5", default-features = false, path = "packages/cpu-dispatch" }
 bmux_css = { version = "0.0.1-alpha.5", default-features = false, path = "packages/css" }
-bmux_diagnostic_log = { version = "0.0.1-alpha.5", default-features = false, path = "packages/diagnostic-log" }
 bmux_decode_pool = { version = "0.0.1-alpha.5", default-features = false, path = "packages/decode-pool" }
+bmux_diagnostic_log = { version = "0.0.1-alpha.5", default-features = false, path = "packages/diagnostic-log" }
 bmux_dom = { version = "0.0.1-alpha.5", default-features = false, path = "packages/dom" }
 bmux_env = { version = "0.0.1-alpha.5", default-features = false, path = "packages/bmux-env" }
 bmux_error = { version = "0.0.1-alpha.5", default-features = false, path = "packages/error" }
@@ -582,40 +582,42 @@ url = { version = "2.5.9", default-features = false }
 
 switchy = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
 
-moosicbox_log_runtime         = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
-moosicbox_log_watch           = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
-simvar_observer               = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
-switchy_async                 = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
-switchy_async_cargo           = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
-switchy_brotli                = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
-switchy_connect               = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
-switchy_deflate               = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
+moosicbox_log_runtime = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
+moosicbox_log_watch   = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
+simvar_observer       = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
+switchy_async         = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
+switchy_async_cargo   = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
+switchy_brotli        = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
+switchy_connect       = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
+switchy_deflate       = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
 # `std` lets it use the CPU's SHA instructions: without it, hashing an executable at startup
 # takes about seven times as long.
-switchy_digest                = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false, features = ["std"] }
-switchy_env                   = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
-switchy_error_derive          = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
-switchy_fs                    = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
-switchy_http                  = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
-switchy_http_cache            = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
-switchy_http_cookie           = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
-switchy_http_wire             = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
-switchy_local_socket          = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
-switchy_log                   = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
-switchy_macro_toolkit         = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
-switchy_p2p                   = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
-switchy_pty                   = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
-switchy_random                = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
-switchy_regex                 = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
-switchy_rustls                = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
-switchy_share_relay           = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
-switchy_simulation            = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
-switchy_thread                = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
-switchy_time                  = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
-switchy_udp                   = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
+switchy_digest = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false, features = [
+    "std",
+] }
+switchy_env = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
+switchy_error_derive = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
+switchy_fs = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
+switchy_http = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
+switchy_http_cache = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
+switchy_http_cookie = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
+switchy_http_wire = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
+switchy_local_socket = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
+switchy_log = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
+switchy_macro_toolkit = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
+switchy_p2p = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
+switchy_pty = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
+switchy_random = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
+switchy_regex = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
+switchy_rustls = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
+switchy_share_relay = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
+switchy_simulation = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
+switchy_thread = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
+switchy_time = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
+switchy_udp = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
 switchy_unicode_normalization = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
-switchy_url                   = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
-switchy_uuid                  = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
+switchy_url = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
+switchy_uuid = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
 
 # Bcode's session bridge, for the feedback plugin, and the Bcode it embeds.
 bcode_bundled_plugins         = { git = "https://github.com/BSteffaniak/bcode", branch = "master", default-features = false }
@@ -698,8 +700,29 @@ windows-sys = { version = "0.61.2" }
 wit-parser = { version = "0.263.0", default-features = false }
 x11rb      = { version = "0.14.0", default-features = false }
 # Bterm's desktop notifications (org.freedesktop.Notifications); already linked by AccessKit.
-zbus = { version = "5.19.0", default-features = false, features = ["async-io", "blocking-api"] }
-zstd       = { version = "0.14", default-features = false }
+zbus = { version = "5.19.0", default-features = false, features = [
+    "async-io",
+    "blocking-api",
+] }
+zstd = { version = "0.14", default-features = false }
+
+# What `crypto` of `bmux js` computes with, all of one generation (`digest` 0.10). `std` lets the
+# hashes use the CPU's instructions for them.
+blake2 = { version = "0.10.6", default-features = false, features = ["std"] }
+digest = { version = "0.10.7", default-features = false, features = [
+    "alloc",
+    "mac",
+] }
+getrandom = { version = "0.3.4", default-features = false, features = ["std"] }
+hkdf = { version = "0.12.4", default-features = false }
+hmac = { version = "0.12.1", default-features = false }
+md-5 = { version = "0.10.6", default-features = false, features = ["std"] }
+pbkdf2 = { version = "0.12.2", default-features = false, features = ["hmac"] }
+scrypt = { version = "0.11.0", default-features = false }
+sha1 = { version = "0.10.7", default-features = false, features = ["std"] }
+sha2 = { version = "0.10.9", default-features = false, features = ["std"] }
+sha3 = { version = "0.10.9", default-features = false, features = ["std"] }
+subtle = { version = "2.6.1", default-features = false }
 
 # File-system watcher for config / theme / decoration-script hot-reload.
 notify = { version = "9", default-features = false, features = [

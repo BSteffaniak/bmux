@@ -11,10 +11,23 @@ repository  = { workspace = true }
 version     = { workspace = true }
 
 [dependencies]
+blake2          = { workspace = true }
 bmux_js         = { workspace = true }
 bmux_js_resolve = { workspace = true }
 bmux_ts         = { workspace = true }
+bmux_wipe       = { workspace = true }
+digest          = { workspace = true }
+getrandom       = { workspace = true }
+hkdf            = { workspace = true }
+hmac            = { workspace = true }
+md-5            = { workspace = true }
 memchr          = { workspace = true }
+pbkdf2          = { workspace = true }
+scrypt          = { workspace = true }
+sha1            = { workspace = true }
+sha2            = { workspace = true }
+sha3            = { workspace = true }
+subtle          = { workspace = true }
 switchy_url     = { workspace = true }
 sysinfo         = { workspace = true }
 
@@ -48,6 +61,7 @@ fail-on-warnings = [
     "bmux_js_resolve/fail-on-warnings",
     "bmux_terminal/fail-on-warnings",
     "bmux_ts/fail-on-warnings",
+    "bmux_wipe/fail-on-warnings",
     "switchy_url/fail-on-warnings",
 ]
 # The system's local time zone and named zones (the engine's IANA tz database); UTC without it.

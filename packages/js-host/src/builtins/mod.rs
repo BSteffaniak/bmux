@@ -6,6 +6,7 @@
 //! when it is called, and says so.
 
 mod buffer;
+mod crypto;
 mod files;
 mod natives;
 pub mod terminals;
@@ -35,6 +36,7 @@ const SOURCES: &[(&str, &str)] = &[
         "diagnostics_channel",
         include_str!("diagnostics_channel.js"),
     ),
+    ("crypto", include_str!("crypto.js")),
     ("events", include_str!("events.js")),
     ("fs", include_str!("fs.js")),
     ("fs/promises", include_str!("fs-promises.js")),
@@ -73,6 +75,7 @@ const SOURCES: &[(&str, &str)] = &[
     ("internal/terminal", include_str!("internal/terminal.js")),
     ("internal/timers", include_str!("internal/timers.js")),
     ("internal/watching", include_str!("internal/watching.js")),
+    ("internal/webcrypto", include_str!("internal/webcrypto.js")),
     ("module", include_str!("module.js")),
     ("os", include_str!("os.js")),
     ("path", include_str!("path.js")),
@@ -108,6 +111,8 @@ pub struct Builtins {
     exports: BTreeMap<String, Rooted>,
     natives: Option<Rooted>,
     require: Option<Rooted>,
+    /// The functions under `crypto`.
+    crypto: Option<Rooted>,
 }
 
 /// The names Node's module `name` exports, if there is one here.
@@ -143,6 +148,7 @@ pub fn costly(name: &str) -> &'static [&'static str] {
             "WriteStream",
             "promises",
         ],
+        "crypto" => &["subtle", "webcrypto"],
         "tty" => &["ReadStream", "WriteStream"],
         _ => &[],
     }
@@ -242,16 +248,28 @@ impl State {
             rt.define_function(object, "files", 0, move |rt, _, _| {
                 Ok(files::functions(rt, &state))
             });
+            let state = Rc::clone(self);
+            rt.define_function(object, "crypto", 0, move |rt, _, _| {
+                let functions = state.builtins.borrow().crypto.clone();
+                let functions = functions.unwrap_or_else(|| {
+                    let functions = crypto::functions(rt, &state);
+                    let functions = rt.root_table().root(functions);
+                    state.builtins.borrow_mut().crypto = Some(functions.clone());
+                    functions
+                });
+                Ok(functions.value())
+            });
             natives::define(rt, self, object);
             terminals::define(rt, self, object);
             schedule::define(rt, self, object);
         }
-        let listeners = self.listeners_of.borrow().as_ref().map(Rooted::value);
-        let property = HostProperty {
-            value: listeners,
-            ..HostProperty::default()
-        };
-        rt.define_host_property(&natives.value(), "listenersOf", property)?;
+        for (name, function) in [("listenersOf", &self.listeners_of), ("later", &self.later)] {
+            let property = HostProperty {
+                value: function.borrow().as_ref().map(Rooted::value),
+                ..HostProperty::default()
+            };
+            rt.define_host_property(&natives.value(), name, property)?;
+        }
         self.builtins.borrow_mut().natives = Some(natives.clone());
         Ok(natives)
     }

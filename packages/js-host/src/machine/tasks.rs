@@ -8,15 +8,17 @@ use std::any::Any;
 use std::collections::VecDeque;
 use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
 /// Threads at most, as many as Node has.
 const THREADS: usize = 4;
 
+type Act<T> = Box<dyn FnOnce() -> io::Result<T> + Send>;
+
 /// Something to do that was checked, with the paths that the check led to.
 pub struct Task<T> {
-    act: Box<dyn FnOnce() -> io::Result<T> + Send>,
+    act: Act<T>,
     /// It may not be put off.
     at_once: bool,
 }
@@ -51,6 +53,34 @@ impl<T: Send + 'static> Task<T> {
         }
     }
 
+    /// What only computes. It needs nothing.
+    pub fn computing(act: impl FnOnce() -> io::Result<T> + Send + 'static) -> Self {
+        Self {
+            act: Box::new(act),
+            at_once: false,
+        }
+    }
+
+    /// Does it on a thread of its own, or here if there can be none.
+    pub fn aside(self) -> Aside<T> {
+        let act = Arc::new(Mutex::new(Some(self.act)));
+        let own = Arc::clone(&act);
+        let take = |act: &Mutex<Option<Act<T>>>| {
+            let act = act.lock().unwrap_or_else(PoisonError::into_inner).take();
+            act.map_or_else(|| Err(io::Error::other("no task")), |act| act())
+        };
+        let (send, result) = mpsc::channel();
+        let sender = send.clone();
+        let thread = std::thread::Builder::new()
+            .name("bmux-js-compute".to_string())
+            // Nobody hears it when the script ended meanwhile.
+            .spawn(move || drop(sender.send(take(&own))));
+        if thread.is_err() {
+            drop(send.send(take(&act)));
+        }
+        Aside(result)
+    }
+
     /// Does it.
     pub fn now(self) -> io::Result<T> {
         (self.act)()
@@ -71,6 +101,20 @@ impl<T: Send + 'static> Task<T> {
                 Box::new(result.unwrap_or_else(|_| Err(io::Error::other("a panic"))))
             }),
         );
+    }
+}
+
+/// The result of [`Task::aside`], once it is there.
+pub struct Aside<T>(mpsc::Receiver<io::Result<T>>);
+
+impl<T> Aside<T> {
+    /// Waits for it for `time`; itself, if that was not enough.
+    pub fn wait(self, time: Duration) -> Result<io::Result<T>, Self> {
+        match self.0.recv_timeout(time) {
+            Ok(result) => Ok(result),
+            Err(mpsc::RecvTimeoutError::Timeout) => Err(self),
+            Err(mpsc::RecvTimeoutError::Disconnected) => Ok(Err(io::Error::other("a panic"))),
+        }
     }
 }
 

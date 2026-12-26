@@ -24,27 +24,41 @@ const END_TIME: Duration = Duration::from_millis(500);
 /// files, and as much on what may wait for another, such as pipes. One that needs more is alone.
 const HELD: usize = 16 * 1024 * 1024;
 
+/// The same for what only computes: four times the memory that `scrypt` takes unless it is told
+/// that it may take more, as there are four threads.
+const COMPUTING: usize = 4 * 32 * 1024 * 1024;
+
+/// What work holds bytes for. Each kind has room of its own, so that none waits for another.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Kind {
+    #[default]
+    Files,
+    /// What another has to go on for, who may need other work of this program: such as what
+    /// empties a pipe.
+    Pipes,
+    Computing,
+}
+
 /// Makes something with what is in the script's memory then.
 type Make<T> = Box<dyn FnOnce(&Runtime) -> T>;
 
 /// A task that is made when there is room for the bytes it holds until it is finished.
 pub struct Start<T> {
     weight: usize,
-    may_wait: bool,
+    kind: Kind,
     quit: Option<Arc<AtomicBool>>,
     task: Make<Task<T>>,
 }
 
 impl<T: 'static> Start<T> {
-    /// `may_wait` is for what another has to go on for, who may need other work of this program.
     pub fn holding(
         weight: usize,
-        may_wait: bool,
+        kind: Kind,
         task: impl FnOnce(&Runtime) -> Task<T> + 'static,
     ) -> Self {
         Self {
             weight,
-            may_wait,
+            kind,
             quit: None,
             task: Box::new(task),
         }
@@ -61,7 +75,7 @@ impl<T: Send + 'static> From<Task<T>> for Start<T> {
     fn from(task: Task<T>) -> Self {
         Self {
             weight: 0,
-            may_wait: false,
+            kind: Kind::Files,
             quit: None,
             task: Box::new(move |_| task),
         }
@@ -76,7 +90,7 @@ struct Work {
     done: Rooted,
     finish: Finish,
     weight: usize,
-    may_wait: bool,
+    kind: Kind,
     quit: Option<Arc<AtomicBool>>,
     /// The program goes on for it.
     keeps: bool,
@@ -92,8 +106,9 @@ struct Delayed {
 }
 
 /// What holds bytes, and what waits until it can.
-#[derive(Default)]
 struct Room {
+    /// How many bytes may be held.
+    size: usize,
     /// The bytes held by what was started and is not finished.
     held: Cell<usize>,
     /// In the order the script asked for it.
@@ -101,9 +116,17 @@ struct Room {
 }
 
 impl Room {
+    fn new(size: usize) -> Self {
+        Self {
+            size,
+            held: Cell::default(),
+            delayed: RefCell::default(),
+        }
+    }
+
     const fn is_enough(&self, weight: usize) -> bool {
         let held = self.held.get();
-        held == 0 || held.saturating_add(weight) <= HELD
+        held == 0 || held.saturating_add(weight) <= self.size
     }
 
     /// The first that waits, if there is room for it now, which it then has.
@@ -129,15 +152,28 @@ struct Lasting {
 }
 
 /// The work that the event loop waits for. The values of the script stay here.
-#[derive(Default)]
 pub struct Works {
     pool: Pool,
     waiting: RefCell<BTreeMap<u64, Work>>,
     lasting: RefCell<BTreeMap<u64, Lasting>>,
     next: Cell<u64>,
     files: Room,
-    /// Apart from the files, which may be what empties a pipe.
     pipes: Room,
+    computing: Room,
+}
+
+impl Default for Works {
+    fn default() -> Self {
+        Self {
+            pool: Pool::default(),
+            waiting: RefCell::default(),
+            lasting: RefCell::default(),
+            next: Cell::default(),
+            files: Room::new(HELD),
+            pipes: Room::new(HELD),
+            computing: Room::new(COMPUTING),
+        }
+    }
 }
 
 impl Works {
@@ -163,14 +199,14 @@ impl Works {
             finish(rt, state, result)
         };
         let finish = Box::new(finish);
-        let (weight, may_wait) = start
+        let (weight, kind) = start
             .as_ref()
-            .map_or((0, false), |start| (start.weight, start.may_wait));
+            .map_or((0, Kind::Files), |start| (start.weight, start.kind));
         let work = Work {
             done,
             finish,
             weight,
-            may_wait,
+            kind,
             quit: start.as_ref().ok().and_then(|start| start.quit.clone()),
             keeps: true,
         };
@@ -187,7 +223,7 @@ impl Works {
             return id;
         }
         let task = start.task;
-        let room = self.room(may_wait);
+        let room = self.room(kind);
         room.delayed.borrow_mut().push_back(Delayed {
             weight,
             start: Box::new(move |rt, pool| task(rt).later(pool, id)),
@@ -211,8 +247,12 @@ impl Works {
         }
     }
 
-    const fn room(&self, may_wait: bool) -> &Room {
-        if may_wait { &self.pipes } else { &self.files }
+    const fn room(&self, kind: Kind) -> &Room {
+        match kind {
+            Kind::Files => &self.files,
+            Kind::Pipes => &self.pipes,
+            Kind::Computing => &self.computing,
+        }
     }
 
     /// Starts what there is room for now.
@@ -236,18 +276,18 @@ impl Works {
     }
 
     /// For when work is finished: gives the room for what it held to what waits for it.
-    fn release(&self, rt: &Runtime, weight: usize, may_wait: bool) {
+    fn release(&self, rt: &Runtime, weight: usize, kind: Kind) {
         if weight == 0 {
             return;
         }
-        let room = self.room(may_wait);
+        let room = self.room(kind);
         room.held.set(room.held.get() - weight);
         self.start_delayed(rt, room);
     }
 
     fn has_delayed(&self) -> bool {
         let any = |room: &Room| !room.delayed.borrow().is_empty();
-        any(&self.files) || any(&self.pipes)
+        any(&self.files) || any(&self.pipes) || any(&self.computing)
     }
 
     /// A number for [`Self::last`], and what makes it tell the script something, from any
@@ -326,14 +366,16 @@ impl Works {
             }
             while let Some(taken) = self.take() {
                 if let Taken::Done(work, _) = taken {
-                    self.release(rt, work.weight, work.may_wait);
+                    self.release(rt, work.weight, work.kind);
                 }
             }
         }
         let time = until.saturating_duration_since(Instant::now());
         self.pool.end(starts, time);
         // Outside the borrow: values go with it.
-        drop((self.files.delayed.take(), self.pipes.delayed.take()));
+        for room in [&self.files, &self.pipes, &self.computing] {
+            drop(room.delayed.take());
+        }
         drop(self.waiting.take());
         drop(self.lasting.take());
     }
@@ -363,7 +405,7 @@ impl State {
             None | Some(Taken::Nothing) => return Ok(()),
             Some(Taken::Done(work, outcome)) => {
                 let result = (work.finish)(rt, self, outcome);
-                self.works.release(rt, work.weight, work.may_wait);
+                self.works.release(rt, work.weight, work.kind);
                 (work.done, result)
             }
             Some(Taken::Heard(tell, hear)) => (tell, hear(rt)),

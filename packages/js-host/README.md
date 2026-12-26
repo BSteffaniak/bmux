@@ -30,7 +30,7 @@ whole run, and time for one turn. Every host needs a thread with
   `platform`, `arch`, `pid`, and the streams `stdin`, `stdout` and `stderr`.
 - `URL`, `URLSearchParams`, `TextEncoder`, `TextDecoder` (UTF-8 and UTF-16),
   `atob`, `btoa`, `structuredClone`, `DOMException`, `EventTarget`, `Event`,
-  `AbortController`, `AbortSignal`, `global`.
+  `AbortController`, `AbortSignal`, `crypto`, `global`.
 - Modules from files: relative, absolute and `file:` specifiers, static and
   dynamic, and JSON modules (with or without `with { type: 'json' }`: the engine
   drops import attributes). `import.meta` has `url`, `filename`, `dirname`,
@@ -74,11 +74,11 @@ A module that cannot be parsed is an error whose message says where.
 
 ## Node's modules
 
-There are `assert`, `buffer`, `constants`, `diagnostics_channel`, `events`,
-`fs`, `module`, `os`, `path`, `process`, `punycode`, `querystring`, `stream`,
-`stream/consumers`, `stream/promises`, `string_decoder`, `sys`, `timers`,
-`timers/promises`, `tty`, `url` and `util`, with and without `node:`, for
-`require`, `import` and `process.getBuiltinModule`. Each is a file in
+There are `assert`, `buffer`, `constants`, `crypto`, `diagnostics_channel`,
+`events`, `fs`, `module`, `os`, `path`, `process`, `punycode`, `querystring`,
+`stream`, `stream/consumers`, `stream/promises`, `string_decoder`, `sys`,
+`timers`, `timers/promises`, `tty`, `url` and `util`, with and without `node:`,
+for `require`, `import` and `process.getBuiltinModule`. Each is a file in
 `src/builtins/`, compiled when a script first asks for it, so scripts that use
 none pay for none.
 
@@ -128,6 +128,24 @@ What else differs from Node:
 - What a program puts in place of `process.stdout.write` or `stderr.write` gets
   what is printed, but only one argument. `table` has no colors. What is printed
   just after `stdout.end()` is not lost.
+
+**`crypto`**
+
+- There are hashes, HMAC, random values, `timingSafeEqual`, `pbkdf2`, `hkdf`,
+  `scrypt` and secret keys, and in `webcrypto` `getRandomValues`, `randomUUID`
+  and `subtle.digest`. Not there yet: ciphers, signatures, key pairs,
+  Diffie-Hellman, certificates, primes and `argon2`.
+- The hashes are `md5`, `sha1`, SHA-2, SHA-3, SHAKE, `blake2b512` and
+  `blake2s256`, with OpenSSL's other names for them; not `ripemd160`, `sm3` and
+  `md5-sha1`. They come from the crates of RustCrypto.
+- Random bytes come from the operating system only. When it has none, that is an
+  error.
+- An error about a password or key says what type it has, but never its value;
+  Node shows numbers and the like.
+- `pbkdf2`, `hkdf` and `scrypt` with a callback run on other threads and hold at
+  most 128 MB together, unless one alone needs more. One that a time limit or
+  the user stops is computed to its end if bmux itself goes on.
+- `constants` has OpenSSL's numbers, though there is no OpenSSL.
 
 **`fs`**
 

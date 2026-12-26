@@ -25,7 +25,10 @@ use crate::machine::files::{Change, Copy, Flags, SmallFile, Stat, Subject, error
 use crate::machine::tasks::Task;
 use crate::machine::{Failure, Machine};
 use crate::modules::denied;
-use crate::works::Start;
+use crate::works::{Kind, Start};
+
+/// How often what takes long looks whether the script has to end.
+const WAIT: Duration = Duration::from_millis(20);
 
 /// What `finish` makes of what was done, or the number of the error.
 fn done<T>(
@@ -149,7 +152,7 @@ fn stat(rt: &mut Runtime, stat: &Stat, exact: bool) -> Value {
 type Checked<T> = Result<Task<T>, Failure>;
 
 /// Defines functions that take the state.
-struct Define<'a> {
+pub struct Define<'a> {
     rt: &'a mut Runtime,
     state: &'a Rc<State>,
     object: Gc,
@@ -157,8 +160,29 @@ struct Define<'a> {
 }
 
 impl Define<'_> {
+    /// An object with the functions that `define` defines.
+    pub fn object(
+        rt: &mut Runtime,
+        state: &Rc<State>,
+        define: impl FnOnce(&mut Define<'_>),
+    ) -> Value {
+        let object = rt.new_object();
+        let rooted = rt.root_table().root(Value::Object(object));
+        let later = rt.new_object();
+        let key = rt.key("later");
+        // A plain new property of a plain object: it cannot fail.
+        let _ = rt.create_data_property(object, key, Value::Object(later));
+        define(&mut Define {
+            rt,
+            state,
+            object,
+            later,
+        });
+        rooted.value()
+    }
+
     /// Defines a function that is done at once.
-    fn now(
+    pub fn now(
         &mut self,
         name: &str,
         function: impl Fn(&mut Runtime, &State, &[Value]) -> JsResult<Value> + 'static,
@@ -205,6 +229,36 @@ impl Define<'_> {
                 });
                 Ok(number_of(id))
             });
+    }
+
+    /// Defines both, for what computes for long: at once, it still ends when the script has to.
+    /// `prepare` says how many bytes it takes, too.
+    pub fn add_long<T: Send + 'static, F>(
+        &mut self,
+        name: &str,
+        prepare: impl Fn(&Runtime, &[Value]) -> (usize, Task<T>, F) + 'static,
+    ) where
+        F: FnOnce(&mut Runtime, &State, T) -> JsResult<Value> + 'static,
+    {
+        let prepare = Rc::new(prepare);
+        let same = Rc::clone(&prepare);
+        self.now(name, move |rt, state, args| {
+            let (_, task, finish) = same(rt, args);
+            let mut running = task.aside();
+            let result = loop {
+                match running.wait(WAIT) {
+                    Ok(result) => break result.map_err(Failure::from),
+                    Err(same) => running = same,
+                }
+                stop_if_asked(rt, state)?;
+            };
+            done(rt, state, result, finish)
+        });
+        self.later_holding(name, move |rt, _, args| {
+            let (weight, task, finish) = prepare(rt, args);
+            let start = Start::holding(weight, Kind::Computing, move |_| task);
+            Ok((Ok(start), finish))
+        });
     }
 
     /// Defines both.
@@ -290,26 +344,13 @@ const fn number_of(id: u64) -> Value {
 
 /// The object with the functions.
 pub fn functions(rt: &mut Runtime, state: &Rc<State>) -> Value {
-    let object = rt.new_object();
-    let object = rt.root_table().root(Value::Object(object));
-    let later = rt.new_object();
-    if let Value::Object(gc) = object.value() {
-        let key = rt.key("later");
-        // A plain new property of a plain object: it cannot fail.
-        let _ = rt.create_data_property(gc, key, Value::Object(later));
-        let mut define = Define {
-            rt,
-            state,
-            object: gc,
-            later,
-        };
-        define_looking(&mut define);
-        define_changing(&mut define);
-        define_open(&mut define);
-        define_watching(&mut define);
-        define_works(&mut define);
-    }
-    object.value()
+    Define::object(rt, state, |define| {
+        define_looking(define);
+        define_changing(define);
+        define_open(define);
+        define_watching(define);
+        define_works(define);
+    })
 }
 
 /// What only looks.
@@ -561,8 +602,8 @@ fn define_reading(define: &mut Define<'_>) {
         let start = state
             .machine
             .read_open_later(number, range.len(), place, until);
-        let start =
-            start.map(|(weight, task)| Start::holding(weight, false, move |_| task).until(quit));
+        let start = start
+            .map(|(weight, task)| Start::holding(weight, Kind::Files, move |_| task).until(quit));
         let finish = move |rt: &mut Runtime, _: &State, bytes: Vec<u8>| {
             // Its buffer may have been given away or cut meanwhile.
             let into = into.value();
@@ -603,9 +644,13 @@ fn define_reading(define: &mut Define<'_>) {
             return Ok((Ok(Task::ready(written).into()), finish));
         }
         let from = rt.root_table().root(from);
-        let may_wait = state.machine.may_wait(number).unwrap_or(false);
+        let kind = if state.machine.may_wait(number).unwrap_or(false) {
+            Kind::Pipes
+        } else {
+            Kind::Files
+        };
         let start = state.machine.write_open_later(number, place).map(|task| {
-            Start::holding(range.len(), may_wait, move |rt| {
+            Start::holding(range.len(), kind, move |rt| {
                 // Its buffer may have been given away or cut meanwhile.
                 let from = from.value();
                 let bytes = rt.bytes_of(&from).and_then(|all| all.get(range));

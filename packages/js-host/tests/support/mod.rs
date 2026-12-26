@@ -17,7 +17,13 @@ pub struct TestSystem {
     out: RefCell<Vec<u8>>,
     err: RefCell<Vec<u8>>,
     time: Cell<Duration>,
+    /// It has no random bytes.
+    is_without_random: bool,
 }
+
+/// An argument for a run whose system has no random bytes.
+#[allow(dead_code)] // Not every test file needs it.
+pub const WITHOUT_RANDOM: &str = "--without-random";
 
 impl System for TestSystem {
     fn write(&self, stream: Stream, bytes: &[u8]) -> io::Result<()> {
@@ -59,6 +65,13 @@ impl System for TestSystem {
 
     fn sleep(&self, duration: Duration) {
         self.time.set(self.time.get() + duration);
+    }
+
+    fn fill_random(&self, bytes: &mut [u8]) -> io::Result<()> {
+        if self.is_without_random {
+            return Err(io::Error::other("none today"));
+        }
+        NativeSystem::new().fill_random(bytes)
     }
 
     fn random_seed(&self) -> u64 {
@@ -154,7 +167,10 @@ fn run_in(
     program: impl FnOnce(&mut Host) -> Result<(), Stop> + Send,
 ) -> Run {
     on_script_thread(move || {
-        let system = Rc::new(TestSystem::default());
+        let system = Rc::new(TestSystem {
+            is_without_random: argv.iter().any(|argument| argument == WITHOUT_RANDOM),
+            ..TestSystem::default()
+        });
         let options = HostOptions {
             argv,
             env: vec![

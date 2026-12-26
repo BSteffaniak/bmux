@@ -246,6 +246,7 @@ fn every_method_that_needs_a_permission_refuses_without() {
             "cut_open",
             "elapsed",
             "end_waiting",
+            "fill_random",
             "is_in_project",
             "is_own_manifest",
             "is_restricted",
@@ -291,6 +292,7 @@ fn only_the_machine_uses_the_crates_that_reach_the_system() {
                 let source = std::fs::read_to_string(&path).unwrap();
                 let crates = [
                     "rustix",
+                    "getrandom",
                     "sysinfo",
                     "libc",
                     "windows_sys",

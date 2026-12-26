@@ -153,6 +153,8 @@ pub struct State {
     show: RefCell<Option<Rooted>>,
     /// What else the prelude gives Node's modules: the functions that listen to an event target.
     pub listeners_of: RefCell<Option<Rooted>>,
+    /// The prelude's `later`.
+    pub later: RefCell<Option<Rooted>>,
     /// How values are shown unless a script says otherwise (`util.inspect.defaultOptions`).
     pub shown_as: RefCell<InspectOptions>,
     /// The functions of `builtins/process.js` that hear of errors and the end, once it ran.
@@ -343,6 +345,7 @@ impl Host {
         let state = Rc::new_cyclic(|me| State {
             me: Weak::clone(me),
             listeners_of: RefCell::default(),
+            later: RefCell::default(),
             shown_as: RefCell::default(),
             hooks: RefCell::default(),
             outputs: RefCell::default(),
@@ -381,7 +384,9 @@ impl Host {
             define_next_tick(&mut rt, &state, process);
         }
         complete_later(&mut rt, &state, prelude.as_ref(), &process);
-        define_buffer(&mut rt, &state);
+        for global in LATE_GLOBALS {
+            define_late_global(&mut rt, &state, *global);
+        }
         install_timers(&mut rt, &state);
         rt.offer_prepare_stack_trace();
         rt.set_module_host(Box::new(Modules(Rc::clone(&state))));
@@ -1188,39 +1193,54 @@ fn complete_later(rt: &mut Runtime, state: &Rc<State>, prelude: Option<&Rooted>,
     process::complete_outputs(rt, own, &later);
 }
 
-/// Defines the global `Buffer`: it is made when a script first asks for it.
-fn define_buffer(rt: &mut Runtime, state: &Rc<State>) {
-    fn place(rt: &mut Runtime, value: Value) -> JsResult<()> {
+/// The globals that are made when a script first asks for one, and the module each is from.
+const LATE_GLOBALS: &[(&str, &str, bool)] = &[
+    ("Buffer", "buffer", false),
+    ("Crypto", "internal/webcrypto", false),
+    ("SubtleCrypto", "internal/webcrypto", false),
+    ("crypto", "internal/webcrypto", true),
+];
+
+/// Defines one of [`LATE_GLOBALS`].
+fn define_late_global(
+    rt: &mut Runtime,
+    state: &Rc<State>,
+    (name, module, enumerable): (&'static str, &'static str, bool),
+) {
+    fn place(rt: &mut Runtime, name: &str, enumerable: bool, value: Value) -> JsResult<()> {
         let property = HostProperty {
             value: Some(value),
             writable: true,
+            enumerable,
             configurable: true,
             ..HostProperty::default()
         };
         let global = Value::Object(rt.global_object());
-        rt.define_host_property(&global, "Buffer", property)
+        rt.define_host_property(&global, name, property)
     }
     let state = Rc::clone(state);
-    let get = rt.create_function("get Buffer", 0, move |rt, _, _| {
-        let module = state.builtin(rt, "buffer")?;
-        let key = rt.key("Buffer");
-        let class = rt.get_v(&module, key)?;
-        place(rt, class.clone())?;
-        Ok(class)
+    let get = rt.create_function(&format!("get {name}"), 0, move |rt, _, _| {
+        let module = state.builtin(rt, module)?;
+        let key = rt.key(name);
+        let value = rt.get_v(&module, key)?;
+        place(rt, name, enumerable, value.clone())?;
+        Ok(value)
     });
-    let set = rt.create_function("set Buffer", 1, |rt, _, args| {
-        place(rt, args.first().cloned().unwrap_or_default())?;
+    let set = rt.create_function(&format!("set {name}"), 1, move |rt, _, args| {
+        let value = args.first().cloned().unwrap_or_default();
+        place(rt, name, enumerable, value)?;
         Ok(Value::Undefined)
     });
     let property = HostProperty {
         get: Some(get),
         set: Some(set),
+        enumerable,
         configurable: true,
         ..HostProperty::default()
     };
     let global = Value::Object(rt.global_object());
     // A new property of a plain object: it cannot fail.
-    let _ = rt.define_host_property(&global, "Buffer", property);
+    let _ = rt.define_host_property(&global, name, property);
 }
 
 /// Runs the prelude and keeps what the host needs of the built-ins. Returns its result.
@@ -1251,7 +1271,11 @@ fn install_prelude(rt: &mut Runtime, state: &Rc<State>) -> Option<Rooted> {
         let kept =
             rt.call_function(&prelude.value(), &Value::Undefined, &[held.value(), global])?;
         let kept = roots.root(kept);
-        for (name, place) in [("show", &state.show), ("listenersOf", &state.listeners_of)] {
+        for (name, place) in [
+            ("show", &state.show),
+            ("listenersOf", &state.listeners_of),
+            ("later", &state.later),
+        ] {
             let key = rt.key(name);
             let value = rt.get_v(&kept.value(), key)?;
             *place.borrow_mut() = Some(roots.root(value));

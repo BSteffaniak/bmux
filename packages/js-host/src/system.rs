@@ -67,6 +67,15 @@ pub trait System {
         false
     }
 
+    /// Fills `bytes` with random ones, fit for keys.
+    ///
+    /// # Errors
+    ///
+    /// * The system has none.
+    fn fill_random(&self, bytes: &mut [u8]) -> io::Result<()> {
+        crate::machine::os::fill_random(bytes)
+    }
+
     /// Where `Math.random()` starts.
     fn random_seed(&self) -> u64;
 

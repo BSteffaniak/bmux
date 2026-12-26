@@ -6,7 +6,7 @@
 
 mod disk;
 pub mod files;
-mod os;
+pub mod os;
 pub mod tasks;
 mod terminal;
 pub mod watch;
@@ -160,6 +160,11 @@ impl Machine {
     /// Waits. Needs nothing.
     pub fn sleep(&self, duration: Duration) {
         self.system.sleep(duration);
+    }
+
+    /// Fills `bytes` with random ones of the system, fit for keys. Needs nothing.
+    pub fn fill_random(&self, bytes: &mut [u8]) -> io::Result<()> {
+        self.system.fill_random(bytes)
     }
 
     /// Where `Math.random()` starts. Needs nothing.

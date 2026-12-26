@@ -15,6 +15,7 @@ mod colors;
 mod commonjs;
 mod console;
 mod data;
+mod digests;
 mod host;
 pub mod inspect;
 mod machine;

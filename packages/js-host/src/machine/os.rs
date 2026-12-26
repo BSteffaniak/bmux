@@ -2,6 +2,7 @@
 //! `process`.
 #![allow(clippy::disallowed_methods)] // This is the way to it.
 
+use std::io;
 use std::net::IpAddr;
 
 /// Memory in bytes.
@@ -288,4 +289,9 @@ pub(super) fn priority(pid: i32, priority: Option<i32>) -> Result<i32, i32> {
 #[cfg(not(unix))]
 pub(super) const fn priority(_pid: i32, _priority: Option<i32>) -> Result<i32, i32> {
     Err(-4054)
+}
+
+/// Fills `bytes` from the system's own source for keys. There is no other, should it fail.
+pub fn fill_random(bytes: &mut [u8]) -> io::Result<()> {
+    getrandom::fill(bytes).map_err(io::Error::from)
 }
