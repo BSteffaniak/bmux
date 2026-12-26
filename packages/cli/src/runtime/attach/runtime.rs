@@ -17607,9 +17607,13 @@ fn publish_scrollback_window(
         .get(&pane_id)
         .filter(|buffer| buffer.scrollback_window.is_none())
         .map(|buffer| buffer.scrollback_viewport_base(view_state.scrollback_for(pane_id).as_ref()));
+    // The same rows in the window's numbering. The view may have been scrolled before this first
+    // window arrived, so the window's own top is not where the local rows began.
     let next_base = bmux_attach_pipeline::ScrollbackViewportBase::from_scrolled_rows(
         window.total_scrolled_rows,
-        window.scrollback_offset,
+        view_state
+            .scrollback_for(pane_id)
+            .map_or(window.scrollback_offset, |view| view.offset),
     );
     let remapped_view = view_state.scrollback_for(pane_id).map(|mut view| {
         if let Some(previous) = view_state
@@ -34123,8 +34127,10 @@ mod tests {
             total_scrolled_rows: 100,
             rows: Vec::new(),
         };
+        // The window begins above the view, which is still at the bottom.
+        assert_eq!(state.scrollback_for(pane).unwrap().offset, 0);
         publish_scrollback_window(&mut state, pane, window());
-        let expected = bmux_attach_pipeline::ScrollbackViewportBase::from_scrolled_rows(100, 3)
+        let expected = bmux_attach_pipeline::ScrollbackViewportBase::from_scrolled_rows(100, 0)
             .line_for_viewport_row(1);
         assert_eq!(
             state.scrollback_for(pane).unwrap().selection_anchor,
