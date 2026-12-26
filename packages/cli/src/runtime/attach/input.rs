@@ -632,6 +632,103 @@ mod tests {
         );
     }
 
+    /// What a native key press does with `keymap`, as in the attach loop.
+    fn press_native_key(
+        keymap: crate::input::Keymap,
+        logical: bmux_frontend_runtime::input::LogicalKey,
+        modifiers: bmux_frontend_runtime::input::Modifiers,
+    ) -> Vec<crate::runtime::attach::state::AttachEventAction> {
+        let key = super::native_terminal_key(&bmux_frontend_runtime::input::KeyEvent {
+            physical: bmux_frontend_runtime::input::PhysicalKey::Unidentified,
+            location: bmux_frontend_runtime::input::KeyLocation::Standard,
+            unmodified: None,
+            logical,
+            phase: bmux_frontend_runtime::input::KeyPhase::Press,
+            modifiers,
+            text: None,
+        })
+        .expect("the key has a terminal event");
+        let mut processor = crate::input::InputProcessor::new(keymap, false);
+        super::super::runtime::attach_key_event_actions(
+            &key,
+            &mut processor,
+            crate::runtime::attach::state::AttachUiMode::Normal,
+        )
+        .expect("actions")
+    }
+
+    /// A key is bound whatever bytes it would send a pane: F21 sends none.
+    #[test]
+    fn native_function_keys_reach_global_bindings() {
+        use crate::runtime::attach::state::AttachEventAction;
+        use bmux_frontend_runtime::input::{LogicalKey, Modifiers, NamedKey};
+        for number in [8, 1, 5, 12, 13, 21] {
+            let mut config = bmux_config::BmuxConfig::default();
+            config.keybindings.global.insert(
+                format!("f{number}"),
+                "plugin:bmux.tabs:goto-tab 1".to_string(),
+            );
+            let actions = press_native_key(
+                super::super::runtime::attach_keymap_from_config(&config),
+                LogicalKey::Named(NamedKey::Function(number)),
+                Modifiers::default(),
+            );
+            assert!(
+                matches!(
+                    actions.as_slice(),
+                    [AttachEventAction::PluginCommand { command_name, .. }]
+                        if command_name == "goto-tab"
+                ),
+                "f{number}: {} actions, none of them the binding's",
+                actions.len()
+            );
+        }
+    }
+
+    #[test]
+    fn native_unbound_keys_send_a_pane_xterms_bytes() {
+        use crate::runtime::attach::state::AttachEventAction;
+        use bmux_frontend_runtime::input::{LogicalKey, Modifiers, NamedKey};
+        let none = Modifiers::default();
+        let control = Modifiers {
+            control: true,
+            ..none
+        };
+        let alt = Modifiers { alt: true, ..none };
+        let shift = Modifiers {
+            shift: true,
+            ..none
+        };
+        // The default keymap binds some of these keys (Ctrl+Left, Alt+Up).
+        let unbound = || {
+            let none = std::collections::BTreeMap::new();
+            crate::input::Keymap::from_parts("ctrl+a", None, &none, &none).expect("a keymap")
+        };
+        for (logical, modifiers, expected) in [
+            (LogicalKey::Named(NamedKey::Function(5)), none, "\x1b[15~"),
+            (
+                LogicalKey::Named(NamedKey::Function(5)),
+                shift,
+                "\x1b[15;2~",
+            ),
+            (LogicalKey::Named(NamedKey::Left), control, "\x1b[1;5D"),
+            (LogicalKey::Named(NamedKey::Up), alt, "\x1b[1;3A"),
+            (LogicalKey::Named(NamedKey::Delete), control, "\x1b[3;5~"),
+            (LogicalKey::Named(NamedKey::Space), control, "\0"),
+            (LogicalKey::Character("\\".into()), control, "\x1c"),
+            (LogicalKey::Character("/".into()), control, "\x1f"),
+        ] {
+            let actions = press_native_key(unbound(), logical.clone(), modifiers);
+            assert!(
+                matches!(
+                    actions.as_slice(),
+                    [AttachEventAction::Send(bytes)] if bytes == expected.as_bytes()
+                ),
+                "{logical:?} with {modifiers:?} does not send {expected:?}"
+            );
+        }
+    }
+
     #[test]
     fn native_super_control_alt_are_not_lost() {
         use bmux_frontend_runtime::input::{

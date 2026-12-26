@@ -29,7 +29,8 @@ pub(super) fn terminal_event_to_input_event(
 /// Produces both the logical `KeyStroke` (for keybind matching) and the raw
 /// byte encoding (for PTY forwarding). A release is kept only when the pane
 /// asked for releases (kitty keyboard flags); otherwise it encodes to nothing
-/// and is filtered out, as legacy terminals report none.
+/// and is filtered out, as legacy terminals report none. A press or repeat of a
+/// key without an encoding still counts as a key, with no bytes: it can be bound.
 fn key_event_to_input_event(
     key: &TermKeyEvent,
     enhanced: bool,
@@ -45,7 +46,11 @@ fn key_event_to_input_event(
     };
     let raw = match functional_key_bytes(key, enhanced, modes, keyboard_flags) {
         Some(raw) => raw,
-        None => key_event_to_bytes(key, enhanced, modes, keyboard_flags)?,
+        None => match key_event_to_bytes(key, enhanced, modes, keyboard_flags) {
+            Some(raw) => raw,
+            None if key.kind == KeyEventKind::Release => return None,
+            None => Vec::new(),
+        },
     };
     Some(InputEvent::Key(DecodedStroke {
         kind: key.kind,

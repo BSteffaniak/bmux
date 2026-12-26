@@ -6603,17 +6603,15 @@ async fn handle_native_provider_terminal_event(
             for action in actions {
                 match action {
                     AttachEventAction::Send(bytes) => {
-                        let payload = bmux_terminal::keyboard::key_event_to_stroke(&key).map_or(
-                            AttachInputPayload::Bytes(bytes),
-                            |stroke| AttachInputPayload::Key {
-                                stroke,
-                                enhanced: keyboard_enhanced,
-                                kind: match key.kind {
-                                    KeyEventKind::Press => bmux_keyboard::KeyEventKind::Press,
-                                    KeyEventKind::Repeat => bmux_keyboard::KeyEventKind::Repeat,
-                                    KeyEventKind::Release => bmux_keyboard::KeyEventKind::Release,
-                                },
+                        let payload = provider_key_payload(
+                            &key,
+                            bytes,
+                            keyboard_enhanced,
+                            bmux_keyboard::encode::KeyEncodingModes {
+                                application_cursor: protocol.application_cursor,
+                                application_keypad: protocol.application_keypad,
                             },
+                            keyboard_flags,
                         );
                         queue_native_provider_input(
                             continuity,
@@ -6704,6 +6702,42 @@ async fn handle_native_provider_terminal_event(
         Event::FocusGained | Event::FocusLost => {}
     }
     Ok(false)
+}
+
+/// How `bytes`, sent for `key`, travel to the provider: as the key, which the pane's worker
+/// encodes for the modes its program has by then, when `bytes` are just what the key alone is
+/// there. A keypad key, or a key after a prefix it was not bound with, is not.
+fn provider_key_payload(
+    key: &KeyEvent,
+    bytes: Vec<u8>,
+    enhanced: bool,
+    modes: bmux_keyboard::encode::KeyEncodingModes,
+    keyboard_flags: u8,
+) -> AttachInputPayload {
+    let kind = match key.kind {
+        KeyEventKind::Press => bmux_keyboard::KeyEventKind::Press,
+        KeyEventKind::Repeat => bmux_keyboard::KeyEventKind::Repeat,
+        KeyEventKind::Release => bmux_keyboard::KeyEventKind::Release,
+    };
+    bmux_terminal::keyboard::key_event_to_stroke(key)
+        .filter(|stroke| {
+            bmux_keyboard::encode::encode_key_event(
+                stroke,
+                bmux_keyboard::encode::KeyAlternates::default(),
+                kind,
+                enhanced,
+                modes,
+                keyboard_flags,
+            )
+            .is_some_and(|encoded| encoded == bytes)
+        })
+        .map_or(AttachInputPayload::Bytes(bytes), |stroke| {
+            AttachInputPayload::Key {
+                stroke,
+                enhanced,
+                kind,
+            }
+        })
 }
 
 fn native_provider_plugin_action(
@@ -28277,6 +28311,66 @@ mod tests {
             encode_bracketed_paste("input", true),
             b"\x1b[200~input\x1b[201~"
         );
+    }
+
+    /// A key travels as itself only when it says all that was sent: what the attach processor
+    /// sends for a keypad key, or for a prefix and a key that is not bound after it, arrives
+    /// as those bytes.
+    #[test]
+    fn a_provider_gets_the_bytes_of_what_no_single_key_says() {
+        use bmux_terminal::event::KeyEventState;
+        let none = std::collections::BTreeMap::new();
+        let after_prefix = [("d".to_owned(), "detach".to_owned())].into();
+        let keymap =
+            crate::input::Keymap::from_parts("ctrl+a", None, &after_prefix, &none).unwrap();
+        let mut processor = InputProcessor::new(keymap, false);
+        let mut payloads = |keys: &[KeyEvent]| {
+            keys.iter()
+                .flat_map(|key| {
+                    attach_key_event_actions(key, &mut processor, AttachUiMode::Normal)
+                        .unwrap()
+                        .into_iter()
+                        .filter_map(|action| match action {
+                            AttachEventAction::Send(bytes) => Some(provider_key_payload(
+                                key,
+                                bytes,
+                                false,
+                                bmux_keyboard::encode::KeyEncodingModes::default(),
+                                0,
+                            )),
+                            _ => None,
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .collect::<Vec<_>>()
+        };
+        let key = |code, modifiers| KeyEvent::new(code, modifiers);
+        let mut keypad = key(KeyCode::Char('8'), KeyModifiers::CONTROL);
+        keypad.state = KeyEventState::KEYPAD;
+        assert_eq!(
+            payloads(&[keypad]),
+            [AttachInputPayload::Bytes(b"8".to_vec())]
+        );
+        let prefix = key(KeyCode::Char('a'), KeyModifiers::CONTROL);
+        assert_eq!(
+            payloads(&[prefix, key(KeyCode::F(21), KeyModifiers::NONE)]),
+            [AttachInputPayload::Bytes(vec![1])]
+        );
+        assert_eq!(
+            payloads(&[prefix, key(KeyCode::Char('x'), KeyModifiers::NONE)]),
+            [AttachInputPayload::Bytes(b"\x01x".to_vec())]
+        );
+        for alone in [
+            key(KeyCode::Char('8'), KeyModifiers::CONTROL),
+            key(KeyCode::Up, KeyModifiers::ALT),
+            key(KeyCode::Char('x'), KeyModifiers::NONE),
+        ] {
+            assert!(matches!(
+                payloads(&[alone]).as_slice(),
+                [AttachInputPayload::Key { stroke, .. }]
+                    if Some(*stroke) == bmux_terminal::keyboard::key_event_to_stroke(&alone)
+            ));
+        }
     }
 
     #[test]
