@@ -31,6 +31,11 @@ lease negotiation. Event classification counters can still reveal timing. No
 claim is made to conceal traffic timing or input length from an observer of the
 terminal/operating system.
 
+Bterm's native window does not support the v2 producer barrier: it cannot fence
+the input its window system still holds. It declines a barrier as soon as it
+reads it, and goes on taking input. A program in a pane shown there gets no
+barrier acknowledgment, so it must use its secret-free fallback.
+
 ### Who may produce input during a private interval
 
 The producers of a pane are the clients attached to it, or typing into it from

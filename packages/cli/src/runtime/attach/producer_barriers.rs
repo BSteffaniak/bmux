@@ -22,8 +22,9 @@ use switchy_uuid::Uuid;
 use super::background_call::{BackgroundCall, RecvError};
 use bmux_error::Result;
 
-/// How often barriers are read before the server announces their changes.
-pub(super) const UNANNOUNCED_READ_INTERVAL: Duration = Duration::from_millis(20);
+/// How often barriers are read before the server announces their changes: for as long as the
+/// attachment lasts if it never does. It waits two seconds for a barrier's acknowledgments.
+pub(super) const UNANNOUNCED_READ_INTERVAL: Duration = Duration::from_millis(250);
 /// How often barriers are read while input is fenced, once changes are announced.
 pub(super) const FENCED_SAFETY_READ_INTERVAL: Duration = Duration::from_secs(1);
 /// How long the first read after a failed or refused one waits. Each further one in a row
@@ -100,9 +101,13 @@ impl ProducerBarrierSync {
         };
     }
 
-    /// The server pushes notices of changes from now on.
+    /// The server pushes notices of changes from now on. What changed since the last read was not
+    /// announced: read once more.
     pub(super) const fn announce(&mut self) {
-        self.announced = true;
+        if !self.announced {
+            self.announced = true;
+            self.wanted = true;
+        }
     }
 
     /// The server said the barriers changed: read them (again, after one in flight).
@@ -157,7 +162,9 @@ impl ProducerBarrierSync {
         if self.next_read(now, fenced).is_none_or(|at| at > now) {
             return;
         }
-        self.read.start(services, |mut services| async move {
+        // It waits for its turn on a busy route rather than fail.
+        let services = services.clone().with_backpressure();
+        self.read.start(&services, |mut services| async move {
             match attach_terminal_commands::client::input_producer_barriers_v2(&mut services).await
             {
                 Ok(Ok(barriers)) => BarrierRead::Barriers(barriers),
@@ -281,7 +288,9 @@ pub(super) fn send_acks(acks: Vec<BarrierAck>, services: Option<&bmux_plugin::As
     if acks.is_empty() {
         return;
     }
-    let mut services = services.clone();
+    // It waits for its turn on a busy route: a lost acknowledgment is not sent again, and the
+    // server would refuse the program its private input.
+    let mut services = services.clone().with_backpressure();
     switchy_async::task::spawn(async move {
         for (pane_id, nonce, generation, supported) in acks {
             if let Err(error) =
@@ -417,6 +426,18 @@ mod tests {
         sync.announce();
         assert_eq!(
             sync.next_read(now, false),
+            Some(now),
+            "what changed before it was announced"
+        );
+        started(&mut sync, now)
+            .send(BarrierRead::Unanswered)
+            .unwrap();
+        let read = switchy_async::future::FutureExt::now_or_never(sync.read_finished())
+            .expect("read came back");
+        assert!(sync.finish(read, now).is_none());
+        sync.announce();
+        assert_eq!(
+            sync.next_read(now, false),
             None,
             "idle and announced: no reads"
         );
@@ -456,6 +477,7 @@ mod tests {
             clock
         };
         let mut sync = ProducerBarrierSync::new();
+        sync.announce();
         // On connecting, and after the server says the barriers changed.
         for _ in 0..2 {
             for _ in 0..3 {
@@ -468,7 +490,6 @@ mod tests {
             assert!(requests.try_recv().is_err(), "once");
 
             sync.read.cancel();
-            sync.announce();
             assert_eq!(sync.next_read(read_clock(), false), None, "idle: no timer");
             sync.changed();
         }
@@ -561,6 +582,47 @@ mod tests {
         assert!(
             sync.next_read(now, false).is_some(),
             "a new connection reads at once"
+        );
+    }
+
+    /// On a route with no room left, a read and an acknowledgment wait for some: neither fails.
+    #[switchy_async::test]
+    async fn barrier_calls_wait_for_room_on_a_busy_route() {
+        let (sender, mut requests) = switchy_async::sync::mpsc::channel(1);
+        let services =
+            bmux_plugin::AsyncServiceClient::bind(bmux_plugin::ASYNC_SERVICE_ROUTE_V1, sender)
+                .unwrap();
+        let fill = |mut services: bmux_plugin::AsyncServiceClient| async move {
+            let _ =
+                attach_terminal_commands::client::input_producer_barriers_v2(&mut services).await;
+        };
+        switchy_async::task::spawn(fill(services.clone()));
+        switchy_async::task::yield_now().await;
+        send_acks(
+            vec![(Uuid::from_u128(1), Uuid::from_u128(2), 1, true)],
+            Some(&services),
+        );
+        let mut sync = ProducerBarrierSync::new();
+        sync.start_due(Instant::now(), false, Some(&services));
+        for _ in 0..8 {
+            switchy_async::task::yield_now().await;
+        }
+        let mut asked = Vec::new();
+        while asked.len() < 3 {
+            let request = switchy_async::time::timeout(Duration::from_secs(5), requests.recv())
+                .await
+                .expect("all three calls are made")
+                .unwrap();
+            asked.push(request.operation.clone());
+        }
+        asked.sort();
+        assert_eq!(
+            asked,
+            [
+                "acknowledge-input-producer-barrier-v2",
+                "input-producer-barriers-v2",
+                "input-producer-barriers-v2",
+            ]
         );
     }
 }
