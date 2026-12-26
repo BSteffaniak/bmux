@@ -6,6 +6,7 @@
 //! - [`to_string`] and [`to_string_pretty`] write any serde type as a TOML document.
 //! - [`Value`] and [`Table`] hold TOML data without a fixed type; [`to_value`] and
 //!   [`from_value`] convert between them and serde types.
+//! - [`locate()`] finds where a key or array item is written in a document.
 //! - [`edit::Document`] edits a TOML file while keeping everything not edited byte for byte.
 //!
 //! The reader accepts TOML 1.1: newlines and trailing commas in inline tables, `\e` and `\xHH`
@@ -16,6 +17,7 @@ mod decode;
 pub mod edit;
 mod error;
 mod lexer;
+mod locate;
 mod parser;
 mod serde_support;
 mod span;
@@ -25,6 +27,7 @@ mod write;
 
 pub use datetime::{Date, Datetime, DatetimeParseError, Offset, Time};
 pub use error::Error;
+pub use locate::{PathPart, locate};
 pub use serde_support::{
     SerializeError, convert, from_str, from_value, to_string, to_string_pretty, to_value,
 };
