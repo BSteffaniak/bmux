@@ -766,10 +766,41 @@ impl Host {
             });
             return Ok(None);
         }
+        self.approve(session_id, approval, grants, |trust, key, approval| {
+            let pending = trust.stage_pending(key, &approval.name, approval.role)?;
+            Ok(grants.set(pending.principal, approval.role))
+        })
+        .map(Some)
+    }
+
+    /// Approve a waiting request as a peer ([`Self::admit_peer`]): with the full role, and the
+    /// principal both sides derive from its key.
+    pub fn approve_peer(
+        &self,
+        session_id: &str,
+        request_id: &str,
+        grants: &dyn RoleGrants,
+    ) -> Result<Device> {
+        let approval = self.sessions.take(session_id, request_id)?;
+        self.approve(session_id, approval, grants, |trust, key, approval| {
+            let principal = crate::peer_trust::peer_principal(key);
+            trust.stage_pending_as(key, &approval.name, Role::Full, principal)?;
+            Ok(grants.grant_peer(principal))
+        })
+    }
+
+    /// Pair the device of `approval`. `stage` stages it as pending, and answers whether its
+    /// role was granted.
+    fn approve(
+        &self,
+        session_id: &str,
+        approval: crate::pairing::Approval,
+        grants: &dyn RoleGrants,
+        stage: impl FnOnce(&TrustStore, &str, &crate::pairing::Approval) -> Result<Result<()>>,
+    ) -> Result<Device> {
         let key = approval.device_key.to_string();
         let result = self.with_trust(grants, |trust| {
-            let pending = trust.stage_pending(&key, &approval.name, approval.role)?;
-            if let Err(error) = grants.set(pending.principal, approval.role) {
+            if let Err(error) = stage(trust, &key, &approval)? {
                 trust.discard_pending(&key)?;
                 return Err(error.context("granting the role failed; the device was not paired"));
             }
@@ -787,7 +818,7 @@ impl Host {
                 // The secret is single-use.
                 self.sessions.end(session_id, Refusal::Expired);
                 self.sync_pairing();
-                Ok(Some(device))
+                Ok(device)
             }
             Err(error) => {
                 approval.resolve(Decision::Refused(Refusal::Failed));

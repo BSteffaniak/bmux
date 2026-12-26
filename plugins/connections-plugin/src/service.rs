@@ -9,8 +9,8 @@ use bmux_connections_plugin_api::hosting_types::{self as api, DeviceRole, Pairin
 use bmux_connections_plugin_api::{
     connection_types, connections_commands, forward_tunnels, hosting_admin_state, hosting_commands,
     hosting_identity, hosting_links, hosting_observe, hosting_state, pairing_client_commands,
-    peer_trust_commands, peer_trust_state, peer_trust_types, saved_host_types, saved_hosts_state,
-    share_links,
+    peer_pairing_commands, peer_trust_commands, peer_trust_state, peer_trust_types,
+    saved_host_types, saved_hosts_state, share_links,
 };
 use bmux_plugin_sdk::author::{self, Call};
 use std::time::Duration;
@@ -523,6 +523,30 @@ impl peer_trust_state::v1::PeerTrustState for ConnectionsInstance {
             relay: identity.relay,
             host_name: identity.host_name,
         })
+    }
+}
+
+impl peer_pairing_commands::v1::PeerPairingCommands for ConnectionsInstance {
+    async fn approve_peer(
+        &self,
+        cx: &Call,
+        session_id: String,
+        request_id: String,
+    ) -> author::Result<api::Device> {
+        require_local(cx).await?;
+        self.with_grants(cx, "connections-approve-peer", move |host, grants| {
+            host.approve_peer(&session_id, &request_id, grants)
+        })
+        .await
+        .map(device)
+    }
+
+    async fn refused_by(&self, cx: &Call, alias: String) -> author::Result<bool> {
+        require_local(cx).await?;
+        crate::connector::SavedHostConnector::new(self.config_paths()?)
+            .refused_by(&alias, "bmux-connections-peer")
+            .await
+            .map_err(failed)
     }
 }
 

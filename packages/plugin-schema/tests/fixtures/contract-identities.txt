@@ -99,6 +99,7 @@ plugins/connections-plugin-api/bpdl/connections-plugin.bpdl hosting-state 47cf53
 plugins/connections-plugin-api/bpdl/connections-plugin.bpdl pairing-client-commands 7f0ab63aac468fb1b63ed1e9077e8d864b51cf4f80d14fddb2761376213a1134
 plugins/connections-plugin-api/bpdl/connections-plugin.bpdl peer-trust-types b906ac1a4bbbacc724bbac2e5967263649e536c7009ec8e010606845404cd264
 plugins/connections-plugin-api/bpdl/connections-plugin.bpdl peer-trust-commands b902cc0e8c80f6ec99d20bdd30dc63e49bbb78aeb04d4a62278ebed8fcc9067f
+plugins/connections-plugin-api/bpdl/connections-plugin.bpdl peer-pairing-commands 8388d9a5fb5da1e72481a4bce692b004e56a9a1b83a28dabfe6e7503fe17e495
 plugins/connections-plugin-api/bpdl/connections-plugin.bpdl peer-trust-state 4b661ba39329ea66f9665858187e83e1313bff4dccffb95407068897f0aedbe3
 plugins/connections-plugin-api/bpdl/connections-plugin.bpdl forward-targets ea16df88babbb8059135c6ef708e3c048d6553e156073dfdadc47e767cbec322
 plugins/connections-plugin-api/bpdl/connections-plugin.bpdl forward-tunnels 375edf5ee30066858449c28b9042c13fec2fd6bb4753aac23a3bda170eaf4f89

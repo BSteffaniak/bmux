@@ -369,6 +369,20 @@ interface peer-trust-commands {
     command forget-saved-host(alias: string, host_key: string) -> bool;
 }
 
+// Approves a machine that asks to pair (see `hosting-commands`) as a peer:
+// with the full role and the principal derived from its key, as
+// `peer-trust-commands` admits one. Either side may then forget the other and
+// trust it again, and they still agree who the device is.
+@capability(CONNECTIONS_HOSTING)
+@access(owner-local)
+interface peer-pairing-commands {
+    command approve-peer(session_id: string, request_id: string) -> hosting-types.device;
+    // Whether saved host `alias` answers that it does not accept this machine,
+    // so that they must pair again. False when it accepts it, or did not
+    // answer. Fails when no host is saved as `alias`.
+    command refused-by(alias: string) -> bool;
+}
+
 @capability(CONNECTIONS_HOSTING)
 @access(owner-local)
 interface peer-trust-state {
@@ -527,6 +541,7 @@ world connections {
     provide hosting-identity;
     provide hosting-state;
     provide pairing-client-commands;
+    provide peer-pairing-commands;
     provide peer-trust-commands;
     provide peer-trust-state;
     provide forward-tunnels;

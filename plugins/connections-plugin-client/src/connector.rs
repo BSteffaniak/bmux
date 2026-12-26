@@ -23,6 +23,14 @@ pub struct SavedHostConnector {
     paths: bmux_config::ConfigPaths,
 }
 
+/// Whether `error` is a host's refusal of this device (revoked, never paired).
+fn refuses_device(error: &bmux_error::Error) -> bool {
+    error
+        .chain()
+        .filter_map(|cause| cause.downcast_ref::<Refused>())
+        .any(Refused::is_permanent)
+}
+
 impl SavedHostConnector {
     #[must_use]
     pub const fn new(paths: bmux_config::ConfigPaths) -> Self {
@@ -73,6 +81,18 @@ impl SavedHostConnector {
             .saved(alias)?
             .with_context(|| format!("no saved host named '{alias}'"))?;
         self.open_known(alias, known, client_name).await
+    }
+
+    /// Whether saved host `alias` answers that it does not accept this device
+    /// (revoked, never paired); false when it accepts it, or did not answer.
+    pub async fn refused_by(&self, alias: &str, client_name: &str) -> Result<bool> {
+        let known = self
+            .saved(alias)?
+            .with_context(|| format!("no saved host named '{alias}'"))?;
+        Ok(self
+            .open_known(alias, known, client_name)
+            .await
+            .is_err_and(|error| refuses_device(&error)))
     }
 
     /// Whether saved host record `known` pins this machine's own host key.
@@ -224,14 +244,9 @@ impl TransportConnector for SavedHostConnector {
     ) -> TransportConnectFuture<'a> {
         Box::pin(async move {
             self.open(target, client_name).await.map_err(|error| {
-                // A host that refuses this device (revoked, never paired) is
-                // `PermissionDenied`: retrying cannot succeed, so callers such
-                // as a resuming attach stop instead of dialing again.
-                let kind = if error
-                    .chain()
-                    .filter_map(|cause| cause.downcast_ref::<Refused>())
-                    .any(Refused::is_permanent)
-                {
+                // Retrying cannot succeed, so callers such as a resuming
+                // attach stop instead of dialing again.
+                let kind = if refuses_device(&error) {
                     std::io::ErrorKind::PermissionDenied
                 } else {
                     std::io::ErrorKind::Other

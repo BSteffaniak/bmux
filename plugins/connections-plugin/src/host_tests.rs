@@ -146,6 +146,23 @@ async fn pair_named(
     name: &str,
     approve: bool,
 ) -> bmux_error::Result<crate::pairing::client::Paired> {
+    pair_answered(fixture, manager, name, |session, request| {
+        let decided = fixture
+            .host
+            .decide_pairing(session, request, approve, &fixture.grants)
+            .unwrap();
+        assert_eq!(decided.is_some(), approve);
+    })
+    .await
+}
+
+/// Pair `manager`; `answer` decides on its request, by session and request id.
+async fn pair_answered(
+    fixture: &Fixture,
+    manager: &Arc<ConnectionManager>,
+    name: &str,
+    answer: impl FnOnce(&str, &str),
+) -> bmux_error::Result<crate::pairing::client::Paired> {
     let opened = blocking(|| {
         fixture
             .host
@@ -182,11 +199,7 @@ async fn pair_named(
     else {
         panic!("expected a pairing request");
     };
-    let decided = fixture
-        .host
-        .decide_pairing(&opened.session_id, &request_id, approve, &fixture.grants)
-        .unwrap();
-    assert_eq!(decided.is_some(), approve);
+    answer(&opened.session_id, &request_id);
     let paired = client.await.unwrap();
     assert_eq!(shown.lock().unwrap().as_deref(), Some(phrase.as_str()));
     fixture.host.end_pairing(&opened.session_id);
@@ -899,6 +912,37 @@ async fn a_host_without_session_v2_is_dialed_as_the_device() {
         manager.forget(&route, &connection).await;
         connection.close(0, b"done");
         endpoint.close().await;
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_machine_paired_as_a_peer_is_the_same_device_when_it_is_admitted_again() {
+    host_scope(async move {
+        let fixture = hosting();
+        let manager = device();
+        let device_key = manager.device_endpoint().await.unwrap().id().to_string();
+        let paired = pair_answered(&fixture, &manager, "node-b", |session, request| {
+            fixture
+                .host
+                .approve_peer(session, request, &fixture.grants)
+                .unwrap();
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            paired.principal,
+            crate::peer_trust::peer_principal(&device_key)
+        );
+        assert!(blocking(|| fixture.host.revoke_key(&device_key, &fixture.grants)).unwrap());
+        let (admitted, created) = blocking(|| {
+            fixture
+                .host
+                .admit_peer(&device_key, "node-b", &fixture.grants)
+        })
+        .unwrap();
+        assert!(created);
+        assert_eq!(admitted.principal, paired.principal);
     })
     .await;
 }
