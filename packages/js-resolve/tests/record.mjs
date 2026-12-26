@@ -1,8 +1,8 @@
-// Writes what Node answers to each question of cases.txt after its `=>`:
+// Writes what Node answers to each question of cases.txt and exports.txt after its `=>`:
 //
 //     node packages/js-resolve/tests/record.mjs
 //
-// It makes the files of each group in a temporary directory, runs none of them, and records the
+// For cases.txt, it makes the files of each group in a temporary directory, runs none of them, and records the
 // file a name leads to (and what kind of module it is), or the code of the error. What stands
 // after ` but ` is where bmux means to differ, and stays.
 import { execFileSync } from "node:child_process";
@@ -14,8 +14,30 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 if (process.argv[2] === "answer") {
   await answer(process.argv[3], JSON.parse(readFileSync(0, "utf8")));
+} else if (process.argv[2] === "exports") {
+  exportsOf(process.argv[3]);
 } else {
   record(new URL("cases.txt", import.meta.url));
+  const flags = ["--no-warnings", "--expose-internals", import.meta.filename, "exports"];
+  execFileSync(process.execPath, [...flags, fileURLToPath(new URL("exports.txt", import.meta.url))], { stdio: "inherit" });
+}
+
+// Asks the scanner that Node has inside: it says for source without files what `import` sees.
+function exportsOf(table) {
+  const { internalBinding } = createRequire(import.meta.url)("internal/test/binding");
+  const { parse } = internalBinding("cjs_lexer");
+  const lines = readFileSync(table, "utf8").replace(/^node .*$/m, `node ${process.version}`).split("\n");
+  lines.forEach((line, at) => {
+    if (!line.startsWith("  =>")) return;
+    let names = [], from = [];
+    try {
+      [names, from] = parse(lines[at - 1].replaceAll("\\n", "\n"));
+    } catch {
+      // It seems to export nothing then.
+    }
+    lines[at] = ["  =>", ...[...names].sort(), ...from.map((name) => `*${name}`)].join(" ");
+  });
+  writeFileSync(table, lines.join("\n"));
 }
 
 function record(table) {

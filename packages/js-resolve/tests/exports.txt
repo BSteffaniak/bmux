@@ -1,0 +1,493 @@
+# What the exports of CommonJS sources look like to `import`, with Node's answers.
+#
+# Each source is a line (`\n` stands for a line break). Under it, after `=>`, are the names found
+# and, after `*`, the modules all of whose names are exported too, as
+# `node packages/js-resolve/tests/record.mjs` writes them.
+node v24.18.0
+
+module.exports={a,b:1,c}
+  => a
+module.exports={a,b:x,c}
+  => a b c
+module.exports={a,b:x.y,c}
+  => a b
+module.exports={a,b:x(),c}
+  => a b
+module.exports={a,b:'s',c}
+  => a
+module.exports={a,b:-1,c}
+  => a
+module.exports={a,b:require('q'),c}
+  => a b *q
+module.exports={a,b:function(){},c}
+  => a b
+module.exports={a,b:null,c}
+  => a b c
+module.exports={a,b:x+1,c}
+  => a b
+module.exports={a,b:[1],c}
+  => a
+module.exports={a,b:{},c}
+  => a
+module.exports={a,b:`a`,c}
+  => a
+module.exports={a,b:true,c}
+  => a b c
+module.exports={a,b:(x),c}
+  => a
+module.exports={a,b:-x,c}
+  => a
+module.exports={'a':x,'b':1,c}
+  => a
+module.exports={'a'}
+  =>
+module.exports={'a':x.y,c}
+  => a
+module.exports={'a':x,c}
+  => a c
+module.exports={a,...x,b}
+  => a b
+module.exports={a,...require('x'),b}
+  => a b *x
+module.exports={a,... require('x'),b}
+  => a
+module.exports={a,...x.y,b}
+  => a
+module.exports={get a(){},b}
+  =>
+module.exports={a(){},b}
+  => a
+module.exports={[a]:1,b}
+  =>
+module.exports={a\n,//x\nb}
+  => a b
+module.exports={1:a,b}
+  =>
+module.exports={async a(){},b}
+  => async
+module.exports=require('a');module.exports=require('b')
+  => *b
+module.exports=require('a');exports.x=1
+  => x *a
+module.exports={...require('a')};module.exports=require('b')
+  => *b
+module.exports=require('a').x
+  => *a
+exports=require('a')
+  =>
+exports={a}
+  =>
+exports=module.exports=require('a')
+  => *a
+exports=module.exports={a}
+  => a
+module.exports=exports={a}
+  =>
+if(x){module.exports=require('a')}else{module.exports=require('b')}
+  => *b
+module.exports=require('a');module.exports={b}
+  => b
+module.exports=require('a');module.exports=5
+  =>
+module.exports=x;exports.b=1
+  => b
+exports.a=exports.b=void 0
+  => a b
+exports.a==1
+  => a
+exports.a===1
+  => a
+exports.a+=1
+  =>
+x.exports.a=1
+  =>
+xexports.a=1
+  =>
+this.exports.a=1
+  =>
+exports . a = 1
+  => a
+exports/*x*/./*y*/a/*z*/=1
+  => a
+exports?.a=1
+  =>
+module['exports'].a=1
+  =>
+module.exports.a=1
+  => a
+module.exports['a']=1
+  => a
+exports[`a`]=1
+  =>
+exports[a]=1
+  =>
+exports.a\n=\n1
+  => a
+0,exports.a=1
+  => a
+exports.\u0061=1
+  =>
+exports.if=1
+  => if
+exports.a = 1, exports.b = 2
+  => a b
+exports['a','b']=1
+  =>
+exports.#a=1
+  =>
+Object.defineProperty(exports,'a',{value:1})
+  => a
+Object.defineProperty(exports,'a',{enumerable:true,value:1})
+  => a
+Object.defineProperty(exports,'a',{enumerable:!0,value:1})
+  =>
+Object.defineProperty(exports,'a',{enumerable:false,value:1})
+  =>
+Object.defineProperty(exports,'a',{enumerable:true,get:function(){return q.p}})
+  => a
+Object.defineProperty(exports,'a',{enumerable:true,get:function(){return q}})
+  => a
+Object.defineProperty(exports,'a',{enumerable:true,get:function(){return q['p']}})
+  => a
+Object.defineProperty(exports,'a',{enumerable:true,get:function(){return q.p.r}})
+  =>
+Object.defineProperty(exports,'a',{enumerable:true,get:()=>q.p})
+  =>
+Object.defineProperty(exports,'a',{enumerable:true,get(){return q.p}})
+  => a
+Object.defineProperty(exports,'a',{enumerable:true,get:function get(){return q.p}})
+  => a
+Object.defineProperty(exports,'a',{get:function(){return q.p}})
+  => a
+Object.defineProperty(exports,'a',{get:function(){return q.p}, enumerable: true})
+  =>
+Object.defineProperty(exports,'a',{enumerable:true,get:function(){return q();}})
+  =>
+Object.defineProperty(exports,'a',{enumerable:true,get:function(){return q.p;},})
+  => a
+Object.defineProperty(exports,'a',{enumerable:true,get:function a(){return q.p;}});exports.a=1
+  => a
+Object.defineProperty(exports,'a',{writable:true,value:1})
+  =>
+Object.defineProperty(exports,'a',{get: function () { return m.default; }})
+  => a
+Object.defineProperty(exports,'a',{value})
+  =>
+Object.defineProperty(exports,'a',{enumerable: true, get: function () { return __importDefault(m).default; } })
+  =>
+Object.defineProperty(exports,'a',{enumerable:true,get:function(){return 1}})
+  =>
+Object.defineProperty(exports,'a',{enumerable:true,get:function(){return(q.p)}})
+  =>
+Object.defineProperty(module.exports,'a',{value:1})
+  => a
+Object.defineProperty(exports,"a",{value:1})
+  => a
+Object.defineProperty(exports,a,{value:1})
+  =>
+Object.defineProperty(exports,'a',b)
+  =>
+Object.defineProperty(exports,'a',b);exports.a=1
+  => a
+Object.defineProperty(exports,'a',b);exports.b=1
+  => b
+exports.a=1;Object.defineProperty(exports,'a',b)
+  => a
+{Object.defineProperty(exports,'a',{value:1})}
+  => a
+Object.defineProperties(exports,{a:{value:1}})
+  =>
+Reflect.defineProperty(exports,'a',{value:1})
+  =>
+0 && (module.exports = {a,b})
+  => a b
+0 && (module.exports = {a,b,...require('c')})
+  => a b *c
+__export(require('a'))
+  => *a
+tslib_1.__exportStar(require('a'), exports)
+  => *a
+tslib_1.__export(require('a'))
+  => *a
+__exportStar(require('a'))
+  => *a
+_export(require('a'))
+  =>
+x__export(require('a'))
+  =>
+__exportStar (require('a'))
+  =>
+__exportStar( require('a'))
+  =>
+(__exportStar(require('a')))
+  =>
+{__exportStar(require('a'))}
+  =>
+__reExport(x, require('a'))
+  =>
+__export(exports,{a:()=>b})
+  =>
+export {a}; exports.b=1
+  =>
+exports.b=1; import.meta.x
+  =>
+import('x'); exports.b=1
+  => b
+exports.b=1;)
+  =>
+exports.b=1;}
+  =>
+exports.b=1;'
+  =>
+exports.b=1;/a
+  =>
+exports.b=1;`
+  =>
+exports.b=1;/*
+  => b
+#!x\nexports.b=1
+  => b
+import/**/x from 'y'
+  =>
+x.import; exports.a=1
+  => a
+import.meta; exports.a=1
+  =>
+x.export; exports.a=1
+  => a
+export; exports.a=1
+  =>
+<!-- exports.a=1\nexports.b=2
+  => a b
+--> exports.a=1\nexports.b=2
+  => a b
+(function(){import x from 'y'})();exports.a=1
+  => a
+module.exports={b:require('q')}
+  => b *q
+module.exports={b:require('q'),c}
+  => b *q
+module.exports={b:require('q'),c:require('r')}
+  => b *q
+module.exports={b: require('q').x,c}
+  => b *q
+module.exports={b:requir,c}
+  => b c
+module.exports={b:require,c}
+  => b c
+module.exports={'b':require('q'),c}
+  => b *q
+module.exports={b:require(q),c}
+  => b
+module.exports={b:require('q'),...require('r')}
+  => b *q
+module.exports={b:require('q'),c,...require('r')}
+  => b *q
+module.exports={get,b}
+  => b get
+module.exports={get:x,b}
+  => b get
+module.exports={get :x,b}
+  => b get
+module.exports={get\n,b}
+  => b get
+module.exports={get(){},b}
+  => get
+module.exports={get\na(){},b}
+  =>
+module.exports={get/**/a(){},b}
+  =>
+module.exports={set a(v){},b}
+  => set
+module.exports={get
+  =>
+module.exports={geta,b}
+  => b geta
+module.exports={get }
+  => get
+module.exports={get b:c,d}
+  => d get
+module.exports={get 'a'(){},b}
+  => get
+module.exports={get	,b}
+  => b get
+module.exports={b:x,'c':require('z')}
+  => b c *z
+module.exports={b:require('q')};module.exports=require('t')
+  => b *t
+module.exports={b:require('q'), c: require("r"), d}
+  => b *q
+module.exports={b:require('q'),c:d.e,f:require('g')}
+  => b *q
+module.exports={b:function(){},c:require('g')}
+  => b
+module.exports={b:x.y,c:require('g')}
+  => b
+__export({a});exports.a=1
+  => a
+__export((a));exports.a=1
+  => a
+__exportStar((a));exports.a=1
+  => a
+__exportStar('a');exports.a=1
+  => a
+__export(rquire('a'));exports.a=1
+  => a
+_interopRequireWildcard({});exports.a=1
+  =>
+_interopRequireWildcard('a');exports.a=1
+  =>
+_interopRequireWildcard();exports.a=1
+  =>
+__export();exports.a=1
+  => a
+__exportStar();exports.a=1
+  => a
+_interopRequireWildcard;exports.a=1
+  => a
+_interopRequireWildcard{};exports.a=1
+  =>
+__export{};exports.a=1
+  =>
+__exportStar{};exports.a=1
+  =>
+x.__exportStar{};exports.a=1
+  =>
+x._interopRequireWildcard{};exports.a=1
+  =>
+import{};exports.a=1
+  =>
+import={};exports.a=1
+  => a
+import('a');exports.a=1
+  => a
+import(('a'));exports.a=1
+  => a
+import a;exports.a=1
+  =>
+import;exports.a=1
+  => a
+import=(a);exports.a=1
+  => a
+require('a');exports.a=1
+  => a
+_a;exports.a=1
+  => a
+__exportStarX(a);exports.a=1
+  => a
+__exports(a);exports.a=1
+  => a
+__exports{};exports.a=1
+  => a
+_interopRequireWildcardX{};exports.a=1
+  => a
+exports._interopRequireWildcard = _interopRequireWildcard;
+  => _interopRequireWildcard
+function _interopRequireWildcard(e){};exports.a=1
+  => a
+function __export(m){};exports.a=1
+  => a
+function __exportStar(){};exports.a=1
+  => a
+module.exports={...f ,b}
+  => b
+module.exports={...f\n,b}
+  => b
+module.exports={...require('f') ,b}
+  => b *f
+module.exports={'a':c ,b}
+  => a
+module.exports={a:c,b }
+  => a b
+module.exports={a:c, b}
+  => a b
+module.exports={a , b}
+  => a b
+x = {a} /a;exports.z=1
+  => z
+x = {...require('a')} /a;exports.z=1
+  => z
+x = {}\n/a;exports.z=1
+  => z
+0 && (module.exports = {a,b})/a;exports.z=1
+  => a b z
+exports.a = 1
+  => a
+exports.a = exports.b = void 0
+  => a b
+exports['a'] = 1
+  => a
+module.exports.a = 1
+  => a
+module.exports = { a, b: c, 'd': e, ...f }
+  => a b d
+module.exports = { a, b: require('q'), ...require('r') }
+  => a b *q
+module.exports = { get a() { return 1 }, b, async c() {} }
+  =>
+module.exports = require('x')
+  => *x
+exports = module.exports = require('y')
+  => *y
+module.exports = { ...require('a'), ...require('b') }
+  => *a *b
+Object.defineProperty(exports, 'a', { value: true })
+  => a
+Object.defineProperty(exports, "a", { enumerable: true, value: 1 })
+  => a
+Object.defineProperty(exports, 'a', { enumerable: true, get: function () { return q.p; } })
+  => a
+Object.defineProperty(exports, 'b', { enumerable: true, get: function get() { return q; } })
+  => b
+Object.defineProperty(module.exports, 'c', { enumerable: true, get() { return q['p']; } })
+  => c
+Object.defineProperty(exports, 'a', b)
+  =>
+__exportStar(require('a'), exports)
+  => *a
+tslib_1.__exportStar(require("a"), exports)
+  => *a
+var x = require('a')
+  =>
+const x = _interopRequireWildcard(require('b'))
+  =>
+let x = b._interopRequireWildcard(require('b'))
+  =>
+var x = require('a'); Object.keys(x).forEach(function (k) { if (k !== 'default' && !exports.hasOwnProperty(k)) exports[k] = x[k]; })
+  => *a
+var x = require('a'); Object.keys(x).forEach(function (k) { if (k !== 'default' && !Object.prototype.hasOwnProperty.call(exports, k)) exports[k] = x[k]; })
+  => *a
+var x = require('a'); Object.keys(x).forEach(function (k) { if (k !== 'default' && !Object.hasOwnProperty.call(exports, k)) Object.defineProperty(exports, k, { enumerable: true, get: function () { return x[k]; } }); })
+  => *a
+var x = require('a'); Object.keys(x).forEach(function (k) { if (k !== "default") exports[k] = x[k] })
+  => *a
+var x = _interopRequireWildcard(require("a")); Object.keys(x).forEach(function (key) { if (key === "default" || key === "__esModule") return; if (Object.prototype.hasOwnProperty.call(_exportNames, key)) return; if (key in exports && exports[key] === x[key]) return; Object.defineProperty(exports, key, { enumerable: true, get: function () { return x[key]; } }); });
+  => *a
+var x = require("a"); Object.keys(x).forEach(function (key) { if (key === "default" || key === "__esModule") return; exports[key] = x[key]; });
+  => *a
+var x = require("a"); Object.keys(x).forEach(function (key) { if (key === "default" || key === "__esModule") return; if (key in exports && exports[key] === x[key]) return; exports[key] = x[key]; });
+  => *a
+0 && (module.exports = { a, b })
+  => a b
+if (x) { module.exports = require('a') } else { module.exports = require('b') }
+  => *b
+x = a / b / c; y = /['"]/.test(z)
+  =>
+if (x) /a'/.test(y); else /b"/.test(z)
+  =>
+return /a`/g; } { ( [ ) ] }
+  =>
+class A { m() {} } /x'/
+  =>
+`a${b}c${`d${e}`}`; `\``
+  =>
+({ a: 1 }) / 2; x++ / 3; 1. / 2
+  =>
+() => {} /a'/; ; {} /b'/
+  =>
+import('a'); import.meta; import a from 'b'
+  =>
+export { a }; export default 1; export * from 'a'
+  =>
+typeof /a/; void /b'/; new /c/; do /d/; while (a) /e'/
+  =>

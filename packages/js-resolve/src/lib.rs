@@ -11,6 +11,7 @@
 //! A [`Resolver`] sees the file system only through [`Files`], and runs nothing.
 
 mod builtin;
+mod commonjs;
 mod error;
 mod exports;
 mod import;
@@ -27,6 +28,7 @@ use std::rc::Rc;
 
 use switchy_url::Url;
 
+pub use commonjs::{Exports, commonjs_exports};
 pub use error::{Code, Error};
 pub use names::{path_to_url, shown, url_to_path};
 

@@ -41,9 +41,20 @@ What differs from Node:
   does not use, and escapes in keys.
 - The condition `node-addons` does not hold, since native code cannot be loaded.
 - `NODE_PATH` and `~/.node_modules` are not searched.
+- `export * from` in compiled CommonJS is followed for any number of modules. Node
+  stops after 255, so it misses names of a file such as `date-fns/fp`.
 
 The rules follow Node's `lib/internal/modules` (MIT licensed, © Node.js
 contributors).
+
+## Exports of CommonJS modules
+
+`commonjs_exports(source)` finds the names a CommonJS module exports without
+running it, for `import { name } from "commonjs-package"`. It follows the
+scanner that Node uses,
+[cjs-module-lexer](https://github.com/nodejs/cjs-module-lexer)
+(MIT licensed, © Guy Bedford), since compilers and packages count on what that
+finds.
 
 ## Tests
 
@@ -55,6 +66,8 @@ record them with
 node packages/js-resolve/tests/record.mjs
 ```
 
-It asks Node about every case again and writes its version into the file. Where
-bmux means to differ, add ` but ` and the answer wanted here after Node's; that
-stays when recording.
+`tests/exports.txt` does the same for the exports of CommonJS sources.
+
+The script asks Node about every case again and writes its version into the
+files. Where bmux means to differ in `cases.txt`, add ` but ` and the answer
+wanted here after Node's; that stays when recording.
