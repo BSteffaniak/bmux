@@ -10,6 +10,8 @@ capability LIVE = example.live.use;
 interface live-state {
     /// The edition this library was built as.
     query edition() -> string;
+    /// The `label` of the settings in use; empty without one.
+    query label() -> string;
 }
 
 @capability(LIVE)
@@ -45,6 +47,7 @@ component {
     name "Example Live";
     roles backend frontend;
     live-reload;
+    live-settings;
 }
 
 // The panel each attachment shows is that of the instance it keeps.
