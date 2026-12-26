@@ -282,9 +282,13 @@ fn parse_focus_direction(raw: &str) -> Result<Option<PaneFocusDirection>, PaneCo
     match raw {
         "next" => Ok(Some(PaneFocusDirection::Next)),
         "prev" | "previous" => Ok(Some(PaneFocusDirection::Prev)),
+        "left" => Ok(Some(PaneFocusDirection::Left)),
+        "right" => Ok(Some(PaneFocusDirection::Right)),
+        "up" => Ok(Some(PaneFocusDirection::Up)),
+        "down" => Ok(Some(PaneFocusDirection::Down)),
         "" => Ok(None),
         other => Err(failed_command(format!(
-            "invalid focus direction: '{other}'"
+            "invalid focus direction: '{other}' (expected next|prev|left|right|up|down)"
         ))),
     }
 }
