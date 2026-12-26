@@ -14,6 +14,7 @@
 
 use std::sync::OnceLock;
 
+use bmux_config::{BmuxConfig, ConfigLoadOverrides, ConfigPaths};
 use bmux_slots::{SLOT_NAME_ENV, Slot, SlotManifest};
 
 /// Outcome of active-slot resolution.
@@ -114,6 +115,39 @@ fn discover_slot_name() -> Option<(String, SlotNameSource)> {
 pub fn active_slot() -> &'static ActiveSlotState {
     static STATE: OnceLock<ActiveSlotState> = OnceLock::new();
     STATE.get_or_init(compute_active_slot)
+}
+
+/// The configuration this process was started with: the active slot's, or the default one.
+pub struct ActiveConfig {
+    pub paths: ConfigPaths,
+    /// The layers around the configuration file.
+    pub overrides: ConfigLoadOverrides,
+}
+
+impl ActiveConfig {
+    pub fn file(&self) -> std::path::PathBuf {
+        self.paths.config_file()
+    }
+
+    pub fn load(&self) -> bmux_config::Result<BmuxConfig> {
+        BmuxConfig::load_with_paths_and_overrides(&self.paths, &self.overrides)
+    }
+}
+
+/// The paths of the active slot, or the default ones.
+pub fn active_paths(slot_state: &ActiveSlotState) -> ConfigPaths {
+    match slot_state {
+        ActiveSlotState::Resolved { slot, .. } => ConfigPaths::for_slot(slot),
+        _ => ConfigPaths::default(),
+    }
+}
+
+/// The [`ActiveConfig`] of this process, once its overrides are in place.
+pub fn active_config() -> ActiveConfig {
+    ActiveConfig {
+        paths: active_paths(active_slot()),
+        overrides: ConfigLoadOverrides::for_process(),
+    }
 }
 
 #[cfg(test)]

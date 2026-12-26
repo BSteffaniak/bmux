@@ -2,7 +2,6 @@ use bmux_cli_args::{Args as _, Parser as _, Value as _};
 use bmux_cli_schema::{Cli, LogLevel};
 use bmux_config::{BmuxConfig, ConfigLoadOverrides, ConfigPaths};
 use bmux_error::{Context, Result};
-use bmux_plugin::PluginRegistry;
 use bmux_plugin_sdk::perf_telemetry::{PhaseChannel, PhasePayload, emit as emit_phase_timing};
 use std::sync::Arc;
 use std::time::Instant;
@@ -93,63 +92,69 @@ fn parse_configured_runtime_cli(
     let slot_us = slot_started.elapsed().as_micros();
     super::startup_future_marker("parse.before_config", 0);
     let config_started = Instant::now();
-    let (config, paths, config_overrides) = load_config(raw_overrides.config_path, &slot_state)?;
+    let config_overrides = config_overrides(raw_overrides.config_path, &slot_state);
+    // Neither a broken configuration nor a broken plugin dependency graph may
+    // strand the local installation: the few static commands that repair it run
+    // without both, when asked to (`--core-builtins-only`) or when either fails.
+    // Never retry a plugin callback, synthesize a plugin registry, or invoke any
+    // other command without the normal selected host authority.
+    if argv.iter().any(|arg| arg == "--core-builtins-only")
+        && let Some(cli) = repair_command(argv)
+        && cli.core_builtins_only
+    {
+        return Ok(without_plugins(cli, config_overrides));
+    }
+    let (config, paths) = match load_config(&config_overrides, &slot_state) {
+        Ok(loaded) => loaded,
+        Err(error) => return repair_or(argv, config_overrides, error),
+    };
     super::startup_future_marker("parse.after_config", 0);
     let config_us = config_started.elapsed().as_micros();
-    // A broken plugin dependency graph must not strand the local installation.
-    // Require the explicit core-only switch and static parser validation. Never
-    // retry a plugin callback, synthesize a plugin registry, or invoke an
-    // administration command without the normal selected host authority.
-    if argv.iter().any(|arg| arg == "--core-builtins-only")
-        && let Ok(cli) = Cli::try_parse_from(argv)
-        && cli.core_builtins_only
-        && cli.target.is_none()
-        && matches!(
-            cli.command,
-            Some(
-                bmux_cli_schema::Command::Doctor { .. }
-                    | bmux_cli_schema::Command::Config {
-                        command: bmux_cli_schema::ConfigCommand::Path { .. }
-                            | bmux_cli_schema::ConfigCommand::Get { .. }
-                            | bmux_cli_schema::ConfigCommand::Set { .. }
-                    }
-            )
-        )
-    {
-        return Ok(ParsedRuntimeCli::BuiltIn {
-            verbose: cli.verbose,
-            log_level: resolve_log_level(
-                cli.verbose,
-                cli.log_level,
-                std::env::var("BMUX_LOG_LEVEL").ok().as_deref(),
-            ),
-            cli,
-            config_overrides,
-            command_state: None,
-        });
-    }
     let scan_started = Instant::now();
     super::startup_future_marker("parse.scan.before", 0);
-    let registry = Arc::new(scan_available_plugins(&config, &paths)?);
+    let registry = match scan_available_plugins(&config, &paths) {
+        Ok(registry) => Arc::new(registry),
+        Err(error) => return repair_or(argv, config_overrides, error),
+    };
     super::startup_future_marker("parse.scan.after", 0);
     let scan_us = scan_started.elapsed().as_micros();
     let state_started = Instant::now();
     super::startup_future_marker("parse.command_state.before", 0);
-    let command_state =
-        build_runtime_command_state(config.clone(), paths, Arc::clone(&registry), runtime_owner)?;
+    super::startup_future_marker("parse.registry.before_build", 0);
+    let commands = match super::plugin_runtime::installed::check(&config, &registry) {
+        Ok(commands) => commands,
+        Err(error) => return repair_or(argv, config_overrides, error),
+    };
+    super::startup_future_marker("parse.registry.after_build", 0);
+    let commands_us = state_started.elapsed().as_micros();
+    let command_state = match build_runtime_command_state(
+        config.clone(),
+        paths,
+        Arc::clone(&registry),
+        runtime_owner,
+    ) {
+        Ok(command_state) => command_state,
+        Err(error) => return repair_or(argv, config_overrides, error),
+    };
     super::startup_future_marker("parse.command_state.after", 0);
     install_enabled_client_adapters(&config, &registry, &command_state.paths);
     super::startup_future_marker("parse.after_client_adapters", 0);
     let state_us = state_started.elapsed().as_micros();
     super::startup_future_marker("parse.before_registry_parse", 0);
     let parse_started = Instant::now();
-    let parsed = parse_runtime_cli_with_registry(
+    let parsed = match parse_runtime_cli_with_commands(
         argv,
-        &config,
-        &registry,
+        &commands,
+        commands_us,
         Some(command_state),
-        config_overrides,
-    )?;
+        config_overrides.clone(),
+    ) {
+        // Their commands and bmux's own do not fit together.
+        Err(error) if command_tree(&commands).is_err() => {
+            return repair_or(argv, config_overrides, error);
+        }
+        parsed => parsed?,
+    };
     emit_parse_phase_timing(
         argv_us,
         slot_us,
@@ -162,11 +167,68 @@ fn parse_configured_runtime_cli(
     Ok(parsed)
 }
 
-/// Loads the active slot's configuration, or the default one, with `config_path` on top.
-fn load_config(
+/// The command in `argv` if it is one that finds or repairs what is wrong with an
+/// installation, on this host.
+fn repair_command(argv: &[std::ffi::OsString]) -> Option<Cli> {
+    use bmux_cli_schema::{Command, ConfigCommand, ConfigProfilesCommand};
+    let cli = Cli::try_parse_from(argv).ok()?;
+    let repairs = cli.target.is_none()
+        && matches!(
+            cli.command,
+            Some(
+                Command::Doctor { .. }
+                    | Command::Config {
+                        command: ConfigCommand::Path { .. }
+                            | ConfigCommand::Get { .. }
+                            | ConfigCommand::Set { .. }
+                            | ConfigCommand::Unset { .. }
+                            | ConfigCommand::Profiles {
+                                command: ConfigProfilesCommand::Lint { .. }
+                            }
+                    }
+            )
+        );
+    repairs.then_some(cli)
+}
+
+/// What to do when `error` keeps bmux from starting: run the command in `argv` if it is a
+/// [`repair_command`], else say which those are.
+fn repair_or(
+    argv: &[std::ffi::OsString],
+    config_overrides: ConfigLoadOverrides,
+    error: bmux_error::Error,
+) -> Result<ParsedRuntimeCli> {
+    if let Some(cli) = repair_command(argv) {
+        // Not only what the command itself finds may be wrong.
+        eprintln!("bmux warning: bmux cannot start with its configuration: {error:#}");
+        return Ok(without_plugins(cli, config_overrides));
+    }
+    Err(error.context(
+        "bmux cannot start with its configuration (`bmux doctor` shows what is wrong; \
+         `bmux config set KEY VALUE` and `bmux config unset KEY` repair a setting)",
+    ))
+}
+
+/// Run `cli` with neither a configuration nor plugins loaded for it.
+fn without_plugins(cli: Cli, config_overrides: ConfigLoadOverrides) -> ParsedRuntimeCli {
+    ParsedRuntimeCli::BuiltIn {
+        verbose: cli.verbose,
+        log_level: resolve_log_level(
+            cli.verbose,
+            cli.log_level,
+            std::env::var("BMUX_LOG_LEVEL").ok().as_deref(),
+        ),
+        cli,
+        config_overrides,
+        command_state: None,
+    }
+}
+
+/// The layers over and under the configuration file: `config_path` on top.
+fn config_overrides(
     config_path: Option<std::path::PathBuf>,
     slot_state: &super::slot::ActiveSlotState,
-) -> Result<(BmuxConfig, ConfigPaths, ConfigLoadOverrides)> {
+) -> ConfigLoadOverrides {
     let mut config_overrides = ConfigLoadOverrides::from_env_with_cli(config_path);
     // When a slot is active and `inherit_base = true`, layer the shared
     // `<config_root>/base.toml` underneath the slot's config.
@@ -175,15 +237,17 @@ fn load_config(
     {
         config_overrides.base_config_path = Some(bmux_slots::default_base_config_path());
     }
-    let (config, paths) = if let super::slot::ActiveSlotState::Resolved { slot, .. } = slot_state {
-        let paths = ConfigPaths::for_slot(slot);
-        let cfg = BmuxConfig::load_with_paths_and_overrides(&paths, &config_overrides)?;
-        (cfg, paths)
-    } else {
-        let cfg = BmuxConfig::load_with_overrides(&config_overrides)?;
-        (cfg, ConfigPaths::default())
-    };
-    Ok((config, paths, config_overrides))
+    config_overrides
+}
+
+/// Loads the active slot's configuration, or the default one.
+fn load_config(
+    config_overrides: &ConfigLoadOverrides,
+    slot_state: &super::slot::ActiveSlotState,
+) -> Result<(BmuxConfig, ConfigPaths)> {
+    let paths = super::slot::active_paths(slot_state);
+    let config = BmuxConfig::load_with_paths_and_overrides(&paths, config_overrides)?;
+    Ok((config, paths))
 }
 
 /// Where bmux's own arguments end: what follows a command that parses its
@@ -207,7 +271,9 @@ fn host_arguments_end(argv: &[std::ffi::OsString]) -> usize {
     // Whatever is wrong here is reported when the arguments are parsed.
     let forwarded = || -> Result<Option<usize>> {
         let leading = apply_runtime_override_from_raw_args(&argv[..command])?;
-        let (mut config, paths, _) = load_config(leading.config_path, super::slot::active_slot())?;
+        let slot = super::slot::active_slot();
+        let overrides = config_overrides(leading.config_path, slot);
+        let (mut config, paths) = load_config(&overrides, slot)?;
         let registry = scan_available_plugins(&config, &paths)?;
         config.plugins.enabled = effective_enabled_plugins(&config, &registry);
         let commands = PluginCommandRegistry::build(&config, &registry)?;
@@ -355,27 +421,43 @@ fn validate_runtime_name(value: &str) -> Result<String> {
     bmux_error::bail!("runtime name can only include letters, numbers, '-', '_' or '.'")
 }
 
-#[allow(clippy::too_many_lines)] // Single parse flow keeps fast-path/fallback ownership clear.
+/// Parse with the commands of the enabled plugins in `registry`, as starting does.
+#[cfg(test)]
 pub(super) fn parse_runtime_cli_with_registry(
     argv: &[std::ffi::OsString],
     config: &BmuxConfig,
-    registry: &PluginRegistry,
+    registry: &bmux_plugin::PluginRegistry,
     command_state: Option<RuntimeCommandState>,
     config_overrides: ConfigLoadOverrides,
 ) -> Result<ParsedRuntimeCli> {
-    super::startup_future_marker("parse.registry.enter", 0);
-    let total_started = Instant::now();
     let mut command_config = config.clone();
     command_config.plugins.enabled = command_state.as_ref().map_or_else(
         || effective_enabled_plugins(config, registry),
         |state| state.enabled_plugins.clone(),
     );
-    super::startup_future_marker("parse.registry.before_build", 0);
     let registry_started = Instant::now();
     let command_registry = PluginCommandRegistry::build(&command_config, registry)
         .context("failed building plugin CLI command registry")?;
-    super::startup_future_marker("parse.registry.after_build", 0);
     let registry_us = registry_started.elapsed().as_micros();
+    parse_runtime_cli_with_commands(
+        argv,
+        &command_registry,
+        registry_us,
+        command_state,
+        config_overrides,
+    )
+}
+
+#[allow(clippy::too_many_lines)] // Single parse flow keeps fast-path/fallback ownership clear.
+fn parse_runtime_cli_with_commands(
+    argv: &[std::ffi::OsString],
+    command_registry: &PluginCommandRegistry,
+    registry_us: u128,
+    command_state: Option<RuntimeCommandState>,
+    config_overrides: ConfigLoadOverrides,
+) -> Result<ParsedRuntimeCli> {
+    super::startup_future_marker("parse.registry.enter", 0);
+    let total_started = Instant::now();
     let resolve_started = Instant::now();
     if let Some(raw_args) = argv
         .iter()
@@ -431,13 +513,13 @@ pub(super) fn parse_runtime_cli_with_registry(
     let resolve_us = resolve_started.elapsed().as_micros();
     super::startup_future_marker("parse.before_command_tree", 0);
     let augment_started = Instant::now();
-    let command = command_tree(&command_registry)?;
+    let command = command_tree(command_registry)?;
     let augment_us = augment_started.elapsed().as_micros();
     super::startup_future_marker("parse.before_matches", 0);
     let matches_started = Instant::now();
     // A command that parses its arguments itself gets every one of them, also
     // those that mean something to bmux.
-    let host_end = forwarded_arguments_start(argv, &command_registry).unwrap_or(argv.len());
+    let host_end = forwarded_arguments_start(argv, command_registry).unwrap_or(argv.len());
     let matches = match command.try_get_matches_from(argv[..host_end].iter().cloned()) {
         Ok(matches) => matches,
         Err(error) => {
@@ -615,6 +697,7 @@ fn leading_global_prefix_len(argv: &[std::ffi::OsString]) -> Option<usize> {
 #[cfg(test)]
 mod proxy_argument_tests {
     use super::*;
+    use bmux_plugin::PluginRegistry;
 
     #[test]
     fn a_command_that_parses_its_arguments_gets_all_of_them() {

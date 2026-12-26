@@ -18,6 +18,7 @@ pub enum BuiltInHandlerId {
     ConfigShow,
     ConfigGet,
     ConfigSet,
+    ConfigUnset,
     ConfigProfilesList,
     ConfigProfilesShow,
     ConfigProfilesResolve,
@@ -184,6 +185,11 @@ pub fn built_in_execution_commands() -> Vec<BuiltInExecutionCommand> {
             BuiltInHandlerId::ConfigSet,
             &["config", "set"],
             "Set a configuration value",
+        ),
+        BuiltInExecutionCommand::new(
+            BuiltInHandlerId::ConfigUnset,
+            &["config", "unset"],
+            "Remove a configuration value",
         ),
         BuiltInExecutionCommand::new(
             BuiltInHandlerId::ConfigProfilesList,
