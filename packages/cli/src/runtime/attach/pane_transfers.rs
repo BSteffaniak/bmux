@@ -9,7 +9,7 @@
 //! offered again until it reads on. Whatever else is sent to that pane meanwhile waits behind
 //! it; other panes are not affected.
 //!
-//! When a part is refused, the connection is lost, the rest is dropped,
+//! When a part is refused, the connection is lost or the session is left, the rest is dropped,
 //! what was typed after it is dropped too (a command line must not run half a paste), and the
 //! caller tells the user.
 //!
@@ -41,6 +41,9 @@ const LIMIT: usize = 16 * 1024 * 1024;
 const PAUSE: Duration = Duration::from_millis(50);
 const LONGEST_PAUSE: Duration = Duration::from_secs(1);
 
+/// How long leaving a session waits for the pane's answer to one message.
+const LEAVE_WAIT: Duration = Duration::from_millis(500);
+
 const PASTE_START: &[u8] = b"\x1b[200~";
 const PASTE_END: &[u8] = b"\x1b[201~";
 
@@ -50,7 +53,7 @@ enum PartKind {
     Large,
     /// The last one of a bracketed paste.
     PasteEnd,
-    /// Only the end marker, for a program in the middle of a stopped paste.
+    /// Only the end marker, for a program left in the middle of a stopped paste.
     EndMarker,
     /// Small input that waited behind large input.
     Typed,
@@ -216,6 +219,31 @@ impl PaneTransfers {
         notice
     }
 
+    /// The view leaves the session it shows, after which the client may not write there: drop
+    /// what is left, and end the bracketed pastes programs are in the middle of. A program that
+    /// is not reading now gets its end marker only when this attachment writes to it again.
+    /// Returns what to tell the user.
+    pub(super) async fn leave(&mut self, client: &mut StreamingBmuxClient) -> Option<String> {
+        let mut notice = None;
+        for transfer in &mut self.transfers {
+            // Its answer says whether the program is in the middle of a paste.
+            transfer.await_answer().await;
+            transfer.call.cancel();
+            let was_waiting = transfer.waiting;
+            notice = transfer.stop("its session was left", false).or(notice);
+            if !was_waiting {
+                transfer.waiting = false;
+                transfer.advance(client, self.whole_messages).await;
+                transfer.await_answer().await;
+                transfer.call.cancel();
+                transfer.in_flight = false;
+            }
+            transfer.waiting = true;
+        }
+        self.transfers.retain(|transfer| !transfer.finished());
+        notice
+    }
+
     /// The connection is gone, and with it the parts it carried. Returns what to tell the user.
     pub(super) fn connection_lost(&mut self) -> Option<String> {
         let mut notice = None;
@@ -330,6 +358,19 @@ impl Transfer {
             self.paste_open = false;
         }
         None
+    }
+
+    /// Wait a moment for the answer to the part on its way, and note what the pane took.
+    async fn await_answer(&mut self) {
+        if !self.in_flight {
+            return;
+        }
+        match switchy_async::time::timeout(LEAVE_WAIT, self.call.finished()).await {
+            Ok(Ok(Reply::Taken(count))) => drop(self.took(count)),
+            Ok(Ok(Reply::TakesWholeMessages)) => self.in_flight = false,
+            // Unknown: the program may have been sent it.
+            Ok(Ok(Reply::Refused(_) | Reply::Paused) | Err(_)) | Err(_) => {}
+        }
     }
 
     /// Drop what is left after a refusal, except the end marker a program in the middle of a

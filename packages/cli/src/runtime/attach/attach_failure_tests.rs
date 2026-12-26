@@ -3641,3 +3641,83 @@ async fn a_clipboard_that_takes_its_time_holds_up_only_what_follows_the_paste() 
     assert_eq!(arrived(), b"apastedb");
     attachment.end().await;
 }
+
+/// A program told that a button is down hears that it is up before the view leaves it.
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_view_that_switches_away_releases_the_button_a_pane_holds() {
+    let (client, server) = FakeAttachServer::connect(FakeSession::Present).await;
+    let mut client = StreamingBmuxClient::from_client(client).unwrap();
+    let mut view = super::tests::attach_view_state_with_scrollback_fixture();
+    let (session, pane) = (view.attached_id, view.focused_pane_id().unwrap());
+    view.pane_mouse_protocol_hints.insert(
+        pane,
+        bmux_attach_layout_protocol::AttachMouseProtocolState {
+            mode: bmux_attach_layout_protocol::AttachMouseProtocolMode::ButtonMotion,
+            encoding: bmux_attach_layout_protocol::AttachMouseProtocolEncoding::Sgr,
+        },
+    );
+    view.mouse
+        .pane_presses
+        .push(super::super::state::PanePress {
+            button: MouseButton::Left,
+            session,
+            pane,
+            cell: (2, 3),
+        });
+    // A paste is under way there, too: its program hears its end first.
+    server.answer("write-some", pane_takes(10));
+    view.pane_transfers
+        .send(&mut client, session, pane, long_paste(20 * 1024))
+        .await
+        .unwrap()
+        .unwrap();
+    // How the switch itself goes does not matter here.
+    let _ = retarget_attach_to_context(&mut client, &mut view, FAKE_CONTEXT).await;
+    eventually("the release", || server.served("pane-direct-input") > 0).await;
+    assert_eq!(
+        server.operations.lock().unwrap()[..3],
+        ["write-some", "write-some", "pane-direct-input"]
+    );
+    assert_eq!(
+        server.inputs()[1..],
+        [
+            (pane, b"\x1b[201~".to_vec()),
+            (pane, b"\x1b[<0;3;4m".to_vec())
+        ]
+    );
+    assert!(view.mouse.pane_presses.is_empty());
+    assert!(
+        view.transient_status
+            .as_deref()
+            .is_some_and(|status| status.contains("Paste stopped"))
+    );
+}
+
+/// Closing the view in the middle of a paste ends it for the program: what the next attachment
+/// types is no part of it.
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_view_that_closes_ends_the_paste_under_way() {
+    let attachment = NativeAttachment::start(move |_| Ok(Some("bmux ".repeat(40 * 1024)))).await;
+    attachment.output(1, "\x1b[?2004hready").await;
+    eventually("the program", || attachment.shows().1.contains("ready")).await;
+    // So little of each message that the paste does not end before the view does.
+    attachment.server.answer("write-some", pane_takes(10));
+    attachment.send(NativeAttachEvent::PasteFromClipboard);
+    eventually("the paste under way", || {
+        attachment.server.served("write-some") > 2
+    })
+    .await;
+    let (operations, payloads) = (
+        Arc::clone(&attachment.server.operations),
+        Arc::clone(&attachment.server.payloads),
+    );
+    attachment.end().await;
+    let operations = operations.lock().unwrap().clone();
+    let last = operations
+        .iter()
+        .rposition(|operation| operation == "write-some")
+        .unwrap();
+    let request: bmux_pane_runtime_plugin_api::pane_runtime_partial_input_v1::client::WriteSomeRequest =
+        bmux_plugin_sdk::decode_service_message(&payloads.lock().unwrap()[last]).unwrap();
+    assert_eq!(request.data, b"\x1b[201~");
+}

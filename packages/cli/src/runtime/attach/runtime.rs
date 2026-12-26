@@ -2631,7 +2631,7 @@ use crate::connection::CliAttachEndpointConnector;
 use crate::pane_runtime_client::attach_pane_frames_streaming;
 use crate::pane_runtime_client::{
     AttachGrantTarget, BmuxPaneRuntimeClientExt, GrantAndOpenError, PaneFrameResult,
-    attach_pane_frame_push_streaming, attach_pane_frames_streaming_cached,
+    StreamingAttachInputExt, attach_pane_frame_push_streaming, attach_pane_frames_streaming_cached,
     attach_pane_scrollback_pin_streaming, attach_pane_scrollback_unpin_streaming, grant_and_open,
     paced_frame_push_streaming, pane_scrollback_rule_metadata_streaming,
     pointer_grid_available_cached, reset_attach_pane_frames_streaming, send_paced_frames_applied,
@@ -10492,6 +10492,9 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
     }
     // ── After 'attach_loop ──
 
+    if connection_alive {
+        leave_panes(&mut client, &mut view_state).await;
+    }
     if connection_alive && perf_emitter.level_at_least(perf_telemetry::PerfCaptureLevel::Basic) {
         let mut payload = serde_json::json!({
             "attach_runtime_ms": duration_millis_u64(attach_started_at.elapsed()),
@@ -11958,6 +11961,7 @@ pub async fn retarget_attach_to_context(
     if !view_state.allow_retarget {
         return Ok(());
     }
+    leave_panes(client, view_state).await;
     let started_at = Instant::now();
     let from_context_id = view_state.attached_context_id;
     let from_session_id = view_state.attached_id;
@@ -19963,6 +19967,7 @@ async fn retarget_attach_to_session(
     view_state: &mut AttachViewState,
     session_id: Uuid,
 ) -> std::result::Result<(), ClientError> {
+    leave_panes(client, view_state).await;
     let attach_info = open_attach_for_session(client, session_id).await?;
     view_state.attached_id = attach_info.session_id;
     view_state.input_suspended = false;
@@ -22789,15 +22794,7 @@ async fn continue_pane_press(
             ..mouse_event_to_shared(inside)
         }
     });
-    let bytes = attach_pane_mouse_protocol(view_state, press.pane).and_then(|protocol| {
-        attach_mouse::encode_for_protocol(
-            local,
-            attach_mouse::PaneProtocol {
-                mode: protocol.mode,
-                encoding: protocol.encoding,
-            },
-        )
-    });
+    let bytes = pane_mouse_bytes(view_state, press.pane, local);
     if matches!(mouse_event.kind, MouseEventKind::Up(_)) {
         view_state
             .mouse
@@ -23690,6 +23687,60 @@ async fn send_pane_input(
         view_state.set_transient_status(refusal, Instant::now(), PASTE_STOPPED_STATUS_TTL);
     }
     Ok(())
+}
+
+/// `event`, in `pane`'s cells, as its program asked to be told of the mouse.
+fn pane_mouse_bytes(
+    view_state: &AttachViewState,
+    pane: Uuid,
+    event: attach_mouse::Event,
+) -> Option<Vec<u8>> {
+    let protocol = attach_pane_mouse_protocol(view_state, pane)?;
+    attach_mouse::encode_for_protocol(
+        event,
+        attach_mouse::PaneProtocol {
+            mode: protocol.mode,
+            encoding: protocol.encoding,
+        },
+    )
+}
+
+/// The attachment leaves its session, and may not write to its panes afterwards: end the paste
+/// a program is in the middle of, and release the buttons held on panes.
+async fn leave_panes(client: &mut StreamingBmuxClient, view_state: &mut AttachViewState) {
+    if let Some(notice) = view_state.pane_transfers.leave(client).await {
+        view_state.set_transient_status(notice, Instant::now(), PASTE_STOPPED_STATUS_TTL);
+    }
+    release_pane_presses(client, view_state).await;
+}
+
+/// Panes whose program was told a button is down are told that it is up, as they will not see
+/// its release. Best effort: the pane may be gone.
+async fn release_pane_presses(client: &mut StreamingBmuxClient, view_state: &mut AttachViewState) {
+    for press in std::mem::take(&mut view_state.mouse.pane_presses) {
+        let release = attach_mouse::Event {
+            column: press.cell.0,
+            row: press.cell.1,
+            ..mouse_event_to_shared(MouseEvent {
+                kind: MouseEventKind::Up(press.button),
+                column: 0,
+                row: 0,
+                modifiers: KeyModifiers::NONE,
+            })
+        };
+        let Some(bytes) = pane_mouse_bytes(view_state, press.pane, release)
+            .filter(|_| view_state.can_write && !view_state.input_suspended)
+        else {
+            continue;
+        };
+        // Not behind a paste's end marker that waits until the view is back.
+        if let Err(error) = client
+            .send_one_way_pane_direct_input(press.session, press.pane, bytes)
+            .await
+        {
+            switchy_log::debug!(pane_id = %press.pane, %error, "releasing a held button");
+        }
+    }
 }
 
 async fn send_attach_bytes_to_focused(
