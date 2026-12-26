@@ -1,9 +1,10 @@
 //! Authenticated ingress facade for attach-time worker reads.
 
-use crate::endpoint::EndpointDispatchClient;
+use crate::endpoint::{ATTACH_WORKER_TIMEOUT, EndpointDispatchClient};
 use bmux_cluster_plugin_api::cluster_types::{
-    AttachLayout, AttachLayoutRect, ControlServiceError, ExecutionId, ExecutionRef, WorkerRoute,
-    WorkerServiceError, WorkspaceId,
+    AttachLayout, AttachLayoutRect, CommandId, ControlServiceError, ControlStateView,
+    ExecutionAssignment, ExecutionId, ExecutionRef, LogicalPaneRecord, WorkerAuthority,
+    WorkerOperationClass, WorkerRoute, WorkerServiceError, WorkspaceId,
 };
 use bmux_plugin::ServiceCaller;
 use std::sync::Arc;
@@ -33,39 +34,59 @@ impl<C> AttachStateServiceHandle<C>
 where
     C: ServiceCaller + crate::ClusterRuntimeOps + Send + Sync + 'static,
 {
+    /// The control state, or that it cannot be read now: a viewer waits for it no longer than for
+    /// a worker.
+    async fn control_view(&self) -> Result<ControlStateView, WorkerServiceError> {
+        bmux_plugin_sdk::rt::time::timeout(
+            ATTACH_WORKER_TIMEOUT,
+            self.control.read_linearizable_or_forward(),
+        )
+        .await
+        .map_err(|_| WorkerServiceError::Unavailable {
+            reason: format!(
+                "the cluster's control state could not be read within {} s",
+                ATTACH_WORKER_TIMEOUT.as_secs()
+            ),
+        })?
+        .map_err(|error| control_error(&error))
+    }
+
+    /// The endpoint of the worker that runs `execution`, and a lease of `operation_class` there.
     async fn worker_authority(
         &self,
         workspace_id: &WorkspaceId,
-        execution_id: &ExecutionId,
-        generation: u64,
-        command_id: &bmux_cluster_plugin_api::cluster_types::CommandId,
+        execution: &ExecutionRef,
+        command_id: &CommandId,
         principal_id: String,
-        operation_class: bmux_cluster_plugin_api::cluster_types::WorkerOperationClass,
-    ) -> Result<
-        (
-            String,
-            bmux_cluster_plugin_api::cluster_types::WorkerAuthority,
-        ),
-        WorkerServiceError,
-    > {
-        let endpoint = self
-            .resolve_worker(workspace_id, execution_id, generation)
-            .await?;
-        let view = bmux_cluster_plugin_api::cluster_control_state::ClusterControlStateService::read_linearizable(self.control.as_ref()).await.map_err(|error| control_error(&error))?;
-        let pane = view
-            .panes
-            .iter()
-            .find(|pane| {
-                pane.workspace_id == *workspace_id
-                    && pane.execution.as_ref().is_some_and(|assignment| {
-                        assignment.execution_id == *execution_id
-                            && assignment.generation == generation
-                    })
-            })
-            .ok_or_else(|| WorkerServiceError::NotFound {
-                execution_id: execution_id.clone(),
-            })?;
-        let assignment = pane.execution.as_ref().expect("matched assignment");
+        operation_class: WorkerOperationClass,
+    ) -> Result<(String, WorkerAuthority), WorkerServiceError> {
+        let view = self.control_view().await?;
+        let (_, assignment) = assigned_pane(&view, workspace_id, execution)?;
+        let endpoint = self.authenticate_worker(&view, &assignment.node_id).await?;
+        // Read again: the pane may have been given another execution in the meantime.
+        let view = self.control_view().await?;
+        let authority = self.sign_authority(
+            &view,
+            workspace_id,
+            execution,
+            command_id,
+            principal_id,
+            operation_class,
+        )?;
+        Ok((endpoint, authority))
+    }
+
+    /// A lease of `operation_class` for `execution`, which must be its pane's in `view`.
+    fn sign_authority(
+        &self,
+        view: &ControlStateView,
+        workspace_id: &WorkspaceId,
+        execution: &ExecutionRef,
+        command_id: &CommandId,
+        principal_id: String,
+        operation_class: WorkerOperationClass,
+    ) -> Result<WorkerAuthority, WorkerServiceError> {
+        let (pane, assignment) = assigned_pane(view, workspace_id, execution)?;
         let identity = crate::membership::load_or_create_node_identity(self.caller.as_ref())
             .map_err(|reason| WorkerServiceError::Unavailable { reason })?;
         let (control_term, lease_sequence) = self
@@ -73,12 +94,12 @@ where
             .active()
             .map_err(|error| control_error(&error))?
             .next_lease();
-        let mut authority = bmux_cluster_plugin_api::cluster_types::WorkerAuthority {
-            cluster_id: view.cluster_id,
+        let mut authority = WorkerAuthority {
+            cluster_id: view.cluster_id.clone(),
             workspace_id: workspace_id.clone(),
             pane_id: pane.pane_id.clone(),
-            execution_id: execution_id.clone(),
-            generation,
+            execution_id: execution.execution_id.clone(),
+            generation: execution.generation,
             control_term,
             lease_sequence,
             operation_class,
@@ -93,50 +114,25 @@ where
         authority.lease_signature = identity.sign(
             &crate::worker_runtime::canonical_unsigned_authority(&authority)?,
         );
-        Ok((endpoint, authority))
+        Ok(authority)
     }
 
-    async fn resolve_worker(
+    /// The endpoint of member `node_id`, once it proved to be that active worker.
+    async fn authenticate_worker(
         &self,
-        workspace_id: &WorkspaceId,
-        execution_id: &ExecutionId,
-        generation: u64,
+        view: &ControlStateView,
+        node_id: &str,
     ) -> Result<String, WorkerServiceError> {
-        let view = bmux_cluster_plugin_api::cluster_control_state::ClusterControlStateService::read_linearizable(
-            self.control.as_ref(),
-        )
-        .await
-        .map_err(|error| control_error(&error))?;
-        let pane = view
-            .panes
-            .iter()
-            .find(|pane| {
-                pane.workspace_id == *workspace_id
-                    && pane.execution.as_ref().is_some_and(|assignment| {
-                        assignment.execution_id == *execution_id
-                            && assignment.generation == generation
-                    })
-            })
-            .ok_or_else(|| WorkerServiceError::NotFound {
-                execution_id: execution_id.clone(),
-            })?;
-        let assignment = pane
-            .execution
-            .as_ref()
-            .expect("matched execution assignment");
         let member = view
             .members
             .iter()
-            .find(|member| member.node_id == assignment.node_id)
+            .find(|member| member.node_id == node_id)
             .filter(|member| {
                 member.state == bmux_cluster_plugin_api::cluster_types::ClusterMemberState::Active
                     && member.capabilities.worker
             })
             .ok_or_else(|| WorkerServiceError::Unavailable {
-                reason: format!(
-                    "assigned node {} is not an active worker",
-                    assignment.node_id
-                ),
+                reason: format!("assigned node {node_id} is not an active worker"),
             })?;
         crate::membership::verify_membership_credential(member, crate::now_unix_ms())
             .map_err(|reason| WorkerServiceError::Unavailable { reason })?;
@@ -147,9 +143,10 @@ where
             .ok_or_else(|| WorkerServiceError::Unavailable {
                 reason: format!("assigned worker {} has no endpoint", member.node_id),
             })?;
-        crate::endpoint::mutually_authenticate_endpoint(
-            self.caller.as_ref(),
-            endpoint,
+        let caller = self.caller.as_ref();
+        crate::endpoint::mutually_authenticate_via(
+            caller,
+            || EndpointDispatchClient::for_attach(caller, endpoint),
             &self.local_node_id.to_string(),
             &member.node_id,
         )
@@ -159,6 +156,26 @@ where
         })?;
         Ok(endpoint.to_string())
     }
+}
+
+/// The pane of `workspace_id` that `execution` is the current execution of.
+fn assigned_pane<'a>(
+    view: &'a ControlStateView,
+    workspace_id: &WorkspaceId,
+    execution: &ExecutionRef,
+) -> Result<(&'a LogicalPaneRecord, &'a ExecutionAssignment), WorkerServiceError> {
+    view.panes
+        .iter()
+        .filter(|pane| pane.workspace_id == *workspace_id)
+        .find_map(|pane| {
+            let assignment = pane.execution.as_ref()?;
+            (assignment.execution_id == execution.execution_id
+                && assignment.generation == execution.generation)
+                .then_some((pane, assignment))
+        })
+        .ok_or_else(|| WorkerServiceError::NotFound {
+            execution_id: execution.execution_id.clone(),
+        })
 }
 
 impl<C> bmux_cluster_plugin_api::cluster_attach_command::ClusterAttachCommandService
@@ -245,14 +262,16 @@ where
             let (endpoint, authority) = self
                 .worker_authority(
                     &workspace_id,
-                    &execution_id,
-                    generation,
+                    &ExecutionRef {
+                        execution_id,
+                        generation,
+                    },
                     &command_id,
                     principal_id,
-                    bmux_cluster_plugin_api::cluster_types::WorkerOperationClass::Interactive,
+                    WorkerOperationClass::Interactive,
                 )
                 .await?;
-            let mut remote = EndpointDispatchClient::new(self.caller.as_ref(), endpoint);
+            let mut remote = EndpointDispatchClient::for_attach(self.caller.as_ref(), endpoint);
             bmux_cluster_plugin_api::cluster_worker_command::client::input(
                 &mut remote,
                 command_id,
@@ -282,14 +301,16 @@ where
             let (endpoint, authority) = self
                 .worker_authority(
                     &request.workspace_id,
-                    &request.execution_id,
-                    request.generation,
+                    &ExecutionRef {
+                        execution_id: request.execution_id,
+                        generation: request.generation,
+                    },
                     &request.command_id,
                     request.principal_id,
-                    bmux_cluster_plugin_api::cluster_types::WorkerOperationClass::Interactive,
+                    WorkerOperationClass::Interactive,
                 )
                 .await?;
-            let mut remote = EndpointDispatchClient::new(self.caller.as_ref(), endpoint);
+            let mut remote = EndpointDispatchClient::for_attach(self.caller.as_ref(), endpoint);
             bmux_cluster_plugin_api::cluster_worker_command::client::resize(
                 &mut remote,
                 request.command_id,
@@ -376,6 +397,8 @@ where
         })
     }
 
+    /// All of `executions` or none: a viewer asks for each worker's by themselves, so a worker
+    /// that does not answer holds back only its own. Each worker is authenticated once.
     fn routes<'a>(
         &'a self,
         workspace_id: WorkspaceId,
@@ -389,21 +412,35 @@ where
         >,
     > {
         Box::pin(async move {
+            let read = self.control_view().await?;
+            let mut endpoints = std::collections::BTreeMap::new();
+            for execution in &executions {
+                let (_, assignment) = assigned_pane(&read, &workspace_id, execution)?;
+                if !endpoints.contains_key(&assignment.node_id) {
+                    let endpoint = self.authenticate_worker(&read, &assignment.node_id).await?;
+                    endpoints.insert(assignment.node_id.clone(), endpoint);
+                }
+            }
+            // Read again: a pane may have been given another execution in the meantime.
+            let view = self.control_view().await?;
             let mut routes = Vec::with_capacity(executions.len());
             for execution in executions {
-                let lease = bmux_cluster_plugin_api::cluster_types::CommandId {
-                    value: crate::ids::new_uuid(),
-                };
-                let (endpoint, authority) = self
-                    .worker_authority(
-                        &workspace_id,
-                        &execution.execution_id,
-                        execution.generation,
-                        &lease,
-                        principal_id.clone(),
-                        bmux_cluster_plugin_api::cluster_types::WorkerOperationClass::Observe,
-                    )
-                    .await?;
+                let authority = self.sign_authority(
+                    &view,
+                    &workspace_id,
+                    &execution,
+                    &CommandId {
+                        value: crate::ids::new_uuid(),
+                    },
+                    principal_id.clone(),
+                    WorkerOperationClass::Observe,
+                )?;
+                let endpoint = endpoints
+                    .get(&authority.audience_node_id)
+                    .cloned()
+                    .ok_or_else(|| WorkerServiceError::NotFound {
+                        execution_id: execution.execution_id.clone(),
+                    })?;
                 routes.push(WorkerRoute {
                     execution_id: execution.execution_id,
                     generation: execution.generation,
