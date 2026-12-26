@@ -24528,6 +24528,85 @@ exit 7"#
 
     #[cfg(feature = "image-registry")]
     #[switchy_async::test]
+    async fn width_resize_keeps_an_image_over_half_a_wide_character_on_its_row() {
+        let pane_id = crate::ids::new_uuid();
+        let runtime = runtime_with_panes(&[pane_id]);
+        let pane = runtime.panes.get(&pane_id).unwrap();
+        pane.resize_pty(5, 6);
+        // The first line takes two rows; the image is on the third, over the second half of 世.
+        follow_image_chunk(
+            &mut PaneReader::new(ProtocolProfile::Bmux, None),
+            &mut pane.terminal_grid.lock().unwrap(),
+            &mut TerminalProtocolEngine::new(ProtocolProfile::Bmux),
+            &mut pane.image_registry.lock().unwrap(),
+            &mut image_collector(),
+            "abcdefgh\r\nab世\x1b[3;4H\x1bPq\"1;1;1;6#1;2;100;0;0~\x1b\\".as_bytes(),
+            &mut Vec::new(),
+        )
+        .unwrap();
+        let position = || {
+            let images = pane.image_registry.lock().unwrap();
+            assert_eq!(images.images().len(), 1);
+            (
+                images.images()[0].position.row,
+                images.images()[0].position.col,
+            )
+        };
+        assert_eq!(position(), (2, 3));
+        pane.resize_pty(5, 12);
+        assert_eq!(*pane.last_requested_size.lock().unwrap(), (5, 12));
+        assert_eq!(pane.terminal_grid.lock().unwrap().grid().width(), 12);
+        // The first line takes one row now.
+        assert_eq!(position(), (1, 0));
+    }
+
+    /// The top of a tall image can be past the end of the history while its lower rows are not.
+    #[cfg(feature = "image-registry")]
+    #[switchy_async::test]
+    async fn width_resize_leaves_an_image_whose_row_left_the_history() {
+        let pane_id = crate::ids::new_uuid();
+        let runtime = runtime_with_panes(&[pane_id]);
+        let pane = runtime.panes.get(&pane_id).unwrap();
+        pane.resize_pty(4, 8);
+        *pane.terminal_grid.lock().unwrap() =
+            TerminalGridStream::new(8, 4, GridLimits { scrollback_rows: 2 }).unwrap();
+        // An image of three rows, then seven lines from the top: three scroll out, two are kept.
+        follow_image_chunk(
+            &mut PaneReader::new(ProtocolProfile::Bmux, None),
+            &mut pane.terminal_grid.lock().unwrap(),
+            &mut TerminalProtocolEngine::new(ProtocolProfile::Bmux),
+            &mut pane.image_registry.lock().unwrap(),
+            &mut image_collector(),
+            b"\x1bPq\"1;1;1;48#1;2;100;0;0~-~-~-~-~-~-~-~\x1b\\\x1b[Ha\r\nb\r\nc\r\nd\r\ne\r\nf\r\ng",
+            &mut Vec::new(),
+        )
+        .unwrap();
+        assert_eq!(
+            pane.terminal_grid
+                .lock()
+                .unwrap()
+                .grid()
+                .scrollback_rows_hint(),
+            2
+        );
+        // Seen from three rows up, the whole image is at the top.
+        let from_its_top = || {
+            let images = pane.image_registry.lock().unwrap();
+            assert_eq!(images.images(), []);
+            images.project_viewport(3, 4).unwrap()
+        };
+        let original = from_its_top();
+        assert_eq!(original.len(), 1);
+        assert_eq!(original[0].cell_size.rows, 3);
+        assert_eq!(original[0].position.row, 0);
+        pane.resize_pty(4, 5);
+        assert_eq!(*pane.last_requested_size.lock().unwrap(), (4, 5));
+        assert_eq!(pane.terminal_grid.lock().unwrap().grid().width(), 5);
+        assert_eq!(from_its_top(), original);
+    }
+
+    #[cfg(feature = "image-registry")]
+    #[switchy_async::test]
     async fn width_resize_remaps_hidden_history_without_exposing_images() {
         let pane_id = crate::ids::new_uuid();
         let runtime = runtime_with_panes(&[pane_id]);
