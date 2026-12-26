@@ -12,15 +12,20 @@
 //! waits on at once (it is not delivered), so a requester never queues behind
 //! a program that does not read, and keeps input nobody waits on, in order,
 //! for when it does.
+//!
+//! A *partial* input ([`PartialInput`](super::input_authority::PartialInput))
+//! is cut off instead: within [`STALL`] it is told how much of it is written
+//! or being written, and nothing after that ever is, so its sender can send
+//! the rest again.
 use std::collections::VecDeque;
 use std::future::Future;
 use std::io::{self, Write};
 use std::pin::Pin;
 use std::time::Duration;
-use switchy_thread::sync::Arc;
+use switchy_thread::sync::{Arc, PoisonError};
 use switchy_thread::sync::atomic::{AtomicU64, Ordering};
 
-use super::input_authority::{InputAuthority, WriteReceiptSender};
+use super::input_authority::{InputAuthority, PartialInput, WriteReceiptSender};
 use super::pty_writer::{Lent, PtyWriter};
 
 /// The answer to input sent while its pane is not reading.
@@ -49,7 +54,52 @@ pub(crate) struct Delivery {
     /// completed but before its caller saw the result (a select that picks another branch,
     /// an injected yield), and `pending` must never be polled again.
     outcome: Option<Outcome>,
-    written: Arc<AtomicU64>,
+    progress: Arc<Progress>,
+}
+
+/// How far a delivery got, shared with whoever waits for it or cuts it off.
+#[derive(Default)]
+struct Progress {
+    written: AtomicU64,
+    /// Up to where the bytes are written or being written.
+    claimed: switchy_thread::sync::Mutex<Claim>,
+}
+
+#[derive(Default)]
+struct Claim {
+    end: usize,
+    /// Nothing past `end` is written.
+    cut: bool,
+}
+
+impl Progress {
+    /// The end of the piece at `offset` of an input of `length`, which is written now;
+    /// `offset` itself when the input was cut off there.
+    fn claim(&self, offset: usize, length: usize) -> usize {
+        let mut claim = self.claimed.lock().unwrap_or_else(PoisonError::into_inner);
+        if !claim.cut {
+            claim.end = claim.end.max(length.min(offset + PIECE));
+        }
+        claim.end
+    }
+
+    /// Whether the input was cut off at `offset`.
+    fn ends_at(&self, offset: usize) -> bool {
+        let claim = self.claimed.lock().unwrap_or_else(PoisonError::into_inner);
+        claim.cut && claim.end <= offset
+    }
+
+    fn is_cut(&self) -> bool {
+        let claim = self.claimed.lock().unwrap_or_else(PoisonError::into_inner);
+        claim.cut
+    }
+
+    /// Write nothing that is not being written yet; returns how much is.
+    fn cut(&self) -> usize {
+        let mut claim = self.claimed.lock().unwrap_or_else(PoisonError::into_inner);
+        claim.cut = true;
+        claim.end
+    }
 }
 
 /// A finished delivery's result, kept to hand out again.
@@ -91,17 +141,17 @@ impl Delivery {
         authority: Option<InputAuthority>,
         bytes: Vec<u8>,
     ) -> Self {
-        let written = Arc::new(AtomicU64::new(0));
+        let progress = Arc::new(Progress::default());
         let pending = Box::pin(deliver(
             Arc::clone(writer),
             authority,
             bytes,
-            Arc::clone(&written),
+            Arc::clone(&progress),
         ));
         Self {
             pending,
             outcome: None,
-            written,
+            progress,
         }
     }
 
@@ -109,14 +159,14 @@ impl Delivery {
     /// whole [`STALL`] passes without a byte written. A stalled delivery
     /// carries on; [`Self::finish`] waits for the rest.
     pub(crate) async fn until_stalled(&mut self) -> Option<io::Result<()>> {
-        let mut seen = self.written.load(Ordering::SeqCst);
+        let mut seen = self.progress.written.load(Ordering::SeqCst);
         loop {
             // `inject_yields` cannot see inside `select!`: yield here by hand.
             switchy_async::task::yield_now().await;
             switchy_async::select! {
                 result = settle_pending(&mut self.pending, &mut self.outcome) => return Some(result),
                 () = bmux_plugin_sdk::rt::time::sleep(STALL) => {
-                    let now = self.written.load(Ordering::SeqCst);
+                    let now = self.progress.written.load(Ordering::SeqCst);
                     if now == seen {
                         return None;
                     }
@@ -124,6 +174,19 @@ impl Delivery {
                 }
             }
         }
+    }
+
+    /// Wait no longer than [`STALL`]: the delivery's result, or `None` with the
+    /// delivery cut off, and how many bytes its terminal then takes. It ends
+    /// once the piece being written is read.
+    async fn or_cut(&mut self) -> (Option<io::Result<()>>, usize) {
+        // `inject_yields` cannot see inside `select!`: yield here by hand.
+        switchy_async::task::yield_now().await;
+        let result = switchy_async::select! {
+            result = settle_pending(&mut self.pending, &mut self.outcome) => Some(result),
+            () = bmux_plugin_sdk::rt::time::sleep(STALL) => None,
+        };
+        (result, self.progress.cut())
     }
 
     /// Wait for a stalled delivery to end, however long its program takes to read.
@@ -147,6 +210,10 @@ pub(crate) struct Input {
 }
 
 impl Input {
+    fn partial(&self) -> Option<&Arc<PartialInput>> {
+        self.answer.as_ref().and_then(WriteReceiptSender::partial)
+    }
+
     fn answer(&mut self, result: Result<(), String>) {
         if let Some(answer) = self.answer.take() {
             let _ = answer.send(result);
@@ -193,7 +260,10 @@ impl Inputs {
         retired: &(dyn Fn() -> bool + Send + Sync),
     ) -> io::Result<()> {
         if self.stalled.is_some() {
-            if input.answer.is_some() {
+            if input.partial().is_some() {
+                // None of it is taken.
+                input.answer(Ok(()));
+            } else if input.answer.is_some() {
                 input.answer(Err(NOT_READING.to_owned()));
             } else if self.backlog_bytes.saturating_add(input.bytes.len()) > BACKLOG_LIMIT {
                 switchy_log::warn!(
@@ -224,6 +294,16 @@ impl Inputs {
             input.authority.clone(),
             std::mem::take(&mut input.bytes),
         );
+        if let Some(partial) = input.partial().cloned() {
+            let (result, taken) = delivery.or_cut().await;
+            partial.take(taken);
+            let Some(result) = result else {
+                input.answer(Ok(()));
+                self.stalled = Some((delivery, input));
+                return Ok(());
+            };
+            return Self::settle(input, result);
+        }
         let Some(result) = delivery.until_stalled().await else {
             input.answer(Err(STALLED.to_owned()));
             self.stalled = Some((delivery, input));
@@ -329,7 +409,7 @@ async fn deliver(
     writer: Arc<PtyWriter>,
     authority: Option<InputAuthority>,
     mut bytes: Vec<u8>,
-    written: Arc<AtomicU64>,
+    progress: Arc<Progress>,
 ) -> io::Result<()> {
     // Held for the whole input: no protocol reply interleaves with its bytes.
     // Most input (a keystroke) is one piece: when the writer is free, it is
@@ -340,14 +420,14 @@ async fn deliver(
     if let Some(authority) = &authority {
         authority.check().await?;
     }
-    let first_end = bytes.len().min(PIECE);
+    let claims = Arc::clone(&progress);
     let (mut lent, returned, first) = blocking(move || {
         let (mut lent, held_at_once) = match writer.try_lend() {
             Some(lent) => (lent?, true),
             None => (writer.lend()?, false),
         };
-        let first = (held_at_once && !bytes.is_empty())
-            .then(|| write_piece(&mut lent, &bytes, 0, first_end));
+        let end = if held_at_once { claims.claim(0, bytes.len()) } else { 0 };
+        let first = (end > 0).then(|| write_piece(&mut lent, &bytes, 0, end));
         Ok::<_, io::Error>((lent, bytes, first))
     })
     .await??;
@@ -357,15 +437,21 @@ async fn deliver(
         && let Some(count) = wrote?
     {
         offset = count;
-        written.fetch_add(count as u64, Ordering::SeqCst);
+        progress.written.fetch_add(count as u64, Ordering::SeqCst);
     }
     // Every later piece (and a first one the wait for the writer held
     // back, or a signal interrupted) is checked again once the writer is held.
-    while offset < bytes.len() {
-        if let Some(authority) = &authority {
+    while offset < bytes.len() && !progress.ends_at(offset) {
+        // What is left of a piece whose caller was told that it arrives was already checked.
+        if let Some(authority) = &authority
+            && !progress.is_cut()
+        {
             authority.check().await?;
         }
-        let end = bytes.len().min(offset + PIECE);
+        let end = progress.claim(offset, bytes.len());
+        if end == offset {
+            break;
+        }
         let (back, returned, wrote) = blocking(move || {
             let wrote = write_piece(&mut lent, &bytes, offset, end);
             (lent, bytes, wrote)
@@ -374,10 +460,11 @@ async fn deliver(
         (lent, bytes) = (back, returned);
         if let Some(count) = wrote? {
             offset += count;
-            written.fetch_add(count as u64, Ordering::SeqCst);
+            progress.written.fetch_add(count as u64, Ordering::SeqCst);
         }
     }
-    if bytes.is_empty() {
+    // The last piece is flushed with it, but there was none, or it was cut off.
+    if bytes.is_empty() || offset < bytes.len() {
         blocking(move || flush(&mut lent)).await??;
     }
     Ok(())
@@ -455,7 +542,7 @@ mod tests {
             Delivery {
                 pending: Box::pin(async { Ok(()) }),
                 outcome: None,
-                written: Arc::new(AtomicU64::new(0)),
+                progress: Arc::default(),
             },
             stalled_input,
         ));
@@ -786,6 +873,57 @@ mod tests {
         inputs.offer(fifth, &retired).await.unwrap();
         assert_eq!(fifth_answer.await.unwrap(), Ok(()));
         assert_eq!(output.bytes(), b"firstthirdfourthfifth");
+    }
+
+    /// A partial input behind a program that stopped reading: its sender learns which bytes
+    /// arrive, although its authority ends with its answer, and sending the rest again until
+    /// it is taken delivers every byte once.
+    #[switchy_async::test]
+    async fn a_partial_input_says_what_arrives_and_the_rest_can_be_sent_again() {
+        let retired = || false;
+        let (writer, read, output) = deaf();
+        let mut inputs = Inputs::new(writer);
+        let whole: Vec<u8> = (0..PIECE * 3 + 7)
+            .map(|i| u8::try_from(i % 251).unwrap())
+            .collect();
+        let partial = |from: usize| {
+            let (answer, answered) = switchy_async::sync::oneshot::channel();
+            let allowed = Arc::new(AtomicBool::new(true));
+            let taken = Arc::new(PartialInput::default());
+            let input = Input {
+                bytes: whole[from..].to_vec(),
+                authority: Some(authority(&allowed, "the invocation ended")),
+                answer: Some(WriteReceiptSender::Partial(
+                    Box::new(WriteReceiptSender::Async(answer)),
+                    Arc::clone(&taken),
+                )),
+                _permit: None,
+                reply: false,
+            };
+            (input, answered, taken, allowed)
+        };
+
+        let (input, answered, taken, allowed) = partial(0);
+        inputs.offer(input, &retired).await.unwrap();
+        assert_eq!(answered.await.unwrap(), Ok(()));
+        assert_eq!(taken.settled(false), PIECE, "the piece being written");
+        allowed.store(false, Ordering::SeqCst);
+
+        let (input, answered, taken, _allowed) = partial(PIECE);
+        inputs.offer(input, &retired).await.unwrap();
+        assert_eq!(answered.await.unwrap(), Ok(()));
+        assert_eq!(taken.settled(false), 0, "the program does not read");
+
+        read.send(()).unwrap();
+        let result = inputs.unstalled().await;
+        inputs.resume(result, &retired).await.unwrap();
+        assert_eq!(output.bytes(), whole[..PIECE], "nothing past what was taken");
+
+        let (input, answered, taken, _allowed) = partial(PIECE);
+        inputs.offer(input, &retired).await.unwrap();
+        assert_eq!(answered.await.unwrap(), Ok(()));
+        assert_eq!(taken.settled(false), whole.len() - PIECE);
+        assert_eq!(output.bytes(), whole);
     }
 
     /// A terminal reply that cannot be written is reported, not taken as a

@@ -2,6 +2,7 @@
 use std::io;
 use std::time::Duration;
 use switchy_thread::sync::Arc;
+use switchy_thread::sync::atomic::{AtomicUsize, Ordering};
 use switchy_time::Instant;
 
 type WriteReceipt = switchy_thread::sync::mpsc::Receiver<Result<(), String>>;
@@ -22,15 +23,62 @@ pub(crate) enum WriteReceiptSender {
     /// reading it is refused at once (and its write slot freed), as input
     /// someone waits on is, rather than kept.
     Discard,
+    /// The caller sends again what the pane did not take (see [`PartialInput`]).
+    Partial(Box<Self>, Arc<PartialInput>),
 }
 
 impl WriteReceiptSender {
+    /// The input's count of taken bytes, when its caller sends the rest again.
+    pub(crate) const fn partial(&self) -> Option<&Arc<PartialInput>> {
+        match self {
+            Self::Partial(_, partial) => Some(partial),
+            Self::Sync(_) | Self::Async(_) | Self::Discard => None,
+        }
+    }
+
     pub(crate) fn send(self, result: Result<(), String>) -> Result<(), Result<(), String>> {
         match self {
             Self::Sync(sender) => sender.send(result).map_err(|error| error.0),
             Self::Async(sender) => sender.send(result),
             Self::Discard => Ok(()),
+            Self::Partial(sender, _) => sender.send(result),
         }
+    }
+}
+
+/// Records the first bytes of an input, given how many.
+type RecordTaken = Box<dyn FnOnce(usize) + Send>;
+
+/// An input whose caller sends again what the pane did not take: how much it
+/// took, and the recording of just that.
+#[derive(Default)]
+pub(crate) struct PartialInput {
+    taken: AtomicUsize,
+    record: switchy_thread::sync::Mutex<Option<RecordTaken>>,
+}
+
+impl PartialInput {
+    /// The pane took the first `count` bytes: they arrive, and no others do.
+    pub(crate) fn take(&self, count: usize) {
+        self.taken.store(count, Ordering::SeqCst);
+    }
+
+    /// Record the input with `record` once it is known how much was taken.
+    pub(crate) fn record_with(&self, record: impl FnOnce(usize) + Send + 'static) {
+        if let Ok(mut slot) = self.record.lock() {
+            *slot = Some(Box::new(record));
+        }
+    }
+
+    /// The input settled: record what was taken, and return how much that is.
+    /// `failed` input may have arrived up to its end, so all of it is recorded.
+    pub(crate) fn settled(&self, failed: bool) -> usize {
+        let taken = self.taken.load(Ordering::SeqCst);
+        let record = self.record.lock().ok().and_then(|mut slot| slot.take());
+        if let Some(record) = record {
+            record(if failed { usize::MAX } else { taken });
+        }
+        taken
     }
 }
 
@@ -122,6 +170,8 @@ fn write_slots() -> Arc<switchy_async::sync::Semaphore> {
 struct InvocationScope {
     context: Option<Arc<bmux_plugin_sdk::NativeServiceContext>>,
     receipts: Option<ScopedReceipts>,
+    /// The invocation's caller sends again what is not taken.
+    partial: Option<Arc<PartialInput>>,
 }
 
 /// One activation's synchronous input invocations, keyed by the thread
@@ -145,7 +195,7 @@ impl InputScopes {
         let id = switchy_thread::thread::current().id();
         let scope = scopes.entry(id).or_default();
         let result = f(scope);
-        if scope.context.is_none() && scope.receipts.is_none() {
+        if scope.context.is_none() && scope.receipts.is_none() && scope.partial.is_none() {
             scopes.remove(&id);
         }
         drop(scopes);
@@ -166,6 +216,31 @@ impl InputScopes {
     fn context(&self) -> Option<Arc<bmux_plugin_sdk::NativeServiceContext>> {
         self.with(|scope| scope.context.clone())
     }
+
+    /// The input this thread is queueing, if its caller sends again what is not taken.
+    pub(crate) fn partial(&self) -> Option<Arc<PartialInput>> {
+        self.with(|scope| scope.partial.clone())
+    }
+}
+
+/// Run `effect`, which queues one input, so that the input may be taken in
+/// part when `partial` is given.
+pub(crate) fn with_partial<T>(
+    host: &crate::runtime::PaneRuntimeHost,
+    partial: Option<Arc<PartialInput>>,
+    effect: impl FnOnce() -> T,
+) -> T {
+    struct Restore<'a>(&'a InputScopes, Option<Arc<PartialInput>>);
+    impl Drop for Restore<'_> {
+        fn drop(&mut self) {
+            let previous = self.1.take();
+            self.0.with(|scope| scope.partial = previous);
+        }
+    }
+    let scopes = host.input_scopes();
+    let previous = scopes.with(|scope| std::mem::replace(&mut scope.partial, partial));
+    let _restore = Restore(scopes, previous);
+    effect()
 }
 
 /// Run synchronous input enqueue `effect` under `context`, then wait for
@@ -387,7 +462,10 @@ pub(crate) fn settled_local_command(
         debug_assert_eq!(receipts.is_unanswered(), unanswered);
         match prepared {
             Ok((bytes, permit, authority)) => {
-                let sender = receipts.allocate_sender();
+                let mut sender = receipts.allocate_sender();
+                if let Some(partial) = &scope.partial {
+                    sender = WriteReceiptSender::Partial(Box::new(sender), Arc::clone(partial));
+                }
                 Ok(super::PaneRuntimeCommand::AdmittedInput(
                     bytes, sender, permit, authority,
                 ))

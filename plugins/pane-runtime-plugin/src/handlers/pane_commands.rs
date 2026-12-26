@@ -13,6 +13,7 @@ use bmux_pane_runtime_plugin_api::pane_runtime_commands::{
     self as api, FloatingPaneAck, PaneAck, PaneCommandError, SessionAck, SessionRuntimeCommandError,
 };
 use bmux_pane_runtime_plugin_api::pane_runtime_events::{AttachViewComponent, PaneEvent};
+use bmux_pane_runtime_plugin_api::pane_runtime_partial_input_v1 as partial_api;
 use bmux_pane_runtime_state::{
     FloatingPaneLayer, FloatingPaneScope, LayoutRect, PaneResizeDirection,
 };
@@ -21,7 +22,9 @@ use bmux_session_models::{ClientId, SessionId};
 use bmux_sessions_plugin_api::sessions_events::{self, SessionEvent};
 use serde::{Deserialize, Serialize};
 
+use crate::runtime::input_authority::{self, PartialInput};
 use switchy_log::warn;
+use switchy_thread::sync::Arc;
 use switchy_uuid::Uuid;
 
 // ── Wire-format argument structs ─────────────────────────────────
@@ -1263,6 +1266,75 @@ async fn mutating<T: Send + 'static>(
 type PaddingState = bmux_pane_runtime_plugin_api::pane_runtime_state::PanePaddingState;
 type PaddingSpec = bmux_pane_runtime_plugin_api::pane_runtime_state::PanePaddingSpec;
 
+/// Write `request` to its pane; with `partial`, only as much as its program reads now.
+async fn direct_input(
+    plugin: &crate::PaneRuntimePlugin,
+    cx: &Call,
+    request: PaneDirectInputArgs,
+    partial: Option<Arc<PartialInput>>,
+) -> Answer<PaneAck> {
+    let (host, ctx) = plugin.attach_invocation(cx)?;
+    if ctx.cancellation.is_cancelled() {
+        return Err(author::Error::failed("pane direct input cancelled"));
+    }
+    if let Some(client) = ctx.caller_client_id {
+        match super::attach_commands::fast_local_attach_input_check(
+            &host,
+            ClientId(client),
+            SessionId(request.session_id),
+        ) {
+            Some(super::attach_commands::FastInputDecision::Allow) => {
+                return input_authority::with_local_settled_async(&host, Arc::clone(&ctx), || {
+                    input_authority::with_partial(&host, partial, || {
+                        pane_direct_input(&host, request, &ctx, false)
+                    })
+                })
+                .await
+                .map_err(author::Error::failed);
+            }
+            Some(super::attach_commands::FastInputDecision::DenyObserver) => {
+                return Err(author::Error::failed(
+                    "observer connection cannot mutate pane runtime",
+                ));
+            }
+            Some(super::attach_commands::FastInputDecision::Deny { reason }) => {
+                return Ok(Err(PaneCommandError::Denied { reason }));
+            }
+            None => {}
+        }
+    }
+    // A client left with no input target on purpose writes nowhere.
+    let cleared = cx
+        .caller_client_id()
+        .is_some_and(|client| host.cleared_selections().cleared(client));
+    settled(plugin, cx, move |host, ctx| {
+        input_authority::with_partial(host, partial, || {
+            pane_direct_input(host, request, ctx, cleared)
+        })
+    })
+    .await
+}
+
+impl partial_api::v1::PaneRuntimePartialInputV1 for crate::PaneRuntimePlugin {
+    async fn write_some(
+        &self,
+        cx: &Call,
+        session_id: Uuid,
+        pane_id: Uuid,
+        data: Vec<u8>,
+    ) -> Answer<u32> {
+        let partial = Arc::new(PartialInput::default());
+        let request = PaneDirectInputArgs {
+            session_id,
+            pane_id,
+            data,
+        };
+        let answer = direct_input(self, cx, request, Some(Arc::clone(&partial))).await;
+        let taken = partial.settled(!matches!(answer, Ok(Ok(_))));
+        Ok(answer?.map(|_| u32::try_from(taken).unwrap_or(u32::MAX)))
+    }
+}
+
 impl api::v1::PaneRuntimeCommands for crate::PaneRuntimePlugin {
     async fn set_pane_padding(
         &self,
@@ -1775,64 +1847,12 @@ impl api::v1::PaneRuntimeCommands for crate::PaneRuntimePlugin {
         pane_id: Uuid,
         data: Vec<u8>,
     ) -> Answer<PaneAck> {
-        let (host, ctx) = self.attach_invocation(cx)?;
-        if ctx.cancellation.is_cancelled() {
-            return Err(author::Error::failed("pane direct input cancelled"));
-        }
-        if let Some(client) = ctx.caller_client_id {
-            match super::attach_commands::fast_local_attach_input_check(
-                &host,
-                ClientId(client),
-                SessionId(session_id),
-            ) {
-                Some(super::attach_commands::FastInputDecision::Allow) => {
-                    return crate::runtime::input_authority::with_local_settled_async(
-                        &host,
-                        switchy_thread::sync::Arc::clone(&ctx),
-                        || {
-                            pane_direct_input(
-                                &host,
-                                PaneDirectInputArgs {
-                                    session_id,
-                                    pane_id,
-                                    data,
-                                },
-                                &ctx,
-                                false,
-                            )
-                        },
-                    )
-                    .await
-                    .map_err(author::Error::failed);
-                }
-                Some(super::attach_commands::FastInputDecision::DenyObserver) => {
-                    return Err(author::Error::failed(
-                        "observer connection cannot mutate pane runtime",
-                    ));
-                }
-                Some(super::attach_commands::FastInputDecision::Deny { reason }) => {
-                    return Ok(Err(PaneCommandError::Denied { reason }));
-                }
-                None => {}
-            }
-        }
-        // A client left with no input target on purpose writes nowhere.
-        let cleared = cx
-            .caller_client_id()
-            .is_some_and(|client| host.cleared_selections().cleared(client));
-        settled(self, cx, move |host, ctx| {
-            pane_direct_input(
-                host,
-                PaneDirectInputArgs {
-                    session_id,
-                    pane_id,
-                    data,
-                },
-                ctx,
-                cleared,
-            )
-        })
-        .await
+        let request = PaneDirectInputArgs {
+            session_id,
+            pane_id,
+            data,
+        };
+        direct_input(self, cx, request, None).await
     }
 
     async fn execution_pane_input(

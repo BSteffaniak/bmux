@@ -13622,8 +13622,23 @@ impl bmux_pane_runtime_state::SessionRuntimeManagerApi for ServerSessionRuntimeA
                         .then(|| self.host.pane_input_recording_data(&data))
                         .flatten();
                     pane.send_input_as(data, authority_session_id)?;
-                    if let Some((handle, data)) = recording_data {
-                        record_pane_input_raw(&handle, data, owner_session_id, pane_id, client_id);
+                    if let Some((handle, mut data)) = recording_data {
+                        let record = move |taken: usize| {
+                            data.truncate(taken);
+                            if !data.is_empty() {
+                                record_pane_input_raw(
+                                    &handle,
+                                    data,
+                                    owner_session_id,
+                                    pane_id,
+                                    client_id,
+                                );
+                            }
+                        };
+                        match host.input_scopes().partial() {
+                            Some(partial) => partial.record_with(record),
+                            None => record(usize::MAX),
+                        }
                     }
                     Ok::<(), SessionRuntimeError>(())
                 })

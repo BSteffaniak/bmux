@@ -431,6 +431,20 @@ interface pane-runtime-shared-input-v1 {
         -> result<unit, pane-runtime-execution-v4.terminal-execution-error>;
 }
 
+// Input too large to be written in one go, sent to a pane at the speed its
+// program reads.
+@capability(PANE_RUNTIME_WRITE)
+@access(input)
+interface pane-runtime-partial-input-v1 {
+    // Write `data` to a pane as `pane-direct-input` does, but take only what its
+    // program reads within a moment, as write(2) may. The answer is how many
+    // bytes were taken from the front: those arrive, each once, and nothing
+    // after them does. The caller sends the rest again, later; 0 means the
+    // program is not reading now.
+    command write-some(session_id: uuid, pane_id: uuid, data: list<u8>)
+        -> result<u32, pane-runtime-commands.pane-command-error>;
+}
+
 @capability(PANE_RUNTIME_SPAWN_V1)
 @access(observe)
 interface pane-runtime-spawn-v1 {
@@ -2019,6 +2033,7 @@ interface pane-runtime-output-filters-v1 {
 world pane-runtime {
     provide pane-runtime-view-size-v1;
     provide pane-runtime-shared-input-v1;
+    provide pane-runtime-partial-input-v1;
     provide pane-runtime-pointer-grid-v3;
     provide pane-runtime-live-presentation-v1;
     provide pane-runtime-human-input-v1;
