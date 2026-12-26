@@ -469,11 +469,13 @@ pub trait SessionRuntimeManagerApi: Send + Sync {
     // ── Pane lifecycle ─────────────────────────────────────────────
 
     /// Split a pane with a fresh shell, answering once the shell started.
+    /// The target keeps `ratio_percent` (10..=90, clamped) of its place.
     fn split_pane(
         &self,
         session_id: SessionId,
         target: Option<PaneSelector>,
         direction: PaneSplitDirection,
+        ratio_percent: u8,
     ) -> RuntimeFuture<'_, bmux_error::Result<Uuid>>;
 
     fn launch_pane(
@@ -1065,6 +1067,7 @@ impl SessionRuntimeManagerApi for NoopSessionRuntimeManager {
         _session_id: SessionId,
         _target: Option<PaneSelector>,
         _direction: PaneSplitDirection,
+        _ratio_percent: u8,
     ) -> RuntimeFuture<'_, bmux_error::Result<Uuid>> {
         Box::pin(std::future::ready(Err(bmux_error::err!(
             "pane-runtime plugin not active"

@@ -496,7 +496,7 @@ split-pane [direction=vertical|horizontal|v|h] [ratio=<f64>]
 | Arg         | Type   | Required | Default               | Description                                         |
 | ----------- | ------ | -------- | --------------------- | --------------------------------------------------- |
 | `direction` | string | no       | `vertical`            | Split direction. `v`/`vertical` or `h`/`horizontal` |
-| `ratio`     | f64    | no       | none (server default) | Split ratio (0.0-1.0)                               |
+| `ratio`     | f64    | no       | `0.5`                 | Share the split pane keeps, from 0.1 to 0.9         |
 
 Increments `${PANE_COUNT}`.
 
