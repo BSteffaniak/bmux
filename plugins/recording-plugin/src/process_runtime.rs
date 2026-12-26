@@ -1,7 +1,9 @@
 //! Typed process orchestration. This module never owns a PTY engine.
 use crate::process_dispatch::ProcessDispatchClient;
 use bmux_error::{Context, Result, ensure};
-use bmux_pane_runtime_plugin_api::pane_runtime_execution_v4 as pane;
+use bmux_pane_runtime_plugin_api::{
+    pane_runtime_capture_v1 as capture, pane_runtime_execution_v4 as pane,
+};
 use bmux_plugin_sdk::rt;
 use bmux_recording_plugin_api::recording_process_v4 as process;
 use std::path::{Path, PathBuf};
@@ -448,6 +450,21 @@ impl ProcessService {
             })?
     }
 
+    pub(crate) async fn capture_warning(
+        &self,
+        run_id: Uuid,
+    ) -> Result<Option<String>, process::ProcessError> {
+        let value = self.load(run_id).map_err(failure)?;
+        if value.capture_finalized {
+            return Ok(finalized_warning(&value));
+        }
+        let Ok(reference) = execution(&value) else {
+            return Ok(None);
+        };
+        let mut client = ProcessDispatchClient::new(&self.caller);
+        Ok(capture_warning(&mut client, reference).await)
+    }
+
     pub(crate) async fn wait_capabilities(
         &self,
     ) -> Result<bmux_pane_runtime_plugin_api::pane_runtime_presentation_wait_v1::WaitCapabilities>
@@ -612,7 +629,7 @@ impl ProcessService {
             value.exit_code = status.exit_code;
             value.target_exited = target_exit_observed(&status);
             value.terminal_session_ended = status.terminal_session_ended;
-            value.capture_eof = authority.capture_complete;
+            value.capture_eof = authority.capture_complete || capture_settled(&status);
             value.recovery_required = authority.recovery_required;
             if !capture_active && !original_closed {
                 value.timing_complete = false;
@@ -620,12 +637,7 @@ impl ProcessService {
             }
             value.cleanup_complete = status.cleanup_complete;
             value.capture_watermark = authority.continuation_cursor.offset;
-            value.output_drained = status.output_drained
-                && status.terminal_session_ended
-                && matches!(
-                    status.capture_integrity,
-                    pane::TerminalCaptureIntegrity::Complete
-                );
+            value.output_drained = capture_settled(&status);
             value.output_watermark = status.output_watermark;
             if let Some(error) = status.error {
                 value.errors.push(error);
@@ -989,10 +1001,6 @@ impl ProcessService {
                     && batch.continuation == offset + u64::try_from(batch.data.len())?,
                 "ordered capture identity or cursor mismatch"
             );
-            ensure!(
-                bytes.len().saturating_add(batch.data.len()) <= 256 * 1024 * 1024,
-                "ordered capture exceeds bound"
-            );
             bytes.extend_from_slice(&batch.data);
             offset = batch.continuation;
             if batch.eof {
@@ -1005,9 +1013,8 @@ impl ProcessService {
     }
 
     async fn persist_raw_source(&self, value: &process::RunStatus, watermark: u64) -> Result<()> {
-        let reservation = self.store()?.reservation(value.run_id)?;
         let mut client = ProcessDispatchClient::new(&self.caller);
-        let bytes = collect_raw_source(&mut client, reservation.initial_cursor, watermark).await?;
+        let bytes = collect_raw_source(&mut client, &execution(value)?, watermark).await?;
         let path = self
             .root
             .join(value.recording_id.to_string())
@@ -1080,12 +1087,7 @@ impl ProcessService {
             .await?;
         ensure!(
             !matches!(status.phase, pane::TerminalExecutionPhase::Running)
-                && status.output_drained
-                && status.terminal_session_ended
-                && matches!(
-                    status.capture_integrity,
-                    pane::TerminalCaptureIntegrity::Complete
-                ),
+                && capture_settled(&status),
             "process exit and capture drain are not yet complete"
         );
         ensure!(
@@ -1093,6 +1095,8 @@ impl ProcessService {
             "execution capture failed: {:?}",
             status.error
         );
+        // Without a whole source, there is nothing to check the recording's own events against.
+        let whole = capture_is_whole(&mut client, &status).await?;
         let final_screen = self
             .execution_screen(&mut client, execution(&initial)?)
             .await?;
@@ -1108,9 +1112,11 @@ impl ProcessService {
         // never hold recording authority's mutex across a service round trip.
         self.close_original_writer(&initial, status.output_watermark)?;
         validate_projected_output(&self.root.join(initial.recording_id.to_string()))?;
-        self.persist_raw_source(&initial, status.output_watermark)
-            .await?;
-        self.persist_ordered_capture(&initial).await?;
+        if whole {
+            self.persist_raw_source(&initial, status.output_watermark)
+                .await?;
+            self.persist_ordered_capture(&initial).await?;
+        }
         let guard = self
             .mutation
             .lock()
@@ -1134,7 +1140,9 @@ impl ProcessService {
         // Stop joins the projected event writer; compare the independent raw copy with runtime authority
         // before acknowledging finalization, including interruption-recovery retries.
         ensure!(
-            std::fs::metadata(directory.join("output.raw"))?.len() == status.output_watermark,
+            !whole
+                || std::fs::metadata(directory.join("output.raw"))?.len()
+                    == status.output_watermark,
             "canonical capture does not match drained execution output watermark"
         );
         crate::durable::write_atomic(&directory.join("screen.txt"), final_screen.as_bytes())?;
@@ -1148,11 +1156,109 @@ impl ProcessService {
         value.capture_eof = status.output_drained;
         value.capture_watermark = status.output_watermark;
         value.recording_watermark = status.output_watermark;
-        value.durable_recording_complete = true;
+        value.durable_recording_complete = whole;
         value.cleanup_complete = status.cleanup_complete;
         store.replace(expected, &mut value)?;
         drop(guard);
         Ok(value)
+    }
+}
+
+/// Whether the terminal session ended and its capture with it, without an error. The capture
+/// may still be incomplete: one past its limit dropped its oldest output.
+fn capture_settled(status: &pane::TerminalExecutionStatus) -> bool {
+    status.output_drained
+        && status.terminal_session_ended
+        && match status.capture_integrity {
+            pane::TerminalCaptureIntegrity::Complete => true,
+            pane::TerminalCaptureIntegrity::Incomplete => status.error.is_none(),
+            pane::TerminalCaptureIntegrity::Capturing => false,
+        }
+}
+
+/// Whether the capture of a finished run holds the whole output, rather than only its newest.
+/// The answer is final: a capture that says it is incomplete must have dropped output.
+async fn capture_is_whole(
+    client: &mut impl bmux_plugin_sdk::TypedDispatchClient,
+    status: &pane::TerminalExecutionStatus,
+) -> Result<bool> {
+    if matches!(
+        status.capture_integrity,
+        pane::TerminalCaptureIntegrity::Complete
+    ) {
+        return Ok(true);
+    }
+    ensure!(
+        capture_was_cut(client, status.execution.clone()).await?,
+        "the output capture is incomplete although it dropped nothing; retry finish"
+    );
+    Ok(false)
+}
+
+/// Whether the capture passed its limit and dropped its oldest events.
+async fn capture_was_cut(
+    client: &mut impl bmux_plugin_sdk::TypedDispatchClient,
+    reference: pane::TerminalExecutionRef,
+) -> Result<bool> {
+    let extent = capture::client::extent(client, reference)
+        .await?
+        .map_err(|error| bmux_error::err!("capture extent: {error:?}"))?;
+    Ok(is_cut(&extent))
+}
+
+/// What to tell the user of a capture near or past its limit.
+async fn capture_warning(
+    client: &mut impl bmux_plugin_sdk::TypedDispatchClient,
+    reference: pane::TerminalExecutionRef,
+) -> Option<String> {
+    let extent = match capture::client::extent(client, reference).await {
+        Ok(Ok(extent)) => extent,
+        Ok(Err(error)) => {
+            switchy_log::debug!(?error, "capture extent unavailable");
+            return None;
+        }
+        Err(error) => {
+            switchy_log::debug!(%error, "capture extent unavailable");
+            return None;
+        }
+    };
+    describe_extent(&extent)
+}
+
+/// What to tell the user of a finalized run whose capture had dropped output.
+pub(crate) fn finalized_warning(status: &process::RunStatus) -> Option<String> {
+    finalized_incomplete(status).then(|| {
+        "the output capture is incomplete: it passed its limit and dropped its oldest output; \
+         raise execution.capture_limit_bytes of bmux.pane_runtime to keep more"
+            .into()
+    })
+}
+
+/// Whether the run finished with a capture that had dropped output.
+const fn finalized_incomplete(status: &process::RunStatus) -> bool {
+    matches!(status.phase, process::RunPhase::Finalized) && !status.durable_recording_complete
+}
+
+/// As the pane runtime decides it: what was dropped may be resizes alone, without output.
+const fn is_cut(extent: &capture::CaptureExtent) -> bool {
+    extent.oldest_offset > 0
+}
+
+fn describe_extent(extent: &capture::CaptureExtent) -> Option<String> {
+    let limit = extent.limit_bytes;
+    if is_cut(extent) {
+        Some(format!(
+            "the output capture is incomplete: it passed its limit of {limit} bytes and dropped \
+             its oldest output; raise execution.capture_limit_bytes of bmux.pane_runtime to keep \
+             more. The recording itself holds the whole run and keeps growing on disk"
+        ))
+    } else if extent.nearly_full {
+        Some(format!(
+            "the output capture is past three quarters of its limit of {limit} bytes; past the \
+             limit it drops its oldest output and is incomplete"
+        ))
+    } else {
+        None
     }
 }
 
@@ -1352,6 +1458,9 @@ impl process::RecordingProcessV4Service for ProcessService {
         Box::pin(async move {
             let value = self.refresh(run_id).await.map_err(failure)?;
             let directory = self.root.join(value.recording_id.to_string());
+            if finalized_incomplete(&value) {
+                return read_cut_output(&directory, &value, since, max_bytes).map_err(failure);
+            }
             if value.capture_finalized {
                 return read_output_through(
                     &directory,
@@ -1373,6 +1482,15 @@ impl process::RecordingProcessV4Service for ProcessService {
                 .await
                 .map_err(failure)?;
             }
+            let mut client = ProcessDispatchClient::new(&self.caller);
+            // The recording holds what the capture dropped: from here on, and once the run is
+            // finalized, a cut run is read from it alone.
+            if capture_was_cut(&mut client, execution(&value).map_err(failure)?)
+                .await
+                .map_err(failure)?
+            {
+                return read_cut_output(&directory, &value, since, max_bytes).map_err(failure);
+            }
             ensure_read_limit(since, max_bytes, value.output_watermark).map_err(failure)?;
             let mut cursor = self
                 .store()
@@ -1381,7 +1499,6 @@ impl process::RecordingProcessV4Service for ProcessService {
                 .map_err(failure)?
                 .initial_cursor;
             cursor.offset = since;
-            let mut client = ProcessDispatchClient::new(&self.caller);
             let response = pane::client::capture_resume(
                 &mut client,
                 cursor.clone(),
@@ -1406,9 +1523,19 @@ impl process::RecordingProcessV4Service for ProcessService {
                         complete: value.output_drained && next_cursor == value.output_watermark,
                     })
                 }
-                pane::TerminalCaptureResponse::Gap { value: gap } => Err(failure(
-                    bmux_error::err!("canonical raw read GAP: {}", gap.reason),
-                )),
+                // Dropped since it was asked above.
+                pane::TerminalCaptureResponse::Gap { value: gap }
+                    if gap.oldest.spool_generation == cursor.spool_generation =>
+                {
+                    read_cut_output(&directory, &value, since, max_bytes).map_err(failure)
+                }
+                pane::TerminalCaptureResponse::Gap { value: gap } => {
+                    Err(failure(bmux_error::err!(
+                        "canonical raw read GAP: {}; requested={since} oldest={}",
+                        gap.reason,
+                        gap.oldest.offset
+                    )))
+                }
             }
         })
     }
@@ -1623,7 +1750,35 @@ pub(crate) fn read_output(
     since: u64,
     max_bytes: u32,
 ) -> Result<process::OutputRead> {
+    if finalized_incomplete(status) {
+        return read_cut_output(directory, status, since, max_bytes);
+    }
     read_output_through(directory, status, since, max_bytes, None)
+}
+
+/// Reads a run whose capture dropped output from the recording, which has all of it. The end
+/// is an empty read that goes on where it began, never `complete`.
+fn read_cut_output(
+    directory: &Path,
+    status: &process::RunStatus,
+    since: u64,
+    max_bytes: u32,
+) -> Result<process::OutputRead> {
+    let held = std::fs::metadata(directory.join("output.live"))?.len();
+    // The recording may be behind the capture, and lacks the queries bmux itself answered.
+    ensure_read_limit(since, max_bytes, held.max(status.output_watermark))?;
+    if since >= held {
+        return Ok(process::OutputRead {
+            run_id: status.run_id,
+            since,
+            next_cursor: since,
+            data: Vec::new(),
+            complete: false,
+        });
+    }
+    let mut read = read_output_through(directory, status, since, max_bytes, Some(held))?;
+    read.complete = false;
+    Ok(read)
 }
 
 fn read_output_through(
@@ -1696,40 +1851,63 @@ fn validate_raw_batch(
     Ok(())
 }
 
+/// The whole output of a finished run, from its capture's events. (Raw reads would decode the
+/// events before their offset each time.)
 async fn collect_raw_source(
     client: &mut impl bmux_plugin_sdk::TypedDispatchClient,
-    mut cursor: pane::TerminalCaptureCursor,
+    reference: &pane::TerminalExecutionRef,
     watermark: u64,
 ) -> Result<Vec<u8>> {
-    ensure!(
-        cursor.offset == 0 && watermark <= 64 * 1024 * 1024,
-        "invalid canonical raw boundary"
-    );
+    let mut offset = 0;
+    let mut framed = Vec::new();
     let mut bytes = Vec::new();
-    while cursor.offset < watermark {
-        match capture_resume(client, cursor.clone()).await? {
-            pane::TerminalCaptureResponse::Batch { value: batch } => {
-                ensure!(
-                    batch.cursor == cursor
-                        && batch.continuation.execution == cursor.execution
-                        && batch.continuation.spool_generation == cursor.spool_generation
-                        && batch.continuation.offset > cursor.offset
-                        && batch.continuation.offset <= watermark
-                        && cursor.offset.checked_add(u64::try_from(batch.data.len())?)
-                            == Some(batch.continuation.offset),
-                    "canonical raw verification identity/boundary mismatch"
-                );
-                bytes.extend_from_slice(&batch.data);
-                cursor = batch.continuation;
-                rt::yield_now().await;
-            }
-            pane::TerminalCaptureResponse::Gap { value: gap } => bmux_error::bail!(
-                "canonical source verification GAP: {}; cannot finalize incomplete recording",
-                gap.reason
-            ),
+    loop {
+        let part =
+            capture::client::events(client, reference.clone(), offset, CAPTURE_READ_MAX_BYTES)
+                .await?
+                .map_err(|error| bmux_error::err!("canonical capture read: {error:?}"))?;
+        ensure!(
+            part.offset == offset,
+            "canonical source verification GAP: requested={offset} oldest={}; cannot finalize \
+             incomplete recording",
+            part.offset
+        );
+        offset += u64::try_from(part.data.len())?;
+        framed.extend_from_slice(&part.data);
+        let taken = append_whole_events(&framed, &mut bytes)?;
+        framed.drain(..taken);
+        if part.extent.eof && offset == part.extent.end_offset {
+            break;
         }
+        ensure!(!part.data.is_empty(), "canonical source ended before EOF");
+        rt::yield_now().await;
     }
+    ensure!(
+        framed.is_empty() && u64::try_from(bytes.len())? == watermark,
+        "canonical raw verification boundary mismatch"
+    );
     Ok(bytes)
+}
+
+/// Appends the output of the whole events that `framed` starts with, and returns their length.
+fn append_whole_events(framed: &[u8], output: &mut Vec<u8>) -> Result<usize> {
+    use bmux_pane_runtime_plugin_api::pane_runtime_presentation_v1::{
+        TerminalCaptureEvent, TerminalCaptureEventKind,
+    };
+    let mut taken = 0;
+    while let Some((prefix, rest)) = framed[taken..].split_first_chunk::<4>() {
+        let length = usize::try_from(u32::from_le_bytes(*prefix))?;
+        ensure!(length <= 65536, "canonical capture frame exceeds bound");
+        let Some(event) = rest.get(..length) else {
+            break;
+        };
+        let event: TerminalCaptureEvent = serde_json::from_slice(event)?;
+        if let TerminalCaptureEventKind::Output { data } = event.event {
+            output.extend_from_slice(&data);
+        }
+        taken += 4 + length;
+    }
+    Ok(taken)
 }
 
 /// A successful service envelope is not proof that a native target launched.
@@ -1806,7 +1984,12 @@ mod lifecycle_consumer_tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
-    struct RawSourceClient(pane::TerminalCaptureBatch);
+    /// Serves a stored event stream, at most `max` bytes at a time.
+    struct RawSourceClient {
+        stream: Vec<u8>,
+        oldest: usize,
+        max: usize,
+    }
     impl bmux_plugin_sdk::TypedDispatchClient for RawSourceClient {
         fn invoke_service_raw(
             &mut self,
@@ -1818,13 +2001,24 @@ mod lifecycle_consumer_tests {
         ) -> impl std::future::Future<Output = bmux_plugin_sdk::TypedDispatchClientResult<Vec<u8>>>
         {
             std::future::poll_fn(move |_| {
-                assert_eq!(operation, "capture-resume");
-                let request: pane::client::CaptureResumeRequest =
+                assert_eq!(operation, "events");
+                let request: capture::client::EventsRequest =
                     bmux_plugin_sdk::decode_service_message(&payload).unwrap();
-                assert_eq!(request.cursor, self.0.cursor);
-                let response: Result<pane::TerminalCaptureResponse, pane::TerminalRecoveryError> =
-                    Ok(pane::TerminalCaptureResponse::Batch {
-                        value: self.0.clone(),
+                let start = usize::try_from(request.offset).unwrap().max(self.oldest);
+                let end = self.stream.len().min(start + self.max);
+                let response: Result<capture::CapturePart, pane::TerminalRecoveryError> =
+                    Ok(capture::CapturePart {
+                        extent: capture::CaptureExtent {
+                            oldest_offset: self.oldest as u64,
+                            end_offset: self.stream.len() as u64,
+                            dropped_bytes: 0,
+                            output_bytes: 0,
+                            limit_bytes: 0,
+                            nearly_full: false,
+                            eof: true,
+                        },
+                        offset: start as u64,
+                        data: self.stream[start..end].to_vec(),
                     });
                 std::task::Poll::Ready(Ok(
                     bmux_plugin_sdk::encode_service_message(&response).unwrap()
@@ -1833,45 +2027,101 @@ mod lifecycle_consumer_tests {
         }
     }
 
+    /// Serves what a capture holds.
+    struct ExtentClient(capture::CaptureExtent);
+    impl bmux_plugin_sdk::TypedDispatchClient for ExtentClient {
+        fn invoke_service_raw(
+            &mut self,
+            _capability: &str,
+            _kind: bmux_ipc::InvokeServiceKind,
+            _interface: &str,
+            operation: &str,
+            _payload: Vec<u8>,
+        ) -> impl std::future::Future<Output = bmux_plugin_sdk::TypedDispatchClientResult<Vec<u8>>>
+        {
+            std::future::poll_fn(move |_| {
+                assert_eq!(operation, "extent");
+                let response: Result<capture::CaptureExtent, pane::TerminalRecoveryError> =
+                    Ok(self.0.clone());
+                std::task::Poll::Ready(Ok(
+                    bmux_plugin_sdk::encode_service_message(&response).unwrap()
+                ))
+            })
+        }
+    }
+
     #[switchy_async::test]
-    async fn raw_source_preserves_bootstrap_query_separately_from_presentation() {
-        let cursor = pane::TerminalCaptureCursor {
-            execution: pane::TerminalExecutionRef {
-                session_id: Uuid::new_v4(),
-                pane_id: Uuid::new_v4(),
-                execution_token: Uuid::new_v4(),
-            },
-            spool_generation: Uuid::new_v4(),
-            offset: 0,
+    async fn a_capture_that_dropped_only_resizes_can_finish_incomplete() {
+        let status: pane::TerminalExecutionStatus = serde_json::from_value(serde_json::json!({
+            "execution": {"session_id": Uuid::new_v4(), "pane_id": Uuid::new_v4(), "execution_token": Uuid::new_v4()},
+            "phase": "exited", "lifecycle": "conventional_terminal_session",
+            "session_end": "ended", "terminal_session_ended": true,
+            "capture_integrity": "incomplete", "exit_code": 0, "signal": null,
+            "output_drained": true, "output_watermark": 5, "cleanup_complete": true, "error": null
+        }))
+        .unwrap();
+        let mut extent = capture::CaptureExtent {
+            oldest_offset: 32768,
+            end_offset: 32800,
+            dropped_bytes: 0,
+            output_bytes: 5,
+            limit_bytes: 65536,
+            nearly_full: true,
+            eof: true,
+        };
+        let whole = capture_is_whole(&mut ExtentClient(extent.clone()), &status).await;
+        assert!(!whole.unwrap());
+        assert!(describe_extent(&extent).unwrap().contains("incomplete"));
+        extent.oldest_offset = 0;
+        let whole = capture_is_whole(&mut ExtentClient(extent), &status).await;
+        assert!(whole.is_err(), "nothing was dropped");
+    }
+
+    #[switchy_async::test]
+    async fn raw_source_is_the_whole_output_or_an_error() {
+        use bmux_pane_runtime_plugin_api::pane_runtime_presentation_v1::{
+            TerminalCaptureEvent, TerminalCaptureEventKind,
+        };
+        let reference = pane::TerminalExecutionRef {
+            session_id: Uuid::new_v4(),
+            pane_id: Uuid::new_v4(),
+            execution_token: Uuid::new_v4(),
         };
         let raw = b"\x1b[6nvisible target output";
-        let batch: pane::TerminalCaptureBatch = serde_json::from_value(serde_json::json!({
-            "cursor": cursor, "continuation": {"execution": cursor.execution, "spool_generation": cursor.spool_generation, "offset": raw.len()},
-            "data": raw, "eof": true
-        })).unwrap();
-        let mut client = RawSourceClient(batch.clone());
-        assert_eq!(
-            collect_raw_source(&mut client, cursor.clone(), raw.len() as u64)
-                .await
-                .unwrap(),
-            raw
-        );
-        let mut wrong = batch.clone();
-        wrong.continuation.spool_generation = Uuid::new_v4();
-        assert!(
-            collect_raw_source(
-                &mut RawSourceClient(wrong),
-                cursor.clone(),
-                raw.len() as u64
-            )
-            .await
-            .is_err()
-        );
-        assert!(
-            collect_raw_source(&mut RawSourceClient(batch), cursor, raw.len() as u64 - 1)
-                .await
-                .is_err()
-        );
+        let mut stream = Vec::new();
+        for event in [
+            TerminalCaptureEventKind::Output {
+                data: raw[..6].to_vec(),
+            },
+            TerminalCaptureEventKind::Resize { cols: 80, rows: 24 },
+            TerminalCaptureEventKind::Output {
+                data: raw[6..].to_vec(),
+            },
+        ] {
+            let bytes = serde_json::to_vec(&TerminalCaptureEvent { mono_ns: 0, event }).unwrap();
+            stream.extend_from_slice(&u32::try_from(bytes.len()).unwrap().to_le_bytes());
+            stream.extend_from_slice(&bytes);
+        }
+        let client = |stream: &[u8], oldest, max| RawSourceClient {
+            stream: stream.to_vec(),
+            oldest,
+            max,
+        };
+        let length = raw.len() as u64;
+        // Events split anywhere between parts.
+        for max in [1, 7, stream.len()] {
+            let read = collect_raw_source(&mut client(&stream, 0, max), &reference, length).await;
+            assert_eq!(read.unwrap(), raw, "parts of {max}");
+        }
+        let cut = &stream[..stream.len() - 1];
+        for (what, mut refused, watermark) in [
+            ("wrong length", client(&stream, 0, 64), length - 1),
+            ("dropped output", client(&stream, 4, 64), length),
+            ("unfinished event", client(cut, 0, 64), length),
+        ] {
+            let read = collect_raw_source(&mut refused, &reference, watermark).await;
+            assert!(read.is_err(), "{what}");
+        }
     }
 
     #[test]
