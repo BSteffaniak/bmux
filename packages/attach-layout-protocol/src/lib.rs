@@ -210,8 +210,15 @@ pub struct PaneLaunchCommand {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PaneFocusDirection {
+    /// The next pane in order, after the last the first.
     Next,
+    /// The previous pane in order, before the first the last.
     Prev,
+    /// The pane beside the focused one on this side, if there is one.
+    Left,
+    Right,
+    Up,
+    Down,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
