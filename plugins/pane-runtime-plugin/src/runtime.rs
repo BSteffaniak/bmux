@@ -2008,6 +2008,8 @@ struct SessionRuntimeManager {
     padding_config: PanePaddingConfig,
     restored_padding_overrides: BTreeMap<(SessionId, Uuid), PanePaddingSpec>,
     padding_previews: BTreeMap<Uuid, PanePaddingPreviewTransaction>,
+    /// Wakes the sweep of expired previews, which sleeps while there are none.
+    padding_preview_started: Arc<switchy_async::sync::Notify>,
     // Coalesced invalidations captured under the manager lock and published after unlock.
     pending_layout_revisions: BTreeMap<SessionId, u64>,
     /// What recordings were last told of each session's panes.
@@ -6380,6 +6382,7 @@ impl SessionRuntimeManager {
             self.cancel_padding_preview(owner_client_id, token)?;
         }
         let token = crate::ids::new_uuid();
+        self.padding_preview_started.notify_one();
         self.padding_previews.insert(
             token,
             PanePaddingPreviewTransaction {
@@ -8477,6 +8480,7 @@ impl SessionRuntimeManager {
             padding_config,
             restored_padding_overrides: BTreeMap::new(),
             padding_previews: BTreeMap::new(),
+            padding_preview_started: Arc::new(switchy_async::sync::Notify::new()),
             pending_layout_revisions: BTreeMap::new(),
             recorded_layouts: recorded_layout::RecordedLayouts::default(),
             viewport_settings: viewport_owner::ViewportSettings::default(),
@@ -15819,10 +15823,19 @@ async fn observe_foregrounds(manager: switchy_thread::sync::Weak<Mutex<SessionRu
     use crate::foreground::{MIN_INTERVAL, REFRESH_INTERVAL};
     let wake = crate::foreground::wake();
     let mut refresh_at = Instant::now();
+    let mut looked_at: Option<Instant> = None;
     loop {
         let wait = refresh_at.saturating_duration_since(Instant::now());
         switchy_async::select! {
-            () = wake.notified() => {}
+            () = wake.notified() => {
+                // Output in a burst asks once per interval, not once per chunk.
+                if let Some(looked_at) = looked_at {
+                    let pause = (looked_at + MIN_INTERVAL).saturating_duration_since(Instant::now());
+                    if !pause.is_zero() {
+                        bmux_plugin_sdk::rt::time::sleep(pause).await;
+                    }
+                }
+            }
             () = bmux_plugin_sdk::rt::time::sleep(wait) => {}
         }
         let now = Instant::now();
@@ -15869,7 +15882,7 @@ async fn observe_foregrounds(manager: switchy_thread::sync::Weak<Mutex<SessionRu
                 host.mark_snapshot_dirty();
             }
         }
-        bmux_plugin_sdk::rt::time::sleep(MIN_INTERVAL).await;
+        looked_at = Some(Instant::now());
     }
 }
 
@@ -16473,16 +16486,20 @@ pub(crate) fn activate_pane_runtime(
     let expiry_manager = Arc::clone(&manager);
     bmux_plugin_sdk::rt::spawn(async move {
         // Sweep, then wait a whole interval: a late sweep never runs twice.
-        loop {
-            if with_padding_manager(&expiry_manager, |manager| {
-                manager.cancel_expired_padding_previews(Instant::now());
-                Ok(())
-            })
-            .is_err()
-            {
-                break;
+        // Without a preview there is nothing to sweep until one starts.
+        while let Ok(next_preview) = with_padding_manager(&expiry_manager, |manager| {
+            manager.cancel_expired_padding_previews(Instant::now());
+            Ok(manager
+                .padding_previews
+                .is_empty()
+                .then(|| Arc::clone(&manager.padding_preview_started)))
+        }) {
+            match next_preview {
+                Some(started) => started.notified().await,
+                None => {
+                    bmux_plugin_sdk::rt::time::sleep(PANE_PADDING_PREVIEW_SWEEP_INTERVAL).await;
+                }
             }
-            bmux_plugin_sdk::rt::time::sleep(PANE_PADDING_PREVIEW_SWEEP_INTERVAL).await;
         }
     });
 
@@ -21956,6 +21973,7 @@ exit 7"#
             padding_config: PanePaddingConfig::default(),
             restored_padding_overrides: BTreeMap::new(),
             padding_previews: BTreeMap::new(),
+            padding_preview_started: Arc::new(switchy_async::sync::Notify::new()),
             pending_layout_revisions: BTreeMap::new(),
             recorded_layouts: recorded_layout::RecordedLayouts::default(),
             viewport_settings: viewport_owner::ViewportSettings::default(),
@@ -22394,6 +22412,7 @@ exit 7"#
             padding_config: PanePaddingConfig::default(),
             restored_padding_overrides: BTreeMap::new(),
             padding_previews: BTreeMap::new(),
+            padding_preview_started: Arc::new(switchy_async::sync::Notify::new()),
             pending_layout_revisions: BTreeMap::new(),
             recorded_layouts: recorded_layout::RecordedLayouts::default(),
             viewport_settings: viewport_owner::ViewportSettings::default(),
@@ -22474,6 +22493,7 @@ exit 7"#
             padding_config: PanePaddingConfig::default(),
             restored_padding_overrides: BTreeMap::new(),
             padding_previews: BTreeMap::new(),
+            padding_preview_started: Arc::new(switchy_async::sync::Notify::new()),
             pending_layout_revisions: BTreeMap::new(),
             recorded_layouts: recorded_layout::RecordedLayouts::default(),
             viewport_settings: viewport_owner::ViewportSettings::default(),
@@ -26662,6 +26682,7 @@ exit 7"#
             padding_config: PanePaddingConfig::default(),
             restored_padding_overrides: BTreeMap::new(),
             padding_previews: BTreeMap::new(),
+            padding_preview_started: Arc::new(switchy_async::sync::Notify::new()),
             pending_layout_revisions: BTreeMap::new(),
             recorded_layouts: recorded_layout::RecordedLayouts::default(),
             viewport_settings: viewport_owner::ViewportSettings::default(),
@@ -26726,6 +26747,7 @@ exit 7"#
             padding_config: PanePaddingConfig::default(),
             restored_padding_overrides: BTreeMap::new(),
             padding_previews: BTreeMap::new(),
+            padding_preview_started: Arc::new(switchy_async::sync::Notify::new()),
             pending_layout_revisions: BTreeMap::new(),
             recorded_layouts: recorded_layout::RecordedLayouts::default(),
             viewport_settings: viewport_owner::ViewportSettings::default(),
@@ -26782,6 +26804,7 @@ exit 7"#
             padding_config: PanePaddingConfig::default(),
             restored_padding_overrides: BTreeMap::new(),
             padding_previews: BTreeMap::new(),
+            padding_preview_started: Arc::new(switchy_async::sync::Notify::new()),
             pending_layout_revisions: BTreeMap::new(),
             recorded_layouts: recorded_layout::RecordedLayouts::default(),
             viewport_settings: viewport_owner::ViewportSettings::default(),
@@ -26843,6 +26866,7 @@ exit 7"#
             padding_config: PanePaddingConfig::default(),
             restored_padding_overrides: BTreeMap::new(),
             padding_previews: BTreeMap::new(),
+            padding_preview_started: Arc::new(switchy_async::sync::Notify::new()),
             pending_layout_revisions: BTreeMap::new(),
             recorded_layouts: recorded_layout::RecordedLayouts::default(),
             viewport_settings: viewport_owner::ViewportSettings::default(),
@@ -26889,6 +26913,7 @@ exit 7"#
             padding_config: PanePaddingConfig::default(),
             restored_padding_overrides: BTreeMap::new(),
             padding_previews: BTreeMap::new(),
+            padding_preview_started: Arc::new(switchy_async::sync::Notify::new()),
             pending_layout_revisions: BTreeMap::new(),
             recorded_layouts: recorded_layout::RecordedLayouts::default(),
             viewport_settings: viewport_owner::ViewportSettings::default(),
