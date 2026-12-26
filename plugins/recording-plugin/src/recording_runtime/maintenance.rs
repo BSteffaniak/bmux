@@ -11,7 +11,9 @@ use super::{
 };
 use bmux_error::{Context, Result};
 use bmux_recording_protocol::{RECORDING_FORMAT_VERSION, RecordingSummary};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use switchy_uuid::Uuid;
 
@@ -104,15 +106,18 @@ fn settled_summary(dir: &Path) -> Result<RecordingSummary> {
         _ if quiet_for(dir, UNKNOWN_OWNER_QUIET) => None,
         _ => return Ok(summary),
     };
-    settle(
-        dir,
-        &mut summary,
-        RecordingOutcome::interrupted("the server that wrote it ended before finishing it"),
-    )?;
+    let failure = unsettled_failures().get(file_name(dir)).cloned();
+    let outcome = failure.as_deref().map_or_else(
+        || RecordingOutcome::interrupted("the server that wrote it ended before finishing it"),
+        RecordingOutcome::failed,
+    );
+    let state = outcome.state;
+    settle(dir, &mut summary, outcome)?;
+    unsettled_failures().remove(file_name(dir));
     if let Some(lock) = lock {
         lock.finish();
     }
-    switchy_log::info!(recording_id = %summary.id, "marked an abandoned recording interrupted");
+    switchy_log::info!(recording_id = %summary.id, ?state, "settled an abandoned recording");
     Ok(summary)
 }
 
@@ -170,6 +175,46 @@ pub(super) fn settle(
             .max(summary.started_epoch_ms),
     );
     write_settled_manifest(&dir.join(MANIFEST_FILE_NAME), summary, outcome)
+}
+
+/// Why recordings of this process failed whose manifest could not say so yet, by directory name
+/// (their id). Whatever settles one later, such as a listing, takes the reason from here.
+fn unsettled_failures() -> MutexGuard<'static, BTreeMap<String, String>> {
+    static REASONS: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
+    REASONS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Finish the manifest of a recording whose writer failed; returns whether it is finished. A
+/// managed process's recording stays unfinished for its own recovery. On a disk that is still
+/// full nothing can be written: the lock file then stays, and a later pass settles it.
+pub(super) fn settle_failed(dir: &Path, mut summary: RecordingSummary, reason: &str) -> bool {
+    if dir.join(PROCESS_CAPTURE_FILE_NAME).exists() {
+        return false;
+    }
+    match settle(dir, &mut summary, RecordingOutcome::failed(reason)) {
+        Ok(()) => {
+            unsettled_failures().remove(file_name(dir));
+            true
+        }
+        Err(error) => {
+            unsettled_failures().insert(file_name(dir).to_string(), reason.to_string());
+            switchy_log::warn!("failed settling recording {}: {error:#}", dir.display());
+            false
+        }
+    }
+}
+
+/// [`settle_failed`], unless it was settled when it failed.
+pub(super) fn settle_failed_if_unsettled(dir: &Path, reason: &str) {
+    let Ok(summary) = read_manifest(&dir.join(MANIFEST_FILE_NAME)) else {
+        return;
+    };
+    if summary.ended_epoch_ms.is_none()
+        && let Owner::Abandoned(owner) = owner_of(dir)
+        && settle_failed(dir, summary, reason)
+    {
+        owner.finish();
+    }
 }
 
 fn cut_off(path: &Path, len: u64) -> std::io::Result<()> {
