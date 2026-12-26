@@ -229,3 +229,9 @@ decode checks recovered 44 traces totaling 76,083,950 bytes. Fixture directory
 storage fell from 76,108,534 bytes to 5,453,076 bytes (including licenses and
 `demo.vte`). All expected headers, callback order, schedules and byte payloads
 remain available. Rust decoder execution is delegated to coordinator validation.
+
+Every character outside ASCII is written as `\u{..}` with its code point. The
+captures used Rust's `Debug`, which writes a character as itself or escaped by
+the Unicode tables of the Rust version. A conversion of the captured files, not
+of parser output, changed that notation in 18 of the 44 traces, which decode to
+77,857,850 bytes since. The indexes changed only in that length.

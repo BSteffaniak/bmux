@@ -1386,13 +1386,45 @@ fn ansi_processor_input_trace_equivalents() {
     );
 }
 
+/// `events` as the goldens record them: `Debug`, with every character outside ASCII as
+/// `\u{..}`. `Debug` writes some of them that way and others as themselves, by the Unicode
+/// tables of the Rust version.
 pub(crate) fn formatted_events(events: &[Event]) -> String {
     use std::fmt::Write;
     let mut text = String::new();
     for event in events {
-        writeln!(&mut text, "{event:?}").unwrap();
+        for c in format!("{event:?}").chars() {
+            if c.is_ascii() {
+                text.push(c);
+            } else {
+                write!(&mut text, "{}", c.escape_unicode()).unwrap();
+            }
+        }
+        text.push('\n');
     }
     text
+}
+
+/// Assigned, unassigned (in some Unicode version) and combining characters alike.
+#[test]
+fn recorded_events_do_not_depend_on_unicode_tables() {
+    let printed: Vec<_> = "a'é\u{301}\u{558}\u{208f}日\u{10ffff}"
+        .chars()
+        .map(Event::Print)
+        .collect();
+    assert_eq!(
+        formatted_events(&printed),
+        concat!(
+            "Print('a')\n",
+            "Print('\\'')\n",
+            "Print('\\u{e9}')\n",
+            "Print('\\u{301}')\n",
+            "Print('\\u{558}')\n",
+            "Print('\\u{208f}')\n",
+            "Print('\\u{65e5}')\n",
+            "Print('\\u{10ffff}')\n",
+        )
+    );
 }
 
 fn assert_golden_events(name: &str, events: &[Event]) {

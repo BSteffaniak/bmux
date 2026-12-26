@@ -128,7 +128,7 @@ VTDICT2
 7	2	|
 7	2	}
 7	2	~
-7	2	�
+7	2	\u{fffd}
 0	0	prefix 31, input [f0, 9f, 00, 18, 1b, 5b, 30, 6d, 4f, 4b, 1b, 5d, 32, 3b, 78, 07], bytewise
 83	0	split 0
 89	0	1

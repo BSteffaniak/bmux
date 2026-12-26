@@ -7,7 +7,7 @@ VTDICT2
 7	2	Z
 7	2	\u{80}
 10	3	9f
-7	2	�
+10	3	fffd
 0	0	input [c2, 21], chunk 1
 22	0	2
 22	0	3
