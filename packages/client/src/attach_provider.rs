@@ -153,6 +153,22 @@ pub enum AttachProviderError {
     /// Provider could not open the resolved attach target.
     #[error("attach provider '{provider_id}' failed opening target: {reason}")]
     OpenFailed { provider_id: String, reason: String },
+    /// The target cannot be opened as things stand, and trying again does not
+    /// change that (it no longer exists, or the server refuses it): a lost
+    /// attachment ends with this instead of reopening for ever.
+    #[error("attach provider '{provider_id}' cannot open target: {reason}")]
+    Unrecoverable { provider_id: String, reason: String },
+}
+
+impl AttachProviderError {
+    /// Whether opening the same target again may succeed.
+    #[must_use]
+    pub const fn may_recover(&self) -> bool {
+        match self {
+            Self::OpenFailed { .. } => true,
+            Self::InvalidTarget { .. } | Self::Unrecoverable { .. } => false,
+        }
+    }
 }
 
 /// A provider capable of recognizing, resolving, and opening attach targets.

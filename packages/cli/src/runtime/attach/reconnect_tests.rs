@@ -267,6 +267,37 @@ async fn one_gone_answer_is_not_proof_the_session_is_gone() {
     );
 }
 
+/// A reopen the provider calls hopeless ends the attachment with its reason, once a second
+/// attempt says the same; any other failure is tried again.
+#[switchy_async::test(start_paused = true)]
+async fn a_reopen_that_cannot_succeed_ends_with_its_reason() {
+    use bmux_client::AttachProviderError;
+    let provider_id = || "test".to_string();
+    let mut host = ScriptedHost::new([]);
+    let result = reconnect_in_place(&mut host, &policy(), false, 0, |attempt| {
+        let error = match attempt.number {
+            1 | 3 | 4 => AttachProviderError::Unrecoverable {
+                provider_id: provider_id(),
+                reason: "workspace 'dev' was not found".to_string(),
+            },
+            _ => AttachProviderError::OpenFailed {
+                provider_id: provider_id(),
+                reason: "no quorum".to_string(),
+            },
+        };
+        std::future::ready(Err::<(), _>(ReattachFailure::of_reopen(error.into())))
+    })
+    .await;
+    let Err(error) = result else {
+        panic!("the attachment ends with an error");
+    };
+    assert!(
+        format!("{error:#}").contains("workspace 'dev' was not found"),
+        "{error:#}"
+    );
+    assert_eq!(host.attempts_started().len(), 4);
+}
+
 /// Reconnecting never runs out of attempts: only the user (or the session
 /// ending) stops it.
 #[switchy_async::test(start_paused = true)]
