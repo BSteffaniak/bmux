@@ -33,6 +33,7 @@ const fn id(value: u128) -> switchy_uuid::Uuid {
 #[derive(Default)]
 struct Pane {
     written: Mutex<Vec<u8>>,
+    written_at: Mutex<Option<Instant>>,
     sizes: Mutex<Vec<(u16, u16)>>,
 }
 
@@ -68,6 +69,7 @@ impl WorkerPaneRuntime for PaneRuntime {
         data: &[u8],
     ) -> Result<(), WorkerServiceError> {
         self.0.written.lock().unwrap().extend_from_slice(data);
+        *self.0.written_at.lock().unwrap() = Some(Instant::now());
         Ok(())
     }
     async fn observe(
@@ -828,4 +830,103 @@ async fn a_new_generation_ends_the_leases_of_the_last() {
     typing.type_text(&ingress, "b").await;
     assert_eq!(typing.pane.text(), "ab");
     typing.stop().await;
+}
+
+/// ADR-0008's interactive input budgets, over simulated links. See `scripts/perf-cluster-input.sh`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "a benchmark: run scripts/perf-cluster-input.sh"]
+async fn bench_cluster_input() {
+    struct Profile {
+        name: &'static str,
+        latency: Latency,
+        run: Duration,
+        /// p50, p95 and p99 from ingress to worker write, on top of the one round trip.
+        limits_ms: [f64; 3],
+        /// Whether the limits count the round trip too.
+        with_round_trip: bool,
+    }
+    let ms = Duration::from_millis;
+    let profiles = [
+        Profile {
+            name: "lan",
+            latency: Latency {
+                round_trip: ms(2),
+                lost_every: usize::MAX,
+                retransmit: Duration::ZERO,
+            },
+            run: ms(15_000),
+            limits_ms: [5.0, 15.0, 30.0],
+            with_round_trip: true,
+        },
+        Profile {
+            name: "regional-wan",
+            latency: Latency {
+                round_trip: ms(50),
+                lost_every: 1_000,
+                // QUIC declares a packet lost 9/8 round trips after it was sent.
+                retransmit: ms(57),
+            },
+            run: ms(30_000),
+            // One avoidable round trip at most, and p95 processing of 10 ms.
+            limits_ms: [50.0, 10.0, 60.0],
+            with_round_trip: false,
+        },
+    ];
+    let mut missed = Vec::new();
+    for profile in profiles {
+        let typing = Typing::new(3).await;
+        let ingress = typing.ingress((typing.worker + 1) % 3);
+        *typing.cluster.network.latency.lock().unwrap() = Some(profile.latency);
+        // The first key acquires the lease: reported apart.
+        let first = Instant::now();
+        typing.type_text(&ingress, "k").await;
+        let first_ms = first.elapsed().as_secs_f64() * 1_000.0;
+        let reads = typing.consensus_reads();
+        let started = Instant::now();
+        let (mut latencies, mut failures) = (Vec::new(), 0_u32);
+        while started.elapsed() < profile.run {
+            let sent = Instant::now();
+            match typing.send(&ingress, &typing.command_id(), "k").await {
+                Ok(_) => {
+                    let written = typing.pane.written_at.lock().unwrap().unwrap();
+                    latencies.push((written - sent).as_secs_f64() * 1_000.0);
+                }
+                Err(_) => failures += 1,
+            }
+        }
+        let reads = typing.consensus_reads() - reads;
+        latencies.sort_by(f64::total_cmp);
+        let round_trip_ms = profile.latency.round_trip.as_secs_f64() * 1_000.0;
+        let measured = [50, 95, 99].map(|p| latencies[(latencies.len() - 1) * p / 100]);
+        let within = measured.iter().zip(profile.limits_ms).all(|(at, limit)| {
+            let transport = if profile.with_round_trip {
+                0.0
+            } else {
+                round_trip_ms
+            };
+            at - transport <= limit
+        });
+        println!(
+            "{}",
+            serde_json::json!({
+                "benchmark": "cluster-input",
+                "profile": profile.name,
+                "round_trip_ms": round_trip_ms,
+                "keys": latencies.len(),
+                "failures": failures,
+                "first_key_ms": first_ms,
+                "ingress_to_worker_write_ms": {
+                    "p50": measured[0], "p95": measured[1], "p99": measured[2],
+                },
+                "consensus_reads": reads,
+                "lease_renewal_seconds": RENEW_AFTER.as_secs_f64(),
+                "within_adr_0008": within && failures == 0,
+            })
+        );
+        if !within || failures > 0 {
+            missed.push(profile.name);
+        }
+        typing.stop().await;
+    }
+    assert!(missed.is_empty(), "budgets missed: {missed:?}");
 }

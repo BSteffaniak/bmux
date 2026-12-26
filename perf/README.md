@@ -155,6 +155,17 @@ wrappers for phase collection.
 | Plugin hot path    | `perf/plugin-hot-path.toml`    | `plugin-hot-path`    | static service dispatch p99 <= 5ms                      |
 | TUI runtime/render | `perf/tui-runtime-render.toml` | `tui-runtime-render` | end-to-end runtime/render p99 <= 100ms                  |
 
+## Cluster Input
+
+`scripts/perf-cluster-input.sh` measures typing into a cluster pane against the interactive
+budgets of `docs/federation/adr-0008-reliability-and-performance-budgets.md`, on its LAN (2 ms
+round trip) and regional WAN (50 ms round trip, 0.1% loss) profiles. It prints one JSON line a
+profile and fails when a budget is missed. It is a test of the cluster plugin rather than a
+manifest: three nodes run the production ingress, leader, worker and consensus in one process
+over simulated links. A key's time includes the whole round trip, so it is an upper bound of
+the one-way time from ingress to worker write; the real transport, the attach client and the
+terminal are not in it.
+
 ## Maintenance Checklist
 
 - No hardcoded SLO thresholds in runtime code.
