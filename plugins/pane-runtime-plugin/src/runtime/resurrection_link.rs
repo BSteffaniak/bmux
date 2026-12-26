@@ -137,6 +137,7 @@ async fn serve<E: Endpoint>(
                     launch.close().await;
                 }
                 pane.with_state(PaneResurrectionRuntime::forget_exited_command);
+                pane.host.mark_snapshot_dirty();
             }
             Request::Freeze(reply) => {
                 let result = if let Some(result) = &frozen {
