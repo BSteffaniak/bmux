@@ -52,21 +52,30 @@ pub fn commands(package: &str, bin: Option<&Value>) -> Vec<Command> {
 }
 
 /// Makes a command in the `.bin` of `around` that runs a file of the `package` in there. The first
-/// package that has a name keeps it. `false` if there is no such file, or it cannot be started
-/// from Windows.
+/// package that has a name keeps it. `false` if there is no such file, if links lead it out of the
+/// package or of the `project` whose own package it is, or if it cannot be started from Windows.
 ///
 /// # Errors
 ///
 /// * A file cannot be written.
-pub fn link(around: &Path, command: &Command, package: &str, is_own: bool) -> Result<bool> {
+pub fn link(
+    around: &Path,
+    command: &Command,
+    package: &str,
+    project: Option<&Path>,
+) -> Result<bool> {
     let directory = &around.join(".bin");
     let to = directory.join(&command.name);
-    let target = around.join(package).join(&command.file);
-    if to.symlink_metadata().is_ok() || !target.is_file() {
+    let folder = around.join(package);
+    let Ok(target) = fs::canonicalize(folder.join(&command.file)) else {
+        return Ok(false);
+    };
+    let within = fs::canonicalize(project.unwrap_or(&folder)).map_err(io("find", &folder))?;
+    if to.symlink_metadata().is_ok() || !target.is_file() || !target.starts_with(within) {
         return Ok(false);
     }
     fs::create_dir_all(directory).map_err(io("create", directory))?;
-    if !is_own {
+    if project.is_none() {
         without_carriage_return(&target)?;
     }
     let from = format!("../{package}/{}", command.file);
@@ -216,9 +225,9 @@ mod tests {
             ("b/cli.js", ""),
         ]);
         let around = directory.path("");
-        assert!(link(&around, &command("x", "cli.js"), "a", false).unwrap());
-        assert!(!link(&around, &command("x", "cli.js"), "b", false).unwrap());
-        assert!(!link(&around, &command("none", "none.js"), "b", false).unwrap());
+        assert!(link(&around, &command("x", "cli.js"), "a", None).unwrap());
+        assert!(!link(&around, &command("x", "cli.js"), "b", None).unwrap());
+        assert!(!link(&around, &command("none", "none.js"), "b", None).unwrap());
         let expected = [
             ".bin/",
             ".bin/x>../a/cli.js",

@@ -33,6 +33,10 @@ place. If the process ends anywhere in between, the next install finishes or
 undoes it; `src/swap.rs` has a table of what is found and what is done then.
 Between the two renames there is no `node_modules` for a moment.
 
+A project could bring directories with these names. So a repair needs a random
+mark that the install left in bmux's cache directory, and stops if there is none
+or if one of the names is a link; then nothing is changed.
+
 Archives are kept in bmux's cache directory by their SHA-512, which is checked
 again when they are read. Beside each is a list of the addresses it was really
 fetched from.

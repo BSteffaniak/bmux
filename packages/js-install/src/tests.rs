@@ -732,6 +732,15 @@ fn an_interruption_changes_nothing_even_if_a_server_hangs() {
 }
 
 #[test]
+fn an_interruption_is_told_as_one_when_all_threads_end_first() {
+    for _ in 0..20 {
+        let mut test = Test::with(&["a"]);
+        test.interrupted.store(true, Ordering::Relaxed);
+        assert_eq!(test.refused(), "Interrupted");
+    }
+}
+
+#[test]
 fn every_way_of_breaking_off_is_repaired_by_the_next_install() {
     for has_old in [false, true] {
         for limit in 0.. {
@@ -764,8 +773,87 @@ fn every_way_of_breaking_off_is_repaired_by_the_next_install() {
 fn two_installs_do_not_run_at_once() {
     let mut test = Test::with(&["a"]);
     let project = fs::canonicalize(test.directory.path("p")).unwrap();
-    let held = crate::only_one(&test.directory.path("cache/js-install"), &project).unwrap();
+    let held =
+        crate::journal::Journal::open(&test.directory.path("cache/js-install"), &project).unwrap();
     assert!(test.refused().contains("Another install is running"));
     drop(held);
     test.run().unwrap();
+}
+
+/// A clone can bring links and states under the names that this uses itself. What they lead to is
+/// a made-up home beside the project.
+#[cfg(unix)]
+#[test]
+fn a_project_cannot_pass_a_home_for_an_old_directory() {
+    let mut test = Test::with(&["a"]);
+    test.directory
+        .write(&[("home/.ssh/key", "secret"), ("home/.config/x", "")]);
+    let state = r#"{"scripts_due":false,"keep_old":false}"#;
+    test.directory
+        .write(&[("p/node_modules/.bmux-install", state)]);
+    let old = test.directory.path("p/.node_modules.bmux-old");
+    std::os::unix::fs::symlink("../home", old).unwrap();
+    let home = tree(&test.directory.path("home"));
+    let error = test.refused();
+    assert!(error.contains(".node_modules.bmux-old"), "{error}");
+    assert_eq!(tree(&test.directory.path("home")), home);
+}
+
+#[cfg(unix)]
+#[test]
+fn one_name_in_two_spellings_is_refused_at_every_level() {
+    let same = crate::files::Same {
+        ignores_case: true,
+        normalizes: true,
+    };
+    for folders in [
+        &["node_modules/A", "node_modules/a/node_modules/b"][..],
+        &["node_modules/@S/x", "node_modules/@s/y"],
+        &[
+            "node_modules/x/node_modules/a",
+            "node_modules/X/node_modules/b",
+        ],
+    ] {
+        let error = crate::one_name(folders.iter().copied(), same).unwrap_err();
+        assert!(error.to_string().contains("are one name here"), "{error}");
+        crate::one_name(folders.iter().copied(), crate::files::Same::default()).unwrap();
+    }
+    let good = [
+        "node_modules/a",
+        "node_modules/a/node_modules/b",
+        "node_modules/a/node_modules/a",
+    ];
+    crate::one_name(good.into_iter(), same).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_command_of_a_workspace_changes_nothing_outside() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let mut test = Test::with(&["a"]);
+    let link = json!({"resolved": "own", "link": true});
+    test.packages.insert("node_modules/own".into(), link);
+    let bin = json!({"bin": {"evil": "evil", "dir": "d/f", "good": "good"}});
+    test.packages.insert("own".into(), bin);
+    test.directory.write(&[
+        ("p/own/package.json", "{}"),
+        ("p/own/real", ""),
+        ("home/f", ""),
+    ]);
+    let own = |name: &str| test.directory.path(&format!("p/own/{name}"));
+    std::os::unix::fs::symlink("../../home/f", own("evil")).unwrap();
+    std::os::unix::fs::symlink("../../home", own("d")).unwrap();
+    std::os::unix::fs::symlink("real", own("good")).unwrap();
+    test.run().unwrap();
+    let mode = fs::metadata(test.directory.path("home/f"))
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o111, 0);
+    let bins: Vec<_> = test
+        .installed()
+        .into_iter()
+        .filter(|n| n.starts_with(".bin/"))
+        .collect();
+    assert_eq!(bins, [".bin/", ".bin/good>../own/good"]);
 }

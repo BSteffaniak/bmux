@@ -96,7 +96,8 @@ pub fn unpack_all(
                 Some(Error::Message("Unpacking broke off".to_string()))
             }
         };
-        let failed = failed.or_else(|| workers.goes_on().err());
+        // The threads may have ended for the same reason, before this one looked.
+        let failed = workers.goes_on().err().or(failed);
         if let Some(error) = failed {
             workers.end();
             return Err(error);

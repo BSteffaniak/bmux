@@ -11,6 +11,11 @@
 //! | `node_modules` says done | while tidying | go on |
 //! | no `node_modules`, only old | should not happen | rename old back |
 //! | old, and `node_modules` without state | something else made one since | stop |
+//!
+//! All of these names can also come with a project that somebody made to do harm. So before anything
+//! changes, each has to be a directory or absent, not a link, and the state a file ([`Swap::check`]);
+//! and nothing is taken for ours unless an install of this person broke off here, whose mark a state
+//! has to have ([`crate::journal`]).
 
 use std::ffi::OsStr;
 use std::fs::{self, File};
@@ -32,9 +37,11 @@ const STATE: &str = ".bmux-install";
 pub const LIST: &str = ".package-lock.json";
 
 /// Said of a new directory that is complete.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct State {
+    /// Whose install it is.
+    mark: String,
     /// Install scripts have to run before it counts.
     scripts_due: bool,
     /// The old directory is not deleted.
@@ -54,16 +61,41 @@ pub enum Repaired {
 
 pub struct Swap<'a> {
     project: &'a Path,
+    /// That of the install that broke off or that is running; empty if there is none.
+    mark: &'a str,
     step: Step<'a>,
 }
 
 impl<'a> Swap<'a> {
-    pub const fn new(project: &'a Path, step: Step<'a>) -> Self {
-        Self { project, step }
+    pub const fn new(project: &'a Path, mark: &'a str, step: Step<'a>) -> Self {
+        Self {
+            project,
+            mark,
+            step,
+        }
     }
 
     fn at(&self, name: &str) -> PathBuf {
         self.project.join(name)
+    }
+
+    /// Everything that reads, moves or deletes something goes through this first: our names are
+    /// directories or absent, and the state in them is a file or absent. A link could lead
+    /// anywhere.
+    fn check(&self) -> Result<()> {
+        for name in [CURRENT, NEW, OLD] {
+            let path = self.at(name);
+            let state = path.join(STATE);
+            let is_directory = kind(&path)?.map(|kind| kind.is_dir());
+            if is_directory == Some(false) {
+                return not_touched(&path, "directory");
+            }
+            // Only then: the path leads through the directory.
+            if is_directory == Some(true) && kind(&state)?.is_some_and(|kind| !kind.is_file()) {
+                return not_touched(&state, "file");
+            }
+        }
+        Ok(())
     }
 
     /// Finishes or undoes an install that broke off.
@@ -72,6 +104,15 @@ impl<'a> Swap<'a> {
     ///
     /// * Something cannot be changed, or it is not clear which directory is the right one.
     pub fn repair(&self) -> Result<Repaired> {
+        self.check()?;
+        if self.mark.is_empty() {
+            for path in [self.at(NEW), self.at(OLD), self.at(CURRENT).join(STATE)] {
+                if is_there(&path)? {
+                    return not_ours(&path);
+                }
+            }
+            return Ok(Repaired::Nothing);
+        }
         let has_current = is_there(&self.at(CURRENT))?;
         let has_old = is_there(&self.at(OLD))?;
         let current = if has_current {
@@ -85,7 +126,7 @@ impl<'a> Swap<'a> {
                 _ if has_current && (current.is_some() || has_old) => self.unclear(&[CURRENT, NEW]),
                 Some(state) if has_old && !state.scripts_due => {
                     self.rename(NEW, CURRENT)?;
-                    self.tidy(state)?;
+                    self.tidy(state.keep_old)?;
                     Ok(Repaired::Finished)
                 }
                 _ if has_old => {
@@ -105,7 +146,7 @@ impl<'a> Swap<'a> {
                 Ok(Repaired::Undone)
             }
             Some(state) => {
-                self.tidy(state)?;
+                self.tidy(state.keep_old)?;
                 Ok(Repaired::Finished)
             }
             None if has_old && has_current => self.unclear(&[CURRENT, OLD]),
@@ -145,7 +186,9 @@ impl<'a> Swap<'a> {
     /// * A directory cannot be renamed. Then the old one is in its place, or the message says where
     ///   it is.
     pub fn finish(&self, keep_old: bool) -> Result<()> {
+        self.check()?;
         let state = State {
+            mark: self.mark.to_string(),
             scripts_due: false,
             keep_old,
         };
@@ -154,7 +197,7 @@ impl<'a> Swap<'a> {
         #[cfg(all(unix, not(any(target_os = "linux", target_os = "android"))))]
         rustix::fs::sync();
         // Windows has no call for that.
-        self.say(NEW, state)?;
+        self.say(NEW, &state)?;
         if is_there(&self.at(CURRENT))? {
             self.rename(CURRENT, OLD)?;
         }
@@ -166,11 +209,12 @@ impl<'a> Swap<'a> {
             }
             return Err(error);
         }
-        self.tidy(state)
+        self.tidy(keep_old)
     }
 
     /// Back to the old directory, if there was one.
     fn undo(&self) -> Result<()> {
+        self.check()?;
         self.rename(CURRENT, NEW)?;
         if is_there(&self.at(OLD))? {
             self.rename(OLD, CURRENT)?;
@@ -184,6 +228,7 @@ impl<'a> Swap<'a> {
     ///
     /// * It cannot be deleted.
     pub fn delete_new(&self) -> Result<()> {
+        self.check()?;
         let state = self.at(NEW).join(STATE);
         (self.step)("delete the state of new")?;
         match fs::remove_file(&state) {
@@ -196,10 +241,11 @@ impl<'a> Swap<'a> {
     }
 
     /// What is left once the new directory is in place. All of it can be done twice.
-    fn tidy(&self, state: State) -> Result<()> {
+    fn tidy(&self, keep_old: bool) -> Result<()> {
+        self.check()?;
         let old = self.at(OLD);
         if is_there(&old)? {
-            if !state.keep_old {
+            if !keep_old {
                 self.move_dot_names()?;
                 self.delete(OLD)?;
             } else if is_there(&self.at(KEPT))? {
@@ -241,22 +287,25 @@ impl<'a> Swap<'a> {
         let Some(text) = read_text(&path, 1024)? else {
             return Ok(None);
         };
-        serde_json::from_str(&text).map(Some).or_else(|_| {
-            wrong(format!(
-                "{} is of a newer bmux, whose install broke off here. Run that again",
+        match serde_json::from_str::<State>(&text) {
+            Ok(state) if state.mark == self.mark => Ok(Some(state)),
+            Ok(_) => not_ours(&path),
+            Err(_) => wrong(format!(
+                "{} is of another version of bmux, whose install broke off here, or came with the \
+                 project",
                 path.display()
-            ))
-        })
+            )),
+        }
     }
 
     /// Writes the state, whole or not at all.
-    fn say(&self, directory: &str, state: State) -> Result<()> {
+    fn say(&self, directory: &str, state: &State) -> Result<()> {
         let path = self.at(directory).join(STATE);
         let part = path.with_extension("part");
         (self.step)("write the state")?;
         let write = || {
             let mut file = File::create(&part)?;
-            file.write_all(serde_json::to_string(&state)?.as_bytes())?;
+            file.write_all(serde_json::to_string(state)?.as_bytes())?;
             file.sync_all()?;
             fs::rename(&part, &path)
         };
@@ -287,13 +336,34 @@ impl<'a> Swap<'a> {
     }
 }
 
-/// Whether there is something at `path`, a broken link too.
-pub fn is_there(path: &Path) -> Result<bool> {
+fn not_touched<T>(path: &Path, what: &str) -> Result<T> {
+    wrong(format!(
+        "{} is no {what} but a link or something else. bmux js install does not touch it; delete \
+         it if you do not need it",
+        path.display()
+    ))
+}
+
+fn not_ours<T>(path: &Path) -> Result<T> {
+    wrong(format!(
+        "{} was not left by an install that you ran here: it may have come with the project. \
+         Delete it if you do not need it",
+        path.display()
+    ))
+}
+
+/// What is at `path` itself, if anything: links are not followed.
+fn kind(path: &Path) -> Result<Option<fs::FileType>> {
     match path.symlink_metadata() {
-        Ok(_) => Ok(true),
-        Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
+        Ok(metadata) => Ok(Some(metadata.file_type())),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
         Err(error) => Err(io("read", path)(error)),
     }
+}
+
+/// Whether there is something at `path`, a broken link too.
+pub fn is_there(path: &Path) -> Result<bool> {
+    Ok(kind(path)?.is_some())
 }
 
 /// What was written below `directory` survives a loss of power from here on.
@@ -368,16 +438,17 @@ mod tests {
                 let project = directory.path("");
                 let left = Cell::new(first);
                 let step = |_: &str| limited(&left);
-                let swap = Swap::new(&project, &step);
+                let swap = Swap::new(&project, "mark", &step);
                 let install = || {
                     make_new(&directory, &swap)?;
                     if scripts {
                         // As far as an install with scripts comes before they end.
                         let state = State {
+                            mark: "mark".to_string(),
                             scripts_due: true,
                             keep_old: keep,
                         };
-                        swap.say(NEW, state)?;
+                        swap.say(NEW, &state)?;
                         if has_old {
                             swap.rename(CURRENT, OLD)?;
                         }
@@ -389,9 +460,9 @@ mod tests {
                 first_ended = install().is_ok();
                 let left = Cell::new(second);
                 let step = |_: &str| limited(&left);
-                let second_ended = Swap::new(&project, &step).repair().is_ok();
+                let second_ended = Swap::new(&project, "mark", &step).repair().is_ok();
                 if !second_ended {
-                    Swap::new(&project, &|_| Ok(())).repair().unwrap();
+                    Swap::new(&project, "mark", &|_| Ok(())).repair().unwrap();
                 }
                 let what = format!(
                     "{has_old} {keep} {scripts} {first} {second}: {:?}",
@@ -405,7 +476,7 @@ mod tests {
                     olds += 1;
                 }
                 // It is repaired for good.
-                let again = Swap::new(&project, &|_| Ok(())).repair();
+                let again = Swap::new(&project, "mark", &|_| Ok(())).repair();
                 assert_eq!(again, Ok(Repaired::Nothing), "{what}");
                 if second_ended {
                     break;
@@ -443,7 +514,7 @@ mod tests {
             let directory = Directory::new();
             directory.write(files);
             let before = tree(&directory.path(""));
-            let error = Swap::new(&directory.path(""), &|_| Ok(()))
+            let error = Swap::new(&directory.path(""), "mark", &|_| Ok(()))
                 .repair()
                 .unwrap_err();
             assert!(error.to_string().contains("delete the one you do not need"));
@@ -451,7 +522,7 @@ mod tests {
         }
         let directory = Directory::new();
         directory.write(&[(".node_modules.bmux-old/a/x", "")]);
-        let repaired = Swap::new(&directory.path(""), &|_| Ok(())).repair();
+        let repaired = Swap::new(&directory.path(""), "mark", &|_| Ok(())).repair();
         assert_eq!(repaired, Ok(Repaired::Undone));
         assert_eq!(
             tree(&directory.path("")),
@@ -464,11 +535,116 @@ mod tests {
         let directory = Directory::new();
         directory.write(&[(
             &format!("{CURRENT}/{STATE}"),
-            r#"{"scripts_due":false,"more":1}"#,
+            r#"{"mark":"mark","scripts_due":false,"more":1}"#,
         )]);
-        let error = Swap::new(&directory.path(""), &|_| Ok(()))
+        let error = Swap::new(&directory.path(""), "mark", &|_| Ok(()))
             .repair()
             .unwrap_err();
-        assert!(error.to_string().contains("newer bmux"));
+        assert!(error.to_string().contains("another version"));
+    }
+
+    /// What somebody who makes a project can put at one of our names.
+    #[cfg(unix)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Put {
+        Nothing,
+        Directory(Option<&'static str>),
+        /// Its state leads to one in the home.
+        StateLink,
+        Link(&'static str),
+        File,
+    }
+
+    #[cfg(unix)]
+    fn put(directory: &Directory, name: &str, what: Put) {
+        use std::os::unix::fs::symlink;
+        let path = directory.path(name);
+        match what {
+            Put::Nothing => {}
+            Put::Directory(state) => {
+                let own = format!("{name}/from-{}", name.replace('/', "-"));
+                let hidden = format!("{name}/.hidden/x");
+                directory.write(&[(&own, ""), (&hidden, "")]);
+                // Links in them are moved and deleted as links.
+                symlink("../../home", path.join(".ssh-link")).unwrap();
+                symlink("../../home", path.join("link")).unwrap();
+                if let Some(state) = state {
+                    directory.write(&[(&format!("{name}/{STATE}"), state)]);
+                }
+            }
+            Put::StateLink => {
+                directory.write(&[(&format!("{name}/x"), "")]);
+                symlink("../../home/state", path.join(STATE)).unwrap();
+            }
+            Put::Link(to) => symlink(to, path).unwrap(),
+            Put::File => directory.write(&[(name, "x")]),
+        }
+    }
+
+    /// Every combination of what a project can bring, for a person without and with an install that
+    /// broke off here.
+    #[cfg(unix)]
+    #[test]
+    fn nothing_outside_is_touched_whatever_a_project_brings() {
+        const DONE: &str = r#"{"mark":"mark","scripts_due":false,"keep_old":false}"#;
+        const KEEP: &str = r#"{"mark":"mark","scripts_due":false,"keep_old":true}"#;
+        const DUE: &str = r#"{"mark":"mark","scripts_due":true,"keep_old":false}"#;
+        const OTHER: &str = r#"{"mark":"","scripts_due":false,"keep_old":false}"#;
+        let puts = [
+            Put::Nothing,
+            Put::Directory(None),
+            Put::Directory(Some(DONE)),
+            Put::Directory(Some(KEEP)),
+            Put::Directory(Some(DUE)),
+            Put::Directory(Some(OTHER)),
+            Put::StateLink,
+            Put::Link("../home"),
+            Put::Link("nowhere"),
+            Put::File,
+        ];
+        let is_bad = |put: Put| matches!(put, Put::StateLink | Put::Link(_) | Put::File);
+        let directory = Directory::new();
+        directory.write(&[
+            ("home/.ssh/key", ""),
+            ("home/.config/x", ""),
+            ("home/state", DONE),
+            ("home/.bmux-install", DONE),
+            ("home/package/x", ""),
+        ]);
+        let outside = tree(&directory.path("home"));
+        let project = directory.path("p");
+        for (current, new, old) in puts
+            .iter()
+            .flat_map(|a| puts.iter().map(move |b| (*a, *b)))
+            .flat_map(|(a, b)| puts.iter().map(move |c| (a, b, *c)))
+        {
+            for mark in ["", "mark"] {
+                std::fs::create_dir(&project).unwrap();
+                put(&directory, "p/node_modules", current);
+                put(&directory, "p/.node_modules.bmux-new", new);
+                put(&directory, "p/.node_modules.bmux-old", old);
+                let what = format!("{mark} {current:?} {new:?} {old:?}");
+                let before = tree(&project);
+                let result = Swap::new(&project, mark, &|_| Ok(())).repair();
+                assert_eq!(tree(&directory.path("home")), outside, "{what}");
+                let after = tree(&project);
+                if result.is_err() || result == Ok(Repaired::Nothing) && mark.is_empty() {
+                    assert_eq!(after, before, "{what}");
+                }
+                let has_bad = is_bad(current) || is_bad(new) || is_bad(old);
+                let is_other = |put| put == Put::Directory(Some(OTHER));
+                if has_bad || is_other(current) || is_other(new) {
+                    assert!(result.is_err(), "{what}");
+                }
+                // Without an install that broke off, nothing here is ours.
+                let has_ours = new != Put::Nothing
+                    || old != Put::Nothing
+                    || matches!(current, Put::Directory(Some(_)));
+                if mark.is_empty() && has_ours {
+                    assert!(result.is_err(), "{what}");
+                }
+                std::fs::remove_dir_all(&project).unwrap();
+            }
+        }
     }
 }

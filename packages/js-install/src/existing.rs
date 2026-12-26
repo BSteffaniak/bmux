@@ -56,7 +56,13 @@ pub fn packages(directory: &Path) -> Result<BTreeMap<String, Kind>> {
 pub fn foreign(directory: &Path) -> Result<Option<Vec<String>>> {
     let found = packages(directory)?;
     let list = directory.join(LIST);
-    let text = read_text(&list, 64 << 20)?;
+    // A link could lead anywhere.
+    let is_file = list.symlink_metadata().is_ok_and(|list| list.is_file());
+    let text = if is_file {
+        read_text(&list, 64 << 20)?
+    } else {
+        None
+    };
     let list = text.and_then(|text| serde_json::from_str::<Value>(&text).ok());
     let Some(list) = list.as_ref().and_then(|list| list["packages"].as_object()) else {
         return Ok(found.is_empty().then(Vec::new));

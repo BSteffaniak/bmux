@@ -11,6 +11,7 @@ mod error;
 mod existing;
 mod fetch;
 mod files;
+mod journal;
 mod lock;
 mod names;
 mod npmrc;
@@ -26,13 +27,12 @@ mod unpack;
 mod work;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{self, File, OpenOptions, TryLockError};
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde_json::{Value, json};
-use sha2::{Digest as _, Sha256};
 
 pub use error::{Error, Result};
 pub use fetch::{Answer, Http, Network};
@@ -43,6 +43,7 @@ pub use switchy_url::Url;
 
 use error::{io, wrong};
 use files::Same;
+use journal::Journal;
 use lock::Lock;
 use npmrc::Npmrc;
 use plan::{Hash, Plan, System, Wanted, depth};
@@ -135,9 +136,9 @@ fn install_with(
     let project = &fs::canonicalize(project).map_err(io("find", project))?;
     let asked = lock::read_package(project)?;
     let cache = around.cache.join("js-install");
-    let _lock = only_one(&cache, project)?;
-    let swap = Swap::new(project, step);
-    let repaired = swap.repair()?;
+    let mut journal = Journal::open(&cache, project)?;
+    let repaired = Swap::new(project, &journal.mark()?, step).repair()?;
+    journal.end()?;
 
     let lock = lock::read(project)?;
     let npmrc = Npmrc::read(around.home.as_deref(), project, &around.environment)?;
@@ -197,6 +198,8 @@ fn install_with(
             .count(),
         kept_old: keep_old,
     };
+    let mark = journal.begin()?;
+    let swap = Swap::new(project, &mark, step);
     let new = swap.begin()?;
     let made = make(
         &new, project, &lock, npmrc, &plan, options, around, &cache, progress,
@@ -211,33 +214,15 @@ fn install_with(
     });
     if let Err(error) = made {
         // The first error says more than one of tidying up after it.
-        let _ = swap.delete_new();
+        if swap.delete_new().is_ok() {
+            let _ = journal.end();
+        }
         return Err(error);
     }
     swap.finish(keep_old)?;
+    // If that fails, the next install finds nothing to repair.
+    let _ = journal.end();
     Ok(report)
-}
-
-/// Keeps other installs out of `project` until it is dropped, or the process ends.
-fn only_one(cache: &Path, project: &Path) -> Result<File> {
-    let directory = cache.join("locks");
-    fs::create_dir_all(&directory).map_err(io("create", &directory))?;
-    let digest = Sha256::digest(project.as_os_str().as_encoded_bytes());
-    let path = directory.join(store::hex(&digest[..16]));
-    let file = OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(&path)
-        .map_err(io("open", &path))?;
-    match file.try_lock() {
-        Ok(()) => Ok(file),
-        Err(TryLockError::WouldBlock) => wrong(format!(
-            "Another install is running in {}",
-            project.display()
-        )),
-        Err(TryLockError::Error(error)) => Err(io("lock", &path)(error)),
-    }
 }
 
 fn same_dependencies(lock: &Lock, folder: &str, asked: &lock::Package) -> Result<()> {
@@ -276,12 +261,7 @@ fn make(
     progress: &dyn Fn(usize, usize),
 ) -> Result<(usize, Vec<String>)> {
     let same = Same::of(new)?;
-    let mut keys: BTreeMap<String, &str> = BTreeMap::new();
-    for folder in plan.folders() {
-        if let Some(other) = keys.insert(same.key(folder).into_owned(), folder) {
-            return wrong(format!("'{other}' and '{folder}' are one name here"));
-        }
-    }
+    one_name(plan.folders(), same)?;
     let mut bounds = Bounds::default();
     if options.raise_limits {
         bounds.archive_bytes *= 10;
@@ -332,7 +312,7 @@ fn make(
         .folders()
         .filter(|folder| !missing.contains(folder))
         .collect();
-    make_commands(new, lock, plan, &folders)?;
+    make_commands(new, project, lock, plan, &folders)?;
     let with_scripts: BTreeSet<String> = folders
         .iter()
         .filter(|folder| lock.packages[**folder].in_bundle || !lock.packages[**folder].link)
@@ -341,6 +321,22 @@ fn make(
         .collect();
     write_list(new, project, lock, plan, &folders)?;
     Ok((folders.len(), with_scripts.into_iter().collect()))
+}
+
+/// An error if two of the `folders`, or folders around them, are one to the file system but have
+/// different names: one could be a link, and the other lead through it.
+fn one_name<'a>(folders: impl Iterator<Item = &'a str>, same: Same) -> Result<()> {
+    let mut names: BTreeMap<String, &str> = BTreeMap::new();
+    for folder in folders {
+        let ends = folder.match_indices('/').map(|(end, _)| end);
+        for part in ends.chain([folder.len()]).map(|end| &folder[..end]) {
+            let other = *names.entry(same.key(part).into_owned()).or_insert(part);
+            if other != part {
+                return wrong(format!("'{other}' and '{part}' are one name here"));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The place of `node_modules/…` in the directory that becomes `node_modules`.
@@ -354,7 +350,9 @@ fn clear(to: &Path) -> Result<()> {
         fs::create_dir_all(around).map_err(io("create", around))?;
     }
     if is_there(to)? {
-        let delete = if to.is_dir() {
+        // Of a link only the link itself goes.
+        let is_directory = to.symlink_metadata().is_ok_and(|to| to.is_dir());
+        let delete = if is_directory {
             fs::remove_dir_all(to)
         } else {
             fs::remove_file(to)
@@ -383,7 +381,13 @@ fn label(lock: &Lock, folder: &str) -> String {
     format!("{name}@{version}")
 }
 
-fn make_commands(new: &Path, lock: &Lock, plan: &Plan, folders: &[&str]) -> Result<()> {
+fn make_commands(
+    new: &Path,
+    project: &Path,
+    lock: &Lock,
+    plan: &Plan,
+    folders: &[&str],
+) -> Result<()> {
     let mut folders = folders.to_vec();
     folders.sort_by_key(|folder| (depth(folder), *folder));
     let links: BTreeMap<&str, &str> = plan
@@ -397,7 +401,9 @@ fn make_commands(new: &Path, lock: &Lock, plan: &Plan, folders: &[&str]) -> Resu
         let start = folder.rfind("node_modules/").unwrap_or(0) + "node_modules/".len();
         let (around, name) = folder.split_at(start);
         for command in bins::commands(name, package.bin.as_ref()) {
-            bins::link(&below(new, around), &command, name, own.is_some())?;
+            // The files of one of the project's own packages may be anywhere in the project.
+            let within = own.map(|_| project);
+            bins::link(&below(new, around), &command, name, within)?;
         }
     }
     Ok(())

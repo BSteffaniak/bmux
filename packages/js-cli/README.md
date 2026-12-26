@@ -75,6 +75,9 @@ called `install` runs with `bmux js run install`.)
 - Packages from git, from files and from addresses without https are refused,
   unless your own `~/.npmrc` names that registry with `http:`. So are workspaces
   that need a `node_modules` of their own.
+- Workspaces become links. On Windows, making one needs developer mode or
+  administrator rights.
+- Commands whose file is a link out of the project or package are left out.
 - The new directory replaces the old one when it is complete. An install that
   breaks off changes nothing, or the next one finishes or undoes it.
 - If `node_modules` has packages that neither npm nor this command put there, it
