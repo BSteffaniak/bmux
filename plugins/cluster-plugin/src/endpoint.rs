@@ -368,9 +368,30 @@ pub async fn mutually_authenticate_endpoint<C>(
 where
     C: ServiceCaller + Sync,
 {
+    mutually_authenticate_via(
+        caller,
+        || EndpointDispatchClient::new(caller, endpoint),
+        local_node_id,
+        expected_remote_node_id,
+    )
+    .await
+}
+
+/// [`mutually_authenticate_endpoint`], making each call through a client from
+/// `remote`.
+async fn mutually_authenticate_via<'a, C>(
+    caller: &'a C,
+    remote: impl Fn() -> EndpointDispatchClient<'a, C>,
+    local_node_id: &str,
+    expected_remote_node_id: &str,
+) -> Result<AuthenticatedPeer, PeerAuthenticationFailure>
+where
+    C: ServiceCaller + Sync,
+{
     let proof =
-        peer_authentication_proof(caller, endpoint, local_node_id, expected_remote_node_id).await?;
-    let mut remote = EndpointDispatchClient::new(caller, endpoint);
+        peer_authentication_proof_via(caller, remote(), local_node_id, expected_remote_node_id)
+            .await?;
+    let mut remote = remote();
     let peer = bmux_cluster_plugin_api::cluster_peer_auth::client::authenticate(&mut remote, proof)
         .await
         .map_err(|error| {
@@ -386,10 +407,13 @@ where
     Ok(peer)
 }
 
+/// Asks an unchecked member to authenticate, each call within `timeout` when
+/// one is given, and records what that shows about it.
 pub async fn probe_member_status<C>(
     caller: &C,
     local_node_id: &str,
     mut status: bmux_cluster_plugin_api::cluster_types::MemberStatus,
+    timeout: Option<std::time::Duration>,
 ) -> bmux_cluster_plugin_api::cluster_types::MemberStatus
 where
     C: ServiceCaller + Sync,
@@ -402,9 +426,13 @@ where
     let Some(endpoint) = status.member.endpoint.as_deref() else {
         return status;
     };
-    match mutually_authenticate_endpoint(caller, endpoint, local_node_id, &status.member.node_id)
-        .await
-    {
+    let remote = || {
+        timeout.map_or_else(
+            || EndpointDispatchClient::new(caller, endpoint),
+            |timeout| EndpointDispatchClient::within(caller, endpoint, timeout),
+        )
+    };
+    match mutually_authenticate_via(caller, remote, local_node_id, &status.member.node_id).await {
         Ok(peer) if peer.node_id == local_node_id => {
             status.liveness = MemberLivenessState::Reachable;
             status.reachable = Some(true);
