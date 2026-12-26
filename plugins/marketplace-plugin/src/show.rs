@@ -1,8 +1,10 @@
 //! What a person reads before and after a change, the same in every interface.
 
+use std::collections::BTreeMap;
+
 use bmux_marketplace_plugin_api::marketplace_types::{
-    KeyChange, Listing, Machine, Part, PlannedPlugin, PluginRequest, PluginResult, Repository,
-    RepositoryOffer, ResultKind,
+    InstalledPlugin, KeyChange, Listing, Machine, Part, PlannedPlugin, PluginRequest, PluginResult,
+    Repository, RepositoryOffer, ResultKind,
 };
 
 use crate::place::Planned;
@@ -253,14 +255,38 @@ pub fn offer(offer: &RepositoryOffer) -> Vec<String> {
     lines
 }
 
-/// What became of one plugin, and whether it is what was wanted.
-pub fn result(result: &PluginResult) -> (String, bool) {
+/// The `installed` plugins among `results` that run with a problem, and which.
+pub fn troubled(
+    results: &[PluginResult],
+    installed: Vec<InstalledPlugin>,
+) -> BTreeMap<String, String> {
+    installed
+        .into_iter()
+        .filter(|plugin| {
+            results
+                .iter()
+                .any(|result| result.id == plugin.id && result.kind == ResultKind::Running)
+        })
+        .filter_map(|plugin| Some((plugin.id, plugin.problem?)))
+        .collect()
+}
+
+/// What became of one plugin, and whether it is what was wanted. A plugin
+/// that runs may have a `problem`.
+pub fn result(result: &PluginResult, problem: Option<&String>) -> (String, bool) {
     let id = &result.id;
     let what = result
         .version
         .as_ref()
         .map_or_else(|| id.clone(), |version| format!("{id} {version}"));
     match &result.kind {
+        ResultKind::Running if let Some(problem) = problem => (
+            format!(
+                "{what} is installed and runs, but may not work: {problem}. \
+                 Restart the bmux server to try again, or remove the plugin."
+            ),
+            false,
+        ),
         ResultKind::Running => (format!("{what} is in use."), true),
         ResultKind::Installed => (
             format!("{what} is installed; no running server uses it."),
@@ -284,6 +310,57 @@ mod tests {
     use bmux_marketplace_plugin_api::marketplace_types::InstalledVersion;
 
     use super::*;
+
+    #[test]
+    fn a_plugin_that_runs_with_a_problem_is_not_reported_as_fine() {
+        let became = |id: &str, kind| PluginResult {
+            id: id.to_owned(),
+            version: Some("1.0.0".to_owned()),
+            kind,
+            shortcuts: Vec::new(),
+        };
+        let listed = |id: &str, problem: Option<&str>| InstalledPlugin {
+            id: id.to_owned(),
+            version: Some("1.0.0".to_owned()),
+            running: Some("1.0.0".to_owned()),
+            repository: None,
+            repository_name: None,
+            previous: None,
+            parts: Vec::new(),
+            problem: problem.map(str::to_owned),
+        };
+        let results = [
+            became("example.troubled", ResultKind::Running),
+            became("example.fine", ResultKind::Running),
+            became("example.removed", ResultKind::Removed),
+        ];
+        let troubled = troubled(
+            &results,
+            vec![
+                listed("example.troubled", Some("it has no timer")),
+                listed("example.fine", None),
+                listed("example.removed", Some("old")),
+                listed("example.other", Some("not asked about")),
+            ],
+        );
+        assert_eq!(troubled.keys().collect::<Vec<_>>(), ["example.troubled"]);
+        let told = results
+            .each_ref()
+            .map(|became| result(became, troubled.get(&became.id)));
+        assert_eq!(
+            told,
+            [
+                (
+                    "example.troubled 1.0.0 is installed and runs, but may not work: it has no \
+                     timer. Restart the bmux server to try again, or remove the plugin."
+                        .to_owned(),
+                    false
+                ),
+                ("example.fine 1.0.0 is in use.".to_owned(), true),
+                ("example.removed is removed.".to_owned(), true),
+            ]
+        );
+    }
 
     fn featured(id: &str) -> Listing {
         Listing {

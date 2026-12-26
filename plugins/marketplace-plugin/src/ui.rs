@@ -485,11 +485,9 @@ impl Flows {
                 server.carry_out(&plan.token, |progress| self.progress(progress)),
             )
             .await?;
-        let failed = results.iter().any(|result| !show::result(result).1);
-        let mut lines = results
-            .iter()
-            .map(|result| self.outcome(result))
-            .collect::<Vec<_>>();
+        let failed = results.iter().any(|result| !show::result(result, None).1);
+        let troubled = server.troubled(&results).await;
+        let mut lines = self.outcomes(&results, &troubled);
         let ready = ours
             .plans
             .iter()
@@ -505,14 +503,14 @@ impl Flows {
                 }
             }
         }
-        lines.extend(shortcuts(&results));
+        lines.extend(shortcuts(&results, &troubled));
         self.screen.update(|screen| {
             screen.marked.clear();
             if screen::link(screen.search.text()).is_some() {
                 screen.search.clear();
             }
         });
-        let title = if failed {
+        let title = if failed || !troubled.is_empty() {
             "Not everything worked"
         } else {
             done
@@ -521,8 +519,12 @@ impl Flows {
         Ok(())
     }
 
-    fn outcome(&self, result: &PluginResult) -> Line {
-        outcome(result, self.name(&result.id))
+    /// What `results` say, where those `troubled` run with a problem.
+    fn outcomes(&self, results: &[PluginResult], troubled: &BTreeMap<String, String>) -> Vec<Line> {
+        results
+            .iter()
+            .map(|result| outcome(result, self.name(&result.id), troubled.get(&result.id)))
+            .collect()
     }
 
     /// What people know the plugin `id` as.
@@ -694,10 +696,7 @@ impl Flows {
             }
             removed => removed?,
         };
-        let mut lines = removed
-            .iter()
-            .map(|result| self.outcome(result))
-            .collect::<Vec<_>>();
+        let mut lines = self.outcomes(&removed, &BTreeMap::new());
         if let Some(here) = here {
             let place = Place::Here(Arc::clone(&self.client));
             lines.push(match place.remove(id, true, |_| {}).await {
@@ -724,10 +723,8 @@ impl Flows {
         let results = self
             .during("Going back", server.roll_back(id, |_| {}))
             .await?;
-        let mut lines = results
-            .iter()
-            .map(|result| self.outcome(result))
-            .collect::<Vec<_>>();
+        let troubled = server.troubled(&results).await;
+        let mut lines = self.outcomes(&results, &troubled);
         if self.other_machine(&server).await?.is_some() && self.client.is_client_part(id).await? {
             lines.push(Line::Warn(
                 "The clients' part on this machine is another version now; this client keeps \
@@ -980,23 +977,24 @@ fn planned(step: &PlannedPlugin, signed: bool, lines: &mut Vec<Line>) {
 }
 
 /// What `result` says, of the plugin people know as `name`.
-fn outcome(result: &PluginResult, name: String) -> Line {
-    let (text, good) = show::result(&PluginResult {
+fn outcome(result: &PluginResult, name: String, problem: Option<&String>) -> Line {
+    let named = PluginResult {
         id: name,
         ..result.clone()
-    });
+    };
+    let (text, good) = show::result(&named, problem);
     match (&result.kind, good) {
-        (ResultKind::NeedsRestart { .. }, _) => Line::Warn(text),
+        (ResultKind::NeedsRestart { .. }, _) | (ResultKind::Running, false) => Line::Warn(text),
         (_, true) => Line::Good(text),
         (_, false) => Line::Bad(text),
     }
 }
 
 /// The keys what was just installed answers.
-fn shortcuts(results: &[PluginResult]) -> Vec<Line> {
+fn shortcuts(results: &[PluginResult], troubled: &BTreeMap<String, String>) -> Vec<Line> {
     let shortcuts = results
         .iter()
-        .filter(|result| show::result(result).1)
+        .filter(|result| show::result(result, troubled.get(&result.id)).1)
         .flat_map(|result| &result.shortcuts)
         .map(|shortcut| {
             let prefix = if shortcut.after_prefix { "prefix " } else { "" };
@@ -1023,6 +1021,10 @@ fn client_result(result: &PluginResult, here: &Machine) -> Line {
             "The clients' part of {} is on {}.",
             result.id, here.name
         )),
-        _ => Line::Bad(format!("On {}: {}", here.name, show::result(result).0)),
+        _ => Line::Bad(format!(
+            "On {}: {}",
+            here.name,
+            show::result(result, None).0
+        )),
     }
 }
