@@ -7162,16 +7162,6 @@ fn floating_pane_ids(runtime: &SessionRuntimeHandle) -> BTreeSet<Uuid> {
         .collect()
 }
 
-fn tiled_pane_ids(runtime: &SessionRuntimeHandle) -> BTreeSet<Uuid> {
-    let floating = floating_pane_ids(runtime);
-    runtime
-        .panes
-        .keys()
-        .copied()
-        .filter(|pane_id| !floating.contains(pane_id))
-        .collect()
-}
-
 fn ordered_tiled_pane_ids(runtime: &SessionRuntimeHandle) -> Vec<Uuid> {
     let mut pane_ids = Vec::new();
     if let Some(layout_root) = &runtime.layout_root {
@@ -7218,9 +7208,27 @@ fn floating_summary(surface: FloatingSurfaceRuntime) -> FloatingPaneRuntimeSumma
 }
 
 fn validate_runtime_layout_matches_panes(runtime: &SessionRuntimeHandle) -> Result<()> {
-    let pane_ids = tiled_pane_ids(runtime);
+    validate_layout(
+        runtime.layout_root.as_ref(),
+        runtime.panes.keys().copied(),
+        floating_pane_ids(runtime),
+    )
+}
+
+/// Whether `layout` holds each of `panes` that is not `floating` once, and
+/// nothing else.
+pub(crate) fn validate_layout(
+    layout: Option<&PaneLayoutNode>,
+    panes: impl IntoIterator<Item = Uuid>,
+    floating: impl IntoIterator<Item = Uuid>,
+) -> Result<()> {
+    let floating: BTreeSet<Uuid> = floating.into_iter().collect();
+    let pane_ids: BTreeSet<Uuid> = panes
+        .into_iter()
+        .filter(|pane_id| !floating.contains(pane_id))
+        .collect();
     let mut layout_ids = BTreeSet::new();
-    if let Some(layout_root) = &runtime.layout_root {
+    if let Some(layout_root) = layout {
         collect_runtime_layout_pane_ids(layout_root, &mut layout_ids)?;
     }
     if pane_ids != layout_ids {
@@ -8476,6 +8484,13 @@ impl SessionRuntimeManager {
             .collect::<Vec<_>>();
 
         let runtime_layout_root = layout_root.or_else(|| layout_from_panes(&panes));
+        // Before any program starts: a session refused afterwards would leave
+        // its programs running in no session.
+        validate_layout(
+            runtime_layout_root.as_ref(),
+            panes.iter().map(|pane| pane.id),
+            floating_surfaces.iter().map(|surface| surface.pane_id),
+        )?;
 
         // Re-validate the persisted zoom against the same invariants
         // `toggle_zoom` enforces: the pane must be a tiled pane in this
@@ -8575,12 +8590,7 @@ impl SessionRuntimeManager {
                 observer_projections: BTreeMap::new(),
             },
         );
-        let runtime = self
-            .runtimes
-            .get(&session_id)
-            .expect("runtime inserted before validation");
-        validate_runtime_layout_matches_panes(runtime)?;
-        for pane in runtime.panes.values() {
+        for pane in self.runtimes[&session_id].panes.values() {
             self.register_pane_input(session_id, pane);
         }
 

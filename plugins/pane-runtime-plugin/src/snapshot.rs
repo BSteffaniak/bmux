@@ -261,10 +261,20 @@ impl participant::Behavior for crate::PaneRuntimePlugin {
     ) -> author::Result<()> {
         let host = self.snapshot_participant(&snapshot.participant_id)?;
         author::blocking("pane-runtime-snapshot", move || {
-            let decoded = decode_participant(&snapshot)?;
-            let owner = crate::runtime::managed_target_identity(&host).map_err(failed)?;
-            validate_snapshot_owner(decoded.managed_target_identity.as_deref(), owner.as_deref())
-                .map_err(failed)
+            let (payload, mut bad) = decode_participant(&snapshot)?;
+            validate_payload_restore(&host, &payload).map_err(failed)?;
+            bad.extend(
+                restorable(&payload)
+                    .0
+                    .sessions
+                    .iter()
+                    .filter_map(|entry| Some(BadSession::of(entry, &check_session(entry).err()?))),
+            );
+            if bad.is_empty() {
+                Ok(())
+            } else {
+                Err(failed(describe(&bad)))
+            }
         })
         .await?
     }
@@ -275,25 +285,73 @@ impl participant::Behavior for crate::PaneRuntimePlugin {
         snapshot: ParticipantSnapshot,
     ) -> author::Result<()> {
         let host = self.snapshot_participant(&snapshot.participant_id)?;
-        let payload = decode_participant(&snapshot)?;
-        for session in sessions_not_restored(&payload) {
-            if let Err(error) = host.session_records().forget(session).await {
+        let records = host.session_records();
+        let recorded = records.list().await.map_err(failed)?;
+        let restored = match decode_participant(&snapshot) {
+            Ok((payload, unreadable)) => {
+                let (host, owned) = (host.clone(), recorded.iter().copied().collect());
+                author::blocking("pane-runtime-snapshot", move || {
+                    // A session whose panes are all lost executions ends with them.
+                    let ended = sessions_not_restored(&payload);
+                    apply_pane_runtime_payload(&host, &payload, |session| {
+                        BTreeSet::contains(&owned, &session)
+                    })
+                    .map(|(_, bad)| (ended, [unreadable, bad].concat()))
+                })
+                .await?
+                .map_err(failed)
+            }
+            Err(error) => Err(error),
+        };
+        let (ended, mut bad) = match restored {
+            Ok((ended, bad)) => (ended, Ok(bad)),
+            Err(error) => (Vec::new(), Err(error)),
+        };
+        if let Ok(bad) = &mut bad {
+            let known: BTreeSet<Uuid> = bad.iter().filter_map(|bad| bad.session).collect();
+            for session in &recorded {
+                if !host.session_runtime_handle().0.session_exists(*session)
+                    && !ended.contains(session)
+                    && !known.contains(&session.0)
+                {
+                    bad.push(BadSession {
+                        session: Some(session.0),
+                        name: None,
+                        reason: "it was saved without its panes".into(),
+                    });
+                }
+            }
+            for bad in bad {
+                if let Some(session) = bad.session {
+                    bad.name = records.name(SessionId(session)).await;
+                }
+            }
+        }
+        // A session with no runtime cannot be opened: its record, contexts and
+        // selections go, and what was saved of it stays in the copy the
+        // snapshot plugin keeps.
+        let unrecorded: Vec<SessionId> = bad
+            .iter()
+            .flatten()
+            .filter_map(|bad| bad.session.map(SessionId))
+            .filter(|session| !recorded.contains(session))
+            .collect();
+        for session in unrecorded {
+            records.release(session).await;
+        }
+        for session in recorded {
+            if !host.session_runtime_handle().0.session_exists(session)
+                && let Err(error) = records.forget(session).await
+            {
                 warn!(session_id = %session.0, %error, "unrestored session's record not forgotten");
             }
         }
-        let recorded: BTreeSet<SessionId> = host
-            .session_records()
-            .list()
-            .await
-            .map_err(failed)?
-            .into_iter()
-            .collect();
-        author::blocking("pane-runtime-snapshot", move || {
-            apply_pane_runtime_payload(&host, &payload, |session| recorded.contains(&session))
-        })
-        .await?
-        .map(|_| ())
-        .map_err(failed)
+        let bad = bad?;
+        if bad.is_empty() {
+            Ok(())
+        } else {
+            Err(failed(describe(&bad)))
+        }
     }
 
     async fn quiesce(&self, _cx: &author::Call, participant_id: String) -> author::Result<()> {
@@ -310,7 +368,46 @@ fn failed(error: impl std::fmt::Display) -> author::Error {
     author::Error::failed(format!("{error:#}"))
 }
 
-fn decode_participant(snapshot: &ParticipantSnapshot) -> author::Result<PaneRuntimeSnapshotV1> {
+/// A saved session that cannot be restored, and why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct BadSession {
+    session: Option<Uuid>,
+    name: Option<String>,
+    reason: String,
+}
+
+impl BadSession {
+    fn of(entry: &PaneRuntimeSessionSnapshotV1, error: &bmux_error::Error) -> Self {
+        Self {
+            session: Some(entry.session_id),
+            name: None,
+            reason: format!("{error:#}"),
+        }
+    }
+}
+
+impl std::fmt::Display for BadSession {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match (&self.name, self.session) {
+            (Some(name), Some(id)) => write!(f, "session '{name}' ({id}): ")?,
+            (None, Some(id)) => write!(f, "session {id}: ")?,
+            (_, None) => write!(f, "a session without an id: ")?,
+        }
+        f.write_str(&self.reason)
+    }
+}
+
+/// What the person reads about the sessions that cannot be restored.
+fn describe(bad: &[BadSession]) -> String {
+    bad.iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+fn decode_participant(
+    snapshot: &ParticipantSnapshot,
+) -> author::Result<(PaneRuntimeSnapshotV1, Vec<BadSession>)> {
     decode_pane_runtime_snapshot(&StatefulPluginSnapshot::new(
         PANE_RUNTIME_PLUGIN_SNAPSHOT_ID,
         snapshot.schema_version,
@@ -607,107 +704,119 @@ fn validate_payload_restore(
     )
 }
 
+/// Whether `entry` can be restored, checked before any of its programs start.
+fn check_session(entry: &PaneRuntimeSessionSnapshotV1) -> bmux_error::Result<()> {
+    bmux_error::ensure!(!entry.panes.is_empty(), "it was saved without panes");
+    if let Some(focused) = entry.focused_pane_id {
+        bmux_error::ensure!(
+            entry.panes.iter().any(|pane| pane.id == focused),
+            "its focused pane was not saved"
+        );
+    }
+    if let Some(layout) = &entry.layout_root {
+        crate::runtime::validate_layout(
+            Some(&layout_from_snapshot(layout)),
+            entry.panes.iter().map(|pane| pane.id),
+            entry.floating_surfaces.iter().map(|surface| surface.pane_id),
+        )?;
+    }
+    Ok(())
+}
+
 /// Restore `payload`'s sessions (each must be `recorded`), but for the panes
 /// that cannot be resumed (see [`restorable`]), whose ids it returns: a
 /// session that had only those is not restored (see [`sessions_not_restored`]).
+/// A session that cannot be restored is returned with the reason, and does not
+/// keep the others from being restored.
 fn apply_pane_runtime_payload(
     host: &crate::runtime::PaneRuntimeHost,
     payload: &PaneRuntimeSnapshotV1,
     recorded: impl Fn(SessionId) -> bool,
-) -> bmux_error::Result<Vec<Uuid>> {
+) -> bmux_error::Result<(Vec<Uuid>, Vec<BadSession>)> {
     validate_payload_restore(host, payload)?;
     let (restorable, skipped) = restorable(payload);
-    let payload = &restorable;
-    let runtime_manager = host.session_runtime_handle();
-    let padding_handle = host.pane_padding_handle();
-
-    for entry in &payload.sessions {
-        if entry.panes.is_empty() {
-            bmux_error::bail!(
-                "pane-runtime snapshot for session {} contains no panes",
-                entry.session_id
-            );
-        }
-        let session_id = SessionId(entry.session_id);
-        if let Some(handle) = &padding_handle {
-            for pane in &entry.panes {
-                if let Some(spec) = pane.padding_override
-                    && let Err(error) = handle.install_restored_override(session_id, pane.id, spec)
-                {
-                    warn!(%error, pane_id = %pane.id, "failed staging restored pane padding override");
-                }
-            }
-        }
-
-        // The sessions-plugin participant is iterated before us in the
-        // combined envelope, so the session entry should already exist
-        // in the session manager. If it doesn't, skip — there's no
-        // owning session to attach the runtime to.
-        if !recorded(session_id) {
-            bmux_error::bail!(
-                "pane-runtime restore dependency missing owning session {}",
-                entry.session_id
-            );
-        }
-
-        let runtime_panes = entry.panes.iter().map(runtime_meta).collect::<Vec<_>>();
-
-        let focused_pane_id = entry
-            .focused_pane_id
-            .or_else(|| entry.panes.first().map(|p| p.id))
-            .expect("non-empty panes list guarantees a first pane");
-
-        let floating_surfaces = entry
-            .floating_surfaces
-            .iter()
-            .map(|surface| FloatingSurfaceRuntime {
-                id: surface.id,
-                pane_id: surface.pane_id,
-                anchor_pane_id: surface.anchor_pane_id,
-                context_id: surface.context_id,
-                client_id: surface.client_id.map(ClientId),
-                rect: LayoutRect {
-                    x: surface.x,
-                    y: surface.y,
-                    w: surface.w,
-                    h: surface.h,
-                },
-                z: surface.z,
-                scope: surface.scope,
-                layer: surface.layer,
-                visible: surface.visible,
-                opaque: surface.opaque,
-                accepts_input: surface.accepts_input,
-                cursor_owner: surface.cursor_owner,
-            })
-            .collect::<Vec<_>>();
-
-        runtime_manager
-            .0
-            .restore_runtime(
-                session_id,
-                &runtime_panes,
-                RestoreRuntimeRequest {
-                    layout_root: entry.layout_root.as_ref().map(layout_from_snapshot),
-                    focused_pane_id,
-                    zoomed_pane_id: entry.zoomed_pane_id,
-                    floating_surfaces,
-                    attach_viewport: entry.attach_viewport.map(AttachViewport::normalize),
-                },
-            )
-            .map_err(|error| {
-                bmux_error::err!(
-                    "failed restoring pane runtime for session {}: {error}",
-                    entry.session_id
-                )
-            })?;
-    }
-    Ok(skipped)
+    let bad = restorable
+        .sessions
+        .iter()
+        .filter_map(|entry| {
+            let error = restore_session(host, entry, &recorded).err()?;
+            warn!(session_id = %entry.session_id, error = %format!("{error:#}"), "saved session not restored");
+            Some(BadSession::of(entry, &error))
+        })
+        .collect();
+    Ok((skipped, bad))
 }
 
+fn restore_session(
+    host: &crate::runtime::PaneRuntimeHost,
+    entry: &PaneRuntimeSessionSnapshotV1,
+    recorded: impl Fn(SessionId) -> bool,
+) -> bmux_error::Result<()> {
+    check_session(entry)?;
+    let session_id = SessionId(entry.session_id);
+    // The sessions plugin's participant is restored before this one.
+    bmux_error::ensure!(
+        recorded(session_id),
+        "its panes were saved without the session itself"
+    );
+    if let Some(handle) = &host.pane_padding_handle() {
+        for pane in &entry.panes {
+            if let Some(spec) = pane.padding_override
+                && let Err(error) = handle.install_restored_override(session_id, pane.id, spec)
+            {
+                warn!(%error, pane_id = %pane.id, "failed staging restored pane padding override");
+            }
+        }
+    }
+
+    let runtime_panes = entry.panes.iter().map(runtime_meta).collect::<Vec<_>>();
+    let focused_pane_id = entry
+        .focused_pane_id
+        .or_else(|| entry.panes.first().map(|p| p.id))
+        .expect("a checked session has panes");
+    let floating_surfaces = entry
+        .floating_surfaces
+        .iter()
+        .map(|surface| FloatingSurfaceRuntime {
+            id: surface.id,
+            pane_id: surface.pane_id,
+            anchor_pane_id: surface.anchor_pane_id,
+            context_id: surface.context_id,
+            client_id: surface.client_id.map(ClientId),
+            rect: LayoutRect {
+                x: surface.x,
+                y: surface.y,
+                w: surface.w,
+                h: surface.h,
+            },
+            z: surface.z,
+            scope: surface.scope,
+            layer: surface.layer,
+            visible: surface.visible,
+            opaque: surface.opaque,
+            accepts_input: surface.accepts_input,
+            cursor_owner: surface.cursor_owner,
+        })
+        .collect::<Vec<_>>();
+
+    host.session_runtime_handle().0.restore_runtime(
+        session_id,
+        &runtime_panes,
+        RestoreRuntimeRequest {
+            layout_root: entry.layout_root.as_ref().map(layout_from_snapshot),
+            focused_pane_id,
+            zoomed_pane_id: entry.zoomed_pane_id,
+            floating_surfaces,
+            attach_viewport: entry.attach_viewport.map(AttachViewport::normalize),
+        },
+    )
+}
+
+/// The saved payload, and the sessions in it that cannot be read: one of
+/// those does not make the others unreadable.
 fn decode_pane_runtime_snapshot(
     snapshot: &StatefulPluginSnapshot,
-) -> StatefulPluginResult<PaneRuntimeSnapshotV1> {
+) -> StatefulPluginResult<(PaneRuntimeSnapshotV1, Vec<BadSession>)> {
     if ![1, 2, PANE_RUNTIME_PLUGIN_SNAPSHOT_VERSION].contains(&snapshot.version) {
         return Err(StatefulPluginError::UnsupportedVersion {
             plugin: PANE_RUNTIME_PLUGIN_SNAPSHOT_ID.as_str().to_string(),
@@ -725,10 +834,32 @@ fn decode_pane_runtime_snapshot(
     } else {
         snapshot.bytes.clone()
     };
-    serde_json::from_slice(&bytes).map_err(|err| StatefulPluginError::RestoreFailed {
+    let failed = |err: serde_json::Error| StatefulPluginError::RestoreFailed {
         plugin: PANE_RUNTIME_PLUGIN_SNAPSHOT_ID.as_str().to_string(),
         details: err.to_string(),
-    })
+    };
+    let mut value: serde_json::Value = serde_json::from_slice(&bytes).map_err(failed)?;
+    let mut bad = Vec::new();
+    if let Some(sessions) = value
+        .get_mut("sessions")
+        .and_then(serde_json::Value::as_array_mut)
+    {
+        sessions.retain(|session| {
+            let Err(error) = PaneRuntimeSessionSnapshotV1::deserialize(session) else {
+                return true;
+            };
+            bad.push(BadSession {
+                session: session
+                    .get("session_id")
+                    .and_then(|id| Uuid::deserialize(id).ok()),
+                name: None,
+                reason: format!("it cannot be read: {error}"),
+            });
+            false
+        });
+    }
+    let payload = serde_json::from_value(value).map_err(failed)?;
+    Ok((payload, bad))
 }
 
 /// Persist the pane runtime's snapshot payload to `path`, durably, as the snapshot
@@ -779,7 +910,8 @@ pub(crate) fn restore_from(
     for session in sessions_not_restored(&payload) {
         forget_session(session);
     }
-    let skipped = apply_pane_runtime_payload(host, &payload, |_| true)?;
+    let (skipped, bad) = apply_pane_runtime_payload(host, &payload, |_| true)?;
+    bmux_error::ensure!(bad.is_empty(), "{}", describe(&bad));
     Ok((payload_panes(&restorable(&payload).0), skipped))
 }
 
@@ -853,7 +985,8 @@ mod tests {
             1,
             serde_json::to_vec(&legacy).unwrap(),
         );
-        let decoded = decode_pane_runtime_snapshot(&snapshot).unwrap();
+        let (decoded, bad) = decode_pane_runtime_snapshot(&snapshot).unwrap();
+        assert_eq!(bad, Vec::new());
         assert_eq!(
             decoded.sessions[0].attach_viewport,
             Some(AttachViewport {
@@ -1138,7 +1271,7 @@ mod tests {
         );
         assert_eq!(
             super::apply_pane_runtime_payload(&host, &payload, |_| false).unwrap(),
-            vec![pane_id]
+            (vec![pane_id], Vec::new())
         );
     }
 
