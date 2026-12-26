@@ -62,6 +62,8 @@ pub struct State {
     pub frame: crate::frames::FrameInfo,
     /// What the native DOM bindings know of the prelude's state.
     pub bindings: crate::bindings::Bindings,
+    /// What `CompressionStream` and `DecompressionStream` run on.
+    pub compressions: crate::compression::Compressions,
 }
 
 impl State {
@@ -702,6 +704,7 @@ impl<E: JsEngine> WebPlatform<E> {
         let frame = crate::frames::FrameInfo::top(frames, &host.resolve(""));
         let state = Rc::new(State {
             bindings: crate::bindings::Bindings::default(),
+            compressions: crate::compression::Compressions::default(),
             host,
             fault: Rc::new(RefCell::new(None)),
             modules,

@@ -3,7 +3,7 @@
 // this page opened or was opened by.
 (function (G, H, env) {
   "use strict";
-  const { objectTag, isError, DOMException, Node, Blob, FormData } = env;
+  const { objectTag, isError, isStream, DOMException, Node, Blob, FormData } = env;
   // Windows of cross-origin frames as this realm sees them: only what HTML lets another
   // origin reach (CrossOriginProperties); anything else is a SecurityError.
   const remoteWindows = new Map();
@@ -95,7 +95,7 @@
       if (tag === "ArrayBuffer") return { i, ab: Array.from(new Uint8Array(v)) };
       if (ArrayBuffer.isView(v)) return { i, t: tag, ab: Array.from(new Uint8Array(v.buffer, v.byteOffset, v.byteLength)) };
       if (isError(v)) return { i, e: [String(v.name), String(v.message)] };
-      if (v instanceof Node || v instanceof Blob || v instanceof FormData || (typeof v.nodeType === "number" && typeof v.cloneNode === "function")) throw new DOMException("value could not be cloned", "DataCloneError");
+      if (v instanceof Node || v instanceof Blob || v instanceof FormData || isStream(v) || (typeof v.nodeType === "number" && typeof v.cloneNode === "function")) throw new DOMException("value could not be cloned", "DataCloneError");
       if (Array.isArray(v)) return { i, a: Array.from(v, encode) };
       const o = {};
       for (const k of Object.keys(v)) o[k] = encode(v[k]);

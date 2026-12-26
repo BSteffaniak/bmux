@@ -29,6 +29,8 @@ const DEFINITION_NATIVES: &[&str] = &[
     "htmlClass",
     "install",
     "classes",
+    // The names of the classes of the web's streams.
+    "streams",
 ];
 
 fn assets(request: &AssetRequest) -> Option<Vec<u8>> {

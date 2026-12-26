@@ -12,7 +12,10 @@ version     = { workspace = true }
 
 [dependencies]
 bmux_html_models = { workspace = true }
-switchy_url      = { workspace = true }
+bmux_web_scripts = { workspace = true }
+# The compression streams of pages. Rendering hosts have it already, for fonts and images.
+switchy_deflate = { workspace = true }
+switchy_url     = { workspace = true }
 # `crypto.getRandomValues` / `randomUUID`: operating-system entropy natively, the run's
 # seeded generator when a simulation enables `switchy_random/simulator`.
 switchy_random = { workspace = true, features = ["rand"] }
@@ -44,8 +47,6 @@ required-features = ["quickjs"]
 [dev-dependencies]
 # bench_engines: allocator-call and instruction counters.
 bmux_bench = { workspace = true }
-# Decompresses bmux_js's vendored test262 bundle for the QuickJS comparison run.
-switchy_deflate = { workspace = true }
 
 # bench_engines: the maximum resident set of external engine processes (`wait4`).
 [target.'cfg(unix)'.dev-dependencies]
@@ -56,6 +57,8 @@ default = []
 fail-on-warnings = [
     "bmux_html_models/fail-on-warnings",
     "bmux_js?/fail-on-warnings",
+    "bmux_web_scripts/fail-on-warnings",
+    "switchy_deflate/fail-on-warnings",
     "switchy_random/fail-on-warnings",
 ]
 

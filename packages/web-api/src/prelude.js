@@ -21,6 +21,8 @@
   // use (trusted_types.js), only once a policy applies or the page uses the API.
   const nativeEval = G.eval;
   const NativeFunction = Function;
+  const NativePromise = Promise;
+  const nativeThen = Promise.prototype.then;
   let internalCompile = false; // the platform compiling its own code: never refused
   function internalEval(source) {
     internalCompile = true;
@@ -598,13 +600,20 @@
   // event, each timer, each animation frame callback.
   let hostTask = false;
   let callbackDepth = 0;
+  // (Not within another: a microtask runs to its end, also one that dispatches an event.)
+  let isAtCheckpoint = false;
+  function checkpoint() {
+    if (isAtCheckpoint) return;
+    isAtCheckpoint = true;
+    try { H.checkpoint(); } finally { isAtCheckpoint = false; }
+  }
   function callback(fn, thisArg, args) {
     callbackDepth++;
     try {
       return fn.apply(thisArg, args);
     } finally {
       callbackDepth--;
-      if (callbackDepth === 0 && hostTask) H.checkpoint();
+      if (callbackDepth === 0 && hostTask) checkpoint();
     }
   }
   // `callback(fn, thisArg, [arg])` without the array.
@@ -614,7 +623,7 @@
       return fn.call(thisArg, arg);
     } finally {
       callbackDepth--;
-      if (callbackDepth === 0 && hostTask) H.checkpoint();
+      if (callbackDepth === 0 && hostTask) checkpoint();
     }
   }
   // (Entry points take at most six arguments.)
@@ -861,7 +870,7 @@
     constructor(message, name) {
       super(message === undefined ? "" : String(message));
       this.name = name || "Error";
-      this.code = { IndexSizeError: 1, HierarchyRequestError: 3, NotFoundError: 8, NotSupportedError: 9, InvalidStateError: 11, SyntaxError: 12, QuotaExceededError: 22, AbortError: 20, TimeoutError: 23 }[this.name] || 0;
+      this.code = { IndexSizeError: 1, HierarchyRequestError: 3, NotFoundError: 8, NotSupportedError: 9, InvalidStateError: 11, SyntaxError: 12, QuotaExceededError: 22, AbortError: 20, TimeoutError: 23, DataCloneError: 25 }[this.name] || 0;
     }
   }
 
@@ -3461,7 +3470,7 @@
   // Linked windows (cross-origin frames' restricted windows, other tabs' pages): compiled on
   // first use from windows.js, so pages that never reach one pay nothing.
   let windowsModule = null;
-  const W = () => windowsModule || (windowsModule = internalEval(H.windowsSource())(G, H, { objectTag, isError, DOMException, Node, Blob, FormData }));
+  const W = () => windowsModule || (windowsModule = internalEval(H.windowsSource())(G, H, { objectTag, isError, isStream, DOMException, Node, Blob, FormData }));
   Object.defineProperty(G, "opener", { configurable: true, get: () => windowsModule === null ? null : W().opener(), set(v) { if (v === null && windowsModule !== null) W().forgetOpener(); } });
 
   // `window.open(url, target, features)`: `_self` / `_parent` / `_top`, or a frame of this
@@ -3647,6 +3656,46 @@
     takeRecords() { return []; }
   }
 
+  // ---------- streams ----------
+  // The Streams Standard, shared with `bmux js` (bmux_web_scripts): compiled when a script
+  // first reads one of its globals, which are getters until then.
+  let streamsModule = null;
+  const streams = () => streamsModule || (streamsModule = internalEval(H.streams("source")[0])({
+    Promise: NativePromise, then: nativeThen, TextEncoder, TextDecoder,
+    newAbortController: () => new AbortController(),
+    isAbortSignal: (v) => v instanceof AbortSignal && Object.hasOwn(v, "aborted"),
+    onAbort(signal, listener) {
+      signal.addEventListener("abort", listener);
+      return () => signal.removeEventListener("abort", listener);
+    },
+    clone: (v) => clone(v, new Map()),
+    compression: compression(),
+  }));
+  function compression() {
+    // Lets go what a script opened and forgot.
+    const forgotten = new FinalizationRegistry((id) => H.streams("close", id));
+    return {
+      open(isCompressing, format) {
+        const id = +H.streams("open", isCompressing, format)[0];
+        if (id === -1) return undefined;
+        const handle = { id };
+        forgotten.register(handle, id);
+        return handle;
+      },
+      run({ id }, bytes, isEnd) {
+        const [out, more] = H.streams("run", id, bytes, isEnd);
+        if (typeof out === "string") throw new TypeError("The compressed data was not valid: " + out);
+        return [out, more !== undefined];
+      },
+      close({ id }) { H.streams("close", id); },
+    };
+  }
+  const isStream = (v) => streamsModule !== null && streamsModule.internals.isStream(v);
+  for (const name of H.streams("classes")) {
+    const set = (value) => { Object.defineProperty(G, name, { value, writable: true, configurable: true }); };
+    Object.defineProperty(G, name, { configurable: true, set, get() { const made = streams().classes[name]; set(made); return made; } });
+  }
+
   // ---------- data and text ----------
   // The structured clone of `value` into this realm. Built-in types are recognized by their
   // internal slots (class tags), so a value from another frame's realm clones too.
@@ -3670,12 +3719,26 @@
     else if (value instanceof Node || (typeof value.nodeType === "number" && typeof value.cloneNode === "function")) throw new DOMException("value could not be cloned", "DataCloneError");
     else if (value instanceof Blob) out = value instanceof File ? Object.assign(makeBlob(File, value[BYTES], value.type), { _name: value.name, _lastModified: value.lastModified }) : makeBlob(Blob, value[BYTES], value.type);
     else if (value instanceof FormData) throw new DOMException("FormData object could not be cloned", "DataCloneError");
+    else if (isStream(value)) throw new DOMException(tag + " object could not be cloned", "DataCloneError");
     else if (Array.isArray(value)) { out = []; seen.set(value, out); for (let i = 0; i < value.length; i++) out[i] = clone(value[i], seen); return out; }
     else { out = {}; seen.set(value, out); for (const k of Object.keys(value)) out[k] = clone(value[k], seen); return out; }
     seen.set(value, out);
     return out;
   }
-  G.structuredClone = (v) => clone(v, new Map());
+  // The buffers of the `transfer` list in `options` move to the clone. Streams cannot.
+  function cloneAndTransfer(value, options) {
+    const given = options === undefined || options === null ? undefined : options.transfer;
+    const list = given === undefined ? [] : Array.from(given);
+    for (const item of list) {
+      if (isStream(item)) throw new DOMException(objectTag(item) + " object could not be transferred", "DataCloneError");
+      if (objectTag(item) === "ArrayBuffer" && item.detached) throw new DOMException("ArrayBuffer at index " + list.indexOf(item) + " is already detached.", "DataCloneError");
+    }
+    const out = clone(value, new Map());
+    // Cloned first, so that a failure transfers nothing.
+    for (const item of list) if (objectTag(item) === "ArrayBuffer" && !item.detached) ArrayBuffer.prototype.transfer.call(item);
+    return out;
+  }
+  G.structuredClone = (v, options) => cloneAndTransfer(v, options);
 
   const B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
   G.btoa = function (s) {
@@ -3747,8 +3810,10 @@
   }
   function bytesOf(input) {
     if (input === undefined || input === null) return new Uint8Array(0);
+    const isView = ArrayBuffer.isView(input);
+    if ((isView ? input.buffer : input).detached) return new Uint8Array(0);
     if (input instanceof ArrayBuffer) return new Uint8Array(input);
-    if (ArrayBuffer.isView(input)) return new Uint8Array(input.buffer, input.byteOffset, input.byteLength);
+    if (isView) return new Uint8Array(input.buffer, input.byteOffset, input.byteLength);
     throw new TypeError("The provided value is not of type '(ArrayBuffer or ArrayBufferView)'");
   }
   // The label table, made on first use.
@@ -3765,6 +3830,28 @@
     const labels = encodingLabelTable();
     for (const name in labels) if (labels[name].includes(l)) return name;
     return null;
+  }
+  // How many bytes at the end of `bytes` begin a character that more bytes could finish.
+  function unfinishedBytes(bytes, encoding) {
+    const n = bytes.length;
+    if (encoding === "utf-8") {
+      for (let back = 1; back <= 3 && back <= n; back++) {
+        const b = bytes[n - back];
+        if (b >= 0x80 && b < 0xc0) continue;
+        const size = b >= 0xf0 && b <= 0xf4 ? 4 : b >= 0xe0 && b < 0xf0 ? 3 : b >= 0xc2 && b < 0xe0 ? 2 : 1;
+        if (size <= back) return 0;
+        // The second byte can already be wrong.
+        const second = back > 1 ? bytes[n - back + 1] : 0x90;
+        const lower = b === 0xe0 ? 0xa0 : b === 0xf0 ? 0x90 : 0x80, upper = b === 0xed ? 0x9f : b === 0xf4 ? 0x8f : 0xbf;
+        return back === 1 || (second >= lower && second <= upper) ? back : 0;
+      }
+      return 0;
+    }
+    if (encoding === "windows-1252") return 0;
+    const odd = n % 2;
+    if (n - odd < 2) return odd;
+    const high = bytes[n - odd - (encoding === "utf-16le" ? 1 : 2)];
+    return high >= 0xd8 && high <= 0xdb ? odd + 2 : odd;
   }
   class TextEncoder {
     get encoding() { return "utf-8"; }
@@ -3791,15 +3878,37 @@
       this._encoding = encoding;
       this._fatal = !!(options && options.fatal);
       this._ignoreBOM = !!(options && options.ignoreBOM);
+      this._pending = null; // bytes of a character that the last chunk did not finish
+      this._begun = false; // a stream is past where a byte order mark can be
     }
     get encoding() { return this._encoding; }
     get fatal() { return this._fatal; }
     get ignoreBOM() { return this._ignoreBOM; }
-    decode(input) {
+    decode(input, options) {
       let bytes = bytesOf(input);
+      const stream = !!(options && options.stream);
+      if (this._pending !== null) {
+        const joined = new Uint8Array(this._pending.length + bytes.length);
+        joined.set(this._pending);
+        joined.set(bytes, this._pending.length);
+        bytes = joined;
+        this._pending = null;
+      }
+      // Only the first bytes of a stream can be a byte order mark.
+      const ignoreBOM = this._ignoreBOM || this._begun;
+      this._begun = stream && (this._begun || bytes.length > 0);
+      if (stream) {
+        const rest = unfinishedBytes(bytes, this._encoding);
+        if (rest > 0) {
+          this._pending = bytes.slice(bytes.length - rest);
+          bytes = bytes.subarray(0, bytes.length - rest);
+          if (bytes.length === 0) this._begun = ignoreBOM && !this._ignoreBOM;
+        }
+      }
       if (this._encoding === "utf-8") {
-        if (!this._ignoreBOM && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) bytes = bytes.subarray(3);
-        return utf8Decode(bytes, this._fatal);
+        if (!ignoreBOM && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) bytes = bytes.subarray(3);
+        // (The native one would remove a mark.)
+        return this._fatal || bytes[0] === 0xef ? utf8Decode(bytes, this._fatal) : H.utf8Decode(bytes);
       }
       if (this._encoding === "windows-1252") {
         let out = "";
@@ -3808,24 +3917,26 @@
       }
       const le = this._encoding === "utf-16le";
       let start = 0;
-      if (!this._ignoreBOM && bytes.length >= 2 && ((le && bytes[0] === 0xff && bytes[1] === 0xfe) || (!le && bytes[0] === 0xfe && bytes[1] === 0xff))) start = 2;
+      if (!ignoreBOM && bytes.length >= 2 && ((le && bytes[0] === 0xff && bytes[1] === 0xfe) || (!le && bytes[0] === 0xfe && bytes[1] === 0xff))) start = 2;
       let out = "";
       for (let i = start; i + 1 < bytes.length; i += 2) out += String.fromCharCode(le ? bytes[i] | (bytes[i + 1] << 8) : (bytes[i] << 8) | bytes[i + 1]);
       if ((bytes.length - start) % 2) {
         if (this._fatal) throw new TypeError("The encoded data was not valid for encoding " + this._encoding);
         out += "�";
       }
-      return out;
+      if (out.isWellFormed()) return out;
+      if (this._fatal) throw new TypeError("The encoded data was not valid for encoding " + this._encoding);
+      return out.toWellFormed();
     }
   }
 
   // ---------- message channels ----------
   class MessagePort extends EventTarget {
     constructor() { super(); this._other = null; this._closed = false; }
-    postMessage(message) {
+    postMessage(message, options) {
       const other = this._other;
       if (!other || this._closed) return;
-      const data = G.structuredClone(message);
+      const data = cloneAndTransfer(message, Array.isArray(options) ? { transfer: options } : options);
       setTimeout(() => { if (!other._closed) fire(other, new MessageEvent("message", { data })); }, 0);
     }
     start() {}
@@ -4033,14 +4144,8 @@
     text() { return Promise.resolve(fromUtf8(this[BYTES])); }
     arrayBuffer() { return Promise.resolve(this[BYTES].slice().buffer); }
     bytes() { return Promise.resolve(this[BYTES].slice()); }
+    stream() { return streams().internals.ofBytes(this[BYTES]); }
     get [Symbol.toStringTag]() { return "Blob"; }
-  }
-  // `stream()` needs ReadableStream, which the platform does not provide yet.
-  if (typeof G.ReadableStream === "function") {
-    Blob.prototype.stream = function () {
-      const bytes = this[BYTES].slice();
-      return new G.ReadableStream({ start(c) { if (bytes.length) c.enqueue(bytes); c.close(); } });
-    };
   }
   class File extends Blob {
     constructor(bits, name, options) {
@@ -4244,7 +4349,8 @@
     get [Symbol.toStringTag]() { return "Headers"; }
   }
 
-  // Bodies are held as a string or bytes (a Uint8Array); streams are not supported.
+  // Bodies are held as a string or bytes (a Uint8Array) in `_body` until a script asks for
+  // `body`, or gives a stream: then `_stream` has them.
   // "Extract a body": the body and the Content-Type it implies.
   function extractBody(body) {
     if (body === undefined || body === null) return { body: null, type: null };
@@ -4257,11 +4363,55 @@
   }
   const bodyBytes = (b) => (b === null ? new Uint8Array(0) : typeof b === "string" ? utf8(b) : b);
   const bodyString = (b) => (b === null ? "" : typeof b === "string" ? b : fromUtf8(b));
+  const bodyTaken = () => new TypeError("Failed to execute: body stream already read");
+  // The stream of a body that is one, if it can still be read.
+  function freshStream(holder) {
+    const { internals } = streams();
+    if (internals.isDisturbed(holder._stream) || internals.isLocked(holder._stream)) throw bodyTaken();
+    return holder._stream;
+  }
+  // Sets the body of a new Request or Response, and the Content-Type if it implies one.
+  function setBody(holder, body) {
+    holder._used = false;
+    holder._stream = null;
+    if (streamsModule !== null && streamsModule.internals.isReadable(body)) {
+      holder._stream = body;
+      holder._body = null;
+      freshStream(holder);
+      return;
+    }
+    const extracted = extractBody(body);
+    holder._body = extracted.body;
+    if (extracted.type !== null && !holder.headers.has("content-type")) holder.headers.set("content-type", extracted.type);
+  }
+  // Gives `to` a second body like the one of `from`.
+  function shareBody(from, to) {
+    if (from._stream === null) { to._body = from._body; return; }
+    [from._stream, to._stream] = streams().internals.tee(freshStream(from));
+  }
+  // (Objects by `Object.create` or for errors have no body.)
+  const BodyAccessors = {
+    get body() {
+      if (this._stream) return this._stream;
+      if (this._body === null || this._body === undefined) return null;
+      const { internals } = streams();
+      this._stream = internals.ofBytes(this._used ? new Uint8Array(0) : bodyBytes(this._body));
+      // Read already: such a stream is locked and at its end.
+      if (this._used) internals.readAll(this._stream);
+      this._body = null;
+      return this._stream;
+    },
+    get bodyUsed() { return this._stream ? streams().internals.isDisturbed(this._stream) : !!this._used; },
+  };
   const BodyMethods = {
     _take() {
-      if (this.bodyUsed) return Promise.reject(new TypeError("Failed to execute: body stream already read"));
+      if (this._stream) {
+        try { return streams().internals.readAll(freshStream(this)); } catch (e) { return Promise.reject(e); }
+      }
+      if (this._used) return Promise.reject(bodyTaken());
+      if (this._body === null || this._body === undefined) return Promise.resolve(null);
       this._used = true;
-      return Promise.resolve(this._body === undefined ? null : this._body);
+      return Promise.resolve(this._body);
     },
     text() { return this._take().then(bodyString); },
     json() { return this._take().then((b) => JSON.parse(bodyString(b))); },
@@ -4289,24 +4439,19 @@
       init = init || {};
       const status = init.status === undefined ? 200 : Number(init.status);
       if (!(status >= 200 && status <= 599)) throw new RangeError("Failed to construct 'Response': The status provided (" + status + ") is outside the range [200, 599].");
-      const extracted = extractBody(body);
-      this._body = extracted.body;
       this.status = status;
       this.statusText = init.statusText === undefined ? "" : String(init.statusText);
       this.headers = new Headers(init.headers);
-      if (extracted.type !== null && !this.headers.has("content-type")) this.headers.set("content-type", extracted.type);
+      setBody(this, body);
       this.url = init.url || "";
       this.redirected = false;
       this.type = init._type || "default";
-      this._used = false;
     }
     get ok() { return this.status >= 200 && this.status < 300; }
-    get bodyUsed() { return this._used; }
-    get body() { return null; }
     clone() {
       if (this.bodyUsed) throw new TypeError("Failed to execute 'clone' on 'Response': Response body is already used");
       const r = new Response(null, { status: this.status, statusText: this.statusText, headers: this.headers, url: this.url, _type: this.type });
-      r._body = this._body;
+      shareBody(this, r);
       r.redirected = this.redirected;
       return r;
     }
@@ -4319,6 +4464,7 @@
     static redirect(url, status) { const r = new Response(null, { status: status || 302 }); r.headers.set("location", new URL(url, baseHref()).href); return r; }
   }
   Object.assign(Response.prototype, BodyMethods);
+  Object.defineProperties(Response.prototype, Object.getOwnPropertyDescriptors(BodyAccessors));
   class Request {
     constructor(input, init) {
       init = init || {};
@@ -4334,21 +4480,36 @@
       this.referrer = "about:client";
       this.integrity = init.integrity || "";
       const own = init.body !== undefined;
-      const body = own ? init.body : base ? base._body : null;
+      if (!own && base && base.bodyUsed) throw new TypeError("Failed to construct 'Request': Cannot construct a Request with a Request object that has already been used.");
+      const body = own ? init.body : base ? base._stream || base._body : null;
       if (body !== null && body !== undefined && (this.method === "GET" || this.method === "HEAD")) throw new TypeError("Failed to construct 'Request': Request with GET/HEAD method cannot have body.");
       this.keepalive = !!(init.keepalive !== undefined ? init.keepalive : base && base.keepalive);
       if (own) {
-        const extracted = extractBody(body);
-        this._body = extracted.body;
-        if (extracted.type !== null && !this.headers.has("content-type")) this.headers.set("content-type", extracted.type);
-      } else this._body = body === undefined ? null : body;
-      this._used = false;
+        setBody(this, body);
+        if (this._stream !== null && init.duplex !== "half") throw new TypeError("Failed to construct 'Request': The `duplex` member must be specified for a request with a streaming body");
+        if (this._stream !== null && this.keepalive) throw new TypeError("Failed to construct 'Request': a request with a streaming body cannot be kept alive");
+      } else if (base && base._stream) {
+        // What is read from this request is read from the other.
+        const { TransformStream } = streams().classes;
+        setBody(this, freshStream(base).pipeThrough(new TransformStream()));
+      } else {
+        this._body = body === undefined ? null : body;
+        this._stream = null;
+        this._used = false;
+      }
     }
-    get bodyUsed() { return this._used; }
-    get body() { return null; }
-    clone() { return new Request(this); }
+    clone() {
+      if (this.bodyUsed) throw new TypeError("Failed to execute 'clone' on 'Request': Request body is already used");
+      const stream = this._stream;
+      this._stream = null;
+      let r;
+      try { r = new Request(this); } finally { this._stream = stream; }
+      shareBody(this, r);
+      return r;
+    }
   }
   Object.assign(Request.prototype, BodyMethods);
+  Object.defineProperties(Request.prototype, Object.getOwnPropertyDescriptors(BodyAccessors));
   // A blob URL's response, from the document's blob URL store (Fetch "scheme fetch").
   function blobFetch(method, url) {
     if (method !== "GET") throw new TypeError("blob: URLs only support GET");
@@ -4381,13 +4542,13 @@
       let settled = false;
       const onAbort = () => { if (!settled) { settled = true; reject(abortReason(signal)); } };
       signal.addEventListener("abort", onAbort);
-      setTimeout(() => {
+      const send = (body) => setTimeout(() => {
         signal.removeEventListener("abort", onAbort);
         if (settled) return;
         settled = true;
         let r;
         try {
-          r = hostFetch(request.method, request.url, request.headers, request._body, request.mode, request.credentials, request.integrity);
+          r = hostFetch(request.method, request.url, request.headers, body, request.mode, request.credentials, request.integrity);
         } catch (e) {
           reject(new TypeError("Failed to fetch: " + (e && e.message ? e.message : String(e))));
           return;
@@ -4400,6 +4561,12 @@
         response.redirected = r.redirected;
         resolve(response);
       }, 0);
+      // The host sends whole bodies: a stream is read to its end first.
+      if (request._stream) request._take().then(send, (e) => {
+        signal.removeEventListener("abort", onAbort);
+        if (!settled) { settled = true; reject(e); }
+      });
+      else send(request._body);
     });
   };
   class XMLHttpRequest extends EventTarget {

@@ -30,6 +30,7 @@ mod bindings;
 pub mod bmux_js;
 #[cfg(any(feature = "quickjs", feature = "bmux_js"))]
 mod code_cache;
+mod compression;
 mod frames;
 mod host;
 mod modules;
