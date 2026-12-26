@@ -4,6 +4,8 @@
 //! the functions of `std` that would go around it). Every method either needs a permission, which
 //! it checks, or says why it needs none.
 
+mod disk;
+pub mod files;
 mod os;
 
 use std::cell::OnceCell;
@@ -14,6 +16,8 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use bmux_js_resolve::FileKind;
+
+use files::OpenFiles;
 
 use crate::access::{Access, Denied, Need, Permissions, Place};
 use crate::system::{Stream, System};
@@ -72,6 +76,9 @@ pub struct Machine {
     system: Rc<dyn System>,
     /// `None` when it may do everything.
     permissions: Option<Permissions>,
+    /// The places in the permissions that are links: to read, and to write.
+    links: [Vec<PathBuf>; 2],
+    open: OpenFiles,
     /// Where a program that is in no file runs.
     directory: PathBuf,
     program: OnceCell<Program>,
@@ -81,6 +88,18 @@ impl Machine {
     /// A machine open as `access` says, for a program that runs in `directory`. The places in
     /// `access` are looked up now: a link that changes later does not move them.
     pub fn new(system: Rc<dyn System>, access: &Access, directory: &Path) -> Self {
+        // Who opens a link opens it as well as what it leads to.
+        let entries = |places: &[Place]| {
+            let entry = |place: &Place| match place {
+                Place::Everywhere => None,
+                Place::Under(path) => entry(&*system, path).filter(|p| system.link(p).is_some()),
+            };
+            places.iter().filter_map(entry).collect()
+        };
+        let links = match access {
+            Access::Open => [Vec::new(), Vec::new()],
+            Access::Restricted(p) => [entries(&p.read), entries(&p.write)],
+        };
         let permissions = match access {
             Access::Open => None,
             Access::Restricted(permissions) => {
@@ -107,6 +126,8 @@ impl Machine {
         Self {
             system,
             permissions,
+            links,
+            open: OpenFiles::default(),
             directory: directory.to_path_buf(),
             program: OnceCell::new(),
         }
@@ -287,6 +308,16 @@ impl Machine {
 
     /// The path that `path` leads to without links, if the script may do `need` there.
     fn reach(&self, need: Need, path: &Path) -> Result<PathBuf, Denied> {
+        self.reach_any(need, path, false)
+    }
+
+    /// [`Self::reach`] for what acts on a link itself: only the directory `path` is in is
+    /// without links, and the place of the link counts, not where it leads.
+    fn reach_entry(&self, need: Need, path: &Path) -> Result<PathBuf, Denied> {
+        self.reach_any(need, path, true)
+    }
+
+    fn reach_any(&self, need: Need, path: &Path, itself: bool) -> Result<PathBuf, Denied> {
         let Some(permissions) = &self.permissions else {
             return Ok(path.to_path_buf());
         };
@@ -295,11 +326,19 @@ impl Machine {
         } else {
             &permissions.write
         };
-        if places.contains(&Place::Everywhere) {
+        // No path at all leads nowhere, which the system says.
+        if places.contains(&Place::Everywhere) || path.as_os_str().is_empty() {
             return Ok(path.to_path_buf());
         }
-        let real = leads_to(&*self.system, path);
+        let real = if itself {
+            entry(&*self.system, path)
+        } else {
+            leads_to(&*self.system, path)
+        };
         if let Some(real) = &real {
+            if itself && self.links[usize::from(need == Need::Write)].contains(real) {
+                return Ok(real.clone());
+            }
             let is_own = need == Need::Read && self.program().file.as_ref() == Some(real);
             if is_own || places.iter().any(|place| place.holds(real)) {
                 return Ok(real.clone());
@@ -425,6 +464,25 @@ fn leads_to(system: &dyn System, path: &Path) -> Option<PathBuf> {
         // None for `..`: the parent of what is not there.
         rest.push(path.file_name()?.into());
         path = path.parent()?.to_path_buf();
+    }
+}
+
+/// Where `path` itself is, without links above it. A path that ends in `/`, `.` or `..` means what
+/// it leads to.
+fn entry(system: &dyn System, path: &Path) -> Option<PathBuf> {
+    let bytes = path.as_os_str().as_encoded_bytes();
+    let ends_in = |end: u8| match bytes.strip_suffix(&[end]) {
+        Some(rest) if end == b'.' => rest
+            .last()
+            .is_none_or(|&b| std::path::is_separator(b.into())),
+        rest => rest.is_some(),
+    };
+    let is_unnamed = ends_in(b'/') || ends_in(b'.') || cfg!(windows) && ends_in(b'\\');
+    match (path.file_name(), path.parent()) {
+        (Some(name), Some(above)) if !is_unnamed => {
+            leads_to(system, above).map(|above| above.join(name))
+        }
+        _ => leads_to(system, path),
     }
 }
 

@@ -14,14 +14,14 @@ fn run(code: &str) -> Run {
 #[test]
 fn what_is_missing_says_so() {
     let modules = run(r#"
-        for (const load of [() => require("fs"), () => require("node:http")]) {
+        for (const load of [() => require("net"), () => require("node:http")]) {
             try { load(); } catch (error) { console.log(error.code, error.message); }
         }
         import("vm").catch((error) => console.log(error.code, error.message));
     "#);
     assert_eq!(
         modules.out,
-        "ERR_UNKNOWN_BUILTIN_MODULE Node's 'fs' module is not available in bmux js\n\
+        "ERR_UNKNOWN_BUILTIN_MODULE Node's 'net' module is not available in bmux js\n\
          ERR_UNKNOWN_BUILTIN_MODULE Node's 'http' module is not available in bmux js\n\
          ERR_UNKNOWN_BUILTIN_MODULE Node's 'vm' module is not available in bmux js\n"
     );
@@ -31,6 +31,49 @@ fn what_is_missing_says_so() {
     assert_eq!(
         function.out,
         "ERR_METHOD_NOT_IMPLEMENTED Node's util.diff() is not available in bmux js\n"
+    );
+}
+
+/// `graceful-fs` asks it so.
+#[test]
+fn constants_have_the_methods_of_objects() {
+    let run = run("console.log(require('constants').hasOwnProperty('O_RDONLY'))");
+    assert_eq!((run.out.as_str(), run.err.as_str()), ("true\n", ""));
+}
+
+/// What works alike on every system.
+#[test]
+fn files_are_written_and_read() {
+    let run = run(r#"
+        const fs = require("fs"), path = require("path");
+        const root = fs.mkdtempSync(path.join(require("os").tmpdir(), "bmux-js-files-"));
+        const at = (...names) => path.join(root, ...names);
+        fs.mkdirSync(at("a", "b"), { recursive: true });
+        fs.writeFileSync(at("a", "one"), "ONE");
+        fs.appendFileSync(at("a", "one"), " more");
+        fs.copyFileSync(at("a", "one"), at("a", "b", "two"));
+        fs.renameSync(at("a", "one"), at("a", "three"));
+        console.log(fs.readFileSync(at("a", "b", "two"), "utf8"), fs.readdirSync(at("a")));
+        const { size } = fs.statSync(at("a", "three"));
+        console.log(size, fs.statSync(at("a")).isDirectory(), fs.existsSync(at("a", "one")));
+        const fd = fs.openSync(at("a", "three"), "r+");
+        const four = Buffer.alloc(4);
+        console.log(fs.readSync(fd, four, 0, 4, 4), String(four), fs.writeSync(fd, "one"), fs.readFileSync(fd, "utf8"));
+        fs.closeSync(fd);
+        for (const act of [() => fs.readFileSync(at("none")), () => fs.closeSync(fd), () => fs.mkdirSync(at("a")), () => fs.rmdirSync(at("a"))])
+            try { act(); } catch (error) { console.log(error.code, error.syscall); }
+        fs.rmSync(root, { recursive: true });
+        console.log(fs.existsSync(root));
+        try { fs.readFile("x", () => {}); } catch (error) { console.log(error.message); }
+    "#);
+    assert_eq!(
+        (run.out.as_str(), run.err.as_str()),
+        (
+            "ONE more [ 'b', 'three' ]\n8 true false\n4 more 3  more\n\
+             ENOENT open\nEBADF close\nEEXIST mkdir\nENOTEMPTY rmdir\nfalse\n\
+             Node's fs.readFile() is not available in bmux js\n",
+            ""
+        )
     );
 }
 

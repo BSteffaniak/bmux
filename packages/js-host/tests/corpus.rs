@@ -47,6 +47,8 @@ fn check_directory(directory: &Path) {
             path.extension()
                 .is_some_and(|e| e == "js" || e == "mjs" || e == "ts")
         })
+        // Links, rights and what comes with them.
+        .filter(|path| cfg!(unix) || !path.ends_with("node-fs.js"))
         .collect();
     scripts.sort();
     assert!(!scripts.is_empty());

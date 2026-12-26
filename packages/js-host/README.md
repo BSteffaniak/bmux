@@ -41,8 +41,8 @@ whole run, and time for one turn. Every host needs a thread with
 
 - Some of Node's own modules (see below).
 
-Not there: `fetch` and a file system API. Packages that need those cannot be
-loaded. `using` declarations cannot be parsed, but `Symbol.dispose` and
+Not there: `fetch`, and of `fs` what does not end in `Sync`. `using`
+declarations cannot be parsed, but `Symbol.dispose` and
 `Symbol.asyncDispose` exist.
 
 A file is an ES module when it ends in `.mjs` or `.mts` or the `package.json` of
@@ -74,6 +74,7 @@ A module that cannot be parsed is an error whose message says where.
 ## Node's modules
 
 There are `assert`, `buffer`, `constants`, `diagnostics_channel`, `events`,
+`fs`,
 `module`, `os`, `path`, `process`, `punycode`, `querystring`, `stream`,
 `stream/consumers`, `stream/promises`, `string_decoder`, `sys`, `timers`,
 `timers/promises`, `url` and `util`, with and without `node:`, for `require`,
@@ -84,7 +85,7 @@ They follow Node 24.18.0, and `process.version` and `process.versions.node` say
 so: packages choose what they use by that number, and it is the version whose
 output the tests hold them to. `process.versions.bmux` tells `bmux js` apart.
 
-Other modules cannot be loaded: `ERR_UNKNOWN_BUILTIN_MODULE`, "Node's 'fs'
+Other modules cannot be loaded: `ERR_UNKNOWN_BUILTIN_MODULE`, "Node's 'net'
 module is not available in bmux js". A function that is missing from a module is
 there, but throws when it is called: `ERR_METHOD_NOT_IMPLEMENTED`, "Node's
 util.diff() is not available in bmux js". Missing values are `undefined`.
@@ -120,6 +121,22 @@ What else differs from Node:
 - `Error.captureStackTrace(object)` writes the first line of `object.stack` at
   once; Node does when it is first read, with the `message` it has by then. An
   error's `stack` can only be set to a string.
+
+**`fs`**
+
+- Only the functions that end in `Sync` are there yet, without `cpSync`,
+  `globSync`, `opendirSync` and `mkdtempDisposableSync`.
+- Errors of `rmSync` look like the others (`EACCES: permission denied, rm 'a'`,
+  `errno` -13); Node's have a form of their own.
+- `readdirSync` can give names below as `Buffer`s; Node throws a `TypeError`.
+- `rmSync` refuses `.`, `..` and `/` with `EINVAL`.
+- A file number is only one that this program opened, or 0 to 2: those it was
+  started with besides are `EBADF`. Closing 0 to 2 only ends their use by `fs`.
+- Reading a pipe or terminal that has nothing yet waits, but Ctrl-C and the time
+  limits end it. Opening a named pipe can wait without that.
+- `COPYFILE_FICLONE_FORCE` works only on Linux, and `lchmodSync` nowhere.
+- On Windows, `dev` and `ino` of `Stats` are 0, `statfsSync` is not there, and a
+  junction is made as a link to a directory.
 
 **`module`**
 
@@ -176,12 +193,12 @@ only what `Permissions` lists. [`bmux js`](../js-cli/README.md#access) has
 options and settings for it. The names and errors are those of Node's permission
 model.
 
-| Permission      | Needed for                                                  |
-| --------------- | ----------------------------------------------------------- |
-| `read`          | `require`, `import`, `process.loadEnvFile`, `process.chdir` |
-| `write`         | nothing yet                                                 |
-| `network`       | nothing yet                                                 |
-| `child_process` | `process.kill` of other processes, `os.setPriority`         |
+| Permission      | Needed for                                                                   |
+| --------------- | ---------------------------------------------------------------------------- |
+| `read`          | `require`, `import`, `process.loadEnvFile`, `process.chdir`, what `fs` reads |
+| `write`         | what `fs` changes                                                            |
+| `network`       | nothing yet                                                                  |
+| `child_process` | `process.kill` of other processes, `os.setPriority`                          |
 
 - What is refused throws `ERR_ACCESS_DENIED`, with `permission` and `resource`
   as in Node, and a message that names the option and the setting that open it:
@@ -190,7 +207,11 @@ model.
 - The program's own file can always be read. Its `package.json` counts for what
   kind of module it is and where its names lead, but scripts cannot read it.
 - A path counts where it leads: a link in an open directory to a file outside
-  is refused, and what is then read is the path that was checked.
+  is refused, and what is then read is the path that was checked. What acts on a
+  link itself (`lstat`, `readlink`, `unlink`, `rm`, `rename`) goes by the place of
+  the link. A script may make links to anywhere, but not use them to get there.
+- Hard links to a file cannot be told from the file: one that is in an open
+  directory opens it. So making one needs both permissions for the file.
 - `process.permission.has(scope, reference)` answers as Node's; without a
   restriction there is no `process.permission`.
 
@@ -206,6 +227,10 @@ virtual machine as well.
 What differs from Node:
 
 - `process.kill` and `os.setPriority` need a permission.
+- `fs.symlinkSync` needs `write` for the link only, Node both for everything.
+- `fs.fchmodSync`, `fchownSync` and `futimesSync` need `write` for the file; Node
+  refuses the first two always.
+- `fs.accessSync` with `W_OK` needs `write` too.
 - A module that may not be read is `ERR_ACCESS_DENIED` also when `require` looks
   for it as a package of the program's project; a package that is found nowhere
   stays `MODULE_NOT_FOUND`, and the message says which directories were left

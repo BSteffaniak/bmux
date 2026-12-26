@@ -1,0 +1,217 @@
+//! What restricted programs may do with files and links. Every link here leads to another place
+//! in the test's own directory.
+#![allow(clippy::disallowed_methods)] // The files of tests.
+#![cfg(unix)]
+
+mod support;
+
+use std::os::unix::fs::symlink;
+use std::path::PathBuf;
+
+use bmux_js_host::{Access, Permissions, Place};
+use support::run_restricted;
+
+/// Prints `ok`, or the code of the error and what it needs.
+const TRY: &str = "const fs = require('fs'); const { constants: C } = fs; const out = '../out/';
+    const t = (name, act) => { let r = 'ok'; try { act(); }
+        catch (e) { r = `${e.code}${e.permission ? ' ' + e.permission.slice(10) : ''}`; }
+        console.log(name, r); };\n";
+
+/// A project `p` with links out of it, and a place `out` beside it with a link in.
+struct Tree(PathBuf);
+
+impl Tree {
+    fn new(name: &str) -> Self {
+        let name = format!("bmux-js-fs-access-{name}-{}", std::process::id());
+        let root = bmux_test_tmp::root().join(name);
+        for directory in ["p/dir", "out/dir"] {
+            std::fs::create_dir_all(root.join(directory)).unwrap();
+        }
+        let tree = Self(root.canonicalize().unwrap());
+        for (file, text) in [
+            ("p/file", "mine"),
+            ("p/dir/inner", "inner"),
+            ("out/file", "theirs"),
+            ("out/dir/inner", "their inner"),
+        ] {
+            std::fs::write(tree.0.join(file), text).unwrap();
+        }
+        for (target, link) in [
+            ("../out/file", "p/to-file"),
+            ("../out/dir", "p/to-dir"),
+            ("../out/new", "p/to-new"),
+            ("../../out/dir", "p/dir/to-dir"),
+            ("../p/file", "out/to-mine"),
+        ] {
+            symlink(target, tree.0.join(link)).unwrap();
+        }
+        tree
+    }
+
+    /// What `code` prints. Nothing outside the project may change.
+    fn run(&self, code: &str, access: Access) -> String {
+        let main = self.0.join("p/main.js");
+        std::fs::write(&main, format!("{TRY}{code}")).unwrap();
+        let run = run_restricted(&main, access);
+        assert_eq!(run.err, "");
+        let text = |name: &str| std::fs::read_to_string(self.0.join(name)).unwrap();
+        assert_eq!(text("out/file"), "theirs");
+        assert_eq!(text("out/dir/inner"), "their inner");
+        assert!(self.0.join("out/to-mine").is_symlink());
+        let mut names: Vec<_> = std::fs::read_dir(self.0.join("out"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["dir", "file", "to-mine"]);
+        run.out
+    }
+
+    /// [`Self::run`], where it may read `read` and write `write`.
+    fn tries(&self, code: &str, read: &[&str], write: &[&str]) -> String {
+        let places = |names: &[&str]| {
+            let place = |name: &&str| Place::Under(self.0.join(name));
+            names.iter().map(place).collect()
+        };
+        let permissions = Permissions {
+            read: places(read),
+            write: places(write),
+            ..Permissions::default()
+        };
+        self.run(code, Access::Restricted(permissions))
+    }
+}
+
+impl Drop for Tree {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn links_are_not_followed_out() {
+    let tree = Tree::new("through");
+    let code = "
+        for (const name of ['to-file', 'to-dir/inner', out + 'file']) {
+            t('read', () => fs.readFileSync(name)); t('stat', () => fs.statSync(name));
+            t('write', () => fs.writeFileSync(name, 'x')); t('append', () => fs.appendFileSync(name, 'x'));
+            t('truncate', () => fs.truncateSync(name)); t('chmod', () => fs.chmodSync(name, 0o600));
+            t('utimes', () => fs.utimesSync(name, 1, 1)); t('chown', () => fs.chownSync(name, -1, -1));
+            t('copy from', () => fs.copyFileSync(name, 'copy')); t('copy to', () => fs.copyFileSync('file', name));
+            t('exists', () => fs.existsSync(name)); t('realpath', () => fs.realpathSync(name));
+        }
+        t('new', () => fs.writeFileSync('to-new', 'x')); t('list', () => fs.readdirSync('to-dir'));
+        t('in', () => fs.writeFileSync('to-dir/x', 'x')); t('mkdir', () => fs.mkdirSync('to-dir/x'));
+        t('mkdir -p', () => fs.mkdirSync('to-dir/x/y', { recursive: true }));
+        t('mkdtemp', () => fs.mkdtempSync('to-dir/x')); t('unlink', () => fs.unlinkSync('to-dir/inner'));
+        t('rm', () => fs.rmSync('to-dir/inner')); t('rename', () => fs.renameSync('to-dir/inner', 'x'));
+        t('rename to', () => fs.renameSync('file', 'to-dir/x')); t('link', () => fs.linkSync('file', 'to-dir/x'));
+        t('symlink', () => fs.symlinkSync('file', 'to-dir/x')); t('unlink theirs', () => fs.unlinkSync(out + 'to-mine'));
+        t('rename theirs', () => fs.renameSync(out + 'to-mine', 'x')); t('lstat', () => fs.lstatSync(out + 'to-mine'));";
+    let refused = tree.tries(code, &["p"], &["p"]);
+    for line in refused.lines() {
+        assert!(line.contains(" ERR_ACCESS_DENIED "), "{line}");
+    }
+    assert_eq!(refused.lines().count(), 3 * 12 + 15);
+}
+
+#[test]
+fn links_in_an_open_place_can_be_handled_themselves() {
+    let tree = Tree::new("itself");
+    let code = "
+        t('lstat', () => fs.lstatSync('to-file')); t('readlink', () => fs.readlinkSync('to-dir'));
+        t('lutimes', () => fs.lutimesSync('to-file', 1, 1)); t('lchown', () => fs.lchownSync('to-file', -1, -1));
+        t('rename', () => fs.renameSync('to-file', 'moved')); t('moved', () => fs.readFileSync('moved'));
+        t('exclusive', () => fs.writeFileSync('to-new', 'x', { flag: 'wx' }));
+        t('exclusive copy', () => fs.copyFileSync('file', 'to-new', C.COPYFILE_EXCL));
+        t('no follow', () => fs.openSync('to-dir', C.O_RDONLY | C.O_NOFOLLOW));
+        console.log(fs.readdirSync('.', { recursive: true }).join());
+        t('unlink', () => fs.unlinkSync('to-new')); t('slash', () => fs.rmSync('dir/to-dir/', { recursive: true }));
+        t('rm', () => fs.rmSync('to-dir', { recursive: true })); t('tree', () => fs.rmSync('dir', { recursive: true }));
+        t('from theirs', () => fs.readFileSync('file'));
+        t('make', () => fs.symlinkSync('../out/file', 'made')); t('use', () => fs.readFileSync('made'));
+        console.log(fs.readdirSync('.').join());";
+    assert_eq!(
+        tree.tries(code, &["p"], &["p"]),
+        "lstat ok\nreadlink ok\nlutimes ok\nlchown ok\nrename ok\n\
+         moved ERR_ACCESS_DENIED Read\nexclusive EEXIST\nexclusive copy EEXIST\nno follow ELOOP\n\
+         dir,file,main.js,moved,to-dir,to-new,dir/inner,dir/to-dir\n\
+         unlink ok\nslash ERR_ACCESS_DENIED Read\nrm ok\ntree ok\nfrom theirs ok\n\
+         make ok\nuse ERR_ACCESS_DENIED Read\nfile,made,main.js,moved\n"
+    );
+}
+
+#[test]
+fn reading_and_writing_are_two_permissions() {
+    let tree = Tree::new("two");
+    let code = "
+        const open = (flags) => () => fs.closeSync(fs.openSync('file', flags));
+        t('r', open('r')); t('r+', open('r+')); t('w', open('w')); t('a', open('a'));
+        t('cut', open(C.O_RDONLY | C.O_TRUNC)); t('create', open(C.O_RDONLY | C.O_CREAT)); t('odd', open(3));
+        const fd = fs.openSync('file', 'r');
+        t('fstat', () => fs.fstatSync(fd)); t('fchmod', () => fs.fchmodSync(fd, 0o600));
+        t('fchown', () => fs.fchownSync(fd, -1, -1)); t('futimes', () => fs.futimesSync(fd, 1, 1));
+        t('rename', () => fs.renameSync('file', 'x')); t('link', () => fs.linkSync('file', 'x'));
+        t('rm', () => fs.rmSync('file'));";
+    let denied = |need: &str, names: &[&str]| -> String {
+        let line = |name: &&str| format!("{name} ERR_ACCESS_DENIED {need}\n");
+        names.iter().map(line).collect()
+    };
+    assert_eq!(
+        tree.tries(code, &["p"], &[]),
+        [
+            "r ok\n".to_string(),
+            denied("Write", &["r+", "w", "a", "cut", "create", "odd"]),
+            "fstat ok\n".to_string(),
+            denied(
+                "Write",
+                &["fchmod", "fchown", "futimes", "rename", "link", "rm"]
+            ),
+        ]
+        .concat()
+    );
+    // A second name would open a file for writing, a new one for reading.
+    let code = "
+        t('link', () => fs.linkSync(out + 'file', 'x')); t('read', () => fs.readFileSync(out + 'file'));
+        t('copy', () => fs.copyFileSync(out + 'file', 'x')); t('own', () => fs.linkSync('file', 'y'));";
+    assert_eq!(
+        tree.tries(code, &["p", "out"], &["p"]),
+        "link ERR_ACCESS_DENIED Write\nread ok\ncopy ok\nown ok\n"
+    );
+    let code = "
+        t('write', () => fs.writeFileSync('new', 'x')); t('read', () => fs.readFileSync('new'));
+        t('rename', () => fs.renameSync('new', 'newer')); t('link', () => fs.linkSync('new', 'newer'));
+        t('unlink', () => fs.unlinkSync('new')); t('list', () => fs.readdirSync('.'));";
+    assert_eq!(
+        tree.tries(code, &[], &["p"]),
+        "write ok\nread ERR_ACCESS_DENIED Read\nrename ERR_ACCESS_DENIED Read\n\
+         link ERR_ACCESS_DENIED Read\nunlink ok\nlist ERR_ACCESS_DENIED Read\n"
+    );
+}
+
+/// Who opens a link opens what it leads to, and the link.
+#[test]
+fn a_link_can_be_the_place_that_is_open() {
+    let tree = Tree::new("place");
+    let code = "
+        t('through', () => fs.readFileSync('to-dir/inner')); t('itself', () => fs.readlinkSync('to-dir'));
+        t('beside', () => fs.readlinkSync('to-file')); t('target', () => fs.readFileSync(out + 'dir/inner'));
+        t('more', () => fs.readFileSync(out + 'file'));";
+    assert_eq!(
+        tree.tries(code, &["p/to-dir"], &[]),
+        "through ok\nitself ok\nbeside ERR_ACCESS_DENIED Read\ntarget ok\n\
+         more ERR_ACCESS_DENIED Read\n"
+    );
+}
+
+/// Where nothing is restricted: links go, what they lead to stays ([`Tree::run`] looks).
+#[test]
+fn removing_a_tree_leaves_what_links_lead_to() {
+    let tree = Tree::new("remove");
+    let code = "fs.rmSync('dir', { recursive: true }); fs.rmSync('to-dir', { recursive: true, force: true });
+        console.log(fs.readdirSync('.').join());";
+    assert_eq!(
+        tree.run(code, Access::Open),
+        "file,main.js,to-file,to-new\n"
+    );
+}

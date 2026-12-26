@@ -119,7 +119,13 @@ fn run_in(
         let system = Rc::new(TestSystem::default());
         let options = HostOptions {
             argv,
-            env: vec![("PATH".to_string(), "/bin".to_string())],
+            env: vec![
+                ("PATH".to_string(), "/bin".to_string()),
+                (
+                    if cfg!(windows) { "TEMP" } else { "TMPDIR" }.to_string(),
+                    bmux_test_tmp::root().to_string_lossy().into_owned(),
+                ),
+            ],
             directory: directory.to_path_buf(),
             limits,
             access,

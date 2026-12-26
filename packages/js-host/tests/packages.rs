@@ -238,8 +238,8 @@ fn what_require_refuses_says_why() {
             "JSX is not supported: 'main.jsx' imported from main.jsx",
         ),
         (
-            "require('fs')",
-            "Node's 'fs' module is not available in bmux js",
+            "require('net')",
+            "Node's 'net' module is not available in bmux js",
         ),
         (
             "require('./lib/needs-waits.mjs')",

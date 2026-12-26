@@ -19,7 +19,13 @@ switchy_url     = { workspace = true }
 sysinfo         = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
-rustix = { workspace = true, features = ["fs", "process", "system", "time"] }
+rustix = { workspace = true, features = [
+    "event",
+    "fs",
+    "process",
+    "system",
+    "time",
+] }
 
 [dev-dependencies]
 bmux_test_tmp = { workspace = true }

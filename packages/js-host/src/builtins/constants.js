@@ -2,5 +2,5 @@
 (function (natives, require) {
   "use strict";
   const { os, files } = require("internal/system");
-  return Object.freeze({ __proto__: null, ...os.dlopen, ...os.errno, ...os.priority, ...os.signals, ...files });
+  return Object.freeze({ ...os.dlopen, ...os.errno, ...os.priority, ...os.signals, ...files });
 })

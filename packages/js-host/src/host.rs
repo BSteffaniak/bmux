@@ -142,6 +142,8 @@ pub struct State {
     ticks: RefCell<VecDeque<Callback>>,
     /// `process.exit` was called.
     exit: Cell<Option<u8>>,
+    /// When the turn that runs has to end.
+    pub deadline: Cell<Option<Instant>>,
     /// An exception that ended a microtask.
     fatal: RefCell<Option<Rooted>>,
     /// The symbol of the prelude's classes that say how to show their objects.
@@ -346,6 +348,7 @@ impl Host {
             timer_shapes: RefCell::default(),
             ticks: RefCell::default(),
             exit: Cell::new(None),
+            deadline: Cell::default(),
             fatal: RefCell::default(),
             show: RefCell::default(),
             compiling: RefCell::default(),
@@ -650,6 +653,7 @@ impl Host {
             (a, b) => a.or(b),
         };
         self.turn = turn;
+        self.state.deadline.set(deadline);
         self.rt.set_deadline(deadline);
         let result = f(&mut self.rt, &self.state);
         self.rt.set_deadline(None);

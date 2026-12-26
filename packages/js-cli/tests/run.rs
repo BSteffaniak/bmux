@@ -204,3 +204,70 @@ fn options_restrict_what_a_script_reaches() {
     assert_eq!(code, 2);
     assert!(err.contains("--allow-net needs --permission"), "{err}");
 }
+
+/// `fs` and the standard streams.
+#[test]
+fn standard_input_and_output_are_files() {
+    let with_input = |arguments: &[&str], input: &str| {
+        let mut child = program(arguments)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        std::io::Write::write_all(&mut stdin, input.as_bytes()).unwrap();
+        drop(stdin);
+        let output = child.wait_with_output().unwrap();
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let read = "const fs = require('fs'); console.log('a'); fs.writeSync(1, fs.readFileSync(0, 'utf8')); console.log('b')";
+    for options in [&[][..], &["--permission"]] {
+        let arguments = [options, &["-e", read]].concat();
+        assert_eq!(with_input(&arguments, "input\n"), "a\ninput\nb\n");
+    }
+    let long = "x".repeat(300_000);
+    let copy = "require('fs').writeFileSync(1, require('fs').readFileSync(0))";
+    assert_eq!(with_input(&["-e", copy], &long), long);
+}
+
+/// Reading what nobody writes ends with the time limit.
+#[test]
+#[cfg(unix)]
+fn waiting_for_input_can_be_ended() {
+    let read = "try { require('fs').readFileSync(0) } finally { console.log('not reached') }";
+    let mut child = program(&["--time-limit", "0.3", "-e", read])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // Keeps it open.
+    let _input = child.stdin.take();
+    let output = child.wait_with_output().unwrap();
+    assert_eq!(output.status.code(), Some(124), "{output:?}");
+    assert!(output.stdout.is_empty(), "{output:?}");
+}
+
+/// The system writes less than it is given when a file may not grow further.
+#[test]
+#[cfg(unix)]
+fn short_writes_are_continued_or_told() {
+    let name = format!("bmux-js-short-{}", std::process::id());
+    let file = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let code = "const fs = require('fs'), [file] = process.argv.slice(1), big = Buffer.alloc(1e6);
+        const fd = fs.openSync(file, 'w'); const first = fs.writeSync(fd, big); fs.closeSync(fd);
+        console.log(first > 0 && first < 1e6, fs.statSync(file).size === first);
+        try { fs.writeFileSync(file, big) } catch (e) { console.log(e.code, e.syscall, fs.statSync(file).size === first) }";
+    let output = Command::new("sh")
+        .args([
+            "-c",
+            "trap '' XFSZ; ulimit -f 8; exec \"$0\" -e \"$1\" \"$2\"",
+        ])
+        .args([env!("CARGO_BIN_EXE_bmux-js"), code])
+        .arg(&file)
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_file(&file);
+    let out = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(out, "true true\nEFBIG write true\n", "{output:?}");
+}

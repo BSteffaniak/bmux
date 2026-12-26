@@ -1,0 +1,1145 @@
+statproto [
+  [
+    'constructor',
+    'atime',
+    'mtime',
+    'ctime',
+    'birthtime',
+    '_checkModeProperty'
+  ],
+  {
+    get: [Function: get],
+    set: [Function: set],
+    enumerable: true,
+    configurable: true
+  },
+  [
+    'dev',     'mode',
+    'nlink',   'uid',
+    'gid',     'rdev',
+    'blksize', 'ino',
+    'size',    'blocks',
+    'atimeMs', 'mtimeMs',
+    'ctimeMs', 'birthtimeMs'
+  ],
+  14,
+  [
+    'constructor',
+    'isDirectory',
+    'isFile',
+    'isBlockDevice',
+    'isCharacterDevice',
+    'isSymbolicLink',
+    'isFIFO',
+    'isSocket'
+  ]
+]
+statmissing {
+  name: 'Error',
+  code: 'ENOENT',
+  message: "ENOENT: no such file or directory, stat 'zz'",
+  syscall: 'stat',
+  path: 'zz',
+  dest: undefined
+}
+statnothrow undefined
+statnotdir undefined
+lstatmissing {
+  name: 'Error',
+  code: 'ENOENT',
+  message: "ENOENT: no such file or directory, lstat 'zz'",
+  syscall: 'lstat',
+  path: 'zz',
+  dest: undefined
+}
+stat empty {
+  name: 'Error',
+  code: 'ENOENT',
+  message: "ENOENT: no such file or directory, stat ''",
+  syscall: 'stat',
+  path: '',
+  dest: undefined
+}
+read missing {
+  name: 'Error',
+  code: 'ENOENT',
+  message: "ENOENT: no such file or directory, open 'zz'",
+  syscall: 'open',
+  path: 'zz',
+  dest: undefined
+}
+read dir {
+  name: 'Error',
+  code: 'EISDIR',
+  message: 'EISDIR: illegal operation on a directory, read',
+  syscall: 'read',
+  path: undefined,
+  dest: undefined
+}
+read bad enc {
+  name: 'TypeError',
+  code: 'ERR_INVALID_ARG_VALUE',
+  message: "The argument 'encoding' is invalid encoding. Received 'nope'",
+  syscall: undefined,
+  path: undefined,
+  dest: undefined
+}
+read bad opt {
+  name: 'TypeError',
+  code: 'ERR_INVALID_ARG_TYPE',
+  message: 'The "options" argument must be one of type string or object. Received type number (1)',
+  syscall: undefined,
+  path: undefined,
+  dest: undefined
+}
+read num {
+  name: 'Error',
+  code: 'EBADF',
+  message: 'EBADF: bad file descriptor, fstat',
+  syscall: 'fstat',
+  path: undefined,
+  dest: undefined
+}
+read null {
+  name: 'TypeError',
+  code: 'ERR_INVALID_ARG_TYPE',
+  message: 'The "path" argument must be of type string or an instance of Buffer or URL. Received null',
+  syscall: undefined,
+  path: undefined,
+  dest: undefined
+}
+read nul {
+  name: 'TypeError',
+  code: 'ERR_INVALID_ARG_VALUE',
+  message: "The argument 'path' must be a string, Uint8Array, or URL without null bytes. Received 'a\\x00b'",
+  syscall: undefined,
+  path: undefined,
+  dest: undefined
+}
+read buf nul {
+  name: 'TypeError',
+  code: 'ERR_INVALID_ARG_VALUE',
+  message: "The argument 'path' must be a string, Uint8Array, or URL without null bytes. Received <Buffer 61 00 62>",
+  syscall: undefined,
+  path: undefined,
+  dest: undefined
+}
+read url {
+  name: 'TypeError',
+  code: 'ERR_INVALID_URL_SCHEME',
+  message: 'The URL must be of scheme file',
+  syscall: undefined,
+  path: undefined,
+  dest: undefined
+}
+read file url 'hello'
+write dir {
+  name: 'Error',
+  code: 'EISDIR',
+  message: "EISDIR: illegal operation on a directory, open 'dir'",
+  syscall: 'open',
+  path: 'dir',
+  dest: undefined
+}
+write obj {
+  name: 'TypeError',
+  code: 'ERR_INVALID_ARG_TYPE',
+  message: 'The "data" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received an instance of Object',
+  syscall: undefined,
+  path: undefined,
+  dest: undefined
+}
+write num {
+  name: 'TypeError',
+  code: 'ERR_INVALID_ARG_TYPE',
+  message: 'The "data" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received type number (1)',
+  syscall: undefined,
+  path: undefined,
+  dest: undefined
+}
+write opt flag {
+  name: 'Error',
+  code: 'EEXIST',
+  message: "EEXIST: file already exists, open 'f'",
+  syscall: 'open',
+  path: 'f',
+  dest: undefined
+}
+write badflag {
+  name: 'TypeError',
+  code: 'ERR_INVALID_ARG_VALUE',
+  message: "The argument 'flags' is invalid. Received 'zz'",
+  syscall: undefined,
+  path: undefined,
+  dest: undefined
+}
+write mode '100644'
+write flush {
+  name: 'TypeError',
+  code: 'ERR_INVALID_ARG_TYPE',
+  message: 'The "options.flush" property must be of type boolean. Received type number (1)',
+  syscall: undefined,
+  path: undefined,
+  dest: undefined
+}
+mode str {
+  name: 'TypeError',
+  code: 'ERR_INVALID_ARG_VALUE',
+  message: "The argument 'mode' must be a 32-bit unsigned integer or an octal string. Received 'abc'",
+  syscall: undefined,
+  path: undefined,
+  dest: undefined
+}
+mode neg {
+  name: 'RangeError',
+  code: 'ERR_OUT_OF_RANGE',
+  message: 'The value of "mode" is out of range. It must be >= 0 && <= 4294967295. Received -1',
+  syscall: undefined,
+  path: undefined,
+  dest: undefined
+}
+mode undefined {
+  name: 'TypeError',
+  code: 'ERR_INVALID_ARG_TYPE',
+  message: 'The "mode" argument must be of type number. Received undefined',
+  syscall: undefined,
+  path: undefined,
+  dest: undefined
+}
+mkdir exists {
+  name: 'Error',
+  code: 'EEXIST',
+  message: "EEXIST: file already exists, mkdir 'dir'",
+  syscall: 'mkdir',
+  path: 'dir',
+  dest: undefined
+}
+mkdir -p exists undefined
+mkdir -p file {
+  name: 'Error',
+  code: 'EEXIST',
+  message: "EEXIST: file already exists, mkdir 'f'",
+  syscall: 'mkdir',
+  path: 'f',
+  dest: undefined
+}
+mkdir -p under file {
+  name: 'Error',
+  code: 'ENOTDIR',
+  message: "ENOTDIR: not a directory, mkdir 'f/a/b'",
+  syscall: 'mkdir',
+  path: 'f/a/b',
+  dest: undefined
+}
+mkdir -p ret 'n1'
+mkdir -p ret2 './n1'
+mkdir missing {
+  name: 'Error',
+  code: 'ENOENT',
+  message: "ENOENT: no such file or directory, mkdir 'q/w'",
+  syscall: 'mkdir',
+  path: 'q/w',
+  dest: undefined
+}
+mkdir rec bad {
+  name: 'TypeError',
+  code: 'ERR_INVALID_ARG_TYPE',
+  message: 'The "options.recursive" property must be of type boolean. Received type number (1)',
+  syscall: undefined,
+  path: undefined,
+  dest: undefined
+}
+rmdir notempty {
+  name: 'Error',
+  code: 'ENOTEMPTY',
+  message: "ENOTEMPTY: directory not empty, rmdir 'dir'",
+  syscall: 'rmdir',
+  path: 'dir',
+  dest: undefined
+}
+rmdir file {
+  name: 'Error',
+  code: 'ENOTDIR',
+  message: "ENOTDIR: not a directory, rmdir 'f'",
+  syscall: 'rmdir',
+  path: 'f',
+  dest: undefined
+}
+rm missing {
+  name: 'Error',
+  code: 'ENOENT',
+  message: "ENOENT: no such file or directory, lstat 'zz'",
+  syscall: 'lstat',
+  path: 'zz',
+  dest: undefined
+}
+rm force undefined
+rm notdir {
+  name: 'Error',
+  code: 'ENOTDIR',
+  message: "ENOTDIR: not a directory, lstat 'f/x'",
+  syscall: 'lstat',
+  path: 'f/x',
+  dest: undefined
+}
+rm notdir force {
+  name: 'Error',
+  code: 'ENOTDIR',
+  message: "ENOTDIR: not a directory, lstat 'f/x'",
+  syscall: 'lstat',
+  path: 'f/x',
+  dest: undefined
+}
+rm badopt {
+  name: 'TypeError',
+  code: 'ERR_INVALID_ARG_TYPE',
+  message: 'The "options.recursive" property must be of type boolean. Received type number (1)',
+  syscall: undefined,
+  path: undefined,
+  dest: undefined
+}
+rm badopt2 {
+  name: 'RangeError',
+  code: 'ERR_OUT_OF_RANGE',
+  message: 'The value of "options.maxRetries" is out of range. It must be >= 0 && <= 4294967295. Received -1',
+  syscall: undefined,
+  path: undefined,
+  dest: undefined
+}
+rm opt3 {
+  name: 'TypeError',
+  code: 'ERR_INVALID_ARG_TYPE',
+  message: 'The "options" argument must be of type object. Received type number (1)',
+  syscall: undefined,
+  path: undefined,
+  dest: undefined
+}
+unlink missing {
+  name: 'Error',
+  code: 'ENOENT',
+  message: "ENOENT: no such file or directory, unlink 'zz'",
+  syscall: 'unlink',
+  path: 'zz',
+  dest: undefined
+}
+readlink 'dir'
+readlink buf <Buffer 64 69 72>
+readlink not {
+  name: 'Error',
+  code: 'EINVAL',
+  message: "EINVAL: invalid argument, readlink 'f'",
+  syscall: 'readlink',
+  path: 'f',
+  dest: undefined
+}
+symlink exists {
+  name: 'Error',
+  code: 'EEXIST',
+  message: "EEXIST: file already exists, symlink 'a' -> 'ld'",
+  syscall: 'symlink',
+  path: 'a',
+  dest: 'ld'
+}
+symlink type {
+  name: 'TypeError',
+  code: 'ERR_INVALID_ARG_VALUE',
+  message: "The argument 'type' must be one of: 'dir', 'file', 'junction', null, undefined. Received 'zzz'",
+  syscall: undefined,
+  path: undefined,
+  dest: undefined
+}
+link missing {
+  name: 'Error',
+  code: 'ENOENT',
+  message: "ENOENT: no such file or directory, link 'zz' -> 'y'",
+  syscall: 'link',
+  path: 'zz',
+  dest: 'y'
+}
+rename missing {
+  name: 'Error',
+  code: 'ENOENT',
+  message: "ENOENT: no such file or directory, rename 'zz' -> 'y'",
+  syscall: 'rename',
+  path: 'zz',
+  dest: 'y'
+}
+copy missing {
+  name: 'Error',
+  code: 'ENOENT',
+  message: "ENOENT: no such file or directory, copyfile 'zz' -> 'y'",
+  syscall: 'copyfile',
+  path: 'zz',
+  dest: 'y'
+}
+copy excl {
+  name: 'Error',
+  code: 'EEXIST',
+  message: "EEXIST: file already exists, copyfile 'f' -> 'm'",
+  syscall: 'copyfile',
+  path: 'f',
+  dest: 'm'
+}
+copy mode {
+  name: 'RangeError',
+  code: 'ERR_OUT_OF_RANGE',
+  message: 'mode is out of range: >= 0 && <= 7',
+  syscall: undefined,
+  path: undefined,
+  dest: undefined
+}
+access undefined
+access miss {
+  name: 'Error',
+  code: 'ENOENT',
+  message: "ENOENT: no such file or directory, access 'zz'",
+  syscall: 'access',
+  path: 'zz',
+  dest: undefined
+}
+access X {
+  name: 'Error',
+  code: 'EACCES',
+  message: "EACCES: permission denied, access 'f'",
+  syscall: 'access',
+  path: 'f',
+  dest: undefined
+}
+access bad {
+  name: 'RangeError',
+  code: 'ERR_OUT_OF_RANGE',
+  message: 'mode is out of range: >= 0 && <= 7',
+  syscall: undefined,
+  path: undefined,
+  dest: undefined
+}
+exists [ true, false, false, false, false, false ]
+realpath miss {
+  name: 'Error',
+  code: 'ENOENT',
+  message: "ENOENT: no such file or directory, stat '/D/dang'",
+  syscall: 'stat',
+  path: '/D/dang',
+  dest: undefined
+}
+realpath nat '/D/dir'
+realpath notdir {
+  name: 'Error',
+  code: 'ENOTDIR',
+  message: "ENOTDIR: not a directory, lstat '/D/f/x'",
+  syscall: 'lstat',
+  path: '/D/f/x',
+  dest: undefined
+}
+readdir miss {
+  name: 'Error',
+  code: 'ENOENT',
+  message: "ENOENT: no such file or directory, scandir 'zz'",
+  syscall: 'scandir',
+  path: 'zz',
+  dest: undefined
+}
+readdir file {
+  name: 'Error',
+  code: 'ENOTDIR',
+  message: "ENOTDIR: not a directory, scandir 'f'",
+  syscall: 'scandir',
+  path: 'f',
+  dest: undefined
+}
+dirent proto [
+  [
+    'constructor',
+    'isDirectory',
+    'isFile',
+    'isBlockDevice',
+    'isCharacterDevice',
+    'isSymbolicLink',
+    'isFIFO',
+    'isSocket'
+  ],
+  Dirent { name: 'a', parentPath: 1, Symbol(type): 'b' }
+]
+open flags {
+  name: 'TypeError',
+  code: 'ERR_INVALID_ARG_VALUE',
+  message: "The argument 'flags' is invalid. Received 'q'",
+  syscall: undefined,
+  path: undefined,
+  dest: undefined
+}
+open flags2 {
+  name: 'RangeError',
+  code: 'ERR_OUT_OF_RANGE',
+  message: 'The value of "flags" is out of range. It must be an integer. Received 1.5',
+  syscall: undefined,
+  path: undefined,
+  dest: undefined
+}
+open flags3 {
+  name: 'TypeError',
+  code: 'ERR_INVALID_ARG_VALUE',
+  message: "The argument 'flags' is invalid. Received {}",
+  syscall: undefined,
+  path: undefined,
+  dest: undefined
+}
+open null 'number'
+close bad {
+  name: 'Error',
+  code: 'EBADF',
+  message: 'EBADF: bad file descriptor, close',
+  syscall: 'close',
+  path: undefined,
+  dest: undefined
+}
+close neg {
+  name: 'RangeError',
+  code: 'ERR_OUT_OF_RANGE',
+  message: 'The value of "fd" is out of range. It must be >= 0 && <= 2147483647. Received -1',
+  syscall: undefined,
+  path: undefined,
+  dest: undefined
+}
+close str {
+  name: 'TypeError',
+  code: 'ERR_INVALID_ARG_TYPE',
+  message: `The "fd" argument must be of type number. Received type string ('1')`,
+  syscall: undefined,
+  path: undefined,
+  dest: undefined
+}
+close undefined {
+  name: 'TypeError',
+  code: 'ERR_INVALID_ARG_TYPE',
+  message: 'The "fd" argument must be of type number. Received undefined',
+  syscall: undefined,
+  path: undefined,
+  dest: undefined
+}
+close float {
+  name: 'RangeError',
+  code: 'ERR_OUT_OF_RANGE',
+  message: 'The value of "fd" is out of range. It must be an integer. Received 1.5',
+  syscall: undefined,
+  path: undefined,
+  dest: undefined
+}
+write [
+  13,
+  3,
+  3,
+  3,
+  4,
+  2,
+  1,
+  <Buffer 61 62 63 74 65 6e 74 20 6f 66 20 72 77 68 c3 a9 6c 6c 6f 20 77 c3 b6 72 6c 64 32 33 34 33 70 35 66 66 30 30 7a 7a>
+]
+write off {
+  name: 'RangeError',
+  code: 'ERR_OUT_OF_RANGE',
+  message: 'The value of "offset" is out of range. It must be <= 3. Received 4',
+  syscall: undefined,
+  path: undefined,
+  dest: undefined
+}
+write len {
+  name: 'RangeError',
+  code: 'ERR_OUT_OF_RANGE',
+  message: 'The value of "length" is out of range. It must be <= 2. Received 3',
+  syscall: undefined,
+  path: undefined,
+  dest: undefined
+}
+write pos 1
+writev [ 3, 0 ]
+writev bad {
+  name: 'TypeError',
+  code: 'ERR_INVALID_ARG_TYPE',
+  message: 'The "buffers" argument must be an ArrayBufferView[]. Received an instance of Array',
+  syscall: undefined,
+  path: undefined,
+  dest: undefined
+}
+writev bad2 {
+  name: 'TypeError',
+  code: 'ERR_INVALID_ARG_TYPE',
+  message: 'The "buffers" argument must be an ArrayBufferView[]. Received type number (1)',
+  syscall: undefined,
+  path: undefined,
+  dest: undefined
+}
+read [
+  4,
+  'cont\x00\x00\x00\x00',
+  0,
+  3,
+  <Buffer 6e 74 65 74 00 00 00 00>,
+  0,
+  0
+]
+read pos bigint 2
+read bad1 {
+  name: 'TypeError',
+  code: 'ERR_INVALID_ARG_TYPE',
+  message: `The "buffer" argument must be an instance of Buffer, TypedArray, or DataView. Received type string ('x')`,
+  syscall: undefined,
+  path: undefined,
+  dest: undefined
+}
+read bad2 {
+  name: 'RangeError',
+  code: 'ERR_OUT_OF_RANGE',
+  message: 'The value of "length" is out of range. It must be <= -1. Received 1',
+  syscall: undefined,
+  path: undefined,
+  dest: undefined
+}
+read bad3 {
+  name: 'RangeError',
+  code: 'ERR_OUT_OF_RANGE',
+  message: 'The value of "length" is out of range. It must be <= 8. Received 9',
+  syscall: undefined,
+  path: undefined,
+  dest: undefined
+}
+read bad4 {
+  name: 'TypeError',
+  code: 'ERR_INVALID_ARG_TYPE',
+  message: `The "position" argument must be of type bigint or integer. Received type string ('x')`,
+  syscall: undefined,
+  path: undefined,
+  dest: undefined
+}
+read bad5 {
+  name: 'RangeError',
+  code: 'ERR_OUT_OF_RANGE',
+  message: 'The value of "position" is out of range. It must be >= -1 && <= 9007199254740991. Received -2',
+  syscall: undefined,
+  path: undefined,
+  dest: undefined
+}
+read empty {
+  name: 'TypeError',
+  code: 'ERR_INVALID_ARG_VALUE',
+  message: "The argument 'buffer' is empty and cannot be written. Received <Buffer >",
+  syscall: undefined,
+  path: undefined,
+  dest: undefined
+}
+read bad6 {
+  name: 'RangeError',
+  code: 'ERR_OUT_OF_RANGE',
+  message: 'The value of "position" is out of range. It must be an integer. Received 1.5',
+  syscall: undefined,
+  path: undefined,
+  dest: undefined
+}
+readv [ 5, [ <Buffer 63 6f>, <Buffer 6e 74 65> ] ]
+fd offset bad {
+  name: 'Error',
+  code: 'EBADF',
+  message: 'EBADF: bad file descriptor, read',
+  syscall: 'read',
+  path: undefined,
+  dest: undefined
+}
+trunc bad {
+  name: 'RangeError',
+  code: 'ERR_OUT_OF_RANGE',
+  message: 'The value of "len" is out of range. It must be an integer. Received 1.5',
+  syscall: undefined,
+  path: undefined,
+  dest: undefined
+}
+trunc neg undefined
+trunc miss {
+  name: 'Error',
+  code: 'ENOENT',
+  message: "ENOENT: no such file or directory, open 'zz'",
+  syscall: 'open',
+  path: 'zz',
+  dest: undefined
+}
+utimes bad {
+  name: 'TypeError',
+  code: 'ERR_INVALID_ARG_TYPE',
+  message: `The "time" argument must be an instance of Date or an Time in seconds. Received type string ('x')`,
+  syscall: undefined,
+  path: undefined,
+  dest: undefined
+}
+utimes miss {
+  name: 'Error',
+  code: 'ENOENT',
+  message: "ENOENT: no such file or directory, utime 'zz'",
+  syscall: 'utime',
+  path: 'zz',
+  dest: undefined
+}
+utimes nan {
+  name: 'TypeError',
+  code: 'ERR_INVALID_ARG_TYPE',
+  message: 'The "time" argument must be an instance of Date or an Time in seconds. Received type number (NaN)',
+  syscall: undefined,
+  path: undefined,
+  dest: undefined
+}
+lutimes [ 5000, 6000, true, 4 ]
+chown bad {
+  name: 'TypeError',
+  code: 'ERR_INVALID_ARG_TYPE',
+  message: `The "uid" argument must be of type number. Received type string ('a')`,
+  syscall: undefined,
+  path: undefined,
+  dest: undefined
+}
+chown neg {
+  name: 'RangeError',
+  code: 'ERR_OUT_OF_RANGE',
+  message: 'The value of "uid" is out of range. It must be >= -1 && <= 4294967295. Received -2',
+  syscall: undefined,
+  path: undefined,
+  dest: undefined
+}
+lchown miss {
+  name: 'Error',
+  code: 'ENOENT',
+  message: "ENOENT: no such file or directory, lchown 'zz'",
+  syscall: 'lchown',
+  path: 'zz',
+  dest: undefined
+}
+fsync [ undefined, undefined ]
+fchmod 33152
+lchmod 'undefined'
+statfsmiss {
+  name: 'Error',
+  code: 'ENOENT',
+  message: "ENOENT: no such file or directory, statfs 'zz'",
+  syscall: 'statfs',
+  path: 'zz',
+  dest: undefined
+}
+statfs big 'bigint'
+mkdtemp [ true, 'object' ]
+mkdtemp miss {
+  name: 'Error',
+  code: 'ENOENT',
+  message: "ENOENT: no such file or directory, mkdtemp 'q/aXXXXXX'",
+  syscall: 'mkdtemp',
+  path: 'q/aXXXXXX',
+  dest: undefined
+}
+mkdtemp bad {
+  name: 'TypeError',
+  code: 'ERR_INVALID_ARG_TYPE',
+  message: 'The "prefix" argument must be of type string or an instance of Buffer or URL. Received undefined',
+  syscall: undefined,
+  path: undefined,
+  dest: undefined
+}
+append 'abc'
+writefd 'onetwo'
+readfd {
+  name: 'Error',
+  code: 'ENOENT',
+  message: "ENOENT: no such file or directory, open 'wf'",
+  syscall: 'open',
+  path: 'wf',
+  dest: undefined
+}
+unused 5
+utf8 bad [ '﻿�A', '﻿�A', 'o;?\x7FA', <Buffer ef bb bf ff 41> ]
+rm link rec [ [ 'dang', 'dir', 'f', 'm', 'rw' ], [ 'sub', 'x' ] ]
+rm link [ [ 'dir', 'f', 'm', 'rw' ], [ 'sub', 'x' ] ]
+rm link/ {
+  name: 'SystemError',
+  code: 'ERR_FS_EISDIR',
+  message: 'Path is a directory: rm returned EISDIR (is a directory) ld/',
+  syscall: 'rm',
+  path: 'ld/',
+  dest: undefined
+}
+rm url undefined
+rm nul {
+  name: 'TypeError',
+  code: 'ERR_INVALID_ARG_VALUE',
+  message: "The argument 'path' must be a string, Uint8Array, or URL without null bytes. Received 'a\\x00'",
+  syscall: undefined,
+  path: undefined,
+  dest: undefined
+}
+rmdir rec file {
+  name: 'Error',
+  code: 'ENOTDIR',
+  message: "ENOTDIR: not a directory, rmdir 'f'",
+  syscall: 'rmdir',
+  path: 'f',
+  dest: undefined
+}
+rmdir rec miss {
+  name: 'Error',
+  code: 'ENOENT',
+  message: "ENOENT: no such file or directory, lstat 'zz'",
+  syscall: 'lstat',
+  path: 'zz',
+  dest: undefined
+}
+rmdir rec false {
+  name: 'Error',
+  code: 'ENOTEMPTY',
+  message: "ENOTEMPTY: directory not empty, rmdir 'dir'",
+  syscall: 'rmdir',
+  path: 'dir',
+  dest: undefined
+}
+rmdir link {
+  name: 'Error',
+  code: 'ENOTDIR',
+  message: "ENOTDIR: not a directory, rmdir 'ld'",
+  syscall: 'rmdir',
+  path: 'ld',
+  dest: undefined
+}
+unlink link undefined
+rename dir over {
+  name: 'Error',
+  code: 'ENOTDIR',
+  message: "ENOTDIR: not a directory, rename 'dir' -> 'f'",
+  syscall: 'rename',
+  path: 'dir',
+  dest: 'f'
+}
+copy dir {
+  name: 'Error',
+  code: 'EISDIR',
+  message: "EISDIR: illegal operation on a directory, copyfile 'dir' -> 'y'",
+  syscall: 'copyfile',
+  path: 'dir',
+  dest: 'y'
+}
+copy mode kept '100750'
+copy existing mode [ '100755', 'hello' ]
+copy self 'hello'
+copy through link [ 'x', true ]
+copy to dang 'x'
+realpath enc true
+realpath empty true
+readdir rec types [
+  Dirent { name: 'dang', parentPath: '.', Symbol(type): 3 },
+  Dirent { name: 'dir', parentPath: '.', Symbol(type): 2 },
+  Dirent { name: 'f', parentPath: '.', Symbol(type): 1 },
+  Dirent { name: 'ld', parentPath: '.', Symbol(type): 3 },
+  Dirent { name: 'm', parentPath: '.', Symbol(type): 1 },
+  Dirent { name: 'rw', parentPath: '.', Symbol(type): 1 },
+  Dirent { name: 'sub', parentPath: 'dir', Symbol(type): 2 },
+  Dirent { name: 'x', parentPath: 'dir', Symbol(type): 1 },
+  Dirent { name: 'sub', parentPath: 'ld', Symbol(type): 2 },
+  Dirent { name: 'x', parentPath: 'ld', Symbol(type): 1 }
+]
+readdir buf [ <Buffer 73 75 62>, <Buffer 78> ]
+readdir buf types [
+  Dirent {
+    name: <Buffer 73 75 62>,
+    parentPath: 'dir',
+    Symbol(type): 2
+  },
+  Dirent { name: <Buffer 78>, parentPath: 'dir', Symbol(type): 1 }
+]
+readdir hex [ '737562', '78' ]
+readdir abs [
+  'dang',    'dir',
+  'f',       'ld',
+  'm',       'rw',
+  'dir/sub', 'dir/x',
+  'ld/sub',  'ld/x'
+]
+readdir rec bad {
+  name: 'TypeError',
+  code: 'ERR_INVALID_ARG_TYPE',
+  message: 'The "options.recursive" property must be of type boolean. Received type number (1)',
+  syscall: undefined,
+  path: undefined,
+  dest: undefined
+}
+readdir bufpath types [
+  Dirent {
+    name: 'sub',
+    parentPath: <Buffer 64 69 72>,
+    Symbol(type): 2
+  },
+  Dirent { name: 'x', parentPath: <Buffer 64 69 72>, Symbol(type): 1 }
+]
+readdir badenc {
+  name: 'TypeError',
+  code: 'ERR_INVALID_ARG_VALUE',
+  message: "The argument 'encoding' is invalid encoding. Received 'xx'",
+  syscall: undefined,
+  path: undefined,
+  dest: undefined
+}
+trunc [ 'hel', 'hel\x00\x00', 0 ]
+trunc str {
+  name: 'TypeError',
+  code: 'ERR_INVALID_ARG_TYPE',
+  message: `The "len" argument must be of type number. Received type string ('a')`,
+  syscall: undefined,
+  path: undefined,
+  dest: undefined
+}
+trunc neg 0
+trunc fd {
+  name: 'TypeError',
+  code: 'ERR_INVALID_ARG_TYPE',
+  message: 'The "path" argument must be of type string or an instance of Buffer or URL. Received type number (7)',
+  syscall: undefined,
+  path: undefined,
+  dest: undefined
+}
+utimes bad2 {
+  name: 'TypeError',
+  code: 'ERR_INVALID_ARG_TYPE',
+  message: 'The "time" argument must be an instance of Date or an Time in seconds. Received type number (Infinity)',
+  syscall: undefined,
+  path: undefined,
+  dest: undefined
+}
+utimes bad3 {
+  name: 'TypeError',
+  code: 'ERR_INVALID_ARG_TYPE',
+  message: 'The "time" argument must be an instance of Date or an Time in seconds. Received null',
+  syscall: undefined,
+  path: undefined,
+  dest: undefined
+}
+utimes frac [ 1700000000123456000n, 1700000000500000000n ]
+chown -1 undefined
+chmod '100444'
+open mode [ 33152, 33188 ]
+stat types [
+  true,  false,
+  false, false,
+  false, false,
+  false, true
+]
+stat date [
+  true,
+  true,
+  15,
+  '["dev","mode","nlink","uid","gid","rdev","blksize","ino","size","blocks","atimeMs","mtimeMs","ctimeMs","birthtimeMs","mtime"]',
+  true
+]
+fstat {
+  name: 'RangeError',
+  code: 'ERR_OUT_OF_RANGE',
+  message: 'The value of "fd" is out of range. It must be an integer. Received 1.5',
+  syscall: undefined,
+  path: undefined,
+  dest: undefined
+}
+exists [ true, true, false ]
+open url host {
+  name: 'TypeError',
+  code: 'ERR_INVALID_FILE_URL_HOST',
+  message: 'File URL host must be "localhost" or empty on linux',
+  syscall: undefined,
+  path: undefined,
+  dest: undefined
+}
+open url %2f {
+  name: 'TypeError',
+  code: 'ERR_INVALID_FILE_URL_PATH',
+  message: 'File URL path must not include encoded / characters',
+  syscall: undefined,
+  path: undefined,
+  dest: undefined
+}
+write huge flags <Buffer 00 00 00 41 41 42 42>
+write enc <Buffer ff>
+writefile sync tostring {
+  name: 'TypeError',
+  code: 'ERR_INVALID_ARG_TYPE',
+  message: 'The "data" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received an instance of Object',
+  syscall: undefined,
+  path: undefined,
+  dest: undefined
+}
+write undefined {
+  name: 'TypeError',
+  code: 'ERR_INVALID_ARG_TYPE',
+  message: 'The "data" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received undefined',
+  syscall: undefined,
+  path: undefined,
+  dest: undefined
+}
+appendFile bad {
+  name: 'TypeError',
+  code: 'ERR_INVALID_ARG_TYPE',
+  message: 'The "data" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received type number (1)',
+  syscall: undefined,
+  path: undefined,
+  dest: undefined
+}
+open flags all 'rENOENT rsENOENT srENOENT r+ENOENT rs+ENOENT sr+ENOENT w xw wx w+ wx+ xw+ a ax xa as sa a+ ax+ xa+ as+ sa+'
+statfs 'number'
+read opts [ 5, 2, 0, <Buffer 68 65 6c 6c 6f 00 00 00 00>, 0, 5 ]
+read badopt {
+  name: 'TypeError',
+  code: 'ERR_INVALID_ARG_TYPE',
+  message: 'The "options" argument must be of type object. Received type number (5)',
+  syscall: undefined,
+  path: undefined,
+  dest: undefined
+}
+read neg off {
+  name: 'RangeError',
+  code: 'ERR_OUT_OF_RANGE',
+  message: 'The value of "offset" is out of range. It must be >= 0 && <= 9007199254740991. Received -1',
+  syscall: undefined,
+  path: undefined,
+  dest: undefined
+}
+read neg len {
+  name: 'RangeError',
+  code: 'ERR_OUT_OF_RANGE',
+  message: 'The value of "length" is out of range. It must be >= 0. Received -1',
+  syscall: undefined,
+  path: undefined,
+  dest: undefined
+}
+read off float {
+  name: 'RangeError',
+  code: 'ERR_OUT_OF_RANGE',
+  message: 'The value of "offset" is out of range. It must be an integer. Received 0.5',
+  syscall: undefined,
+  path: undefined,
+  dest: undefined
+}
+write opts [ 4, 4, 3, 4, 0, 0 ]
+write enc bad undefined
+write ro {
+  name: 'Error',
+  code: 'EBADF',
+  message: 'EBADF: bad file descriptor, write',
+  syscall: 'write',
+  path: undefined,
+  dest: undefined
+}
+read wo {
+  name: 'Error',
+  code: 'EBADF',
+  message: 'EBADF: bad file descriptor, read',
+  syscall: 'read',
+  path: undefined,
+  dest: undefined
+}
+devnull <Buffer >
+watch bad {
+  name: 'Error',
+  code: 'EBADF',
+  message: 'EBADF: bad file descriptor, read',
+  syscall: 'read',
+  path: undefined,
+  dest: undefined
+}
+stat big nothrow undefined
+mkdtemp nul {
+  name: 'TypeError',
+  code: 'ERR_INVALID_ARG_VALUE',
+  message: "The argument 'prefix' must be a string, Uint8Array, or URL without null bytes. Received 'a\\x00'",
+  syscall: undefined,
+  path: undefined,
+  dest: undefined
+}
+mkdir mode [ '40700', '40711', '40711' ]
+mkdir trailing 'k'
+mkdir abs '/D/k'
+mkdir dang {
+  name: 'Error',
+  code: 'ENOENT',
+  message: "ENOENT: no such file or directory, mkdir 'dang/x'",
+  syscall: 'mkdir',
+  path: 'dang/x',
+  dest: undefined
+}
+symlink stat [ true, false ]
+link [ 2, 'hello' ]
+symlink abs 'f'
+symlink nul {
+  name: 'TypeError',
+  code: 'ERR_INVALID_ARG_VALUE',
+  message: "The argument 'target' must be a string, Uint8Array, or URL without null bytes. Received 'a\\x00'",
+  syscall: undefined,
+  path: undefined,
+  dest: undefined
+}
+symlink empty {
+  name: 'Error',
+  code: 'ENOENT',
+  message: "ENOENT: no such file or directory, symlink '' -> 'b'",
+  syscall: 'symlink',
+  path: '',
+  dest: 'b'
+}
+readlink enc 'ZGly'
+Dirent [ true, false, 'sub', 'dir', undefined ]
+fs.F_OK [ 0, 4, 1 ]
+rm dir {
+  name: 'SystemError',
+  code: 'ERR_FS_EISDIR',
+  message: 'Path is a directory: rm returned EISDIR (is a directory) dir',
+  syscall: 'rm',
+  path: 'dir',
+  dest: undefined
+}
+rm tree [ 'dang', 'f', 'ld', 'm', 'rw' ]
+realpath [
+  '/D/dir/sub',
+  '/D',
+  '/D/f',
+  '/'
+]
+realpath loop {
+  name: 'Error',
+  code: 'ELOOP',
+  message: "ELOOP: too many symbolic links encountered, stat '/D/loop'",
+  syscall: 'stat',
+  path: '/D/loop',
+  dest: undefined
+}
+realpath below {
+  name: 'Error',
+  code: 'ENOENT',
+  message: "ENOENT: no such file or directory, lstat '/D/zz'",
+  syscall: 'lstat',
+  path: '/D/zz',
+  dest: undefined
+}
+stat fields [
+  5,
+  33188,
+  1,
+  5n,
+  33188n,
+  true,
+  [
+    'dev',     'mode',
+    'nlink',   'uid',
+    'gid',     'rdev',
+    'blksize', 'ino',
+    'size',    'blocks',
+    'atimeMs', 'mtimeMs',
+    'ctimeMs', 'birthtimeMs',
+    'atimeNs', 'mtimeNs',
+    'ctimeNs', 'birthtimeNs'
+  ],
+  true,
+  true
+]
+utimes [ 1000, 2500, -5500, 7000, 1969-12-31T23:59:54.500Z, true ]
+new Stats 14
+constants [ false, null, 32768, true ]
+large [ 600000, true ]
+grows <Buffer 78 00 00 79 7a>
+false

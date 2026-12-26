@@ -10,8 +10,9 @@ use std::time::Duration;
 
 use bmux_js_resolve::FileKind;
 
+use super::files::{Change, Copy, Flags, Subject};
 use super::{Failure, Machine};
-use crate::access::{Access, Need, Permissions, Place};
+use crate::access::{Access, Denied, Need, Permissions, Place};
 use crate::system::{Stream, System};
 
 /// A system that has some files and links, and notes what is read.
@@ -87,10 +88,11 @@ impl System for Pretend {
 
 /// The public methods of [`Machine`], and whether their description names a permission.
 fn methods() -> BTreeMap<String, bool> {
-    let source = include_str!("../machine.rs");
+    let source = concat!(include_str!("../machine.rs"), include_str!("files.rs"));
+    let source = source.split("impl Machine {").skip(1);
     let mut found = BTreeMap::new();
     let mut described = String::new();
-    for line in source.lines().map(str::trim) {
+    for line in source.flat_map(str::lines).map(str::trim) {
         if let Some(text) = line.strip_prefix("///") {
             described.push_str(text);
             continue;
@@ -114,6 +116,49 @@ fn methods() -> BTreeMap<String, bool> {
         described.clear();
     }
     found
+}
+
+/// What needs a permission in `files.rs`, tried on what is not there.
+fn files_refused(machine: &Machine) -> Vec<(&'static str, Denied)> {
+    fn why<T>(result: Result<T, Failure>) -> Denied {
+        match result {
+            Err(Failure::Denied(denied)) => denied,
+            Err(Failure::System(error)) => panic!("not denied: {error}"),
+            Ok(_) => panic!("not denied"),
+        }
+    }
+    let none = Path::new("/closed/none");
+    let copy = Copy {
+        exclusive: false,
+        shared: false,
+    };
+    let change = |subject, change| why(machine.change(subject, change));
+    vec![
+        ("open", why(machine.open(none, Flags(0), 0))),
+        ("stat", why(machine.stat(none, false))),
+        ("stat", why(machine.stat(none, true))),
+        ("access", why(machine.access(none, 0))),
+        ("list", why(machine.list(none))),
+        ("read_link", why(machine.read_link(none))),
+        ("space", why(machine.space(none))),
+        ("make_directory", why(machine.make_directory(none, 0))),
+        ("make_directories", why(machine.make_directories(none, 0))),
+        ("remove_directory", why(machine.remove_directory(none))),
+        ("remove_file", why(machine.remove_file(none))),
+        ("remove_all", why(machine.remove_all(none))),
+        ("rename", why(machine.rename(none, none))),
+        ("hard_link", why(machine.hard_link(none, none))),
+        (
+            "symbolic_link",
+            why(machine.symbolic_link(none, none, false)),
+        ),
+        ("copy", why(machine.copy(none, none, copy))),
+        ("change", change(Subject::Path(none), Change::Rights(0))),
+        (
+            "change",
+            change(Subject::Link(none), Change::Times(0.0, 0.0)),
+        ),
+    ]
 }
 
 #[test]
@@ -157,14 +202,17 @@ fn every_method_that_needs_a_permission_refuses_without() {
             machine.set_priority(i32::MAX, 0).unwrap_err(),
         ),
     ];
+    let refused: Vec<_> = refused.into_iter().chain(files_refused(&machine)).collect();
     assert!(system.read.borrow().is_empty());
     for (name, denied) in &refused {
         let need = match *name {
             "kill" | "set_priority" => Need::ChildProcess,
+            "make_directory" | "make_directories" | "remove_directory" | "remove_file"
+            | "remove_all" | "symbolic_link" | "change" => Need::Write,
             _ => Need::Read,
         };
         assert_eq!(denied.need, need, "{name}");
-        assert_eq!(denied.path.is_some(), need == Need::Read, "{name}");
+        assert_eq!(denied.path.is_some(), need != Need::ChildProcess, "{name}");
     }
 
     let tested: BTreeSet<_> = refused
@@ -182,21 +230,29 @@ fn every_method_that_needs_a_permission_refuses_without() {
     assert_eq!(
         free.map(|(name, _)| name).collect::<Vec<_>>(),
         [
+            "close",
+            "cut_open",
             "elapsed",
             "is_in_project",
             "is_own_manifest",
             "is_restricted",
+            "may_wait",
             "new",
             "own_manifest",
             "permits",
             "priority",
             "program_file",
             "random_seed",
+            "read_open",
             "sleep",
+            "stat_open",
+            "sync_open",
             "time_zone",
             "unread_module",
+            "wait_for",
             "wall_ms",
             "write",
+            "write_open",
         ]
     );
 }
@@ -226,7 +282,7 @@ fn only_the_machine_uses_the_crates_that_reach_the_system() {
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
         &mut found,
     );
-    assert_eq!(found.into_iter().collect::<Vec<_>>(), ["os.rs"]);
+    assert_eq!(found.into_iter().collect::<Vec<_>>(), ["disk.rs", "os.rs"]);
 }
 
 #[test]

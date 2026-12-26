@@ -6,6 +6,7 @@
 //! when it is called, and says so.
 
 mod buffer;
+mod files;
 mod natives;
 
 use std::collections::BTreeMap;
@@ -34,6 +35,7 @@ const SOURCES: &[(&str, &str)] = &[
         include_str!("diagnostics_channel.js"),
     ),
     ("events", include_str!("events.js")),
+    ("fs", include_str!("fs.js")),
     (
         "internal/assertion-error",
         include_str!("internal/assertion-error.js"),
@@ -200,6 +202,10 @@ impl State {
                     rt,
                     &args.first().cloned().unwrap_or_default(),
                 ))
+            });
+            let state = Rc::clone(self);
+            rt.define_function(object, "files", 0, move |rt, _, _| {
+                Ok(files::functions(rt, &state))
             });
             natives::define(rt, self, object);
             schedule::define(rt, self, object);
@@ -375,7 +381,7 @@ mod tests {
             let known = names(name).is_some();
             assert_eq!(known, !name.starts_with("internal/"), "{name}");
         }
-        assert_eq!(names("fs"), None);
+        assert_eq!(names("net"), None);
         assert_eq!(names("internal/errors"), None);
     }
 
