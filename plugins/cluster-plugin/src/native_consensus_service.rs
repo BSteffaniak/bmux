@@ -3,13 +3,13 @@
 use super::*;
 use bmux_cluster_plugin_api::cluster_types::{
     ControlCommand, ControlCommandError, ControlCommandRequest, ControlResponse,
-    ControlServiceError, ControlStateView, RaftRpcRequest,
+    ControlServiceError, ControlStateView, RaftRpcRequest, WorkerLeaseGrant, WorkerLeaseRequest,
 };
 
 /// `cluster-peer-read` `read_linearizable`: a member's signed read, answered
 /// by this node.
 pub async fn peer_read(
-    context: &NativeServiceContext,
+    context: &impl crate::ClusterRuntimeOps,
     nodes: &consensus_network::ConsensusNodeRegistry,
     request: RaftRpcRequest,
 ) -> Result<Result<ControlStateView, ControlServiceError>, ServiceResponse> {
@@ -66,8 +66,35 @@ pub async fn peer_mutation(
     })
 }
 
+/// `cluster-peer-lease` `issue`: an interactive worker lease an active member asks this node,
+/// the leader, for.
+pub async fn peer_lease(
+    caller: &impl crate::ClusterRuntimeOps,
+    nodes: &consensus_network::ConsensusNodeRegistry,
+    request: RaftRpcRequest,
+) -> Result<Result<WorkerLeaseGrant, ControlServiceError>, ServiceResponse> {
+    let (identity, requester, lease, node) = (|| {
+        let identity = load_node_identity(caller)?
+            .ok_or_else(|| "cluster identity unavailable".to_string())?;
+        let (requester, payload) = consensus_network::authenticate_request(
+            caller,
+            consensus_network::PEER_LEASE_OPERATION,
+            *identity.node_id(),
+            request,
+        )?;
+        let lease = bmux_plugin_sdk::decode_service_message::<WorkerLeaseRequest>(&payload)
+            .map_err(|error| error.to_string())?;
+        let node = nodes.get(*identity.node_id())?;
+        Ok((identity, requester, lease, node))
+    })()
+    .map_err(|reason: String| ServiceResponse::error("peer_lease_denied", reason))?;
+    Ok(node
+        .issue_worker_lease(&identity, &requester.to_string(), &lease)
+        .await)
+}
+
 fn active_node(
-    context: &NativeServiceContext,
+    context: &impl crate::ClusterRuntimeOps,
     nodes: &consensus_network::ConsensusNodeRegistry,
 ) -> Result<consensus_runtime::ConsensusNode, String> {
     let identity = load_or_create_node_identity(context)?;
