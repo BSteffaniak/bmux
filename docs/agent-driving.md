@@ -19,7 +19,7 @@ each guess with something bmux knows because it is the terminal:
 | Terminal modes                         | Unknown            | Alternate screen, mouse reporting, cursor visibility, title                                |
 | Whether it exited, and how             | Check separately   | Every report says `EXITED` with exit code or signal                                        |
 | Whether it broke the terminal          | Invisible          | Protocol lint: modes left on at exit, unended synchronized updates, flicker, invalid UTF-8 |
-| What scrolled away                     | `capture-pane -S`  | `look --history N`, logical lines rebuilt from the full output                             |
+| What scrolled away                     | `capture-pane -S`  | `look --history N`, logical lines of the terminal's scrollback                             |
 | Colors and layout                      | No                 | `screenshot` writes a PNG                                                                  |
 | A regression test of what was tried    | Write one by hand  | Every action is recorded as a replayable script, runnable at several sizes                 |
 
@@ -72,8 +72,20 @@ as it stops drawing. When the program is quiet but blocked on a timer, a pipe,
 the network or a file lock, the report says it is not waiting for input.
 
 The screen, cursor and modes come from the pane runtime's own terminal state;
-protocol lint and `look --history` replay the program's complete ordered output
-capture, so nothing it wrote is missed.
+`look --history` reads that terminal's scrollback (up to 100,000 lines). Protocol
+lint reads the ordered capture of the program's output. Its state is kept with
+the session, so each command reads and checks only what the program wrote since
+the last one, however long the session runs.
+
+### The capture limit
+
+The capture keeps the newest output, 64 MiB unless `start --capture-limit SIZE`
+(64KiB to 256MiB) or `capture_limit_bytes` in your configuration (see
+[Pane execution](pane-execution.md#the-output-capture)) says otherwise. A report
+warns once the capture is past three quarters of it. Past the limit, the oldest
+output is dropped and the program goes on. Output that was already linted loses
+nothing; when output is dropped before any command read it, the lint says so
+(`truncated` in JSON) instead of claiming to have checked everything.
 
 The `drive` command belongs to the `bmux.playbook` plugin and uses the pane
 runtime's typed execution, presentation and state services; nothing about it is
@@ -83,7 +95,7 @@ special-cased in core.
 
 | Command                                                                                                                   | What it does                                                                                                                                                     |
 | ------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `start [--size COLSxROWS] [--cwd DIR] [--env K=V] [--name N] -- PROGRAM ARGS...`                                          | Start a program and show its first settled screen                                                                                                                |
+| `start [--size COLSxROWS] [--cwd DIR] [--env K=V] [--name N] -- PROGRAM ARGS...`                                          | Start a program and show its first settled screen; `--capture-limit SIZE` sets how much output is kept                                                           |
 | `press KEY...`                                                                                                            | Keys: `Enter Esc Tab S-Tab Backspace Space Up Down Left Right Home End PgUp PgDn Insert Delete F1`-`F12`, characters, `C-x`, `M-x`, `S-x`, repeats like `Down*5` |
 | `type TEXT [--enter]`                                                                                                     | Type text; real newlines are Enter                                                                                                                               |
 | `paste TEXT`                                                                                                              | Paste, bracketed when the program enabled it                                                                                                                     |

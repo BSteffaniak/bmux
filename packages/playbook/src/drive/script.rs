@@ -64,6 +64,9 @@ pub fn start_line(options: &StartOptions, cwd: &Path) -> String {
     for (key, value) in &options.env {
         let _ = write!(line, " --env {}", quote(&format!("{key}={value}")));
     }
+    if let Some(limit) = options.capture_limit {
+        let _ = write!(line, " --capture-limit {limit}");
+    }
     line.push_str(" --");
     for word in &options.command {
         line.push(' ');
