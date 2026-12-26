@@ -264,8 +264,8 @@ still being acquired then, and the attach client's retry finds it.
 `cluster-worker-command/v3`, and v2 is no longer served. While members run versions on both
 sides of that change:
 
-- A launch between them waits: the new pane stays pending until its worker and the leader both
-  run the same side, and starts then.
+- A launch between them waits: the new pane shows as unavailable, with the reason, until its
+  worker and the leader both run the same side, and starts then.
 - An upgraded member cannot type into or resize any pane while an old member leads, and never a
   pane whose worker is old. An old member cannot type into a pane whose worker is upgraded.
 - Panes that run keep running.
