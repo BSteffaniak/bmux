@@ -41,6 +41,16 @@ runs a program instead of the worker's shell. Without `--on`, the pane goes to a
 member the leader can reach now; a member named with `--on` whose health is
 unknown is used with a warning.
 
+A launch whose member cannot start it now stays queued, and starts once the
+member can. To cancel it, or to clear a workspace whose launch failed:
+
+```sh
+bmux cluster workspace remove dev
+```
+
+A workspace whose pane started is not removed. Creating a workspace replaces one
+of the same name whose launch failed.
+
 The low-level commands below (`cluster init`, `cluster enrollment-token
 create`, `cluster join <token> --issuer`) remain for automation.
 

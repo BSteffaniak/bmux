@@ -2250,6 +2250,13 @@ fn gate10_cluster_create_invite_join_and_workspace_across_hosts() {
     );
     let again = node_a.run(&["cluster", "workspace", "create", "dev"]);
     assert!(!again.status.success(), "a workspace name is created once");
+    let removed = node_a.run(&["cluster", "workspace", "remove", "dev"]);
+    assert!(
+        !removed.status.success()
+            && support::combined_output(&removed).contains("has a pane that started"),
+        "a running workspace is not removed: {}",
+        support::combined_output(&removed)
+    );
 
     let mut attach = node_b.terminal("seamless-attach", &["attach", "cluster://home/dev"]);
     attach.wait_text(&format!("ready:{word}"), STEP);

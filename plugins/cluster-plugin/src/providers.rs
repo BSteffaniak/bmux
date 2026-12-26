@@ -1830,6 +1830,26 @@ impl bmux_cluster_plugin_api::cluster_workspace_command_v2::v2::ClusterWorkspace
         let ctx = admitted(cx)?;
         serving(ctx, create_workspace(ctx, &self.nodes, &name, launch)).await
     }
+
+    async fn remove(
+        &self,
+        cx: &Call,
+        name: String,
+    ) -> author::Result<
+        Result<
+            bmux_cluster_plugin_api::cluster_workspace_types::WorkspaceRemoved,
+            bmux_cluster_plugin_api::cluster_types::ControlServiceError,
+        >,
+    > {
+        let ctx = admitted(cx)?;
+        let nodes = &self.nodes;
+        serving(ctx, async {
+            let handle = workspace_control_handle(ctx, nodes)
+                .map_err(|error| ServiceResponse::error("workspace_remove_failed", error))?;
+            Ok::<_, ServiceResponse>(workspace_service::remove(&handle, &name).await)
+        })
+        .await
+    }
 }
 
 impl bmux_cluster_plugin_api::cluster_workspace_state::v1::ClusterWorkspaceState for ClusterPlugin {

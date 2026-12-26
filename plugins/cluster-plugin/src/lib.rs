@@ -60,7 +60,7 @@ pub(crate) use events::*;
 pub(crate) use membership::*;
 pub(crate) use onboarding::{
     run_cluster_create, run_cluster_invite, run_cluster_workspace_attach,
-    run_cluster_workspace_create, run_cluster_workspace_list,
+    run_cluster_workspace_create, run_cluster_workspace_list, run_cluster_workspace_remove,
 };
 pub(crate) use pane::*;
 pub(crate) use storage::*;
@@ -494,6 +494,7 @@ cluster_commands!(
     cluster_workspace_create,
     cluster_workspace_list,
     cluster_workspace_attach,
+    cluster_workspace_remove,
     cluster_leave,
     cluster_members,
     cluster_status,
@@ -770,6 +771,7 @@ impl ClusterPlugin {
             "cluster-workspace-create" => run_cluster_workspace_create(context).await.map_err(PluginCommandError::from),
             "cluster-workspace-list" => run_cluster_workspace_list(context).await.map_err(PluginCommandError::from),
             "cluster-workspace-attach" => run_cluster_workspace_attach(context).await.map_err(PluginCommandError::from),
+            "cluster-workspace-remove" => run_cluster_workspace_remove(context).await.map_err(PluginCommandError::from),
             "cluster-leave" => run_cluster_leave(context).await.map_err(PluginCommandError::from),
             "cluster-members" => run_cluster_members(context).await.map_err(PluginCommandError::from),
             "cluster-hosts" => run_cluster_hosts(context).await.map_err(PluginCommandError::from),

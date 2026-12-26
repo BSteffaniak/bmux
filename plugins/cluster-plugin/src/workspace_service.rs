@@ -1,12 +1,17 @@
-//! `cluster-workspace-command` / `cluster-workspace-state`: create and list
-//! logical workspaces for this node's owner.
+//! `cluster-workspace-command` / `cluster-workspace-state`: create, remove and
+//! list logical workspaces for this node's owner.
 //!
 //! A create writes the workspace, its first tab and pane, and the pane's
 //! execution assignment through the leader, then waits until the leader's
 //! reconciler reports the execution ready. Command ids derive from the
-//! workspace id, so a step retried after a lost response applies once, and a
-//! create interrupted part way is finished by the next create of the same
-//! name. Workspace names are unique in the control state.
+//! workspace id and the revision a step expects, so a step retried after a
+//! lost response applies once, and a create interrupted part way is finished
+//! by the next create of the same name. Workspace names are unique in the
+//! control state.
+//!
+//! A launch can stay queued for as long as its member is away. Its workspace
+//! can be removed until something runs in it, which ends the launch; one whose
+//! launch failed is replaced by the next create of its name.
 use crate::consensus_network::ControlServiceHandle;
 use crate::membership::NodeId;
 use crate::placement::{
@@ -19,9 +24,10 @@ use bmux_cluster_plugin_api::cluster_types::{
     ControlServiceError, ControlStateView, ExecutionAssignment, ExecutionId, LogicalPaneId,
     LogicalPaneRecord, LogicalTabId, LogicalTabRecord, MemberLivenessState, MemberStatus,
     PaneAvailability, PaneRestartPolicy, PlacementIntent, WorkerLaunchSpec, WorkspaceId,
+    WorkspaceRecord,
 };
 use bmux_cluster_plugin_api::cluster_workspace_types::{
-    WorkspaceCreated, WorkspaceLaunch, WorkspacePlaced, WorkspaceSummary,
+    WorkspaceCreated, WorkspaceLaunch, WorkspacePlaced, WorkspaceRemoved, WorkspaceSummary,
 };
 use bmux_plugin::ServiceCaller;
 
@@ -373,6 +379,7 @@ pub fn choose_member<'a>(
 pub fn summarize(view: &ControlStateView) -> Vec<WorkspaceSummary> {
     view.workspaces
         .iter()
+        .filter(|workspace| !is_removed(view, workspace))
         .map(|workspace| {
             let panes: Vec<_> = view
                 .panes
@@ -416,6 +423,39 @@ fn count<T>(items: impl Iterator<Item = T>) -> u32 {
     u32::try_from(items.count()).unwrap_or(u32::MAX)
 }
 
+/// What [`remove`] leaves behind: control state keeps workspace records.
+fn is_removed(view: &ControlStateView, workspace: &WorkspaceRecord) -> bool {
+    workspace.name.is_none()
+        && !view
+            .tabs
+            .iter()
+            .any(|tab| tab.workspace_id == workspace.workspace_id)
+}
+
+/// Whether the pane's execution still waits to be started.
+fn is_queued(view: &ControlStateView, pane: &LogicalPaneRecord) -> bool {
+    matches!(
+        pane.availability,
+        PaneAvailability::Pending | PaneAvailability::Unavailable
+    ) && view.pending_workflows.iter().any(|workflow| {
+        matches!(
+            &workflow.control_command.request,
+            ControlCommandRequest::AssignExecution { pane_id, assignment, .. }
+                if *pane_id == pane.pane_id && pane.execution.as_ref() == Some(assignment)
+        )
+    })
+}
+
+/// What the user is told about a launch that still waits.
+fn still_queued(name: &str, pane: Option<&LogicalPaneRecord>) -> String {
+    let reason = pane
+        .and_then(|pane| pane.availability_reason.as_deref())
+        .unwrap_or("its pane has not started yet");
+    format!(
+        "the launch of workspace '{name}' is still queued: {reason}. To cancel it: bmux cluster workspace remove {name}"
+    )
+}
+
 /// Where an existing workspace of the requested name stands.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Existing {
@@ -424,7 +464,13 @@ pub enum Existing {
     Incomplete {
         workspace_id: WorkspaceId,
     },
-    /// A pane already has an execution.
+    /// A launch waits for its member; the reason is for the user.
+    Queued {
+        reason: String,
+    },
+    /// Every launch failed: replace the workspace.
+    Failed,
+    /// A pane runs, or did.
     Complete {
         workspace_id: WorkspaceId,
     },
@@ -440,14 +486,26 @@ pub fn existing(view: &ControlStateView, name: &str) -> Existing {
         return Existing::None;
     };
     let workspace_id = workspace.workspace_id.clone();
-    if view
+    let launched: Vec<_> = view
         .panes
         .iter()
-        .any(|pane| pane.workspace_id == workspace_id && pane.execution.is_some())
+        .filter(|pane| pane.workspace_id == workspace_id && pane.execution.is_some())
+        .collect();
+    let failed = |pane: &LogicalPaneRecord| pane.availability == PaneAvailability::Failed;
+    if launched.is_empty() {
+        Existing::Incomplete { workspace_id }
+    } else if launched
+        .iter()
+        .any(|pane| !failed(pane) && !is_queued(view, pane))
     {
         Existing::Complete { workspace_id }
     } else {
-        Existing::Incomplete { workspace_id }
+        launched
+            .iter()
+            .find(|pane| !failed(pane))
+            .map_or(Existing::Failed, |pane| Existing::Queued {
+                reason: still_queued(name, Some(pane)),
+            })
     }
 }
 
@@ -465,8 +523,150 @@ where
     }
 }
 
-/// Create workspace `name` with one pane running `launch` on a worker, or
-/// finish an interrupted create of the same name.
+/// How often [`remove`] looks again when a pane changed under it.
+const REMOVE_ATTEMPTS: usize = 5;
+
+/// Remove workspace `name` unless something may run in it. A launch that is
+/// still queued ends with its pane.
+///
+/// # Errors
+/// Fails for an unknown name, a workspace whose pane started, or a control
+/// write the leader rejects.
+pub async fn remove<C>(
+    control: &ControlServiceHandle<C>,
+    name: &str,
+) -> Result<WorkspaceRemoved, ControlServiceError>
+where
+    C: ServiceCaller + Send + Sync + 'static,
+{
+    validate_workspace_name(name).map_err(invalid)?;
+    // Kept over attempts: one may have removed the pane already.
+    let mut unconfirmed_node = None;
+    let mut attempt = 1;
+    loop {
+        let view = control.read_linearizable_or_forward().await?;
+        let removed = remove_once(control, &view, name, &mut unconfirmed_node).await;
+        match removed {
+            // Every write names the revision it was decided on, so a pane that
+            // starts meanwhile is seen here instead of removed.
+            Err(ControlServiceError::Rejected {
+                error:
+                    ControlCommandError::RevisionConflict { .. }
+                    | ControlCommandError::GenerationConflict { .. },
+            }) if attempt < REMOVE_ATTEMPTS => attempt += 1,
+            Err(error) => return Err(error),
+            Ok(workspace_id) => {
+                return Ok(WorkspaceRemoved {
+                    workspace_id,
+                    unconfirmed_node,
+                });
+            }
+        }
+    }
+}
+
+async fn remove_once<C>(
+    control: &ControlServiceHandle<C>,
+    view: &ControlStateView,
+    name: &str,
+    unconfirmed_node: &mut Option<String>,
+) -> Result<WorkspaceId, ControlServiceError>
+where
+    C: ServiceCaller + Send + Sync + 'static,
+{
+    let workspace = view
+        .workspaces
+        .iter()
+        .find(|workspace| workspace.name.as_deref() == Some(name))
+        .ok_or_else(|| {
+            rejected(ControlCommandError::NotFound {
+                resource: ControlResourceKind::Workspace,
+                id: name.to_string(),
+            })
+        })?;
+    let workspace_id = workspace.workspace_id.clone();
+    let seed = workspace_id.value;
+    let panes: Vec<_> = view
+        .panes
+        .iter()
+        .filter(|pane| pane.workspace_id == workspace_id)
+        .collect();
+    if panes.iter().any(|pane| {
+        let over = matches!(
+            pane.availability,
+            PaneAvailability::Failed | PaneAvailability::Exited
+        );
+        pane.execution.is_some() && !over && !is_queued(view, pane)
+    }) {
+        return Err(invalid(format!(
+            "workspace '{name}' has a pane that started; only a workspace whose launch is queued, failed or over can be removed"
+        )));
+    }
+    for pane in panes {
+        if let Some(execution) = &pane.execution
+            && pane.availability != PaneAvailability::Exited
+        {
+            *unconfirmed_node = Some(
+                view.members
+                    .iter()
+                    .find(|member| member.node_id == execution.node_id)
+                    .and_then(|member| member.endpoint.clone())
+                    .unwrap_or_else(|| execution.node_id.clone()),
+            );
+        }
+        submit(
+            control,
+            command(
+                seed,
+                &format!("remove-pane-{}-{}", pane.pane_id.value, pane.revision),
+                ControlCommandRequest::RemovePane {
+                    pane_id: pane.pane_id.clone(),
+                    expected_revision: pane.revision,
+                    expected_generation: pane.execution.as_ref().map(|it| it.generation),
+                },
+            ),
+        )
+        .await?;
+    }
+    for tab in view
+        .tabs
+        .iter()
+        .filter(|tab| tab.workspace_id == workspace_id)
+    {
+        submit(
+            control,
+            command(
+                seed,
+                &format!("remove-tab-{}-{}", tab.tab_id.value, workspace.revision),
+                ControlCommandRequest::RemoveTab {
+                    tab_id: tab.tab_id.clone(),
+                    expected_workspace_revision: workspace.revision,
+                },
+            ),
+        )
+        .await?;
+    }
+    // Control state has no command that removes a workspace; without its name
+    // the empty record is out of everyone's way.
+    submit(
+        control,
+        command(
+            seed,
+            &format!("release-name-{}", workspace.revision),
+            ControlCommandRequest::RenameWorkspace {
+                workspace_id: workspace_id.clone(),
+                expected_revision: workspace.revision,
+                name: None,
+            },
+        ),
+    )
+    .await?;
+    Ok(workspace_id)
+}
+
+/// Create workspace `name` with one pane running `launch` on a worker, finish
+/// an interrupted create of the same name, or replace a workspace of that name
+/// whose launch failed.
 ///
 /// # Errors
 /// Fails for an invalid or taken name, no usable worker, a control write
@@ -488,15 +688,18 @@ where
         return Err(invalid("program arguments require a program"));
     }
     let view = control.read_linearizable_or_forward().await?;
-    let interrupted = match existing(&view, name) {
+    let stands = existing(&view, name);
+    let replaces = stands == Existing::Failed;
+    let interrupted = match stands {
         Existing::Complete { workspace_id } => {
             return Err(rejected(ControlCommandError::AlreadyExists {
                 resource: ControlResourceKind::Workspace,
                 id: workspace_id.value.to_string(),
             }));
         }
+        Existing::Queued { reason } => return Err(invalid(reason)),
         Existing::Incomplete { workspace_id } => Some(workspace_id),
-        Existing::None => None,
+        Existing::Failed | Existing::None => None,
     };
     // Chosen before anything is written: without a member there is no workspace.
     let requested = launch.node.as_deref().map(str::trim);
@@ -504,6 +707,9 @@ where
     let Chosen { member, warning } = choose_member(&view, &observed, requested).map_err(invalid)?;
     let node_id = member.node_id.clone();
     let endpoint = member.endpoint.clone();
+    if replaces {
+        remove(control, name).await?;
+    }
     let (workspace_id, mut revision, created) = if let Some(workspace_id) = interrupted {
         let revision = view
             .workspaces
@@ -536,7 +742,7 @@ where
         .find(|tab| tab.workspace_id == workspace_id)
         .map_or_else(
             || LogicalTabId {
-                value: derived(seed, "tab"),
+                value: derived(seed, &format!("tab-{revision}")),
             },
             |tab| tab.tab_id.clone(),
         );
@@ -545,7 +751,7 @@ where
             control,
             command(
                 seed,
-                "tab",
+                &format!("tab-{revision}"),
                 ControlCommandRequest::PutTab {
                     tab: LogicalTabRecord {
                         tab_id: tab_id.clone(),
@@ -567,7 +773,7 @@ where
         .find(|pane| pane.tab_id == tab_id)
         .map_or_else(
             || LogicalPaneId {
-                value: derived(seed, "pane"),
+                value: derived(seed, &format!("pane-{revision}")),
             },
             |pane| pane.pane_id.clone(),
         );
@@ -576,7 +782,7 @@ where
             control,
             command(
                 seed,
-                "pane",
+                &format!("pane-{revision}"),
                 ControlCommandRequest::PutPane {
                     pane: LogicalPaneRecord {
                         pane_id: pane_id.clone(),
@@ -613,7 +819,7 @@ where
             control,
             command(
                 seed,
-                "assign",
+                &format!("assign-{}", pane.revision),
                 ControlCommandRequest::AssignExecution {
                     pane_id: pane_id.clone(),
                     expected_revision: pane.revision,
@@ -622,7 +828,7 @@ where
                         node_id: node_id.clone(),
                         generation: 1,
                         execution_id: ExecutionId {
-                            value: derived(seed, "execution-1"),
+                            value: derived(seed, &format!("execution-{}", pane.revision)),
                         },
                     },
                     launch_spec: Some(WorkerLaunchSpec {
@@ -638,7 +844,7 @@ where
         )
         .await?;
     }
-    await_ready(control, &pane_id)
+    await_ready(control, name, &pane_id)
         .await
         .map_err(|error| with_warning(error, warning.as_deref()))?;
     Ok(WorkspacePlaced {
@@ -681,6 +887,7 @@ fn with_warning(error: ControlServiceError, warning: Option<&str>) -> ControlSer
 /// [`QUORUM_WAIT`]: crate::consensus_runtime::QUORUM_WAIT
 async fn await_ready<C>(
     control: &ControlServiceHandle<C>,
+    name: &str,
     pane_id: &LogicalPaneId,
 ) -> Result<(), ControlServiceError>
 where
@@ -688,15 +895,22 @@ where
 {
     let node = control.active()?;
     let mut revisions = node.revision_watch();
+    let mut seen = false;
     loop {
-        let pane = node
-            .read_stale_view()?
-            .panes
-            .into_iter()
-            .find(|pane| &pane.pane_id == pane_id);
-        if let Some(pane) = &pane {
+        let view = node.read_stale_view()?;
+        let pane = view.panes.iter().find(|pane| pane.pane_id == *pane_id);
+        if pane.is_none() && seen {
+            return Err(invalid(format!(
+                "workspace '{name}' was removed before its pane started"
+            )));
+        }
+        seen |= pane.is_some();
+        if let Some(pane) = pane {
             match pane.availability {
                 PaneAvailability::Ready => return Ok(()),
+                PaneAvailability::Unavailable if is_queued(&view, pane) => {
+                    return Err(invalid(still_queued(name, Some(pane))));
+                }
                 PaneAvailability::Failed
                 | PaneAvailability::Exited
                 | PaneAvailability::Unavailable => {
@@ -726,9 +940,9 @@ where
             Err(_) => {
                 return Err(ControlServiceError::RuntimeUnavailable {
                     reason: format!(
-                        "the control plane committed nothing for {}s while the pane was not ready (last: {:?}); it may still start",
+                        "the control plane committed nothing for {}s while the pane was not ready; {}",
                         crate::consensus_runtime::QUORUM_WAIT.as_secs(),
-                        pane.map(|pane| pane.availability)
+                        still_queued(name, pane)
                     ),
                 });
             }
@@ -752,7 +966,6 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bmux_cluster_plugin_api::cluster_types::WorkspaceRecord;
 
     fn view() -> ControlStateView {
         ControlStateView {
