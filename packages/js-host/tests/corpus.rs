@@ -61,6 +61,8 @@ fn scripts_print_what_node_prints() {
 #[test]
 fn modules_print_what_node_prints() {
     for script in [
+        "commonjs/main.js",
+        "commonjs/typed.cts",
         "modules/main.mjs",
         "modules/plain/script.js",
         "packages/main.mjs",

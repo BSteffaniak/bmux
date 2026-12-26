@@ -1,0 +1,1 @@
+{ "name": "app", "imports": { "#own": "./lib/own.js" }, "exports": { ".": { "import": "./lib/none.js", "require": "./lib/own.js" } } }

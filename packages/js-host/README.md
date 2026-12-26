@@ -34,19 +34,39 @@ whole run, and time for one turn. Every host needs a thread with
   dynamic, and JSON modules (with or without `with { type: 'json' }`: the engine
   drops import attributes). `import.meta` has `url`, `filename`, `dirname`,
   `main` and `resolve()`.
-- Packages in `node_modules` that are ES modules, `#` names and a package's own
-  name, found by Node's rules ([`bmux_js_resolve`](../js-resolve/README.md)).
-  Nothing is installed.
+- Packages in `node_modules`, `#` names and a package's own name, found by Node's
+  rules ([`bmux_js_resolve`](../js-resolve/README.md)). Nothing is installed.
+- CommonJS modules, with `require`, `module`, `exports`, `__filename` and
+  `__dirname` (see below).
 
-Not there: `fetch`, a file system API, `require` and Node's own modules
-(`node:fs`). Packages that are CommonJS modules or need Node's own cannot be
-imported.
+Not there: `fetch`, a file system API and Node's own modules (`node:fs`).
+Packages that need those cannot be loaded.
 
-A file is a module when it ends in `.mjs` or `.mts` or the `package.json` of its
-package has `"type": "module"`, and a classic script when it ends in `.cjs` or
-`.cts` or that says `"commonjs"`. Otherwise it is a script unless only a module
-can contain what it does (`import`, `export`, top-level `await`); one that a
-module of the program imports is a module.
+A file is an ES module when it ends in `.mjs` or `.mts` or the `package.json` of
+its package has `"type": "module"`, and a CommonJS module when it ends in `.cjs`
+or `.cts` or that says `"commonjs"`. Otherwise it is a CommonJS module unless
+only an ES module can contain what it does (`import`, `export`, top-level
+`await`).
+
+## CommonJS
+
+`require` finds, runs and keeps modules as Node's does, with `require.resolve`,
+`require.cache`, `require.main`, `require.extensions` and Node's error codes.
+Code from the command line and prompts have it too.
+
+- `import` of a CommonJS module gives its `module.exports` as `default` (and as
+  `"module.exports"`), and the names Node's scanner finds in its source.
+- `require` of an ES module runs it at once and gives its namespace. It is
+  refused, before anything runs, when the module or one it imports has a
+  top-level `await` (`ERR_REQUIRE_ASYNC_MODULE`) or runs already
+  (`ERR_REQUIRE_CYCLE_MODULE`).
+- Native code (`.node`) cannot be loaded.
+
+What differs from Node: `export * from` in compiled CommonJS is followed for any
+number of modules, not only for 255, and reading a name that is missing from the
+unfinished `exports` of a cycle warns nobody.
+
+A module that cannot be parsed is an error whose message says where.
 
 ## TypeScript
 

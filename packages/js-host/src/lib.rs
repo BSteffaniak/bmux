@@ -9,6 +9,7 @@
 //! they ended ([`Stop`], [`Host::finish`]). Scripts reach the operating system only through a
 //! [`System`], and run under the bounds of [`Limits`].
 
+mod commonjs;
 mod console;
 mod data;
 mod host;

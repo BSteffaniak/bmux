@@ -1,0 +1,98 @@
+function object true true 5
+/main.js /main.js . false 0 null
+true /node_modules
+true true resolve,main,extensions,cache .js,.json,.node
+undefined object
+{ own: 'own' } true true
+index of lib { a: [ 1, 2 ] } true
+{ first: 1, second: [Function: second] } 1.2.3 run as JavaScript
+/node_modules/plain/start.js fs node:fs /node_modules/plain/start.js
+/node_modules  null
+{ early: 1, late: 'early' } { saw: 'early', parent: true }
+true true true
+false 2
+replaced
+"nowhere" Error MODULE_NOT_FOUND
+"./nowhere" Error MODULE_NOT_FOUND
+"plain/nowhere" Error MODULE_NOT_FOUND
+"node:nowhere" Error ERR_UNKNOWN_BUILTIN_MODULE
+"" TypeError ERR_INVALID_ARG_VALUE
+5 TypeError ERR_INVALID_ARG_TYPE
+undefined TypeError ERR_INVALID_ARG_TYPE
+"#none" TypeError ERR_PACKAGE_IMPORT_NOT_DEFINED
+"app/none" Error ERR_PACKAGE_PATH_NOT_EXPORTED
+"./lib/broken.json" SyntaxError undefined
+"./lib/broken.js" SyntaxError undefined
+"dual/hidden" Error ERR_PACKAGE_PATH_NOT_EXPORTED
+Cannot find module 'missing'
+Require stack:
+- /lib/needs-missing.js
+- /main.js [ '/lib/needs-missing.js', '/main.js' ]
+throws TypeError undefined
+throws TypeError undefined
+2
+[Module: null prototype] {
+  __esModule: true,
+  default: [Function: esm],
+  named: 1
+} true true
+[Module: null prototype] { __esModule: true, default: 1 } [Module: null prototype] { only: 'esm' } the value for require
+[Module: null prototype] { unsaid: true }
+await Error ERR_REQUIRE_ASYNC_MODULE
+needs await Error ERR_REQUIRE_ASYNC_MODULE
+cycle Error ERR_REQUIRE_CYCLE_MODULE
+esm throws RangeError undefined
+esm throws RangeError undefined
+1
+{ where: [ '/made/up.js', '/made' ] } made true
+text of /lib/note.text
+end
+runs once
+the value for require later
+{ first: 1, second: [Function: second] } 1
+[Module: null prototype] {
+  __esModule: true,
+  default: { default: 'babel', part: [Getter] },
+  'module.exports': { default: 'babel', part: [Getter] },
+  part: 'a part'
+} true
+[Module: null prototype] {
+  __esModule: true,
+  default: { main: 'ts', one: 1, two: 2 },
+  main: 'ts',
+  'module.exports': { main: 'ts', one: 1, two: 2 },
+  two: 2
+}
+require import
+[Module: null prototype] {
+  default: 'replaced',
+  'module.exports': 'replaced',
+  own: undefined
+} [Module: null prototype] {
+  default: [Function (anonymous)] { kept: 2 },
+  kept: 2,
+  lost: undefined,
+  'module.exports': [Function (anonymous)] { kept: 2 }
+} [Module: null prototype] {
+  'a b': 1,
+  default: { 'a b': 1, ' "\\': 2, default: 3, if: 4, getter: [Getter] },
+  getter: undefined,
+  if: 4,
+  'module.exports': { 'a b': 1, ' "\\': 2, default: 3, if: 4, getter: [Getter] },
+  never: undefined,
+  ' "\\': 2
+}
+./lib/throws.cjs RangeError undefined
+./lib/throws.cjs RangeError undefined
+./lib/broken.js SyntaxError undefined
+./lib/imports-itself.cjs [Module: null prototype] {
+  before: 1,
+  default: { before: 1, self: Promise { <pending> } },
+  'module.exports': { before: 1, self: Promise { <pending> } },
+  self: Promise { <pending> }
+}
+itself 1
+./lib/needs-missing.js Error MODULE_NOT_FOUND
+fs-none Error ERR_MODULE_NOT_FOUND
+1
+imported true

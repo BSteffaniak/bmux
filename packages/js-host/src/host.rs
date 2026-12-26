@@ -1,7 +1,7 @@
 //! Running scripts: the runtime, its event loop, module loading and how a run ends.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -14,6 +14,7 @@ use bmux_js::value::{Termination, Throw};
 use bmux_js::{Gc, JsError, JsResult, Runtime, RuntimeOptions, Value};
 use bmux_js_resolve::{Format, Kind, Resolver, is_in_node_modules, path_to_url, shown};
 
+use crate::commonjs::{self, Imported};
 use crate::console::{self, Console};
 use crate::inspect::{InspectOptions, escape_controls, inspect};
 use crate::modules::{self, Modules, SystemFiles};
@@ -139,6 +140,20 @@ pub struct State {
     /// The texts of JSON modules by name.
     pub json: RefCell<BTreeMap<String, String>>,
     json_parse: RefCell<Option<Rooted>>,
+    /// The functions of `commonjs.js`, once something needed them.
+    pub commonjs: RefCell<Option<Rooted>>,
+    /// The main file and its `exports`, if it ran without `commonjs.js`.
+    pub plain_main: RefCell<Option<(String, Rooted)>>,
+    /// What code that is in no file has for `require`, `module` and so on, once used.
+    pub evaluated: RefCell<Option<Rooted>>,
+    /// The `CommonJS` modules that modules import, by the names of those that stand for them.
+    pub imported: RefCell<BTreeMap<String, Imported>>,
+    /// The code of `CommonJS` modules that are about to run.
+    pub read: RefCell<BTreeMap<PathBuf, Rc<Code>>>,
+    /// The `CommonJS` modules that run.
+    pub running: RefCell<BTreeSet<PathBuf>>,
+    /// Those that were stopped, and so are neither run nor failed.
+    pub interrupted: RefCell<BTreeSet<PathBuf>>,
     /// The main module's name.
     pub main: RefCell<String>,
     /// The last output did not end its line.
@@ -192,11 +207,33 @@ impl State {
         let text = rt.string_value(text);
         rt.call(&parse, &Value::Undefined, &[text])
     }
+
+    /// The value of the JSON file `name`, which contains `text`.
+    pub fn parse_json_file(&self, rt: &mut Runtime, text: &str, name: &str) -> JsResult<Value> {
+        match self.parse_json(rt, without_mark(text)) {
+            Err(Throw::Value(error)) => {
+                let message = rt.display_value(&error);
+                let message = message.strip_prefix("SyntaxError: ").unwrap_or(&message);
+                let message = format!("{name}: {message}");
+                Err(Throw::Value(rt.new_error("SyntaxError", &message)))
+            }
+            result => result,
+        }
+    }
 }
 
 /// `source` without a byte order mark.
 pub fn without_mark(source: &str) -> &str {
     source.strip_prefix('\u{feff}').unwrap_or(source)
+}
+
+/// How the main program is run if it is no ES module.
+#[derive(Clone, Copy)]
+enum Script<'a> {
+    /// The `CommonJS` module in this file.
+    File(&'a str),
+    /// A script of this name.
+    Text(&'a str),
 }
 
 /// A runtime with the host's globals, and the event loop of what runs in it.
@@ -246,6 +283,13 @@ impl Host {
             unreadable: RefCell::default(),
             json: RefCell::default(),
             json_parse: RefCell::default(),
+            commonjs: RefCell::default(),
+            plain_main: RefCell::default(),
+            evaluated: RefCell::default(),
+            imported: RefCell::default(),
+            read: RefCell::default(),
+            running: RefCell::default(),
+            interrupted: RefCell::default(),
             main: RefCell::default(),
             in_line: Cell::new(false),
         });
@@ -284,9 +328,9 @@ impl Host {
         self.rt.interrupt_handle()
     }
 
-    /// Runs a file to the end of its event loop: a module or a script by its extension (`.mjs`,
-    /// `.cjs`) or the `"type"` of its `package.json`; without either, a script unless only a
-    /// module can contain what it does.
+    /// Runs a file to the end of its event loop: an ES module or a `CommonJS` module by its
+    /// extension (`.mjs`, `.cjs`) or the `"type"` of its `package.json`; without either, a
+    /// `CommonJS` module unless only an ES module can contain what it does.
     ///
     /// # Errors
     ///
@@ -329,10 +373,13 @@ impl Host {
                 (code, kind.or(module))
             }
             Format::JavaScript(kind) => (Code::plain(source), kind),
+            Format::Addon | Format::WebAssembly => {
+                return Err(refused("files with this extension cannot be run"));
+            }
             _ => (Code::plain(source), None),
         };
         let code = Rc::new(code);
-        if let Some(error) = self.start(&code, &script, url.href(), kind)? {
+        if let Some(error) = self.start(&code, Script::File(&script), url.href(), kind)? {
             return Err(Self::not_compiled(&code, error, &script));
         }
         self.run_event_loop()
@@ -348,10 +395,10 @@ impl Host {
     pub fn run_code(&mut self, code: &str) -> Result<(), Stop> {
         let (script, module) = self.code_names();
         let plain = Rc::new(Code::plain(code.to_string()));
-        if let Some(error) = self.start(&plain, &script, &module, None)? {
+        if let Some(error) = self.start(&plain, Script::Text(&script), &module, None)? {
             let code = Rc::new(Self::typescript_instead(&plain, false, error, &script)?);
             let kind = code.is_typescript_module().then_some(Kind::Module);
-            if let Some(error) = self.start(&code, &script, &module, kind)? {
+            if let Some(error) = self.start(&code, Script::Text(&script), &module, kind)? {
                 return Err(Self::not_compiled(&code, error, &script));
             }
         }
@@ -366,6 +413,7 @@ impl Host {
     /// * The run ends early (see [`Stop`]).
     pub fn print_code(&mut self, code: &str) -> Result<(), Stop> {
         let (script, _) = self.code_names();
+        self.guarded(|rt, state| Ok(commonjs::define_globals(rt, state)?))?;
         let now = self.state.system.elapsed();
         self.state.timers.borrow_mut().begin_round(now);
         let plain = Rc::new(Code::plain(code.to_string()));
@@ -394,6 +442,19 @@ impl Host {
         self.guarded(|rt, _| match rt.eval_script(code.javascript(), name) {
             Err(JsError::Syntax(error)) => Ok(Err(error)),
             result => result.map(Ok),
+        })
+    }
+
+    /// Runs the main file as a `CommonJS` module, unless it cannot be one.
+    fn run_commonjs(&mut self, code: &Rc<Code>, path: &str) -> Result<Option<SyntaxError>, Stop> {
+        *self.state.compiling.borrow_mut() = (path.to_string(), Rc::clone(code));
+        self.guarded(|rt, state| {
+            let function = match commonjs::compile(rt, code, path) {
+                Err(JsError::Syntax(error)) => return Ok(Some(error)),
+                result => result?,
+            };
+            state.run_main(rt, code, function, path)?;
+            Ok(None)
         })
     }
 
@@ -430,12 +491,12 @@ impl Host {
     }
 
     /// Evaluates the main program and what it queued, unless it does not compile: then the error
-    /// is that of the parse that got further. Without a `kind` it is a script unless only a
-    /// module can contain it.
+    /// is that of the parse that got further. Without a `kind` it is no ES module unless only one
+    /// can contain it.
     fn start(
         &mut self,
         code: &Rc<Code>,
-        script: &str,
+        script: Script<'_>,
         module: &str,
         kind: Option<Kind>,
     ) -> Result<Option<SyntaxError>, Stop> {
@@ -444,7 +505,17 @@ impl Host {
         self.state.timers.borrow_mut().begin_round(now);
         let mut script_error = None;
         if kind != Some(Kind::Module) {
-            script_error = self.eval(code, script)?.err();
+            script_error = match script {
+                Script::File(path) => self.run_commonjs(code, path)?,
+                Script::Text(name) => {
+                    self.guarded(|rt, state| Ok(commonjs::define_globals(rt, state)?))?;
+                    let error = self.eval(code, name)?.err();
+                    if error.is_some() {
+                        self.guarded(|rt, _| Ok(commonjs::remove_globals(rt)?))?;
+                    }
+                    error
+                }
+            };
             if script_error.is_none() {
                 self.checkpoint()?;
                 return Ok(None);
@@ -483,7 +554,7 @@ impl Host {
     /// Runs `f` as one turn: under the time limits, with what ended it early as a [`Stop`].
     pub(crate) fn guarded<T>(
         &mut self,
-        f: impl FnOnce(&mut Runtime, &State) -> Result<T, JsError>,
+        f: impl FnOnce(&mut Runtime, &Rc<State>) -> Result<T, JsError>,
     ) -> Result<T, Stop> {
         let turn = self.limits.turn_time.map(|t| Instant::now() + t);
         let deadline = match (turn, self.deadline) {
@@ -502,16 +573,7 @@ impl Host {
 
     fn stop(&mut self, error: JsError) -> Stop {
         match error {
-            JsError::Thrown { value, .. } => {
-                let stop = self.uncaught(value, "Uncaught");
-                let (message, report) = self.state.unreadable.take();
-                match &stop {
-                    Stop::Error(text) if *text == format!("Uncaught [SyntaxError: {message}]") => {
-                        Stop::Error(report)
-                    }
-                    _ => stop,
-                }
-            }
+            JsError::Thrown { value, .. } => self.uncaught(value, "Uncaught"),
             JsError::Syntax(error) => {
                 let (name, code) = self.state.compiling.borrow().clone();
                 Self::not_compiled(&code, error, &shown(&name))
@@ -557,7 +619,17 @@ impl Host {
             .inspect(&mut self.rt, &value.value(), &InspectOptions::default())
             .unwrap_or_else(|_| "an exception that cannot be shown".to_string());
         self.rt.set_deadline(None);
-        Stop::Error(format!("{label} {text}"))
+        // A file that cannot be parsed is shown, before the calls that led there.
+        let (message, report) = self.state.unreadable.take();
+        let calls = match text.strip_prefix(&format!("SyntaxError: {message}\n")) {
+            Some(calls) => Some(format!("\n{calls}")),
+            None if text == format!("[SyntaxError: {message}]") => Some(String::new()),
+            None => None,
+        };
+        match calls {
+            Some(calls) if !message.is_empty() => Stop::Error(format!("{report}{calls}")),
+            _ => Stop::Error(format!("{label} {text}")),
+        }
     }
 
     /// Runs what `process.nextTick` queued and microtasks until none is left, then looks for

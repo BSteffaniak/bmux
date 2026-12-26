@@ -4,9 +4,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use bmux_js::arena::Arena;
 use bmux_js::module::{ModuleFailure, ModuleHost};
-use bmux_js::parser::{ParseOptions, parse};
 use bmux_js::value::Throw;
 use bmux_js::{Gc, JsResult, Realm, Runtime, Value};
 use bmux_js_resolve::{
@@ -15,7 +13,8 @@ use bmux_js_resolve::{
 };
 use switchy_url::Url;
 
-use crate::host::{State, position, syntax_report, without_mark};
+use crate::commonjs::{REQUIRED, quoted};
+use crate::host::State;
 use crate::system::System;
 use crate::typescript::{self, Code};
 
@@ -49,6 +48,9 @@ impl ModuleHost for Modules {
         specifier: &str,
         referrer: &str,
     ) -> Result<String, ModuleFailure> {
+        if referrer.starts_with(REQUIRED) {
+            return Ok(specifier.to_string());
+        }
         match self.0.resolve(specifier, referrer).map_err(failure)? {
             Resolved::File { url, .. } => Ok(url.into_string()),
             Resolved::Builtin(name) => Err(ModuleFailure {
@@ -64,7 +66,8 @@ impl ModuleHost for Modules {
     }
 }
 
-fn failure(error: Error) -> ModuleFailure {
+/// Why `error` ends an import.
+pub fn failure(error: Error) -> ModuleFailure {
     ModuleFailure {
         class: if error.code.is_type_error() {
             "TypeError"
@@ -77,7 +80,7 @@ fn failure(error: Error) -> ModuleFailure {
 }
 
 /// The exception for `failure`.
-fn exception(rt: &mut Runtime, failure: &ModuleFailure) -> Throw {
+pub fn exception(rt: &mut Runtime, failure: &ModuleFailure) -> Throw {
     let error = rt.new_error(failure.class, &failure.message);
     if let (Some(code), Value::Object(object)) = (failure.code, &error) {
         let key = rt.key("code");
@@ -87,16 +90,6 @@ fn exception(rt: &mut Runtime, failure: &ModuleFailure) -> Throw {
         }
     }
     Throw::Value(error)
-}
-
-/// Whether `source` could be a `CommonJS` module: the body of a function.
-fn is_function_body(source: &str) -> bool {
-    let options = ParseOptions {
-        function_body: true,
-        lazy: true,
-        ..ParseOptions::default()
-    };
-    parse(source, &Arena::default(), options).is_ok()
 }
 
 impl State {
@@ -149,6 +142,12 @@ impl State {
 
     /// The JavaScript of a module that `referrer` imports.
     fn fetch(&self, name: &str, referrer: &str) -> Result<String, ModuleFailure> {
+        if let Some(url) = name.strip_prefix(REQUIRED) {
+            let url = quoted(url);
+            return Ok(format!(
+                "export*from{url};export{{default}}from{url};export const __esModule=true;"
+            ));
+        }
         let path = PathBuf::from(shown(name));
         let file = format!("'{}' imported from {}", path.display(), shown(referrer));
         let fail = |code, message| ModuleFailure {
@@ -156,17 +155,8 @@ impl State {
             message,
             code,
         };
-        let commonjs = || fail(None, format!("CommonJS modules cannot be imported: {file}"));
         let format = self.resolver.format(&path).map_err(failure)?;
-        match format {
-            Format::JavaScript(Some(Kind::CommonJs)) | Format::TypeScript(Some(Kind::CommonJs)) => {
-                return Err(commonjs());
-            }
-            Format::TypeScript(_) if is_in_node_modules(&path) => {
-                let message = format!("Packages cannot have TypeScript files: {file}");
-                let code = Some("ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING");
-                return Err(fail(code, message));
-            }
+        let source = match format {
             Format::WebAssembly | Format::Addon | Format::Unknown => {
                 let message = if typescript::has_elements(&path) {
                     "JSX is not supported"
@@ -176,44 +166,32 @@ impl State {
                 let code = Some("ERR_UNKNOWN_FILE_EXTENSION");
                 return Err(fail(code, format!("{message}: {file}")));
             }
-            Format::JavaScript(_) | Format::TypeScript(_) | Format::Json => {}
-        }
-        let source = self
-            .system
-            .read(&path)
-            .map_err(|error| fail(None, format!("Cannot read module {file}: {error}")))?;
-        let code = match format {
             Format::Json => {
+                let source = self
+                    .system
+                    .read(&path)
+                    .map_err(|error| fail(None, format!("Cannot read module {file}: {error}")))?;
                 self.json.borrow_mut().insert(name.to_string(), source);
-                Code::plain(JSON_MODULE.to_string())
+                JSON_MODULE.to_string()
             }
-            Format::TypeScript(_) => self.typescript_module(&path, without_mark(&source))?,
-            // Files of the program itself are modules when a module imports them.
-            Format::JavaScript(None)
-                if is_in_node_modules(&path) && is_function_body(without_mark(&source)) =>
-            {
-                return Err(commonjs());
+            Format::JavaScript(_) | Format::TypeScript(_) => {
+                let program = self.program(&path, referrer)?;
+                if program.kind == Kind::Module {
+                    let javascript = program.code.javascript().to_string();
+                    *self.compiling.borrow_mut() = (name.to_string(), program.code);
+                    return Ok(javascript);
+                }
+                self.commonjs_as_module(name, path, &program.code, referrer)?
             }
-            _ => Code::plain(without_mark(&source).to_string()),
         };
-        let javascript = code.javascript().to_string();
-        *self.compiling.borrow_mut() = (name.to_string(), Rc::new(code));
-        Ok(javascript)
+        let code = Rc::new(Code::plain(source.clone()));
+        *self.compiling.borrow_mut() = (name.to_string(), code);
+        Ok(source)
     }
 
-    fn typescript_module(&self, path: &Path, source: &str) -> Result<Code, ModuleFailure> {
-        Code::typescript(source.to_string(), false).map_err(|error| {
-            let (line, column) = position(&error, source);
-            let file = path.display();
-            let message = format!("{file}:{line}:{column}: {}", error.message);
-            let report = syntax_report(&error, &file.to_string(), source);
-            *self.unreadable.borrow_mut() = (message.clone(), report);
-            ModuleFailure {
-                class: "SyntaxError",
-                message,
-                code: None,
-            }
-        })
+    pub fn typescript_module(&self, path: &Path, source: &str) -> Result<Code, ModuleFailure> {
+        Code::typescript(source.to_string(), false)
+            .map_err(|error| self.syntax_failure(&error, &path.to_string_lossy(), source))
     }
 }
 
@@ -225,17 +203,11 @@ pub fn import_meta(state: &Rc<State>, rt: &mut Runtime, meta: Gc, name: &str) ->
     };
     let json = state.json.borrow_mut().remove(name);
     if let Some(text) = json {
-        let value = match state.parse_json(rt, &text) {
-            Ok(value) => value,
-            Err(Throw::Value(error)) => {
-                let message = rt.display_value(&error);
-                let message = message.strip_prefix("SyntaxError: ").unwrap_or(&message);
-                let message = format!("{}: {message}", shown(name));
-                return Err(Throw::Value(rt.new_error("SyntaxError", &message)));
-            }
-            Err(stop) => return Err(stop),
-        };
+        let value = state.parse_json_file(rt, &text, &shown(name))?;
         return set(rt, "json", value);
+    }
+    if let Some(values) = state.import_commonjs(rt, name)? {
+        return set(rt, "exports", values);
     }
     let file = PathBuf::from(shown(name));
     if file.is_absolute() {

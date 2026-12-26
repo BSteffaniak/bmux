@@ -80,12 +80,30 @@ pub fn run_with(
     argv: Vec<String>,
     program: impl FnOnce(&mut Host) -> Result<(), Stop> + Send,
 ) -> Run {
+    run_in(Path::new("/"), limits, argv, program)
+}
+
+/// Runs code from the command line in a working directory.
+#[allow(dead_code)] // Not every test file does.
+pub fn run_code(code: &str, directory: &Path) -> Run {
+    let argv = vec!["bmux".to_string()];
+    run_in(directory, Limits::default(), argv, |host| {
+        host.run_code(code)
+    })
+}
+
+fn run_in(
+    directory: &Path,
+    limits: Limits,
+    argv: Vec<String>,
+    program: impl FnOnce(&mut Host) -> Result<(), Stop> + Send,
+) -> Run {
     on_script_thread(move || {
         let system = Rc::new(TestSystem::default());
         let options = HostOptions {
             argv,
             env: vec![("PATH".to_string(), "/bin".to_string())],
-            directory: PathBuf::from("/"),
+            directory: directory.to_path_buf(),
             limits,
             gc_interval: std::env::var("BMUX_JS_GC_STRESS")
                 .ok()

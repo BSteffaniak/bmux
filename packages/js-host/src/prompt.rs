@@ -8,6 +8,7 @@ use bmux_js::InputValue;
 use bmux_js::host::{Rooted, SettledState};
 use bmux_js::lexer::SyntaxError;
 
+use crate::commonjs;
 use crate::host::{Host, Stop};
 use crate::inspect::InspectOptions;
 use crate::system::Stream;
@@ -141,6 +142,9 @@ impl Host {
 
     /// Evaluates an input and waits for what it awaits.
     fn input_value(&mut self, source: &str) -> Result<Rooted, Stop> {
+        if self.prompt.count == 0 {
+            self.guarded(|rt, state| Ok(commonjs::define_globals(rt, state)?))?;
+        }
         self.prompt.count += 1;
         let name = format!("[input {}]", self.prompt.count);
         let now = self.state.system.elapsed();

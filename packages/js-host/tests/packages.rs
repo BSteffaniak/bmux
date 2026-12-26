@@ -41,12 +41,6 @@ fn what_packages_cannot_have_is_named() {
     let tree = Tree::new(
         "refused",
         &[
-            (
-                "node_modules/unsaid/index.js",
-                "module.exports = 1; return;",
-            ),
-            ("node_modules/said/package.json", r#"{"type": "commonjs"}"#),
-            ("node_modules/said/index.js", "export default 1;"),
             ("node_modules/types/package.json", r#"{"main": "index.ts"}"#),
             ("node_modules/types/index.ts", "export default 1;"),
             ("node_modules/native/index.node", ""),
@@ -55,22 +49,6 @@ fn what_packages_cannot_have_is_named() {
     );
     let node_modules = |path: &str| format!("'node_modules/{path}' imported from main.mjs");
     for (name, message, code) in [
-        (
-            "unsaid",
-            format!(
-                "CommonJS modules cannot be imported: {}",
-                node_modules("unsaid/index.js")
-            ),
-            "",
-        ),
-        (
-            "said",
-            format!(
-                "CommonJS modules cannot be imported: {}",
-                node_modules("said/index.js")
-            ),
-            "",
-        ),
         (
             "types",
             format!(
@@ -159,5 +137,227 @@ fn a_linked_package_of_a_workspace_may_be_typescript() {
     assert_eq!(
         (run.out.as_str(), run.err.as_str()),
         ("typed compiled\n", "")
+    );
+}
+
+#[test]
+fn stack_traces_name_the_files_and_lines_of_modules() {
+    let tree = Tree::new(
+        "stacks",
+        &[
+            (
+                "main.js",
+                "#!/usr/bin/env node\nconst { fails } = require('fails');\nfunction outer() {\n  \
+                 fails();\n}\nouter();",
+            ),
+            (
+                "node_modules/fails/index.js",
+                "'use strict';\n\nexports.fails = function fails() {\n  throw new Error('here');\n};",
+            ),
+            ("needs.js", "\n\nrequire('./throws.cjs');"),
+            ("throws.cjs", "const a = 1;\n  null.x;"),
+            ("main.mjs", "\nimport './throws.cjs';"),
+            ("bad.js", "\nrequire('./broken');"),
+            ("broken.js", "a;\nlet let = 1;"),
+            ("bad.mjs", "\nimport './broken.js';"),
+            (
+                "caught.js",
+                "try { require('./broken') } catch (e) { console.log(e.message) }",
+            ),
+            ("said/package.json", r#"{"type": "commonjs"}"#),
+            ("said/index.js", "export default 1;"),
+            ("said/bad.js", "require('./')"),
+        ],
+    );
+    let error = |name: &str| {
+        let run = tree.run(name);
+        assert_eq!((run.code, run.out.as_str()), (1, ""), "{name}");
+        run.err
+    };
+    assert_eq!(
+        error("main.js"),
+        "Uncaught Error: here\n    at fails (node_modules/fails/index.js:4:9)\n    at outer \
+         (main.js:4:3)\n    at main.js:6:1\n"
+    );
+    let thrown = error("needs.js");
+    assert!(thrown.starts_with("Uncaught TypeError: "), "{thrown}");
+    assert!(
+        thrown.ends_with("\n    at throws.cjs:2:3\n    at needs.js:3:1\n"),
+        "{thrown}"
+    );
+    let thrown = error("main.mjs");
+    assert!(thrown.contains("\n    at throws.cjs:2:3\n"), "{thrown}");
+    let report = "broken.js:2:5\nlet let = 1;\n    ^\nUncaught SyntaxError: ";
+    let thrown = error("bad.js");
+    assert!(thrown.starts_with(report), "{thrown}");
+    assert!(thrown.ends_with("\n    at bad.js:2:1\n"), "{thrown}");
+    for name in ["broken.js", "bad.mjs"] {
+        let thrown = error(name);
+        assert!(thrown.starts_with(report), "{name}: {thrown}");
+    }
+    let caught = tree.run("caught.js").out;
+    assert!(caught.contains("/broken.js:2:5: "), "{caught}");
+    for name in ["said/index.js", "said/bad.js"] {
+        let thrown = error(name);
+        assert!(
+            thrown.starts_with("said/index.js:1:1\n"),
+            "{name}: {thrown}"
+        );
+    }
+}
+
+#[test]
+fn what_require_refuses_says_why() {
+    let tree = Tree::new(
+        "require",
+        &[
+            ("code.node", ""),
+            ("main.jsx", ""),
+            ("lib/waits.mjs", "await 1;"),
+            ("lib/needs-waits.mjs", "import './waits.mjs';"),
+            ("lib/imports-main.mjs", "import '../cycle.js';"),
+            ("cycle.js", "require('./lib/imports-main.mjs');"),
+            (
+                "self.mjs",
+                "import { createRequire } from './lib/get.cjs'; createRequire('./self.mjs');",
+            ),
+            (
+                "lib/get.cjs",
+                "exports.createRequire = () => require('../self.mjs');",
+            ),
+        ],
+    );
+    for (source, message) in [
+        (
+            "require('./code.node')",
+            "Native code cannot be loaded: 'code.node'",
+        ),
+        (
+            "require('./main.jsx')",
+            "JSX is not supported: 'main.jsx' imported from main.jsx",
+        ),
+        ("require('fs')", "Node's 'fs' module is not available"),
+        (
+            "require('./lib/needs-waits.mjs')",
+            "require() cannot be used on an ES module that waits (top-level await), or imports one \
+             that does. Use import() instead.\n  From main.js\n  Requiring lib/needs-waits.mjs\n  \
+             Waiting lib/waits.mjs",
+        ),
+        (
+            "require('./cycle')",
+            "Cannot import CommonJS Module cycle.js in a cycle. (from lib/imports-main.mjs)",
+        ),
+        (
+            "import('./self.mjs').catch((e) => { throw e; })",
+            "Cannot require() ES Module self.mjs in a cycle. (from lib/get.cjs)",
+        ),
+    ] {
+        std::fs::write(tree.0.join("main.js"), source).unwrap();
+        let run = tree.run("main.js");
+        assert_eq!((run.code, run.out.as_str()), (1, ""), "{source}");
+        assert!(
+            run.err.contains(&format!("Error: {message}\n")),
+            "{source}: {}",
+            run.err
+        );
+    }
+}
+
+#[test]
+fn chains_of_modules_end_in_an_error_not_a_crash() {
+    let tree = Tree::new(
+        "chain",
+        &[(
+            "main.js",
+            "const M = module.constructor;
+             let n = 0;
+             M._extensions['.gen'] = (m) => { n++; m._compile(\"require('./x' + Math.random() + '.gen')\", m.id); };
+             M._resolveFilename = (name) => name;
+             try { require('a.gen'); } catch (e) { console.log(e.name, n > 100); }",
+        )],
+    );
+    let run = tree.run("main.js");
+    assert_eq!(
+        (run.out.as_str(), run.err.as_str()),
+        ("RangeError true\n", "")
+    );
+}
+
+#[test]
+fn a_program_without_require_is_the_main_module_too() {
+    let tree = Tree::new(
+        "main",
+        &[
+            (
+                "main.js",
+                "this.a = 1; console.log(__filename, __dirname); import('./uses.cjs');",
+            ),
+            (
+                "uses.cjs",
+                "const main = process.mainModule;
+                 console.log(main === require.main, main.id, main.exports, main.loaded);
+                 console.log(require('./main') === main.exports, main.filename);",
+            ),
+        ],
+    );
+    let run = tree.run("main.js");
+    let out = run.out.replace(&format!("{}", tree.0.display()), "");
+    assert_eq!(
+        (out.as_str(), run.err.as_str()),
+        ("/main.js \ntrue . { a: 1 } true\ntrue /main.js\n", "")
+    );
+}
+
+#[test]
+fn code_in_no_file_has_require_too() {
+    let tree = Tree::new(
+        "eval",
+        &[
+            ("part.js", "exports.part = module.parent.id;"),
+            ("typed.js", "1;"),
+        ],
+    );
+    let run = support::run_code(
+        "console.log(require('./part.js').part, typeof module, __filename, this === globalThis, \
+         Object.keys(globalThis).includes('require'))",
+        &tree.0,
+    );
+    assert_eq!(
+        (run.out.as_str(), run.err.as_str()),
+        ("[eval] object [eval] true false\n", "")
+    );
+    let run = support::run_code(
+        "const module = 1; var require = 2; console.log(module, require)",
+        &tree.0,
+    );
+    assert_eq!((run.out.as_str(), run.err.as_str()), ("1 2\n", ""));
+    let run = support::run_code(
+        "import './typed.js'; console.log(typeof require, typeof exports)",
+        &tree.0,
+    );
+    assert_eq!(
+        (run.out.as_str(), run.err.as_str()),
+        ("undefined undefined\n", "")
+    );
+}
+
+#[test]
+fn files_of_no_said_type_are_what_their_syntax_says() {
+    let tree = Tree::new(
+        "unsaid",
+        &[
+            (
+                "main.js",
+                "import { x } from './module.js'; import y from './script.js';
+                 console.log(x, y, await 3, typeof require);",
+            ),
+            ("module.js", "export const x = typeof module;"),
+            ("script.js", "module.exports = typeof module;"),
+        ],
+    );
+    let run = tree.run("main.js");
+    assert_eq!(
+        (run.out.as_str(), run.err.as_str()),
+        ("undefined object 3 undefined\n", "")
     );
 }
