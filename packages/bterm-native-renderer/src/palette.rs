@@ -1,6 +1,10 @@
 //! The colors cells are drawn in where they name no RGB color, and how the cursor is drawn.
 
-use bmux_tui::style::Color;
+use bmux_tui::{
+    frame::{CursorShape, CursorStyle},
+    presentation::PreparedPresentation,
+    style::Color,
+};
 
 /// The xterm-like default 16 colors.
 pub const DEFAULT_ANSI: [[u8; 3]; 16] = [
@@ -102,6 +106,28 @@ pub struct CursorOptions {
     pub shape: DefaultCursorShape,
     /// Whether the default cursor blinks.
     pub blinking: bool,
+}
+
+impl CursorOptions {
+    /// Whether the cursor of `prepared` blinks in a window with or without focus: visible,
+    /// focused, and blinking by its program's request or, where that leaves the cursor to the
+    /// terminal, by these options.
+    #[must_use]
+    pub fn blinks(self, prepared: &PreparedPresentation, focused: bool) -> bool {
+        focused
+            && prepared
+                .cursor()
+                .is_some_and(|cursor| cursor.visible && self.style_blinks(cursor.style))
+    }
+
+    /// Whether a cursor of `style` blinks.
+    pub(crate) fn style_blinks(self, style: CursorStyle) -> bool {
+        if style.shape == CursorShape::Default {
+            self.blinking
+        } else {
+            style.blinking
+        }
+    }
 }
 
 impl Default for CursorOptions {

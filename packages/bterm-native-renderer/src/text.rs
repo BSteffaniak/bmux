@@ -15,13 +15,13 @@ use swash::{
 };
 
 use crate::{
-    fonts::Fonts,
+    fonts::{Face, Fonts},
     text_cache::{CachedCell, KeyRef, TextCache},
 };
 
 #[path = "typography.rs"]
 mod typography;
-pub use typography::{RendererGeometry, RendererTypography};
+pub use typography::{CellLayout, RendererGeometry, RendererTypography, projected_cells};
 
 /// Inclusive physical-pixel raster size bounds. Frontends must clamp effective
 /// typography against DPI before calling the renderer; configuration is unchanged.
@@ -96,6 +96,8 @@ pub enum TextError {
     NoFonts,
     InvalidPixelSize,
     InvalidTypography,
+    /// No font size within bounds lays the window out in as few cells as asked for.
+    TooManyCells,
     RasterizationFailed,
 }
 impl fmt::Display for TextError {
@@ -153,19 +155,12 @@ impl TextRasterizer {
     }
 
     pub fn metrics(&self, pixel_size: f32) -> Result<CellMetrics, TextError> {
-        validate_size(pixel_size)?;
-        let font = self.fonts.get(0).font();
-        let metrics = font.metrics(&[]).scale(pixel_size);
-        let advance = font
-            .glyph_metrics(&[])
-            .scale(pixel_size)
-            .advance_width(font.charmap().map('M'));
-        Ok(CellMetrics {
-            advance,
-            ascent: metrics.ascent,
-            descent: metrics.descent.abs(),
-            leading: metrics.leading,
-        })
+        face_metrics(self.cell_face(), pixel_size)
+    }
+
+    /// The face cells are measured by. Faces loaded later never take its place.
+    fn cell_face(&self) -> &Face {
+        self.fonts.get(0)
     }
 
     /// Cache retention only, excluding caller-held returned bitmaps and immutable font data.
@@ -324,6 +319,22 @@ pub(crate) fn raster_origin(x: f32) -> (f32, u8) {
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // 0, 1, 2 or 3.
     let phase = quarters.rem_euclid(PHASES) as u8;
     ((quarters / PHASES).floor(), phase)
+}
+
+fn face_metrics(face: &Face, pixel_size: f32) -> Result<CellMetrics, TextError> {
+    validate_size(pixel_size)?;
+    let font = face.font();
+    let metrics = font.metrics(&[]).scale(pixel_size);
+    let advance = font
+        .glyph_metrics(&[])
+        .scale(pixel_size)
+        .advance_width(font.charmap().map('M'));
+    Ok(CellMetrics {
+        advance,
+        ascent: metrics.ascent,
+        descent: metrics.descent.abs(),
+        leading: metrics.leading,
+    })
 }
 
 fn validate_size(size: f32) -> Result<(), TextError> {

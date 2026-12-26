@@ -2639,59 +2639,25 @@ const MAX_CELLS: u32 = 100_000;
 /// The columns and rows of a window of `size`, at most [`MAX_CELLS`] together: if even the
 /// largest font leaves more, the rows at the bottom stay empty.
 fn window_cells(size: bterm_native_platform::PhysicalSize, cell: [f32; 2]) -> Result<(u16, u16)> {
-    let columns = projection_cells(size.width, cell[0])?;
-    let rows = projection_cells(size.height, cell[1])?;
+    use bterm_native_renderer::text::projected_cells;
+    let columns = projected_cells(size.width, cell[0])?;
+    let rows = projected_cells(size.height, cell[1])?;
     let most = u16::try_from(MAX_CELLS / u32::from(columns)).unwrap_or(u16::MAX);
     Ok((columns, rows.min(most)))
 }
 
 fn apply_window_typography(
     renderer: &mut NativeRenderer,
-    mut typography: bterm_native_renderer::text::RendererTypography,
+    typography: bterm_native_renderer::text::RendererTypography,
     dpi: f32,
     size: bterm_native_platform::PhysicalSize,
 ) -> Result<()> {
-    use bterm_native_renderer::text::{MAX_LOGICAL_FONT_SIZE, MAX_RASTER_PIXEL_SIZE};
-    let previous = renderer.typography().clone();
-    let result = (|| -> Result<()> {
-        for _ in 0..8 {
-            renderer.set_typography_and_scale(typography.clone(), dpi)?;
-            let cell = renderer.cell_size();
-            let columns = projection_cells(size.width, cell[0])?;
-            let rows = projection_cells(size.height, cell[1])?;
-            let count = u64::from(columns) * u64::from(rows);
-            if count <= u64::from(MAX_CELLS) {
-                return Ok(());
-            }
-            let factor = ((count as f64 / f64::from(MAX_CELLS)).sqrt() * 1.01) as f32;
-            let next = (typography.font_size * factor)
-                .min(MAX_LOGICAL_FONT_SIZE.min(MAX_RASTER_PIXEL_SIZE / dpi));
-            bmux_error::ensure!(
-                next > typography.font_size,
-                "native surface exceeds bounded typography capacity"
-            );
-            typography.letter_spacing =
-                (typography.letter_spacing * (next / typography.font_size)).min(128.0);
-            typography.font_size = next;
-        }
-        bail!("native surface exceeds bounded typography capacity")
-    })();
-    if result.is_err() {
-        // Restore last validated font policy; the failed candidate was never
-        // published as output or interaction authority.
-        renderer.set_typography_and_scale(previous, dpi)?;
-    }
-    result
-}
-
-fn projection_cells(pixels: u32, cell: f32) -> Result<u16> {
-    if !cell.is_finite() || cell <= 0.0 {
-        bail!("invalid native font cell metrics");
-    }
-    let count = (f64::from(pixels) / f64::from(cell))
-        .floor()
-        .clamp(1.0, f64::from(u16::MAX));
-    Ok(count as u16)
+    let mut layout = renderer.cell_layout();
+    let fitted = layout.set(typography, dpi, size, MAX_CELLS);
+    // The font as it was when the one asked for was refused, never published as output or
+    // interaction authority.
+    renderer.set_typography_and_scale(layout.typography().clone(), dpi)?;
+    Ok(fitted?)
 }
 
 #[cfg(test)]
@@ -3187,14 +3153,5 @@ mod tests {
             let (columns, rows) = window_cells(size(width, u32::MAX), [1.0, 1.0]).unwrap();
             assert!(rows > 0 && u32::from(columns) * u32::from(rows) <= MAX_CELLS);
         }
-    }
-
-    #[test]
-    fn projection_is_bounded_and_does_not_confuse_pixels_with_cells() {
-        assert_eq!(projection_cells(960, 10.0).unwrap(), 96);
-        assert_eq!(projection_cells(0, 10.0).unwrap(), 1);
-        assert_eq!(projection_cells(u32::MAX, 1.0).unwrap(), u16::MAX);
-        assert!(projection_cells(100, f32::NAN).is_err());
-        assert!(projection_cells(100, 0.0).is_err());
     }
 }

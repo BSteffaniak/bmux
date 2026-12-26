@@ -1,6 +1,11 @@
 //! Resolved typography and reusable physical geometry. No output-commit authority lives here.
 
-use super::{MAX_LOGICAL_FONT_SIZE, TextError, TextRasterizer};
+use super::{
+    CellMetrics, MAX_LOGICAL_FONT_SIZE, MAX_RASTER_PIXEL_SIZE, TextError, TextRasterizer,
+    face_metrics,
+};
+use crate::fonts::Face;
+use bmux_frontend_runtime::geometry::PhysicalSize;
 
 /// Window typography in logical pixels; DPI is applied separately by the renderer.
 #[derive(Clone, Debug, PartialEq)]
@@ -60,11 +65,19 @@ impl RendererGeometry {
         typography: &RendererTypography,
         scale: f32,
     ) -> Result<Self, TextError> {
+        Self::resolve_with(|size| text.metrics(size), typography, scale)
+    }
+
+    fn resolve_with(
+        metrics: impl FnOnce(f32) -> Result<CellMetrics, TextError>,
+        typography: &RendererTypography,
+        scale: f32,
+    ) -> Result<Self, TextError> {
         typography.validate()?;
         if !scale.is_finite() || scale <= 0.0 {
             return Err(TextError::InvalidPixelSize);
         }
-        let metrics = text.metrics(typography.font_size * scale)?;
+        let metrics = metrics(typography.font_size * scale)?;
         let natural_height = metrics.ascent + metrics.descent + metrics.leading;
         let cell_size = [
             metrics.advance + typography.letter_spacing * scale,
@@ -141,9 +154,220 @@ impl RendererGeometry {
     }
 }
 
+/// How many whole cells of `cell` pixels `pixels` hold, at least one.
+///
+/// # Errors
+/// [`TextError::InvalidTypography`] when `cell` is no size.
+pub fn projected_cells(pixels: u32, cell: f32) -> Result<u16, TextError> {
+    if !cell.is_finite() || cell <= 0.0 {
+        return Err(TextError::InvalidTypography);
+    }
+    let count = (f64::from(pixels) / f64::from(cell))
+        .floor()
+        .clamp(1.0, f64::from(u16::MAX));
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // Clamped above.
+    Ok(count as u16)
+}
+
+/// The cell layout of a window: its typography and the geometry that resolves to, worked
+/// out from the font alone. A window's own thread lays out with one of these, while the
+/// renderer, which resolves the same typography to the same geometry, may be busy drawing.
+pub struct CellLayout {
+    /// The face cells are measured by.
+    face: Face,
+    typography: RendererTypography,
+    geometry: RendererGeometry,
+}
+
+impl CellLayout {
+    /// The layout of `typography` at `scale`.
+    ///
+    /// # Errors
+    /// An invalid typography or scale, or no usable font.
+    pub fn new(typography: RendererTypography, scale: f32) -> Result<Self, TextError> {
+        let text = TextRasterizer::with_typography(&typography)?;
+        let geometry = RendererGeometry::resolve(&text, &typography, scale)?;
+        Ok(Self::of(&text, typography, geometry))
+    }
+
+    pub(crate) fn of(
+        text: &TextRasterizer,
+        typography: RendererTypography,
+        geometry: RendererGeometry,
+    ) -> Self {
+        Self {
+            face: text.cell_face().clone(),
+            typography,
+            geometry,
+        }
+    }
+
+    /// Lay a window of `size` out with `typography` at `scale`, in a larger font than asked
+    /// for if it would otherwise have more than `max_cells` cells.
+    ///
+    /// # Errors
+    /// An invalid typography or scale, or a window no font size fits. The typography then
+    /// stays as it was, at the new `scale` if it can be drawn at that.
+    pub fn set(
+        &mut self,
+        typography: RendererTypography,
+        scale: f32,
+        size: PhysicalSize,
+        max_cells: u32,
+    ) -> Result<(), TextError> {
+        let previous = self.typography.clone();
+        let fitted = self.fit(typography, scale, size, max_cells);
+        if fitted.is_err() {
+            self.resolve(previous, scale)?;
+        }
+        fitted
+    }
+
+    #[must_use]
+    pub const fn geometry(&self) -> RendererGeometry {
+        self.geometry
+    }
+
+    /// As laid out: the font may be larger than was asked for (see [`Self::set`]).
+    #[must_use]
+    pub const fn typography(&self) -> &RendererTypography {
+        &self.typography
+    }
+
+    fn fit(
+        &mut self,
+        mut typography: RendererTypography,
+        scale: f32,
+        size: PhysicalSize,
+        max_cells: u32,
+    ) -> Result<(), TextError> {
+        for _ in 0..8 {
+            self.resolve(typography.clone(), scale)?;
+            let [width, height] = self.geometry.cell_size;
+            let count = u32::from(projected_cells(size.width, width)?)
+                * u32::from(projected_cells(size.height, height)?);
+            if count <= max_cells {
+                return Ok(());
+            }
+            #[allow(clippy::cast_possible_truncation)] // At most 2^16 times 1.01, by either count.
+            let factor = ((f64::from(count) / f64::from(max_cells)).sqrt() * 1.01) as f32;
+            let next = (typography.font_size * factor)
+                .min(MAX_LOGICAL_FONT_SIZE.min(MAX_RASTER_PIXEL_SIZE / scale));
+            if next <= typography.font_size {
+                break;
+            }
+            typography.letter_spacing =
+                (typography.letter_spacing * (next / typography.font_size)).min(128.0);
+            typography.font_size = next;
+        }
+        Err(TextError::TooManyCells)
+    }
+
+    /// Resolve the pair; nothing changes on an error.
+    fn resolve(&mut self, typography: RendererTypography, scale: f32) -> Result<(), TextError> {
+        typography.validate()?;
+        let face = if typography.family != self.typography.family
+            || typography.fallback != self.typography.fallback
+        {
+            Some(
+                TextRasterizer::with_typography(&typography)?
+                    .cell_face()
+                    .clone(),
+            )
+        } else {
+            None
+        };
+        self.geometry = RendererGeometry::resolve_with(
+            |size| face_metrics(face.as_ref().unwrap_or(&self.face), size),
+            &typography,
+            scale,
+        )?;
+        if let Some(face) = face {
+            self.face = face;
+        }
+        self.typography = typography;
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const fn size(width: u32, height: u32) -> PhysicalSize {
+        PhysicalSize { width, height }
+    }
+
+    #[test]
+    fn a_layout_gives_a_window_too_large_for_its_cells_a_larger_font() {
+        let asked = RendererTypography {
+            font_size: 2.0,
+            letter_spacing: 0.5,
+            ..Default::default()
+        };
+        let mut layout = CellLayout::new(asked.clone(), 1.0).unwrap();
+        let screen = size(3840, 2160);
+        layout.set(asked.clone(), 1.0, screen, u32::MAX).unwrap();
+        assert_eq!(*layout.typography(), asked, "no limit in the way");
+        layout.set(asked.clone(), 1.0, screen, 100_000).unwrap();
+        let fitted = layout.typography().clone();
+        assert!(fitted.font_size > asked.font_size);
+        // Spacing grows with the font.
+        assert!(
+            (fitted.letter_spacing / fitted.font_size - asked.letter_spacing / asked.font_size)
+                .abs()
+                < 0.0001
+        );
+        let [width, height] = layout.geometry().cell_size;
+        let cells = u32::from(projected_cells(screen.width, width).unwrap())
+            * u32::from(projected_cells(screen.height, height).unwrap());
+        assert!((50_000..=100_000).contains(&cells), "{cells}");
+        // The size laid out is resolved like any other.
+        let text = TextRasterizer::with_typography(&fitted).unwrap();
+        assert_eq!(
+            layout.geometry(),
+            RendererGeometry::resolve(&text, &fitted, 1.0).unwrap()
+        );
+    }
+
+    #[test]
+    fn a_refused_layout_keeps_the_font_and_follows_the_scale() {
+        let kept = RendererTypography::default();
+        let mut layout = CellLayout::new(kept.clone(), 1.0).unwrap();
+        let largest = RendererTypography {
+            font_size: MAX_LOGICAL_FONT_SIZE,
+            ..Default::default()
+        };
+        assert_eq!(
+            layout.set(largest.clone(), 1.0, size(16_384, 16_384), 1),
+            Err(TextError::TooManyCells)
+        );
+        let text = TextRasterizer::bundled().unwrap();
+        let at = |scale| RendererGeometry::resolve(&text, &kept, scale).unwrap();
+        assert_eq!((layout.typography(), layout.geometry()), (&kept, at(1.0)));
+        // Too large at this scale: the font kept is laid out at it.
+        assert_eq!(
+            layout.set(largest, 2.0, size(800, 600), 100_000),
+            Err(TextError::InvalidPixelSize)
+        );
+        assert_eq!((layout.typography(), layout.geometry()), (&kept, at(2.0)));
+        // No scale at all: nothing changes.
+        assert!(
+            layout
+                .set(kept.clone(), f32::NAN, size(800, 600), 100_000)
+                .is_err()
+        );
+        assert_eq!((layout.typography(), layout.geometry()), (&kept, at(2.0)));
+    }
+
+    #[test]
+    fn projection_is_bounded_and_does_not_confuse_pixels_with_cells() {
+        assert_eq!(projected_cells(960, 10.0), Ok(96));
+        assert_eq!(projected_cells(0, 10.0), Ok(1));
+        assert_eq!(projected_cells(u32::MAX, 1.0), Ok(u16::MAX));
+        assert!(projected_cells(100, f32::NAN).is_err());
+        assert!(projected_cells(100, 0.0).is_err());
+    }
 
     #[test]
     fn display_transition_resolves_requested_pair_not_intermediate_dpi() {

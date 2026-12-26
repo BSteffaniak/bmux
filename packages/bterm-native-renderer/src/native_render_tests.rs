@@ -1024,6 +1024,18 @@ fn cursor_shapes_focus_and_blinking_are_drawn() {
     );
     renderer.present_shared(blinking.clone()).unwrap();
     assert!(renderer.cursor_blinks(&blinking));
+    // The same without a renderer, and by the options where the program leaves it to them.
+    let steady = crate::palette::CursorOptions::default();
+    let blinks = crate::palette::CursorOptions {
+        blinking: true,
+        ..steady
+    };
+    assert!(steady.blinks(&blinking, true) && !steady.blinks(&blinking, false));
+    assert!(
+        !blinks.blinks(&blocked, true),
+        "the program asked for steady"
+    );
+    assert!(blinks.blinks(&default, true) && !steady.blinks(&default, true));
     renderer.set_cursor_blink_on(false);
     renderer.present_exposure(blinking.clone()).unwrap();
     assert_eq!(
@@ -1508,4 +1520,54 @@ fn endless_new_glyphs_are_always_drawn() {
         frame = Some(prepared);
     }
     renderer.verify_retained_output(&frame.unwrap()).unwrap();
+}
+
+/// What a window's thread lays out without the renderer is what the renderer draws.
+#[test]
+fn a_cell_layout_agrees_with_the_renderer() {
+    use crate::text::{CellLayout, RendererTypography};
+    let Some(mut renderer) = renderer() else {
+        return;
+    };
+    let mut layout = CellLayout::new(renderer.typography().clone(), 1.0).unwrap();
+    assert_eq!(layout.geometry(), renderer.geometry());
+    let mut larger = 0;
+    for family in [None, Some(bmux_fonts::DIAGRAM_FONT_FAMILY.to_owned())] {
+        for (font_size, line_height, letter_spacing) in
+            [(1.0, 1.0, 0.0), (13.5, 1.25, 0.5), (200.0, 0.75, -1.0)]
+        {
+            for scale in [1.0, 1.25, 2.0] {
+                for (width, height) in [(1, 1), (1280, 800), (7680, 4320)] {
+                    let asked = RendererTypography {
+                        font_size,
+                        family: family.clone(),
+                        line_height,
+                        letter_spacing,
+                        ..RendererTypography::default()
+                    };
+                    let size = PhysicalSize { width, height };
+                    // A refused font leaves this one, which every scale takes.
+                    layout
+                        .set(RendererTypography::default(), scale, size, u32::MAX)
+                        .unwrap();
+                    let fitted = layout.set(asked.clone(), scale, size, 100_000);
+                    let typography = layout.typography().clone();
+                    larger += usize::from(typography.font_size > asked.font_size);
+                    renderer
+                        .set_typography_and_scale(typography, scale)
+                        .unwrap();
+                    assert_eq!(layout.geometry(), renderer.geometry());
+                    // Refused by one, refused by the other.
+                    let accepted = renderer.set_typography_and_scale(asked, scale).is_ok();
+                    assert_eq!(accepted, fitted.is_ok(), "{font_size} at {scale}");
+                    renderer
+                        .set_typography_and_scale(layout.typography().clone(), scale)
+                        .unwrap();
+                    // As the renderer hands it out, too.
+                    assert_eq!(renderer.cell_layout().geometry(), layout.geometry());
+                }
+            }
+        }
+    }
+    assert!(larger > 0, "the limit was never reached");
 }

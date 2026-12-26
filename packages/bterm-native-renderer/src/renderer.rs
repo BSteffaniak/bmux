@@ -7,7 +7,9 @@ use crate::{
     grid::Grid,
     images::{self, Alpha, Pixels},
     layers::LayerDraw,
-    text::{BitmapFormat, RendererGeometry, RendererTypography, TextRasterizer, TextStyle},
+    text::{
+        BitmapFormat, CellLayout, RendererGeometry, RendererTypography, TextRasterizer, TextStyle,
+    },
 };
 use bmux_frontend_runtime::geometry::PhysicalSize;
 use bmux_render_policy::AdapterRequest;
@@ -293,6 +295,11 @@ impl NativeRenderer {
     }
     pub const fn typography(&self) -> &RendererTypography {
         &self.typography
+    }
+    /// The layout of this renderer's cells, to work out another without the renderer.
+    #[must_use]
+    pub fn cell_layout(&self) -> CellLayout {
+        CellLayout::of(&self.text, self.typography.clone(), self.geometry())
     }
     /// Transactional font/metric replacement. Size animation reuses faces and bounded caches.
     pub fn set_typography(&mut self, typography: RendererTypography) -> Result<(), RenderError> {
@@ -608,30 +615,24 @@ impl NativeRenderer {
     /// and blinking by its program's request or the configured default.
     #[must_use]
     pub fn cursor_blinks(&self, prepared: &PreparedPresentation) -> bool {
-        self.focused
-            && prepared
-                .cursor()
-                .filter(|cursor| cursor.visible)
-                .is_some_and(|cursor| self.cursor_look(cursor.style).1)
+        self.cursor_options.blinks(prepared, self.focused)
     }
 
     /// The shape and blinking `style` draws with, the configured default filling in.
     fn cursor_look(&self, style: bmux_tui::frame::CursorStyle) -> (DrawnCursor, bool) {
         use crate::palette::DefaultCursorShape;
         use bmux_tui::frame::CursorShape;
-        match style.shape {
-            CursorShape::Block => (DrawnCursor::Block, style.blinking),
-            CursorShape::Underline => (DrawnCursor::Underline, style.blinking),
-            CursorShape::Bar => (DrawnCursor::Bar, style.blinking),
-            CursorShape::Default => (
-                match self.cursor_options.shape {
-                    DefaultCursorShape::Block => DrawnCursor::Block,
-                    DefaultCursorShape::Underline => DrawnCursor::Underline,
-                    DefaultCursorShape::Bar => DrawnCursor::Bar,
-                },
-                self.cursor_options.blinking,
-            ),
-        }
+        let shape = match style.shape {
+            CursorShape::Block => DrawnCursor::Block,
+            CursorShape::Underline => DrawnCursor::Underline,
+            CursorShape::Bar => DrawnCursor::Bar,
+            CursorShape::Default => match self.cursor_options.shape {
+                DefaultCursorShape::Block => DrawnCursor::Block,
+                DefaultCursorShape::Underline => DrawnCursor::Underline,
+                DefaultCursorShape::Bar => DrawnCursor::Bar,
+            },
+        };
+        (shape, self.cursor_options.style_blinks(style))
     }
 
     /// Repaint the cursor's cells on the next present.

@@ -56,6 +56,8 @@ fn supports_renderer(font: FontRef<'_>) -> bool {
         || (table(b"CBDT").is_some() && table(b"CBLC").is_some())
 }
 
+/// Cheap to clone: the font's bytes are shared.
+#[derive(Clone)]
 pub(crate) struct Face {
     data: FaceData,
     offset: u32,
