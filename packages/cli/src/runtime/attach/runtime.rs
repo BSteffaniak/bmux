@@ -7405,6 +7405,9 @@ impl OutageChanges {
     /// Take from `event` what the attachment has to know later.
     fn note(&mut self, event: &AttachHostEvent) {
         use bmux_frontend_runtime::input::{InputEvent, KeyPhase};
+        if shows_view(event) {
+            self.occluded = Some(false);
+        }
         match event {
             AttachHostEvent::Terminal(Event::Resize(..)) => self.resized = true,
             AttachHostEvent::Terminal(Event::FocusGained) => self.focused = Some(true),
@@ -7499,6 +7502,28 @@ impl OutageChanges {
         self.resized
             .then_some(Event::Resize(geometry.cols, geometry.rows))
     }
+}
+
+/// Whether `event` says that the window can be seen. That it was covered is a hint the window
+/// system may never take back, but a window that is resized, focused or pointed at is seen.
+const fn shows_view(event: &AttachHostEvent) -> bool {
+    use bmux_frontend_runtime::input::InputEvent;
+    matches!(
+        event,
+        AttachHostEvent::Native(
+            NativeAttachEvent::Resize { .. }
+                | NativeAttachEvent::Mouse { .. }
+                | NativeAttachEvent::Motion { .. }
+                | NativeAttachEvent::Scroll { .. }
+                | NativeAttachEvent::PointerAt { .. }
+                | NativeAttachEvent::Input(
+                    InputEvent::Focus(true)
+                        | InputEvent::PointerMoved { .. }
+                        | InputEvent::PointerButton { .. }
+                        | InputEvent::Scroll { .. }
+                )
+        )
+    )
 }
 
 /// The host's window has the keyboard, or lost it: alerts for what this client shows are wanted
@@ -8350,6 +8375,9 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                         .background_repaint_pacer
                         .note_local_input(SystemAttachClock.now());
                 }
+                if shows_view(&result) && view_state.view_visibility.set_seen() {
+                    report_view_visibility(&mut client, &mut view_state).await;
+                }
                 // A modal connection banner takes the keys: there is nothing
                 // to send them to (see `connection_banner`).
                 if let Some(banner) = view_state
@@ -8485,6 +8513,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                         break 'host_input;
                     }
                     AttachHostEvent::Native(NativeAttachEvent::RetryPresentation { viewport_generation }) => {
+                        view_state.view_visibility.frame_wanted();
                         request_native_presentation_retry(&mut view_state, terminal.viewport_generation(), viewport_generation);
                         break 'host_input;
                     }
@@ -9919,7 +9948,17 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
             continue;
         };
 
-        if scene_hydrated {
+        // While nobody can see the view, only what it is drawn from is kept level: panes, bells,
+        // clipboard writes, receipts to the server. It is drawn once it is seen again. Whoever
+        // records or publishes the frames sees them meanwhile.
+        let frames_put_off = view_state.view_visibility.puts_off_frames()
+            && !display_capture.is_recording()
+            && view_state.committed_source.is_none();
+        if frames_put_off && view_state.dirty.needs_render() {
+            view_state.dirty.fold_into_full_frame();
+        }
+
+        if scene_hydrated && !frames_put_off {
             if producer_fences.is_empty() && pre_render_preemptor.can_preempt() {
                 if deferred_host_event.is_some() {
                     pre_render_preemptor.record_preemption();
@@ -9968,6 +10007,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
             let presented_at = Instant::now();
             let render_elapsed = render_started_at.elapsed();
             view_state.frame_presented(presented_at);
+            view_state.view_visibility.frame_drawn();
             view_state
                 .background_repaint_pacer
                 .observe_render_duration(render_elapsed, presented_at);
@@ -10248,14 +10288,18 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                 .dirty
                 .is_background_pane_output_only(Some(layout_state.focused_pane_id));
         let background_render_deferred = background_only_render
+            && !frames_put_off
             && view_state
                 .background_repaint_pacer
                 .should_defer_background_only(Instant::now());
 
-        render_deferred = frame_needs_render
+        let host_behind = frame_needs_render
             && !background_render_deferred
+            && !frames_put_off
             && terminal.output_backlogged();
-        deferred_last_pass = render_deferred;
+        // Nothing wakes the loop for a hidden view's frame but the view showing again.
+        render_deferred = frame_needs_render && (frames_put_off || host_behind);
+        deferred_last_pass = host_behind;
         if !frame_needs_render || background_render_deferred || render_deferred {
             if !frame_needs_render {
                 // The published status is what the screen shows, perhaps set again.
@@ -10332,6 +10376,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
         let presented_at = Instant::now();
         let render_elapsed = render_started_at.elapsed();
         view_state.frame_presented(presented_at);
+        view_state.view_visibility.frame_drawn();
         view_state
             .background_repaint_pacer
             .observe_render_duration(render_elapsed, presented_at);

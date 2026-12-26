@@ -7,11 +7,17 @@
 
 /// What this client's view last reported, and why it is hidden now.
 #[derive(Debug, Clone, Copy)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "four independent facts, not the states of one machine"
+)]
 pub(super) struct ViewVisibility {
     occluded: bool,
     suspended: bool,
     /// What the server was last told (visible until told otherwise).
     reported: bool,
+    /// A frame is due though nobody can see it: the first one, and one the host asked for.
+    frame_due: bool,
 }
 
 impl Default for ViewVisibility {
@@ -20,14 +26,35 @@ impl Default for ViewVisibility {
             occluded: false,
             suspended: false,
             reported: true,
+            frame_due: true,
         }
     }
 }
 
 impl ViewVisibility {
+    /// Whether to put off drawing: nobody can see the view, and no frame of it is due.
+    pub(super) const fn puts_off_frames(self) -> bool {
+        !self.visible() && !self.frame_due
+    }
+
+    /// The host has to have a frame, whether or not anybody sees it.
+    pub(super) const fn frame_wanted(&mut self) {
+        self.frame_due = true;
+    }
+
+    /// A frame was drawn.
+    pub(super) const fn frame_drawn(&mut self) {
+        self.frame_due = false;
+    }
+
     /// The window was covered or minimized (`true`), or shows again.
     pub(super) const fn set_occluded(&mut self, occluded: bool) {
         self.occluded = occluded;
+    }
+
+    /// The window is seen after all. Whether it was covered until now.
+    pub(super) const fn set_seen(&mut self) -> bool {
+        std::mem::replace(&mut self.occluded, false)
     }
 
     /// The window's surface went away (`true`), or came back.
@@ -74,6 +101,20 @@ mod tests {
         view.set_suspended(false);
         assert_eq!(view.take_report(), Some(true));
         assert_eq!(view.take_report(), None);
+    }
+
+    #[test]
+    fn a_hidden_view_draws_only_its_first_frame_and_those_asked_for() {
+        let mut view = ViewVisibility::default();
+        view.set_occluded(true);
+        assert!(!view.puts_off_frames(), "the host waits for a first frame");
+        view.frame_drawn();
+        assert!(view.puts_off_frames());
+        view.frame_wanted();
+        assert!(!view.puts_off_frames());
+        view.frame_drawn();
+        view.set_occluded(false);
+        assert!(!view.puts_off_frames());
     }
 
     #[test]

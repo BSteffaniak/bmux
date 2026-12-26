@@ -352,6 +352,8 @@ pub enum AttachDirtySource {
     Selection,
     ProfileChanged,
     FollowTargetChanged,
+    /// Changes made while nobody could see the view.
+    HiddenView,
 }
 
 impl AttachDirtySource {
@@ -379,7 +381,8 @@ impl AttachDirtySource {
             | Self::Scrollback
             | Self::Selection
             | Self::ProfileChanged
-            | Self::FollowTargetChanged => false,
+            | Self::FollowTargetChanged
+            | Self::HiddenView => false,
         }
     }
 }
@@ -505,6 +508,21 @@ impl AttachDirtyFlags {
         }
         self.precise_frame_damage.merge_from(damage);
         self.push_event(source, AttachDirtyKind::PreciseDamage, None);
+    }
+
+    /// Replace what changed in panes by one full frame: nothing of it is drawn for now, and it
+    /// must not pile up meanwhile. A host repair that is due stays one.
+    pub fn fold_into_full_frame(&mut self) {
+        let repair = self.full_frame_repairs_host();
+        self.extension_needs_redraw |= !self.precise_frame_damage.is_empty();
+        self.pane_dirty_ids.clear();
+        self.precise_frame_damage = FrameDamage::default();
+        self.dirty_events.clear();
+        self.mark_full_frame(if repair {
+            AttachDirtySource::ManualRedraw
+        } else {
+            AttachDirtySource::HiddenView
+        });
     }
 
     #[must_use]
