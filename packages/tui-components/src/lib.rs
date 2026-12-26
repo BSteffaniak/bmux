@@ -94,6 +94,8 @@ pub mod raster3d;
 mod raster3d_bench;
 #[cfg(feature = "resident-window")]
 pub mod resident_window;
+#[cfg(feature = "table")]
+mod row_navigation;
 #[cfg(feature = "scroll-view")]
 pub mod scroll_view;
 #[cfg(feature = "scrollbar")]

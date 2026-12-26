@@ -20,6 +20,7 @@ use bmux_tui::text_width::display_width;
 
 use crate::common::{ComponentMousePolicy, InteractionState, local_rect, u16_saturating};
 use crate::hit_test::{HitRegion, hit_region_at};
+use crate::row_navigation;
 use crate::scroll_view::{
     ScrollView, ScrollViewComponent, ScrollViewOutcome, ScrollViewPolicy, ScrollViewState,
 };
@@ -877,6 +878,29 @@ impl<'a> Table<'a> {
             })
     }
 
+    /// Return the column whose header `event` clicks, if it does.
+    ///
+    /// Header clicks are opt-in: [`Self::handle_event`] ignores them, and an application that
+    /// wants them asks here first. The table changes nothing: the caller owns the rows' order
+    /// and each column's sort indicator.
+    #[must_use]
+    pub fn header_click(&self, area: Rect, state: &TableState, event: &Event) -> Option<usize> {
+        let Event::Mouse(mouse) = event else {
+            return None;
+        };
+        if state.interaction.disabled
+            || !self.policy.mouse.enabled
+            || !self.policy.mouse.click
+            || mouse.kind != MouseEventKind::Down(MouseButton::Left)
+        {
+            return None;
+        }
+        match self.hit_test(area, state, mouse.position)? {
+            TableHit::Header { column } => Some(column),
+            TableHit::Cell { .. } | TableHit::Row { .. } => None,
+        }
+    }
+
     /// Handle one event.
     pub fn handle_event(&self, area: Rect, state: &mut TableState, event: &Event) -> TableOutcome {
         let layout = self.layout(area);
@@ -897,11 +921,22 @@ impl<'a> Table<'a> {
         match event {
             Event::Key(stroke) if self.policy.keyboard && stroke.modifiers.is_empty() => {
                 match stroke.key {
-                    KeyCode::Up => self.move_selection(layout, state, -1),
-                    KeyCode::Down => self.move_selection(layout, state, 1),
-                    KeyCode::Home => self.select_index(layout, state, 0),
+                    // A page of one row: to the next enabled row.
+                    KeyCode::Up => self.page_selection(layout, state, false, 1),
+                    KeyCode::Down => self.page_selection(layout, state, true, 1),
+                    KeyCode::PageUp | KeyCode::PageDown => self.page_selection(
+                        layout,
+                        state,
+                        stroke.key == KeyCode::PageDown,
+                        layout.body.height.into(),
+                    ),
+                    KeyCode::Home => {
+                        let row = row_navigation::first(self.rows.len(), |row| self.enabled(row));
+                        self.select_row(layout, state, row)
+                    }
                     KeyCode::End => {
-                        self.select_index(layout, state, self.rows.len().saturating_sub(1))
+                        let row = row_navigation::last(self.rows.len(), |row| self.enabled(row));
+                        self.select_row(layout, state, row)
                     }
                     KeyCode::Left => self.scroll_horizontal(layout, state, -1),
                     KeyCode::Right => self.scroll_horizontal(layout, state, 1),
@@ -967,11 +1002,10 @@ impl<'a> Table<'a> {
                     TableOutcome::Redraw
                 }
             }
-            MouseEventKind::Down(MouseButton::Left) if self.policy.mouse.click => self
-                .row_at_layout(layout, state, mouse.position)
-                .map_or(TableOutcome::Ignored, |row| {
-                    self.select_index(layout, state, row)
-                }),
+            MouseEventKind::Down(MouseButton::Left) if self.policy.mouse.click => {
+                let row = self.row_at_layout(layout, state, mouse.position);
+                self.select_row(layout, state, row)
+            }
             MouseEventKind::ScrollUp
             | MouseEventKind::ScrollDown
             | MouseEventKind::ScrollLeft
@@ -1152,30 +1186,27 @@ impl<'a> Table<'a> {
         u16_saturating(scrollable).max(body_width)
     }
 
-    fn move_selection(
+    /// Move the selection by a page of `viewport` body rows, skipping disabled rows.
+    fn page_selection(
         &self,
         layout: &TableLayout,
         state: &mut TableState,
-        delta: i32,
+        forward: bool,
+        viewport: u64,
     ) -> TableOutcome {
-        if self.rows.is_empty() {
-            return TableOutcome::Ignored;
-        }
         let current = state
             .selected
             .unwrap_or(0)
             .min(self.rows.len().saturating_sub(1));
-        let next = if delta.is_negative() {
-            current.saturating_sub(1)
-        } else {
-            current
-                .saturating_add(1)
-                .min(self.rows.len().saturating_sub(1))
-        };
-        if next == current {
-            return TableOutcome::Ignored;
-        }
-        self.select_index(layout, state, next)
+        let row = row_navigation::page(
+            self.rows.len(),
+            Some(current),
+            forward,
+            viewport,
+            |row| self.rows[row].height(),
+            |row| self.enabled(row),
+        );
+        self.select_row(layout, state, row)
     }
 
     fn scroll_horizontal(
@@ -1217,15 +1248,19 @@ impl<'a> Table<'a> {
         TableOutcome::Redraw
     }
 
-    fn select_index(
+    fn enabled(&self, index: usize) -> bool {
+        self.rows.get(index).is_some_and(|row| !row.disabled)
+    }
+
+    fn select_row(
         &self,
         layout: &TableLayout,
         state: &mut TableState,
-        index: usize,
+        row: Option<usize>,
     ) -> TableOutcome {
-        if self.rows.get(index).is_none_or(|row| row.disabled) {
+        let Some(index) = row.filter(|&index| self.enabled(index)) else {
             return TableOutcome::Ignored;
-        }
+        };
         state.selected = Some(index);
         self.reconcile_layout(layout, state);
         TableOutcome::Focused(index)
@@ -1699,6 +1734,19 @@ impl<'a, 'state> TableComponent<'a, 'state> {
             &mut self.state.borrow_mut(),
             event,
         )
+    }
+
+    /// Return the column whose header `event` clicks, through resolved component geometry. See
+    /// [`Table::header_click`].
+    #[must_use]
+    pub fn header_click(
+        &self,
+        event: &Event,
+        layout: &LayoutNode,
+        cx: &EventCx<'_>,
+    ) -> Option<usize> {
+        let area = cx.find_rect(&layout.id)?;
+        self.table.header_click(area, &self.state.borrow(), event)
     }
 
     /// Create a table with stable identity and caller-owned state.
@@ -3321,5 +3369,162 @@ mod snapshot_tests {
         assert_eq!(rebuilt, state);
         assert!(rebuilt.restore_snapshot(&serde_json::Value::Null).is_err());
         assert_eq!(rebuilt, state);
+    }
+}
+
+#[cfg(test)]
+mod navigation_tests {
+    use std::cell::RefCell;
+
+    use bmux_keyboard::{KeyCode, KeyStroke};
+    use bmux_tui::component::{Component, Constraints, EventCx, LayoutCx};
+    use bmux_tui::event::{Event, MouseButton, MouseEvent, MouseEventKind};
+    use bmux_tui::geometry::{Point, Rect};
+
+    use super::{
+        Table, TableColumn, TableComponent, TableOutcome, TablePolicy, TableRow, TableState,
+    };
+
+    /// A header and six body rows.
+    const AREA: Rect = Rect::new(0, 0, 20, 7);
+
+    fn rows(count: usize, disabled: &[usize]) -> Vec<TableRow> {
+        (0..count)
+            .map(|row| TableRow::new(vec!["name", "size"]).disabled(disabled.contains(&row)))
+            .collect()
+    }
+
+    fn walk(rows: &[TableRow], area: Rect, keys: &[(KeyCode, usize)]) {
+        let columns = [TableColumn::new("Name"), TableColumn::new("Size")];
+        let table = Table::new(&columns, rows);
+        let mut state = TableState::new(Some(0));
+        for &(key, expected) in keys {
+            table.handle_event(area, &mut state, &Event::Key(KeyStroke::simple(key)));
+            assert_eq!(state.selected(), Some(expected), "{key:?}");
+            assert!(
+                area.height < 2
+                    || table
+                        .row_hit_regions(area, &state)
+                        .iter()
+                        .any(|region| region.key == expected),
+                "row {expected} is in view"
+            );
+        }
+    }
+
+    #[test]
+    fn page_keys_move_the_selection_and_keep_it_in_view() {
+        walk(
+            &rows(30, &[]),
+            AREA,
+            &[
+                (KeyCode::PageDown, 5),
+                (KeyCode::PageDown, 10),
+                (KeyCode::PageUp, 5),
+                (KeyCode::End, 29),
+                (KeyCode::PageDown, 29),
+                (KeyCode::PageUp, 24),
+                (KeyCode::Home, 0),
+                (KeyCode::PageUp, 0),
+            ],
+        );
+    }
+
+    #[test]
+    fn every_key_skips_disabled_rows() {
+        walk(
+            &rows(12, &[0, 2, 5, 11]),
+            AREA,
+            &[
+                (KeyCode::PageDown, 4),
+                (KeyCode::Down, 6),
+                (KeyCode::Up, 4),
+                (KeyCode::End, 10),
+                (KeyCode::Down, 10),
+                (KeyCode::Home, 1),
+                (KeyCode::Down, 3),
+                (KeyCode::PageUp, 1),
+            ],
+        );
+    }
+
+    #[test]
+    fn tiny_and_empty_tables_are_safe() {
+        for height in 0..3 {
+            let area = Rect::new(0, 0, 3, height);
+            walk(
+                &rows(3, &[]),
+                area,
+                &[(KeyCode::PageDown, 1), (KeyCode::PageUp, 0)],
+            );
+        }
+        let columns = [TableColumn::new("Name")];
+        let mut state = TableState::new(None);
+        for key in [KeyCode::PageDown, KeyCode::PageUp, KeyCode::End] {
+            assert_eq!(
+                Table::new(&columns, &[]).handle_event(
+                    AREA,
+                    &mut state,
+                    &Event::Key(KeyStroke::simple(key))
+                ),
+                TableOutcome::Ignored
+            );
+        }
+    }
+
+    #[test]
+    fn header_clicks_are_reported_to_who_asks() {
+        let columns = [
+            TableColumn::new("Name").fixed(8),
+            TableColumn::new("Size").fixed(8),
+        ];
+        let rows = rows(3, &[]);
+        let click = |x, y| {
+            Event::Mouse(MouseEvent::new(
+                MouseEventKind::Down(MouseButton::Left),
+                Point::new(x, y),
+            ))
+        };
+        let table = Table::new(&columns, &rows);
+        let mut state = TableState::new(Some(0));
+        assert_eq!(table.header_click(AREA, &state, &click(1, 0)), Some(0));
+        assert_eq!(table.header_click(AREA, &state, &click(10, 0)), Some(1));
+        assert_eq!(table.header_click(AREA, &state, &click(8, 0)), None);
+        assert_eq!(table.header_click(AREA, &state, &click(1, 2)), None);
+        let key = Event::Key(KeyStroke::simple(KeyCode::Enter));
+        assert_eq!(table.header_click(AREA, &state, &key), None);
+        assert_eq!(
+            table.handle_event(AREA, &mut state, &click(1, 0)),
+            TableOutcome::Ignored
+        );
+        assert_eq!(state.selected(), Some(0));
+
+        let mut policy = TablePolicy::interactive();
+        policy.mouse.click = false;
+        let off = table.clone().policy(policy);
+        assert_eq!(off.header_click(AREA, &state, &click(1, 0)), None);
+        state.interaction.disabled = true;
+        assert_eq!(table.header_click(AREA, &state, &click(1, 0)), None);
+    }
+
+    #[test]
+    fn a_placed_component_finds_the_clicked_header() {
+        let columns = [
+            TableColumn::new("Name").fixed(8),
+            TableColumn::new("Size").fixed(8),
+        ];
+        let rows = rows(3, &[]);
+        let state = RefCell::new(TableState::new(None));
+        let table = TableComponent::new("t", &columns, &rows, &state);
+        let layout = table.layout(Constraints::tight(AREA.size()), &mut LayoutCx::new());
+        let click = Event::Mouse(MouseEvent::new(
+            MouseEventKind::Down(MouseButton::Left),
+            Point::new(15, 3),
+        ));
+        let column =
+            EventCx::new(&layout).with_transform(0, 0, 5, 3, Rect::new(5, 3, 20, 7), |cx| {
+                table.header_click(&click, &layout, cx)
+            });
+        assert_eq!(column, Some(1));
     }
 }
