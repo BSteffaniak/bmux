@@ -35,6 +35,16 @@ pub struct Suite {
     pub rows: u16,
     pub timeout_secs: u64,
     command: Vec<String>,
+    /// The suite is run once for each, one after the other; their results are taken together.
+    runs: Vec<Run>,
+}
+
+/// One run of a suite's command.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Run {
+    /// Arguments added to the suite's command.
+    args: Vec<String>,
 }
 
 /// How a suite reports per-test results.
@@ -101,12 +111,18 @@ impl Suite {
         Ok(source)
     }
 
-    /// The command line, its placeholders filled in.
-    pub fn command(&self, source: &Path, log: &Path) -> Vec<String> {
+    /// The runs the suite is made of.
+    pub fn runs(&self) -> &[Run] {
+        &self.runs
+    }
+
+    /// The command line of `run`, its placeholders filled in.
+    pub fn command(&self, run: &Run, source: &Path, log: &Path) -> Vec<String> {
         let source = source.to_string_lossy();
         let log = log.to_string_lossy();
         self.command
             .iter()
+            .chain(&run.args)
             .map(|arg| {
                 arg.replace(SOURCE_PLACEHOLDER, &source)
                     .replace(LOG_PLACEHOLDER, &log)

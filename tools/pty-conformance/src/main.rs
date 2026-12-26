@@ -78,24 +78,14 @@ fn run(cli: &Cli, bless: bool) -> Result<bool, String> {
         .join(name);
     let source = suite.fetch(&cache)?;
     let log = cache.join(LOG_FILE);
-    if log.exists() {
-        fs::remove_file(&log).map_err(|err| format!("remove {}: {err}", log.display()))?;
+    let mut results = outcome::Results::new();
+    for run in suite.runs() {
+        for (test, outcome) in run_suite(name, &suite, &suite.command(run, &source, &log), &log)? {
+            if results.insert(test.clone(), outcome).is_some() {
+                return Err(format!("{name}: two runs include {test}"));
+            }
+        }
     }
-
-    let exit = host::run(
-        &suite.command(&source, &log),
-        &suite.term,
-        PtySize {
-            cols: suite.cols,
-            rows: suite.rows,
-        },
-        Duration::from_secs(suite.timeout_secs),
-    )?;
-    if !exit.success() {
-        return Err(format!("{name} exited unsuccessfully: {exit:?}"));
-    }
-    let text = fs::read_to_string(&log).map_err(|err| format!("read {}: {err}", log.display()))?;
-    let results = suite.results(&text)?;
 
     let path = Path::new(EXPECTATIONS_DIR).join(format!("{name}.toml"));
     let mut expected = Expectations::load(&path)?;
@@ -126,4 +116,30 @@ fn run(cli: &Cli, bless: bool) -> Result<bool, String> {
         println!("{name}: each failing test needs a [reasons] entry");
     }
     Ok((bless || changed == 0) && problems.is_empty())
+}
+
+/// Each test's outcome in one run of the suite's `command`, which writes `log`.
+fn run_suite(
+    name: &str,
+    suite: &Suite,
+    command: &[String],
+    log: &Path,
+) -> Result<outcome::Results, String> {
+    if log.exists() {
+        fs::remove_file(log).map_err(|err| format!("remove {}: {err}", log.display()))?;
+    }
+    let exit = host::run(
+        command,
+        &suite.term,
+        PtySize {
+            cols: suite.cols,
+            rows: suite.rows,
+        },
+        Duration::from_secs(suite.timeout_secs),
+    )?;
+    if !exit.success() {
+        return Err(format!("{name} exited unsuccessfully: {exit:?}"));
+    }
+    let text = fs::read_to_string(log).map_err(|err| format!("read {}: {err}", log.display()))?;
+    suite.results(&text)
 }

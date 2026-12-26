@@ -3,7 +3,7 @@
 Runs an external terminal conformance suite against bmux and gates on the
 outcome of every test. The suite runs on a real pseudo-terminal whose output
 goes through `bmux_terminal_grid`, and its queries (DA, DSR/CPR, DECRQM, OSC
-colors, XTGETTCAP, DECRQSS) are answered by bmux's own
+colors, XTGETTCAP, DECRQSS, XTVERSION) are answered by bmux's own
 `bmux_terminal_protocol` engine from the grid as of each query, as a pane's
 are. The reply profile is the one bmux picks for the suite's `TERM`.
 
@@ -16,6 +16,8 @@ window operation is answered.
 
 - `suites/<name>.toml`: the suite's pinned GitHub revision and tarball
   SHA-256, its command line, terminal size and `TERM`, and its log format.
+  `[[runs]]` names the arguments of each run of that command; no test may be
+  in two of them.
   The tarball is fetched with `curl`, checked, and unpacked with `tar` into
   `$CARGO_TARGET_DIR/pty-conformance/<name>/<revision>/` (or `--cache-dir`);
   it is never vendored (esctest2 is GPLv2).
@@ -52,7 +54,11 @@ run keeps failing until every `fail` has one).
 
 ## esctest2 scope
 
-The suite runs the cursor-movement and editing tests (the `--include` pattern
-in `suites/esctest2.toml`) at VT level 2, matching the VT100 class bmux
-reports in its primary device attributes. Higher levels mostly add left/right
-margin (DECSLRM) tests, which bmux does not implement.
+One run takes the cursor-movement and editing tests (the `--include` pattern in
+`suites/esctest2.toml`) at VT level 2, matching the VT100 class bmux reports in
+its primary device attributes. Higher levels mostly add left/right margin
+(DECSLRM) tests, which bmux does not implement.
+
+A second run takes the mode and setting queries (DECRQM, DECRQSS) at VT level 4:
+the suite skips them below levels 3 and 4, though bmux answers them. Those that
+fail name modes and settings bmux does not have.
