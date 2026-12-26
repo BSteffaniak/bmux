@@ -12,7 +12,7 @@ mod stmt;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::arena::Arena;
-use crate::ast::{Name, Program, Stmt};
+use crate::ast::{Function, Name, Program, Stmt};
 use crate::lexer::{Lexer, Punct, Span, SyntaxError, Token, TokenKind};
 
 /// Options for [`parse`].
@@ -60,6 +60,26 @@ pub fn parse<'a>(
     let program = p.parse_program()?;
     crate::stack::finish()?;
     Ok(program)
+}
+
+/// Parses `src` as the body of a function with these parameters (distinct names).
+///
+/// # Errors
+///
+/// * The source has a syntax error or violates an early error rule.
+pub fn parse_function_body<'a>(
+    src: &'a str,
+    arena: &'a Arena,
+    parameters: &[&str],
+) -> Result<Function<'a>, SyntaxError> {
+    let options = ParseOptions {
+        lazy: true,
+        ..ParseOptions::default()
+    };
+    let mut p = Parser::new(src, arena, options)?;
+    let f = p.parse_whole_function_body(parameters)?;
+    crate::stack::finish()?;
+    Ok(f)
 }
 
 /// Parses eval code with a set of private names visible from the enclosing class scopes.

@@ -41,6 +41,24 @@ pub struct ModuleFailure {
     pub code: Option<&'static str>,
 }
 
+/// What became of a module that had to run at once (see
+/// [`Runtime::run_module_now`](crate::Runtime::run_module_now)).
+#[derive(Debug, Clone)]
+pub enum RunNow {
+    /// It ran, now or before: its namespace.
+    Done(Value),
+    /// It cannot, and nothing of it ran: this module, which it imports or is, has a top-level
+    /// `await`.
+    Waits(String),
+    /// It cannot, and nothing of it ran: this module, which it imports or is, runs already.
+    Running {
+        /// The module that runs.
+        module: String,
+        /// The module that imports it; `None` if it is the one asked for.
+        importer: Option<String>,
+    },
+}
+
 /// How a runtime finds modules.
 pub(crate) enum Loader {
     /// Finds and reads in one step. Failures are `TypeError`s, as HTML reports those of fetches.

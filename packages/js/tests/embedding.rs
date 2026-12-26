@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use bmux_js::host::SettledState;
 use bmux_js::inspect::ObjectView;
-use bmux_js::module::{ModuleFailure, ModuleHost};
+use bmux_js::module::{ModuleFailure, ModuleHost, RunNow};
 use bmux_js::value::{Termination, Throw};
 use bmux_js::{JsError, Realm, Runtime, RuntimeOptions, Value};
 
@@ -251,4 +251,135 @@ fn a_deadline_ends_jobs_that_queue_each_other() {
         rt.run_jobs(),
         Err(JsError::Terminated(Termination::Interrupted))
     ));
+}
+
+#[test]
+fn a_function_is_compiled_from_its_body() {
+    let mut rt = runtime();
+    let source = "#!/usr/bin/env node\nlet kept = a;\nreturn { sum: a + b, at: new Error('x').stack, \
+                  arity: arguments.length, inner() { throw new Error(kept); } };";
+    let f = rt
+        .compile_function(source, &["a", "b"], "/dir/file.js")
+        .unwrap();
+    let kept = rt.persist(f.clone());
+    let args = [Value::Number(1.0), Value::Number(2.0), Value::Null];
+    let result = rt.call_function(&f, &Value::Undefined, &args).unwrap();
+    rt.set_global("f", rt.persistent_value(kept));
+    rt.set_global("r", result);
+    let text = "let inner; try { r.inner(); } catch (e) { inner = e.stack; }
+        [r.sum, r.arity, f.name, f.length, r.at, inner].join('|')";
+    let text = rt.eval_script(text, "check.js").unwrap();
+    assert_eq!(
+        rt.display_value(&text),
+        "3|3||2|Error: x\n    at /dir/file.js:3:26|Error: 1\n    at inner \
+         (/dir/file.js:3:89)\n    at check.js:1:20"
+    );
+    // What a body cannot contain, and where it says so.
+    for (source, offset) in [
+        ("let a;", 4),
+        ("x;\nimport 'a';", 3),
+        ("await 1;", 6),
+        ("}", 0),
+        ("} function g() {", 0),
+    ] {
+        match rt.compile_function(source, &["a"], "bad.js") {
+            Err(JsError::Syntax(error)) => assert_eq!(error.offset, offset, "{source}"),
+            other => panic!("{source}: {other:?}"),
+        }
+    }
+    // It is no code from a string to a hook that forbids that.
+    rt.set_compile_hook(Some(Rc::new(|rt, _| {
+        let error = rt.new_error("EvalError", "forbidden");
+        Err(Throw::Value(error))
+    })));
+    assert!(rt.compile_function("eval; return 1;", &[], "a.js").is_ok());
+}
+
+#[test]
+fn hidden_scripts_are_not_in_stack_traces() {
+    let mut rt = runtime();
+    rt.hide_in_stacks("inner.js");
+    rt.eval_script("function call(f) { return f(); }", "inner.js")
+        .unwrap();
+    let stack = rt
+        .eval_script(
+            "call(function g() { return new Error('x').stack; })",
+            "outer.js",
+        )
+        .unwrap();
+    assert_eq!(
+        rt.display_value(&stack),
+        "Error: x\n    at g (outer.js:1:28)\n    at outer.js:1:1"
+    );
+}
+
+/// Modules by name; `run(name)` in scripts runs one at once.
+struct Sources(std::collections::BTreeMap<&'static str, &'static str>);
+
+impl ModuleHost for Sources {
+    fn resolve(&mut self, _: Realm, name: &str, _: &str) -> Result<String, ModuleFailure> {
+        Ok(name.to_string())
+    }
+
+    fn fetch(&mut self, _: Realm, name: &str, _: &str) -> Result<String, ModuleFailure> {
+        self.0
+            .get(name)
+            .map(ToString::to_string)
+            .ok_or(ModuleFailure {
+                class: "Error",
+                message: format!("no {name}"),
+                code: None,
+            })
+    }
+}
+
+#[test]
+fn a_module_runs_at_once_for_a_native_function() {
+    let mut rt = runtime();
+    // Collecting often finds what is not rooted.
+    rt.set_gc_interval(Some(256));
+    rt.set_module_host(Box::new(Sources(
+        [
+            ("a", "import { log } from 'log'; log('a'); export let x = 1; x++;"),
+            ("log", "export const log = (t) => { globalThis.text = (globalThis.text ?? '') + t + ' '; };"),
+            ("waits", "import 'a'; import 'deep';"),
+            ("deep", "await 1; text += 'never ';"),
+            ("cyclic", "import 'main'; text += 'never ';"),
+            ("throws", "globalThis.count = (globalThis.count ?? 0) + 1; throw new RangeError('thrown');"),
+            ("needs-throws", "import 'throws'; text += 'never ';"),
+            ("broken", "let let;"),
+            ("nested", "run('a'); text += run('main') + ' ' + run('cyclic') + ' '; run('later');"),
+            ("later", "import { log } from 'log'; log('later');"),
+            ("gone", "import 'nowhere';"),
+        ]
+        .into(),
+    )));
+    let run = rt.create_function("run", 1, |rt, _, args| {
+        let name = rt.display_value(&args[0]);
+        let text = match rt.run_module_now(&name, "main") {
+            Ok(RunNow::Done(namespace)) => return Ok(namespace),
+            Ok(RunNow::Waits(module)) => format!("{module} waits"),
+            Ok(RunNow::Running { module, importer }) => format!("{module} runs, from {importer:?}"),
+            Err(JsError::Thrown { message, .. }) => message,
+            Err(JsError::Syntax(_)) => "syntax".to_string(),
+            Err(JsError::Terminated(why)) => return Err(Throw::Terminate(why)),
+        };
+        Ok(rt.string_value(&text))
+    });
+    rt.set_global("run", run);
+    let main = "import { log } from 'log'; import 'nested'; import 'later'; log('main');
+        const a = run('a');
+        log(a.x + ',' + (a === run('a')) + ',' + (await import('a') === a));
+        for (const name of ['waits', 'throws', 'throws', 'needs-throws', 'broken', 'gone']) log(run(name));
+        await import('deep');
+        log(run('waits')); log(count);";
+    rt.eval_module(main, "main").unwrap();
+    let text = rt.get_global("text").unwrap();
+    assert_eq!(
+        rt.display_value(&text),
+        "a main runs, from None main runs, from Some(\"cyclic\") later main 2,true,true deep waits \
+         RangeError: thrown RangeError: thrown RangeError: thrown syntax \
+         Error: no nowhere never deep waits 1 "
+    );
+    assert!(rt.take_rejections().is_empty());
 }

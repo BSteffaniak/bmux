@@ -4,7 +4,8 @@ use super::{
     Ctx, FnFlags, Logged, Parser, PrivateKind, PrivateScope, ScopeKind, is_strict_reserved, skip,
 };
 use crate::ast::{
-    Class, ClassMember, ClassMemberKind, Expr, Function, FunctionKind, Name, Param, PropKey, Stmt,
+    Class, ClassMember, ClassMemberKind, Expr, Function, FunctionKind, Name, Param, Pattern,
+    PropKey, Stmt,
 };
 use crate::lexer::{Punct, Span, SyntaxError, TokenKind};
 
@@ -835,6 +836,49 @@ impl<'a> Parser<'a> {
             lazy: None,
             parsed: None,
         })
+    }
+
+    /// Parses the whole source as the body of a function with these parameters.
+    pub fn parse_whole_function_body(
+        &mut self,
+        parameters: &[&str],
+    ) -> Result<Function<'a>, SyntaxError> {
+        let ctx = self.function_ctx(FunctionKind::Normal, false, false);
+        let saved = self.enter_function(ctx);
+        let params: Vec<_> = parameters
+            .iter()
+            .map(|name| Param {
+                pattern: Pattern::Ident(self.name_str(name), Span::new(0, 0)),
+                rest: false,
+            })
+            .collect();
+        self.check_params(&params, false, false)?;
+        let mut body = self.take_vec();
+        self.parse_directives(&mut body)?;
+        while !matches!(self.tok.kind, TokenKind::Eof) {
+            self.grown(&body);
+            body.push(self.parse_statement_list_item()?);
+        }
+        let strict = self.ctx.strict;
+        let flags = self.leave_function(saved, false, 0);
+        let mut f = Function {
+            name: None,
+            params: self.slice(params),
+            body: self.slice(body),
+            kind: FunctionKind::Normal,
+            is_async: false,
+            is_generator: false,
+            strict,
+            simple_params: true,
+            expression_body: false,
+            has_direct_eval: flags.has_direct_eval,
+            uses_arguments: flags.uses_arguments,
+            span: Span::new(0, u32::try_from(self.source().len()).unwrap_or(u32::MAX)),
+            lazy: None,
+            parsed: None,
+        };
+        self.attach_parsed(&mut f, &flags);
+        Ok(f)
     }
 
     /// Parses an arrow function body after `=>` (the current token).

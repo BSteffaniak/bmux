@@ -7,7 +7,7 @@ use super::{Frame, JsError, Ret, Runtime};
 use crate::atoms::names;
 use crate::bytecode::{FunctionCode, ScopeDesc};
 use crate::compiler::{Compiler, EvalEnv};
-use crate::parser::{ParseOptions, parse, parse_with_private_names};
+use crate::parser::{ParseOptions, parse, parse_function_body, parse_with_private_names};
 use crate::string::JsStr;
 use crate::value::{Gc, JsResult, Throw, Val, Value};
 
@@ -364,6 +364,41 @@ impl Runtime {
             }
             Err(t) => Err(self.js_error_from(t)),
         })
+    }
+
+    /// Compiles `source` as the body of a function with these parameters (distinct names), and
+    /// returns the function. Unlike with `Function`, the text is no code from a string to the
+    /// host's hook, and stack traces name `name` and the lines and columns of `source`.
+    ///
+    /// # Errors
+    ///
+    /// * The source has a syntax error.
+    pub fn compile_function(
+        &mut self,
+        source: &str,
+        parameters: &[&str],
+        name: &str,
+    ) -> Result<Value, JsError> {
+        self.enter_host_call();
+        let _compiling = crate::probe::phase(crate::probe::Phase::Compile);
+        let arena = self.take_arena();
+        let compiled = parse_function_body(source, &arena, parameters).and_then(|function| {
+            Compiler::new(
+                &mut self.atoms,
+                &arena,
+                source,
+                Arc::from(source),
+                Arc::from(name),
+            )
+            .compile_function(arena.alloc(function), None)
+            .map(FunctionCode::new)
+        });
+        self.put_arena(arena);
+        let code = compiled.map_err(Self::compile_failure)?;
+        self.note_code(&code);
+        let function = Value::Object(self.make_closure(code, None, None));
+        self.scratch.push(function.clone());
+        Ok(function)
     }
 
     /// Calls a function from the host.

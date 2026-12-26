@@ -9,7 +9,7 @@ use crate::atoms::symbols;
 use crate::bytecode::FunctionCode;
 use crate::compiler::Compiler;
 use crate::heap::{Env, EnvSlots, Heap};
-use crate::module::{Loader, ModuleFailure, ModuleInfo, NamespaceData, NsBinding};
+use crate::module::{Loader, ModuleFailure, ModuleInfo, NamespaceData, NsBinding, RunNow};
 use crate::object::{NativeImpl, Object, ObjectKind, PromiseState};
 use crate::parser::{ParseOptions, parse};
 use crate::value::{Atom, Gc, JsResult, PropertyKey, Throw, Val, Value};
@@ -765,6 +765,85 @@ impl Runtime {
             crate::object::ReactionHandler::Callable(None),
         );
         Ok(p)
+    }
+
+    /// Runs the module `name`, unless it ran before, and what it imports, to their end before this
+    /// returns, as `require` does with ES modules. A module that is not there yet is fetched from
+    /// the [`ModuleHost`](crate::module::ModuleHost). Native functions may call this while other
+    /// modules run.
+    ///
+    /// # Errors
+    ///
+    /// * The module, or one it imports, cannot be loaded or throws (every time, if it ran before).
+    pub fn run_module_now(&mut self, name: &str, referrer: &str) -> Result<RunNow, JsError> {
+        self.enter_host_call();
+        let known = self.modules.by_name.get(&(self.realm, name.to_string()));
+        let m = if let Some(m) = known.copied() {
+            m
+        } else {
+            let realm = super::Realm(self.realm);
+            let source = match &mut self.module_loader {
+                Some(Loader::Steps(host)) => host.fetch(realm, name, referrer),
+                _ => Err(ModuleFailure {
+                    class: "TypeError",
+                    message: format!("no module host for '{name}'"),
+                    code: None,
+                }),
+            };
+            match source {
+                Ok(source) => self.load_module(name, &source)?,
+                Err(failure) => return Err(self.loader_error(&failure)),
+            }
+        };
+        if let Some(refused) = self.cannot_run_now(m) {
+            return Ok(refused);
+        }
+        let ran = self.link(m).and_then(|()| self.evaluate(m));
+        let p = match ran {
+            Ok(p) => p,
+            Err(t) => return Err(self.js_error_from(t)),
+        };
+        if let ObjectKind::Promise(d) = &self.heap.obj(p).kind
+            && let PromiseState::Rejected(error) = d.state.clone()
+        {
+            // The caller reports it: the promise counts as handled.
+            self.perform_then_internal(
+                p,
+                crate::object::ReactionHandler::Callable(None),
+                crate::object::ReactionHandler::Callable(None),
+            );
+            return Err(self.js_error_from(Throw::Value(error)));
+        }
+        let namespace = Value::Object(self.namespace_of(m));
+        self.scratch.push(namespace.clone());
+        Ok(RunNow::Done(namespace))
+    }
+
+    /// Why the module `root` cannot run to its end at once, if so.
+    fn cannot_run_now(&self, root: usize) -> Option<RunNow> {
+        let records = &self.modules.records;
+        let name = |m: usize| records[m].name.to_string();
+        let mut waits = None;
+        let mut seen = std::collections::BTreeSet::from([root]);
+        let mut order = std::collections::VecDeque::from([(root, None)]);
+        while let Some((m, importer)) = order.pop_front() {
+            let r = &records[m];
+            if r.status == Status::Evaluating {
+                return Some(RunNow::Running {
+                    module: name(m),
+                    importer: importer.map(name),
+                });
+            }
+            if waits.is_none() && r.info.has_tla {
+                waits = Some(RunNow::Waits(name(m)));
+            }
+            for &next in &r.requested {
+                if seen.insert(next) {
+                    order.push_back((next, Some(m)));
+                }
+            }
+        }
+        waits
     }
 
     /// Calls `hook` when a module's `import.meta` is made (on its first use) to add the host's

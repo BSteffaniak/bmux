@@ -673,6 +673,8 @@ pub struct Runtime {
     pub(crate) deadline: Rc<std::cell::Cell<Option<std::time::Instant>>>,
     /// Line tables of recently symbolized sources (error stacks).
     pub(crate) source_index: Vec<diagnostics::SourceIndex>,
+    /// The scripts [`Runtime::hide_in_stacks`] names.
+    pub(crate) hidden_scripts: std::collections::BTreeSet<std::sync::Arc<str>>,
     /// `HostPromiseRejectionTracker` records.
     pub(crate) rejections: diagnostics::RejectionTracker,
 }
@@ -815,6 +817,7 @@ impl Runtime {
             host_roots: Rc::default(),
             deadline: Rc::default(),
             source_index: Vec::new(),
+            hidden_scripts: std::collections::BTreeSet::new(),
             rejections: diagnostics::RejectionTracker::default(),
         }
     }

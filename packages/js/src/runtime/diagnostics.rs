@@ -192,6 +192,12 @@ impl Runtime {
         })
     }
 
+    /// Leaves the functions of the script `name` out of the stack traces of errors created from
+    /// now on: those of a host's own scripts say nothing to people.
+    pub fn hide_in_stacks(&mut self, name: &str) {
+        self.hidden_scripts.insert(std::sync::Arc::from(name));
+    }
+
     /// Captures the active frames for an error created now. With `skip_to`, frames above and
     /// including the topmost call of that function are left out (`Error.captureStackTrace`).
     pub(crate) fn capture_stack(&self, skip_to: Option<Gc>) -> ErrorStack {
@@ -205,6 +211,7 @@ impl Runtime {
         let frames = self.frames[..top]
             .iter()
             .rev()
+            .filter(|fr| !self.hidden_scripts.contains(fr.code.script_name()))
             .take(limit)
             .map(|fr| CapturedFrame {
                 code: fr.code.clone(),
