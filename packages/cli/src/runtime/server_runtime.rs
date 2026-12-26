@@ -1,6 +1,7 @@
 use bmux_error::{Context, Result};
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
+#[cfg(any(target_os = "linux", all(test, target_os = "macos")))]
+use std::time::Duration;
 
 #[cfg(any(
     all(test, any(target_os = "linux", target_os = "macos")),
@@ -58,29 +59,6 @@ pub(super) async fn fetch_server_status(
             Ok(None)
         }
     }
-}
-
-pub(super) async fn wait_for_server_running(
-    timeout: Duration,
-    connection_context: ConnectionContext<'_>,
-) -> Result<bool> {
-    let deadline = Instant::now() + timeout;
-    while Instant::now() < deadline {
-        let connect = switchy_async::time::timeout(
-            SERVER_STATUS_TIMEOUT,
-            connect_raw_with_context("bmux-cli-start-wait", connection_context),
-        )
-        .await;
-        if let Ok(Ok(mut client)) = connect
-            && let Ok(Ok(status)) =
-                switchy_async::time::timeout(SERVER_STATUS_TIMEOUT, client.server_status()).await
-            && status.running
-        {
-            return Ok(true);
-        }
-        switchy_async::time::sleep(SERVER_POLL_INTERVAL).await;
-    }
-    Ok(false)
 }
 
 /// Remote endpoint disappearance is evidence only of transport closure, not

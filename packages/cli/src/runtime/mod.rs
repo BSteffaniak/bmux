@@ -133,7 +133,7 @@ use server_commands::{
 };
 use server_runtime::{
     cleanup_stale_pid_file, fetch_server_status, read_server_pid_file, remove_server_pid_file,
-    server_is_running, wait_for_server_running, wait_until_server_stopped, write_server_pid_file,
+    server_is_running, wait_until_server_stopped, write_server_pid_file,
 };
 
 /// Re-export of [`server_runtime::is_pid_running`] for cross-module callers

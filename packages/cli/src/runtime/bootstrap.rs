@@ -33,8 +33,8 @@ use super::{
     deactivate_loaded_plugins, dispatch_event, dispatch_stopping_event, event_level,
     load_enabled_plugins, map_client_connect_error, plugin_event_bridge_loop, plugin_system_event,
     remove_server_pid_file, resolve_log_level, run_session_attach_with_client,
-    scan_available_plugins, server_is_running, validate_enabled_plugins, wait_for_server_running,
-    write_server_pid_file, write_server_runtime_metadata,
+    scan_available_plugins, server_is_running, validate_enabled_plugins, write_server_pid_file,
+    write_server_runtime_metadata,
 };
 use crate::runtime::diagnostics_layer::OperationalDiagnosticsLayer;
 
@@ -343,6 +343,18 @@ fn spawn_daemon(
     }
 }
 
+/// How long to wait before looking for the starting server again: a small part of the time
+/// waited so far, so that a ready server is seen at once and a slow one is not asked all the time.
+///
+/// The server could report instead that it is ready, but not as simply on every system: a Windows
+/// server inherits only its standard handles, and a wrapper may stand between it and its starter.
+fn startup_poll_delay(waited: std::time::Duration) -> std::time::Duration {
+    (waited / 50).clamp(
+        std::time::Duration::from_millis(5),
+        std::time::Duration::from_millis(100),
+    )
+}
+
 #[cfg_attr(
     windows,
     allow(
@@ -362,7 +374,8 @@ where
     Interrupt: std::future::Future<Output = std::io::Result<()>>,
 {
     let wait = async {
-        let mut last_report = switchy_async::time::Instant::now();
+        let started = switchy_async::time::Instant::now();
+        let mut last_report = started;
         loop {
             if let Some(status) = child
                 .try_wait()
@@ -390,7 +403,7 @@ where
                 );
                 last_report = switchy_async::time::Instant::now();
             }
-            switchy_async::time::sleep(std::time::Duration::from_millis(100)).await;
+            switchy_async::time::sleep(startup_poll_delay(started.elapsed())).await;
         }
     };
     switchy_async::select! {
@@ -622,12 +635,7 @@ async fn run_server_start_inner(
         let observed = observe_daemon_startup(
             &mut child,
             &startup_log,
-            || {
-                wait_for_server_running(
-                    std::time::Duration::from_millis(100),
-                    local_connection_context,
-                )
-            },
+            || server_is_running(local_connection_context),
             switchy_async::signal::ctrl_c(),
         )
         .await;
@@ -655,12 +663,7 @@ async fn run_server_start_inner(
                 observe_daemon_startup(
                     &mut child,
                     &startup_log,
-                    || {
-                        wait_for_server_running(
-                            std::time::Duration::from_millis(100),
-                            local_connection_context,
-                        )
-                    },
+                    || server_is_running(local_connection_context),
                     switchy_async::signal::ctrl_c(),
                 )
                 .await?
@@ -2532,6 +2535,16 @@ state/diagnostics/events.jsonl:
         assert!(error.to_string().contains("background server exited"));
         assert!(error.to_string().contains("fixture startup diagnostics"));
         assert!(StartupOwnership::acquire(&paths).is_ok());
+    }
+
+    #[test]
+    fn a_starting_server_is_looked_for_often_at_first_and_less_when_it_is_slow() {
+        for (waited, delay) in [(0, 5), (250, 5), (1_000, 20), (5_000, 100), (60_000, 100)] {
+            assert_eq!(
+                super::startup_poll_delay(std::time::Duration::from_millis(waited)),
+                std::time::Duration::from_millis(delay)
+            );
+        }
     }
 
     #[switchy_async::test]
