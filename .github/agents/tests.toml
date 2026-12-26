@@ -1,0 +1,3 @@
+extends = "tests"
+context = ["AGENTS.md", "INVARIANTS.md"]
+model = "claude-opus-5-6"
