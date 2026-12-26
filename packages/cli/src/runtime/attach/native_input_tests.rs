@@ -4,15 +4,19 @@ use super::*;
 use bmux_frontend_runtime::input::{KeyPhase, Modifiers, PointerButton};
 use bmux_frontend_runtime::presentation::PresentationIdentity;
 
-async fn native_attach_input(
+// Not an `async fn`: its future would hold the host, which is not `Sync`.
+fn native_attach_input<'a>(
     event: NativeAttachEvent,
-    client: &mut StreamingBmuxClient,
-    view: &mut AttachViewState,
+    client: &'a mut StreamingBmuxClient,
+    view: &'a mut AttachViewState,
     host: &NativeAttachHost,
-) -> Result<Option<Event>> {
-    match admit_native_pointer(event, view, host) {
-        Some(event) => super::native_attach_input(event, client, view, true).await,
-        None => Ok(None),
+) -> impl Future<Output = Result<Option<Event>>> + Send + use<'a> {
+    let event = admit_native_pointer(event, view, host);
+    async move {
+        match event {
+            Some(event) => super::native_attach_input(event, client, view, true).await,
+            None => Ok(None),
+        }
     }
 }
 
@@ -809,11 +813,11 @@ fn a_click_seen_before_a_pane_border_moved_does_not_drag_it() {
 }
 
 /// The panes' programs report the mouse, and the button is down in the focused one.
-async fn pressed_in_a_pane(
-    view: &mut AttachViewState,
+fn pressed_in_a_pane<'a>(
+    view: &'a mut AttachViewState,
     host: &NativeAttachHost,
-    client: &mut StreamingBmuxClient,
-) -> (Uuid, AttachRect) {
+    client: &'a mut StreamingBmuxClient,
+) -> impl Future<Output = (Uuid, AttachRect)> + Send + use<'a> {
     let pane = focused_attach_pane_id(view).unwrap();
     view.pane_buffers
         .get_mut(&pane)
@@ -829,17 +833,21 @@ async fn pressed_in_a_pane(
     );
     let rect = attach_scene_pane_content_rect(view, pane).unwrap();
     let press = button(identity(view), KeyPhase::Press, (rect.x + 1, rect.y + 1));
-    let press = native_attach_input(press, client, view, host)
-        .await
-        .unwrap()
-        .expect("the press counts");
-    let Event::Mouse(press) = press else {
-        panic!("a mouse event");
-    };
-    // The test's client has no server: the write fails after the pane was chosen.
-    let _ = maybe_forward_attach_mouse_event(client, view, press, Some(pane), true, false).await;
-    assert_eq!(view.mouse.pane_presses.len(), 1);
-    (pane, rect)
+    let press = admit_native_pointer(press, view, host).expect("the press counts");
+    async move {
+        let press = super::native_attach_input(press, client, view, true)
+            .await
+            .unwrap()
+            .expect("a mouse event");
+        let Event::Mouse(press) = press else {
+            panic!("a mouse event");
+        };
+        // The test's client has no server: the write fails after the pane was chosen.
+        let _ =
+            maybe_forward_attach_mouse_event(client, view, press, Some(pane), true, false).await;
+        assert_eq!(view.mouse.pane_presses.len(), 1);
+        (pane, rect)
+    }
 }
 
 #[switchy_async::test]
