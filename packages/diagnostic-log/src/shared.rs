@@ -35,9 +35,9 @@ pub struct SharedLog {
 }
 
 #[derive(Debug)]
-struct Segment {
-    number: u64,
-    path: PathBuf,
+pub struct Segment {
+    pub number: u64,
+    pub path: PathBuf,
     bytes: u64,
 }
 
@@ -198,8 +198,21 @@ fn newest_lines(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
     Ok(lines)
 }
 
+/// The segment that is written to of the [`SharedLog`] whose first one is
+/// `path`, or `path` if there is none yet.
+///
+/// By its number, not by when it was written to: a bmux version that knows no
+/// segments may still write to the first.
+#[must_use]
+pub fn newest_segment(path: &Path) -> PathBuf {
+    segments(path)
+        .ok()
+        .and_then(|mut segments| segments.pop())
+        .map_or_else(|| path.to_path_buf(), |segment| segment.path)
+}
+
 /// The segments of the log at `path`, oldest first.
-fn segments(path: &Path) -> io::Result<Vec<Segment>> {
+pub fn segments(path: &Path) -> io::Result<Vec<Segment>> {
     let directory = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty());
