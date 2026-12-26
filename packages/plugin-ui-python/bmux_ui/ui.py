@@ -575,7 +575,10 @@ class Runtime:
         self.stream_kind = f"{self.plugin_id}/ui"
         self.terminal_kind = f"{self.plugin_id}/terminal-output"
         self._stdout = sys.stdout.buffer
-        self._lock = threading.Lock()
+        # Held from changing the app until what it shows is written: the last
+        # description a client gets is the newest. The app may write from
+        # within its own change.
+        self._lock = threading.RLock()
 
     def _publish(self, kind: str, frame: bytes | None) -> None:
         if frame is not None:
@@ -590,8 +593,7 @@ class Runtime:
         publish the UI if it changed."""
         with self._lock:
             change(self.ui.app)
-            frame = self.ui.changed()
-        self._publish(self.stream_kind, frame)
+            self._publish(self.stream_kind, self.ui.changed())
 
     def write_terminal(self, content: uuid.UUID, data: bytes) -> None:
         """Output for the ``terminal(content, ...)`` this plugin drives: what
@@ -616,20 +618,17 @@ class Runtime:
         if name == "Lifecycle":
             if fields.get("symbol") == self.ACTIVATE:
                 with self._lock:
-                    frame = self.ui.description()
-                self._publish(self.stream_kind, frame)
+                    self._publish(self.stream_kind, self.ui.description())
             self._write(protocol.lifecycle_response(invocation_id))
         elif name == "Event":
             event = fields.get("event", {})
             kind = event.get("kind", "")
             if kind == f"{self.stream_kind}/resync":
                 with self._lock:
-                    frame = self.ui.description()
-                self._publish(self.stream_kind, frame)
+                    self._publish(self.stream_kind, self.ui.description())
             elif kind == f"{self.stream_kind}/input":
                 with self._lock:
-                    frame = self.ui.input(bytes(event.get("payload") or []))
-                self._publish(self.stream_kind, frame)
+                    self._publish(self.stream_kind, self.ui.input(bytes(event.get("payload") or [])))
             elif kind == f"{self.terminal_kind}/resync":
                 redraw = getattr(self.ui.app, "redraw_terminals", None)
                 if redraw:
