@@ -596,7 +596,7 @@ fn field_reload_classes(
             ),
         ));
     };
-    if !doc.ends_with(['.', '!', '?']) {
+    if !doc.ends_with(['.', '!', '?', ':']) {
         doc.push('.');
     }
     doc.push(' ');

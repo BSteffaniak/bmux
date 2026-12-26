@@ -97,7 +97,7 @@ component_setting
               | "execution" ( "native-fast" | "native-standard" | "interpreter" )
               | "native-abi" string string? | "plugin-api" string string?
               | "provider-priority" integer | "disabled-by-default"
-              | "live-reload"
+              | "live-reload" | "live-settings"
               | "exact-host"
               | "bundled-only" string ) ";"
 cli_command
@@ -867,7 +867,7 @@ Declares the plugin component the package describes: its display `name`
 (required to generate a manifest), `description`, `homepage`, component
 `roles` (default `backend`), `execution` class (default `native-standard`),
 `native-abi`/`plugin-api` version ranges, `provider-priority`,
-`disabled-by-default`, `live-reload`, `exact-host` and
+`disabled-by-default`, `live-reload`, `live-settings`, `exact-host` and
 `bundled-only "<reason>"`:
 
 ```bpdl
@@ -887,6 +887,13 @@ provides or requires. Removing the constraint is deleting that one line.
 deactivation stops all its work, releases what it holds outside the process and
 leaves nothing the next version cannot take over. Without it, a change to the
 plugin waits for a restart.
+
+`live-settings` says the running plugin takes changed settings
+(`[plugins.settings.<id>]`). Its backend gets them in the handler it registers
+with `Declarations::on_settings`; its frontend is started again with them in
+every attached client, and when it does not start, the client goes on with the
+settings before. Without it, changed settings wait for a restart, and bmux says
+so.
 
 `exact-host` says the plugin works only with the exact bmux build it was made
 with. Leave it out unless the plugin depends on something outside the plugin
@@ -1059,7 +1066,7 @@ manifest input:
 | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
 | `id`                                                                                                                                                                          | the package id                                                                 |
 | `version`                                                                                                                                                                     | the implementing crate's Cargo version (`CARGO_PKG_VERSION`)                   |
-| `name`, `description`, `homepage`, `execution_class`, `component_roles`, `bundled_only`, `native_abi`, `plugin_api`, `provider_priority`, `enabled_by_default`, `live_reload` | `component { ... }`                                                            |
+| `name`, `description`, `homepage`, `execution_class`, `component_roles`, `bundled_only`, `native_abi`, `plugin_api`, `provider_priority`, `enabled_by_default`, `live_reload`, `live_settings` | `component { ... }`                                                            |
 | `services`                                                                                                                                                                    | `provide` entries (capability, kind, `@reentrant` operations, `@access`)       |
 | `contracts`                                                                                                                                                                   | each provided service: wire id, major (`@interface-version`, `@major`, else 1) |
 | `provided_capabilities`                                                                                                                                                       | provided services and `provide capability`                                     |

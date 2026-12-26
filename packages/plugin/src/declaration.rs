@@ -70,6 +70,7 @@ pub enum PluginExecutionClass {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[allow(clippy::struct_excessive_bools)] // Independent flags, each one a setting of its own.
 pub struct PluginLifecycle {
     #[serde(default = "default_true")]
     pub activate_on_startup: bool,
@@ -79,6 +80,10 @@ pub struct PluginLifecycle {
     /// that declares it is changed without a restart.
     #[serde(default)]
     pub allow_hot_reload: bool,
+    /// Whether the running plugin takes changed settings: its backend is told
+    /// of them, its frontend is started again with them.
+    #[serde(default)]
+    pub live_settings: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -297,6 +302,7 @@ impl Default for PluginLifecycle {
             activate_on_startup: true,
             receive_events: false,
             allow_hot_reload: false,
+            live_settings: false,
         }
     }
 }

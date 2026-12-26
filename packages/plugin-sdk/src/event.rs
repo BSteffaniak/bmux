@@ -4,6 +4,10 @@ use std::collections::BTreeSet;
 
 use crate::{PluginError, PluginEventKind, Result};
 
+/// Kind of [`PluginEvent::settings_changed`].
+const SETTINGS_CHANGED: PluginEventKind =
+    PluginEventKind::from_static("bmux.core/settings_changed");
+
 /// A published plugin event.
 ///
 /// Events in bmux are fully owned by plugins: the publisher declares an
@@ -36,6 +40,46 @@ impl PluginEvent {
             details: format!("typed event serialize: {err}"),
         })?;
         Ok(Self { kind, payload })
+    }
+
+    /// The host event that tells a plugin its settings changed.
+    #[must_use]
+    pub fn settings_changed(settings: Option<&bmux_toml::Value>) -> Self {
+        // As text, since JSON has no dates and mixes up integers and floats.
+        let text = settings.and_then(|settings| bmux_toml::to_string(settings).ok());
+        Self {
+            kind: SETTINGS_CHANGED,
+            payload: serde_json::json!({ "settings": text }),
+        }
+    }
+
+    /// Whether this is [`Self::settings_changed`]. The host sends it to one plugin, whatever
+    /// that plugin subscribes to.
+    #[must_use]
+    pub fn is_settings_changed(&self) -> bool {
+        self.kind == SETTINGS_CHANGED
+    }
+
+    /// The new settings when this is [`Self::settings_changed`]; within, `None` when the plugin
+    /// has none configured any more.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PluginError::ServiceProtocol`] if the payload does not hold settings.
+    pub fn new_settings(&self) -> Option<Result<Option<bmux_toml::Value>>> {
+        if !self.is_settings_changed() {
+            return None;
+        }
+        let Some(text) = self.payload.get("settings").and_then(Value::as_str) else {
+            return Some(Ok(None));
+        };
+        Some(
+            bmux_toml::from_str(text)
+                .map(Some)
+                .map_err(|_| PluginError::ServiceProtocol {
+                    details: "the changed settings do not decode".to_owned(),
+                }),
+        )
     }
 
     /// Decode a typed event's payload into a concrete type.
