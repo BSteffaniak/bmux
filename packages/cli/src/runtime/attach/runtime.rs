@@ -18082,28 +18082,8 @@ async fn handle_attach_mouse_scrollback_with_window(
     if matches!(kind, MouseEventKind::ScrollUp)
         && !was_active
         && view_state.scrollback_active_for(pane_id)
-        && effective_scrollback_mode(client, view_state, pane_id).await
-            == bmux_config::ScrollbackMode::Frozen
     {
-        match attach_pane_scrollback_pin_streaming(client, view_state.attached_id, pane_id).await {
-            Ok(pin) => {
-                if let Some(view) = view_state.scrollback_for_mut(pane_id) {
-                    view.pin = Some(ScrollbackPin {
-                        capture: Some(pin.capture),
-                        pin_id: pin.pin_id,
-                        total_scrolled_rows: pin.total_scrolled_rows,
-                        max_scrollback_offset: pin.max_scrollback_offset,
-                        stream_end: pin.stream_end,
-                        created_epoch_secs: epoch_secs_now(),
-                    });
-                }
-            }
-            Err(error) => view_state.set_transient_status(
-                live_scrollback_status(&error),
-                Instant::now(),
-                ATTACH_TRANSIENT_STATUS_TTL,
-            ),
-        }
+        pin_scrollback_if_configured(client, view_state, pane_id, Instant::now()).await;
     }
 
     ensure_pane_scrollback_windows(client, view_state, false)?;
@@ -18200,14 +18180,14 @@ async fn effective_scrollback_mode(
     config.mode
 }
 
-async fn pin_focused_scrollback_if_configured(
+/// Freeze the scrollback `pane_id` just entered, however it was entered, if its mode is frozen.
+/// At `max_frozen_panes`, which bounds what the server holds, it stays live and the user is told.
+async fn pin_scrollback_if_configured(
     client: &mut StreamingBmuxClient,
     view_state: &mut AttachViewState,
+    pane_id: Uuid,
     now: Instant,
 ) {
-    let Some(pane_id) = view_state.focused_pane_id() else {
-        return;
-    };
     if effective_scrollback_mode(client, view_state, pane_id).await
         != bmux_config::ScrollbackMode::Frozen
     {
@@ -18347,12 +18327,11 @@ async fn handle_attach_ui_action_with_scrollback(
 
     free_left_scrollback(client, view_state).await;
     if entering
-        && view_state.scrollback_active()
-        && !view_state
-            .focused_pane_id()
-            .is_some_and(|pane| view_state.captured_alternate.contains(&pane))
+        && let Some(pane_id) = view_state.focused_pane_id()
+        && view_state.scrollback_active_for(pane_id)
+        && !view_state.captured_alternate.contains(&pane_id)
     {
-        pin_focused_scrollback_if_configured(client, view_state, now).await;
+        pin_scrollback_if_configured(client, view_state, pane_id, now).await;
     }
     if !view_state.pane_scrollback.is_empty() {
         ensure_pane_scrollback_windows(client, view_state, false)?;
@@ -22014,7 +21993,7 @@ async fn handle_attach_mouse_event_at(
                 && let Some(pane_id) = focused_pane_before
                 && view_state.scrollback_active_for(pane_id)
             {
-                pin_focused_scrollback_if_configured(client, view_state, now).await;
+                pin_scrollback_if_configured(client, view_state, pane_id, now).await;
                 ensure_pane_scrollback_windows(client, view_state, false)?;
             }
             return Ok(());

@@ -2937,6 +2937,73 @@ async fn cursor_keys_move_the_scrollback_cursor_and_reach_the_pane_only_outside_
     }
 }
 
+/// The wheel freezes a pane's scrollback under the same limit as the key.
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_wheel_and_the_key_stop_at_the_frozen_pane_limit() {
+    for (wheel, frozen_elsewhere) in [(true, false), (true, true), (false, false), (false, true)] {
+        let mut state = super::tests::attach_view_state_with_scrollback_fixture();
+        state.scrollback_config = bmux_config::ScrollbackBehaviorConfig {
+            mode: bmux_config::ScrollbackMode::Frozen,
+            max_frozen_panes: 1,
+            persist_pane_modes: false,
+            ..bmux_config::ScrollbackBehaviorConfig::default()
+        };
+        let pane = state.focused_pane_id().unwrap();
+        if frozen_elsewhere {
+            let mut view = {
+                assert!(enter_attach_scrollback(&mut state));
+                let view = state.scrollback_for(pane).unwrap();
+                state.exit_focused_scrollback();
+                view
+            };
+            view.pin = Some(ScrollbackPin {
+                capture: None,
+                pin_id: 1,
+                total_scrolled_rows: 0,
+                max_scrollback_offset: 0,
+                stream_end: 0,
+                created_epoch_secs: 0,
+            });
+            state.pane_scrollback.insert(Uuid::from_u128(2), view);
+        }
+        let refuse = || Reply::Error(bmux_ipc::ErrorCode::InvalidRequest, "refused");
+        let (mut client, operations) =
+            scripted_client((0..16).map(|_| refuse()).collect(), HANG_GUARD).await;
+        // Fetching the rows to show fails here; whether to freeze is decided before.
+        let _ = if wheel {
+            handle_attach_mouse_scrollback_with_window(
+                &mut client,
+                &mut state,
+                Some(pane),
+                MouseEventKind::ScrollUp,
+            )
+            .await
+            .map(drop)
+        } else {
+            handle_attach_ui_action_with_scrollback(
+                &mut client,
+                &RuntimeAction::EnterScrollMode,
+                &mut state,
+                Instant::now(),
+            )
+            .await
+        };
+        assert!(state.scrollback_active_for(pane), "live scrollback");
+        let asked = operations
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|name| name == "attach-history-capture-v1");
+        assert_eq!(asked, !frozen_elsewhere, "wheel: {wheel}");
+        assert_eq!(
+            state.transient_status.as_deref()
+                == Some("frozen scrollback pane limit reached; using live scrollback"),
+            frozen_elsewhere,
+            "wheel: {wheel}"
+        );
+    }
+}
+
 async fn press(
     client: &mut StreamingBmuxClient,
     processor: &mut InputProcessor,
