@@ -36,7 +36,7 @@ the input its window system still holds. It declines a barrier as soon as it
 reads it, and goes on taking input. A program in a pane shown there gets no
 barrier acknowledgment, so it must use its secret-free fallback.
 
-### Who may produce input during a private interval
+## Who may produce input during a private interval
 
 The producers of a pane are the clients attached to it, or typing into it from
 another session. While a v2 interval is active, a client that is not among them
