@@ -14955,7 +14955,7 @@ impl bmux_pane_runtime_state::SessionRuntimeManagerApi for ServerSessionRuntimeA
 
         // One observation budget for the whole session, not one unbounded
         // process-table scan per pane. Missing observations preserve metadata.
-        let inspection_deadline = Instant::now() + Duration::from_millis(250);
+        let inspection_deadline = Instant::now() + INSPECTION_LIMIT;
         let mut panes = Vec::with_capacity(parts.panes.len());
         let mut nonresumable_pane_ids = BTreeSet::new();
         for pane in parts.panes {
@@ -15517,6 +15517,17 @@ enum DirectoryProbes {}
 fn directory_probes() -> Arc<AtomicUsize> {
     crate::run_shared::run_shared::<DirectoryProbes, _>(|| AtomicUsize::new(0))
 }
+/// Those of the foreground observer, which asks again and again: apart, so
+/// that stalled ones leave the others for saves and new panes.
+enum ForegroundProbes {}
+
+fn foreground_probes() -> Arc<AtomicUsize> {
+    crate::run_shared::run_shared::<ForegroundProbes, _>(|| AtomicUsize::new(0))
+}
+
+/// How long looking at what panes run may take, for a save or the observer.
+const INSPECTION_LIMIT: Duration = Duration::from_millis(250);
+
 const MAX_DIRECTORY_PROBES: usize = 4;
 
 fn bounded_directory_probe<
@@ -15812,13 +15823,19 @@ async fn saves_something_else(targets: &[&ForegroundTarget]) -> bool {
                     .members(group)
                     .ok()
                     .and_then(|entries| {
-                        inspect_process_group_entries_with_resolver(
-                            &entries,
-                            group,
-                            process_id,
-                            &shell,
-                            resolve_process_working_directory,
-                        )
+                        // Bounded: a directory on a stalled filesystem must not hold up the
+                        // other panes, whose foregrounds the same task follows.
+                        bounded_directory_probe(foreground_probes(), INSPECTION_LIMIT, move || {
+                            inspect_process_group_entries_with_resolver(
+                                &entries,
+                                group,
+                                process_id,
+                                &shell,
+                                resolve_process_working_directory,
+                            )
+                        })
+                        .ok()
+                        .flatten()
                     })
                     .is_some_and(|inspection| {
                         resurrection_state

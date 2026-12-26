@@ -264,13 +264,16 @@ async fn a_killed_server_finds_each_change_the_debounce_saved() {
 
 /// A signal right after a rename: the debounce, a minute here, has saved
 /// nothing, so only the shutdown's final save can hold it.
-async fn signal_saves(label: &str, signal: i32) {
+async fn signals_save(label: &str, before: &[i32], last: i32) {
     let mut env = server(label, "debounce-ms = 60000");
     env.start();
     let mut client = connect(&env).await;
     let (_, tab) = create_tab(&mut client).await;
     rename(&mut client, tab, "renamed").await;
-    let status = env.end_with(signal);
+    for &kind in before {
+        signal(env.server_pid().expect("a started server"), kind);
+    }
+    let status = env.end_with(last);
     assert!(
         status.success(),
         "the server stops as when asked to, not by the signal: {status}\n{}",
@@ -287,12 +290,19 @@ async fn signal_saves(label: &str, signal: i32) {
 
 #[switchy_async::test]
 async fn sigterm_right_after_a_rename_saves_it() {
-    signal_saves("saved-sigterm", libc::SIGTERM).await;
+    signals_save("saved-sigterm", &[], libc::SIGTERM).await;
 }
 
 #[switchy_async::test]
 async fn sigint_right_after_a_rename_saves_it() {
-    signal_saves("saved-sigint", libc::SIGINT).await;
+    signals_save("saved-sigint", &[], libc::SIGINT).await;
+}
+
+/// What a login session's end sends: the hangup does not end the server while
+/// it saves.
+#[switchy_async::test]
+async fn sigterm_followed_by_sighup_saves_a_rename() {
+    signals_save("saved-sighup", &[libc::SIGTERM], libc::SIGHUP).await;
 }
 
 /// A server that a script started in the background was told to ignore
