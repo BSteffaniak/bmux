@@ -3537,12 +3537,39 @@ pub struct CapturedHistoryCache {
     tail_loaded: bool,
     /// Whether the server reads capture slices in bulk, once known.
     bulk: Option<bool>,
+    #[cfg(any(
+        feature = "image-sixel",
+        feature = "image-kitty",
+        feature = "image-iterm2"
+    ))]
+    held_images: Option<crate::runtime::attach::held_images::HeldImages>,
     history: std::sync::Arc<
         std::collections::BTreeMap<u32, std::sync::Arc<bmux_terminal_grid::HistoryLineAssembly>>,
     >,
 }
 
 impl CapturedHistoryCache {
+    /// Name the images of the windows read from here on instead of sending them, and take their
+    /// bytes from `held`.
+    #[cfg(any(
+        feature = "image-sixel",
+        feature = "image-kitty",
+        feature = "image-iterm2"
+    ))]
+    pub fn hold_images(&mut self, held: &crate::runtime::attach::held_images::HeldImages) {
+        self.held_images.get_or_insert_with(|| held.clone());
+    }
+
+    /// The images' bytes at hand, unless its images are to come whole.
+    #[cfg(any(
+        feature = "image-sixel",
+        feature = "image-kitty",
+        feature = "image-iterm2"
+    ))]
+    pub const fn held_images(&self) -> Option<&crate::runtime::attach::held_images::HeldImages> {
+        self.held_images.as_ref()
+    }
+
     /// Conservative admission charge: decoded allocations are charged by the
     /// decoder; derived index allocations are measured after construction.
     pub fn retained_charge(&self) -> usize {
@@ -4024,6 +4051,12 @@ impl CapturedHistoryCache {
             *self = Self {
                 identity: Some(identity),
                 remaining: resident_admission(pin),
+                #[cfg(any(
+                    feature = "image-sixel",
+                    feature = "image-kitty",
+                    feature = "image-iterm2"
+                ))]
+                held_images: self.held_images.take(),
                 ..Self::default()
             };
         }

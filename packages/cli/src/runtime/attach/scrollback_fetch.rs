@@ -1,14 +1,15 @@
 //! One bounded history read at a time, independent of the input loop.
 use bmux_attach_pipeline::{CapturedHistoryAnchor, PaneScrollbackWindow, ScrollbackPin};
+use bmux_pane_runtime_plugin_api::attach_image_contents_v1::ImageContent;
 use switchy_uuid::Uuid;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Boundary {
     Oldest,
     Newest,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Request {
     pub boundary: Option<Boundary>,
     pub session: Uuid,
@@ -23,6 +24,19 @@ pub struct Request {
 }
 
 impl Request {
+    /// Whether both show the same rows of one capture.
+    #[cfg(any(
+        feature = "image-sixel",
+        feature = "image-kitty",
+        feature = "image-iterm2"
+    ))]
+    pub(super) fn same_window(&self, other: &Self) -> bool {
+        self.session == other.session
+            && self.pane == other.pane
+            && self.pin == other.pin
+            && (self.offset, self.width, self.rows) == (other.offset, other.width, other.rows)
+    }
+
     pub(super) fn projection(self) -> (usize, Option<CapturedHistoryAnchor>, isize) {
         match self.boundary {
             Some(Boundary::Oldest) => (
@@ -189,10 +203,30 @@ impl From<&str> for FetchError {
     }
 }
 
-/// A history window, and why its images are missing if they could not be fetched.
+/// Shown when a frozen window lacks images that will not come.
+pub const HISTORY_IMAGES_MISSING: &str = "images in this part of the history could not be loaded";
+
+/// A history window, and what it lacks.
 pub struct Loaded {
     pub window: PaneScrollbackWindow,
+    /// Why its images are missing if they could not be fetched.
     pub images_failed: Option<String>,
+    /// The images whose bytes are not at hand.
+    pub missing: Option<MissingImages>,
+}
+
+/// Images' bytes to fetch: these of the server's `epoch`.
+#[derive(Debug)]
+pub struct MissingImages {
+    pub epoch: Uuid,
+    pub contents: Vec<ImageContent>,
+}
+
+impl Loaded {
+    /// Whether the window has all of its images.
+    pub const fn complete(&self) -> bool {
+        self.images_failed.is_none() && self.missing.is_none()
+    }
 }
 
 impl From<PaneScrollbackWindow> for Loaded {
@@ -200,6 +234,7 @@ impl From<PaneScrollbackWindow> for Loaded {
         Self {
             window,
             images_failed: None,
+            missing: None,
         }
     }
 }
@@ -333,21 +368,22 @@ async fn fetch_captured(
             }
             let origin = *window.row_anchors.first().ok_or("missing capture origin")?;
             // The text is complete: images that cannot be had must not keep it from the reader.
-            let images_failed = match captured_images(client, request, pin, origin, &window).await {
-                Ok(images) => {
+            let mut loaded = Loaded::from(*window);
+            match captured_images(client, request, pin, origin, &loaded.window, cache).await {
+                Ok((images, missing)) => {
+                    let window = &mut loaded.window;
                     window.images = images;
-                    cache.retain_images(request.width, &window.row_anchors, &window.images);
-                    None
+                    if missing.is_none() {
+                        cache.retain_images(request.width, &window.row_anchors, &window.images);
+                    }
+                    loaded.missing = missing;
                 }
                 Err(error) => {
                     switchy_log::warn!(pane = %request.pane, %error, "history images not shown");
-                    Some(error)
+                    loaded.images_failed = Some(error);
                 }
-            };
-            Ok(Loaded {
-                window: *window,
-                images_failed,
-            })
+            }
+            Ok(loaded)
         }
         // Never degrade a capture-bound request to a text-only live
         // snapshot, losing its graphics and logical source identity.
@@ -362,8 +398,129 @@ async fn fetch_captured(
     }
 }
 
-/// The images of a captured `window`, which starts at `origin`.
+/// The images of a captured `window`, which starts at `origin`, as far as they are at hand.
+#[cfg_attr(
+    not(any(
+        feature = "image-sixel",
+        feature = "image-kitty",
+        feature = "image-iterm2"
+    )),
+    allow(
+        unused_variables,
+        reason = "images are held only with an image protocol"
+    )
+)]
 async fn captured_images(
+    client: &mut impl bmux_plugin_sdk::TypedDispatchClient,
+    request: Request,
+    pin: ScrollbackPin,
+    origin: CapturedHistoryAnchor,
+    window: &PaneScrollbackWindow,
+    cache: &crate::pane_runtime_client::CapturedHistoryCache,
+) -> Result<Images, String> {
+    #[cfg(any(
+        feature = "image-sixel",
+        feature = "image-kitty",
+        feature = "image-iterm2"
+    ))]
+    if let Some(held) = cache.held_images().cloned() {
+        let named =
+            bmux_pane_runtime_plugin_api::attach_captured_images_v1::client::captured_images(
+                client,
+                request.session,
+                request.pane,
+                pin.pin_id,
+                origin.capture_id,
+                u16::try_from(request.width).map_err(|error| error.to_string())?,
+                origin.line_index,
+                u32::try_from(origin.column).map_err(|error| error.to_string())?,
+                u16::try_from(window.rows.len()).map_err(|error| error.to_string())?,
+            )
+            .await;
+        match named {
+            Ok(Ok(named)) => return at_hand(named, held, request.width, window.rows.len()).await,
+            Ok(Err(error)) => return Err(format!("{error:?}")),
+            // An older server sends them whole, if they fit.
+            Err(error) if error.is_service_absent() => {}
+            Err(error) => return Err(error.to_string()),
+        }
+    }
+    let images = whole_images(client, request, pin, origin, window).await?;
+    Ok((images, None))
+}
+
+/// The images at hand, and what is missing of the others.
+type Images = (
+    Vec<bmux_attach_image_protocol::AttachPaneImage>,
+    Option<MissingImages>,
+);
+
+/// The images of `named` whose bytes are `held`, cut to the window, and the others' names.
+#[cfg(any(
+    feature = "image-sixel",
+    feature = "image-kitty",
+    feature = "image-iterm2"
+))]
+async fn at_hand(
+    named: bmux_pane_runtime_plugin_api::attach_captured_images_v1::CapturedImages,
+    held: super::held_images::HeldImages,
+    width: usize,
+    rows: usize,
+) -> Result<Images, String> {
+    let mut contents = std::collections::BTreeMap::new();
+    let mut whole = Vec::new();
+    let mut to_cut = Vec::new();
+    let ids = named.images.iter().map(|named| named.image.content.id);
+    let at_hand = held.lock().get_all(named.epoch, ids);
+    for (named, bytes) in named.images.into_iter().zip(at_hand) {
+        let image = named.image;
+        let Some(bytes) = bytes else {
+            contents.insert(image.content.id, image.content);
+            continue;
+        };
+        let right = usize::from(image.position_col) + usize::from(image.cell_cols);
+        let bottom = usize::from(image.position_row) + usize::from(image.cell_rows);
+        let placed = super::image_fetch::placed(&image, bytes);
+        if named.hidden_rows == 0 && right <= width && bottom <= rows {
+            whole.push(placed);
+        } else {
+            to_cut.push((placed, named.hidden_rows));
+        }
+    }
+    if !to_cut.is_empty() {
+        let width = u16::try_from(width).map_err(|error| error.to_string())?;
+        let rows = u16::try_from(rows).map_err(|error| error.to_string())?;
+        // Decodes and encodes them: not on a thread that serves the attachment.
+        let cut = switchy_async::task::spawn_blocking(move || {
+            let images = to_cut
+                .iter()
+                .map(|(image, hidden)| (bmux_image::PaneImage::from(image), *hidden))
+                .collect();
+            bmux_image::ImageRegistry::cut_to_window(images, width, rows).map(|images| {
+                let images = images.iter();
+                images
+                    .map(bmux_attach_image_protocol::AttachPaneImage::from)
+                    .collect::<Vec<_>>()
+            })
+        })
+        .await
+        .map_err(|error| error.to_string())?
+        .map_err(|error| error.to_string())?;
+        whole.extend(cut);
+        whole.sort_by_key(|image| image.id);
+    }
+    let mut contents: Vec<_> = contents.into_values().collect();
+    // What takes least shows first.
+    contents.sort_by_key(|content| content.length);
+    let missing = (!contents.is_empty()).then_some(MissingImages {
+        epoch: named.epoch,
+        contents,
+    });
+    Ok((whole, missing))
+}
+
+/// The images of a captured `window`, their bytes in one answer.
+async fn whole_images(
     client: &mut impl bmux_plugin_sdk::TypedDispatchClient,
     request: Request,
     pin: ScrollbackPin,
@@ -546,19 +703,12 @@ mod tests {
             .map(|item| item.offset)
             .collect::<std::collections::BTreeSet<_>>();
         assert_eq!(distinct.len(), warm.len());
-        assert!(
-            Request { rows: 0, ..request }
-                .warm_range(&window)
-                .is_empty()
-        );
-        assert!(
-            Request {
-                pin: None,
-                ..request
-            }
-            .neighbors(&window)
-            .is_empty()
-        );
+        assert_eq!(Request { rows: 0, ..request }.warm_range(&window), []);
+        let unpinned = Request {
+            pin: None,
+            ..request
+        };
+        assert_eq!(unpinned.neighbors(&window), []);
     }
 
     #[test]

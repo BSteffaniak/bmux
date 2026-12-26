@@ -1,6 +1,8 @@
 //! `attach-image-contents-v1` in a build whose panes keep no images.
 
 use super::PaneRuntimeHost;
+use crate::handlers::attach_state::AnchoredHistoryImagesArgs;
+use bmux_pane_runtime_plugin_api::attach_captured_images_v1::CapturedImages;
 use bmux_pane_runtime_plugin_api::attach_image_contents_v1::{
     ContentError, ContentPart, PaneImageDeltas,
 };
@@ -28,6 +30,17 @@ pub(crate) fn deltas(
     Ok(PaneImageDeltas {
         epoch: Uuid::nil(),
         deltas: Vec::new(),
+    })
+}
+
+pub(crate) fn captured(
+    _host: &PaneRuntimeHost,
+    _request: &AnchoredHistoryImagesArgs,
+    _client: ClientId,
+) -> Result<CapturedImages, AttachStateError> {
+    Ok(CapturedImages {
+        epoch: Uuid::nil(),
+        images: Vec::new(),
     })
 }
 

@@ -15270,47 +15270,81 @@ impl PaneExitEvent {
     }
 }
 
-pub(crate) fn captured_image_window_anchored(
+/// The capture `request` names, which `client` must hold.
+fn anchored_pin(
     host: &PaneRuntimeHost,
     request: &crate::handlers::attach_state::AnchoredHistoryImagesArgs,
     client: ClientId,
-) -> Result<Vec<u8>, SessionRuntimeError> {
+) -> Result<Arc<CapturedPinGrid>, SessionRuntimeError> {
     if request.width == 0 || request.width > 4096 || request.rows == 0 || request.rows > 256 {
         return Err(SessionRuntimeError::ResponseBudgetExceeded);
     }
     let handle = host
         .pane_padding_handle()
         .ok_or(SessionRuntimeError::Closed)?;
-    let pin = {
-        let manager = handle.0.lock().map_err(|_| SessionRuntimeError::Closed)?;
-        let runtime = manager
-            .runtimes
-            .get(&SessionId(request.session_id))
-            .ok_or(SessionRuntimeError::NotFound)?;
-        if !runtime.attached_clients.contains(&client) {
-            return Err(SessionRuntimeError::NotAttached);
-        }
-        let pin = runtime
-            .scrollback_pins
-            .get(&(client, request.pane_id))
-            .filter(|pin| pin.id == request.pin_id && pin.capture_id == request.capture_id)
-            .ok_or(SessionRuntimeError::NotFound)?;
-        Arc::clone(&pin.grid)
-    };
-    let mut budget = RESPONSE_OUTPUT_BUDGET;
+    let manager = handle.0.lock().map_err(|_| SessionRuntimeError::Closed)?;
+    let runtime = manager
+        .runtimes
+        .get(&SessionId(request.session_id))
+        .ok_or(SessionRuntimeError::NotFound)?;
+    if !runtime.attached_clients.contains(&client) {
+        return Err(SessionRuntimeError::NotAttached);
+    }
+    runtime
+        .scrollback_pins
+        .get(&(client, request.pane_id))
+        .filter(|pin| pin.id == request.pin_id && pin.capture_id == request.capture_id)
+        .map(|pin| Arc::clone(&pin.grid))
+        .ok_or(SessionRuntimeError::NotFound)
+}
+
+/// The row of the capture, wrapped at the width of `request`, at which its window starts.
+fn anchored_top(
+    pin: &CapturedPinGrid,
+    request: &crate::handlers::attach_state::AnchoredHistoryImagesArgs,
+    budget: &mut usize,
+) -> Result<i64, SessionRuntimeError> {
     let (top, column) = pin
         .grid
         .captured_anchor_at_width(
             request.line_index as usize,
             request.column as usize,
             usize::from(request.width),
-            &mut budget,
+            budget,
         )
         .map_err(|_| SessionRuntimeError::ResponseBudgetExceeded)?;
     if column != 0 {
         return Err(SessionRuntimeError::ResponseBudgetExceeded);
     }
-    let top = i64::try_from(top).map_err(|_| SessionRuntimeError::ResponseBudgetExceeded)?;
+    i64::try_from(top).map_err(|_| SessionRuntimeError::ResponseBudgetExceeded)
+}
+
+/// Where a placement of `pin` is in the window of `width` columns that starts at row `top`.
+#[cfg(feature = "image-registry")]
+fn position_in_window(
+    pin: &CapturedPinGrid,
+    (width, top): (u16, i64),
+    (row, column): (i64, u16),
+    budget: &mut usize,
+) -> std::io::Result<(i64, u16)> {
+    let (row, column) = pin
+        .grid
+        .captured_position_at_width(row, usize::from(column), usize::from(width), budget)
+        .map_err(|error| std::io::Error::other(format!("captured image anchor: {error:?}")))?;
+    Ok((
+        i64::try_from(row).map_err(std::io::Error::other)? - top,
+        u16::try_from(column).map_err(std::io::Error::other)?,
+    ))
+}
+
+pub(crate) fn captured_image_window_anchored(
+    host: &PaneRuntimeHost,
+    request: &crate::handlers::attach_state::AnchoredHistoryImagesArgs,
+    client: ClientId,
+) -> Result<Vec<u8>, SessionRuntimeError> {
+    let pin = anchored_pin(host, request, client)?;
+    let mut budget = RESPONSE_OUTPUT_BUDGET;
+    let top = anchored_top(&pin, request, &mut budget)?;
     #[cfg(feature = "image-registry")]
     let images = {
         let snapshot = pin.images.as_ref().ok_or(SessionRuntimeError::NotFound)?;
@@ -15321,21 +15355,7 @@ pub(crate) fn captured_image_window_anchored(
                 request.rows,
                 &mut image_budget,
                 |row, column| {
-                    let (row, column) = pin
-                        .grid
-                        .captured_position_at_width(
-                            row,
-                            usize::from(column),
-                            usize::from(request.width),
-                            &mut budget,
-                        )
-                        .map_err(|error| {
-                            std::io::Error::other(format!("captured image anchor: {error:?}"))
-                        })?;
-                    Ok((
-                        i64::try_from(row).map_err(std::io::Error::other)? - top,
-                        u16::try_from(column).map_err(std::io::Error::other)?,
-                    ))
+                    position_in_window(&pin, (request.width, top), (row, column), &mut budget)
                 },
             )
             .map_err(|_| SessionRuntimeError::ResponseBudgetExceeded)?
@@ -23929,10 +23949,16 @@ exit 7"#
             );
             let bulk = interface_id == "attach-capture-slices-v1";
             let contents = interface_id == "attach-image-contents-v1";
+            let captured = interface_id == "attach-captured-images-v1";
             async move {
                 let response = if contents {
                     serve_provider::<
                         dyn bmux_pane_runtime_plugin_api::attach_image_contents_v1::v1::AttachImageContentsV1,
+                    >(&host, context)
+                    .await
+                } else if captured {
+                    serve_provider::<
+                        dyn bmux_pane_runtime_plugin_api::attach_captured_images_v1::v1::AttachCapturedImagesV1,
                     >(&host, context)
                     .await
                 } else if bulk {
@@ -24296,6 +24322,13 @@ exit 7"#
         assert_eq!(recovered[0].position_row, 0);
         assert!(!recovered[0].raw_data.is_empty());
         assert_anchored_history_image_recovery(&mut dispatch, session, pane, &capture).await;
+        assert_captured_contents(
+            (&host, &mut dispatch),
+            (session, pane, caller),
+            &capture,
+            &recovered[0],
+        )
+        .await;
         assert_history_image_window_replacement(
             &mut dispatch,
             session,
@@ -24376,6 +24409,70 @@ exit 7"#
             .unwrap()
             .is_err()
         );
+    }
+
+    /// The placement of the capture's one image names bytes its holder, and nobody else, can
+    /// fetch while the pin is held, though no pane shows them any more.
+    #[cfg(feature = "image-registry")]
+    async fn assert_captured_contents(
+        (host, dispatch): (&PaneRuntimeHost, &mut HistoryDispatch),
+        (session, pane, caller): (SessionId, Uuid, ClientId),
+        capture: &bmux_pane_runtime_plugin_api::attach_runtime_state::HistoryCaptureV1,
+        expected: &bmux_attach_image_protocol::AttachPaneImage,
+    ) {
+        use bmux_pane_runtime_plugin_api::attach_captured_images_v1::client;
+        use bmux_pane_runtime_plugin_api::attach_image_contents_v1::{
+            ContentError, client as contents,
+        };
+        let mut placed = Vec::new();
+        for line in [1, 0] {
+            let told = client::captured_images(
+                dispatch,
+                session.0,
+                pane,
+                capture.pin.pin_id,
+                capture.capture_id,
+                80,
+                line,
+                0,
+                3,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            assert_eq!(told.images.len(), usize::from(line == 0), "line {line}");
+            placed.extend(told.images.into_iter().map(|image| (told.epoch, image)));
+        }
+        let (epoch, placed) = placed.remove(0);
+        assert_eq!(placed.hidden_rows, 0);
+        assert_eq!((placed.image.position_row, placed.image.position_col), (0, 0));
+        assert_eq!(placed.image.cell_rows, expected.cell_rows);
+        let content = placed.image.content;
+        let part = contents::content_part(dispatch, session.0, epoch, content.id, 0, 1 << 20)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(part.data, *expected.raw_data);
+        assert_eq!(content.length, part.data.len() as u64);
+
+        let part = |client| {
+            image_contents::part(host, (session, epoch, content.id), 0, 1 << 20, client)
+        };
+        assert!(matches!(
+            part(ClientId::new()),
+            Err(ContentError::NotAttached)
+        ));
+        let runtimes = host.pane_padding_handle().unwrap().0;
+        let pins = {
+            let mut manager = runtimes.lock().unwrap();
+            let runtime = manager.runtimes.get_mut(&session).unwrap();
+            std::mem::take(&mut runtime.scrollback_pins)
+        };
+        assert!(matches!(part(caller), Err(ContentError::Gone)));
+        let mut manager = runtimes.lock().unwrap();
+        manager.runtimes.get_mut(&session).unwrap().scrollback_pins = pins;
+        drop(manager);
+        assert!(part(caller).is_ok());
     }
 
     #[cfg(feature = "image-registry")]

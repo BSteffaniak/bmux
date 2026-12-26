@@ -278,6 +278,53 @@ impl ImageHistorySnapshot {
         Ok(images)
     }
 
+    /// The images in a window of `width` by `height` cells, whole, each with how many of its
+    /// rows are above the window; one that starts there is placed at row 0. `map` is that of
+    /// [`Self::project_mapped`]. Nothing is decoded, and the images' bytes are shared, not copied.
+    ///
+    /// # Errors
+    /// When `map` fails.
+    pub fn placed_in_window(
+        &self,
+        width: u16,
+        height: u16,
+        mut map: impl FnMut(i64, u16) -> std::io::Result<(i64, u16)>,
+    ) -> std::io::Result<Vec<(PaneImage, u16)>> {
+        let mut placed = Vec::new();
+        for (image, row) in self.registry.history.values() {
+            let (row, col) = map(*row, image.position.col)?;
+            let end = row.saturating_add(i64::from(image.cell_size.rows));
+            if col >= width || row >= i64::from(height) || end <= 0 {
+                continue;
+            }
+            let hidden = u16::try_from(row.saturating_neg().max(0)).unwrap_or(u16::MAX);
+            placed.push((
+                PaneImage {
+                    id: image.id,
+                    protocol: image.protocol,
+                    payload: ImagePayload {
+                        raw: image.payload.raw.clone(),
+                        pixels: None,
+                    },
+                    position: ImagePosition {
+                        row: u16::try_from(row.max(0)).unwrap_or(u16::MAX),
+                        col,
+                    },
+                    cell_size: image.cell_size,
+                    pixel_size: image.pixel_size,
+                },
+                hidden,
+            ));
+        }
+        Ok(placed)
+    }
+
+    /// The bytes of the captured images.
+    pub fn contents(&self) -> impl Iterator<Item = &crate::ImageBytes> {
+        let images = self.registry.history.values();
+        images.filter_map(|(image, _)| image.payload.raw.as_ref())
+    }
+
     /// Project this capture without observing subsequent output or deletion.
     pub fn project_viewport(&self, offset: usize, height: u16) -> std::io::Result<Vec<PaneImage>> {
         self.registry.project_viewport(offset, height)
@@ -985,6 +1032,28 @@ impl ImageRegistry {
     }
 
     /// Build a cropped viewport without modifying original pixels or placement size.
+    /// Cut what [`ImageHistorySnapshot::placed_in_window`] gave to that window.
+    ///
+    /// # Errors
+    /// When an image that has to be cut cannot be decoded or encoded again.
+    pub fn cut_to_window(
+        images: Vec<(PaneImage, u16)>,
+        width: u16,
+        height: u16,
+    ) -> std::io::Result<Vec<PaneImage>> {
+        let mut registry = Self::default();
+        for (image, hidden) in images {
+            let row = i64::from(image.position.row) - i64::from(hidden);
+            registry.history.insert(image.id, (image, row));
+        }
+        ImageHistorySnapshot { registry }.project_mapped(
+            width,
+            height,
+            &mut { usize::MAX },
+            |row, col| Ok((row, col)),
+        )
+    }
+
     /// Decode failures are explicit rather than presenting a healthy empty image.
     /// Crop an immutable image region to a local row slice. Always crop from
     /// the retained source, never from a previously projected viewport.
@@ -2199,6 +2268,50 @@ mod tests {
                 .project_mapped(20, 1, &mut 100_000, |row, col| Ok((row, col)))
                 .is_err()
         );
+    }
+
+    /// Placed whole and cut where it is shown, an image is what it is when cut where it is kept.
+    #[cfg(feature = "kitty")]
+    #[test]
+    fn images_placed_whole_and_cut_later_are_those_projected() {
+        let pixels: Vec<u8> = (0..32_u32 * 64 * 4).map(|n| (n % 251) as u8).collect();
+        let png = bmux_raster::encode_png(32, 64, 4, &pixels).unwrap();
+        let mut registry = ImageRegistry::default();
+        registry.add_image(
+            ImageProtocol::KittyGraphics,
+            ImagePayload {
+                raw: Some(png.into()),
+                pixels: None,
+            },
+            ImagePosition { row: 0, col: 2 },
+            ImageCellSize { rows: 4, cols: 4 },
+            ImagePixelSize {
+                width: 32,
+                height: 64,
+            },
+        );
+        let snapshot = registry.capture_history(&mut 1_000_000).unwrap();
+        for (width, height) in [(80, 24), (80, 3), (4, 24), (4, 2)] {
+            for top in -1..=5 {
+                let map = |row: i64, col| Ok((row - top, col));
+                let expected = snapshot
+                    .project_mapped(width, height, &mut 1_000_000, map)
+                    .unwrap();
+                let placed = snapshot.placed_in_window(width, height, map).unwrap();
+                if let [(image, hidden)] = placed.as_slice() {
+                    assert_eq!(i64::from(*hidden), top.max(0));
+                    assert_eq!(image.cell_size.rows, 4, "the image is whole");
+                }
+                let cut = ImageRegistry::cut_to_window(placed, width, height).unwrap();
+                assert_eq!(cut.len(), expected.len());
+                for (cut, expected) in cut.iter().zip(&expected) {
+                    assert_eq!(cut.position, expected.position);
+                    assert_eq!(cut.cell_size, expected.cell_size);
+                    assert_eq!(cut.pixel_size, expected.pixel_size);
+                    assert_eq!(cut.payload.raw.as_deref(), expected.payload.raw.as_deref());
+                }
+            }
+        }
     }
 
     #[test]

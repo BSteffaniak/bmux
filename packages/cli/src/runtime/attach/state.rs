@@ -1337,6 +1337,14 @@ pub struct AttachViewState {
     pub(super) history_copies: Vec<super::history_copy::HistoryCopy>,
     /// A copy asked for before the view got to where it was scrolled.
     pub(super) deferred_copy: Option<DeferredCopy>,
+    /// Panes whose frozen window is to be read again: images it lacks have arrived.
+    pub(super) history_images_due: std::collections::BTreeSet<Uuid>,
+    #[cfg(any(
+        feature = "image-sixel",
+        feature = "image-kitty",
+        feature = "image-iterm2"
+    ))]
+    pub(super) held_images: super::held_images::HeldImages,
     /// Set when leaving frozen scrollback so the next post-event pass drains
     /// output from the preserved per-client server cursor even if the pane has
     /// gone quiet and no fresh output event arrives.
@@ -2077,6 +2085,13 @@ impl AttachViewState {
             scroll_boundary: std::collections::BTreeMap::new(),
             pending_scroll: std::collections::BTreeMap::new(),
             history_prefetch: std::collections::VecDeque::new(),
+            history_images_due: std::collections::BTreeSet::new(),
+            #[cfg(any(
+                feature = "image-sixel",
+                feature = "image-kitty",
+                feature = "image-iterm2"
+            ))]
+            held_images: super::held_images::HeldImages::default(),
             scrollback_fetch: None,
             scrollback_cache: super::scrollback_cache::ScrollbackCache::default(),
             history_copies: Vec::new(),
@@ -2489,7 +2504,16 @@ impl AttachViewState {
             self.decoded_history.remove(&id);
             total = total.saturating_sub(bytes);
         }
-        self.decoded_history.entry(pane).or_default().clone()
+        let cache = self.decoded_history.entry(pane).or_default().clone();
+        #[cfg(any(
+            feature = "image-sixel",
+            feature = "image-kitty",
+            feature = "image-iterm2"
+        ))]
+        if let Ok(mut cache) = cache.try_lock() {
+            cache.hold_images(&self.held_images);
+        }
+        cache
     }
 
     /// Navigation intent is separate from the coherent displayed viewport.

@@ -9,8 +9,9 @@
 //! New placements are asked for only when the last ones' contents are in, so that a program
 //! replacing its image faster than the connection carries it still shows some of them.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+use std::task::Poll;
 use std::time::Duration;
 
 use bmux_attach_image_protocol::{
@@ -27,12 +28,12 @@ use switchy_async::sync::{Notify, mpsc};
 use switchy_async::time::Instant;
 use switchy_uuid::Uuid;
 
+use super::super::ATTACH_TRANSIENT_STATUS_TTL;
 use super::background_call::BackgroundCall;
 use super::image_pace::{MAX_CALLS, Pace};
+use super::scrollback_fetch::{HISTORY_IMAGES_MISSING, MissingImages, Request};
 use super::state::{AttachDirtySource, AttachViewState};
 
-/// Contents kept for images shown again: after a scroll, a zoom, a change of tabs.
-const HELD_BYTES: usize = 32 << 20;
 /// The largest content fetched; larger ones are not decoded either.
 const MAX_CONTENT: u64 = 16 << 20;
 /// How often a fetch is tried before its image is given up.
@@ -87,6 +88,8 @@ pub(super) enum Progress {
     Complete,
     /// A failed request may be tried again.
     RetryDue,
+    /// A content of frozen history is in or given up.
+    History(u64, Fetched),
 }
 
 /// What applying some progress calls for.
@@ -103,7 +106,6 @@ pub(super) struct ImageFetch {
     remote: bool,
     /// Set once the server said it has no `attach-image-contents-v1`.
     no_contents: bool,
-    held: Held,
     pace: Arc<SharedPace>,
     asked: Option<Asked>,
     answer: BackgroundCall<Result<Answer, String>>,
@@ -114,6 +116,19 @@ pub(super) struct ImageFetch {
     stale: bool,
     failed: u32,
     retry_at: Option<Instant>,
+    /// The frozen windows whose images are being fetched, by pane.
+    history: BTreeMap<Uuid, HistoryWindow>,
+    /// The contents they wait for, each with its task, which ends with its receiver.
+    history_contents: BTreeMap<u64, mpsc::UnboundedReceiver<(u64, Fetched)>>,
+}
+
+/// A frozen window some of whose images are not there yet.
+#[derive(Debug)]
+struct HistoryWindow {
+    shown: Request,
+    wanted: BTreeSet<u64>,
+    /// Asked for already: not again for this window, whatever became of them.
+    asked: BTreeSet<u64>,
 }
 
 impl ImageFetch {
@@ -122,7 +137,6 @@ impl ImageFetch {
         Self {
             remote,
             no_contents: false,
-            held: Held::default(),
             pace: Arc::new(SharedPace::new(remote)),
             asked: None,
             answer: BackgroundCall::new(),
@@ -131,6 +145,8 @@ impl ImageFetch {
             stale: false,
             failed: 0,
             retry_at: None,
+            history: BTreeMap::new(),
+            history_contents: BTreeMap::new(),
         }
     }
 
@@ -151,10 +167,7 @@ impl ImageFetch {
 
     /// The connection was replaced, by one to a server on another machine if `remote`.
     pub(super) fn reconnected(&mut self, remote: bool) {
-        *self = Self {
-            held: std::mem::take(&mut self.held),
-            ..Self::new(remote)
-        };
+        *self = Self::new(remote);
     }
 
     /// Drop what is under way; contents already fetched are kept.
@@ -179,25 +192,132 @@ impl ImageFetch {
 
     /// The next progress; pending while nothing is under way. Dropping the future loses none.
     pub(super) async fn progress(&mut self) -> Progress {
-        if self.answer.running() {
-            return Progress::Answered(
-                self.answer
-                    .finished()
-                    .await
-                    .unwrap_or_else(|_| Err("the request ended without an answer".to_owned())),
-            );
-        }
-        if let Some(arriving) = self.arriving.as_mut() {
-            return match arriving.recv().await {
-                Some((id, fetched)) => Progress::Fetched(id, fetched),
-                None => Progress::Complete,
+        let (answer, arriving, retry_at) = (&mut self.answer, &mut self.arriving, self.retry_at);
+        let live =
+            async {
+                if answer.running() {
+                    return Progress::Answered(answer.finished().await.unwrap_or_else(|_| {
+                        Err("the request ended without an answer".to_owned())
+                    }));
+                }
+                if let Some(arriving) = arriving {
+                    return match arriving.recv().await {
+                        Some((id, fetched)) => Progress::Fetched(id, fetched),
+                        None => Progress::Complete,
+                    };
+                }
+                match retry_at {
+                    Some(at) => switchy_async::time::sleep_until(at).await,
+                    None => std::future::pending().await,
+                }
+                Progress::RetryDue
             };
+        let contents = &mut self.history_contents;
+        let history = std::future::poll_fn(|context| {
+            for (id, arriving) in contents.iter_mut() {
+                if let Poll::Ready(fetched) = arriving.poll_recv(context) {
+                    // A task that ended without a word gave up.
+                    return Poll::Ready(fetched.unwrap_or((*id, Fetched::GivenUp)));
+                }
+            }
+            Poll::Pending
+        });
+        switchy_async::select! {
+            progress = live => progress,
+            (id, fetched) = history => Progress::History(id, fetched),
         }
-        match self.retry_at {
-            Some(at) => switchy_async::time::sleep_until(at).await,
-            None => std::future::pending().await,
+    }
+
+    /// The window of `shown` is on screen without the images of `missing`: fetch them, and no
+    /// longer what only the pane's last window needed.
+    pub(super) fn show_history<C>(
+        &mut self,
+        view: &mut AttachViewState,
+        services: Option<&C>,
+        shown: Request,
+        missing: Option<MissingImages>,
+    ) where
+        C: TypedDispatchClient + Clone + Send + Sync + 'static,
+    {
+        let last = self.history.remove(&shown.pane);
+        if let Some(MissingImages { epoch, contents }) = missing
+            && let Some(services) = services
+        {
+            let asked = last.filter(|last| last.shown.same_window(&shown));
+            let mut window = HistoryWindow {
+                shown,
+                wanted: BTreeSet::new(),
+                asked: asked.map(|last| last.asked).unwrap_or_default(),
+            };
+            for content in contents {
+                let id = content.id;
+                if view.held_images.lock().get(id).is_some() {
+                    // It arrived while the window was read.
+                    view.history_images_due.insert(shown.pane);
+                } else if window.asked.insert(id) {
+                    window.wanted.insert(id);
+                    self.history_contents.entry(id).or_insert_with(|| {
+                        let (sender, arriving) = mpsc::unbounded_channel();
+                        switchy_async::task::spawn(fetch_contents(
+                            services.clone(),
+                            Arc::clone(&self.pace),
+                            (shown.session, epoch),
+                            vec![content],
+                            sender,
+                        ));
+                        arriving
+                    });
+                }
+            }
+            if !window.asked.is_empty() {
+                self.history.insert(shown.pane, window);
+            }
         }
-        Progress::RetryDue
+        self.drop_unwanted();
+    }
+
+    /// Stop fetching for windows the view no longer shows.
+    pub(super) fn leave_history(&mut self, view: &AttachViewState) {
+        if self.history.is_empty() {
+            return;
+        }
+        let moving = view.scrollback_fetch.is_some();
+        self.history.retain(|pane, window| {
+            view.attached_id == window.shown.session
+                && view.scrollback_for(*pane).is_some_and(|scrolled| {
+                    // While the next window is read, it may turn out to need the same images.
+                    scrolled.pin == window.shown.pin
+                        && (moving || scrolled.offset == window.shown.offset)
+                })
+        });
+        self.drop_unwanted();
+    }
+
+    fn drop_unwanted(&mut self) {
+        let windows = &self.history;
+        self.history_contents
+            .retain(|id, _| windows.values().any(|window| window.wanted.contains(id)));
+    }
+
+    fn history_fetched(&mut self, view: &mut AttachViewState, id: u64, fetched: &Fetched) {
+        self.history_contents.remove(&id);
+        if let Fetched::Content(bytes) = fetched {
+            view.held_images.lock().insert(id, bytes);
+        }
+        for (pane, window) in &mut self.history {
+            if !window.wanted.remove(&id) {
+                continue;
+            }
+            if matches!(fetched, Fetched::Content(_)) {
+                view.history_images_due.insert(*pane);
+            } else {
+                view.set_transient_status(
+                    HISTORY_IMAGES_MISSING,
+                    std::time::Instant::now(),
+                    ATTACH_TRANSIENT_STATUS_TTL,
+                );
+            }
+        }
     }
 
     /// Take in `progress`: show what can be shown, and fetch the contents that are missing over
@@ -239,6 +359,10 @@ impl ImageFetch {
                     updated: false,
                     ask_again: std::mem::take(&mut self.stale),
                 }
+            }
+            Progress::History(id, fetched) => {
+                self.history_fetched(view, id, &fetched);
+                Applied::default()
             }
             Progress::RetryDue => {
                 self.retry_at = None;
@@ -285,7 +409,8 @@ impl ImageFetch {
                 }
             }
             Answer::Deltas(answer) => {
-                self.held.enter(answer.epoch);
+                let held = view.held_images.clone();
+                held.lock().enter(answer.epoch);
                 self.waiting.clear();
                 let mut missing = BTreeMap::new();
                 for delta in answer.deltas {
@@ -294,7 +419,8 @@ impl ImageFetch {
                     }
                     let mut ready = Vec::new();
                     for image in delta.added {
-                        if let Some(bytes) = self.held.get(image.content.id) {
+                        let bytes = held.lock().get(image.content.id);
+                        if let Some(bytes) = bytes {
                             ready.push(placed(&image, bytes));
                         } else {
                             missing.insert(image.content.id, image.content.clone());
@@ -340,7 +466,7 @@ impl ImageFetch {
             Fetched::GivenUp => None,
         };
         if let Some(bytes) = bytes {
-            self.held.insert(id, bytes);
+            view.held_images.lock().insert(id, bytes);
         }
         let mut updated = false;
         let waiting = std::mem::take(&mut self.waiting);
@@ -427,7 +553,7 @@ fn redraw(view: &mut AttachViewState, pane: Uuid) -> bool {
     shows
 }
 
-const fn placed(image: &PaneImage, raw_data: Arc<[u8]>) -> AttachPaneImage {
+pub(super) const fn placed(image: &PaneImage, raw_data: Arc<[u8]>) -> AttachPaneImage {
     AttachPaneImage {
         id: image.id,
         protocol: match image.protocol {
@@ -443,52 +569,6 @@ const fn placed(image: &PaneImage, raw_data: Arc<[u8]>) -> AttachPaneImage {
         cell_cols: image.cell_cols,
         pixel_width: image.pixel_width,
         pixel_height: image.pixel_height,
-    }
-}
-
-/// Contents fetched, the one used longest ago dropped first.
-#[derive(Debug, Default)]
-struct Held {
-    epoch: Uuid,
-    contents: BTreeMap<u64, (Arc<[u8]>, u64)>,
-    bytes: usize,
-    turn: u64,
-}
-
-impl Held {
-    /// The ids that follow are of `epoch`; those of another one mean nothing in it.
-    fn enter(&mut self, epoch: Uuid) {
-        if self.epoch != epoch {
-            *self = Self {
-                epoch,
-                ..Self::default()
-            };
-        }
-    }
-
-    fn get(&mut self, id: u64) -> Option<Arc<[u8]>> {
-        self.turn += 1;
-        let (bytes, used) = self.contents.get_mut(&id)?;
-        *used = self.turn;
-        Some(Arc::clone(bytes))
-    }
-
-    fn insert(&mut self, id: u64, bytes: &Arc<[u8]>) {
-        self.turn += 1;
-        let kept = (Arc::clone(bytes), self.turn);
-        self.bytes += bytes.len();
-        if let Some((replaced, _)) = self.contents.insert(id, kept) {
-            self.bytes -= replaced.len();
-        }
-        while self.bytes > HELD_BYTES {
-            let oldest = self.contents.iter().min_by_key(|(_, (_, used))| *used);
-            let Some(oldest) = oldest.map(|(id, _)| *id) else {
-                break;
-            };
-            if let Some((dropped, _)) = self.contents.remove(&oldest) {
-                self.bytes -= dropped.len();
-            }
-        }
     }
 }
 
@@ -831,6 +911,8 @@ mod tests {
         /// Parts that arrive changed.
         corrupted: std::ops::Range<usize>,
         parts: usize,
+        /// Bytes of contents sent.
+        sent: usize,
     }
 
     #[derive(Clone, Default)]
@@ -894,6 +976,7 @@ mod tests {
                                 data,
                             }
                         });
+                    served.sent += part.as_ref().map_or(0, |part| part.data.len());
                     encode_service_message(&part.ok_or(ContentError::Gone))
                 }
                 "attach-pane-images" => {
@@ -1151,21 +1234,127 @@ mod tests {
         assert!(started.elapsed() >= Duration::from_millis(250 + 500 + 1000));
     }
 
-    #[test]
-    fn held_contents_are_bounded_and_belong_to_one_epoch() {
-        let mut held = Held::default();
-        held.enter(EPOCH);
-        let bytes: Arc<[u8]> = vec![0; HELD_BYTES / 4].into();
-        for id in 0..4 {
-            held.insert(id, &bytes);
+    const PIN: bmux_attach_pipeline::ScrollbackPin = bmux_attach_pipeline::ScrollbackPin {
+        capture: None,
+        pin_id: 1,
+        total_scrolled_rows: 0,
+        max_scrollback_offset: 0,
+        stream_end: 0,
+        created_epoch_secs: 0,
+    };
+
+    fn history(offset: usize) -> Request {
+        Request {
+            boundary: None,
+            session: SESSION,
+            pane: PANE,
+            pin: Some(PIN),
+            offset,
+            width: 80,
+            rows: 24,
+            total: None,
+            anchor: None,
+            delta: 0,
         }
-        assert!(held.get(0).is_some());
-        held.insert(4, &bytes);
-        assert!(held.get(1).is_none());
-        assert!(held.get(0).is_some() && held.get(4).is_some());
-        assert_eq!(held.bytes, HELD_BYTES);
-        held.enter(Uuid::from_u128(9));
-        assert!(held.get(0).is_none());
-        assert_eq!(held.bytes, 0);
+    }
+
+    fn missing(contents: &[(u64, &[u8])]) -> MissingImages {
+        let contents = contents
+            .iter()
+            .map(|(id, raw)| image(*id, *id, raw).content);
+        MissingImages {
+            epoch: EPOCH,
+            contents: contents.collect(),
+        }
+    }
+
+    /// The bytes a frozen window lacks arrive, and the window is due to be read again; scrolling
+    /// on fetches nothing twice, and an image given up is not asked for again and again.
+    #[switchy_async::test]
+    async fn images_of_frozen_history_are_fetched_for_the_window_that_shows_them() {
+        let (server, mut view) = (Server::default(), view());
+        view.held_images.lock().enter(EPOCH);
+        let mut fetch = ImageFetch::new(true);
+        let large = noise(1, 3 << 20);
+        server.show(1, &[], &[(1, 1, &large)]);
+        fetch.show_history(
+            &mut view,
+            Some(&server),
+            history(5),
+            Some(missing(&[(1, &large)])),
+        );
+        assert!(
+            fetch.idle(),
+            "the panes' live images do not wait for history"
+        );
+        while server.parts() == 0 {
+            switchy_async::task::yield_now().await;
+        }
+        // Scrolled on by a row while it is under way.
+        fetch.show_history(
+            &mut view,
+            Some(&server),
+            history(6),
+            Some(missing(&[(1, &large)])),
+        );
+        assert_eq!(fetch.history_contents.len(), 1);
+        let progress = fetch.progress().await;
+        fetch.apply(&mut view, Some(&server), progress);
+        assert_eq!(*view.held_images.lock().get(1).unwrap(), *large);
+        assert!(view.history_images_due.remove(&PANE));
+        assert_eq!(server.0.lock().unwrap().sent, large.len(), "nothing twice");
+
+        // It arrived between the reading of a window and its display.
+        fetch.show_history(
+            &mut view,
+            Some(&server),
+            history(7),
+            Some(missing(&[(1, &large)])),
+        );
+        assert!(view.history_images_due.remove(&PANE));
+        assert!(fetch.history_contents.is_empty());
+
+        // Gone from the server: said once, and the window left as it is.
+        fetch.show_history(
+            &mut view,
+            Some(&server),
+            history(8),
+            Some(missing(&[(9, b"gone")])),
+        );
+        let progress = fetch.progress().await;
+        fetch.apply(&mut view, Some(&server), progress);
+        assert!(view.history_images_due.is_empty());
+        fetch.show_history(
+            &mut view,
+            Some(&server),
+            history(8),
+            Some(missing(&[(9, b"gone")])),
+        );
+        assert!(fetch.history_contents.is_empty());
+    }
+
+    /// A window without missing images, or no scrollback at all, ends what was under way.
+    #[switchy_async::test]
+    async fn images_scrolled_past_are_not_fetched_on() {
+        let (server, mut view) = (Server::default(), view());
+        let mut fetch = ImageFetch::new(true);
+        let large = noise(1, 3 << 20);
+        server.show(1, &[], &[(1, 1, &large)]);
+        fetch.show_history(
+            &mut view,
+            Some(&server),
+            history(5),
+            Some(missing(&[(1, &large)])),
+        );
+        fetch.show_history(&mut view, Some(&server), history(50), None);
+        assert!(fetch.history_contents.is_empty());
+        fetch.show_history(
+            &mut view,
+            Some(&server),
+            history(5),
+            Some(missing(&[(1, &large)])),
+        );
+        fetch.leave_history(&view);
+        assert!(fetch.history_contents.is_empty() && fetch.history.is_empty());
     }
 }

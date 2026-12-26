@@ -1,11 +1,16 @@
 //! The images of a session's panes for attached clients, their bytes apart from their placement
 //! (`attach-image-contents-v1`).
 
-use super::{PaneRuntimeHost, SessionRuntimeManager};
+use super::{
+    CapturedPinGrid, PaneRuntimeHost, RESPONSE_OUTPUT_BUDGET, SessionRuntimeError,
+    SessionRuntimeManager, anchored_pin, anchored_top, position_in_window,
+};
+use crate::handlers::attach_state::AnchoredHistoryImagesArgs;
 use bmux_image::content_cache::{ContentCache, ContentEncoding, ContentId};
 use bmux_image::{ImageBytes, ImageProtocol as Protocol, PaneImage as RegistryImage};
 use bmux_attach_image_protocol::CompressionId;
 use bmux_ipc::compression_policy::negotiated_payload_codec;
+use bmux_pane_runtime_plugin_api::attach_captured_images_v1::{CapturedImage, CapturedImages};
 use bmux_pane_runtime_plugin_api::attach_image_contents_v1::{
     ContentCompression, ContentError, ContentPart, ImageContent, ImageProtocol, PaneImage,
     PaneImageDelta, PaneImageDeltas,
@@ -38,7 +43,8 @@ pub(crate) struct ImageContents {
 struct Shared {
     epoch: Uuid,
     cache: ContentCache,
-    /// The contents each client was last told of, the only ones it may ask for.
+    /// The contents each client was last told of. It may ask for these, and for those of the
+    /// captures it holds.
     announced: Mutex<BTreeMap<ClientId, Announced>>,
 }
 
@@ -195,6 +201,41 @@ fn placed(image: &RegistryImage, id: ContentId, raw: &ImageBytes) -> PaneImage {
     }
 }
 
+/// Where the images of a frozen window are, and what their bytes are called.
+pub(crate) fn captured(
+    host: &PaneRuntimeHost,
+    request: &AnchoredHistoryImagesArgs,
+    client: ClientId,
+) -> Result<CapturedImages, AttachStateError> {
+    let failed = |reason: String| AttachStateError::Failed { reason };
+    let pin = anchored_pin(host, request, client).map_err(|error| failed(error.to_string()))?;
+    let mut budget = RESPONSE_OUTPUT_BUDGET;
+    let top = anchored_top(&pin, request, &mut budget).map_err(|error| failed(error.to_string()))?;
+    let snapshot = pin
+        .images
+        .as_ref()
+        .ok_or_else(|| failed(SessionRuntimeError::NotFound.to_string()))?;
+    let shared = &host.image_contents.shared;
+    let images = snapshot
+        .placed_in_window(request.width, request.rows, |row, column| {
+            position_in_window(&pin, (request.width, top), (row, column), &mut budget)
+        })
+        .map_err(|error| failed(error.to_string()))?
+        .into_iter()
+        .map(|(image, hidden_rows)| {
+            let raw = image.payload.raw.clone().unwrap_or_default();
+            CapturedImage {
+                image: placed(&image, shared.cache.intern(&raw), &raw),
+                hidden_rows,
+            }
+        })
+        .collect();
+    Ok(CapturedImages {
+        epoch: shared.epoch,
+        images,
+    })
+}
+
 /// Up to `max_bytes` from `offset` of the content of this session, epoch and id.
 pub(crate) fn part(
     host: &PaneRuntimeHost,
@@ -219,7 +260,8 @@ pub(crate) fn part(
         .announced()
         .get(&client)
         .is_some_and(|told| told.session_id == session_id && told.contents.contains(&id));
-    if !known || epoch != contents.shared.epoch {
+    let captured = || captured_content(host, session_id, client, id);
+    if epoch != contents.shared.epoch || !(known || captured().is_some()) {
         return Err(ContentError::Gone);
     }
     let compressed = match contents.payload_codec(client) {
@@ -227,7 +269,7 @@ pub(crate) fn part(
         CompressionId::Lz4 => Some(ContentEncoding::Lz4),
         CompressionId::Zstd => Some(ContentEncoding::Zstd(level)),
     };
-    let shown = || shown_content(host, session_id, client, id);
+    let shown = || shown_content(host, session_id, client, id).or_else(captured);
     let content = compressed
         .and_then(|encoding| {
             // What the cache cannot keep would be compressed again for every part.
@@ -269,5 +311,25 @@ fn shown_content(
         let registry = pane.image_registry.lock().ok()?;
         let mut shown = registry.images().iter().filter_map(|it| it.payload.raw.as_ref());
         shown.find(|raw| raw.content_id() == Some(id)).cloned()
+    })
+}
+
+/// The bytes of content `id`, if a capture `client` holds in the session has them.
+fn captured_content(
+    host: &PaneRuntimeHost,
+    session_id: SessionId,
+    client: ClientId,
+    id: ContentId,
+) -> Option<ImageBytes> {
+    let pins: Vec<Arc<CapturedPinGrid>> = with_attached(host, session_id, client, |manager| {
+        let runtime = manager.runtimes.get(&session_id)?;
+        let held = runtime.scrollback_pins.iter();
+        let held = held.filter(|((holder, _), _)| *holder == client);
+        Some(held.map(|(_, pin)| Arc::clone(&pin.grid)).collect())
+    })
+    .ok()??;
+    pins.iter().find_map(|pin| {
+        let mut contents = pin.images.as_ref()?.contents();
+        contents.find(|raw| raw.content_id() == Some(id)).cloned()
     })
 }

@@ -307,8 +307,10 @@ has it. What that means for you:
 
 Scrollback shows images only while it is frozen (`mode = "frozen"` under
 `[behavior.scrollback]`). With the default, `live`, scrolling back shows the text without its
-images. Frozen scrollback sends images whole, a screenful at once. When a screenful of images
-takes more than about 290 KB, you see its text and a message that its images could not be loaded.
+images. Images in frozen scrollback are fetched in the same way: the text is there at once, and
+each image follows when it has arrived. What you scroll past is not fetched any further. When an
+image cannot be had, you see its text and a message. A server from before this change still sends
+a screenful of images whole, and only when they take less than about 290 KB.
 
 ## Compression
 

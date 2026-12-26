@@ -9487,7 +9487,8 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                 if valid {
                     match history {
                         Ok(super::scrollback_fetch::Outcome::Ready(loaded)) => {
-                            let super::scrollback_fetch::Loaded { window, images_failed } = *loaded;
+                            let complete = loaded.complete();
+                            let super::scrollback_fetch::Loaded { window, images_failed, missing } = *loaded;
                             // Live responses may advance physical numbering. Old
                             // entries must not be interpreted in the new epoch.
                             if let Some(total) = request.total {
@@ -9497,12 +9498,30 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                             let shown = window.scrollback_offset;
                             publish_scrollback_window(&mut view_state, request.pane, window);
                             view_state.dirty.mark_pane_dirty(request.pane, AttachDirtySource::PaneOutput);
-                            if images_failed.is_some() {
+                            if !complete {
                                 // Coming back asks for them again, rather than showing the
                                 // kept rows as if nothing were missing.
                                 view_state.scrollback_cache.forget(request.pane, shown);
-                                view_state.set_transient_status("images in this part of the history could not be loaded", Instant::now(), ATTACH_TRANSIENT_STATUS_TTL);
                             }
+                            if images_failed.is_some() {
+                                view_state.set_transient_status(super::scrollback_fetch::HISTORY_IMAGES_MISSING, Instant::now(), ATTACH_TRANSIENT_STATUS_TTL);
+                            }
+                            #[cfg(any(
+                                feature = "image-sixel",
+                                feature = "image-kitty",
+                                feature = "image-iterm2"
+                            ))]
+                            {
+                                let services = background_services(&view_state);
+                                let shown = super::scrollback_fetch::Request { offset: shown, ..request };
+                                image_fetch.show_history(&mut view_state, services.as_ref(), shown, missing);
+                            }
+                            #[cfg(not(any(
+                                feature = "image-sixel",
+                                feature = "image-kitty",
+                                feature = "image-iterm2"
+                            )))]
+                            let _ = missing;
                         }
                         result => {
                             let error = match result {
@@ -9522,7 +9541,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                     current.and_then(|view| view.pin),
                     attach_pane_inner_size(&view_state, request.pane),
                 ) && let Ok(super::scrollback_fetch::Outcome::Ready(loaded)) = history
-                    && loaded.images_failed.is_none()
+                    && loaded.complete()
                 {
                     // Superseded navigation must not discard useful immutable
                     // rows or publish the old position over newer user intent.
@@ -9719,6 +9738,10 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                     let applied = image_fetch.apply(&mut view_state, services.as_ref(), progress);
                     images_arrived |= applied.updated;
                     image_fetch_pending |= applied.ask_again;
+                    if !view_state.history_images_due.is_empty() {
+                        let _ = attach_try!('attach_loop, view_state, exit_reason, AttachOp::Scrollback,
+                            ensure_pane_scrollback_windows(&mut client, &mut view_state, false));
+                    }
                 }
                 #[cfg(not(any(
                     feature = "image-sixel",
@@ -10597,6 +10620,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
             ))]
             {
                 let mut updated = std::mem::take(&mut images_arrived);
+                image_fetch.leave_history(&view_state);
                 // An image sent in parts is shown before another can take its place.
                 #[cfg(feature = "image-kitty")]
                 let images_owed = view_state.terminal_presenter.images_owed();
@@ -18344,6 +18368,7 @@ pub(super) fn ensure_pane_scrollback_windows(
         }
         if boundary.is_none()
             && !mutable_tail
+            && !view_state.history_images_due.contains(pane)
             && previous.is_some_and(|window| {
                 window.scrollback_offset == offset
                     && window.rows.len() == rows
@@ -18528,6 +18553,7 @@ fn publish_scrollback_window(
 ) {
     view_state.scroll_boundary.remove(&pane_id);
     view_state.pending_scroll.remove(&pane_id);
+    view_state.history_images_due.remove(&pane_id);
     let pin = view_state.scrollback_for(pane_id).and_then(|view| view.pin);
     view_state.scrollback_cache.insert(pane_id, pin, &window);
     if let Some((width, rows)) = attach_pane_inner_size(view_state, pane_id)

@@ -10,6 +10,12 @@ mod embeds;
 pub mod events;
 pub mod frontend_bindings;
 pub mod headless;
+#[cfg(any(
+    feature = "image-sixel",
+    feature = "image-kitty",
+    feature = "image-iterm2"
+))]
+pub mod held_images;
 mod history_copy;
 mod host_views;
 #[cfg(any(

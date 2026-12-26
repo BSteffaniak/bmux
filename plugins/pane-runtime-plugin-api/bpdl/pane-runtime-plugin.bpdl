@@ -1884,6 +1884,40 @@ interface attach-image-contents-v1 {
     ) -> result<content-part, content-error>;
 }
 
+// Images of frozen scrollback, their bytes apart from their placement: an interface of its own, so
+// that `attach-image-contents-v1` keeps the identity older clients and servers know it by. The
+// bytes are fetched with that interface's `content-part`, for as long as the pin is held.
+@capability(ATTACH_RUNTIME_READ)
+@access(observe)
+interface attach-captured-images-v1 {
+    // An image as the capture holds it, whole. `image` says where it is in the window asked for;
+    // when it starts above that, its row is 0 and `hidden_rows` of its rows are above. It may go
+    // on below and to the right of the window.
+    record captured-image {
+        image: attach-image-contents-v1.pane-image,
+        hidden_rows: u16,
+    }
+
+    // `epoch` is that of the contents, as in `attach-image-contents-v1`.
+    record captured-images {
+        epoch: uuid,
+        images: list<captured-image>,
+    }
+
+    // The images in the `rows` rows of the capture from its `line_index` and `column` on, wrapped
+    // at `width`.
+    query captured-images(
+        session_id: uuid,
+        pane_id: uuid,
+        pin_id: u64,
+        capture_id: uuid,
+        width: u16,
+        line_index: u32,
+        column: u32,
+        rows: u16,
+    ) -> result<captured-images, attach-runtime-state.attach-state-error>;
+}
+
 // Frozen scrollback read in bulk: the slices `attach-history-slice-v1` and
 // `attach-main-row-slice-v1` return one per request, many per reply, each
 // distinct style sent once. A large pane's screen or a viewport of history
@@ -2103,6 +2137,7 @@ world pane-runtime {
     provide attach-runtime-state;
     provide attach-paced-frames-v1;
     provide attach-image-contents-v1;
+    provide attach-captured-images-v1;
     provide attach-capture-slices-v1;
     provide pane-runtime-events capability bmux.pane_runtime.read;
     provide pane-runtime-terminal-events capability bmux.pane_runtime.read;

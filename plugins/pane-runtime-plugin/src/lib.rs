@@ -318,6 +318,7 @@ impl Plugin for PaneRuntimePlugin {
             .provide_with_service_context::<dyn bmux_pane_runtime_plugin_api::attach_paced_frames_v1::v1::AttachPacedFramesV1>()
             .provide_with_service_context::<dyn bmux_pane_runtime_plugin_api::attach_capture_slices_v1::v1::AttachCaptureSlicesV1>()
             .provide_with_service_context::<dyn bmux_pane_runtime_plugin_api::attach_image_contents_v1::v1::AttachImageContentsV1>()
+            .provide_with_service_context::<dyn bmux_pane_runtime_plugin_api::attach_captured_images_v1::v1::AttachCapturedImagesV1>()
             .on_event(|plugin: &Self, event: bmux_plugin_sdk::PluginEvent| {
                 plugin.host_event(&event);
                 std::future::ready(Ok(()))

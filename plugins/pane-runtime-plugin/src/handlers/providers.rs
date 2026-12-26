@@ -9,6 +9,9 @@
 use bmux_pane_runtime_plugin_api::attach_capture_slices_v1::{
     self as capture_slices_api, CaptureRegion, CaptureSlices,
 };
+use bmux_pane_runtime_plugin_api::attach_captured_images_v1::{
+    self as captured_images_api, CapturedImages,
+};
 use bmux_pane_runtime_plugin_api::attach_image_contents_v1::{
     self as contents_api, ContentError, ContentPart, PaneImageDeltas,
 };
@@ -158,6 +161,39 @@ impl contents_api::v1::AttachImageContentsV1 for crate::PaneRuntimePlugin {
                 (SessionId(session_id), epoch, id),
                 offset,
                 max_bytes,
+                attach_state::caller_client_id(ctx),
+            )
+        })
+        .await
+    }
+}
+
+impl captured_images_api::v1::AttachCapturedImagesV1 for crate::PaneRuntimePlugin {
+    async fn captured_images(
+        &self,
+        cx: &Call,
+        session_id: Uuid,
+        pane_id: Uuid,
+        pin_id: u64,
+        capture_id: Uuid,
+        width: u16,
+        line_index: u32,
+        column: u32,
+        rows: u16,
+    ) -> author::Result<Result<CapturedImages, AttachStateError>> {
+        settled(self, cx, move |host, ctx| {
+            image_contents::captured(
+                host,
+                &attach_state::AnchoredHistoryImagesArgs {
+                    session_id,
+                    pane_id,
+                    pin_id,
+                    capture_id,
+                    width,
+                    line_index,
+                    column,
+                    rows,
+                },
                 attach_state::caller_client_id(ctx),
             )
         })
