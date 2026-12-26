@@ -414,11 +414,6 @@ impl Reservation {
                 .checked_add(u64::try_from(bytes).map_err(io::Error::other)?)
                 .ok_or_else(|| failed("capture raw length overflow"))?,
         };
-        if ticket.raw_end > 64 * 1024 * 1024 {
-            drop(state);
-            self.writer.fail("capture capacity exhausted");
-            return Err(failed("capture capacity exhausted"));
-        }
         let mono_ns =
             u64::try_from(self.writer.0.origin.elapsed().as_nanos()).map_err(io::Error::other)?;
         state.closed = matches!(&record, Record::End(_));

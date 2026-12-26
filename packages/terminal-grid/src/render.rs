@@ -52,16 +52,21 @@ pub fn visible_text_trimmed(grid: &TerminalGrid, scrollback_offset: usize, rows:
 /// the content are omitted.
 #[must_use]
 pub fn content_text(grid: &TerminalGrid) -> String {
-    if grid.mode() == crate::GridMode::Main
-        && let Some(rows) = grid.screen_only_main_rows()
-    {
+    match grid.mode() {
+        crate::GridMode::Main => main_content_text(grid),
+        crate::GridMode::Alternate => {
+            rows_text(grid.display_rows(0, grid.height()).iter(), grid.width())
+        }
+    }
+}
+
+/// As [`content_text`] of the main screen, also while the alternate screen covers it.
+#[must_use]
+pub fn main_content_text(grid: &TerminalGrid) -> String {
+    if let Some(rows) = grid.screen_only_main_rows() {
         return rows_text(rows, grid.width());
     }
-    let rows = match grid.mode() {
-        crate::GridMode::Main => grid.main_content_rows(),
-        crate::GridMode::Alternate => grid.display_rows(0, grid.height()),
-    };
-    rows_text(rows.iter(), grid.width())
+    rows_text(grid.main_content_rows().iter(), grid.width())
 }
 
 /// Plain text of `rows`, soft-wrapped rows joined into their logical lines, trailing blanks

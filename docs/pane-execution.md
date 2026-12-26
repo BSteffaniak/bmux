@@ -52,6 +52,9 @@ unknown.
 # Kill background and nohup jobs when a pane's shell exits normally (default).
 # Set to false to leave them running after the shell exits, as tmux does.
 sweep_on_exit = true
+# How much of a managed program's output is kept: 65536 to 268435456 bytes
+# (64 KiB to 256 MiB). The default is 64 MiB.
+capture_limit_bytes = 67108864
 ```
 
 `sweep_on_exit` only affects a normal exit of an ordinary pane's shell; managed
@@ -64,3 +67,23 @@ when the shell exits are handled by whether they still use the pane's terminal:
   remaining jobs are released and keep running; closing the pane no longer
   affects them. On macOS the kernel can detach the terminal from the session
   as soon as its shell exits, so leftover jobs are often released right away.
+
+## The output capture
+
+A managed program execution (`bmux drive`, `bmux record`, `bmux recording
+process`) keeps its output in a capture on disk. Reaching
+`capture_limit_bytes` never stops the program: the capture drops its oldest
+output, about an eighth of the limit at a time, and goes on with the newest. The
+server's log warns at three quarters of the limit and at the first drop.
+
+- Offsets count from the start of the program's output, dropped output included.
+  `pane-runtime-capture-v1` returns what is held and the offset it starts at, so
+  a reader sees a gap instead of joining what lies on both sides of it.
+- A capture that dropped output is never complete: once the program has ended,
+  its `capture_integrity` is `incomplete`, without an error.
+- The capture also stores event framing, limited to four times
+  `capture_limit_bytes`. A program that writes a few bytes at a time can reach
+  that first.
+
+A capture that cannot be written (a full disk, for example) still ends the
+execution with an error.
