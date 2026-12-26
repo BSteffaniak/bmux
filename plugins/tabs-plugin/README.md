@@ -15,12 +15,17 @@ switches, CLI) feeds the same history.
 
 ## Commands
 
-- `tabs list` -- list tabs in the current session
+- `tabs list` -- list the tabs of every session
 - `tabs new [--name <name>]` -- create a new tab
 - `tabs rename [--name <name>]` -- rename the current tab; attach keybindings prompt when `--name` is omitted
 - `tabs kill <target>` -- close a specific tab
-- `tabs kill-all` -- close all tabs in the session
+- `tabs kill-all` -- close the tabs of every session
 - `tabs switch <target>` -- switch the active tab
+- `--session <name or id>` on any of these but `rename`, and on the pane
+  commands that take it, limits the command to that session's tabs and panes
+  (`tabs new` creates the tab in that session's workspace). An unknown or
+  ambiguous session is an error and changes nothing. The target `active` is the
+  tab of that session, or of the session the calling client has selected.
 - `next-tab`, `prev-tab`, `goto-tab N`, `last-tab`, `close-current-tab` --
   walk the caller's personal tab view in the active workspace (an attachment's
   bound view; a CLI caller's default view where it already arranges the
@@ -150,4 +155,5 @@ failed_clears = "when_seen" # or "on_next_command"
 
 - **`tabs-state`** -- `list-tabs` (query)
 - **`tabs-commands`** -- `new-tab` / `rename-tab` / `kill-tab` / `kill-all-tabs` / `switch-tab` (command)
+- **`tabs-session-commands`** (v1) -- `new-tab` / `kill-tab` / `kill-all-tabs` / `switch-tab` within one session (command)
 - **`tabs-events`** -- pane-event stream

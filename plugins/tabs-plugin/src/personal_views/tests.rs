@@ -1381,6 +1381,7 @@ async fn a_failed_view_update_never_fails_the_created_tab_and_a_retry_does_not_d
         &crate::cwd::DirectoryPolicy::RuntimeDefault,
         None,
         None,
+        None,
     )
     .await
     .unwrap();
@@ -1427,6 +1428,7 @@ async fn a_failed_view_update_never_fails_the_created_tab_and_a_retry_does_not_d
         &crate::cwd::DirectoryPolicy::RuntimeDefault,
         None,
         None,
+        None,
     )
     .await
     .unwrap();
@@ -1445,6 +1447,7 @@ async fn a_failed_view_update_never_fails_the_created_tab_and_a_retry_does_not_d
         &runtime,
         None,
         &crate::cwd::DirectoryPolicy::RuntimeDefault,
+        None,
         None,
         None,
     )

@@ -16,6 +16,7 @@ use std::sync::{Arc, Mutex};
 use bmux_clients_plugin_api::clients_identity::{
     self, IdentityError, LocalPrincipal, StreamProvenance,
 };
+use bmux_contexts_plugin_api::contexts_bindings_v1::{self, ContextSessionBinding};
 use bmux_contexts_plugin_api::contexts_commands::{
     self, CloseContextError, ContextAck, CreateContextError, RenameContextError,
     SelectContextError, SetContextAttributesError,
@@ -26,11 +27,14 @@ use bmux_contexts_plugin_api::contexts_state::{
 };
 use bmux_plugin_sdk::author::{self, Call};
 use bmux_plugin_test::{Mode, TestHost, both_modes};
+use bmux_sessions_plugin_api::sessions_state::{
+    self, SessionQueryError, SessionSelector, SessionSummary,
+};
 use bmux_tabs_plugin_api::tabs_commands::{
-    self, PaneDirection, PaneMutationError, TabMovePlacement,
+    self, PaneDirection, PaneMutationError, Selector, TabMovePlacement,
 };
 use bmux_tabs_plugin_api::tabs_personal_views::{self, PersonalViewError};
-use bmux_tabs_plugin_api::{tabs_catalog_v1, tabs_list};
+use bmux_tabs_plugin_api::{tabs_catalog_v1, tabs_list, tabs_session_commands, tabs_state};
 use bmux_workspaces_plugin_api::workspaces_state::{
     self, WorkspaceQueryError, WorkspaceSelector, WorkspaceSummary,
 };
@@ -209,6 +213,62 @@ impl contexts_commands::v1::ContextsCommands for FakeContexts {
             }
         }
         Ok(Ok(ack(context.id)))
+    }
+}
+
+/// The session a fake tab runs. Never the tab's own id, and named after the
+/// tab with `-session` appended, so neither is taken for the other.
+const fn session_of(tab: Uuid) -> Uuid {
+    Uuid::from_u128(tab.as_u128() | 1 << 64)
+}
+
+impl contexts_bindings_v1::v1::ContextsBindingsV1 for FakeContexts {
+    async fn list_session_bindings(
+        &self,
+        _cx: &Call,
+    ) -> author::Result<Vec<ContextSessionBinding>> {
+        Ok(self
+            .contexts
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|context| ContextSessionBinding {
+                context_id: context.id,
+                session_id: session_of(context.id),
+            })
+            .collect())
+    }
+
+    async fn selected_for_client(
+        &self,
+        _cx: &Call,
+        _client_id: Uuid,
+    ) -> author::Result<Option<Uuid>> {
+        Ok(self.selected())
+    }
+}
+
+impl sessions_state::v1::SessionsState for FakeContexts {
+    async fn list_sessions(&self, _cx: &Call) -> author::Result<Vec<SessionSummary>> {
+        Ok(self
+            .contexts
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|context| SessionSummary {
+                id: session_of(context.id),
+                name: context.name.as_ref().map(|name| format!("{name}-session")),
+                client_count: 0,
+            })
+            .collect())
+    }
+
+    async fn get_session(
+        &self,
+        _cx: &Call,
+        _selector: SessionSelector,
+    ) -> author::Result<Result<SessionSummary, SessionQueryError>> {
+        Ok(Err(SessionQueryError::NotFound))
     }
 }
 
@@ -410,4 +470,159 @@ async fn unordered_tabs_follow_creation_order_in_both_modes() {
 #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
 async fn tabs_contract_in_both_modes() {
     both_modes(contract).await.unwrap();
+}
+
+/// Two tabs with one name: so are their sessions.
+const TWIN: Uuid = Uuid::from_u128(0xC3);
+const OTHER_TWIN: Uuid = Uuid::from_u128(0xC4);
+
+/// Commands with a session act on that session's tabs only, and one that names
+/// no single session changes nothing.
+async fn session_commands(mode: Mode) -> author::Result<()> {
+    let contexts = FakeContexts::with_tabs(&[
+        (ALPHA, "alpha"),
+        (BETA, "beta"),
+        (TWIN, "twin"),
+        (OTHER_TWIN, "twin"),
+    ]);
+    let host = TestHost::new(mode)
+        .fake::<dyn contexts_state::v1::ContextsState, _>(contexts.clone())?
+        .fake::<dyn contexts_commands::v1::ContextsCommands, _>(contexts.clone())?
+        .fake::<dyn contexts_creation_order_v1::v1::ContextsCreationOrderV1, _>(contexts.clone())?
+        .fake::<dyn contexts_bindings_v1::v1::ContextsBindingsV1, _>(contexts.clone())?
+        .fake::<dyn sessions_state::v1::SessionsState, _>(contexts.clone())?
+        .fake::<dyn workspaces_state::v1::WorkspacesState, _>(FakeWorkspaces)?
+        .fake::<dyn clients_identity::v1::ClientsIdentity, _>(FakeIdentity)?
+        .load(bmux_tabs_plugin::plugin_crate())
+        .await?;
+    let ids = || -> Vec<Uuid> {
+        let contexts = contexts.contexts.lock().unwrap();
+        contexts.iter().map(|context| context.id).collect()
+    };
+    let all = [ALPHA, BETA, TWIN, OTHER_TWIN];
+    let alpha_session = session_of(ALPHA).to_string();
+    let unknown = Uuid::from_u128(7).to_string();
+
+    // Unknown, a tab's name or id, ambiguous, empty and missing.
+    for session in [
+        &["--session", "nowhere"][..],
+        &["--session", &unknown],
+        &["--session", "alpha"],
+        &["--session", &ALPHA.to_string()],
+        &["--session", "twin-session"],
+        &["-s", "twin-session"],
+        &["--session", ""],
+        &["--session"],
+    ] {
+        for command in [
+            &["kill-all-tabs"][..],
+            &["kill-tab", "alpha"],
+            &["kill-tab", "active"],
+            &["switch-tab", "beta"],
+            &["new-tab"],
+            &["list-tabs"],
+            &["focus-pane-in-direction", "--direction", "next"],
+            &["split-pane", "--direction", "vertical"],
+            &["resize-pane"],
+            &["zoom-pane"],
+            &["list-floating-panes"],
+            &["close-active-pane"],
+            &["restart-pane"],
+        ] {
+            let arguments = [&command[1..], session].concat();
+            let refused = host.command("bmux.tabs", command[0], &arguments).await;
+            assert!(
+                refused
+                    .as_ref()
+                    .is_err_and(|error| error.message.contains("session")
+                        && !error.message.contains("failed")),
+                "{mode:?}: {command:?} {session:?}: {refused:?}"
+            );
+            assert_eq!(ids(), all, "{mode:?}: {command:?} {session:?}");
+            assert_eq!(contexts.selected(), Some(ALPHA));
+        }
+    }
+    // Another session's tab, and `active` for a caller that selected none.
+    for arguments in [
+        &["beta", "--session", "alpha-session"][..],
+        &[&BETA.to_string(), "--session", "alpha-session"],
+        &["active"],
+    ] {
+        for command in ["kill-tab", "switch-tab"] {
+            host.command("bmux.tabs", command, arguments)
+                .await
+                .expect_err("no such tab in the session");
+            assert_eq!(ids(), all, "{mode:?}: {command} {arguments:?}");
+            assert_eq!(contexts.selected(), Some(ALPHA));
+        }
+    }
+
+    // The session's value is never taken for the target, wherever it stands.
+    let switch = ["--session", "beta-session", "active"];
+    assert_eq!(host.command("bmux.tabs", "switch-tab", &switch).await?, 0);
+    assert_eq!(contexts.selected(), Some(BETA));
+    let kill = ["active", "--session", &session_of(TWIN).to_string()];
+    assert_eq!(host.command("bmux.tabs", "kill-tab", &kill).await?, 0);
+    assert_eq!(ids(), [ALPHA, BETA, OTHER_TWIN]);
+    let kill = ["--session", &alpha_session];
+    assert_eq!(host.command("bmux.tabs", "kill-all-tabs", &kill).await?, 0);
+    assert_eq!(ids(), [BETA, OTHER_TWIN]);
+
+    // The typed service does the same.
+    let service = host.remote::<tabs_session_commands::v1::Client>();
+    let named = |name: Option<&str>| Selector {
+        id: None,
+        name: name.map(Into::into),
+        index: None,
+    };
+    for session in [named(Some("nowhere")), named(None)] {
+        service
+            .kill_all_tabs(session.clone(), false)
+            .await?
+            .expect_err("no session");
+        service
+            .kill_tab(session.clone(), "beta".into(), false)
+            .await?
+            .expect_err("no session");
+        service
+            .switch_tab(session.clone(), "beta".into())
+            .await?
+            .expect_err("no session");
+        service
+            .new_tab(session, None)
+            .await?
+            .expect_err("no session");
+    }
+    assert_eq!(ids(), [BETA, OTHER_TWIN]);
+    let listed = host
+        .remote::<tabs_state::v1::Client>()
+        .list_tabs(Some("beta-session".into()))
+        .await?;
+    assert_eq!(listed.len(), 1, "{mode:?}: {listed:?}");
+    assert_eq!(listed[0].id, BETA.to_string());
+    let failed = |error: tabs_commands::TabError| author::Error::failed(format!("{error:?}"));
+    service
+        .new_tab(named(Some("beta-session")), Some("delta".into()))
+        .await?
+        .map_err(failed)?;
+    service
+        .switch_tab(named(Some("delta-session")), "delta".into())
+        .await?
+        .map_err(failed)?;
+    assert_eq!(contexts.selected(), ids().last().copied());
+    service
+        .kill_tab(named(Some("delta-session")), "active".into(), false)
+        .await?
+        .map_err(failed)?;
+    service
+        .kill_all_tabs(named(Some("beta-session")), false)
+        .await?
+        .map_err(failed)?;
+    assert_eq!(ids(), [OTHER_TWIN]);
+    host.shutdown().await
+}
+
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn commands_obey_their_session_in_both_modes() {
+    both_modes(session_commands).await.unwrap();
 }
