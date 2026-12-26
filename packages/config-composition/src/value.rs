@@ -341,6 +341,12 @@ fn replace_origins(
 pub trait Codec {
     /// Parse one UTF-8 document; returns Parse or Limit without parser messages.
     fn parse(&self, text: &str) -> Result<ConfigValue>;
+    /// Where `text` writes the value at `path`, or the nearest part of the path it has.
+    /// None when the codec cannot tell, which is the default.
+    fn locate(&self, text: &str, path: &[PathSegment]) -> Option<TextLocation> {
+        let _ = (text, path);
+        None
+    }
 }
 #[derive(Clone, Copy, Debug)]
 /// TOML codec and direct serde adapters with redacted errors.
@@ -391,6 +397,16 @@ impl Codec for TomlCodec {
                 ..Error::new(ErrorKind::Parse)
             })
             .and_then(checked_from_toml)
+    }
+    fn locate(&self, text: &str, path: &[PathSegment]) -> Option<TextLocation> {
+        let parts: Vec<_> = path
+            .iter()
+            .map(|segment| match segment {
+                PathSegment::Key(key) => bmux_toml::PathPart::Key(key),
+                PathSegment::Index(index) => bmux_toml::PathPart::Index(*index),
+            })
+            .collect();
+        bmux_toml::locate(text, &parts).map(|span| TextLocation::from_offset(text, span.start))
     }
 }
 /// Dismantle a potentially deeply nested owned value without recursive drop.

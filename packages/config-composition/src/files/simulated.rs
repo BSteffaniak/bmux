@@ -26,3 +26,37 @@ pub fn open(path: &Path) -> Result<File> {
 pub fn same_file(left: &Metadata, right: &Metadata) -> bool {
     left.is_same_file(right)
 }
+
+/// Which file a path leads to.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Identity {
+    directory: bool,
+}
+/// Which file `path` leads to; canonical paths only.
+pub fn identity(path: &Path) -> io::Result<Identity> {
+    Ok(Identity {
+        directory: metadata(path)?.is_dir(),
+    })
+}
+/// What tells that a file or a directory's list of entries changed. A run's files have no
+/// modification time, so this is the contents themselves.
+#[derive(Clone, PartialEq, Eq)]
+pub enum Stamp {
+    /// A file's bytes.
+    File(Vec<u8>),
+    /// A directory's entry names.
+    Directory(Vec<std::ffi::OsString>),
+}
+/// The stamp of what is at `path` now; canonical paths only.
+pub fn stamp(path: &Path) -> io::Result<Stamp> {
+    if metadata(path)?.is_dir() {
+        let entries = read_dir(path)?;
+        return entries
+            .map(|entry| Ok(entry?.file_name()))
+            .collect::<io::Result<_>>()
+            .map(Stamp::Directory);
+    }
+    let mut bytes = Vec::new();
+    io::Read::read_to_end(&mut File::open(path)?, &mut bytes)?;
+    Ok(Stamp::File(bytes))
+}
