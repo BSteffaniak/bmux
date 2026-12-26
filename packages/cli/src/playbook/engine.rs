@@ -1006,8 +1006,7 @@ mod tests {
 
     #[switchy_async::test]
     async fn control_retarget_commits_only_after_successful_open() {
-        let executable = std::env::current_exe().unwrap();
-        let binary = executable.parent().unwrap().parent().unwrap().join("bmux");
+        let binary = bmux_test_tmp::cargo_layout::program("bmux");
         let sandbox = SandboxServer::start(super::super::sandbox::SandboxStartOptions {
             shell: Some("sh"),
             input_profile: None,
@@ -1058,8 +1057,7 @@ mod tests {
 
     #[switchy_async::test]
     async fn simultaneous_attach_preserves_independent_screens() {
-        let executable = std::env::current_exe().unwrap();
-        let binary = executable.parent().unwrap().parent().unwrap().join("bmux");
+        let binary = bmux_test_tmp::cargo_layout::program("bmux");
         let sandbox = SandboxServer::start(super::super::sandbox::SandboxStartOptions {
             shell: Some("sh"),
             input_profile: None,
@@ -1129,8 +1127,7 @@ mod tests {
     #[switchy_async::test]
     async fn captured_history_window_reads_real_server_pin() {
         use bmux_pane_runtime_plugin_api::attach_runtime_state as api;
-        let executable = std::env::current_exe().unwrap();
-        let binary = executable.parent().unwrap().parent().unwrap().join("bmux");
+        let binary = bmux_test_tmp::cargo_layout::program("bmux");
         let sandbox = SandboxServer::start(super::super::sandbox::SandboxStartOptions {
             shell: Some("sh"),
             input_profile: None,
@@ -1224,8 +1221,7 @@ mod tests {
         use crate::runtime::attach::scrollback_fetch::{Request, fetch_with_client};
         use bmux_attach_pipeline::{CapturedHistoryAnchor, ScrollbackPin};
         use bmux_pane_runtime_plugin_api::attach_runtime_state as api;
-        let executable = std::env::current_exe().unwrap();
-        let binary = executable.parent().unwrap().parent().unwrap().join("bmux");
+        let binary = bmux_test_tmp::cargo_layout::program("bmux");
         let sandbox = SandboxServer::start(SandboxStartOptions {
             shell: Some("sh"),
             input_profile: None,
