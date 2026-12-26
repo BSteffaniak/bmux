@@ -372,6 +372,13 @@ async fn pane_commands_act_in_their_session() {
     let next = ["focus-pane-in-direction", "--direction", "next"];
     fixture.ok(&[&next[..], &["--session", "dev"]].concat());
     assert_eq!(fixture.focused(dev).await, first);
+    // The first pane is on the left, the second on the right.
+    for (direction, pane) in [("right", second), ("right", second), ("left", first)] {
+        let side = ["focus-pane-in-direction", "--direction", direction];
+        fixture.ok(&[&side[..], &["--session", "dev"]].concat());
+        assert_eq!(fixture.focused(dev).await, pane, "{direction}");
+        assert_eq!(fixture.focused(other).await, other_focus, "{direction}");
+    }
 
     let (before, zoomed) = dev_view.layout().await;
     assert!(!zoomed);
