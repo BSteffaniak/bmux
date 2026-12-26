@@ -651,6 +651,7 @@ installation-local `entry` and optional `artifact_sha256` pin. See
 | `provider_priority`, `enabled_by_default` | `component { provider-priority 5; disabled-by-default; }`      |
 | `live_reload`                             | `component { live-reload; }`                                   |
 | `exact_host`                              | `component { exact-host; }` (rarely needed)                    |
+| `live_settings`                           | `component { live-settings; }`                                 |
 | `services`, `contracts`, `*_capabilities` | `provide` / `require` world entries                            |
 | `provided_features`                       | `provide feature <id>;`                                        |
 | `ready_signals`                           | `provide signal <name> "description";`                         |

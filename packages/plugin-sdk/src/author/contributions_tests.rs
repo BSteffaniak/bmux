@@ -1,6 +1,7 @@
 //! `Declarations::validate` matches `extend` against the manifest's
 //! `[[extensions]]` (BPDL `contribute`), as it matches commands, and binds
-//! each contribution's data from it.
+//! each contribution's data from it. Likewise `on_settings` and
+//! `live_settings`.
 use std::fmt::Write as _;
 
 use super::{
@@ -154,4 +155,27 @@ fn manifest_contribution_decodes_the_bpdl_data() {
         ShelfData { id: "files".into() }
     );
     assert!(manifest_contribution::<Shelf>(&manifest(&[])).is_err());
+}
+
+/// Takes changed settings.
+struct Adjusting;
+impl Plugin for Adjusting {
+    fn declare(d: &mut Declarations<Self>) {
+        d.on_settings(Self::settings_changed);
+    }
+}
+impl Adjusting {
+    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)] // As handlers are written.
+    async fn settings_changed(&self, _: Option<bmux_toml::Value>) -> Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_plugin_that_says_it_takes_live_settings_has_a_handler() {
+    let live = format!("{HEADER}live_settings = true\n");
+    assert!(declarations::<Adjusting>(&live).is_ok());
+    let error = declarations::<Silent>(&live).err().unwrap();
+    assert!(error.contains("has no `on_settings`"), "{error}");
+    assert!(declarations::<Silent>(HEADER).is_ok());
 }

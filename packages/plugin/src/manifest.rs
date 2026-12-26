@@ -115,6 +115,10 @@ pub struct PluginManifest {
     /// Whether the plugin works only with the exact host build it was made with.
     #[serde(default)]
     pub exact_host: bool,
+    /// Whether the running plugin takes changed settings. Opt-in: the
+    /// settings of a plugin that does not declare it wait for a restart.
+    #[serde(default)]
+    pub live_settings: bool,
     #[serde(default)]
     pub execution_class: PluginExecutionClass,
     #[serde(default)]
@@ -324,6 +328,7 @@ impl PluginManifest {
                 .collect::<Result<Vec<_>>>()?,
             lifecycle: crate::PluginLifecycle {
                 allow_hot_reload: self.live_reload,
+                live_settings: self.live_settings,
                 ..crate::PluginLifecycle::default()
             },
             ready_signals: self.ready_signals.clone(),
@@ -585,6 +590,21 @@ minimum = "1.5"
         };
         assert!(!allowed(base));
         assert!(allowed(&format!("{base}live_reload = true\n")));
+    }
+
+    #[test]
+    fn settings_wait_for_a_restart_unless_declared_live() {
+        let base = "id = 'test.settings'\nname = 'Settings'\nversion = '0.1.0'\n";
+        let live = |text: &str| {
+            PluginManifest::from_toml_str(text)
+                .expect("manifest should parse")
+                .to_declaration()
+                .expect("manifest should validate")
+                .lifecycle
+                .live_settings
+        };
+        assert!(!live(base));
+        assert!(live(&format!("{base}live_settings = true\n")));
     }
 
     #[test]

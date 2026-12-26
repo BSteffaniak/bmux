@@ -123,6 +123,23 @@ where
     }
 }
 
+/// A handler of changed settings: `async fn(&self, Option<Value>) -> Result<()>`.
+pub trait SettingsHandler<'a, P: 'a>: Send + Sync {
+    type Future: Future<Output = Result<()>> + Send + 'a;
+    fn call(&self, plugin: &'a P, settings: Option<bmux_toml::Value>) -> Self::Future;
+}
+
+impl<'a, P: 'a, F, Fut> SettingsHandler<'a, P> for F
+where
+    F: Fn(&'a P, Option<bmux_toml::Value>) -> Fut + Send + Sync,
+    Fut: Future<Output = Result<()>> + Send + 'a,
+{
+    type Future = Fut;
+    fn call(&self, plugin: &'a P, settings: Option<bmux_toml::Value>) -> Fut {
+        self(plugin, settings)
+    }
+}
+
 type Dispatch<P> =
     for<'a> fn(&'a P, Call, NativeServiceContext) -> BoxFuture<'a, Result<ServiceResponse>>;
 type DispatchStreaming<P> = for<'a> fn(
@@ -139,6 +156,8 @@ type CommandFn<P> = Box<
 >;
 type TypedCommandFn<P> =
     for<'a> fn(&'a P, &'a Call, &str, NativeCommandContext) -> Option<BoxFuture<'a, Result<i32>>>;
+type SettingsFn<P> =
+    Box<dyn for<'a> Fn(&'a P, Option<bmux_toml::Value>) -> BoxFuture<'a, Result<()>> + Send + Sync>;
 type EventFn<P> =
     Box<dyn for<'a> Fn(&'a P, PluginEvent) -> BoxFuture<'a, Result<()>> + Send + Sync>;
 /// Registers typed handles for interfaces whose providers are not generated
@@ -262,6 +281,7 @@ pub struct Declarations<P> {
     commands: Vec<Command<P>>,
     contributions: Vec<Contribution<P>>,
     events: Option<EventFn<P>>,
+    settings: Option<SettingsFn<P>>,
     emitted: Vec<(PluginEventKind, EventDelivery)>,
     subscribed: Vec<PluginEventKind>,
     typed_services: Option<TypedServicesFn<P>>,
@@ -277,6 +297,7 @@ impl<P> Default for Declarations<P> {
             commands: Vec::new(),
             contributions: Vec::new(),
             events: None,
+            settings: None,
             emitted: Vec::new(),
             subscribed: Vec::new(),
             typed_services: None,
@@ -481,6 +502,22 @@ impl<P: Send + Sync + 'static> Declarations<P> {
         self
     }
 
+    /// Take changed settings while the plugin runs. A plugin that declares
+    /// `live-settings` in its BPDL component is called with what
+    /// [`Activation::settings`] would give now. When it refuses them with an
+    /// error, it goes on with the ones it has. Answer within a few seconds:
+    /// the host gives up on a plugin that does not, and runs it no more. A
+    /// plugin whose settings only its frontend uses checks them here.
+    pub fn on_settings<F>(&mut self, handler: F) -> &mut Self
+    where
+        F: for<'a> SettingsHandler<'a, P> + Copy + 'static,
+    {
+        self.settings = Some(Box::new(move |plugin, settings| {
+            Box::pin(async move { handler.call(plugin, settings).await })
+        }));
+        self
+    }
+
     /// Register typed handles for services that are not generated providers,
     /// with the host's registration context.
     pub fn typed_services(&mut self, register: TypedServicesFn<P>) -> &mut Self {
@@ -539,9 +576,16 @@ impl<P: Send + Sync + 'static> Declarations<P> {
             commands: Vec<Commands>,
             #[serde(default)]
             extensions: Vec<ManifestExtension>,
+            #[serde(default)]
+            live_settings: bool,
         }
         let manifest: Manifest =
             bmux_toml::from_str(manifest).map_err(|error| Error::failed(error.to_string()))?;
+        if manifest.live_settings && self.settings.is_none() {
+            return Err(Error::failed(
+                "the manifest declares `live-settings` but declare() has no `on_settings`",
+            ));
+        }
         let mut provided = BTreeSet::new();
         for entry in &self.provided {
             let id = entry.interface_id();
@@ -1278,6 +1322,15 @@ impl<P: Plugin> PluginInstance for DeclaredInstance<P> {
 
     fn event(&self, event: PluginEvent) -> PluginFuture<'_, PluginResult<()>> {
         Box::pin(async move {
+            if let Some(settings) = event.new_settings() {
+                // The host sends this only to a plugin that declares it.
+                return match &self.declarations.settings {
+                    Some(handler) => handler(&self.plugin, settings?).await,
+                    None => Err(Error::unavailable(
+                        "this plugin takes no settings while it runs",
+                    )),
+                };
+            }
             match &self.declarations.events {
                 Some(handler) => handler(&self.plugin, event).await,
                 None => Ok(()),
