@@ -275,8 +275,8 @@ fn omitted(options: &Options, npmrc: &Npmrc, environment: &Environment) -> Resul
 }
 
 /// Runs the scripts that are due in the directory that is in its place now, and lets the old one
-/// go. Returns how many packages are left, and why optional ones were removed. If a script fails, the old directory comes back;
-/// the error says whether it did.
+/// go. Returns how many packages are left, and why optional ones were removed. If a script fails,
+/// the old directory comes back; the error says whether it did.
 fn run_scripts(
     run: &scripts::Run<'_>,
     swap: &Swap<'_>,

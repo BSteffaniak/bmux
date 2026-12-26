@@ -116,10 +116,12 @@ output only says so.
 from the registry in your `~/.npmrc`, or npm's, at the usual address
 (`NAME/-/NAME-VERSION.tgz`); if a part comes from elsewhere, nothing is
 installed. Registries with other addresses, such as GitHub's, do not work here.
-Two things are not covered:
+Three things are not covered:
 
 - A script that loads something its `package.json` does not name, such as a
   helper it can do without, finds what the project put into a folder above.
+- Some helpers, such as `prebuild-install`, read settings from files in the
+  folders above. With these a project can choose where a program comes from.
 - Packages inside of another one's archive cannot be allowed themselves.
 
 **How they run:**
@@ -138,8 +140,7 @@ Two things are not covered:
   optional, only it is removed. What scripts did elsewhere stays.
 - The project's own scripts, such as `postinstall` and `prepare`, do not run.
 
-`bmux js` cannot load native add-ons, so what is built this way is for Node, or
-a
+`bmux js` cannot load native add-ons, so what is built this way is for Node, or a
 program that is started.
 
 ## Access
