@@ -692,6 +692,28 @@ fn text_running_down_shows_every_glyph_once() {
     assert_eq!(sheets("20px", body).concat().matches("line").count(), 1);
 }
 
+/// Lines cut by the end of a page show their text once, also where no end of the page is above
+/// all of them: on the page most of the text is on, and on its rows.
+#[test]
+fn lines_side_by_side_at_every_height_show_once() {
+    let column = |at: usize| {
+        let line = format!("<img width=9 height={}>w<br>", 7 + 5 * at);
+        format!(
+            "<div style='float:left;padding-top:{}px'>{}</div>",
+            2 * at,
+            line.repeat(60)
+        )
+    };
+    let columns: String = (0..8).map(column).collect();
+    // (Pages from 1.5 rows on, too.)
+    for margin in ["20px", "24px", "27px", "30px"] {
+        let body =
+            format!("<body style='margin:0'><div style='display:inline-block'>{columns}</div>");
+        let shown = sheets(margin, &body).concat();
+        assert_eq!(shown.matches('w').count(), 8 * 60, "{margin}");
+    }
+}
+
 /// Boxes with so many parts that each page looks only at those near it show every part once,
 /// in whatever order they are.
 #[test]

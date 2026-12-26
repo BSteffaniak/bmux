@@ -3195,12 +3195,14 @@ impl Shown {
     }
 
     /// Where text of `height` at `top` goes: moved by the part of a line or glyph that is
-    /// over an end of the page, where it would not show on a grid of cells.
+    /// over an end of the page, where it would not show on a grid of cells. (And just
+    /// inside both ends: which row half of one is on hangs on rounding.)
     const fn text_top(self, top: f32, height: f32) -> f32 {
         if height > self.page / 2.0 {
             return top;
         }
-        top.min(self.end - height).max(self.from)
+        top.min(self.end - EPSILON - height)
+            .max(self.from + EPSILON)
     }
 }
 
@@ -3256,8 +3258,8 @@ fn glyphs_within(child: &Child, glyphs: &(Vec<usize>, f32), shown: Shown) -> Opt
     }
     // (Moved inside the page by no more than half a glyph, however many there are.)
     let place = |top: f32, tall: f32| {
-        let over = (top + tall - shown.end).max(0.0);
-        Point::new(child.offset.x, (top - over).max(shown.from))
+        let over = (top + tall - (shown.end - EPSILON)).max(0.0);
+        Point::new(child.offset.x, (top - over).max(shown.from + EPSILON))
     };
     if last - first == starts.len() {
         return Some(Child {
@@ -3529,18 +3531,36 @@ pub fn within(children: &[Child], shown: Shown, reaches: &Reaches) -> Vec<Child>
             return None;
         }
         if f.children.is_empty()
-            || (reach_top >= shown.from - EPSILON && reach_bottom <= shown.end + EPSILON)
+            || (reach_top >= shown.from + EPSILON && reach_bottom <= shown.end - EPSILON)
         {
             return Some(child.clone());
         }
         let mut around = f.childless();
-        let shown = shown.moved(top);
-        around.children = (reaches.near(f, shown.from, shown.end).iter())
-            .filter_map(|inner| visit(inner, shown, reaches))
+        let inside = shown.moved(top);
+        around.children = (reaches.near(f, inside.from, inside.end).iter())
+            .filter_map(|inner| visit(inner, inside, reaches))
             .collect();
+        let mut offset = child.offset;
+        // (On a grid of cells, text goes on the rows of its line and of the inline boxes
+        // around it: on those of what the page shows of them.)
+        let (from, end) = (
+            top.max(shown.from + EPSILON),
+            bottom.min(shown.end - EPSILON),
+        );
+        let line = matches!(
+            f.kind,
+            FragmentKind::Line { .. } | FragmentKind::InlineBox { .. }
+        );
+        if line && end > from {
+            offset.y = from;
+            around.size.height = end - from;
+            for inner in &mut around.children {
+                inner.offset.y -= from - top;
+            }
+        }
         around.compute_overflow();
         Some(Child {
-            offset: child.offset,
+            offset,
             fragment: Arc::new(around),
         })
     }
