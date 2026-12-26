@@ -862,6 +862,27 @@ fn a_multicol_reaching_above_its_top_keeps_its_columns() {
     }
 }
 
+/// A floated multi-column container beside a line that moves to the next page shows once.
+#[test]
+fn floated_columns_beside_something_moved_show_once() {
+    let columns: Vec<String> = (1..=40).map(|w| format!("w{w}")).collect();
+    for (above, height) in [(50, 30), (50, 60), (70, 60), (70, 250)] {
+        let last = height / 2;
+        let markup = format!(
+            r#"<div style="font-size:10px;line-height:10px;orphans:1;widows:1"><div style="height:{above}px"></div><div><div style="float:left;columns:2;column-gap:0;column-fill:auto;width:60px">{}</div>a <img width="5" height="60"></div></div>"#,
+            columns[..last.min(40)].join(" "),
+        );
+        let (pages, _) = pages_with(&markup, &mut |_| PageSpec {
+            size: PAGE,
+            margins: Sides::ZERO,
+        });
+        let mut found = words(&pages);
+        found.retain(|word| word != "a");
+        found.sort_by_key(|word| word[1..].parse::<usize>().unwrap_or(0));
+        assert_eq!(found, columns[..last.min(40)], "{above} {height}");
+    }
+}
+
 /// Boxes positioned against a multi-column container show once on its pages, beside its
 /// columns: on the page their top is on, whole or (taller than a page) in slices.
 #[test]

@@ -1063,12 +1063,14 @@ impl Carry {
                         goes_on = true;
                     }
                 }
-                if top < window.start - EPSILON && window.carry.resume(f).is_none() {
+                // (Beside something moved to this fragmentainer, they go on from their own place.)
+                let own = &window.of(f);
+                if top < own.start - EPSILON && window.carry.resume(f).is_none() {
                     return goes_on;
                 }
                 // A multi-column container going on: where its content goes on from, and
                 // what lags in a spanner going on.
-                let plan = columns_plan(f, top, window, info, flow);
+                let plan = columns_plan(f, top, own, info, flow);
                 let Some(mut next) = plan.next.clone() else {
                     return goes_on;
                 };
@@ -1117,9 +1119,8 @@ impl Carry {
                     let child_top = top + offset.y;
                     whole_beside_columns(child, child_top, &own, info, out);
                     // (Also when it started above that, and reaches past it.)
-                    let is_beside = child_top > from - EPSILON
-                        || reach(child, child_top).1 > from + EPSILON
-                            && column_flow(child, info).is_none();
+                    let is_beside =
+                        child_top > from - EPSILON || reach(child, child_top).1 > from + EPSILON;
                     if is_beside
                         && child_top < own.end - EPSILON
                         && (own.carry.get(child).is_some()
@@ -3595,8 +3596,8 @@ fn piece(
         }
         // Continuing from an earlier fragmentainer only while its columns do (the last row
         // placed the rest).
-        let ended =
-            top < slice.start - EPSILON && !slice.carry.columns.contains_key(&Carry::key(fragment));
+        let ended = top < slice.of(fragment).start - EPSILON
+            && !slice.carry.columns.contains_key(&Carry::key(fragment));
         let shown = |(offset, child): (Point, &Arc<Fragment>)| {
             shown_beside_columns(child, top + offset.y, top, slice, info).is_some()
         };
@@ -3710,7 +3711,7 @@ fn columns_piece(
             spanner: None,
         })
     } else {
-        columns_plan(fragment, origin.y, slice, info, flow)
+        columns_plan(fragment, origin.y, &slice.of(fragment), info, flow)
     };
     let top = origin.y;
     let bottom = top + fragment.size.height;
