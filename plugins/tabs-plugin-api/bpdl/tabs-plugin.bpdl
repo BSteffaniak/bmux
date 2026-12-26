@@ -200,7 +200,7 @@ interface tabs-commands {
     // Selector identifying a session or pane. Exactly one of `id`,
     // `name`, or `index` should be populated. `id` wins when multiple
     // are set. `index` is only meaningful for pane selectors scoped
-    // to a session.
+    // to a session; it counts from 1, and 0 matches no pane.
     record selector {
         id: uuid?,
         name: string?,
