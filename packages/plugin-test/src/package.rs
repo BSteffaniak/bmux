@@ -72,20 +72,11 @@ fn packager() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/package-plugin.py")
 }
 
-/// `<target>` and whether the running binary is a release build, from the
-/// binary's own path: `<target>/<profile>/deps/<test>` for a test or bench,
-/// `<target>/<profile>/<binary>` for a binary (the plugin benchmarks).
+/// `<target>` and whether the running binary (a test, a bench, or a program such as
+/// the plugin benchmarks) is a release build, from the binary's own path.
 fn target_of_current_binary() -> bmux_plugin_sdk::Result<(PathBuf, bool)> {
-    let exe = std::env::current_exe().map_err(|error| failure(error.to_string()))?;
-    let directory = exe
-        .parent()
-        .ok_or_else(|| failure("the running binary has no directory"))?;
-    let profile = if directory.file_name().is_some_and(|name| name == "deps") {
-        directory.parent()
-    } else {
-        Some(directory)
-    }
-    .ok_or_else(|| failure("the running binary is not under <target>/<profile>"))?;
+    let profile = bmux_test_tmp::cargo_layout::profile_dir()
+        .map_err(|error| failure(format!("find the running binary's profile: {error}")))?;
     let target = profile
         .parent()
         .ok_or_else(|| failure("test binary has no target directory"))?;
