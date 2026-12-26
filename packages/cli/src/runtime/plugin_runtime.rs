@@ -70,17 +70,12 @@ impl RuntimeCommandState {
         self.connection_target.as_deref()
     }
 
-    /// This runtime with the plugins of `registry` instead of its own.
-    pub(super) fn with_registry(&self, registry: PluginRegistry) -> Result<Self> {
+    /// This runtime with `config` and the plugins of `registry` instead of its own.
+    pub(super) fn with(&self, config: BmuxConfig, registry: PluginRegistry) -> Result<Self> {
         let state = Self {
             connection_target: self.connection_target.clone(),
             runtime_owner: self.runtime_owner.clone(),
-            ..compose_runtime_command_state(
-                self.config.clone(),
-                self.paths.clone(),
-                Arc::new(registry),
-                None,
-            )?
+            ..compose_runtime_command_state(config, self.paths.clone(), Arc::new(registry), None)?
         };
         mark_runtime_command_state_remote(&state);
         Ok(state)

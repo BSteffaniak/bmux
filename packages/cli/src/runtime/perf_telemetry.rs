@@ -53,7 +53,7 @@ impl PerfCaptureLevel {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct PerfCaptureSettings {
     level: PerfCaptureLevel,
     window_ms: u64,
@@ -117,6 +117,34 @@ impl PerfEventEmitter {
             dropped_payload_bytes_since_emit: 0,
             last_emit_failure_logged_at: None,
             unlogged_emit_failures: 0,
+        }
+    }
+
+    /// Go on with what differs between two configurations. The rest stays: it may have been set
+    /// while bmux runs.
+    pub(super) fn follow_config(&mut self, before: &BmuxConfig, after: &BmuxConfig) {
+        fn pick<T: PartialEq>(current: &mut T, before: &T, after: T) {
+            if *before != after {
+                *current = after;
+            }
+        }
+        let before = PerfCaptureSettings::from_config(before);
+        let after = PerfCaptureSettings::from_config(after);
+        let mut settings = self.settings;
+        pick(&mut settings.level, &before.level, after.level);
+        pick(&mut settings.window_ms, &before.window_ms, after.window_ms);
+        pick(
+            &mut settings.max_events_per_sec,
+            &before.max_events_per_sec,
+            after.max_events_per_sec,
+        );
+        pick(
+            &mut settings.max_payload_bytes_per_sec,
+            &before.max_payload_bytes_per_sec,
+            after.max_payload_bytes_per_sec,
+        );
+        if settings != self.settings {
+            self.update_settings(settings);
         }
     }
 
@@ -309,6 +337,23 @@ fn epoch_millis_now() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_changed_setting_leaves_what_was_set_at_runtime() {
+        let before = BmuxConfig::default();
+        let mut after = before.clone();
+        after.performance.window_ms = before.performance.window_ms + 70;
+        let mut emitter = PerfEventEmitter::new(PerfCaptureSettings {
+            level: PerfCaptureLevel::Trace,
+            ..PerfCaptureSettings::from_config(&before)
+        });
+        emitter.follow_config(&before, &after);
+        let expected = PerfCaptureSettings {
+            level: PerfCaptureLevel::Trace,
+            ..PerfCaptureSettings::from_config(&after)
+        };
+        assert_eq!(emitter.settings, expected);
+    }
 
     #[test]
     fn perf_event_emitter_surfaces_drop_counters_on_next_payload() {

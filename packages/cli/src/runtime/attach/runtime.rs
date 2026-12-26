@@ -141,6 +141,12 @@ pub trait AttachTerminal: Write {
         outer_paste_capture_enabled: bool,
     ) -> Result<bool>;
 
+    /// Take or release the mouse of the entered terminal, after a change of the
+    /// configuration. Hosts that own no terminal mode have nothing to do.
+    fn set_mouse_capture(&mut self, _enabled: bool) -> Result<()> {
+        Ok(())
+    }
+
     fn next_event(&mut self) -> AttachTerminalEventFuture<'_>;
 
     /// Pause/drain/reset the real input owner; unsupported producers deny private capture.
@@ -281,6 +287,11 @@ trait AttachHost {
         outer_paste_capture_enabled: bool,
     ) -> Result<bool>;
 
+    /// See [`AttachTerminal::set_mouse_capture`].
+    fn set_mouse_capture(&mut self, _enabled: bool) -> Result<()> {
+        Ok(())
+    }
+
     fn next_event(&mut self) -> AttachHostEventFuture<'_>;
 
     fn fence_private_input(&mut self) -> Result<u64> {
@@ -371,6 +382,9 @@ impl<T: AttachTerminal + ?Sized> AttachHost for TerminalAttachHost<'_, T> {
     }
     fn enter_attach_mode(&mut self, keyboard: bool, mouse: bool, paste: bool) -> Result<bool> {
         self.0.enter_attach_mode(keyboard, mouse, paste)
+    }
+    fn set_mouse_capture(&mut self, enabled: bool) -> Result<()> {
+        self.0.set_mouse_capture(enabled)
     }
     fn fence_private_input(&mut self) -> Result<u64> {
         self.0.fence_private_input()
@@ -844,18 +858,6 @@ fn attach_config_paths() -> ConfigPaths {
 
 fn attach_config_loader() -> Option<NativeConfigLoader> {
     native_attach(|scope| scope.config_loader.clone())
-}
-
-fn load_attach_config() -> bmux_config::Result<BmuxConfig> {
-    if let Some(loader) = attach_config_loader() {
-        return loader();
-    }
-    native_attach(|scope| scope.config_paths.clone()).map_or_else(BmuxConfig::load, |paths| {
-        BmuxConfig::load_isolated_with_paths_and_overrides(
-            &paths,
-            &bmux_config::ConfigLoadOverrides::default(),
-        )
-    })
 }
 
 fn native_clipboard_request(request: NativeClipboardRequest) -> Option<Result<Option<String>>> {
@@ -2354,6 +2356,12 @@ impl AttachTerminal for RealAttachTerminal {
             })
             .context("failed to enable raw mode for attach")?;
         Ok(self.terminal.keyboard_enhanced())
+    }
+
+    fn set_mouse_capture(&mut self, enabled: bool) -> Result<()> {
+        self.terminal
+            .set_mouse_capture(enabled)
+            .context("failed to change mouse reporting")
     }
 
     fn next_event(&mut self) -> AttachTerminalEventFuture<'_> {
@@ -5960,15 +5968,8 @@ async fn run_native_attach_session_inner<T: AttachTerminal>(
         .await
         .map_err(|error| bmux_error::err!("attach provider snapshot failed: {error}"))?;
 
-    let native_config = match load_attach_config() {
-        Ok(config) => config,
-        Err(error) => {
-            eprintln!(
-                "bmux warning: failed loading config for provider attach keymap, using defaults ({error})"
-            );
-            BmuxConfig::default()
-        }
-    };
+    let mut configuration = open_attach_config(None, None);
+    let native_config = configuration.current();
     let keyboard_enhanced = terminal.enter_attach_mode(
         native_config.behavior.kitty_keyboard,
         true,
@@ -5985,6 +5986,7 @@ async fn run_native_attach_session_inner<T: AttachTerminal>(
             terminal,
             &mut input_processor,
             keyboard_enhanced,
+            &mut configuration,
         )
         .await?;
         let (resume, retry_after, otherwise) = match ended {
@@ -6058,6 +6060,7 @@ async fn run_native_provider_session<T: AttachTerminal>(
     terminal: &mut T,
     input_processor: &mut InputProcessor,
     keyboard_enhanced: bool,
+    configuration: &mut super::live_config::AttachConfig,
 ) -> Result<NativeSessionEnd> {
     let mut continuity = AttachContinuityValidator::default();
     let mut controls = AttachControlValidator::default();
@@ -6139,6 +6142,13 @@ async fn run_native_provider_session<T: AttachTerminal>(
                 )? {
                     break event_end;
                 }
+            }
+            // This view has no status line: what is wrong with a change is in the log.
+            update = configuration.changed() => {
+                if update.is_new {
+                    input_processor.replace_keymap(attach_keymap_from_config(&update.snapshot));
+                }
+                let _ = configuration.notice(&update);
             }
             // Armed only while a throttled resize burst has an unapplied trailing size.
             () = async {
@@ -7086,19 +7096,94 @@ impl From<TypedServiceClientError> for AdmissionError {
 /// Use the commands and keybindings of the plugins shown after a change.
 /// Returns the attachment's keymap and help lines.
 fn take_over_changed_plugins(
-    config: &BmuxConfig,
     changed: &super::attach_plugins::Changed,
     attach_input_processor: &mut InputProcessor,
     view_state: &mut AttachViewState,
 ) -> (crate::input::Keymap, Vec<String>) {
-    // A profile chosen since attaching is only in the configuration file.
-    let switched = (view_state.profile_revision > 0)
-        .then(load_attach_config)
-        .and_then(std::result::Result::ok);
-    let config = switched.as_ref().unwrap_or(config);
-    let bindings = filtered_attach_keybindings_from_registry(config, Some(&changed.registry));
-    let keymap = attach_keymap_from_bindings(config, &bindings);
-    let help_lines = build_attach_help_lines_from(config, &bindings);
+    let keys = rebuild_keymap(Some(&changed.registry), attach_input_processor, view_state);
+    let list = |ids: &std::collections::BTreeSet<String>| {
+        ids.iter().cloned().collect::<Vec<_>>().join(", ")
+    };
+    let notice = if !changed.stuck.is_empty() {
+        Some(format!(
+            "{} did not stop: detach and attach again to use its new version",
+            list(&changed.stuck)
+        ))
+    } else if !changed.refused.is_empty() {
+        // The server's part of a plugin says why, if it refused them too.
+        let said = changed
+            .refused
+            .iter()
+            .find_map(|id| view_state.refused_settings.get(id));
+        Some(said.map_or_else(
+            || {
+                format!(
+                    "{} did not start with its new settings and keeps the previous ones",
+                    list(&changed.refused)
+                )
+            },
+            refused_settings_notice,
+        ))
+    } else {
+        None
+    };
+    if let Some(notice) = notice {
+        view_state.set_transient_status(notice, Instant::now(), ATTACH_TRANSIENT_STATUS_TTL);
+    }
+    keys
+}
+
+fn refused_settings_notice(
+    refused: &bmux_plugin_sdk::host_points::host_plugin_settings::RefusedSettings,
+) -> String {
+    let (id, reason) = (&refused.id, &refused.reason);
+    if refused.runs {
+        format!("{id} keeps its previous settings: {reason}")
+    } else {
+        format!("{id} does not run any more: {reason}; restart bmux")
+    }
+}
+
+/// Ask which plugins the server runs with their previous settings, and say so when one is new.
+async fn follow_refused_settings(
+    client: &mut StreamingBmuxClient,
+    view_state: &mut AttachViewState,
+) {
+    use bmux_plugin_sdk::host_points::host_plugin_settings;
+    let refused = match host_plugin_settings::client::refused(client).await {
+        Ok(refused) => refused,
+        Err(error) => {
+            // A server from before this question.
+            switchy_log::debug!(%error, "the server does not say which settings plugins refused");
+            return;
+        }
+    };
+    let refused = refused
+        .into_iter()
+        .map(|refused| (refused.id.clone(), refused))
+        .collect::<BTreeMap<_, _>>();
+    let before = std::mem::replace(&mut view_state.refused_settings, refused);
+    let notice = view_state
+        .refused_settings
+        .iter()
+        .find(|(id, refused)| before.get(*id) != Some(*refused))
+        .map(|(_, refused)| refused_settings_notice(refused));
+    if let Some(notice) = notice {
+        view_state.set_transient_status(notice, Instant::now(), super::live_config::NOTICE_TTL);
+    }
+}
+
+/// The keymap and help lines of the attachment's configuration and the plugins of `registry`,
+/// installed for its input.
+fn rebuild_keymap(
+    registry: Option<&bmux_plugin::PluginRegistry>,
+    attach_input_processor: &mut InputProcessor,
+    view_state: &mut AttachViewState,
+) -> (crate::input::Keymap, Vec<String>) {
+    let config = Arc::clone(&view_state.config);
+    let bindings = filtered_attach_keybindings_from_registry(&config, registry);
+    let keymap = attach_keymap_from_bindings(&config, &bindings);
+    let help_lines = build_attach_help_lines_from(&config, &bindings);
     attach_input_processor.replace_keymap(keymap.clone());
     attach_input_processor.set_scroll_mode(view_state.scrollback_active());
     sync_attach_active_mode_from_processor(
@@ -7106,18 +7191,94 @@ fn take_over_changed_plugins(
         attach_input_processor.keymap(),
         attach_input_processor.active_mode_id(),
     );
-    if !changed.stuck.is_empty() {
-        let stuck = changed.stuck.iter().cloned().collect::<Vec<_>>().join(", ");
-        view_state.set_transient_status(
-            format!("{stuck} did not stop: detach and attach again to use its new version"),
-            Instant::now(),
-            ATTACH_TRANSIENT_STATUS_TTL,
-        );
-    }
     view_state
         .dirty
         .mark_full_frame(AttachDirtySource::ActionDispatch);
     (keymap, help_lines)
+}
+
+/// The settings of `config` that the view keeps in a form of its own.
+fn apply_view_settings(
+    config: &BmuxConfig,
+    view_state: &mut AttachViewState,
+    alerts: &std::sync::RwLock<bmux_plugin::AttachAlerts>,
+) {
+    view_state.mouse.config = config.attach_mouse_config();
+    view_state.clipboard_remote_sync = config.clipboard.remote_sync.clone();
+    view_state.clipboard_osc52_policy = config.clipboard.osc52;
+    view_state
+        .prompt
+        .set_form_layout(config.appearance.prompt_form_layout);
+    alerts
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .set_bell_policy(attach_bell_policy(config.behavior.bell_action));
+}
+
+/// Go on with a changed configuration. Everything that reads `view_state.config` does so from
+/// here on; this brings along what was derived from the previous one. Returns the keymap and
+/// help lines when the key bindings are different.
+fn take_over_configuration<T: AttachHost + ?Sized>(
+    config: &super::live_config::ConfigSnapshot,
+    terminal: &mut T,
+    registry: Option<&bmux_plugin::PluginRegistry>,
+    attach_input_processor: &mut InputProcessor,
+    view_state: &mut AttachViewState,
+    alerts: &std::sync::RwLock<bmux_plugin::AttachAlerts>,
+) -> Result<Option<(crate::input::Keymap, Vec<String>)>> {
+    let before = std::mem::replace(&mut view_state.config, Arc::clone(config));
+    let mouse = view_state.mouse.config.clone();
+    apply_view_settings(config, view_state, alerts);
+    if view_state.mouse.config != mouse {
+        // A drag that began under the previous settings has no end under these.
+        view_state.mouse.clear_pointer_gestures();
+    }
+    if view_state.mouse.config.enabled != mouse.enabled {
+        terminal.set_mouse_capture(view_state.mouse.config.enabled)?;
+    }
+    view_state.profile_revision = view_state.profile_revision.saturating_add(1);
+    view_state
+        .dirty
+        .mark_full_frame(AttachDirtySource::ProfileChanged);
+    // An unrelated edit leaves the user in the mode they are in.
+    let keys_changed = bmux_config::live::changed_settings(&before, config)
+        .iter()
+        .any(|setting| setting.first().is_some_and(|key| key == "keybindings"));
+    Ok(keys_changed.then(|| rebuild_keymap(registry, attach_input_processor, view_state)))
+}
+
+/// The configuration this attachment runs with. `selected` is its caller's, read from the files
+/// of the runtime at `runtime` or made some other way.
+fn open_attach_config(
+    selected: Option<BmuxConfig>,
+    runtime: Option<&ConfigPaths>,
+) -> super::live_config::AttachConfig {
+    use super::live_config::{AttachConfig, Files};
+    let or_default = |error: &dyn std::fmt::Display| {
+        eprintln!("bmux warning: failed loading config for attach, using defaults ({error})");
+        AttachConfig::pinned(BmuxConfig::default())
+    };
+    if let Some(loader) = attach_config_loader() {
+        // The application decides when its configuration is read again.
+        return match selected.map_or_else(|| loader(), Ok) {
+            Ok(config) => AttachConfig::pinned(config),
+            Err(error) => or_default(&error),
+        };
+    }
+    let own_paths = native_attach(|scope| scope.config_paths.clone());
+    let selected = match selected {
+        // Nothing says that it came from any file.
+        Some(config) if own_paths.is_none() && runtime.is_none() => {
+            return AttachConfig::pinned(config);
+        }
+        selected => selected,
+    };
+    let files = match (&own_paths, runtime) {
+        (Some(paths), _) => Files::isolated(paths),
+        (None, Some(paths)) => Files::of_runtime(paths),
+        (None, None) => Files::active(),
+    };
+    AttachConfig::follow(files, selected).unwrap_or_else(|problem| or_default(&problem))
 }
 
 /// The plugins an attachment sees, scanned on a blocking worker; `None` (with a
@@ -7495,15 +7656,9 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
         None => None,
     };
 
-    let attach_config = config.unwrap_or_else(|| match load_attach_config() {
-        Ok(config) => config,
-        Err(error) => {
-            eprintln!(
-                "bmux warning: failed loading config for attach keymap, using defaults ({error})"
-            );
-            BmuxConfig::default()
-        }
-    });
+    let mut configuration =
+        open_attach_config(config, command_state.as_ref().map(|state| &state.paths));
+    let mut attach_config = configuration.current();
     bmux_error::ensure!(
         !terminal.observation_only() || follow.is_none(),
         "independent observer cannot mutate client following"
@@ -7652,6 +7807,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
     }
     view_state.presentation_events = presentation_events;
     install_bundled_render_extensions(&mut view_state);
+    view_state.config = Arc::clone(&attach_config);
     install_redaction(&mut view_state, &attach_config.behavior.redact_patterns);
     terminal.set_attached_session_id(view_state.attached_id);
     view_state.self_client_id = Some(self_client_id);
@@ -7660,13 +7816,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
     // It then travels with the attachment to every command worker.
     view_state.command_state =
         command_state.or_else(|| super::super::plugin_runtime::selected_command_state().ok());
-    view_state.mouse.config = attach_config.attach_mouse_config();
-    view_state.clipboard_remote_sync = attach_config.clipboard.remote_sync.clone();
-    view_state.clipboard_osc52_policy = attach_config.clipboard.osc52;
     view_state.local_transport = local_transport;
-    view_state
-        .prompt
-        .set_form_layout(attach_config.appearance.prompt_form_layout);
     view_state.outer_paste_capture_enabled =
         outer_paste_capture_enabled(attach_config.behavior.bracketed_paste);
     // Register the generic attach-layout state channel so any plugin
@@ -7723,13 +7873,11 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
     let attach_alerts =
         std::sync::Arc::new(std::sync::RwLock::new(bmux_plugin::AttachAlerts::default()));
     view_state.attach_alerts = Some(attach_alerts.clone());
-    let alert_wake = {
-        let mut alerts = attach_alerts
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        alerts.set_bell_policy(attach_bell_policy(attach_config.behavior.bell_action));
-        alerts.wake()
-    };
+    apply_view_settings(&attach_config, &mut view_state, &attach_alerts);
+    let alert_wake = attach_alerts
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .wake();
     let mut alert_gate = bmux_attach_pipeline::alerts::AlertGate::default();
     let presentation_resources = bmux_plugin::AttachPresentationResources {
         layouts: view_state.presentation_layouts.clone(),
@@ -7752,6 +7900,10 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
         &mut view_state,
     )
     .await;
+    attach_plugins.hold_settings(configuration.live_settings(), &view_state);
+    if let Some(notice) = configuration.first_notice() {
+        view_state.set_transient_status(notice.text, Instant::now(), notice.ttl);
+    }
     let described_fired = attach_plugins.fired();
     let described_wake = described_fired.wake();
     let terminal_output_wake = view_state.terminal_outputs.wake();
@@ -8006,6 +8158,8 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
     let mut layout_missing = false;
     'attach_loop: loop {
         loop_rate.tick();
+        // A pass goes by one configuration; a changed one is taken over below.
+        attach_config = Arc::clone(&view_state.config);
         let prompt_taken_down = view_state.prompt.discard_cancelled_scoped();
         if prompt_taken_down {
             view_state.dirty.mark_overlay_dirty(AttachDirtySource::PromptOverlay);
@@ -8825,15 +8979,56 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                         &mut runtime_appearance,
                     )
                     .await;
+                    follow_refused_settings(&mut client, &mut view_state).await;
                 }
                 if let Some(changed) = attach_plugins.advance(step, &mut view_state) {
                     (attach_keymap, attach_help_lines) = take_over_changed_plugins(
-                        &attach_config,
                         &changed,
                         &mut attach_input_processor,
                         &mut view_state,
                     );
+                    attach_plugins.hold_settings(configuration.live_settings(), &view_state);
                 }
+            }
+            // The configuration files changed: go on with what they say now, or say why not.
+            update = configuration.changed() => {
+                if update.is_new {
+                    perf_emitter.follow_config(&view_state.config, &update.snapshot);
+                    if let Some(keys) = take_over_configuration(
+                        &update.snapshot,
+                        terminal,
+                        attach_plugins.registry(),
+                        &mut attach_input_processor,
+                        &mut view_state,
+                        &attach_alerts,
+                    )? {
+                        (attach_keymap, attach_help_lines) = keys;
+                    }
+                    attach_plugins.configure(&update.snapshot, &mut view_state);
+                }
+                if let Some(notice) = configuration.notice(&update) {
+                    view_state.set_transient_status(notice.text, Instant::now(), notice.ttl);
+                }
+            }
+            // The user selected a profile: the configuration has it with its next change.
+            profile = async {
+                match view_state.selected_profile.take() {
+                    Some(profile) => profile,
+                    None => std::future::pending().await,
+                }
+            } => {
+                let (text, ttl) = match configuration.switch_profile(&profile) {
+                    Ok(()) => {
+                        view_state.mouse.clear_pointer_gestures();
+                        let profile = profile.to_ascii_lowercase();
+                        (format!("active profile: {profile}"), ATTACH_TRANSIENT_STATUS_TTL)
+                    }
+                    Err(error) => (
+                        format!("profile switch failed: {error:#}"),
+                        super::live_config::NOTICE_TTL,
+                    ),
+                };
+                view_state.set_transient_status(text, Instant::now(), ttl);
             }
             // Output of terminals plugins drive, for the embeds showing them.
             () = terminal_output_wake.notified() => {
@@ -12116,7 +12311,7 @@ pub async fn handle_attach_plugin_command_action(
             );
             return Ok(());
         };
-        let config = load_attach_config().unwrap_or_default();
+        let config = Arc::clone(&view_state.config);
         let paths = attach_config_paths();
         let current = cached_mode(
             &paths,
@@ -13368,20 +13563,19 @@ fn copy_text_for_attach(view_state: &AttachViewState, text: &str) -> Result<()> 
         .command_state
         .as_ref()
         .map(super::super::plugin_runtime::SelectedCommandStateGuard::enter);
-    copy_text_with_clipboard_plugin(text)
+    copy_text_with_clipboard_plugin(&view_state.config, text)
 }
 
-pub fn copy_text_with_clipboard_plugin(text: &str) -> Result<()> {
+fn copy_text_with_clipboard_plugin(config: &BmuxConfig, text: &str) -> Result<()> {
     if let Some(result) =
         native_clipboard_request(NativeClipboardRequest::WriteText(text.to_string()))
     {
         result?;
         return Ok(());
     }
-    let config = load_attach_config()?;
     let paths = attach_config_paths();
-    let registry = scan_available_plugins(&config, &paths)?;
-    let services = available_service_descriptors(&config, &registry)?;
+    let registry = scan_available_plugins(config, &paths)?;
+    let services = available_service_descriptors(config, &registry)?;
     let capability = HostScope::new("bmux.clipboard.write")?;
     let service = services
         .into_iter()
@@ -13406,12 +13600,12 @@ pub fn copy_text_with_clipboard_plugin(text: &str) -> Result<()> {
     let payload = bmux_plugin_sdk::encode_service_message(&ClipboardWriteRequest {
         text: text.to_string(),
     })?;
-    let enabled_plugins = effective_enabled_plugins(&config, &registry);
-    let available_capabilities = available_capability_providers(&config, &registry)?
+    let enabled_plugins = effective_enabled_plugins(config, &registry);
+    let available_capabilities = available_capability_providers(config, &registry)?
         .into_keys()
         .map(|entry| entry.to_string())
         .collect::<Vec<_>>();
-    let plugin_search_roots = resolve_plugin_search_paths(&config, &paths)
+    let plugin_search_roots = resolve_plugin_search_paths(config, &paths)
         .into_iter()
         .map(|path| path.to_string_lossy().into_owned())
         .collect::<Vec<_>>();
@@ -13453,7 +13647,7 @@ pub fn copy_text_with_clipboard_plugin(text: &str) -> Result<()> {
                         .iter()
                         .map(ToString::to_string)
                         .collect(),
-                    services: available_service_descriptors(&config, &registry)?,
+                    services: available_service_descriptors(config, &registry)?,
                     available_capabilities,
                     enabled_plugins,
                     plugin_search_roots,
@@ -14080,97 +14274,6 @@ pub fn sync_attach_active_mode_from_processor(
             .dirty
             .mark_full_frame(AttachDirtySource::ActionDispatch);
     }
-}
-
-pub fn apply_attach_profile_switch(
-    profile_id: &str,
-    attach_input_processor: &mut InputProcessor,
-    view_state: &mut AttachViewState,
-) -> Result<()> {
-    let config_path = attach_config_paths().config_file();
-    apply_attach_profile_switch_with_path(
-        profile_id,
-        attach_input_processor,
-        view_state,
-        &config_path,
-    )
-}
-
-fn apply_attach_profile_switch_with_path(
-    profile_id: &str,
-    attach_input_processor: &mut InputProcessor,
-    view_state: &mut AttachViewState,
-    config_path: &std::path::Path,
-) -> Result<()> {
-    bmux_error::ensure!(
-        attach_config_loader().is_none(),
-        "this application pins configuration authority; select a profile in its source configuration and restart explicitly"
-    );
-    let previous_keymap = attach_input_processor.keymap().clone();
-    let previous_mouse_config = view_state.mouse.config.clone();
-    let previous_clipboard_remote_sync = view_state.clipboard_remote_sync.clone();
-
-    let (previous_source, switched_source) =
-        super::super::run_config_profiles_set_active_at_path(profile_id, config_path)
-            .context("failed updating composition.active_profile")?;
-
-    let result = (|| -> Result<()> {
-        let (resolved_config, selected_profile) =
-            if native_attach(|scope| scope.config_paths.clone()).is_some() {
-                (load_attach_config()?, Some(profile_id.to_ascii_lowercase()))
-            } else {
-                let (config, resolution) = bmux_config::BmuxConfig::load_from_path_with_resolution(
-                    config_path,
-                    Some(profile_id),
-                )
-                .map_err(|error| bmux_error::err!("{error}"))?;
-                (config, resolution.selected_profile)
-            };
-        let keymap = attach_keymap_from_config(&resolved_config);
-        attach_input_processor.replace_keymap(keymap);
-        attach_input_processor.set_scroll_mode(view_state.scrollback_active());
-        view_state.mouse.config = resolved_config.attach_mouse_config();
-        view_state.clipboard_remote_sync = resolved_config.clipboard.remote_sync;
-        view_state.profile_revision = view_state.profile_revision.saturating_add(1);
-        view_state.mouse.clear_pointer_gestures();
-        sync_attach_active_mode_from_processor(
-            view_state,
-            attach_input_processor.keymap(),
-            attach_input_processor.active_mode_id(),
-        );
-        view_state.set_transient_status(
-            format!(
-                "active profile: {}",
-                selected_profile.unwrap_or_else(|| profile_id.to_ascii_lowercase())
-            ),
-            Instant::now(),
-            ATTACH_TRANSIENT_STATUS_TTL,
-        );
-        Ok(())
-    })();
-
-    if let Err(error) = result {
-        // Unless somebody else changed the file since.
-        let _ = bmux_config::update_file::<std::io::Error>(config_path, |source| {
-            Ok(if source == switched_source {
-                previous_source.clone()
-            } else {
-                source.to_owned()
-            })
-        });
-        attach_input_processor.replace_keymap(previous_keymap);
-        attach_input_processor.set_scroll_mode(view_state.scrollback_active());
-        view_state.mouse.config = previous_mouse_config;
-        view_state.clipboard_remote_sync = previous_clipboard_remote_sync;
-        sync_attach_active_mode_from_processor(
-            view_state,
-            attach_input_processor.keymap(),
-            attach_input_processor.active_mode_id(),
-        );
-        return Err(error.context("rolled back profile switch"));
-    }
-
-    Ok(())
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -16657,6 +16760,17 @@ pub fn attach_keymap_from_bindings(
     config: &BmuxConfig,
     bindings: &AttachKeybindingSets,
 ) -> crate::input::Keymap {
+    try_attach_keymap_from_bindings(config, bindings).unwrap_or_else(|error| {
+        eprintln!("bmux warning: invalid attach keymap config, using defaults ({error})");
+        default_attach_keymap()
+    })
+}
+
+/// As [`attach_keymap_from_bindings`], refusing bindings that make no keymap.
+fn try_attach_keymap_from_bindings(
+    config: &BmuxConfig,
+    bindings: &AttachKeybindingSets,
+) -> Result<crate::input::Keymap> {
     let (_runtime_bindings, global_bindings, scroll_bindings) = bindings;
     let timeout_ms = config
         .keybindings
@@ -16677,19 +16791,13 @@ pub fn attach_keymap_from_bindings(
             )
         })
         .collect();
-    match crate::input::Keymap::from_modal_parts_with_scroll(
+    crate::input::Keymap::from_modal_parts_with_scroll(
         timeout_ms,
         &config.keybindings.initial_mode,
         &modal_modes,
         global_bindings,
         scroll_bindings,
-    ) {
-        Ok(keymap) => keymap,
-        Err(error) => {
-            eprintln!("bmux warning: invalid attach keymap config, using defaults ({error})");
-            default_attach_keymap()
-        }
-    }
+    )
 }
 
 /// The attach keybindings, with plugin proposals from this attachment's own
@@ -17665,7 +17773,7 @@ async fn handle_attach_mouse_scrollback_with_window(
         && !was_active
         && view_state.scrollback_active_for(pane_id)
     {
-        let config = load_attach_config().unwrap_or_default();
+        let config = Arc::clone(&view_state.config);
         if effective_scrollback_mode(client, &config, view_state.attached_id, pane_id).await
             == bmux_config::ScrollbackMode::Frozen
         {
@@ -17939,7 +18047,7 @@ async fn handle_attach_ui_action_with_scrollback(
             .focused_pane_id()
             .is_some_and(|pane| view_state.captured_alternate.contains(&pane))
     {
-        let config = load_attach_config().unwrap_or_default();
+        let config = Arc::clone(&view_state.config);
         pin_focused_scrollback_if_configured(client, view_state, &config, now).await;
     }
     if !view_state.pane_scrollback.is_empty() {
@@ -19617,24 +19725,7 @@ async fn execute_attach_event_actions(
             }
             AttachEventAction::Ui(action) => {
                 if let RuntimeAction::SwitchProfile(profile_id) = &action {
-                    match apply_attach_profile_switch(
-                        profile_id,
-                        attach_input_processor,
-                        view_state,
-                    ) {
-                        Ok(()) => {
-                            view_state
-                                .dirty
-                                .mark_layout_frame_dirty(AttachDirtySource::ProfileChanged);
-                        }
-                        Err(error) => {
-                            view_state.set_transient_status(
-                                format!("profile switch failed: {error}"),
-                                now,
-                                ATTACH_TRANSIENT_STATUS_TTL,
-                            );
-                        }
-                    }
+                    view_state.selected_profile = Some(profile_id.clone());
                     continue;
                 }
                 if matches!(action, RuntimeAction::ShowHelp) {
@@ -21594,7 +21685,7 @@ async fn handle_attach_mouse_event_at(
                 && let Some(pane_id) = focused_pane_before
                 && view_state.scrollback_active_for(pane_id)
             {
-                let config = load_attach_config().unwrap_or_default();
+                let config = Arc::clone(&view_state.config);
                 pin_focused_scrollback_if_configured(client, view_state, &config, now).await;
                 ensure_pane_scrollback_windows(client, view_state, false)?;
             }
@@ -24117,11 +24208,14 @@ mod tests {
                         "{name}: profile file"
                     );
                     assert_eq!(
-                        load_attach_config().unwrap().general.default_shell,
+                        open_attach_config(None, None)
+                            .current()
+                            .general
+                            .default_shell,
                         Some(format!("/{name}/shell")),
                         "{name}: profile reload"
                     );
-                    copy_text_with_clipboard_plugin(name).unwrap();
+                    copy_text_with_clipboard_plugin(&BmuxConfig::default(), name).unwrap();
                     switchy_async::task::yield_now().await;
                 }
             });
@@ -24156,8 +24250,8 @@ mod tests {
         NATIVE_ATTACH.sync_scope(scope, || {
             assert_eq!(attach_config_paths().config_file(), paths.config_file());
             assert_eq!(
-                load_attach_config()
-                    .unwrap()
+                open_attach_config(None, None)
+                    .current()
                     .general
                     .default_shell
                     .as_deref(),
@@ -24191,7 +24285,7 @@ mod tests {
             ..NativeAttachScope::default()
         };
         NATIVE_ATTACH.sync_scope(scope, || {
-            copy_text_with_clipboard_plugin("selected text").unwrap();
+            copy_text_with_clipboard_plugin(&BmuxConfig::default(), "selected text").unwrap();
             assert_eq!(*writes.lock().unwrap(), vec!["selected text"]);
             assert!(
                 native_clipboard_request(NativeClipboardRequest::ReadText)
@@ -35155,94 +35249,6 @@ mod tests {
 
         assert_eq!(view_state.active_mode_id, "inspect");
         assert!(view_state.dirty.full_pane_redraw);
-    }
-
-    #[test]
-    fn apply_attach_profile_switch_rolls_back_on_resolution_failure() {
-        let temp_path = std::env::temp_dir().join(format!(
-            "bmux-switch-profile-rollback-{}-{}.toml",
-            std::process::id(),
-            Uuid::new_v4()
-        ));
-        let initial_config = r#"
-[composition]
-active_profile = "good"
-layer_order = ["defaults", "profile:active", "config"]
-
-[composition.profiles.good.patch.general]
-server_timeout = 1234
-"#;
-        std::fs::write(&temp_path, initial_config).expect("write temp config");
-
-        let mut processor =
-            InputProcessor::new(attach_keymap_from_config(&BmuxConfig::default()), false);
-        let mut view_state = AttachViewState::new(AttachOpenInfo {
-            context_id: None,
-            session_id: Uuid::new_v4(),
-            can_write: true,
-        });
-        let original_mode = processor.active_mode_id().map(ToString::to_string);
-        view_state.mouse.selection_drag = Some(AttachMouseSelectionDrag {
-            pane_id: Uuid::from_u128(2),
-            anchor: AttachScrollbackPosition { line: 0, col: 0 },
-            active: false,
-        });
-
-        let error = apply_attach_profile_switch_with_path(
-            "missing_profile",
-            &mut processor,
-            &mut view_state,
-            &temp_path,
-        )
-        .expect_err("missing profile should fail and rollback");
-        assert!(error.to_string().contains("rolled back profile switch"));
-
-        let after = std::fs::read_to_string(&temp_path).expect("read temp config");
-        assert_eq!(after, initial_config);
-        assert_eq!(processor.active_mode_id(), original_mode.as_deref());
-        assert_eq!(
-            view_state.mouse.pointer_owner(),
-            Some(AttachPointerOwner::Selection)
-        );
-    }
-
-    #[test]
-    fn apply_attach_profile_switch_cancels_pointer_owner_on_success() {
-        let temp_path = std::env::temp_dir().join(format!(
-            "bmux-switch-profile-success-{}-{}.toml",
-            std::process::id(),
-            Uuid::new_v4()
-        ));
-        let config = r#"
-[composition]
-active_profile = "one"
-layer_order = ["defaults", "profile:active", "config"]
-
-[composition.profiles.one.patch.general]
-server_timeout = 1234
-
-[composition.profiles.two.patch.general]
-server_timeout = 2345
-"#;
-        std::fs::write(&temp_path, config).expect("write temp config");
-        let mut processor =
-            InputProcessor::new(attach_keymap_from_config(&BmuxConfig::default()), false);
-        let mut view_state = AttachViewState::new(AttachOpenInfo {
-            context_id: None,
-            session_id: Uuid::new_v4(),
-            can_write: true,
-        });
-        view_state.mouse.selection_drag = Some(AttachMouseSelectionDrag {
-            pane_id: Uuid::from_u128(2),
-            anchor: AttachScrollbackPosition { line: 0, col: 0 },
-            active: false,
-        });
-
-        apply_attach_profile_switch_with_path("two", &mut processor, &mut view_state, &temp_path)
-            .expect("profile switch should succeed");
-
-        assert_eq!(view_state.mouse.pointer_owner(), None);
-        let _ = std::fs::remove_file(temp_path);
     }
 
     #[test]
