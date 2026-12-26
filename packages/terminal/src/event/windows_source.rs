@@ -262,9 +262,10 @@ fn translate_key(surrogate: &mut Option<u16>, record: &KEY_EVENT_RECORD) -> Opti
             let character = char::decode_utf16([high, unit]).next()?.ok()?;
             // Consoles split a pair across a key-down and a key-up record, so
             // the completed character is always a press.
+            // No layout key types such a character by itself: with Ctrl and Alt it is AltGr's.
             Some(Event::Key(KeyEvent::new(
                 KeyCode::Char(character),
-                modifiers(record.dwControlKeyState),
+                typed_modifiers(modifiers(record.dwControlKeyState), character, None),
             )))
         }
     }
@@ -285,6 +286,26 @@ const fn modifiers(state: u32) -> KeyModifiers {
     }
     if state & (LEFT_ALT_PRESSED | RIGHT_ALT_PRESSED) != 0 {
         modifiers.insert(KeyModifiers::ALT);
+    }
+    modifiers
+}
+
+/// The modifiers of a key that typed `character`, where the key alone types `alone`.
+///
+/// Windows reports `AltGr` as Ctrl and Alt. A key held with both that types another character
+/// than it does alone was typed with `AltGr`, which the character already reflects.
+fn typed_modifiers(
+    mut modifiers: KeyModifiers,
+    character: char,
+    alone: Option<char>,
+) -> KeyModifiers {
+    let alt_gr = modifiers.contains(KeyModifiers::CONTROL)
+        && modifiers.contains(KeyModifiers::ALT)
+        && !character.is_control()
+        && alone != Some(character);
+    if alt_gr {
+        modifiers.remove(KeyModifiers::CONTROL);
+        modifiers.remove(KeyModifiers::ALT);
     }
     modifiers
 }
@@ -349,7 +370,7 @@ fn single_case(mut mapping: impl Iterator<Item = char>) -> Option<char> {
 }
 
 fn key_record(record: &KEY_EVENT_RECORD) -> Option<DecodedKey> {
-    let modifiers = modifiers(record.dwControlKeyState);
+    let mut modifiers = modifiers(record.dwControlKeyState);
     let virtual_key = record.wVirtualKeyCode;
     // SAFETY: input records are read in their wide-character form.
     let unit = unsafe { record.uChar.UnicodeChar };
@@ -402,7 +423,11 @@ fn key_record(record: &KEY_EVENT_RECORD) -> Option<DecodedKey> {
             // Control characters: report the key's layout character instead.
             0x00..=0x1f => KeyCode::Char(layout_character(record)?),
             0xd800..=0xdfff => return Some(DecodedKey::Surrogate(unit)),
-            unit => KeyCode::Char(char::from_u32(u32::from(unit))?),
+            unit => {
+                let character = char::from_u32(u32::from(unit))?;
+                modifiers = typed_modifiers(modifiers, character, layout_character(record));
+                KeyCode::Char(character)
+            }
         },
     };
     Some(DecodedKey::Key(KeyEvent::new_with_kind(
@@ -494,6 +519,43 @@ mod tests {
         );
         assert!(decoded(&record(VK_SHIFT, 0, true, SHIFT_PRESSED)).is_none());
         assert!(decoded(&record(VK_NUMPAD0 + 5, 0, true, LEFT_ALT_PRESSED)).is_none());
+    }
+
+    /// `AltGr` (reported as Ctrl and Alt) is part of the character it types; Ctrl and Alt held
+    /// for themselves type none, and stay.
+    #[test]
+    fn alt_gr_characters_carry_no_ctrl_or_alt() {
+        let alt_gr = LEFT_CTRL_PRESSED | RIGHT_ALT_PRESSED;
+        // A German layout's AltGr+Q, 8, 9 and E, pressed and released.
+        for (virtual_key, character) in [(0x51, '@'), (0x38, '['), (0x39, ']'), (0x45, '€')] {
+            let unit = u16::try_from(u32::from(character)).unwrap();
+            for (down, kind) in [(true, KeyEventKind::Press), (false, KeyEventKind::Release)] {
+                assert_eq!(
+                    decoded(&record(virtual_key, unit, down, alt_gr)),
+                    Some(KeyEvent::new_with_kind(
+                        KeyCode::Char(character),
+                        KeyModifiers::NONE,
+                        kind
+                    ))
+                );
+            }
+        }
+        assert_eq!(
+            decoded(&record(0x51, u16::from(b'@'), true, alt_gr | SHIFT_PRESSED))
+                .map(|key| key.modifiers),
+            Some(KeyModifiers::SHIFT)
+        );
+        let both = KeyModifiers::CONTROL | KeyModifiers::ALT;
+        assert_eq!(
+            decoded(&record(VK_F1, 0, true, alt_gr)),
+            Some(KeyEvent::new(KeyCode::F(1), both))
+        );
+        // The key's own character, no character, and either modifier alone.
+        assert_eq!(typed_modifiers(both, 'q', Some('q')), both);
+        assert_eq!(typed_modifiers(both, '\u{11}', Some('q')), both);
+        for one in [KeyModifiers::CONTROL, KeyModifiers::ALT] {
+            assert_eq!(typed_modifiers(one, '@', Some('q')), one);
+        }
     }
 
     #[test]

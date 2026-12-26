@@ -1,0 +1,3 @@
+:: core :: compile_error ! {
+    "ConfigDoc: `inner` in `OuterConfig` is a nested struct, whose own fields say when a change takes effect"
+}

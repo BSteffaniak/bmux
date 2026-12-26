@@ -20,10 +20,14 @@ use super::{
 use crate::runtime::plugin_kernel::{
     HostFacts, available_capability_providers, register_plugin_routes, unregister_plugin_routes,
 };
+use bmux_config::live::LiveSettings;
 use bmux_config::{BmuxConfig, ConfigPaths};
+use bmux_config_composition::{Subscription, Update, dotted};
 use bmux_error::{Context, Result};
 use bmux_plugin::{PluginRegistry, RegisteredPlugin};
+use bmux_plugin_sdk::PluginEvent;
 use bmux_plugin_sdk::host_points::host_plugin_problems::PluginProblem;
+use bmux_plugin_sdk::host_points::host_plugin_settings::RefusedSettings;
 use bmux_plugin_sdk::host_points::host_plugins_events::{self, PluginSet};
 use bmux_plugin_sdk::host_points::host_plugins_types::{Change, RunningPlugin};
 use bmux_server::BmuxServer;
@@ -36,6 +40,9 @@ use switchy_log::{info, warn};
 /// How long running calls may finish by themselves before a stopping plugin
 /// cancels them. Longer than an ordinary call, shorter than a person waits.
 const CALL_GRACE: Duration = Duration::from_secs(5);
+/// How long a plugin may take over its changed settings. The host does nothing
+/// else for its plugins and its configuration meanwhile, and cannot stop.
+const SETTINGS_LIMIT: Duration = Duration::from_secs(10);
 /// How often a stopping plugin's running calls are looked at.
 const CALL_POLL: Duration = Duration::from_millis(10);
 
@@ -75,10 +82,21 @@ impl PluginChanges {
     }
 }
 
+/// How a running host follows its configuration.
+pub(in crate::runtime) struct ConfigChanges {
+    pub changes: Subscription<BmuxConfig>,
+    pub settings: LiveSettings,
+    /// What the host adds to the configuration, such as settings it derives
+    /// for a plugin from its own.
+    pub adapt: Box<dyn Fn(BmuxConfig) -> Result<BmuxConfig> + Send + Sync>,
+}
+
 /// A server's plugins with everything needed to change them.
 pub(in crate::runtime) struct PluginHost<'a> {
     pub server: &'a BmuxServer,
-    pub config: &'a BmuxConfig,
+    /// The configuration in effect, as [`ConfigChanges`] last changed it.
+    config: Arc<BmuxConfig>,
+    config_changes: ConfigChanges,
     pub paths: &'a ConfigPaths,
     pub loading: Arc<PluginLoading>,
     pub live: LivePlugins,
@@ -92,6 +110,10 @@ pub(in crate::runtime) struct PluginHost<'a> {
     /// Installed plugins that did not start.
     failed: installed::Problems,
     problems: PluginProblems,
+    refusals: SettingsRefusals,
+    /// What the running plugins that refused their settings go on with. The
+    /// configuration has the refused ones.
+    accepted: BTreeMap<String, Option<bmux_toml::Value>>,
 }
 
 /// The installed plugins a host does not run although it should, and why.
@@ -112,6 +134,36 @@ impl PluginProblems {
     }
 }
 
+/// The plugins that did not take their settings, and why.
+#[derive(Clone, Default)]
+pub(in crate::runtime) struct SettingsRefusals(Arc<Mutex<BTreeMap<String, RefusedSettings>>>);
+
+impl SettingsRefusals {
+    pub fn list(&self) -> Vec<RefusedSettings> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .values()
+            .cloned()
+            .collect()
+    }
+
+    fn add(&self, refused: RefusedSettings) {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(refused.id.clone(), refused);
+    }
+
+    /// Forget that `plugin_id` refused its settings.
+    fn take(&self, plugin_id: &str) -> Option<RefusedSettings> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(plugin_id)
+    }
+}
+
 /// When a plugin starts.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Moment {
@@ -123,7 +175,7 @@ enum Moment {
 impl<'a> PluginHost<'a> {
     pub fn new(
         server: &'a BmuxServer,
-        config: &'a BmuxConfig,
+        (config, config_changes): (BmuxConfig, ConfigChanges),
         paths: &'a ConfigPaths,
         loading: PluginLoading,
         live: LivePlugins,
@@ -140,7 +192,8 @@ impl<'a> PluginHost<'a> {
         server.spawn_plugin_bus_state_forwarder::<PluginSet>(&host_plugins_events::STATE_KIND)?;
         Ok(Self {
             server,
-            config,
+            config: Arc::new(config),
+            config_changes,
             paths,
             loading: Arc::new(loading),
             live,
@@ -151,11 +204,17 @@ impl<'a> PluginHost<'a> {
             stuck: BTreeMap::new(),
             failed: installed::Problems::new(),
             problems: PluginProblems::default(),
+            refusals: SettingsRefusals::default(),
+            accepted: BTreeMap::new(),
         })
     }
 
     pub fn problems(&self) -> PluginProblems {
         self.problems.clone()
+    }
+
+    pub fn refusals(&self) -> SettingsRefusals {
+        self.refusals.clone()
     }
 
     /// Start the installed plugins while the host starts, after all others.
@@ -164,7 +223,7 @@ impl<'a> PluginHost<'a> {
     /// # Errors
     /// The host's own state could not be brought in line.
     pub async fn start_installed(&mut self) -> Result<()> {
-        let (registry, left_out) = scan_plugins(self.config, self.paths)?;
+        let (registry, left_out) = scan_plugins(&self.config, self.paths)?;
         let plan = self.plan(&registry)?;
         for id in &plan.order {
             let Some(plugin) = registry
@@ -204,7 +263,7 @@ impl<'a> PluginHost<'a> {
 
     fn report_problems(&self, left_out: installed::Problems, registry: &PluginRegistry) {
         let mut problems = left_out;
-        for id in missing_enabled_plugins(self.config, registry) {
+        for id in missing_enabled_plugins(&self.config, registry) {
             problems
                 .entry(id.clone())
                 .or_insert_with(|| MISSING.to_owned());
@@ -219,13 +278,18 @@ impl<'a> PluginHost<'a> {
             .unwrap_or_else(PoisonError::into_inner) = problems;
     }
 
+    /// The configuration in effect now.
+    pub fn config(&self) -> Arc<BmuxConfig> {
+        Arc::clone(&self.config)
+    }
+
     pub fn changes(&self) -> PluginChanges {
         self.changes.clone()
     }
 
-    /// Carry out changes until `stopping` turns true. A change under way is
-    /// completed first, so the caller finds every instance either running or
-    /// stopped.
+    /// Carry out changes, of plugins and of the configuration, until
+    /// `stopping` turns true. A change under way is completed first, so the
+    /// caller finds every instance either running or stopped.
     pub async fn serve(&mut self, stopping: &mut watch::Receiver<bool>) {
         while !*stopping.borrow() {
             let request = switchy_async::select! {
@@ -233,6 +297,10 @@ impl<'a> PluginHost<'a> {
                     if changed.is_err() {
                         return;
                     }
+                    continue;
+                }
+                update = self.config_changes.changes.changed() => {
+                    self.take_config(update, stopping).await;
                     continue;
                 }
                 request = self.requests.recv() => request,
@@ -249,18 +317,159 @@ impl<'a> PluginHost<'a> {
         }
     }
 
+    /// Go on with a changed configuration: the server's own settings, what
+    /// commands and services see of it, and the running plugins whose
+    /// settings are different.
+    async fn take_config(&mut self, update: Update<BmuxConfig>, stopping: &watch::Receiver<bool>) {
+        if let Some(problem) = &update.problem {
+            warn!(%problem, "configuration change refused; the last good one stays");
+        } else if !update.is_new {
+            info!("configuration files are valid again");
+        }
+        if !update.is_new {
+            return;
+        }
+        let snapshot = update.snapshot;
+        for setting in snapshot.awaiting_restart() {
+            info!(setting = dotted(setting), "changed setting needs a restart");
+        }
+        let next = match (self.config_changes.adapt)(snapshot.value().clone()) {
+            Ok(next) => Arc::new(next),
+            Err(error) => {
+                warn!(error = %format!("{error:#}"), "configuration change refused");
+                return;
+            }
+        };
+        let before = std::mem::replace(&mut self.config, next);
+        self.server.configuration_changed(&before, &self.config);
+        // The installed plugins stay what they are, so they are not scanned.
+        let registry = Arc::clone(&self.facts.get().command_state.registry);
+        match self.plan(&registry) {
+            Ok(plan) => self.adopt_facts(&plan),
+            Err(error) => {
+                warn!(error = %format!("{error:#}"), "commands keep the previous configuration");
+            }
+        }
+        info!(number = snapshot.number(), "configuration changed");
+        let (was, now) = (
+            before.plugin_settings_map(),
+            self.config.plugin_settings_map(),
+        );
+        let mut told = false;
+        for plugin in self.live.snapshot().iter() {
+            // A plugin that goes away needs no settings.
+            if *stopping.borrow() {
+                break;
+            }
+            let id = plugin.declaration.id.as_str();
+            if was.get(id) == now.get(id) || !plugin.declaration.lifecycle.live_settings {
+                continue;
+            }
+            told = true;
+            let alone = Arc::new(vec![plugin.clone()]);
+            let event = PluginEvent::settings_changed(now.get(id));
+            let answer = switchy_async::time::timeout(
+                SETTINGS_LIMIT,
+                dispatch_loaded_plugin_event_off_runtime(&alone, event),
+            );
+            match answer.await {
+                Ok(Ok(())) => {
+                    info!(plugin_id = id, "plugin took its changed settings");
+                    self.refusals.take(id);
+                    self.accepted.remove(id);
+                }
+                Ok(Err(error)) => {
+                    warn!(plugin_id = id, error = %format!("{error:#}"), "plugin refused its changed settings");
+                    self.refusals.add(RefusedSettings {
+                        id: id.to_owned(),
+                        reason: refusal(&error),
+                        runs: true,
+                    });
+                    self.accepted
+                        .entry(id.to_owned())
+                        .or_insert_with(|| was.get(id).cloned());
+                }
+                Err(_) => self.give_up(plugin.clone()),
+            }
+        }
+        if told {
+            self.announce();
+        }
+    }
+
+    /// `plugin` does not answer: its handler may work on, or wait, for as long
+    /// as the host runs. So nothing is asked of it any more, not even to stop,
+    /// and no other instance takes its place.
+    fn give_up(&mut self, plugin: ProductionPlugin) {
+        let plugin_id = plugin.declaration.id.as_str().to_owned();
+        let reason = format!(
+            "it did not take its changed settings within {} seconds",
+            SETTINGS_LIMIT.as_secs()
+        );
+        self.live.remove(&plugin_id);
+        LOADED_PLUGIN_CACHE.with(|cache| cache.borrow_mut().remove(&plugin_id));
+        bmux_plugin::global_service_locations().mark_remote(&plugin_id);
+        // Its shutdown step would be another call.
+        let _ = self.server.shutdown_registry().take(&plugin_id);
+        self.server.extension_points().withdraw(&plugin_id);
+        for error in self.unroute(&plugin) {
+            warn!(plugin_id, error, "plugin that does not answer");
+        }
+        self.accepted.remove(&plugin_id);
+        self.refusals.add(RefusedSettings {
+            id: plugin_id.clone(),
+            reason: reason.clone(),
+            runs: false,
+        });
+        self.keep_stuck(plugin, reason.clone());
+        if let Err(error) = self.nothing_runs(&plugin_id, &reason) {
+            warn!(plugin_id, error = %format!("{error:#}"), "plugin that does not answer");
+        }
+    }
+
+    /// Send no more calls to `plugin`, and nothing it publishes to clients.
+    /// Returns what went wrong.
+    fn unroute(&self, plugin: &ProductionPlugin) -> Vec<String> {
+        let mut failures = Vec::new();
+        if let Err(error) = unregister_plugin_routes(self.server, &plugin.declaration) {
+            failures.push(format!("{error:#}"));
+        }
+        for publication in &plugin.declaration.event_publications {
+            if let Err(error) = self.server.stop_plugin_bus_forwarder(&publication.kind) {
+                failures.push(format!("{error:#}"));
+            }
+        }
+        failures
+    }
+
+    /// The configuration as `plugin_id` runs with it: without settings it refused.
+    fn accepted_config(&self, plugin_id: &str) -> Arc<BmuxConfig> {
+        let Some(settings) = self.accepted.get(plugin_id) else {
+            return Arc::clone(&self.config);
+        };
+        let mut config = BmuxConfig::clone(&self.config);
+        match settings {
+            Some(settings) => config
+                .plugins
+                .settings
+                .insert(plugin_id.to_owned(), settings.clone()),
+            None => config.plugins.settings.remove(plugin_id),
+        };
+        Arc::new(config)
+    }
+
     async fn sync(&mut self, plugin_id: &str, reload: bool) -> Result<Change> {
         let running = self
             .live
             .get(plugin_id)
             .map(|plugin| ProductionPlugin::clone(&plugin));
-        let (registry, left_out) = scan_plugins(self.config, self.paths)?;
+        let (registry, left_out) = scan_plugins(&self.config, self.paths)?;
         let refused = left_out.get(plugin_id).cloned();
         self.report_problems(left_out, &registry);
         if let Some(reason) = refused {
             bmux_error::bail!("the installed plugin cannot run: {reason}");
         }
-        let installed = backend_enabled_plugins(self.config, &registry)?
+        let installed = backend_enabled_plugins(&self.config, &registry)?
             .iter()
             .any(|id| id == plugin_id)
             .then(|| registry.get(plugin_id))
@@ -311,6 +520,7 @@ impl<'a> PluginHost<'a> {
                 Ok(Change::Unchanged)
             }
             (Some(running), None) => {
+                self.accepted.remove(plugin_id);
                 if let Err(reason) = self.stop(&running).await {
                     return Ok(self.keep_stuck(running, reason));
                 }
@@ -353,11 +563,15 @@ impl<'a> PluginHost<'a> {
                 .clone(),
         };
         let previous = running.registered.clone();
+        let accepted = self.accepted_config(plugin_id);
+        let refused = self.refusals.take(plugin_id);
         if let Err(reason) = self.stop(&running).await {
             return Ok(self.keep_stuck(running, reason));
         }
         drop(running);
         let Err(error) = self.start(next, plan, Moment::Running).await else {
+            // With the settings of the configuration.
+            self.accepted.remove(plugin_id);
             self.runs(plugin_id);
             self.announce();
             return Ok(Change::Replaced);
@@ -370,12 +584,17 @@ impl<'a> PluginHost<'a> {
             plugin_id,
             error, "plugin did not start; starting the one before it again"
         );
+        let current = std::mem::replace(&mut self.config, accepted);
         let restored = match self.load(&previous, &before).await {
             Ok(instance) => self.start(instance, &before, Moment::Running).await,
             Err(failed) => Err(failed),
         };
+        self.config = current;
         match restored {
             Ok(()) => {
+                if let Some(refused) = refused {
+                    self.refusals.add(refused);
+                }
                 self.announce();
                 Ok(Change::RolledBack { error })
             }
@@ -389,7 +608,7 @@ impl<'a> PluginHost<'a> {
     /// What the host amounts to with `registry`'s plugins.
     fn plan(&self, registry: &PluginRegistry) -> Result<Plan> {
         let facts = HostFacts::new(
-            self.config,
+            &self.config,
             self.paths,
             registry,
             self.loading.runtime_owner.as_ref(),
@@ -403,7 +622,7 @@ impl<'a> PluginHost<'a> {
         Ok(Plan {
             facts: Arc::new(facts),
             order,
-            capabilities: available_capability_providers(self.config, registry)?,
+            capabilities: available_capability_providers(&self.config, registry)?,
         })
     }
 
@@ -434,6 +653,8 @@ impl<'a> PluginHost<'a> {
     async fn stop(&self, plugin: &ProductionPlugin) -> std::result::Result<(), String> {
         let plugin_id = plugin.declaration.id.as_str();
         self.live.remove(plugin_id);
+        // Another instance starts with the settings of that time.
+        self.refusals.take(plugin_id);
         LOADED_PLUGIN_CACHE.with(|cache| cache.borrow_mut().remove(plugin_id));
         bmux_plugin::global_service_locations().mark_remote(plugin_id);
         let alone = Arc::new(vec![plugin.clone()]);
@@ -463,7 +684,7 @@ impl<'a> PluginHost<'a> {
                     &alone,
                     &self.live.snapshot(),
                     &points,
-                    self.config,
+                    &self.config,
                     self.paths,
                     &bmux_plugin_runtime::shutdown_progress::ShutdownProgress::default(),
                 )
@@ -477,14 +698,7 @@ impl<'a> PluginHost<'a> {
                 failures.extend(result.err().map(|error| error.to_string()));
             }
         }
-        if let Err(error) = unregister_plugin_routes(self.server, &plugin.declaration) {
-            failures.push(format!("{error:#}"));
-        }
-        for publication in &plugin.declaration.event_publications {
-            if let Err(error) = self.server.stop_plugin_bus_forwarder(&publication.kind) {
-                failures.push(format!("{error:#}"));
-            }
-        }
+        failures.extend(self.unroute(plugin));
         if plugin.declaration.lifecycle.activate_on_startup {
             failures.extend(plugin.unfinished());
         }
@@ -530,7 +744,7 @@ impl<'a> PluginHost<'a> {
         // starts may be called back. Calls before then are refused.
         register_plugin_routes(self.server, &plugin.declaration, &self.live, &self.facts)?;
         let alone = Arc::new(vec![plugin.clone()]);
-        activate_loaded_plugins(&alone, &self.live.snapshot(), self.config, self.paths).await?;
+        activate_loaded_plugins(&alone, &self.live.snapshot(), &self.config, self.paths).await?;
         plugin
             .contribute_extensions(&points)
             .await
@@ -554,7 +768,7 @@ impl<'a> PluginHost<'a> {
     /// Let the host's facts and in-process lookups follow a plugin's removal.
     fn settle(&self, plan: &Plan) -> Result<()> {
         self.adopt_facts(plan);
-        install_typed_service_registry(&self.live.snapshot(), self.config, self.paths)
+        install_typed_service_registry(&self.live.snapshot(), &self.config, self.paths)
     }
 
     fn adopt_facts(&self, plan: &Plan) {
@@ -595,7 +809,8 @@ impl<'a> PluginHost<'a> {
 
     /// The outcome when no instance of `plugin_id` runs after a failed start.
     fn nothing_runs(&mut self, plugin_id: &str, error: &str) -> Result<Change> {
-        install_typed_service_registry(&self.live.snapshot(), self.config, self.paths)?;
+        self.accepted.remove(plugin_id);
+        install_typed_service_registry(&self.live.snapshot(), &self.config, self.paths)?;
         self.failed.insert(plugin_id.to_string(), error.to_string());
         self.problems
             .0
@@ -615,7 +830,14 @@ impl<'a> PluginHost<'a> {
 
     /// Tell attached clients which plugins run now.
     fn announce(&self) {
-        let plugins = running_plugins(&self.live.snapshot());
+        let running = self.live.snapshot();
+        self.config_changes.settings.hold_plugins(
+            running
+                .iter()
+                .filter(|plugin| !plugin.declaration.lifecycle.live_settings)
+                .map(|plugin| plugin.declaration.id.as_str()),
+        );
+        let plugins = running_plugins(&running);
         self.announced.send_modify(|set| {
             *set = Arc::new(PluginSet {
                 revision: set.revision + 1,
@@ -623,6 +845,15 @@ impl<'a> PluginHost<'a> {
             });
         });
     }
+}
+
+/// What a plugin said when it refused its settings, without the host's words
+/// around it.
+fn refusal(error: &bmux_error::Error) -> String {
+    let said = error.root_cause().to_string();
+    said.split_once("plugin outcome ")
+        .and_then(|(_, outcome)| outcome.split_once(": "))
+        .map_or_else(|| said.clone(), |(_, reason)| reason.to_owned())
 }
 
 /// A checked set of plugins the host can move to.

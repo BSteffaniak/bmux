@@ -35,14 +35,14 @@ use std::pin::Pin;
 use std::time::Instant;
 use std::time::{Duration, UNIX_EPOCH};
 use switchy_async::sync::{Mutex as AsyncMutex, mpsc, oneshot, watch};
-use switchy_log::{Instrument as _, debug, info, warn};
+use switchy_log::{Instrument as _, debug, error, info, warn};
 use switchy_thread::sync::{Arc, Mutex};
 use switchy_time::instant_now;
 use switchy_uuid::Uuid;
 
 use bmux_performance_state::{
-    PerformanceEventRateLimiter, PerformanceRecordingLevel, PerformanceSettingsReader,
-    PerformanceSettingsStore,
+    PerformanceCaptureSettings, PerformanceEventRateLimiter, PerformanceRecordingLevel,
+    PerformanceSettingsReader, PerformanceSettingsStore,
 };
 use bmux_recording_runtime::RollingRecordingSettings;
 
@@ -1760,14 +1760,32 @@ fn epoch_millis_now() -> u64 {
     now.as_millis() as u64
 }
 
-/// The server's performance capture settings, from the static config. The
-/// event-push rate limiter reads them; plugins change them through the
-/// port [`BmuxServer::host_port_binder`] offers.
+/// The server's performance capture settings, from the configuration it starts
+/// with. The event-push rate limiter reads them; a changed configuration
+/// replaces them ([`BmuxServer::configuration_changed`]), and plugins change
+/// them through the port [`BmuxServer::host_port_binder`] offers.
 fn performance_settings_store(config: &BmuxConfig) -> PerformanceSettingsStore {
     PerformanceSettingsStore::from_config(config)
 }
 
 impl BmuxServer {
+    /// Take what a running server uses itself of a changed configuration.
+    /// Settings that did not change stay as plugins may have set them since.
+    pub fn configuration_changed(&self, before: &BmuxConfig, after: &BmuxConfig) {
+        use bmux_performance_state::{
+            PerformanceSettingsReader as _, PerformanceSettingsWriter as _,
+        };
+        let store = &self.state.performance_settings;
+        let current = store.current();
+        let next = current.with_changes(
+            &PerformanceCaptureSettings::from_config(before),
+            &PerformanceCaptureSettings::from_config(after),
+        );
+        if next != current {
+            store.set(next);
+        }
+    }
+
     /// Record the BPDL access classes a provider declares for one routed
     /// service endpoint. Admitted streams reach only routes whose class is
     /// declared and authorized; registering a handler declares nothing.
@@ -1931,13 +1949,13 @@ impl BmuxServer {
         _shell_integration_root: Option<std::path::PathBuf>,
         server_control_principal_id: Uuid,
         compression: CompressionPolicy,
+        config: &BmuxConfig,
     ) -> Self {
         // `snapshot_manager` is retained on the API for backward
         // compatibility but is ignored: snapshot persistence belongs to
         // plugins.
         let _ = snapshot_manager;
 
-        let config = BmuxConfig::load().unwrap_or_default();
         let (shutdown_tx, _) = watch::channel(false);
 
         // The recording plugin owns construction of `RecordingRuntime`
@@ -1946,7 +1964,7 @@ impl BmuxServer {
         // registered `RecordingPluginConfig` before plugin activation
         // so the plugin has the config paths it needs at that time.
 
-        let performance_settings = performance_settings_store(&config);
+        let performance_settings = performance_settings_store(config);
 
         let (event_broadcast_tx, _) =
             switchy_async::sync::broadcast::channel::<Event>(EVENT_PUSH_CHANNEL_CAPACITY);
@@ -2030,22 +2048,35 @@ impl BmuxServer {
         self
     }
 
-    /// Create a server with an explicit endpoint.
+    /// Create a server with an explicit endpoint, and the default configuration's
+    /// performance settings. If that configuration is invalid, the server uses built-in
+    /// settings and logs an error saying so; [`Self::from_config_paths`] refuses instead.
     #[must_use]
     pub fn new(endpoint: IpcEndpoint) -> Self {
+        let config = BmuxConfig::load().unwrap_or_else(|error| {
+            error!(
+                path = %ConfigPaths::default().config_file().display(),
+                %error,
+                "the configuration is invalid; this server uses built-in settings instead"
+            );
+            BmuxConfig::default()
+        });
         Self::new_with_snapshot(
             endpoint,
             None,
             None,
             Uuid::new_v4(),
             CompressionPolicy::default(),
+            &config,
         )
     }
 
     /// Create a server with endpoint derived from config paths.
-    #[must_use]
-    pub fn from_config_paths(paths: &ConfigPaths) -> Self {
-        let config = BmuxConfig::load_from_path(&paths.config_file()).unwrap_or_default();
+    ///
+    /// # Errors
+    /// Returns an error if the configuration there is invalid.
+    pub fn from_config_paths(paths: &ConfigPaths) -> Result<Self> {
+        let config = Self::load_config(paths)?;
         let rolling_defaults = rolling_recording_settings_from_config(&config);
         Self::from_config_paths_with_rolling_options(
             paths,
@@ -2057,13 +2088,15 @@ impl BmuxServer {
 
     /// Create a server with endpoint derived from config paths and explicit
     /// rolling-recording boot options.
-    #[must_use]
+    ///
+    /// # Errors
+    /// Returns an error if the configuration there is invalid.
     pub fn from_config_paths_with_rolling_options(
         paths: &ConfigPaths,
         rolling_recording_auto_start: bool,
         rolling_window_secs: u64,
         rolling_event_kinds: &[RecordingEventKind],
-    ) -> Self {
+    ) -> Result<Self> {
         Self::from_config_paths_with_start_options(
             paths,
             rolling_recording_auto_start,
@@ -2079,15 +2112,32 @@ impl BmuxServer {
     /// Rolling-recording auto-start and related options are consumed
     /// by the recording plugin during its `activate` callback; server
     /// no longer owns recording-domain startup.
-    #[must_use]
+    ///
+    /// # Errors
+    /// Returns an error if the configuration there is invalid.
     pub fn from_config_paths_with_start_options(
         paths: &ConfigPaths,
         _rolling_recording_auto_start: bool,
         _rolling_window_secs: u64,
         _rolling_event_kinds: &[RecordingEventKind],
         pane_shell_integration_override: Option<bool>,
+    ) -> Result<Self> {
+        let config = Self::load_config(paths)?;
+        Ok(Self::from_loaded_config(
+            paths,
+            &config,
+            pane_shell_integration_override,
+        ))
+    }
+
+    /// Create a server for a configuration that is loaded already, with the
+    /// endpoint derived from `paths`.
+    #[must_use]
+    pub fn from_loaded_config(
+        paths: &ConfigPaths,
+        config: &BmuxConfig,
+        pane_shell_integration_override: Option<bool>,
     ) -> Self {
-        let config = BmuxConfig::load_from_path(&paths.config_file()).unwrap_or_default();
         #[cfg(unix)]
         let endpoint = IpcEndpoint::unix_socket(paths.server_socket());
 
@@ -2113,13 +2163,26 @@ impl BmuxServer {
             shell_integration_root,
             server_control_principal_id,
             config.behavior.compression.policy(),
+            config,
         )
         .with_ipc_security(ConfigPaths::local_ipc_policy())
     }
 
+    fn load_config(paths: &ConfigPaths) -> Result<BmuxConfig> {
+        let path = paths.config_file();
+        BmuxConfig::load_from_path(&path).with_context(|| {
+            format!(
+                "the server needs a valid configuration, and {} is not",
+                path.display()
+            )
+        })
+    }
+
     /// Create a server using default bmux config paths.
-    #[must_use]
-    pub fn from_default_paths() -> Self {
+    ///
+    /// # Errors
+    /// Returns an error if the configuration there is invalid.
+    pub fn from_default_paths() -> Result<Self> {
         Self::from_config_paths(&ConfigPaths::default())
     }
 
@@ -7886,5 +7949,22 @@ mod tests {
             &bmux_error::Error::new(too_large()).context("sending reply")
         ));
         assert!(!is_frame_too_large_error(&bmux_error::err!("other")));
+    }
+    #[test]
+    fn an_invalid_configuration_is_refused_not_replaced_by_defaults() {
+        let root = switchy_fs::tempdir().expect("tempdir");
+        let paths = ConfigPaths::new(
+            root.path().join("config"),
+            root.path().join("runtime"),
+            root.path().join("data"),
+            root.path().join("state"),
+        );
+        assert!(BmuxServer::from_config_paths(&paths).is_ok());
+        std::fs::create_dir_all(&paths.config_dir).expect("config directory");
+        std::fs::write(paths.config_file(), "[plugins]\ndisabled = \"x\"\n").expect("config");
+        let error = BmuxServer::from_config_paths(&paths)
+            .err()
+            .expect("an invalid configuration is refused");
+        assert!(format!("{error:#}").contains("bmux.toml"), "{error:#}");
     }
 }

@@ -74,6 +74,18 @@ impl Modifiers {
     pub const fn is_empty(self) -> bool {
         !self.ctrl && !self.alt && !self.shift && !self.super_key && !self.hyper && !self.meta
     }
+
+    /// The modifier parameter of xterm and kitty key sequences: 1 plus 1 for Shift, 2 for Alt,
+    /// 4 for Ctrl, 8 for Super, 16 for Hyper and 32 for Meta.
+    #[must_use]
+    pub const fn param(self) -> u8 {
+        1 + self.shift as u8
+            + 2 * self.alt as u8
+            + 4 * self.ctrl as u8
+            + 8 * self.super_key as u8
+            + 16 * self.hyper as u8
+            + 32 * self.meta as u8
+    }
 }
 
 /// Kind of keyboard event reported by the Kitty keyboard protocol.

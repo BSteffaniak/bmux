@@ -15,6 +15,8 @@ use std::path::PathBuf;
 use switchy_error_derive::Error;
 
 pub mod application;
+mod atomic_write;
+mod check;
 mod document_composition;
 mod engine;
 
@@ -26,6 +28,11 @@ pub use application::{
     ConfigFamilyResolution, ConfigLayer, ConfigRequirement, ConfigSource,
     capture_host_configuration, resolve_application_configuration,
     resolve_application_configuration_with_context,
+};
+pub use atomic_write::update_file;
+pub use check::{
+    ConfigCheck, ConfigProblem, ConfigProblemKind, check_config_files, check_config_text,
+    load_config_text, quoted_key,
 };
 
 const STARTUP_SNAPSHOT_MARKER: &str = "_bmux_startup_snapshot";
@@ -263,6 +270,7 @@ impl ConfigLoadOverrides {
 
 pub mod artifact_approval;
 pub mod keybind;
+pub mod live;
 pub mod paths;
 pub mod principal_id;
 mod rendering;
@@ -705,32 +713,45 @@ fn resolve_config_override_path(value: &std::ffi::OsStr) -> PathBuf {
 }
 
 fn reject_removed_presentation_settings(value: &bmux_toml::Value, path: &str) -> Result<()> {
-    let Some(table) = value.as_table() else {
-        return Ok(());
-    };
-    for (key, child) in table {
-        let child_path = if path.is_empty() {
-            key.clone()
-        } else {
-            format!("{path}.{key}")
-        };
+    let prefix: Vec<_> = path
+        .split('.')
+        .filter(|part| !part.is_empty())
+        .map(str::to_owned)
+        .collect();
+    removed_presentation_setting(value, &prefix).map_or(Ok(()), |(path, message)| {
+        Err(ConfigError::InvalidValue {
+            field: path.join("."),
+            value: message.to_owned(),
+        })
+    })
+}
+
+/// The first setting in `value`, which is at `path`, that bmux had once, and what is there
+/// instead.
+fn removed_presentation_setting(
+    value: &bmux_toml::Value,
+    path: &[String],
+) -> Option<(Vec<String>, &'static str)> {
+    for (key, child) in value.as_table()? {
+        let mut child_path = path.to_vec();
+        child_path.push(key.clone());
         if key == "status_bar" && path.is_empty() {
-            return Err(ConfigError::InvalidValue {
-                field: child_path,
-                value: "removed; configure plugins.settings.\"bmux.tab_bar\" or plugins.settings.\"bmux.sidebar\" instead"
-                    .to_string(),
-            });
+            return Some((
+                child_path,
+                "removed; configure plugins.settings.\"bmux.tab_bar\" or plugins.settings.\"bmux.sidebar\" instead",
+            ));
         }
-        if key == "status_position" && path.ends_with("appearance") {
-            return Err(ConfigError::InvalidValue {
-                field: child_path,
-                value: "removed; configure plugins.settings.\"bmux.tab_bar\".placement instead"
-                    .to_string(),
-            });
+        if key == "status_position" && path.last().is_some_and(|table| table == "appearance") {
+            return Some((
+                child_path,
+                "removed; configure plugins.settings.\"bmux.tab_bar\".placement instead",
+            ));
         }
-        reject_removed_presentation_settings(child, &child_path)?;
+        if let Some(found) = removed_presentation_setting(child, &child_path) {
+            return Some(found);
+        }
     }
-    Ok(())
+    None
 }
 
 fn load_toml_file(path: &std::path::Path) -> Result<bmux_toml::Value> {
@@ -744,15 +765,64 @@ fn load_toml_file(path: &std::path::Path) -> Result<bmux_toml::Value> {
     Ok(value)
 }
 
+/// The file at `path`, which may be missing.
+fn file_layer(path: &std::path::Path) -> bmux_config_composition::Layer {
+    bmux_config_composition::Layer::File {
+        path: resolve_config_override_path(path.as_os_str()),
+        requirement: bmux_config_composition::Requirement::Optional,
+    }
+}
+
+/// The name of the layer that is the main configuration file.
+const PRIMARY_LAYER: &str = "primary";
+
+/// The layers around the main one, `primary`, lowest precedence first: base file (unless
+/// `BMUX_NO_BASE_CONFIG` drops it), primary, mutable state overlay, `BMUX_CONFIG`,
+/// `BMUX_CONFIG_TOML`, `--config`. Only the files a user named must exist.
+fn layers_with(
+    primary: bmux_config_composition::Layer,
+    state: &std::path::Path,
+    overrides: &ConfigLoadOverrides,
+) -> Vec<(String, bmux_config_composition::Layer)> {
+    use bmux_config_composition::{Layer, Requirement};
+    let required = |path: &std::ffi::OsStr| Layer::File {
+        path: resolve_config_override_path(path),
+        requirement: Requirement::Required,
+    };
+    let mut layers = Vec::new();
+    if let Some(base) = &overrides.base_config_path
+        && !base_config_disabled()
+    {
+        layers.push(("base".to_owned(), file_layer(base)));
+    }
+    layers.push((PRIMARY_LAYER.to_owned(), primary));
+    layers.push(("state".to_owned(), file_layer(state)));
+    if let Some(path) = &overrides.env_config_path {
+        layers.push((BMUX_CONFIG_ENV.to_owned(), required(path.as_os_str())));
+    }
+    if let Some(text) = &overrides.env_config_toml {
+        layers.push(("BMUX_CONFIG_TOML".to_owned(), Layer::Text(text.clone())));
+    }
+    if let Some(path) = &overrides.cli_config_path {
+        layers.push(("--config".to_owned(), required(path.as_os_str())));
+    }
+    layers
+}
+
 fn merged_raw_config_value_with_overrides(
     base_path: &std::path::Path,
     explicit_overrides: Option<&ConfigLoadOverrides>,
 ) -> Result<Option<bmux_toml::Value>> {
-    let mut source_paths = Vec::new();
-    if switchy_fs::exists(base_path) {
-        source_paths.push(base_path.to_path_buf());
-    }
+    merged_raw_config_value_with_primary(base_path, file_layer(base_path), explicit_overrides)
+}
 
+/// The layers that the configuration at `base_path` is loaded from, with `primary` as what that
+/// file holds. Loading, checking and following a configuration all take them from here.
+fn config_layers(
+    base_path: &std::path::Path,
+    primary: bmux_config_composition::Layer,
+    explicit_overrides: Option<&ConfigLoadOverrides>,
+) -> Vec<(String, bmux_config_composition::Layer)> {
     // Apply override layers (base / env / cli) only when:
     //   - the caller provided explicit non-empty overrides, OR
     //   - the base_path points at the current default config file.
@@ -760,101 +830,37 @@ fn merged_raw_config_value_with_overrides(
     // Process-scoped overrides belong to default-config loading. Applying them
     // to unrelated explicit paths makes independent loads interfere and can
     // redirect a caller to another task's temporary file.
-    let process_overrides = process_config_overrides()
-        .read()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone();
-    let has_explicit_overrides = explicit_overrides.is_some_and(|overrides| !overrides.is_empty());
-    let matches_default_config_file = base_path == ConfigPaths::default().config_file();
-    let include_override_layers = has_explicit_overrides || matches_default_config_file;
-
-    if !include_override_layers {
-        let value = engine::compose(
-            source_paths
-                .into_iter()
-                .enumerate()
-                .map(|(index, path)| {
-                    (
-                        format!("file:{index}"),
-                        bmux_config_composition::Layer::File {
-                            path,
-                            requirement: bmux_config_composition::Requirement::Required,
-                        },
-                    )
-                })
-                .collect(),
-        )?;
-        if let Some(value) = &value {
-            reject_removed_presentation_settings(value, "")?;
-        }
-        return Ok(value);
-    }
-
-    let resolved_overrides = explicit_overrides
-        .cloned()
+    let explicit = explicit_overrides
         .filter(|overrides| !overrides.is_empty())
-        .or_else(|| {
-            matches_default_config_file
-                .then_some(process_overrides)
-                .flatten()
-        })
-        .unwrap_or_else(|| ConfigLoadOverrides::from_env_with_cli(None));
+        .cloned();
+    let default = ConfigPaths::default();
+    let overrides = match explicit {
+        Some(overrides) => overrides,
+        None if base_path == default.config_file() => ConfigLoadOverrides::for_process(),
+        None => return vec![(PRIMARY_LAYER.to_owned(), primary)],
+    };
+    layers_with(primary, &default.state_config_file(), &overrides)
+}
 
-    // Precedence (low → high):
-    //   base_config_path → primary config → mutable state overlay → BMUX_CONFIG env → --config flag
-    // Prepend the base layer so it sits below everything else. Skip the
-    // base layer entirely when `BMUX_NO_BASE_CONFIG` is truthy.
-    if !base_config_disabled()
-        && let Some(base) = resolved_overrides.base_config_path.as_ref()
-        && switchy_fs::exists(base)
-    {
-        source_paths.insert(0, base.clone());
-    }
-
-    let state_overlay_path = ConfigPaths::default().state_config_file();
-    if switchy_fs::exists(&state_overlay_path) {
-        source_paths.push(state_overlay_path);
-    }
-
-    if let Some(value) = resolved_overrides.env_config_path {
-        let path = resolve_config_override_path(value.as_os_str());
-        if !switchy_fs::exists(&path) {
-            return Err(ConfigError::FileNotFound { path });
+/// The composed layers of the configuration at `base_path`, with `primary` as what that file
+/// holds.
+fn merged_raw_config_value_with_primary(
+    base_path: &std::path::Path,
+    primary: bmux_config_composition::Layer,
+    explicit_overrides: Option<&ConfigLoadOverrides>,
+) -> Result<Option<bmux_toml::Value>> {
+    use bmux_config_composition::{Layer, Requirement};
+    let mut layers = Vec::new();
+    for (name, layer) in config_layers(base_path, primary, explicit_overrides) {
+        if let Layer::File { path, requirement } = &layer
+            && !switchy_fs::exists(path)
+        {
+            if *requirement == Requirement::Required {
+                return Err(ConfigError::FileNotFound { path: path.clone() });
+            }
+            continue;
         }
-        source_paths.push(path);
-    }
-
-    let mut layers: Vec<_> = source_paths
-        .into_iter()
-        .enumerate()
-        .map(|(index, path)| {
-            (
-                format!("file:{index}"),
-                bmux_config_composition::Layer::File {
-                    path,
-                    requirement: bmux_config_composition::Requirement::Required,
-                },
-            )
-        })
-        .collect();
-    if let Some(text) = resolved_overrides.env_config_toml {
-        layers.push((
-            "environment-inline".into(),
-            bmux_config_composition::Layer::Text(text),
-        ));
-    }
-    if let Some(value) = resolved_overrides.cli_config_path {
-        let path = resolve_config_override_path(value.as_os_str());
-        if !switchy_fs::exists(&path) {
-            return Err(ConfigError::FileNotFound { path });
-        }
-        layers.push((
-            "cli".into(),
-            bmux_config_composition::Layer::File {
-                path,
-                requirement: bmux_config_composition::Requirement::Required,
-            },
-        ));
+        layers.push((name, layer));
     }
     let merged = engine::compose(layers)?;
     if let Some(value) = &merged {
@@ -1145,6 +1151,7 @@ fn resolve_composed_document_with_context(
 
 /// Root configuration structure for bmux, deserialized from `bmux.toml`
 #[derive(Debug, Clone, Serialize, Deserialize, Default, ConfigDoc)]
+#[config_doc(reload = "restart")]
 #[serde(default)]
 pub struct BmuxConfig {
     /// Core session defaults: shell, scrollback depth, and server connection settings
@@ -1203,7 +1210,7 @@ pub struct BmuxConfig {
 
 /// Declarative defaults consumed by the presenter plugin, not core runtime behavior.
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq, ConfigDoc)]
-#[config_doc(section = "presenter")]
+#[config_doc(section = "presenter", reload = "restart")]
 #[serde(default)]
 pub struct PresenterConfig {
     /// Browser output configuration
@@ -1219,7 +1226,7 @@ impl PresenterConfig {
 
 /// Browser output configuration for the presenter plugin.
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq, ConfigDoc)]
-#[config_doc(section = "presenter.web")]
+#[config_doc(section = "presenter.web", reload = "restart")]
 #[serde(default)]
 pub struct PresenterWebConfig {
     /// Browser output mode: off, mirror terminal output, or browser only
@@ -1243,7 +1250,7 @@ pub enum PresenterWebMode {
 
 /// Browser hosting with opt-in token authentication.
 #[derive(Debug, Clone, Serialize, Deserialize, ConfigDoc)]
-#[config_doc(section = "web")]
+#[config_doc(section = "web", reload = "restart")]
 #[serde(default, from = "WebConfigFile", into = "WebConfigFile")]
 pub struct WebConfig {
     /// Listener IP (default 127.0.0.1); independent of authentication
@@ -1349,7 +1356,7 @@ pub enum WebAuth {
 
 /// Clipboard integration and remote sync behavior.
 #[derive(Debug, Clone, Serialize, Deserialize, Default, ConfigDoc)]
-#[config_doc(section = "clipboard")]
+#[config_doc(section = "clipboard", reload = "live")]
 #[serde(default)]
 pub struct ClipboardConfig {
     /// Remote clipboard sync policy.
@@ -1375,6 +1382,7 @@ pub enum ClipboardOsc52Policy {
 
 /// Remote clipboard sync policy and limits.
 #[derive(Debug, Clone, Serialize, Deserialize, ConfigDoc)]
+#[config_doc(reload = "live")]
 #[serde(default)]
 pub struct ClipboardRemoteSyncConfig {
     /// Enable client-to-remote clipboard sync.
@@ -1433,7 +1441,7 @@ pub enum ClipboardRemoteSyncMode {
 
 /// Structured operational diagnostics captured from tracing events.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ConfigDoc)]
-#[config_doc(section = "diagnostics")]
+#[config_doc(section = "diagnostics", reload = "restart")]
 #[serde(default)]
 pub struct DiagnosticsConfig {
     /// Enable the operational diagnostics event sink.
@@ -1493,7 +1501,7 @@ pub enum DiagnosticTraceLevel {
 
 /// Kiosk profile configuration for SSH-first locked sessions.
 #[derive(Debug, Clone, Serialize, Deserialize, Default, ConfigDoc)]
-#[config_doc(section = "kiosk")]
+#[config_doc(section = "kiosk", reload = "live")]
 #[serde(default)]
 pub struct KioskConfig {
     /// Shared defaults inherited by all kiosk profiles.
@@ -1509,6 +1517,7 @@ pub struct KioskConfig {
 
 /// Shared kiosk defaults.
 #[derive(Debug, Clone, Serialize, Deserialize, ConfigDoc)]
+#[config_doc(reload = "live")]
 #[serde(default, from = "KioskDefaultsFile", into = "KioskDefaultsFile")]
 pub struct KioskDefaultsConfig {
     /// Enable kiosk features and commands. Only an explicit `false` refuses
@@ -1653,6 +1662,7 @@ pub struct KioskProfileConfig {
 
 /// File output locations for generated kiosk assets.
 #[derive(Debug, Clone, Serialize, Deserialize, Default, ConfigDoc)]
+#[config_doc(reload = "live")]
 #[serde(default)]
 pub struct KioskFilesConfig {
     /// Destination path for generated sshd include content.
@@ -1681,7 +1691,7 @@ pub enum KioskSandboxMode {
 
 /// Sandbox workflow defaults for cleanup and isolation operations.
 #[derive(Debug, Clone, Serialize, Deserialize, Default, ConfigDoc)]
-#[config_doc(section = "sandbox")]
+#[config_doc(section = "sandbox", reload = "live")]
 #[serde(default)]
 pub struct SandboxConfig {
     /// Cleanup policy defaults used by `bmux sandbox cleanup`.
@@ -1691,7 +1701,7 @@ pub struct SandboxConfig {
 
 /// Cleanup policy defaults for sandbox maintenance commands.
 #[derive(Debug, Clone, Serialize, Deserialize, ConfigDoc)]
-#[config_doc(section = "sandbox.cleanup")]
+#[config_doc(section = "sandbox.cleanup", reload = "live")]
 #[serde(default)]
 pub struct SandboxCleanupConfig {
     /// When true, cleanup removes only failed/aborted sandboxes.
@@ -1725,7 +1735,7 @@ pub enum SandboxCleanupSource {
 /// Local and remote connection target profiles used by `bmux connect` and
 /// global command targeting.
 #[derive(Debug, Clone, Serialize, Deserialize, Default, ConfigDoc)]
-#[config_doc(section = "connections")]
+#[config_doc(section = "connections", reload = "live")]
 #[serde(default)]
 pub struct ConnectionsConfig {
     /// Default command target when `--target` is not passed.
@@ -1814,7 +1824,7 @@ pub enum ClientDiagnosticLevel {
 
 /// Runtime diagnostic log rotation and retention settings.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ConfigDoc)]
-#[config_doc(section = "logs")]
+#[config_doc(section = "logs", reload = "restart")]
 #[serde(default)]
 pub struct LogsConfig {
     /// Default completed-log retention for sinks that do not override it.
@@ -1845,7 +1855,7 @@ impl Default for LogsConfig {
 
 /// Server process diagnostic log settings.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ConfigDoc)]
-#[config_doc(section = "logs.server")]
+#[config_doc(section = "logs.server", reload = "restart")]
 #[serde(default)]
 pub struct ServerLogConfig {
     /// Sink mode: `segmented`, `unified`, or `off`.
@@ -1871,7 +1881,7 @@ impl Default for ServerLogConfig {
 
 /// Attach/client process diagnostic log settings.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ConfigDoc)]
-#[config_doc(section = "logs.client")]
+#[config_doc(section = "logs.client", reload = "restart")]
 #[serde(default)]
 pub struct ClientLogConfig {
     /// Sink mode: `segmented`, `unified`, or `off`.
@@ -1885,8 +1895,10 @@ pub struct ClientLogConfig {
     /// Maximum total disk usage in MiB.
     pub max_total_mb: usize,
     /// Slow frame warning threshold in milliseconds.
+    #[config_doc(reload = "live")]
     pub slow_frame_ms: u64,
     /// Slow terminal write warning threshold in milliseconds.
+    #[config_doc(reload = "live")]
     pub slow_terminal_write_ms: u64,
     /// Metrics summary window in milliseconds.
     pub metrics_window_ms: u64,
@@ -1921,7 +1933,7 @@ pub enum SchedulingMode {
 
 /// Automatic OS scheduling and child PTY priority isolation settings.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ConfigDoc)]
-#[config_doc(section = "performance.scheduling")]
+#[config_doc(section = "performance.scheduling", reload = "restart")]
 #[serde(default)]
 pub struct SchedulingConfig {
     /// Process scheduling policy (`interactive` or `os_default`).
@@ -1970,7 +1982,7 @@ impl SchedulingConfig {
 
 /// Performance diagnostics capture and scheduling settings.
 #[derive(Debug, Clone, Serialize, Deserialize, ConfigDoc)]
-#[config_doc(section = "performance")]
+#[config_doc(section = "performance", reload = "live")]
 #[serde(default)]
 pub struct PerformanceConfig {
     /// Capture verbosity for performance telemetry written into recording custom events.
@@ -2002,7 +2014,7 @@ impl Default for PerformanceConfig {
 ///
 /// Records pane I/O and lifecycle events to disk.
 #[derive(Debug, Clone, Serialize, Deserialize, ConfigDoc)]
-#[config_doc(section = "recording")]
+#[config_doc(section = "recording", reload = "restart")]
 #[serde(default)]
 #[allow(clippy::struct_excessive_bools)]
 pub struct RecordingConfig {
@@ -2093,7 +2105,7 @@ pub const DEFAULT_RECORDING_EXPORT_FPS: u32 = 24;
 
 /// Defaults for `recording export` rendering behavior.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ConfigDoc)]
-#[config_doc(section = "recording.export")]
+#[config_doc(section = "recording.export", reload = "restart")]
 #[serde(default)]
 pub struct RecordingExportConfig {
     /// Target frames per second default for exports. GIF shows at most 50.
@@ -2289,7 +2301,7 @@ pub enum RecordingExportPaletteSource {
 
 /// Core session defaults: shell, scrollback depth, and server connection settings
 #[derive(Debug, Clone, Serialize, Deserialize, ConfigDoc)]
-#[config_doc(section = "general")]
+#[config_doc(section = "general", reload = "restart")]
 #[serde(default)]
 pub struct GeneralConfig {
     /// Default interaction mode when starting bmux
@@ -2297,6 +2309,7 @@ pub struct GeneralConfig {
     pub default_mode: Mode,
     /// Enable mouse support for clicking to focus panes, scrolling through
     /// output, and dragging to resize pane borders
+    #[config_doc(reload = "live")]
     pub mouse_support: bool,
     /// Default shell to launch in new panes. When unset, uses the SHELL
     /// environment variable or falls back to /bin/sh.
@@ -2324,7 +2337,7 @@ impl Default for GeneralConfig {
 
 /// Visual styling: pane borders and window titles
 #[derive(Debug, Clone, Serialize, Deserialize, Default, ConfigDoc)]
-#[config_doc(section = "appearance")]
+#[config_doc(section = "appearance", reload = "restart")]
 #[serde(default)]
 pub struct AppearanceConfig {
     /// Drawing style for pane borders. NONE hides borders entirely, giving
@@ -2338,6 +2351,7 @@ pub struct AppearanceConfig {
     pub window_title_format: String,
     /// Field arrangement for multi-field prompt forms. AUTO follows the
     /// requesting plugin's hint and otherwise uses COMPACT.
+    #[config_doc(reload = "live")]
     pub prompt_form_layout: PromptFormLayoutSetting,
 }
 
@@ -2383,7 +2397,7 @@ pub struct ScrollbackPaneRule {
 
 /// Scrollback snapshot and per-pane mode behavior.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ConfigDoc)]
-#[config_doc(section = "behavior.scrollback")]
+#[config_doc(section = "behavior.scrollback", reload = "live")]
 #[serde(default)]
 pub struct ScrollbackBehaviorConfig {
     /// Default scrollback mode. LIVE preserves current streaming behavior;
@@ -2417,7 +2431,7 @@ impl Default for ScrollbackBehaviorConfig {
 /// Runtime behavior toggles for terminal protocol handling, layout persistence,
 /// and build compatibility
 #[derive(Debug, Clone, Serialize, Deserialize, ConfigDoc)]
-#[config_doc(section = "behavior")]
+#[config_doc(section = "behavior", reload = "restart")]
 #[serde(default)]
 #[allow(clippy::struct_excessive_bools)]
 pub struct BehaviorConfig {
@@ -2428,6 +2442,7 @@ pub struct BehaviorConfig {
     /// entirely. ANY rings for bells from any pane. CURRENT only rings for
     /// panes of the tab this client shows. OTHER only rings for panes of
     /// tabs it does not show.
+    #[config_doc(reload = "live")]
     pub bell_action: BellAction,
     /// Automatically rename windows based on the currently running command
     /// in the focused pane
@@ -2451,21 +2466,26 @@ pub struct BehaviorConfig {
     pub pane_shell_integration: bool,
     /// Enable protocol query/reply tracing in the runtime. Useful for
     /// debugging terminal protocol behavior with CSI/OSC/DCS sequences.
+    #[config_doc(reload = "live")]
     pub protocol_trace_enabled: bool,
     /// Maximum number of in-memory protocol trace events to retain.
     /// Must be at least 1.
+    #[config_doc(reload = "live")]
     pub protocol_trace_capacity: usize,
     /// What to do when the bmux terminfo entry is missing from the system.
     /// ask prompts before installing. always installs silently. never skips
     /// installation, which may degrade terminal rendering.
+    #[config_doc(reload = "live")]
     pub terminfo_auto_install: TerminfoAutoInstall,
     /// Number of days to wait before prompting again after the user declines
     /// terminfo installation
+    #[config_doc(reload = "live")]
     pub terminfo_prompt_cooldown_days: u64,
     /// What to do when the running server was built from a different version
     /// than the current CLI binary. ignore skips stale-build checks. warn
     /// connects with a warning message. error refuses to connect until the
     /// server is restarted.
+    #[config_doc(reload = "live")]
     pub stale_build_action: StaleBuildAction,
     /// Enable the Kitty keyboard protocol for enhanced key reporting.
     /// When true, bmux negotiates enhanced keyboard mode with the outer
@@ -2487,6 +2507,7 @@ pub struct BehaviorConfig {
     /// How to restore pane content when hidden panes become visible again
     /// (e.g. after exiting zoom). SNAPSHOT re-fetches from the server for
     /// guaranteed accuracy. RETAIN keeps parsers in memory for instant restore.
+    #[config_doc(reload = "live")]
     pub pane_restore_method: PaneRestoreMethod,
     /// Scrollback snapshot and per-pane mode behavior.
     #[config_doc(nested)]
@@ -2552,7 +2573,7 @@ impl Default for BehaviorConfig {
 
 /// Damage coalescing behavior for attach rendering.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ConfigDoc)]
-#[config_doc(section = "behavior.damage")]
+#[config_doc(section = "behavior.damage", reload = "live")]
 #[serde(default)]
 pub struct DamageBehaviorConfig {
     /// Maximum damaged rectangles to track per surface before falling back to a full-surface repaint.
@@ -2576,7 +2597,7 @@ impl Default for DamageBehaviorConfig {
 
 /// Attach event burst coalescing behavior.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ConfigDoc)]
-#[config_doc(section = "behavior.event_coalescing")]
+#[config_doc(section = "behavior.event_coalescing", reload = "live")]
 #[serde(default)]
 pub struct EventCoalescingBehaviorConfig {
     /// Maximum ready server events to drain before rendering one attach frame.
@@ -2611,7 +2632,7 @@ fn validate_damage_behavior_config(damage: &DamageBehaviorConfig) -> Result<()> 
 
 /// Mouse interaction behavior for attach mode.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ConfigDoc)]
-#[config_doc(section = "behavior.mouse")]
+#[config_doc(section = "behavior.mouse", reload = "live")]
 #[serde(default)]
 #[allow(clippy::struct_excessive_bools)]
 pub struct MouseBehaviorConfig {
@@ -2687,7 +2708,7 @@ impl Default for MouseBehaviorConfig {
 /// picks its colors from the background it detects picks them for what is
 /// drawn. Colors are `#rrggbb` (or `#rgb`).
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq, ConfigDoc)]
-#[config_doc(section = "behavior.terminal_colors")]
+#[config_doc(section = "behavior.terminal_colors", reload = "restart")]
 #[serde(default)]
 pub struct TerminalColorsConfig {
     /// Default foreground color. Unset, the pane terminal profile's
@@ -2704,7 +2725,7 @@ pub struct TerminalColorsConfig {
 
 /// Terminal image protocol behavior.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ConfigDoc)]
-#[config_doc(section = "behavior.images")]
+#[config_doc(section = "behavior.images", reload = "restart")]
 #[serde(default)]
 pub struct ImageBehaviorConfig {
     /// Master switch for Sixel, Kitty graphics, and iTerm2 inline image
@@ -2753,7 +2774,7 @@ impl ImageBehaviorConfig {
 ///
 /// Default is `enabled = true`, `images = auto`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ConfigDoc)]
-#[config_doc(section = "behavior.compression")]
+#[config_doc(section = "behavior.compression", reload = "restart")]
 #[serde(default)]
 pub struct CompressionConfig {
     /// Master switch.  When false, nothing is compressed on this machine's
@@ -2916,7 +2937,7 @@ pub enum PaneRestoreMethod {
 /// Settings for multiple clients attached to the same session, controlling
 /// independent views and mode synchronization
 #[derive(Debug, Clone, Serialize, Deserialize, Default, ConfigDoc)]
-#[config_doc(section = "multi_client")]
+#[config_doc(section = "multi_client", reload = "restart")]
 #[serde(default)]
 pub struct MultiClientConfig {
     /// Allow clients to have independent views of the same session, with
@@ -2924,6 +2945,7 @@ pub struct MultiClientConfig {
     pub allow_independent_views: bool,
     /// When true, new clients automatically track the leader client's focused
     /// pane and scroll position. When false, clients start with an independent view.
+    #[config_doc(reload = "live")]
     pub default_follow_mode: bool,
     /// Maximum number of clients that can attach to a single session.
     /// Set to 0 for unlimited.
@@ -2936,7 +2958,7 @@ pub struct MultiClientConfig {
 /// Plugin discovery, enablement, and per-plugin settings. Bundled plugins are
 /// enabled by default unless their manifest marks them as opt-in.
 #[derive(Debug, Clone, Serialize, Deserialize, Default, ConfigDoc)]
-#[config_doc(section = "plugins")]
+#[config_doc(section = "plugins", reload = "restart")]
 #[serde(default)]
 pub struct PluginConfig {
     /// Plugin IDs to enable in addition to the bundled defaults. Bundled
@@ -2956,7 +2978,8 @@ pub struct PluginConfig {
     /// not enable an otherwise opt-in plugin.
     pub sources: BTreeMap<String, PluginSourceConfig>,
     /// Per-plugin settings keyed by plugin ID. Each plugin defines its own
-    /// accepted keys and values.
+    /// accepted keys and values. Plugins that declare `live-settings` take
+    /// changes while they run. For other running plugins:
     pub settings: BTreeMap<String, bmux_toml::Value>,
     /// Command routing policy for plugin ownership and startup validation.
     #[config_doc(nested)]
@@ -3001,6 +3024,7 @@ impl<'de> Deserialize<'de> for PluginSourceConfig {
 
 /// Command routing policy for plugin CLI ownership.
 #[derive(Debug, Clone, Serialize, Deserialize, Default, ConfigDoc)]
+#[config_doc(reload = "restart")]
 #[serde(default)]
 pub struct PluginRoutingPolicyConfig {
     /// Conflict behavior when multiple plugins claim overlapping command ownership.
@@ -3861,6 +3885,20 @@ impl BmuxConfig {
             return Err(ConfigError::InvalidValue {
                 field: "keybindings.modes".to_string(),
                 value: error,
+            });
+        }
+
+        if self.behavior.protocol_trace_capacity == 0 {
+            return Err(ConfigError::InvalidValue {
+                field: "behavior.protocol_trace_capacity".to_string(),
+                value: "0".to_string(),
+            });
+        }
+
+        if self.recording.segment_mb == 0 {
+            return Err(ConfigError::InvalidValue {
+                field: "recording.segment_mb".to_string(),
+                value: "0".to_string(),
             });
         }
 

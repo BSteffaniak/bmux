@@ -78,10 +78,58 @@ pub struct KeymapDoctorReport {
 pub struct DecodedStroke {
     kind: bmux_terminal::event::KeyEventKind,
     stroke: KeyStroke,
+    /// What the key types without modifiers, where the host reports it.
+    unshifted: Option<char>,
     raw: Vec<u8>,
     /// What the key's release sends to a pane that asked for releases, where only the event
     /// knows it (a keypad key, a key with alternates).
     release: Option<Vec<u8>>,
+}
+
+impl DecodedStroke {
+    const fn names(&self) -> KeyNames {
+        KeyNames {
+            typed: self.stroke.key,
+            unshifted: self.unshifted,
+        }
+    }
+}
+
+/// What an event calls the key it is about, to find the press a release belongs to.
+///
+/// Shift can go down or up while a key is held, and then the release types another character
+/// than the press did: `2` pressed is released as `@`. What the key types without Shift stays,
+/// but a key that sends its text is only known by that text.
+#[derive(Debug, Clone, Copy)]
+struct KeyNames {
+    typed: KeyCode,
+    unshifted: Option<char>,
+}
+
+impl KeyNames {
+    /// Whether both name one key: they share a name, whatever its case.
+    fn same_key(self, other: Self) -> bool {
+        let ours = self.each();
+        other.each().iter().any(|name| ours.contains(name))
+    }
+
+    fn each(self) -> [KeyCode; 2] {
+        let lowercase = |key| match key {
+            KeyCode::Char(ch) => {
+                let mut lower = ch.to_lowercase();
+                match (lower.next(), lower.next()) {
+                    (Some(lower), None) => KeyCode::Char(lower),
+                    _ => key,
+                }
+            }
+            key => key,
+        };
+        let typed = lowercase(self.typed);
+        let unshifted = self
+            .unshifted
+            .map_or(typed, |ch| lowercase(KeyCode::Char(ch)));
+        [typed, unshifted]
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -104,7 +152,7 @@ pub struct InputProcessor {
     /// Keys whose presses were forwarded to the pane while it asked for key releases (kitty
     /// keyboard flag 2), with how they were encoded: only their releases are forwarded, so a
     /// release of a key a binding consumed never reaches the pane.
-    held: BTreeMap<KeyCode, HeldKey>,
+    held: Vec<HeldKey>,
     /// The same for keys that make no stroke (modifiers alone, media keys): the release each
     /// is owed.
     held_alone: BTreeMap<bmux_terminal::event::KeyCode, Vec<u8>>,
@@ -117,6 +165,7 @@ pub struct InputProcessor {
 /// A key held down in the pane: its press, and the pane's modes as it was forwarded.
 #[derive(Debug, Clone)]
 struct HeldKey {
+    names: KeyNames,
     stroke: KeyStroke,
     release: Option<Vec<u8>>,
     modes: KeyEncodingModes,
@@ -701,7 +750,7 @@ impl InputProcessor {
             enhanced,
             key_encoding_modes: KeyEncodingModes::default(),
             keyboard_flags: 0,
-            held: BTreeMap::new(),
+            held: Vec::new(),
             held_alone: BTreeMap::new(),
             target: None,
             now: Instant::now,
@@ -780,19 +829,27 @@ impl InputProcessor {
     /// key's press was, held back while its press waits in a chord, dropped otherwise (a binding
     /// took the press, or it was pressed before bmux saw it).
     fn process_release(&mut self, decoded: DecodedStroke, actions: &mut Vec<RuntimeAction>) {
-        let key = decoded.stroke.binding().key;
+        let key = decoded.names();
         if let Some(pending) = &mut self.pending
             && pending
                 .decoded
                 .iter()
-                .any(|pressed| pressed.stroke.binding().key == key)
+                .any(|pressed| pressed.names().same_key(key))
         {
             pending.released.push((pending.decoded.len(), decoded));
             return;
         }
-        if self.held.remove(&key).is_some() && !decoded.raw.is_empty() {
+        if self.let_go(key) && !decoded.raw.is_empty() {
             actions.push(RuntimeAction::ForwardToPane(decoded.raw));
         }
+    }
+
+    /// Forget that the key `names` names is held in the pane; whether it was. A key that
+    /// repeated after Shift changed is held under both characters, and let go of under both.
+    fn let_go(&mut self, names: KeyNames) -> bool {
+        let held = self.held.len();
+        self.held.retain(|key| !key.names.same_key(names));
+        self.held.len() < held
     }
 
     /// Forward a resolved chord's keys to the pane, with the releases that arrived while it was
@@ -804,19 +861,20 @@ impl InputProcessor {
         let mut released = pending.released.into_iter().peekable();
         for (index, decoded) in pending.decoded.into_iter().enumerate() {
             bytes.extend_from_slice(&decoded.raw);
-            if reports_releases {
-                self.held.insert(
-                    decoded.stroke.binding().key,
-                    HeldKey {
-                        stroke: decoded.stroke,
-                        release: decoded.release,
-                        modes: self.key_encoding_modes,
-                        keyboard_flags: self.keyboard_flags,
-                    },
-                );
+            // A press that sent nothing is owed no release.
+            if reports_releases && !decoded.raw.is_empty() {
+                let names = decoded.names();
+                self.let_go(names);
+                self.held.push(HeldKey {
+                    names,
+                    stroke: decoded.stroke,
+                    release: decoded.release,
+                    modes: self.key_encoding_modes,
+                    keyboard_flags: self.keyboard_flags,
+                });
             }
             while let Some((_, release)) = released.next_if(|(after, _)| *after <= index + 1) {
-                if self.held.remove(&release.stroke.binding().key).is_some() {
+                if self.let_go(release.names()) {
                     bytes.extend_from_slice(&release.raw);
                 }
             }
@@ -842,7 +900,7 @@ impl InputProcessor {
         let held_alone = std::mem::take(&mut self.held_alone);
         let previous = previous?;
         let mut bytes = Vec::new();
-        for key in held.into_values() {
+        for key in held {
             if let Some(release) = key.release.or_else(|| {
                 encode_key_event(
                     &key.stroke,
@@ -2678,5 +2736,278 @@ mod tests {
             Vec::<RuntimeAction>::new(),
             "the second pane never got the press"
         );
+    }
+
+    /// A binding on a function key fires, whether or not the pane has an encoding for the key
+    /// (F13 has no legacy one); unbound, the key goes to the pane or nowhere.
+    #[test]
+    fn plain_function_keys_can_be_bound() {
+        let global = global_bindings(&[
+            ("f5", RuntimeAction::ShowHelp),
+            ("f13", RuntimeAction::Detach),
+        ]);
+        let keymap = Keymap::from_parts("ctrl+a", Some(50), &BTreeMap::new(), &global)
+            .expect("valid keymap");
+        let mut processor = new_processor(keymap);
+        let mut press = |n| {
+            let actions =
+                processor.process_terminal_event(key_event(KeyCode::F(n), KeyModifiers::NONE));
+            let release = key_with_kind(KeyCode::F(n), KeyEventKind::Release);
+            assert_eq!(processor.process_terminal_event(release), []);
+            actions
+        };
+        assert_eq!(press(5), [RuntimeAction::ShowHelp]);
+        assert_eq!(press(13), [RuntimeAction::Detach]);
+        assert_eq!(
+            press(6),
+            [RuntimeAction::ForwardToPane(b"\x1b[17~".to_vec())]
+        );
+        assert_eq!(press(14), []);
+    }
+
+    /// What a pane that pushed `flags` gets of `sent`, one entry per host sequence, and the
+    /// processor after it.
+    #[cfg(unix)]
+    fn from_kitty_host(flags: u8, sent: &[&str]) -> (InputProcessor, Vec<String>) {
+        let mut processor = kitty_processor(flags);
+        processor.retarget(Some(switchy_uuid::Uuid::from_u128(1)));
+        let got = sent
+            .iter()
+            .map(|bytes| {
+                let actions = bmux_terminal::event::decode_input(bytes.as_bytes())
+                    .into_iter()
+                    .flat_map(|event| processor.process_terminal_event(event))
+                    .collect();
+                String::from_utf8(forwarded(actions)).unwrap()
+            })
+            .collect();
+        (processor, got)
+    }
+
+    /// Shift pressed or let go of while a key is held changes the character its release types;
+    /// the pane still gets that release, once, and nothing more when focus moves on.
+    #[cfg(unix)]
+    #[test]
+    fn a_release_finds_its_press_when_shift_changed_between() {
+        for (sent, expected) in [
+            // `2` pressed, then Shift, then `2` let go.
+            (&["2", "\x1b[50:64;2:3u"][..], &["2", "\x1b[50;2:3u"][..]),
+            // The same, held until it repeats with Shift.
+            (&["2", "@", "\x1b[50:64;2:3u"], &["2", "@", "\x1b[50;2:3u"]),
+            // Ctrl+Shift+`-`, Shift let go first.
+            (
+                &["\x1b[45:95;6u", "\x1b[45;5:3u"],
+                &["\x1b[45;6u", "\x1b[45;5:3u"],
+            ),
+            // A letter outside ASCII, with Shift let go first and with Shift pressed.
+            (&["É", "\x1b[233;1:3u"], &["É", "\x1b[233;1:3u"]),
+            (&["é", "\x1b[233:201;2:3u"], &["é", "\x1b[233;2:3u"]),
+        ] {
+            let (mut processor, got) = from_kitty_host(0b11, sent);
+            assert_eq!(got, expected, "{sent:?}");
+            let next = Some(switchy_uuid::Uuid::from_u128(2));
+            assert_eq!(processor.retarget(next), None, "{sent:?} is still held");
+        }
+    }
+
+    /// Another key's release is not taken for the held key's.
+    #[cfg(unix)]
+    #[test]
+    fn a_release_with_shift_leaves_other_keys_held() {
+        let (mut processor, got) = from_kitty_host(0b11, &["2", "\x1b[51:35;2:3u"]);
+        assert_eq!(got, ["2", ""]);
+        let next = Some(switchy_uuid::Uuid::from_u128(2));
+        let (_, releases) = processor.retarget(next).expect("2 is held");
+        assert_eq!(releases, b"\x1b[50;1:3u");
+    }
+
+    /// A release that arrives while a chord waits finds its press there by either name too: it
+    /// follows the press to the pane, or goes nowhere when a binding took the press.
+    #[cfg(unix)]
+    #[test]
+    fn a_release_in_a_pending_chord_finds_its_press_when_shift_changed_between() {
+        // The chord `2 x` holds the press back while Shift goes down and `2` is let go.
+        let runtime = runtime_bindings(&[]);
+        let global = global_bindings(&[("2 x", RuntimeAction::ShowHelp)]);
+        let mut processor = new_processor(
+            Keymap::from_parts("ctrl+a", Some(50), &runtime, &global).expect("valid keymap"),
+        );
+        processor.set_pane_input_mode(false, false, 0b11);
+        let mut send = |bytes: &str| {
+            bmux_terminal::event::decode_input(bytes.as_bytes())
+                .into_iter()
+                .flat_map(|event| processor.process_terminal_event(event))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(send("2"), []);
+        assert_eq!(send("\x1b[50:64;2:3u"), []);
+        assert_eq!(forwarded(send("Y")), b"2\x1b[50;2:3uY");
+        assert_eq!(send("2"), []);
+        assert_eq!(send("\x1b[50:64;2:3u"), []);
+        assert_eq!(send("x"), [RuntimeAction::ShowHelp]);
+    }
+
+    /// F13 has no legacy bytes, so a program that asked only for event types (`CSI > 2 u`) sees
+    /// neither its press nor a release it could not match to one.
+    #[test]
+    fn a_press_without_bytes_has_no_release() {
+        let mut processor = kitty_processor(0b10);
+        for kind in [KeyEventKind::Press, KeyEventKind::Release] {
+            let event = key_with_kind(KeyCode::F(13), kind);
+            assert_eq!(processor.process_terminal_event(event), []);
+        }
+    }
+
+    /// One key: what a legacy host sends for it, what a kitty host sends (with the flags bmux
+    /// pushes there), and what a program gets without kitty flags and with `CSI > 1 u`.
+    #[cfg(all(unix, feature = "kitty-keyboard"))]
+    struct HostKey {
+        name: &'static str,
+        legacy_host: &'static str,
+        kitty_host: &'static str,
+        legacy_program: &'static str,
+        kitty_program: &'static str,
+    }
+
+    #[cfg(all(unix, feature = "kitty-keyboard"))]
+    const fn host_key(
+        name: &'static str,
+        legacy_host: &'static str,
+        kitty_host: &'static str,
+        legacy_program: &'static str,
+        kitty_program: &'static str,
+    ) -> HostKey {
+        HostKey {
+            name,
+            legacy_host,
+            kitty_host,
+            legacy_program,
+            kitty_program,
+        }
+    }
+
+    #[cfg(all(unix, feature = "kitty-keyboard"))]
+    #[rustfmt::skip]
+    const HOST_KEYS: &[HostKey] = &[
+        host_key("f1", "\x1bOP", "\x1b[P", "\x1bOP", "\x1bOP"),
+        host_key("f3", "\x1bOR", "\x1b[13~", "\x1bOR", "\x1bOR"),
+        host_key("f4", "\x1bOS", "\x1b[S", "\x1bOS", "\x1bOS"),
+        host_key("f5", "\x1b[15~", "\x1b[15~", "\x1b[15~", "\x1b[15~"),
+        host_key("f6", "\x1b[17~", "\x1b[17~", "\x1b[17~", "\x1b[17~"),
+        host_key("f7", "\x1b[18~", "\x1b[18~", "\x1b[18~", "\x1b[18~"),
+        host_key("f8", "\x1b[19~", "\x1b[19~", "\x1b[19~", "\x1b[19~"),
+        host_key("f9", "\x1b[20~", "\x1b[20~", "\x1b[20~", "\x1b[20~"),
+        host_key("f10", "\x1b[21~", "\x1b[21~", "\x1b[21~", "\x1b[21~"),
+        host_key("f11", "\x1b[23~", "\x1b[23~", "\x1b[23~", "\x1b[23~"),
+        host_key("f12", "\x1b[24~", "\x1b[24~", "\x1b[24~", "\x1b[24~"),
+        host_key("shift+f3", "\x1b[1;2R", "\x1b[13;2~", "\x1b[1;2R", "\x1b[13;2~"),
+        host_key("ctrl+f3", "\x1b[1;5R", "\x1b[13;5~", "\x1b[1;5R", "\x1b[13;5~"),
+        host_key("shift+f1", "\x1b[1;2P", "\x1b[1;2P", "\x1b[1;2P", "\x1b[1;2P"),
+        host_key("shift+f5", "\x1b[15;2~", "\x1b[15;2~", "\x1b[15;2~", "\x1b[15;2~"),
+        host_key("ctrl+f12", "\x1b[24;5~", "\x1b[24;5~", "\x1b[24;5~", "\x1b[24;5~"),
+        host_key("left", "\x1b[D", "\x1b[D", "\x1b[D", "\x1b[D"),
+        host_key("ctrl+left", "\x1b[1;5D", "\x1b[1;5D", "\x1b[1;5D", "\x1b[1;5D"),
+        host_key("alt+up", "\x1b[1;3A", "\x1b[1;3A", "\x1b[1;3A", "\x1b[1;3A"),
+        host_key("shift+home", "\x1b[1;2H", "\x1b[1;2H", "\x1b[1;2H", "\x1b[1;2H"),
+        host_key("ctrl+end", "\x1b[1;5F", "\x1b[1;5F", "\x1b[1;5F", "\x1b[1;5F"),
+        host_key("ctrl+pgup", "\x1b[5;5~", "\x1b[5;5~", "\x1b[5;5~", "\x1b[5;5~"),
+        host_key("shift+del", "\x1b[3;2~", "\x1b[3;2~", "\x1b[3;2~", "\x1b[3;2~"),
+        host_key("ctrl+c", "\x03", "\x1b[99;5u", "\x03", "\x1b[99;5u"),
+        host_key("ctrl+space", "\0", "\x1b[32;5u", "\0", "\x1b[32;5u"),
+        host_key("ctrl+\\", "\x1c", "\x1b[92;5u", "\x1c", "\x1b[92;5u"),
+        host_key("ctrl+]", "\x1d", "\x1b[93;5u", "\x1d", "\x1b[93;5u"),
+        host_key("ctrl+alt+]", "\x1b\x1d", "\x1b[93;7u", "\x1b\x1d", "\x1b[93;7u"),
+        host_key("backspace", "\x7f", "\x7f", "\x7f", "\x7f"),
+    ];
+
+    /// Keys only a kitty host tells apart from others, which a legacy host sends the bytes of:
+    /// name, host, legacy program, kitty program.
+    #[cfg(all(unix, feature = "kitty-keyboard"))]
+    #[rustfmt::skip]
+    const KITTY_HOST_KEYS: &[(&str, &str, &str, &str)] = &[
+        // Ctrl+Space, Ctrl+^ and Ctrl+_ typed with Shift on a US keyboard.
+        ("ctrl+@", "\x1b[50:64;6u", "\0", "\x1b[50;6u"),
+        ("ctrl+^", "\x1b[54:94;6u", "\x1e", "\x1b[54;6u"),
+        ("ctrl+_", "\x1b[45:95;6u", "\x1f", "\x1b[45;6u"),
+        // The same bytes for the shifted keys beside the letters.
+        ("ctrl+`", "\x1b[96;5u", "\0", "\x1b[96;5u"),
+        ("ctrl+~", "\x1b[96:126;6u", "\x1e", "\x1b[96;6u"),
+        ("ctrl+{", "\x1b[91:123;6u", "\x1b", "\x1b[91;6u"),
+        ("ctrl+|", "\x1b[92:124;6u", "\x1c", "\x1b[92;6u"),
+        ("ctrl+}", "\x1b[93:125;6u", "\x1d", "\x1b[93;6u"),
+        // The digit aliases.
+        ("ctrl+2", "\x1b[50;5u", "\0", "\x1b[50;5u"),
+        ("ctrl+3", "\x1b[51;5u", "\x1b", "\x1b[51;5u"),
+        ("ctrl+4", "\x1b[52;5u", "\x1c", "\x1b[52;5u"),
+        ("ctrl+5", "\x1b[53;5u", "\x1d", "\x1b[53;5u"),
+        ("ctrl+6", "\x1b[54;5u", "\x1e", "\x1b[54;5u"),
+        ("ctrl+7", "\x1b[55;5u", "\x1f", "\x1b[55;5u"),
+        ("ctrl+8", "\x1b[56;5u", "\x7f", "\x1b[56;5u"),
+        // Escape and Backspace.
+        ("ctrl+[", "\x1b[91;5u", "\x1b", "\x1b[91;5u"),
+        ("shift+backspace", "\x1b[127;2u", "\x7f", "\x1b[127;2u"),
+    ];
+
+    /// A legacy host's Ctrl+^ and Ctrl+_, which do not say which keys typed them.
+    #[cfg(all(unix, feature = "kitty-keyboard"))]
+    const LEGACY_HOST_KEYS: &[(&str, &str, &str, &str)] = &[
+        ("ctrl+^", "\x1e", "\x1e", "\x1b[94;5u"),
+        ("ctrl+_", "\x1f", "\x1f", "\x1b[95;5u"),
+    ];
+
+    /// From the bytes a host terminal sends, through its decoder and the input processor, to
+    /// the bytes the pane's program reads.
+    #[cfg(all(unix, feature = "kitty-keyboard"))]
+    #[test]
+    fn host_bytes_reach_the_program_in_the_encoding_it_expects() {
+        let pane_bytes = |sent: &str, kitty_host: bool, keyboard_flags: u8| {
+            let keymap = Keymap::from_parts("ctrl+a", Some(50), &BTreeMap::new(), &BTreeMap::new())
+                .expect("valid keymap");
+            let mut processor = InputProcessor::new(keymap, kitty_host).with_clock(manual_now);
+            processor.set_pane_input_mode(false, false, keyboard_flags);
+            let actions = bmux_terminal::event::decode_input(sent.as_bytes())
+                .into_iter()
+                .flat_map(|event| processor.process_terminal_event(event))
+                .collect();
+            String::from_utf8(forwarded(actions)).unwrap()
+        };
+        let legacy = HOST_KEYS
+            .iter()
+            .map(|key| {
+                let HostKey {
+                    name,
+                    legacy_host,
+                    legacy_program,
+                    kitty_program,
+                    ..
+                } = *key;
+                (name, legacy_host, legacy_program, kitty_program)
+            })
+            .chain(LEGACY_HOST_KEYS.iter().copied())
+            .map(|key| (false, key));
+        let kitty = HOST_KEYS
+            .iter()
+            .map(|key| {
+                let HostKey {
+                    name,
+                    kitty_host,
+                    legacy_program,
+                    kitty_program,
+                    ..
+                } = *key;
+                (name, kitty_host, legacy_program, kitty_program)
+            })
+            .chain(KITTY_HOST_KEYS.iter().copied())
+            .map(|key| (true, key));
+        for (kitty_host, (name, sent, legacy_program, kitty_program)) in legacy.chain(kitty) {
+            for (keyboard_flags, expected) in [(0, legacy_program), (1, kitty_program)] {
+                assert_eq!(
+                    pane_bytes(sent, kitty_host, keyboard_flags),
+                    expected,
+                    "{name} from a host with kitty keys {kitty_host} to a program with flags \
+                     {keyboard_flags}"
+                );
+            }
+        }
     }
 }

@@ -1,0 +1,572 @@
+//! A configuration that follows its files: what is noticed, what is taken, what is refused.
+use bmux_config_composition::{
+    ErrorKind, Layer, Layered, LiveSource, LoadContext, Loader, Problem, Reading, Reload,
+    ReloadRules, Reloader, Requirement, SearchBoundary, SearchPolicy, Timing, dotted, keys,
+};
+use serde::Deserialize;
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+
+#[derive(Debug, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct Settings {
+    #[serde(default)]
+    size: u8,
+    #[serde(default)]
+    port: u16,
+    #[serde(default)]
+    name: String,
+}
+
+struct Dir(PathBuf);
+impl Dir {
+    fn new() -> Self {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "bmux-live-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&path).unwrap();
+        Self(path.canonicalize().unwrap())
+    }
+    fn file(&self, name: &str) -> PathBuf {
+        self.0.join(name)
+    }
+    fn write(&self, name: &str, text: &str) {
+        fs::write(self.file(name), text).unwrap();
+    }
+}
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn rules() -> ReloadRules {
+    ReloadRules::new()
+        .with(&[], Reload::Live)
+        .with(&["port"], Reload::Restart)
+}
+fn loader(dir: &Dir) -> Loader {
+    let file = |name: &str| Layer::File {
+        path: dir.file(name),
+        requirement: Requirement::Optional,
+    };
+    Loader::builder()
+        .layer("global", file("global.toml"))
+        .layer("local", file("local.toml"))
+        .build()
+        .unwrap()
+}
+fn context(dir: &Path) -> LoadContext {
+    LoadContext::new(dir.to_owned(), BTreeMap::new()).unwrap()
+}
+fn source(dir: &Dir) -> Layered<Settings> {
+    Layered::new(loader(dir), context(&dir.0), rules())
+}
+
+/// A reloader and a clock that only moves when told.
+struct Bench<S: LiveSource> {
+    reloader: Reloader<S>,
+    now: Instant,
+}
+impl<S: LiveSource> Bench<S> {
+    fn new(source: S) -> Self {
+        Self {
+            reloader: Reloader::open(source, Timing::default()).unwrap(),
+            now: Instant::now(),
+        }
+    }
+    fn pass(&mut self, millis: u64) {
+        self.now += Duration::from_millis(millis);
+        self.reloader.poll(self.now);
+    }
+    /// Notice a change, and let it settle.
+    fn settle(&mut self) {
+        self.pass(250);
+        self.pass(100);
+    }
+}
+
+#[test]
+fn an_edit_is_published_once_with_the_next_number() {
+    let dir = Dir::new();
+    dir.write("global.toml", "size = 1\n");
+    let mut bench = Bench::new(source(&dir));
+    let live = bench.reloader.live();
+    let mut subscription = live.subscribe();
+    let first = live.current();
+    assert_eq!((first.number(), first.size), (1, 1));
+
+    dir.write("global.toml", "size = 22\n");
+    bench.settle();
+    let update = subscription.try_changed().unwrap();
+    assert!(update.is_new && update.problem.is_none());
+    assert_eq!((update.snapshot.number(), update.snapshot.size), (2, 22));
+    assert_eq!(first.size, 1, "a held snapshot stays as it is");
+
+    // The same settings written differently are no news.
+    dir.write("global.toml", "# comment\nsize = 22\n");
+    bench.settle();
+    bench.pass(5000);
+    assert!(subscription.try_changed().is_none());
+    assert_eq!(live.number(), 2);
+}
+
+#[test]
+fn an_invalid_edit_keeps_the_last_good_one_and_says_where_without_the_value() {
+    let dir = Dir::new();
+    dir.write("global.toml", "size = 1\n");
+    dir.write("local.toml", "name = 'mine'\n");
+    let mut bench = Bench::new(source(&dir));
+    let live = bench.reloader.live();
+    let mut subscription = live.subscribe();
+    let file = dir.file("local.toml").display().to_string();
+
+    for (text, kind, expected) in [
+        (
+            "name = 'mine'\n\nsize = 'hunter2'\n",
+            ErrorKind::Decode,
+            format!("{file}:3:1: size: expected u8"),
+        ),
+        (
+            "name = 'mine'\nsize = = hunter2\n",
+            ErrorKind::Parse,
+            format!("{file}:2:8: the text is not valid"),
+        ),
+        (
+            "hunter2 = 1\nsize = 300\n",
+            ErrorKind::Decode,
+            format!("{file}:1:1: hunter2: no such setting"),
+        ),
+    ] {
+        dir.write("local.toml", text);
+        bench.settle();
+        let update = subscription.try_changed().unwrap();
+        let problem = update.problem.unwrap();
+        assert!(!update.is_new);
+        assert_eq!((problem.kind, problem.to_string()), (kind, expected));
+        assert!(!format!("{problem:?}").contains("hunter2"));
+        assert_eq!(
+            (live.current().size, live.current().name.as_str()),
+            (1, "mine")
+        );
+    }
+    assert!(live.problem().is_some());
+    // Reading it again finds the same problem, which is told once.
+    bench.pass(5000);
+    assert!(subscription.try_changed().is_none());
+
+    // Put back as it was: no new snapshot, but the problem is gone.
+    dir.write("local.toml", "name = 'mine'\n");
+    bench.settle();
+    let update = subscription.try_changed().unwrap();
+    assert!(!update.is_new && update.problem.is_none());
+    assert_eq!(live.number(), 1);
+}
+
+#[test]
+fn an_edit_of_a_file_that_a_failed_reading_did_not_reach_is_noticed() {
+    let dir = Dir::new();
+    dir.write("global.toml", "size = 1\n");
+    dir.write("local.toml", "name = 'a'\n");
+    let mut bench = Bench::new(source(&dir));
+    let live = bench.reloader.live();
+    fs::remove_file(dir.file("global.toml")).unwrap();
+    fs::create_dir(dir.file("global.toml")).unwrap();
+    bench.settle();
+    assert_eq!(live.problem().unwrap().kind, ErrorKind::NotRegular);
+    let mut subscription = live.subscribe();
+    dir.write("local.toml", "name = 'bb'\n");
+    bench.settle();
+    assert!(subscription.try_changed().is_some(), "it was read again");
+    fs::remove_dir(dir.file("global.toml")).unwrap();
+    bench.settle();
+    let current = live.current();
+    assert_eq!((current.size, current.name.as_str()), (0, "bb"));
+}
+
+#[test]
+fn a_source_can_appear_and_go() {
+    let dir = Dir::new();
+    dir.write("global.toml", "size = 1\n");
+    let mut bench = Bench::new(source(&dir));
+    let live = bench.reloader.live();
+    dir.write("local.toml", "size = 2\n");
+    bench.settle();
+    assert_eq!((live.number(), live.current().size), (2, 2));
+    fs::remove_file(dir.file("local.toml")).unwrap();
+    bench.settle();
+    assert_eq!((live.number(), live.current().size), (3, 1));
+    // An editor that saves by renaming a new file into place.
+    dir.write("global.toml.new", "size = 7\n");
+    fs::rename(dir.file("global.toml.new"), dir.file("global.toml")).unwrap();
+    bench.settle();
+    assert_eq!((live.number(), live.current().size), (4, 7));
+}
+
+#[test]
+fn a_required_source_that_goes_is_a_problem_not_a_default() {
+    let dir = Dir::new();
+    dir.write("only.toml", "size = 1\n");
+    let loader = Loader::builder()
+        .file("only", Some(&dir.file("only.toml")), Requirement::Required)
+        .build()
+        .unwrap();
+    let mut bench = Bench::new(Layered::<Settings>::new(loader, context(&dir.0), rules()));
+    let live = bench.reloader.live();
+    fs::remove_file(dir.file("only.toml")).unwrap();
+    bench.settle();
+    assert_eq!((live.number(), live.current().size), (1, 1));
+    assert_eq!(
+        live.problem().unwrap().to_string(),
+        format!(
+            "{}: the file does not exist",
+            dir.file("only.toml").display()
+        )
+    );
+}
+
+/// Counts how often its files are read.
+struct Counted(Layered<Settings>, Arc<AtomicUsize>);
+impl LiveSource for Counted {
+    type Value = Settings;
+    fn read(&mut self) -> Reading {
+        self.1.fetch_add(1, Ordering::Relaxed);
+        self.0.read()
+    }
+    fn decode(
+        &self,
+        document: &bmux_config_composition::Document,
+    ) -> Result<Settings, Box<Problem>> {
+        self.0.decode(document)
+    }
+    fn rules(&self) -> Arc<ReloadRules> {
+        self.0.rules()
+    }
+}
+
+#[test]
+fn a_burst_of_writes_is_read_once_and_an_endless_one_now_and_then() {
+    let dir = Dir::new();
+    dir.write("global.toml", "size = 0\n");
+    let reads = Arc::new(AtomicUsize::new(0));
+    let mut bench = Bench::new(Counted(source(&dir), reads.clone()));
+    let live = bench.reloader.live();
+    let count = || reads.load(Ordering::Relaxed);
+    bench.pass(0);
+    assert_eq!(count(), 1);
+    // The states in between are incomplete on purpose.
+    for step in 0..10 {
+        dir.write("global.toml", &format!("size = '{}", "x".repeat(step)));
+        bench.pass(50);
+    }
+    dir.write("global.toml", "size = 9\n");
+    bench.pass(50);
+    assert_eq!((count(), live.number()), (1, 1));
+    bench.pass(100);
+    assert_eq!((count(), live.number(), live.current().size), (2, 2, 9));
+    assert!(live.problem().is_none());
+
+    for step in 0..60_usize {
+        dir.write("global.toml", &format!("size = 3 #{}\n", "x".repeat(step)));
+        bench.pass(50);
+    }
+    assert_eq!(live.current().size, 3, "3 s of writes do not hold it off");
+    assert!(count() <= 4, "{} reads", count());
+}
+
+#[test]
+fn reading_takes_no_disk_access() {
+    let dir = Dir::new();
+    dir.write("global.toml", "size = 1\n");
+    let reads = Arc::new(AtomicUsize::new(0));
+    let bench = Bench::new(Counted(source(&dir), reads.clone()));
+    let live = bench.reloader.live();
+    let mut subscription = live.subscribe();
+    // With the files gone and nobody polling, the handle still answers, as before.
+    fs::remove_dir_all(&dir.0).unwrap();
+    for _ in 0..1000 {
+        assert_eq!(live.current().size, 1);
+        assert!(subscription.try_changed().is_none());
+    }
+    assert_eq!(reads.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn a_setting_that_needs_a_restart_is_reported_and_the_rest_taken() {
+    let dir = Dir::new();
+    dir.write("global.toml", "size = 1\nport = 80\n");
+    let mut bench = Bench::new(source(&dir));
+    let live = bench.reloader.live();
+    dir.write("global.toml", "size = 2\nport = 8080\n");
+    bench.settle();
+    let current = live.current();
+    assert_eq!((current.size, current.port), (2, 80));
+    assert_eq!(current.awaiting_restart(), [keys(&["port"])]);
+    // Invalid is invalid, also where the value would not have been taken.
+    dir.write("global.toml", "size = 3\nport = -1\n");
+    bench.settle();
+    assert_eq!(dotted(&live.problem().unwrap().key), "port");
+    assert_eq!(live.current().size, 2);
+    // Taken back, nothing waits.
+    dir.write("global.toml", "size = 2\nport = 80\n");
+    bench.settle();
+    assert!(live.current().awaiting_restart().is_empty());
+    assert!(live.problem().is_none());
+}
+
+#[test]
+fn a_check_of_the_program_is_found_in_its_file() {
+    let dir = Dir::new();
+    dir.write("global.toml", "size = 1\n");
+    let source = source(&dir).check(|settings| {
+        if settings.size > 10 {
+            return Err(Problem::new(ErrorKind::Decode, "at most 10")
+                .about(keys(&["size"]))
+                .into());
+        }
+        Ok(())
+    });
+    let mut bench = Bench::new(source);
+    dir.write("global.toml", "\nsize = 11\n");
+    bench.settle();
+    assert_eq!(
+        bench.reloader.live().problem().unwrap().to_string(),
+        format!(
+            "{}:2:1: size: at most 10",
+            dir.file("global.toml").display()
+        )
+    );
+}
+
+#[test]
+fn only_what_the_capture_looked_at_is_watched() {
+    let dir = Dir::new();
+    fs::create_dir_all(dir.file("a/b/c")).unwrap();
+    dir.write("a/.root", "");
+    dir.write("a/settings.toml", "size = 1\n");
+    let loader = Loader::builder()
+        .layer(
+            "project",
+            Layer::AncestorSearch {
+                start: None,
+                file_name: "settings.toml".into(),
+                max_depth: 20,
+                policy: SearchPolicy {
+                    boundary: SearchBoundary::Marker(".root".into()),
+                    ..SearchPolicy::default()
+                },
+            },
+        )
+        .build()
+        .unwrap();
+    let mut bench = Bench::new(Layered::<Settings>::new(
+        loader,
+        context(&dir.file("a/b/c")),
+        rules(),
+    ));
+    let live = bench.reloader.live();
+    let watched: Vec<_> = bench
+        .reloader
+        .watched()
+        .paths()
+        .map(|path| path.strip_prefix(&dir.0).unwrap().to_owned())
+        .collect();
+    assert_eq!(
+        watched,
+        [
+            "a",
+            "a/.root",
+            "a/b",
+            "a/b/.root",
+            "a/b/c",
+            "a/b/c/.root",
+            "a/b/c/settings.toml",
+            "a/b/settings.toml",
+            "a/settings.toml",
+        ]
+        .map(PathBuf::from)
+    );
+    // Above the marker nothing is looked for, and other files of a searched directory are
+    // nobody's business.
+    dir.write("settings.toml", "size = 9\n");
+    dir.write("a/b/other.toml", "size = 9\n");
+    let before = bench.reloader.watched().clone();
+    assert!(before == before.look_again());
+    // A place that was empty is one of the sources.
+    dir.write("a/b/settings.toml", "size = 2\n");
+    bench.settle();
+    assert_eq!(live.current().size, 2);
+}
+
+#[test]
+fn fragments_come_and_go_with_their_directory_entries() {
+    let dir = Dir::new();
+    let loader = Loader::builder()
+        .layer(
+            "fragments",
+            Layer::Fragments {
+                directory: dir.file("conf.d"),
+                extension: "toml".into(),
+                requirement: Requirement::Optional,
+            },
+        )
+        .build()
+        .unwrap();
+    let mut bench = Bench::new(Layered::<Settings>::new(loader, context(&dir.0), rules()));
+    let live = bench.reloader.live();
+    fs::create_dir(dir.file("conf.d")).unwrap();
+    dir.write("conf.d/1.toml", "size = 1\n");
+    bench.settle();
+    assert_eq!(live.current().size, 1);
+    dir.write("conf.d/2.toml", "size = 2\n");
+    bench.settle();
+    assert_eq!(live.current().size, 2);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_symbolic_link_that_leads_elsewhere_is_a_change() {
+    let dir = Dir::new();
+    dir.write("one", "size = 1\n");
+    dir.write("two", "size = 2\n");
+    std::os::unix::fs::symlink("one", dir.file("global.toml")).unwrap();
+    let mut bench = Bench::new(source(&dir));
+    fs::remove_file(dir.file("global.toml")).unwrap();
+    std::os::unix::fs::symlink("two", dir.file("global.toml")).unwrap();
+    bench.settle();
+    assert_eq!(bench.reloader.live().current().size, 2);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_that_leads_nowhere_is_a_problem_and_a_removed_one_is_not() {
+    use std::os::unix::fs::symlink;
+    // The file itself, and a directory on the way to it.
+    for (link, target, file) in [
+        ("local.toml", "store/a.toml", "store/a.toml"),
+        ("etc", "store", "store/local.toml"),
+    ] {
+        let dir = Dir::new();
+        fs::create_dir(dir.file("store")).unwrap();
+        dir.write(file, "size = 1\n");
+        symlink(dir.file(target), dir.file(link)).unwrap();
+        let path = dir.file(if link == "etc" {
+            "etc/local.toml"
+        } else {
+            link
+        });
+        let layer = Layer::File {
+            path: path.clone(),
+            requirement: Requirement::Optional,
+        };
+        let loader = Loader::builder().layer("local", layer).build().unwrap();
+        let mut bench = Bench::new(Layered::<Settings>::new(loader, context(&dir.0), rules()));
+        let live = bench.reloader.live();
+
+        fs::rename(dir.file("store"), dir.file("gone")).unwrap();
+        bench.settle();
+        assert_eq!((live.number(), live.current().size), (1, 1), "{link}");
+        assert_eq!(
+            live.problem().unwrap().to_string(),
+            format!("{}: it is a link that leads nowhere", path.display())
+        );
+        // The target is back.
+        fs::rename(dir.file("gone"), dir.file("store")).unwrap();
+        bench.settle();
+        assert_eq!((live.number(), live.problem()), (1, None), "{link}");
+        // Now somebody means it.
+        fs::rename(dir.file("store"), dir.file("gone")).unwrap();
+        bench.settle();
+        assert!(live.problem().is_some());
+        fs::remove_file(dir.file(link)).unwrap();
+        bench.settle();
+        assert_eq!((live.current().size, live.problem()), (0, None), "{link}");
+    }
+}
+
+#[test]
+fn consumers_wait_for_a_new_number_in_threads_and_futures() {
+    let dir = Dir::new();
+    dir.write("global.toml", "size = 1\n");
+    let reloader = Reloader::open(source(&dir), Timing::default()).unwrap();
+    let live = reloader.live();
+    let watcher = reloader.watch().unwrap();
+    let threads: Vec<_> = (0..2)
+        .map(|_| {
+            let mut subscription = live.subscribe();
+            std::thread::spawn(move || {
+                subscription
+                    .changed_within(Duration::from_secs(20))
+                    .map(|update| update.snapshot.size)
+            })
+        })
+        .collect();
+    let waiting = live.clone();
+    let future = std::thread::spawn(move || block_on(waiting.newer_than(1)).size);
+    dir.write("global.toml", "size = 22\n");
+    for thread in threads {
+        assert_eq!(thread.join().unwrap(), Some(22));
+    }
+    assert_eq!(future.join().unwrap(), 22);
+    drop(watcher);
+    // Without its watcher the configuration stays as it is.
+    let mut subscription = live.subscribe();
+    dir.write("global.toml", "size = 3\n");
+    assert!(
+        subscription
+            .changed_within(Duration::from_millis(600))
+            .is_none()
+    );
+}
+
+#[test]
+fn whoever_changed_a_file_need_not_wait_for_the_next_look() {
+    let dir = Dir::new();
+    dir.write("global.toml", "size = 1\n");
+    let hour = Duration::from_secs(3600);
+    let rarely = Timing {
+        interval: hour,
+        quiet: hour,
+        gather: hour,
+        confirm: hour,
+    };
+    let reloader = Reloader::open(source(&dir), rarely).unwrap();
+    let live = reloader.live();
+    let watcher = reloader.watch().unwrap();
+    let next = |text: &str| {
+        dir.write("global.toml", text);
+        assert!(watcher.read_now(Duration::from_secs(20)));
+        (live.current().size, live.problem().is_some())
+    };
+    assert_eq!(next("size = 2\n"), (2, false));
+    assert_eq!(next("size =\n"), (2, true));
+    assert_eq!(next("size = 3\n"), (3, false));
+}
+
+/// The smallest executor: no async runtime is needed to wait.
+fn block_on<F: Future>(future: F) -> F::Output {
+    struct Unpark(std::thread::Thread);
+    impl std::task::Wake for Unpark {
+        fn wake(self: Arc<Self>) {
+            self.0.unpark();
+        }
+    }
+    let waker = Arc::new(Unpark(std::thread::current())).into();
+    let mut future = std::pin::pin!(future);
+    loop {
+        if let std::task::Poll::Ready(value) = future
+            .as_mut()
+            .poll(&mut std::task::Context::from_waker(&waker))
+        {
+            return value;
+        }
+        std::thread::park();
+    }
+}

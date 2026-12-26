@@ -712,6 +712,31 @@ impl<W: Write> TerminalIo<W> {
         bmux_terminal::terminal::size()
     }
 
+    /// Take or release the mouse while the modes are owned. Without owned modes nothing happens.
+    ///
+    /// # Errors
+    /// Reports output failures. The mouse is then released with the other modes.
+    pub fn set_mouse_capture(&mut self, enabled: bool) -> io::Result<()> {
+        let Some(options) = &mut self.owned else {
+            return Ok(());
+        };
+        if options.mouse_capture == enabled {
+            return Ok(());
+        }
+        // Owned before it is taken and until it is released: a partial write can do either.
+        options.mouse_capture = true;
+        if enabled {
+            queue!(self.writer, EnableMouseCapture)?;
+        } else {
+            queue!(self.writer, DisableMouseCapture)?;
+        }
+        self.writer.flush()?;
+        if let Some(options) = &mut self.owned {
+            options.mouse_capture = enabled;
+        }
+        Ok(())
+    }
+
     /// Restore all owned modes, attempting raw-mode cleanup even if output fails.
     /// Failed ownership remains tracked so drop can retry; success is explicit.
     ///
@@ -773,11 +798,14 @@ fn queue_entry<W: Write>(writer: &mut W, options: TerminalOptions) -> io::Result
         queue!(writer, EnterAlternateScreen)?;
     }
     if options.keyboard_enhanced {
+        // Without alternate keys, Ctrl+_ would arrive as Ctrl+Shift+`-`, which does not say
+        // what the key types with Shift.
         queue!(
             writer,
             PushKeyboardEnhancementFlags(
                 KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES
                     | KeyboardEnhancementFlags::REPORT_EVENT_TYPES
+                    | KeyboardEnhancementFlags::REPORT_ALTERNATE_KEYS
             )
         )?;
     }
@@ -1105,6 +1133,25 @@ mod tests {
     }
 
     #[test]
+    fn the_mouse_can_change_hands_while_the_modes_are_owned() {
+        let mut terminal = TerminalIo::new(Vec::new());
+        terminal.set_mouse_capture(true).unwrap();
+        assert!(terminal.writer.is_empty(), "no modes are owned");
+        terminal.owned = Some(TerminalOptions::default());
+        let take = |terminal: &mut TerminalIo<Vec<u8>>, enabled| {
+            terminal.writer.clear();
+            terminal.set_mouse_capture(enabled).unwrap();
+            String::from_utf8(terminal.writer.clone()).unwrap()
+        };
+        assert!(take(&mut terminal, true).contains("\x1b[?1006h"));
+        assert_eq!(take(&mut terminal, true), "");
+        assert!(take(&mut terminal, false).contains("\x1b[?1006l"));
+        terminal.writer.clear();
+        terminal.restore().unwrap();
+        assert!(terminal.writer.is_empty(), "nothing is left to give back");
+    }
+
+    #[test]
     fn ownership_modes_restore_only_acquired_controls() {
         let options = TerminalOptions {
             bracketed_paste: true,
@@ -1117,6 +1164,21 @@ mod tests {
         bytes.clear();
         queue_restore(&mut bytes, TerminalOptions::default()).unwrap();
         assert_eq!(bytes, [] as [u8; 0]);
+    }
+
+    /// Escape codes, releases and alternate keys: what the input decoder needs to name a key.
+    #[test]
+    fn enhanced_keyboard_asks_for_alternate_keys_and_is_popped() {
+        let options = TerminalOptions {
+            keyboard_enhanced: true,
+            ..TerminalOptions::default()
+        };
+        let mut bytes = Vec::new();
+        queue_entry(&mut bytes, options).unwrap();
+        assert_eq!(bytes, b"\x1b[>7u");
+        bytes.clear();
+        queue_restore(&mut bytes, options).unwrap();
+        assert_eq!(bytes, b"\x1b[<1u");
     }
 
     #[test]

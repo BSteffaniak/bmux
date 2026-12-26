@@ -1,0 +1,5 @@
+pub struct OuterConfig {
+    /// Nested.
+    #[config_doc(nested, reload = "live")]
+    pub inner: Inner,
+}

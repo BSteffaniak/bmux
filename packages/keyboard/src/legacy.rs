@@ -10,13 +10,17 @@ use crate::types::{KeyCode, KeyStroke, Modifiers};
 ///
 /// Returns `None` if the key cannot be represented in legacy encoding.
 ///
-/// Legacy encoding has limited modifier support:
-/// - Ctrl+alpha maps to control codes (0x01-0x1a)
-/// - Alt prepends ESC (0x1b) for chars, Enter, Tab, Backspace
+/// What modifiers do, as in xterm:
+/// - Ctrl with a letter, Space, ASCII punctuation from `@` to `~`, `?`, `/` or a digit from
+///   2 to 8 is a control byte
+/// - Alt prepends ESC (0x1b) for chars, Enter, Tab, Backspace and Space
 /// - Shift+Tab maps to the legacy back-tab sequence (`ESC [ Z`)
 /// - Shift on alphabetic chars maps to uppercase (A-Z)
-/// - Shift encodes for arrow keys (modifier param 2)
-/// - Other modifier combinations for special keys are silently lost
+/// - Arrows, navigation and function keys carry all of them as a parameter
+///   (`ESC [ 1 ; 5 D`, `ESC [ 15 ; 2 ~`)
+/// - Other modifier combinations are silently lost
+///
+/// F13 and up have no legacy encoding here.
 #[must_use]
 pub fn encode(stroke: &KeyStroke) -> Option<Vec<u8>> {
     encode_with_modes(stroke, false, false)
@@ -47,16 +51,11 @@ pub fn encode_with_modes(
 
     match stroke.key {
         KeyCode::Char(c) => {
-            if ctrl {
-                let lower = c.to_ascii_lowercase();
-                if lower.is_ascii_lowercase() {
-                    push_alt(&mut out);
-                    out.push((lower as u8 - b'a') + 1);
-                    return Some(out);
-                }
-            }
-
             push_alt(&mut out);
+            if ctrl && let Some(byte) = control_byte(c) {
+                out.push(byte);
+                return Some(out);
+            }
             let c = if shift && c.is_ascii_lowercase() {
                 c.to_ascii_uppercase()
             } else {
@@ -96,42 +95,76 @@ pub fn encode_with_modes(
             out.push(if ctrl { 0x00 } else { b' ' });
             Some(out)
         }
-        KeyCode::Up => Some(arrow_encoding(shift, application_cursor, b'A')),
-        KeyCode::Down => Some(arrow_encoding(shift, application_cursor, b'B')),
-        KeyCode::Right => Some(arrow_encoding(shift, application_cursor, b'C')),
-        KeyCode::Left => Some(arrow_encoding(shift, application_cursor, b'D')),
-        KeyCode::Home => Some(home_end_encoding(application_cursor, b'H')),
-        KeyCode::End => Some(home_end_encoding(application_cursor, b'F')),
-        KeyCode::PageUp => Some(vec![0x1b, b'[', b'5', b'~']),
-        KeyCode::PageDown => Some(vec![0x1b, b'[', b'6', b'~']),
-        KeyCode::Insert => Some(vec![0x1b, b'[', b'2', b'~']),
-        KeyCode::Delete => Some(vec![0x1b, b'[', b'3', b'~']),
-        KeyCode::F(n) => match n {
-            1 => Some(vec![0x1b, b'O', b'P']),
-            2 => Some(vec![0x1b, b'O', b'Q']),
-            3 => Some(vec![0x1b, b'O', b'R']),
-            4 => Some(vec![0x1b, b'O', b'S']),
-            _ => None,
-        },
+        key if stroke.modifiers.is_empty() => plain_functional(key, application_cursor),
+        key => modified_functional(key, stroke.modifiers.param()),
     }
 }
 
-fn arrow_encoding(shift: bool, application_cursor: bool, letter: u8) -> Vec<u8> {
-    if shift {
-        vec![0x1b, b'[', b'1', b';', b'2', letter]
-    } else if application_cursor {
-        vec![0x1b, b'O', letter]
-    } else {
-        vec![0x1b, b'[', letter]
+/// The control byte Ctrl with `c` types, as xterm sends it: the punctuation around the letters
+/// in ASCII has one each (`{` the one of `[`), the digits 2 to 8 are aliases for them, and `/`
+/// for `_`.
+const fn control_byte(c: char) -> Option<u8> {
+    let lower = c.to_ascii_lowercase();
+    match lower {
+        'a'..='z' => Some(lower as u8 - b'a' + 1),
+        '@' | '`' | ' ' | '2' => Some(0x00),
+        '[' | '{' | '3' => Some(0x1b),
+        '\\' | '|' | '4' => Some(0x1c),
+        ']' | '}' | '5' => Some(0x1d),
+        '^' | '~' | '6' => Some(0x1e),
+        '_' | '7' | '/' => Some(0x1f),
+        '?' | '8' => Some(0x7f),
+        _ => None,
     }
 }
 
-fn home_end_encoding(application_cursor: bool, letter: u8) -> Vec<u8> {
-    if application_cursor {
-        vec![0x1b, b'O', letter]
-    } else {
-        vec![0x1b, b'[', letter]
-    }
+/// How xterm names an arrow, navigation or function key.
+enum Functional {
+    /// `CSI X`, or `SS3 X` in application cursor mode.
+    Cursor(u8),
+    /// F1 to F4: `SS3 X`.
+    Pf(u8),
+    /// `CSI number ~`.
+    Tilde(u8),
+}
+
+const fn functional(key: KeyCode) -> Option<Functional> {
+    Some(match key {
+        KeyCode::Up => Functional::Cursor(b'A'),
+        KeyCode::Down => Functional::Cursor(b'B'),
+        KeyCode::Right => Functional::Cursor(b'C'),
+        KeyCode::Left => Functional::Cursor(b'D'),
+        KeyCode::Home => Functional::Cursor(b'H'),
+        KeyCode::End => Functional::Cursor(b'F'),
+        KeyCode::Insert => Functional::Tilde(2),
+        KeyCode::Delete => Functional::Tilde(3),
+        KeyCode::PageUp => Functional::Tilde(5),
+        KeyCode::PageDown => Functional::Tilde(6),
+        KeyCode::F(n @ 1..=4) => Functional::Pf(b'P' + n - 1),
+        KeyCode::F(5) => Functional::Tilde(15),
+        KeyCode::F(n @ 6..=10) => Functional::Tilde(n + 11),
+        KeyCode::F(n @ 11..=12) => Functional::Tilde(n + 12),
+        _ => return None,
+    })
+}
+
+fn plain_functional(key: KeyCode, application_cursor: bool) -> Option<Vec<u8>> {
+    Some(match functional(key)? {
+        Functional::Cursor(letter) if !application_cursor => vec![0x1b, b'[', letter],
+        Functional::Cursor(letter) | Functional::Pf(letter) => vec![0x1b, b'O', letter],
+        Functional::Tilde(number) => format!("\x1b[{number}~").into_bytes(),
+    })
+}
+
+/// An arrow, navigation or function key (F1 to F12) with xterm's modifier parameter:
+/// `CSI 1 ; modifier X` or `CSI number ; modifier ~`, whatever the cursor key mode.
+pub(crate) fn modified_functional(key: KeyCode, modifier: u8) -> Option<Vec<u8>> {
+    Some(match functional(key)? {
+        Functional::Cursor(letter) | Functional::Pf(letter) => {
+            format!("\x1b[1;{modifier}{}", char::from(letter)).into_bytes()
+        }
+        Functional::Tilde(number) => format!("\x1b[{number};{modifier}~").into_bytes(),
+    })
 }
 
 /// Decode a single non-escape byte into a [`KeyStroke`].
@@ -458,10 +491,94 @@ mod tests {
         assert_eq!(encode(&stroke).unwrap(), b"\x1bOP");
     }
 
+    /// Modifier flags from xterm's parameter (`5` is Ctrl).
+    fn modifiers(param: u8) -> Modifiers {
+        let bits = param - 1;
+        Modifiers {
+            shift: bits & 1 != 0,
+            alt: bits & 2 != 0,
+            ctrl: bits & 4 != 0,
+            super_key: bits & 8 != 0,
+            ..Modifiers::NONE
+        }
+    }
+
     #[test]
-    fn encode_f5_returns_none() {
-        let stroke = KeyStroke::simple(KeyCode::F(5));
-        assert!(encode(&stroke).is_none());
+    fn function_keys_encode_as_xterm_sends_them() {
+        for (n, plain, ctrl) in [
+            (1, "\x1bOP", "\x1b[1;5P"),
+            (2, "\x1bOQ", "\x1b[1;5Q"),
+            (3, "\x1bOR", "\x1b[1;5R"),
+            (4, "\x1bOS", "\x1b[1;5S"),
+            (5, "\x1b[15~", "\x1b[15;5~"),
+            (6, "\x1b[17~", "\x1b[17;5~"),
+            (7, "\x1b[18~", "\x1b[18;5~"),
+            (8, "\x1b[19~", "\x1b[19;5~"),
+            (9, "\x1b[20~", "\x1b[20;5~"),
+            (10, "\x1b[21~", "\x1b[21;5~"),
+            (11, "\x1b[23~", "\x1b[23;5~"),
+            (12, "\x1b[24~", "\x1b[24;5~"),
+        ] {
+            let key = KeyCode::F(n);
+            assert_eq!(encode(&KeyStroke::simple(key)).unwrap(), plain.as_bytes());
+            assert_eq!(
+                encode(&KeyStroke::with_modifiers(key, modifiers(5))).unwrap(),
+                ctrl.as_bytes()
+            );
+        }
+        assert_eq!(encode(&KeyStroke::simple(KeyCode::F(13))), None);
+    }
+
+    /// A modified key is the same sequence in both cursor key modes.
+    #[test]
+    fn arrows_and_navigation_keys_carry_every_modifier() {
+        for (key, number, last) in [
+            (KeyCode::Up, 1, 'A'),
+            (KeyCode::Down, 1, 'B'),
+            (KeyCode::Right, 1, 'C'),
+            (KeyCode::Left, 1, 'D'),
+            (KeyCode::Home, 1, 'H'),
+            (KeyCode::End, 1, 'F'),
+            (KeyCode::Insert, 2, '~'),
+            (KeyCode::Delete, 3, '~'),
+            (KeyCode::PageUp, 5, '~'),
+            (KeyCode::PageDown, 6, '~'),
+        ] {
+            for param in 2..=16 {
+                let stroke = KeyStroke::with_modifiers(key, modifiers(param));
+                for cursor in [false, true] {
+                    assert_eq!(
+                        encode_with_modes(&stroke, cursor, false).unwrap(),
+                        format!("\x1b[{number};{param}{last}").as_bytes()
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn ctrl_with_punctuation_and_digits_is_a_control_byte() {
+        for (keys, byte) in [
+            ("@` 2", 0x00),
+            ("[{3", 0x1b),
+            ("\\|4", 0x1c),
+            ("]}5", 0x1d),
+            ("^~6", 0x1e),
+            ("_7/", 0x1f),
+            ("?8", 0x7f),
+        ] {
+            for key in keys.chars() {
+                let ctrl = KeyStroke::with_modifiers(KeyCode::Char(key), modifiers(5));
+                assert_eq!(encode(&ctrl).unwrap(), [byte], "ctrl+{key}");
+                let ctrl_alt = KeyStroke::with_modifiers(KeyCode::Char(key), modifiers(7));
+                assert_eq!(encode(&ctrl_alt).unwrap(), [0x1b, byte], "ctrl+alt+{key}");
+            }
+        }
+        // No control byte: the character itself.
+        for key in ['1', '9', '0', ';'] {
+            let ctrl = KeyStroke::with_modifiers(KeyCode::Char(key), modifiers(5));
+            assert_eq!(encode(&ctrl).unwrap(), [key as u8], "ctrl+{key}");
+        }
     }
 
     #[test]

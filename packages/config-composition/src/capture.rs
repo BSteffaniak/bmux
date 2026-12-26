@@ -1,7 +1,7 @@
 use crate::files::{self as fs, io_error};
 use crate::{
-    Codec, ConfigValue, DecodeFailure, Document, Error, ErrorKind, MergePolicy, Result, SourceId,
-    TextLocation,
+    Codec, ConfigValue, DecodeFailure, Document, Error, ErrorKind, MergePolicy, PathSegment,
+    Result, SourceId, TextLocation, WatchSet,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
@@ -577,6 +577,23 @@ impl Captured {
             .collect::<std::result::Result<_, E>>()?;
         Ok(mapped)
     }
+    /// Where `source` writes the value at `path`, or the nearest part of the path it has.
+    /// None for sources without text, and for codecs that cannot tell.
+    pub fn locate(
+        &self,
+        codec: &impl Codec,
+        source: SourceId,
+        path: &[PathSegment],
+    ) -> Option<TextLocation> {
+        let captured = self
+            .documents
+            .iter()
+            .find(|document| document.source == source)?;
+        let CapturedContent::Bytes(bytes) = &captured.content else {
+            return None;
+        };
+        codec.locate(std::str::from_utf8(bytes).ok()?, path)
+    }
     /// No filesystem, environment, or working-directory access occurs here.
     pub fn resolve(&self, codec: &impl Codec) -> Result<Resolved> {
         let mut document = Document::new(
@@ -622,19 +639,21 @@ impl Loader {
     }
     /// Capture explicit context once; filesystem, authority and limit failures are structured errors.
     pub fn capture(&self, context: &LoadContext) -> Result<Captured> {
-        let boundary = match &self.0.boundary {
-            BoundaryPolicy::Filesystem => None,
-            BoundaryPolicy::Within(path) => {
-                Some(fs::canonicalize(context.path(path)).map_err(io_error)?)
-            }
-        };
+        self.observe(context).captured
+    }
+    /// Capture like [`Loader::capture`], and tell which paths the capture looked at, whether
+    /// they were there or not. A failed capture tells them too, up to where it failed.
+    pub fn observe(&self, context: &LoadContext) -> Observation {
         let mut state = CaptureState {
             loader: &self.0,
             context,
-            boundary,
+            boundary: None,
+            watch: WatchSet::default(),
+            reading: None,
             entries: 0,
             total: 0,
             seen: BTreeSet::new(),
+            dangling: Vec::new(),
             documents: Vec::new(),
             sources: vec![Source {
                 id: SourceId(0),
@@ -642,36 +661,67 @@ impl Loader {
                 path: None,
             }],
         };
-        for (name, layer) in &self.0.layers {
-            if matches!(layer, Layer::Inline(_) | Layer::Value(_) | Layer::Text(_))
-                || !matches!(self.0.explicit, Some((_, _, ExplicitMode::Exclusive)))
-            {
-                state.layer(name, layer)?;
-            }
-        }
-        if let Some((path, requirement, _)) = &self.0.explicit {
-            state.file("explicit", path, *requirement)?;
-        }
-        Ok(Captured {
+        let captured = state.run().map(|()| Captured {
             defaults: self.0.defaults.clone(),
             documents: state.documents,
             sources: state.sources,
             policy: self.0.policy.clone(),
             limits: self.0.limits,
-        })
+        });
+        Observation {
+            failed_file: captured.is_err().then_some(state.reading).flatten(),
+            captured,
+            dangling: state.dangling,
+            watch: state.watch,
+        }
     }
+}
+/// One capture, and what it depended on in the filesystem.
+#[derive(Debug)]
+pub struct Observation {
+    /// What [`Loader::capture`] returns.
+    pub captured: Result<Captured>,
+    /// Every path the capture looked at, present or absent, as it was just before.
+    pub watch: WatchSet,
+    /// The file a failed capture was reading (explicit trusted access, like [`Source::path`]).
+    pub failed_file: Option<PathBuf>,
+    /// Optional files the capture went without because a symbolic link leads nowhere: often a
+    /// link whose target is being replaced or not mounted, rather than a file nobody wants.
+    pub dangling: Vec<PathBuf>,
 }
 struct CaptureState<'a> {
     loader: &'a LoaderBuilder,
     context: &'a LoadContext,
     boundary: Option<PathBuf>,
+    watch: WatchSet,
+    reading: Option<PathBuf>,
     entries: usize,
     total: usize,
     seen: BTreeSet<PathBuf>,
+    dangling: Vec<PathBuf>,
     documents: Vec<CapturedDocument>,
     sources: Vec<Source>,
 }
 impl CaptureState<'_> {
+    fn run(&mut self) -> Result<()> {
+        let loader = self.loader;
+        if let BoundaryPolicy::Within(path) = &loader.boundary {
+            let path = self.context.path(path);
+            self.watch.add_place(&path);
+            self.boundary = Some(fs::canonicalize(path).map_err(io_error)?);
+        }
+        for (name, layer) in &loader.layers {
+            if matches!(layer, Layer::Inline(_) | Layer::Value(_) | Layer::Text(_))
+                || !matches!(loader.explicit, Some((_, _, ExplicitMode::Exclusive)))
+            {
+                self.layer(name, layer)?;
+            }
+        }
+        if let Some((path, requirement, _)) = &loader.explicit {
+            self.file("explicit", path, *requirement)?;
+        }
+        Ok(())
+    }
     fn text(&mut self, name: &str, text: &str) -> Result<()> {
         let id = SourceId(self.sources.len());
         let limits = self.loader.limits;
@@ -706,7 +756,8 @@ impl CaptureState<'_> {
         }
         Ok(())
     }
-    fn canonical(&self, path: &Path) -> Result<PathBuf> {
+    fn canonical(&mut self, path: &Path) -> Result<PathBuf> {
+        self.watch.add_place(path);
         if self.loader.symlinks == SymlinkPolicy::Reject {
             reject_symlinks(path)?;
         }
@@ -717,8 +768,13 @@ impl CaptureState<'_> {
     fn file(&mut self, layer: &str, path: &Path, requirement: Requirement) -> Result<()> {
         let path = self.context.path(path);
         let id = SourceId(self.sources.len());
-        let result = self.read_file(layer, &path, requirement, id);
-        result.map_err(|error| error.at(id))
+        // Before the read, so a write during it counts as a change.
+        self.watch.add_contents(&path);
+        self.reading = Some(path.clone());
+        self.read_file(layer, &path, requirement, id)
+            .map_err(|error| error.at(id))?;
+        self.reading = None;
+        Ok(())
     }
     fn read_file(
         &mut self,
@@ -731,6 +787,9 @@ impl CaptureState<'_> {
             Err(error)
                 if error.kind == ErrorKind::Missing && requirement == Requirement::Optional =>
             {
+                if fs::leads_nowhere(path) {
+                    self.dangling.push(path.to_owned());
+                }
                 return Ok(());
             }
             result => result?,
@@ -767,6 +826,7 @@ impl CaptureState<'_> {
         Ok(())
     }
     fn entries(&mut self, directory: &Path, requirement: Requirement) -> Result<Vec<fs::DirEntry>> {
+        self.watch.add_contents(directory);
         match self.canonical(directory) {
             Err(error)
                 if error.kind == ErrorKind::Missing && requirement == Requirement::Optional =>
@@ -833,7 +893,9 @@ impl CaptureState<'_> {
                 if self.entries > self.loader.limits.max_entries {
                     return Err(Error::new(ErrorKind::Limit));
                 }
-                match fs::symlink_metadata(path.join(marker)) {
+                let marker = path.join(marker);
+                self.watch.add_place(&marker);
+                match fs::symlink_metadata(marker) {
                     Ok(_) => true,
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
                     Err(error) => return Err(io_error(error)),

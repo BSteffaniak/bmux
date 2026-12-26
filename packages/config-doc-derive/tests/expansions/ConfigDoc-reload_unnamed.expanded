@@ -1,0 +1,3 @@
+:: core :: compile_error ! {
+    "ConfigDoc: field `unnamed` in `PartConfig` does not say when a change takes effect. Add #[config_doc(reload = \"live\")] or \"restart\"."
+}

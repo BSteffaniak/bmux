@@ -29,6 +29,7 @@ mod cwd;
 mod durable_storage;
 mod personal_views;
 mod providers;
+mod session_scope;
 mod status;
 mod storage_migration;
 
@@ -138,15 +139,6 @@ fn selector_matches_context(selector: &ContextSelector, context: &ContextSummary
         .name
         .as_deref()
         .is_some_and(|name| context.name.as_deref() == Some(name))
-}
-
-fn tabs_selector_to_session_selector(
-    selector: &Selector,
-) -> bmux_sessions_plugin_api::sessions_state::SessionSelector {
-    bmux_sessions_plugin_api::sessions_state::SessionSelector {
-        id: selector.id,
-        name: selector.name.clone(),
-    }
 }
 
 async fn list_contexts(caller: &impl Host) -> Result<Vec<ContextSummary>, String> {
@@ -478,16 +470,7 @@ async fn resolve_session_id(
             return Ok(id);
         }
         if selector.name.is_some() {
-            let mut client = dispatch_client(caller);
-            let result = bmux_sessions_plugin_api::sessions_state::client::get_session(
-                &mut client,
-                tabs_selector_to_session_selector(selector),
-            )
-            .await
-            .map_err(|err| typed_service_error("sessions-state/get-session", err))?;
-            return result
-                .map(|session| session.id)
-                .map_err(|err| format!("session selector did not resolve: {err:?}"));
+            return session_scope::resolve(caller, selector).await;
         }
     }
 
@@ -536,18 +519,14 @@ async fn pane_signals(caller: &impl Host) -> Option<Vec<status::RetainedSignals>
     Some(signals)
 }
 
+/// The floating panes of the `requested` session, or of every session.
 async fn list_floating_panes(
     caller: &impl Host,
-    session_id: Option<Uuid>,
+    requested: Option<Uuid>,
 ) -> Result<Vec<(Uuid, api_pane_runtime_state::FloatingPaneSummary)>, String> {
-    let session_ids = if let Some(session_id) = session_id {
-        vec![session_id]
-    } else {
-        list_contexts(caller)
-            .await?
-            .into_iter()
-            .map(|context| context.id)
-            .collect()
+    let session_ids = match requested {
+        Some(session_id) => BTreeSet::from([session_id]),
+        None => session_scope::with_tabs(caller).await?,
     };
     let mut panes = Vec::new();
     for session_id in session_ids {
@@ -555,8 +534,16 @@ async fn list_floating_panes(
         let result = api_pane_runtime_state::client::list_floating_panes(&mut client, session_id)
             .await
             .map_err(|err| typed_service_error("pane-runtime-state/list-floating-panes", err))?;
-        if let Ok(list) = result {
-            panes.extend(list.panes.into_iter().map(|pane| (session_id, pane)));
+        match result {
+            Ok(list) => panes.extend(list.panes.into_iter().map(|pane| (session_id, pane))),
+            // Of all sessions, one ended while they were listed.
+            Err(api_pane_runtime_state::PaneStateError::SessionNotFound) if requested.is_none() => {
+            }
+            Err(err) => {
+                return Err(format!(
+                    "listing the floating panes of session {session_id} failed: {err:?}"
+                ));
+            }
         }
     }
     Ok(panes)
@@ -1136,11 +1123,8 @@ async fn active_floating_pane(
     caller: &impl Host,
     session: Option<&Selector>,
 ) -> Result<(Selector, api_pane_runtime_state::FloatingPaneSummary), String> {
-    let requested_session_id = match session {
-        Some(selector) => Some(resolve_session_id(caller, Some(selector)).await?),
-        None => None,
-    };
-    let mut panes = list_floating_panes(caller, requested_session_id).await?;
+    let session_id = resolve_session_id(caller, session).await?;
+    let mut panes = list_floating_panes(caller, Some(session_id)).await?;
     panes.sort_by_key(|(session_id, pane)| (*session_id, pane.z, pane.pane_id));
     let (session_id, pane) = panes
         .iter()
@@ -1162,11 +1146,8 @@ async fn next_floating_pane_target(
     caller: &impl Host,
     session: Option<&Selector>,
 ) -> Result<(Selector, Selector), String> {
-    let requested_session_id = match session {
-        Some(selector) => Some(resolve_session_id(caller, Some(selector)).await?),
-        None => None,
-    };
-    let mut panes = list_floating_panes(caller, requested_session_id).await?;
+    let session_id = resolve_session_id(caller, session).await?;
+    let mut panes = list_floating_panes(caller, Some(session_id)).await?;
     panes.retain(|(_, pane)| pane.visible);
     panes.sort_by_key(|(session_id, pane)| (*session_id, pane.z, pane.pane_id));
     if panes.is_empty() {
@@ -1548,6 +1529,7 @@ impl Plugin for TabsPlugin {
             .provide::<dyn declaration::provides::tabs_personal_attachment::v1::TabsPersonalAttachment>()
             .provide::<dyn declaration::provides::tabs_personal_actions::v1::TabsPersonalActions>()
             .provide::<dyn declaration::provides::tabs_personal_labels::v1::TabsPersonalLabels>()
+            .provide::<dyn declaration::provides::tabs_session_commands::v1::TabsSessionCommands>()
             .commands::<dyn declaration::Commands>()
             // `git status` and `hostname`, for each tab's status.
             .host_io(HostIo::Process)
@@ -2050,7 +2032,8 @@ fn spawn_catalog_observer(
                             Err(bmux_plugin::EventBusError::Closed) => return Ok(()),
                             Err(error) => return Err(error.to_string()),
                         });
-                        continue;
+                        // Nothing told of changes made before this.
+                        CatalogStep::Publish
                     }
                     ready = subscribe_catalog::<WorkspaceEvent>(bus.as_deref(), &workspaces_kind), if workspaces.is_none() => {
                         workspaces = Some(match ready {
@@ -2060,7 +2043,8 @@ fn spawn_catalog_observer(
                             Err(bmux_plugin::EventBusError::Closed) => return Ok(()),
                             Err(error) => return Err(error.to_string()),
                         });
-                        continue;
+                        // Nothing told of changes made before this.
+                        CatalogStep::Publish
                     }
                     event = receive_catalog_event(&mut contexts) => {
                         match event {
@@ -2202,6 +2186,7 @@ async fn apply_catalog_batch(shared: &TabsSharedState, steps: &[CatalogStep]) {
         }
     }
     if should_publish {
+        rehome_tabs(caller, &shared.runtime_state).await;
         publish_tab_list_snapshot(caller, &shared.runtime_state).await;
     }
     // Tab create/rename/close, selection and workspace changes can change
@@ -2222,8 +2207,8 @@ async fn subscribe_catalog<E: bmux_plugin_sdk::EventPayload>(
 }
 
 /// The activation's first publication: retire the old global marker, recover
-/// any interrupted tab placements from a previous run, and publish the tab
-/// list from the persisted order.
+/// any interrupted tab placements from a previous run, place tabs whose
+/// workspace is gone, and publish the tab list from the persisted order.
 async fn initial_publish(shared: &TabsSharedState) {
     let caller = &shared.caller;
     if let Err(error) = retire_global_active_marker(caller).await {
@@ -2237,6 +2222,7 @@ async fn initial_publish(shared: &TabsSharedState) {
     if let Err(error) = recover_tab_placements(&tab_states(&shared.runtime_state), caller).await {
         log_tab_rename_error(caller, format!("tab placement recovery required: {error}")).await;
     }
+    rehome_tabs(caller, &shared.runtime_state).await;
     publish_tab_list_snapshot(caller, &shared.runtime_state).await;
 }
 
@@ -2270,6 +2256,12 @@ async fn handle_context_event_mutation(
                         .find(|context| context.id == *context_id)
                 })
                 .map_or_else(Uuid::nil, |context| context_workspace_id(&context));
+            if let Some(open) = OpenWorkspaces::list(caller).await
+                && !open.ids.contains(&workspace_id)
+            {
+                rehome_tab(caller, &shared.runtime_state, *context_id, open.home).await;
+                return false;
+            }
             let _ = append_context_to_workspace_order(
                 &tab_states(&shared.runtime_state),
                 caller,
@@ -2319,6 +2311,68 @@ async fn handle_context_event_mutation(
             true
         }
         ContextEvent::SessionActiveContextChanged { .. } => false,
+    }
+}
+
+/// The workspaces that exist, and the one for tabs that name another: a new
+/// session's tab names the default workspace, which may be closed, and a
+/// restored tab the one it was in.
+struct OpenWorkspaces {
+    ids: BTreeSet<Uuid>,
+    home: Uuid,
+}
+
+impl OpenWorkspaces {
+    /// `None` when the workspaces plugin cannot tell.
+    async fn list(caller: &impl Host) -> Option<Self> {
+        let mut client = dispatch_client(caller);
+        let workspaces =
+            bmux_workspaces_plugin_api::workspaces_state::client::list_workspaces(&mut client)
+                .await
+                .ok()?;
+        // This runs for no client, so the active one is where tabs without a
+        // workspace are listed.
+        let home = workspaces.iter().find(|workspace| workspace.active)?.id;
+        Some(Self {
+            ids: workspaces.iter().map(|workspace| workspace.id).collect(),
+            home,
+        })
+    }
+}
+
+async fn rehome_tab(
+    caller: &impl Host,
+    runtime_state: &TabRuntimeStateHandle,
+    context_id: Uuid,
+    home: Uuid,
+) {
+    if let Err(error) = place_tab(caller, runtime_state, context_id, home).await {
+        log_tab_rename_error(
+            caller,
+            format!("placing tab {context_id} in an open workspace failed: {error}"),
+        )
+        .await;
+    }
+}
+
+/// Place every tab whose workspace is gone in an open one. Restored tabs are
+/// announced by nothing, so the catalog observer looks before it publishes.
+async fn rehome_tabs(caller: &impl Host, runtime_state: &TabRuntimeStateHandle) {
+    // Tabs first: a workspace exists before a tab can name it, so one that
+    // the later list misses was closed.
+    let Ok(contexts) = list_contexts(caller).await else {
+        return;
+    };
+    if contexts.is_empty() {
+        return;
+    }
+    let Some(open) = OpenWorkspaces::list(caller).await else {
+        return;
+    };
+    for context in contexts {
+        if !open.ids.contains(&context_workspace_id(&context)) {
+            rehome_tab(caller, runtime_state, context.id, open.home).await;
+        }
     }
 }
 
@@ -2392,6 +2446,20 @@ async fn complete_tab_placement(
         .into_iter()
         .find(|context| context.id == context_id)
         .ok_or_else(|| format!("tab disappeared during placement: {context_id}"))?;
+    // Before the tab leaves: a retry then still knows where it was. Views show
+    // it once it has arrived. It keeps running and stays discoverable when
+    // this fails.
+    if let Err(error) = personal_views::join_moved_tab(
+        caller,
+        Arc::clone(states),
+        context_id,
+        context_workspace_id(&context),
+        workspace_id,
+    )
+    .await
+    {
+        log_tab_rename_error(caller, error).await;
+    }
     let mut attributes = context.attributes;
     attributes.insert("workspace".into(), workspace_id.to_string());
     contexts_commands::client::set_context_attributes(
@@ -2749,6 +2817,7 @@ async fn handle_command(
             Ok(())
         }
         "new-tab" => {
+            let session = session_scope::of_arguments(caller, &context.arguments).await?;
             let name = option_value(&context.arguments, "name");
             let source = if let Some(pane) = option_value(&context.arguments, "source-pane") {
                 let pane = Uuid::parse_str(&pane)
@@ -2770,9 +2839,16 @@ async fn handle_command(
                 cwd::CwdSettings::parse(context.settings.as_ref())?.new_tab
             };
             let bound = plugin.attachments.bound_view(context.caller_client_id);
-            let ack =
-                create_tab_with_policy(caller, &plugin.runtime_state, name, &policy, source, bound)
-                    .await?;
+            let ack = create_tab_with_policy(
+                caller,
+                &plugin.runtime_state,
+                name,
+                &policy,
+                source,
+                bound,
+                session,
+            )
+            .await?;
             record_selected_context_outcome(cx, &ack);
             if emit_to_stdout && let Some(context_id) = ack.id {
                 println!("created tab context: {context_id}");
@@ -2818,12 +2894,12 @@ async fn handle_command(
             Ok(())
         }
         "list-tabs" => {
-            let session_filter = option_value(&context.arguments, "session");
+            let session = session_scope::of_arguments(caller, &context.arguments).await?;
             let as_json = has_flag(&context.arguments, "json");
             let tabs = list_tabs_with_states(
                 caller,
                 Some(&tab_states(&plugin.runtime_state)),
-                session_filter.as_deref(),
+                session,
                 ActiveMarking::Caller,
             )
             .await?;
@@ -2853,9 +2929,11 @@ async fn handle_command(
             Ok(())
         }
         "kill-tab" => {
-            let target = positional_value(&context.arguments)
+            let session = session_scope::of_arguments(caller, &context.arguments).await?;
+            let (_, arguments) = session_scope::split_argument(&context.arguments)?;
+            let target = positional_value(&arguments)
                 .ok_or_else(|| "missing required TARGET argument".to_string())?;
-            let selector = parse_selector(&target)?;
+            let selector = session_scope::target(caller, session, &target).await?;
             let force_local = has_flag(&context.arguments, "force-local");
             let closed_id = close_context(caller, selector, force_local).await?;
             if emit_to_stdout {
@@ -2864,8 +2942,9 @@ async fn handle_command(
             Ok(())
         }
         "kill-all-tabs" => {
+            let session = session_scope::of_arguments(caller, &context.arguments).await?;
             let force_local = has_flag(&context.arguments, "force-local");
-            let contexts = list_contexts(caller).await?;
+            let contexts = session_scope::tabs(caller, session).await?;
             if contexts.is_empty() {
                 if emit_to_stdout {
                     println!("no tabs");
@@ -2886,10 +2965,11 @@ async fn handle_command(
             Ok(())
         }
         "switch-tab" => {
-            let target = positional_value(&context.arguments)
+            let session = session_scope::of_arguments(caller, &context.arguments).await?;
+            let (_, arguments) = session_scope::split_argument(&context.arguments)?;
+            let target = positional_value(&arguments)
                 .ok_or_else(|| "missing required TARGET argument".to_string())?;
-            let selector = parse_selector(&target)?;
-            let ack = switch_tab(caller, &plugin.runtime_state, selector).await?;
+            let ack = switch_tab_in(caller, &plugin.runtime_state, session, &target).await?;
             let context_id = ack
                 .id
                 .ok_or_else(|| "switch-tab did not return selected context id".to_string())?;
@@ -3089,10 +3169,9 @@ async fn handle_command(
         // route through the tabs-plugin service boundary.
         //
         // Keybindings do not pass a `--session` arg (the attach
-        // runtime always operates on the currently-attached session),
-        // so we pass `session: None` to the underlying request and
-        // rely on the host to resolve to the caller's attached
-        // session.
+        // runtime always operates on the currently-attached session).
+        // Without one the underlying request gets `session: None`, which
+        // resolves to the caller's attached session.
         "focus-pane-in-direction" => {
             let direction = option_value(&context.arguments, "direction")
                 .ok_or_else(|| "--direction is required".to_string())?;
@@ -3100,22 +3179,22 @@ async fn handle_command(
             let focus_dir = focus_direction_name(direction).ok_or_else(|| {
                 "direction must be left/right/up/down/next/prev (horizontal/vertical are split-only)".to_string()
             })?;
-            focus_pane(caller, &plugin.runtime_state, None, None, focus_dir).await?;
+            let session = command_session(caller, context).await?;
+            focus_pane(
+                caller,
+                &plugin.runtime_state,
+                session.as_ref(),
+                None,
+                focus_dir,
+            )
+            .await?;
             Ok(())
         }
         "split-pane" => {
             let direction = option_value(&context.arguments, "direction")
                 .ok_or_else(|| "--direction is required".to_string())?;
             let direction = parse_pane_direction_arg(&direction)?;
-            let session = option_value(&context.arguments, "session")
-                .map(|value| {
-                    parse_selector(&value).map(|selector| Selector {
-                        id: selector.id,
-                        name: selector.name,
-                        index: None,
-                    })
-                })
-                .transpose()?;
+            let session = command_session(caller, context).await?;
             let target = option_value(&context.arguments, "pane-id")
                 .map(|value| {
                     Uuid::parse_str(&value)
@@ -3146,11 +3225,13 @@ async fn handle_command(
                 Ok(PaneResizeDirection::Increase),
                 parse_pane_resize_direction_arg,
             )?;
-            resize_pane(caller, None, None, direction, 1).await?;
+            let session = command_session(caller, context).await?;
+            resize_pane(caller, session.as_ref(), None, direction, 1).await?;
             Ok(())
         }
         "zoom-pane" => {
-            zoom_pane(caller, &plugin.runtime_state, None).await?;
+            let session = command_session(caller, context).await?;
+            zoom_pane(caller, &plugin.runtime_state, session.as_ref()).await?;
             Ok(())
         }
         "create-floating-pane" => {
@@ -3163,11 +3244,7 @@ async fn handle_command(
             Ok(())
         }
         "list-floating-panes" => {
-            let session_id = option_value(&context.arguments, "session")
-                .map(|value| {
-                    Uuid::parse_str(&value).map_err(|_| format!("invalid session id '{value}'"))
-                })
-                .transpose()?;
+            let session_id = session_scope::of_arguments(caller, &context.arguments).await?;
             let panes = list_floating_panes(caller, session_id).await?;
             if emit_to_stdout {
                 for (session_id, pane) in panes {
@@ -3275,17 +3352,29 @@ async fn handle_command(
             Ok(())
         }
         "close-active-pane" => {
-            close_pane(caller, &plugin.runtime_state, None, None).await?;
+            let session = command_session(caller, context).await?;
+            close_pane(caller, &plugin.runtime_state, session.as_ref(), None).await?;
             Ok(())
         }
         "restart-pane" => {
-            // Mirrors `close-active-pane`: the active pane of the
-            // caller's selected session is the target.
-            restart_pane(caller, &plugin.runtime_state, None, None).await?;
+            // Mirrors `close-active-pane`: the target is the active pane of
+            // `--session`, or else of the caller's selected session.
+            let session = command_session(caller, context).await?;
+            restart_pane(caller, &plugin.runtime_state, session.as_ref(), None).await?;
             Ok(())
         }
         _ => Err(format!("unsupported command '{}'", context.command)),
     }
+}
+
+/// The session a pane command's `--session` names, as pane operations take it.
+async fn command_session(
+    caller: &impl Host,
+    context: &NativeCommandContext,
+) -> Result<Option<Selector>, String> {
+    session_scope::of_arguments(caller, &context.arguments)
+        .await
+        .map(session_scope::selector)
 }
 
 fn record_selected_context_outcome(cx: &author::Call, ack: &TabAck) {
@@ -3623,28 +3712,23 @@ enum ActiveMarking {
 
 async fn list_tabs(
     caller: &impl Host,
-    session_filter: Option<&str>,
+    session: Option<Uuid>,
     marking: ActiveMarking,
 ) -> Result<Vec<TabEntry>, String> {
-    list_tabs_with_states(caller, None, session_filter, marking).await
+    list_tabs_with_states(caller, None, session, marking).await
 }
 
 async fn list_tabs_with_states(
     caller: &impl Host,
     states: Option<&Arc<TabsHost>>,
-    session_filter: Option<&str>,
+    session: Option<Uuid>,
     marking: ActiveMarking,
 ) -> Result<Vec<TabEntry>, String> {
     let contexts = list_contexts(caller).await?;
     let contexts = order_contexts_for_navigation_with_states(caller, states, contexts).await?;
-    let selected = if let Some(filter) = session_filter {
-        let selector = parse_selector(filter)?;
-        contexts
-            .into_iter()
-            .filter(|context| selector_matches_context(&selector, context))
-            .collect::<Vec<_>>()
-    } else {
-        contexts
+    let selected = match session {
+        Some(session) => session_scope::retain(caller, contexts, session).await?,
+        None => contexts,
     };
     let current_context = match marking {
         ActiveMarking::Caller => caller_current_tab(caller, &selected).await?,
@@ -4196,16 +4280,17 @@ async fn active_workspace_attribute(caller: &impl Host) -> String {
             .await
             .ok()
             .flatten();
-    workspace.map_or_else(
-        || "default".to_string(),
-        |workspace| {
-            if workspace.id.is_nil() {
-                "default".to_string()
-            } else {
-                workspace.id.to_string()
-            }
-        },
-    )
+    workspace_attribute(workspace.map_or_else(Uuid::nil, |workspace| workspace.id))
+}
+
+/// The `workspace` attribute of a context in `workspace_id`, as
+/// [`context_workspace_id`] reads it.
+fn workspace_attribute(workspace_id: Uuid) -> String {
+    if workspace_id.is_nil() {
+        "default".to_string()
+    } else {
+        workspace_id.to_string()
+    }
 }
 
 #[cfg(test)]
@@ -4214,7 +4299,7 @@ async fn create_tab(
     runtime_state: &TabRuntimeStateHandle,
     name: Option<String>,
 ) -> Result<TabAck, String> {
-    create_tab_with_settings(caller, runtime_state, name, None, None).await
+    create_tab_with_settings(caller, runtime_state, name, None, None, None).await
 }
 
 /// The creating attachment's bound view, with the owner it was bound for.
@@ -4226,9 +4311,10 @@ async fn create_tab_with_settings(
     name: Option<String>,
     settings: Option<&bmux_toml::Value>,
     bound: BoundView,
+    session: Option<Uuid>,
 ) -> Result<TabAck, String> {
     let policy = cwd::CwdSettings::parse(settings)?.new_tab;
-    create_tab_with_policy(caller, runtime_state, name, &policy, None, bound).await
+    create_tab_with_policy(caller, runtime_state, name, &policy, None, bound, session).await
 }
 
 async fn create_tab_with_policy(
@@ -4238,14 +4324,19 @@ async fn create_tab_with_policy(
     policy: &cwd::DirectoryPolicy,
     source: Option<(Uuid, Uuid)>,
     bound: BoundView,
+    session: Option<Uuid>,
 ) -> Result<TabAck, String> {
-    create_tab_joining_view(caller, runtime_state, name, policy, source, bound)
+    create_tab_joining_view(caller, runtime_state, name, policy, source, bound, session)
         .await
         .map(|(ack, _)| ack)
 }
 
 /// Create a tab, then add it to the creating attachment's bound view (or,
 /// without one, the creating principal's default view).
+///
+/// The tab runs a session of its own. It is created in the workspace of
+/// `session`'s tab, or in the caller's active workspace without a session or
+/// for one that has no tab (`session new` makes those).
 ///
 /// The tab exists once the context is created. A failed view update is
 /// logged and returned beside the successful acknowledgement, never as a
@@ -4258,15 +4349,31 @@ async fn create_tab_joining_view(
     policy: &cwd::DirectoryPolicy,
     source: Option<(Uuid, Uuid)>,
     bound: BoundView,
+    session: Option<Uuid>,
 ) -> Result<(TabAck, Result<personal_views::CreatedTabJoin, String>), String> {
-    let contexts = list_contexts_in_active_workspace(caller).await?;
+    let beside = match session {
+        Some(session) => session_scope::tabs(caller, Some(session))
+            .await?
+            .into_iter()
+            .next(),
+        None => None,
+    };
+    let (workspace, contexts) = if let Some(beside) = beside {
+        let workspace_id = context_workspace_id(&beside);
+        (
+            workspace_attribute(workspace_id),
+            filter_contexts_for_workspace(list_contexts(caller).await?, workspace_id),
+        )
+    } else {
+        (
+            active_workspace_attribute(caller).await,
+            list_contexts_in_active_workspace(caller).await?,
+        )
+    };
     seed_known_contexts(runtime_state, &contexts);
     let resolved_name = name.or_else(|| Some(next_default_tab_name_for_contexts(&contexts)));
     let mut attributes = BTreeMap::new();
-    attributes.insert(
-        "workspace".to_string(),
-        active_workspace_attribute(caller).await,
-    );
+    attributes.insert("workspace".to_string(), workspace);
     let context = if *policy == cwd::DirectoryPolicy::RuntimeDefault {
         create_context(caller, resolved_name, attributes).await?
     } else {
@@ -4275,7 +4382,11 @@ async fn create_tab_joining_view(
         let options = if let Some((session, pane)) = source {
             cwd::resolve_split_options(caller, policy, session, Some(pane)).await?
         } else {
-            cwd::resolve_without_source(caller, policy, || resolve_session_id(caller, None)).await?
+            let session = session_scope::selector(session);
+            cwd::resolve_without_source(caller, policy, || {
+                resolve_session_id(caller, session.as_ref())
+            })
+            .await?
         };
         let mut client = dispatch_client(caller);
         let ack = bmux_contexts_plugin_api::contexts_spawn_v1::client::create_context(
@@ -4505,14 +4616,42 @@ async fn kill_tab(
 async fn kill_all_tabs(
     caller: &impl Host,
     runtime_state: &TabRuntimeStateHandle,
+    session: Option<Uuid>,
     force_local: bool,
 ) -> Result<TabAck, String> {
-    let contexts = list_contexts(caller).await?;
+    let contexts = session_scope::tabs(caller, session).await?;
     for context in contexts {
         close_context(caller, context_selector_by_id(context.id), force_local).await?;
     }
     publish_tab_list_snapshot(caller, runtime_state).await;
     Ok(TabAck { ok: true, id: None })
+}
+
+/// Switch to the tab `target` means ([`session_scope::target`]). A session's
+/// tab is reached in whatever workspace it is; without a session only the
+/// caller's workspace is searched.
+async fn switch_tab_in(
+    caller: &impl Host,
+    runtime_state: &TabRuntimeStateHandle,
+    session: Option<Uuid>,
+    target: &str,
+) -> Result<TabAck, String> {
+    let selector = session_scope::target(caller, session, target).await?;
+    if session.is_some()
+        && let Some(id) = selector.id
+        && !list_contexts_in_active_workspace(caller)
+            .await?
+            .iter()
+            .any(|context| context.id == id)
+    {
+        activate_tab_anywhere(caller, id).await?;
+        publish_tab_list_snapshot(caller, runtime_state).await;
+        return Ok(TabAck {
+            ok: true,
+            id: Some(id.to_string()),
+        });
+    }
+    switch_tab(caller, runtime_state, selector).await
 }
 
 #[allow(clippy::needless_pass_by_value)] // Plugin command dispatch passes owned selector from deserialized request
@@ -4819,17 +4958,12 @@ fn on_last_tab_closed_setting(settings: Option<&bmux_toml::Value>) -> Result<&'s
     }
 }
 
-async fn kill_active_workspace(caller: &impl Host) -> Result<(), String> {
+async fn kill_workspace(caller: &impl Host, workspace_id: Uuid) -> Result<(), String> {
     let mut client = dispatch_client(caller);
-    let current =
-        bmux_workspaces_plugin_api::workspaces_state::client::current_workspace(&mut client)
-            .await
-            .map_err(|error| typed_service_error("workspaces-state/current-workspace", error))?
-            .ok_or_else(|| "no active workspace".to_string())?;
     let result = bmux_workspaces_plugin_api::workspaces_commands::client::kill_workspace(
         &mut client,
         bmux_workspaces_plugin_api::workspaces_state::WorkspaceSelector {
-            id: Some(current.id),
+            id: Some(workspace_id),
             name: None,
         },
     )
@@ -4865,7 +4999,10 @@ async fn close_current_tab_in_order(
     settings: Option<&bmux_toml::Value>,
     personal: PersonalOrder<'_>,
 ) -> Result<TabAck, String> {
-    let workspace_tabs = list_contexts_in_active_workspace(caller).await?;
+    // Asked before the close: a client without a tab left is in no particular
+    // workspace.
+    let workspace_id = active_workspace_id(caller).await;
+    let workspace_tabs = filter_contexts_for_workspace(list_contexts(caller).await?, workspace_id);
     let current_id = caller_current_tab(caller, &workspace_tabs)
         .await?
         .ok_or_else(|| "no current tab to close".to_string())?;
@@ -4900,7 +5037,7 @@ async fn close_current_tab_in_order(
 
     close_context(caller, context_selector_by_id(current_id), false).await?;
     if workspace_tabs.len() == 1 && on_last_tab_closed_setting(settings)? == "delete" {
-        kill_active_workspace(caller).await?;
+        kill_workspace(caller, workspace_id).await?;
     }
 
     publish_tab_list_snapshot(caller, runtime_state).await;
@@ -6064,6 +6201,7 @@ mod tests {
         created_contexts: Mutex<Vec<SessionSummary>>,
         creates: Mutex<Vec<Option<String>>>,
         kills: Mutex<Vec<ContextCloseRequest>>,
+        killed_workspaces: Mutex<Vec<Uuid>>,
         selects: Mutex<Vec<Uuid>>,
         renames: Mutex<Vec<(Uuid, String)>>,
         storage: Mutex<BTreeMap<String, Vec<u8>>>,
@@ -6099,6 +6237,7 @@ mod tests {
                 fail_current_client: false,
                 creates: Mutex::new(Vec::new()),
                 kills: Mutex::new(Vec::new()),
+                killed_workspaces: Mutex::new(Vec::new()),
                 selects: Mutex::new(Vec::new()),
                 renames: Mutex::new(Vec::new()),
                 storage: Mutex::new(BTreeMap::new()),
@@ -6126,6 +6265,7 @@ mod tests {
                 fail_current_client: true,
                 creates: Mutex::new(Vec::new()),
                 kills: Mutex::new(Vec::new()),
+                killed_workspaces: Mutex::new(Vec::new()),
                 selects: Mutex::new(Vec::new()),
                 renames: Mutex::new(Vec::new()),
                 storage: Mutex::new(BTreeMap::new()),
@@ -6153,6 +6293,7 @@ mod tests {
                 fail_current_client: false,
                 creates: Mutex::new(Vec::new()),
                 kills: Mutex::new(Vec::new()),
+                killed_workspaces: Mutex::new(Vec::new()),
                 selects: Mutex::new(Vec::new()),
                 renames: Mutex::new(Vec::new()),
                 storage: Mutex::new(BTreeMap::new()),
@@ -6208,6 +6349,19 @@ mod tests {
             #[allow(clippy::result_large_err)]
             let mock_response = || -> bmux_plugin_sdk::Result<Vec<u8>> {
                 match (interface_id, operation) {
+                    ("workspaces-commands", "kill-workspace") => {
+                        use bmux_workspaces_plugin_api::workspaces_commands as commands;
+                        let request: commands::client::KillWorkspaceRequest =
+                            decode_service_message(&payload)?;
+                        let id = request.selector.id.expect("closed by id");
+                        self.killed_workspaces.lock().unwrap().push(id);
+                        encode_service_message(&Ok::<_, commands::WorkspaceCommandError>(
+                            commands::WorkspaceAck {
+                                id,
+                                selected_context_id: None,
+                            },
+                        ))
+                    }
                     ("workspaces-state", "current-workspace") => {
                         let selected = *self.selected_session_id.lock().unwrap();
                         let workspace = self
@@ -6538,6 +6692,34 @@ mod tests {
                         });
                         encode_service_message(&ok)
                     }
+                    // Each of the mock's tabs runs a session of its own id.
+                    ("sessions-state", "list-sessions") => {
+                        let sessions: Vec<_> = self
+                            .sessions
+                            .iter()
+                            .map(|session| {
+                                bmux_sessions_plugin_api::sessions_state::SessionSummary {
+                                    id: session.id,
+                                    name: session.name.clone(),
+                                    client_count: 0,
+                                }
+                            })
+                            .collect();
+                        encode_service_message(&sessions)
+                    }
+                    ("contexts-bindings-v1", "list-session-bindings") => {
+                        let bindings: Vec<_> = self
+                            .sessions
+                            .iter()
+                            .map(|session| {
+                                bmux_contexts_plugin_api::contexts_bindings_v1::ContextSessionBinding {
+                                    context_id: session.id,
+                                    session_id: session.id,
+                                }
+                            })
+                            .collect();
+                        encode_service_message(&bindings)
+                    }
                     ("clients-state", "current-client") => {
                         if self.fail_current_client {
                             return Err(bmux_plugin_sdk::PluginError::ServiceProtocol {
@@ -6857,13 +7039,17 @@ mod tests {
         let beta_id = sessions[1].id;
         let host = MockHost::with_sessions(sessions);
 
-        let by_name = list_tabs(&host, Some("beta"), ActiveMarking::Caller)
+        let beta = session_scope::named(&host, "beta").await.unwrap();
+        let by_name = list_tabs(&host, Some(beta), ActiveMarking::Caller)
             .await
             .expect("list by name should succeed");
         assert_eq!(by_name.len(), 1);
         assert_eq!(by_name[0].name, "beta");
 
-        let by_id = list_tabs(&host, Some(&beta_id.to_string()), ActiveMarking::Caller)
+        let by_id = session_scope::named(&host, &beta_id.to_string())
+            .await
+            .unwrap();
+        let by_id = list_tabs(&host, Some(by_id), ActiveMarking::Caller)
             .await
             .expect("list by id should succeed");
         assert_eq!(by_id.len(), 1);
@@ -7184,7 +7370,7 @@ mod tests {
     async fn kill_all_tabs_calls_kill_for_each_session() {
         let host = MockHost::with_sessions(sample_sessions());
         let runtime_state = runtime_state();
-        let ack = kill_all_tabs(&host, &runtime_state, true)
+        let ack = kill_all_tabs(&host, &runtime_state, None, true)
             .await
             .expect("kill all should succeed");
         assert!(ack.ok);
@@ -7597,7 +7783,7 @@ mod tests {
     async fn kill_all_tabs_propagates_host_error() {
         let host = MockHost::with_failures(false, true, false);
         let runtime_state = runtime_state();
-        let error = kill_all_tabs(&host, &runtime_state, true)
+        let error = kill_all_tabs(&host, &runtime_state, None, true)
             .await
             .expect_err("kill all should fail on host error");
         assert!(error.contains("mock kill failure"));
@@ -8385,6 +8571,24 @@ mod tests {
         };
         assert_eq!(kill_count, 1);
         assert!(first_kill_matches);
+    }
+
+    /// The client selects nothing once its last tab is closed, so the
+    /// workspace to close is the one that tab was in.
+    #[switchy_async::test]
+    async fn closing_the_last_tab_closes_its_own_workspace() {
+        let workspace = Uuid::from_u128(0x22);
+        let mut sessions = sample_sessions();
+        sessions.truncate(1);
+        sessions[0]
+            .attributes
+            .insert("workspace".into(), workspace.to_string());
+        let host = MockHost::with_sessions(sessions);
+
+        close_current_tab(&host, &runtime_state(), None)
+            .await
+            .unwrap();
+        assert_eq!(*host.killed_workspaces.lock().unwrap(), [workspace]);
     }
 
     #[switchy_async::test]

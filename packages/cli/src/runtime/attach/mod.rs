@@ -29,6 +29,7 @@ pub mod input;
 pub mod ipc_policy;
 mod kept_presentations;
 pub mod layout;
+pub mod live_config;
 mod local_presentation;
 mod metadata;
 mod native_input_metrics;

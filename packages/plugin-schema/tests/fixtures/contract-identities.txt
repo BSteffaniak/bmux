@@ -7,6 +7,7 @@ packages/plugin-sdk/bpdl/host.bpdl host-remote-access-types ff6f4c84c914d9cb130c
 packages/plugin-sdk/bpdl/host.bpdl host-plugins-types/v1 2cea3c932fc43a7e29d88fc5fb7d3e8a20776a47c84e4a2b4cd0a21f9e95210e
 packages/plugin-sdk/bpdl/host.bpdl host-plugins-state/v1 0a1460808f9ca54082c17140a9412a94d90e91abc3e7f94c6ba090243688903c
 packages/plugin-sdk/bpdl/host.bpdl host-plugin-problems/v1 c79b849ea3f278b57440617436b848e730f7a215757d214074d3ac2664d855e0
+packages/plugin-sdk/bpdl/host.bpdl host-plugin-settings/v1 51d4679402bca1cddcd13a2cebe64697beb6b9c42da10c765a82180792d1d335
 packages/plugin-sdk/bpdl/host.bpdl host-plugins-commands/v1 c1b604356af5c6fe30222cba4fbad3c1f267a6d1d82b37c506009499e2a73bfc
 packages/plugin-sdk/bpdl/host.bpdl host-plugins-events/v1 c426c37db01e7697af43ba6df8f00a89a8b18d15fda9f0ede73afabb1ff3ac3f
 packages/plugin-sdk/bpdl/host.bpdl host-installed-events/v1 428b644c0bcc073e5b6899438104d96f6c5bc87c86125726a36b8413ad522ad2
@@ -192,6 +193,8 @@ plugins/recording-plugin-api/bpdl/recording-plugin.bpdl recording-process-v4 bbf
 plugins/recording-plugin-api/bpdl/recording-plugin.bpdl recording-types 50bf7d720829cc5c953b3bad4769d5bd0016708ce240ad53f9f73ef3e7dfa791
 plugins/recording-plugin-api/bpdl/recording-plugin.bpdl recording-events/v2 9dc43bd03d0a8ba5229e0326a6d1eabd3c363224a6706c38ffea5ca01b514814
 plugins/recording-plugin-api/bpdl/recording-plugin.bpdl recording-state 9ed4d2efdf7eafc43658a56c7d777fdbf136088ae1e7a8c70b9b2fa489050dd0
+plugins/recording-plugin-api/bpdl/recording-plugin.bpdl recording-failure-events-v1/v1 911776916b2ed02e9b4462e8d2ea420f4a5740472e32fcdefe53a9056cbc95ca
+plugins/recording-plugin-api/bpdl/recording-plugin.bpdl recording-failures-v1/v1 5c11c006cfc2061e8c3f74c40fdba4b36cb12f0022227deb714b317aab486f71
 plugins/recording-plugin-api/bpdl/recording-plugin.bpdl recording-commands/v3 737c4aae34d453607280f11880fb2d0a1cccc16274830d6b19a90f88edf2168c
 plugins/sessions-plugin-api/bpdl/sessions-plugin.bpdl sessions-program-v1 e5cb267dfafc7e3934b393a03d7bf1f4d74916f5f00eee8de6878596f9554352
 plugins/sessions-plugin-api/bpdl/sessions-plugin.bpdl sessions-spawn-v1 efd7489c343a6e8e2cb0a2282be19d54eb700b251500c8e74b2c823948d512ea
@@ -216,6 +219,7 @@ plugins/tabs-plugin-api/bpdl/tabs-plugin.bpdl tabs-placement-v1 2bc13c6b5b424019
 plugins/tabs-plugin-api/bpdl/tabs-plugin.bpdl tabs-state e9b26caf259c622daf33aa43c2d3f2f26c5289275a06f6699056f856f5d8a43f
 plugins/tabs-plugin-api/bpdl/tabs-plugin.bpdl tabs-catalog-v1 26c142fcf66cf9572b423be0ec7eab149886a0dfdca9b76f34a7f82ccb7e17e0
 plugins/tabs-plugin-api/bpdl/tabs-plugin.bpdl tabs-commands ad11e259a779db9c5f501bb4cf0942008c73bf0f1889154f0221a0342679f181
+plugins/tabs-plugin-api/bpdl/tabs-plugin.bpdl tabs-session-commands/v1 35bccede06e7abb75c417e5aa387f19eccf63ed3b82bc51a2f49e3a75f7240e7
 plugins/tabs-plugin-api/bpdl/tabs-plugin.bpdl tabs-personal-views/v1 dd19049b366017339a7118f4eccac3cf8a7a23b8c50619d5d16cb41a715f9168
 plugins/tabs-plugin-api/bpdl/tabs-plugin.bpdl tabs-personal-commands/v1 8990c3704bbf35432d7fc9478a92c601aebe28075b9ad5dca2c5e31b62b7fbe4
 plugins/tabs-plugin-api/bpdl/tabs-plugin.bpdl tabs-personal-attachment/v1 1527f11bbd9472ab6f6a74393662cf741a06703bccc6c488a379287ddf9b7df7

@@ -21,7 +21,7 @@ const PROFILE_SLOW: &str = "slow";
 /// Modal bindings are first-class and defined in `modes`.
 /// Legacy prefix/runtime/global bindings remain available for compatibility.
 #[derive(Debug, Clone, Serialize, Deserialize, ConfigDoc)]
-#[config_doc(section = "keybindings")]
+#[config_doc(section = "keybindings", reload = "live")]
 #[serde(default)]
 pub struct KeyBindingConfig {
     /// Initial interaction mode id. Mode ids are matched case-insensitively.
@@ -245,7 +245,7 @@ fn default_runtime_bindings() -> BTreeMap<String, String> {
     );
     map.insert(
         "shift+s".to_string(),
-        "plugin:bmux.workspaces:switch-workspace".to_string(),
+        "plugin:bmux.workspaces:next-workspace".to_string(),
     );
     map
 }

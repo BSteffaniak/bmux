@@ -73,6 +73,9 @@ struct View {
     published: Mutex<Option<super::RuntimeAppearance>>,
     explicit: std::sync::atomic::AtomicBool,
     scope: Mutex<Option<ConfigScopeTarget>>,
+    /// The plugin settings this view last took its theme from. While they are
+    /// not the plugin's, the owner's next call brings the view up to date.
+    settings: Mutex<Option<bmux_toml::Value>>,
 }
 
 impl ThemePlugin {
@@ -155,6 +158,7 @@ impl ThemePlugin {
                 published: Mutex::new(None),
                 explicit: std::sync::atomic::AtomicBool::new(false),
                 scope: Mutex::new(None),
+                settings: Mutex::new(host.settings.clone()),
             })
         })))
     }
@@ -223,6 +227,38 @@ impl ThemePlugin {
             .await
             .map(|theme| Appearance::from(theme.appearance))
             .map_err(author::Error::failed)
+    }
+
+    /// Go on with changed settings. Every view follows them when its owner
+    /// calls next, with the host services of that call; the attachments do so
+    /// when the host tells them that a plugin changed.
+    async fn settings_changed(&self, settings: Option<bmux_toml::Value>) -> author::Result<()> {
+        try_parse_settings(settings.as_ref()).map_err(author::Error::failed)?;
+        let services = slot_mut(&self.activation_host)?.clone();
+        let connection = slot_mut(&self.roots)?
+            .as_ref()
+            .map(|roots| roots.connection.clone());
+        if let (Some(services), Some(connection)) = (services, connection) {
+            let host = ThemeHost {
+                services,
+                caller_client_id: None,
+                settings: settings.clone(),
+                connection,
+            };
+            host.blocking("theme-check-settings", check_theme)
+                .await
+                .and_then(|checked| checked)
+                .map_err(author::Error::failed)?;
+        }
+        if let Some(roots) = slot_mut(&self.roots)?.as_mut() {
+            roots.settings = settings;
+        }
+        // Worked out again when it is asked for.
+        *self
+            .default
+            .lock()
+            .map_err(|_| author::Error::failed("default requires recovery"))? = None;
+        Ok(())
     }
 
     fn watch_detach(&self) {
@@ -302,7 +338,8 @@ impl Plugin for ThemePlugin {
     fn declare(d: &mut Declarations<Self>) {
         d.provide::<dyn ThemeState>()
             .provide::<dyn ThemeControlV1>()
-            .commands::<dyn control_contract::Commands>();
+            .commands::<dyn control_contract::Commands>()
+            .on_settings(Self::settings_changed);
     }
 
     // Lifecycle hooks are `async fn` by signature; activation only binds the
@@ -799,10 +836,49 @@ impl View {
         drop(published);
     }
 
+    /// Bring the view up to date: its first theme, that of another `target`,
+    /// or that of changed plugin settings.
     async fn initialize(
         &self,
         host: &ThemeHost,
         target: Option<ConfigScopeTarget>,
+    ) -> Result<(), String> {
+        let stale = self.state.selection.lock().await.is_some()
+            && self
+                .settings
+                .lock()
+                .is_ok_and(|settings| *settings != host.settings)
+            // A preview goes back to what it was opened on; the settings
+            // wait until then.
+            && self.state.preview.lock().await.is_none();
+        if !stale {
+            return self.settle(host, target, false).await;
+        }
+        let lock = || {
+            self.state
+                .refreshed_settings
+                .lock()
+                .map_err(|_| "settings require recovery".to_owned())
+        };
+        let previous = lock()?.clone();
+        let settled = self.settle(host, target, true).await;
+        self.settings
+            .lock()
+            .map_err(|_| "settings require recovery")?
+            .clone_from(&host.settings);
+        if let Err(error) = settled {
+            // The view has a theme that works, so it keeps that one.
+            switchy_log::warn!(%error, "changed theme settings not applied");
+            *lock()? = previous;
+        }
+        Ok(())
+    }
+
+    async fn settle(
+        &self,
+        host: &ThemeHost,
+        target: Option<ConfigScopeTarget>,
+        outdated: bool,
     ) -> Result<(), String> {
         let mut state = self.state.selection.lock().await;
         let changed = {
@@ -811,10 +887,20 @@ impl View {
                 .as_ref()
                 .is_some_and(|target| scope.as_ref() != Some(target))
         };
-        if state.is_some() && !changed {
+        if state.is_some() && !changed && !outdated {
             return Ok(());
         }
-        let revision = state.as_ref().map_or(0, |live| live.snapshot.revision);
+        let target = if outdated && target.is_none() {
+            self.scope
+                .lock()
+                .map_err(|_| "scope requires recovery")?
+                .clone()
+        } else {
+            target
+        };
+        let revision = state.as_ref().map_or(0, |live| {
+            live.snapshot.revision.saturating_add(u64::from(outdated))
+        });
         let settings = if let Some(target) = target.clone() {
             host.blocking("theme-scoped-settings", move |host| {
                 scoped_theme_settings_for_target(host, target)
@@ -823,6 +909,15 @@ impl View {
         } else {
             try_parse_settings(host.settings.as_ref())?
         };
+        if outdated {
+            // Naming another theme in the configuration chooses it here too;
+            // any other setting leaves the user's choice alone.
+            let before = self.state.current_settings(host)?;
+            if (&before.theme, &before.themes) != (&settings.theme, &settings.themes) {
+                self.explicit
+                    .store(false, std::sync::atomic::Ordering::Release);
+            }
+        }
         // Latest requested baseline is independent of an explicit/preview overlay.
         *self
             .state
@@ -837,23 +932,18 @@ impl View {
                 .clone_from(&target);
         }
         if state.is_some()
+            && !outdated
             && (self.explicit.load(std::sync::atomic::Ordering::Acquire)
                 || self.state.preview.lock().await.is_some())
         {
             return Ok(());
         }
-        let explicit = if self.explicit.load(std::sync::atomic::Ordering::Acquire) {
-            Some(
-                state
-                    .as_ref()
-                    .ok_or("theme not initialized")?
-                    .snapshot
-                    .selection
-                    .clone(),
-            )
-        } else {
-            None
-        };
+        let explicit = self
+            .explicit
+            .load(std::sync::atomic::Ordering::Acquire)
+            .then(|| state.as_ref().map(|live| live.snapshot.selection.clone()))
+            .map(|chosen| chosen.ok_or("theme not initialized"))
+            .transpose()?;
         let settings_value = bmux_toml::to_value(&settings).map_err(|error| error.to_string())?;
         let (selection, resolved) = host
             .blocking("theme-initialize", move |host| {
@@ -1015,6 +1105,22 @@ fn baseline_selection(
     } else {
         Ok(ThemeSelection::Configured)
     }
+}
+
+/// Whether a view can show a theme with the plugin's settings. They may name
+/// one that is not there, unless the user's own choice comes before it.
+fn check_theme(host: &ThemeHost) -> Result<(), String> {
+    let settings = try_parse_settings(host.settings.as_ref())?;
+    let catalog = load_theme_catalog(&host.connection.config_dir_candidate_paths());
+    let selection = baseline_selection(host, &settings, &catalog)?;
+    super::resolve_picker_value(&catalog, &selection.picker_value(), &settings)
+        .map(|_| ())
+        .ok_or_else(|| {
+            format!(
+                "theme not found: {}",
+                super::declared_theme_stack(&settings).join(", ")
+            )
+        })
 }
 
 fn resolve_baseline_appearance(

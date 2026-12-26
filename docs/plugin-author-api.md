@@ -15,7 +15,7 @@ plugins, each tested bundled and as a real dylib under `TestHost`:
 | `examples/hello-plugin`    | a BPDL command with typed arguments                                                                                             |
 | `examples/counter-plugin`  | provided services, a streaming operation, a retained contract event (`emits`), a command calling back through the host          |
 | `examples/watcher-plugin`  | required services, a streaming call to another plugin, a typed event subscription in an activation-owned task, a provided query |
-| `examples/live-plugin`     | `live-reload`: one plugin built as several editions, which a running server replaces, restores or refuses to replace            |
+| `examples/live-plugin`     | `live-reload`: one plugin built as several editions, which a running server replaces, restores or refuses to replace; `live-settings`: it takes a changed label or refuses it |
 | `examples/io-probe-plugin` | sockets and child processes through plug-rt, and refusal of undeclared host IO                                                  |
 
 `examples/native-plugin` covers BPDL `cli-command`s (raw argv) through the
@@ -230,6 +230,17 @@ services, typed clients (`service::<C>()`), typed event clients
 (`events::<C>()`), activation-owned tasks (`spawn`, on the host runtime
 through plug-rt) and `bind_events` to replace the emitter behind every
 `Call::emit`.
+
+A component that declares `live-settings` takes settings that change while it
+runs. Its backend registers a handler, `d.on_settings(Self::settings_changed)`,
+an `async fn(&self, Option<bmux_toml::Value>) -> Result<()>` that gets what
+`Activation::settings` would give now; an error means that the plugin goes on
+with the settings it has, and clients show it. The handler is required, also
+when only the frontend uses the settings: check them there. Answer within a
+few seconds: after 10 the host gives up on the plugin and runs it no more.
+A frontend needs no handler: every
+client starts it again with the new settings, and with the previous ones when
+its activation refuses them, so check them in `activate`.
 
 ## Generated command handlers
 

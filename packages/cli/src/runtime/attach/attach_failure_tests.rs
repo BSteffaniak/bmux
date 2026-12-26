@@ -3100,3 +3100,6 @@ async fn an_idle_attachment_sleeps_over_frozen_scrollback() {
     assert!(passes <= 2, "{passes}");
     attachment.end().await;
 }
+
+#[path = "live_config_tests.rs"]
+mod live_config_tests;

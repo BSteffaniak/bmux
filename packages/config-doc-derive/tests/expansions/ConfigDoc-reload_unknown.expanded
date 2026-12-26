@@ -1,0 +1,3 @@
+:: core :: compile_error ! {
+    "config_doc reload must be \"live\" or \"restart\""
+}

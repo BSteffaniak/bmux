@@ -5285,6 +5285,7 @@ dependencies = [
  "bmux_color",
  "bmux_command_palette_plugin",
  "bmux_config",
+ "bmux_config_composition",
  "bmux_connections_admin",
  "bmux_connections_plugin",
  "bmux_connections_plugin_api",
@@ -5644,6 +5645,7 @@ dependencies = [
  "bmux_event_models",
  "bmux_ipc",
  "bmux_keybind",
+ "bmux_keyboard",
  "bmux_render_policy",
  "bmux_slots",
  "bmux_toml",
@@ -6055,6 +6057,7 @@ dependencies = [
  "bmux_plugin_schema_macros",
  "bmux_plugin_sdk",
  "bmux_plugin_ui",
+ "bmux_toml",
  "serde",
 ]
 
@@ -8368,19 +8371,26 @@ version = "0.0.1-alpha.5"
 name = "bmux_workspaces_plugin"
 version = "0.0.1-alpha.5"
 dependencies = [
+ "bmux_clients_plugin",
  "bmux_clients_plugin_api",
+ "bmux_contexts_plugin",
  "bmux_contexts_plugin_api",
  "bmux_ipc",
  "bmux_plugin",
  "bmux_plugin_schema_macros",
  "bmux_plugin_sdk",
+ "bmux_plugin_test",
+ "bmux_sessions_plugin_api",
  "bmux_snapshot_plugin_api",
  "bmux_snapshot_runtime",
+ "bmux_tabs_plugin",
  "bmux_tabs_plugin_api",
+ "bmux_test_tmp",
  "bmux_workspaces_plugin_api",
  "serde",
  "serde_json",
  "switchy_async",
+ "switchy_log",
  "switchy_uuid",
 ]
 

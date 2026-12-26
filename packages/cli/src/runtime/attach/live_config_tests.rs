@@ -1,0 +1,322 @@
+//! Attachments that follow their configuration files, over the scripted server of
+//! [`super`].
+use super::super::super::live_config::{AttachConfig, Files};
+use super::*;
+
+/// A terminal that notes when it takes and releases the mouse.
+struct MouseTerminal {
+    inner: HeadlessAttachTerminal,
+    mouse: Arc<Mutex<Vec<bool>>>,
+}
+
+impl Write for MouseTerminal {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.inner.write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+impl AttachTerminal for MouseTerminal {
+    fn geometry(&self) -> TerminalGeometry {
+        self.inner.geometry()
+    }
+
+    fn enter_attach_mode(&mut self, kitty: bool, mouse: bool, paste: bool) -> Result<bool> {
+        self.mouse.lock().unwrap().push(mouse);
+        self.inner.enter_attach_mode(kitty, mouse, paste)
+    }
+
+    fn set_mouse_capture(&mut self, enabled: bool) -> Result<()> {
+        self.mouse.lock().unwrap().push(enabled);
+        Ok(())
+    }
+
+    fn next_event(&mut self) -> AttachTerminalEventFuture<'_> {
+        self.inner.next_event()
+    }
+
+    fn restore_after_attach_ui(&mut self) -> Result<()> {
+        self.inner.restore_after_attach_ui()
+    }
+
+    #[cfg(any(
+        feature = "image-sixel",
+        feature = "image-kitty",
+        feature = "image-iterm2"
+    ))]
+    fn detect_image_capabilities(&mut self) -> bmux_image::host_caps::HostImageCapabilities {
+        self.inner.detect_image_capabilities()
+    }
+}
+
+struct Attached {
+    server: FakeAttachServer,
+    handle: HeadlessAttachTerminalHandle,
+    mouse: Arc<Mutex<Vec<bool>>>,
+    attach: switchy_async::task::JoinHandle<Result<AttachRunOutcome>>,
+}
+
+impl Attached {
+    /// Attach with the configuration files of the runtime at `paths`.
+    async fn start(paths: &ConfigPaths) -> Self {
+        let (client, server) = FakeAttachServer::connect(FakeSession::Present).await;
+        let detached = Ok::<u8, attach_terminal_commands::AttachCommandError>(1);
+        server.answer(
+            "detach",
+            FakeAnswer::Reply(bmux_plugin_sdk::encode_service_message(&detached).unwrap()),
+        );
+        let (inner, handle) = HeadlessAttachTerminal::new(100, 24);
+        let mouse = Arc::<Mutex<Vec<bool>>>::default();
+        let mut terminal = MouseTerminal {
+            inner,
+            mouse: Arc::clone(&mouse),
+        };
+        let scope = NativeAttachScope {
+            config_paths: Some(paths.clone()),
+            ..NativeAttachScope::default()
+        };
+        let attach = switchy_async::task::spawn(within_native_attach(scope, async move {
+            run_session_attach_with_terminal_reconnecting(
+                client,
+                Some(&FAKE_SESSION.to_string()),
+                None,
+                false,
+                None,
+                &mut terminal,
+                None,
+                None,
+                None,
+                None,
+            )
+            .await
+        }));
+        eventually("the first hydrate", || {
+            server.served("attach-snapshot-state") > 0
+        })
+        .await;
+        Self {
+            server,
+            handle,
+            mouse,
+            attach,
+        }
+    }
+
+    fn shows(&self, text: &str) -> bool {
+        self.handle.output_screen_text(100, 24).contains(text)
+    }
+
+    /// Press a key that only the configuration file binds, to `detach`.
+    async fn detach(self, key: char) {
+        self.handle
+            .send_event(Event::Key(KeyEvent::new(
+                KeyCode::Char(key),
+                KeyModifiers::ALT,
+            )))
+            .unwrap();
+        let outcome = switchy_async::time::timeout(HANG_GUARD, self.attach)
+            .await
+            .unwrap_or_else(|_| {
+                panic!(
+                    "{key} does not detach; the server saw {:?}; the screen shows\n{}",
+                    self.server.operations.lock().unwrap(),
+                    self.handle.output_screen_text(100, 24)
+                )
+            })
+            .unwrap()
+            .expect("a clean exit");
+        assert_eq!(outcome.exit_reason, AttachExitReason::Detached);
+    }
+}
+
+fn runtime_paths(root: &std::path::Path) -> ConfigPaths {
+    let paths = ConfigPaths::new(
+        root.join("config"),
+        root.join("runtime"),
+        root.join("data"),
+        root.join("state"),
+    );
+    std::fs::create_dir_all(&paths.config_dir).unwrap();
+    paths
+}
+
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn two_clients_follow_the_saved_configuration() {
+    let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+    let paths = runtime_paths(root.path());
+    let save = |text: &str| std::fs::write(paths.config_file(), text).unwrap();
+    // The file does not exist yet when they attach.
+    let (first, second) = (Attached::start(&paths).await, Attached::start(&paths).await);
+    let all = |condition: &dyn Fn(&Attached) -> bool| condition(&first) && condition(&second);
+    eventually("the mouse taken", || {
+        all(&|client| *client.mouse.lock().unwrap() == [true])
+    })
+    .await;
+
+    let good = "[behavior.mouse]\nenabled = false\n[keybindings.global]\n\"alt+z\" = \"detach\"\n";
+    save(good);
+    eventually("the mouse given back", || {
+        all(&|client| *client.mouse.lock().unwrap() == [true, false])
+    })
+    .await;
+
+    // A mistake is shown with its place and without its value, and changes nothing.
+    save(&good.replace("detach", "no-such-secret"));
+    eventually("the mistake", || {
+        all(&|client| client.shows("config not applied: bmux.toml:4:1: keybindings.global"))
+    })
+    .await;
+    assert!(!first.shows("secret"));
+    first.detach('z').await;
+
+    save(&format!("{good}\n[behavior]\nkitty_keyboard = false\n"));
+    eventually("what needs a restart", || {
+        second.shows("behavior.kitty_keyboard: takes effect after a restart")
+    })
+    .await;
+    save(&good.replace("alt+z", "alt+y").replace("false", "true"));
+    eventually("the mouse taken again", || {
+        *second.mouse.lock().unwrap() == [true, false, true]
+    })
+    .await;
+    second.detach('y').await;
+}
+
+#[test]
+fn only_a_configuration_from_the_files_follows_them() {
+    let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+    let paths = runtime_paths(root.path());
+    std::fs::write(paths.config_file(), "[general]\nmouse_support = true\n").unwrap();
+    let mut selected = BmuxConfig::load_isolated_with_paths_and_overrides(
+        &paths,
+        &bmux_config::ConfigLoadOverrides::default(),
+    )
+    .unwrap();
+    let follows = |selected: &BmuxConfig| {
+        AttachConfig::follow(Files::isolated(&paths), Some(selected.clone()))
+            .unwrap()
+            .is_watching()
+    };
+    assert!(follows(&selected));
+    selected.multi_client.default_follow_mode ^= true;
+    assert!(!follows(&selected));
+}
+
+#[test]
+fn a_selected_slot_is_followed_with_the_layers_around_it() {
+    let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+    let paths = runtime_paths(&root.path().join("slot"));
+    let base = root.path().join("base.toml");
+    std::fs::write(&base, "[behavior.mouse]\nenabled = false\n").unwrap();
+    std::fs::write(paths.config_file(), "[behavior]\nkitty_keyboard = false\n").unwrap();
+    let overrides = bmux_config::ConfigLoadOverrides::default().with_base_config_path(Some(base));
+    let follows = |active: &ConfigPaths, selected: BmuxConfig| {
+        let active = crate::runtime::slot::ActiveConfig {
+            paths: active.clone(),
+            overrides: overrides.clone(),
+        };
+        AttachConfig::follow(Files::of_runtime_in(active, &paths), Some(selected))
+            .unwrap()
+            .is_watching()
+    };
+    let slot = BmuxConfig::load_with_paths_and_overrides(&paths, &overrides).unwrap();
+    assert!(!slot.behavior.mouse.enabled && !slot.behavior.kitty_keyboard);
+    assert!(follows(&paths, slot.clone()));
+    // Another runtime has only its own files.
+    let elsewhere = runtime_paths(&root.path().join("elsewhere"));
+    assert!(!follows(&elsewhere, slot));
+    let alone = BmuxConfig::load_isolated_with_paths_and_overrides(
+        &paths,
+        &bmux_config::ConfigLoadOverrides::default(),
+    );
+    assert!(follows(&elsewhere, alone.unwrap()));
+}
+
+/// Press the key that the configuration binds to selecting a profile.
+fn press_alt(client: &Attached, key: char) {
+    client
+        .handle
+        .send_event(Event::Key(KeyEvent::new(
+            KeyCode::Char(key),
+            KeyModifiers::ALT,
+        )))
+        .unwrap();
+}
+
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_profile_selected_in_one_client_reaches_the_terminal_of_both() {
+    let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+    let paths = runtime_paths(root.path());
+    let text = r#"
+[composition]
+active_profile = "one"
+layer_order = ["defaults", "config", "profile:active"]
+[composition.profiles.one.patch.general]
+server_timeout = 1234
+[composition.profiles.two.patch]
+behavior.mouse.enabled = false
+keybindings.global."alt+z" = "detach"
+[composition.profiles.broken.patch]
+keybindings.global."alt+z" = "no-such-secret"
+[keybindings.global]
+"alt+t" = "switch_profile two"
+"alt+b" = "switch_profile broken"
+"alt+n" = "switch_profile none"
+"#;
+    std::fs::write(paths.config_file(), text).unwrap();
+    let (first, second) = (Attached::start(&paths).await, Attached::start(&paths).await);
+
+    // One that cannot be used is taken back, and changes nothing.
+    for (key, reason) in [
+        ('b', "profile switch failed: bmux.toml:12:"),
+        (
+            'n',
+            "profile switch failed: bmux.toml:3:1: composition.active_profile",
+        ),
+    ] {
+        press_alt(&first, key);
+        eventually("the refused profile", || first.shows(reason)).await;
+        assert!(!first.shows("secret"));
+        assert_eq!(std::fs::read_to_string(paths.config_file()).unwrap(), text);
+    }
+    assert_eq!(*first.mouse.lock().unwrap(), [true]);
+
+    // The outcome of one is not taken for that of the next.
+    press_alt(&first, 'b');
+    press_alt(&first, 't');
+    eventually("the profile", || first.shows("active profile: two")).await;
+    eventually("the mouse given back", || {
+        [&first, &second]
+            .iter()
+            .all(|client| *client.mouse.lock().unwrap() == [true, false])
+    })
+    .await;
+    let saved = std::fs::read_to_string(paths.config_file()).unwrap();
+    assert!(saved.contains("active_profile = \"two\""), "{saved}");
+    first.detach('z').await;
+    second.detach('z').await;
+}
+
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_client_says_which_setting_it_started_without() {
+    let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+    let paths = runtime_paths(root.path());
+    let wrong = "[keybindings.global]\n\"alt+q\" = \"no-such-secret\"\n";
+    std::fs::write(paths.config_file(), wrong).unwrap();
+    let client = Attached::start(&paths).await;
+    eventually("what is wrong", || {
+        client.shows("started without a wrong setting: bmux.toml:2:1: keybindings.global")
+    })
+    .await;
+    // It is in the way of nothing else.
+    let more = format!("{wrong}\"alt+z\" = \"detach\"\n[behavior.mouse]\nenabled = false\n");
+    std::fs::write(paths.config_file(), more).unwrap();
+    eventually("the mouse given back", || {
+        *client.mouse.lock().unwrap() == [true, false]
+    })
+    .await;
+    client.detach('z').await;
+}

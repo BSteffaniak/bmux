@@ -16,6 +16,7 @@ use crate::ast::Access;
 
 /// `component { ... }`: the plugin component a package describes.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[allow(clippy::struct_excessive_bools)] // Independent flags, each one a setting of its own.
 pub struct Component {
     /// `name "...";` — display name. Required to generate a manifest.
     pub name: Option<String>,
@@ -42,6 +43,10 @@ pub struct Component {
     /// `exact-host;` — the plugin works only with the exact host build it was
     /// made with, instead of every host with its plugin interface.
     pub exact_host: bool,
+    /// `live-settings;` — a running plugin takes changed settings: its backend is told of
+    /// them, its frontend is started again with them. Without it, they wait for a restart.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub live_settings: bool,
     /// `bundled-only "<reason>";` — the implementation needs host
     /// facilities plug-rt does not proxy, so it may only be linked into
     /// the host. It is a packaging constraint, not part of any contract.

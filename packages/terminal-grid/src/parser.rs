@@ -1331,14 +1331,7 @@ impl<O: SequenceObserver> GridPerformer<'_, O> {
             'L' => self.grid.insert_blank_lines(one_based(values.first())),
             'M' => self.grid.delete_lines(one_based(values.first())),
             'P' => self.grid.delete_chars(one_based(values.first())),
-            'S' => {
-                let (top, bottom) = self
-                    .grid
-                    .scroll_region()
-                    .unwrap_or_else(|| (0, self.grid.height().saturating_sub(1)));
-                self.grid
-                    .scroll_region_up(top, bottom, one_based(values.first()));
-            }
+            'S' => self.grid.scroll_up(one_based(values.first())),
             'T' => {
                 let (top, bottom) = self
                     .grid

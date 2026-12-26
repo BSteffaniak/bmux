@@ -14,17 +14,28 @@
 //! the line and column of a codec syntax failure, [`Document::decode_located`] reports
 //! the key path, origin and structural serde category of a decode failure, and
 //! [`Document::origin`] maps any path to its nearest recorded source.
+//!
+//! A running program keeps its configuration current with [`Reloader`] and reads it through
+//! [`Live`]; see the README for the pattern.
 mod app_dirs;
 mod capture;
 mod files;
+mod live;
 mod located;
+mod problem;
 mod profile;
+mod reload_rules;
 mod value;
+mod watch;
 pub use app_dirs::*;
 pub use capture::*;
+pub use live::*;
 pub use located::*;
+pub use problem::*;
 pub use profile::*;
+pub use reload_rules::*;
 pub use value::*;
+pub use watch::*;
 
 /// Structured diagnostics never include parser messages or configuration contents.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

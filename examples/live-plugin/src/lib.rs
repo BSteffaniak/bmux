@@ -8,6 +8,12 @@
 //! panel naming its edition in every attached client, which follows the
 //! change of version on its own.
 //!
+//! It takes changed settings while it runs. There is one, `label`, which the
+//! panel shows. The server's part checks it and may refuse it; the frontend is
+//! started again with it. Three labels misbehave on purpose: `refused` is not
+//! taken by either part, `unshown` not by the frontend, and for `unanswered`
+//! the server's part never gives an answer.
+//!
 //! `BMUX_LIVE_PLUGIN_EDITION`, read when the crate is built, names the
 //! library, so tests can tell one build from another. Two names misbehave on
 //! purpose: `broken` fails to activate and `stuck` never lets go.
@@ -37,6 +43,7 @@ use bmux_plugin_ui::{Effects, Element, Mount, MountedUi, PluginUi, ViewCx};
 use declaration::commands::{EDITION as EDITION_COMMAND, EditionArgs};
 use declaration::provides::{live_commands, live_events, live_state};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 /// The edition this library was built as.
@@ -45,25 +52,39 @@ pub const EDITION: &str = match option_env!("BMUX_LIVE_PLUGIN_EDITION") {
     None => "default",
 };
 
+/// The `label` that `settings` have, checked.
+fn label(settings: Option<&bmux_toml::Value>) -> author::Result<String> {
+    let label = settings.and_then(|settings| settings.get("label"));
+    match label.map(|label| label.as_str().ok_or(label)) {
+        None => Ok(String::new()),
+        Some(Ok("refused")) => Err(author::Error::failed("label: \"refused\" is not taken")),
+        Some(Ok(label)) => Ok(label.to_owned()),
+        Some(Err(_)) => Err(author::Error::failed("label: it is not a text")),
+    }
+}
+
 /// What an attached client shows of the plugin.
-pub struct Panel;
+pub struct Panel {
+    label: String,
+}
 
 impl PluginUi for Panel {
     type Msg = ();
 
     fn view(&self, _cx: &ViewCx) -> Element<()> {
-        Element::text(format!("panel {EDITION}"), RenderStyle::new().bold())
+        let text = format!("panel {EDITION} {}", self.label);
+        Element::text(text.trim_end(), RenderStyle::new().bold())
     }
 
     fn update(&mut self, (): (), _fx: &mut Effects) {}
 }
 
 impl Panel {
-    fn mount(plugin_id: &str, presentation: &KeptPresentation) -> MountedUi<Self> {
+    fn mount(self, plugin_id: &str, presentation: &KeptPresentation) -> MountedUi<Self> {
         let layout = PluginLayoutId::new(plugin_id, "panel");
         MountedUi::mount(
             &presentation.scope(),
-            Self,
+            self,
             Mount::new(
                 plugin_id,
                 "panel",
@@ -83,8 +104,25 @@ impl Panel {
 #[derive(Default)]
 pub struct Live {
     value: AtomicU64,
+    label: Mutex<String>,
     /// The panel of the attachment that keeps this instance.
     panel: KeptSlot<MountedUi<Panel>>,
+}
+
+impl Live {
+    fn set_label(&self, label: String) {
+        *self.label.lock().unwrap_or_else(PoisonError::into_inner) = label;
+    }
+
+    #[allow(clippy::unused_async)] // As handlers are written.
+    async fn settings_changed(&self, settings: Option<bmux_toml::Value>) -> author::Result<()> {
+        let label = label(settings.as_ref())?;
+        if label == "unanswered" {
+            std::thread::sleep(Duration::from_secs(3600));
+        }
+        self.set_label(label);
+        Ok(())
+    }
 }
 
 impl PresentationContributor for Live {
@@ -102,6 +140,11 @@ impl Drop for Live {
 impl live_state::v1::LiveState for Live {
     async fn edition(&self, _cx: &Call) -> author::Result<String> {
         Ok(EDITION.to_owned())
+    }
+
+    async fn label(&self, _cx: &Call) -> author::Result<String> {
+        let label = self.label.lock().unwrap_or_else(PoisonError::into_inner);
+        Ok(label.clone())
     }
 }
 
@@ -132,13 +175,16 @@ impl Plugin for Live {
             .provide::<dyn live_commands::v1::LiveCommands>()
             .emits::<live_events::v1::Counted>()
             .command(EDITION_COMMAND, edition)
-            .extend::<presentation_v1::Point>();
+            .extend::<presentation_v1::Point>()
+            .on_settings(Self::settings_changed);
     }
 
     async fn activate(&self, cx: &mut Activation) -> author::Result<()> {
         if EDITION == "broken" {
             return Err(author::Error::failed("this edition does not start"));
         }
+        let label = label(cx.settings())?;
+        self.set_label(label.clone());
         if EDITION == "stuck" {
             // Blocking work cannot be cancelled, only waited for.
             drop(bmux_plugin_sdk::rt::spawn_blocking(|| {
@@ -148,7 +194,10 @@ impl Plugin for Live {
         if let Some(presentation) =
             KeptPresentation::for_activation(cx.plugin_id(), cx.capabilities())
         {
-            let panel = Panel::mount(cx.plugin_id(), &presentation);
+            if label == "unshown" {
+                return Err(author::Error::failed("the panel does not show this label"));
+            }
+            let panel = Panel { label }.mount(cx.plugin_id(), &presentation);
             self.panel.set(presentation, panel);
         }
         // Work that would go on forever, but ends with the activation.

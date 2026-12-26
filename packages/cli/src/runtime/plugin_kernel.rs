@@ -2258,7 +2258,7 @@ pub(super) fn core_provided_capabilities() -> Vec<HostScope> {
 
 pub(super) fn core_service_descriptors() -> Vec<RegisteredService> {
     use bmux_plugin_sdk::host_points::{
-        host_plugin_problems, host_plugins_commands, host_plugins_state,
+        host_plugin_problems, host_plugin_settings, host_plugins_commands, host_plugins_state,
     };
     vec![
         RegisteredService {
@@ -2271,6 +2271,12 @@ pub(super) fn core_service_descriptors() -> Vec<RegisteredService> {
             capability: HostScope::new("bmux.plugins.read").expect("capability should parse"),
             kind: ServiceKind::Query,
             interface_id: host_plugin_problems::INTERFACE_ID_STR.to_string(),
+            provider: bmux_plugin_sdk::ProviderId::Host,
+        },
+        RegisteredService {
+            capability: HostScope::new("bmux.plugins.read").expect("capability should parse"),
+            kind: ServiceKind::Query,
+            interface_id: host_plugin_settings::INTERFACE_ID_STR.to_string(),
             provider: bmux_plugin_sdk::ProviderId::Host,
         },
         RegisteredService {
@@ -2506,9 +2512,10 @@ pub(super) fn register_plugin_changes(
     live_plugins: &super::plugin_runtime::LivePlugins,
     changes: &super::plugin_runtime::PluginChanges,
     problems: super::plugin_runtime::PluginProblems,
+    refusals: super::plugin_runtime::SettingsRefusals,
 ) -> Result<()> {
     use bmux_plugin_sdk::host_points::{
-        host_plugin_problems, host_plugins_commands, host_plugins_state,
+        host_plugin_problems, host_plugin_settings, host_plugins_commands, host_plugins_state,
     };
 
     let running = live_plugins.clone();
@@ -2534,6 +2541,18 @@ pub(super) fn register_plugin_changes(
         move |_context, ()| {
             let problems = problems.list();
             async move { Ok(problems) }
+        },
+    )?;
+    register_host_service(
+        server,
+        "bmux.plugins.read",
+        InvokeServiceKind::Query,
+        host_plugin_settings::INTERFACE_ID_STR,
+        host_plugin_settings::OP_REFUSED.as_str(),
+        host_plugin_settings::SERVICE_CONTRACT,
+        move |_context, ()| {
+            let refused = refusals.list();
+            async move { Ok(refused) }
         },
     )?;
     let (live, changes) = (live_plugins.clone(), changes.clone());

@@ -27,9 +27,9 @@ pub(super) fn terminal_event_to_input_event(
 /// Convert a terminal [`KeyEvent`] into an [`InputEvent`].
 ///
 /// Produces both the logical `KeyStroke` (for keybind matching) and the raw
-/// byte encoding (for PTY forwarding). A release is kept only when the pane
-/// asked for releases (kitty keyboard flags); otherwise it encodes to nothing
-/// and is filtered out, as legacy terminals report none.
+/// byte encoding (for PTY forwarding). An event the pane has no encoding for
+/// (a release it did not ask for, F13 for a legacy program) keeps its stroke
+/// with no bytes: it can still fire a binding, and sends the pane nothing.
 fn key_event_to_input_event(
     key: &TermKeyEvent,
     enhanced: bool,
@@ -43,13 +43,13 @@ fn key_event_to_input_event(
             .filter(|raw| !raw.is_empty())
             .map(InputEvent::RawBytes);
     };
-    let raw = match functional_key_bytes(key, enhanced, modes, keyboard_flags) {
-        Some(raw) => raw,
-        None => key_event_to_bytes(key, enhanced, modes, keyboard_flags)?,
-    };
+    let raw = functional_key_bytes(key, enhanced, modes, keyboard_flags)
+        .or_else(|| key_event_to_bytes(key, enhanced, modes, keyboard_flags))
+        .unwrap_or_default();
     Some(InputEvent::Key(DecodedStroke {
         kind: key.kind,
         stroke,
+        unshifted: key.alternates.unshifted,
         raw,
         release: (key.kind != KeyEventKind::Release)
             .then(|| release_bytes(key, enhanced, modes, keyboard_flags))
