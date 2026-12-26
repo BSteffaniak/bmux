@@ -1452,7 +1452,7 @@
     {
       "name": "plain-stream/no-passthrough",
       "frames": 301,
-      "units_per_frame": 2370667.03,
+      "units_per_frame": 2378163.7,
       "functions": [
         {
           "name": "bmux_attach_pipeline::render::paint_pane_row",

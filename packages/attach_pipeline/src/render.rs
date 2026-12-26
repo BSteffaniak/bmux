@@ -2200,7 +2200,12 @@ fn pane_cell_style(
     selected: bool,
 ) -> bmux_tui::style::Style {
     let grid_style = cell.map(|cell| context.palette.get(cell.style()));
-    let mut style = grid_cell_style(context.colored(grid_style.unwrap_or_default()));
+    let mut style = match (grid_style, context.colors) {
+        // Blank columns of a pane whose program set no colors: most of most rows.
+        (None, None) => CellStyle::default(),
+        (Some(style), None) => grid_cell_style(style),
+        (style, Some(colors)) => grid_cell_style(colors.resolve(style.unwrap_or_default())),
+    };
     if selected {
         style = selected_style(style);
     }
