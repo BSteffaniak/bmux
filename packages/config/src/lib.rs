@@ -15,6 +15,8 @@ use std::path::PathBuf;
 use switchy_error_derive::Error;
 
 pub mod application;
+mod atomic_write;
+mod check;
 mod document_composition;
 mod engine;
 
@@ -26,6 +28,11 @@ pub use application::{
     ConfigFamilyResolution, ConfigLayer, ConfigRequirement, ConfigSource,
     capture_host_configuration, resolve_application_configuration,
     resolve_application_configuration_with_context,
+};
+pub use atomic_write::update_file;
+pub use check::{
+    ConfigCheck, ConfigProblem, ConfigProblemKind, check_config_files, check_config_text,
+    load_config_text, quoted_key,
 };
 
 const STARTUP_SNAPSHOT_MARKER: &str = "_bmux_startup_snapshot";
@@ -705,32 +712,45 @@ fn resolve_config_override_path(value: &std::ffi::OsStr) -> PathBuf {
 }
 
 fn reject_removed_presentation_settings(value: &bmux_toml::Value, path: &str) -> Result<()> {
-    let Some(table) = value.as_table() else {
-        return Ok(());
-    };
-    for (key, child) in table {
-        let child_path = if path.is_empty() {
-            key.clone()
-        } else {
-            format!("{path}.{key}")
-        };
+    let prefix: Vec<_> = path
+        .split('.')
+        .filter(|part| !part.is_empty())
+        .map(str::to_owned)
+        .collect();
+    removed_presentation_setting(value, &prefix).map_or(Ok(()), |(path, message)| {
+        Err(ConfigError::InvalidValue {
+            field: path.join("."),
+            value: message.to_owned(),
+        })
+    })
+}
+
+/// The first setting in `value`, which is at `path`, that bmux had once, and what is there
+/// instead.
+fn removed_presentation_setting(
+    value: &bmux_toml::Value,
+    path: &[String],
+) -> Option<(Vec<String>, &'static str)> {
+    for (key, child) in value.as_table()? {
+        let mut child_path = path.to_vec();
+        child_path.push(key.clone());
         if key == "status_bar" && path.is_empty() {
-            return Err(ConfigError::InvalidValue {
-                field: child_path,
-                value: "removed; configure plugins.settings.\"bmux.tab_bar\" or plugins.settings.\"bmux.sidebar\" instead"
-                    .to_string(),
-            });
+            return Some((
+                child_path,
+                "removed; configure plugins.settings.\"bmux.tab_bar\" or plugins.settings.\"bmux.sidebar\" instead",
+            ));
         }
-        if key == "status_position" && path.ends_with("appearance") {
-            return Err(ConfigError::InvalidValue {
-                field: child_path,
-                value: "removed; configure plugins.settings.\"bmux.tab_bar\".placement instead"
-                    .to_string(),
-            });
+        if key == "status_position" && path.last().is_some_and(|table| table == "appearance") {
+            return Some((
+                child_path,
+                "removed; configure plugins.settings.\"bmux.tab_bar\".placement instead",
+            ));
         }
-        reject_removed_presentation_settings(child, &child_path)?;
+        if let Some(found) = removed_presentation_setting(child, &child_path) {
+            return Some(found);
+        }
     }
-    Ok(())
+    None
 }
 
 fn load_toml_file(path: &std::path::Path) -> Result<bmux_toml::Value> {
@@ -744,14 +764,28 @@ fn load_toml_file(path: &std::path::Path) -> Result<bmux_toml::Value> {
     Ok(value)
 }
 
+const fn file_layer(path: PathBuf) -> bmux_config_composition::Layer {
+    bmux_config_composition::Layer::File {
+        path,
+        requirement: bmux_config_composition::Requirement::Required,
+    }
+}
+
 fn merged_raw_config_value_with_overrides(
     base_path: &std::path::Path,
     explicit_overrides: Option<&ConfigLoadOverrides>,
 ) -> Result<Option<bmux_toml::Value>> {
-    let mut source_paths = Vec::new();
-    if switchy_fs::exists(base_path) {
-        source_paths.push(base_path.to_path_buf());
-    }
+    let primary = switchy_fs::exists(base_path).then(|| file_layer(base_path.to_path_buf()));
+    merged_raw_config_value_with_primary(base_path, primary, explicit_overrides)
+}
+
+/// The layers of the configuration at `base_path`, with `primary` as what that file holds.
+fn merged_raw_config_value_with_primary(
+    base_path: &std::path::Path,
+    primary: Option<bmux_config_composition::Layer>,
+    explicit_overrides: Option<&ConfigLoadOverrides>,
+) -> Result<Option<bmux_toml::Value>> {
+    let mut sources: Vec<_> = primary.into_iter().collect();
 
     // Apply override layers (base / env / cli) only when:
     //   - the caller provided explicit non-empty overrides, OR
@@ -770,18 +804,10 @@ fn merged_raw_config_value_with_overrides(
 
     if !include_override_layers {
         let value = engine::compose(
-            source_paths
+            sources
                 .into_iter()
                 .enumerate()
-                .map(|(index, path)| {
-                    (
-                        format!("file:{index}"),
-                        bmux_config_composition::Layer::File {
-                            path,
-                            requirement: bmux_config_composition::Requirement::Required,
-                        },
-                    )
-                })
+                .map(|(index, layer)| (format!("file:{index}"), layer))
                 .collect(),
         )?;
         if let Some(value) = &value {
@@ -808,12 +834,12 @@ fn merged_raw_config_value_with_overrides(
         && let Some(base) = resolved_overrides.base_config_path.as_ref()
         && switchy_fs::exists(base)
     {
-        source_paths.insert(0, base.clone());
+        sources.insert(0, file_layer(base.clone()));
     }
 
     let state_overlay_path = ConfigPaths::default().state_config_file();
     if switchy_fs::exists(&state_overlay_path) {
-        source_paths.push(state_overlay_path);
+        sources.push(file_layer(state_overlay_path));
     }
 
     if let Some(value) = resolved_overrides.env_config_path {
@@ -821,21 +847,13 @@ fn merged_raw_config_value_with_overrides(
         if !switchy_fs::exists(&path) {
             return Err(ConfigError::FileNotFound { path });
         }
-        source_paths.push(path);
+        sources.push(file_layer(path));
     }
 
-    let mut layers: Vec<_> = source_paths
+    let mut layers: Vec<_> = sources
         .into_iter()
         .enumerate()
-        .map(|(index, path)| {
-            (
-                format!("file:{index}"),
-                bmux_config_composition::Layer::File {
-                    path,
-                    requirement: bmux_config_composition::Requirement::Required,
-                },
-            )
-        })
+        .map(|(index, layer)| (format!("file:{index}"), layer))
         .collect();
     if let Some(text) = resolved_overrides.env_config_toml {
         layers.push((
@@ -848,13 +866,7 @@ fn merged_raw_config_value_with_overrides(
         if !switchy_fs::exists(&path) {
             return Err(ConfigError::FileNotFound { path });
         }
-        layers.push((
-            "cli".into(),
-            bmux_config_composition::Layer::File {
-                path,
-                requirement: bmux_config_composition::Requirement::Required,
-            },
-        ));
+        layers.push(("cli".into(), file_layer(path)));
     }
     let merged = engine::compose(layers)?;
     if let Some(value) = &merged {
