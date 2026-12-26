@@ -15,6 +15,8 @@ const SOURCE_LEASE: Duration = Duration::from_secs(6);
 const HEARTBEAT_PERIOD: Duration = Duration::from_secs(3);
 const HEARTBEAT_RETRY: Duration = Duration::from_secs(1);
 const MAX_SOURCES: usize = 32;
+/// The relay worker has ended, or is being dropped: it answers no request any more.
+const WORKER_GONE: &str = "controller_stopped";
 struct Source {
     owner: Uuid,
     expires: Instant,
@@ -300,11 +302,11 @@ impl Controller {
         rt::time::timeout(Duration::from_secs(10), response)
             .await
             .map_err(|_| "controller_timeout")?
-            .map_err(|_| "controller_timeout")
+            .map_err(|_| WORKER_GONE)
     }
     /// Admit `control`: the local gate transition and the worker request,
     /// atomically. A full command queue rejects the action without changing
-    /// local state.
+    /// local state, and so does one whose worker is gone.
     fn admit(
         &self,
         control: Control,
@@ -325,7 +327,10 @@ impl Controller {
                 return Err("source_not_owned");
             }
         }
-        let permit = self.commands.try_reserve().map_err(|_| "controller_busy")?;
+        let permit = self.commands.try_reserve().map_err(|error| match error {
+            mpsc::error::TrySendError::Full(()) => "controller_busy",
+            mpsc::error::TrySendError::Closed(()) => WORKER_GONE,
+        })?;
         match &control {
             Control::Start(_, id) => {
                 if state.local != "stopped"
@@ -810,7 +815,15 @@ impl Controller {
             Some(worker) if !worker.is_finished() => {
                 let status = self.control(Control::Shutdown).await;
                 match status {
-                    Ok(status) if status.remote == "offline" => {}
+                    Ok(status) if status.remote == "offline" => {
+                        worker.await.map_err(|_| "executor_failed")?;
+                    }
+                    Err(WORKER_GONE) => {
+                        // Teardown aborted it but was still dropping it. Once it has ended,
+                        // it has given back the relay.
+                        let _ = worker.await;
+                        self.stop_released_relay().await?;
+                    }
                     other => {
                         // Keep the worker: it retries the unacknowledged stop.
                         *self.worker.lock().map_err(|_| "executor_unavailable")? = Some(worker);
@@ -818,7 +831,6 @@ impl Controller {
                         return Err("broadcast_cleanup_required");
                     }
                 }
-                worker.await.map_err(|_| "executor_failed")?;
             }
             _ => self.stop_released_relay().await?,
         }
@@ -1186,6 +1198,10 @@ mod turnkey_tests;
 #[cfg(test)]
 #[path = "recovery_tests.rs"]
 mod recovery_tests;
+
+#[cfg(test)]
+#[path = "teardown_tests.rs"]
+mod teardown_tests;
 
 #[cfg(test)]
 #[path = "controller_tests.rs"]
