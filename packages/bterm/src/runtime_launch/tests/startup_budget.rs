@@ -1,7 +1,9 @@
 //! When a companion's start runs out of time.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use super::super::startup_budget::record_launched;
 use super::*;
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn claim(spec: &RuntimeLaunchSpec) -> std::fs::File {
     OpenOptions::new()
         .create(true)

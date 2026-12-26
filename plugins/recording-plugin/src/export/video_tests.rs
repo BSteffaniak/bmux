@@ -19,6 +19,8 @@ impl Scratch {
         Self(path)
     }
 
+    /// For the tests with a stand-in ffmpeg, a shell script.
+    #[cfg(unix)]
     fn files(&self) -> Vec<String> {
         let mut names: Vec<_> = std::fs::read_dir(&self.0)
             .unwrap()
