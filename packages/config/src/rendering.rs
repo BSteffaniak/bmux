@@ -11,7 +11,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 /// Which hardware or software BMUX's renderers use. `bmux render backends` lists what this
 /// machine has and what these settings come to.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ConfigDoc)]
-#[config_doc(section = "rendering")]
+#[config_doc(section = "rendering", reload = "restart")]
 #[serde(default)]
 pub struct RenderingConfig {
     /// Draw with the GPU or the CPU. `auto` uses a hardware GPU where a renderer has a GPU
@@ -72,7 +72,7 @@ macro_rules! overrides {
     ($($(#[$doc:meta])* $name:ident, $section:literal;)*) => {$(
         $(#[$doc])*
         #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ConfigDoc)]
-        #[config_doc(section = $section)]
+        #[config_doc(section = $section, reload = "restart")]
         #[serde(default)]
         pub struct $name {
             /// Overrides `rendering.backend`.
