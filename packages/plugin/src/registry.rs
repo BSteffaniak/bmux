@@ -107,6 +107,30 @@ impl RegisteredPlugin {
     }
 }
 
+/// What a bundled plugin's manifest says. Each scan of a process registers the same
+/// manifests again, so each text is read once.
+///
+/// Bundled manifests are generated from the plugin's BPDL world, so the
+/// declaration is exactly the manifest's; nothing is merged at runtime.
+fn bundled_declaration(manifest_toml: &str) -> Result<(PluginManifest, PluginDeclaration)> {
+    type Read = BTreeMap<String, (PluginManifest, PluginDeclaration)>;
+    // simulation-safe: holds only what follows from the text, and is locked for one lookup.
+    static READ: std::sync::Mutex<Read> = std::sync::Mutex::new(BTreeMap::new());
+
+    let read = || {
+        READ.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    };
+    if let Some(known) = read().get(manifest_toml) {
+        return Ok(known.clone());
+    }
+    let manifest = PluginManifest::from_toml_str(manifest_toml)?;
+    let declaration = manifest.to_declaration()?;
+    let known = (manifest, declaration);
+    read().insert(manifest_toml.to_string(), known.clone());
+    Ok(known)
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct PluginRegistry {
     plugins: BTreeMap<String, RegisteredPlugin>,
@@ -221,10 +245,7 @@ impl PluginRegistry {
     ///
     /// Returns an error when the manifest is invalid or uses a duplicate id.
     pub fn register_bundled_manifest(&mut self, manifest_toml: &str) -> Result<()> {
-        // Bundled manifests are generated from the plugin's BPDL world, so the
-        // declaration is exactly the manifest's; nothing is merged at runtime.
-        let manifest = PluginManifest::from_toml_str(manifest_toml)?;
-        let declaration = manifest.to_declaration()?;
+        let (manifest, declaration) = bundled_declaration(manifest_toml)?;
         let plugin_id = declaration.id.as_str().to_string();
 
         if self.plugins.contains_key(&plugin_id) {

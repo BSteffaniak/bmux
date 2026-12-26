@@ -1074,6 +1074,9 @@ pub struct InstanceRegistrations {
 pub struct PluginDefinition {
     pub metadata: PluginMetadata,
     factory: Arc<dyn PluginFactory>,
+    /// The metadata that [`Self::validate`] accepted.
+    // simulation-safe: written once with what depends on nothing but the metadata.
+    accepted: Arc<std::sync::OnceLock<PluginMetadata>>,
 }
 impl PluginDefinition {
     #[must_use]
@@ -1081,6 +1084,7 @@ impl PluginDefinition {
         Self {
             metadata,
             factory: Arc::new(factory),
+            accepted: Arc::default(),
         }
     }
     /// Inert service/command/event/readiness/frontend declarations consumed by
@@ -1131,10 +1135,20 @@ impl PluginDefinition {
     /// Validate explicit embedded identity against the author metadata.
     ///
     /// Legacy manifests may omit identity fields; when supplied they must agree
-    /// exactly.
+    /// exactly. Metadata that was accepted is not read again: a host asks for each
+    /// instance it creates.
     /// # Errors
     /// Rejects malformed declarations, duplicate contracts and identity conflicts.
     pub fn validate(&self) -> PluginResult<()> {
+        if self.accepted.get() == Some(&self.metadata) {
+            return Ok(());
+        }
+        self.validate_metadata()?;
+        let _ = self.accepted.set(self.metadata.clone());
+        Ok(())
+    }
+
+    fn validate_metadata(&self) -> PluginResult<()> {
         // One parse serves the declarations and the identity checks.
         let manifest = self.parsed_manifest()?;
         Self::checked_declarations(manifest.clone())?;
@@ -1229,6 +1243,15 @@ mod tests {
         let b = definition.create(scope()).unwrap();
         assert!(!Arc::ptr_eq(&a, &b));
         assert_eq!(created.load(Ordering::SeqCst), 2);
+    }
+    #[test]
+    fn metadata_changed_after_it_was_accepted_is_validated_again() {
+        let mut definition = two_role_definition(r#"["backend", "frontend"]"#);
+        definition.validate().unwrap();
+        definition.validate().unwrap();
+        definition.metadata.roles = vec![ComponentRole::Backend];
+        assert!(definition.validate().is_err());
+        assert!(definition.create(scope()).is_err());
     }
     fn two_role_definition(manifest_roles: &str) -> PluginDefinition {
         let mut metadata = metadata();
