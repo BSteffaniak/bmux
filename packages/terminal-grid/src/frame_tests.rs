@@ -266,6 +266,32 @@ fn replicas_stay_level_with_their_source_through_random_output() {
     }
 }
 
+/// Output above a fixed last row: each frame moves the region's rows and carries the lines that
+/// entered history, so a replica holds the same screen, history and line count.
+#[test]
+fn replicas_receive_the_history_of_a_region_above_a_fixed_row() {
+    for scrollback_rows in [0, 5, 500] {
+        let mut source = TerminalGridStream::new(12, 6, GridLimits { scrollback_rows }).unwrap();
+        let mut replica = Replica::new();
+        source.process(b"\x1b[6;1Hstatus\x1b[1;5r\x1b[1;1H");
+        replica.sync(&mut source, "start");
+        for step in 0..40 {
+            source.process(format!("line {step} wraps at the edge\r\n").as_bytes());
+            if step % 4 == 0 {
+                source.process(b"\x1b[2S");
+            }
+            let context = format!("{scrollback_rows} rows, step {step}");
+            let (_, summary) = replica.frame(&mut source, usize::MAX);
+            assert!(!summary.reset, "{context}");
+            replica.sync(&mut source, &context);
+        }
+        let (replica, source) = (&replica.grid, source.grid());
+        assert!(source.total_scrolled_rows() > 80);
+        assert_eq!(replica.total_scrolled_rows(), source.total_scrolled_rows());
+        assert_eq!(crate::content_text(replica), crate::content_text(source));
+    }
+}
+
 /// Bring `replica` level with `relay`, itself a replica, through a frame `relay` writes; say
 /// whether it was a reset frame.
 fn relay_sync(relay: &mut TerminalGrid, replica: &mut Replica, context: &str) -> bool {

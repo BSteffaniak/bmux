@@ -793,25 +793,8 @@ impl PhysicalRow {
         Self::default()
     }
 
-    /// Build a row whose columns are pre-filled with `style` blanks.
-    ///
-    /// A default-styled fill produces an empty row, matching the compact
-    /// representation where unwritten columns are implicit.
-    pub(crate) fn erase_filled(width: usize, style: StyleId) -> Self {
-        if style == StyleId::DEFAULT {
-            return Self::new();
-        }
-        Self {
-            cells: vec![Cell::blank(style); width],
-            wrapped: false,
-            changed: true,
-            fresh: true,
-            stamp: 0,
-        }
-    }
-
-    /// Erase the row in place, as [`Self::erase_filled`] makes one, keeping its storage for what
-    /// is written next.
+    /// Erase the row in place, filled with `style` blanks (none stored for the default style,
+    /// whose unwritten columns are implicit), keeping its storage for what is written next.
     pub(crate) fn erase(&mut self, width: usize, style: StyleId) {
         self.cells.clear();
         if style != StyleId::DEFAULT {
@@ -1033,6 +1016,16 @@ pub enum TerminalGridError {
     InvalidSnapshot(&'static str),
 }
 
+/// Scrolls that moved rows from the top of the main screen into history while the rows below the
+/// scroll region stayed (see [`TerminalGrid::region_history_scroll`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct RegionHistoryScroll {
+    /// Rows moved so far, over every such scroll.
+    pub rows: u64,
+    /// The region's last row in the latest scroll: rows below it did not move.
+    pub bottom: usize,
+}
+
 /// How a grid's viewport rows moved: what a renderer must do to its copy of the previous frame
 /// before redrawing what changed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -1169,6 +1162,8 @@ pub struct TerminalGrid {
     total_scrolled_rows: u64,
     /// Local full-viewport scroll events, including alternate-screen scrolling.
     viewport_scroll_revision: u64,
+    /// The scrolls of a region ending above the last row that moved rows into history.
+    region_history_scroll: RegionHistoryScroll,
     /// How the viewport's rows moved since a renderer last took it.
     viewport_scroll: ViewportScroll,
     autowrap: bool,
@@ -1617,6 +1612,7 @@ impl TerminalGrid {
             reset_revision: 0,
             total_scrolled_rows: 0,
             viewport_scroll_revision: 0,
+            region_history_scroll: RegionHistoryScroll::default(),
             viewport_scroll: ViewportScroll::None,
             autowrap: true,
             pending_wrap: false,
@@ -1724,6 +1720,7 @@ impl TerminalGrid {
             history_erase_revision: 0,
             reset_revision: 0,
             viewport_scroll_revision: 0,
+            region_history_scroll: RegionHistoryScroll::default(),
             // Rebuilt from a snapshot: nothing is known about how rows moved before it.
             viewport_scroll: ViewportScroll::Unknown,
             total_scrolled_rows: snapshot
@@ -1774,6 +1771,13 @@ impl TerminalGrid {
     #[must_use]
     pub const fn viewport_scroll_revision(&self) -> u64 {
         self.viewport_scroll_revision
+    }
+
+    /// The scrolls that moved rows into history from a scroll region ending above the last row,
+    /// for ordered output observers. [`Self::viewport_scroll_revision`] does not count these.
+    #[must_use]
+    pub const fn region_history_scroll(&self) -> RegionHistoryScroll {
+        self.region_history_scroll
     }
 
     /// How the viewport's rows moved since this was last taken, and start over. A renderer that
@@ -2386,14 +2390,32 @@ impl TerminalGrid {
     }
 
     pub(crate) fn linefeed(&mut self) {
+        self.next_row(false);
+    }
+
+    /// Continue the line being printed on the next row.
+    fn wrap_line(&mut self) {
+        let row = self.cursor_absolute_row();
+        self.active_row_mut(row).set_wrapped(true);
+        self.cursor.col = 0;
+        self.next_row(true);
+    }
+
+    /// Move the cursor down a row, scrolling at the bottom margin. `continues` says that the
+    /// cursor's row runs on into the row it moves to.
+    fn next_row(&mut self, continues: bool) {
         self.pending_wrap = false;
         let mut content_changed = false;
         let (top, bottom) = self.effective_scroll_region();
         if self.cursor.row == bottom {
-            if self.mode == GridMode::Main && top == 0 && bottom + 1 == self.height {
-                self.scroll_up_one();
+            if self.mode == GridMode::Main && top == 0 {
+                if bottom + 1 == self.height {
+                    self.scroll_up_one();
+                } else {
+                    self.scroll_region_into_history(bottom, 1, continues);
+                }
             } else {
-                self.scroll_region_up(top, bottom, 1);
+                self.scroll_region_up(top, bottom, 1, continues);
             }
             content_changed = true;
         } else if self.cursor.row < self.height.saturating_sub(1) {
@@ -2448,9 +2470,7 @@ impl TerminalGrid {
         while !text.is_empty() {
             if self.pending_wrap {
                 self.pending_wrap = false;
-                self.mark_current_row_wrapped();
-                self.cursor.col = 0;
-                self.linefeed();
+                self.wrap_line();
             }
             let col = self.cursor.col;
             if col >= self.width {
@@ -2503,9 +2523,7 @@ impl TerminalGrid {
             apart = true;
             if self.pending_wrap {
                 self.pending_wrap = false;
-                self.mark_current_row_wrapped();
-                self.cursor.col = 0;
-                self.linefeed();
+                self.wrap_line();
             }
             let style = self.printing_style();
             let (row, col, width) = (self.cursor_absolute_row(), self.cursor.col, self.width);
@@ -2513,9 +2531,7 @@ impl TerminalGrid {
             if written.characters == 0 {
                 // A wide character does not fit in the last column.
                 self.active_row_mut(row).clear_range(col, width, style);
-                self.mark_current_row_wrapped();
-                self.cursor.col = 0;
-                self.linefeed();
+                self.wrap_line();
                 continue;
             }
             self.pending_wrap = written.end >= width;
@@ -2542,9 +2558,7 @@ impl TerminalGrid {
     fn print_grapheme(&mut self, text: CellText, char_width: usize) {
         if self.autowrap && self.pending_wrap {
             self.pending_wrap = false;
-            self.mark_current_row_wrapped();
-            self.cursor.col = 0;
-            self.linefeed();
+            self.wrap_line();
         }
         let style = self.printing_style();
         if self.autowrap && self.cursor.col + char_width > self.width {
@@ -2552,9 +2566,7 @@ impl TerminalGrid {
             let col = self.cursor.col;
             let width = self.width;
             self.active_row_mut(row).clear_range(col, width, style);
-            self.mark_current_row_wrapped();
-            self.cursor.col = 0;
-            self.linefeed();
+            self.wrap_line();
         }
         let row = self.cursor_absolute_row();
         let col = self.cursor.col;
@@ -2733,7 +2745,13 @@ impl TerminalGrid {
         if self.cursor.row < top || self.cursor.row > bottom {
             return;
         }
-        self.scroll_region_up(self.cursor.row, bottom, count.max(1));
+        let count = count.max(1);
+        if self.mode == GridMode::Main && self.cursor.row == 0 {
+            // Lines deleted from the top of the main screen are saved, as xterm does.
+            self.scroll_region_into_history(bottom, count, false);
+        } else {
+            self.scroll_region_up(self.cursor.row, bottom, count, false);
+        }
         self.cursor.col = 0;
         self.pending_wrap = false;
         self.bump_content_revision();
@@ -3046,6 +3064,7 @@ impl TerminalGrid {
             reset.display_erase_revision = self.display_erase_revision.wrapping_add(1);
             reset.history_erase_revision = self.history_erase_revision.wrapping_add(1);
             reset.viewport_scroll_revision = self.viewport_scroll_revision;
+            reset.region_history_scroll = self.region_history_scroll;
             reset.viewport_scroll = ViewportScroll::Unknown;
             reset.reset_revision = self.reset_revision.wrapping_add(1);
             reset.bump_content_revision();
@@ -3371,7 +3390,9 @@ impl TerminalGrid {
             .unwrap_or((0, self.height.saturating_sub(1)))
     }
 
-    pub(crate) fn scroll_region_up(&mut self, top: usize, bottom: usize, count: usize) {
+    /// Scroll rows `top..=bottom` up by `count`, dropping the rows that leave. `continues` says
+    /// that row `bottom` runs on into the row exposed under it.
+    fn scroll_region_up(&mut self, top: usize, bottom: usize, count: usize, continues: bool) {
         if top > bottom || bottom >= self.height {
             return;
         }
@@ -3383,6 +3404,9 @@ impl TerminalGrid {
         let fill = self.erase_style();
         let lines = count.min(bottom - top + 1);
         self.note_viewport_scroll(top, bottom, i64::try_from(lines).unwrap_or(i64::MAX));
+        if !continues {
+            self.end_line_at(bottom);
+        }
         // One rotation of the region's rows, then the exposed rows blanked: O(rows), not
         // O(lines x rows) clones of every cell.
         self.viewport_rows_mut(top, bottom).rotate_left(lines);
@@ -3416,32 +3440,66 @@ impl TerminalGrid {
         }
     }
 
+    /// End the line on row `bottom`, the last of rows about to scroll up. What it ran on into
+    /// stays below them: still marked, the line would join whatever is printed under it next.
+    fn end_line_at(&mut self, bottom: usize) {
+        self.active_row_mut(bottom).set_wrapped(false);
+    }
+
+    /// Scroll up the active scroll region (SU). Rows leaving the top of the main screen enter
+    /// history.
+    pub(crate) fn scroll_up(&mut self, count: usize) {
+        let (top, bottom) = self.effective_scroll_region();
+        if self.mode == GridMode::Main && top == 0 {
+            self.scroll_region_into_history(bottom, count, false);
+        } else {
+            self.scroll_region_up(top, bottom, count, false);
+        }
+        self.bump_content_revision();
+    }
+
+    /// Scroll the main screen's rows `0..=bottom` up by `count`, moving the rows that leave into
+    /// history; the rows below stay. `continues` says that row `bottom` runs on into the row
+    /// exposed under it.
+    fn scroll_region_into_history(&mut self, bottom: usize, count: usize, continues: bool) {
+        let lines = count.min(bottom + 1);
+        let moved = u64::try_from(lines).unwrap_or(u64::MAX);
+        if bottom + 1 == self.height {
+            self.viewport_scroll_revision = self.viewport_scroll_revision.wrapping_add(moved);
+        } else {
+            self.region_history_scroll = RegionHistoryScroll {
+                rows: self.region_history_scroll.rows.wrapping_add(moved),
+                bottom,
+            };
+        }
+        self.note_viewport_scroll(0, bottom, i64::try_from(lines).unwrap_or(i64::MAX));
+        if !continues {
+            self.end_line_at(bottom);
+        }
+        let fill = self.erase_style();
+        for _ in 0..lines {
+            let mut row = self.main_rows.pop_front().unwrap_or_default();
+            self.push_history_row(&mut row);
+            row.erase(self.width, fill);
+            // Near the end of the screen, where regions end, this moves only the rows below.
+            self.main_rows.insert(bottom, row);
+        }
+        self.total_scrolled_rows = self.total_scrolled_rows.saturating_add(moved);
+        self.evict_excess_history();
+    }
+
+    /// Scroll the whole main screen up by a row, which enters history: what plain output does
+    /// for every line.
     fn scroll_up_one(&mut self) {
         self.viewport_scroll_revision = self.viewport_scroll_revision.wrapping_add(1);
         self.note_viewport_scroll(0, self.height.saturating_sub(1), 1);
         let fill = self.erase_style();
-        match self.mode {
-            GridMode::Main => {
-                let mut row = self.main_rows.pop_front().unwrap_or_default();
-                self.push_history_row(&mut row);
-                row.erase(self.width, fill);
-                self.main_rows.push_back(row);
-                self.total_scrolled_rows = self.total_scrolled_rows.saturating_add(1);
-                self.evict_excess_history();
-            }
-            GridMode::Alternate => {
-                if !self.alt_rows.is_empty() {
-                    self.alt_rows.remove(0);
-                    self.alt_rows
-                        .push(PhysicalRow::erase_filled(self.width, fill));
-                }
-            }
-        }
-    }
-
-    fn mark_current_row_wrapped(&mut self) {
-        let row = self.cursor_absolute_row();
-        self.active_row_mut(row).set_wrapped(true);
+        let mut row = self.main_rows.pop_front().unwrap_or_default();
+        self.push_history_row(&mut row);
+        row.erase(self.width, fill);
+        self.main_rows.push_back(row);
+        self.total_scrolled_rows = self.total_scrolled_rows.saturating_add(1);
+        self.evict_excess_history();
     }
 
     /// Whether content before the retained history is unavailable. Legacy
@@ -5025,6 +5083,7 @@ impl TerminalGrid {
             history_erase_revision: self.history_erase_revision,
             reset_revision: self.reset_revision,
             viewport_scroll_revision: self.viewport_scroll_revision,
+            region_history_scroll: self.region_history_scroll,
             viewport_scroll: ViewportScroll::Unknown,
             total_scrolled_rows: self.total_scrolled_rows,
             autowrap: self.autowrap,
