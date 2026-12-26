@@ -504,6 +504,17 @@ impl provides::recording_process_human_input_v1::v1::RecordingProcessHumanInputV
     }
 }
 
+impl provides::recording_process_capture_v1::v1::RecordingProcessCaptureV1 for RecordingPlugin {
+    async fn warning(
+        &self,
+        cx: &Call,
+        run_id: Uuid,
+    ) -> author::Result<Result<Option<String>, process::ProcessError>> {
+        let service = self.process(cx).await?;
+        Ok(service.capture_warning(run_id).await)
+    }
+}
+
 impl provides::recording_process_presentation_wait_v1::v1::RecordingProcessPresentationWaitV1
     for RecordingPlugin
 {
