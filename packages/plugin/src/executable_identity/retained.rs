@@ -1,7 +1,12 @@
 //! Content-addressed executable images survive replacement of their source package.
 //! There is deliberately no automatic pruning: activation lifetime does not prove
-//! that a process launched from an image (or its recovery work) has finished.
+//! that a process launched from an image (or its recovery work) has finished. Only
+//! unfinished copies are removed, once no process writes them (see [`staging`]).
 use super::{digest_cache, open_verified_executable};
+use staging::Staging;
+
+#[path = "retained/staging.rs"]
+mod staging;
 
 #[cfg(all(test, unix))]
 #[path = "retained/tests.rs"]
@@ -260,7 +265,15 @@ fn owner_directory(root: &Path, owner: &str, lifetime: Lifetime) -> Result<PathB
     let directory = root.join(hex(&switchy_digest::sha256(owner.as_bytes())));
     private_directory_for(root, lifetime)?;
     private_directory_for(&directory, lifetime)?;
-    directory.canonicalize().map_err(|error| error.to_string())
+    let directory = directory
+        .canonicalize()
+        .map_err(|error| error.to_string())?;
+    // A process's own directory is removed whole. Before the next copy, which may need
+    // the space.
+    if lifetime == Lifetime::Durable {
+        staging::remove_abandoned(&directory);
+    }
+    Ok(directory)
 }
 
 /// The name of the owner directory that `directory`, one digest's, is in.
@@ -275,7 +288,7 @@ fn owner_name(directory: &Path) -> &str {
 /// Publish a verified staged image at `destination` (in `directory`), never
 /// overwriting an image someone else published first.
 fn publish(
-    staging: switchy_fs::standard::temp_dir::NamedTempFile,
+    staging: Staging,
     directory: &Path,
     destination: &Path,
     expected: &str,
@@ -293,11 +306,11 @@ fn publish(
         .as_file()
         .sync_all()
         .map_err(|error| error.to_string())?;
-    // The rename keeps the staged inode verified above; only an image
+    // Naming it keeps the staged inode verified above; only an image
     // published concurrently by someone else still needs checking.
     let published = match staging.persist_noclobber(destination) {
         Ok(file) => Some(file),
-        Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
             // A concurrent publisher won. Never overwrite even a corrupt image.
             None
         }
@@ -329,22 +342,16 @@ fn publish(
 /// bytes are copied: by the kernel when the source's digest is recorded and its
 /// identity still matches afterwards (the bytes copied are then the bytes hashed),
 /// else hashed on the way, so the source is read once.
-fn stage(
-    input: &mut File,
-    directory: &Path,
-) -> Result<(switchy_fs::standard::temp_dir::NamedTempFile, String), String> {
+fn stage(input: &mut File, directory: &Path) -> Result<(Staging, String), String> {
     #[cfg(target_os = "macos")]
     {
         let known = digest_cache::recorded(input);
-        if let Ok(mut staging) = switchy_fs::standard::temp_dir::Builder::new()
-            .make_in(directory, |path| clone(input, path))
-        {
+        if let Ok(mut staging) = Staging::named_by(directory, |path| clone(input, path)) {
             let digest = cloned_digest(input, known, staging.as_file_mut())?;
             return Ok((staging, digest));
         }
     }
-    let mut staging = switchy_fs::standard::temp_dir::NamedTempFile::new_in(directory)
-        .map_err(|error| error.to_string())?;
+    let mut staging = Staging::new_in(directory).map_err(|error| error.to_string())?;
     #[cfg(target_os = "linux")]
     {
         let known = digest_cache::recorded(input);
