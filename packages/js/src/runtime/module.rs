@@ -273,10 +273,7 @@ impl Runtime {
     /// Loads the modules `name` imports; returns their indices.
     /// An atom as text, for the host.
     fn export_name(&self, name: Atom) -> String {
-        self.atoms
-            .string(name)
-            .map(ToString::to_string)
-            .unwrap_or_default()
+        self.atoms.string(name).map_or_default(ToString::to_string)
     }
 
     fn load_requests(
