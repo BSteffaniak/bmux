@@ -269,6 +269,58 @@ fn reset_preserves_configured_split_composition() {
     assert_eq!(*writes.lock().expect("writes"), 0);
 }
 
+/// The settings of the plugin change while two attachments use it.
+#[test]
+fn views_follow_changed_settings() {
+    let preferences = Preferences::default();
+    let writes = Arc::new(Mutex::new(0));
+    let _router = install_test_service_router(router(&preferences, &writes));
+    let plugin = ThemePlugin::default();
+    let (mut a, mut b) = (context(1), context(2));
+    let foreground = |plugin: &ThemePlugin, context: &NativeServiceContext| {
+        let appearance: Appearance =
+            invoke(plugin, context, "theme-state", "active-appearance", &());
+        appearance.foreground
+    };
+    let minimal = foreground(&plugin, &a);
+    assert_eq!(foreground(&plugin, &b), minimal);
+    // One picked a theme of its own.
+    let picked = current(&plugin, &b);
+    select(&plugin, &b, picked.revision, "default");
+    let own = foreground(&plugin, &b);
+    assert_ne!(own, minimal);
+
+    let mut change = |text: &str| {
+        let settings = Some(bmux_toml::from_str::<bmux_toml::Value>(text).expect("settings"));
+        let taken = block(plugin.settings_changed(settings.clone()));
+        if taken.is_ok() {
+            a.settings.clone_from(&settings);
+            b.settings.clone_from(&settings);
+        }
+        (
+            taken.is_ok(),
+            foreground(&plugin, &a),
+            foreground(&plugin, &b),
+        )
+    };
+    // Settings that are no settings change nothing.
+    assert_eq!(change("theme = 5"), (false, minimal.clone(), own.clone()));
+    // Neither does a theme that is not there, which the plugin refuses.
+    let mut typo = context(3);
+    typo.settings = Some(bmux_toml::from_str("theme = 'hakcer'").expect("settings"));
+    let error = super::check_theme(&host(&typo)).expect_err("there is no such theme");
+    assert!(error.contains("hakcer"), "{error}");
+    typo.settings = Some(bmux_toml::from_str("theme = 'hacker'").expect("settings"));
+    assert_eq!(super::check_theme(&host(&typo)), Ok(()));
+    // Another setting keeps what the user picked.
+    let other = change("theme = 'minimal'\npersistence = 'declared_on_connect'");
+    assert_eq!(other, (true, minimal, own));
+    // Another theme in the configuration is one more choice, and the last one counts.
+    let (_, first, second) = change("theme = 'hacker'");
+    assert_eq!(first, second);
+    assert_ne!((true, first, second), other);
+}
+
 #[test]
 fn scope_tracks_latest_baseline_beneath_selection_and_preview() {
     let preferences = Preferences::default();

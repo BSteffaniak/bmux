@@ -483,6 +483,16 @@ pub struct TabBarPlugin {
     presentation: KeptSlot<TabBarPresentation>,
 }
 
+impl TabBarPlugin {
+    /// Changed settings are for the bars the attachments show, which start
+    /// again with them. Here they are only checked.
+    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)] // As handlers are written.
+    async fn settings_changed(&self, settings: Option<bmux_toml::Value>) -> author::Result<()> {
+        Settings::parse(settings.as_ref())?;
+        Ok(())
+    }
+}
+
 impl PresentationContributor for TabBarPlugin {
     fn kept_presentation(&self) -> Option<std::sync::Arc<KeptPresentation>> {
         self.presentation.presentation()
@@ -497,7 +507,8 @@ impl Plugin for TabBarPlugin {
             .provide::<dyn contract::notifications::v1::Notifications>()
             .commands::<dyn declaration::Commands>()
             // Each attachment keeps an instance that shows its tab bar.
-            .extend::<presentation_v1::Point>();
+            .extend::<presentation_v1::Point>()
+            .on_settings(Self::settings_changed);
     }
 
     // Lifecycle hooks are `async fn` by signature; activation validates
