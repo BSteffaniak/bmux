@@ -1358,6 +1358,10 @@ pub struct ClipboardConfig {
     /// What a program in a pane may do to the clipboard by writing OSC 52: `ask` (the first
     /// write from a pane asks; the answer holds for that pane while attached), `allow`, or `deny`.
     pub osc52: ClipboardOsc52Policy,
+    /// When an attach copies through the terminal it runs in (OSC 52) instead of this machine's
+    /// clipboard: `auto` (inside an SSH session, and when this machine has no clipboard),
+    /// `always`, or `never`. The terminal has to allow it; tmux needs `set-clipboard on`.
+    pub copy_to_terminal: ClipboardCopyToTerminal,
 }
 
 /// Whether programs in panes may set the clipboard (OSC 52).
@@ -1371,6 +1375,19 @@ pub enum ClipboardOsc52Policy {
     Allow,
     /// Never write.
     Deny,
+}
+
+/// When an attach copies through the terminal it runs in.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default, ConfigDocEnum)]
+#[serde(rename_all = "snake_case")]
+pub enum ClipboardCopyToTerminal {
+    /// Inside an SSH session, and when this machine has no clipboard.
+    #[default]
+    Auto,
+    /// Every copy.
+    Always,
+    /// No copy.
+    Never,
 }
 
 /// Remote clipboard sync policy and limits.

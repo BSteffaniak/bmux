@@ -247,7 +247,9 @@ about pairing, devices or Iroh.
   pairing or Iroh targets.
 - **`bmux connect <host> [session]`** resolves the host through the connector and runs
   the normal attach loop against it. Every attach feature works because it is the same
-  code. OSC 52 copies go to the viewing machine's clipboard. `bmux connect` with no host
+  code. OSC 52 copies go to the viewing machine's clipboard. (Under `ssh host` the attach runs
+  on the host instead, so its copies go to the user's terminal; see
+  `clipboard.copy_to_terminal`.) `bmux connect` with no host
   offers a picker of saved hosts with online state.
 - **Local-only assumptions removed from the attach path:**
   - Display capture writes to the server's `recording_path`, which assumes a shared

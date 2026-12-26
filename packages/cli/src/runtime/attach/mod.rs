@@ -59,6 +59,7 @@ mod scrollback_modes;
 #[cfg(any(test, feature = "playbook-host"))]
 pub mod sim;
 pub mod state;
+mod terminal_copy;
 mod terminal_outputs;
 mod theme_tokens;
 mod tui_surface;

@@ -2602,14 +2602,15 @@ fn fill_missing_image_cell_pixels(caps: &mut bmux_image::host_caps::HostImageCap
 use super::super::prompt::{self, PromptOption, PromptRequest, PromptResponse, PromptValue};
 use super::super::{
     ATTACH_SCROLLBACK_UNAVAILABLE_STATUS, ATTACH_SELECTION_CLEARED_STATUS,
-    ATTACH_SELECTION_COPIED_STATUS, ATTACH_SELECTION_EMPTY_STATUS, ATTACH_SELECTION_STARTED_STATUS,
-    ATTACH_TRANSIENT_STATUS_TTL, BmuxClient, HELP_OVERLAY_SURFACE_ID, InputProcessor,
-    KernelClientFactory, Keymap, RuntimeAction, action_dispatch, attach,
-    attach_quit_failure_status, available_capability_providers, available_service_descriptors,
-    command_accepts_repeat, effective_enabled_plugins, enter_host_kernel_connection,
-    host_kernel_bridge, map_attach_client_error, merged_runtime_keybindings,
-    parse_session_selector, parse_uuid_value, perf_telemetry, plugin_command_policy_hints,
-    plugin_host_metadata, resolve_plugin_search_paths, scan_available_plugins,
+    ATTACH_SELECTION_COPIED_STATUS, ATTACH_SELECTION_EMPTY_STATUS, ATTACH_SELECTION_SENT_STATUS,
+    ATTACH_SELECTION_STARTED_STATUS, ATTACH_TRANSIENT_STATUS_TTL, BmuxClient,
+    HELP_OVERLAY_SURFACE_ID, InputProcessor, KernelClientFactory, Keymap, RuntimeAction,
+    action_dispatch, attach, attach_quit_failure_status, available_capability_providers,
+    available_service_descriptors, command_accepts_repeat, effective_enabled_plugins,
+    enter_host_kernel_connection, host_kernel_bridge, map_attach_client_error,
+    merged_runtime_keybindings, parse_session_selector, parse_uuid_value, perf_telemetry,
+    plugin_command_policy_hints, plugin_host_metadata, resolve_plugin_search_paths,
+    scan_available_plugins,
 };
 use super::adapters::{AttachClock, SystemAttachClock};
 use super::display_capture;
@@ -2648,6 +2649,7 @@ use super::state::{
     LocalPresentationFingerprint, LocalRowsFingerprint, PaneRenderBuffer, PaneScrollbackView,
     PendingClipboardRead, PreRenderInputPreemptor, PresentedFastPathMeta, ScrollbackPin,
 };
+use super::terminal_copy::CopiedTo;
 use super::tui_surface::component_theme;
 use crate::connection::CliAttachEndpointConnector;
 #[cfg(test)]
@@ -7945,6 +7947,12 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
     view_state.clipboard_remote_sync = attach_config.clipboard.remote_sync.clone();
     view_state.clipboard_osc52_policy = attach_config.clipboard.osc52;
     view_state.scrollback_config = attach_config.behavior.scrollback.clone();
+    let copy_place = (!terminal.presentation_only() && terminal.output().is_some())
+        .then(super::terminal_copy::CopyPlace::detect);
+    view_state.terminal_copies = super::terminal_copy::TerminalCopies::new(
+        attach_config.clipboard.copy_to_terminal,
+        copy_place,
+    );
     view_state.local_transport = local_transport;
     view_state
         .prompt
@@ -8304,6 +8312,8 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
             .values()
             .filter_map(bmux_attach_pipeline::types::PaneRenderBuffer::sync_update_deadline)
             .min();
+        // Between frames: the last one was handed over whole.
+        flush_terminal_copy(terminal, &mut view_state)?;
         #[cfg(feature = "image-kitty")]
         if view_state.terminal_presenter.sends_image() {
             let backlogged = terminal.output_backlogged();
@@ -10689,6 +10699,10 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
         rendered_frames = rendered_frame_count,
         "attach.runtime.end"
     );
+    // Copied by the last input before a detach. A terminal that is gone still gets restored.
+    if let Err(error) = flush_terminal_copy(terminal, &mut view_state) {
+        switchy_log::warn!(%error, "attach.exit.copy_failed");
+    }
 
     #[cfg(any(
         feature = "image-sixel",
@@ -13725,9 +13739,12 @@ pub fn copy_attach_selection_at(
     };
 
     match copy_text_for_attach(view_state, &text) {
-        Ok(()) => {
+        Ok(copied) => {
             view_state.set_transient_status(
-                ATTACH_SELECTION_COPIED_STATUS,
+                match copied {
+                    CopiedTo::Clipboard => ATTACH_SELECTION_COPIED_STATUS,
+                    CopiedTo::Terminal => ATTACH_SELECTION_SENT_STATUS,
+                },
                 now,
                 ATTACH_TRANSIENT_STATUS_TTL,
             );
@@ -13764,21 +13781,41 @@ pub struct ClipboardWriteRequest {
     text: String,
 }
 
-/// Copies `text` on this machine for an attachment. The clipboard provider runs in this
-/// process with the attachment's command runtime selected: an attach entered without one on
-/// its thread (`connect <host>` hands it over explicitly) must still reach the provider.
+/// Copies `text` for an attachment: on this machine, through the outer terminal, or both, as its
+/// [`super::terminal_copy::CopyRoute`] says. The clipboard provider runs in this process with the
+/// attachment's command runtime selected: an attach entered without one on its thread
+/// (`connect <host>` hands it over explicitly) must still reach the provider.
 ///
-/// A native host's clipboard is only asked: how it went comes later ([`native_copy_done`]).
-fn copy_text_for_attach(view_state: &mut AttachViewState, text: &str) -> Result<()> {
+/// A native host's clipboard, the only place its copies go, is only asked: how it went comes
+/// later ([`native_copy_done`]).
+fn copy_text_for_attach(view_state: &mut AttachViewState, text: &str) -> Result<CopiedTo> {
     if let Some(asked) = ask_native_clipboard(NativeClipboardRequest::WriteText(text.to_owned())) {
         view_state.clipboard_work.copying(asked?, false);
-        return Ok(());
+        return Ok(CopiedTo::Clipboard);
     }
-    let _selected = view_state
-        .command_state
-        .as_ref()
-        .map(super::super::plugin_runtime::SelectedCommandStateGuard::enter);
-    copy_text_with_clipboard_plugin(text)
+    let command_state = view_state.command_state.as_ref();
+    view_state.terminal_copies.copy(text, |text| {
+        let _selected =
+            command_state.map(super::super::plugin_runtime::SelectedCommandStateGuard::enter);
+        copy_text_with_clipboard_plugin(text)
+    })
+}
+
+/// Give the outer terminal the text copied through it, if any. Call only between frames.
+fn flush_terminal_copy<T: AttachHost + ?Sized>(
+    terminal: &mut T,
+    view_state: &mut AttachViewState,
+) -> Result<()> {
+    let Some(sequence) = view_state.terminal_copies.take_pending() else {
+        return Ok(());
+    };
+    if let Some(output) = terminal.output() {
+        output
+            .write_all(&sequence)
+            .and_then(|()| output.flush())
+            .context("failed copying through the terminal")?;
+    }
+    Ok(())
 }
 
 pub fn copy_text_with_clipboard_plugin(text: &str) -> Result<()> {
@@ -14546,6 +14583,9 @@ fn apply_attach_profile_switch_with_path(
         attach_input_processor.replace_keymap(keymap);
         attach_input_processor.set_scroll_mode(view_state.scrollback_active());
         view_state.mouse.config = resolved_config.attach_mouse_config();
+        view_state
+            .terminal_copies
+            .configure(resolved_config.clipboard.copy_to_terminal);
         view_state.clipboard_remote_sync = resolved_config.clipboard.remote_sync;
         view_state.scrollback_config = resolved_config.behavior.scrollback;
         view_state.profile_revision = view_state.profile_revision.saturating_add(1);

@@ -87,6 +87,10 @@ fn isolated_env(root: &Path, dirs: &Dirs) -> Vec<(OsString, Option<OsString>)> {
     env.push(("PATH".into(), Some(path)));
     env.push(("DISPLAY".into(), None));
     env.push(("WAYLAND_DISPLAY".into(), Some(NO_DISPLAY.into())));
+    // Inside SSH, copies go to the outer terminal; whether the tests run there must not matter.
+    for name in ["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"] {
+        env.push((name.into(), None));
+    }
     env.push(("BMUX_NO_BASE_CONFIG".into(), Some("1".into())));
     env.push(("BMUX_RUNTIME_NAME".into(), Some("default".into())));
     env.push(("TERM".into(), Some("xterm-256color".into())));
@@ -322,6 +326,22 @@ impl Host {
     #[must_use]
     pub fn attach(&self, session: &str) -> Term {
         let mut term = self.terminal("host-viewer", &["attach", session]);
+        term.wait_attached();
+        term
+    }
+
+    /// [`Host::attach`] with variables set (or removed) for the attach alone.
+    #[must_use]
+    pub fn attach_with_env(&self, session: &str, variables: &[(&str, Option<&str>)]) -> Term {
+        let dirs = self.dirs();
+        let mut env = isolated_env(dirs.config.parent().expect("profile root"), &dirs);
+        env.extend(
+            variables
+                .iter()
+                .map(|(name, value)| ((*name).into(), value.map(Into::into))),
+        );
+        let args = ["attach", session];
+        let mut term = Term::start("host-viewer", &bmux_binary(), &args, self.env.root(), &env);
         term.wait_attached();
         term
     }
