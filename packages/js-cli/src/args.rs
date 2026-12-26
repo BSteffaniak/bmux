@@ -2,7 +2,9 @@ use std::ffi::OsString;
 use std::time::Duration;
 
 use bmux_cli_args::{Args as _, Command, Error, Parser};
-use bmux_js_host::Limits;
+use bmux_js_host::{Access, Limits, Place};
+
+use crate::settings::{Around, Settings};
 
 bmux_cli_args::args! {
 #[derive(Debug)]
@@ -17,6 +19,16 @@ pub struct Cli {
     pub time_limit: Option<f64> [.long().value_name("SECONDS")],
     /// Stop the script when it runs this long without returning to the event loop.
     pub turn_limit: Option<f64> [.long().value_name("SECONDS")],
+    /// Restrict what the script may reach: no files but its own, no network, no other processes, unless allowed below or by `access` in the settings.
+    pub permission: bool [.long()],
+    /// Let a restricted script read PATH and what is in it; '*' for everything. Can be repeated, as the next.
+    pub allow_fs_read: Vec<String> [.long().value_name("PATH").allow_hyphen_values(true)],
+    /// Let a restricted script change, create and delete PATH and what is in it; '*' for everything.
+    pub allow_fs_write: Vec<String> [.long().value_name("PATH").allow_hyphen_values(true)],
+    /// Let a restricted script use the network.
+    pub allow_net: bool [.long()],
+    /// Let a restricted script run programs and act on other processes.
+    pub allow_child_process: bool [.long()],
     /// The script file (.js, .mjs, .cjs, or TypeScript: .ts, .mts, .cts) and its arguments.
     pub script: Vec<OsString> [.value_name("FILE [ARGS]").num_args(0, usize::MAX).trailing_var_arg(true).allow_hyphen_values(true)],
 }
@@ -59,6 +71,44 @@ impl Cli {
             arguments.remove(1);
         }
         Self::try_parse_from(arguments)
+    }
+
+    /// What the script may reach: what the `settings` say, and what options add to that.
+    pub fn access(&self, settings: &Settings, around: &Around) -> Result<Access, String> {
+        let flags = [
+            ("--allow-fs-read", !self.allow_fs_read.is_empty()),
+            ("--allow-fs-write", !self.allow_fs_write.is_empty()),
+            ("--allow-net", self.allow_net),
+            ("--allow-child-process", self.allow_child_process),
+        ];
+        let settings = settings.permissions(around)?;
+        let by_settings = settings.is_some();
+        if !self.permission && !by_settings {
+            // Somebody who allows one thing expects that the rest is not.
+            return match flags.iter().find(|(_, given)| *given) {
+                Some((flag, _)) => Err(format!(
+                    "{flag} needs --permission, which restricts the rest"
+                )),
+                None => Ok(Access::Open),
+            };
+        }
+        let mut all = settings.unwrap_or_default();
+        let places = |flag: &str, texts: &[String]| {
+            let place = |text: &String| {
+                Place::parse(text, around.home.as_deref(), Some(&around.directory))
+                    .map_err(|why| format!("{flag}: {why}"))
+            };
+            texts.iter().map(place).collect::<Result<Vec<_>, _>>()
+        };
+        all.read
+            .extend(places("--allow-fs-read", &self.allow_fs_read)?);
+        all.write
+            .extend(places("--allow-fs-write", &self.allow_fs_write)?);
+        all.network |= self.allow_net;
+        all.child_process |= self.allow_child_process;
+        all.by_settings = by_settings;
+        all.home.clone_from(&around.home);
+        Ok(Access::Restricted(all))
     }
 
     /// The program and its bounds.
@@ -117,6 +167,8 @@ fn seconds(option: &str, seconds: Option<f64>) -> Result<Option<Duration>, Strin
 #[cfg(test)]
 mod tests {
     use super::{Cli, Program};
+    use crate::settings::{Around, Settings};
+    use bmux_js_host::{Access, Permissions, Place};
     use std::ffi::OsString;
     use std::time::Duration;
 
@@ -181,5 +233,80 @@ mod tests {
     #[test]
     fn unknown_options_are_errors() {
         assert!(parse(&["--nope", "a.js"]).is_err());
+    }
+
+    fn access(arguments: &[&str], settings: &Settings) -> Result<Access, String> {
+        let around = Around {
+            home: Some("/home/me".into()),
+            directory: "/work".into(),
+        };
+        let arguments = std::iter::once(&"bmux js")
+            .chain(arguments)
+            .chain(&["a.js"]);
+        Cli::parse(arguments.map(OsString::from))
+            .map_err(|e| e.to_string())?
+            .access(settings, &around)
+    }
+
+    fn restricted(arguments: &[&str], settings: &Settings) -> Permissions {
+        match access(arguments, settings) {
+            Ok(Access::Restricted(permissions)) => permissions,
+            other => panic!("{arguments:?}: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_run_is_open_unless_something_restricts_it() {
+        let open = Settings::default();
+        assert!(matches!(access(&[], &open), Ok(Access::Open)));
+        let nothing = restricted(&["--permission"], &open);
+        assert!(nothing.read.is_empty() && nothing.write.is_empty());
+        assert!(!nothing.network && !nothing.child_process && !nothing.by_settings);
+        for flag in [
+            "--allow-fs-read=/x",
+            "--allow-fs-write=/x",
+            "--allow-net",
+            "--allow-child-process",
+        ] {
+            let error = access(&[flag], &open).unwrap_err();
+            assert!(error.contains("needs --permission"), "{error}");
+        }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn options_only_add_to_restricted_settings() {
+        let settings = Settings {
+            restricted: true,
+            allow_fs_read: vec!["~/data".to_string()],
+            ..Settings::default()
+        };
+        let under = |path: &str| Place::Under(path.into());
+        for permission in [&["--permission"][..], &[]] {
+            let same = restricted(permission, &settings);
+            assert!(same.by_settings);
+            assert_eq!(same.read, [under("/home/me/data")]);
+            assert!(same.write.is_empty() && !same.network && !same.child_process);
+        }
+        let more = restricted(
+            &[
+                "--allow-fs-read=here",
+                "--allow-fs-read=/there/*",
+                "--allow-fs-write",
+                "*",
+                "--allow-net",
+                "--allow-child-process",
+            ],
+            &settings,
+        );
+        assert_eq!(
+            more.read,
+            [under("/home/me/data"), under("/work/here"), under("/there")]
+        );
+        assert_eq!(more.write, [Place::Everywhere]);
+        assert!(more.network && more.child_process);
+        let error = access(&["--allow-fs-read=a*"], &settings).unwrap_err();
+        assert!(error.starts_with("--allow-fs-read: 'a*'"), "{error}");
+        assert!(access(&["--allow-fs-read="], &settings).is_err());
     }
 }

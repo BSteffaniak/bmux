@@ -146,7 +146,7 @@ impl Host {
         }
         self.prompt.count += 1;
         let name = format!("[input {}]", self.prompt.count);
-        let now = self.state.system.elapsed();
+        let now = self.state.machine.elapsed();
         self.state.timers.borrow_mut().begin_round(now);
         let (code, awaits) = self.read_input(source, &name)?;
         let code = Rc::new(code);

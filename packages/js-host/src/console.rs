@@ -276,7 +276,7 @@ impl State {
         let Some(start) = start else {
             return self.warn(&format!("No such label '{label}' for console.{method}()"));
         };
-        let took = self.system.elapsed().saturating_sub(start);
+        let took = self.machine.elapsed().saturating_sub(start);
         let mut text = format!("{label}: {}", duration_text(took));
         if let Some(rest) = args.get(1..).filter(|r| !r.is_empty() && !end) {
             text.push(' ');
@@ -364,7 +364,7 @@ pub fn install(rt: &mut Runtime, state: &Rc<State>) {
     });
     define(rt, "time", |rt, state, args| {
         let label = label(rt, args)?;
-        let now = state.system.elapsed();
+        let now = state.machine.elapsed();
         let known = state.console.borrow().timers.contains_key(&label);
         if known {
             return state.warn(&format!(

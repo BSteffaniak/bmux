@@ -1,289 +1,386 @@
-//! What scripts may ask about the machine and the process, for Node's `os` and `process`.
+//! The only way from scripts to the operating system.
+//!
+//! [`Machine`] holds the [`System`], and nothing else in this crate does (`clippy.toml` refuses
+//! the functions of `std` that would go around it). Every method either needs a permission, which
+//! it checks, or says why it needs none.
 
-use std::net::IpAddr;
+mod os;
 
-/// Memory in bytes.
-#[derive(Debug, Default, Clone, Copy)]
-pub struct Memory {
-    pub total: u64,
-    pub free: u64,
-}
+use std::cell::OnceCell;
+use std::ffi::OsStr;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::time::Duration;
 
-/// A processor, and the milliseconds it spent for users, at low priority, for the system, idle
-/// and with interrupts.
-#[derive(Debug, Default)]
-pub struct Cpu {
-    pub model: String,
-    pub speed: u64,
-    pub times: [f64; 5],
-}
+use bmux_js_resolve::FileKind;
 
-/// An address of a network interface.
+use crate::access::{Access, Denied, Need, Permissions, Place};
+use crate::system::{Stream, System};
+
+// Facts that every script may know.
+pub use os::{
+    addresses, cpu_time, cpus, groups, id, load, memory, names, resident, umask, uptime, user,
+};
+
+/// Links followed to find out where a path leads, as many as Linux follows.
+const MAX_LINKS: usize = 40;
+/// Bytes of a path; no system takes longer ones.
+const MAX_PATH: usize = 1 << 16;
+
+const MANIFEST: &str = "package.json";
+const NODE_MODULES: &str = "node_modules";
+
+/// Why something was not done.
 #[derive(Debug)]
-pub struct Address {
-    pub interface: String,
-    pub ip: IpAddr,
-    pub prefix: u8,
-    pub mac: String,
+pub enum Failure {
+    Denied(Denied),
+    System(io::Error),
 }
 
-/// The names the operating system gives itself and the machine.
-#[derive(Debug, Default)]
-pub struct Names {
-    pub system: String,
-    pub release: String,
-    pub version: String,
-    pub machine: String,
-    pub host: String,
-}
-
-/// Whose process this is.
-#[derive(Debug, Default)]
-pub struct User {
-    pub name: Option<String>,
-    pub home: Option<String>,
-    pub shell: Option<String>,
-}
-
-pub fn memory() -> Memory {
-    let Ok(mut system) = sysinfo::System::new() else {
-        return Memory::default();
-    };
-    system.refresh_memory();
-    Memory {
-        total: system.total_memory(),
-        free: system.available_memory(),
+impl From<io::Error> for Failure {
+    fn from(error: io::Error) -> Self {
+        Self::System(error)
     }
 }
 
-/// The memory this process has.
-pub fn resident() -> u64 {
-    let Ok(mut system) = sysinfo::System::new() else {
-        return 0;
-    };
-    let pid = sysinfo::Pid::from_u32(std::process::id());
-    let _ = system.refresh_processes_specifics(
-        sysinfo::ProcessesToUpdate::Some(&[pid]),
-        true,
-        sysinfo::ProcessRefreshKind::nothing().with_memory(),
-    );
-    system.process(pid).map_or(0, sysinfo::Process::memory)
-}
-
-/// Seconds since the machine started.
-pub fn uptime() -> u64 {
-    sysinfo::System::uptime().unwrap_or(0)
-}
-
-pub fn load() -> [f64; 3] {
-    sysinfo::System::load_average().map_or([0.0; 3], |load| [load.one, load.five, load.fifteen])
-}
-
-pub fn cpus() -> Vec<Cpu> {
-    let Ok(mut system) = sysinfo::System::new() else {
-        return Vec::new();
-    };
-    system.refresh_cpu_all();
-    // Linux counts in hundredths of a second.
-    let text = std::fs::read_to_string("/proc/stat").unwrap_or_default();
-    let mut lines = text.lines().skip(1).filter(|line| line.starts_with("cpu"));
-    let known = system.cpus().iter();
-    known
-        .map(|cpu| {
-            let mut times = [0.0; 5];
-            let line = lines.next().unwrap_or_default();
-            // In the file, what waits for disks is between idle and interrupts.
-            for (at, count) in line.split_ascii_whitespace().skip(1).take(6).enumerate() {
-                let place = match at {
-                    4 => continue,
-                    5 => 4,
-                    at => at,
-                };
-                times[place] = count.parse().unwrap_or(0.0) * 10.0;
-            }
-            Cpu {
-                model: cpu.brand().trim().to_string(),
-                speed: cpu.frequency(),
-                times,
-            }
-        })
-        .collect()
-}
-
-pub fn addresses() -> Vec<Address> {
-    let Ok(networks) = sysinfo::Networks::new_with_refreshed_list() else {
-        return Vec::new();
-    };
-    let mut all: Vec<Address> = networks
-        .iter()
-        .flat_map(|(name, data)| {
-            data.ip_networks().iter().map(|network| Address {
-                interface: name.to_string_lossy().into_owned(),
-                ip: network.addr,
-                prefix: network.prefix,
-                mac: data.mac_address().to_string(),
-            })
-        })
-        .collect();
-    all.sort_by(|a, b| (&a.interface, a.ip).cmp(&(&b.interface, b.ip)));
-    all
-}
-
-#[cfg(unix)]
-pub fn names() -> Names {
-    let names = rustix::system::uname();
-    let text = |name: &std::ffi::CStr| name.to_string_lossy().into_owned();
-    Names {
-        system: text(names.sysname()),
-        release: text(names.release()),
-        version: text(names.version()),
-        machine: text(names.machine()),
-        host: text(names.nodename()),
+impl From<Denied> for Failure {
+    fn from(denied: Denied) -> Self {
+        Self::Denied(denied)
     }
 }
 
-#[cfg(not(unix))]
-pub fn names() -> Names {
-    Names {
-        system: "Windows_NT".to_string(),
-        release: sysinfo::System::os_version().unwrap_or_default(),
-        version: sysinfo::System::long_os_version().unwrap_or_default(),
-        machine: sysinfo::System::cpu_arch(),
-        host: sysinfo::System::host_name().unwrap_or_default(),
-    }
-}
-
-/// What the list of users says about this one. (Systems that keep it elsewhere have the names in
-/// the environment.)
-pub fn user() -> User {
-    let id = id("getuid").map(|id| id.to_string());
-    let list = std::fs::read_to_string("/etc/passwd").unwrap_or_default();
-    list.lines()
-        .map(|line| line.split(':').collect::<Vec<_>>())
-        .find(|fields| fields.len() == 7 && id.as_deref() == Some(fields[2]))
-        .map_or_else(User::default, |fields| User {
-            name: Some(fields[0].to_string()),
-            home: Some(fields[5].to_string()),
-            shell: Some(fields[6].to_string()),
-        })
-}
-
-/// The number of the user or group of this process, by the name of the function that tells.
-#[cfg(unix)]
-pub fn id(which: &str) -> Option<u32> {
-    use rustix::process;
-    Some(match which {
-        "getuid" => process::getuid().as_raw(),
-        "geteuid" => process::geteuid().as_raw(),
-        "getgid" => process::getgid().as_raw(),
-        "getegid" => process::getegid().as_raw(),
-        "getppid" => u32::try_from(process::getppid()?.as_raw_pid()).ok()?,
-        _ => return None,
-    })
-}
-
-#[cfg(not(unix))]
-pub fn id(_which: &str) -> Option<u32> {
-    None
-}
-
-#[cfg(unix)]
-pub fn groups() -> Vec<u32> {
-    let groups = rustix::process::getgroups().unwrap_or_default();
-    groups
-        .into_iter()
-        .map(rustix::process::Gid::as_raw)
-        .collect()
-}
-
-#[cfg(not(unix))]
-pub const fn groups() -> Vec<u32> {
-    Vec::new()
-}
-
-/// The rights new files do not get, after setting them if `mask` is given: before that.
-#[cfg(unix)]
-pub fn umask(mask: Option<u32>) -> u32 {
-    use rustix::fs::{Mode, RawMode};
-    #[allow(clippy::useless_conversion)] // It is `u16` on macOS.
-    let raw = RawMode::try_from(mask.unwrap_or(0) & 0o777).unwrap_or(0);
-    let before = rustix::process::umask(Mode::from_raw_mode(raw));
-    if mask.is_none() {
-        rustix::process::umask(before);
-    }
-    #[allow(clippy::useless_conversion)] // As above.
-    u32::from(before.as_raw_mode())
-}
-
-#[cfg(not(unix))]
-pub const fn umask(_mask: Option<u32>) -> u32 {
-    0
-}
-
-/// The processor time of this process, in seconds.
-#[cfg(unix)]
-pub fn cpu_time() -> f64 {
-    let time = rustix::time::clock_gettime(rustix::time::ClockId::ProcessCPUTime);
-    #[allow(clippy::cast_precision_loss)] // Fine for a time.
-    let seconds = time.tv_sec as f64;
-    #[allow(clippy::cast_precision_loss)] // As above.
-    let nanoseconds = time.tv_nsec as f64;
-    nanoseconds.mul_add(1e-9, seconds)
-}
-
-#[cfg(not(unix))]
-pub const fn cpu_time() -> f64 {
-    0.0
-}
-
-/// Sends a signal, or asks whether that would be possible if it is 0. The error is the system's
-/// number, below zero.
-#[cfg(unix)]
-pub fn kill(pid: i32, signal: i32) -> Result<(), i32> {
-    use rustix::io::Errno;
-    use rustix::process::{self, Pid, Signal};
-    let signal = match signal {
-        0 => None,
-        signal => Some(Signal::from_named_raw(signal).ok_or(Errno::INVAL)),
-    };
-    let signal = signal.transpose().map_err(|e| -e.raw_os_error())?;
-    let target = Pid::from_raw(pid.saturating_abs());
-    let sent = match (target, signal) {
-        (None, None) => process::test_kill_current_process_group(),
-        (None, Some(signal)) => process::kill_current_process_group(signal),
-        (Some(pid_), None) if pid > 0 => process::test_kill_process(pid_),
-        (Some(pid_), Some(signal)) if pid > 0 => process::kill_process(pid_, signal),
-        (Some(group), None) => process::test_kill_process_group(group),
-        (Some(group), Some(signal)) => process::kill_process_group(group, signal),
-    };
-    sent.map_err(|error| -error.raw_os_error())
-}
-
-#[cfg(not(unix))]
-pub const fn kill(_pid: i32, _signal: i32) -> Result<(), i32> {
-    // libuv's number for `ENOSYS` there.
-    Err(-4054)
-}
-
-/// The priority of a process (0: this one), after setting it if `priority` is given.
-#[cfg(unix)]
-pub fn priority(pid: i32, priority: Option<i32>) -> Result<i32, i32> {
-    use rustix::io::Errno;
-    use rustix::process::{self, Pid};
-    let run = || {
-        let pid = match pid {
-            0 => None,
-            pid => Some(Pid::from_raw(pid).filter(|_| pid > 0).ok_or(Errno::SRCH)?),
-        };
-        if let Some(priority) = priority {
-            process::setpriority_process(pid, priority)?;
+impl std::fmt::Display for Failure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Denied(denied) => denied.fmt(f),
+            Self::System(error) => error.fmt(f),
         }
-        process::getpriority_process(pid)
-    };
-    run().map_err(|error: Errno| -error.raw_os_error())
+    }
 }
 
-#[cfg(not(unix))]
-pub const fn priority(_pid: i32, _priority: Option<i32>) -> Result<i32, i32> {
-    Err(-4054)
+/// The program that runs.
+struct Program {
+    /// Its file, without links, if it is in one: it may always read that.
+    file: Option<PathBuf>,
+    /// The directory of the project it belongs to.
+    project: Option<PathBuf>,
 }
+
+/// The operating system, as far as a script may use it.
+pub struct Machine {
+    system: Rc<dyn System>,
+    /// `None` when it may do everything.
+    permissions: Option<Permissions>,
+    /// Where a program that is in no file runs.
+    directory: PathBuf,
+    program: OnceCell<Program>,
+}
+
+impl Machine {
+    /// A machine open as `access` says, for a program that runs in `directory`. The places in
+    /// `access` are looked up now: a link that changes later does not move them.
+    pub fn new(system: Rc<dyn System>, access: &Access, directory: &Path) -> Self {
+        let permissions = match access {
+            Access::Open => None,
+            Access::Restricted(permissions) => {
+                let real = |places: &[Place]| {
+                    let real = |place: &Place| match place {
+                        Place::Everywhere => Place::Everywhere,
+                        Place::Under(path) => {
+                            Place::Under(leads_to(&*system, path).unwrap_or_else(|| path.clone()))
+                        }
+                    };
+                    places.iter().map(real).collect()
+                };
+                Some(Permissions {
+                    read: real(&permissions.read),
+                    write: real(&permissions.write),
+                    home: permissions
+                        .home
+                        .as_ref()
+                        .map(|home| leads_to(&*system, home).unwrap_or_else(|| home.clone())),
+                    ..permissions.clone()
+                })
+            }
+        };
+        Self {
+            system,
+            permissions,
+            directory: directory.to_path_buf(),
+            program: OnceCell::new(),
+        }
+    }
+
+    // ---------- What needs no permission ----------
+
+    /// Writes to the program's own output. Needs nothing: that is what the person sees.
+    pub fn write(&self, stream: Stream, bytes: &[u8]) -> io::Result<()> {
+        self.system.write(stream, bytes)
+    }
+
+    /// `Date.now()`. Needs nothing.
+    pub fn wall_ms(&self) -> f64 {
+        self.system.wall_ms()
+    }
+
+    /// Time since the start. Needs nothing.
+    pub fn elapsed(&self) -> Duration {
+        self.system.elapsed()
+    }
+
+    /// Waits. Needs nothing.
+    pub fn sleep(&self, duration: Duration) {
+        self.system.sleep(duration);
+    }
+
+    /// Where `Math.random()` starts. Needs nothing.
+    pub fn random_seed(&self) -> u64 {
+        self.system.random_seed()
+    }
+
+    /// The local time zone. Needs nothing.
+    pub fn time_zone(&self) -> Option<String> {
+        self.system.time_zone()
+    }
+
+    /// The priority of a process (0: this one). Needs nothing: it is no secret.
+    #[allow(clippy::unused_self)] // Only through this can it be set.
+    pub fn priority(&self, pid: i32) -> Result<i32, i32> {
+        os::priority(pid, None)
+    }
+
+    /// The real path of the program's file `path`, which it may read from now on. Needs nothing:
+    /// the person named it.
+    pub fn program_file(&self, path: &Path) -> io::Result<PathBuf> {
+        let file = self.system.canonicalize(path)?;
+        if self.is_restricted() {
+            // The first program stays the one that the rest belongs to.
+            self.program.get_or_init(|| Program {
+                file: Some(file.clone()),
+                project: file.parent().and_then(|path| self.starts_in(path)),
+            });
+        }
+        Ok(file)
+    }
+
+    fn program(&self) -> &Program {
+        self.program.get_or_init(|| {
+            let directory = self.system.canonicalize(&self.directory);
+            Program {
+                file: None,
+                project: directory.ok().and_then(|path| self.starts_in(&path)),
+            }
+        })
+    }
+
+    /// The directory of the project of a program in `directory`.
+    fn starts_in(&self, directory: &Path) -> Option<PathBuf> {
+        let project = self.project_of(directory);
+        project.or_else(|| (!self.is_too_wide(directory)).then(|| directory.to_path_buf()))
+    }
+
+    /// The `package.json` of the project the program belongs to: `None` if `path` is another
+    /// file. Needs nothing, but is only for finding modules, not for scripts: what kind of module
+    /// the program is depends on it.
+    pub fn own_manifest(&self, path: &Path, limit: usize) -> Option<io::Result<Vec<u8>>> {
+        self.is_own_manifest(path)
+            .then(|| self.system.read_start(path, limit))
+    }
+
+    /// Whether `path` is the file of [`Self::own_manifest`]. Needs nothing.
+    pub fn is_own_manifest(&self, path: &Path) -> bool {
+        let project = self.program().project.as_ref();
+        project.is_some_and(|project| {
+            path.parent() == Some(project)
+                && path.file_name() == Some(OsStr::new(MANIFEST))
+                && self.system.kind(path) == Some(FileKind::File)
+        })
+    }
+
+    // ---------- What needs one ----------
+
+    /// The text of a file. Needs [`Need::Read`].
+    pub fn read(&self, path: &Path) -> Result<String, Failure> {
+        let path = self.reach(Need::Read, path)?;
+        Ok(self.system.read(&path)?)
+    }
+
+    /// The start of a file. Needs [`Need::Read`].
+    pub fn read_start(&self, path: &Path, limit: usize) -> Result<Vec<u8>, Failure> {
+        let path = self.reach(Need::Read, path)?;
+        Ok(self.system.read_start(&path, limit)?)
+    }
+
+    /// What `path` leads to. Needs [`Need::Read`].
+    pub fn kind(&self, path: &Path) -> Result<Option<FileKind>, Denied> {
+        let path = self.reach(Need::Read, path)?;
+        Ok(self.system.kind(&path))
+    }
+
+    /// The path of an existing file without links. Needs [`Need::Read`], for where it leads.
+    pub fn canonicalize(&self, path: &Path) -> Result<PathBuf, Failure> {
+        let path = self.reach(Need::Read, path)?;
+        Ok(self.system.canonicalize(&path)?)
+    }
+
+    /// Sends a signal, or asks whether that would be possible if it is 0. The inner error is the
+    /// system's number. Needs [`Need::ChildProcess`], except for this process, which may end
+    /// itself anyway.
+    pub fn kill(&self, pid: i32, signal: i32) -> Result<Result<(), i32>, Denied> {
+        if u32::try_from(pid) != Ok(std::process::id()) {
+            self.need(Need::ChildProcess)?;
+        }
+        Ok(os::kill(pid, signal))
+    }
+
+    /// Sets the priority of a process (0: this one). The inner error is the system's number.
+    /// Needs [`Need::ChildProcess`].
+    pub fn set_priority(&self, pid: i32, priority: i32) -> Result<Result<i32, i32>, Denied> {
+        self.need(Need::ChildProcess)?;
+        Ok(os::priority(pid, Some(priority)))
+    }
+
+    // ---------- Permissions ----------
+
+    /// Whether anything is restricted. Needs nothing.
+    pub const fn is_restricted(&self) -> bool {
+        self.permissions.is_some()
+    }
+
+    /// Whether the script may do `need` with `path`; without one, with everything. Needs nothing.
+    pub fn permits(&self, need: Need, path: Option<&Path>) -> bool {
+        let Some(permissions) = &self.permissions else {
+            return true;
+        };
+        match (need, path) {
+            (Need::Network, _) => permissions.network,
+            (Need::ChildProcess, _) => permissions.child_process,
+            (_, Some(path)) => self.reach(need, path).is_ok(),
+            (Need::Read, None) => permissions.read.contains(&Place::Everywhere),
+            (Need::Write, None) => permissions.write.contains(&Place::Everywhere),
+        }
+    }
+
+    /// The error for a module's file `path` that may not be read. Needs nothing.
+    pub fn unread_module(&self, path: &Path) -> Denied {
+        let path_ = leads_to(&*self.system, path).unwrap_or_else(|| path.to_path_buf());
+        // A module comes with others: it is their project to open.
+        let project = || {
+            let mut inside = path_.ancestors().skip(1).collect::<Vec<_>>();
+            if let Some(at) = inside.iter().rposition(|path| path.ends_with(NODE_MODULES)) {
+                inside.drain(..=at);
+            }
+            self.project_of(inside.first()?)
+        };
+        let opening = self.own_project(&path_).or_else(project);
+        self.denied(Need::Read, Some(path), opening.unwrap_or(path_))
+    }
+
+    /// Whether `path` is in the project the program belongs to. Needs nothing.
+    pub fn is_in_project(&self, path: &Path) -> bool {
+        self.own_project(path).is_some()
+    }
+
+    /// The path that `path` leads to without links, if the script may do `need` there.
+    fn reach(&self, need: Need, path: &Path) -> Result<PathBuf, Denied> {
+        let Some(permissions) = &self.permissions else {
+            return Ok(path.to_path_buf());
+        };
+        let places = if need == Need::Read {
+            &permissions.read
+        } else {
+            &permissions.write
+        };
+        if places.contains(&Place::Everywhere) {
+            return Ok(path.to_path_buf());
+        }
+        let real = leads_to(&*self.system, path);
+        if let Some(real) = &real {
+            let is_own = need == Need::Read && self.program().file.as_ref() == Some(real);
+            if is_own || places.iter().any(|place| place.holds(real)) {
+                return Ok(real.clone());
+            }
+        }
+        let real = real.unwrap_or_else(|| path.to_path_buf());
+        let opening = self.own_project(&real).unwrap_or(real);
+        Err(self.denied(need, Some(path), opening))
+    }
+
+    fn need(&self, need: Need) -> Result<(), Denied> {
+        if self.permits(need, None) {
+            return Ok(());
+        }
+        Err(Denied {
+            opening: None,
+            ..self.denied(need, None, PathBuf::new())
+        })
+    }
+
+    fn denied(&self, need: Need, path: Option<&Path>, opening: PathBuf) -> Denied {
+        Denied {
+            need,
+            path: path.map(Path::to_path_buf),
+            opening: Some(opening),
+            by_settings: self.permissions.as_ref().is_some_and(|p| p.by_settings),
+        }
+    }
+
+    /// The directory of the program's project, if `path` is there.
+    fn own_project(&self, path: &Path) -> Option<PathBuf> {
+        let project = self.program().project.as_ref()?;
+        path.starts_with(project).then(|| project.clone())
+    }
+
+    /// The nearest directory from `directory` up that has a `package.json`, unless that is too
+    /// wide to open.
+    fn project_of(&self, directory: &Path) -> Option<PathBuf> {
+        let mut above = directory
+            .ancestors()
+            .take_while(|path| !self.is_too_wide(path));
+        let found =
+            above.find(|path| self.system.kind(&path.join(MANIFEST)) == Some(FileKind::File));
+        found.map(Path::to_path_buf)
+    }
+
+    /// Whether `directory` is the home directory or holds it, or is a root.
+    fn is_too_wide(&self, directory: &Path) -> bool {
+        let home = self.permissions.as_ref().and_then(|p| p.home.as_ref());
+        directory.parent().is_none() || home.is_some_and(|home| home.starts_with(directory))
+    }
+}
+
+/// Where `path` leads without links: the file, or for one that is not there where it would be
+/// created. `None` if that cannot be told, as for a circle of links.
+///
+/// (Another process can change a link after this.)
+fn leads_to(system: &dyn System, path: &Path) -> Option<PathBuf> {
+    if path.as_os_str().len() > MAX_PATH {
+        return None;
+    }
+    let mut path = path.to_path_buf();
+    // What follows `path`, from the end.
+    let mut rest: Vec<PathBuf> = Vec::new();
+    let mut links = 0;
+    loop {
+        if let Ok(mut real) = system.canonicalize(&path) {
+            real.extend(rest.iter().rev());
+            return Some(real);
+        }
+        // A link to nothing leads there all the same.
+        if let Some(target) = system.link(&path) {
+            links += 1;
+            if links > MAX_LINKS {
+                return None;
+            }
+            path = path.parent()?.join(target);
+            continue;
+        }
+        // None for `..`: the parent of what is not there.
+        rest.push(path.file_name()?.into());
+        path = path.parent()?.to_path_buf();
+    }
+}
+
+#[cfg(test)]
+mod tests;

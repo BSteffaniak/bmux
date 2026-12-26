@@ -1,5 +1,6 @@
 //! Runs the scripts of `corpus/` and compares what they print with what Node printed (the
 //! `.out` file next to each), and those of `golden/`, whose output is this host's own.
+#![allow(clippy::disallowed_methods)] // The files of tests.
 
 mod support;
 

@@ -129,6 +129,19 @@
     for (const [name, value] of Object.entries(all)) process.env[name] ??= value;
   });
 
+  // Only a restricted run has it.
+  if (!natives.permits()) {
+    const permission = {
+      has(scope, reference) {
+        wantString(scope, "scope");
+        if (reference == null) return natives.permits(scope);
+        wantString(reference, "reference");
+        return reference !== "" && natives.permits(scope, require("path").resolve(reference));
+      },
+    };
+    defineProperty(process, "permission", { value: permission, enumerable: true });
+  }
+
   // --- Modules, and what others of Node's functions ask -------------------------------------------
 
   add("getBuiltinModule", function getBuiltinModule(id) {

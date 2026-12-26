@@ -1,4 +1,5 @@
 //! What of packages does not run here, which Node's answers (`corpus/packages`) cannot show.
+#![allow(clippy::disallowed_methods)] // The files of tests.
 
 mod support;
 

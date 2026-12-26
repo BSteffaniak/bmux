@@ -1,5 +1,6 @@
 //! Finding and reading what modules import, and their `import.meta`.
 
+use std::cell::RefCell;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -13,10 +14,11 @@ use bmux_js_resolve::{
 };
 use switchy_url::Url;
 
+use crate::access::Denied;
 use crate::builtins;
 use crate::commonjs::{REQUIRED, quoted};
 use crate::host::State;
-use crate::system::System;
+use crate::machine::{Failure, Machine};
 use crate::typescript::{self, Code};
 
 /// The source of a JSON module: the `import.meta` hook parses its text.
@@ -25,21 +27,117 @@ const JSON_MODULE: &str = "export default import.meta.json;";
 /// Stands before the names of Node's modules.
 const BUILTIN: &str = "node:";
 
-/// The file system as the resolver sees it.
-pub struct SystemFiles(pub Rc<dyn System>);
+/// The file system as the resolver sees it: what may not be read is not there.
+pub struct ModuleFiles {
+    machine: Rc<Machine>,
+    /// What was looked for but may not be read, since the last search began.
+    missed: RefCell<Vec<Missed>>,
+}
 
-impl Files for SystemFiles {
+/// A path that may not be read.
+struct Missed {
+    path: PathBuf,
+    /// Something that may be read is a link to it.
+    is_linked: bool,
+}
+
+impl ModuleFiles {
+    pub const fn new(machine: Rc<Machine>) -> Self {
+        Self {
+            machine,
+            missed: RefCell::new(Vec::new()),
+        }
+    }
+
+    fn miss(&self, path: &Path, is_linked: bool) {
+        let path = path.to_path_buf();
+        self.missed.borrow_mut().push(Missed { path, is_linked });
+    }
+
+    /// What `find` finds for `specifier`. If that is nothing because files may not be read, the
+    /// error says so.
+    fn search(
+        &self,
+        specifier: &str,
+        find: impl FnOnce() -> Result<Resolved, Error>,
+    ) -> Result<Resolved, Error> {
+        self.missed.borrow_mut().clear();
+        let result = find();
+        let missed = self.missed.take();
+        result.map_err(|error| self.explained(error, specifier, &missed))
+    }
+
+    fn explained(&self, mut error: Error, specifier: &str, missed: &[Missed]) -> Error {
+        if missed.is_empty()
+            || !matches!(
+                error.code,
+                ErrorCode::ModuleNotFound | ErrorCode::RequiredNotFound
+            )
+        {
+            return error;
+        }
+        // Packages are looked for in every directory above, most of which are not the program's
+        // concern. Files that a specifier names are.
+        let names_a_file = specifier.starts_with(['.', '#'])
+            || specifier.contains(':')
+            || Path::new(specifier).is_absolute();
+        // A search for the `package.json` that counts goes up beyond the project.
+        let is_manifest = |path: &Path| path.ends_with("package.json");
+        let names_a_manifest = is_manifest(Path::new(specifier));
+        let matters = |missed: &&Missed| {
+            missed.is_linked
+                || (names_a_manifest || !is_manifest(&missed.path))
+                    && (names_a_file || self.machine.is_in_project(&missed.path))
+        };
+        if let Some(missed) = missed.iter().find(matters) {
+            error.code = ErrorCode::AccessDenied;
+            error.message = self.machine.unread_module(&missed.path).to_string();
+        } else if let Some(missed) = missed.iter().find(|m| m.path.ends_with("node_modules")) {
+            let denied = self.machine.unread_module(&missed.path);
+            error.message.push_str(" (not looked for everywhere: ");
+            error.message.push_str(&denied.to_string());
+            error.message.push(')');
+        }
+        error
+    }
+}
+
+impl Files for ModuleFiles {
     fn kind(&self, path: &Path) -> Option<FileKind> {
-        self.0.kind(path)
+        match self.machine.kind(path) {
+            Ok(kind) => kind,
+            Err(_) if self.machine.is_own_manifest(path) => Some(FileKind::File),
+            Err(_) => {
+                self.miss(path, false);
+                None
+            }
+        }
     }
 
     fn read(&self, path: &Path, limit: usize) -> io::Result<Vec<u8>> {
-        self.0.read_start(path, limit)
+        match self.machine.read_start(path, limit) {
+            Ok(bytes) => Ok(bytes),
+            Err(Failure::System(error)) => Err(error),
+            Err(Failure::Denied(denied)) => self
+                .machine
+                .own_manifest(path, limit)
+                .unwrap_or_else(|| Err(refused(&denied.to_string()))),
+        }
     }
 
     fn real_path(&self, path: &Path) -> io::Result<PathBuf> {
-        self.0.canonicalize(path)
+        self.machine.canonicalize(path).map_err(|why| match why {
+            Failure::System(error) => error,
+            Failure::Denied(denied) => {
+                self.miss(path, true);
+                refused(&denied.to_string())
+            }
+        })
     }
+}
+
+fn refused(why: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::PermissionDenied, why)
 }
 
 /// What the engine asks for modules.
@@ -82,6 +180,39 @@ pub fn failure(error: Error) -> ModuleFailure {
     }
 }
 
+/// Why the module `file`, as errors call it, cannot be loaded.
+pub fn unread(why: &Failure, file: &str) -> ModuleFailure {
+    ModuleFailure {
+        class: "Error",
+        message: format!("Cannot read module {file}: {why}"),
+        code: match why {
+            Failure::Denied(_) => Some(ErrorCode::AccessDenied.as_str()),
+            Failure::System(_) => None,
+        },
+    }
+}
+
+/// The exception for something a restricted script may not do, as Node's.
+pub fn denied(rt: &mut Runtime, denied: &Denied) -> Throw {
+    let error = rt.new_error("Error", &denied.to_string());
+    let error = rt.root_table().root(error);
+    let resource = denied.path.as_ref().map(|path| path.to_string_lossy());
+    for (name, value) in [
+        ("code", Some(ErrorCode::AccessDenied.as_str())),
+        ("permission", Some(denied.need.name())),
+        ("resource", resource.as_deref()),
+    ] {
+        if let (Some(value), Value::Object(object)) = (value, error.value()) {
+            let key = rt.key(name);
+            let value = rt.string_value(value);
+            if let Err(throw) = rt.create_data_property(object, key, value) {
+                return throw;
+            }
+        }
+    }
+    Throw::Value(error.value())
+}
+
 /// The exception for `failure`.
 pub fn exception(rt: &mut Runtime, failure: &ModuleFailure) -> Throw {
     let error = rt.new_error(failure.class, &failure.message);
@@ -98,6 +229,17 @@ pub fn exception(rt: &mut Runtime, failure: &ModuleFailure) -> Throw {
 impl State {
     /// What `specifier` names in the module or script `referrer`.
     fn resolve(&self, specifier: &str, referrer: &str) -> Result<Resolved, Error> {
+        let files = self.resolver.files();
+        files.search(specifier, || self.find(specifier, referrer))
+    }
+
+    /// What `require(specifier)` names in the file `from`.
+    pub fn resolve_required(&self, specifier: &str, from: &Path) -> Result<Resolved, Error> {
+        let files = self.resolver.files();
+        files.search(specifier, || self.resolver.require(specifier, from))
+    }
+
+    fn find(&self, specifier: &str, referrer: &str) -> Result<Resolved, Error> {
         // Code that is in no file imports from the working directory.
         let in_no_file = referrer.starts_with('[');
         let path = self.directory.join(referrer);
@@ -130,10 +272,10 @@ impl State {
     fn file_typescript_means(&self, url: &Url) -> Option<Resolved> {
         let path = url_to_path(url).ok()?;
         typescript::other_files(&path).iter().find_map(|file| {
-            if self.system.kind(file) != Some(FileKind::File) {
+            if self.resolver.files().kind(file) != Some(FileKind::File) {
                 return None;
             }
-            let path = self.system.canonicalize(file).ok()?;
+            let path = self.machine.canonicalize(file).ok()?;
             if typescript::is_typescript(&path) && is_in_node_modules(&path) {
                 return None;
             }
@@ -175,9 +317,9 @@ impl State {
             }
             Format::Json => {
                 let source = self
-                    .system
+                    .machine
                     .read(&path)
-                    .map_err(|error| fail(None, format!("Cannot read module {file}: {error}")))?;
+                    .map_err(|why| unread(&why, &file))?;
                 self.json.borrow_mut().insert(name.to_string(), source);
                 JSON_MODULE.to_string()
             }

@@ -49,6 +49,44 @@ with `bmux-js` in `PATH`:
 bmux drive run packages/js-cli/tests/drive/prompt.drive
 ```
 
+## Access
+
+A script may reach whatever you may, and so may every package it loads: your
+files, the network, and the environment variables, which often hold passwords
+and keys. `--permission` closes that, and other options open parts of it again:
+
+| Option                  | Opens                                                           |
+| ----------------------- | --------------------------------------------------------------- |
+| `--allow-fs-read=PATH`  | reading a file, or a directory and all in it; `*` is everything |
+| `--allow-fs-write=PATH` | changing, creating and deleting the same                        |
+| `--allow-net`           | the network                                                     |
+| `--allow-child-process` | running programs, and acting on other processes                 |
+
+```sh
+bmux js --permission --allow-fs-read=. script.js
+```
+
+The first two can be repeated. An error for something that is closed names the
+option that opens it. The script's own file is always open, but the modules it
+loads are not. To restrict every run, say so in `bmux.toml`:
+
+```toml
+[plugins.settings."bmux.js"]
+access = "restricted" # "open" is the default
+allow_fs_read = ["~/projects"]
+allow_fs_write = []
+allow_net = false
+allow_child_process = false
+```
+
+Paths there are absolute or start with `~`. Options then add to the settings; no
+option turns them off. If a setting is unknown or wrong, no script runs. The
+program `bmux-js` has the options only.
+
+**`process.env` stays visible in a restricted run**, and it is no sandbox
+against
+flaws in the engine: see [what is restricted](../js-host/README.md#access).
+
 ## Limits and exit codes
 
 | Option                 | Bounds                                      |

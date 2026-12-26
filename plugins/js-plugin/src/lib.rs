@@ -12,6 +12,8 @@ pub mod declaration {
     }
 }
 
+mod settings;
+
 use std::ffi::OsString;
 use std::io;
 use std::sync::Arc;
@@ -42,6 +44,7 @@ impl declaration::Commands for JsPlugin {
                 "`bmux js` needs a terminal of its own: run it in a shell",
             ));
         }
+        let settings = settings::read(context.settings.as_ref()).map_err(author::Error::failed)?;
         let arguments: Vec<OsString> = std::iter::once("bmux js".to_string())
             .chain(context.arguments)
             .map(OsString::from)
@@ -49,7 +52,7 @@ impl declaration::Commands for JsPlugin {
         let (opened, prompt) = oneshot::channel();
         let run = author::blocking("js", move || {
             // Until a prompt opens, signals do what they do to any program.
-            bmux_js_cli::run_with(arguments, move |interrupted| {
+            bmux_js_cli::run_with(arguments, &settings, move |interrupted| {
                 let _ = opened.send(interrupted);
             })
         });

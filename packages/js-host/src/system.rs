@@ -1,4 +1,5 @@
 //! What a host takes from the operating system.
+#![allow(clippy::disallowed_methods, clippy::disallowed_types)] // This is the way to it.
 
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -47,6 +48,9 @@ pub trait System {
     ///
     /// * The file does not exist or cannot be reached.
     fn canonicalize(&self, path: &Path) -> io::Result<PathBuf>;
+
+    /// What the symbolic link `path` holds; `None` if it is none.
+    fn link(&self, path: &Path) -> Option<PathBuf>;
 
     /// Milliseconds since the Unix epoch (`Date.now()`).
     fn wall_ms(&self) -> f64;
@@ -130,6 +134,10 @@ impl System for NativeSystem {
             return Ok(PathBuf::from(plain));
         }
         Ok(path)
+    }
+
+    fn link(&self, path: &Path) -> Option<PathBuf> {
+        std::fs::read_link(path).ok()
     }
 
     fn wall_ms(&self) -> f64 {

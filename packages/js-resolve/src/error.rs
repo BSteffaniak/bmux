@@ -29,6 +29,9 @@ pub enum Code {
     UnknownBuiltin,
     /// A URL that does not name a file here.
     UnsupportedUrl,
+    /// It may be there, but the program may not look. A [`Resolver`](crate::Resolver) never says
+    /// so: its [`Files`](crate::Files) know.
+    AccessDenied,
 }
 
 impl Code {
@@ -46,6 +49,7 @@ impl Code {
             Self::InvalidPackage | Self::UnreadablePackage => "ERR_INVALID_PACKAGE_CONFIG",
             Self::UnknownBuiltin => "ERR_UNKNOWN_BUILTIN_MODULE",
             Self::UnsupportedUrl => "ERR_UNSUPPORTED_ESM_URL_SCHEME",
+            Self::AccessDenied => "ERR_ACCESS_DENIED",
         }
     }
 

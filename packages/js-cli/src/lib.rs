@@ -10,6 +10,7 @@ mod history;
 #[cfg(feature = "interrupt")]
 mod interrupt;
 mod prompt;
+mod settings;
 
 use std::ffi::OsString;
 use std::io::{IsTerminal as _, Read as _};
@@ -19,26 +20,30 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use args::{Cli, Program};
-use bmux_js_host::{Host, HostOptions, Limits, NativeSystem, Stop, on_script_thread};
+use bmux_js_host::{Access, Host, HostOptions, Limits, NativeSystem, Stop, on_script_thread};
+use settings::Around;
 
 /// Exit code for wrong arguments.
 const USAGE: u8 = 2;
 
 pub use prompt::restore_terminal;
+pub use settings::{Settings, wrong as wrong_settings};
 
 /// Runs with a full argument list, the program's name first; returns the exit code. Everything
 /// there is to say was printed.
 #[cfg(feature = "interrupt")]
 #[must_use]
 pub fn run_from(arguments: impl IntoIterator<Item = OsString>) -> u8 {
-    run_with(arguments, interrupt::watch)
+    run_with(arguments, &Settings::default(), interrupt::watch)
 }
 
 /// [`run_from`] for a process that listens for Ctrl-C itself: `watch` is called when a prompt
-/// opens, and has to set the flag each time Ctrl-C is pressed from then on.
+/// opens, and has to set the flag each time Ctrl-C is pressed from then on. `settings` are the
+/// person's.
 #[must_use]
 pub fn run_with(
     arguments: impl IntoIterator<Item = OsString>,
+    settings: &Settings,
     watch: impl FnOnce(Arc<AtomicBool>) + Send,
 ) -> u8 {
     let cli = match Cli::parse(arguments) {
@@ -48,7 +53,13 @@ pub fn run_with(
             return error.exit_code();
         }
     };
-    let (program, limits) = match cli.program() {
+    let around = Around {
+        home: std::env::home_dir().filter(|home| home.is_absolute()),
+        directory: directory(),
+    };
+    let access = cli.access(settings, &around);
+    let parts = access.and_then(|access| Ok((cli.program()?, access)));
+    let ((program, limits), access) = match parts {
         Ok(parts) => parts,
         Err(message) => {
             eprintln!("error: {message}");
@@ -62,19 +73,28 @@ pub fn run_with(
         },
         program => program,
     };
-    on_script_thread(|| run(&program, limits, watch))
+    on_script_thread(|| run(&program, limits, access, watch))
 }
 
-fn run(program: &Program, limits: Limits, watch: impl FnOnce(Arc<AtomicBool>)) -> u8 {
+fn directory() -> PathBuf {
+    std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"))
+}
+
+fn run(
+    program: &Program,
+    limits: Limits,
+    access: Access,
+    watch: impl FnOnce(Arc<AtomicBool>),
+) -> u8 {
     let system = Rc::new(NativeSystem::new());
-    let directory = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
     let options = HostOptions {
         argv: script_arguments(program),
         env: std::env::vars_os()
             .map(|(name, value)| (lossy(name), lossy(value)))
             .collect(),
-        directory,
+        directory: directory(),
         limits,
+        access,
         gc_interval: gc_interval(),
     };
     let mut host = Host::new(system, &options);

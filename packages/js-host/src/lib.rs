@@ -7,8 +7,9 @@
 //! [`Host`] gives scripts a console, timers, `queueMicrotask`, modules from files, `process`,
 //! `URL`, text encoding and `structuredClone`, runs their event loop to its end, and says how
 //! they ended ([`Stop`], [`Host::finish`]). Scripts reach the operating system only through a
-//! [`System`], and run under the bounds of [`Limits`].
+//! [`System`], as far as [`Access`] says, and run under the bounds of [`Limits`].
 
+mod access;
 mod builtins;
 mod commonjs;
 mod console;
@@ -24,6 +25,7 @@ mod system;
 mod timers;
 mod typescript;
 
+pub use access::{Access, Permissions, Place};
 pub use bmux_js_resolve::FileKind;
 pub use host::{Host, HostOptions, Limits, SCRIPT_STACK_BYTES, Stop, on_script_thread};
 pub use system::{NativeSystem, Stream, System};

@@ -1,0 +1,111 @@
+//! `[plugins.settings."bmux.js"]` of the person's `bmux.toml`.
+
+use bmux_js_cli::{Settings, wrong_settings};
+use bmux_plugin_sdk::toml::Value;
+
+/// The settings that `table` holds. The command gets them from the files, not from a server.
+///
+/// # Errors
+///
+/// * A setting is unknown or has a wrong value. Nothing may run then: somebody meant to restrict
+///   something.
+pub fn read(table: Option<&Value>) -> Result<Settings, String> {
+    let mut settings = Settings::default();
+    let entries = match table {
+        None => return Ok(settings),
+        Some(Value::Table(entries)) => entries,
+        Some(_) => return Err(wrong_settings("the settings are no table")),
+    };
+    for (name, value) in entries {
+        let place = match name.as_str() {
+            "access" => {
+                settings.restricted = match value.as_str() {
+                    Some("open") => false,
+                    Some("restricted") => true,
+                    _ => return Err(expected(name, "\"open\" or \"restricted\"")),
+                };
+                continue;
+            }
+            "allow_fs_read" => &mut settings.allow_fs_read,
+            "allow_fs_write" => &mut settings.allow_fs_write,
+            "allow_net" => {
+                settings.allow_net = boolean(name, value)?;
+                continue;
+            }
+            "allow_child_process" => {
+                settings.allow_child_process = boolean(name, value)?;
+                continue;
+            }
+            _ => return Err(wrong_settings(&format!("unknown setting '{name}'"))),
+        };
+        let paths = value.as_array().and_then(|paths| {
+            let text = |path: &Value| path.as_str().map(str::to_string);
+            paths.iter().map(text).collect::<Option<Vec<_>>>()
+        });
+        *place = paths.ok_or_else(|| expected(name, "a list of paths"))?;
+    }
+    Ok(settings)
+}
+
+fn boolean(name: &str, value: &Value) -> Result<bool, String> {
+    value
+        .as_bool()
+        .ok_or_else(|| expected(name, "true or false"))
+}
+
+fn expected(name: &str, what: &str) -> String {
+    wrong_settings(&format!("{name} has to be {what}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::read;
+    use bmux_js_cli::Settings;
+    use bmux_plugin_sdk::toml::{self, Value};
+
+    fn from(text: &str) -> Result<Settings, String> {
+        read(Some(&toml::from_str::<Value>(text).unwrap()))
+    }
+
+    #[test]
+    fn scripts_are_not_restricted_unless_it_says_so() {
+        assert_eq!(read(None), Ok(Settings::default()));
+        assert_eq!(from(""), Ok(Settings::default()));
+        assert_eq!(from("access = 'open'"), Ok(Settings::default()));
+        assert!(!Settings::default().restricted);
+    }
+
+    #[test]
+    fn every_setting_is_read() {
+        let text = "access = 'restricted'\nallow_fs_read = ['~/a', '/b']\n\
+                    allow_fs_write = ['/c']\nallow_net = true\nallow_child_process = true";
+        let all = Settings {
+            restricted: true,
+            allow_fs_read: vec!["~/a".to_string(), "/b".to_string()],
+            allow_fs_write: vec!["/c".to_string()],
+            allow_net: true,
+            allow_child_process: true,
+        };
+        assert_eq!(from(text), Ok(all));
+    }
+
+    #[test]
+    fn what_is_wrong_is_an_error() {
+        for (text, why) in [
+            ("acces = 'restricted'", "unknown setting 'acces'"),
+            ("access = 'closed'", "access has to be"),
+            ("access = true", "access has to be"),
+            ("allow_fs_read = '/a'", "allow_fs_read has to be a list"),
+            ("allow_fs_write = [1]", "allow_fs_write has to be a list"),
+            ("allow_net = 'yes'", "allow_net has to be true or false"),
+            ("allow_child_process = 1", "allow_child_process has to be"),
+        ] {
+            let error = from(text).unwrap_err();
+            assert!(
+                error.contains(why) && error.contains("bmux.toml"),
+                "{error}"
+            );
+        }
+        assert!(read(Some(&Value::Boolean(true))).is_err());
+    }
+}

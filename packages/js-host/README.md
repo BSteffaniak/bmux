@@ -13,7 +13,7 @@ let status = bmux_js_host::on_script_thread(|| {
 
 `Host` runs a program to the end of its event loop. Programs reach the operating
 system only through the `System` trait (tests give it a clock and streams of
-their own) and run under `Limits`: memory (1 GB unless changed), time for the
+their own), as far as [`Access`](#access) allows, and run under `Limits`: memory (1 GB unless changed), time for the
 whole run, and time for one turn. Every host needs a thread with
 `SCRIPT_STACK_BYTES` of stack, which `on_script_thread` provides.
 
@@ -84,49 +84,134 @@ They follow Node 24.18.0, and `process.version` and `process.versions.node` say
 so: packages choose what they use by that number, and it is the version whose
 output the tests hold them to. `process.versions.bmux` tells `bmux js` apart.
 
-- Other modules cannot be loaded: `ERR_UNKNOWN_BUILTIN_MODULE`, "Node's 'fs'
-  module is not available in bmux js".
-- A function that is missing from a module is there, but throws when it is
-  called: `ERR_METHOD_NOT_IMPLEMENTED`, "Node's util.diff() is not available in
-  bmux js". Missing values are `undefined`. `src/builtins/names.txt` lists the
-  names of Node's.
-- `process` gets most of its properties when a script first asks for one that
-  is not there yet, so `Object.keys(process)` is short before that. Its events
-  are `exit`, `beforeExit`, `uncaughtException`, `uncaughtExceptionMonitor`,
-  `unhandledRejection` and `warning`. Listeners for signals are kept but never
-  called: a signal ends the program.
-- After `uncaughtException`, the ticks and microtasks that are left run before
-  the next timer (in Node, some come after it).
-- `process.cpuUsage()` counts all time as `user`, and `os.cpus()` has times
-  only on Linux.
-- Compiled code is not kept (`module.enableCompileCache()` says it is disabled),
-  and loader hooks (`module.register`) do not exist.
-- Colors of `util.inspect` do not follow changes of `util.inspect.styles`.
+Other modules cannot be loaded: `ERR_UNKNOWN_BUILTIN_MODULE`, "Node's 'fs'
+module is not available in bmux js". A function that is missing from a module is
+there, but throws when it is called: `ERR_METHOD_NOT_IMPLEMENTED`, "Node's
+util.diff() is not available in bmux js". Missing values are `undefined`.
+`src/builtins/names.txt` lists the names of Node's.
+
+What else differs from Node:
+
+**`assert`**
+
+- Messages have no colors, not even on a terminal.
+- `deepEqual([1], [null])` throws. Node takes `null` in an expected array for
+  equal to anything there, a mistake that only the loose comparison has.
+
+**`buffer`**
+
 - A `Buffer` has at most 2^31 bytes, as every buffer of the engine;
-  `buffer.constants.MAX_LENGTH` says so. Small ones do not share a pool:
+  `constants.MAX_LENGTH` says so. Small ones do not share a pool:
   `buffer.buffer` holds the bytes of that buffer alone. The global `Buffer` is
-  made when a script first asks for it. There is no `Blob` and no `File`.
+  made when a script first asks for it.
+- There is no `Blob` and no `File`.
 - Searching for UTF-16 text in a buffer with an odd number of bytes finds it or
   gives -1; Node can give a place where it is not.
-- Timers show themselves without the lists Node keeps them in, and setting one
-  with a delay out of range does not warn.
-- The messages of `assert` have no colors, not even on a terminal.
-- `assert.deepEqual([1], [null])` throws. Node takes `null` in an expected array
-  for equal to anything there, a mistake that only the loose comparison has.
+
+**`diagnostics_channel`**
+
+- `inspect` of a channel shows no `_index`.
+
+**`Error`**
+
 - What the call sites of `Error.prepareStackTrace` do not tell is in the README
-  of `bmux_js`. Node's own frames and those of built-in functions are not among
-  them.
+  of [`bmux_js`](../js/README.md). Node's own frames and those of built-in
+  functions are not among them.
 - `Error.captureStackTrace(object)` writes the first line of `object.stack` at
   once; Node does when it is first read, with the `message` it has by then. An
   error's `stack` can only be set to a string.
+
+**`module`**
+
+- Compiled code is not kept (`enableCompileCache()` says it is disabled), and
+  loader hooks (`register`) do not exist.
+
+**`os`**
+
+- `cpus()` has times only on Linux.
+
+**`process`**
+
+- It gets most of its properties when a script first asks for one that is not
+  there yet, so `Object.keys(process)` is short before that.
+- Its events are `exit`, `beforeExit`, `uncaughtException`,
+  `uncaughtExceptionMonitor`, `unhandledRejection` and `warning`. Listeners for
+  signals are kept but never called: a signal ends the program.
+- After `uncaughtException`, the ticks and microtasks that are left run before
+  the next timer (in Node, some come after it).
+- `cpuUsage()` counts all time as `user`.
+- What differs in `permission` is [below](#access).
+
+**`stream`**
+
 - There are no web streams: no `stream/web`, `toWeb` and `fromWeb` throw, and
   `pipeline`, `finished` and `compose` take Node's streams, iterables and
   functions only. `stream/consumers` cannot make a `Blob`.
 - `_readableState` and `_writableState` have the names Node's have, but as plain
   properties, so `inspect` shows more of them.
-- `inspect` of a channel of `diagnostics_channel` shows no `_index`.
-- `url.parse` does not refuse host names whose `xn--` labels are none.
-- What `util.parseEnv` reads after `NAME=` is empty, not the next line.
+
+**`timers`**
+
+- Timers show themselves without the lists Node keeps them in, and setting one
+  with a delay out of range does not warn.
+
+**`url`**
+
+- `parse` does not refuse host names whose `xn--` labels are none.
+
+**`util`**
+
+- Colors of `inspect` do not follow changes of `inspect.styles`.
+- What `parseEnv` reads after `NAME=` is empty, not the next line.
+
+## Access
+
+A script may reach whatever the person who runs it may, as with Node. That
+includes the packages it loads: they can read every file of that person and
+every environment variable, which often hold passwords and keys, and once there
+is a network API, send them away.
+
+`HostOptions::access` restricts a run (`Access::Restricted`): then it reaches
+only what `Permissions` lists. [`bmux js`](../js-cli/README.md#access) has
+options and settings for it. The names and errors are those of Node's permission
+model.
+
+| Permission      | Needed for                                                  |
+| --------------- | ----------------------------------------------------------- |
+| `read`          | `require`, `import`, `process.loadEnvFile`, `process.chdir` |
+| `write`         | nothing yet                                                 |
+| `network`       | nothing yet                                                 |
+| `child_process` | `process.kill` of other processes, `os.setPriority`         |
+
+- What is refused throws `ERR_ACCESS_DENIED`, with `permission` and `resource`
+  as in Node, and a message that names the option and the setting that open it:
+  for modules the project's directory, not each file.
+- The program's own file can always be read. Its `package.json` counts for what
+  kind of module it is and where its names lead, but scripts cannot read it.
+- A path counts where it leads: a link in an open directory to a file outside
+  is refused, and what is then read is the path that was checked.
+- `process.permission.has(scope, reference)` answers as Node's; without a
+  restriction there is no `process.permission`.
+
+**A restricted run still sees all of `process.env`**, what `os` tells about the
+machine and the user, and its own arguments and input. Start it with a clean
+environment (`env -i`) if it must not.
+
+This limits what scripts ask for. It is no sandbox: it does not protect against
+a flaw in the engine, and not against another process that changes a link
+between the check and the use. Run code you do not trust in a container or a
+virtual machine as well.
+
+What differs from Node:
+
+- `process.kill` and `os.setPriority` need a permission.
+- A module that may not be read is `ERR_ACCESS_DENIED` also when `require` looks
+  for it as a package of the program's project; a package that is found nowhere
+  stays `MODULE_NOT_FOUND`, and the message says which directories were left
+  out.
+- The errors of `import` have a `code` but no `permission` and `resource`.
+- In `process.permission.has`, a relative path starts from the working
+  directory; Node says `false`. There is a scope `net`.
 
 ## TypeScript
 
@@ -192,3 +277,13 @@ which fills a heap; `--release` keeps it to seconds).
 
 `tests/golden/` holds what is meant to differ from Node: escaping and stack
 traces, recorded from this host.
+
+What scripts may do on the machine goes through `Machine` (`src/machine.rs`),
+the only holder of the `System`: `clippy.toml` refuses the functions of `std`
+that would go around it, and a test calls each of its methods with everything
+closed.
+
+## Notices
+
+Parts of `src/builtins/` and of `inspect` follow the source of Node.js:
+`licenses/NODE_LICENSE`.

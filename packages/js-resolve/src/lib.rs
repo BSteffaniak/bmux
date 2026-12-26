@@ -129,6 +129,11 @@ impl<F: Files> Resolver<F> {
         }
     }
 
+    /// The file system it sees.
+    pub const fn files(&self) -> &F {
+        &self.files
+    }
+
     /// What the file at `path` holds.
     ///
     /// # Errors

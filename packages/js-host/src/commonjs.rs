@@ -16,7 +16,7 @@ use bmux_js_resolve::{
 };
 
 use crate::host::{State, position, syntax_report, without_mark};
-use crate::modules::{exception, failure};
+use crate::modules::{exception, failure, unread};
 use crate::typescript::{self, Code};
 
 const LOADER: &str = include_str!("commonjs.js");
@@ -103,9 +103,9 @@ impl State {
             return Err(fail(Some("ERR_UNKNOWN_FILE_EXTENSION"), message));
         }
         let source = self
-            .system
+            .machine
             .read(path)
-            .map_err(|error| fail(None, format!("Cannot read module {}: {error}", file())))?;
+            .map_err(|why| unread(&why, &file()))?;
         let source = without_mark(&source);
         let (code, said) = match format {
             Format::TypeScript(kind) => (self.typescript_module(path, source)?, kind),
@@ -169,7 +169,7 @@ impl State {
                 {
                     continue;
                 }
-                if let Ok(source) = self.system.read(&path) {
+                if let Ok(source) = self.machine.read(&path) {
                     open.push((path, commonjs_exports(&source)));
                 }
             }
@@ -379,7 +379,7 @@ fn define_names(rt: &mut Runtime, state: &Rc<State>, natives: &Rooted) {
         let from = resolver
             .directory
             .join(if from.is_empty() { "[eval]" } else { &from });
-        match resolver.resolver.require(&name, &from) {
+        match resolver.resolve_required(&name, &from) {
             Ok(Resolved::Builtin(_)) => Ok(rt.string_value(&name)),
             Ok(Resolved::File { path, .. }) => Ok(rt.string_value(&path.to_string_lossy())),
             Err(error) => Err(exception(rt, &failure(error))),
@@ -468,10 +468,10 @@ fn define_code(rt: &mut Runtime, state: &Rc<State>, natives: &Rooted) {
     let reader = Rc::clone(state);
     rt.define_function(object, "json", 1, move |rt, _, args| {
         let name = text(rt, args, 0)?;
-        let source = reader.system.read(Path::new(&name)).map_err(|why| {
-            let message = format!("Cannot read module '{name}': {why}");
-            Throw::Value(rt.new_error("Error", &message))
-        })?;
+        let source = reader
+            .machine
+            .read(Path::new(&name))
+            .map_err(|why| exception(rt, &unread(&why, &format!("'{name}'"))))?;
         reader.parse_json_file(rt, &source, &name)
     });
     // `(filename, function, exports, require, module, dirname)`.

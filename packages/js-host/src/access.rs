@@ -1,0 +1,284 @@
+//! What a script may reach on the machine: everything, unless a run is restricted.
+
+use std::fmt::{self, Write as _};
+use std::path::{Path, PathBuf};
+
+/// What a script may reach on the machine.
+#[derive(Debug, Clone, Default)]
+pub enum Access {
+    /// Whatever the person who runs it may.
+    #[default]
+    Open,
+    /// Only what is listed.
+    Restricted(Permissions),
+}
+
+/// What a restricted script may reach. Nothing, by default.
+#[derive(Debug, Clone, Default)]
+pub struct Permissions {
+    /// What it may read.
+    pub read: Vec<Place>,
+    /// What it may change, create and delete.
+    pub write: Vec<Place>,
+    /// Whether it may use the network.
+    pub network: bool,
+    /// Whether it may run programs and act on other processes.
+    pub child_process: bool,
+    /// The person's settings restrict it, not only options of this run: errors then name the
+    /// line there too.
+    pub by_settings: bool,
+    /// The person's home directory, which no error proposes to open as a whole.
+    pub home: Option<PathBuf>,
+}
+
+/// Files a script may reach.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Place {
+    /// All.
+    Everywhere,
+    /// This file, or this directory and everything in it.
+    Under(PathBuf),
+}
+
+impl Place {
+    /// The place that `text` names: `*`, a path, or a path that ends in `/*`, which means the
+    /// same as without. `~` is `home`. Relative paths start from `base`.
+    ///
+    /// # Errors
+    ///
+    /// * `text` is empty, has another `*`, or is relative without a `base`; the error says so.
+    pub fn parse(text: &str, home: Option<&Path>, base: Option<&Path>) -> Result<Self, String> {
+        if text.is_empty() {
+            return Err("an empty path names nothing".to_string());
+        }
+        if text == "*" {
+            return Ok(Self::Everywhere);
+        }
+        let path = match text.strip_suffix("/*") {
+            Some("") => "/",
+            Some(path) => path,
+            None => text,
+        };
+        if path.contains('*') {
+            return Err(format!(
+                "'{text}': '*' can only stand alone or for everything in a directory ('/path/*')"
+            ));
+        }
+        let in_home = match path.strip_prefix('~') {
+            Some("") => Some(""),
+            Some(rest) => rest.strip_prefix(['/', std::path::MAIN_SEPARATOR]),
+            None => None,
+        };
+        if let Some(rest) = in_home {
+            let home = home.ok_or_else(|| format!("'{text}': there is no home directory"))?;
+            return Ok(Self::Under(home.join(rest)));
+        }
+        if Path::new(path).is_absolute() {
+            return Ok(Self::Under(path.into()));
+        }
+        base.map_or_else(
+            || {
+                Err(format!(
+                    "'{text}' is relative; start it with '/' or '~' (or a drive)"
+                ))
+            },
+            |base| Ok(Self::Under(base.join(path))),
+        )
+    }
+
+    /// Whether `path`, which has no links, is there.
+    pub(crate) fn holds(&self, path: &Path) -> bool {
+        match self {
+            Self::Everywhere => true,
+            Self::Under(place) => path.starts_with(place),
+        }
+    }
+}
+
+/// What a script needs a permission for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Need {
+    /// Reading files and directories, and learning about them.
+    Read,
+    /// Changing, creating and deleting them.
+    Write,
+    /// The network.
+    Network,
+    /// Running programs, and acting on other processes.
+    ChildProcess,
+}
+
+impl Need {
+    /// Node's name for it: the `permission` of its errors.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Read => "FileSystemRead",
+            Self::Write => "FileSystemWrite",
+            Self::Network => "Net",
+            Self::ChildProcess => "ChildProcess",
+        }
+    }
+
+    /// The option that opens it, and the setting.
+    const fn opened_by(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Read => ("--allow-fs-read", "allow_fs_read"),
+            Self::Write => ("--allow-fs-write", "allow_fs_write"),
+            Self::Network => ("--allow-net", "allow_net"),
+            Self::ChildProcess => ("--allow-child-process", "allow_child_process"),
+        }
+    }
+}
+
+/// Something a restricted script may not reach. Its text says what would open it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Denied {
+    pub need: Need,
+    /// The file, as it was asked for.
+    pub path: Option<PathBuf>,
+    /// The file or directory to open for it.
+    pub opening: Option<PathBuf>,
+    pub by_settings: bool,
+}
+
+impl fmt::Display for Denied {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (option, setting) = self.need.opened_by();
+        match (self.need, &self.path) {
+            (Need::Read, Some(path)) => write!(f, "'{}' may not be read", path.display())?,
+            (_, Some(path)) => write!(f, "'{}' may not be changed", path.display())?,
+            (Need::Network, None) => f.write_str("The network may not be used")?,
+            (_, None) => f.write_str("Other processes may not be started or changed")?,
+        }
+        write!(f, " in this restricted run. To open it: {option}")?;
+        let opening = self.opening.as_ref().map(|path| path.to_string_lossy());
+        if let Some(path) = &opening {
+            write!(f, "={}", for_shell(path))?;
+        }
+        if self.by_settings {
+            let value = opening.map_or_else(|| "true".to_string(), |path| for_toml(&path));
+            write!(
+                f,
+                ", or {setting} = {value} under [plugins.settings.\"bmux.js\"] in bmux.toml"
+            )?;
+        }
+        Ok(())
+    }
+}
+
+/// `text` as one word of a command.
+fn for_shell(text: &str) -> String {
+    let is_plain =
+        |c: char| c.is_alphanumeric() || matches!(c, '/' | '.' | '_' | '-' | '+' | ':' | '@' | ',');
+    if text.chars().all(is_plain) {
+        return text.to_string();
+    }
+    format!("'{}'", text.replace('\'', r"'\''"))
+}
+
+/// A list of `text` alone.
+fn for_toml(text: &str) -> String {
+    let mut out = "[\"".to_string();
+    for c in text.chars() {
+        match c {
+            '"' | '\\' => out.extend(['\\', c]),
+            c if c.is_control() => {
+                let _ = write!(out, "\\u{:04X}", u32::from(c));
+            }
+            c => out.push(c),
+        }
+    }
+    out.push_str("\"]");
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Denied, Need, Place};
+    use std::path::Path;
+
+    #[test]
+    #[cfg(unix)]
+    fn places_are_absolute_or_say_why_not() {
+        let home = Some(Path::new("/home/me"));
+        let base = Some(Path::new("/work"));
+        let under = |path: &str| Ok(Place::Under(path.into()));
+        assert_eq!(Place::parse("*", home, None), Ok(Place::Everywhere));
+        for (text, path) in [
+            ("/a/b", "/a/b"),
+            ("/a/b/", "/a/b"),
+            ("/a/b/*", "/a/b"),
+            ("/*", "/"),
+            ("~", "/home/me"),
+            ("~/x", "/home/me/x"),
+            ("~/*", "/home/me"),
+        ] {
+            assert_eq!(Place::parse(text, home, None), under(path), "{text}");
+            assert_eq!(Place::parse(text, home, base), under(path), "{text}");
+        }
+        assert_eq!(Place::parse("x", home, base), under("/work/x"));
+        assert_eq!(Place::parse(".", home, base), under("/work/."));
+        // Another user's home is not known.
+        assert_eq!(Place::parse("~you", home, base), under("/work/~you"));
+        for (text, home) in [
+            ("x", home),
+            ("./x", home),
+            ("~you/x", home),
+            ("", home),
+            ("/a*", home),
+            ("/a/*/b", home),
+            ("/a/**", home),
+            ("~/x", None),
+        ] {
+            assert!(Place::parse(text, home, None).is_err(), "{text}");
+        }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_place_holds_what_is_in_it_and_nothing_beside() {
+        let place = Place::Under("/a/b".into());
+        for (path, held) in [
+            ("/a/b", true),
+            ("/a/b/c/d", true),
+            ("/a/bc", false),
+            ("/a", false),
+        ] {
+            assert_eq!(place.holds(Path::new(path)), held, "{path}");
+        }
+        assert!(Place::Under("/".into()).holds(Path::new("/x")));
+    }
+
+    #[test]
+    fn errors_name_what_opens_it() {
+        let denied = |need, path: Option<&str>, opening: Option<&str>, by_settings| {
+            Denied {
+                need,
+                path: path.map(Into::into),
+                opening: opening.map(Into::into),
+                by_settings,
+            }
+            .to_string()
+        };
+        assert_eq!(
+            denied(Need::Read, Some("/p/a.js"), Some("/p"), false),
+            "'/p/a.js' may not be read in this restricted run. To open it: --allow-fs-read=/p"
+        );
+        assert_eq!(
+            denied(Need::Write, Some("/my \"p\""), Some("/my \"p\""), true),
+            "'/my \"p\"' may not be changed in this restricted run. To open it: \
+             --allow-fs-write='/my \"p\"', or allow_fs_write = [\"/my \\\"p\\\"\"] under \
+             [plugins.settings.\"bmux.js\"] in bmux.toml"
+        );
+        assert_eq!(
+            denied(Need::ChildProcess, None, None, true),
+            "Other processes may not be started or changed in this restricted run. To open it: \
+             --allow-child-process, or allow_child_process = true under \
+             [plugins.settings.\"bmux.js\"] in bmux.toml"
+        );
+        assert_eq!(
+            denied(Need::Network, None, None, false),
+            "The network may not be used in this restricted run. To open it: --allow-net"
+        );
+    }
+}

@@ -1,6 +1,6 @@
 //! The functions of the host under Node's `process`, `os` and `module`.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use bmux_js::host::Rooted;
@@ -9,8 +9,10 @@ use bmux_js_resolve::{FileKind, NAMES, Resolved, url_to_path};
 use switchy_url::Url;
 
 use super::text;
+use crate::access::Need;
 use crate::host::State;
-use crate::machine;
+use crate::machine::{self, Failure};
+use crate::modules::denied;
 
 fn list(rt: &mut Runtime, values: Vec<Value>) -> Value {
     Value::Object(rt.new_array(values))
@@ -43,13 +45,13 @@ pub fn define(rt: &mut Runtime, state: &Rc<State>, natives: Gc) {
         // A plain new property of a plain object: it cannot fail.
         let _ = rt.create_data_property(natives, key, value);
     }
-    define_machine(rt, natives);
+    define_machine(rt, state, natives);
     define_process(rt, state, natives);
     define_modules(rt, state, natives);
 }
 
 /// Facts of the machine.
-fn define_machine(rt: &mut Runtime, natives: Gc) {
+fn define_machine(rt: &mut Runtime, state: &Rc<State>, natives: Gc) {
     rt.define_function(natives, "machineMemory", 0, |rt, _, _| {
         let memory = machine::memory();
         Ok(list(rt, vec![number(memory.total), number(memory.free)]))
@@ -111,10 +113,17 @@ fn define_machine(rt: &mut Runtime, natives: Gc) {
         Ok(list(rt, parts.into()))
     });
     // `(pid, priority)`: `[error, priority]`.
-    rt.define_function(natives, "priority", 2, |rt, _, args| {
+    let own = Rc::clone(state);
+    rt.define_function(natives, "priority", 2, move |rt, _, args| {
         let pid = integer(rt, args, 0)?.unwrap_or(0);
-        let wanted = integer(rt, args, 1)?;
-        let (error, priority) = match machine::priority(pid, wanted) {
+        let result = match integer(rt, args, 1)? {
+            None => own.machine.priority(pid),
+            Some(wanted) => own
+                .machine
+                .set_priority(pid, wanted)
+                .map_err(|why| denied(rt, &why))?,
+        };
+        let (error, priority) = match result {
             Ok(priority) => (0, priority),
             Err(error) => (error, 0),
         };
@@ -151,15 +160,39 @@ fn define_process(rt: &mut Runtime, state: &Rc<State>, natives: Gc) {
         Ok(list(rt, parts))
     });
     // `(pid, signal)`: 0 or the number of the error.
-    rt.define_function(natives, "kill", 2, |rt, _, args| {
+    let own = Rc::clone(state);
+    rt.define_function(natives, "kill", 2, move |rt, _, args| {
         let pid = integer(rt, args, 0)?.unwrap_or(0);
         let signal = integer(rt, args, 1)?.unwrap_or(0);
-        let error = machine::kill(pid, signal).err().unwrap_or(0);
+        let sent = own.machine.kill(pid, signal);
+        let error = sent.map_err(|why| denied(rt, &why))?.err().unwrap_or(0);
         Ok(Value::Number(f64::from(error)))
+    });
+    // `(scope, path)` of `process.permission.has`; without arguments, whether anything is
+    // restricted.
+    let own = Rc::clone(state);
+    rt.define_function(natives, "permits", 2, move |rt, _, args| {
+        if args.is_empty() {
+            return Ok(Value::Bool(!own.machine.is_restricted()));
+        }
+        let needs: &[Need] = match text(rt, args, 0)?.as_str() {
+            "fs" => &[Need::Read, Need::Write],
+            "fs.read" => &[Need::Read],
+            "fs.write" => &[Need::Write],
+            "net" => &[Need::Network],
+            "child" => &[Need::ChildProcess],
+            _ => return Ok(Value::Bool(false)),
+        };
+        let path = match args.get(1) {
+            None | Some(Value::Undefined) => None,
+            Some(_) => Some(PathBuf::from(text(rt, args, 1)?)),
+        };
+        let permits = |need: &Need| own.machine.permits(*need, path.as_deref());
+        Ok(Value::Bool(needs.iter().all(permits)))
     });
     let clock = Rc::clone(state);
     rt.define_function(natives, "elapsed", 0, move |rt, _, _| {
-        let time = clock.system.elapsed();
+        let time = clock.machine.elapsed();
         let parts = vec![number(time.as_secs()), Value::from(time.subsec_nanos())];
         Ok(list(rt, parts))
     });
@@ -167,10 +200,11 @@ fn define_process(rt: &mut Runtime, state: &Rc<State>, natives: Gc) {
     rt.define_function(natives, "chdir", 1, move |rt, _, args| {
         let path = text(rt, args, 0)?;
         let path = Path::new(&path);
-        if own.system.kind(path) != Some(FileKind::Directory) {
+        let kind = own.machine.kind(path).map_err(|why| denied(rt, &why))?;
+        if kind != Some(FileKind::Directory) {
             return Ok(Value::Bool(false));
         }
-        let Ok(path) = own.system.canonicalize(path) else {
+        let Ok(path) = own.machine.canonicalize(path) else {
             return Ok(Value::Bool(false));
         };
         *own.current.borrow_mut() = path;
@@ -185,9 +219,10 @@ fn define_process(rt: &mut Runtime, state: &Rc<State>, natives: Gc) {
     let own = Rc::clone(state);
     rt.define_function(natives, "readText", 1, move |rt, _, args| {
         let path = text(rt, args, 0)?;
-        match own.system.read(Path::new(&path)) {
+        match own.machine.read(Path::new(&path)) {
             Ok(text) => Ok(rt.string_value(&text)),
-            Err(error) => {
+            Err(Failure::Denied(why)) => Err(denied(rt, &why)),
+            Err(Failure::System(error)) => {
                 let error = rt.new_error("Error", &format!("Cannot read '{path}': {error}"));
                 Err(bmux_js::value::Throw::Value(error))
             }
@@ -216,8 +251,9 @@ fn define_modules(rt: &mut Runtime, state: &Rc<State>, natives: Gc) {
     let own = Rc::clone(state);
     rt.define_function(natives, "isFile", 1, move |rt, _, args| {
         let path = text(rt, args, 0)?;
-        let kind = own.system.kind(Path::new(&path));
-        Ok(Value::Bool(kind == Some(FileKind::File)))
+        // What may not be read is not there, as for `require`.
+        let kind = own.machine.kind(Path::new(&path));
+        Ok(Value::Bool(kind == Ok(Some(FileKind::File))))
     });
     // `(name, line)`: that line of a script or module, as it was written.
     let own = Rc::clone(state);
@@ -236,7 +272,7 @@ fn define_modules(rt: &mut Runtime, state: &Rc<State>, natives: Gc) {
                 Ok(url) => url_to_path(&url).ok()?,
                 Err(_) => name.into(),
             };
-            let source = path.is_absolute().then(|| own.system.read(&path).ok());
+            let source = path.is_absolute().then(|| own.machine.read(&path).ok());
             source??.lines().nth(line).map(str::to_string)
         });
         Ok(optional(rt, found.as_deref()))

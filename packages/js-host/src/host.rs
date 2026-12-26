@@ -14,11 +14,13 @@ use bmux_js::value::{Termination, Throw};
 use bmux_js::{Gc, JsError, JsResult, Runtime, RuntimeOptions, Value};
 use bmux_js_resolve::{Format, Kind, Resolver, is_in_node_modules, path_to_url, shown};
 
+use crate::access::Access;
 use crate::builtins::Builtins;
 use crate::commonjs::{self, Imported};
 use crate::console::{self, Console};
 use crate::inspect::{InspectOptions, Shows, escape_controls, inspect};
-use crate::modules::{self, Modules, SystemFiles};
+use crate::machine::Machine;
+use crate::modules::{self, ModuleFiles, Modules};
 use crate::process;
 use crate::prompt::PromptState;
 use crate::schedule::Shapes;
@@ -95,6 +97,8 @@ pub struct HostOptions {
     pub directory: PathBuf,
     /// The bounds.
     pub limits: Limits,
+    /// What the script may reach on the machine.
+    pub access: Access,
     /// Collect after every so many bytes allocated, which turns a value the host forgot to
     /// root into a failing test; `None` for the engine's own schedule.
     pub gc_interval: Option<usize>,
@@ -123,12 +127,13 @@ pub enum Stop {
 
 /// What the functions scripts call share with the host.
 pub struct State {
-    pub system: Rc<dyn System>,
+    /// The way to the operating system.
+    pub machine: Rc<Machine>,
     /// The working directory at the start.
     pub directory: PathBuf,
     /// What `process.chdir` made of it.
     pub current: RefCell<PathBuf>,
-    pub resolver: Resolver<SystemFiles>,
+    pub resolver: Resolver<ModuleFiles>,
     pub console: RefCell<Console>,
     pub timers: RefCell<Timers>,
     /// What timer objects are made of, once there is one.
@@ -226,7 +231,7 @@ impl State {
         if let Some(last) = bytes.last() {
             self.in_line.set(*last != b'\n');
         }
-        match self.system.write(stream, bytes) {
+        match self.machine.write(stream, bytes) {
             Ok(()) => Ok(()),
             // Nobody to tell.
             Err(_) if stream == Stream::Err => Ok(()),
@@ -236,7 +241,7 @@ impl State {
             }
             Err(error) => {
                 let text = format!("Cannot write to standard output: {error}\n");
-                let _ = self.system.write(Stream::Err, text.as_bytes());
+                let _ = self.machine.write(Stream::Err, text.as_bytes());
                 self.exit(1);
                 Err(Throw::Terminate(Termination::Interrupted))
             }
@@ -312,18 +317,19 @@ impl Host {
     /// A host for one program.
     #[must_use]
     pub fn new(system: Rc<dyn System>, options: &HostOptions) -> Self {
-        let clock = Rc::clone(&system);
+        let machine = Rc::new(Machine::new(system, &options.access, &options.directory));
+        let clock = Rc::clone(&machine);
         let mut rt = Runtime::new(RuntimeOptions {
             max_heap_bytes: options.limits.heap_bytes,
             max_call_depth: MAX_CALL_DEPTH,
             clock: Some(Box::new(move || clock.wall_ms())),
-            time_zone: system.time_zone(),
+            time_zone: machine.time_zone(),
             ..RuntimeOptions::default()
         });
         if options.gc_interval.is_some() {
             rt.set_gc_interval(options.gc_interval);
         }
-        rt.set_random_seed(system.random_seed());
+        rt.set_random_seed(machine.random_seed());
         rt.set_rejection_tracking(true);
         let state = Rc::new_cyclic(|me| State {
             me: Weak::clone(me),
@@ -331,8 +337,8 @@ impl Host {
             shown_as: RefCell::default(),
             hooks: RefCell::default(),
             builtins: RefCell::default(),
-            resolver: Resolver::new(SystemFiles(Rc::clone(&system))),
-            system,
+            resolver: Resolver::new(ModuleFiles::new(Rc::clone(&machine))),
+            machine,
             directory: options.directory.clone(),
             current: RefCell::new(options.directory.clone()),
             console: RefCell::default(),
@@ -407,13 +413,14 @@ impl Host {
             let why = escape_controls(why, false);
             Stop::Error(format!("Cannot run '{path}': {why}"))
         };
-        let failed = |error: std::io::Error| refused(&error.to_string());
-        let real = self.state.system.canonicalize(path).map_err(failed)?;
+        let real = self.state.machine.program_file(path);
+        let real = real.map_err(|error| refused(&error.to_string()))?;
         let url = path_to_url(&real).ok_or_else(|| refused("not a Unicode path"))?;
         if typescript::has_elements(&real) {
             return Err(refused("JSX is not supported"));
         }
-        let source = self.state.system.read(&real).map_err(failed)?;
+        let source = self.state.machine.read(&real);
+        let source = source.map_err(|error| refused(&error.to_string()))?;
         let format = self.state.resolver.format(&real);
         let format = format.map_err(|error| refused(&error.message))?;
         if format == Format::Json {
@@ -496,7 +503,7 @@ impl Host {
     fn print_value(&mut self, code: &str) -> Result<(), Stop> {
         let (script, _) = self.code_names();
         self.guarded(|rt, state| Ok(commonjs::define_globals(rt, state)?))?;
-        let now = self.state.system.elapsed();
+        let now = self.state.machine.elapsed();
         self.state.timers.borrow_mut().begin_round(now);
         let plain = Rc::new(Code::plain(code.to_string()));
         let value = match self.eval(&plain, &script)? {
@@ -582,7 +589,7 @@ impl Host {
         kind: Option<Kind>,
     ) -> Result<Option<SyntaxError>, Stop> {
         // Loading is not part of what the program's timers wait for.
-        let now = self.state.system.elapsed();
+        let now = self.state.machine.elapsed();
         self.state.timers.borrow_mut().begin_round(now);
         let mut script_error = None;
         if kind != Some(Kind::Module) {
@@ -862,7 +869,7 @@ impl Host {
 
     /// Runs the timers that are due and the immediates set before them: one round.
     pub(crate) fn run_round(&mut self) -> Result<(), Stop> {
-        let now = self.state.system.elapsed();
+        let now = self.state.machine.elapsed();
         let mark = {
             let mut timers = self.state.timers.borrow_mut();
             timers.begin_round(now);
@@ -935,14 +942,14 @@ impl Host {
             let Some(due) = self.state.timers.borrow().next_due() else {
                 return Ok(());
             };
-            self.wait(due.saturating_sub(self.state.system.elapsed()))?;
+            self.wait(due.saturating_sub(self.state.machine.elapsed()))?;
         }
     }
 
     /// Until the next immediate or timer is due; `None` when there is none.
     pub(crate) fn next_round(&self) -> Option<Duration> {
         let due = self.state.timers.borrow().next_any()?;
-        Some(due.saturating_sub(self.state.system.elapsed()))
+        Some(due.saturating_sub(self.state.machine.elapsed()))
     }
 
     /// Waits, but not past the end of the run.
@@ -952,11 +959,11 @@ impl Host {
             .map(|d| d.saturating_duration_since(Instant::now()));
         match left {
             Some(left) if left < duration => {
-                self.state.system.sleep(left);
+                self.state.machine.sleep(left);
                 Err(self.run_time_over())
             }
             _ => {
-                self.state.system.sleep(duration);
+                self.state.machine.sleep(duration);
                 Ok(())
             }
         }
@@ -994,7 +1001,7 @@ impl Host {
         };
         let _ = self
             .state
-            .system
+            .machine
             .write(Stream::Err, format!("{report}\n").as_bytes());
         if code == 1 || code == 13 {
             return self.exiting(code);
@@ -1170,7 +1177,9 @@ fn install_prelude(rt: &mut Runtime, state: &Rc<State>) -> Option<Rooted> {
 fn define_now(rt: &mut Runtime, state: &Rc<State>, object: Gc) {
     let clock = Rc::clone(state);
     rt.define_function(object, "now", 0, move |_, _, _| {
-        Ok(Value::Number(clock.system.elapsed().as_secs_f64() * 1000.0))
+        Ok(Value::Number(
+            clock.machine.elapsed().as_secs_f64() * 1000.0,
+        ))
     });
 }
 
@@ -1232,8 +1241,8 @@ fn install_timers(rt: &mut Runtime, state: &Rc<State>) {
     });
     let performance = rt.new_object();
     define_now(rt, state, performance);
-    let running = state.system.elapsed().as_secs_f64() * 1000.0;
-    let origin = state.system.wall_ms() - running;
+    let running = state.machine.elapsed().as_secs_f64() * 1000.0;
+    let origin = state.machine.wall_ms() - running;
     let key = rt.key("timeOrigin");
     // A plain new property of a plain object: it cannot fail.
     let _ = rt.create_data_property(performance, key, Value::Number(origin));

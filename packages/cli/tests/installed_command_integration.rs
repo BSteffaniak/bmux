@@ -164,6 +164,7 @@ async fn an_installed_command_runs_like_a_program_without_a_server() {
 
     runs_like_a_program(&home);
     ends_like_a_program(&home);
+    keeps_to_the_settings(&home);
 
     let contacted = listener.accept();
     assert!(
@@ -217,6 +218,38 @@ fn runs_like_a_program(home: &Home) {
     assert!(help.contains("--turn-limit"), "{help}");
     let wrong = home.run(&["js", "--nonsense"], "");
     assert_eq!(wrong.status.code(), Some(2), "{wrong:?}");
+}
+
+/// The settings of `bmux.toml` hold without a server, and options only add to them.
+fn keeps_to_the_settings(home: &Home) {
+    let config = home.root.path().join("config/bmux.toml");
+    std::fs::create_dir_all(config.parent().expect("directory")).expect("create directory");
+    let before = std::fs::read_to_string(&config).unwrap_or_default();
+    let set = |settings: &str| {
+        let text = format!("{before}\n[plugins.settings.\"bmux.js\"]\n{settings}\n");
+        std::fs::write(&config, text).expect("write settings");
+    };
+    let work = home.root.path().join("work");
+    std::fs::write(work.join("some.env"), "A=1").expect("write file");
+    let load = "try { process.loadEnvFile('some.env'); console.log('read') } \
+                catch (e) { console.log(e.code, e.message.includes('allow_fs_read = [')) }";
+
+    home.expect(&["js", "-e", load], "", "read\n", 0);
+    set("access = \"restricted\"");
+    home.expect(&["js", "-e", load], "", "ERR_ACCESS_DENIED true\n", 0);
+    home.expect(&["js", "--allow-fs-read=.", "-e", load], "", "read\n", 0);
+    set("access = \"restricted\"\nallow_fs_read = [\"~/work\"]");
+    home.expect(&["js", "-e", load], "", "read\n", 0);
+    // Nothing runs when a setting is not understood.
+    for wrong in ["acces = \"restricted\"", "access = \"closed\""] {
+        set(wrong);
+        let refused = home.run(&["js", "-e", "console.log('ran')"], "");
+        assert!(!refused.status.success(), "{refused:?}");
+        assert!(refused.stdout.is_empty(), "{refused:?}");
+        let error = String::from_utf8_lossy(&refused.stderr).into_owned();
+        assert!(error.contains("bmux.toml"), "{error}");
+    }
+    std::fs::write(&config, before).expect("restore settings");
 }
 
 /// Exit codes, a closed pipe and Ctrl-C.

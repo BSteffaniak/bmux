@@ -179,3 +179,28 @@ fn a_reader_that_goes_away_ends_the_run_quietly() {
     assert_eq!(output.status.code(), Some(141));
     assert!(output.stderr.is_empty());
 }
+
+#[test]
+fn options_restrict_what_a_script_reaches() {
+    let load = "try { process.loadEnvFile('modules/data.json'); console.log('read') } catch (e) { console.log(e.code) }";
+    assert_eq!(run(&["-e", load]), (0, "read\n".into(), String::new()));
+    let (_, out, _) = run(&["--permission", "-e", load]);
+    assert_eq!(out, "ERR_ACCESS_DENIED\n");
+    for place in ["*", "modules", "./modules/*", "modules/data.json"] {
+        let allow = format!("--allow-fs-read={place}");
+        let (_, out, err) = run(&["--permission", &allow, "-e", load]);
+        assert_eq!((out.as_str(), err.as_str()), ("read\n", ""), "{place}");
+    }
+    let has = "['net', 'child', 'fs.write'].map((name) => process.permission.has(name)).join()";
+    let (_, out, _) = run(&[
+        "--permission",
+        "--allow-net",
+        "--allow-child-process",
+        "-p",
+        has,
+    ]);
+    assert_eq!(out, "true,true,false\n");
+    let (code, _, err) = run(&["--allow-net", "-p", "1"]);
+    assert_eq!(code, 2);
+    assert!(err.contains("--allow-net needs --permission"), "{err}");
+}
