@@ -49,6 +49,8 @@ pub enum AttachEventAction {
         args: Vec<String>,
     },
     Mouse(MouseEvent),
+    /// Scroll mode kept keys from the pane: tell the user.
+    KeptFromPane,
     Ui(RuntimeAction),
     Redraw,
     Detach,
@@ -1308,6 +1310,8 @@ pub struct AttachViewState {
     #[cfg(test)]
     pub(super) content_only_fast_path_renders: u64,
     pub active_mode_id: String,
+    /// The key that leaves scroll mode, as shown to the user.
+    pub scroll_exit_key: Option<String>,
     /// Per-pane scrollback view positions. A pane is in scrollback if and only
     /// if it has an entry here, so the state cannot follow focus between panes.
     ///
@@ -2009,6 +2013,7 @@ impl AttachViewState {
             #[cfg(test)]
             content_only_fast_path_renders: 0,
             active_mode_id: "normal".to_string(),
+            scroll_exit_key: None,
             captured_alternate: BTreeSet::new(),
             pane_scrollback: PaneScrollbackViews::new(),
             decoded_history: std::collections::BTreeMap::new(),

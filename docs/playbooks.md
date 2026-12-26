@@ -593,6 +593,8 @@ prefix-key key=<char>
 Do not mix attach UI-mode entry with `send-keys` for follow-up navigation keys.
 `send-keys` writes bytes to the pane shell; `send-attach` runs attach key
 handling.
+In scrollback, as in an interactive attach, keys without a binding are kept from
+the shell: leave it (`send-attach key='esc'`) before typing with `send-attach`.
 
 ```
 # Bad: enters scrollback, then types into shell

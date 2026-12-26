@@ -1768,6 +1768,7 @@ async fn native_committed_text(
 ) -> Result<()> {
     if !native_capture_committed_text(view, text).await
         && text_passthrough
+        && !keep_input_from_scrolled_pane(view, Instant::now())
         && let Err(error) =
             send_attach_bytes_to_focused(client, view, text.as_bytes().to_vec()).await
     {
@@ -6599,6 +6600,8 @@ async fn handle_native_provider_terminal_event(
                 protocol.application_keypad,
                 keyboard_flags,
             );
+            // A provider's panes have no scrollback here, so no key is kept from them.
+            input_processor.set_scroll_mode(false);
             let actions = attach_key_event_actions(&key, input_processor, AttachUiMode::Normal)?;
             for action in actions {
                 match action {
@@ -6646,6 +6649,7 @@ async fn handle_native_provider_terminal_event(
                         return Ok(true);
                     }
                     AttachEventAction::Ignore
+                    | AttachEventAction::KeptFromPane
                     | AttachEventAction::Redraw
                     | AttachEventAction::Ui(_)
                     | AttachEventAction::Paste(_)
@@ -8759,6 +8763,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                         focused_input_mode.application_keypad,
                         focused_input_mode.keyboard_flags,
                     );
+                    attach_input_processor.set_scroll_mode(view_state.scrollback_active());
                     for _ in 0..64 {
                         if coalesced_bytes.len() >= 4096 {
                             break;
@@ -14556,6 +14561,8 @@ pub fn sync_attach_active_mode_from_processor(
         .or_else(|| keymap.initial_mode_id())
         .unwrap_or("normal")
         .to_string();
+    view_state.scroll_exit_key =
+        keymap.primary_scroll_binding_for_action(&RuntimeAction::ExitScrollMode);
     let mode_changed = view_state.active_mode_id != mode_id;
     view_state.active_mode_id = mode_id;
     if mode_changed {
@@ -19833,6 +19840,7 @@ pub async fn handle_attach_terminal_event(
             focused_input_mode.application_keypad,
             focused_input_mode.keyboard_flags,
         );
+        attach_input_processor.set_scroll_mode(view_state.scrollback_active());
     }
 
     let attach_actions = if let Some(normalized_event) = &normalized_event {
@@ -19877,6 +19885,7 @@ async fn read_only_terminal_event(
     now: Instant,
     geometry: TerminalGeometry,
 ) -> Result<AttachLoopControl> {
+    attach_input_processor.set_scroll_mode(view_state.scrollback_active());
     let actions = match normalized_event {
         Some(event @ TerminalInputEvent::Key(_)) => {
             attach_terminal_input_event_actions(event, attach_input_processor, view_state.ui_mode)?
@@ -19934,8 +19943,10 @@ const fn read_only_action_allowed(action: &AttachEventAction) -> bool {
                 | RuntimeAction::ExitMode
                 | RuntimeAction::EnterMode(_)
         ),
+        // Nothing it types would reach a pane outside scroll mode either: no hint.
         AttachEventAction::Send(_)
         | AttachEventAction::Paste(_)
+        | AttachEventAction::KeptFromPane
         | AttachEventAction::PluginCommand { .. }
         | AttachEventAction::Mouse(_) => false,
     }
@@ -20009,12 +20020,23 @@ async fn execute_attach_event_actions(
     now: Instant,
     geometry: TerminalGeometry,
 ) -> Result<AttachLoopControl> {
+    // An earlier action of the same event may have scrolled back, or focused a pane that is:
+    // the keys after it were read before that was known.
+    let mut acted = false;
     for attach_action in attach_actions {
+        let after_action = acted;
+        acted |= !matches!(attach_action, AttachEventAction::Send(_));
         match attach_action {
             AttachEventAction::Detach => {
                 return try_detach_or_continue_at(client, view_state, now).await;
             }
+            AttachEventAction::KeptFromPane => {
+                keep_input_from_scrolled_pane(view_state, now);
+            }
             AttachEventAction::Paste(text) => {
+                if keep_input_from_scrolled_pane(view_state, now) {
+                    continue;
+                }
                 let Some(bytes) = pane_paste_bytes(view_state, &text) else {
                     continue;
                 };
@@ -20025,6 +20047,11 @@ async fn execute_attach_event_actions(
             }
             AttachEventAction::Send(bytes) => {
                 if view_state.help_open() || view_state.prompt.is_active() {
+                    continue;
+                }
+                // Otherwise the input processor already kept what scroll mode keeps; what is
+                // left are releases of keys the pane holds.
+                if after_action && keep_input_from_scrolled_pane(view_state, now) {
                     continue;
                 }
                 if view_state.can_write {
@@ -20650,7 +20677,10 @@ async fn handle_attach_action_dispatch(
                 .dirty
                 .mark_layout_frame_dirty(AttachDirtySource::ManualRedraw);
         }
-        AttachEventAction::Paste(_) | AttachEventAction::Mouse(_) | AttachEventAction::Ignore => {}
+        AttachEventAction::Paste(_)
+        | AttachEventAction::KeptFromPane
+        | AttachEventAction::Mouse(_)
+        | AttachEventAction::Ignore => {}
     }
 
     Ok(AttachLoopControl::Continue)
@@ -22836,7 +22866,9 @@ async fn paste_primary_into(
     if focused_attach_pane_id(view) != Some(pane) {
         focus_attach_pane(client, view, pane).await?;
     }
-    if let Some(bytes) = pane_paste_bytes(view, text) {
+    if !keep_input_from_scrolled_pane(view, Instant::now())
+        && let Some(bytes) = pane_paste_bytes(view, text)
+    {
         send_attach_bytes_to_focused(client, view, bytes).await?;
     }
     Ok(())
@@ -22886,6 +22918,27 @@ fn requeue_native_events<T: AttachHost + ?Sized>(
     }
 }
 
+/// Whether the focused pane is scrolled back, so that nothing typed or pasted may reach it: its
+/// live screen is out of sight. Tells the user, unless something over the pane has the keyboard
+/// or the attachment cannot type anyway.
+fn keep_input_from_scrolled_pane(view: &mut AttachViewState, now: Instant) -> bool {
+    if !view.scrollback_active() {
+        return false;
+    }
+    if view.can_write
+        && !view.help_open()
+        && !view.prompt.is_active()
+        && !view.retained_compositor.has_modal_scope()
+    {
+        let hint = view.scroll_exit_key.as_ref().map_or_else(
+            || "scroll mode: input not sent".to_owned(),
+            |key| format!("scroll mode: input not sent, {key} to leave"),
+        );
+        view.set_transient_status(hint, now, ATTACH_TRANSIENT_STATUS_TTL);
+    }
+    true
+}
+
 // Only routing/authority can prevent semantic paste delivery. Outer capture is
 // irrelevant once text has arrived; execution-local mode controls its encoding.
 pub(super) fn pane_paste_bytes(view: &AttachViewState, text: &str) -> Option<Vec<u8>> {
@@ -22893,6 +22946,7 @@ pub(super) fn pane_paste_bytes(view: &AttachViewState, text: &str) -> Option<Vec
         || view.help_open()
         || view.prompt.is_active()
         || view.retained_compositor.has_modal_scope()
+        || view.scrollback_active()
         || focused_attach_pane_id(view).is_none()
     {
         return None;
@@ -23282,6 +23336,7 @@ pub async fn handle_attach_mouse_gesture_action(
         AttachEventAction::Detach
         | AttachEventAction::Send(_)
         | AttachEventAction::Paste(_)
+        | AttachEventAction::KeptFromPane
         | AttachEventAction::Mouse(_)
         | AttachEventAction::Redraw => Ok(false),
     }
@@ -24474,7 +24529,8 @@ pub fn attach_key_event_actions(
     // pane asked for releases (kitty keyboard flags) and got the key's press;
     // bindings never fire on a release.
     let actions = attach_input_processor.process_terminal_event(Event::Key(*key));
-    if key.kind == KeyEventKind::Release && actions.is_empty() {
+    let kept_from_pane = attach_input_processor.take_kept_from_pane();
+    if key.kind == KeyEventKind::Release && actions.is_empty() && !kept_from_pane {
         span.record("emitted", 0usize);
         return Ok(vec![AttachEventAction::Ignore]);
     }
@@ -24489,7 +24545,7 @@ pub fn attach_key_event_actions(
     // classifies each resolved action so mutating ones are silently
     // dropped on `Repeat` events.
     let is_repeat = key.kind == KeyEventKind::Repeat;
-    let filtered: Vec<_> = actions
+    let mut filtered: Vec<_> = actions
         .into_iter()
         .filter(|action| !is_repeat || action_supports_repeat(action))
         .map(runtime_action_to_attach_event_action)
@@ -24507,6 +24563,9 @@ pub fn attach_key_event_actions(
             dropped,
             "repeat filter dropped repeat-unsafe actions"
         );
+    }
+    if kept_from_pane {
+        filtered.push(AttachEventAction::KeptFromPane);
     }
     Ok(filtered)
 }
@@ -32000,6 +32059,7 @@ mod tests {
             AttachEventAction::Detach
             | AttachEventAction::Redraw
             | AttachEventAction::Ignore
+            | AttachEventAction::KeptFromPane
             | AttachEventAction::Mouse(_) => false,
         }));
     }

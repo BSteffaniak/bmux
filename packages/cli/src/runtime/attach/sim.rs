@@ -647,6 +647,9 @@ impl AttachSimHarness {
                     self.forwarded_bytes.push(bytes);
                 }
             }
+            super::state::AttachEventAction::KeptFromPane => {
+                emitted.push("kept-from-pane".to_string());
+            }
             super::state::AttachEventAction::Ignore => {
                 emitted.push("ignore".to_string());
             }

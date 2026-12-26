@@ -96,6 +96,8 @@ pub struct InputProcessor {
     decoder: ByteDecoder,
     pending: Option<PendingChord>,
     scroll_mode: bool,
+    /// Keys were kept from the pane since [`Self::take_kept_from_pane`] last asked.
+    kept_from_pane: bool,
     active_mode: Option<String>,
     enhanced: bool,
     key_encoding_modes: KeyEncodingModes,
@@ -704,6 +706,7 @@ impl InputProcessor {
             decoder: ByteDecoder::default(),
             pending: None,
             scroll_mode: false,
+            kept_from_pane: false,
             active_mode,
             enhanced,
             key_encoding_modes: KeyEncodingModes::default(),
@@ -754,6 +757,15 @@ impl InputProcessor {
         ) else {
             return actions;
         };
+        if self.scroll_mode
+            && let InputEvent::RawBytes(_) = &input_event
+            && let Event::Key(key) = &event
+            && key.kind != bmux_terminal::event::KeyEventKind::Release
+        {
+            // Kept from the pane as other keys are, but not worth a hint: a modifier only comes
+            // before the key it modifies.
+            return actions;
+        }
         if let InputEvent::RawBytes(_) = &input_event
             && let Event::Key(key) = &event
             && self.keyboard_flags & bmux_keyboard::encode::flags::REPORT_EVENT_TYPES != 0
@@ -797,14 +809,33 @@ impl InputProcessor {
             pending.released.push((pending.decoded.len(), decoded));
             return;
         }
-        if self.held.remove(&key).is_some() && !decoded.raw.is_empty() {
-            actions.push(RuntimeAction::ForwardToPane(decoded.raw));
+        self.forward_release(decoded, actions);
+    }
+
+    /// Forward a release if the pane got the key's press.
+    fn forward_release(&mut self, release: DecodedStroke, actions: &mut Vec<RuntimeAction>) {
+        let key = release.stroke.binding().key;
+        if self.held.remove(&key).is_some() && !release.raw.is_empty() {
+            actions.push(RuntimeAction::ForwardToPane(release.raw));
         }
     }
 
+    /// Whether scroll mode kept keys from the pane since this was last asked.
+    pub(crate) const fn take_kept_from_pane(&mut self) -> bool {
+        std::mem::replace(&mut self.kept_from_pane, false)
+    }
+
     /// Forward a resolved chord's keys to the pane, with the releases that arrived while it was
-    /// pending, and remember which keys stay held there.
+    /// pending, and remember which keys stay held there. In scroll mode the pane gets only the
+    /// releases of keys it already holds.
     fn forward_pending(&mut self, pending: PendingChord, actions: &mut Vec<RuntimeAction>) {
+        if self.scroll_mode {
+            self.kept_from_pane = true;
+            for (_, release) in pending.released {
+                self.forward_release(release, actions);
+            }
+            return;
+        }
         let reports_releases =
             self.keyboard_flags & bmux_keyboard::encode::flags::REPORT_EVENT_TYPES != 0;
         let mut bytes = Vec::new();
@@ -897,7 +928,6 @@ impl InputProcessor {
             }
         }
 
-        self.sync_scroll_mode(&actions);
         actions
     }
 
@@ -922,7 +952,7 @@ impl InputProcessor {
                     if longer_scroll && !force_timeout {
                         break;
                     }
-                    actions.push(action);
+                    self.emit(action, actions);
                     self.pending = None;
                     continue;
                 }
@@ -950,7 +980,7 @@ impl InputProcessor {
                 if longer && !force_timeout {
                     break;
                 }
-                actions.push(action);
+                self.emit(action, actions);
                 self.pending = None;
                 continue;
             }
@@ -964,7 +994,7 @@ impl InputProcessor {
                 self.best_exact_prefix_len(active_mode, pending_len.saturating_sub(1))
             {
                 let remainder = self.consume_prefix(matched_len);
-                actions.push(action);
+                self.emit(action, actions);
                 if remainder.is_empty() {
                     self.pending = None;
                     continue;
@@ -1034,17 +1064,18 @@ impl InputProcessor {
         pending.decoded.split_off(len)
     }
 
-    fn sync_scroll_mode(&mut self, actions: &[RuntimeAction]) {
-        for action in actions {
-            match action {
-                RuntimeAction::EnterScrollMode => self.scroll_mode = true,
-                RuntimeAction::ExitScrollMode => self.scroll_mode = false,
-                RuntimeAction::EnterMode(mode_id) => {
-                    self.active_mode = Some(canonical_mode_id(mode_id));
-                }
-                _ => {}
+    /// Emit a binding's action. The keys after it, even of the same event, are read in the mode
+    /// it leads to.
+    fn emit(&mut self, action: RuntimeAction, actions: &mut Vec<RuntimeAction>) {
+        match &action {
+            RuntimeAction::EnterScrollMode => self.scroll_mode = true,
+            RuntimeAction::ExitScrollMode => self.scroll_mode = false,
+            RuntimeAction::EnterMode(mode_id) => {
+                self.active_mode = Some(canonical_mode_id(mode_id));
             }
+            _ => {}
         }
+        actions.push(action);
     }
 
     #[must_use]
@@ -2121,6 +2152,113 @@ mod tests {
             processor.process_terminal_event(key_event(KeyCode::Char('h'), KeyModifiers::NONE)),
             vec![RuntimeAction::MoveCursorLeft]
         );
+    }
+
+    #[test]
+    fn scroll_mode_keeps_unbound_keys_from_the_pane_until_it_is_left() {
+        let press = |code, modifiers| key_event(code, modifiers);
+        let mut processor = new_processor(Keymap::default_runtime());
+        processor.set_scroll_mode(true);
+        for (code, modifiers) in [
+            (KeyCode::Char('x'), KeyModifiers::NONE),
+            (KeyCode::Char('/'), KeyModifiers::NONE),
+            (KeyCode::Tab, KeyModifiers::NONE),
+        ] {
+            assert_eq!(
+                processor.process_terminal_event(press(code, modifiers)),
+                Vec::<RuntimeAction>::new(),
+                "{code:?}"
+            );
+            assert!(processor.take_kept_from_pane(), "{code:?}");
+        }
+        for (code, modifiers, action) in [
+            (
+                'd',
+                KeyModifiers::CONTROL,
+                RuntimeAction::ScrollDownHalfPage,
+            ),
+            ('u', KeyModifiers::CONTROL, RuntimeAction::ScrollUpHalfPage),
+            ('f', KeyModifiers::CONTROL, RuntimeAction::ScrollDownPage),
+            ('0', KeyModifiers::NONE, RuntimeAction::MoveCursorLineStart),
+            ('$', KeyModifiers::SHIFT, RuntimeAction::MoveCursorLineEnd),
+        ] {
+            assert_eq!(
+                processor.process_terminal_event(press(KeyCode::Char(code), modifiers)),
+                vec![action]
+            );
+            assert!(!processor.take_kept_from_pane());
+        }
+        // A prefix no binding follows is kept with the key that broke it.
+        let ctrl_a = press(KeyCode::Char('a'), KeyModifiers::CONTROL);
+        let _ = processor.process_terminal_event(ctrl_a);
+        assert_eq!(
+            processor.process_terminal_event(press(KeyCode::Char('/'), KeyModifiers::NONE)),
+            Vec::<RuntimeAction>::new()
+        );
+        assert!(processor.take_kept_from_pane());
+
+        assert_eq!(
+            processor.process_terminal_event(press(KeyCode::Esc, KeyModifiers::NONE)),
+            vec![RuntimeAction::ExitScrollMode]
+        );
+        assert_eq!(
+            forwarded(
+                processor.process_terminal_event(press(KeyCode::Char('d'), KeyModifiers::CONTROL))
+            ),
+            b"\x04"
+        );
+        assert!(!processor.take_kept_from_pane());
+    }
+
+    /// A pane gets the release of a key it holds, though scroll mode came in between, and no
+    /// release of a press scroll mode kept from it, though scroll mode ended in between.
+    #[test]
+    fn releases_match_presses_across_scroll_mode() {
+        use bmux_terminal::event::ModifierKeyCode;
+        let mut processor = kitty_processor(0b1011);
+        let shift = KeyCode::Modifier(ModifierKeyCode::LeftShift);
+        let send = |processor: &mut InputProcessor, code, kind| {
+            forwarded(processor.process_terminal_event(key_with_kind(code, kind)))
+        };
+        for code in [KeyCode::Char('w'), shift] {
+            assert_ne!(send(&mut processor, code, KeyEventKind::Press), b"");
+        }
+        processor.set_scroll_mode(true);
+        assert_eq!(
+            send(&mut processor, KeyCode::Char('w'), KeyEventKind::Repeat),
+            b""
+        );
+        for code in [KeyCode::Char('w'), shift] {
+            assert_ne!(send(&mut processor, code, KeyEventKind::Release), b"");
+        }
+        for code in [KeyCode::Char('x'), shift] {
+            assert_eq!(send(&mut processor, code, KeyEventKind::Press), b"");
+        }
+        processor.set_scroll_mode(false);
+        for code in [KeyCode::Char('x'), shift] {
+            assert_eq!(send(&mut processor, code, KeyEventKind::Release), b"");
+        }
+    }
+
+    /// A binding that waited for a longer one applies before the key that follows it.
+    #[test]
+    fn a_key_after_a_timed_out_scroll_binding_is_read_in_the_new_mode() {
+        let runtime = runtime_bindings(&[
+            ("w", RuntimeAction::EnterScrollMode),
+            ("w o", focus_action("next")),
+        ]);
+        let keymap = Keymap::from_parts("ctrl+a", Some(50), &runtime, &BTreeMap::new())
+            .expect("valid keymap");
+        let mut processor = new_processor(keymap);
+        let _ =
+            processor.process_terminal_event(key_event(KeyCode::Char('a'), KeyModifiers::CONTROL));
+        let _ = processor.process_terminal_event(key_event(KeyCode::Char('w'), KeyModifiers::NONE));
+        advance_clock(Duration::from_millis(70));
+        assert_eq!(
+            processor.process_terminal_event(key_event(KeyCode::Char('x'), KeyModifiers::NONE)),
+            vec![RuntimeAction::EnterScrollMode]
+        );
+        assert!(processor.take_kept_from_pane());
     }
 
     #[test]
