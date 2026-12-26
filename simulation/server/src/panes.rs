@@ -22,15 +22,22 @@ use crate::{Connected, Invariant, Machine, connect, draw, host::SETTLE, one_in};
 /// Where the plugins keep what they keep.
 const DATA: &str = "/state/plugins";
 const SETTINGS: &str = "[terminal]\nshell = \"sh\"\n";
+/// A short window, for more saves between and during crashes.
+const SNAPSHOT_SETTINGS: &str = "debounce-ms = 100\n";
+/// The time within which a change is saved, whatever changes after it: ten windows, and time to
+/// notice and to save.
+pub const SAVED_WITHIN: Duration = Duration::from_secs(3);
 
 /// Load the plugins into `server`, as a server program does before it accepts clients.
 pub async fn load(server: &BmuxServer) -> Result<Arc<TestHost>, String> {
     let settings = bmux_toml::from_str(SETTINGS).map_err(|error| error.to_string())?;
+    let saving = bmux_toml::from_str(SNAPSHOT_SETTINGS).map_err(|error| error.to_string())?;
     let mut host = TestHost::in_data_dir(Mode::Bundled, DATA.into())
         .on_server(server.plugin_event_bus(), server.extension_points())
         .map_err(|error| error.to_string())?
         .host_port(server.host_port_binder())
-        .settings("bmux.pane_runtime", settings);
+        .settings("bmux.pane_runtime", settings)
+        .settings("bmux.snapshot", saving);
     for plugin in [
         bmux_sessions_plugin::plugin_crate(),
         bmux_contexts_plugin::plugin_crate(),
@@ -149,22 +156,21 @@ impl Panes {
         self.opened.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn keep(&self, pane: Pane) {
-        let mut kept = self.kept();
-        if !kept.contains(&pane) {
-            kept.push(pane);
-        }
-    }
-
-    /// The server that was up when `downs` was read stopped as asked: it kept what it had.
-    pub fn stopped(&self, downs: u64) {
-        let had: Vec<Pane> = self
-            .opened()
+    /// The panes opened on the server that is up since `downs` was read.
+    pub fn seen(&self, downs: u64) -> Vec<Pane> {
+        self.opened()
             .iter()
             .filter_map(|(opened, pane)| (*opened == downs).then_some(*pane))
-            .collect();
-        for pane in had {
-            self.keep(pane);
+            .collect()
+    }
+
+    /// `panes` are saved: every server from now on has them.
+    pub fn keep(&self, panes: impl IntoIterator<Item = Pane>) {
+        let mut kept = self.kept();
+        for pane in panes {
+            if !kept.contains(&pane) {
+                kept.push(pane);
+            }
         }
     }
 }
@@ -306,7 +312,7 @@ async fn shared_pane(machine: &Machine, current: &mut Connected) -> Result<Pane,
     drop(shared);
     if one_in(2) {
         match snapshot_commands::client::save_now(&mut current.client).await {
-            Ok(Ok(_)) => machine.panes.keep(pane),
+            Ok(Ok(_)) => machine.panes.keep([pane]),
             Ok(Err(error)) => return Err(lost(machine, Invariant::Echoed, current, "saving", error)),
             Err(error) => return Err(lost(machine, Invariant::Echoed, current, "saving", error)),
         }

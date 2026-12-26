@@ -53,6 +53,10 @@ struct Tab {
 /// An order (and the names) the tabs may have.
 type Arrangement = Vec<Tab>;
 
+/// A moment in what the client saw.
+#[derive(Clone, Copy)]
+pub struct Seen(usize);
+
 /// The tabs the machine's tab client made.
 #[derive(Default)]
 pub struct Tabs {
@@ -103,11 +107,17 @@ impl Tabs {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The server that was up when `downs` was read stopped as asked: it kept what it had.
-    pub fn stopped(&self, downs: u64) {
-        let mut state = self.state();
-        if state.downs == downs && !state.history.is_empty() {
-            state.saved = Some(state.seen);
+    /// What the client last saw, if on the server that is up since `downs` was read.
+    pub fn seen(&self, downs: u64) -> Option<Seen> {
+        let state = self.state();
+        (state.downs == downs && !state.history.is_empty()).then_some(Seen(state.seen))
+    }
+
+    /// What was `seen` is saved: every server from now on has it.
+    pub fn keep(&self, seen: Option<Seen>) {
+        if let Some(Seen(seen)) = seen {
+            let mut state = self.state();
+            state.saved = state.saved.max(Some(seen));
         }
     }
 }
