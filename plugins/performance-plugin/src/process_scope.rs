@@ -136,7 +136,8 @@ mod tests {
     impl Drop for Group {
         fn drop(&mut self) {
             let _ = std::process::Command::new("/bin/sh")
-                .args(["-c", &format!("kill -KILL -- -{}", self.0.id())])
+                // No `--` before the group: dash refuses it.
+                .args(["-c", &format!("kill -KILL -{}", self.0.id())])
                 .status();
             let _ = self.0.kill();
             let _ = self.0.wait();

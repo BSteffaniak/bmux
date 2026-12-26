@@ -1938,9 +1938,10 @@ mod tests {
     impl Drop for ChildGuard {
         fn drop(&mut self) {
             // The shell's built-in `kill`: not every system has `/bin/kill`
-            // (NixOS), and a missing one would leak the group silently.
+            // (NixOS), and a missing one would leak the group silently. No `--` before the group:
+            // dash refuses it.
             let _ = std::process::Command::new("/bin/sh")
-                .args(["-c", &format!("kill -KILL -- -{}", self.0.id())])
+                .args(["-c", &format!("kill -KILL -{}", self.0.id())])
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())
