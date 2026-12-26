@@ -167,12 +167,10 @@ fn membership(records: &[WorkspaceRecord], context: &contexts_state::ContextSumm
 }
 
 impl WorkspaceState {
+    #[cfg(test)]
     fn ensure_default(&mut self) {
         if self.records.is_empty() {
-            self.records.push(WorkspaceRecord {
-                id: Uuid::nil(),
-                name: DEFAULT_WORKSPACE_NAME.to_string(),
-            });
+            self.records.push(default_workspace());
         }
     }
 
@@ -578,9 +576,7 @@ impl Plugin for WorkspacesPlugin {
             ..WorkspaceEvents::new(bmux_plugin::activation_event_bus(&context), Arc::default())
         };
         *slot_mut(&self.events)? = events.clone();
-        let records = load_catalog(&host)
-            .await
-            .map_err(PluginCommandError::failed)?;
+        let records = load_or_create_catalog(&host).await?;
         let history = load_navigation_history(&host)
             .await
             .map_err(PluginCommandError::failed)?;
@@ -594,13 +590,9 @@ impl Plugin for WorkspacesPlugin {
             navigation_by_principal,
             ..WorkspaceState::default()
         };
-        state.ensure_default();
         // Client ids are new for each connection: the file holds clients of
         // earlier ones, unless this plugin starts beside connected clients.
         let cleaned = state.retain_clients(&connected_clients(&host).await);
-        save_catalog(&host, &state.records)
-            .await
-            .map_err(|error| PluginCommandError::failed(format!("{error:?}")))?;
         let state = Arc::new(RwLock::new(state));
         if cleaned {
             events
@@ -1745,6 +1737,29 @@ async fn load_client_workspace_map(
         || Ok(BTreeMap::new()),
         |value| serde_json::from_slice(&value).map_err(|error| error.to_string()),
     )
+}
+
+fn default_workspace() -> WorkspaceRecord {
+    WorkspaceRecord {
+        id: Uuid::nil(),
+        name: DEFAULT_WORKSPACE_NAME.to_string(),
+    }
+}
+
+/// The workspaces to start with: the saved ones, or else the default one, which is then
+/// saved. Saved ones are not written again: a write waits for the disk, at every server start.
+async fn load_or_create_catalog(host: &impl Host) -> author::Result<Vec<WorkspaceRecord>> {
+    let saved = load_catalog(host)
+        .await
+        .map_err(PluginCommandError::failed)?;
+    if !saved.is_empty() {
+        return Ok(saved);
+    }
+    let records = vec![default_workspace()];
+    save_catalog(host, &records)
+        .await
+        .map_err(|error| PluginCommandError::failed(format!("{error:?}")))?;
+    Ok(records)
 }
 
 async fn load_catalog(host: &impl Host) -> Result<Vec<WorkspaceRecord>, String> {
@@ -3130,6 +3145,22 @@ mod tests {
                 .flush_if_dirty(&state, &transport)
                 .await
                 .unwrap()
+        );
+        assert_eq!(host.storage_set_calls.load(Ordering::Relaxed), 1);
+    }
+
+    #[switchy_async::test]
+    async fn only_a_server_without_workspaces_writes_the_catalog_when_it_starts() {
+        let host = Arc::new(MockHost::new(Uuid::from_u128(1), Vec::new()));
+        let transport = Transport(Arc::clone(&host));
+
+        let first = super::load_or_create_catalog(&transport).await.unwrap();
+        assert_eq!(first, vec![super::default_workspace()]);
+        assert_eq!(host.storage_set_calls.load(Ordering::Relaxed), 1);
+
+        assert_eq!(
+            super::load_or_create_catalog(&transport).await.unwrap(),
+            first
         );
         assert_eq!(host.storage_set_calls.load(Ordering::Relaxed), 1);
     }
