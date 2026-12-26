@@ -1,15 +1,22 @@
 #!/usr/bin/env python3
-"""Run against a lane_probe binary, never against an inherited display."""
+"""Run against a lane_probe and/or a bmux binary, never against an inherited display."""
 import argparse
+import base64
 import contextlib
+import fcntl
 import hashlib
 import os
 from pathlib import Path
+import pty
+import secrets
 import select
+import shutil
 import signal
+import struct
 import subprocess as sp
 import sys
 import tempfile
+import termios
 import time
 
 from PIL import Image
@@ -151,20 +158,188 @@ def case(probe, protocol, kind, env, root):
         print(protocol, kind, 'post-exit-peer-status', capture.returncode, flush=True)
 
 
+def keepers(root):
+    """The clipboard keepers started from this root, by their environment."""
+    found = []
+    for entry in Path('/proc').iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            if (b'__clipboard-keeper' in (entry / 'cmdline').read_bytes().split(b'\0')
+                    and os.fsencode(root) in (entry / 'environ').read_bytes()):
+                found.append(int(entry.name))
+        except OSError:
+            pass  # It ended, or belongs to someone else.
+    return found
+
+
+def wait_for(label, check, seconds=30):
+    until = time.monotonic() + seconds
+    while time.monotonic() < until:
+        value = check()
+        if value:
+            return value
+        time.sleep(.05)
+    raise TimeoutError(label)
+
+
+class Terminal:
+    """A program on a terminal of its own, whose output is taken whenever it is waited on."""
+    def __init__(self, args, env, cwd):
+        self.output = b''
+        self.status = None
+        self.pid, self.fd = pty.fork()
+        if self.pid == 0:
+            fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack('4H', 24, 80, 0, 0))
+            os.chdir(cwd)
+            os.execve(args[0], args, env)
+
+    def pump(self):
+        while select.select([self.fd], [], [], .02)[0]:
+            try:
+                chunk = os.read(self.fd, 65536)
+            except OSError:  # Closed by the program's end.
+                return
+            if not chunk:
+                return
+            self.output += chunk
+            if b'\x1b[c' in chunk or b'\x1b[0c' in chunk:
+                os.write(self.fd, b'\x1b[?62;22c')
+            if b'\x1b[6n' in chunk:
+                os.write(self.fd, b'\x1b[1;1R')
+
+    def exited(self):
+        self.pump()
+        if self.status is None:
+            pid, status = os.waitpid(self.pid, os.WNOHANG)
+            if pid:
+                self.status = os.waitstatus_to_exitcode(status)
+        return self.status is not None
+
+    def close(self):
+        if not self.exited():
+            os.kill(self.pid, signal.SIGKILL)
+            os.waitpid(self.pid, 0)
+        os.close(self.fd)
+
+
+def detach(bmux, protocol, env, root):
+    """Copy in an attach, detach, and paste: without a clipboard manager, the text must stay."""
+    if protocol == 'x11':
+        read = ['xclip', '-selection', 'clipboard', '-target', 'UTF8_STRING', '-out']
+        write = ['xclip', '-selection', 'clipboard', '-in', '-quiet']
+    else:
+        read = ['wl-paste', '--no-newline']
+        write = ['wl-copy', '--foreground']
+
+    def paste():
+        capture = sp.run(read, env=env, stdout=sp.PIPE, stderr=sp.DEVNULL, timeout=12)
+        return capture.stdout if capture.returncode == 0 else None
+
+    # The product finds no clipboard helper; its panes find what copies the text.
+    programs = root / 'programs'
+    programs.mkdir()
+    for name in ('sh', 'base64', 'head', 'tr', 'cat', 'stty'):
+        (programs / name).symlink_to(shutil.which(name))
+    product = dict(env, PATH=str(programs), TERM='xterm-256color', BMUX_NO_BASE_CONFIG='1')
+    for name in ('config', 'data', 'state', 'log'):
+        (root / name).mkdir(mode=0o700)
+        product[f'BMUX_{name.upper()}_DIR'] = str(root / name)
+    product['BMUX_RUNTIME_DIR'] = str(root / 'runtime' / 'bmux')
+    shell = root / 'shell'
+    shell.write_text("#!/bin/sh\nunset ENV\nPS1='ready$ '\nexport PS1\nexec /bin/sh -i\n")
+    shell.chmod(0o700)
+    (root / 'config' / 'bmux.toml').write_text(f"""[general]
+default_shell = "{shell}"
+[behavior]
+pane_shell_integration = false
+[clipboard]
+osc52 = "allow"
+[keybindings.modes.insert]
+label = "INSERT"
+passthrough = true
+[keybindings.modes.insert.bindings]
+"ctrl+a" = "detach"
+""")
+    # Longer than one X11 property, and never spelled out in what the pane is typed or shows.
+    secret = secrets.token_hex(16)
+    text = secret.encode() + b'x' * 90000
+    spelled = ''.join(f'\\{byte:03o}' for byte in secret.encode())
+    copy = (f"printf '\\033]52;c;%s\\007' \"$( (printf '{spelled}'; "
+            "head -c 90000 /dev/zero | tr '\\0' x) | base64 | tr -d '\\n')\"\r")
+    log = (root / 'server-output').open('wb')
+    with process([bmux, 'server', 'start'], env=product, cwd=root, stdin=sp.DEVNULL,
+                 stdout=log, stderr=sp.STDOUT):
+        def created():
+            return sp.run([bmux, 'new-session', 'work'], env=product, cwd=root, stdout=sp.DEVNULL,
+                          stderr=sp.DEVNULL, timeout=60).returncode == 0
+        wait_for('no server', created)
+        terminal = Terminal([str(bmux), 'attach', 'work'], product, root)
+        try:
+            wait_for('no prompt', lambda: terminal.exited() or b'ready$' in terminal.output)
+            os.write(terminal.fd, copy.encode())
+            wait_for('not copied', lambda: terminal.exited() or paste() == text)
+            print(protocol, 'attached paste', digest(text), flush=True)
+            started = time.monotonic()
+            os.write(terminal.fd, b'\x01')
+            wait_for('no detach', terminal.exited)
+            print(protocol, f'detached in {time.monotonic() - started:.3f}s', flush=True)
+            if terminal.status != 0:
+                raise RuntimeError(f'attach ended with {terminal.status}')
+            if b'\x1b]52;' in terminal.output:
+                raise ValueError('copied through the terminal despite a clipboard')
+        except Exception:
+            print(protocol, 'terminal output ends', terminal.output[-2000:], file=sys.stderr)
+            print((root / 'server-output').read_text(errors='replace')[-2000:], file=sys.stderr)
+            raise
+        finally:
+            terminal.close()
+        if paste() != text:
+            raise ValueError('the detach lost the copied text')
+        print(protocol, 'detached paste', digest(text), flush=True)
+        if len(keepers(root)) != 1:
+            raise RuntimeError(f'expected one keeper, found {keepers(root)}')
+        needles = (secret.encode(), base64.b64encode(secret.encode())[:40])
+        for file in root.rglob('*'):
+            if file.is_file() and not file.is_symlink() and file.stat().st_size < 64 << 20:
+                content = file.read_bytes()
+                if any(needle in content for needle in needles):
+                    raise ValueError(f'copied text left on disk: {file}')
+        with process(write, env=env, stdin=sp.PIPE) as peer:
+            peer.stdin.write(b'replacement')
+            peer.stdin.close()
+            wait_for('not replaced', lambda: paste() == b'replacement')
+            wait_for('the keeper outlived its selection', lambda: not keepers(root), 5)
+            if paste() != b'replacement':
+                raise ValueError('the keeper cleared the new selection')
+        print(protocol, 'keeper ended after replacement', flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('probe', type=Path)
+    parser.add_argument('probe', type=Path, nargs='?')
+    parser.add_argument('--bmux', type=Path, help='also check a detach of this bmux')
     args = parser.parse_args()
-    probe = args.probe.resolve(strict=True)
-    print('probe-sha256', digest(probe.read_bytes()), flush=True)
+    if not (args.probe or args.bmux):
+        parser.error('nothing to check')
+    checks = []
+    if args.probe:
+        probe = args.probe.resolve(strict=True)
+        print('probe-sha256', digest(probe.read_bytes()), flush=True)
+        checks += [(kind, probe) for kind in ('text', 'image')]
+    if args.bmux:
+        checks.append(('detach', args.bmux.resolve(strict=True)))
     failures = 0
     for protocol in ('x11', 'wayland'):
-        for kind in ('text', 'image'):
+        for kind, binary in checks:
             try:
                 with tempfile.TemporaryDirectory() as directory:
                     root = Path(directory)
                     with display(protocol, root) as env:
-                        case(probe, protocol, kind, env, root)
+                        if kind == 'detach':
+                            detach(binary, protocol, env, root)
+                        else:
+                            case(binary, protocol, kind, env, root)
             except Exception as error:
                 failures += 1
                 print(protocol, kind, 'FAIL', error, file=sys.stderr, flush=True)

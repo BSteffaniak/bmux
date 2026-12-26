@@ -26,11 +26,17 @@ sha256sum Cargo.lock flake.lock packages/clipboard/Cargo.toml "$example" "$lane/
 rev=$(python3 -c 'import json; n=json.load(open("flake.lock"))["nodes"]; print(n[n["root"]["inputs"]["nixpkgs"]]["locked"]["rev"])')
 pkgs="github:NixOS/nixpkgs/$rev"
 nix develop --no-write-lock-file --command bash -eu -o pipefail -c '
-  lane=$1; pkgs=$2; shift 2
+  lane=$1; pkgs=$2; revision=$3; shift 3
   rustc -Vv
   cargo build --locked -p bmux_clipboard --example lane_probe
   probe=${CARGO_TARGET_DIR:?}/debug/examples/lane_probe
+  detach=()
+  if [[ $revision == candidate ]]; then
+    # The shipping revision loses the text on a detach.
+    cargo build --locked -p bmux_cli --bin bmux
+    detach=(--bmux "$CARGO_TARGET_DIR/debug/bmux")
+  fi
   export BMUX_LANE_NIXPKGS="$pkgs"
   python=$(nix build --no-link --print-out-paths --impure --expr '\''let pkgs = (builtins.getFlake (builtins.getEnv "BMUX_LANE_NIXPKGS")).legacyPackages.${builtins.currentSystem}; in pkgs.python3.withPackages (p: [ p.pillow ])'\'')
-  nix shell "$pkgs#xorg-server" "$pkgs#xauth" "$pkgs#xclip" "$pkgs#sway" "$pkgs#wl-clipboard" --command "$python/bin/python3" "$lane/interop.py" "$probe"
-' _ "$lane" "$pkgs"
+  nix shell "$pkgs#xorg-server" "$pkgs#xauth" "$pkgs#xclip" "$pkgs#sway" "$pkgs#wl-clipboard" --command "$python/bin/python3" "$lane/interop.py" "$probe" "${detach[@]}"
+' _ "$lane" "$pkgs" "$1"
