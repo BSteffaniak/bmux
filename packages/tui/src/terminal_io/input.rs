@@ -18,6 +18,10 @@ use std::{
 };
 
 const MAX_PENDING: usize = 64 * 1024;
+/// The most of one bracketed paste, which arrives as one event.
+const MAX_PASTE: usize = 16 * 1024 * 1024;
+const PASTE_START: &[u8] = b"\x1b[200~";
+const PASTE_END: &[u8] = b"\x1b[201~";
 const MAX_FRAME: usize = 4096;
 const ESC_WAIT: Duration = Duration::from_millis(30);
 
@@ -88,6 +92,8 @@ struct Decoder {
     /// How long a lone ESC waits for the rest of a sequence.
     escape_wait: Duration,
     pending: Vec<u8>,
+    /// How much of a pending paste has no end marker, so that a large one is searched once.
+    paste_searched: usize,
     since: Option<Instant>,
     failed: bool,
 }
@@ -105,17 +111,24 @@ impl Drop for Decoder {
 impl Decoder {
     fn new(escape_wait: Duration) -> Self {
         // Fixed capacity avoids reallocating un-wiped private prefixes while a
-        // fragmented key/paste frame is being assembled.
+        // fragmented key/paste frame is being assembled; only a larger paste grows it.
         Self {
             escape_wait,
             pending: Vec::with_capacity(MAX_PENDING),
+            paste_searched: 0,
             since: None,
             failed: false,
         }
     }
 
     fn feed(&mut self, bytes: &[u8], now: Instant) -> io::Result<()> {
-        if self.failed || self.pending.len().saturating_add(bytes.len()) > MAX_PENDING {
+        let needed = self.pending.len().saturating_add(bytes.len());
+        let budget = if self.pending.starts_with(PASTE_START) {
+            MAX_PASTE
+        } else {
+            MAX_PENDING
+        };
+        if self.failed || needed > budget {
             self.failed = true;
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -125,8 +138,19 @@ impl Decoder {
         if self.pending.is_empty() {
             self.since = Some(now);
         }
+        if needed > self.pending.capacity() {
+            self.reallocate(needed.next_power_of_two());
+        }
         self.pending.extend_from_slice(bytes);
         Ok(())
+    }
+    /// Move the pending input to an allocation of `capacity` bytes, and wipe the old one.
+    fn reallocate(&mut self, capacity: usize) {
+        use bmux_wipe::Wipe;
+        let mut pending = Vec::with_capacity(capacity);
+        pending.extend_from_slice(&self.pending);
+        self.pending.wipe();
+        self.pending = pending;
     }
     #[expect(
         clippy::unnecessary_wraps,
@@ -156,6 +180,10 @@ impl Decoder {
         self.pending.copy_within(count.., 0);
         self.pending[len - count..].wipe();
         self.pending.truncate(len - count);
+        self.paste_searched = 0;
+        if self.pending.capacity() > MAX_PENDING && self.pending.len() <= MAX_PENDING {
+            self.reallocate(MAX_PENDING);
+        }
         self.since = (!self.pending.is_empty()).then_some(now);
         Some(packet)
     }
@@ -193,18 +221,28 @@ impl Decoder {
             .since
             .is_some_and(|since| now.saturating_duration_since(since) >= self.escape_wait);
         // Never reinterpret a delayed recognized paste opener as executable keys.
-        if bytes.len() > 1 && b"\x1b[200~".starts_with(bytes) {
+        if bytes.len() > 1 && PASTE_START.starts_with(bytes) {
             return Ok(None);
         }
-        if bytes.starts_with(b"\x1b[200~") {
-            if let Some(end) = bytes[6..].windows(6).position(|part| part == b"\x1b[201~") {
-                let count = end + 12;
-                let packet = std::str::from_utf8(&bytes[6..end + 6]).map_or_else(
+        if bytes.starts_with(PASTE_START) {
+            // The last search may have ended within the marker.
+            let from = self
+                .paste_searched
+                .saturating_sub(PASTE_END.len() - 1)
+                .max(PASTE_START.len());
+            if let Some(end) = bytes[from..]
+                .windows(PASTE_END.len())
+                .position(|part| part == PASTE_END)
+                .map(|index| from + index)
+            {
+                let count = end + PASTE_END.len();
+                let packet = std::str::from_utf8(&bytes[PASTE_START.len()..end]).map_or_else(
                     |_| RawInputPacket::Opaque(bytes[..count].to_vec()),
                     |text| RawInputPacket::Event(Event::Paste(text.to_owned())),
                 );
                 return Ok(self.take(count, packet, now));
             }
+            self.paste_searched = bytes.len();
             return Ok(None);
         }
         if bytes.starts_with(b"\x1b_")
@@ -1214,6 +1252,44 @@ mod tests {
             reader.read_ready(Instant::now()).unwrap(),
             Some(RawInputPacket::Event(Event::Resize(Size::new(93, 41))))
         );
+    }
+
+    /// A paste larger than the buffer of keys arrives whole however its reads fall, and the
+    /// keys after it are keys; only one without an end is refused, at the budget of a paste.
+    #[test]
+    fn a_large_paste_is_one_event() {
+        let now = Instant::now();
+        let text: String = ('a'..='z').cycle().take(200 * 1024).collect();
+        let input = [PASTE_START, text.as_bytes(), PASTE_END, b"x"].concat();
+        for read in [4096, 4099, 1021] {
+            let mut decoder = Decoder::default();
+            let mut packets = Vec::new();
+            for bytes in input.chunks(read) {
+                decoder.feed(bytes, now).unwrap();
+                while let Some(packet) = decoder.next(now).unwrap() {
+                    packets.push(packet);
+                }
+            }
+            assert!(
+                packets
+                    == [
+                        RawInputPacket::Event(Event::Paste(text.clone())),
+                        RawInputPacket::Event(Event::Key(KeyStroke::simple(KeyCode::Char('x')))),
+                    ],
+                "reads of {read} bytes"
+            );
+            assert!(decoder.pending.capacity() < 2 * MAX_PENDING);
+        }
+        let mut decoder = Decoder::default();
+        decoder.feed(PASTE_START, now).unwrap();
+        let endless = vec![b'a'; MAX_PENDING];
+        let mut taken = PASTE_START.len();
+        while decoder.feed(&endless, now).is_ok() {
+            taken += endless.len();
+            assert!(decoder.next(now).unwrap().is_none());
+        }
+        assert!((MAX_PASTE - MAX_PENDING..=MAX_PASTE).contains(&taken));
+        assert!(decoder.next(now).is_err());
     }
 
     #[test]
