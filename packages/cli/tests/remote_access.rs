@@ -2146,19 +2146,24 @@ fn gate12_a_share_follows_its_link_when_the_relay_makes_it_anew() {
 // Gate 10: a cluster from fresh machines with `cluster create`, `invite` and `join`.
 // ---------------------------------------------------------------------------------------
 
-/// Two machines that never paired form a cluster with one invite, and a workspace pane
-/// created from the joiner runs on the creator and is attached across hosts by name:
-/// membership, not a pairing ceremony per machine pair, makes members reach each other.
-#[test]
+/// Two fresh hosts made one cluster, `home`, with one invite: `node-a` created it and
+/// `node-b` joined.
 #[cfg(feature = "bundled-plugin-cluster")]
-fn gate10_cluster_create_invite_join_and_workspace_across_hosts() {
+fn cluster_home(label: &str) -> (Host, Host) {
+    cluster_home_with(label, "")
+}
+
+/// [`cluster_home`] with `extra` appended to `node-a`'s configuration.
+#[cfg(feature = "bundled-plugin-cluster")]
+fn cluster_home_with(label: &str, extra: &str) -> (Host, Host) {
     use std::io::{BufRead, BufReader};
-    let node_a = Host::start(
-        "seamless-a",
+    let node_a = Host::start_with(
+        &format!("{label}-a"),
         RemoteSettings::loopback_host(reserve_udp_port()),
+        extra,
     );
     let node_b = Host::start(
-        "seamless-b",
+        &format!("{label}-b"),
         RemoteSettings::loopback_host(reserve_udp_port()),
     );
     let created = node_a.ok(
@@ -2209,7 +2214,16 @@ fn gate10_cluster_create_invite_join_and_workspace_across_hosts() {
             "unexpected membership: {members}"
         );
     }
+    (node_a, node_b)
+}
 
+/// Two machines that never paired form a cluster with one invite, and a workspace pane
+/// created from the joiner runs on the creator and is attached across hosts by name:
+/// membership, not a pairing ceremony per machine pair, makes members reach each other.
+#[test]
+#[cfg(feature = "bundled-plugin-cluster")]
+fn gate10_cluster_create_invite_join_and_workspace_across_hosts() {
+    let (node_a, node_b) = cluster_home("seamless");
     // From the joiner, a workspace whose pane runs on the creator.
     let word = marker("seamless").to_ascii_lowercase();
     let script = format!(
@@ -2289,6 +2303,233 @@ fn gate10_cluster_create_invite_join_and_workspace_across_hosts() {
         );
         std::thread::sleep(std::time::Duration::from_millis(250));
     }
+}
+
+// ---------------------------------------------------------------------------------------
+// Gate 10, continued: an attached cluster workspace outlives its ingress restarting.
+// ---------------------------------------------------------------------------------------
+
+/// The reconnecting banner over a lost attachment.
+#[cfg(feature = "bundled-plugin-cluster")]
+const LOST: &str = "connection lost";
+
+/// Creates workspace `name` from `ingress` with one pane on `worker`, which answers each
+/// input line with `SEEN:<LINE>.`.
+#[cfg(feature = "bundled-plugin-cluster")]
+fn echo_workspace(ingress: &Host, name: &str, worker: &str) {
+    let script = "echo ready; while read line; do printf 'seen:%s.\n' \"$line\" | tr a-z A-Z; done";
+    let create = [
+        "cluster",
+        "workspace",
+        "create",
+        name,
+        "--on",
+        worker,
+        "--program",
+        "/bin/sh",
+        "--arg=-c",
+        "--arg",
+        script,
+    ];
+    // A cluster whose node just restarted refuses changes until it has a leader again.
+    let deadline = Instant::now() + STEP;
+    let mut output = ingress.run(&create);
+    while support::combined_output(&output).contains("NotLeader") && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(200));
+        output = ingress.run(&create);
+    }
+    support::assert_success(&output, "create a workspace");
+    let created = support::combined_output(&output);
+    assert!(
+        created.contains(&format!("running on '{worker}'")),
+        "{created}"
+    );
+}
+
+/// Types a line and waits for the pane's answer to it.
+#[cfg(feature = "bundled-plugin-cluster")]
+fn answered(attach: &mut Term, line: &str) {
+    attach.send(format!("{}\r", line.to_ascii_lowercase()).as_bytes());
+    attach.wait_text(&format!("SEEN:{line}."), STEP);
+}
+
+/// How often the pane answered `line`.
+#[cfg(feature = "bundled-plugin-cluster")]
+fn answers(attach: &Term, line: &str) -> usize {
+    attach.text().matches(&format!("SEEN:{line}.")).count()
+}
+
+/// The ingress is killed and comes back: the attach reconnects to it by itself, the pane
+/// (on the other node) kept running, and no line typed before, across or after the break
+/// reaches it twice.
+#[test]
+#[cfg(feature = "bundled-plugin-cluster")]
+fn gate10_a_cluster_attach_outlives_its_ingress_restarting() {
+    let (mut node_a, _node_b) = cluster_home("ingress");
+    echo_workspace(&node_a, "dev", "node-b");
+    let mut attach = node_a.terminal("ingress-attach", &["attach", "cluster://home/dev"]);
+    attach.wait_text("ready", STEP);
+    let [before, across, after] = ["before", "across", "after"].map(marker);
+    answered(&mut attach, &before);
+
+    // Written as the ingress dies: it may reach the pane or not, never twice.
+    attach.send(format!("{}\r", across.to_ascii_lowercase()).as_bytes());
+    node_a.env.kill();
+    attach.wait_text(LOST, STEP);
+    // Typed under the banner: goes nowhere.
+    attach.send(b"nowhere\r");
+    node_a.env.start();
+    attach.wait_screen("the banner gone", STEP, |screen| !screen.contains(LOST));
+    // Ends whatever part of a line arrived before the break.
+    attach.send(b"\r");
+    answered(&mut attach, &after);
+
+    assert_eq!(answers(&attach, &before), 1, "{}", attach.text());
+    assert!(answers(&attach, &across) <= 1, "{}", attach.text());
+    assert_eq!(answers(&attach, &after), 1, "{}", attach.text());
+    assert!(!attach.text().contains("NOWHERE"), "{}", attach.text());
+}
+
+/// The control state moves on while the attach is cut off: the resume no longer matches,
+/// and the attach takes a fresh snapshot. The viewer is stopped meanwhile, so that it
+/// cannot reconnect before the commit.
+#[test]
+#[cfg(feature = "bundled-plugin-cluster")]
+fn gate10_a_cluster_attach_resumes_after_a_commit_during_the_break() {
+    let (mut node_a, _node_b) = cluster_home("commit");
+    echo_workspace(&node_a, "dev", "node-b");
+    let mut attach =
+        node_a.terminal_under_shell("commit-attach", &["attach", "cluster://home/dev"]);
+    attach.wait_text("ready", STEP);
+    let [before, after] = ["before", "after"].map(marker);
+    answered(&mut attach, &before);
+
+    let viewer = attach.child_pid();
+    signal(viewer, "STOP");
+    node_a.restart();
+    echo_workspace(&node_a, "meanwhile", "node-b");
+    signal(viewer, "CONT");
+    attach.wait_text(LOST, STEP);
+    attach.wait_screen("the banner gone", STEP, |screen| !screen.contains(LOST));
+    answered(&mut attach, &after);
+    assert_eq!(answers(&attach, &before), 1, "{}", attach.text());
+    assert_eq!(answers(&attach, &after), 1, "{}", attach.text());
+}
+
+/// The ingress is a follower, and the pane runs on the leader: typing goes on after the follower
+/// restarted. Whether the cluster's term outlives the restart is up to the timing here; the
+/// cluster plugin's own tests cover the leases of a follower that comes back within its term.
+#[test]
+#[cfg(feature = "bundled-plugin-cluster")]
+fn gate10_a_cluster_attach_types_on_after_its_follower_restarts() {
+    let (node_a, mut node_b) = cluster_home("follower");
+    echo_workspace(&node_a, "dev", "node-a");
+    let mut attach = node_b.terminal("follower-attach", &["attach", "cluster://home/dev"]);
+    attach.wait_text("ready", STEP);
+    // Each answer is waited for, so each line is an input of its own.
+    for line in 0..5 {
+        answered(&mut attach, &format!("LINE{line}"));
+    }
+    node_b.restart();
+    attach.wait_text(LOST, STEP);
+    attach.wait_screen("the banner gone", STEP, |screen| !screen.contains(LOST));
+    let after = marker("after");
+    answered(&mut attach, &after);
+    assert_eq!(answers(&attach, &after), 1, "{}", attach.text());
+}
+
+/// Two viewers of a pane, each through its own node, type in turn: one that typed much does not
+/// shut out the other.
+#[test]
+#[cfg(feature = "bundled-plugin-cluster")]
+fn gate10_cluster_viewers_on_two_ingresses_type_in_turn() {
+    let (node_a, node_b) = cluster_home("two");
+    echo_workspace(&node_a, "dev", "node-a");
+    let mut viewers = [&node_a, &node_b]
+        .map(|node| node.terminal("two-attach", &["attach", "cluster://home/dev"]));
+    for viewer in &mut viewers {
+        viewer.wait_text("ready", STEP);
+    }
+    let [first, second] = &mut viewers;
+    for line in 0..15 {
+        answered(first, &format!("FIRST{line}"));
+    }
+    for turn in 0..3 {
+        answered(second, &format!("SECOND{turn}"));
+        answered(first, &format!("AGAIN{turn}"));
+    }
+}
+
+/// A saved host that has the cluster's name, and is no member of it, is never taken for
+/// the ingress: the attach reopens on the server it was opened on.
+#[test]
+#[cfg(feature = "bundled-plugin-cluster")]
+fn gate10_a_cluster_attach_ignores_a_saved_host_named_like_the_cluster() {
+    let (mut node_a, _node_b) = cluster_home("namesake");
+    let namesake = Host::start(
+        "namesake-c",
+        RemoteSettings::loopback_host(reserve_udp_port()),
+    );
+    pair_only(&namesake, &node_a, "home", "node-a", Role::Full);
+    echo_workspace(&node_a, "dev", "node-b");
+    let mut attach = node_a.terminal("namesake-attach", &["attach", "cluster://home/dev"]);
+    attach.wait_text("ready", STEP);
+    let [before, after] = ["before", "after"].map(marker);
+    answered(&mut attach, &before);
+
+    node_a.env.kill();
+    // Attempts run while only the namesake answers.
+    attach.wait_text("(attempt 3", STEP);
+    node_a.env.start();
+    attach.wait_screen("the banner gone", STEP, |screen| !screen.contains(LOST));
+    answered(&mut attach, &after);
+    assert_eq!(answers(&attach, &before), 1, "{}", attach.text());
+}
+
+/// An ingress chosen with `--target` is reopened like the default one. The target names
+/// this machine's own server: a cluster refuses attaches from paired devices.
+#[test]
+#[cfg(feature = "bundled-plugin-cluster")]
+fn gate10_a_cluster_attach_through_a_target_reopens_on_that_target() {
+    let (mut node_a, _node_b) = cluster_home_with(
+        "target",
+        "[connections.targets.here]\ntransport = \"local\"\n",
+    );
+    echo_workspace(&node_a, "dev", "node-b");
+    let mut attach = node_a.terminal(
+        "target-attach",
+        &["--target", "here", "attach", "cluster://home/dev"],
+    );
+    attach.wait_text("ready", STEP);
+    let [before, after] = ["before", "after"].map(marker);
+    answered(&mut attach, &before);
+
+    node_a.env.kill();
+    attach.wait_text(LOST, STEP);
+    node_a.env.start();
+    attach.wait_screen("the banner gone", STEP, |screen| !screen.contains(LOST));
+    answered(&mut attach, &after);
+    assert_eq!(answers(&attach, &before), 1, "{}", attach.text());
+}
+
+/// An ingress that left the cluster cannot serve the workspace again: the attach ends and
+/// says why, instead of reconnecting for ever.
+#[test]
+#[cfg(feature = "bundled-plugin-cluster")]
+fn gate10_a_cluster_attach_ends_when_its_ingress_left_the_cluster() {
+    let (_node_a, mut node_b) = cluster_home("leaver");
+    echo_workspace(&node_b, "dev", "node-a");
+    let mut attach = node_b.terminal("leaver-attach", &["attach", "cluster://home/dev"]);
+    attach.wait_text("ready", STEP);
+    node_b.ok(&["cluster", "leave"], "leave the cluster");
+    node_b.restart();
+    let exit = attach.wait_exit(STEP).expect("the attach ends");
+    assert!(!exit.success(), "{exit:?}");
+    assert!(
+        attach.raw_contains(b"the selected server is in no cluster"),
+        "{}",
+        attach.text()
+    );
 }
 
 // ---------------------------------------------------------------------------------------

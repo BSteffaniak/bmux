@@ -117,6 +117,10 @@ impl std::fmt::Display for VoterTransitionError {
 /// directory identify the owned durable format; nothing else is selected.
 const OWNED_STORE_DIRECTORY: &str = "owned-consensus";
 const OWNED_STORE_FILE: &str = "authority.bmown";
+/// Counts the starts of this node, for the order of the worker leases it issues.
+const STARTS_FILE: &str = "starts";
+/// The low bits of a lease sequence count within one start; those above are the start's number.
+const LEASE_COUNT_BITS: u32 = 32;
 /// Disposable inbound snapshot staging, beside the owned store it feeds.
 const SNAPSHOT_STAGING_DIRECTORY: &str = "snapshot-staging";
 /// Staging quotas (ADR-0015: finite, local resource configuration). One peer
@@ -337,6 +341,39 @@ fn open_or_initialize(
         }
         Provisioning::Joiner => OwnedVoteStore::create(path, cluster_id),
     }
+}
+
+/// Counts one more start of the node whose state is in `directory`, durably, and returns the
+/// sequence its worker leases count on from: above every one of an earlier start.
+///
+/// Only the owner of the node's store calls this.
+fn begin_lease_sequence(directory: &Path) -> io::Result<u64> {
+    use std::io::Write as _;
+    let path = directory.join(STARTS_FILE);
+    let invalid = |reason: &str| {
+        let message = format!("{} {reason}", path.display());
+        io::Error::new(io::ErrorKind::InvalidData, message)
+    };
+    let earlier = match std::fs::read_to_string(&path) {
+        Ok(text) => text
+            .trim()
+            .parse::<u32>()
+            .map_err(|_| invalid("is no count of starts"))?,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => 0,
+        Err(error) => return Err(error),
+    };
+    let start = earlier
+        .checked_add(1)
+        .ok_or_else(|| invalid("is exhausted"))?;
+    // Replaced whole: a crash leaves the old count or the new one.
+    let written = directory.join(format!("{STARTS_FILE}.new"));
+    let mut file = std::fs::File::create(&written)?;
+    file.write_all(start.to_string().as_bytes())?;
+    file.sync_all()?;
+    drop(file);
+    std::fs::rename(&written, &path)?;
+    switchy_fs::sync::sync_directory(directory)?;
+    Ok(u64::from(start) << LEASE_COUNT_BITS)
 }
 
 /// Create (owner-only) or reuse the staging directory and open it. Staging
@@ -660,7 +697,7 @@ impl ConsensusNode {
         let staging_path = snapshot_staging_path(state_dir, cluster_id);
         let cluster = cluster_id.to_string();
         let admission = admission.clone();
-        let (store, recovered, staging) =
+        let (store, recovered, staging, lease_sequence) =
             bmux_plugin_sdk::rt::spawn_blocking(move || -> io::Result<_> {
                 let mut store =
                     open_or_initialize(&path, &cluster, node_id, &provisioning, &admission)
@@ -672,20 +709,19 @@ impl ConsensusNode {
                         })?;
                 // Staging is opened only by the store's single owner.
                 let opened = store.recovered().and_then(|recovered| {
-                    open_staging(&staging_path)
-                        .map(|staging| (recovered, staging))
-                        .map_err(|error| {
-                            io::Error::new(
-                                error.kind(),
-                                format!(
-                                    "owned snapshot staging {}: {error}",
-                                    staging_path.display()
-                                ),
-                            )
-                        })
+                    let staging = open_staging(&staging_path).map_err(|error| {
+                        io::Error::new(
+                            error.kind(),
+                            format!("owned snapshot staging {}: {error}", staging_path.display()),
+                        )
+                    })?;
+                    let directory = path
+                        .parent()
+                        .ok_or_else(|| io::Error::other("owned store path has no parent"))?;
+                    Ok((recovered, staging, begin_lease_sequence(directory)?))
                 });
                 match opened {
-                    Ok((recovered, staging)) => Ok((store, recovered, staging)),
+                    Ok((recovered, staging, leases)) => Ok((store, recovered, staging, leases)),
                     Err(error) => {
                         // Release durable ownership before reporting the failure.
                         let _ = store.close();
@@ -727,7 +763,7 @@ impl ConsensusNode {
                 membership_submission: tokio::sync::Mutex::new(()),
                 node_id,
                 cluster_id: cluster_id.to_string(),
-                lease_sequence: AtomicU64::new(0),
+                lease_sequence: AtomicU64::new(lease_sequence),
             }),
         })
     }
@@ -966,10 +1002,10 @@ impl ConsensusNode {
     }
 
     /// The control term and a lease sequence above every one this node issued
-    /// before, for a worker lease. A worker keeps the highest (term, sequence)
-    /// it accepted per execution and rejects older authority, so leases this
-    /// node issues within a term must be strictly ordered. A node leads again
-    /// only in a new term, so the count need not survive a restart.
+    /// before, also before a restart, for a worker lease. A worker keeps the
+    /// highest (term, sequence) it accepted per execution and issuer and
+    /// rejects older authority. Every ingress issues leases, not only the
+    /// leader, and one that restarts soon enough is back in the same term.
     #[must_use]
     pub fn next_lease(&self) -> (u64, u64) {
         let term = self.current_term();
