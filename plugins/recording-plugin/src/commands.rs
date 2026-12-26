@@ -1,3 +1,5 @@
+use crate::recording_runtime::RecordingOutcomeState;
+use crate::recording_runtime::maintenance::{self, recording_outcome};
 use crate::{RecordingOwner, auto_export_output_path, export};
 use bmux_error::{Context, Result};
 use bmux_plugin_sdk::author::{self, Call};
@@ -10,7 +12,6 @@ use bmux_recording_protocol::{
 };
 use bmux_terminal::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use bmux_terminal::terminal::{disable_raw_mode, enable_raw_mode};
-use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashSet};
 use std::io::{self, IsTerminal, Write};
 use std::path::Path;
@@ -749,7 +750,20 @@ async fn run_list(
         recordings.truncate(limit.unwrap_or(if json { usize::MAX } else { 50 }));
     }
     if json {
-        println!("{}", serde_json::to_string_pretty(&recordings)?);
+        let listed = recordings
+            .iter()
+            .map(|recording| {
+                let mut listed = serde_json::to_value(recording)?;
+                if let (Some(outcome), Some(fields)) = (
+                    recording_outcome(Path::new(&recording.path)),
+                    listed.as_object_mut(),
+                ) {
+                    fields.insert("outcome".to_string(), serde_json::to_value(outcome)?);
+                }
+                Ok(listed)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        println!("{}", serde_json::to_string_pretty(&listed)?);
         return Ok(0);
     }
     if recordings.is_empty() {
@@ -757,15 +771,15 @@ async fn run_list(
         return Ok(0);
     }
     println!(
-        "{:<36} {:<18} {:<8} {:>8} {:>10}",
+        "{:<36} {:<18} {:<11} {:>8} {:>10}",
         "ID", "NAME", "STATUS", "EVENTS", "SIZE"
     );
     for recording in &recordings {
         println!(
-            "{:<36} {:<18} {:<8} {:>8} {:>10}",
+            "{:<36} {:<18} {:<11} {:>8} {:>10}",
             recording.id,
             truncate_for_table(recording.name.as_deref().unwrap_or("-"), 18),
-            recording_status_label(recording.ended_epoch_ms),
+            recording_status_label(recording),
             recording.event_count,
             format_byte_size(recording.payload_bytes)
         );
@@ -795,7 +809,11 @@ async fn run_delete(
         let deleted = response.map_err(recording_plugin_error)?;
         println!("deleted recording {deleted}");
     } else {
-        delete_recording_dir_at(&owner.recordings_root_for_command(context)?, resolved)?;
+        let (_, dir) = maintenance::set_aside_recording(
+            &owner.recordings_root_for_command(context)?,
+            resolved,
+        )?;
+        maintenance::remove_set_aside(&dir, &maintenance::remove_tree)?;
         println!("deleted recording {resolved}");
     }
     Ok(0)
@@ -819,7 +837,10 @@ async fn run_delete_all(
     }
     let deleted_count = match commands_client(host).delete_all().await {
         Ok(count) => usize::try_from(count).unwrap_or(usize::MAX),
-        Err(_) => delete_all_recordings_from_dir(&owner.recordings_root_for_command(context)?)?,
+        Err(_) => maintenance::delete_all_recordings(
+            &owner.recordings_root_for_command(context)?,
+            &maintenance::remove_tree,
+        )?,
     };
     println!("deleted {deleted_count} recordings");
     Ok(0)
@@ -1304,11 +1325,11 @@ fn format_byte_size(bytes: u64) -> String {
     }
 }
 
-const fn recording_status_label(ended_epoch_ms: Option<u64>) -> &'static str {
-    if ended_epoch_ms.is_some() {
-        "done"
-    } else {
-        "active"
+fn recording_status_label(recording: &RecordingSummary) -> &'static str {
+    match recording_outcome(Path::new(&recording.path)).map(|outcome| outcome.state) {
+        Some(RecordingOutcomeState::Interrupted) => "interrupted",
+        None if recording.ended_epoch_ms.is_some() => "done",
+        None => "active",
     }
 }
 
@@ -1393,53 +1414,6 @@ fn sort_recordings(recordings: &mut [RecordingSummary], sort: ListSort, order: L
     }
 }
 
-#[derive(Debug, serde::Deserialize)]
-struct RecordingManifest {
-    summary: RecordingSummary,
-}
-
-fn read_recording_manifest(manifest_path: &Path) -> Result<RecordingSummary> {
-    let bytes = std::fs::read(manifest_path).with_context(|| {
-        format!(
-            "failed reading recording manifest {}",
-            manifest_path.display()
-        )
-    })?;
-    let manifest: RecordingManifest = serde_json::from_slice(&bytes).with_context(|| {
-        format!(
-            "failed parsing recording manifest {}",
-            manifest_path.display()
-        )
-    })?;
-    Ok(manifest.summary)
-}
-
-fn list_recordings_from_dir(recordings_root: &Path) -> Result<Vec<RecordingSummary>> {
-    if !recordings_root.exists() {
-        return Ok(Vec::new());
-    }
-    let mut recordings = Vec::new();
-    for entry in std::fs::read_dir(recordings_root).with_context(|| {
-        format!(
-            "failed reading recordings dir {}",
-            recordings_root.display()
-        )
-    })? {
-        let entry = entry?;
-        if !entry.file_type()?.is_dir() || entry.file_name().to_string_lossy().starts_with('.') {
-            continue;
-        }
-        let manifest_path = entry.path().join("manifest.json");
-        if manifest_path.exists()
-            && let Ok(summary) = read_recording_manifest(&manifest_path)
-        {
-            recordings.push(summary);
-        }
-    }
-    recordings.sort_by_key(|recording| Reverse(recording.started_epoch_ms));
-    Ok(recordings)
-}
-
 async fn list_or_query_recordings(
     owner: &RecordingOwner,
     host: &PluginHostServices,
@@ -1447,7 +1421,7 @@ async fn list_or_query_recordings(
 ) -> Result<Vec<RecordingSummary>> {
     match state_client(host).list_recordings().await {
         Ok(recordings) => Ok(recordings.into_iter().map(Into::into).collect()),
-        Err(_) => list_recordings_from_dir(&owner.recordings_root_for_command(context)?),
+        Err(_) => maintenance::list_recordings(&owner.recordings_root_for_command(context)?),
     }
 }
 
@@ -1560,38 +1534,6 @@ fn resolve_recording_id_prefix(value: &str, recordings: &[RecordingSummary]) -> 
         [] => bmux_error::bail!("no recording matches id/name '{value}'"),
         _ => bmux_error::bail!("recording id/name '{value}' is ambiguous"),
     }
-}
-
-fn delete_recording_dir_at(recordings_root: &Path, recording_id: Uuid) -> Result<()> {
-    let dir = recordings_root.join(recording_id.to_string());
-    let manifest = dir.join("manifest.json");
-    if !manifest.exists() {
-        bmux_error::bail!("recording not found: {recording_id}");
-    }
-    std::fs::remove_dir_all(&dir)
-        .with_context(|| format!("failed removing recording directory {}", dir.display()))?;
-    Ok(())
-}
-
-fn delete_all_recordings_from_dir(root: &Path) -> Result<usize> {
-    if !root.exists() {
-        return Ok(0);
-    }
-    let mut deleted_count = 0_usize;
-    for entry in std::fs::read_dir(root)
-        .with_context(|| format!("failed reading recordings dir {}", root.display()))?
-    {
-        let entry = entry?;
-        if !entry.file_type()?.is_dir() || entry.file_name().to_string_lossy().starts_with('.') {
-            continue;
-        }
-        if !entry.path().join("manifest.json").exists() {
-            continue;
-        }
-        std::fs::remove_dir_all(entry.path())?;
-        deleted_count = deleted_count.saturating_add(1);
-    }
-    Ok(deleted_count)
 }
 
 fn confirm_delete_all_recordings() -> Result<bool> {
