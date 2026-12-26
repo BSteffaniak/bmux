@@ -764,29 +764,64 @@ fn load_toml_file(path: &std::path::Path) -> Result<bmux_toml::Value> {
     Ok(value)
 }
 
-const fn file_layer(path: PathBuf) -> bmux_config_composition::Layer {
+/// The file at `path`, which may be missing.
+fn file_layer(path: &std::path::Path) -> bmux_config_composition::Layer {
     bmux_config_composition::Layer::File {
-        path,
-        requirement: bmux_config_composition::Requirement::Required,
+        path: resolve_config_override_path(path.as_os_str()),
+        requirement: bmux_config_composition::Requirement::Optional,
     }
+}
+
+/// The name of the layer that is the main configuration file.
+const PRIMARY_LAYER: &str = "primary";
+
+/// The layers around the main one, `primary`, lowest precedence first: base file (unless
+/// `BMUX_NO_BASE_CONFIG` drops it), primary, mutable state overlay, `BMUX_CONFIG`,
+/// `BMUX_CONFIG_TOML`, `--config`. Only the files a user named must exist.
+fn layers_with(
+    primary: bmux_config_composition::Layer,
+    state: &std::path::Path,
+    overrides: &ConfigLoadOverrides,
+) -> Vec<(String, bmux_config_composition::Layer)> {
+    use bmux_config_composition::{Layer, Requirement};
+    let required = |path: &std::ffi::OsStr| Layer::File {
+        path: resolve_config_override_path(path),
+        requirement: Requirement::Required,
+    };
+    let mut layers = Vec::new();
+    if let Some(base) = &overrides.base_config_path
+        && !base_config_disabled()
+    {
+        layers.push(("base".to_owned(), file_layer(base)));
+    }
+    layers.push((PRIMARY_LAYER.to_owned(), primary));
+    layers.push(("state".to_owned(), file_layer(state)));
+    if let Some(path) = &overrides.env_config_path {
+        layers.push((BMUX_CONFIG_ENV.to_owned(), required(path.as_os_str())));
+    }
+    if let Some(text) = &overrides.env_config_toml {
+        layers.push(("BMUX_CONFIG_TOML".to_owned(), Layer::Text(text.clone())));
+    }
+    if let Some(path) = &overrides.cli_config_path {
+        layers.push(("--config".to_owned(), required(path.as_os_str())));
+    }
+    layers
 }
 
 fn merged_raw_config_value_with_overrides(
     base_path: &std::path::Path,
     explicit_overrides: Option<&ConfigLoadOverrides>,
 ) -> Result<Option<bmux_toml::Value>> {
-    let primary = switchy_fs::exists(base_path).then(|| file_layer(base_path.to_path_buf()));
-    merged_raw_config_value_with_primary(base_path, primary, explicit_overrides)
+    merged_raw_config_value_with_primary(base_path, file_layer(base_path), explicit_overrides)
 }
 
-/// The layers of the configuration at `base_path`, with `primary` as what that file holds.
-fn merged_raw_config_value_with_primary(
+/// The layers that the configuration at `base_path` is loaded from, with `primary` as what that
+/// file holds. Loading, checking and following a configuration all take them from here.
+fn config_layers(
     base_path: &std::path::Path,
-    primary: Option<bmux_config_composition::Layer>,
+    primary: bmux_config_composition::Layer,
     explicit_overrides: Option<&ConfigLoadOverrides>,
-) -> Result<Option<bmux_toml::Value>> {
-    let mut sources: Vec<_> = primary.into_iter().collect();
-
+) -> Vec<(String, bmux_config_composition::Layer)> {
     // Apply override layers (base / env / cli) only when:
     //   - the caller provided explicit non-empty overrides, OR
     //   - the base_path points at the current default config file.
@@ -794,79 +829,37 @@ fn merged_raw_config_value_with_primary(
     // Process-scoped overrides belong to default-config loading. Applying them
     // to unrelated explicit paths makes independent loads interfere and can
     // redirect a caller to another task's temporary file.
-    let process_overrides = process_config_overrides()
-        .read()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone();
-    let has_explicit_overrides = explicit_overrides.is_some_and(|overrides| !overrides.is_empty());
-    let matches_default_config_file = base_path == ConfigPaths::default().config_file();
-    let include_override_layers = has_explicit_overrides || matches_default_config_file;
-
-    if !include_override_layers {
-        let value = engine::compose(
-            sources
-                .into_iter()
-                .enumerate()
-                .map(|(index, layer)| (format!("file:{index}"), layer))
-                .collect(),
-        )?;
-        if let Some(value) = &value {
-            reject_removed_presentation_settings(value, "")?;
-        }
-        return Ok(value);
-    }
-
-    let resolved_overrides = explicit_overrides
-        .cloned()
+    let explicit = explicit_overrides
         .filter(|overrides| !overrides.is_empty())
-        .or_else(|| {
-            matches_default_config_file
-                .then_some(process_overrides)
-                .flatten()
-        })
-        .unwrap_or_else(|| ConfigLoadOverrides::from_env_with_cli(None));
+        .cloned();
+    let default = ConfigPaths::default();
+    let overrides = match explicit {
+        Some(overrides) => overrides,
+        None if base_path == default.config_file() => ConfigLoadOverrides::for_process(),
+        None => return vec![(PRIMARY_LAYER.to_owned(), primary)],
+    };
+    layers_with(primary, &default.state_config_file(), &overrides)
+}
 
-    // Precedence (low → high):
-    //   base_config_path → primary config → mutable state overlay → BMUX_CONFIG env → --config flag
-    // Prepend the base layer so it sits below everything else. Skip the
-    // base layer entirely when `BMUX_NO_BASE_CONFIG` is truthy.
-    if !base_config_disabled()
-        && let Some(base) = resolved_overrides.base_config_path.as_ref()
-        && switchy_fs::exists(base)
-    {
-        sources.insert(0, file_layer(base.clone()));
-    }
-
-    let state_overlay_path = ConfigPaths::default().state_config_file();
-    if switchy_fs::exists(&state_overlay_path) {
-        sources.push(file_layer(state_overlay_path));
-    }
-
-    if let Some(value) = resolved_overrides.env_config_path {
-        let path = resolve_config_override_path(value.as_os_str());
-        if !switchy_fs::exists(&path) {
-            return Err(ConfigError::FileNotFound { path });
+/// The composed layers of the configuration at `base_path`, with `primary` as what that file
+/// holds.
+fn merged_raw_config_value_with_primary(
+    base_path: &std::path::Path,
+    primary: bmux_config_composition::Layer,
+    explicit_overrides: Option<&ConfigLoadOverrides>,
+) -> Result<Option<bmux_toml::Value>> {
+    use bmux_config_composition::{Layer, Requirement};
+    let mut layers = Vec::new();
+    for (name, layer) in config_layers(base_path, primary, explicit_overrides) {
+        if let Layer::File { path, requirement } = &layer
+            && !switchy_fs::exists(path)
+        {
+            if *requirement == Requirement::Required {
+                return Err(ConfigError::FileNotFound { path: path.clone() });
+            }
+            continue;
         }
-        sources.push(file_layer(path));
-    }
-
-    let mut layers: Vec<_> = sources
-        .into_iter()
-        .enumerate()
-        .map(|(index, layer)| (format!("file:{index}"), layer))
-        .collect();
-    if let Some(text) = resolved_overrides.env_config_toml {
-        layers.push((
-            "environment-inline".into(),
-            bmux_config_composition::Layer::Text(text),
-        ));
-    }
-    if let Some(value) = resolved_overrides.cli_config_path {
-        let path = resolve_config_override_path(value.as_os_str());
-        if !switchy_fs::exists(&path) {
-            return Err(ConfigError::FileNotFound { path });
-        }
-        layers.push(("cli".into(), file_layer(path)));
+        layers.push((name, layer));
     }
     let merged = engine::compose(layers)?;
     if let Some(value) = &merged {
@@ -3873,6 +3866,20 @@ impl BmuxConfig {
             return Err(ConfigError::InvalidValue {
                 field: "keybindings.modes".to_string(),
                 value: error,
+            });
+        }
+
+        if self.behavior.protocol_trace_capacity == 0 {
+            return Err(ConfigError::InvalidValue {
+                field: "behavior.protocol_trace_capacity".to_string(),
+                value: "0".to_string(),
+            });
+        }
+
+        if self.recording.segment_mb == 0 {
+            return Err(ConfigError::InvalidValue {
+                field: "recording.segment_mb".to_string(),
+                value: "0".to_string(),
             });
         }
 

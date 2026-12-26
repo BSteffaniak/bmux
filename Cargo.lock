@@ -5644,6 +5644,7 @@ dependencies = [
  "bmux_event_models",
  "bmux_ipc",
  "bmux_keybind",
+ "bmux_keyboard",
  "bmux_render_policy",
  "bmux_slots",
  "bmux_toml",

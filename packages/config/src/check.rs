@@ -5,16 +5,16 @@
 //! keys and what was expected, never a setting's value where it could be private.
 use crate::{
     BmuxConfig, CompositionConfig, ConfigError, ConfigEvaluationContext, ConfigLoadOverrides,
-    ConfigPaths, STARTUP_SNAPSHOT_MARKER, built_in_composition_profiles, canonical_profile_id,
-    engine, evaluate_auto_select_rule, merged_raw_config_value_with_primary,
+    ConfigPaths, KeyBindingConfig, PRIMARY_LAYER, STARTUP_SNAPSHOT_MARKER,
+    built_in_composition_profiles, canonical_profile_id, config_layers, engine,
+    evaluate_auto_select_rule, file_layer, merged_raw_config_value_with_primary,
     parse_composition_config, removed_presentation_setting, resolve_composed_config_value,
-    resolve_config_override_path,
 };
 use bmux_config_composition::{
-    ConfigValue, DecodeDetail, DecodeFailure, Document, Layer, PathSegment, SourceId, TomlCodec,
-    UnknownKey,
+    ConfigValue, DecodeDetail, DecodeFailure, Document, Layer, PathSegment, Requirement, SourceId,
+    TomlCodec, UnknownKey,
 };
-use bmux_keybind::parse_action;
+use bmux_keybind::{RuntimeAction, parse_action};
 use serde::de::DeserializeOwned;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -128,8 +128,7 @@ pub fn load_config_text(
     text: &str,
     overrides: Option<&ConfigLoadOverrides>,
 ) -> crate::Result<BmuxConfig> {
-    let raw =
-        merged_raw_config_value_with_primary(path, Some(Layer::Text(text.to_owned())), overrides)?;
+    let raw = merged_raw_config_value_with_primary(path, Layer::Text(text.to_owned()), overrides)?;
     BmuxConfig::load_from_raw_value_with_resolution(raw, None).map(|(config, _)| config)
 }
 
@@ -144,33 +143,14 @@ pub fn check_config_files(
     overrides: &ConfigLoadOverrides,
 ) -> Vec<(PathBuf, Vec<ConfigProblem>)> {
     let main = paths.config_file();
-    let default = ConfigPaths::default();
-    // As loading decides it: without overrides, only the default file has layers around it.
-    let layered = !overrides.is_empty() || main == default.config_file();
-    let chosen = |path: Option<&std::ffi::OsStr>| path.map(resolve_config_override_path);
-    let base = overrides
-        .base_config_path
-        .clone()
-        .filter(|path| !crate::base_config_disabled() && path.exists());
-    let others = [
-        base,
-        Some(default.state_config_file()).filter(|path| layered && path.exists()),
-        chosen(
-            overrides
-                .env_config_path
-                .as_ref()
-                .map(|path| path.as_os_str()),
-        ),
-        chosen(
-            overrides
-                .cli_config_path
-                .as_ref()
-                .map(|path| path.as_os_str()),
-        ),
-    ];
-    let others: Vec<_> = others
+    let others: Vec<_> = config_layers(&main, file_layer(&main), Some(overrides))
         .into_iter()
-        .flatten()
+        .filter_map(|(name, layer)| match layer {
+            Layer::File { path, requirement } if name != PRIMARY_LAYER => {
+                (requirement == Requirement::Required || path.exists()).then_some(path)
+            }
+            _ => None,
+        })
         .map(|path| {
             let problems = read(&path).map_or_else(
                 |problem| vec![problem],
@@ -217,6 +197,18 @@ fn read(path: &Path) -> Result<String, ConfigProblem> {
 }
 
 const NO_SUCH_PROFILE: &str = "there is no such profile";
+
+/// Everything wrong with `value`, one file of a configuration, by itself: its types, and keys
+/// bmux does not know. A line is for who has the text.
+pub(crate) fn check_file_value(value: ConfigValue) -> Vec<ConfigProblem> {
+    let mut check = Check {
+        text: "",
+        sound: value,
+        problems: Vec::new(),
+    };
+    check.file();
+    check.problems
+}
 
 struct Check<'t> {
     text: &'t str,
@@ -355,8 +347,13 @@ impl<'t> Check<'t> {
     ) -> Option<BmuxConfig> {
         let mut value = self.composed(path, overrides)?;
         self.decodable(&mut value)?;
-        self.actions(&value)?;
-        self.accepted(value)
+        let (flaws, sound) = flaws(value.clone())?;
+        for Flaw { path, message, .. } in flaws {
+            self.report_origins(&value, &path, &message);
+        }
+        let mut config: BmuxConfig = bmux_toml::from_value(sound).ok()?;
+        config.interpolate_path_fields();
+        Some(config)
     }
 
     /// The settings that result from all layers and the selected profile, without the
@@ -378,7 +375,7 @@ impl<'t> Check<'t> {
             let raw = if alone {
                 engine::compose(vec![("file:0".to_owned(), layer)])
             } else {
-                merged_raw_config_value_with_primary(path, Some(layer), overrides)
+                merged_raw_config_value_with_primary(path, layer, overrides)
             }
             .map(|raw| raw.unwrap_or_else(|| bmux_toml::Table::new().into()));
             let (raw, error) = match raw {
@@ -535,95 +532,6 @@ impl<'t> Check<'t> {
         }
     }
 
-    /// Report each setting in `value`, which is for the whole configuration, that bmux does
-    /// not accept; returns the configuration with defaults for those.
-    fn accepted(&mut self, mut value: bmux_toml::Value) -> Option<BmuxConfig> {
-        let refused = |value: &bmux_toml::Value| {
-            let config = bmux_toml::from_value::<BmuxConfig>(value.clone()).ok()?;
-            match config.validate() {
-                Err(ConfigError::InvalidValue { field, value }) => Some((field, value)),
-                _ => None,
-            }
-        };
-        let mut seen = BTreeSet::new();
-        while let Some(problem) = refused(&value) {
-            if !seen.insert(problem.clone()) {
-                return None;
-            }
-            let (field, reason) = &problem;
-            // These two speak of several settings together.
-            let together: &[&[&str]] = match field.as_str() {
-                "keybindings" => &[
-                    &["keybindings", "timeout_ms"],
-                    &["keybindings", "timeout_profile"],
-                    &["keybindings", "timeout_profiles"],
-                ],
-                "keybindings.modes" => {
-                    &[&["keybindings", "initial_mode"], &["keybindings", "modes"]]
-                }
-                _ => &[],
-            };
-            let together: Vec<_> = together.iter().map(|key| strings(key)).collect();
-            let without = |keys: &[Vec<String>]| {
-                let mut value = value.clone();
-                for key in keys {
-                    reset(&mut value, key);
-                }
-                value
-            };
-            let to_blame = together.iter().find(|key| {
-                refused(&without(std::slice::from_ref(*key))).as_ref() != Some(&problem)
-            });
-            let (path, next) = match to_blame {
-                Some(key) => (key.clone(), without(std::slice::from_ref(key))),
-                None if together.is_empty() => {
-                    let path = split(field);
-                    let next = without(std::slice::from_ref(&path));
-                    (path, next)
-                }
-                None => (split(field), without(&together)),
-            };
-            let message = if reason.parse::<f64>().is_ok() {
-                format!("{reason} is not accepted here")
-            } else {
-                reason.clone()
-            };
-            self.report_origins(&value, &path, &message);
-            value = next;
-        }
-        let mut config: BmuxConfig = bmux_toml::from_value(value).ok()?;
-        config.interpolate_path_fields();
-        Some(config)
-    }
-
-    /// Report keys bound to an action bmux cannot read.
-    fn actions(&mut self, value: &bmux_toml::Value) -> Option<()> {
-        let keys = bmux_toml::from_value::<BmuxConfig>(value.clone())
-            .ok()?
-            .keybindings;
-        let modes = keys.modes.iter().map(|(id, mode)| {
-            let path = vec!["modes".to_owned(), id.clone(), "bindings".to_owned()];
-            (path, &mode.bindings)
-        });
-        let bindings = [
-            (vec!["runtime".to_owned()], &keys.runtime),
-            (vec!["global".to_owned()], &keys.global),
-            (vec!["scroll".to_owned()], &keys.scroll),
-        ];
-        for (scope, bindings) in bindings.into_iter().chain(modes) {
-            for (chord, action) in bindings {
-                let Err(error) = parse_action(action) else {
-                    continue;
-                };
-                let mut path = vec!["keybindings".to_owned()];
-                path.extend(scope.iter().cloned());
-                path.push(chord.clone());
-                self.report_origins(value, &path, &error.to_string());
-            }
-        }
-        Some(())
-    }
-
     /// Report the setting at `path` of the whole configuration `value` wherever this file has
     /// it: among its own settings or in a profile's.
     fn report_origins(&mut self, value: &bmux_toml::Value, path: &[String], message: &str) {
@@ -655,6 +563,151 @@ impl<'t> Check<'t> {
             self.report(ConfigProblemKind::Invalid, path, message.to_owned());
         }
     }
+}
+
+/// A setting of a whole configuration that has the right type and that bmux does not accept.
+pub(crate) struct Flaw {
+    pub path: Vec<String>,
+    /// What is wrong, for the user who asks; it may name the value.
+    pub message: String,
+    /// What is wrong, for logs and screens.
+    pub reason: &'static str,
+}
+
+/// What bmux does not accept of `value`, which is a whole configuration with only right types,
+/// and `value` with defaults for that.
+///
+/// This is the one place that decides it, for `bmux config set` and `doctor` as well as for a
+/// running process that is to take a changed file.
+pub(crate) fn flaws(mut value: bmux_toml::Value) -> Option<(Vec<Flaw>, bmux_toml::Value)> {
+    let config: BmuxConfig = bmux_toml::from_value(value.clone()).ok()?;
+    let mut flaws = binding_flaws(&config.keybindings);
+    for flaw in &flaws {
+        unset(&mut value, &flaw.path);
+    }
+    let refused = |value: &bmux_toml::Value| {
+        let config = bmux_toml::from_value::<BmuxConfig>(value.clone()).ok()?;
+        match config.validate() {
+            Err(ConfigError::InvalidValue { field, value }) => Some((field, value)),
+            _ => None,
+        }
+    };
+    let mut seen = BTreeSet::new();
+    while let Some(problem) = refused(&value) {
+        if !seen.insert(problem.clone()) {
+            return None;
+        }
+        let (field, reason) = &problem;
+        // These two speak of several settings together.
+        let together: &[&[&str]] = match field.as_str() {
+            "keybindings" => &[
+                &["keybindings", "timeout_ms"],
+                &["keybindings", "timeout_profile"],
+                &["keybindings", "timeout_profiles"],
+            ],
+            "keybindings.modes" => &[&["keybindings", "initial_mode"], &["keybindings", "modes"]],
+            _ => &[],
+        };
+        let together: Vec<_> = together.iter().map(|key| strings(key)).collect();
+        let without = |keys: &[Vec<String>]| {
+            let mut value = value.clone();
+            for key in keys {
+                reset(&mut value, key);
+            }
+            value
+        };
+        let to_blame = together
+            .iter()
+            .find(|key| refused(&without(std::slice::from_ref(*key))).as_ref() != Some(&problem));
+        let (path, next) = match to_blame {
+            Some(key) => (key.clone(), without(std::slice::from_ref(key))),
+            None if together.is_empty() => {
+                let path = split(field);
+                let next = without(std::slice::from_ref(&path));
+                (path, next)
+            }
+            None => (split(field), without(&together)),
+        };
+        let (message, reason) = if reason.parse::<f64>().is_ok() {
+            (
+                format!("{reason} is not accepted here"),
+                "the value is out of range",
+            )
+        } else {
+            (reason.clone(), "the value is not valid")
+        };
+        flaws.push(Flaw {
+            path,
+            message,
+            reason,
+        });
+        value = next;
+    }
+    Some((flaws, value))
+}
+
+/// The key bindings that make no keymap: not a key, not an action, a mode that does not exist,
+/// or the same keys twice.
+fn binding_flaws(keys: &KeyBindingConfig) -> Vec<Flaw> {
+    let defaults = KeyBindingConfig::default();
+    let is_mode = |id: &str| {
+        keys.modes
+            .keys()
+            .any(|mode| mode.trim().eq_ignore_ascii_case(id.trim()))
+    };
+    let modes = keys.modes.iter().map(|(id, mode)| {
+        let default = defaults.modes.get(id).map(|mode| &mode.bindings);
+        (vec!["modes", id, "bindings"], &mode.bindings, default)
+    });
+    let tables = [
+        (vec!["runtime"], &keys.runtime, Some(&defaults.runtime)),
+        (vec!["global"], &keys.global, Some(&defaults.global)),
+        (vec!["scroll"], &keys.scroll, Some(&defaults.scroll)),
+    ];
+    let mut flaws = Vec::new();
+    for (table, bindings, default) in tables.into_iter().chain(modes) {
+        let mut flaw = |chord: &str, message: String, reason| {
+            let mut path = strings(&["keybindings"]);
+            path.extend(strings(&table));
+            path.push(chord.to_owned());
+            flaws.push(Flaw {
+                path,
+                message,
+                reason,
+            });
+        };
+        let is_default = |chord: &str| default.is_some_and(|table| table.contains_key(chord));
+        let mut used = Vec::<(_, &str)>::new();
+        // The user's own come last, so of two that are the same keys one of those is wrong.
+        let (own, given): (Vec<_>, Vec<_>) =
+            bindings.iter().partition(|(chord, _)| !is_default(chord));
+        for (chord, action) in given.into_iter().chain(own) {
+            match parse_action(action) {
+                Err(error) => {
+                    flaw(chord, error.to_string(), "the value is not an action");
+                    continue;
+                }
+                Ok(RuntimeAction::EnterMode(mode)) if !is_mode(&mode) => {
+                    let message = format!("it enters the mode '{mode}', which does not exist");
+                    flaw(chord, message, "it enters a mode that does not exist");
+                    continue;
+                }
+                Ok(_) => {}
+            }
+            let Ok(strokes) = bmux_keyboard::parse_key_chord(chord) else {
+                let reason = "it is not a key or a sequence of keys";
+                flaw(chord, reason.to_owned(), reason);
+                continue;
+            };
+            if let Some((_, other)) = used.iter().find(|(used, _)| *used == strokes) {
+                let message = format!("the same keys as `{other}`");
+                flaw(chord, message, "the same keys are bound twice");
+                continue;
+            }
+            used.push((strokes, chord));
+        }
+    }
+    flaws
 }
 
 /// Which profiles a configuration selects, and which those extend.
@@ -756,6 +809,20 @@ fn reset(value: &mut bmux_toml::Value, path: &[String]) -> bool {
         None => table.remove(name),
     };
     old.as_ref() != default
+}
+
+/// Remove the setting at `path`.
+fn unset(value: &mut bmux_toml::Value, path: &[String]) {
+    let Some((name, tables)) = path.split_last() else {
+        return;
+    };
+    let table = tables
+        .iter()
+        .try_fold(value, |value, key| value.get_mut(key.as_str()))
+        .and_then(bmux_toml::Value::as_table_mut);
+    if let Some(table) = table {
+        table.remove(name);
+    }
 }
 
 /// Put `new` at `path`, making the tables on the way.
@@ -910,6 +977,24 @@ mod tests {
                 "line 10: general.server_timeout: 0 is not accepted here",
                 "line 12: keybindings.global.\"alt+z\": unknown keymap action 'abcdefé'",
                 "line 14: composition.profiles.p.patch.general.server_timeout: wrong type or value: expected a whole number, not negative",
+            ]
+        );
+    }
+
+    #[test]
+    fn key_bindings_that_make_no_keymap_are_problems() {
+        assert_eq!(
+            check(
+                "[keybindings.global]\n\"hyperspace+q\" = \"quit\"\n\
+                 \"alt+z\" = \"enter_mode nowhere\"\n\
+                 \"alt+y\" = \"quit\"\n\"option+y\" = \"detach\"\n\
+                 [keybindings.modes.normal.bindings]\n\"alt+x\" = \"nonsense\"\n"
+            ),
+            [
+                "line 2: keybindings.global.\"hyperspace+q\": it is not a key or a sequence of keys",
+                "line 3: keybindings.global.\"alt+z\": it enters the mode 'nowhere', which does not exist",
+                "line 5: keybindings.global.\"option+y\": the same keys as `alt+y`",
+                "line 7: keybindings.modes.normal.bindings.\"alt+x\": unknown keymap action 'nonsense'",
             ]
         );
     }
