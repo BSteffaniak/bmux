@@ -274,6 +274,22 @@ impl PluginCommandRegistry {
         Ok(normalized)
     }
 
+    /// Arguments that never met the command line parser (a key binding, a plugin's or a
+    /// server's request, `plugin run`), checked against `command`'s declaration and in the
+    /// form a parsed command line has.
+    ///
+    /// Unlike on a command line, `--option -value` gives the option that value: requests
+    /// are also built from free text, such as a new tab name.
+    pub fn accept_arguments(command: &PluginCommand, arguments: &[String]) -> Result<Vec<String>> {
+        if command.arguments.iter().any(|arg| arg.trailing_var_arg) {
+            Self::validate_arguments(command, arguments)?;
+            return Ok(command
+                .normalize_inline_option_values(arguments)
+                .unwrap_or_else(|| arguments.to_vec()));
+        }
+        Self::validate_arguments(command, &attach_dashed_values(command, arguments))
+    }
+
     pub fn normalize_arguments_from_matches(
         command: &PluginCommand,
         matches: &Matches,
@@ -404,6 +420,45 @@ impl PluginCommandRegistry {
             child
         })
     }
+}
+
+/// `--option -value` as `--option=-value`, unless what follows is itself an
+/// option of `command`.
+fn attach_dashed_values(command: &PluginCommand, arguments: &[String]) -> Vec<String> {
+    let option = |token: &str| {
+        command.arguments.iter().find(|argument| {
+            token.strip_prefix("--").map_or_else(
+                || {
+                    let mut short = token.strip_prefix('-').unwrap_or_default().chars();
+                    argument.short.is_some()
+                        && argument.short == short.next()
+                        && short.next().is_none()
+                },
+                |long| argument.long.as_deref() == Some(long),
+            )
+        })
+    };
+    let mut attached = Vec::with_capacity(arguments.len());
+    let mut rest = arguments.iter().peekable();
+    while let Some(token) = rest.next() {
+        if token == "--" {
+            attached.push(token.clone());
+            attached.extend(rest.cloned());
+            break;
+        }
+        let takes_value =
+            option(token).is_some_and(|option| option.kind != PluginCommandArgumentKind::Boolean);
+        let value = rest.next_if(|next| {
+            let name = next.split_once('=').map_or(next.as_str(), |(name, _)| name);
+            takes_value && (!next.starts_with('-') || (*next != "--" && option(name).is_none()))
+        });
+        match value {
+            Some(value) if value.starts_with('-') => attached.push(format!("{token}={value}")),
+            Some(value) => attached.extend([token.clone(), value.clone()]),
+            None => attached.push(token.clone()),
+        }
+    }
+    attached
 }
 
 fn register_resolved_path_entry(
@@ -1132,6 +1187,43 @@ minimum = "1.0"
         let mut flagged = command.clone();
         flagged.arguments[0].trailing_var_arg = false;
         assert!(validate_argument_metadata(&flagged).is_err());
+    }
+
+    #[test]
+    fn requests_are_held_to_the_declaration() {
+        let command = PluginCommand::new("close", "close things")
+            .argument(
+                PluginCommandArgument::option("group", PluginCommandArgumentKind::String)
+                    .short('g'),
+            )
+            .argument(PluginCommandArgument::flag("force"));
+        let accept = |arguments: &[&str]| {
+            let arguments: Vec<_> = arguments.iter().map(ToString::to_string).collect();
+            PluginCommandRegistry::accept_arguments(&command, &arguments)
+        };
+        for arguments in [
+            &["-gdev"][..],
+            &["-g=dev"],
+            &["-g", "dev"],
+            &["--group=dev"],
+            &["--group", "dev"],
+        ] {
+            assert_eq!(accept(arguments).unwrap(), ["--group", "dev"]);
+        }
+        // A value may look like an option, but not be one.
+        assert_eq!(accept(&["--group", "-5"]).unwrap(), ["--group", "-5"]);
+        assert_eq!(accept(&["-g", "-x"]).unwrap(), ["--group", "-x"]);
+        for arguments in [
+            &["--gruop", "dev"][..],
+            &["--gruop=dev"],
+            &["-xdev"],
+            &["dev"],
+            &["--group"],
+            &["--group", "--force"],
+            &["--group", "--"],
+        ] {
+            assert!(accept(arguments).is_err(), "{arguments:?} was accepted");
+        }
     }
 
     #[test]
