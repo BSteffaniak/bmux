@@ -7,8 +7,9 @@ participant plugins.
   serves the `StatefulPlugin` handles it creates through the snapshot
   plugin's participant extension point (`bmux.snapshot.participant/v1`),
   in either packaging mode.
-- `SnapshotDirtyFlag` — atomic dirty-mark + last-marked timestamp; the
-  snapshot plugin marks it when a participant reports a change
-  (`snapshot-changes-v1`) and saves once it settles.
+- `SnapshotDirtyFlag` — whether and when saved state changed; the snapshot
+  plugin marks it when a participant reports a change and saves once the
+  changes settle, or after ten debounce windows when they do not. A save takes
+  the marks before it collects, and puts them back if it fails.
 - `SnapshotOrchestratorError`, `RestoreSummary`, `DryRunReport`,
   `SnapshotStatusReport` — orchestration errors and reports.
