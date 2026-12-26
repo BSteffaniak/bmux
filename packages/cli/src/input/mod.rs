@@ -72,6 +72,8 @@ pub struct KeymapDoctorReport {
     pub runtime: Vec<DoctorBinding>,
     pub scroll: Vec<DoctorBinding>,
     pub overlaps: Vec<String>,
+    /// Bindings that a terminal without the kitty keyboard protocol cannot fire.
+    pub kitty_only: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -502,6 +504,13 @@ impl Keymap {
             }
         }
 
+        if !report.kitty_only.is_empty() {
+            lines.push("Only with the kitty keyboard protocol:".to_string());
+            for note in &report.kitty_only {
+                lines.push(format!("  - {note}"));
+            }
+        }
+
         lines
     }
 
@@ -539,7 +548,40 @@ impl Keymap {
             runtime,
             scroll,
             overlaps: self.overlap_warnings(),
+            kitty_only: self.kitty_only_bindings(),
         }
+    }
+
+    /// Bindings with a key that a terminal without the kitty keyboard protocol sends as another
+    /// one: Ctrl+4 is the byte of Ctrl+`\`, and arrives as that.
+    fn kitty_only_bindings(&self) -> Vec<String> {
+        let mut notes = Vec::new();
+        let modes = self
+            .modal_modes
+            .iter()
+            .map(|(id, mode)| (format!("mode {id}"), &mode.bindings));
+        for (scope, bindings) in [
+            ("global".to_owned(), &self.global_bindings),
+            ("runtime".to_owned(), &self.runtime_bindings),
+            ("scroll".to_owned(), &self.scroll_bindings),
+        ]
+        .into_iter()
+        .chain(modes)
+        {
+            for binding in bindings {
+                for stroke in &binding.chord {
+                    if let Some(arrives) = legacy_alias(*stroke) {
+                        notes.push(format!(
+                            "{scope} '{}': other terminals send '{}' for '{}'",
+                            chord_to_string(&binding.chord),
+                            chord_to_string(&[arrives]),
+                            chord_to_string(&[*stroke]),
+                        ));
+                    }
+                }
+            }
+        }
+        notes
     }
 
     #[must_use]
@@ -1179,6 +1221,25 @@ pub fn primary_binding_for_sets<const N: usize>(
     }
 
     best.map(|(_, _, display)| display)
+}
+
+/// The key a terminal without the kitty keyboard protocol sends for Ctrl with the digit or symbol
+/// `stroke`, when that is another one.
+fn legacy_alias(stroke: KeyStroke) -> Option<KeyStroke> {
+    let symbol =
+        matches!(stroke.key, KeyCode::Char(ch) if ch.is_ascii_digit() || ch.is_ascii_punctuation());
+    if !symbol || !stroke.modifiers.ctrl {
+        return None;
+    }
+    let bytes = bmux_keyboard::legacy::encode(&stroke)?;
+    let (alt, byte) = match bytes[..] {
+        [byte] => (false, byte),
+        [0x1b, byte] => (true, byte),
+        _ => return None,
+    };
+    let (mut arrives, _) = bmux_keyboard::legacy::decode_single(byte);
+    arrives.modifiers.alt |= alt;
+    (arrives != stroke).then_some(arrives)
 }
 
 fn has_any_prefix(bindings: &[KeyBinding], strokes: &[KeyStroke]) -> bool {
@@ -2677,6 +2738,43 @@ mod tests {
             processor.process_terminal_event(key_with_kind(control, KeyEventKind::Release)),
             Vec::<RuntimeAction>::new(),
             "the second pane never got the press"
+        );
+    }
+
+    /// A binding on Ctrl+4 to Ctrl+7 and the like never fires in a terminal that sends the same
+    /// byte for another key; the doctor says which key that is.
+    #[test]
+    fn the_doctor_names_bindings_that_need_the_kitty_protocol() {
+        let global = global_bindings(&[
+            ("ctrl+4", RuntimeAction::ShowHelp),
+            ("ctrl+7", RuntimeAction::ShowHelp),
+            ("ctrl+]", RuntimeAction::ShowHelp),
+            ("ctrl+_", RuntimeAction::ShowHelp),
+            ("ctrl+k", RuntimeAction::ShowHelp),
+            ("alt+4", RuntimeAction::ShowHelp),
+        ]);
+        let keymap = Keymap::from_parts("ctrl+a", None, &BTreeMap::new(), &global).unwrap();
+        assert_eq!(
+            keymap.doctor_report().kitty_only,
+            [
+                r"global 'ctrl+4': other terminals send 'ctrl+\' for 'ctrl+4'",
+                "global 'ctrl+7': other terminals send 'ctrl+_' for 'ctrl+7'",
+            ]
+        );
+        let modes = BTreeMap::from([(
+            "normal".to_string(),
+            modal_mode("Normal", false, &[("ctrl+5", RuntimeAction::ShowHelp)]),
+        )]);
+        let none = BTreeMap::new();
+        let modal =
+            Keymap::from_modal_parts_with_scroll(None, "normal", &modes, &none, &none).unwrap();
+        assert_eq!(
+            modal.doctor_report().kitty_only,
+            ["mode normal 'ctrl+5': other terminals send 'ctrl+]' for 'ctrl+5'"]
+        );
+        assert_eq!(
+            Keymap::default_runtime().doctor_report().kitty_only,
+            [""; 0]
         );
     }
 }

@@ -827,6 +827,7 @@ fn run_keymap_doctor_with_config(
                 }))
                 .collect::<Vec<_>>(),
             "overlaps": report.overlaps,
+            "kitty_only": report.kitty_only,
             "attach_effective": attach_effective
                 .iter()
                 .map(|entry| serde_json::json!({
