@@ -167,9 +167,10 @@ fn modules_need_read_access() {
     // Out of the project, also through links.
     let out = require("['../out/m.js', './linked.js', 'linked']");
     let denied = tree.out(&out, &["p"]);
-    for (line, opening) in denied
-        .lines()
-        .zip(["/T/out/m.js", "/T/out/m.js", "/T/out/pkg"])
+    for (line, opening) in
+        denied
+            .lines()
+            .zip(["/T/out", "/T/p/linked.js", "/T/p/node_modules/linked"])
     {
         assert!(line.contains(" ERR_ACCESS_DENIED "), "{line}");
         assert!(
@@ -232,7 +233,7 @@ fn imports_need_read_access() {
     );
     let some = tree.out(code, &["p"]);
     assert!(some.contains("esm\n") && some.contains("dep\n"), "{some}");
-    assert!(some.contains("--allow-fs-read=/T/out/m.js"), "{some}");
+    assert!(some.contains("--allow-fs-read=/T/out\n"), "{some}");
 
     // The program is still an ES module or not as its package.json says.
     let module = "import './esm.mjs';";

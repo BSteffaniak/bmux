@@ -9,7 +9,7 @@ mod os;
 use std::cell::OnceCell;
 use std::ffi::OsStr;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -264,17 +264,20 @@ impl Machine {
 
     /// The error for a module's file `path` that may not be read. Needs nothing.
     pub fn unread_module(&self, path: &Path) -> Denied {
-        let path_ = leads_to(&*self.system, path).unwrap_or_else(|| path.to_path_buf());
-        // A module comes with others: it is their project to open.
-        let project = || {
-            let mut inside = path_.ancestors().skip(1).collect::<Vec<_>>();
-            if let Some(at) = inside.iter().rposition(|path| path.ends_with(NODE_MODULES)) {
-                inside.drain(..=at);
+        let mut denied = self.denied(Need::Read, path, leads_to(&*self.system, path).as_deref());
+        // A module comes with others: its package or directory is to be opened, not each file.
+        // That is told by the names alone.
+        let named = by_name(path);
+        if denied.opening.as_ref() == Some(&named) {
+            let directory = package_of(&named).or_else(|| named.parent());
+            // If it is open already, the file is a link out of it.
+            let is_closed = |path: &&Path| self.reach(Need::Read, path).is_err();
+            let directory = directory.filter(|path| !self.is_too_wide(path));
+            if let Some(directory) = directory.filter(is_closed) {
+                denied.opening = Some(directory.to_path_buf());
             }
-            self.project_of(inside.first()?)
-        };
-        let opening = self.own_project(&path_).or_else(project);
-        self.denied(Need::Read, Some(path), opening.unwrap_or(path_))
+        }
+        denied
     }
 
     /// Whether `path` is in the project the program belongs to. Needs nothing.
@@ -302,9 +305,7 @@ impl Machine {
                 return Ok(real.clone());
             }
         }
-        let real = real.unwrap_or_else(|| path.to_path_buf());
-        let opening = self.own_project(&real).unwrap_or(real);
-        Err(self.denied(need, Some(path), opening))
+        Err(self.denied(need, path, real.as_deref()))
     }
 
     fn need(&self, need: Need) -> Result<(), Denied> {
@@ -312,18 +313,28 @@ impl Machine {
             return Ok(());
         }
         Err(Denied {
+            need,
+            path: None,
             opening: None,
-            ..self.denied(need, None, PathBuf::new())
+            by_settings: self.by_settings(),
         })
     }
 
-    fn denied(&self, need: Need, path: Option<&Path>, opening: PathBuf) -> Denied {
+    /// The error for `path`, which leads to `real`. Scripts see it, so it does not tell where a
+    /// link leads or what is in a closed directory: only that something is in the program's own
+    /// project. Opening the path that was asked for is as good, since places follow links.
+    fn denied(&self, need: Need, path: &Path, real: Option<&Path>) -> Denied {
+        let own = real.and_then(|real| self.own_project(real));
         Denied {
             need,
-            path: path.map(Path::to_path_buf),
-            opening: Some(opening),
-            by_settings: self.permissions.as_ref().is_some_and(|p| p.by_settings),
+            path: Some(path.to_path_buf()),
+            opening: Some(own.unwrap_or_else(|| by_name(path))),
+            by_settings: self.by_settings(),
         }
+    }
+
+    fn by_settings(&self) -> bool {
+        self.permissions.as_ref().is_some_and(|p| p.by_settings)
     }
 
     /// The directory of the program's project, if `path` is there.
@@ -347,6 +358,41 @@ impl Machine {
     fn is_too_wide(&self, directory: &Path) -> bool {
         let home = self.permissions.as_ref().and_then(|p| p.home.as_ref());
         directory.parent().is_none() || home.is_some_and(|home| home.starts_with(directory))
+    }
+}
+
+/// `path` without `.` and `..`, going by its names alone.
+fn by_name(path: &Path) -> PathBuf {
+    let mut plain = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                plain.pop();
+            }
+            part => plain.push(part),
+        }
+    }
+    plain
+}
+
+/// The directory of the package that `path` is in: the one after the first `node_modules` in it,
+/// or that itself.
+fn package_of(path: &Path) -> Option<&Path> {
+    let inside: Vec<_> = path.ancestors().collect();
+    let modules = inside
+        .iter()
+        .rposition(|path| path.ends_with(NODE_MODULES))?;
+    let name = modules.checked_sub(1).map(|at| inside[at]);
+    let is_scope = |path: &Path| {
+        let name = path.file_name().unwrap_or_default();
+        name.as_encoded_bytes().starts_with(b"@")
+    };
+    match name {
+        Some(scope) if is_scope(scope) => {
+            Some(modules.checked_sub(2).map_or(scope, |at| inside[at]))
+        }
+        name => Some(name.unwrap_or(inside[modules])),
     }
 }
 

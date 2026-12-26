@@ -1,4 +1,5 @@
 //! That nothing gets past the permissions.
+#![allow(clippy::disallowed_methods)] // One test reads the sources.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -200,6 +201,34 @@ fn every_method_that_needs_a_permission_refuses_without() {
     );
 }
 
+/// `clippy.toml` refuses the functions of `std`, but not those of other crates.
+#[test]
+fn only_the_machine_uses_the_crates_that_reach_the_system() {
+    fn look(directory: &Path, found: &mut BTreeSet<String>) {
+        for entry in std::fs::read_dir(directory).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                look(&path, found);
+            } else if path.extension().is_some_and(|end| end == "rs") {
+                let source = std::fs::read_to_string(&path).unwrap();
+                let crates = ["rustix", "sysinfo", "libc", "windows_sys"];
+                if crates
+                    .iter()
+                    .any(|name| source.contains(&format!("{name}::")))
+                {
+                    found.insert(path.file_name().unwrap().to_string_lossy().into_owned());
+                }
+            }
+        }
+    }
+    let mut found = BTreeSet::new();
+    look(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+        &mut found,
+    );
+    assert_eq!(found.into_iter().collect::<Vec<_>>(), ["os.rs"]);
+}
+
 #[test]
 fn a_program_reads_itself_and_may_end_itself() {
     let system = Rc::new(Pretend {
@@ -302,7 +331,7 @@ fn paths_count_where_links_lead() {
 }
 
 #[test]
-fn errors_propose_projects_but_never_the_home_directory() {
+fn errors_tell_nothing_about_closed_places() {
     let system = Rc::new(Pretend {
         files: vec![
             "/home/me/package.json",
@@ -314,7 +343,14 @@ fn errors_propose_projects_but_never_the_home_directory() {
             "/home/me/q/package.json",
             "/home/me/q/node_modules/e/package.json",
             "/home/me/q/node_modules/e/i.js",
+            "/home/me/q/lib/m.js",
         ],
+        links: BTreeMap::from([
+            ("/home/me/p/out", "/home/me/q/lib"),
+            ("/home/me/p/node_modules/w", "/home/me/q/lib"),
+            ("/home/me/p/node_modules/@s/w", "/home/me/q/lib"),
+            ("/home/me/in", "/home/me/p/src"),
+        ]),
         ..Pretend::default()
     });
     let closed = Access::Restricted(Permissions {
@@ -341,8 +377,33 @@ fn errors_propose_projects_but_never_the_home_directory() {
     for (main, path, module, expected) in [
         (main, "/home/me/p/x", false, "/home/me/p"),
         (main, "/home/me/p/node_modules/d/i.js", true, "/home/me/p"),
-        (main, "/home/me/q/node_modules/e/i.js", true, "/home/me/q"),
+        // The project of the program is no secret, also when a link leads there.
+        (main, "/home/me/in/main2.js", false, "/home/me/p"),
+        // Not where links lead, nor that there is a package.json above.
+        (main, "/home/me/p/out", false, "/home/me/p/out"),
+        (main, "/home/me/p/out/m.js", true, "/home/me/p/out"),
+        (
+            main,
+            "/home/me/p/node_modules/w/m.js",
+            true,
+            "/home/me/p/node_modules/w",
+        ),
+        (
+            main,
+            "/home/me/p/node_modules/@s/w/m.js",
+            true,
+            "/home/me/p/node_modules/@s/w",
+        ),
+        (
+            main,
+            "/home/me/q/node_modules/e/i.js",
+            true,
+            "/home/me/q/node_modules/e",
+        ),
+        (main, "/home/me/node_modules", true, "/home/me/node_modules"),
+        (main, "/home/me/q/lib/m.js", true, "/home/me/q/lib"),
         (main, "/home/me/q/x", false, "/home/me/q/x"),
+        (main, "/home/me/q/none/../x", false, "/home/me/q/x"),
         (main, "/home/me/x.js", true, "/home/me/x.js"),
         (main, "/etc/x", false, "/etc/x"),
         (

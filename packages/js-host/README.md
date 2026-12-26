@@ -185,7 +185,8 @@ model.
 
 - What is refused throws `ERR_ACCESS_DENIED`, with `permission` and `resource`
   as in Node, and a message that names the option and the setting that open it:
-  for modules the project's directory, not each file.
+  for modules the project or package, not each file. It does not tell where a
+  link leads or what is in a closed directory.
 - The program's own file can always be read. Its `package.json` counts for what
   kind of module it is and where its names lead, but scripts cannot read it.
 - A path counts where it leads: a link in an open directory to a file outside
