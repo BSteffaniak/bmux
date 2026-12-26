@@ -322,6 +322,39 @@ async fn host_pane_output_reaches_rolling_and_manual_recordings_in_both_modes() 
         // Nothing keeps input now: the rolling recording does not capture it.
         assert!(!slot.accepts(RecordingEventKind::PaneInputRaw, meta(session)));
 
+        // A cut has everything the host produced before it was asked for, queued or not.
+        produce(session, 1200..1210);
+        let cut = commands
+            .cut(None, None, None, None, None)
+            .await?
+            .expect("the rolling recording is cut");
+        assert_eq!(
+            output(&read_events(&cut), session),
+            expected(0..1210),
+            "{mode:?}"
+        );
+        produce(session, 1210..1220);
+        let mut job = commands
+            .queue_cut(None, None, None, None, None, None)
+            .await?;
+        while job.status != recording_types::RecordingJobStatus::Completed {
+            assert_eq!(job.error, None, "{mode:?}");
+            switchy_async::time::sleep(std::time::Duration::from_millis(5)).await;
+            job = state.job_status(job.id).await?.expect("the job is kept");
+        }
+        let queued = job.recording_id.expect("the job names its recording");
+        let queued = state
+            .list_recordings()
+            .await?
+            .into_iter()
+            .find(|recording| recording.id == queued)
+            .expect("listed");
+        assert_eq!(
+            output(&read_events(&queued), session),
+            expected(0..1220),
+            "{mode:?}"
+        );
+
         let rolling_id = commands
             .rolling_stop()
             .await?
@@ -334,7 +367,7 @@ async fn host_pane_output_reaches_rolling_and_manual_recordings_in_both_modes() 
         let segments: Vec<String> =
             serde_json::from_value(manifest["summary"]["segments"].clone()).unwrap();
         let rolled = read_segments(directory, &segments);
-        assert_eq!(output(&rolled, session), expected(0..1200), "{mode:?}");
+        assert_eq!(output(&rolled, session), expected(0..1220), "{mode:?}");
         assert_eq!(
             output(&rolled, other_session),
             expected(0..20),
@@ -346,6 +379,57 @@ async fn host_pane_output_reaches_rolling_and_manual_recordings_in_both_modes() 
         host.shutdown().await?;
         // Deactivation withdrew the plugin's sink.
         assert!(slot.current().is_none(), "{mode:?}");
+        let _ = std::fs::remove_dir_all(&root);
+        Ok(())
+    })
+    .await
+    .unwrap();
+}
+
+/// Panes that never stop printing do not hold a cut up: it waits for what came before it only.
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cut_is_made_while_output_never_stops_in_both_modes() {
+    both_modes(|mode| async move {
+        let root = recordings_root(mode);
+        let (host, slot) = host(mode, &root).await?;
+        let commands = host.client::<recording_commands::v3::Client>();
+        let state = host.client::<recording_state::v1::Client>();
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let panes = (0..4)
+            .map(|_| {
+                let (slot, stop) = (slot.clone(), stop.clone());
+                std::thread::spawn(move || {
+                    while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                        slot.record(
+                            RecordingEventKind::PaneOutputRaw,
+                            RecordingPayload::Bytes {
+                                data: vec![b'y'; 1024],
+                            },
+                            RecordMeta::default(),
+                        );
+                    }
+                })
+            })
+            .collect::<Vec<_>>();
+        switchy_async::time::sleep(std::time::Duration::from_millis(200)).await;
+        let cut = switchy_async::time::timeout(std::time::Duration::from_secs(20), async {
+            let mut job = commands
+                .queue_cut(Some(1), None, None, None, None, None)
+                .await?;
+            while job.recording_id.is_none() {
+                assert_eq!(job.error, None, "{mode:?}");
+                switchy_async::time::sleep(std::time::Duration::from_millis(5)).await;
+                job = state.job_status(job.id).await?.expect("the job is kept");
+            }
+            bmux_plugin_test::Result::Ok(())
+        })
+        .await;
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        for pane in panes {
+            pane.join().unwrap();
+        }
+        cut.expect("the cut does not wait for the output to stop")?;
+        host.shutdown().await?;
         let _ = std::fs::remove_dir_all(&root);
         Ok(())
     })

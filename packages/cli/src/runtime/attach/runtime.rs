@@ -3124,6 +3124,19 @@ impl DisplayCaptureFanout {
         }
     }
 
+    /// Have what was drawn so far written to disk, for a cut that waits for it.
+    fn sync(&mut self) {
+        let mut failed = Vec::new();
+        for (id, writer) in &self.writers {
+            if writer.request_sync().is_err() {
+                failed.push(*id);
+            }
+        }
+        for id in failed {
+            self.close_recording(id);
+        }
+    }
+
     fn close_all(&mut self) {
         let ids: Vec<Uuid> = self.writers.keys().copied().collect();
         for id in ids {
@@ -11062,6 +11075,7 @@ async fn handle_attach_stream_server_event(
                 Ok(bmux_recording_plugin_api::recording_events::RecordingEvent::CutStarted {
                     ..
                 }) => {
+                    display_capture.sync();
                     view_state.set_transient_status(
                         "recording cut started".to_string(),
                         Instant::now(),
