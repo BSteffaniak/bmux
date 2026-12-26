@@ -38,9 +38,18 @@ pub struct PlaybookPlugin {
     poller: Mutex<Option<Poller>>,
 }
 
+/// The thread that watches running playbooks. It is parked while none runs;
+/// whatever may have started one unparks it.
 struct Poller {
     stop: Arc<std::sync::atomic::AtomicBool>,
     thread: std::thread::JoinHandle<()>,
+}
+
+impl Poller {
+    fn stop(&self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Release);
+        self.thread.thread().unpark();
+    }
 }
 
 impl Drop for PlaybookPlugin {
@@ -48,9 +57,7 @@ impl Drop for PlaybookPlugin {
         // The host drains before destruction. A defensive drop must at least
         // close the weak-owner poll loop, without claiming runner cleanup.
         if let Ok(Some(poller)) = self.poller.get_mut() {
-            poller
-                .stop
-                .store(true, std::sync::atomic::Ordering::Release);
+            poller.stop();
         }
     }
 }
@@ -279,9 +286,7 @@ fn settle_shutdown(runner: &Mutex<runner::Owner>) -> Result<(), PluginCommandErr
 }
 
 fn stop_poller(poller: Poller) -> Result<(), PluginCommandError> {
-    poller
-        .stop
-        .store(true, std::sync::atomic::Ordering::Release);
+    poller.stop();
     poller
         .thread
         .join()
@@ -318,7 +323,19 @@ impl PlaybookPlugin {
         action: impl FnOnce(&mut runner::Owner) -> Result<T, String> + Send + 'static,
     ) -> author::Result<Result<T, PlaybookError>> {
         let runner = Arc::clone(&self.runner);
-        author::blocking(name, move || with_owner(&runner, action)).await
+        let poller = self.poller.lock().ok().and_then(|poller| {
+            let poller = poller.as_ref()?;
+            Some(poller.thread.thread().clone())
+        });
+        author::blocking(name, move || {
+            let result = with_owner(&runner, action);
+            // It may have started a playbook.
+            if let Some(poller) = poller {
+                poller.unpark();
+            }
+            result
+        })
+        .await
     }
 
     async fn control(
@@ -349,10 +366,13 @@ impl PlaybookPlugin {
                     let Some(owner) = owner.upgrade() else {
                         break;
                     };
-                    if let Ok(mut owner) = owner.lock() {
-                        owner.poll();
+                    let running = owner.lock().is_ok_and(|mut owner| owner.poll());
+                    drop(owner);
+                    if running {
+                        std::thread::park_timeout(std::time::Duration::from_millis(25));
+                    } else {
+                        std::thread::park();
                     }
-                    std::thread::sleep(std::time::Duration::from_millis(25));
                 }
             })
             .map_err(|error| PluginCommandError::failed(error.to_string()))?;
@@ -388,6 +408,56 @@ mod lifecycle_tests {
         plugin.drain().unwrap();
         assert!(plugin.poller.lock().unwrap().is_none());
         plugin.start_poller().unwrap();
+        plugin.drain().unwrap();
+    }
+
+    /// The poller sleeps until a playbook starts, sees it through without
+    /// anybody asking for its status, and sleeps again.
+    #[cfg(unix)]
+    #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_poller_is_parked_while_no_playbook_runs() {
+        use bmux_test_support::wait;
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        std::fs::write(root.path().join("deck.playbook"), "new-session\n").unwrap();
+        // Answers no protocol probe, so the attempt fails once it has exited.
+        let executable = root.path().join("worker");
+        std::fs::write(&executable, "#!/bin/sh\nsleep 0.3\n").unwrap();
+        std::fs::set_permissions(&executable, {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::Permissions::from_mode(0o700)
+        })
+        .unwrap();
+        let mut specification = runner::tests::specification(root.path());
+        specification.executable = executable.display().to_string();
+
+        let plugin = PlaybookPlugin::default();
+        plugin.start_poller().unwrap();
+        let polls = || plugin.runner.lock().unwrap().polls;
+        let parked = || {
+            wait::until("the first look", || polls() > 0);
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            let before = polls();
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            assert_eq!(polls(), before, "nothing runs");
+        };
+        parked();
+        let attempt = plugin
+            .owned("test-start", move |owner| {
+                let attempt = owner.prepare(specification)?;
+                owner.start(attempt.generation)
+            })
+            .await
+            .unwrap()
+            .unwrap();
+        wait::until("the attempt to settle on its own", || {
+            plugin
+                .runner
+                .lock()
+                .unwrap()
+                .phase(attempt.generation)
+                .is_some_and(|phase| phase == "failed")
+        });
+        parked();
         plugin.drain().unwrap();
     }
 

@@ -15,6 +15,9 @@ const STOP_DEADLINE: Duration = Duration::from_secs(10);
 pub(super) struct Owner {
     runs: BTreeMap<u64, Run>,
     generation: u64,
+    /// How often [`Self::poll`] ran.
+    #[cfg(test)]
+    pub(super) polls: u64,
 }
 
 struct Run {
@@ -100,13 +103,28 @@ impl Owner {
         Ok(true)
     }
 
-    pub(super) fn poll(&mut self) {
+    /// Look at every run. Returns whether one had a process to look after:
+    /// only then is there anything to see by looking again. (One that just
+    /// ended is looked at once more, for what it wrote last.)
+    pub(super) fn poll(&mut self) -> bool {
+        #[cfg(test)]
+        {
+            self.polls += 1;
+        }
+        let running = self.runs.values().any(|run| run.child.is_some());
         for run in self.runs.values_mut() {
             if let Err(error) = run.refresh() {
                 run.snapshot.diagnostic = Some(error.chars().take(2048).collect());
                 run.snapshot.revision += 1;
             }
         }
+        running
+    }
+
+    /// The phase last seen of an attempt, without looking again.
+    #[cfg(test)]
+    pub(super) fn phase(&self, generation: u64) -> Option<&str> {
+        Some(self.runs.get(&generation)?.snapshot.phase.as_str())
     }
 
     pub(super) fn prepare(&mut self, mut spec: Preparation) -> Result<Attempt> {
@@ -718,7 +736,7 @@ fn message(error: impl std::fmt::Display) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     #[test]
@@ -779,7 +797,7 @@ mod tests {
         run.cleanup_runtime().unwrap();
     }
 
-    fn specification(root: &Path) -> Preparation {
+    pub(crate) fn specification(root: &Path) -> Preparation {
         // Admission requires canonical paths; macOS TMPDIR may use /var instead of /private/var.
         let canonical_root = root.canonicalize().unwrap();
         let root = canonical_root.as_path();
