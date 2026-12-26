@@ -3432,6 +3432,10 @@ const RUNTIME_ACTION_ALLOWLIST: &[&str] = &[
     "SwitchProfile",
     "PluginCommand",
     "ForwardToPane",
+    "ScrollUpHalfPage",
+    "ScrollDownHalfPage",
+    "MoveCursorLineStart",
+    "MoveCursorLineEnd",
 ];
 
 #[test]

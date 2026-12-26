@@ -339,7 +339,7 @@ Attach UI defaults (user-overridable via keybindings):
 - `Ctrl-A ?`: help, with every key that works
 - `Ctrl-A c`: new tab; `Ctrl-A x`: close the pane
 - `Ctrl-A [`: enter scrollback mode for the focused pane
-- scrollback mode: arrows or `h/j/k/l` move the cursor, `v` starts selection, `y` copies selection, `Enter` copies selection and exits (or just exits if nothing is selected), `PageUp/PageDown` page, `Ctrl-Y/Ctrl-E` line-scroll the viewport, `g/G` top/bottom, `Ctrl-A ]` or `Esc` cancel selection / exit
+- scrollback mode: arrows or `h/j/k/l` move the cursor, `v` starts selection, `y` copies selection, `Enter` copies selection and exits (or just exits if nothing is selected), `0`/`Home` and `$`/`End` move it to the start and end of the line, `PageUp/PageDown` or `Ctrl-B/Ctrl-F` page, `Ctrl-U/Ctrl-D` half a page, `Ctrl-Y/Ctrl-E` line-scroll the viewport, `g/G` top/bottom, `Ctrl-A ]`, `Ctrl-C` or `Esc` cancel selection / exit. A default key gives way to a chord of yours that starts with it (`Ctrl-F n`); a binding under `[keybindings.scroll]` does not
 
 Key names are case-insensitive: write a shifted letter as `shift+g`
 (`G` alone means `g`). A binding matches the key however the terminal

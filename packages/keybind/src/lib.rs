@@ -91,6 +91,10 @@ pub enum RuntimeAction {
         args: Vec<String>,
     },
     ForwardToPane(Vec<u8>),
+    ScrollUpHalfPage,
+    ScrollDownHalfPage,
+    MoveCursorLineStart,
+    MoveCursorLineEnd,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -135,6 +139,10 @@ enum ActionTarget {
     MoveCursorDown,
     CopyScrollback,
     ConfirmScrollback,
+    ScrollUpHalfPage,
+    ScrollDownHalfPage,
+    MoveCursorLineStart,
+    MoveCursorLineEnd,
     ExitMode,
     Plugin {
         plugin_id: &'static str,
@@ -165,6 +173,10 @@ impl ActionTarget {
             Self::MoveCursorDown => RuntimeAction::MoveCursorDown,
             Self::CopyScrollback => RuntimeAction::CopyScrollback,
             Self::ConfirmScrollback => RuntimeAction::ConfirmScrollback,
+            Self::ScrollUpHalfPage => RuntimeAction::ScrollUpHalfPage,
+            Self::ScrollDownHalfPage => RuntimeAction::ScrollDownHalfPage,
+            Self::MoveCursorLineStart => RuntimeAction::MoveCursorLineStart,
+            Self::MoveCursorLineEnd => RuntimeAction::MoveCursorLineEnd,
             Self::ExitMode => RuntimeAction::ExitMode,
             Self::Plugin {
                 plugin_id,
@@ -197,6 +209,10 @@ pub const fn action_to_name(action: &RuntimeAction) -> &'static str {
         RuntimeAction::MoveCursorDown => "move_cursor_down",
         RuntimeAction::CopyScrollback => "copy_scrollback",
         RuntimeAction::ConfirmScrollback => "confirm_scrollback",
+        RuntimeAction::ScrollUpHalfPage => "scroll_up_half_page",
+        RuntimeAction::ScrollDownHalfPage => "scroll_down_half_page",
+        RuntimeAction::MoveCursorLineStart => "move_cursor_line_start",
+        RuntimeAction::MoveCursorLineEnd => "move_cursor_line_end",
         RuntimeAction::ExitMode => "exit_mode",
         RuntimeAction::EnterMode(_) => "enter_mode",
         RuntimeAction::SwitchProfile(_) => "switch_profile",
@@ -353,6 +369,30 @@ const STATIC_BINDABLE_ACTIONS: &[StaticBindableAction] = &[
         "Move Cursor Down",
         "keybind: move_cursor_down",
         ActionTarget::MoveCursorDown,
+    ),
+    static_action(
+        "scroll_up_half_page",
+        "Scroll Up Half Page",
+        "keybind: scroll_up_half_page",
+        ActionTarget::ScrollUpHalfPage,
+    ),
+    static_action(
+        "scroll_down_half_page",
+        "Scroll Down Half Page",
+        "keybind: scroll_down_half_page",
+        ActionTarget::ScrollDownHalfPage,
+    ),
+    static_action(
+        "move_cursor_line_start",
+        "Move Cursor Line Start",
+        "keybind: move_cursor_line_start",
+        ActionTarget::MoveCursorLineStart,
+    ),
+    static_action(
+        "move_cursor_line_end",
+        "Move Cursor Line End",
+        "keybind: move_cursor_line_end",
+        ActionTarget::MoveCursorLineEnd,
     ),
     static_action(
         "copy_scrollback",
