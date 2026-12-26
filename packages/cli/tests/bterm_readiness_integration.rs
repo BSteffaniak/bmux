@@ -48,7 +48,7 @@ async fn managed_companion_idle_watch_does_not_block_handshake_or_lose_host_orig
             .spawn()
             .unwrap(),
     );
-    let endpoint = bmux_ipc::IpcEndpoint::UnixSocket(server.runtime_dir.join("server.sock"));
+    let endpoint = server.endpoint();
     // Startup, policy verification and configuration finish on their own; the
     // deadline only bounds a hang, however slowly a loaded machine gets there.
     let deadline = Instant::now() + support::HANG_GUARD;
@@ -122,7 +122,7 @@ async fn managed_companion_idle_watch_does_not_block_handshake_or_lose_host_orig
 async fn fresh_companion_exposes_authoritative_readiness() {
     let mut server = support::ServerEnv::new("bterm-readiness");
     server.start();
-    let endpoint = bmux_ipc::IpcEndpoint::UnixSocket(server.runtime_dir.join("server.sock"));
+    let endpoint = server.endpoint();
     // Activation verifies identity before serving readiness requests.
     let mut client =
         bmux_client::BmuxClient::connect(&endpoint, support::HANG_GUARD, "bterm-readiness-test")

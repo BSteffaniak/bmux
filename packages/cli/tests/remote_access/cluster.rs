@@ -17,7 +17,7 @@ use crate::support::REQUEST_DEADLINE;
 /// The host's own server, as its owner reaches it.
 pub async fn owner(host: &Host) -> BmuxClient {
     BmuxClient::connect(
-        &bmux_ipc::IpcEndpoint::UnixSocket(host.env.runtime_dir.join("server.sock")),
+        &host.env.endpoint(),
         REQUEST_DEADLINE,
         "remote-access-cluster",
     )

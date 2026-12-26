@@ -82,7 +82,7 @@ impl AttachEndpointConnector for ServerConfigConnector {
 
 async fn local_connection(server: &ServerEnv) -> BmuxClient {
     BmuxClient::connect(
-        &bmux_ipc::IpcEndpoint::UnixSocket(server.runtime_dir.join("server.sock")),
+        &server.endpoint(),
         crate::support::HANG_GUARD,
         "cluster-frame-replication-integration",
     )

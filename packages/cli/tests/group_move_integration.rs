@@ -45,7 +45,7 @@ type TabResult = Result<
 async fn real_group_move_keeps_server_responsive() {
     let mut server = support::ServerEnv::new("group-move");
     server.start();
-    let endpoint = bmux_ipc::IpcEndpoint::UnixSocket(server.runtime_dir.join("server.sock"));
+    let endpoint = server.endpoint();
     let mut client =
         bmux_client::BmuxClient::connect(&endpoint, support::HANG_GUARD, "group-move-test")
             .await

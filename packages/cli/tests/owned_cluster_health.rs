@@ -46,7 +46,7 @@ fn cluster_checks_use_owner_in_selected_server_but_cannot_repair() {
         // The owner's selected server resolves the member in its own saved hosts; this
         // test process's profile has none.
         let mut client = bmux_client::BmuxClient::connect(
-            &bmux_ipc::IpcEndpoint::UnixSocket(owner.env.runtime_dir.join("server.sock")),
+            &owner.env.endpoint(),
             support::HANG_GUARD,
             "cluster-health-integration",
         )

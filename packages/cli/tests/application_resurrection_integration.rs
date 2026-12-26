@@ -543,7 +543,7 @@ while True: time.sleep(1)
         format!("$env.config = ($env.config | upsert show_banner false | upsert hooks.pre_prompt [{{|| $'($nu.pid)(char newline)' | save --append '{}' }}])\n", shell_ready.display()),
     ).unwrap();
     server.start();
-    let endpoint = bmux_ipc::IpcEndpoint::UnixSocket(server.runtime_dir.join("server.sock"));
+    let endpoint = server.endpoint();
     let mut connection =
         bmux_client::BmuxClient::connect(&endpoint, HANG_GUARD, "resurrection-test")
             .await

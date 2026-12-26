@@ -54,7 +54,7 @@ async fn checked_capture_input_and_cross_client_denials_survive_streaming_upgrad
     let mut server = support::ServerEnv::new("bterm-interactions");
     server.write_config("[general]\ndefault_shell = '/bin/bash'\n");
     server.start();
-    let endpoint = bmux_ipc::IpcEndpoint::UnixSocket(server.runtime_dir.join("server.sock"));
+    let endpoint = server.endpoint();
     let mut owner = connect(&endpoint).await;
     let session = panes::new_session_with_runtime(&mut owner, Some("checked-interactions".into()))
         .await
@@ -274,7 +274,7 @@ async fn pane_direct_input_round_trip_benchmark() {
     let mut server = support::ServerEnv::new("direct-input-latency");
     server.write_config("[general]\ndefault_shell = '/bin/cat'\n");
     server.start();
-    let endpoint = bmux_ipc::IpcEndpoint::UnixSocket(server.runtime_dir.join("server.sock"));
+    let endpoint = server.endpoint();
     let mut owner = connect(&endpoint).await;
     let session = panes::new_session_with_runtime(&mut owner, Some("direct-input-latency".into()))
         .await

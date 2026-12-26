@@ -291,6 +291,18 @@ impl ServerEnv {
         self.root.path()
     }
 
+    /// Where this server listens: its socket, or its named pipe on Windows.
+    #[allow(dead_code)] // This shared fixture module is compiled separately by each integration target.
+    #[must_use]
+    pub fn endpoint(&self) -> bmux_ipc::IpcEndpoint {
+        bmux_client::endpoint_from_paths(&bmux_config::ConfigPaths::new(
+            self.config_dir.clone(),
+            self.runtime_dir.clone(),
+            self.data_dir.clone(),
+            self.state_dir.clone(),
+        ))
+    }
+
     pub fn write_config(&self, contents: &str) {
         std::fs::write(self.config_dir.join("bmux.toml"), contents)
             .expect("write isolated bmux config");

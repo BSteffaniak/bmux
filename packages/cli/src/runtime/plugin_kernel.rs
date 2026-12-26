@@ -3318,6 +3318,16 @@ mod tests {
         directory
     }
 
+    /// An endpoint of this system for a server that runs with its files in `directory`.
+    fn endpoint_in(directory: &std::path::Path) -> bmux_ipc::IpcEndpoint {
+        bmux_client::endpoint_from_paths(&bmux_config::ConfigPaths::new(
+            directory.join("config"),
+            directory.join("private"),
+            directory.join("data"),
+            directory.join("state"),
+        ))
+    }
+
     #[switchy_async::test]
     async fn owned_host_bridge_is_in_process_isolated_and_revoked_on_drop() {
         let directory = private_scope_directory();
@@ -4185,7 +4195,7 @@ mod tests {
     #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
     async fn nested_service_kernel_scope_restores_bound_parent() {
         let directory = private_scope_directory();
-        let endpoint = bmux_ipc::IpcEndpoint::unix_socket(directory.path().join("private/s"));
+        let endpoint = endpoint_in(directory.path());
         let server = BmuxServer::new(endpoint.clone());
         server
             .register_service_handler(
@@ -4313,8 +4323,7 @@ mod tests {
             .prefix("bmux-overlap-")
             .tempdir_in(bmux_test_tmp::root())
             .unwrap();
-        let path = directory.path().join("private/s");
-        let endpoint = bmux_ipc::IpcEndpoint::unix_socket(path.clone());
+        let endpoint = endpoint_in(directory.path());
         let server = BmuxServer::new(endpoint.clone());
         let (bindings, revocations): (Vec<Arc<StreamAdmissionBinding>>, Vec<StreamRevocation>) = (0
             ..2)
@@ -4545,7 +4554,9 @@ mod tests {
         drop(peers);
         task.abort();
         let _ = task.await;
-        std::fs::remove_file(path).unwrap();
+        if let Some(socket) = endpoint.as_unix_socket() {
+            std::fs::remove_file(socket).unwrap();
+        }
     }
 
     #[test]

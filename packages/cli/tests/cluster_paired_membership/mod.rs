@@ -121,7 +121,7 @@ fn assert_pairing_is_not_cluster_authority(node: &Host, target: &str) {
         .expect("test runtime");
     runtime.block_on(async {
         let mut connection = bmux_client::BmuxClient::connect(
-            &bmux_ipc::IpcEndpoint::UnixSocket(node.env.runtime_dir.join("server.sock")),
+            &node.env.endpoint(),
             crate::support::HANG_GUARD,
             "cluster-paired-authority",
         )

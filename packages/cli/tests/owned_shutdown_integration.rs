@@ -12,7 +12,7 @@ async fn one_stop_completes_all_runtimes_and_publishes_matching_receipt() {
         "[general]\ndefault_shell = '/bin/sh'\n[behavior]\nrestore_last_layout = true\n",
     );
     server.start();
-    let endpoint = bmux_ipc::IpcEndpoint::UnixSocket(server.runtime_dir.join("server.sock"));
+    let endpoint = server.endpoint();
     let mut connection =
         bmux_client::BmuxClient::connect(&endpoint, support::HANG_GUARD, "shutdown-test")
             .await

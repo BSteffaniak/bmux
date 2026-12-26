@@ -2289,7 +2289,10 @@ async fn connect_local(endpoint: &IpcEndpoint) -> Result<ClientStream> {
     }
 }
 
-fn endpoint_from_paths(paths: &ConfigPaths) -> IpcEndpoint {
+/// The endpoint a server started with `paths` listens on: its socket, or its
+/// named pipe on Windows.
+#[must_use]
+pub fn endpoint_from_paths(paths: &ConfigPaths) -> IpcEndpoint {
     #[cfg(unix)]
     {
         IpcEndpoint::unix_socket(paths.server_socket())

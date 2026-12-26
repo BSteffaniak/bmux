@@ -101,7 +101,7 @@ async fn invoke<Q: serde::Serialize, R: serde::de::DeserializeOwned>(
 }
 
 async fn connect(server: &support::ServerEnv, name: &str) -> bmux_client::BmuxClient {
-    let endpoint = bmux_ipc::IpcEndpoint::UnixSocket(server.runtime_dir.join("server.sock"));
+    let endpoint = server.endpoint();
     bmux_client::BmuxClient::connect(&endpoint, Duration::from_secs(5), name)
         .await
         .expect("connect")

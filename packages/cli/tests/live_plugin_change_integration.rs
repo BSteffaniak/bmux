@@ -142,7 +142,7 @@ fn select(root: &Path, directories: &[PathBuf], compatibility: &str) {
 }
 
 async fn connect(server: &support::ServerEnv, name: &str) -> BmuxClient {
-    let endpoint = bmux_ipc::IpcEndpoint::UnixSocket(server.runtime_dir.join("server.sock"));
+    let endpoint = server.endpoint();
     BmuxClient::connect(&endpoint, support::HANG_GUARD, name)
         .await
         .expect("connect")

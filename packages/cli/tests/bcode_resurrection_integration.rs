@@ -152,7 +152,7 @@ os.execv(binary, args)
         if index == 0 {
             server.start();
         }
-        let endpoint = bmux_ipc::IpcEndpoint::UnixSocket(server.runtime_dir.join("server.sock"));
+        let endpoint = server.endpoint();
         let mut connection =
             bmux_client::BmuxClient::connect(&endpoint, support::HANG_GUARD, "bcode-resurrection")
                 .await
