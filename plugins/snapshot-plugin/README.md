@@ -9,7 +9,13 @@ a dynamic library) into one combined envelope at
 report changes with `snapshot-changes-v1` `mark-dirty`; the plugin saves
 once a change settles for its debounce window. It restores the saved file
 in its host lifecycle startup step, before the host reports ready, and saves
-the final snapshot in its persist-phase shutdown step. Save, restore and
+the final snapshot in its persist-phase shutdown step. What it cannot restore
+does not stop the rest: the file is kept as
+`bmux-snapshot-v1.unrestored-<checksum>.json` beside it, whoever attaches first
+is told, and saving goes on. A file that cannot be read at all is never
+replaced; nothing is saved until it is out of the way. A restore into a
+running server (`bmux server restore --yes`) is refused while a session runs
+there, before it changes anything. Save, restore and
 status are the typed `snapshot-state` and `snapshot-commands` services of
 `bmux_snapshot_plugin_api`.
 

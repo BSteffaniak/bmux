@@ -35,6 +35,7 @@ pub mod declaration {
 
 mod cli;
 mod managed_catalog;
+mod notice;
 mod orchestrator;
 mod participant;
 
@@ -81,6 +82,8 @@ pub struct SnapshotPlugin {
     /// Participant quiesce is admitted only during the shutdown step.
     quiesce_admitted: Admission,
     client_preflight: Option<fn() -> std::result::Result<(), PluginCommandError>>,
+    /// Shows whoever attaches next what the startup step could not restore.
+    notice: switchy_thread::sync::RwLock<Option<notice::Notice>>,
 }
 
 impl Default for SnapshotPlugin {
@@ -90,6 +93,7 @@ impl Default for SnapshotPlugin {
             restore_admitted: Admission::new(false),
             quiesce_admitted: Admission::new(false),
             client_preflight: None,
+            notice: switchy_thread::sync::RwLock::new(None),
         }
     }
 }
@@ -257,6 +261,7 @@ impl Plugin for SnapshotPlugin {
         .await??;
         *slot_mut(&self.orchestrator)? = Some(Arc::clone(&orchestrator));
         start_debounce(&orchestrator)?;
+        *slot_mut(&self.notice)? = notice::Notice::spawn(cx)?;
         Ok(())
     }
 
@@ -285,9 +290,10 @@ async fn admitted<T>(admission: &Admission, work: impl std::future::Future<Outpu
 }
 
 impl lifecycle::Behavior for SnapshotPlugin {
-    /// Restore the saved snapshot before the host reports ready. A failed
-    /// restore keeps snapshot writes blocked, so no write can replace the
-    /// source snapshot; the host keeps running.
+    /// Restore the saved snapshot before the host reports ready; the host
+    /// runs whatever comes of it. What could not be restored is kept (see
+    /// [`BmuxSnapshotOrchestrator::restore_if_present`]) and shown to whoever
+    /// attaches first.
     async fn startup(&self, _cx: &Call) -> author::Result<()> {
         let Some(orchestrator) = self.orchestrator() else {
             return Ok(());
@@ -300,9 +306,13 @@ impl lifecycle::Behavior for SnapshotPlugin {
                 summary.failed_plugins
             ),
             Ok(None) => {}
-            Err(error) => warn!(
-                "bmux snapshot restore failed; persisted snapshot writes remain blocked: {error}"
-            ),
+            Err(error) => {
+                let saving = orchestrator.writes_allowed().unwrap_or(false);
+                warn!(saving, "bmux snapshot restore: {error}");
+                if let Some(notice) = slot_mut(&self.notice)?.take() {
+                    notice.show(saving, &error);
+                }
+            }
         }
         Ok(())
     }
@@ -323,7 +333,7 @@ impl lifecycle::Behavior for SnapshotPlugin {
         let finalized = admitted(&self.quiesce_admitted, orchestrator.finalize()).await;
         match finalized {
             Ok(_) => Ok(()),
-            // A failed startup restore blocked writes to keep the source file.
+            // The saved file could not be read at startup, and stays as it is.
             Err(error) if !writes_allowed => {
                 warn!(%error, "final snapshot not written: writes are blocked");
                 Ok(())

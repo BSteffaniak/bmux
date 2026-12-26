@@ -531,8 +531,18 @@ Each participant serializes its own section independently (serde-JSON
 inside the opaque `bytes` field). Sections are validated and routed back
 by `id` on restore, in dependency order. Unknown ids are logged + skipped;
 sections whose restore fails are counted as failures but never abort the
-rest of the restore, and a partial restore keeps writes blocked so it
-cannot replace the source file.
+rest of the restore. A participant restores what it can of its section and
+fails with what it left out (the pane runtime: each session it could not
+restore). The orchestrator then keeps a copy of the source beside it
+(`bmux-snapshot-v1.unrestored-<checksum>.json`), reports what was left out to
+whoever attaches first, and goes on saving. Without that copy, or when the
+source cannot be read at all, writes stay blocked so that nothing replaces
+the source.
+
+Sections are collected one after another, so a session can start or end in
+between. The orchestrator compares the sections that name sessions, collects
+again when they disagree, and leaves a session that is still only in some of
+them out of all of them.
 
 ### Orchestrator and lifecycle
 

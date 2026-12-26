@@ -1,0 +1,423 @@
+//! Saved sessions, restored by the plugins that own them: one that cannot be
+//! restored does not keep the others from it, and a restore into a running
+//! server is refused while a session runs there.
+#![cfg(unix)]
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use bmux_attach_token_state::{AttachGrant, AttachTokenValidationError, AttachTokens};
+use bmux_clients_plugin_api::clients_state;
+use bmux_contexts_plugin_api::{contexts_commands, contexts_state};
+use bmux_pane_runtime_plugin_api::pane_runtime_state;
+use bmux_plugin_sdk::author;
+use bmux_plugin_test::{Mode, TestHost};
+use bmux_session_models::SessionId;
+use bmux_sessions_plugin_api::{sessions_commands, sessions_state};
+use bmux_snapshot_plugin::{CombinedSnapshotEnvelope, SNAPSHOT_FILE_NAME};
+use bmux_snapshot_plugin_api::session_sections::{
+    PANE_RUNTIME_SECTION_ID, SESSIONS_SECTION_ID, Torn, saved_sessions,
+};
+use bmux_snapshot_plugin_api::snapshot_types::{SnapshotError, SnapshotStatusPayload};
+use bmux_snapshot_plugin_api::{snapshot_commands, snapshot_state};
+use serde_json::{Value, json};
+use switchy_uuid::Uuid;
+
+const CLIENT: Uuid = Uuid::from_u128(77);
+
+fn domain<T, E: std::fmt::Debug>(result: Result<T, E>) -> author::Result<T> {
+    result.map_err(|error| author::Error::failed(format!("{error:?}")))
+}
+
+/// A fresh installation data directory, kept across host restarts.
+fn data_dir() -> switchy_fs::standard::temp_dir::TempDir {
+    std::env::var_os("BMUX_TEST_TMP_ROOT").map_or_else(
+        || switchy_fs::standard::temp_dir::tempdir().unwrap(),
+        |root| {
+            std::fs::create_dir_all(&root).unwrap();
+            switchy_fs::standard::temp_dir::tempdir_in(root).unwrap()
+        },
+    )
+}
+
+/// The attach tokens of a server nobody attaches a terminal to; ending a
+/// session clears its tokens.
+struct NoTokens;
+
+impl AttachTokens for NoTokens {
+    fn issue(&self, _: SessionId) -> AttachGrant {
+        unreachable!("no terminal attaches")
+    }
+
+    fn consume(&self, _: SessionId, _: Uuid) -> Result<(), AttachTokenValidationError> {
+        Err(AttachTokenValidationError::NotFound)
+    }
+
+    fn remove_for_session(&self, _: SessionId) {}
+}
+
+/// A started server's plugins on `data_dir`, with one client connected.
+async fn host(data_dir: &Path) -> author::Result<TestHost> {
+    let mut host = TestHost::in_data_dir(Mode::Bundled, data_dir.to_path_buf())
+        .settings(
+            "bmux.pane_runtime",
+            bmux_toml::from_str("[terminal]\nshell = \"/bin/sh\"\n").unwrap(),
+        )
+        .host_port(Arc::new(|_scope, capabilities| {
+            bmux_attach_token_state::offer(capabilities, Arc::new(NoTokens)).map_err(|error| {
+                bmux_plugin_sdk::PluginError::ServiceProtocol {
+                    details: error.message,
+                }
+            })
+        }));
+    for plugin in [
+        bmux_sessions_plugin::plugin_crate(),
+        bmux_contexts_plugin::plugin_crate(),
+        bmux_clients_plugin::plugin_crate(),
+        bmux_snapshot_plugin::plugin_crate(),
+        bmux_pane_runtime_plugin::plugin_crate(),
+    ] {
+        host = host.load(plugin).await?;
+    }
+    let host = host.start().await?;
+    host.connect(CLIENT, Uuid::from_u128(1)).await?;
+    Ok(host)
+}
+
+fn snapshot_file(data_dir: &Path) -> PathBuf {
+    data_dir.join("runtime").join(SNAPSHOT_FILE_NAME)
+}
+
+/// The files beside the snapshot whose name contains `label`.
+fn kept(data_dir: &Path, label: &str) -> Vec<PathBuf> {
+    std::fs::read_dir(data_dir.join("runtime"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.to_str().unwrap().contains(label))
+        .collect()
+}
+
+fn read(path: &Path) -> CombinedSnapshotEnvelope {
+    let envelope: CombinedSnapshotEnvelope =
+        serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    envelope.validate().unwrap();
+    envelope
+}
+
+/// A tab with a session of its own; the session's id.
+async fn create(host: &TestHost, name: &str) -> author::Result<Uuid> {
+    let created = host
+        .remote_as_client::<contexts_commands::v1::Client>(CLIENT)
+        .create_context(Some(name.into()), std::collections::BTreeMap::new())
+        .await?;
+    Ok(domain(created)?.session_id.unwrap())
+}
+
+async fn sessions(host: &TestHost) -> author::Result<Vec<String>> {
+    let mut names: Vec<String> = host
+        .remote::<sessions_state::v1::Client>()
+        .list_sessions()
+        .await?
+        .into_iter()
+        .map(|session| session.name.unwrap())
+        .collect();
+    names.sort();
+    Ok(names)
+}
+
+async fn tabs(host: &TestHost) -> author::Result<Vec<String>> {
+    let mut names: Vec<String> = host
+        .remote::<contexts_state::v1::Client>()
+        .list_contexts()
+        .await?
+        .into_iter()
+        .map(|context| context.name.unwrap())
+        .collect();
+    names.sort();
+    Ok(names)
+}
+
+async fn pane_ids(host: &TestHost, session: Uuid) -> author::Result<Vec<Uuid>> {
+    let panes = host
+        .remote::<pane_runtime_state::v1::Client>()
+        .list_panes(Some(session))
+        .await?;
+    Ok(domain(panes)?.panes.iter().map(|pane| pane.id).collect())
+}
+
+async fn status(host: &TestHost) -> author::Result<SnapshotStatusPayload> {
+    domain(host.remote::<snapshot_state::v1::Client>().status().await?)
+}
+
+async fn save(host: &TestHost) -> author::Result<()> {
+    let saved = host
+        .remote::<snapshot_commands::v1::Client>()
+        .save_now()
+        .await?;
+    domain(saved).map(|_| ())
+}
+
+/// `restore --yes`, which is to fail: with what.
+async fn failed_restore(host: &TestHost) -> author::Result<String> {
+    match host
+        .remote::<snapshot_commands::v1::Client>()
+        .restore_apply()
+        .await?
+    {
+        Err(SnapshotError::Failed { code, message }) if code == "restore_failed" => Ok(message),
+        other => Err(author::Error::failed(format!("restored: {other:?}"))),
+    }
+}
+
+/// Change section `id` of the snapshot at `path`.
+fn edit(path: &Path, id: &str, change: impl Fn(&mut Value)) {
+    let mut envelope = read(path);
+    let section = envelope
+        .sections
+        .iter_mut()
+        .find(|section| section.id == id)
+        .unwrap();
+    let mut value: Value = serde_json::from_slice(&section.bytes).unwrap();
+    change(&mut value);
+    section.bytes = serde_json::to_vec(&value).unwrap();
+    let envelope = CombinedSnapshotEnvelope::build(envelope.sections).unwrap();
+    std::fs::write(path, serde_json::to_vec(&envelope).unwrap()).unwrap();
+}
+
+/// Three saved sessions, the middle one damaged by `damage` (given the
+/// snapshot's path and the session's id): the others are restored, the
+/// damaged one is kept and named with `reason`, and saving goes on.
+async fn one_bad_session(damage: fn(&Path, Uuid), reason: &str) -> author::Result<()> {
+    let dir = data_dir();
+    let path = snapshot_file(dir.path());
+    let host = host(dir.path()).await?;
+    let mut ids = Vec::new();
+    for name in ["one", "two", "three"] {
+        ids.push((create(&host, name).await?, name));
+    }
+    // Sessions are saved, and restored, in the order of their ids.
+    ids.sort_unstable();
+    let [(first, first_name), (bad, bad_name), (last, last_name)] = ids[..] else {
+        unreachable!("three sessions");
+    };
+    let panes = (pane_ids(&host, first).await?, pane_ids(&host, last).await?);
+    host.shutdown().await?;
+    damage(&path, bad);
+    let damaged = read(&path);
+
+    let host = self::host(dir.path()).await?;
+    let mut good = [first_name, last_name];
+    good.sort_unstable();
+    assert_eq!(sessions(&host).await?, good, "{reason}");
+    assert_eq!(
+        tabs(&host).await?,
+        good,
+        "{reason}: its tab would open nothing"
+    );
+    assert_eq!(
+        (pane_ids(&host, first).await?, pane_ids(&host, last).await?),
+        panes
+    );
+
+    // It says what is missing, why, and where it is.
+    let copies = kept(dir.path(), ".unrestored-");
+    assert_eq!(copies.len(), 1, "{copies:?}");
+    assert_eq!(read(&copies[0]), damaged);
+    let error = status(&host).await?.last_restore_error.unwrap();
+    // A session with no record left has no name.
+    let named = saved_sessions(&damaged.sections)
+        .unwrap()
+        .iter()
+        .any(|(id, _)| *id == bad);
+    for part in [
+        bad.to_string().as_str(),
+        reason,
+        copies[0].to_str().unwrap(),
+        if named { bad_name } else { "" },
+    ] {
+        assert!(error.contains(part), "{part} in {error}");
+    }
+
+    // Later work is saved, by request and when the server stops.
+    create(&host, "later").await?;
+    save(&host).await?;
+    create(&host, "last").await?;
+    host.shutdown().await?;
+    let saved = read(&path);
+    assert!(Torn::between(&saved.sections).is_empty());
+    let mut names: Vec<String> = saved_sessions(&saved.sections)
+        .unwrap()
+        .into_iter()
+        .filter_map(|(_, name)| name)
+        .collect();
+    names.sort();
+    let mut expected = vec![first_name, last_name, "later", "last"];
+    expected.sort_unstable();
+    assert_eq!(names, expected);
+    assert_eq!(read(&copies[0]), damaged, "the copy stays as it is");
+    Ok(())
+}
+
+fn edit_panes(path: &Path, id: Uuid, change: impl Fn(&mut Value)) {
+    edit(path, PANE_RUNTIME_SECTION_ID, |panes| {
+        let entry = panes["sessions"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|entry| entry["session_id"] == json!(id))
+            .unwrap();
+        change(entry);
+    });
+}
+
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_without_panes_does_not_stop_the_others() {
+    let damage = |path: &Path, id| edit_panes(path, id, |entry| entry["panes"] = json!([]));
+    one_bad_session(damage, "without panes").await.unwrap();
+}
+
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_with_a_broken_layout_does_not_stop_the_others() {
+    let damage = |path: &Path, id| {
+        edit_panes(path, id, |entry| {
+            entry["layout_root"] = json!({ "kind": "leaf", "pane_id": Uuid::from_u128(9) });
+        });
+    };
+    one_bad_session(damage, "layout").await.unwrap();
+}
+
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unreadable_session_does_not_stop_the_others() {
+    let damage = |path: &Path, id| edit_panes(path, id, |entry| entry["panes"] = json!("?"));
+    one_bad_session(damage, "cannot be read").await.unwrap();
+}
+
+/// What a session killed while the sections were collected used to leave.
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn panes_without_their_session_do_not_stop_the_others() {
+    let damage = |path: &Path, id: Uuid| {
+        edit(path, SESSIONS_SECTION_ID, |sessions| {
+            sessions
+                .as_array_mut()
+                .unwrap()
+                .retain(|session| session["id"] != json!(id));
+        });
+    };
+    one_bad_session(damage, "without the session itself")
+        .await
+        .unwrap();
+}
+
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_saved_without_its_panes_does_not_stop_the_others() {
+    let damage = |path: &Path, id: Uuid| {
+        edit(path, PANE_RUNTIME_SECTION_ID, |panes| {
+            panes["sessions"]
+                .as_array_mut()
+                .unwrap()
+                .retain(|entry| entry["session_id"] != json!(id));
+        });
+    };
+    one_bad_session(damage, "without its panes").await.unwrap();
+}
+
+async fn connected(host: &TestHost) -> author::Result<bool> {
+    let clients = host
+        .remote::<clients_state::v1::Client>()
+        .list_clients()
+        .await?;
+    Ok(clients.iter().any(|client| client.id == CLIENT))
+}
+
+async fn live_restore() -> author::Result<()> {
+    let dir = data_dir();
+    let path = snapshot_file(dir.path());
+    let host = host(dir.path()).await?;
+    let running = create(&host, "running").await?;
+    save(&host).await?;
+    let copy = std::fs::read(&path).unwrap();
+    let extra = create(&host, "extra").await?;
+    let panes = (
+        pane_ids(&host, running).await?,
+        pane_ids(&host, extra).await?,
+    );
+
+    // Refused while they run, and nothing changed.
+    let refused = failed_restore(&host).await?;
+    assert!(
+        refused.contains("running") && refused.contains("extra"),
+        "{refused}"
+    );
+    assert_eq!(sessions(&host).await?, ["extra", "running"]);
+    assert_eq!(tabs(&host).await?, ["extra", "running"]);
+    assert_eq!(
+        (
+            pane_ids(&host, running).await?,
+            pane_ids(&host, extra).await?
+        ),
+        panes
+    );
+    assert!(connected(&host).await?);
+    save(&host).await?;
+    assert_eq!(saved_sessions(&read(&path).sections).unwrap().len(), 2);
+
+    for id in [running, extra] {
+        let killed = host
+            .remote_as_client::<sessions_commands::v1::Client>(CLIENT)
+            .kill_session(
+                sessions_state::SessionSelector {
+                    id: Some(id),
+                    name: None,
+                },
+                true,
+            )
+            .await?;
+        domain(killed)?;
+    }
+    assert_eq!(sessions(&host).await?, [""; 0]);
+
+    // A file that cannot be read is moved out of the way of saving.
+    std::fs::write(&path, b"not a snapshot").unwrap();
+    let unreadable = failed_restore(&host).await?;
+    let aside = kept(dir.path(), ".unreadable-");
+    assert_eq!(aside.len(), 1, "{aside:?}");
+    assert!(
+        unreadable.contains(aside[0].to_str().unwrap()),
+        "{unreadable}"
+    );
+    assert_eq!(std::fs::read(&aside[0]).unwrap(), b"not a snapshot");
+    save(&host).await?;
+
+    // One whose sections a plugin rejects changes nothing, and is kept.
+    std::fs::write(&path, &copy).unwrap();
+    edit_panes(&path, running, |entry| entry["panes"] = json!([]));
+    let rejected = failed_restore(&host).await?;
+    assert!(rejected.contains("without panes"), "{rejected}");
+    let kept = kept(dir.path(), ".unrestored-");
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert!(rejected.contains(kept[0].to_str().unwrap()), "{rejected}");
+    assert_eq!(read(&kept[0]), read(&path));
+    assert_eq!(sessions(&host).await?, [""; 0]);
+    save(&host).await?;
+
+    // With nothing running, the copy is restored; the client stays.
+    std::fs::write(&path, &copy).unwrap();
+    let restored = host
+        .remote::<snapshot_commands::v1::Client>()
+        .restore_apply()
+        .await?;
+    assert_eq!(domain(restored)?.failed_plugins, 0);
+    assert_eq!(sessions(&host).await?, ["running"]);
+    assert_eq!(tabs(&host).await?, ["running"]);
+    assert_eq!(pane_ids(&host, running).await?, panes.0);
+    assert!(connected(&host).await?);
+    create(&host, "later").await?;
+    host.shutdown().await?;
+    assert_eq!(saved_sessions(&read(&path).sections).unwrap().len(), 2);
+    Ok(())
+}
+
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_live_restore_is_refused_while_sessions_run() {
+    live_restore().await.unwrap();
+}

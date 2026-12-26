@@ -86,6 +86,7 @@ interface snapshot-state {
 @access(owner-local)
 interface snapshot-commands {
     command save-now() -> result<snapshot-types.snapshot-save-result, snapshot-types.snapshot-error>;
+    // Refused, before anything changes, while a session runs.
     command restore-apply() -> result<snapshot-types.snapshot-apply-summary, snapshot-types.snapshot-error>;
 }
 
@@ -115,7 +116,9 @@ extension-point participant version 1 {
         query snapshot(participant_id: string) -> snapshot-participant-types-v1.participant-snapshot;
         /// Check a saved payload without applying it.
         query validate(snapshot: snapshot-participant-types-v1.participant-snapshot) -> unit;
-        /// Replace the participant's state with a saved payload.
+        /// Replace the participant's state with a saved payload. One that can
+        /// restore a part of it does, and fails with what it left out: the
+        /// snapshot plugin keeps the payload, so that nothing is lost.
         command restore(snapshot: snapshot-participant-types-v1.participant-snapshot) -> unit;
         /// Settle state before the final snapshot at host shutdown.
         command quiesce(participant_id: string) -> unit;
@@ -131,6 +134,9 @@ world snapshot {
     provide snapshot-changes-v1;
 
     provide feature bmux.snapshot;
+    // Tell the person who attaches what was not restored.
+    require optional capability bmux.pane_runtime.read;
+    require optional capability bmux.tab_bar.notify;
     require plugin bmux.clients ">=0.0.1-alpha.0";
     require plugin bmux.contexts ">=0.0.1-alpha.0";
     require plugin bmux.sessions ">=0.0.1-alpha.0";
@@ -155,13 +161,13 @@ cli-command save "Trigger immediate server snapshot save" {
     execution caller-process;
 }
 
-cli-command restore "Validate persisted snapshot without applying restore" {
+cli-command restore "Validate the persisted snapshot, or restore it" {
     path server restore;
     execution caller-process;
     option dry-run: boolean summary "Only validate snapshot readability and schema";
     option yes: boolean
         conflicts-with(dry-run)
-        summary "Confirm replace-restore of current in-memory server state";
+        summary "Restore the persisted snapshot; refused while a session runs";
 }
 
 cli-help "server restore" { order 4; }
