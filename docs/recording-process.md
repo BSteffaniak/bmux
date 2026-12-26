@@ -192,6 +192,33 @@ recording
 commit. Finalization requires the actual capture boundary and complete durable
 canonical recording; raw-only recovery does not prove original event timing.
 
+### Output past the capture limit
+
+The dedicated runtime keeps as much output as `capture_limit_bytes` of your
+configuration says (see [Pane execution](pane-execution.md#the-output-capture)),
+64 MiB by default. Past it, the program goes on and the oldest output is dropped
+from the capture. `status`, `wait --exit`, `terminate`, `finish` and `run` add
+`capture_warning` to the status when the capture is past three quarters of the
+limit, and when it dropped output. `bmux record` reports it as `warning`, with
+`capture_complete:false`, after the program has ended.
+
+Such a run finalizes with `capture_finalized:true` and
+`durable_recording_complete:false`. Text, raw and event exports come from the
+recording's own events, and hold the whole run. There is no ordered capture to
+export (`capture.events`), and a GIF export is refused.
+
+`read` returns such a run's output from the recording too, from the first drop
+on and after finalization, so a reader goes on with the cursor it has. It never
+reports `complete:true`: the output has ended once `status` says
+`capture_finalized:true` and a read is empty. The recording lacks the terminal
+queries that bmux itself answered (at a program's start on Windows, and those of
+a bmux inside the program), and its offsets do not count them. A reader that
+began before the first drop then misses as many bytes at that point.
+
+The recording itself, its events and its copy of the output, has no size limit
+and gives no warning before the disk is full. It takes about twice the output's
+size on disk. Do not record a program that writes without end.
+
 ### Pending capture after session end
 
 `target_exited:true` and `terminal_session_ended:true` can coexist with
@@ -267,9 +294,21 @@ Exports are derived from canonical recording data:
   removed, CR/BS overwrite the current line, LF commits a line, tabs remain,
   and malformed UTF-8 is replaced. Unicode scalar overwrite semantics are not
   grapheme/display-cell editing semantics.
-- `events.jsonl`: structured recording events; binary fields are byte arrays.
+- `screen.txt`: with `text`, the screen the program ended with.
+- `events.jsonl`: structured recording events; binary fields are byte arrays, which
+  takes about four times the output's size. With it come `capture.events`,
+  `capture-format.json` and `viewport.json` of a run that has an ordered capture.
 - `output.gif`: rendered retained terminal states. Validate by decoding frames,
   not merely checking the file extension. Use the returned artifact paths.
+
+Only the formats asked for are written; without `--export`, that is text, raw and
+events. They are written as the recording is read, so its size does not limit
+them. The text export refuses a line of more than 1048576 characters. A GIF
+needs the whole output, and refuses a run that wrote nothing or whose screens take
+more than 256 MiB.
+If a GIF cannot be made, the other formats are still written: `finish` adds
+`gif_error` and exits with 1, and `bmux record` reports it as `error` with
+`ok:false`.
 
 Use a fresh destination under a caller-owned parent. Artifact publication must
 not report partial output as complete. If export fails, retain the recording and

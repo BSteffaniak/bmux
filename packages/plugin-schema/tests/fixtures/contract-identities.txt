@@ -191,6 +191,7 @@ plugins/recording-plugin-api/bpdl/recording-plugin.bpdl recording-process-human-
 plugins/recording-plugin-api/bpdl/recording-plugin.bpdl recording-process-presentation-wait-v1 397c24df0fb318c0d0a5d3a0b20087af5c78d1ee938f39980d8f07c611bd1417
 plugins/recording-plugin-api/bpdl/recording-plugin.bpdl recording-process-presentation-v1 c7c22546f627a40218e5a1bed0a9473c150904f715b3aca5884288ec5a5dc81c
 plugins/recording-plugin-api/bpdl/recording-plugin.bpdl recording-process-v4 bbf8cd7d60a55df635da8919946ee4f80a92ad865a0682faef2693b823e4ee50
+plugins/recording-plugin-api/bpdl/recording-plugin.bpdl recording-process-capture-v1 75a51592f244c2ea01aa8cb788abdfc95004009bab810e04393e8369f2c7c674
 plugins/recording-plugin-api/bpdl/recording-plugin.bpdl recording-types 50bf7d720829cc5c953b3bad4769d5bd0016708ce240ad53f9f73ef3e7dfa791
 plugins/recording-plugin-api/bpdl/recording-plugin.bpdl recording-events/v2 9dc43bd03d0a8ba5229e0326a6d1eabd3c363224a6706c38ffea5ca01b514814
 plugins/recording-plugin-api/bpdl/recording-plugin.bpdl recording-state 9ed4d2efdf7eafc43658a56c7d777fdbf136088ae1e7a8c70b9b2fa489050dd0

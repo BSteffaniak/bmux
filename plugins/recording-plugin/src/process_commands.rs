@@ -3,7 +3,8 @@ use bmux_error::{Context, Result, bail, ensure};
 use bmux_plugin_sdk::NativeCommandContext;
 use bmux_plugin_sdk::rt;
 use bmux_recording_plugin_api::{
-    recording_process_v4 as process, recording_types::RecordingProfile,
+    recording_process_capture_v1 as capture, recording_process_v4 as process,
+    recording_types::RecordingProfile,
 };
 use std::collections::BTreeMap;
 use std::io::Read;
@@ -135,7 +136,7 @@ pub(crate) async fn execute(
             crate::process_bootstrap::launch_receipt(context, launch_key, &context.arguments)?
         {
             if let Some((_, status)) = crate::process_bootstrap::offline(context, id)? {
-                return completed_command(operation, status);
+                return completed_command(operation, &status);
             }
             let mut existing = crate::process_bootstrap::resolve(context, id).await?;
             let options = program_options(&args)?;
@@ -150,7 +151,7 @@ pub(crate) async fn execute(
             if operation == "run" {
                 return complete_native_run(&mut existing.client, status).await;
             }
-            return completed_command(operation, status);
+            return completed_command(operation, &status);
         }
         crate::process_bootstrap::record_launch(context, launch_key, &context.arguments, None)?;
     }
@@ -308,12 +309,12 @@ async fn complete_run(
             .await?
             .map_err(|error| bmux_error::err!("finish failed: {error:?}"))?;
     }
-    completed_command("run", status)
+    completed_command("run", &status)
 }
 
 fn completed_command(
     operation: &str,
-    status: process::RunStatus,
+    status: &process::RunStatus,
 ) -> Result<(serde_json::Value, i32)> {
     let code = if operation == "run" {
         ensure!(
@@ -326,7 +327,45 @@ fn completed_command(
     } else {
         0
     };
-    Ok((serde_json::to_value(status)?, code))
+    Ok((status_value(status)?, code))
+}
+
+/// A run's status for the user, with `capture_warning` when its finished capture lacks output.
+fn status_value(status: &process::RunStatus) -> Result<serde_json::Value> {
+    Ok(with_warning(
+        serde_json::to_value(status)?,
+        crate::process_runtime::finalized_warning(status),
+    ))
+}
+
+/// [`status_value`] of a run that may still go on: its capture may near its limit.
+async fn live_status_value(
+    client: &mut impl bmux_plugin_sdk::TypedDispatchClient,
+    status: &process::RunStatus,
+) -> Result<serde_json::Value> {
+    if status.capture_finalized {
+        return status_value(status);
+    }
+    let warning = match capture::client::warning(client, status.run_id).await {
+        Ok(Ok(warning)) => warning,
+        // The status stands without it, as from a runtime of an older bmux.
+        Ok(Err(error)) => {
+            switchy_log::debug!(?error, "capture warning unavailable");
+            None
+        }
+        Err(error) => {
+            switchy_log::debug!(%error, "capture warning unavailable");
+            None
+        }
+    };
+    Ok(with_warning(serde_json::to_value(status)?, warning))
+}
+
+fn with_warning(mut value: serde_json::Value, warning: Option<String>) -> serde_json::Value {
+    if let Some(warning) = warning {
+        value["capture_warning"] = serde_json::Value::String(warning);
+    }
+    value
 }
 
 fn program_options(args: &Arguments) -> Result<process::ProgramOptions> {
@@ -390,11 +429,10 @@ async fn command_status(
     let client = &mut dedicated.client;
     let value = {
         args.validate(&["json"], false)?;
-        serde_json::to_value(
-            process::client::status(&mut *client, args.id()?)
-                .await?
-                .map_err(|error| bmux_error::err!("status failed: {error:?}"))?,
-        )?
+        let status = process::client::status(&mut *client, args.id()?)
+            .await?
+            .map_err(|error| bmux_error::err!("status failed: {error:?}"))?;
+        live_status_value(client, &status).await?
     };
     Ok((value, 0))
 }
@@ -517,7 +555,7 @@ async fn command_wait(
             .await?
             .map_err(|error| bmux_error::err!("wait failed: {error:?}"))?;
         let code = if status.output_drained { 0 } else { 124 };
-        Ok((serde_json::to_value(status)?, code))
+        Ok((live_status_value(client, &status).await?, code))
     }
 }
 
@@ -528,15 +566,14 @@ async fn command_terminate(
     let client = &mut dedicated.client;
     let value = {
         args.validate(&["grace-period", "json"], false)?;
-        serde_json::to_value(
-            process::client::terminate(
-                &mut *client,
-                args.id()?,
-                args.duration("grace-period", 1000)?,
-            )
-            .await?
-            .map_err(|error| bmux_error::err!("terminate failed: {error:?}"))?,
-        )?
+        let status = process::client::terminate(
+            &mut *client,
+            args.id()?,
+            args.duration("grace-period", 1000)?,
+        )
+        .await?
+        .map_err(|error| bmux_error::err!("terminate failed: {error:?}"))?;
+        live_status_value(client, &status).await?
     };
     Ok((value, 0))
 }
@@ -576,55 +613,78 @@ async fn command_finish(
             crate::durable::write_atomic(&dedicated.root.join("server-stopped.json"), b"true")?;
         }
         if let Some(output) = args.one("output")? {
-            for format in args.values("export") {
-                ensure!(
-                    ["text", "raw", "events", "gif"].contains(&format),
-                    "unsupported export {format}"
-                );
-            }
-            let root = &recording_root;
-            prepare_gif(
-                &root.join(status.recording_id.to_string()),
-                status.recording_id,
-                args,
-            )?;
-            let options = crate::process_artifacts::ProcessArtifactOptions {
-                gif_fps: args.values("export").contains(&"gif").then_some(24),
-                ..Default::default()
-            };
-            let screen = std::fs::read_to_string(
-                root.join(status.recording_id.to_string())
-                    .join("screen.txt"),
-            )?;
-            let report = crate::process_artifacts::export_process_artifacts(
-                &root.join(status.recording_id.to_string()),
-                std::path::Path::new(output),
-                &options,
-                Some(screen.as_bytes()),
-            )?;
-            return Ok((
-                serde_json::json!({"schema_version":4,"status":status,"artifacts":report.artifacts}),
-                0,
-            ));
+            let directory = recording_root.join(status.recording_id.to_string());
+            return export_run(&directory, &status, args, output);
         }
         ensure!(
             args.values("export").is_empty(),
             "--export requires --output"
         );
-        serde_json::to_value(status)?
+        status_value(&status)?
     };
     Ok((value, 0))
 }
 
-fn prepare_gif(directory: &std::path::Path, recording_id: Uuid, args: &Arguments) -> Result<()> {
-    if args.values("export").contains(&"gif") {
-        let (cols, rows): (u16, u16) =
-            serde_json::from_slice(&std::fs::read(directory.join("viewport.json"))?)?;
-        let screen = std::fs::read(directory.join("screen.txt"))?;
-        crate::process_display::replay(directory, recording_id, cols, rows)?;
-        crate::durable::write_atomic(&directory.join("screen.txt"), &screen)?;
+/// Writes the artifacts asked for, or text, raw and events when none is named. A GIF that
+/// cannot be made does not keep the others from being written: the result then has its
+/// `gif_error`, and the exit code is 1.
+fn export_run(
+    directory: &std::path::Path,
+    status: &process::RunStatus,
+    args: &Arguments,
+    output: &str,
+) -> Result<(serde_json::Value, i32)> {
+    let formats = args.values("export");
+    for format in &formats {
+        ensure!(
+            ["text", "raw", "events", "gif"].contains(format),
+            "unsupported export {format}"
+        );
     }
-    Ok(())
+    let selected = |format| formats.is_empty() || formats.contains(&format);
+    let gif = formats
+        .contains(&"gif")
+        .then(|| prepare_gif(directory, status));
+    let gif_error = match gif {
+        Some(Err(error)) if formats.iter().all(|format| *format == "gif") => return Err(error),
+        Some(Err(error)) => Some(format!("{error:#}")),
+        _ => None,
+    };
+    let options = crate::process_artifacts::ProcessArtifactOptions {
+        raw: selected("raw"),
+        text: selected("text"),
+        events: selected("events"),
+        gif_fps: (formats.contains(&"gif") && gif_error.is_none()).then_some(24),
+        ..Default::default()
+    };
+    let screen = std::fs::read(directory.join("screen.txt"))?;
+    let report = crate::process_artifacts::export_process_artifacts(
+        directory,
+        std::path::Path::new(output),
+        &options,
+        Some(&screen),
+    )?;
+    let gif_error = gif_error.or(report.gif_error);
+    let mut value = serde_json::json!({"schema_version":4,"status":status_value(status)?,"artifacts":report.artifacts});
+    let code = i32::from(gif_error.is_some());
+    if let Some(error) = gif_error {
+        value["gif_error"] = serde_json::Value::String(error);
+    }
+    Ok((value, code))
+}
+
+fn prepare_gif(directory: &std::path::Path, status: &process::RunStatus) -> Result<()> {
+    ensure!(
+        status.durable_recording_complete,
+        "a GIF needs the whole output, and {}",
+        crate::process_runtime::finalized_warning(status)
+            .unwrap_or_else(|| "the output capture is incomplete".into())
+    );
+    let (cols, rows): (u16, u16) =
+        serde_json::from_slice(&std::fs::read(directory.join("viewport.json"))?)?;
+    let screen = std::fs::read(directory.join("screen.txt"))?;
+    crate::process_display::replay(directory, status.recording_id, cols, rows)?;
+    crate::durable::write_atomic(&directory.join("screen.txt"), &screen)
 }
 
 fn validate_operation(operation: &str, args: &Arguments) -> Result<()> {
@@ -709,29 +769,10 @@ async fn offline_command(
                     crate::process_bootstrap::cleanup(context, args.id()?).await?;
                 }
                 if let Some(output) = args.one("output")? {
-                    prepare_gif(
-                        &root.join(status.recording_id.to_string()),
-                        status.recording_id,
-                        args,
-                    )?;
-                    let options = crate::process_artifacts::ProcessArtifactOptions {
-                        gif_fps: args.values("export").contains(&"gif").then_some(24),
-                        ..Default::default()
-                    };
-                    let screen = std::fs::read(directory.join("screen.txt"))?;
-                    let report = crate::process_artifacts::export_process_artifacts(
-                        &directory,
-                        std::path::Path::new(output),
-                        &options,
-                        Some(&screen),
-                    )?;
-                    return Ok((
-                        serde_json::json!({"schema_version":4,"status":status,"artifacts":report.artifacts}),
-                        0,
-                    ));
+                    return export_run(&directory, &status, args, output);
                 }
             }
-            serde_json::to_value(status)?
+            status_value(&status)?
         }
         _ => bail!("finalized process cannot accept input"),
     };
@@ -974,14 +1015,11 @@ mod tests {
     #[test]
     fn completed_run_retry_preserves_nonzero_exit_and_identity() {
         let status = run_status(process::RunPhase::Finalized, true);
-        let (first, code) = completed_command("run", status.clone()).unwrap();
+        let (first, code) = completed_command("run", &status).unwrap();
         assert_eq!(code, 7);
-        assert_eq!(
-            completed_command("run", status.clone()).unwrap(),
-            (first, 7)
-        );
-        assert_eq!(completed_command("start", status).unwrap().1, 0);
-        assert!(completed_command("run", run_status(process::RunPhase::Running, false)).is_err());
+        assert_eq!(completed_command("run", &status).unwrap(), (first, 7));
+        assert_eq!(completed_command("start", &status).unwrap().1, 0);
+        assert!(completed_command("run", &run_status(process::RunPhase::Running, false)).is_err());
     }
 
     struct RunRetryClient {
