@@ -287,6 +287,37 @@ interface recording-state {
     query list-jobs() -> list<recording-types.recording-job>;
 }
 
+// A recording that ended because its writer failed, for example on a full disk.
+// `recording-events` also reports it `stopped`, for readers that only follow
+// which recordings run.
+@interface-version(1)
+interface recording-failure-events-v1 {
+    record recording-failure {
+        recording_id: uuid,
+        // What was written before the failure is kept here.
+        path: string,
+        rolling: bool,
+        reason: string,
+        failed_epoch_ms: u64,
+    }
+
+    variant failure-event {
+        // Published once, when it fails.
+        failed { failure: recording-failure },
+    }
+
+    events failure-event;
+}
+
+@capability(RECORDING_READ)
+@access(observe)
+@interface-version(1)
+interface recording-failures-v1 {
+    // The failed recordings nobody stopped or replaced yet: at most the manual
+    // and the rolling one.
+    query list() -> list<recording-failure-events-v1.recording-failure>;
+}
+
 @capability(RECORDING_WRITE)
 // v2: `cut` and `queue-cut` take a wall-clock range.
 // v3: `cut` and `queue-cut` can leave out input.
@@ -359,6 +390,7 @@ interface recording-commands {
 world recording {
     provide recording-state;
     provide recording-commands;
+    provide recording-failures-v1;
     provide recording-process-v4;
     provide recording-process-presentation-v1;
     provide recording-process-live-presentation-v1;
@@ -376,6 +408,7 @@ world recording {
     provide feature bmux.recording;
     provide feature bmux.recording.process.v4;
     publish "bmux.recording/recording-events" forward;
+    publish "bmux.recording/recording-failure-events-v1" forward;
 }
 
 // ── Component and CLI surface (generated manifest settings) ──

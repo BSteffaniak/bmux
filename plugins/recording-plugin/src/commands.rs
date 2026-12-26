@@ -1,10 +1,13 @@
-use crate::recording_runtime::RecordingOutcomeState;
 use crate::recording_runtime::maintenance::{self, recording_outcome};
+use crate::recording_runtime::{RecordingOutcome, RecordingOutcomeState};
 use crate::{RecordingOwner, auto_export_output_path, export};
 use bmux_error::{Context, Result};
 use bmux_plugin_sdk::author::{self, Call};
 use bmux_plugin_sdk::{NativeCommandContext, PluginCommandError, PluginHostServices, rt};
-use bmux_recording_plugin_api::{recording_commands, recording_state, recording_types};
+use bmux_recording_plugin_api::{
+    recording_commands, recording_failure_events_v1::RecordingFailure, recording_failures_v1,
+    recording_state, recording_types,
+};
 use bmux_recording_protocol::{
     RecordingEventEnvelope as ProtocolRecordingEventEnvelope, RecordingEventKind,
     RecordingPayload as ProtocolRecordingPayload, RecordingRollingClearReport,
@@ -240,6 +243,43 @@ fn state_client(host: &PluginHostServices) -> recording_state::v1::Client {
     recording_state::v1::Client::remote(host.clone())
 }
 
+/// The failed recording (the rolling one, or the manual one) the server still holds. `None` when
+/// there is none, or no server that can say.
+async fn current_failure(host: &PluginHostServices, rolling: bool) -> Option<RecordingFailure> {
+    current_failures(host)
+        .await
+        .into_iter()
+        .find(|failure| failure.rolling == rolling)
+}
+
+async fn current_failures(host: &PluginHostServices) -> Vec<RecordingFailure> {
+    recording_failures_v1::v1::Client::remote(host.clone())
+        .list()
+        .await
+        .unwrap_or_default()
+}
+
+/// How `recording` ended, when its writer did not finish it. The server knows of a failure that
+/// the disk had no room to note.
+fn outcome_of(
+    recording: &RecordingSummary,
+    failures: &[RecordingFailure],
+) -> Option<RecordingOutcome> {
+    recording_outcome(Path::new(&recording.path)).or_else(|| {
+        failures
+            .iter()
+            .find(|failure| failure.recording_id == recording.id)
+            .map(|failure| RecordingOutcome::failed(&failure.reason))
+    })
+}
+
+fn print_failure(failure: &RecordingFailure) {
+    println!(
+        "failed recording: {} reason={} path={}",
+        failure.recording_id, failure.reason, failure.path
+    );
+}
+
 fn dispatch_failed(error: &author::Error) -> bmux_error::Error {
     bmux_error::err!("{}", error.message)
 }
@@ -372,11 +412,13 @@ async fn run_status(
             queue_len: 0,
         },
     };
+    let failure = current_failure(host, false).await;
     let root = owner.recordings_root_for_command(context)?;
     let usage = collect_recording_storage_usage(&root)?;
     if json {
         let payload = serde_json::json!({
             "active": runtime_status.active,
+            "failed": failure,
             "queue_len": runtime_status.queue_len,
             "root_path": root,
             "usage": usage,
@@ -404,6 +446,9 @@ async fn run_status(
         );
     } else {
         println!("active recording: none");
+    }
+    if let Some(failure) = &failure {
+        print_failure(failure);
     }
     println!("queue length: {}", runtime_status.queue_len);
     println!(
@@ -571,8 +616,13 @@ async fn run_server_recording_status(
     args: &ArgCursor<'_>,
 ) -> Result<i32> {
     let status = fetch_server_recording_status(host).await?;
+    let failure = current_failure(host, true).await;
     if args.has_flag("json") {
-        println!("{}", serde_json::to_string_pretty(&status)?);
+        let mut payload = serde_json::to_value(&status)?;
+        if let Some(fields) = payload.as_object_mut() {
+            fields.insert("failed".to_string(), serde_json::to_value(&failure)?);
+        }
+        println!("{}", serde_json::to_string_pretty(&payload)?);
         return Ok(0);
     }
 
@@ -618,6 +668,9 @@ async fn run_server_recording_status(
         );
     } else {
         println!("active: none");
+    }
+    if let Some(failure) = &failure {
+        print_failure(failure);
     }
     println!(
         "usage: bytes={} ({}) files={} dirs={} recordings={}",
@@ -749,15 +802,15 @@ async fn run_list(
     if !all {
         recordings.truncate(limit.unwrap_or(if json { usize::MAX } else { 50 }));
     }
+    let failures = current_failures(host).await;
     if json {
         let listed = recordings
             .iter()
             .map(|recording| {
                 let mut listed = serde_json::to_value(recording)?;
-                if let (Some(outcome), Some(fields)) = (
-                    recording_outcome(Path::new(&recording.path)),
-                    listed.as_object_mut(),
-                ) {
+                if let (Some(outcome), Some(fields)) =
+                    (outcome_of(recording, &failures), listed.as_object_mut())
+                {
                     fields.insert("outcome".to_string(), serde_json::to_value(outcome)?);
                 }
                 Ok(listed)
@@ -779,7 +832,7 @@ async fn run_list(
             "{:<36} {:<18} {:<11} {:>8} {:>10}",
             recording.id,
             truncate_for_table(recording.name.as_deref().unwrap_or("-"), 18),
-            recording_status_label(recording),
+            recording_status_label(recording, &failures),
             recording.event_count,
             format_byte_size(recording.payload_bytes)
         );
@@ -1325,9 +1378,13 @@ fn format_byte_size(bytes: u64) -> String {
     }
 }
 
-fn recording_status_label(recording: &RecordingSummary) -> &'static str {
-    match recording_outcome(Path::new(&recording.path)).map(|outcome| outcome.state) {
+fn recording_status_label(
+    recording: &RecordingSummary,
+    failures: &[RecordingFailure],
+) -> &'static str {
+    match outcome_of(recording, failures).map(|outcome| outcome.state) {
         Some(RecordingOutcomeState::Interrupted) => "interrupted",
+        Some(RecordingOutcomeState::Failed) => "failed",
         None if recording.ended_epoch_ms.is_some() => "done",
         None => "active",
     }

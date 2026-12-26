@@ -2,7 +2,9 @@
 use bmux_config::{BmuxConfig, ConfigPaths};
 use bmux_plugin_sdk::PluginCommandError;
 use bmux_recording_bridge::{SinkCell, SinkSlot};
-use bmux_recording_plugin_api::{RecordingPluginConfig, recording_events};
+use bmux_recording_plugin_api::{
+    RecordingPluginConfig, recording_events, recording_failure_events_v1,
+};
 use std::sync::Arc;
 
 /// The recording host a bundled recording definition binds: it installs its
@@ -18,6 +20,10 @@ impl bmux_recording_plugin::RecordingHost for RecordingPorts {
     ) -> Result<(), String> {
         self.events
             .register_channel::<recording_events::RecordingEvent>(recording_events::EVENT_KIND);
+        self.events
+            .register_channel::<recording_failure_events_v1::FailureEvent>(
+                recording_failure_events_v1::EVENT_KIND,
+            );
         self.sink.install(sink)
     }
     fn remove_sink(&self) -> Result<(), String> {
@@ -26,6 +32,15 @@ impl bmux_recording_plugin::RecordingHost for RecordingPorts {
     fn publish(&self, event: recording_events::RecordingEvent) -> Result<(), String> {
         self.events
             .emit(&recording_events::EVENT_KIND, event)
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+    }
+    fn publish_failure(
+        &self,
+        event: recording_failure_events_v1::FailureEvent,
+    ) -> Result<(), String> {
+        self.events
+            .emit(&recording_failure_events_v1::EVENT_KIND, event)
             .map(|_| ())
             .map_err(|error| error.to_string())
     }
