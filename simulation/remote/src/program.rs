@@ -34,6 +34,15 @@ impl std::fmt::Display for Unfinished {
     }
 }
 
+/// Work that stops when this is dropped.
+struct Interrupted<T>(switchy_async::task::JoinHandle<T>);
+
+impl<T> Drop for Interrupted<T> {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
 /// A running program. Clones are the same program.
 #[derive(Clone)]
 pub struct Program {
@@ -130,7 +139,8 @@ impl Program {
         self.ended.load(Ordering::SeqCst)
     }
 
-    /// Run `work` in it, granted the network as a program of bmux's own is.
+    /// Run `work` in it, granted the network as a program of bmux's own is. It stops when the
+    /// caller waits no more, as a command does whose owner interrupts it.
     ///
     /// # Errors
     ///
@@ -147,11 +157,12 @@ impl Program {
                 .iter()
                 .collect(),
         );
-        let working = self
-            .runtime
-            .handle()
-            .spawn(async move { granted.scoped(work).await });
-        working.await.map_err(|error| {
+        let mut working = Interrupted(
+            self.runtime
+                .handle()
+                .spawn(async move { granted.scoped(work).await }),
+        );
+        (&mut working.0).await.map_err(|error| {
             if self.has_ended() {
                 Unfinished::Ended
             } else {

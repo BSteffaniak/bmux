@@ -9,3 +9,7 @@
 3 82961910623287 # a power cut after founding lost the consensus store; joining through a member that does not lead got stuck
 8 35189435852315 # a machine that joined without having the log yet refused every other member
 10 22055589237155 # a new invite was refused because an earlier, unfinished join had paired the machine
+14 95633184633542 # a leader that restarted before it sent the change making a newcomer a voter never led again: the newcomer refused its vote
+16 59401763705377 # invites were kept for ever until the membership record was too large to read; a machine a member had forgotten could not join through it
+20 71623694181098 # a machine that left and joined again kept the loops of its former membership
+27 19057712878127 # a member taken out of the voters by a leader that then stopped could never finish leaving

@@ -4,7 +4,7 @@
 //! the real permissions, connections and cluster plugins. One founds a cluster with `bmux
 //! cluster create`, and the others join it with the invites `bmux cluster invite` prints and
 //! `bmux cluster join`. Meanwhile their owners change what the cluster controls and read it, on
-//! any member, machines are killed or lose power and start again, and the links
+//! any member, some leave and join again, machines are killed or lose power and start again, and the links
 //! and relays between them fail and come back. The seed decides every interleaving and fault.
 //!
 //! Invariants checked:
@@ -15,8 +15,9 @@
 //! 3. A revision is the same state on every member.
 //! 4. A machine keeps its identity and its cluster through every restart.
 //! 5. Once every fault is over, every machine can join, and every member serves and agrees.
-//! 6. A host asked to stop does.
-//! 7. Every simulated thread ends with the run.
+//! 6. A machine that left the cluster is not served its state.
+//! 7. A host asked to stop does.
+//! 8. Every simulated thread ends with the run.
 
 #![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
 #![warn(clippy::all, clippy::pedantic, clippy::nursery)]
@@ -71,8 +72,10 @@ pub enum Invariant {
     /// 5.
     Recovers,
     /// 6.
-    Stops,
+    LeftIsShutOut,
     /// 7.
+    Stops,
+    /// 8.
     ThreadsEnd,
 }
 
@@ -83,6 +86,7 @@ impl sim_support::invariants::Invariant for Invariant {
         Self::Agree,
         Self::KeepsIdentity,
         Self::Recovers,
+        Self::LeftIsShutOut,
         Self::Stops,
         Self::ThreadsEnd,
     ];
@@ -94,6 +98,7 @@ impl sim_support::invariants::Invariant for Invariant {
             Self::Agree => "a revision is the same state on every member",
             Self::KeepsIdentity => "a machine keeps its identity and cluster through restarts",
             Self::Recovers => "once faults end, machines can join and members serve and agree",
+            Self::LeftIsShutOut => "a machine that left is not served the cluster's state",
             Self::Stops => "a host asked to stop does",
             Self::ThreadsEnd => "every simulated thread ends with the run",
         }
@@ -190,6 +195,11 @@ struct Machine {
     running: Mutex<Option<Bmux>>,
     /// Who it last said it is.
     identity: Mutex<Option<Identity>>,
+    /// Whether its owner saw it founding or joining the cluster succeed. One interrupted may
+    /// have, or be half done: bmux says to join again.
+    joined: AtomicBool,
+    /// Whether its owner is having it leave: it may be out of the cluster already.
+    leaving: AtomicBool,
 }
 
 /// What the owners share.
@@ -263,7 +273,10 @@ impl World {
                 let mut known = lock(&machine.identity);
                 if let Some(before) = &*known
                     && (before.node_id != now.node_id
-                        || before.cluster_id.is_some() && before.cluster_id != now.cluster_id)
+                        || before.cluster_id.is_some()
+                            && before.cluster_id != now.cluster_id
+                            && !(now.cluster_id.is_none()
+                                && machine.leaving.load(Ordering::SeqCst)))
                 {
                     self.fail(
                         Invariant::KeepsIdentity,
@@ -453,7 +466,62 @@ impl World {
             }
         };
         log(machine.node, format!("joined: {joined:?}"));
-        self.note_identity(machine, &joiner).await;
+        if self.note_identity(machine, &joiner).await && joined.is_ok() {
+            machine.joined.store(true, Ordering::SeqCst);
+        }
+    }
+}
+
+impl World {
+    /// Have `machine` leave the cluster, asking again as its owner does while it fails.
+    async fn leave(&self, machine: &Machine) {
+        let _alone = self.joining.lock().await;
+        machine.leaving.store(true, Ordering::SeqCst);
+        for _ in 0..4 {
+            let Some(bmux) = running(machine) else {
+                pause(3_000).await;
+                continue;
+            };
+            log(machine.node, "leaves");
+            let left = bmux.command(ANSWER, "cluster-leave", Vec::new()).await;
+            log(machine.node, format!("left: {left:?}"));
+            // What it says of itself counts: the answer may have been lost.
+            if let Ok(now) = identity(&bmux).await
+                && now.cluster_id.is_none()
+            {
+                machine.joined.store(false, Ordering::SeqCst);
+                *lock(&machine.identity) = Some(now);
+                self.is_shut_out(machine, &bmux).await;
+                break;
+            }
+            if left.is_ok() {
+                self.fail(
+                    Invariant::LeftIsShutOut,
+                    format!("{} left, and says it is a member", machine.node),
+                );
+            }
+            pause(3_000).await;
+        }
+        machine.leaving.store(false, Ordering::SeqCst);
+    }
+
+    /// Invariant 6.
+    async fn is_shut_out(&self, machine: &Machine, bmux: &Bmux) {
+        checked(Invariant::LeftIsShutOut);
+        let read = bmux
+            .ask(
+                ANSWER,
+                |state: cluster_control_state_v2::v2::Client| async move {
+                    state.read_linearizable().await
+                },
+            )
+            .await;
+        if let Ok(Ok(view)) = read {
+            self.fail(
+                Invariant::LeftIsShutOut,
+                format!("{} left, and read revision {}", machine.node, view.revision),
+            );
+        }
     }
 }
 
@@ -471,9 +539,7 @@ fn running(machine: &Machine) -> Option<Bmux> {
 }
 
 fn is_member(machine: &Machine) -> bool {
-    lock(&machine.identity)
-        .as_ref()
-        .is_some_and(|identity| identity.cluster_id.is_some())
+    machine.joined.load(Ordering::SeqCst)
 }
 
 async fn identity(bmux: &Bmux) -> Result<Identity, AskError> {
@@ -499,7 +565,10 @@ async fn own(world: Arc<World>, index: usize, actions: u64) {
             pause(3_000).await;
             continue;
         }
-        if one_in(2) {
+        // The founder stays, as bmux has it do while there are other members.
+        if index > 0 && one_in(10) {
+            world.leave(machine).await;
+        } else if one_in(2) {
             world.create(machine).await;
         } else {
             let read = world.read(machine).await;
@@ -658,7 +727,7 @@ async fn settle(world: &World) {
     }
 }
 
-/// Invariant 7: let every thread end with the run.
+/// Invariant 8: let every thread end with the run.
 async fn drain_threads(world: &World) {
     checked(Invariant::ThreadsEnd);
     let deadline = switchy_time::Instant::now() + SETTLE;
@@ -684,6 +753,7 @@ async fn found(world: &World) {
             format!("the cluster was not created: {created:?}"),
         );
     }
+    founder.joined.store(true, Ordering::SeqCst);
 }
 
 /// One run's workload.
@@ -707,6 +777,8 @@ pub async fn run_workload() -> Result<(), Vec<String>> {
             disk: machine::new_disk().map_err(|error| vec![format!("{node}: {error}")])?,
             running: Mutex::new(None),
             identity: Mutex::new(None),
+            joined: AtomicBool::new(false),
+            leaving: AtomicBool::new(false),
         });
     }
     let world = Arc::new(World {

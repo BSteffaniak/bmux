@@ -16,8 +16,8 @@ CLUSTER_SIM_LOG=bmux=debug SIMULATOR_RUNS=1 SIMULATOR_SEED=1 cargo sim cluster
 
 In a run one machine founds a cluster with `bmux cluster create`, and the others
 join it with the invites `bmux cluster invite` prints. Meanwhile their owners
-create workspaces and read the cluster's state on any member, machines are
-killed or lose power, and links and relays fail. Then everything is mended. It
+create workspaces and read the cluster's state on any member, some leave and
+join again, machines are killed or lose power, and links and relays fail. Then everything is mended. It
 checks that:
 
 1. a change a member acknowledged is in every read that starts after it;
@@ -25,8 +25,9 @@ checks that:
 3. a revision is the same state on every member;
 4. a machine keeps its identity and its cluster through every restart;
 5. once mended, every machine can join, and every member serves and agrees;
-6. a host stops when asked;
-7. every simulated thread ends with the run.
+6. a machine that left the cluster is not served its state;
+7. a host stops when asked;
+8. every simulated thread ends with the run.
 
 A run is minutes of simulated time on several whole hosts, so it takes seconds
 to tens of seconds: fleets are smaller than the other simulations'.

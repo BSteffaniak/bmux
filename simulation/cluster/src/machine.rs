@@ -10,7 +10,7 @@ use bmux_server::BmuxServer;
 use remote::program::{Program, SETTLE, Unfinished};
 use switchy_async::{sync::oneshot, time::timeout};
 use switchy_fs::simulator::{CrashPolicy, Filesystem, with_filesystem};
-use switchy_thread::sync::Arc;
+use switchy_thread::sync::{Arc, Mutex, PoisonError};
 
 /// Where the plugins keep what they keep.
 const DATA: &str = "/state/plugins";
@@ -41,9 +41,13 @@ pub struct Bmux {
     node: &'static str,
     disk: Arc<Filesystem>,
     server: BmuxServer,
+    /// Its accept loop, which ends once a stopping server answered what it accepted.
+    serving: Arc<Mutex<Option<Serving>>>,
     program: Program,
     plugins: Arc<TestHost>,
 }
+
+type Serving = switchy_async::task::JoinHandle<Result<(), String>>;
 
 /// A new disk, with the directories every machine has.
 ///
@@ -83,16 +87,19 @@ impl Bmux {
         let (ready, is_ready) = oneshot::channel();
         let accepting = server.clone();
         let running = program.clone();
-        drop(switchy_async::task::spawn(async move {
+        let serving = switchy_async::task::spawn(async move {
             running
                 .run(async move { accepting.run_with_readiness(ready).await })
                 .await
-        }));
+                .map_err(|error| error.to_string())?
+                .map_err(|error| format!("{error:#}"))
+        });
         match timeout(SETTLE, is_ready).await {
             Ok(Ok(Ok(()))) => Ok(Self {
                 node,
                 disk: Arc::clone(disk),
                 server,
+                serving: Arc::new(Mutex::new(Some(serving))),
                 program,
                 plugins,
             }),
@@ -184,6 +191,7 @@ impl Bmux {
             server,
             program,
             plugins,
+            ..
         } = self;
         // Its sockets close without a word to anyone.
         switchy_network::node_down(node);
@@ -212,11 +220,23 @@ impl Bmux {
     pub async fn stop(self) -> Result<(), String> {
         let Self {
             server,
+            serving,
             program,
             plugins,
             ..
         } = self;
         server.request_shutdown();
+        // The requests it accepted finish first, as the plugins serve them.
+        let serving = serving
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(serving) = serving {
+            timeout(SETTLE, serving)
+                .await
+                .map_err(|_| "the server never stopped".to_owned())?
+                .map_err(|error| error.to_string())??;
+        }
         let plugins =
             Arc::try_unwrap(plugins).map_err(|_| "a call still holds the plugins".to_owned())?;
         let stopped = timeout(
