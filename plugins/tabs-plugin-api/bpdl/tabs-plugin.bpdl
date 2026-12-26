@@ -91,7 +91,8 @@ interface tabs-state {
         failed { reason: string },
     }
 
-    // Tab-level queries.
+    // Tab-level queries. `session` (an id or a name) lists only that
+    // session's tabs; an unknown or ambiguous one fails.
     query list-tabs(session: string?) -> list<tab-entry>;
     query active-tab-panes()
         -> result<active-tab-pane-set, active-tab-pane-query-error>;
@@ -346,6 +347,27 @@ interface tabs-commands {
     command switch-tab(target: string) -> result<tab-ack, tab-error>;
     command move-tab(source: uuid, target: uuid, placement: tab-move-placement)
         -> result<tab-ack, tab-error>;
+}
+
+// The tab commands of `tabs-commands` within one session, named by id or name.
+// The session is required: one that is unknown, or a name several sessions
+// share, fails and changes nothing. `target` is the name or id of a tab of
+// that session, or `active` for its active tab.
+@capability(TABS_WRITE)
+@interface-version(1)
+@access(input)
+interface tabs-session-commands {
+    // Create a tab in the workspace of the session's tab (the caller's active
+    // one when the session has no tab). The new tab runs a session of its own.
+    command new-tab(session: tabs-commands.selector, name: string?)
+        -> result<tabs-commands.tab-ack, tabs-commands.tab-error>;
+    command kill-tab(session: tabs-commands.selector, target: string, force-local: bool)
+        -> result<tabs-commands.tab-ack, tabs-commands.tab-error>;
+    command kill-all-tabs(session: tabs-commands.selector, force-local: bool)
+        -> result<tabs-commands.tab-ack, tabs-commands.tab-error>;
+    // The session's tab is selected in whatever workspace it is.
+    command switch-tab(session: tabs-commands.selector, target: string)
+        -> result<tabs-commands.tab-ack, tabs-commands.tab-error>;
 }
 
 // Durable personal tab views: per-owner arrangements of references to shared
@@ -887,6 +909,7 @@ world tabs {
     provide tabs-commands;
     provide tabs-events capability bmux.tabs.read;
     provide tabs-placement-v1;
+    provide tabs-session-commands;
     provide tabs-personal-views;
     provide tabs-personal-commands;
     provide tabs-personal-attachment;
