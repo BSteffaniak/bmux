@@ -28,6 +28,7 @@ pub mod consensus_wire;
 pub mod control_codec;
 pub mod control_state;
 mod control_watch;
+mod dedup_pruning;
 pub(crate) mod durable_storage;
 pub(crate) mod endpoint;
 pub(crate) mod events;
@@ -365,6 +366,7 @@ async fn ensure_persistent_consensus_runtime(
     bmux_plugin_sdk::rt::spawn(async move {
         reconcile_member_trust(trust_caller, trust_node, local_node_id).await;
     });
+    bmux_plugin_sdk::rt::spawn(dedup_pruning::run(node.clone()));
     let reconciler_nodes = nodes.clone();
     bmux_plugin_sdk::rt::spawn(async move {
         worker_reconciler::run(caller, identity, reconciler_nodes).await;
