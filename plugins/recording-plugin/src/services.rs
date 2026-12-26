@@ -10,7 +10,9 @@ use bmux_pane_runtime_plugin_api::{
 use bmux_plugin_sdk::author::{self, Call};
 use bmux_recording_plugin_api::recording_process_presentation_v1::RecordingProcessPresentationV1Service;
 use bmux_recording_plugin_api::recording_process_v4::{self as process, RecordingProcessV4Service};
-use bmux_recording_plugin_api::recording_types as types;
+use bmux_recording_plugin_api::{
+    recording_failure_events_v1 as failures, recording_types as types,
+};
 use switchy_uuid::Uuid;
 
 use crate::declaration::provides;
@@ -69,6 +71,13 @@ impl provides::recording_state::v1::RecordingState for RecordingPlugin {
     #[allow(clippy::unused_async_trait_impl)]
     async fn list_jobs(&self, _cx: &Call) -> author::Result<Vec<types::RecordingJob>> {
         Ok(self.active_owner()?.recording_list_jobs_generated())
+    }
+}
+
+impl provides::recording_failures_v1::v1::RecordingFailuresV1 for RecordingPlugin {
+    async fn list(&self, _cx: &Call) -> author::Result<Vec<failures::RecordingFailure>> {
+        self.with_owner("recording-failures", RecordingOwner::handle_failures)
+            .await
     }
 }
 

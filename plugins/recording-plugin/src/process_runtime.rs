@@ -582,9 +582,7 @@ impl ProcessService {
                 .0
                 .lock()
                 .map_err(|_| bmux_error::err!("manual recording runtime poisoned"))?;
-            runtime
-                .active_capture_target()
-                .is_some_and(|(recording, _)| recording == value.recording_id)
+            runtime.holds(value.recording_id)
         };
         let original_closed =
             original_writer_closed(&self.root.join(value.recording_id.to_string()), &value)?;
@@ -1487,9 +1485,7 @@ impl process::RecordingProcessV4Service for ProcessService {
                             .lock()
                             .map_err(|_| bmux_error::err!("recording runtime poisoned"))?;
                         ensure!(
-                            runtime
-                                .active_capture_target()
-                                .is_some_and(|(id, _)| id == value.recording_id),
+                            runtime.holds(value.recording_id),
                             "input original capture owner unavailable"
                         );
                         runtime.record(

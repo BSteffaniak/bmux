@@ -16,9 +16,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock, mpsc};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use switchy_uuid::Uuid;
@@ -55,6 +54,34 @@ pub struct RecordingRuntime {
     /// Whether this rolling runtime already removed the runs earlier server
     /// processes left in its root (see [`Self::prune_orphaned_rolling_runs`]).
     orphans_pruned: bool,
+    failures: Option<FailureReporter>,
+}
+
+/// A recording whose writer stopped on an error, such as a full disk. What it wrote before is
+/// kept. The runtime holds it until it is stopped, or another recording starts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordingFailure {
+    pub recording_id: Uuid,
+    pub path: PathBuf,
+    pub rolling: bool,
+    pub reason: String,
+    pub failed_epoch_ms: u64,
+}
+
+/// Told once about each recording that fails, on its writer's thread, with no lock held.
+#[derive(Clone)]
+pub(crate) struct FailureReporter(Arc<dyn Fn(&RecordingFailure) + Send + Sync>);
+
+impl FailureReporter {
+    pub(crate) fn new(report: impl Fn(&RecordingFailure) + Send + Sync + 'static) -> Self {
+        Self(Arc::new(report))
+    }
+}
+
+impl std::fmt::Debug for FailureReporter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("FailureReporter")
+    }
 }
 
 /// Which part of the rolling recording a cut keeps.
@@ -124,9 +151,9 @@ struct ActiveRecording {
     /// Whether the writer keeps a process capture's live output file, which takes output
     /// events' bytes as well as their frames.
     live_output: bool,
-    capture_failed: Arc<AtomicBool>,
-    progress: writer_ack::WriterPublisher,
-    writer: Option<thread::JoinHandle<Result<RecordingSummary>>>,
+    /// Set once, by the writer, when it failed.
+    failure: Arc<OnceLock<RecordingFailure>>,
+    writer: thread::JoinHandle<Result<RecordingSummary>>,
     path: PathBuf,
 }
 
@@ -183,12 +210,22 @@ pub(crate) struct RecordingOutcome {
 pub(crate) enum RecordingOutcomeState {
     /// The process that wrote it is gone.
     Interrupted,
+    /// Its writer stopped on an error.
+    Failed,
 }
 
 impl RecordingOutcome {
     fn interrupted(reason: &str) -> Self {
         Self {
             state: RecordingOutcomeState::Interrupted,
+            reason: reason.to_string(),
+            settled_epoch_ms: None,
+        }
+    }
+
+    pub(crate) fn failed(reason: &str) -> Self {
+        Self {
+            state: RecordingOutcomeState::Failed,
             reason: reason.to_string(),
             settled_epoch_ms: None,
         }
@@ -224,6 +261,7 @@ impl RecordingRuntime {
             writer_ack: None,
             interest: None,
             orphans_pruned: false,
+            failures: None,
         }
     }
 
@@ -244,6 +282,7 @@ impl RecordingRuntime {
             writer_ack: None,
             interest: None,
             orphans_pruned: false,
+            failures: None,
         }
     }
 
@@ -291,8 +330,13 @@ impl RecordingRuntime {
         profile: RecordingProfile,
         event_kinds: Vec<RecordingEventKind>,
     ) -> Result<RecordingSummary> {
-        if self.active.is_some() {
-            bmux_error::bail!("recording already active")
+        match &self.active {
+            Some(active) if active.failure.get().is_none() => {
+                bmux_error::bail!("recording already active")
+            }
+            // The failure was reported when it happened.
+            Some(_) => drop(self.stop(None)),
+            None => {}
         }
         // The host forwards what this recording keeps before it becomes
         // active, so it sees the very next event, as a direct sink would.
@@ -314,21 +358,14 @@ impl RecordingRuntime {
         started
     }
 
-    fn start_writer(
-        &mut self,
-        session_filter: Option<Uuid>,
-        capture_input: bool,
-        name: Option<String>,
-        profile: RecordingProfile,
-        event_kinds: Vec<RecordingEventKind>,
-    ) -> Result<RecordingSummary> {
+    /// Creates the recordings directory, and sets aside what earlier rolling runs left there.
+    fn prepare_root(&mut self) -> Result<()> {
         crate::durable::private_directory(&self.root_dir).with_context(|| {
             format!(
                 "failed creating recordings root {}",
                 self.root_dir.display()
             )
         })?;
-
         if self.rolling_window_secs.is_some() && !self.orphans_pruned {
             self.orphans_pruned = true;
             // Runs of processes that are gone; one still running keeps its own. Whoever starts
@@ -337,7 +374,18 @@ impl RecordingRuntime {
                 switchy_log::warn!("{error:#}");
             }
         }
+        Ok(())
+    }
 
+    fn start_writer(
+        &mut self,
+        session_filter: Option<Uuid>,
+        capture_input: bool,
+        name: Option<String>,
+        profile: RecordingProfile,
+        event_kinds: Vec<RecordingEventKind>,
+    ) -> Result<RecordingSummary> {
+        self.prepare_root()?;
         let id = Uuid::new_v4();
         let name = normalize_recording_name(name)?;
         let started_epoch_ms = epoch_millis_now();
@@ -375,14 +423,13 @@ impl RecordingRuntime {
         };
 
         let (tx, rx) = mpsc::sync_channel::<QueuedEvent>(RECORDING_QUEUE_CAPACITY);
-        let capture_failed = Arc::new(AtomicBool::new(false));
         let event_count = Arc::new(AtomicU64::new(0));
         let payload_bytes = Arc::new(AtomicU64::new(0));
         let (progress, acknowledgment) = writer_ack::channel();
         progress.send_modify(|state| state.ready = files.raw.is_some());
         let task = WriterTask {
             rx,
-            segment: files.segment,
+            segment: BufWriter::new(files.segment),
             raw: files.raw,
             recording_dir: dir.clone(),
             manifest_path,
@@ -392,21 +439,22 @@ impl RecordingRuntime {
             segment_mb: self.segment_mb,
             rolling_window_secs: self.rolling_window_secs,
             rolling_segment_max_age_secs: self.rolling_segment_max_age_secs,
-            capture_failed: Arc::clone(&capture_failed),
             progress: progress.clone(),
         };
-        let owner = files.owner;
-        let writer_progress = progress.clone();
+        let failure = Arc::new(OnceLock::new());
+        let run = WriterRun {
+            recording_id: id,
+            dir: dir.clone(),
+            rolling: self.rolling_window_secs.is_some(),
+            owner: files.owner,
+            failure: Arc::clone(&failure),
+            reporter: self.failures.clone(),
+        };
         let spawned = thread::Builder::new()
             .name(format!("bmux-recording-{id}"))
             .spawn(move || {
-                let mut guard = writer_ack::WriterGuard::new(writer_progress);
-                let result = writer_loop(task);
-                if result.is_ok()
-                    && let Some(owner) = owner
-                {
-                    owner.finish();
-                }
+                let mut guard = writer_ack::WriterGuard::new(progress.clone());
+                let result = run.run(task, &progress);
                 guard.complete(&result);
                 result
             });
@@ -433,9 +481,8 @@ impl RecordingRuntime {
             payload_bytes,
             sender: tx,
             live_output: self.process_capture,
-            capture_failed,
-            progress,
-            writer: Some(writer),
+            failure,
+            writer,
             path: dir,
         });
 
@@ -476,7 +523,7 @@ impl RecordingRuntime {
     /// # Errors
     /// Returns an error if no recording is active or the writer thread panicked.
     pub fn stop(&mut self, recording_id: Option<Uuid>) -> Result<RecordingSummary> {
-        let Some(mut active) = self.active.take() else {
+        let Some(active) = self.active.take() else {
             bmux_error::bail!("no active recording")
         };
 
@@ -493,16 +540,53 @@ impl RecordingRuntime {
         }
 
         drop(active.sender);
-        let Some(writer) = active.writer.take() else {
-            bmux_error::bail!("recording writer missing")
-        };
-        writer
+        let finished = active
+            .writer
             .join()
-            .map_err(|_| bmux_error::err!("recording writer thread panicked"))?
+            .map_err(|_| bmux_error::err!("recording writer thread panicked"))?;
+        finished.map_err(|error| {
+            let reason = active
+                .failure
+                .get()
+                .map_or_else(|| format!("{error:#}"), |failure| failure.reason.clone());
+            // The disk that was full then may have room by now.
+            maintenance::settle_failed_if_unsettled(&active.path, &reason);
+            bmux_error::err!(
+                "recording {} failed: {reason}; what was written before is kept in {}",
+                active.id,
+                active.path.display()
+            )
+        })
     }
 
+    /// Tell `reporter` about every recording of this runtime that fails from now on.
+    pub(crate) fn report_failures(&mut self, reporter: FailureReporter) {
+        self.failures = Some(reporter);
+    }
+
+    /// The recording this runtime holds, when it failed.
+    #[must_use]
+    pub fn failure(&self) -> Option<&RecordingFailure> {
+        self.active.as_ref()?.failure.get()
+    }
+
+    /// Whether this runtime holds the recording `id`, failed or not.
+    pub(crate) fn holds(&self, id: Uuid) -> bool {
+        self.active.as_ref().is_some_and(|active| active.id == id)
+    }
+
+    /// The active recording. One that failed is not active any more (see [`Self::failure`]).
+    #[must_use]
     pub fn status(&self) -> RecordingStatus {
-        let active = self.active.as_ref().map(|active| RecordingSummary {
+        RecordingStatus {
+            active: self.held_recording().filter(|_| self.failure().is_none()),
+            queue_len: 0,
+        }
+    }
+
+    /// The recording this runtime holds, failed or not, as far as its writer counted.
+    pub(crate) fn held_recording(&self) -> Option<RecordingSummary> {
+        self.active.as_ref().map(|active| RecordingSummary {
             id: active.id,
             name: active.name.clone(),
             format_version: RECORDING_FORMAT_VERSION,
@@ -517,11 +601,7 @@ impl RecordingRuntime {
             path: active.path.to_string_lossy().to_string(),
             segments: vec!["events_0.bin".to_string()],
             total_segment_bytes: active.payload_bytes.load(Ordering::SeqCst),
-        });
-        RecordingStatus {
-            active,
-            queue_len: 0,
-        }
+        })
     }
 
     /// List all known recordings.
@@ -578,7 +658,12 @@ impl RecordingRuntime {
             .as_ref()
             .is_some_and(|active| recording_id.is_none_or(|id| id == active.id));
         if deletes_active {
-            self.stop(None)?;
+            let failed = self.failure().is_some();
+            let stopped = self.stop(None);
+            // One that failed has nothing left to finish.
+            if !failed {
+                stopped?;
+            }
         }
         Ok(())
     }
@@ -587,9 +672,10 @@ impl RecordingRuntime {
     #[must_use]
     pub fn accepts(&self, kind: RecordingEventKind, meta: RecordMeta) -> bool {
         self.active.as_ref().is_some_and(|active| {
-            active
-                .session_filter
-                .is_none_or(|filter| meta.session_id == Some(filter))
+            active.failure.get().is_none()
+                && active
+                    .session_filter
+                    .is_none_or(|filter| meta.session_id == Some(filter))
                 && active.event_kinds.contains(&kind)
                 && (!matches!(kind, RecordingEventKind::PaneInputRaw) || active.capture_input)
         })
@@ -656,7 +742,13 @@ impl RecordingRuntime {
     pub fn active_capture_target(&self) -> Option<(Uuid, PathBuf)> {
         self.active
             .as_ref()
+            .filter(|active| active.failure.get().is_none())
             .map(|active| (active.id, active.path.clone()))
+    }
+
+    /// Keep the last `window_secs` seconds, from the next recording on.
+    pub(crate) const fn set_rolling_window_secs(&mut self, window_secs: u64) {
+        self.rolling_window_secs = Some(window_secs);
     }
 
     pub const fn rolling_window_secs(&self) -> Option<u64> {
@@ -745,8 +837,8 @@ impl ActiveRecording {
         payload: RecordingPayload,
         meta: RecordMeta,
     ) -> Result<()> {
-        if self.capture_failed.load(Ordering::SeqCst) {
-            bmux_error::bail!("recording capture previously failed; output is incomplete");
+        if let Some(failure) = self.failure.get() {
+            bmux_error::bail!("recording failed: {}", failure.reason);
         }
         // Sample the clock BEFORE incrementing seq to ensure that if thread A
         // gets seq=N and thread B gets seq=N+1, A's mono_ns <= B's mono_ns
@@ -792,12 +884,10 @@ impl ActiveRecording {
         };
         // The independent writer never takes the runtime lock. Blocking here
         // applies bounded backpressure rather than silently dropping output.
-        if let Err(error) = self.sender.send(queued) {
-            self.capture_failed.store(true, Ordering::SeqCst);
-            writer_ack::fail(&self.progress, "recording capture queue unavailable");
-            bmux_error::bail!("recording capture queue unavailable: {error}; output is incomplete");
-        }
-        Ok(())
+        // The queue closes only when the writer failed, which reports why.
+        self.sender
+            .send(queued)
+            .map_err(|_| bmux_error::err!("recording writer stopped; output is incomplete"))
     }
 }
 
@@ -1018,7 +1108,7 @@ struct WriterFiles {
 
 struct WriterTask {
     rx: mpsc::Receiver<QueuedEvent>,
-    segment: std::fs::File,
+    segment: BufWriter<std::fs::File>,
     raw: Option<BufWriter<std::fs::File>>,
     recording_dir: PathBuf,
     manifest_path: PathBuf,
@@ -1028,157 +1118,253 @@ struct WriterTask {
     segment_mb: usize,
     rolling_window_secs: Option<u64>,
     rolling_segment_max_age_secs: Option<u64>,
-    capture_failed: Arc<AtomicBool>,
     progress: writer_ack::WriterPublisher,
 }
 
-fn writer_loop(task: WriterTask) -> Result<RecordingSummary> {
-    let WriterTask {
-        rx,
-        segment,
-        mut raw,
-        recording_dir,
-        manifest_path,
-        mut summary,
-        event_count,
-        payload_bytes,
-        segment_mb,
-        rolling_window_secs,
-        rolling_segment_max_age_secs,
-        capture_failed,
-        progress,
-    } = task;
-    let (recording_dir, manifest_path) = (recording_dir.as_path(), manifest_path.as_path());
-    let progress = &progress;
-    let counters = (event_count.as_ref(), payload_bytes.as_ref());
-    let segment_limit_bytes = (segment_mb as u64) * 1024 * 1024;
-    let rolling_window_ms = rolling_window_secs.map(|secs| secs.saturating_mul(1000));
-    let rolling_segment_max_age_ms =
-        rolling_segment_max_age_secs.map(|secs| secs.saturating_mul(1000));
-    let mut segment_index: usize = 0;
-    let mut segment_bytes: u64 = 0;
-    let mut current_segment_start_wall_ms: Option<u64> = None;
-    let mut closed_segments: VecDeque<(String, u64)> = VecDeque::new();
-    let mut segment_name = summary.segments[0].clone();
-    let mut writer = BufWriter::new(segment);
-    let mut raw_watermark = 0_u64;
-    let mut flush_deadline: Option<Instant> = None;
-    let mut written_seq = 0_u64;
+/// One run of a recording's writer, and what happens when it fails.
+struct WriterRun {
+    recording_id: Uuid,
+    dir: PathBuf,
+    rolling: bool,
+    owner: Option<ownership::OwnerLock>,
+    failure: Arc<OnceLock<RecordingFailure>>,
+    reporter: Option<FailureReporter>,
+}
 
-    loop {
-        let received = receive_writer_event(&rx, rolling_window_ms.is_some(), flush_deadline);
-        match received {
-            Ok(event) => {
-                persist_event_and_acknowledge_output(
-                    &mut writer,
-                    raw.as_mut(),
-                    &event,
-                    &mut raw_watermark,
-                    &mut flush_deadline,
-                    progress,
-                )?;
-                written_seq = event.seq;
-                let payload_sz = event.payload_bytes;
-                event_count.fetch_add(1, Ordering::SeqCst);
-                payload_bytes.fetch_add(payload_sz, Ordering::SeqCst);
-                segment_bytes = segment_bytes.saturating_add(payload_sz);
-
-                if current_segment_start_wall_ms.is_none() {
-                    current_segment_start_wall_ms = Some(event.wall_epoch_ms);
+impl WriterRun {
+    fn run(
+        self,
+        task: WriterTask,
+        progress: &writer_ack::WriterPublisher,
+    ) -> Result<RecordingSummary> {
+        let summary = task.summary.clone();
+        let written =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| Writer::new(task).run()))
+                .unwrap_or_else(|_| Err(bmux_error::err!("the recording writer panicked")));
+        let error = match written {
+            Ok(summary) => {
+                if let Some(owner) = self.owner {
+                    owner.finish();
                 }
-
-                // Periodic flush + manifest update.
-                if event.seq % 128 == 0 {
-                    flush_segment(&mut writer, progress, written_seq)?;
-                    flush_deadline = None;
-                    write_writer_checkpoint(manifest_path, &mut summary, counters)?;
-                }
-
-                let rotate_by_size =
-                    segment_limit_bytes > 0 && segment_bytes >= segment_limit_bytes;
-                let rotate_by_age = rolling_segment_max_age_ms.is_some_and(|max_age_ms| {
-                    current_segment_start_wall_ms.is_some_and(|start_ms| {
-                        event.wall_epoch_ms.saturating_sub(start_ms) >= max_age_ms
-                    })
-                });
-
-                if rotate_by_size || rotate_by_age {
-                    flush_segment(&mut writer, progress, written_seq)?;
-                    flush_deadline = None;
-                    drop(writer);
-
-                    closed_segments.push_back((segment_name.clone(), event.wall_epoch_ms));
-
-                    segment_index = segment_index.saturating_add(1);
-                    segment_bytes = 0;
-                    current_segment_start_wall_ms = None;
-                    segment_name = format!("events_{segment_index}.bin");
-                    writer = open_next_recording_segment(recording_dir, &segment_name)?;
-                    summary.segments.push(segment_name.clone());
-
-                    if let Some(window_ms) = rolling_window_ms {
-                        prune_closed_segments(
-                            recording_dir,
-                            &mut summary,
-                            &mut closed_segments,
-                            epoch_millis_now(),
-                            window_ms,
-                        )?;
-                    }
-
-                    // Update manifest with new segment list.
-                    write_writer_checkpoint(manifest_path, &mut summary, counters)?;
-                }
+                return Ok(summary);
             }
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                flush_deadline = None;
-                flush_idle_writer(
-                    &mut writer,
-                    recording_dir,
-                    manifest_path,
-                    &mut summary,
-                    &mut closed_segments,
-                    rolling_window_ms,
-                )?;
-                writer_ack::durable(progress, written_seq);
-            }
-            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            Err(error) => error,
+        };
+        // The queue is closed now, so no event waits for this writer any more.
+        let reason = format!("{error:#}").chars().take(1024).collect::<String>();
+        let failure = self.failure.get_or_init(|| RecordingFailure {
+            recording_id: self.recording_id,
+            path: self.dir.clone(),
+            rolling: self.rolling,
+            reason,
+            failed_epoch_ms: epoch_millis_now(),
+        });
+        writer_ack::fail(progress, &failure.reason);
+        switchy_log::warn!(
+            recording_id = %failure.recording_id,
+            reason = %failure.reason,
+            "recording failed; what was written before is kept"
+        );
+        if maintenance::settle_failed(&self.dir, summary, &failure.reason)
+            && let Some(owner) = self.owner
+        {
+            owner.finish();
+        }
+        if let Some(FailureReporter(report)) = &self.reporter {
+            report(failure);
+        }
+        Err(error)
+    }
+}
+
+/// The open recording of a writer thread.
+struct Writer {
+    task: WriterTask,
+    segment_name: String,
+    segment_index: usize,
+    segment_bytes: u64,
+    /// When the open segment's first event happened.
+    segment_start_wall_ms: Option<u64>,
+    /// Closed segments that retention has not removed, with their last event's time.
+    closed_segments: VecDeque<(String, u64)>,
+    raw_watermark: u64,
+    flush_deadline: Option<Instant>,
+    written_seq: u64,
+}
+
+impl Writer {
+    fn new(task: WriterTask) -> Self {
+        Self {
+            segment_name: task.summary.segments[0].clone(),
+            task,
+            segment_index: 0,
+            segment_bytes: 0,
+            segment_start_wall_ms: None,
+            closed_segments: VecDeque::new(),
+            raw_watermark: 0,
+            flush_deadline: None,
+            written_seq: 0,
         }
     }
 
-    finalize_writer(
-        &mut writer,
-        raw.as_mut(),
-        &capture_failed,
-        &mut summary,
-        counters,
-        recording_dir,
-        manifest_path,
-    )?;
-    Ok(summary)
-}
+    /// Writes events until every sender is gone.
+    fn run(mut self) -> Result<RecordingSummary> {
+        loop {
+            match self.receive() {
+                Ok(event) => self.write(&event)?,
+                Err(mpsc::RecvTimeoutError::Timeout) => self.idle()?,
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        }
+        self.finalize()?;
+        Ok(self.task.summary)
+    }
 
-/// Flushes the open segment to disk and publishes that every event up to
-/// `seq` is in it.
-fn flush_segment(
-    writer: &mut BufWriter<std::fs::File>,
-    progress: &writer_ack::WriterPublisher,
-    seq: u64,
-) -> Result<()> {
-    writer.flush()?;
-    writer.get_ref().sync_all()?;
-    writer_ack::durable(progress, seq);
-    Ok(())
-}
+    fn receive(&self) -> std::result::Result<QueuedEvent, mpsc::RecvTimeoutError> {
+        // Rolling retention has an idle timer. Other recordings arm a single
+        // batching deadline only while dirty; idle writers block on events.
+        let rx = &self.task.rx;
+        if self.task.rolling_window_secs.is_some() {
+            rx.recv_timeout(Duration::from_secs(1))
+        } else if let Some(deadline) = self.flush_deadline {
+            rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        } else {
+            rx.recv().map_err(|_| mpsc::RecvTimeoutError::Disconnected)
+        }
+    }
 
-fn write_writer_checkpoint(
-    manifest_path: &Path,
-    summary: &mut RecordingSummary,
-    counters: (&AtomicU64, &AtomicU64),
-) -> Result<()> {
-    summary.event_count = counters.0.load(Ordering::SeqCst);
-    summary.payload_bytes = counters.1.load(Ordering::SeqCst);
-    write_manifest(manifest_path, summary)
+    fn write(&mut self, event: &QueuedEvent) -> Result<()> {
+        self.persist(event)?;
+        self.task.event_count.fetch_add(1, Ordering::SeqCst);
+        self.task
+            .payload_bytes
+            .fetch_add(event.payload_bytes, Ordering::SeqCst);
+        self.segment_bytes = self.segment_bytes.saturating_add(event.payload_bytes);
+        let segment_start_ms = *self
+            .segment_start_wall_ms
+            .get_or_insert(event.wall_epoch_ms);
+
+        // Periodic flush + manifest update.
+        if event.seq.is_multiple_of(128) {
+            self.flush()?;
+            self.checkpoint()?;
+        }
+
+        let limit_bytes = (self.task.segment_mb as u64) * 1024 * 1024;
+        let rotate_by_size = limit_bytes > 0 && self.segment_bytes >= limit_bytes;
+        let rotate_by_age = self
+            .task
+            .rolling_segment_max_age_secs
+            .is_some_and(|max_age_secs| {
+                event.wall_epoch_ms.saturating_sub(segment_start_ms)
+                    >= max_age_secs.saturating_mul(1000)
+            });
+        if rotate_by_size || rotate_by_age {
+            self.rotate(event.wall_epoch_ms)?;
+        }
+        Ok(())
+    }
+
+    fn persist(&mut self, event: &QueuedEvent) -> Result<()> {
+        write_encoded_frame(&mut self.task.segment, &event.encoded)
+            .map_err(|error| bmux_error::err!("recording write_frame failed: {error}"))?;
+        self.written_seq = event.seq;
+        append_live_output(self.task.raw.as_mut(), event)?;
+        self.flush_deadline
+            .get_or_insert_with(|| Instant::now() + Duration::from_secs(1));
+        if self.task.raw.is_some()
+            && event.kind == RecordingEventKind::PaneOutputRaw
+            && let Some(data) = &event.live_output
+        {
+            self.flush()?;
+            let watermark = self
+                .raw_watermark
+                .checked_add(u64::try_from(data.len())?)
+                .context("recording raw watermark overflow")?;
+            self.raw_watermark = watermark;
+            // Both streams are durable before acknowledging output.
+            // Input/decorations batch until this boundary or checkpoint;
+            // capture EOF is not writer finalization.
+            self.task
+                .progress
+                .send_modify(|state| state.watermark = watermark);
+        }
+        Ok(())
+    }
+
+    /// Flushes the open segment to disk and publishes that every written event is in it.
+    fn flush(&mut self) -> Result<()> {
+        self.task.segment.flush()?;
+        self.task.segment.get_ref().sync_all()?;
+        self.flush_deadline = None;
+        writer_ack::durable(&self.task.progress, self.written_seq);
+        Ok(())
+    }
+
+    fn count(&mut self) {
+        self.task.summary.event_count = self.task.event_count.load(Ordering::SeqCst);
+        self.task.summary.payload_bytes = self.task.payload_bytes.load(Ordering::SeqCst);
+    }
+
+    fn checkpoint(&mut self) -> Result<()> {
+        self.count();
+        write_manifest(&self.task.manifest_path, &self.task.summary)
+    }
+
+    /// Closes the open segment, whose last event happened at `end_wall_ms`, and opens the next.
+    fn rotate(&mut self, end_wall_ms: u64) -> Result<()> {
+        self.flush()?;
+        self.segment_index = self.segment_index.saturating_add(1);
+        let next = format!("events_{}.bin", self.segment_index);
+        self.task.segment = open_next_recording_segment(&self.task.recording_dir, &next)?;
+        let closed = std::mem::replace(&mut self.segment_name, next.clone());
+        self.closed_segments.push_back((closed, end_wall_ms));
+        self.task.summary.segments.push(next);
+        self.segment_bytes = 0;
+        self.segment_start_wall_ms = None;
+        self.retain()?;
+        self.checkpoint()
+    }
+
+    /// Removes the closed segments that rolling retention no longer keeps.
+    fn retain(&mut self) -> Result<()> {
+        let Some(window_secs) = self.task.rolling_window_secs else {
+            return Ok(());
+        };
+        prune_closed_segments(
+            &self.task.recording_dir,
+            &mut self.task.summary,
+            &mut self.closed_segments,
+            epoch_millis_now(),
+            window_secs.saturating_mul(1000),
+        )
+    }
+
+    fn idle(&mut self) -> Result<()> {
+        // Headless readers must observe low-volume startup output too.
+        self.flush()?;
+        if self.task.rolling_window_secs.is_some() {
+            self.retain()?;
+            write_manifest(&self.task.manifest_path, &self.task.summary)?;
+        }
+        Ok(())
+    }
+
+    fn finalize(&mut self) -> Result<()> {
+        if let Some(raw) = self.task.raw.as_mut() {
+            raw.flush()?;
+            raw.get_ref().sync_all()?;
+        }
+        // Final flush and manifest update.
+        self.task.segment.flush()?;
+        self.task.segment.get_ref().sync_all()?;
+        self.count();
+        let summary = &mut self.task.summary;
+        summary.total_segment_bytes =
+            compute_total_segment_bytes(&self.task.recording_dir, &summary.segments);
+        summary.ended_epoch_ms = Some(epoch_millis_now());
+        write_manifest(&self.task.manifest_path, summary)
+    }
 }
 
 fn open_next_recording_segment(
@@ -1189,52 +1375,6 @@ fn open_next_recording_segment(
     let file = crate::platform::open_append(&segment_path)
         .with_context(|| format!("failed opening new segment file {}", segment_path.display()))?;
     Ok(BufWriter::new(file))
-}
-
-fn receive_writer_event(
-    rx: &mpsc::Receiver<QueuedEvent>,
-    rolling_retention: bool,
-    flush_deadline: Option<Instant>,
-) -> std::result::Result<QueuedEvent, mpsc::RecvTimeoutError> {
-    // Rolling retention has an idle timer. Other recordings arm a single
-    // batching deadline only while dirty; idle writers block on events.
-    if rolling_retention {
-        rx.recv_timeout(Duration::from_secs(1))
-    } else if let Some(deadline) = flush_deadline {
-        rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
-    } else {
-        rx.recv().map_err(|_| mpsc::RecvTimeoutError::Disconnected)
-    }
-}
-
-fn persist_event_and_acknowledge_output(
-    writer: &mut BufWriter<std::fs::File>,
-    raw: Option<&mut BufWriter<std::fs::File>>,
-    event: &QueuedEvent,
-    raw_watermark: &mut u64,
-    flush_deadline: &mut Option<Instant>,
-    progress: &writer_ack::WriterPublisher,
-) -> Result<()> {
-    write_encoded_frame(writer, &event.encoded)
-        .map_err(|error| bmux_error::err!("recording write_frame failed: {error}"))?;
-    let has_raw_sink = raw.is_some();
-    append_live_output(raw, event)?;
-    flush_deadline.get_or_insert_with(|| Instant::now() + Duration::from_secs(1));
-    if has_raw_sink
-        && event.kind == RecordingEventKind::PaneOutputRaw
-        && let Some(data) = &event.live_output
-    {
-        flush_segment(writer, progress, event.seq)?;
-        *flush_deadline = None;
-        *raw_watermark = raw_watermark
-            .checked_add(u64::try_from(data.len())?)
-            .context("recording raw watermark overflow")?;
-        // Both streams are durable before acknowledging output.
-        // Input/decorations batch until this boundary or checkpoint;
-        // capture EOF is not writer finalization.
-        progress.send_modify(|state| state.watermark = *raw_watermark);
-    }
-    Ok(())
 }
 
 /// Write an encoded envelope as one length-prefixed frame (as [`write_frame`] does).
@@ -1261,57 +1401,6 @@ fn append_live_output(
         raw.flush()?;
         raw.get_ref().sync_all()?;
     }
-    Ok(())
-}
-
-fn flush_idle_writer(
-    writer: &mut BufWriter<std::fs::File>,
-    recording_dir: &Path,
-    manifest_path: &Path,
-    summary: &mut RecordingSummary,
-    closed_segments: &mut VecDeque<(String, u64)>,
-    rolling_window_ms: Option<u64>,
-) -> Result<()> {
-    // Headless readers must observe low-volume startup output too.
-    writer.flush()?;
-    writer.get_ref().sync_all()?;
-    if let Some(window_ms) = rolling_window_ms {
-        prune_closed_segments(
-            recording_dir,
-            summary,
-            closed_segments,
-            epoch_millis_now(),
-            window_ms,
-        )?;
-        write_manifest(manifest_path, summary)?;
-    }
-    Ok(())
-}
-
-fn finalize_writer(
-    writer: &mut BufWriter<std::fs::File>,
-    raw: Option<&mut BufWriter<std::fs::File>>,
-    capture_failed: &AtomicBool,
-    summary: &mut RecordingSummary,
-    counters: (&AtomicU64, &AtomicU64),
-    recording_dir: &Path,
-    manifest_path: &Path,
-) -> Result<()> {
-    if let Some(raw) = raw {
-        raw.flush()?;
-        raw.get_ref().sync_all()?;
-    }
-    // Final flush and manifest update. Never mark an incomplete capture finalized.
-    writer.flush()?;
-    writer.get_ref().sync_all()?;
-    if capture_failed.load(Ordering::SeqCst) {
-        bmux_error::bail!("recording capture failed; refusing successful finalization");
-    }
-    summary.event_count = counters.0.load(Ordering::SeqCst);
-    summary.payload_bytes = counters.1.load(Ordering::SeqCst);
-    summary.total_segment_bytes = compute_total_segment_bytes(recording_dir, &summary.segments);
-    summary.ended_epoch_ms = Some(epoch_millis_now());
-    write_manifest(manifest_path, summary)?;
     Ok(())
 }
 
@@ -2063,6 +2152,126 @@ mod tests {
             events.len() as u64,
             "every kept event is counted"
         );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Makes the writer of the recording in `dir` fail when it opens its next segment, as it
+    /// would on a full disk.
+    fn break_next_segment(dir: &str) {
+        fs::create_dir(Path::new(dir).join("events_1.bin")).unwrap();
+    }
+
+    #[test]
+    fn a_writer_that_fails_is_reported_once_and_keeps_what_it_wrote() {
+        let root = temp_dir();
+        let mut runtime = RecordingRuntime::new(root.clone(), 1, 1);
+        let reported = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let reports = std::sync::Arc::clone(&reported);
+        runtime.report_failures(super::FailureReporter::new(move |failure| {
+            reports.lock().unwrap().push(failure.clone());
+        }));
+        let start = |runtime: &mut RecordingRuntime| {
+            runtime
+                .start(
+                    None,
+                    false,
+                    None,
+                    RecordingProfile::Full,
+                    vec![RecordingEventKind::PaneOutputRaw],
+                )
+                .unwrap()
+        };
+        let started = start(&mut runtime);
+        break_next_segment(&started.path);
+        record_output(&runtime, b"before");
+        record_output(&runtime, &vec![b'x'; 1024 * 1024]);
+        bmux_test_support::wait::until("the failure to be reported", || {
+            !reported.lock().unwrap().is_empty()
+        });
+
+        let failure = runtime.failure().expect("the runtime says so").clone();
+        assert_eq!(failure.recording_id, started.id);
+        assert!(
+            failure.reason.contains("events_1.bin"),
+            "{}",
+            failure.reason
+        );
+        assert!(runtime.status().active.is_none(), "it is not active");
+        assert!(!runtime.accepts(RecordingEventKind::PaneOutputRaw, RecordMeta::default()));
+
+        // Everything written before is there, and the recording is finished.
+        let kept = runtime.list().unwrap().remove(0);
+        assert_eq!(kept.event_count, 2);
+        assert_eq!(events_of(&kept).len(), 2);
+        assert!(kept.ended_epoch_ms.is_some());
+        let outcome = super::maintenance::recording_outcome(Path::new(&kept.path)).unwrap();
+        assert_eq!(outcome.state, super::RecordingOutcomeState::Failed);
+        assert_eq!(outcome.reason, failure.reason);
+
+        let error = runtime.stop(None).unwrap_err().to_string();
+        assert!(error.contains(&failure.reason), "{error}");
+        assert!(runtime.failure().is_none(), "stopping it ends it");
+
+        // Another recording also replaces a failed one that nobody stopped.
+        let started = start(&mut runtime);
+        break_next_segment(&started.path);
+        record_output(&runtime, &vec![b'x'; 1024 * 1024]);
+        bmux_test_support::wait::until("the second failure", || runtime.failure().is_some());
+        start(&mut runtime);
+        record_output(&runtime, b"after");
+        assert_eq!(runtime.stop(None).unwrap().event_count, 1);
+        assert_eq!(reported.lock().unwrap().len(), 2, "each failure once");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failure_the_disk_had_no_room_for_is_not_taken_for_an_interruption() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = temp_dir();
+        let mut runtime = RecordingRuntime::new(root.clone(), 1, 1);
+        let started = runtime
+            .start(
+                None,
+                false,
+                None,
+                RecordingProfile::Full,
+                vec![RecordingEventKind::PaneOutputRaw],
+            )
+            .unwrap();
+        // Neither the next segment nor the manifest can be written.
+        fs::set_permissions(&started.path, fs::Permissions::from_mode(0o555)).unwrap();
+        record_output(&runtime, &vec![b'x'; 1024 * 1024]);
+        record_output(&runtime, b"next segment");
+        bmux_test_support::wait::until("the failure", || runtime.failure().is_some());
+        let reason = runtime.failure().unwrap().reason.clone();
+        assert!(runtime.list().unwrap()[0].ended_epoch_ms.is_none());
+
+        // The disk has room again, and a listing settles it before anyone stops it.
+        fs::set_permissions(&started.path, fs::Permissions::from_mode(0o755)).unwrap();
+        bmux_test_support::wait::until("a listing to settle it", || {
+            runtime.list().unwrap()[0].ended_epoch_ms.is_some()
+        });
+        let outcome = super::maintenance::recording_outcome(Path::new(&started.path)).unwrap();
+        assert_eq!(outcome.state, super::RecordingOutcomeState::Failed);
+        assert_eq!(outcome.reason, reason);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_start_that_cannot_write_leaves_nothing_behind() {
+        let root = temp_dir();
+        // No writable root: the recording's directory cannot be made in a file.
+        let file = root.join("file");
+        fs::write(&file, b"").unwrap();
+        let mut runtime = RecordingRuntime::new(file, 1, 1);
+        assert!(
+            runtime
+                .start(None, false, None, RecordingProfile::Full, Vec::new())
+                .is_err()
+        );
+        assert!(runtime.status().active.is_none());
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
         fs::remove_dir_all(root).unwrap();
     }
 
