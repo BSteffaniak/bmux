@@ -114,6 +114,7 @@ world workspaces {
     require capability bmux.contexts.write;
     require capability bmux.storage;
     require capability bmux.tabs.write;
+    require optional capability bmux.snapshot.changes.v1;
 
     provide feature bmux.workspaces;
     publish "bmux.workspaces/workspaces-events" forward;

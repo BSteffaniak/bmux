@@ -2,7 +2,8 @@
 //!
 //! Shared by the `bmux.snapshot` plugin and its participant plugins: the
 //! dirty flag the plugin debounces saves with, the orchestration error and
-//! report types, and [`OwnParticipants`], through which a participant plugin
+//! report types, [`SavedState`], which reports every change of the state a
+//! participant saves, and [`OwnParticipants`], through which a participant plugin
 //! serves its `StatefulPlugin` handles on the snapshot plugin's participant
 //! extension point. Snapshot-domain primitives stay out of
 //! `bmux_plugin_sdk` and the host.
@@ -19,7 +20,9 @@ use switchy_thread::sync::{Mutex, MutexGuard, PoisonError};
 pub use bmux_snapshot_protocol::SnapshotStatusReport;
 
 mod own_participants;
+mod saved_state;
 pub use own_participants::OwnParticipants;
+pub use saved_state::{Poisoned, Saved, SavedState, SavedStateGuard};
 
 // ── Dirty flag ──────────────────────────────────────────────────────
 

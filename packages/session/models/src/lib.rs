@@ -74,7 +74,7 @@ pub enum SessionSelector {
 // Session Models
 // ============================================================================
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct Session {
     pub id: SessionId,

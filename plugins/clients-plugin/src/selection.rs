@@ -455,11 +455,10 @@ mod tests {
             let reserved = state
                 .begin_selection(client, state.selection(client).unwrap().revision)
                 .unwrap();
-            let inner = std::sync::Arc::new(std::sync::RwLock::new(state));
+            let inner = std::sync::Arc::new(bmux_snapshot_runtime::SavedState::new(state));
             let adapter = crate::FollowStateAdapter {
                 inner: inner.clone(),
                 events: crate::ClientEvents::default(),
-                snapshot_changes: None,
             };
             if clear_follow {
                 adapter.clear_all_follow_state();

@@ -319,6 +319,7 @@ world contexts {
     require capability bmux.clients.read;
     require capability bmux.sessions.write;
     require optional capability bmux.sessions.spawn.v1;
+    require optional capability bmux.snapshot.changes.v1;
 
     provide feature bmux.contexts;
     // The contexts-events stream needs to reach streaming clients so the
