@@ -282,7 +282,12 @@ impl StatefulPlugin for Arrangements {
         ID
     }
     fn restore_dependencies(&self) -> Vec<PluginEventKind> {
-        vec![PluginEventKind::from_static("bmux.contexts/context-state")]
+        // The workspaces first: restoring wakes the observer, which moves tabs
+        // out of workspaces that do not exist.
+        vec![
+            PluginEventKind::from_static("bmux.contexts/context-state"),
+            PluginEventKind::from_static("bmux.workspaces/catalog"),
+        ]
     }
 
     fn snapshot(&self) -> StatefulPluginResult<StatefulPluginSnapshot> {
