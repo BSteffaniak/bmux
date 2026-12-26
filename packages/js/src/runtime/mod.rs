@@ -1379,7 +1379,7 @@ impl Runtime {
     /// What scripts hold now, with the cells allocated since the last collection (dead ones
     /// included: nothing frees them before the next one) and the list that roots them. Native
     /// code, which may run long without a collection, checks the bound against this.
-    fn used_bytes(&self) -> usize {
+    pub(crate) fn used_bytes(&self) -> usize {
         self.bound_bytes()
             .saturating_add(self.heap.uncollected_bytes())
             .saturating_add(self.heap.pins.capacity() * size_of::<Gc>())

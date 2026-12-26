@@ -1,0 +1,91 @@
+true true true
+posix ["/",":"]
+ [ '.', '.', '', '', false ]
+  {"root":"","dir":"","base":"","ext":"","name":""}  
+. [ '.', '.', '.', '', false ]
+  {"root":"","dir":"","base":".","ext":"","name":"."} . 
+/ [ '/', '/', '', '', true ]
+  {"root":"/","dir":"/","base":"","ext":"","name":""} / /
+a [ 'a', '.', 'a', '', false ]
+  {"root":"","dir":"","base":"a","ext":"","name":"a"} a 
+/a/b.c [ '/a/b.c', '/a', 'b.c', '.c', true ]
+  {"root":"/","dir":"/a","base":"b.c","ext":".c","name":"b"} /a/b.c /a/b.c
+a/../b/ [ 'b/', 'a/..', 'b', '', false ]
+  {"root":"","dir":"a/..","base":"b","ext":"","name":"b"} a/../b 
+//a//b [ '/a/b', '//a/', 'b', '', true ]
+  {"root":"/","dir":"//a/","base":"b","ext":"","name":"b"} //a//b //a//b
+./.x.y [ '.x.y', '.', '.x.y', '.y', false ]
+  {"root":"","dir":".","base":".x.y","ext":".y","name":".x"} ./.x.y 
+../.. [ '../..', '..', '..', '', false ]
+  {"root":"","dir":"..","base":"..","ext":"","name":".."} ../.. 
+a/b/.. [ 'a', 'a/b', '..', '', false ]
+  {"root":"","dir":"a/b","base":"..","ext":"","name":".."} a/b/.. 
+C:\a\b.txt [ 'C:\\a\\b.txt', '.', 'C:\\a\\b.txt', '.txt', false ]
+  {"root":"","dir":"","base":"C:\\a\\b.txt","ext":".txt","name":"C:\\a\\b"} C:\a\b.txt 
+c: [ 'c:', '.', 'c:', '', false ]
+  {"root":"","dir":"","base":"c:","ext":"","name":"c:"} c: 
+c:x [ 'c:x', '.', 'c:x', '', false ]
+  {"root":"","dir":"","base":"c:x","ext":"","name":"c:x"} c:x 
+\\srv\share\d\e [ '\\\\srv\\share\\d\\e', '.', '\\\\srv\\share\\d\\e', '', false ]
+  {"root":"","dir":"","base":"\\\\srv\\share\\d\\e","ext":"","name":"\\\\srv\\share\\d\\e"} \\srv\share\d\e 
+\\.\COM1 [ '\\\\.\\COM1', '.', '\\\\.\\COM1', '.\\COM1', false ]
+  {"root":"","dir":"","base":"\\\\.\\COM1","ext":".\\COM1","name":"\\\\"} \\.\COM1 
+a\..\..\b [ 'a\\..\\..\\b', '.', 'a\\..\\..\\b', '.\\b', false ]
+  {"root":"","dir":"","base":"a\\..\\..\\b","ext":".\\b","name":"a\\..\\."} a\..\..\b 
+x. [ 'x.', '.', 'x.', '.', false ]
+  {"root":"","dir":"","base":"x.","ext":".","name":"x"} x. 
+.b. [ '.b.', '.', '.b.', '.', false ]
+  {"root":"","dir":"","base":".b.","ext":".","name":".b"} .b. 
+a b/ü.js [ 'a b/ü.js', 'a b', 'ü.js', '.js', false ]
+  {"root":"","dir":"a b","base":"ü.js","ext":".js","name":"ü"} a b/ü.js 
+b/c/ . \\x/y b 
+../../d  ../bc/d ../c:\A\x
+win32 ["\\",";"]
+ [ '.', '.', '', '', false ]
+  {"root":"","dir":"","base":"","ext":"","name":""}  
+. [ '.', '.', '.', '', false ]
+  {"root":"","dir":"","base":".","ext":"","name":"."} . 
+/ [ '\\', '/', '', '', true ]
+  {"root":"/","dir":"/","base":"","ext":"","name":""} / /
+a [ 'a', '.', 'a', '', false ]
+  {"root":"","dir":"","base":"a","ext":"","name":"a"} a 
+/a/b.c [ '\\a\\b.c', '/a', 'b.c', '.c', true ]
+  {"root":"/","dir":"/a","base":"b.c","ext":".c","name":"b"} /a\b.c \a\b.c
+a/../b/ [ 'b\\', 'a/..', 'b', '', false ]
+  {"root":"","dir":"a/..","base":"b","ext":"","name":"b"} a/..\b 
+//a//b [ '\\\\a\\b\\', '//a//b', 'b', '', true ]
+  {"root":"//a//b","dir":"//a//b","base":"","ext":"","name":""} //a//b \\?\UNC\a\b\
+./.x.y [ '.x.y', '.', '.x.y', '.y', false ]
+  {"root":"","dir":".","base":".x.y","ext":".y","name":".x"} .\.x.y 
+../.. [ '..\\..', '..', '..', '', false ]
+  {"root":"","dir":"..","base":"..","ext":"","name":".."} ..\.. 
+a/b/.. [ 'a', 'a/b', '..', '', false ]
+  {"root":"","dir":"a/b","base":"..","ext":"","name":".."} a/b\.. 
+C:\a\b.txt [ 'C:\\a\\b.txt', 'C:\\a', 'b.txt', '.txt', true ]
+  {"root":"C:\\","dir":"C:\\a","base":"b.txt","ext":".txt","name":"b"} C:\a\b.txt \\?\C:\a\b.txt
+c: [ 'c:.', 'c:', '', '', false ]
+  {"root":"c:","dir":"c:","base":"","ext":"","name":""} c: 
+c:x [ 'c:x', 'c:', 'x', '', false ]
+  {"root":"c:","dir":"c:","base":"x","ext":"","name":"x"} c:x 
+\\srv\share\d\e [ '\\\\srv\\share\\d\\e', '\\\\srv\\share\\d', 'e', '', true ]
+  {"root":"\\\\srv\\share\\","dir":"\\\\srv\\share\\d","base":"e","ext":"","name":"e"} \\srv\share\d\e \\?\UNC\srv\share\d\e
+\\.\COM1 [ '\\\\.\\COM1', '\\\\.\\COM1', 'COM1', '', true ]
+  {"root":"\\\\.\\COM1","dir":"\\\\.\\COM1","base":"","ext":"","name":""} \\.\COM1 \\.\COM1
+a\..\..\b [ '..\\b', 'a\\..\\..', 'b', '', false ]
+  {"root":"","dir":"a\\..\\..","base":"b","ext":"","name":"b"} a\..\..\b 
+x. [ 'x.', '.', 'x.', '.', false ]
+  {"root":"","dir":"","base":"x.","ext":".","name":"x"} x. 
+.b. [ '.b.', '.', '.b.', '.', false ]
+  {"root":"","dir":"","base":".b.","ext":".","name":".b"} .b. 
+a b/ü.js [ 'a b\\ü.js', 'a b', 'ü.js', '.js', false ]
+  {"root":"","dir":"a b","base":"ü.js","ext":".js","name":"ü"} a b\ü.js 
+b\c\ . \\x\y\ b 
+..\..\d  ..\bc\d ..\x
+/a/c /b C:\b\x
+true false
+/a.b /x/y
+TypeError ERR_INVALID_ARG_TYPE The "path" argument must be of type string. Received type number (1)
+TypeError ERR_INVALID_ARG_TYPE The "paths[0]" argument must be of type string. Received an instance of Object
+TypeError ERR_INVALID_ARG_TYPE The "suffix" argument must be of type string. Received type number (2)
+TypeError ERR_INVALID_ARG_TYPE The "pathObject" argument must be of type object. Received null
+TypeError ERR_INVALID_ARG_TYPE The "path" argument must be of type string. Received undefined

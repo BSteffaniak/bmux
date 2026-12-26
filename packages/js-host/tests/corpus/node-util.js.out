@@ -1,0 +1,105 @@
+a 1.5 2 3.5 {"a":1} [ 1, [length]: 1 ] { b: { c: {} } } % . a b 1 1 2
+x {
+  a: 1
+}
+"\u001b[31ma\u001b[39m" "\u001b[1m\u001b[31ma\u001b[39m\u001b[22m" "\u001b[31ma\u001b[34mb\u001b[31mc\u001b[39m" "\u001b[38;2;255;128;0mx\u001b[39m" "a"
+"\u001b[1ma\u001b[2mb\u001b[22m\u001b[1mc\u001b[22m" "\u001b[31mc\u001b[32mq\u001b[39m\u001b[39m"
+TypeError ERR_INVALID_ARG_TYPE: The "text" argument must be of type string. Received type number (1)
+TypeError ERR_INVALID_ARG_VALUE: The argument 'format' must be one of: 'reset', 'bold', 'dim', 'italic', 'underline', 'blink', 'inverse', 'hidden', 'strikethrough', 'doubleunderline', 'black', 'red', 'green', 'yellow', 'blue', 'magenta', 'cyan', 'white', 'bgBlack', 'bgRed', 'bgGreen', 'bgYellow', 'bgBlue', 'bgMagenta', 'bgCyan', 'bgWhite', 'framed', 'overlined', 'gray', 'redBright', 'greenBright', 'yellowBright', 'blueBright', 'magentaBright', 'cyanBright', 'whiteBright', 'bgGray', 'bgRedBright', 'bgGreenBright', 'bgYellowBright', 'bgBlueBright', 'bgMagentaBright', 'bgCyanBright', 'bgWhiteBright', 'grey', 'blackBright', 'bgGrey', 'bgBlackBright', 'faint', 'crossedout', 'strikeThrough', 'crossedOut', 'conceal', 'swapColors', 'swapcolors', 'doubleUnderline'. Received 'nope'
+"alinkbx" a�b
+{
+  A: '1',
+  B: 'x\ny',
+  C: 'a b',
+  D: 'a',
+  E: 'q"q',
+  F: '',
+  H: 'multi\nline',
+  I: 'a=b',
+  M: 'x\\ny'
+}
+hello true true
+TypeError ERR_INVALID_ARG_TYPE: The "superCtor" argument must be of type function. Received null
+TypeError ERR_INVALID_ARG_TYPE: The "superCtor.prototype" property must be of type object. Received undefined
+TypeError ERR_INVALID_ARG_TYPE: The "original" argument must be of type function. Received type number (1)
+TypeError ERR_INVALID_ARG_TYPE: The "original" argument must be of type function. Received type number (1)
+TypeError ERR_INVALID_ARG_TYPE: The last argument must be of type function. Received type number (1)
+later 2 1 true Symbol(nodejs.util.promisify.custom)
+twiceCallbackified 2
+true false false true true false
+true false true false
+true false true false false
+args isArgumentsObject
+buffer isAnyArrayBuffer isArrayBuffer
+shared isAnyArrayBuffer isSharedArrayBuffer
+async isAsyncFunction
+generator isGeneratorFunction
+asyncGenerator isAsyncFunction isGeneratorFunction
+running isGeneratorObject
+big isBigIntObject isBoxedPrimitive
+bool isBooleanObject isBoxedPrimitive
+number isBoxedPrimitive isNumberObject
+string isBoxedPrimitive isStringObject
+symbol isBoxedPrimitive isSymbolObject
+date isDate
+map isMap
+set isSet
+mapIterator isMapIterator
+setIterator isSetIterator
+error isNativeError
+fake 
+promise isPromise
+proxy isProxy
+regexp isRegExp
+weakMap isWeakMap
+weakSet isWeakSet
+view isArrayBufferView isDataView
+bytes isArrayBufferView isTypedArray isUint8Array
+clamped isArrayBufferView isTypedArray isUint8ClampedArray
+floats isArrayBufferView isFloat32Array isTypedArray
+bigs isArrayBufferView isBigInt64Array isTypedArray
+plain 
+none 
+true true true
+ENOENT permission denied 85 130
+RangeError ERR_OUT_OF_RANGE: The value of "err" is out of range. It must be a negative integer. Received 5
+TypeError ERR_INVALID_ARG_TYPE: The "err" argument must be of type number. Received type string ('x')
+TypeError ERR_INVALID_ARG_VALUE: The argument 'signalCode' must be one of: 'SIGHUP', 'SIGINT', 'SIGQUIT', 'SIGILL', 'SIGTRAP', 'SIGABRT', 'SIGIOT', 'SIGBUS', 'SIGFPE', 'SIGKILL', 'SIGUSR1', 'SIGSEGV', 'SIGUSR2', 'SIGPIPE', 'SIGALRM', 'SIGTERM', 'SIGCHLD', 'SIGSTKFLT', 'SIGCONT', 'SIGSTOP', 'SIGTSTP', 'SIGTTIN', 'SIGTTOU', 'SIGURG', 'SIGXCPU', 'SIGXFSZ', 'SIGVTALRM', 'SIGPROF', 'SIGWINCH', 'SIGIO', 'SIGPOLL', 'SIGPWR', 'SIGSYS'. Received 'x'
+open ENOENT x [ [ 'errno', -2 ], [ 'code', 'ENOENT' ], [ 'syscall', 'open' ] ] [
+  [ 'errno', -111 ],
+  [ 'code', 'ECONNREFUSED' ],
+  [ 'syscall', 'connect' ],
+  [ 'address', 'h' ],
+  [ 'port', 80 ]
+]
+{"values":{"a":true,"b":"x","m":["1","2"],"d":"x"},"positionals":[]}
+TypeError ERR_PARSE_ARGS_UNEXPECTED_POSITIONAL: Unexpected argument 'p'. This command does not take positional arguments
+TypeError ERR_PARSE_ARGS_UNKNOWN_OPTION: Unknown option '--z'
+TypeError ERR_PARSE_ARGS_UNKNOWN_OPTION: Unknown option '-z'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- "-z"
+TypeError ERR_PARSE_ARGS_INVALID_OPTION_VALUE: Option '-a, --a' does not take an argument
+TypeError ERR_PARSE_ARGS_INVALID_OPTION_VALUE: Option '-b, --b <value>' argument missing
+TypeError ERR_PARSE_ARGS_INVALID_OPTION_VALUE: Option '-b' argument is ambiguous.
+Did you forget to specify the option argument for '-b'?
+To specify an option argument starting with a dash use '--b=-XYZ' or '-b-XYZ'.
+TypeError ERR_PARSE_ARGS_INVALID_OPTION_VALUE: Option '--b' argument is ambiguous.
+Did you forget to specify the option argument for '--b'?
+To specify an option argument starting with a dash use '--b=-XYZ'.
+{"values":{"a":false,"d":"x"},"positionals":["--b"],"tokens":[{"kind":"option","name":"a","rawName":"--no-a","index":0},{"kind":"option-terminator","index":1},{"kind":"positional","index":2,"value":"--b"}]}
+TypeError ERR_PARSE_ARGS_UNKNOWN_OPTION: Unknown option '--no-b'
+{"values":{"1":true,"a":true,"b":"v","z":true,"q":"1","no-a":true,"d":"x"},"positionals":[],"tokens":[{"kind":"option","name":"a","rawName":"-a","index":0},{"kind":"option","name":"b","rawName":"-b","index":0,"value":"foo","inlineValue":true},{"kind":"option","name":"z","rawName":"-z","index":1},{"kind":"option","name":"1","rawName":"-1","index":1},{"kind":"option","name":"q","rawName":"--q","index":2,"value":"1","inlineValue":true},{"kind":"option","name":"no-a","rawName":"--no-a","index":3},{"kind":"option","name":"b","rawName":"--b","index":4,"value":"v","inlineValue":false}]}
+{"values":{"b":"=1","d":"x"},"positionals":["-"],"tokens":[{"kind":"option","name":"b","rawName":"-b","index":0,"value":"=1","inlineValue":true},{"kind":"positional","index":1,"value":"-"}]}
+{"values":{"d":"x"},"positionals":[]}
+TypeError ERR_INVALID_ARG_TYPE: The "args" argument must be an instance of Array. Received type number (1)
+TypeError ERR_INVALID_ARG_TYPE: The "options.a.type" property must be ('string|boolean'). Received type string ('x')
+TypeError ERR_INVALID_ARG_VALUE: The property 'options.a.short' must be a single character. Received 'ab'
+TypeError ERR_INVALID_ARG_TYPE: The "options.a.default" property must be of type string. Received type number (1)
+TypeError ERR_INVALID_ARG_TYPE: The "options.a.default" property must be an instance of Array. Received type string ('x')
+{"values":{"d":"x"},"positionals":["one","two three"]}
+false true
+8 own
+negative
+value now
+AbortError ABORT_ERR The operation was aborted
+undefined
+null 6
+ERR_FALSY_VALUE_REJECTION Promise was rejected with falsy value null

@@ -1,0 +1,234 @@
+// What the global `process` has beyond what every script gets (process.rs): it is added when a
+// script first looks for something that is not there. Returns `process`.
+(function (natives, require, process) {
+  "use strict";
+  const { fail, invalidType, invalidValue, outOfRange, wantFunction, wantInteger, wantNumber, wantObject, wantString } = require("internal/errors");
+  const EventEmitter = require("events");
+  const { defineProperty, hasOwn } = Object;
+  const system = () => require("internal/system").os;
+  const failed = (number, call) => require("util")._errnoException(number, call);
+
+  // The version of Node whose documented behavior these modules follow.
+  const NODE = "24.18.0";
+
+  const prototype = Object.create(EventEmitter.prototype, {
+    constructor: { value: { process: function () { throw new TypeError("Illegal constructor"); } }.process, writable: true, configurable: true },
+  });
+  Object.setPrototypeOf(process, prototype);
+  EventEmitter.call(process);
+
+  const add = (name, value) => {
+    if (!hasOwn(process, name)) process[name] = value;
+  };
+
+  add("version", `v${NODE}`);
+  add("versions", Object.freeze({ node: NODE, bmux: natives.version, modules: "137", unicode: natives.unicode }));
+  add("release", { name: "node", lts: "Krypton" });
+  add("features", {
+    inspector: false, debug: false, uv: false, ipv6: true, tls_alpn: false, tls_sni: false, tls_ocsp: false, tls: false, openssl_is_boringssl: false, cached_builtins: true,
+    require_module: true, quic: false, typescript: "transform",
+  });
+  add("config", Object.freeze({ target_defaults: Object.freeze({}), variables: Object.freeze({}) }));
+  add("title", "bmux js");
+  add("execPath", process.argv[0]);
+  add("execArgv", []);
+  add("argv0", process.argv[0]);
+  add("ppid", natives.id("getppid"));
+  add("debugPort", 9229);
+  add("moduleLoadList", []);
+  add("allowedNodeEnvironmentFlags", new Set());
+  add("sourceMapsEnabled", false);
+  add("domain", null);
+  add("_exiting", false);
+
+  // --- Time and memory --------------------------------------------------------------------------
+
+  function hrtime(time) {
+    const [seconds, nanoseconds] = natives.elapsed();
+    if (time === undefined) return [seconds, nanoseconds];
+    if (!Array.isArray(time)) throw invalidType("time", "Array", time);
+    if (time.length !== 2) throw outOfRange("time", 2, time.length);
+    const left = nanoseconds - time[1];
+    return left < 0 ? [seconds - time[0] - 1, left + 1e9] : [seconds - time[0], left];
+  }
+  hrtime.bigint = function bigint() {
+    const [seconds, nanoseconds] = natives.elapsed();
+    return BigInt(seconds) * 1_000_000_000n + BigInt(nanoseconds);
+  };
+  add("hrtime", hrtime);
+  add("uptime", function uptime() {
+    const [seconds, nanoseconds] = natives.elapsed();
+    return seconds + nanoseconds / 1e9;
+  });
+  function memoryUsage() {
+    const [rss, heapTotal, heapUsed] = natives.memoryUsage();
+    return { rss, heapTotal, heapUsed, external: 0, arrayBuffers: 0 };
+  }
+  memoryUsage.rss = function rss() { return natives.memoryUsage()[0]; };
+  add("memoryUsage", memoryUsage);
+  add("availableMemory", function availableMemory() { return natives.machineMemory()[1]; });
+  add("constrainedMemory", function constrainedMemory() { return 0; });
+  const cpuUsage = (name) => ({
+    [name](previous) {
+      const user = Math.round(natives.cpuTime() * 1e6);
+      if (previous) {
+        wantObject(previous, "prevValue");
+        for (const part of ["user", "system"]) wantNumber(previous[part], `prevValue.${part}`, 0);
+        return { user: user - previous.user, system: 0 };
+      }
+      return { user, system: 0 };
+    },
+  })[name];
+  add("cpuUsage", cpuUsage("cpuUsage"));
+  add("threadCpuUsage", cpuUsage("threadCpuUsage"));
+
+  // --- The system ------------------------------------------------------------------------------
+
+  if (process.platform !== "win32") {
+    for (const name of ["getuid", "geteuid", "getgid", "getegid"]) add(name, { [name]() { return natives.id(name); } }[name]);
+    add("getgroups", function getgroups() { return natives.groups(); });
+  }
+  add("umask", function umask(mask) {
+    if (mask === undefined) return natives.umask();
+    if (typeof mask === "string") {
+      if (!/^[0-7]+$/.test(mask)) throw invalidValue("mask", mask, "must be a 32-bit unsigned integer or an octal string");
+      mask = parseInt(mask, 8);
+    }
+    wantInteger(mask, "mask", 0, 2 ** 32 - 1);
+    return natives.umask(mask);
+  });
+  add("chdir", function chdir(directory) {
+    wantString(directory, "directory");
+    if (natives.chdir(require("path").resolve(directory))) return;
+    const error = failed([...require("internal/system").errors].find(([, [name]]) => name === "ENOENT")[0], "chdir");
+    error.message = `ENOENT: no such file or directory, chdir '${process.cwd()}' -> '${directory}'`;
+    error.path = process.cwd();
+    error.dest = directory;
+    throw error;
+  });
+  add("kill", function kill(pid, signal) {
+    // eslint-disable-next-line eqeqeq
+    if (pid != (pid | 0)) throw invalidType("pid", "number", pid);
+    let number = signal;
+    if (typeof signal !== "number") {
+      const { signals } = system();
+      number = signals[signal || "SIGTERM"];
+      if (number === undefined) throw fail(TypeError, "ERR_UNKNOWN_SIGNAL", `Unknown signal: ${signal}`);
+    }
+    const result = natives.kill(pid | 0, number);
+    if (result < 0) throw failed(result, "kill");
+    return true;
+  });
+  add("abort", function abort() { process.kill(process.pid, "SIGABRT"); });
+  add("reallyExit", function reallyExit(code) {
+    process._exiting = true;
+    process.exit(code);
+  });
+  add("loadEnvFile", function loadEnvFile(path = ".env") {
+    const all = require("util").parseEnv(natives.readText(require("path").resolve(`${path}`)));
+    for (const [name, value] of Object.entries(all)) process.env[name] ??= value;
+  });
+
+  // --- Modules, and what others of Node's functions ask -------------------------------------------
+
+  add("getBuiltinModule", function getBuiltinModule(id) {
+    wantString(id, "id");
+    return natives.builtinModule(id);
+  });
+  add("ref", function ref(value) { (value?.[Symbol.for("nodejs.ref")] ?? value?.ref)?.call(value); });
+  add("unref", function unref(value) { (value?.[Symbol.for("nodejs.unref")] ?? value?.unref)?.call(value); });
+  add("getActiveResourcesInfo", function getActiveResourcesInfo() { return []; });
+  add("_getActiveHandles", function _getActiveHandles() { return []; });
+  add("_getActiveRequests", function _getActiveRequests() { return []; });
+  add("setSourceMapsEnabled", function setSourceMapsEnabled() {});
+  add("_tickCallback", function _tickCallback() {});
+
+  // --- Warnings --------------------------------------------------------------------------------
+
+  add("emitWarning", function emitWarning(warning, type, code, ctor) {
+    let detail;
+    if (type !== null && typeof type === "object" && !Array.isArray(type)) {
+      ({ ctor, code, detail, type } = type);
+      if (typeof detail !== "string") detail = undefined;
+    } else if (typeof type === "function") [ctor, code, type] = [type, undefined, undefined];
+    if (type !== undefined) wantString(type, "type");
+    if (typeof code === "function") [ctor, code] = [code, undefined];
+    else if (code !== undefined) wantString(code, "code");
+    if (typeof warning === "string") {
+      const error = new Error(warning);
+      error.name = String(type || "Warning");
+      if (code !== undefined) error.code = code;
+      if (detail !== undefined) error.detail = detail;
+      Error.captureStackTrace?.(error, ctor ?? process.emitWarning);
+      warning = error;
+    } else if (!(warning instanceof Error)) throw invalidType("warning", ["string", "Error"], warning);
+    if (warning.name === "DeprecationWarning") {
+      if (process.noDeprecation) return;
+      if (process.throwDeprecation) {
+        process.nextTick(() => { throw warning; });
+        return;
+      }
+    }
+    process.nextTick(() => process.emit("warning", warning));
+  });
+  if (process.env.NODE_NO_WARNINGS !== "1") {
+    process.on("warning", (warning) => {
+      if (!(warning instanceof Error)) return;
+      const deprecation = warning.name === "DeprecationWarning";
+      if (deprecation && process.noDeprecation) return;
+      const traced = process.traceProcessWarnings || (deprecation && process.traceDeprecation);
+      const text = traced && warning.stack ? warning.stack : `${warning.name}: ${warning.message}`;
+      const code = warning.code ? `[${warning.code}] ` : "";
+      const detail = typeof warning.detail === "string" ? `\n${warning.detail}` : "";
+      process.stderr.write(`(bmux js:${process.pid}) ${code}${text}${detail}\n`);
+    });
+  }
+
+  // --- The end of the program ------------------------------------------------------------------
+
+  let capture = null;
+  add("setUncaughtExceptionCaptureCallback", function setUncaughtExceptionCaptureCallback(fn) {
+    if (fn !== null) {
+      wantFunction(fn, "fn");
+      if (capture !== null) throw fail(Error, "ERR_UNCAUGHT_EXCEPTION_CAPTURE_ALREADY_SET", "`process.setupUncaughtExceptionCapture()` was called while a capture callback was already active");
+    }
+    capture = fn;
+  });
+  add("hasUncaughtExceptionCaptureCallback", function hasUncaughtExceptionCaptureCallback() { return capture !== null; });
+
+  // Whether the script took an error that nothing caught.
+  function uncaught(error, origin) {
+    if (capture !== null) {
+      capture(error);
+      return true;
+    }
+    process.emit("uncaughtExceptionMonitor", error, origin);
+    return process.emit("uncaughtException", error, origin);
+  }
+
+  natives.hooks({
+    beforeExit() { process.emit("beforeExit", process.exitCode || 0); },
+    // The code the program ends with.
+    exit(code) {
+      if (!process._exiting) {
+        process._exiting = true;
+        if (code !== undefined) process.exitCode = code;
+        process.emit("exit", process.exitCode || 0);
+      } else if (code !== undefined) process.exitCode = code;
+      return process.exitCode;
+    },
+    uncaught: (error) => uncaught(error, "uncaughtException"),
+    unhandled(reason, promise) {
+      if (process.emit("unhandledRejection", reason, promise)) return true;
+      if (process.listenerCount("uncaughtException") === 0 && process.listenerCount("uncaughtExceptionMonitor") === 0 && capture === null) return false;
+      let error = reason;
+      if (!(reason instanceof Error)) {
+        error = fail(Error, "ERR_UNHANDLED_REJECTION", 'This error originated either by throwing inside of an async function without a catch block, or by rejecting a promise which was not handled with .catch(). '
+          + `The promise rejected with the reason "${natives.inspect(reason)}".`);
+      }
+      return uncaught(error, "unhandledRejection");
+    },
+  });
+
+  return process;
+})

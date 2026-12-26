@@ -1,0 +1,6 @@
+a/b true true true
+true function true
+_makeLong basename default delimiter dirname extname format isAbsolute join matchesGlob normalize parse posix relative resolve sep toNamespacedPath win32
+true
+true
+[ 1, 2 ]

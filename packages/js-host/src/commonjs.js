@@ -202,25 +202,42 @@
   }
 
   let main;
+  function newMain(filename) {
+    main = new Module(filename, null);
+    main.id = ".";
+    // Assigning would look for a setter, and so complete `process` (builtins/process.js).
+    defineProperty(process, "mainModule", { value: main, writable: true, enumerable: true, configurable: true });
+    return main;
+  }
+
   return {
     __proto__: null,
     Module,
     // Runs the main file, whose code is compiled.
     runMain(filename, body) {
-      const module = main = process.mainModule = new Module(filename, null);
-      module.id = ".";
+      const module = newMain(filename);
       locate(module, filename);
       start(module, () => execute(module, filename, body));
       module.loaded = true;
     },
     // The main file ran before this script was needed.
     adoptMain(filename, exports) {
-      const module = main = process.mainModule = new Module(filename, null);
-      module.id = ".";
+      const module = newMain(filename);
       module.exports = exports;
       module.loaded = true;
       locate(module, filename);
       Module._cache[filename] = module;
+    },
+    // For Node's `module`.
+    parts() {
+      return {
+        Module,
+        createRequire(filename) {
+          const module = new Module(filename, undefined);
+          locate(module, filename);
+          return makeRequire(module);
+        },
+      };
     },
     // What modules of the code on the command line have as parameters.
     evaluated(filename) {

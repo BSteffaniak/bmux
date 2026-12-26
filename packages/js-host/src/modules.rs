@@ -13,6 +13,7 @@ use bmux_js_resolve::{
 };
 use switchy_url::Url;
 
+use crate::builtins;
 use crate::commonjs::{REQUIRED, quoted};
 use crate::host::State;
 use crate::system::System;
@@ -20,6 +21,9 @@ use crate::typescript::{self, Code};
 
 /// The source of a JSON module: the `import.meta` hook parses its text.
 const JSON_MODULE: &str = "export default import.meta.json;";
+
+/// Stands before the names of Node's modules.
+const BUILTIN: &str = "node:";
 
 /// The file system as the resolver sees it.
 pub struct SystemFiles(pub Rc<dyn System>);
@@ -53,11 +57,10 @@ impl ModuleHost for Modules {
         }
         match self.0.resolve(specifier, referrer).map_err(failure)? {
             Resolved::File { url, .. } => Ok(url.into_string()),
-            Resolved::Builtin(name) => Err(ModuleFailure {
-                class: "Error",
-                message: format!("Node's '{name}' module is not available"),
-                code: Some(ErrorCode::UnknownBuiltin.as_str()),
-            }),
+            Resolved::Builtin(name) => match builtins::names(&name) {
+                Some(_) => Ok(format!("{BUILTIN}{name}")),
+                None => Err(builtins::missing(&name)),
+            },
         }
     }
 
@@ -148,6 +151,10 @@ impl State {
                 "export*from{url};export{{default}}from{url};export const __esModule=true;"
             ));
         }
+        if let Some(name) = name.strip_prefix(BUILTIN) {
+            let names = builtins::names(name).unwrap_or_default();
+            return Ok(builtins::as_module(names));
+        }
         let path = PathBuf::from(shown(name));
         let file = format!("'{}' imported from {}", path.display(), shown(referrer));
         let fail = |code, message| ModuleFailure {
@@ -201,6 +208,11 @@ pub fn import_meta(state: &Rc<State>, rt: &mut Runtime, meta: Gc, name: &str) ->
         let key = rt.key(key);
         rt.create_data_property(meta, key, value).map(|_| ())
     };
+    if let Some(name) = name.strip_prefix(BUILTIN) {
+        rt.hide_in_stacks(&format!("{BUILTIN}{name}"));
+        let exports = state.builtin(rt, name)?;
+        return set(rt, "builtin", exports);
+    }
     let json = state.json.borrow_mut().remove(name);
     if let Some(text) = json {
         let value = state.parse_json_file(rt, &text, &shown(name))?;

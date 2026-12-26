@@ -377,27 +377,80 @@ impl Runtime {
     /// The bytes viewed by a typed array or `DataView`, or held by an `ArrayBuffer`.
     #[must_use]
     pub fn view_bytes(&self, value: &Value) -> Option<Vec<u8>> {
+        self.bytes_of(value).map(<[u8]>::to_vec)
+    }
+
+    /// [`Self::view_bytes`] without a copy.
+    #[must_use]
+    pub fn bytes_of(&self, value: &Value) -> Option<&[u8]> {
+        let (buffer, range) = self.viewed(value)?;
+        self.buffer(buffer)?.bytes.get(range)
+    }
+
+    /// The bytes of [`Self::bytes_of`], to change them.
+    #[must_use]
+    pub fn bytes_of_mut(&mut self, value: &Value) -> Option<&mut [u8]> {
+        let (buffer, range) = self.viewed(value)?;
+        self.buffer_mut(buffer)?.bytes.get_mut(range)
+    }
+
+    /// The buffer and the part of it that `value` views; `None` for what views nothing, or no
+    /// longer.
+    fn viewed(&self, value: &Value) -> Option<(crate::Gc, std::ops::Range<usize>)> {
         let Value::Object(obj) = value else {
             return None;
         };
         match &self.heap.obj(*obj).kind {
-            ObjectKind::ArrayBuffer(data) => Some(data.bytes.clone()),
+            ObjectKind::ArrayBuffer(data) => Some((*obj, 0..data.bytes.len())),
             ObjectKind::TypedArray(view) => {
                 let len = self.ta_length(*obj)? * view.kind.size();
-                let data = self.buffer(view.buffer)?;
-                data.bytes
-                    .get(view.offset..view.offset + len)
-                    .map(<[u8]>::to_vec)
+                Some((view.buffer, view.offset..view.offset + len))
             }
             ObjectKind::DataView(view) => {
                 let data = self.buffer(view.buffer)?;
                 let end = view
                     .length
                     .map_or(data.bytes.len(), |len| view.offset + len);
-                data.bytes.get(view.offset..end).map(<[u8]>::to_vec)
+                (view.offset <= end).then_some((view.buffer, view.offset..end))
             }
             _ => None,
         }
+    }
+
+    /// The code units of a string in the form it has, one byte each if all are below 256.
+    #[must_use]
+    pub fn string_parts(&self, s: crate::JsStr) -> crate::heap::StrUnits<'_> {
+        self.heap.str_units(s)
+    }
+
+    /// A string whose code units are `bytes` (rooted as for [`Runtime::string_value`]).
+    pub fn string_from_latin1(&mut self, bytes: &[u8]) -> Value {
+        Value::String(crate::JsStr(self.heap.alloc_ascii(bytes)))
+    }
+
+    /// The bytes held for scripts, by a rough count: dead objects are in it until they are
+    /// collected.
+    #[must_use]
+    pub fn memory_in_use(&self) -> usize {
+        self.used_bytes()
+    }
+
+    /// Fails if `bytes` more do not fit under the heap bound, before a host allocates them, even
+    /// after a collection. Every value the caller holds must be rooted; a native function's
+    /// arguments are.
+    ///
+    /// # Errors
+    ///
+    /// * They do not, which stops the script.
+    pub fn want_room(&mut self, bytes: usize) -> JsResult<()> {
+        self.reserve_heap(bytes)
+    }
+
+    /// `Symbol.for(key)`.
+    pub fn registered_symbol(&mut self, key: &str) -> Value {
+        let key: Vec<u16> = key.encode_utf16().collect();
+        let key = crate::string::ConstStr::from_slice(&key);
+        Value::Symbol(self.atoms.symbol_for(&key))
     }
 
     /// A new pending promise and its resolve / reject functions.

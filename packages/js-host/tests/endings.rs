@@ -124,7 +124,10 @@ fn missing_files_and_packages_say_what_is_missing() {
             "Cannot find module '/none.mjs' imported from /[eval]",
         ),
         ("import 'lodash'", "Cannot find package 'lodash'"),
-        ("import 'node:fs'", "Node's 'fs' module is not available"),
+        (
+            "import 'node:fs'",
+            "Node's 'fs' module is not available in bmux js",
+        ),
         ("import 'http://x/y.js'", "Only file: URLs can be imported"),
         (
             "await import('./none.mjs')",

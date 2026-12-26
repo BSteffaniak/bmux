@@ -1,0 +1,350 @@
+//! Node's own modules: JavaScript in this directory, over a few functions of the host.
+//!
+//! A module's file is a function `(natives, require, process)` that returns what the module
+//! exports. It is compiled when something first asks for the module, so scripts that use none
+//! pay for none. `names.txt` lists what Node's modules export. What ours lack of that throws
+//! when it is called, and says so.
+
+mod natives;
+
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use std::rc::Rc;
+
+use bmux_js::host::{HostProperty, Rooted};
+use bmux_js::module::ModuleFailure;
+use bmux_js::{JsResult, Runtime, Value};
+use bmux_js_resolve::Code as ErrorCode;
+
+use crate::commonjs::quoted;
+use crate::console;
+use crate::host::State;
+use crate::inspect::{Compact, Getters, InspectOptions, Sorted};
+use crate::modules::exception;
+
+/// The files of the modules, by name.
+const SOURCES: &[(&str, &str)] = &[
+    ("constants", include_str!("constants.js")),
+    ("events", include_str!("events.js")),
+    ("internal/compare", include_str!("internal/compare.js")),
+    ("internal/errors", include_str!("internal/errors.js")),
+    ("internal/inspect", include_str!("internal/inspect.js")),
+    (
+        "internal/parse-args",
+        include_str!("internal/parse-args.js"),
+    ),
+    ("internal/system", include_str!("internal/system.js")),
+    ("module", include_str!("module.js")),
+    ("os", include_str!("os.js")),
+    ("path", include_str!("path.js")),
+    ("process", include_str!("process.js")),
+    ("util", include_str!("util.js")),
+    ("util/types", include_str!("util-types.js")),
+];
+
+/// Modules that are a part of another: `(name, module, property)`, or all of it.
+const PARTS: &[(&str, &str, &str)] = &[
+    ("path/posix", "path", "posix"),
+    ("path/win32", "path", "win32"),
+    ("sys", "util", ""),
+];
+
+/// What Node's modules export: a line `module: names`, with `()` after functions.
+const NAMES: &str = include_str!("names.txt");
+
+/// The modules a script used, and what they are made with.
+#[derive(Default)]
+pub struct Builtins {
+    exports: BTreeMap<String, Rooted>,
+    natives: Option<Rooted>,
+    require: Option<Rooted>,
+}
+
+/// The names Node's module `name` exports, if there is one here.
+pub fn names(name: &str) -> Option<&'static str> {
+    if !SOURCES.iter().any(|(known, _)| *known == name)
+        && !PARTS.iter().any(|(known, ..)| *known == name)
+    {
+        return None;
+    }
+    NAMES
+        .lines()
+        .find_map(|line| line.strip_prefix(name)?.strip_prefix(": "))
+}
+
+/// The error for a module of Node's that is not here.
+pub fn missing(name: &str) -> ModuleFailure {
+    ModuleFailure {
+        class: "Error",
+        message: format!("Node's '{name}' module is not available in bmux js"),
+        code: Some(ErrorCode::UnknownBuiltin.as_str()),
+    }
+}
+
+/// The source of the ES module that exports `names` of a module of Node's.
+pub fn as_module(names: &str) -> String {
+    let mut source = "const v=import.meta.builtin".to_string();
+    let mut list = "v as default".to_string();
+    for (at, name) in names.split_ascii_whitespace().enumerate() {
+        let name = quoted(name.trim_end_matches("()"));
+        let _ = write!(source, ",v{at}=v[{name}]");
+        let _ = write!(list, ",v{at} as {name}");
+    }
+    format!("{source};export{{{list}}};")
+}
+
+impl State {
+    /// What Node's module `name` exports.
+    pub fn builtin(self: &Rc<Self>, rt: &mut Runtime, name: &str) -> JsResult<Value> {
+        let known = self.builtins.borrow().exports.get(name).map(Rooted::value);
+        if let Some(known) = known {
+            return Ok(known);
+        }
+        let roots = rt.root_table();
+        let exports = if let Some((_, whole, part)) = PARTS.iter().find(|(part, ..)| *part == name)
+        {
+            let whole = self.builtin(rt, whole)?;
+            if part.is_empty() {
+                whole
+            } else {
+                let key = rt.key(part);
+                rt.get_v(&whole, key)?
+            }
+        } else {
+            let Some((_, source)) = SOURCES.iter().find(|(known, _)| *known == name) else {
+                return Err(exception(rt, &missing(name)));
+            };
+            let file = format!("node:{name}");
+            rt.hide_in_stacks(&file);
+            let natives = self.natives(rt)?;
+            let require = self.internal_require(rt);
+            let module = match rt.eval_script(source, &file) {
+                Ok(module) => roots.root(module),
+                Err(error) => return Err(self.thrown(rt, error)),
+            };
+            let process = rt.get_global("process")?;
+            rt.call(
+                &module.value(),
+                &Value::Undefined,
+                &[natives.value(), require.value(), process],
+            )?
+        };
+        let exports = roots.root(exports);
+        complete(rt, name, &exports.value())?;
+        self.builtins
+            .borrow_mut()
+            .exports
+            .insert(name.to_string(), exports.clone());
+        Ok(exports.value())
+    }
+
+    /// The function modules get other modules with.
+    fn internal_require(self: &Rc<Self>, rt: &mut Runtime) -> Rooted {
+        if let Some(require) = &self.builtins.borrow().require {
+            return require.clone();
+        }
+        let state = Rc::clone(self);
+        let require = rt.create_function("require", 1, move |rt, _, args| {
+            let name = text(rt, args, 0)?;
+            state.builtin(rt, &name)
+        });
+        let require = rt.root_table().root(require);
+        self.builtins.borrow_mut().require = Some(require.clone());
+        require
+    }
+
+    /// The functions of the host that modules use.
+    fn natives(self: &Rc<Self>, rt: &mut Runtime) -> JsResult<Rooted> {
+        if let Some(natives) = &self.builtins.borrow().natives {
+            return Ok(natives.clone());
+        }
+        let natives = Value::Object(rt.new_object());
+        let natives = rt.root_table().root(natives);
+        define_inspect(rt, self, &natives);
+        if let Value::Object(object) = natives.value() {
+            natives::define(rt, self, object);
+        }
+        let listeners = self.listeners_of.borrow().as_ref().map(Rooted::value);
+        let property = HostProperty {
+            value: listeners,
+            ..HostProperty::default()
+        };
+        rt.define_host_property(&natives.value(), "listenersOf", property)?;
+        self.builtins.borrow_mut().natives = Some(natives.clone());
+        Ok(natives)
+    }
+}
+
+/// Adds the functions a module of ours lacks: each says so when it is called.
+fn complete(rt: &mut Runtime, module: &str, exports: &Value) -> JsResult<()> {
+    let Value::Object(object) = exports else {
+        return Ok(());
+    };
+    for name in names(module).unwrap_or_default().split_ascii_whitespace() {
+        let Some(name) = name.strip_suffix("()") else {
+            continue;
+        };
+        let key = rt.key(name);
+        if rt.has_property(*object, key)? {
+            continue;
+        }
+        let failure = ModuleFailure {
+            class: "Error",
+            message: format!("Node's {module}.{name}() is not available in bmux js"),
+            code: Some("ERR_METHOD_NOT_IMPLEMENTED"),
+        };
+        rt.define_function(*object, name, 0, move |rt, _, _| {
+            Err(exception(rt, &failure))
+        });
+    }
+    Ok(())
+}
+
+fn text(rt: &mut Runtime, args: &[Value], at: usize) -> JsResult<String> {
+    let text = rt.to_string(&args.get(at).cloned().unwrap_or_default())?;
+    Ok(rt.string_text(text))
+}
+
+/// The functions about showing values.
+fn define_inspect(rt: &mut Runtime, state: &Rc<State>, natives: &Rooted) {
+    let Value::Object(object) = natives.value() else {
+        return;
+    };
+    // `(value, options)`, where the options are complete.
+    let own = Rc::clone(state);
+    rt.define_function(object, "inspect", 2, move |rt, _, args| {
+        let options = options(rt, args.get(1))?;
+        let value = args.first().cloned().unwrap_or_default();
+        let text = own.inspect(rt, &value, &options)?;
+        Ok(rt.string_value(&text))
+    });
+    // `(options, ...values)`.
+    let own = Rc::clone(state);
+    rt.define_function(object, "format", 2, move |rt, _, args| {
+        let options = match args.first() {
+            None | Some(Value::Undefined) => own.shown_as(),
+            given => options(rt, given)?,
+        };
+        let text = console::format_with(rt, &own, args.get(1..).unwrap_or_default(), &options)?;
+        Ok(rt.string_value(&text))
+    });
+    let own = Rc::clone(state);
+    rt.define_function(object, "showAs", 1, move |rt, _, args| {
+        let mut options = options(rt, args.first())?;
+        options.given = None;
+        *own.shown_as.borrow_mut() = options;
+        Ok(Value::Undefined)
+    });
+    // The class of an object; `''` for primitives.
+    rt.define_function(object, "typeOf", 1, |rt, _, args| {
+        let name = args.first().map_or("", |value| rt.object_type(value));
+        Ok(rt.string_value(name))
+    });
+}
+
+fn options(rt: &mut Runtime, given: Option<&Value>) -> JsResult<InspectOptions> {
+    let mut options = InspectOptions::default();
+    if let Some(given @ Value::Object(_)) = given {
+        read_options(rt, given, &mut options)?;
+        options.given = Some(rt.root_table().root(given.clone()));
+    }
+    Ok(options)
+}
+
+/// Reads the options of Node's `inspect` that `given` has into `options`.
+pub fn read_options(rt: &mut Runtime, given: &Value, options: &mut InspectOptions) -> JsResult<()> {
+    /// A size, which is unlimited if `null`.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // Saturates.
+    fn size(rt: &mut Runtime, value: &Value) -> JsResult<usize> {
+        Ok(match value {
+            Value::Null => usize::MAX,
+            value => rt.to_number(value)? as usize,
+        })
+    }
+    let get = |rt: &mut Runtime, name: &str| {
+        let key = rt.key(name);
+        let value = rt.get_v(given, key)?;
+        Ok((!value.is_undefined()).then_some(value))
+    };
+    if let Some(value) = get(rt, "depth")? {
+        #[allow(clippy::cast_possible_truncation)] // Saturates.
+        let depth = match value {
+            Value::Null => i64::MAX,
+            value => rt.to_number(&value)?.floor() as i64,
+        };
+        options.depth = depth;
+    }
+    if let Some(value) = get(rt, "maxArrayLength")? {
+        options.max_entries = size(rt, &value)?;
+    }
+    if let Some(value) = get(rt, "maxStringLength")? {
+        options.max_string = size(rt, &value)?;
+    }
+    if let Some(value) = get(rt, "breakLength")? {
+        options.break_length = size(rt, &value)?;
+    }
+    if let Some(value) = get(rt, "compact")? {
+        options.compact = match value {
+            Value::Bool(true) => Compact::All,
+            Value::Bool(false) => Compact::Levels(0),
+            value => Compact::Levels(size(rt, &value)?),
+        };
+    }
+    for (name, place) in [
+        ("colors", &mut options.colors),
+        ("showHidden", &mut options.show_hidden),
+        ("showProxy", &mut options.show_proxy),
+        ("customInspect", &mut options.custom),
+        ("numericSeparator", &mut options.separators),
+    ] {
+        if let Some(value) = get(rt, name)? {
+            *place = rt.truthy(&value);
+        }
+    }
+    if let Some(value) = get(rt, "sorted")? {
+        options.sorted = if rt.is_callable(&value) {
+            Sorted::By(rt.root_table().root(value))
+        } else if rt.truthy(&value) {
+            Sorted::ByText
+        } else {
+            Sorted::No
+        };
+    }
+    if let Some(value) = get(rt, "getters")? {
+        options.getters = match &value {
+            Value::String(text) => match rt.string_text(*text).as_str() {
+                "get" => Getters::Alone,
+                "set" => Getters::WithSetter,
+                _ => Getters::None,
+            },
+            value if rt.truthy(value) => Getters::All,
+            _ => Getters::None,
+        };
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{PARTS, SOURCES, as_module, names};
+
+    #[test]
+    fn the_names_of_every_module_are_known() {
+        let modules = SOURCES.iter().map(|(name, _)| *name);
+        for name in modules.chain(PARTS.iter().map(|(name, ..)| *name)) {
+            let known = names(name).is_some();
+            assert_eq!(known, !name.starts_with("internal/"), "{name}");
+        }
+        assert_eq!(names("fs"), None);
+        assert_eq!(names("internal/errors"), None);
+    }
+
+    #[test]
+    fn imports_take_the_values_a_module_has() {
+        assert_eq!(
+            as_module("sep join()"),
+            "const v=import.meta.builtin,v0=v[\"sep\"],v1=v[\"join\"];\
+             export{v as default,v0 as \"sep\",v1 as \"join\"};"
+        );
+    }
+}

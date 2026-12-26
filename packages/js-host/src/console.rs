@@ -9,6 +9,7 @@ use bmux_js::inspect::ObjectView;
 use bmux_js::value::{PropertyKey, Throw};
 use bmux_js::{Gc, JsResult, Runtime, Value};
 
+use crate::builtins::read_options;
 use crate::host::State;
 use crate::inspect::{InspectOptions, width};
 use crate::system::Stream;
@@ -29,6 +30,20 @@ pub struct Console {
 ///
 /// * A conversion the format string asks for throws, or the script is being stopped.
 pub fn format(rt: &mut Runtime, state: &State, args: &[Value]) -> JsResult<String> {
+    format_with(rt, state, args, &state.shown_as())
+}
+
+/// [`format`] with other options for what is inspected.
+///
+/// # Errors
+///
+/// * As for [`format`].
+pub fn format_with(
+    rt: &mut Runtime,
+    state: &State,
+    args: &[Value],
+    options: &InspectOptions,
+) -> JsResult<String> {
     let mut out = String::new();
     let mut rest = args;
     if let [Value::String(first), others @ ..] = args {
@@ -36,7 +51,7 @@ pub fn format(rt: &mut Runtime, state: &State, args: &[Value]) -> JsResult<Strin
         if others.is_empty() {
             return Ok(first);
         }
-        rest = substitute(rt, state, &first, others, &mut out)?;
+        rest = substitute(rt, state, &first, others, options, &mut out)?;
         if !rest.is_empty() {
             out.push(' ');
         }
@@ -48,7 +63,7 @@ pub fn format(rt: &mut Runtime, state: &State, args: &[Value]) -> JsResult<Strin
         if let Value::String(s) = value {
             out.push_str(&rt.string_text(*s));
         } else {
-            out.push_str(&state.inspect(rt, value, &InspectOptions::default())?);
+            out.push_str(&state.inspect(rt, value, options)?);
         }
     }
     Ok(out)
@@ -60,6 +75,7 @@ fn substitute<'a>(
     state: &State,
     template: &str,
     args: &'a [Value],
+    options: &InspectOptions,
     out: &mut String,
 ) -> JsResult<&'a [Value]> {
     let mut args = args;
@@ -87,9 +103,11 @@ fn substitute<'a>(
             'd' | 'i' | 'f' => number_text(rt, value, kind)?,
             'j' => json(rt, value)?,
             'o' | 'O' => {
-                let mut options = InspectOptions::default();
+                let mut options = options.clone();
                 if kind == 'o' {
                     options.depth = 4;
+                    options.show_hidden = true;
+                    options.show_proxy = true;
                 }
                 state.inspect(rt, value, &options)?
             }
@@ -317,21 +335,10 @@ pub fn install(rt: &mut Runtime, state: &Rc<State>) {
         state.print(Stream::Err, &text)
     });
     define(rt, "dir", |rt, state, args| {
-        let mut options = InspectOptions::default();
-        if let Some(Value::Object(given)) = args.get(1) {
-            let depth = rt.key("depth");
-            match rt.get(*given, depth)? {
-                Value::Undefined => {}
-                Value::Null => options.depth = usize::MAX,
-                depth => {
-                    let depth = rt.to_number(&depth)?;
-                    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                    // Saturates, as it should.
-                    {
-                        options.depth = depth as usize;
-                    }
-                }
-            }
+        let mut options = state.shown_as();
+        options.custom = false;
+        if let Some(given @ Value::Object(_)) = args.get(1) {
+            read_options(rt, given, &mut options)?;
         }
         let value = args.first().cloned().unwrap_or_default();
         let text = state.inspect(rt, &value, &options)?;

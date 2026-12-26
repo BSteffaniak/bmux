@@ -1,0 +1,170 @@
+{
+  number: [33m1[39m,
+  text: [32m"it's"[39m,
+  nothing: [1mnull[22m,
+  missing: [90mundefined[39m,
+  yes: [33mtrue[39m,
+  big: [33m10n[39m,
+  symbol: [32mSymbol(s)[39m,
+  date: [35m1970-01-01T00:00:00.000Z[39m,
+  pattern: [31m/a/g[39m,
+  list: [ [33m1[39m, [32m'a'[39m, [90m<1 empty item>[39m, [ [33m2[39m ] ],
+  map: Map(1) { [32m'k'[39m => { v: [33m1[39m } },
+  set: Set(1) { [33m1[39m },
+  call: [36m[Function: call][39m,
+  [32m'odd key'[39m: [33m2[39m,
+  [32mSymbol(key)[39m: [33m1[39m
+}
+{
+  number: 1,
+  text: "it's",
+  nothing: null,
+  missing: undefined,
+  yes: true,
+  big: 10n,
+  symbol: Symbol(s),
+  date: 1970-01-01T00:00:00.000Z,
+  pattern: /a/g,
+  list: [
+    1,
+    'a',
+    <1 empty item>,
+    [
+      2
+    ]
+  ],
+  map: Map(1) {
+    'k' => {
+      v: 1
+    }
+  },
+  set: Set(1) {
+    1
+  },
+  call: [Function: call],
+  'odd key': 2,
+  Symbol(key): 1
+}
+{ number: 1,
+  text: "it's",
+  nothing: null,
+  missing: undefined,
+  yes: true,
+  big: 10n,
+  symbol: Symbol(s),
+  date: 1970-01-01T00:00:00.000Z,
+  pattern: /a/g,
+  list: [ 1, 'a', <1 empty item>, [ 2 ] ],
+  map: Map(1) { 'k' => { v: 1 } },
+  set: Set(1) { 1 },
+  call: [Function: call],
+  'odd key': 2,
+  Symbol(key): 1 }
+{
+  number: 1,
+  text: "it's",
+  nothing: null,
+  missing: undefined,
+  yes: true,
+  big: 10n,
+  symbol: Symbol(s),
+  date: 1970-01-01T00:00:00.000Z,
+  pattern: /a/g,
+  list: [
+    1,
+    'a',
+    <1 empty item>,
+    [ 2 ]
+  ],
+  map: Map(1) {
+    'k' => { v: 1 }
+  },
+  set: Set(1) { 1 },
+  call: [Function: call],
+  'odd key': 2,
+  Symbol(key): 1
+}
+{ number: 1, text: "it's", nothing: null, missing: undefined, yes: true, big: 10n, symbol: Symbol(s), date: 1970-01-01T00:00:00.000Z, pattern: /a/g, list: [ 1, 'a', <1 empty item>, [ 2 ] ], map: Map(1) { 'k' => { v: 1 } }, set: Set(1) { 1 }, call: [Function: call], 'odd key': 2, Symbol(key): 1 }
+{ a: { c: 2, d: 1 }, b: 1 }
+{ c: 3, b: 1, a: 2 }
+{ a: { b: { c: [Object] } } }
+{ a: [Object] }
+{
+  a: { b: { c: { d: {} } } }
+}
+{
+  a: { b: { c: { d: {} } } }
+}
+[Object]
+[ 0, 1, 2, ... 5 more items ]
+[ ... 3 more items ]
+'aaaaaaaaaa'... 20 more characters
+Set(3) { 1, ... 2 more items }
+[ 123_456_789, 1_234.567_8, -1_234_567n, 100 ]
+{ only: [Getter], write: [Setter], both: [Getter/Setter] }
+{ only: [Getter] { a: 1 }, write: [Setter], both: [Getter/Setter: 5] }
+{ only: [Getter] { a: 1 }, write: [Setter], both: [Getter/Setter] }
+{ only: [Getter], write: [Setter], both: [Getter/Setter: 5] }
+{ shown: 1, [secret]: 2 }
+[ 1, 2, [length]: 2 ]
+Map(1) { 1 => 2 }
+<ref *1> [Function: named] {
+  [length]: 2,
+  [name]: 'named',
+  [prototype]: { [constructor]: [Circular *1] }
+}
+<ref *1> [class A] {
+  [length]: 0,
+  [name]: 'A',
+  [prototype]: { [constructor]: [Circular *1] },
+  x: 1
+}
+[Function (anonymous)] { extra: 1 }
+Uint8Array(2) [
+  1,
+  2,
+  [BYTES_PER_ELEMENT]: 1,
+  [length]: 2,
+  [byteLength]: 2,
+  [byteOffset]: 0,
+  [buffer]: ArrayBuffer { [byteLength]: 2 }
+]
+Proxy [ { a: 1 }, { get: [Function: get] } ]
+{ a: 1 }
+Proxy [ [Function: f], {} ]
+Money<5> at 2!
+Money<6> at 2! [ Money<7> at 1! ] { a: { b: { c: [Money] } } }
+[ Money<[33m9[39m> at 3[32m![39m ]
+Money { amount: 5 }
+{}
+{ instead: 1 }
+{
+  a: two
+  lines
+}
+{ Symbol(nodejs.util.inspect.custom): 'no function' }
+Money<1> at 0! own
+{ f: [Function: f] { [length]: 0, [name]: 'f' } }
+[ 1, { a: { b: [Object] } }, [length]: 2 ]
+{
+  a: { b: { c: { d: {} } } }
+}
+{ a: [Object] }
+{ a: [Object] } 0
+{ a: { b: { c: [Object] } } }
+[33m1[39m
+44
+[Object: null prototype] {
+  special: 'cyan',
+  number: 'yellow',
+  bigint: 'yellow',
+  boolean: 'yellow',
+  undefined: 'grey',
+  null: 'bold',
+  string: 'green',
+  symbol: 'green',
+  date: 'magenta',
+  regexp: 'red',
+  module: 'underline'
+}
+ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received null

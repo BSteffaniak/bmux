@@ -15,6 +15,10 @@ bmux_js         = { workspace = true }
 bmux_js_resolve = { workspace = true }
 bmux_ts         = { workspace = true }
 switchy_url     = { workspace = true }
+sysinfo         = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true, features = ["fs", "process", "system", "time"] }
 
 [dev-dependencies]
 bmux_test_tmp = { workspace = true }

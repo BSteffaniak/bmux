@@ -236,7 +236,10 @@ fn what_require_refuses_says_why() {
             "require('./main.jsx')",
             "JSX is not supported: 'main.jsx' imported from main.jsx",
         ),
-        ("require('fs')", "Node's 'fs' module is not available"),
+        (
+            "require('fs')",
+            "Node's 'fs' module is not available in bmux js",
+        ),
         (
             "require('./lib/needs-waits.mjs')",
             "require() cannot be used on an ES module that waits (top-level await), or imports one \
@@ -359,5 +362,23 @@ fn files_of_no_said_type_are_what_their_syntax_says() {
     assert_eq!(
         (run.out.as_str(), run.err.as_str()),
         ("undefined object 3 undefined\n", "")
+    );
+}
+
+#[test]
+fn running_a_file_does_not_complete_process() {
+    let tree = Tree::new(
+        "process",
+        &[(
+            "main.js",
+            "const late = () => Object.getOwnPropertyNames(process).includes('version');\n\
+             console.log(module === process.mainModule, late(), process.version !== undefined, late());",
+        )],
+    );
+    let run = tree.run("main.js");
+    // Completing it takes longer than starting a short script.
+    assert_eq!(
+        (run.out.as_str(), run.err.as_str()),
+        ("true false true true\n", "")
     );
 }

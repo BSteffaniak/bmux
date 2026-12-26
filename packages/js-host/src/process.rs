@@ -107,17 +107,22 @@ pub fn install(rt: &mut Runtime, state: &Rc<State>, options: &HostOptions) -> Ro
         let value = stream(rt, state, which);
         set(rt, process, name, value);
     }
-    let directory = options.directory.to_string_lossy().into_owned();
+    let directory = Rc::clone(state);
     rt.define_function(process, "cwd", 0, move |rt, _, _| {
+        let directory = directory.current.borrow().to_string_lossy().into_owned();
         Ok(rt.string_value(&directory))
     });
     let exiting = Rc::clone(state);
     let exit_process = rooted.clone();
     rt.define_function(process, "exit", 1, move |rt, _, args| {
         let given = args.first().cloned().unwrap_or_default();
-        let code = match exit_code(rt, &given)? {
-            Some(code) => code,
-            None => chosen_exit_code(rt, &exit_process)?,
+        // A code that is none is an error before anything hears of the end.
+        let code = exit_code(rt, &given)?;
+        let told = code.map_or(Value::Undefined, |code| Value::from(u32::from(code)));
+        let heard = exiting.hook(rt, "exit", &[told])?;
+        let code = match code {
+            Some(code) if heard.is_none() => code,
+            _ => chosen_exit_code(rt, &exit_process)?,
         };
         exiting.exit(code);
         Err(Throw::Terminate(Termination::Interrupted))

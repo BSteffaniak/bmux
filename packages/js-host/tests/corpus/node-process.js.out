@@ -1,0 +1,33 @@
+true true [object process] process
+v24.18.0 24.18.0 node string false undefined
+string true string true true
+true true bigint true
+true true true true true
+true 18 true true true
+true true true undefined
+true true
+TypeError ERR_INVALID_ARG_TYPE: The "time" argument must be an instance of Array. Received type number (1)
+RangeError ERR_OUT_OF_RANGE: The value of "time" is out of range. It must be 2. Received 1
+TypeError ERR_INVALID_ARG_TYPE: The "pid" argument must be of type number. Received type string ('x')
+TypeError ERR_UNKNOWN_SIGNAL: Unknown signal: x
+TypeError ERR_INVALID_ARG_VALUE: The argument 'mask' must be a 32-bit unsigned integer or an octal string. Received '9'
+TypeError ERR_INVALID_ARG_TYPE: The "warning" argument must be of type string or an instance of Error. Received type number (1)
+TypeError ERR_INVALID_ARG_TYPE: The "type" argument must be of type string. Received type number (1)
+TypeError ERR_INVALID_ARG_TYPE: The "code" argument must be of type string. Received type number (1)
+TypeError ERR_INVALID_ARG_TYPE: The "directory" argument must be of type string. Received type number (1)
+Error ENOENT: ENOENT: no such file or directory, chdir 'START' -> '/not/there'
+uncaught: in the script uncaughtException
+warning: Custom C1 careful more
+warning: DeprecationWarning D1 old undefined
+warning: DeprecationWarning D2 do not undefined
+uncaught: in a tick uncaughtException
+a later tick
+uncaught: in a microtask uncaughtException
+a later microtask
+unhandled: a reason true
+uncaught: in a timer uncaughtException
+a later timer
+before the end 3
+once more
+before the end 3
+exit 3 3

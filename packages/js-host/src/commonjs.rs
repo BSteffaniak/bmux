@@ -12,8 +12,7 @@ use bmux_js::parser::{ParseOptions, parse, parse_function_body};
 use bmux_js::value::Throw;
 use bmux_js::{JsError, JsResult, Runtime, Value};
 use bmux_js_resolve::{
-    Code as ErrorCode, Format, Kind, Resolved, commonjs_exports, is_in_node_modules, path_to_url,
-    shown,
+    Format, Kind, Resolved, commonjs_exports, is_in_node_modules, path_to_url, shown,
 };
 
 use crate::host::{State, position, syntax_report, without_mark};
@@ -278,7 +277,7 @@ impl State {
 
     /// What a script gets for the failure of a module it needs at once. For syntax errors, that
     /// says where they are.
-    fn thrown(&self, rt: &mut Runtime, error: JsError) -> Throw {
+    pub fn thrown(&self, rt: &mut Runtime, error: JsError) -> Throw {
         match error {
             JsError::Thrown { value, .. } => Throw::Value(value),
             JsError::Terminated(why) => Throw::Terminate(why),
@@ -414,12 +413,10 @@ fn define_names(rt: &mut Runtime, state: &Rc<State>, natives: &Rooted) {
             !Path::new(&name).is_absolute() && matches!(found, Ok(Resolved::Builtin(_))),
         ))
     });
-    rt.define_function(object, "builtin", 1, |rt, _, args| {
+    let builtins = Rc::clone(state);
+    rt.define_function(object, "builtin", 1, move |rt, _, args| {
         let name = text(rt, args, 0)?;
-        let name = name.strip_prefix("node:").unwrap_or(&name);
-        let message = format!("Node's '{name}' module is not available");
-        let code = ErrorCode::UnknownBuiltin.as_str();
-        Err(error(rt, "Error", code, message))
+        builtins.builtin(rt, name.strip_prefix("node:").unwrap_or(&name))
     });
     rt.define_function(object, "failure", 3, |rt, _, args| {
         let class = match text(rt, args, 0)?.as_str() {

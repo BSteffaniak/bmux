@@ -19,15 +19,69 @@ use bmux_js::{Gc, JsResult, JsStr, Runtime, Value};
 
 /// How values are shown.
 #[derive(Debug, Clone)]
+#[allow(clippy::struct_excessive_bools)] // Node's options, each on its own.
 pub struct InspectOptions {
-    /// How many levels of nested objects are shown.
-    pub depth: usize,
+    /// How many levels of nested objects are shown; with -1, not even the first.
+    pub depth: i64,
     /// Most elements of an array, map or set shown.
     pub max_entries: usize,
     /// Most code units of a string inside an object shown.
     pub max_string: usize,
     /// The width objects are broken into lines at.
     pub break_length: usize,
+    /// How entries are put on lines.
+    pub compact: Compact,
+    /// Colors, as escape sequences for terminals.
+    pub colors: bool,
+    /// Properties that are not enumerable are shown too.
+    pub show_hidden: bool,
+    /// Proxies are shown as such, not as their targets.
+    pub show_proxy: bool,
+    /// Objects say themselves how they are shown (`Symbol.for('nodejs.util.inspect.custom')`).
+    pub custom: bool,
+    /// The order of properties.
+    pub sorted: Sorted,
+    /// Which getters are called to show what they return.
+    pub getters: Getters,
+    /// Underscores between the thousands of numbers.
+    pub separators: bool,
+    /// The options as a script gave them, for objects that show themselves.
+    pub given: Option<Rooted>,
+}
+
+/// How an object's entries are put on lines.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Compact {
+    /// Up to so many levels of innermost objects share a line.
+    Levels(usize),
+    /// Everything shares lines that are long enough.
+    All,
+}
+
+/// The order of an object's properties.
+#[derive(Debug, Clone, Default)]
+pub enum Sorted {
+    /// The order they were made in.
+    #[default]
+    No,
+    /// By their text.
+    ByText,
+    /// By a function that compares their texts.
+    By(Rooted),
+}
+
+/// Which getters are called.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Getters {
+    /// None.
+    #[default]
+    None,
+    /// Those without a setter.
+    Alone,
+    /// Those with a setter.
+    WithSetter,
+    /// All.
+    All,
 }
 
 impl Default for InspectOptions {
@@ -37,39 +91,140 @@ impl Default for InspectOptions {
             max_entries: 100,
             max_string: 10_000,
             break_length: 80,
+            compact: Compact::Levels(3),
+            colors: false,
+            show_hidden: false,
+            show_proxy: false,
+            custom: true,
+            sorted: Sorted::No,
+            getters: Getters::None,
+            separators: false,
+            given: None,
         }
     }
 }
 
-/// Levels of innermost objects that may share a line (Node's `compact`).
-const COMPACT: usize = 3;
 /// Text of one value past which nested objects are no longer shown.
 const MAX_TEXT: usize = 1 << 27;
 /// Native nesting past which objects are no longer shown, whatever the depth asked for.
 const MAX_DEPTH: usize = 200;
 
+/// How objects show themselves.
+pub trait Shows {
+    /// The symbol of the prelude's classes that say how to show their objects.
+    fn symbol(&self) -> Option<Value>;
+
+    /// The function that calls an object's own method for showing it:
+    /// `(object, method, depth, options, colors)`.
+    ///
+    /// # Errors
+    ///
+    /// * The script is being stopped.
+    fn caller(&self, rt: &mut Runtime) -> JsResult<Value>;
+}
+
+/// How `text` is colored.
+#[derive(Clone, Copy)]
+enum Style {
+    Special,
+    Number,
+    Undefined,
+    Null,
+    String,
+    Date,
+    RegExp,
+}
+
+impl Style {
+    /// What sets the style and what ends it (the colors of Node's `inspect.styles`).
+    const fn codes(self) -> (u8, u8) {
+        match self {
+            Self::Special => (36, 39),
+            Self::Number => (33, 39),
+            Self::Undefined => (90, 39),
+            Self::Null => (1, 22),
+            Self::String => (32, 39),
+            Self::Date => (35, 39),
+            Self::RegExp => (31, 39),
+        }
+    }
+}
+
+/// `text` without the escape sequences that color it.
+fn without_colors(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find("\x1b[") {
+        out.push_str(&rest[..at]);
+        let after = &rest[at + 2..];
+        let digits = after.trim_start_matches(|c: char| c.is_ascii_digit() || c == ';');
+        rest = digits.strip_prefix('m').unwrap_or_else(|| {
+            out.push_str("\x1b[");
+            after
+        });
+    }
+    out.push_str(rest);
+    out
+}
+
+/// `digits` with an underscore after every three from the right, or from the left.
+fn grouped(digits: &str, from_left: bool) -> String {
+    let mut out = String::with_capacity(digits.len() * 4 / 3);
+    for (i, digit) in digits.chars().enumerate() {
+        let place = if from_left { i } else { digits.len() - i };
+        if i > 0 && place.is_multiple_of(3) {
+            out.push('_');
+        }
+        out.push(digit);
+    }
+    out
+}
+
+/// A number's text with underscores between its thousands.
+fn separated(number: &str) -> String {
+    let (sign, digits) = number
+        .strip_prefix('-')
+        .map_or(("", number), |digits| ("-", digits));
+    let (whole, fraction) = digits.split_once('.').unwrap_or((digits, ""));
+    let plain = |text: &str| text.bytes().all(|b| b.is_ascii_digit());
+    if !plain(whole) || !plain(fraction) {
+        return number.to_string();
+    }
+    let whole = grouped(whole, false);
+    if fraction.is_empty() {
+        format!("{sign}{whole}")
+    } else {
+        format!("{sign}{whole}.{}", grouped(fraction, true))
+    }
+}
+
 /// The text of `value`.
 ///
-/// `show` is the symbol of the prelude's classes that say how to show their objects.
+/// `shows` tells how objects show themselves.
 ///
 /// # Errors
 ///
 /// * The script is being stopped (a limit, an interrupt or an exit).
 pub fn inspect(
     rt: &mut Runtime,
-    show: Option<&Rooted>,
+    shows: Option<&dyn Shows>,
     value: &Value,
     options: &InspectOptions,
 ) -> JsResult<String> {
     let table = rt.root_table();
     let mark = table.locals_mark();
+    let own = shows
+        .filter(|_| options.custom)
+        .map(|_| rt.registered_symbol("nodejs.util.inspect.custom"));
     let mut inspector = Inspector {
         rt,
-        show,
+        shows,
         options: options.clone(),
         seen: Vec::new(),
+        own,
         circular: Vec::new(),
         indentation: 0,
+        bare_buffer: false,
         current_depth: 0,
         written: 0,
     };
@@ -217,21 +372,54 @@ struct Frame {
     entries: Entries,
 }
 
+impl Frame {
+    fn plain(open: &str, close: &'static str, entries: Entries) -> Self {
+        Self {
+            base: String::new(),
+            open: open.to_string(),
+            close,
+            entries,
+        }
+    }
+}
+
 struct Inspector<'a> {
     rt: &'a mut Runtime,
-    show: Option<&'a Rooted>,
+    shows: Option<&'a dyn Shows>,
     options: InspectOptions,
     /// The objects being shown, outermost first.
     seen: Vec<Gc>,
+    /// The symbol of an object's own method for showing it.
+    own: Option<Value>,
     /// Objects found inside themselves; their reference number is their place here plus one.
     circular: Vec<Gc>,
     indentation: usize,
+    /// An `ArrayBuffer` is shown without its contents.
+    bare_buffer: bool,
     /// The depth of the object shown last.
     current_depth: usize,
     written: usize,
 }
 
 impl Inspector<'_> {
+    fn style(&self, style: Style, text: &str) -> String {
+        if self.options.colors {
+            let (on, off) = style.codes();
+            format!("\x1b[{on}m{text}\x1b[{off}m")
+        } else {
+            text.to_string()
+        }
+    }
+
+    /// The columns of `text`, whose colors take none.
+    fn columns_of(&self, text: &str) -> usize {
+        if self.options.colors {
+            width(&without_colors(text))
+        } else {
+            width(text)
+        }
+    }
+
     /// Keeps `value` alive until the inspection ends (reading properties may run script, and
     /// so collect).
     fn keep(&self, value: &Value) {
@@ -296,17 +484,19 @@ impl Inspector<'_> {
     fn string(&self, s: JsStr) -> String {
         let all = self.rt.string_units(s);
         let shown = &all[..all.len().min(self.options.max_string)];
-        let mut text =
-            if shown.len() > 16 && shown.len() + self.indentation + 4 > self.options.break_length {
-                // Long text is shown by lines.
-                let lines: Vec<String> = shown
-                    .split_inclusive(|&u| u == u16::from(b'\n'))
-                    .map(quote)
-                    .collect();
-                lines.join(&format!(" +\n{}", " ".repeat(self.indentation + 2)))
-            } else {
-                quote(shown)
-            };
+        let mut text = if self.options.compact != Compact::All
+            && shown.len() > 16
+            && shown.len() + self.indentation + 4 > self.options.break_length
+        {
+            // Long text is shown by lines.
+            let lines: Vec<String> = shown
+                .split_inclusive(|&u| u == u16::from(b'\n'))
+                .map(|line| self.style(Style::String, &quote(line)))
+                .collect();
+            lines.join(&format!(" +\n{}", " ".repeat(self.indentation + 2)))
+        } else {
+            self.style(Style::String, &quote(shown))
+        };
         let left = all.len() - shown.len();
         if left > 0 {
             let s = if left == 1 { "" } else { "s" };
@@ -318,12 +508,29 @@ impl Inspector<'_> {
     fn primitive(&mut self, value: &Value) -> String {
         match value {
             Value::String(s) => self.string(*s),
-            Value::Number(n) if *n == 0.0 && n.is_sign_negative() => "-0".to_string(),
-            Value::BigInt(_) => format!("{}n", self.rt.display_value(value)),
-            Value::Symbol(_) => escape_controls(&self.rt.display_value(value), false),
-            Value::Null => "null".to_string(),
-            Value::Undefined => "undefined".to_string(),
-            _ => self.rt.display_value(value),
+            Value::Number(n) if *n == 0.0 && n.is_sign_negative() => {
+                self.style(Style::Number, "-0")
+            }
+            Value::Number(_) | Value::BigInt(_) => {
+                let mut text = self.rt.display_value(value);
+                if self.options.separators {
+                    text = separated(&text);
+                }
+                if matches!(value, Value::BigInt(_)) {
+                    text.push('n');
+                }
+                self.style(Style::Number, &text)
+            }
+            Value::Symbol(_) => {
+                let text = escape_controls(&self.rt.display_value(value), false);
+                self.style(Style::String, &text)
+            }
+            Value::Null => self.style(Style::Null, "null"),
+            Value::Undefined => self.style(Style::Undefined, "undefined"),
+            _ => {
+                let text = self.rt.display_value(value);
+                self.style(Style::Number, &text)
+            }
         }
     }
 
@@ -336,9 +543,23 @@ impl Inspector<'_> {
         let mut view = self.view(value);
         // A proxy is shown as its target, so no trap runs.
         while let ObjectView::Proxy(inner) = view {
-            let Some((target @ Value::Object(g), _)) = inner else {
-                return Ok("<Revoked Proxy>".to_string());
+            let Some((target @ Value::Object(g), handler)) = inner else {
+                return Ok(self.style(Style::Special, "<Revoked Proxy>"));
             };
+            if self.options.show_proxy {
+                if self.too_deep(depth) {
+                    return Ok(self.style(Style::Special, "Proxy [Array]"));
+                }
+                self.current_depth = depth + 1;
+                self.indentation += 2;
+                let pair = vec![
+                    self.value(&target, depth + 1)?,
+                    self.value(&handler, depth + 1)?,
+                ];
+                self.indentation -= 2;
+                let frame = Frame::plain("Proxy [", "]", Entries::Array);
+                return Ok(self.layout(pair, &frame, depth + 1, false));
+            }
             object = g;
             view = self.view(&target);
         }
@@ -351,7 +572,10 @@ impl Inspector<'_> {
                     self.circular.push(object);
                     self.circular.len() - 1
                 });
-            return Ok(format!("[Circular *{}]", at + 1));
+            return Ok(self.style(Style::Special, &format!("[Circular *{}]", at + 1)));
+        }
+        if let Some(text) = self.shown_by_object(object, depth)? {
+            return Ok(text);
         }
         if let Some(text) = self.shown_by_class(object, depth)? {
             return Ok(text);
@@ -359,9 +583,57 @@ impl Inspector<'_> {
         self.object(object, &view, depth)
     }
 
+    /// The text of an object that has a method for showing itself.
+    fn shown_by_object(&mut self, object: Gc, depth: usize) -> JsResult<Option<String>> {
+        let (Some(host), Some(symbol)) = (self.shows, self.own.clone()) else {
+            return Ok(None);
+        };
+        let this = Value::Object(object);
+        let method = self.rt.get_by_value(&this, &symbol)?;
+        if !self.rt.is_callable(&method) {
+            return Ok(None);
+        }
+        self.keep(&method);
+        // A prototype is not one of the objects the method is for.
+        if let Some(Value::Object(constructor)) = self.read(object, "constructor")?
+            && matches!(self.read(constructor, "prototype")?, Some(Value::Object(p)) if p == object)
+        {
+            return Ok(None);
+        }
+        let caller = host.caller(self.rt)?;
+        self.keep(&caller);
+        #[allow(clippy::cast_precision_loss)] // Depths are small, or without a bound.
+        let left = if self.options.depth == i64::MAX {
+            f64::INFINITY
+        } else {
+            (self.options.depth - i64::try_from(depth).unwrap_or(i64::MAX)) as f64
+        };
+        let given = self.options.given.as_ref().map(Rooted::value);
+        let colors = Value::Bool(self.options.colors);
+        let args = [
+            this,
+            method,
+            Value::Number(left),
+            given.unwrap_or_default(),
+            colors,
+        ];
+        let shown = self.rt.call(&caller, &Value::Undefined, &args)?;
+        let text = match shown {
+            // It wants to be shown as any other object.
+            Value::Object(shown) if shown == object => return Ok(None),
+            Value::Object(_) => self.value(&shown, depth)?,
+            _ => {
+                let text = self.rt.to_string(&shown)?;
+                self.rt.string_text(text)
+            }
+        };
+        let indentation = format!("\n{}", " ".repeat(self.indentation));
+        Ok(Some(text.replace('\n', &indentation)))
+    }
+
     /// The text of an object whose class (the prelude's) says how to show it.
     fn shown_by_class(&mut self, object: Gc, depth: usize) -> JsResult<Option<String>> {
-        let Some(symbol) = self.show.map(Rooted::value) else {
+        let Some(symbol) = self.shows.and_then(Shows::symbol) else {
             return Ok(None);
         };
         let this = Value::Object(object);
@@ -383,14 +655,9 @@ impl Inspector<'_> {
         };
         let name = self.rt.string_text(name);
         if self.too_deep(depth) {
-            return Ok(Some(format!("[{name}]")));
+            return Ok(Some(self.style(Style::Special, &format!("[{name}]"))));
         }
-        let frame = Frame {
-            base: String::new(),
-            open: format!("{name} {{"),
-            close: "}",
-            entries: Entries::Object,
-        };
+        let frame = Frame::plain(&format!("{name} {{"), "}", Entries::Object);
         let content = Value::Object(content);
         self.keep(&content);
         let output = if self.rt.is_array_object(&content) {
@@ -422,8 +689,8 @@ impl Inspector<'_> {
         Ok(Some(self.layout(output, &frame, depth + 1, false)))
     }
 
-    const fn too_deep(&self, depth: usize) -> bool {
-        depth > self.options.depth || depth > MAX_DEPTH
+    fn too_deep(&self, depth: usize) -> bool {
+        i64::try_from(depth).unwrap_or(i64::MAX) > self.options.depth || depth > MAX_DEPTH
     }
 
     /// The name of the constructor of `object`: the first one up its prototype chain whose
@@ -476,7 +743,7 @@ impl Inspector<'_> {
         let prototype = match self.constructor_name(prototype, &view, depth + 1)? {
             Some(name) => name,
             // Only its head: its properties are too deep to be shown.
-            None => self.value(&above, self.options.depth.saturating_add(1))?,
+            None => self.value(&above, MAX_DEPTH + 1)?,
         };
         Ok(Some(format!("{name} <{prototype}>")))
     }
@@ -528,7 +795,9 @@ impl Inspector<'_> {
                 continue;
             }
             match self.rt.get_own_property(object, key) {
-                Ok(Some(d)) if d.enumerable == Some(true) => keys.push(key),
+                Ok(Some(d)) if d.enumerable == Some(true) || self.options.show_hidden => {
+                    keys.push(key);
+                }
                 // A binding of a module that has not run yet.
                 Err(Throw::Value(_)) => keys.push(key),
                 Ok(_) => {}
@@ -560,7 +829,12 @@ impl Inspector<'_> {
         );
         let mut keys = self.keys(object, indexed)?;
         let too_deep = self.too_deep(depth);
-        let bare = keys.is_empty();
+        let length = self.rt.key("length");
+        if self.options.show_hidden && matches!(view, ObjectView::TypedArray { .. }) {
+            keys.retain(|key| *key != length);
+        }
+        let bare = keys.is_empty()
+            && !(self.options.show_hidden && matches!(view, ObjectView::TypedArray { .. }));
         match view {
             ObjectView::Array { length } => {
                 let prefix = if constructor == Some("Array") && tag.is_empty() {
@@ -616,6 +890,7 @@ impl Inspector<'_> {
                 } else {
                     self.function_base(object, constructor, &tag, *generator, *asynchronous)?
                 };
+                frame.base = self.style(Style::Special, &frame.base);
                 if bare {
                     return Ok(frame.base);
                 }
@@ -629,7 +904,8 @@ impl Inspector<'_> {
             ObjectView::RegExp { source, flags } => {
                 let own = prefix("");
                 let own = if own == "RegExp " { "" } else { &own };
-                frame.base = format!("{own}/{}/{flags}", escape_controls(source, false));
+                let text = format!("{own}/{}/{flags}", escape_controls(source, false));
+                frame.base = self.style(Style::RegExp, &text);
                 if bare || too_deep {
                     return Ok(frame.base);
                 }
@@ -642,7 +918,7 @@ impl Inspector<'_> {
                 } else {
                     iso_date(*time)
                 };
-                frame.base = format!("{own}{date}");
+                frame.base = self.style(Style::Date, &format!("{own}{date}"));
                 if bare {
                     return Ok(frame.base);
                 }
@@ -669,11 +945,17 @@ impl Inspector<'_> {
                     }
                     Some(_) => {}
                 }
+                let colors = std::mem::take(&mut self.options.colors);
                 let _ = write!(text, ": {}]", self.primitive(primitive));
+                self.options.colors = colors;
                 if !tag.is_empty() && Some(tag.as_str()) != constructor {
                     let _ = write!(text, " [{tag}]");
                 }
-                frame.base = text;
+                let style = match primitive {
+                    Value::String(_) | Value::Symbol(_) => Style::String,
+                    _ => Style::Number,
+                };
+                frame.base = self.style(style, &text);
                 if bare {
                     return Ok(frame.base);
                 }
@@ -702,22 +984,31 @@ impl Inspector<'_> {
         if too_deep || self.written > MAX_TEXT {
             let name = prefix("");
             let name = name.trim_end();
-            return Ok(if constructor.is_some() {
+            let name = if constructor.is_some() {
                 format!("[{name}]")
             } else {
                 name.to_string()
-            });
+            };
+            return Ok(self.style(Style::Special, &name));
         }
         let depth = depth + 1;
         self.seen.push(object);
         self.current_depth = depth;
         let mut output = self.contents(&this, object, view, depth)?;
+        let own = output.len();
         for key in keys {
             output.push(self.property(object, key, depth, frame.entries)?);
         }
+        self.sort(
+            &mut output[if frame.entries == Entries::Array {
+                own
+            } else {
+                0
+            }..],
+        )?;
         self.seen.pop();
         if let Some(at) = self.circular.iter().position(|o| *o == object) {
-            let reference = format!("<ref *{}>", at + 1);
+            let reference = self.style(Style::Special, &format!("<ref *{}>", at + 1));
             frame.base = if frame.base.is_empty() {
                 reference
             } else {
@@ -734,6 +1025,32 @@ impl Inspector<'_> {
         Ok(text)
     }
 
+    /// Puts the texts of properties in the order asked for.
+    fn sort(&mut self, entries: &mut [String]) -> JsResult<()> {
+        match self.options.sorted.clone() {
+            Sorted::No => {}
+            Sorted::ByText => entries.sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16())),
+            Sorted::By(compare) => {
+                // The function may answer anything, so no sort that relies on it.
+                for end in 1..entries.len() {
+                    let mut at = end;
+                    while at > 0 {
+                        let a = self.rt.string_value(&entries[at - 1]);
+                        self.keep(&a);
+                        let b = self.rt.string_value(&entries[at]);
+                        let order = self.rt.call(&compare.value(), &Value::Undefined, &[a, b])?;
+                        if self.rt.to_number(&order)? <= 0.0 {
+                            break;
+                        }
+                        entries.swap(at - 1, at);
+                        at -= 1;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Whether the first `count` elements of an array are numbers (which are then aligned to
     /// the right in columns).
     fn only_numbers(&mut self, object: Gc, count: usize) -> bool {
@@ -743,6 +1060,26 @@ impl Inspector<'_> {
                 Ok(Some(d)) if matches!(d.value, Some(Value::Number(_) | Value::BigInt(_)))
             )
         })
+    }
+
+    /// What an iterator of pairs still has.
+    fn pairs(&mut self, entries: &[(Value, Value)], depth: usize) -> JsResult<Vec<String>> {
+        for (key, value) in entries {
+            self.keep(key);
+            self.keep(value);
+        }
+        self.indentation += 2;
+        let mut output = Vec::new();
+        for (key, value) in entries.iter().take(self.options.max_entries) {
+            let pair = vec![self.value(key, depth)?, self.value(value, depth)?];
+            let frame = Frame::plain("[", "]", Entries::Array);
+            output.push(self.layout(pair, &frame, depth, false));
+        }
+        self.indentation -= 2;
+        if entries.len() > output.len() {
+            output.push(more(entries.len() - output.len()));
+        }
+        Ok(output)
     }
 
     /// The entries that are not properties: elements, a map's pairs, a promise's state.
@@ -766,43 +1103,46 @@ impl Inspector<'_> {
                 if *length > shown {
                     output.push(more(length - shown));
                 }
+                if self.options.show_hidden {
+                    for name in [
+                        "BYTES_PER_ELEMENT",
+                        "length",
+                        "byteLength",
+                        "byteOffset",
+                        "buffer",
+                    ] {
+                        // The elements are its contents already.
+                        self.bare_buffer = name == "buffer";
+                        let shown = self.hidden(object, name, depth);
+                        self.bare_buffer = false;
+                        output.push(shown?);
+                    }
+                }
                 output
             }
             ObjectView::Set(values) => self.set_values(values.iter(), values.len(), depth)?,
             ObjectView::Map(entries) => self.map_entries(entries, depth)?,
-            ObjectView::CollectionIterator { pairs, entries, .. } => {
-                if *pairs {
-                    for (key, value) in entries {
-                        self.keep(key);
-                        self.keep(value);
-                    }
-                    self.indentation += 2;
-                    let mut output = Vec::new();
-                    for (key, value) in entries.iter().take(self.options.max_entries) {
-                        let pair = vec![self.value(key, depth)?, self.value(value, depth)?];
-                        let frame = Frame {
-                            base: String::new(),
-                            open: "[".to_string(),
-                            close: "]",
-                            entries: Entries::Array,
-                        };
-                        output.push(self.layout(pair, &frame, depth, false));
-                    }
-                    self.indentation -= 2;
-                    if entries.len() > output.len() {
-                        output.push(more(entries.len() - output.len()));
-                    }
-                    output
-                } else {
-                    self.set_values(entries.iter().map(|(k, _)| k), entries.len(), depth)?
-                }
+            ObjectView::CollectionIterator {
+                pairs: true,
+                entries,
+                ..
+            } => self.pairs(entries, depth)?,
+            ObjectView::CollectionIterator { entries, .. } => {
+                self.set_values(entries.iter().map(|(k, _)| k), entries.len(), depth)?
             }
-            ObjectView::WeakMap | ObjectView::WeakSet => vec!["<items unknown>".to_string()],
+            ObjectView::WeakMap | ObjectView::WeakSet => {
+                vec![self.style(Style::Special, "<items unknown>")]
+            }
             ObjectView::Promise(state) => {
                 let (label, value) = match state {
-                    SettledState::Pending => return Ok(vec!["<pending>".to_string()]),
-                    SettledState::Fulfilled(value) => ("", value),
-                    SettledState::Rejected(reason) => ("<rejected> ", reason),
+                    SettledState::Pending => {
+                        return Ok(vec![self.style(Style::Special, "<pending>")]);
+                    }
+                    SettledState::Fulfilled(value) => (String::new(), value),
+                    SettledState::Rejected(reason) => {
+                        let label = self.style(Style::Special, "<rejected>");
+                        (format!("{label} "), reason)
+                    }
                 };
                 self.indentation += 2;
                 let text = self.value(value, depth)?;
@@ -814,7 +1154,7 @@ impl Inspector<'_> {
                 let bytes = self.rt.view_bytes(this).unwrap_or_default();
                 if *detached {
                     output.push("(detached)".to_string());
-                } else {
+                } else if !self.bare_buffer {
                     let shown = bytes.len().min(self.options.max_entries);
                     let hex: Vec<String> =
                         bytes[..shown].iter().map(|b| format!("{b:02x}")).collect();
@@ -824,24 +1164,31 @@ impl Inspector<'_> {
                         let s = if left == 1 { "" } else { "s" };
                         let _ = write!(hex, " ... {left} more byte{s}");
                     }
-                    output.push(format!("[Uint8Contents]: <{hex}>"));
+                    let label = self.style(Style::Special, "[Uint8Contents]");
+                    output.push(format!("{label}: <{hex}>"));
                 }
-                output.push(format!("[byteLength]: {}", bytes.len()));
+                output.push(self.hidden(object, "byteLength", depth)?);
                 output
             }
             ObjectView::DataView => {
                 let mut output = Vec::new();
                 for name in ["byteLength", "byteOffset", "buffer"] {
-                    let value = self.read(object, name)?.unwrap_or_default();
-                    self.indentation += 2;
-                    let text = self.value(&value, depth)?;
-                    self.indentation -= 2;
-                    output.push(format!("[{name}]: {text}"));
+                    output.push(self.hidden(object, name, depth)?);
                 }
                 output
             }
             _ => Vec::new(),
         })
+    }
+
+    /// A property that is not enumerable, or not the object's own.
+    fn hidden(&mut self, object: Gc, name: &str, depth: usize) -> JsResult<String> {
+        let value = self.read(object, name)?.unwrap_or_default();
+        self.indentation += 2;
+        let text = self.value(&value, depth)?;
+        self.indentation -= 2;
+        let name = self.style(Style::String, &format!("[{name}]"));
+        Ok(format!("{name}: {text}"))
     }
 
     fn set_values<'v>(
@@ -910,7 +1257,8 @@ impl Inspector<'_> {
                 }
             };
             let next = present.find(|i| *i > index).unwrap_or(length);
-            output.push(empty_items(u64::from(next - index)));
+            let empty = empty_items(u64::from(next - index));
+            output.push(self.style(Style::Undefined, &empty));
             index = next;
         }
         if index < length {
@@ -931,37 +1279,93 @@ impl Inspector<'_> {
             Ok(d) => d.unwrap_or_default(),
             Err(Throw::Value(_)) => {
                 let name = self.key_name(key);
-                return Ok(format!("{name}: <uninitialized>"));
+                let missing = self.style(Style::Special, "<uninitialized>");
+                return Ok(format!("{name}: {missing}"));
             }
             Err(stop) => return Err(stop),
         };
         let accessor = |f: &Option<Value>| f.as_ref().is_some_and(|f| !f.is_undefined());
         let text = match (accessor(&descriptor.get), accessor(&descriptor.set)) {
-            (true, true) => "[Getter/Setter]".to_string(),
-            (true, false) => "[Getter]".to_string(),
-            (false, true) => "[Setter]".to_string(),
+            (true, set) => {
+                let get = descriptor.get.unwrap_or_default();
+                self.getter(object, &get, set, depth)?
+            }
+            (false, true) => self.style(Style::Special, "[Setter]"),
             (false, false) => {
-                self.indentation += 2;
-                let text = self.value(&descriptor.value.unwrap_or_default(), depth)?;
-                self.indentation -= 2;
+                // What does not fit starts on a line of its own.
+                let apart = self.options.compact == Compact::All && entries == Entries::Object;
+                let by = if apart { 3 } else { 2 };
+                self.indentation += by;
+                let mut text = self.value(&descriptor.value.unwrap_or_default(), depth)?;
+                if apart && self.options.break_length < self.columns_of(&text) {
+                    text = format!("\n{}{text}", " ".repeat(self.indentation));
+                }
+                self.indentation -= by;
                 text
             }
         };
         if entries == Entries::Array && matches!(key, PropertyKey::Index(_)) {
             return Ok(text);
         }
-        let mut name = self.key_name(key);
-        if descriptor.enumerable == Some(false) {
-            name = format!("[{name}]");
+        let name = if descriptor.enumerable == Some(false) {
+            let colors = std::mem::take(&mut self.options.colors);
+            let name = self.key_name(key);
+            self.options.colors = colors;
+            format!("[{name}]")
+        } else {
+            self.key_name(key)
+        };
+        // Compilers indent what follows a name in this way only when all shares lines.
+        let space = if text.starts_with('\n') { "" } else { " " };
+        Ok(format!("{name}:{space}{text}"))
+    }
+
+    /// The text of a getter, with what it returns if that is asked for.
+    fn getter(&mut self, object: Gc, get: &Value, set: bool, depth: usize) -> JsResult<String> {
+        let label = if set { "Getter/Setter" } else { "Getter" };
+        let called = match self.options.getters {
+            Getters::None => false,
+            Getters::Alone => !set,
+            Getters::WithSetter => set,
+            Getters::All => true,
+        };
+        if !called {
+            return Ok(self.style(Style::Special, &format!("[{label}]")));
         }
-        Ok(format!("{name}: {text}"))
+        self.keep(get);
+        let value = match self.rt.call(get, &Value::Object(object), &[]) {
+            Ok(value) => value,
+            Err(Throw::Value(error)) => {
+                let error = self.rt.display_value(&error);
+                let error = escape_controls(&error, false);
+                let open = self.style(Style::Special, &format!("[{label}:"));
+                let close = self.style(Style::Special, "]");
+                return Ok(format!("{open} <Inspection threw ({error})>{close}"));
+            }
+            Err(stop) => return Err(stop),
+        };
+        self.keep(&value);
+        self.indentation += 2;
+        let text = self.value(&value, depth)?;
+        self.indentation -= 2;
+        Ok(if value.is_object() {
+            let label = self.style(Style::Special, &format!("[{label}]"));
+            format!("{label} {text}")
+        } else {
+            let open = self.style(Style::Special, &format!("[{label}:"));
+            let close = self.style(Style::Special, "]");
+            format!("{open} {text}{close}")
+        })
     }
 
     fn key_name(&mut self, key: PropertyKey) -> String {
         match self.rt.key_string(key) {
             Some(name) if name == "__proto__" => "['__proto__']".to_string(),
             Some(name) if is_plain_name(&name) => name,
-            Some(name) => quote(&name.encode_utf16().collect::<Vec<_>>()),
+            Some(name) => {
+                let name = quote(&name.encode_utf16().collect::<Vec<_>>());
+                self.style(Style::String, &name)
+            }
             None => {
                 let PropertyKey::Atom(symbol) = key else {
                     return String::new();
@@ -969,7 +1373,7 @@ impl Inspector<'_> {
                 let name = self.rt.display_value(&Value::Symbol(symbol));
                 let mut out = String::new();
                 escape_units(&name.encode_utf16().collect::<Vec<_>>(), true, &mut out);
-                out
+                self.style(Style::String, &out)
             }
         }
     }
@@ -1075,7 +1479,7 @@ impl Inspector<'_> {
             ("message", message.as_deref()),
             ("name", name.as_deref()),
         ] {
-            if text.is_none_or(|t| stack.contains(t)) {
+            if !self.options.show_hidden && text.is_none_or(|t| stack.contains(t)) {
                 let key = self.rt.key(covered);
                 keys.retain(|k| *k != key);
             }
@@ -1159,7 +1563,37 @@ impl Inspector<'_> {
     /// columns for long arrays, and otherwise one to a line.
     fn layout(&self, output: Vec<String>, frame: &Frame, depth: usize, numbers: bool) -> String {
         let entries = output.len();
-        let output = if frame.entries == Entries::Array && entries > 6 {
+        let below = |start: usize, output: &[String]| {
+            let texts: usize = if self.options.colors {
+                output.iter().map(|e| units(&without_colors(e))).sum()
+            } else {
+                output.iter().map(|e| units(e)).sum()
+            };
+            texts + output.len() + start <= self.options.break_length && !frame.base.contains('\n')
+        };
+        let indentation = format!("\n{}", " ".repeat(self.indentation));
+        let levels = match self.options.compact {
+            Compact::Levels(levels) => levels,
+            Compact::All => {
+                let base = if frame.base.is_empty() {
+                    String::new()
+                } else {
+                    format!(" {}", frame.base)
+                };
+                if below(0, &output) {
+                    let entries = output.join(", ");
+                    return format!("{}{base} {entries} {}", frame.open, frame.close);
+                }
+                let line = if frame.base.is_empty() && frame.open.len() == 1 {
+                    " ".to_string()
+                } else {
+                    format!("{base}\n{}  ", &indentation[1..])
+                };
+                let entries = output.join(&format!(",{indentation}  "));
+                return format!("{}{line}{entries} {}", frame.open, frame.close);
+            }
+        };
+        let output = if levels > 0 && frame.entries == Entries::Array && entries > 6 {
             self.columns(output, numbers)
         } else {
             output
@@ -1169,18 +1603,13 @@ impl Inspector<'_> {
         } else {
             format!("{} ", frame.base)
         };
-        if self.current_depth - depth < COMPACT && entries == output.len() {
+        if self.current_depth.saturating_sub(depth) < levels && entries == output.len() {
             let start =
                 output.len() + self.indentation + units(&frame.open) + units(&frame.base) + 10;
-            let total = output.iter().map(|e| units(e)).sum::<usize>() + output.len() + start;
-            if total <= self.options.break_length
-                && !frame.base.contains('\n')
-                && !output.iter().any(|e| e.contains('\n'))
-            {
+            if below(start, &output) && !output.iter().any(|e| e.contains('\n')) {
                 return format!("{base}{} {} {}", frame.open, output.join(", "), frame.close);
             }
         }
-        let indentation = format!("\n{}", " ".repeat(self.indentation));
         format!(
             "{base}{}{indentation}  {}{indentation}{}",
             frame.open,
@@ -1202,7 +1631,7 @@ impl Inspector<'_> {
         } else {
             output.len()
         };
-        let widths: Vec<usize> = output[..count].iter().map(|e| width(e)).collect();
+        let widths: Vec<usize> = output[..count].iter().map(|e| self.columns_of(e)).collect();
         let total: usize = widths.iter().map(|w| w + 2).sum();
         let longest = widths.iter().copied().max().unwrap_or(0);
         let column = longest + 2;
@@ -1217,7 +1646,10 @@ impl Inspector<'_> {
         let columns = ((2.5 * biased * count as f64).sqrt() / biased).round() as usize;
         let columns = columns
             .min((break_length - self.indentation) / column)
-            .min(COMPACT * 4)
+            .min(match self.options.compact {
+                Compact::Levels(levels) => levels.saturating_mul(4),
+                Compact::All => 0,
+            })
             .min(15);
         if columns <= 1 {
             return output;

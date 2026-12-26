@@ -6383,7 +6383,9 @@ dependencies = [
  "bmux_js_resolve",
  "bmux_test_tmp",
  "bmux_ts",
+ "rustix 1.1.6",
  "switchy_url",
+ "sysinfo 0.40.4",
 ]
 
 [[package]]

@@ -1,0 +1,59 @@
+// Node's `module`: the class of the loader (commonjs.js) with the functions around it.
+(function (natives, require, process) {
+  "use strict";
+  const { invalidValue, wantString } = require("internal/errors");
+  const { Module, createRequire } = natives.loader();
+
+  Module.builtinModules = Object.freeze(natives.moduleNames());
+  Module.isBuiltin = function isBuiltin(name) { return typeof name === "string" && natives.isBuiltin(name); };
+  Module.createRequire = function (filename) {
+    let path;
+    if (filename instanceof URL || (typeof filename === "string" && filename.startsWith("file:"))) path = natives.urlToPath(`${filename}`);
+    else if (typeof filename === "string" && require("path").isAbsolute(filename)) path = filename;
+    if (path === undefined) throw invalidValue("filename", filename, "must be a file URL object, file URL string, or absolute path string");
+    return createRequire(path);
+  };
+  Module._initPaths = function () {};
+  Module._preloadModules = function () {};
+  Module._debug = require("util").debuglog("module");
+  Module._pathCache = { __proto__: null };
+  Module.globalPaths = [];
+  Module.syncBuiltinESMExports = function syncBuiltinESMExports() {};
+  Module.findPackageJSON = function findPackageJSON(specifier, base) {
+    const path = require("path");
+    let from = `${specifier}`;
+    const asPath = (value) => (value.startsWith("file:") ? natives.urlToPath(value) : value);
+    if (/^(?:\.\.?(?:\/|$)|\/|file:)/.test(from)) from = path.resolve(base === undefined ? process.cwd() : path.dirname(asPath(`${base}`)), asPath(from));
+    else {
+      if (base === undefined) throw invalidValue("base", base, "is needed for a package");
+      const [, name] = /^((?:@[^/]+\/)?[^/]+)/.exec(from);
+      for (const directory of Module._nodeModulePaths(path.dirname(asPath(`${base}`)))) {
+        const file = path.join(directory, name, "package.json");
+        if (natives.isFile(file)) return file;
+      }
+      return undefined;
+    }
+    for (let directory = from; ; directory = path.dirname(directory)) {
+      const file = path.join(directory, "package.json");
+      if (natives.isFile(file)) return file;
+      if (directory === path.dirname(directory)) return undefined;
+    }
+  };
+
+  // Compiled code is not kept between runs.
+  Module.constants = Object.freeze({ __proto__: null, compileCacheStatus: Object.freeze({ __proto__: null, FAILED: 0, ENABLED: 1, ALREADY_ENABLED: 2, DISABLED: 3 }) });
+  Module.enableCompileCache = function enableCompileCache() { return { status: 3 }; };
+  Module.getCompileCacheDir = function getCompileCacheDir() { return undefined; };
+  Module.flushCompileCache = function flushCompileCache() {};
+  Module.findSourceMap = function findSourceMap() { return undefined; };
+  Module.getSourceMapsSupport = function getSourceMapsSupport() { return { __proto__: null, enabled: false, nodeModules: false, generatedCode: false }; };
+  Module.setSourceMapsSupport = function setSourceMapsSupport() {};
+
+  const wrapper = ["(function (exports, require, module, __filename, __dirname) { ", "\n});"];
+  Module.wrapper = wrapper;
+  Module.wrap = function (script) {
+    wantString(script, "script");
+    return wrapper[0] + script + wrapper[1];
+  };
+  return Module;
+})

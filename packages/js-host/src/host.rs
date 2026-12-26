@@ -3,7 +3,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -14,9 +14,10 @@ use bmux_js::value::{Termination, Throw};
 use bmux_js::{Gc, JsError, JsResult, Runtime, RuntimeOptions, Value};
 use bmux_js_resolve::{Format, Kind, Resolver, is_in_node_modules, path_to_url, shown};
 
+use crate::builtins::Builtins;
 use crate::commonjs::{self, Imported};
 use crate::console::{self, Console};
-use crate::inspect::{InspectOptions, escape_controls, inspect};
+use crate::inspect::{InspectOptions, Shows, escape_controls, inspect};
 use crate::modules::{self, Modules, SystemFiles};
 use crate::process;
 use crate::prompt::PromptState;
@@ -114,13 +115,18 @@ pub enum Stop {
     Unsettled,
     /// Somebody asked for it ([`Host::interrupt_handle`]).
     Interrupted,
+    /// The script's own handler took an exception (`process.on("uncaughtException")`), so only
+    /// one turn ended. No run ends with this.
+    Handled,
 }
 
 /// What the functions scripts call share with the host.
 pub struct State {
     pub system: Rc<dyn System>,
-    /// The working directory.
+    /// The working directory at the start.
     pub directory: PathBuf,
+    /// What `process.chdir` made of it.
+    pub current: RefCell<PathBuf>,
     pub resolver: Resolver<SystemFiles>,
     pub console: RefCell<Console>,
     pub timers: RefCell<Timers>,
@@ -132,6 +138,16 @@ pub struct State {
     fatal: RefCell<Option<Rooted>>,
     /// The symbol of the prelude's classes that say how to show their objects.
     show: RefCell<Option<Rooted>>,
+    /// What else the prelude gives Node's modules: the functions that listen to an event target.
+    pub listeners_of: RefCell<Option<Rooted>>,
+    /// How values are shown unless a script says otherwise (`util.inspect.defaultOptions`).
+    pub shown_as: RefCell<InspectOptions>,
+    /// The functions of `builtins/process.js` that hear of errors and the end, once it ran.
+    pub hooks: RefCell<Option<Rooted>>,
+    /// Node's modules that a script used.
+    pub builtins: RefCell<Builtins>,
+    /// This.
+    me: Weak<Self>,
     /// The name and code compiled last, which a syntax error is in.
     pub compiling: RefCell<(String, Rc<Code>)>,
     /// What the error of the last TypeScript module that cannot be read says to scripts, and
@@ -160,6 +176,18 @@ pub struct State {
     pub in_line: Cell<bool>,
 }
 
+impl Shows for State {
+    fn symbol(&self) -> Option<Value> {
+        self.show.borrow().as_ref().map(Rooted::value)
+    }
+
+    fn caller(&self, rt: &mut Runtime) -> JsResult<Value> {
+        let functions = self.shared().builtin(rt, "internal/inspect")?;
+        let key = rt.key("custom");
+        rt.get_v(&functions, key)
+    }
+}
+
 impl State {
     /// `value` as text (see [`inspect`]).
     pub fn inspect(
@@ -168,8 +196,21 @@ impl State {
         value: &Value,
         options: &InspectOptions,
     ) -> JsResult<String> {
-        let show = self.show.borrow().clone();
-        inspect(rt, show.as_ref(), value, options)
+        inspect(rt, Some(self), value, options)
+    }
+
+    /// How values are shown unless a script says otherwise.
+    pub fn shown_as(&self) -> InspectOptions {
+        self.shown_as.borrow().clone()
+    }
+
+    /// This, for functions that keep it.
+    ///
+    /// # Panics
+    ///
+    /// * Never: who calls this holds one.
+    pub fn shared(&self) -> Rc<Self> {
+        self.me.upgrade().expect("a state in use")
     }
 
     /// Ends the run with `code` once the script stops running.
@@ -197,6 +238,18 @@ impl State {
                 Err(Throw::Terminate(Termination::Interrupted))
             }
         }
+    }
+
+    /// Calls a function of `builtins/process.js`, if that ran.
+    pub fn hook(&self, rt: &mut Runtime, name: &str, args: &[Value]) -> JsResult<Option<Value>> {
+        let Some(hooks) = self.hooks.borrow().clone() else {
+            return Ok(None);
+        };
+        let roots = rt.root_table();
+        let _kept: Vec<_> = args.iter().map(|arg| roots.root(arg.clone())).collect();
+        let key = rt.key(name);
+        let function = rt.get_v(&hooks.value(), key)?;
+        rt.call(&function, &Value::Undefined, args).map(Some)
     }
 
     /// `JSON.parse(text)`, whatever scripts did to `JSON`.
@@ -269,10 +322,16 @@ impl Host {
         }
         rt.set_random_seed(system.random_seed());
         rt.set_rejection_tracking(true);
-        let state = Rc::new(State {
+        let state = Rc::new_cyclic(|me| State {
+            me: Weak::clone(me),
+            listeners_of: RefCell::default(),
+            shown_as: RefCell::default(),
+            hooks: RefCell::default(),
+            builtins: RefCell::default(),
             resolver: Resolver::new(SystemFiles(Rc::clone(&system))),
             system,
             directory: options.directory.clone(),
+            current: RefCell::new(options.directory.clone()),
             console: RefCell::default(),
             timers: RefCell::default(),
             ticks: RefCell::default(),
@@ -293,12 +352,13 @@ impl Host {
             main: RefCell::default(),
             in_line: Cell::new(false),
         });
-        install_prelude(&mut rt, &state);
+        let prelude = install_prelude(&mut rt, &state);
         console::install(&mut rt, &state);
         let process = process::install(&mut rt, &state, options);
         if let Value::Object(process) = process.value() {
             define_next_tick(&mut rt, &state, process);
         }
+        complete_later(&mut rt, &state, prelude.as_ref(), &process);
         install_timers(&mut rt, &state);
         rt.set_module_host(Box::new(Modules(Rc::clone(&state))));
         let meta = Rc::clone(&state);
@@ -379,8 +439,10 @@ impl Host {
             _ => (Code::plain(source), None),
         };
         let code = Rc::new(code);
-        if let Some(error) = self.start(&code, Script::File(&script), url.href(), kind)? {
-            return Err(Self::not_compiled(&code, error, &script));
+        match self.start(&code, Script::File(&script), url.href(), kind) {
+            Ok(None) | Err(Stop::Handled) => {}
+            Ok(Some(error)) => return Err(Self::not_compiled(&code, error, &script)),
+            Err(stop) => return Err(stop),
         }
         self.run_event_loop()
     }
@@ -394,15 +456,22 @@ impl Host {
     /// * The run ends early (see [`Stop`]).
     pub fn run_code(&mut self, code: &str) -> Result<(), Stop> {
         let (script, module) = self.code_names();
+        match self.start_code(code, &script, &module) {
+            Ok(()) | Err(Stop::Handled) => self.run_event_loop(),
+            Err(stop) => Err(stop),
+        }
+    }
+
+    fn start_code(&mut self, code: &str, script: &str, module: &str) -> Result<(), Stop> {
         let plain = Rc::new(Code::plain(code.to_string()));
-        if let Some(error) = self.start(&plain, Script::Text(&script), &module, None)? {
-            let code = Rc::new(Self::typescript_instead(&plain, false, error, &script)?);
+        if let Some(error) = self.start(&plain, Script::Text(script), module, None)? {
+            let code = Rc::new(Self::typescript_instead(&plain, false, error, script)?);
             let kind = code.is_typescript_module().then_some(Kind::Module);
-            if let Some(error) = self.start(&code, Script::Text(&script), &module, kind)? {
-                return Err(Self::not_compiled(&code, error, &script));
+            if let Some(error) = self.start(&code, Script::Text(script), module, kind)? {
+                return Err(Self::not_compiled(&code, error, script));
             }
         }
-        self.run_event_loop()
+        Ok(())
     }
 
     /// Runs a script given on the command line like [`Self::run_code`], then prints the value
@@ -412,6 +481,13 @@ impl Host {
     ///
     /// * The run ends early (see [`Stop`]).
     pub fn print_code(&mut self, code: &str) -> Result<(), Stop> {
+        match self.print_value(code) {
+            Ok(()) | Err(Stop::Handled) => self.run_event_loop(),
+            Err(stop) => Err(stop),
+        }
+    }
+
+    fn print_value(&mut self, code: &str) -> Result<(), Stop> {
         let (script, _) = self.code_names();
         self.guarded(|rt, state| Ok(commonjs::define_globals(rt, state)?))?;
         let now = self.state.system.elapsed();
@@ -432,8 +508,7 @@ impl Host {
             text.push('\n');
             state.write(Stream::Out, text.as_bytes())?;
             Ok(())
-        })?;
-        self.run_event_loop()
+        })
     }
 
     /// Evaluates a script. The inner error says why it is none.
@@ -573,7 +648,7 @@ impl Host {
 
     fn stop(&mut self, error: JsError) -> Stop {
         match error {
-            JsError::Thrown { value, .. } => self.uncaught(value, "Uncaught"),
+            JsError::Thrown { value, .. } => self.unless_handled(value),
             JsError::Syntax(error) => {
                 let (name, code) = self.state.compiling.borrow().clone();
                 Self::not_compiled(&code, error, &shown(&name))
@@ -587,7 +662,7 @@ impl Host {
             JsError::Terminated(_) => {
                 let fatal = self.state.fatal.borrow_mut().take();
                 match fatal {
-                    Some(fatal) => self.uncaught(fatal.value(), "Uncaught"),
+                    Some(fatal) => self.unless_handled(fatal.value()),
                     None => self.out_of_time().unwrap_or(Stop::Interrupted),
                 }
             }
@@ -610,13 +685,44 @@ impl Host {
         over("The script ran", self.limits.run_time)
     }
 
+    /// Gives an exception nothing caught to the script's handler, or reports it.
+    fn unless_handled(&mut self, value: Value) -> Stop {
+        let value = self.rt.root_table().root(value);
+        match self.handled("uncaught", &[value.value()]) {
+            Ok(true) => Stop::Handled,
+            Ok(false) => self.uncaught(value.value(), "Uncaught"),
+            Err(stop) => stop,
+        }
+    }
+
+    /// Whether the script's handler (a function of `builtins/process.js`) took an error. If it
+    /// throws, that is what ends the program.
+    fn handled(&mut self, hook: &str, args: &[Value]) -> Result<bool, Stop> {
+        if self.state.hooks.borrow().is_none() {
+            return Ok(false);
+        }
+        let turn = self.limits.turn_time.map(|t| Instant::now() + t);
+        self.rt
+            .set_deadline(turn.into_iter().chain(self.deadline).min());
+        let taken = self.state.hook(&mut self.rt, hook, args);
+        self.rt.set_deadline(None);
+        if let Some(code) = self.state.exit.get() {
+            return Err(Stop::Exit(code));
+        }
+        match taken {
+            Ok(taken) => Ok(matches!(taken, Some(Value::Bool(true)))),
+            Err(Throw::Value(error)) => Err(self.uncaught(error, "Uncaught")),
+            Err(stop) => Err(self.stop(stop.into())),
+        }
+    }
+
     /// The report of an exception nothing caught.
     pub(crate) fn uncaught(&mut self, value: Value, label: &str) -> Stop {
         let value = self.rt.root_table().root(value);
         self.rt.set_deadline(Some(Instant::now() + REPORT_TIME));
         let text = self
             .state
-            .inspect(&mut self.rt, &value.value(), &InspectOptions::default())
+            .inspect(&mut self.rt, &value.value(), &self.state.shown_as())
             .unwrap_or_else(|_| "an exception that cannot be shown".to_string());
         self.rt.set_deadline(None);
         // A file that cannot be parsed is shown, before the calls that led there.
@@ -635,8 +741,18 @@ impl Host {
     /// Runs what `process.nextTick` queued and microtasks until none is left, then looks for
     /// errors nothing handled.
     fn checkpoint(&mut self) -> Result<(), Stop> {
-        self.drain()?;
-        self.unhandled().into_iter().next().map_or(Ok(()), Err)
+        loop {
+            self.drain()?;
+            let stops = self.unhandled();
+            if stops.is_empty() {
+                return Ok(());
+            }
+            let real = stops.into_iter().find(|stop| *stop != Stop::Handled);
+            if let Some(stop) = real {
+                return Err(stop);
+            }
+            // The handlers may have queued more.
+        }
     }
 
     /// Runs what `process.nextTick` queued and microtasks until none is left.
@@ -649,7 +765,10 @@ impl Host {
                 let Some(tick) = tick else {
                     break;
                 };
-                self.invoke(&tick)?;
+                match self.invoke(&tick) {
+                    Ok(()) | Err(Stop::Handled) => {}
+                    Err(stop) => return Err(stop),
+                }
                 // Each may queue the next, too short for the engine to look.
                 self.turn = turn;
                 if let Some(stop) = self.out_of_time() {
@@ -659,7 +778,12 @@ impl Host {
                     return Err(Stop::Interrupted);
                 }
             }
-            self.guarded(|rt, _| rt.run_jobs())?;
+            match self.guarded(|rt, _| rt.run_jobs()) {
+                Ok(()) => {}
+                // There can be more of them.
+                Err(Stop::Handled) => continue,
+                Err(stop) => return Err(stop),
+            }
             if self.state.ticks.borrow().is_empty() {
                 return Ok(());
             }
@@ -676,37 +800,50 @@ impl Host {
     pub(crate) fn unhandled(&mut self) -> Vec<Stop> {
         // Kept while the reports, which can run script, are made.
         let roots = self.rt.root_table();
-        let mut errors: Vec<(Rooted, &str)> = Vec::new();
+        let mut errors: Vec<(Rooted, Option<Rooted>)> = Vec::new();
         for error in self.rt.take_job_errors() {
-            errors.push((roots.root(error), "Uncaught"));
+            errors.push((roots.root(error), None));
         }
         let main = self.main.as_ref().map(Rooted::value);
         let main = main.and_then(|main| self.rt.promise_state_of(&main));
         if let Some(SettledState::Rejected(reason)) = main {
-            errors.push((roots.root(reason), "Uncaught"));
+            errors.push((roots.root(reason), None));
+            self.main = None;
         }
         // A promise is tracked when it is rejected, and again when a handler comes after all.
-        let mut unhandled = Vec::new();
+        let mut unhandled: Vec<(Option<Gc>, Rooted, Rooted)> = Vec::new();
         for rejection in self.rt.take_rejections() {
             let promise = rejection.promise.as_object();
             if rejection.handled {
-                unhandled.retain(|(p, _)| *p != promise);
+                unhandled.retain(|(p, ..)| *p != promise);
             } else {
-                unhandled.push((promise, roots.root(rejection.reason)));
+                let kept = roots.root(rejection.promise);
+                unhandled.push((promise, roots.root(rejection.reason), kept));
             }
         }
-        for (_, reason) in unhandled {
-            errors.push((reason, "Uncaught (in promise)"));
+        for (_, reason, promise) in unhandled {
+            errors.push((reason, Some(promise)));
         }
         errors
             .into_iter()
-            .map(|(error, label)| self.uncaught(error.value(), label))
+            .map(|(error, promise)| {
+                let Some(promise) = promise else {
+                    return self.unless_handled(error.value());
+                };
+                match self.handled("unhandled", &[error.value(), promise.value()]) {
+                    Ok(true) => Stop::Handled,
+                    Ok(false) => self.uncaught(error.value(), "Uncaught (in promise)"),
+                    Err(stop) => stop,
+                }
+            })
             .collect()
     }
 
     fn call(&mut self, callback: &Callback) -> Result<(), Stop> {
-        self.invoke(callback)?;
-        self.checkpoint()
+        match self.invoke(callback) {
+            Ok(()) | Err(Stop::Handled) => self.checkpoint(),
+            Err(stop) => Err(stop),
+        }
     }
 
     fn invoke(&mut self, callback: &Callback) -> Result<(), Stop> {
@@ -754,15 +891,20 @@ impl Host {
     ///
     /// * The run ends early (see [`Stop`]).
     pub fn run_event_loop(&mut self) -> Result<(), Stop> {
+        // Left over if an exception ended the script itself, but its handler took that.
+        self.checkpoint()?;
         loop {
-            self.run_round()?;
-            if self.state.timers.borrow().has_immediates() {
-                continue;
+            self.run_rounds()?;
+            // What the listeners of `beforeExit` start goes on.
+            match self.guarded(|rt, state| Ok(state.hook(rt, "beforeExit", &[])?)) {
+                Ok(_) | Err(Stop::Handled) => {}
+                Err(stop) => return Err(stop),
             }
-            let Some(due) = self.state.timers.borrow().next_due() else {
+            self.checkpoint()?;
+            let timers = self.state.timers.borrow();
+            if timers.next_due().is_none() && !timers.has_immediates() {
                 break;
-            };
-            self.wait(due.saturating_sub(self.state.system.elapsed()))?;
+            }
         }
         let waiting = self.main.as_ref().is_some_and(|main| {
             matches!(
@@ -774,6 +916,19 @@ impl Host {
             return Err(Stop::Unsettled);
         }
         Ok(())
+    }
+
+    fn run_rounds(&mut self) -> Result<(), Stop> {
+        loop {
+            self.run_round()?;
+            if self.state.timers.borrow().has_immediates() {
+                continue;
+            }
+            let Some(due) = self.state.timers.borrow().next_due() else {
+                return Ok(());
+            };
+            self.wait(due.saturating_sub(self.state.system.elapsed()))?;
+        }
     }
 
     /// Until the next immediate or timer is due; `None` when there is none.
@@ -807,11 +962,14 @@ impl Host {
     /// limit (as `timeout`).
     pub fn finish(&mut self, result: Result<(), Stop>) -> u8 {
         let (code, report) = match result {
-            Ok(()) => {
+            Ok(()) | Err(Stop::Handled) => {
                 let process = self.process.clone();
-                let code = self.guarded(|rt, _| Ok(process::chosen_exit_code(rt, &process)?));
+                let code = self.guarded(|rt, state| {
+                    state.hook(rt, "exit", &[])?;
+                    Ok(process::chosen_exit_code(rt, &process)?)
+                });
                 match code {
-                    Ok(code) => return code,
+                    Ok(code) | Err(Stop::Exit(code)) => return code,
                     Err(Stop::Error(report)) => (1, report),
                     Err(_) => return 1,
                 }
@@ -830,7 +988,25 @@ impl Host {
             .state
             .system
             .write(Stream::Err, format!("{report}\n").as_bytes());
+        if code == 1 || code == 13 {
+            return self.exiting(code);
+        }
         code
+    }
+
+    /// Tells the script that the program ends with `code`, which it may change.
+    fn exiting(&mut self, code: u8) -> u8 {
+        let process = self.process.clone();
+        let changed = self.guarded(|rt, state| {
+            match state.hook(rt, "exit", &[Value::from(u32::from(code))])? {
+                Some(_) => Ok(process::chosen_exit_code(rt, &process)?),
+                None => Ok(code),
+            }
+        });
+        match changed {
+            Ok(code) | Err(Stop::Exit(code)) => code,
+            Err(_) => code,
+        }
     }
 }
 
@@ -887,10 +1063,25 @@ pub fn syntax_report(error: &SyntaxError, name: &str, source: &str) -> String {
     )
 }
 
-/// Runs the prelude and keeps what the host needs of the built-ins.
-fn install_prelude(rt: &mut Runtime, state: &Rc<State>) {
+/// Lets `builtins/process.js` run when a script asks `process` for what it does not have yet.
+fn complete_later(rt: &mut Runtime, state: &Rc<State>, prelude: Option<&Rooted>, process: &Rooted) {
+    let Some(prelude) = prelude else {
+        return;
+    };
+    let state = Rc::clone(state);
+    let load = rt.create_function("", 0, move |rt, _, _| state.builtin(rt, "process"));
+    let load = rt.root_table().root(load);
+    let key = rt.key("later");
+    let ready = rt
+        .get_v(&prelude.value(), key)
+        .and_then(|later| rt.call(&later, &Value::Undefined, &[process.value(), load.value()]));
+    debug_assert!(matches!(ready, Ok(_) | Err(Throw::Terminate(_))));
+}
+
+/// Runs the prelude and keeps what the host needs of the built-ins. Returns its result.
+fn install_prelude(rt: &mut Runtime, state: &Rc<State>) -> Option<Rooted> {
     let roots = rt.root_table();
-    let setup = |rt: &mut Runtime| -> Result<(), JsError> {
+    let setup = |rt: &mut Runtime| -> Result<Rooted, JsError> {
         let parse = rt.eval_script("JSON.parse", PRELUDE_NAME)?;
         *state.json_parse.borrow_mut() = Some(roots.root(parse));
         let prelude = roots.root(rt.eval_script(PRELUDE, PRELUDE_NAME)?);
@@ -910,18 +1101,24 @@ fn install_prelude(rt: &mut Runtime, state: &Rc<State>) {
             Ok(Value::from(id))
         });
         let global = Value::Object(rt.global_object());
-        let show =
+        let kept =
             rt.call_function(&prelude.value(), &Value::Undefined, &[held.value(), global])?;
-        *state.show.borrow_mut() = Some(roots.root(show));
-        Ok(())
+        let kept = roots.root(kept);
+        for (name, place) in [("show", &state.show), ("listenersOf", &state.listeners_of)] {
+            let key = rt.key(name);
+            let value = rt.get_v(&kept.value(), key)?;
+            *place.borrow_mut() = Some(roots.root(value));
+        }
+        Ok(kept)
     };
     // Only a heap bound too small for the globals themselves stops it, and that stops the
     // script next.
     let ready = setup(rt);
     debug_assert!(
-        matches!(ready, Ok(()) | Err(JsError::Terminated(_))),
+        matches!(ready, Ok(_) | Err(JsError::Terminated(_))),
         "{ready:?}"
     );
+    ready.ok()
 }
 
 /// Defines `performance.now` on `object`.

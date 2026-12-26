@@ -1,0 +1,239 @@
+//! The functions of the host under Node's `process`, `os` and `module`.
+
+use std::path::Path;
+use std::rc::Rc;
+
+use bmux_js::host::Rooted;
+use bmux_js::{Gc, JsResult, Runtime, Value};
+use bmux_js_resolve::{FileKind, NAMES, Resolved, url_to_path};
+use switchy_url::Url;
+
+use super::text;
+use crate::host::State;
+use crate::machine;
+
+fn list(rt: &mut Runtime, values: Vec<Value>) -> Value {
+    Value::Object(rt.new_array(values))
+}
+
+#[allow(clippy::cast_precision_loss)] // Sizes and times are far below 2^53.
+const fn number(value: u64) -> Value {
+    Value::Number(value as f64)
+}
+
+fn optional(rt: &mut Runtime, text: Option<&str>) -> Value {
+    text.map_or(Value::Undefined, |text| rt.string_value(text))
+}
+
+/// A number that was checked.
+fn integer(rt: &mut Runtime, args: &[Value], at: usize) -> JsResult<Option<i32>> {
+    match args.get(at) {
+        None | Some(Value::Undefined) => Ok(None),
+        Some(value) => rt.to_int32(value).map(Some),
+    }
+}
+
+pub fn define(rt: &mut Runtime, state: &Rc<State>, natives: Gc) {
+    for (name, value) in [
+        ("version", env!("CARGO_PKG_VERSION")),
+        ("unicode", bmux_js::UNICODE_VERSION),
+    ] {
+        let value = rt.string_value(value);
+        let key = rt.key(name);
+        // A plain new property of a plain object: it cannot fail.
+        let _ = rt.create_data_property(natives, key, value);
+    }
+    define_machine(rt, natives);
+    define_process(rt, state, natives);
+    define_modules(rt, state, natives);
+}
+
+/// Facts of the machine.
+fn define_machine(rt: &mut Runtime, natives: Gc) {
+    rt.define_function(natives, "machineMemory", 0, |rt, _, _| {
+        let memory = machine::memory();
+        Ok(list(rt, vec![number(memory.total), number(memory.free)]))
+    });
+    rt.define_function(natives, "machineUptime", 0, |_, _, _| {
+        Ok(number(machine::uptime()))
+    });
+    rt.define_function(natives, "machineNames", 0, |rt, _, _| {
+        let names = machine::names();
+        let names = [
+            &names.system,
+            &names.release,
+            &names.version,
+            &names.machine,
+            &names.host,
+        ]
+        .map(|name| rt.string_value(name));
+        Ok(list(rt, names.into()))
+    });
+    rt.define_function(natives, "load", 0, |rt, _, _| {
+        Ok(list(rt, machine::load().map(Value::Number).into()))
+    });
+    rt.define_function(natives, "parallelism", 0, |_, _, _| {
+        let count = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+        Ok(number(count as u64))
+    });
+    rt.define_function(natives, "cpus", 0, |rt, _, _| {
+        let roots = rt.root_table();
+        let mut all = Vec::new();
+        for cpu in machine::cpus() {
+            let mut one = vec![rt.string_value(&cpu.model), number(cpu.speed)];
+            one.extend(cpu.times.map(Value::Number));
+            let one = list(rt, one);
+            all.push(roots.root(one));
+        }
+        let all = all.iter().map(Rooted::value).collect();
+        Ok(list(rt, all))
+    });
+    rt.define_function(natives, "addresses", 0, |rt, _, _| {
+        let roots = rt.root_table();
+        let mut all = Vec::new();
+        for one in machine::addresses() {
+            let one = vec![
+                rt.string_value(&one.interface),
+                rt.string_value(&one.ip.to_string()),
+                Value::from(u32::from(one.prefix)),
+                rt.string_value(&one.mac),
+                Value::Bool(one.ip.is_loopback()),
+            ];
+            let one = list(rt, one);
+            all.push(roots.root(one));
+        }
+        let all = all.iter().map(Rooted::value).collect();
+        Ok(list(rt, all))
+    });
+    rt.define_function(natives, "user", 0, |rt, _, _| {
+        let user = machine::user();
+        let parts = [&user.name, &user.home, &user.shell].map(|part| optional(rt, part.as_deref()));
+        Ok(list(rt, parts.into()))
+    });
+    // `(pid, priority)`: `[error, priority]`.
+    rt.define_function(natives, "priority", 2, |rt, _, args| {
+        let pid = integer(rt, args, 0)?.unwrap_or(0);
+        let wanted = integer(rt, args, 1)?;
+        let (error, priority) = match machine::priority(pid, wanted) {
+            Ok(priority) => (0, priority),
+            Err(error) => (error, 0),
+        };
+        let parts = vec![
+            Value::Number(f64::from(error)),
+            Value::Number(f64::from(priority)),
+        ];
+        Ok(list(rt, parts))
+    });
+}
+
+/// What concerns the process.
+fn define_process(rt: &mut Runtime, state: &Rc<State>, natives: Gc) {
+    rt.define_function(natives, "id", 1, |rt, _, args| {
+        let which = text(rt, args, 0)?;
+        Ok(machine::id(&which).map_or(Value::Undefined, Value::from))
+    });
+    rt.define_function(natives, "groups", 0, |rt, _, _| {
+        let groups = machine::groups().into_iter().map(Value::from).collect();
+        Ok(list(rt, groups))
+    });
+    rt.define_function(natives, "umask", 1, |rt, _, args| {
+        let mask = integer(rt, args, 0)?.map(i32::cast_unsigned);
+        Ok(Value::from(machine::umask(mask)))
+    });
+    rt.define_function(natives, "cpuTime", 0, |_, _, _| {
+        Ok(Value::Number(machine::cpu_time()))
+    });
+    rt.define_function(natives, "memoryUsage", 0, |rt, _, _| {
+        let used = rt.memory_in_use() as u64;
+        // What is reserved, in whole megabytes.
+        let held = used.next_multiple_of(1 << 20);
+        let parts = vec![number(machine::resident()), number(held), number(used)];
+        Ok(list(rt, parts))
+    });
+    // `(pid, signal)`: 0 or the number of the error.
+    rt.define_function(natives, "kill", 2, |rt, _, args| {
+        let pid = integer(rt, args, 0)?.unwrap_or(0);
+        let signal = integer(rt, args, 1)?.unwrap_or(0);
+        let error = machine::kill(pid, signal).err().unwrap_or(0);
+        Ok(Value::Number(f64::from(error)))
+    });
+    let clock = Rc::clone(state);
+    rt.define_function(natives, "elapsed", 0, move |rt, _, _| {
+        let time = clock.system.elapsed();
+        let parts = vec![number(time.as_secs()), Value::from(time.subsec_nanos())];
+        Ok(list(rt, parts))
+    });
+    let own = Rc::clone(state);
+    rt.define_function(natives, "chdir", 1, move |rt, _, args| {
+        let path = text(rt, args, 0)?;
+        let path = Path::new(&path);
+        if own.system.kind(path) != Some(FileKind::Directory) {
+            return Ok(Value::Bool(false));
+        }
+        let Ok(path) = own.system.canonicalize(path) else {
+            return Ok(Value::Bool(false));
+        };
+        *own.current.borrow_mut() = path;
+        Ok(Value::Bool(true))
+    });
+    let own = Rc::clone(state);
+    rt.define_function(natives, "hooks", 1, move |rt, _, args| {
+        let hooks = args.first().cloned().unwrap_or_default();
+        *own.hooks.borrow_mut() = Some(rt.root_table().root(hooks));
+        Ok(Value::Undefined)
+    });
+    let own = Rc::clone(state);
+    rt.define_function(natives, "readText", 1, move |rt, _, args| {
+        let path = text(rt, args, 0)?;
+        match own.system.read(Path::new(&path)) {
+            Ok(text) => Ok(rt.string_value(&text)),
+            Err(error) => {
+                let error = rt.new_error("Error", &format!("Cannot read '{path}': {error}"));
+                Err(bmux_js::value::Throw::Value(error))
+            }
+        }
+    });
+}
+
+/// What concerns modules.
+fn define_modules(rt: &mut Runtime, state: &Rc<State>, natives: Gc) {
+    let own = Rc::clone(state);
+    rt.define_function(natives, "loader", 0, move |rt, _, _| {
+        own.loader(rt, "parts", &[])
+    });
+    rt.define_function(natives, "moduleNames", 0, |rt, _, _| {
+        let names = NAMES.iter().map(|name| rt.string_value(name)).collect();
+        Ok(list(rt, names))
+    });
+    let own = Rc::clone(state);
+    rt.define_function(natives, "isBuiltin", 1, move |rt, _, args| {
+        let name = text(rt, args, 0)?;
+        let found = own.resolver.require(&name, &own.directory);
+        Ok(Value::Bool(
+            !Path::new(&name).is_absolute() && matches!(found, Ok(Resolved::Builtin(_))),
+        ))
+    });
+    let own = Rc::clone(state);
+    rt.define_function(natives, "isFile", 1, move |rt, _, args| {
+        let path = text(rt, args, 0)?;
+        let kind = own.system.kind(Path::new(&path));
+        Ok(Value::Bool(kind == Some(FileKind::File)))
+    });
+    // The path that a `file:` URL names.
+    rt.define_function(natives, "urlToPath", 1, |rt, _, args| {
+        let url = text(rt, args, 0)?;
+        let path = Url::parse(&url).ok().and_then(|url| url_to_path(&url).ok());
+        let path = path.map(|path| path.to_string_lossy().into_owned());
+        Ok(optional(rt, path.as_deref()))
+    });
+    // A module, if it is one of Node's and there is one here.
+    let own = Rc::clone(state);
+    rt.define_function(natives, "builtinModule", 1, move |rt, _, args| {
+        let name = text(rt, args, 0)?;
+        let name = name.strip_prefix("node:").unwrap_or(&name);
+        if super::names(name).is_none() {
+            return Ok(Value::Undefined);
+        }
+        own.builtin(rt, name)
+    });
+}

@@ -10,7 +10,6 @@ use bmux_js::lexer::SyntaxError;
 
 use crate::commonjs;
 use crate::host::{Host, Stop};
-use crate::inspect::InspectOptions;
 use crate::system::Stream;
 use crate::typescript::Code;
 
@@ -206,6 +205,7 @@ impl Host {
     fn go_on(&mut self, result: Result<(), Stop>) -> Result<(), Stop> {
         match result {
             Err(Stop::Error(report)) => self.report(&report),
+            Err(Stop::Handled) => Ok(()),
             result => result,
         }
     }
@@ -213,7 +213,7 @@ impl Host {
     /// Reports what stopped the script, unless the program is over.
     fn survive(&mut self, result: Result<(), Stop>) -> Result<(), Stop> {
         let report = match result {
-            Ok(()) => return self.settle_or_stop(),
+            Ok(()) | Err(Stop::Handled) => return self.settle_or_stop(),
             Err(stop @ Stop::Exit(_)) => return Err(stop),
             Err(Stop::Error(report)) => report,
             Err(Stop::Time(report) | Stop::Memory(report)) => {
@@ -249,7 +249,7 @@ impl Host {
     fn show(&mut self, value: &Rooted) -> Result<(), Stop> {
         self.end_line()?;
         self.guarded(|rt, state| {
-            let mut text = state.inspect(rt, &value.value(), &InspectOptions::default())?;
+            let mut text = state.inspect(rt, &value.value(), &state.shown_as())?;
             text.push('\n');
             state.write(Stream::Out, text.as_bytes())?;
             Ok(())

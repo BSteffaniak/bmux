@@ -1,0 +1,78 @@
+true true EventEmitter {
+  _events: [Object: null prototype] {},
+  _eventsCount: 0,
+  _maxListeners: undefined,
+  Symbol(shapeMode): false,
+  Symbol(kCapture): false
+}
+_events,_eventsCount,_maxListeners,setMaxListeners,getMaxListeners,emit,addListener,on,prependListener,once,prependOnceListener,removeListener,off,removeAllListeners,listeners,rawListeners,listenerCount,eventNames addListener EventEmitter 1
+true true
+true true false [
+  'very first',
+  'first',
+  [ 'a', true, 1, 2 ],
+  [ 'once', 1, 2 ],
+  'first',
+  [ 'a', true, 3 ]
+]
+2 1 0 [ 'x' ] 2
+true false true
+[ 'x' ] 1
+later
+new
+new removeListener false 0
+new p true 0
+new p true 1
+new q true 0
+removed q true 0
+removed p false 1
+removed p true 0
+new Symbol(s) true 0
+removed newListener false 0
+removed Symbol(s) true 0
+[]
+RangeError undefined mine
+Error ERR_UNHANDLED_ERROR Unhandled error. ('text')
+Error ERR_UNHANDLED_ERROR Unhandled error. ({ a: 1 })
+Error ERR_UNHANDLED_ERROR Unhandled error. (undefined)
+TypeError ERR_INVALID_ARG_TYPE The "listener" argument must be of type function. Received type number (5)
+TypeError ERR_INVALID_ARG_TYPE The "listener" argument must be of type function. Received null
+RangeError ERR_OUT_OF_RANGE The value of "setMaxListeners" is out of range. It must be >= 0. Received -1
+TypeError ERR_INVALID_ARG_TYPE The "setMaxListeners" argument must be of type number. Received type string ('a')
+RangeError ERR_OUT_OF_RANGE The value of "defaultMaxListeners" is out of range. It must be >= 0. Received NaN
+TypeError ERR_INVALID_ARG_TYPE The "emitter" argument must be an instance of EventEmitter or EventTarget. Received an instance of Object
+monitor seen
+Error undefined seen
+10 3 10 3
+5
+old 1
+mixed in
+Old {
+  _events: [Object: null prototype] { x: [Function (anonymous)] },
+  _eventsCount: 1,
+  _maxListeners: undefined,
+  own: 1,
+  Symbol(shapeMode): false,
+  Symbol(kCapture): false
+} Sub {
+  _events: [Object: null prototype] {},
+  _eventsCount: 0,
+  _maxListeners: undefined,
+  Symbol(shapeMode): false,
+  Symbol(kCapture): true
+}
+true 1
+captured async
+own way async x [ 1 ]
+[ 1, 2 ] []
+bad []
+AbortError ABORT_ERR The operation was aborted []
+AbortError
+t2
+got 1
+got 2
+got 3
+[]
+got [ 1 ]
+got [ 1 ]
+broke []

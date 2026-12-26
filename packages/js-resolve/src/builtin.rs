@@ -1,7 +1,7 @@
 //! The names of Node's own modules.
 
-/// Those with and without `node:`.
-const NAMES: &[&str] = &[
+/// The names of Node's modules, but for those that need `node:`.
+pub const NAMES: &[&str] = &[
     "_http_agent",
     "_http_client",
     "_http_common",

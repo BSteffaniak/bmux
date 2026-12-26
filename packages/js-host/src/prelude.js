@@ -1,7 +1,7 @@
 // The classes of the web platform a script expects without a document. `(natives, global)` is
 // called once, before any script; `natives` are the functions of data.rs. Returns what the host
-// keeps: the symbol whose method tells the inspector how to show an object: `[name, object]`, or
-// `[name, array of pairs]`.
+// keeps: `show`, the symbol whose method tells the inspector how to show an object (`[name, object]`
+// or `[name, array of pairs]`), `listenersOf`, for Node's `events`, and `later`, for `process`.
 (function (natives, global) {
   "use strict";
   // Built-ins as they are now: scripts may replace them later.
@@ -463,10 +463,12 @@
   const nextTick = natives.nextTick;
   const apply = Reflect.apply;
   let handler; // Sets or reads the listener behind an `on...` property.
+  let listenersOf; // The functions that listen to a type of event.
   class EventTarget {
     // By type, in the order they were added.
     #listeners = [];
     static {
+      listenersOf = (target, type) => target.#listeners.filter((l) => l.type === type).map((l) => l.callback);
       handler = (target, type, ...value) => {
         const at = target.#listeners.findIndex((l) => l.type === type && l.property);
         if (value.length === 0) return at < 0 ? null : target.#listeners[at].callback;
@@ -592,5 +594,17 @@
 
   define("global", global);
 
-  return show;
+  // Gives `object` a prototype that is made when a script first looks for something that is not in
+  // the object: `load` puts another in its place.
+  const later = (object, load) => {
+    const loaded = () => { load(); return object; };
+    setPrototypeOf(object, new Proxy({}, {
+      get: (_, key) => loaded()[key],
+      set: (_, key, value) => { loaded()[key] = value; return true; },
+      has: (_, key) => key in loaded(),
+      getPrototypeOf: () => Reflect.getPrototypeOf(Reflect.getPrototypeOf(loaded())),
+    }));
+  };
+
+  return { show, listenersOf, later };
 })

@@ -86,6 +86,56 @@ pub enum ObjectView {
 }
 
 impl Runtime {
+    /// What kind of object `value` is, as the name of its class; `""` for a primitive. Unlike
+    /// [`Self::object_view`], this copies nothing out of it.
+    #[must_use]
+    pub fn object_type(&self, value: &Value) -> &'static str {
+        let Value::Object(g) = value else {
+            return "";
+        };
+        match &self.heap.obj(*g).kind {
+            ObjectKind::Array { .. } => "Array",
+            ObjectKind::Function(closure) => {
+                let code = closure.closure_code();
+                let code = code.named();
+                match (code.is_async, code.is_generator) {
+                    (true, true) => "AsyncGeneratorFunction",
+                    (true, false) => "AsyncFunction",
+                    (false, true) => "GeneratorFunction",
+                    (false, false) => "Function",
+                }
+            }
+            ObjectKind::Native(_) | ObjectKind::Bound(_) => "Function",
+            ObjectKind::Error(_) => "Error",
+            ObjectKind::Boolean(_) => "Boolean",
+            ObjectKind::Number(_) => "Number",
+            ObjectKind::String(_) => "String",
+            ObjectKind::Symbol(_) => "Symbol",
+            ObjectKind::BigInt(_) => "BigInt",
+            ObjectKind::Date(_) => "Date",
+            ObjectKind::RegExp(_) => "RegExp",
+            ObjectKind::Map(_) => "Map",
+            ObjectKind::Set(_) => "Set",
+            ObjectKind::MapIterator { target, .. } => {
+                let set =
+                    target.is_some_and(|t| matches!(self.heap.obj(t).kind, ObjectKind::Set(_)));
+                if set { "Set Iterator" } else { "Map Iterator" }
+            }
+            ObjectKind::WeakMap(_) => "WeakMap",
+            ObjectKind::WeakSet(_) => "WeakSet",
+            ObjectKind::Promise(_) => "Promise",
+            ObjectKind::Proxy(_) => "Proxy",
+            ObjectKind::Generator(_) => "Generator",
+            ObjectKind::Arguments { .. } => "Arguments",
+            ObjectKind::Namespace(_) => "Module",
+            ObjectKind::ArrayBuffer(b) if b.shared => "SharedArrayBuffer",
+            ObjectKind::ArrayBuffer(_) => "ArrayBuffer",
+            ObjectKind::TypedArray(t) => t.kind.name(),
+            ObjectKind::DataView(_) => "DataView",
+            _ => "Object",
+        }
+    }
+
     /// What object `value` is, without running script; `None` for a primitive. The values in
     /// it are only as rooted as the object holding them.
     #[must_use]

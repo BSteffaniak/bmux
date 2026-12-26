@@ -39,8 +39,10 @@ whole run, and time for one turn. Every host needs a thread with
 - CommonJS modules, with `require`, `module`, `exports`, `__filename` and
   `__dirname` (see below).
 
-Not there: `fetch`, a file system API and Node's own modules (`node:fs`).
-Packages that need those cannot be loaded.
+- Some of Node's own modules (see below).
+
+Not there: `fetch` and a file system API. Packages that need those cannot be
+loaded.
 
 A file is an ES module when it ends in `.mjs` or `.mts` or the `package.json` of
 its package has `"type": "module"`, and a CommonJS module when it ends in `.cjs`
@@ -67,6 +69,37 @@ number of modules, not only for 255, and reading a name that is missing from the
 unfinished `exports` of a cycle warns nobody.
 
 A module that cannot be parsed is an error whose message says where.
+
+## Node's modules
+
+There are `constants`, `events`, `module`, `os`, `path`, `process`, `sys` and
+`util`, with and without `node:`, for `require`, `import` and
+`process.getBuiltinModule`. Each is a file in `src/builtins/`, compiled when a
+script first asks for it, so scripts that use none pay for none.
+
+They follow Node 24.18.0, and `process.version` and `process.versions.node` say
+so: packages choose what they use by that number, and it is the version whose
+output the tests hold them to. `process.versions.bmux` tells `bmux js` apart.
+
+- Other modules cannot be loaded: `ERR_UNKNOWN_BUILTIN_MODULE`, "Node's 'fs'
+  module is not available in bmux js".
+- A function that is missing from a module is there, but throws when it is
+  called: `ERR_METHOD_NOT_IMPLEMENTED`, "Node's util.diff() is not available in
+  bmux js". Missing values are `undefined`. `src/builtins/names.txt` lists the
+  names of Node's.
+- `process` gets most of its properties when a script first asks for one that
+  is not there yet, so `Object.keys(process)` is short before that. Its events
+  are `exit`, `beforeExit`, `uncaughtException`, `uncaughtExceptionMonitor`,
+  `unhandledRejection` and `warning`. Listeners for signals are kept but never
+  called: a signal ends the program.
+- After `uncaughtException`, the ticks and microtasks that are left run before
+  the next timer (in Node, some come after it).
+- `process.cpuUsage()` counts all time as `user`, and `os.cpus()` has times
+  only on Linux.
+- Compiled code is not kept (`module.enableCompileCache()` says it is disabled),
+  and loader hooks (`module.register`) do not exist.
+- Colors of `util.inspect` do not follow changes of `util.inspect.styles`.
+- What `util.parseEnv` reads after `NAME=` is empty, not the next line.
 
 ## TypeScript
 
@@ -106,13 +139,14 @@ another line, `Host::next_due` and `Host::run_due` run timers in between, and
 
 ## Inspecting values
 
-`inspect` writes a value the way Node's `util.inspect` does by default: its
-rules for lines, columns, references and errors follow Node's
+`inspect` writes a value the way Node's `util.inspect` does, with its options:
+its rules for lines, columns, references and errors follow Node's
 `lib/internal/util/inspect.js` (MIT licensed, © Node.js contributors). It
 differs where a script could reach the terminal: names, symbols, regular
 expressions, tags and stack traces have their control characters escaped too,
 not only strings. (`console.log` of a plain string prints it as it is, as Node
-does.) Proxies are shown as their target without running a trap.
+does.) Proxies are shown as their target without running a trap. Objects with a
+method `Symbol.for('nodejs.util.inspect.custom')` show themselves.
 
 ## Tests
 
