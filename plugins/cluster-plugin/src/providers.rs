@@ -1625,7 +1625,9 @@ impl bmux_cluster_plugin_api::cluster_peer_auth::v1::ClusterPeerAuth for Cluster
         let ctx = admitted(cx)?;
         let req = ClusterPeerProveRequest { challenge };
         serving(ctx, async {
-            create_peer_auth_proof(ctx, req.challenge)
+            load_or_create_node_identity(ctx)
+                .and_then(|identity| committed_members(*identity.node_id(), &self.nodes))
+                .and_then(|members| create_peer_auth_proof(ctx, req.challenge, &members))
                 .map_err(|error| ServiceResponse::error("peer_auth_proof_failed", error))
         })
         .await

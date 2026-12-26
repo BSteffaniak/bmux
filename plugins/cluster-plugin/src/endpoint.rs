@@ -1,4 +1,4 @@
-use bmux_cluster_plugin_api::cluster_types::AuthenticatedPeer;
+use bmux_cluster_plugin_api::cluster_types::{AuthenticatedPeer, ClusterMember};
 use bmux_connections_plugin_api::{
     connection_types::{InvocationOptions, ServiceInvocation, ServiceInvokeKind},
     connections_commands, hosting_state,
@@ -307,11 +307,16 @@ impl std::fmt::Display for PeerAuthenticationFailure {
     }
 }
 
+/// A proof that this node is a member, for the member `expected_remote_node_id` at `endpoint`.
+///
+/// `committed` are the members this node knows from the control state, if it holds that: its own
+/// records do not hold those who joined after it.
 pub async fn peer_authentication_proof<C>(
     caller: &C,
     endpoint: &str,
     local_node_id: &str,
     expected_remote_node_id: &str,
+    committed: &[ClusterMember],
 ) -> Result<bmux_cluster_plugin_api::cluster_types::PeerAuthProof, PeerAuthenticationFailure>
 where
     C: ServiceCaller + Sync,
@@ -321,6 +326,7 @@ where
         EndpointDispatchClient::new(caller, endpoint),
         local_node_id,
         expected_remote_node_id,
+        committed,
     )
     .await
 }
@@ -331,6 +337,7 @@ pub async fn peer_authentication_proof_via<C>(
     mut remote: EndpointDispatchClient<'_, C>,
     local_node_id: &str,
     expected_remote_node_id: &str,
+    committed: &[ClusterMember],
 ) -> Result<bmux_cluster_plugin_api::cluster_types::PeerAuthProof, PeerAuthenticationFailure>
 where
     C: ServiceCaller + Sync,
@@ -357,7 +364,7 @@ where
             "endpoint challenge was signed by an unexpected remote member".to_string(),
         ));
     }
-    crate::membership::create_peer_auth_proof(caller, challenge).map_err(|error| {
+    crate::membership::create_peer_auth_proof(caller, challenge, committed).map_err(|error| {
         switchy_log::warn!(%endpoint, %local_node_id, %expected_remote_node_id, %error, "local peer proof failed");
         PeerAuthenticationFailure::Local(format!("local peer proof failed: {error}"))
     })
@@ -377,6 +384,7 @@ where
         || EndpointDispatchClient::new(caller, endpoint),
         local_node_id,
         expected_remote_node_id,
+        &[],
     )
     .await
 }
@@ -387,13 +395,19 @@ pub async fn mutually_authenticate_via<'a, C>(
     remote: impl Fn() -> EndpointDispatchClient<'a, C>,
     local_node_id: &str,
     expected_remote_node_id: &str,
+    committed: &[ClusterMember],
 ) -> Result<AuthenticatedPeer, PeerAuthenticationFailure>
 where
     C: ServiceCaller + Sync + 'a,
 {
-    let proof =
-        peer_authentication_proof_via(caller, remote(), local_node_id, expected_remote_node_id)
-            .await?;
+    let proof = peer_authentication_proof_via(
+        caller,
+        remote(),
+        local_node_id,
+        expected_remote_node_id,
+        committed,
+    )
+    .await?;
     let mut remote = remote();
     let peer = bmux_cluster_plugin_api::cluster_peer_auth::client::authenticate(&mut remote, proof)
         .await

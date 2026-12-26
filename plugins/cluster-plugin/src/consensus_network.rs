@@ -1227,6 +1227,7 @@ where
             endpoint,
             &self.local_node_id.to_string(),
             leader_node_id,
+            &self.active()?.read_stale_view()?.members,
         )
         .await
         .map_err(|error| fail(format!("leader forwarding was not submitted: {error}")))?;
@@ -1429,6 +1430,7 @@ where
             endpoint,
             &self.local_node_id.to_string(),
             &leader_node_id,
+            &self.active()?.read_stale_view()?.members,
         )
         .await
         .map_err(|error| fail(error.to_string()))?;

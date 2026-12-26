@@ -110,6 +110,7 @@ struct Route {
     cluster: String,
     endpoint: String,
     credential_serial: String,
+    members: Vec<ClusterMember>,
 }
 
 impl<C> WireTransport<C> {
@@ -132,6 +133,7 @@ impl<C> WireTransport<C> {
                 .clone()
                 .filter(|endpoint| !endpoint.is_empty())?,
             credential_serial: local.credential_serial.clone(),
+            members,
         })
     }
 }
@@ -235,6 +237,7 @@ where
             ),
             &local.to_string(),
             &to.to_string(),
+            &route.members,
         ),
     )
     .await

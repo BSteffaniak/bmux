@@ -898,16 +898,26 @@ pub fn create_peer_auth_challenge(
     )
 }
 
+/// Answers `challenge` as this node, if a member issued it.
+///
+/// `committed` are the members in the control state as this node last applied it. This node's own
+/// records are from when it joined: they hold nobody who joined later.
 pub fn create_peer_auth_proof(
     caller: &impl ClusterRuntimeOps,
     challenge: PeerAuthChallenge,
+    committed: &[ClusterMember],
 ) -> Result<PeerAuthProof, String> {
     let now = now_unix_ms();
     let cluster_id = load_cluster_id(caller)?
         .ok_or_else(|| "peer authentication requires initialized cluster membership".to_string())?;
     let identity = load_node_identity(caller)?
         .ok_or_else(|| "peer authentication requires a local node identity".to_string())?;
-    let membership = require_membership_state(caller, cluster_id)?;
+    let mut membership = require_membership_state(caller, cluster_id)?;
+    for member in committed {
+        membership
+            .members
+            .insert(member.node_id.clone(), member.clone());
+    }
     let claimant = active_valid_member(&membership, &identity.node_id().to_string(), now)?;
     validate_peer_auth_challenge(
         &challenge,

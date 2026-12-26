@@ -960,23 +960,31 @@ fn workspace_control_handle(
     ))
 }
 
-fn service_peer_authentication_members(
-    ctx: &NativeServiceContext,
-    requested_node_id: &str,
+/// The members in the control state as node `local` last applied it; none without a consensus
+/// runtime here.
+fn committed_members(
+    local: membership::NodeId,
     nodes: &consensus_network::ConsensusNodeRegistry,
 ) -> Result<Vec<ClusterMember>, String> {
-    let identity = load_or_create_node_identity(ctx)?;
-    let committed = nodes.clone().get(*identity.node_id()).map_or_else(
+    nodes.get(local).map_or_else(
         |_| Ok(Vec::new()),
         |node| {
             node.read_stale_view()
                 .map(|view| view.members)
                 .map_err(|error| format!("committed membership read failed: {error:?}"))
         },
-    )?;
+    )
+}
+
+fn service_peer_authentication_members(
+    ctx: &NativeServiceContext,
+    requested_node_id: &str,
+    nodes: &consensus_network::ConsensusNodeRegistry,
+) -> Result<Vec<ClusterMember>, String> {
+    let identity = load_or_create_node_identity(ctx)?;
     peer_authentication_members(
         ctx,
-        committed,
+        committed_members(*identity.node_id(), nodes)?,
         &identity.node_id().to_string(),
         requested_node_id,
     )
@@ -2081,7 +2089,7 @@ mod tests {
                 .unwrap_err()
                 .contains("reused with different arguments")
         );
-        let stale_proof = create_peer_auth_proof(&joiner, stale_challenge).unwrap();
+        let stale_proof = create_peer_auth_proof(&joiner, stale_challenge, &[]).unwrap();
         assert!(
             authenticate_peer(
                 &issuer,
@@ -2381,6 +2389,38 @@ mod tests {
     }
 
     #[test]
+    fn a_member_proves_itself_to_one_who_joined_later() {
+        let issuer = FakeRuntime::default();
+        load_or_create_node_identity(&issuer).unwrap();
+        initialize_cluster(&issuer, None, None).unwrap();
+        let early = FakeRuntime::default();
+        let early_id = load_or_create_node_identity(&early).unwrap();
+        complete_test_join(&issuer, &early, "early-join");
+        let late = FakeRuntime::default();
+        load_or_create_node_identity(&late).unwrap();
+        complete_test_join(&issuer, &late, "late-join");
+        let challenge = || {
+            create_peer_auth_challenge(
+                &late,
+                &ClusterPeerChallengeRequest {
+                    claimant_node_id: early_id.node_id().to_string(),
+                },
+            )
+            .unwrap()
+        };
+        // The control state names the late one, and the early one's own records do not.
+        let committed = membership::local_members(&issuer).unwrap().members;
+        assert!(
+            create_peer_auth_proof(&early, challenge(), &[])
+                .unwrap_err()
+                .contains("not a cluster member")
+        );
+        let proof = create_peer_auth_proof(&early, challenge(), &committed).unwrap();
+        let peer = authenticate_peer(&late, &ClusterPeerAuthenticateRequest { proof }).unwrap();
+        assert_eq!(peer.node_id, early_id.node_id().to_string());
+    }
+
+    #[test]
     fn peer_read_proof_binds_query_target_operation_and_is_single_use() {
         let verifier = FakeRuntime::default();
         load_or_create_node_identity(&verifier).unwrap();
@@ -2397,7 +2437,7 @@ mod tests {
                 },
             )
             .unwrap();
-            let proof = create_peer_auth_proof(&claimant, challenge).unwrap();
+            let proof = create_peer_auth_proof(&claimant, challenge, &[]).unwrap();
             consensus_network::authenticated_request(
                 consensus_network::PEER_READ_OPERATION,
                 *verifier_identity.node_id(),
@@ -2495,7 +2535,7 @@ mod tests {
             challenge.verifier_node_id,
             verifier_identity.node_id().to_string()
         );
-        let proof = create_peer_auth_proof(&claimant, challenge.clone()).unwrap();
+        let proof = create_peer_auth_proof(&claimant, challenge.clone(), &[]).unwrap();
         let authenticated = authenticate_peer(
             &verifier,
             &ClusterPeerAuthenticateRequest {
@@ -2541,7 +2581,7 @@ mod tests {
         )
         .unwrap();
         assert!(
-            create_peer_auth_proof(&verifier, wrong_audience)
+            create_peer_auth_proof(&verifier, wrong_audience, &[])
                 .unwrap_err()
                 .contains("wrong audience")
         );
@@ -2555,7 +2595,7 @@ mod tests {
         .unwrap();
         tampered.nonce.push('x');
         assert!(
-            create_peer_auth_proof(&claimant, tampered)
+            create_peer_auth_proof(&claimant, tampered, &[])
                 .unwrap_err()
                 .contains("signature verification failed")
         );
@@ -2577,7 +2617,7 @@ mod tests {
             },
         )
         .unwrap();
-        let mut forged = create_peer_auth_proof(&claimant, challenge).unwrap();
+        let mut forged = create_peer_auth_proof(&claimant, challenge, &[]).unwrap();
         forged.claimant_signature = "00".repeat(forged.claimant_signature.len() / 2);
         assert!(
             authenticate_peer(&verifier, &ClusterPeerAuthenticateRequest { proof: forged })
@@ -2599,7 +2639,7 @@ mod tests {
                 .sign(&canonical_peer_challenge(&expired).unwrap()),
         );
         assert!(
-            create_peer_auth_proof(&claimant, expired)
+            create_peer_auth_proof(&claimant, expired, &[])
                 .unwrap_err()
                 .contains("expired")
         );
@@ -2611,7 +2651,7 @@ mod tests {
             },
         )
         .unwrap();
-        let mut stale = create_peer_auth_proof(&claimant, challenge).unwrap();
+        let mut stale = create_peer_auth_proof(&claimant, challenge, &[]).unwrap();
         stale.claimant_credential_serial = "stale".to_string();
         stale.claimant_signature = encode_hex(
             &load_or_create_node_identity(&claimant)

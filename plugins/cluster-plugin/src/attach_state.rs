@@ -149,6 +149,7 @@ where
             || EndpointDispatchClient::for_attach(caller, endpoint),
             &self.local_node_id.to_string(),
             &member.node_id,
+            &view.members,
         )
         .await
         .map_err(|error| WorkerServiceError::Unavailable {
