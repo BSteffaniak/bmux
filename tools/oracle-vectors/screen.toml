@@ -5,7 +5,8 @@
 # Each scenario feeds `input`, then resizes to `resize` if set, then feeds
 # `tail`. Bytes are TOML literal strings with `\xHH`, `\r`, `\n`, `\t` and `\\`
 # escapes; other text is UTF-8. `chunk` feeds bmux the input in pieces of that
-# many bytes. A scenario that a backend is expected to diverge on names the
+# many bytes. `history = true` compares the scrollback too (tmux only).
+# A scenario that a backend is expected to diverge on names the
 # backend's ledger entry (tools/<backend>-oracle/divergences.json) under
 # `divergence`, e.g. `divergence = { tmux = "BMUX-TMUX-001" }`.
 
@@ -292,3 +293,39 @@ rows = 4
 input = '\x1b[1;2r'
 resize = { cols = 10, rows = 6 }
 tail = 'top\x1b[6;1Hend\r\nscrolled'
+
+[[scenario]]
+name = "history_of_a_region_above_a_fixed_last_row"
+cols = 12
+rows = 5
+input = '$ apt\r\n\n\x1b7\x1b[0;4r\x1b8\x1b[1Aone\r\ntwo\r\nthree\r\n\x1b7\x1b[5;0f\x1b[42mProgress\x1b[49m\x1b8four\r\nfive\r\nsix\r\nseven\r\neight'
+history = true
+
+[[scenario]]
+name = "history_of_a_line_wrapping_at_the_region_bottom"
+cols = 6
+rows = 4
+input = '\x1b[4;1Hfixed\x1b[1;3r\x1b[1;1Ha\r\nb\r\nabcdefghijklmnopqrstuvwx\r\nend'
+history = true
+
+[[scenario]]
+name = "history_of_scroll_up_in_a_region_from_the_first_row"
+cols = 8
+rows = 5
+input = 'a\r\nb\r\nc\r\nd\r\nfixed\x1b[1;4r\x1b[2S'
+history = true
+
+[[scenario]]
+name = "history_of_scroll_up_of_the_whole_screen"
+cols = 8
+rows = 4
+input = 'a\r\nb\r\nc\r\nd\x1b[2S'
+history = true
+
+[[scenario]]
+name = "history_of_lines_deleted_from_the_first_row"
+cols = 8
+rows = 5
+input = 'a\r\nb\r\nc\r\nd\r\nfixed\x1b[1;4r\x1b[1;1H\x1b[2M'
+history = true
+divergence = { tmux = "BMUX-TMUX-009" }

@@ -139,6 +139,9 @@ pub struct Scenario {
     pub resize: Option<Size>,
     /// Feed bmux `input` in pieces of this many bytes instead of at once.
     pub chunk: Option<usize>,
+    /// Compare the scrollback too, where the backend's oracle can read it.
+    #[serde(default)]
+    pub history: bool,
     /// Ledger ids of divergences this scenario reproduces, by backend.
     #[serde(default)]
     pub divergence: BTreeMap<Backend, String>,

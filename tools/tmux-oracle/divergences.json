@@ -28,6 +28,10 @@
     {
       "id": "BMUX-TMUX-008",
       "summary": "Leaving 1047 with a wrap pending: bmux keeps the wrap pending (as xterm.js does), so the next character wraps; tmux drops it, so the next character overwrites the last column."
+    },
+    {
+      "id": "BMUX-TMUX-009",
+      "summary": "DL on the first row of the main screen: bmux saves the deleted lines in the scrollback, as xterm does; tmux drops them."
     }
   ]
 }
