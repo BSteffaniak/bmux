@@ -7,6 +7,7 @@ packages/plugin-sdk/bpdl/host.bpdl host-remote-access-types ff6f4c84c914d9cb130c
 packages/plugin-sdk/bpdl/host.bpdl host-plugins-types/v1 2cea3c932fc43a7e29d88fc5fb7d3e8a20776a47c84e4a2b4cd0a21f9e95210e
 packages/plugin-sdk/bpdl/host.bpdl host-plugins-state/v1 0a1460808f9ca54082c17140a9412a94d90e91abc3e7f94c6ba090243688903c
 packages/plugin-sdk/bpdl/host.bpdl host-plugin-problems/v1 c79b849ea3f278b57440617436b848e730f7a215757d214074d3ac2664d855e0
+packages/plugin-sdk/bpdl/host.bpdl host-plugin-settings/v1 51d4679402bca1cddcd13a2cebe64697beb6b9c42da10c765a82180792d1d335
 packages/plugin-sdk/bpdl/host.bpdl host-plugins-commands/v1 c1b604356af5c6fe30222cba4fbad3c1f267a6d1d82b37c506009499e2a73bfc
 packages/plugin-sdk/bpdl/host.bpdl host-plugins-events/v1 c426c37db01e7697af43ba6df8f00a89a8b18d15fda9f0ede73afabb1ff3ac3f
 packages/plugin-sdk/bpdl/host.bpdl host-installed-events/v1 428b644c0bcc073e5b6899438104d96f6c5bc87c86125726a36b8413ad522ad2

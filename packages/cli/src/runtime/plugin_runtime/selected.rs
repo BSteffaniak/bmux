@@ -1207,6 +1207,7 @@ impl ProductionPlugin {
         event: &PluginEvent,
     ) -> bmux_plugin_sdk::Result<Option<i32>> {
         if !self.declaration.event_subscriptions.is_empty()
+            && !event.is_settings_changed()
             && !self
                 .declaration
                 .event_subscriptions

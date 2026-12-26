@@ -543,7 +543,18 @@ async fn run_server_start_inner(
         return Ok(1);
     }
 
-    let config = BmuxConfig::load()?;
+    let active = super::slot::active_config();
+    let source = bmux_config::live::BmuxConfigSource::new(&active.paths, &active.overrides);
+    let live_settings = source.live_settings();
+    let config_files = source
+        .open()
+        .map_err(|problem| bmux_error::err!("{problem}"))?;
+    for problem in config_files.source().started_with() {
+        warn!("the server starts without a setting that is not right: {problem}");
+    }
+    let live_config = config_files.live();
+    let config_changes = live_config.subscribe();
+    let config = live_config.current().value().clone();
     let base_rolling_settings = bmux_server::rolling_recording_settings_from_config(&config);
     let effective_rolling_settings =
         bmux_server::apply_rolling_start_options(&base_rolling_settings, &rolling_options);
@@ -678,13 +689,7 @@ async fn run_server_start_inner(
     // Construct the actual runtime authority before provider factories. Besides
     // supplying explicit ports, this prevents constructor fallback handles from
     // overwriting authoritative handles published by activated providers.
-    let server = BmuxServer::from_config_paths_with_start_options(
-        &paths,
-        effective_rolling_enabled,
-        effective_rolling_settings.window_secs,
-        &effective_rolling_settings.event_kinds,
-        pane_shell_integration_override,
-    )?;
+    let server = BmuxServer::from_loaded_config(&paths, &config, pane_shell_integration_override);
     // The recording plugin's configuration (paths, rolling defaults,
     // auto-start, startup recording) and the producers' sink, offered as
     // host ports: the recording plugin alone is offered the bridge, a bundled
@@ -780,7 +785,19 @@ async fn run_server_start_inner(
     }
     let mut plugin_host = super::plugin_runtime::PluginHost::new(
         &server,
-        &config,
+        (
+            config.clone(),
+            super::plugin_runtime::ConfigChanges {
+                changes: config_changes,
+                settings: live_settings,
+                adapt: Box::new({
+                    let paths = paths.clone();
+                    move |config| {
+                        with_pane_runtime_terminal(config, &paths, pane_shell_integration_override)
+                    }
+                }),
+            },
+        ),
         &paths,
         loading,
         live_plugins.clone(),
@@ -791,6 +808,7 @@ async fn run_server_start_inner(
         &live_plugins,
         &plugin_host.changes(),
         plugin_host.problems(),
+        plugin_host.refusals(),
     )?;
     register_express_interactive_service_routes(&server)?;
     Box::pin(activate_loaded_plugins(
@@ -916,6 +934,11 @@ async fn run_server_start_inner(
     let mut plugin_changes_shutdown_rx = plugins_stopping_tx.subscribe();
     let plugin_bridge = plugin_event_bridge_loop(live_plugins.clone(), plugin_bridge_shutdown_rx);
     switchy_async::pin!(plugin_bridge);
+    // Changes since the configuration was read are found, too.
+    let config_watch = config_files
+        .watch()
+        .inspect_err(|error| warn!("configuration changes need a restart: {error}"))
+        .ok();
     let mut plugin_changes = Box::pin(plugin_host.serve(&mut plugin_changes_shutdown_rx));
     let run_result = switchy_async::select! {
         result = single_terminal => result,
@@ -931,6 +954,8 @@ async fn run_server_start_inner(
     drop(server_loop);
     // A plugin being changed is running or stopped before teardown looks.
     plugin_changes.await;
+    drop(config_watch);
+    let config = plugin_host.config();
     // Stop what runs now, which may no longer be what startup activated.
     let loaded_plugins = live_plugins.snapshot();
     if let Err(error) = dispatch_loaded_plugin_event_off_runtime(

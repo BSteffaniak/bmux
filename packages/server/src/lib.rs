@@ -41,8 +41,8 @@ use switchy_time::instant_now;
 use switchy_uuid::Uuid;
 
 use bmux_performance_state::{
-    PerformanceEventRateLimiter, PerformanceRecordingLevel, PerformanceSettingsReader,
-    PerformanceSettingsStore,
+    PerformanceCaptureSettings, PerformanceEventRateLimiter, PerformanceRecordingLevel,
+    PerformanceSettingsReader, PerformanceSettingsStore,
 };
 use bmux_recording_runtime::RollingRecordingSettings;
 
@@ -1760,14 +1760,32 @@ fn epoch_millis_now() -> u64 {
     now.as_millis() as u64
 }
 
-/// The server's performance capture settings, from the static config. The
-/// event-push rate limiter reads them; plugins change them through the
-/// port [`BmuxServer::host_port_binder`] offers.
+/// The server's performance capture settings, from the configuration it starts
+/// with. The event-push rate limiter reads them; a changed configuration
+/// replaces them ([`BmuxServer::configuration_changed`]), and plugins change
+/// them through the port [`BmuxServer::host_port_binder`] offers.
 fn performance_settings_store(config: &BmuxConfig) -> PerformanceSettingsStore {
     PerformanceSettingsStore::from_config(config)
 }
 
 impl BmuxServer {
+    /// Take what a running server uses itself of a changed configuration.
+    /// Settings that did not change stay as plugins may have set them since.
+    pub fn configuration_changed(&self, before: &BmuxConfig, after: &BmuxConfig) {
+        use bmux_performance_state::{
+            PerformanceSettingsReader as _, PerformanceSettingsWriter as _,
+        };
+        let store = &self.state.performance_settings;
+        let current = store.current();
+        let next = current.with_changes(
+            &PerformanceCaptureSettings::from_config(before),
+            &PerformanceCaptureSettings::from_config(after),
+        );
+        if next != current {
+            store.set(next);
+        }
+    }
+
     /// Record the BPDL access classes a provider declares for one routed
     /// service endpoint. Admitted streams reach only routes whose class is
     /// declared and authorized; registering a handler declares nothing.
@@ -2105,6 +2123,21 @@ impl BmuxServer {
         pane_shell_integration_override: Option<bool>,
     ) -> Result<Self> {
         let config = Self::load_config(paths)?;
+        Ok(Self::from_loaded_config(
+            paths,
+            &config,
+            pane_shell_integration_override,
+        ))
+    }
+
+    /// Create a server for a configuration that is loaded already, with the
+    /// endpoint derived from `paths`.
+    #[must_use]
+    pub fn from_loaded_config(
+        paths: &ConfigPaths,
+        config: &BmuxConfig,
+        pane_shell_integration_override: Option<bool>,
+    ) -> Self {
         #[cfg(unix)]
         let endpoint = IpcEndpoint::unix_socket(paths.server_socket());
 
@@ -2124,15 +2157,15 @@ impl BmuxServer {
         let shell_integration_root = pane_shell_integration_override
             .unwrap_or(config.behavior.pane_shell_integration)
             .then(|| paths.state_dir().join("runtime").join("shell-integration"));
-        Ok(Self::new_with_snapshot(
+        Self::new_with_snapshot(
             endpoint,
             snapshot_manager,
             shell_integration_root,
             server_control_principal_id,
             config.behavior.compression.policy(),
-            &config,
+            config,
         )
-        .with_ipc_security(ConfigPaths::local_ipc_policy()))
+        .with_ipc_security(ConfigPaths::local_ipc_policy())
     }
 
     fn load_config(paths: &ConfigPaths) -> Result<BmuxConfig> {
