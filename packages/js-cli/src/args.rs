@@ -168,7 +168,9 @@ fn seconds(option: &str, seconds: Option<f64>) -> Result<Option<Duration>, Strin
 mod tests {
     use super::{Cli, Program};
     use crate::settings::{Around, Settings};
-    use bmux_js_host::{Access, Permissions, Place};
+    #[cfg(unix)]
+    use bmux_js_host::Place;
+    use bmux_js_host::{Access, Permissions};
     use std::ffi::OsString;
     use std::time::Duration;
 

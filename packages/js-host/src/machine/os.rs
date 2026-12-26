@@ -185,7 +185,7 @@ pub fn id(which: &str) -> Option<u32> {
 }
 
 #[cfg(not(unix))]
-pub fn id(_which: &str) -> Option<u32> {
+pub const fn id(_which: &str) -> Option<u32> {
     None
 }
 

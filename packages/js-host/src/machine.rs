@@ -167,6 +167,7 @@ impl Machine {
 
     /// The priority of a process (0: this one). Needs nothing: it is no secret.
     #[allow(clippy::unused_self)] // Only through this can it be set.
+    #[cfg_attr(not(unix), allow(clippy::missing_const_for_fn))]
     pub fn priority(&self, pid: i32) -> Result<i32, i32> {
         os::priority(pid, None)
     }

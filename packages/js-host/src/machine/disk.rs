@@ -121,7 +121,7 @@ pub fn may_wait(file: &File) -> bool {
 }
 
 #[cfg(not(unix))]
-pub fn may_wait(_file: &File) -> bool {
+pub const fn may_wait(_file: &File) -> bool {
     false
 }
 
@@ -141,7 +141,7 @@ pub fn wait(file: &File) -> bool {
 }
 
 #[cfg(not(unix))]
-pub fn wait(_file: &File) -> bool {
+pub const fn wait(_file: &File) -> bool {
     true
 }
 
@@ -328,9 +328,17 @@ pub fn list(path: &Path) -> io::Result<Vec<(OsString, u8)>> {
 /// Whether this process may do what the bits of `mode` say (4 read, 2 write, 1 run, 0 see).
 #[cfg(unix)]
 pub fn access(path: &Path, mode: u32) -> io::Result<()> {
+    use rustix::fs::Access;
+    // (The type of the bits differs between systems.)
+    let bits = [
+        (4, Access::READ_OK),
+        (2, Access::WRITE_OK),
+        (1, Access::EXEC_OK),
+    ];
+    let wanted = bits.into_iter().filter(|(bit, _)| mode & bit != 0);
     Ok(rustix::fs::access(
         path,
-        rustix::fs::Access::from_bits_retain(mode),
+        wanted.map(|(_, flag)| flag).collect(),
     )?)
 }
 
@@ -344,6 +352,7 @@ pub fn access(path: &Path, mode: u32) -> io::Result<()> {
 }
 
 pub fn make_directory(path: &Path, mode: u32) -> io::Result<()> {
+    #[cfg_attr(not(unix), allow(unused_mut))]
     let mut builder = std::fs::DirBuilder::new();
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut builder, mode);
@@ -615,7 +624,11 @@ pub fn set_times(on: &On<'_>, accessed: f64, modified: f64) -> io::Result<()> {
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-#[allow(clippy::cast_sign_loss, clippy::unnecessary_cast)] // The types differ between systems.
+#[allow(
+    clippy::cast_lossless,
+    clippy::cast_sign_loss,
+    clippy::unnecessary_cast
+)] // The types differ between systems.
 pub fn space(path: &Path) -> io::Result<Space> {
     let all = rustix::fs::statfs(path)?;
     Ok([
@@ -665,7 +678,7 @@ pub fn number(file: &File, _next: i32) -> i32 {
 }
 
 #[cfg(not(unix))]
-pub fn number(_file: &File, next: i32) -> i32 {
+pub const fn number(_file: &File, next: i32) -> i32 {
     next
 }
 

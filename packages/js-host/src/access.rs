@@ -194,8 +194,9 @@ fn for_toml(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Denied, Need, Place};
-    use std::path::Path;
+    use super::{Denied, Need};
+    #[cfg(unix)]
+    use {super::Place, std::path::Path};
 
     #[test]
     #[cfg(unix)]

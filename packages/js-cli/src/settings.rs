@@ -70,6 +70,7 @@ pub fn wrong(why: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{Around, Settings};
+    #[cfg(unix)]
     use bmux_js_host::Place;
 
     fn around() -> Around {

@@ -95,6 +95,7 @@ fn replace(file: &Path, inputs: &[String]) -> io::Result<()> {
 }
 
 /// Makes files only the user can read: inputs may hold secrets.
+#[cfg_attr(not(unix), allow(clippy::missing_const_for_fn))]
 fn private(options: &mut OpenOptions) -> &mut OpenOptions {
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(options, 0o600);
