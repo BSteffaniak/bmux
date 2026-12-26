@@ -1,0 +1,12 @@
+# Seeds `cargo sim remote --regression` runs (each in its own process, replayed to verify
+# determinism). Each line is `SEED [EPOCH] [NAME=VALUE ...] # note`. Add a seed when its failure
+# led to a fix.
+1
+2
+3
+42
+1337
+10167136762880063193 34900292129129 # reading the pairing state waited for a lock held by work that needed the same runtime worker, and the server hung
+10059803790327162066 3096359168229 # a paired device whose delegation took over three seconds to arrive was told it is not paired
+11804354238157287006 58553838205676 # a power cut in a role change left the listed role and the enforced one different
+12341935577121908084 68155805805402 # not a bug in bmux: the simulated network let another endpoint of the host close a connection

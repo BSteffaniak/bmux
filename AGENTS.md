@@ -152,7 +152,8 @@ Simulations live in `simulation/`, a separate Cargo workspace (never add it to
 the main one: its simulator features would reach real builds). If a change
 touches `simulation/**`, `packages/pty/**`, `packages/local-terminal/**`,
 `packages/server/**`, `packages/client/**`, `packages/ipc/**`,
-`packages/config/**`, `packages/remote-transport/**`, `plugins/pane-runtime-plugin/**` or the switchy crates they
+`packages/config/**`, `packages/remote-transport/**`, `plugins/connections-plugin/**`,
+`plugins/permissions-plugin/**`, `plugins/pane-runtime-plugin/**` or the switchy crates they
 use, run:
 
 - `cargo clippy --manifest-path simulation/Cargo.toml --all-targets -- -D warnings`
@@ -166,6 +167,7 @@ use, run:
 - `SIMULATOR_RUNS=300 SIMULATOR_VERIFY_DETERMINISM=process cargo sim pane-runtime`
 - `SIMULATOR_RUNS=300 SIMULATOR_VERIFY_DETERMINISM=process cargo sim local-terminal`
 - `SIMULATOR_RUNS=300 SIMULATOR_VERIFY_DETERMINISM=process cargo sim server`
+- `SIMULATOR_RUNS=200 SIMULATOR_VERIFY_DETERMINISM=process cargo sim remote`
 - `cargo sim --status` (how much of bmux the simulations cover; it fails if a crate is
   covered less than `simulation/coverage.txt` records. After covering more, run it with
   `--update` and commit the record)
@@ -380,5 +382,6 @@ Agents should report test execution in final response using this format:
 - `cargo sim pane-runtime` (300 verified runs) - PASS/FAIL (if required)
 - `cargo sim local-terminal` (300 verified runs) - PASS/FAIL (if required)
 - `cargo sim server` (300 verified runs) - PASS/FAIL (if required)
+- `cargo sim remote` (200 verified runs) - PASS/FAIL (if required)
 
 If any required command is skipped, explain why.

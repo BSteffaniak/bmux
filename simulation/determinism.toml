@@ -32,6 +32,8 @@ forbid = [
     "redb::Database::create",
     "redb::Database::open",
     "redb::backends::FileBackend",
+    "Url::socket_addrs",
+    ".socket_addrs(",
 ]
 
 # What `cargo sim --status` measures, and the committed record its `--check` holds it to.
@@ -340,8 +342,8 @@ reason = "Curve25519 arithmetic, run deriving node identities (ed25519 public ke
 [[audit]]
 name = "data-encoding"
 version = "=2.11.1"
-verdict = "not-run"
-reason = "Linked through data-encoding-macro, iroh, iroh-base, iroh-relay; none of it runs in a run: no line ran in 200 runs of consensus-cluster (three and five voters) or in the consensus model check's random walks on macOS (2026-12-09), and `cargo sim consensus-cluster --coverage` checks that."
+verdict = "pure"
+reason = "Encodes and decodes bytes. `switchy_cargo --scan-external` (2026-12-26, the remote simulation's features) finds only a pointer cast between byte slices."
 
 [[audit]]
 name = "data-encoding-macro"
@@ -394,8 +396,8 @@ reason = "In the lockfile for snow's optional P-256 support, which nothing enabl
 [[audit]]
 name = "ed25519"
 version = "=3.0.0"
-verdict = "not-run"
-reason = "Linked through ed25519-dalek; none of it runs in a run: no line ran in 200 runs of consensus-cluster (three and five voters) or in the consensus model check's random walks on macOS (2026-12-09), and `cargo sim consensus-cluster --coverage` checks that."
+verdict = "pure"
+reason = "The signature type. Scanned clean by `switchy_cargo --scan-external` (2026-12-26, the remote simulation's features)."
 
 [[audit]]
 name = "ed25519-dalek"
@@ -736,8 +738,8 @@ reason = "Scanned clean by `switchy_cargo --scan-external` (2026-11-22, the simu
 [[audit]]
 name = "icu_normalizer"
 version = "^2"
-verdict = "not-run"
-reason = "Linked through idna_adapter; none of it runs in a run: no line ran in 300 guided runs of each simulation on Linux and macOS (2026-11-25), and `cargo sim NAME --coverage` checks that nightly."
+verdict = "pure"
+reason = "Normalizes text from compiled tables. `switchy_cargo --scan-external` (2026-12-26, the remote simulation's features) finds only pointers into the text it copies from."
 
 [[audit]]
 name = "icu_normalizer_data"
@@ -1358,6 +1360,12 @@ verdict = "not-run"
 reason = "Linked through tonic-types; none of it runs in a run: no line ran in 300 guided runs of each simulation on Linux and macOS (2026-11-25), and `cargo sim NAME --coverage` checks that nightly."
 
 [[audit]]
+name = "qrcode"
+version = "=0.15.0"
+verdict = "pure"
+reason = "Scanned clean by `switchy_cargo --scan-external` (2026-12-26, the simulations' features): its compiled code reaches no clock, randomness, thread, file, environment or process-wide state, and declares no foreign functions."
+
+[[audit]]
 name = "quick-xml"
 version = "=0.42.0"
 verdict = "not-run"
@@ -1618,8 +1626,8 @@ reason = "Linked through tokio; none of it runs in a run: no line ran in 300 gui
 [[audit]]
 name = "signature"
 version = "=3.0.0"
-verdict = "not-run"
-reason = "Linked through ed25519, ed25519-dalek; none of it runs in a run: no line ran in 200 runs of consensus-cluster (three and five voters) or in the consensus model check's random walks on macOS (2026-12-09), and `cargo sim consensus-cluster --coverage` checks that."
+verdict = "pure"
+reason = "The signing traits. Scanned clean by `switchy_cargo --scan-external` (2026-12-26, the remote simulation's features)."
 
 [[audit]]
 name = "simd-adler32"
@@ -1768,8 +1776,8 @@ reason = "The switchy simulators and the simvar harness: they provide the contro
 [[audit]]
 name = "switchy_connect"
 version = "*"
-verdict = "not-run"
-reason = "Links and forwarding, linked through bmux_remote_transport. Written on switchy's tasks, time and randomness and tested on its simulator, but the remote simulation opens no link yet; audit it (its HashMaps in pool.rs, its std locks) when it does."
+verdict = "controlled"
+reason = "Links and forwarding, on switchy's tasks, clocks, randomness, locks and atomics; its HashMaps are only looked up, filtered and counted, never read in order (2026-12-26)."
 
 [[audit]]
 name = "switchy_database"
@@ -1922,10 +1930,22 @@ verdict = "controlled"
 reason = "The switchy simulators and the simvar harness: they provide the controlled versions."
 
 [[audit]]
+name = "switchy_unicode_normalization"
+version = "*"
+verdict = "pure"
+reason = "Scanned clean by `switchy_cargo --scan-external` (2026-12-26, the simulations' features): its compiled code reaches no clock, randomness, thread, file, environment or process-wide state, and declares no foreign functions."
+
+[[audit]]
 name = "switchy_upnp"
 version = "*"
 verdict = "controlled"
 reason = "The switchy simulators and the simvar harness: they provide the controlled versions."
+
+[[audit]]
+name = "switchy_url"
+version = "*"
+verdict = "pure"
+reason = "Scanned clean by `switchy_cargo --scan-external` (2026-12-26, the simulations' features): its compiled code reaches no clock, randomness, thread, file, environment or process-wide state, and declares no foreign functions."
 
 [[audit]]
 name = "switchy_uuid"
@@ -2170,8 +2190,8 @@ reason = "Scanned clean by `switchy_cargo --scan-external` (2026-11-22, the simu
 [[audit]]
 name = "url"
 version = "^2"
-verdict = "not-run"
-reason = "Linked through igd-next, iroh, iroh-base and others; none of it runs in a run: no line ran in 300 guided runs of each simulation on Linux and macOS (2026-11-25), and `cargo sim NAME --coverage` checks that nightly."
+verdict = "restricted"
+reason = "Parses text. `switchy_cargo --scan-external` (2026-12-26, the remote simulation's features) finds one way out: `Url::socket_addrs` asks the system's DNS. Forbidden in scanned crates (`socket_addrs`)."
 
 [[audit]]
 name = "urlencoding"

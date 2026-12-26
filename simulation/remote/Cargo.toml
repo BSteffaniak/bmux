@@ -9,16 +9,34 @@ version     = { workspace = true }
 
 [dependencies]
 async-trait         = { workspace = true }
+bmux_client = { workspace = true, features = ["simulator"] }
+bmux_config = { workspace = true, features = ["simulator"] }
+bmux_connections_plugin = { workspace = true, features = ["simulator"] }
+bmux_connections_plugin_api = { workspace = true }
 bmux_error = { workspace = true }
+bmux_ipc = { workspace = true, features = ["simulator"] }
+bmux_permissions_plugin = { workspace = true }
 bmux_plugin_runtime = { workspace = true, features = ["quic", "simulator"] }
+bmux_plugin_sdk = { workspace = true, features = ["simulator"] }
+bmux_plugin_test = { workspace = true }
 bmux_remote_transport = { workspace = true, features = ["simulator"] }
+bmux_server = { workspace = true, features = ["simulator"] }
+bmux_simvar_tui = { workspace = true }
+sim_support = { workspace = true }
+simvar = { workspace = true, features = ["fs", "random", "thread", "time"] }
+switchy_async = { workspace = true, features = ["macros", "sync", "thread-simulator", "time"] }
+switchy_env = { workspace = true, features = ["simulator"] }
 switchy_fs = { workspace = true, features = ["simulator", "sync"] }
+switchy_log = { workspace = true, features = ["fmt"] }
 switchy_network     = { workspace = true }
 switchy_p2p         = { workspace = true, features = ["simulator", "test-utils"] }
 # iroh, linked beside the simulated endpoints but never run, reaches `getrandom` 0.4, which
 # simulation builds send to the run's seed through switchy_random's custom backend.
 switchy_random      = { workspace = true, features = ["getrandom"] }
 switchy_simulation = { workspace = true }
+switchy_thread = { workspace = true, features = ["simulator"] }
+switchy_time = { workspace = true, features = ["simulator"] }
+switchy_uuid = { workspace = true, features = ["simulator"] }
 
 [features]
 default = []

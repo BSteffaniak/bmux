@@ -13,7 +13,7 @@ replays exactly on the same build.
 | [`pty`](pty/README.md)                             | `bmux_pty` against a simulated kernel                                                                                                              |
 | [`pane-runtime`](pane-runtime/README.md)           | the pane runtime plugin on simulated tasks, threads, time and processes                                                                            |
 | [`local-terminal`](local-terminal/README.md)       | the plugin-less local terminal's server, over in-memory streams                                                                                    |
-| [`remote`](remote/README.md)                       | bmux's QUIC layer between machines, relays and partitions; no fleet yet                                                                            |
+| [`remote`](remote/README.md)                       | bmux's remote access: a real host and paired devices, through crashes, partitions and relay outages                                                                            |
 | [`server`](server/README.md)                       | the real server, its clients and pane plugins over simulated local sockets, with the server killed and restarted under them                        |
 
 This is a Cargo workspace of its own, excluded from bmux's main one, so the

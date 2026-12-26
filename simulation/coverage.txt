@@ -6,6 +6,7 @@ simulated bmux_attach_input_protocol
 simulated bmux_attach_layout_protocol
 simulated bmux_attach_token_state
 simulated bmux_cell_geometry
+simulated bmux_cli_output
 simulated bmux_client
 simulated bmux_client_state
 simulated bmux_clients_plugin
@@ -17,7 +18,9 @@ simulated bmux_color
 partial bmux_config
 simulated bmux_config_composition
 simulated bmux_config_doc
+simulated bmux_connections_plugin
 simulated bmux_connections_plugin_api
+simulated bmux_connections_plugin_client
 simulated bmux_context_state
 simulated bmux_contexts_plugin
 simulated bmux_contexts_plugin_api

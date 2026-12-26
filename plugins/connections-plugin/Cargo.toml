@@ -86,7 +86,7 @@ simulator = [
 ]
 
 # What simulations run of this crate (see switchy_cargo; `cargo sim NAME --check`): the server's
-# side, all but the commands of the invoking CLI process and this system's own name.
+# side, all but the commands of the invoking CLI process.
 [package.metadata.switchy.simulation]
 native = [
     "cli/client.rs",
@@ -96,9 +96,10 @@ native = [
     "cli/host.rs",
     "cli/kiosk.rs",
     "cli/status.rs",
-    "machine_name.rs",
 ]
 os-named-in = ["cli/mod.rs"]
+# The controlled version itself.
+exempt = ["machine_name.rs"]
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = [
