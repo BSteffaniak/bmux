@@ -241,7 +241,9 @@ Done (each a measured commit; see [render-performance.md](render-performance.md)
   - Input hooks receive the pane's input modes (mouse tracking and encoding, cursor and keypad
     modes, bracketed paste, alternate screen) from the client's replica.
   - OSC 52 clipboard writes travel only in the frames of clients viewing the pane, which apply
-    `clipboard.osc52` (`ask` per pane while attached, the default; `allow`; `deny`). Queries stay
+    `clipboard.osc52` (`ask` per pane while attached, the default; `allow`; `deny`). Such a write
+    and a copied selection then go where `clipboard.copy_to_terminal` says: to this machine's
+    clipboard, or as OSC 52 to the outer terminal, written between two frames. Queries stay
     unanswered. The grid collects whole payloads an observer asks for (`wants_osc`).
   - Output filters: a `SequenceFilter` in the shared `SequenceFilters` (plugin state) declares a
     `FilterInterest` (CSI and ESC final bytes, OSC numbers) and answers keep, drop or replace for

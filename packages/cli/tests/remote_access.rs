@@ -29,6 +29,8 @@ mod probe;
 mod relay;
 #[path = "remote_access/tcp_proxy.rs"]
 mod tcp_proxy;
+#[path = "remote_access/terminal_copy.rs"]
+mod terminal_copy;
 #[path = "remote_access/udp_proxy.rs"]
 mod udp_proxy;
 

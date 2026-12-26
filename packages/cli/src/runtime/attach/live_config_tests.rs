@@ -228,6 +228,33 @@ async fn refused_settings_are_asked_for_once_more_after_a_passing_error() {
 }
 
 #[test]
+fn copies_go_where_the_changed_configuration_says() {
+    use super::super::super::terminal_copy::{CopiedTo, CopyPlace, TerminalCopies};
+    let mut state = super::super::tests::attach_view_state_with_scrollback_fixture();
+    let mut config = BmuxConfig::default();
+    state.terminal_copies = TerminalCopies::new(
+        config.clipboard.copy_to_terminal,
+        Some(CopyPlace::default()),
+    );
+    let alerts = std::sync::RwLock::default();
+    for (setting, goes_to) in [
+        (
+            bmux_config::ClipboardCopyToTerminal::Always,
+            CopiedTo::Terminal,
+        ),
+        (
+            bmux_config::ClipboardCopyToTerminal::Never,
+            CopiedTo::Clipboard,
+        ),
+    ] {
+        config.clipboard.copy_to_terminal = setting;
+        apply_view_settings(&config, &mut state, &alerts);
+        let copied = state.terminal_copies.copy("text", |_| Ok(()));
+        assert_eq!(copied.unwrap(), goes_to, "{setting:?}");
+    }
+}
+
+#[test]
 fn only_a_configuration_from_the_files_follows_them() {
     let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
     let paths = runtime_paths(root.path());

@@ -1213,6 +1213,8 @@ pub struct AttachViewState {
         BTreeMap<String, bmux_plugin_sdk::host_points::host_plugin_settings::RefusedSettings>,
     /// The profile the user selected, until the attachment writes it to its configuration.
     pub(super) selected_profile: Option<String>,
+    /// Where copies go, and what the outer terminal has yet to be given of them.
+    pub(super) terminal_copies: super::terminal_copy::TerminalCopies,
     /// Opt-in end-to-end latency log for replayed frames.
     pub(super) replay_log: super::replay_log::ReplayLog,
     /// Presents frames on the host through a `bmux_tui` terminal from what the renderer captures.
@@ -2013,6 +2015,7 @@ impl AttachViewState {
             config: super::live_config::fixed(bmux_config::BmuxConfig::default()),
             refused_settings: BTreeMap::new(),
             selected_profile: None,
+            terminal_copies: super::terminal_copy::TerminalCopies::default(),
             replay_log: super::replay_log::ReplayLog::from_env(),
             presenting: false,
             terminal_presenter: bmux_attach_pipeline::frame_presenter::FramePresenter::new(),

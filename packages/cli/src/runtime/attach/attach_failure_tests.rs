@@ -1484,6 +1484,42 @@ impl FakeAttachServer {
         );
     }
 
+    /// A program prints `text` and sets the clipboard to it: the `sequence`th push of output.
+    async fn output(&self, sequence: u64, text: &str) {
+        use bmux_pane_runtime_plugin_api::attach_paced_frames_v1::PacedFrames;
+        use bmux_pane_runtime_plugin_api::attach_runtime_state as state;
+        use bmux_terminal_grid::{GridLimits, ReplicaCursor, TerminalGridStream};
+        let mut source = TerminalGridStream::new(78, 22, GridLimits::default()).unwrap();
+        source.process(text.as_bytes());
+        let mut encoded = Vec::new();
+        source
+            .grid_mut()
+            .write_frame_since(ReplicaCursor::default(), 0, &mut encoded);
+        let push = PacedFrames {
+            stream: 1,
+            sequence,
+            frames: state::AttachPaneFrames {
+                frames: vec![state::PaneFrame {
+                    pane_id: FAKE_PANE,
+                    sync_update_active: false,
+                    sync_updates_ended: 0,
+                    encoded,
+                    replay_markers: Vec::new(),
+                    clipboard_writes: vec![state::PaneClipboardWrite {
+                        selection: "c".to_owned(),
+                        text: text.to_owned(),
+                    }],
+                }],
+                frames_still_pending: false,
+            },
+        };
+        self.publish(
+            bmux_pane_runtime_plugin_api::PACED_FRAME_PUSH_KIND,
+            bmux_ipc::encode(&push).unwrap(),
+        )
+        .await;
+    }
+
     /// Send the client a pane runtime event.
     async fn announce(&self, event: pane_events::PaneEvent) {
         self.publish(
@@ -2546,12 +2582,31 @@ struct LateInput {
     set_aside: usize,
 }
 
+/// A terminal that stops taking output, until it catches up.
+#[derive(Default)]
+struct StuckTerminal {
+    is_stuck: std::sync::atomic::AtomicBool,
+    caught_up: Arc<switchy_async::sync::Notify>,
+}
+
+impl StuckTerminal {
+    fn stop(&self) {
+        self.is_stuck.store(true, Ordering::SeqCst);
+    }
+
+    fn catch_up(&self) {
+        self.is_stuck.store(false, Ordering::SeqCst);
+        self.caught_up.notify_one();
+    }
+}
+
 /// An embedder's terminal that counts the attach loop's passes, and can be found behind once.
 struct WatchedTerminal {
     embedder: EmbedderTerminal,
     passes: Arc<AtomicUsize>,
     /// The next question whether it is behind finds it so, and it has caught up right after.
     behind: Arc<std::sync::atomic::AtomicBool>,
+    stuck: Arc<StuckTerminal>,
     surfaces: Arc<std::sync::OnceLock<Arc<bmux_plugin::surface::PluginSurfaceRegistry>>>,
     late: Arc<Mutex<LateInput>>,
 }
@@ -2582,7 +2637,11 @@ impl AttachTerminal for WatchedTerminal {
             }
         }
         drop(late);
-        self.behind.swap(false, Ordering::SeqCst)
+        self.behind.swap(false, Ordering::SeqCst) || self.stuck.is_stuck.load(Ordering::SeqCst)
+    }
+
+    fn output_caught_up(&self) -> Option<Arc<switchy_async::sync::Notify>> {
+        Some(Arc::clone(&self.stuck.caught_up))
     }
 
     fn take_owned_action(&mut self) -> Option<String> {
@@ -2672,10 +2731,11 @@ struct QuietAttachment {
     server: FakeAttachServer,
     prompts: bmux_plugin::prompt::PromptPort,
     /// Dropped, it would end the frontend, and its prompts with it.
-    _actions: bmux_plugin::action_dispatch::ActionDispatchPort,
+    actions: bmux_plugin::action_dispatch::ActionDispatchPort,
     handle: HeadlessAttachTerminalHandle,
     passes: Arc<AtomicUsize>,
     behind: Arc<std::sync::atomic::AtomicBool>,
+    stuck: Arc<StuckTerminal>,
     /// The surfaces plugins publish to the attachment.
     surfaces: Arc<std::sync::OnceLock<Arc<bmux_plugin::surface::PluginSurfaceRegistry>>>,
     late: Arc<Mutex<LateInput>>,
@@ -2787,6 +2847,7 @@ impl QuietAttachment {
         let (inner, handle) = HeadlessAttachTerminal::new(80, 24);
         let passes = Arc::new(AtomicUsize::new(0));
         let behind = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stuck = Arc::<StuckTerminal>::default();
         let surfaces = Arc::default();
         let late = Arc::<Mutex<LateInput>>::default();
         let mut terminal = WatchedTerminal {
@@ -2796,6 +2857,7 @@ impl QuietAttachment {
             },
             passes: Arc::clone(&passes),
             behind: Arc::clone(&behind),
+            stuck: Arc::clone(&stuck),
             surfaces: Arc::clone(&surfaces),
             late: Arc::clone(&late),
         };
@@ -2818,10 +2880,11 @@ impl QuietAttachment {
         let attachment = Self {
             server,
             prompts,
-            _actions: actions,
+            actions,
             handle,
             passes,
             behind,
+            stuck,
             surfaces,
             late,
             attach,
@@ -2922,6 +2985,64 @@ async fn a_frame_put_off_for_a_terminal_that_then_catches_up_is_drawn() {
         "a frame was put off"
     );
     attachment.end().await;
+}
+
+/// A program copies again and again while the terminal takes nothing. Handing it every copy would
+/// make the attachment wait for it, keys included, so the terminal gets the newest once it caught
+/// up; and what is still held when the user detaches goes out then.
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn copies_wait_for_the_terminal_and_the_last_goes_out_at_the_latest_with_a_detach() {
+    let _alone = EMBEDDER_FRONTENDS.lock().await;
+    let mut config = BmuxConfig::default();
+    config.clipboard.osc52 = bmux_config::ClipboardOsc52Policy::Allow;
+    config.clipboard.copy_to_terminal = bmux_config::ClipboardCopyToTerminal::Always;
+    let attachment = QuietAttachment::start(config).await;
+    let handle = attachment.handle.clone();
+    let sent = |text: &str| {
+        let sequence = bmux_tui::clipboard::osc52_copy(text).unwrap();
+        let output = handle.output_bytes();
+        output.windows(sequence.len()).any(|part| part == sequence)
+    };
+    let applied = |count| {
+        let server = &attachment.server;
+        eventually("the output applied", move || {
+            server.served("applied") >= count
+        })
+    };
+
+    attachment.stuck.stop();
+    for sequence in 1..=6 {
+        attachment
+            .server
+            .output(sequence, &format!("copy {sequence}"))
+            .await;
+        applied(usize::try_from(sequence).unwrap()).await;
+    }
+    attachment.settle().await;
+    assert!((1..=6).all(|copy| !sent(&format!("copy {copy}"))));
+    attachment.stuck.catch_up();
+    eventually("the newest copy", || sent("copy 6")).await;
+    assert!((1..=5).all(|copy| !sent(&format!("copy {copy}"))));
+
+    attachment.stuck.stop();
+    attachment.server.output(7, "the last copy").await;
+    applied(7).await;
+    attachment.settle().await;
+    assert!(!sent("the last copy"));
+    let detached = Ok::<u8, attach_terminal_commands::AttachCommandError>(1);
+    attachment.server.answer(
+        "detach",
+        FakeAnswer::Reply(bmux_plugin_sdk::encode_service_message(&detached).unwrap()),
+    );
+    attachment.actions.dispatch("detach").unwrap();
+    let outcome = switchy_async::time::timeout(HANG_GUARD, attachment.attach)
+        .await
+        .expect("a detach")
+        .unwrap()
+        .unwrap();
+    assert_eq!(outcome.exit_reason, AttachExitReason::Detached);
+    assert!(sent("the last copy"));
+    attachment.retirement.retire().await.unwrap();
 }
 
 #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
@@ -3708,41 +3829,9 @@ impl NativeAttachment {
         self.settle().await;
     }
 
-    /// A program prints `text` and sets the clipboard to it: the `sequence`th push of output.
+    /// See [`FakeAttachServer::output`].
     async fn output(&self, sequence: u64, text: &str) {
-        use bmux_pane_runtime_plugin_api::attach_paced_frames_v1::PacedFrames;
-        use bmux_pane_runtime_plugin_api::attach_runtime_state as state;
-        use bmux_terminal_grid::{GridLimits, ReplicaCursor, TerminalGridStream};
-        let mut source = TerminalGridStream::new(78, 22, GridLimits::default()).unwrap();
-        source.process(text.as_bytes());
-        let mut encoded = Vec::new();
-        source
-            .grid_mut()
-            .write_frame_since(ReplicaCursor::default(), 0, &mut encoded);
-        let push = PacedFrames {
-            stream: 1,
-            sequence,
-            frames: state::AttachPaneFrames {
-                frames: vec![state::PaneFrame {
-                    pane_id: FAKE_PANE,
-                    sync_update_active: false,
-                    sync_updates_ended: 0,
-                    encoded,
-                    replay_markers: Vec::new(),
-                    clipboard_writes: vec![state::PaneClipboardWrite {
-                        selection: "c".to_owned(),
-                        text: text.to_owned(),
-                    }],
-                }],
-                frames_still_pending: false,
-            },
-        };
-        self.server
-            .publish(
-                bmux_pane_runtime_plugin_api::PACED_FRAME_PUSH_KIND,
-                bmux_ipc::encode(&push).unwrap(),
-            )
-            .await;
+        self.server.output(sequence, text).await;
     }
 
     fn send(&self, event: NativeAttachEvent) {
