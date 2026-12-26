@@ -1158,11 +1158,13 @@ name = "bmux_snapshot_plugin"
 version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_cli_args",
+ "bmux_pane_runtime_plugin_api",
  "bmux_plugin",
  "bmux_plugin_schema_macros",
  "bmux_plugin_sdk",
  "bmux_snapshot_plugin_api",
  "bmux_snapshot_runtime",
+ "bmux_tab_bar_plugin_api",
  "bmux_toml",
  "serde",
  "serde_json",
@@ -1172,6 +1174,7 @@ dependencies = [
  "switchy_log",
  "switchy_thread",
  "switchy_time",
+ "switchy_uuid",
 ]
 
 [[package]]
@@ -1218,6 +1221,18 @@ version = "0.0.1-alpha.5"
 dependencies = [
  "libc",
  "switchy_digest",
+]
+
+[[package]]
+name = "bmux_tab_bar_plugin_api"
+version = "0.0.1-alpha.5"
+dependencies = [
+ "bmux_ipc",
+ "bmux_plugin_schema_macros",
+ "bmux_plugin_sdk",
+ "bmux_workspaces_plugin_api",
+ "serde",
+ "switchy_uuid",
 ]
 
 [[package]]
