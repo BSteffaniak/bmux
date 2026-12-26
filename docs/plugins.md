@@ -544,7 +544,9 @@ collection, replacement and finalization.
 
 - Participants that change saved state report it with the typed
   `snapshot-changes-v1` `mark-dirty` command (coalesced on their side by
-  `bmux_plugin::coalesced_report::CoalescedReport`). A plug-rt task saves
+  `bmux_plugin::coalesced_report::CoalescedReport`). A plugin that keeps its
+  state in a `bmux_snapshot_runtime::SavedState` reports every write that
+  changes the part it saves without saying so at each one. A plug-rt task saves
   once a change has settled for `debounce-ms` (1000 by default), or after ten
   windows if changes never pause. A save takes the mark before it collects the
   sections, so a change meanwhile leads to another save, and sets it again if it
