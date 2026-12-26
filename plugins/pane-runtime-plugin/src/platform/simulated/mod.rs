@@ -34,28 +34,40 @@ pub(crate) fn program_name_is_on_path(program: &str) -> bool {
     simulator::program_registered(program)
 }
 
-/// The live processes of process group `group`, as the native target of the
-/// run's personality lists them (Windows has no groups to list).
-pub(crate) fn foreground_group_members(
-    group: i32,
-) -> Result<Vec<ProcessEntry>, super::Unobservable> {
-    if windows() {
-        return Err(super::Unobservable);
+/// The simulated machine's process groups, as the native target of the run's
+/// personality lists them (Windows has none to list).
+pub(crate) struct ProcessGroups(Option<Vec<ProcessEntry>>);
+
+impl ProcessGroups {
+    pub(crate) fn read() -> Self {
+        Self((!windows()).then(|| {
+            simulator::snapshot()
+                .processes
+                .into_iter()
+                .filter(|process| process.state == ProcessState::Running)
+                .filter_map(|process| {
+                    Some(ProcessEntry {
+                        pid: process.pid,
+                        pgid: i32::try_from(process.group).ok()?,
+                        state: "S".to_owned(),
+                        command: process.program,
+                    })
+                })
+                .collect()
+        }))
     }
-    let group = u32::try_from(group).map_err(|_| super::Unobservable)?;
-    Ok(simulator::snapshot()
-        .processes
-        .into_iter()
-        .filter(|process| process.group == group && process.state == ProcessState::Running)
-        .filter_map(|process| {
-            Some(ProcessEntry {
-                pid: process.pid,
-                pgid: i32::try_from(process.group).ok()?,
-                state: "S".to_owned(),
-                command: process.program,
-            })
-        })
-        .collect())
+
+    /// The live processes of process group `group`.
+    pub(crate) fn members(&self, group: i32) -> Result<Vec<ProcessEntry>, super::Unobservable> {
+        Ok(self
+            .0
+            .as_ref()
+            .ok_or(super::Unobservable)?
+            .iter()
+            .filter(|entry| entry.pgid == group)
+            .cloned()
+            .collect())
+    }
 }
 
 /// The simulated kernel tells nobody about exits or execs: foreground changes

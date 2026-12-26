@@ -15572,6 +15572,29 @@ struct ForegroundTarget {
     launched: bool,
 }
 
+/// Every running pane, as the foreground observer looks at it.
+fn foreground_targets(manager: &SessionRuntimeManager) -> Vec<ForegroundTarget> {
+    manager
+        .runtimes
+        .iter()
+        .flat_map(|(session_id, runtime)| {
+            runtime
+                .panes
+                .iter()
+                .map(move |(pane_id, pane)| (session_id.0, *pane_id, pane))
+        })
+        .filter(|(_, _, pane)| !pane.exited.load(Ordering::SeqCst))
+        .map(|(session_id, pane_id, pane)| ForegroundTarget {
+            session_id,
+            pane_id,
+            foreground: Arc::clone(&pane.foreground),
+            execution: Arc::clone(&pane.execution),
+            own_group: Arc::clone(&pane.process_group_id),
+            launched: pane.meta.launch.is_some(),
+        })
+        .collect()
+}
+
 /// Keep every pane's retained foreground current: look at a pane whenever it
 /// asks (its output), and at every pane every
 /// [`crate::foreground::REFRESH_INTERVAL`], until the runtime is gone. Each
@@ -15597,28 +15620,7 @@ async fn observe_foregrounds(manager: switchy_thread::sync::Weak<Mutex<SessionRu
         };
         let Some((host, targets)) = manager
             .lock()
-            .map(|manager| {
-                let targets = manager
-                    .runtimes
-                    .iter()
-                    .flat_map(|(session_id, runtime)| {
-                        runtime
-                            .panes
-                            .iter()
-                            .map(move |(pane_id, pane)| (session_id.0, *pane_id, pane))
-                    })
-                    .filter(|(_, _, pane)| !pane.exited.load(Ordering::SeqCst))
-                    .map(|(session_id, pane_id, pane)| ForegroundTarget {
-                        session_id,
-                        pane_id,
-                        foreground: Arc::clone(&pane.foreground),
-                        execution: Arc::clone(&pane.execution),
-                        own_group: Arc::clone(&pane.process_group_id),
-                        launched: pane.meta.launch.is_some(),
-                    })
-                    .collect::<Vec<_>>();
-                (manager.host.clone(), targets)
-            })
+            .map(|manager| (manager.host.clone(), foreground_targets(&manager)))
             .ok()
         else {
             // A poisoned manager has no panes to look at; keep waiting, as
@@ -15628,44 +15630,84 @@ async fn observe_foregrounds(manager: switchy_thread::sync::Weak<Mutex<SessionRu
             continue;
         };
         drop(manager);
-        for target in targets {
-            // Every pane's request is taken, so output before a refresh does
-            // not cause a second look right after it.
-            let reread = target.foreground.take_reread();
-            if target.foreground.take_request() | refresh | reread
-                && let Some(revision) = observe_foreground(&target, refresh | reread)
-            {
+        observe_due_foregrounds(
+            &targets,
+            refresh,
+            crate::platform::ProcessGroups::read,
+            |target, revision| {
                 host.publish_pane_event(PaneEvent::ForegroundChanged {
                     session_id: target.session_id,
                     pane_id: target.pane_id,
                     revision,
                 });
-            }
-        }
+            },
+        );
         bmux_plugin_sdk::rt::time::sleep(MIN_INTERVAL).await;
     }
 }
 
-/// Look at one pane's terminal foreground and retain what it runs. Returns
-/// the new foreground revision when it changed.
-fn observe_foreground(target: &ForegroundTarget, refresh: bool) -> Option<u64> {
+/// Look at the foreground of every pane that asked for it, or of all of them
+/// with `refresh`, and tell `changed` each pane whose foreground did. The
+/// machine's processes are read (`read_groups`) at most once for all of them,
+/// and only when a pane's job needs it: reading them per pane costs panes
+/// times processes, every second.
+fn observe_due_foregrounds(
+    targets: &[ForegroundTarget],
+    refresh: bool,
+    read_groups: impl FnOnce() -> crate::platform::ProcessGroups,
+    mut changed: impl FnMut(&ForegroundTarget, u64),
+) {
+    // Every terminal is asked before the processes are read, so a group a
+    // terminal names is never newer than that reading and taken for ended.
+    let due = targets
+        .iter()
+        .filter_map(|target| {
+            // Every pane's request is taken, so output before a refresh does
+            // not cause a second look right after it.
+            let reread = target.foreground.take_reread();
+            (target.foreground.take_request() | refresh | reread)
+                .then(|| (target, foreground_terminal(target), refresh | reread))
+        })
+        .collect::<Vec<_>>();
+    let groups = std::cell::LazyCell::new(read_groups);
+    for (target, terminal, refresh) in due {
+        if let Some(revision) =
+            observe_foreground(target, terminal, refresh, |group| groups.members(group))
+        {
+            changed(target, revision);
+        }
+    }
+}
+
+/// What one pane's terminal shows now.
+fn foreground_terminal(target: &ForegroundTarget) -> crate::foreground::Terminal {
     let group = target
         .execution
         .master
         .lock()
         .ok()
         .and_then(|master| master.as_ref()?.foreground_process_group());
-    let terminal = crate::foreground::Terminal {
+    crate::foreground::Terminal {
         group,
         own_group: target.own_group.lock().ok().and_then(|group| *group),
         launched: target.launched,
-    };
+    }
+}
+
+/// Retain what one pane's `terminal` runs. Returns the new foreground
+/// revision when it changed.
+fn observe_foreground(
+    target: &ForegroundTarget,
+    terminal: crate::foreground::Terminal,
+    refresh: bool,
+    members: impl FnOnce(i32) -> Result<Vec<ProcessEntry>, crate::platform::Unobservable>,
+) -> Option<u64> {
     let previous = target.foreground.current().1;
     let next = crate::foreground::next(
         &previous,
         terminal,
         refresh,
-        crate::platform::foreground_group_members,
+        members,
         foreground_group_commands,
     );
     // Be told when the job's leader (its group's id) exits or runs another
@@ -16814,6 +16856,86 @@ mod tests {
             .unwrap_or_else(|_| panic!("the job never ended: {:?}", foreground.current()));
         eprintln!("job end seen after {ended:?}");
         observer.abort();
+    }
+
+    /// Panes running jobs share one reading of the machine's processes per
+    /// refresh; without a refresh, unchanged jobs read none.
+    #[cfg(unix)]
+    #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn panes_running_jobs_share_one_reading_of_the_processes_per_refresh() {
+        use crate::foreground::Foreground;
+        use std::os::unix::fs::PermissionsExt;
+        let host = crate::runtime::PaneRuntimeHost::detached();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let shell = root.path().join("job-shell");
+        std::fs::write(&shell, "#!/bin/sh\nset -m\nsleep 38\nexec sleep 60\n").unwrap();
+        std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let (exit_tx, _exit_rx) = mpsc::unbounded_channel();
+        let mut manager = SessionRuntimeManager::new(
+            host.clone(),
+            shell.to_str().unwrap().into(),
+            "xterm-256color".into(),
+            protocol_profile_for_term("xterm-256color"),
+            true,
+            None,
+            PanePaddingConfig::default(),
+            exit_tx,
+        );
+        let mut cleanups = Vec::new();
+        for _ in 0..3 {
+            let session_id = SessionId(crate::ids::new_uuid());
+            let mut prepared = manager
+                .prepare_fresh_program_runtime(session_id, None, None, (24, 80))
+                .unwrap();
+            cleanups.extend(
+                prepared
+                    .runtime
+                    .as_ref()
+                    .unwrap()
+                    .panes
+                    .values()
+                    .map(|pane| ExecutionTestCleanup(Arc::clone(&pane.execution))),
+            );
+            prepared.wait_until_ready().await.unwrap();
+            manager
+                .commit_fresh_runtime(session_id, &mut prepared)
+                .unwrap();
+        }
+        let targets = foreground_targets(&manager);
+        assert_eq!(targets.len(), 3);
+        let reads = std::cell::Cell::new(0);
+        let look = |refresh| {
+            reads.set(0);
+            observe_due_foregrounds(
+                &targets,
+                refresh,
+                || {
+                    reads.set(reads.get() + 1);
+                    crate::platform::ProcessGroups::read()
+                },
+                |_, _| {},
+            );
+            reads.get()
+        };
+        let running = || {
+            targets.iter().all(|target| {
+                matches!(target.foreground.current().1, Foreground::Job { commands, .. } if commands == ["sleep 38"])
+            })
+        };
+        let deadline = Instant::now() + bmux_test_support::wait::HANG_GUARD;
+        while !running() {
+            assert!(Instant::now() < deadline, "the jobs never showed");
+            assert!(look(true) <= 1);
+            bmux_plugin_sdk::rt::time::sleep(Duration::from_millis(5)).await;
+        }
+        for _ in 0..4 {
+            assert_eq!(look(true), 1, "one reading serves every pane");
+            assert!(running());
+        }
+        // A leader's exec watch may still ask once for a reread.
+        look(false);
+        assert_eq!(look(false), 0, "unchanged jobs wait for the refresh");
+        assert!(running());
     }
 
     #[cfg(unix)]

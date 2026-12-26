@@ -15,10 +15,23 @@ pub(crate) const fn baseline_shell() -> &'static str {
 }
 
 /// Windows has no process groups: a pane's foreground job is never observed.
-pub(crate) const fn foreground_group_members(
-    _group: i32,
-) -> Result<Vec<ProcessEntry>, super::Unobservable> {
-    Err(super::Unobservable)
+pub(crate) struct ProcessGroups;
+
+impl ProcessGroups {
+    pub(crate) const fn read() -> Self {
+        Self
+    }
+
+    #[allow(
+        clippy::unused_self,
+        reason = "one signature on every target; others read their table first"
+    )]
+    pub(crate) const fn members(
+        &self,
+        _group: i32,
+    ) -> Result<Vec<ProcessEntry>, super::Unobservable> {
+        Err(super::Unobservable)
+    }
 }
 
 /// Windows panes have no foreground group to watch.

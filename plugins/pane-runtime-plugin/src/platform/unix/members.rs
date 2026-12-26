@@ -1,17 +1,32 @@
-//! The processes of one process group, read from the kernel for that group
-//! only: no process-table subprocess, so a loaded machine slows a reading by
-//! its scheduling, never into a timeout.
+//! The processes of process groups, read from the kernel: no process-table
+//! subprocess, so a loaded machine slows a reading by its scheduling, never
+//! into a timeout.
 use crate::platform::{ProcessEntry, Unobservable};
 
-/// Every live process of process group `group`, by its command line as `ps`
-/// shows it. A group that no longer exists has no members; `Unobservable`
-/// when the group cannot be read.
+/// The machine's process groups. The kernel lists one group on its own, so
+/// nothing is read before a group is asked for.
 #[cfg(target_os = "macos")]
-pub(crate) fn foreground_group_members(group: i32) -> Result<Vec<ProcessEntry>, Unobservable> {
-    Ok(group_pids(group)?
-        .into_iter()
-        .filter_map(|pid| macos_member(pid, group))
-        .collect())
+pub(crate) struct ProcessGroups;
+
+#[cfg(target_os = "macos")]
+impl ProcessGroups {
+    pub(crate) const fn read() -> Self {
+        Self
+    }
+
+    /// Every live process of process group `group`, by its command line as
+    /// `ps` shows it. A group that no longer exists has no members;
+    /// `Unobservable` when the group cannot be read.
+    #[allow(
+        clippy::unused_self,
+        reason = "one signature on every target; others read their table first"
+    )]
+    pub(crate) fn members(&self, group: i32) -> Result<Vec<ProcessEntry>, Unobservable> {
+        Ok(group_pids(group)?
+            .into_iter()
+            .filter_map(|pid| macos_member(pid, group))
+            .collect())
+    }
 }
 
 /// The pids the kernel lists in `group`, zombies included.
@@ -166,43 +181,73 @@ pub(crate) fn procargs_command(record: &[u8]) -> Option<String> {
     (!command.trim().is_empty()).then_some(command)
 }
 
-/// Every live process of process group `group`, by its command line as `ps`
-/// shows it, from `/proc`. A group that no longer exists has no members;
-/// `Unobservable` when `/proc` cannot be read.
+/// The machine's live processes by process group, from one pass over `/proc`.
+/// Linux lists no group on its own: finding one group's members takes that
+/// whole pass, so whoever looks at several groups reads this once.
 #[cfg(target_os = "linux")]
-pub(crate) fn foreground_group_members(group: i32) -> Result<Vec<ProcessEntry>, Unobservable> {
-    let entries = std::fs::read_dir("/proc").map_err(|_| Unobservable)?;
-    let mut members = Vec::new();
-    for entry in entries.flatten() {
-        let Some(pid) = entry
-            .file_name()
-            .to_str()
-            .and_then(|name| name.parse::<u32>().ok())
-        else {
-            continue;
+pub(crate) struct ProcessGroups(Option<std::collections::BTreeMap<i32, Vec<LinuxProcess>>>);
+
+/// A process as its `/proc/<pid>/stat` shows it.
+#[cfg(target_os = "linux")]
+struct LinuxProcess {
+    pid: u32,
+    state: char,
+    name: String,
+}
+
+#[cfg(target_os = "linux")]
+impl ProcessGroups {
+    pub(crate) fn read() -> Self {
+        let Ok(entries) = std::fs::read_dir("/proc") else {
+            return Self(None);
         };
-        // A process that exits while it is read is not a member.
-        let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
-            continue;
-        };
-        let Some((state, process_group, name)) = linux_stat_group(&stat) else {
-            continue;
-        };
-        if process_group != group || state == 'Z' {
-            continue;
+        let mut groups = std::collections::BTreeMap::<i32, Vec<LinuxProcess>>::new();
+        for entry in entries.flatten() {
+            let Some(pid) = entry
+                .file_name()
+                .to_str()
+                .and_then(|name| name.parse::<u32>().ok())
+            else {
+                continue;
+            };
+            // A process that exits while it is read is not a member.
+            let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+                continue;
+            };
+            let Some((state, group, name)) = linux_stat_group(&stat) else {
+                continue;
+            };
+            if state != 'Z' {
+                groups.entry(group).or_default().push(LinuxProcess {
+                    pid,
+                    state,
+                    name: name.to_owned(),
+                });
+            }
         }
-        let command = std::fs::read(format!("/proc/{pid}/cmdline"))
-            .ok()
-            .and_then(|bytes| cmdline_command(&bytes))
-            .unwrap_or_else(|| format!("[{name}]"));
-        members.push(ProcessEntry {
-            pid,
-            pgid: group,
-            state: state.to_string(),
-            command,
-        });
+        Self(Some(groups))
     }
-    Ok(members)
+
+    /// Every live process of process group `group`, by its command line as
+    /// `ps` shows it. A group that no longer exists has no members;
+    /// `Unobservable` when `/proc` cannot be read.
+    pub(crate) fn members(&self, group: i32) -> Result<Vec<ProcessEntry>, Unobservable> {
+        let groups = self.0.as_ref().ok_or(Unobservable)?;
+        Ok(groups
+            .get(&group)
+            .into_iter()
+            .flatten()
+            .map(|process| ProcessEntry {
+                pid: process.pid,
+                pgid: group,
+                state: process.state.to_string(),
+                command: std::fs::read(format!("/proc/{}/cmdline", process.pid))
+                    .ok()
+                    .and_then(|bytes| cmdline_command(&bytes))
+                    .unwrap_or_else(|| format!("[{}]", process.name)),
+            })
+            .collect())
+    }
 }
 
 /// A `/proc/<pid>/stat` line's state, process group and name. The name is
@@ -230,20 +275,34 @@ pub(crate) fn cmdline_command(bytes: &[u8]) -> Option<String> {
     (!command.is_empty()).then_some(command)
 }
 
-/// Every live process of process group `group`, from `ps`, where the kernel
-/// offers no per-group listing this target reads.
+/// The machine's processes, from `ps`, where the kernel offers no per-group
+/// listing this target reads.
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-pub(crate) fn foreground_group_members(group: i32) -> Result<Vec<ProcessEntry>, Unobservable> {
-    Ok(super::process_table()
-        .ok_or(Unobservable)?
-        .into_iter()
-        .filter(|entry| entry.pgid == group && !entry.state.contains('Z'))
-        .collect())
+pub(crate) struct ProcessGroups(Option<Vec<ProcessEntry>>);
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+impl ProcessGroups {
+    pub(crate) fn read() -> Self {
+        Self(super::process_table())
+    }
+
+    /// Every live process of process group `group`.
+    pub(crate) fn members(&self, group: i32) -> Result<Vec<ProcessEntry>, Unobservable> {
+        Ok(self
+            .0
+            .as_ref()
+            .ok_or(Unobservable)?
+            .iter()
+            .filter(|entry| entry.pgid == group && !entry.state.contains('Z'))
+            .cloned()
+            .collect())
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::platform::foreground_group_members;
 
     #[test]
     fn procargs_records_give_the_arguments_without_path_or_environment() {
