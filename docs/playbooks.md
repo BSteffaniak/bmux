@@ -1134,16 +1134,16 @@ start-program name=<program>|resource=<name> [split=vertical|horizontal] [pane=<
               [seed=<u64>] [clock=<time>] [time=manual|real] [data.<KEY>=<string>]...
 ```
 
-| Arg          | Default               | Description                                                             |
-| ------------ | --------------------- | ----------------------------------------------------------------------- |
-| `name`       | -                     | A program from the list below                                           |
+| Arg          | Default               | Description                                                              |
+| ------------ | --------------------- | ------------------------------------------------------------------------ |
+| `name`       | -                     | A program from the list below                                            |
 | `resource`   | -                     | A `@resource` that holds a [program of your own](#a-program-of-your-own) |
-| `split`      | -                     | Open a new pane beside the target; without it the program replaces it   |
-| `pane`       | focused pane          | The target pane                                                         |
-| `seed`       | `0`                   | Start of the program's random numbers                                   |
-| `clock`      | `2025-01-01T12:00:00` | The program's date and time at its start; it knows no time zone         |
-| `time`       | `manual`              | `real` lets its clock run with the machine's                            |
-| `data.<KEY>` | -                     | Values the program shows; C-style escapes, so `\n` is a line break      |
+| `split`      | -                     | Open a new pane beside the target; without it the program replaces it    |
+| `pane`       | focused pane          | The target pane                                                          |
+| `seed`       | `0`                   | Start of the program's random numbers                                    |
+| `clock`      | `2025-01-01T12:00:00` | The program's date and time at its start; it knows no time zone          |
+| `time`       | `manual`              | `real` lets its clock run with the machine's                             |
+| `data.<KEY>` | -                     | Values the program shows; C-style escapes, so `\n` is a line break       |
 
 The program's pane has the focus afterwards. In TOML, data is a table:
 
@@ -1154,15 +1154,15 @@ name = "pager"
 data = { text = "one\ntwo", name = "notes" }
 ```
 
-| Program     | What it is                                               | Keys                                                                                        | Data                                                                                                                  |
-| ----------- | -------------------------------------------------------- | ------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
-| `processes` | Process viewer in the style of htop                      | arrows, `P` `M` `T` `N` sort, `/` filter, `F9` kill, `q`; mouse                             | `count` of made-up processes (24), `process.PID`=`USER CPU% MEM% COMMAND`, `cores` (4), `cpu.N`, `memory` (MB), `interval` (1000 ms) |
-| `pager`     | Pager as less                                            | arrows, space, `b`, `g`, `G`, `/` search, `n`, `q`; wheel                                   | `text`, or `lines` made-up ones (200); `name`                                                                         |
-| `editor`    | Full-screen editor with line numbers                     | typing, arrows, paste, `Ctrl-S`, `Ctrl-Q`; mouse                                            | `text`, `file`                                                                                                        |
-| `prompt`    | Command line with editing and history on the main screen | as in a shell: `Ctrl-A` `E` `K` `U` `W` `L` `C` `D`, up and down                            | `prompt` (`$ `), `answer.LINE`: what the line LINE prints                                                             |
-| `log`       | Stream of log lines on the main screen                   | space pauses, `q`, `Ctrl-C`                                                                 | `interval` (100 ms), `count` after which it exits, `line` to write one now                                            |
-| `progress`  | Lines scrolling above a bar fixed to the last row        | `Ctrl-C`                                                                                    | `total` (100), `interval` (100 ms), `done` to jump to an item, `fail` to exit with 1 at an item                       |
-| `showcase`  | Colours, attributes, wide text, mouse and an image       | any key, paste or mouse event is shown; `q`                                                 | `image`: `kitty` (default), `sixel` or `none`                                                                         |
+| Program     | What it is                                               | Keys                                                             | Data                                                                                                                                 |
+| ----------- | -------------------------------------------------------- | ---------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `processes` | Process viewer in the style of htop                      | arrows, `P` `M` `T` `N` sort, `/` filter, `F9` kill, `q`; mouse  | `count` of made-up processes (24), `process.PID`=`USER CPU% MEM% COMMAND`, `cores` (4), `cpu.N`, `memory` (MB), `interval` (1000 ms) |
+| `pager`     | Pager as less                                            | arrows, space, `b`, `g`, `G`, `/` search, `n`, `q`; wheel        | `text`, or `lines` made-up ones (200); `name`                                                                                        |
+| `editor`    | Full-screen editor with line numbers                     | typing, arrows, paste, `Ctrl-S`, `Ctrl-Q`; mouse                 | `text`, `file`                                                                                                                       |
+| `prompt`    | Command line with editing and history on the main screen | as in a shell: `Ctrl-A` `E` `K` `U` `W` `L` `C` `D`, up and down | `prompt` (`"$ "`), `answer.LINE`: what the line LINE prints                                                                          |
+| `log`       | Stream of log lines on the main screen                   | space pauses, `q`, `Ctrl-C`                                      | `interval` (100 ms), `count` after which it exits, `line` to write one now                                                           |
+| `progress`  | Lines scrolling above a bar fixed to the last row        | `Ctrl-C`                                                         | `total` (100), `interval` (100 ms), `done` to jump to an item, `fail` to exit with 1 at an item                                      |
+| `showcase`  | Colours, attributes, wide text, mouse and an image       | any key, paste or mouse event is shown; `q`                      | `image`: `kitty` (default), `sixel` or `none`                                                                                        |
 
 `prompt` runs nothing: it knows `echo`, `lines N`, `date`, `clear`, `help`,
 `exit CODE`, and the answers it is given.
@@ -1173,13 +1173,13 @@ Every step below takes `pane=<u32>`, the focused pane by default.
 
 | Step                                  | What happens                                                                                                   |
 | ------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
-| `advance ms=<u64>`                    | This much of the program's time passes. Everything due by then happens, in order                                |
+| `advance ms=<u64>`                    | This much of the program's time passes. Everything due by then happens, in order                               |
 | `program-data data.<KEY>=<string>...` | Values change; an empty one takes a value away                                                                 |
-| `program-signal signal=<name>`        | The process gets a signal: `HUP`, `INT`, `QUIT`, `KILL`, `USR1`, `USR2` or `TERM`                                |
+| `program-signal signal=<name>`        | The process gets a signal: `HUP`, `INT`, `QUIT`, `KILL`, `USR1`, `USR2` or `TERM`                              |
 | `program-slow ms=<u64> [bytes=<n>]`   | From now on output comes in pieces of about `bytes` (64), one every `ms` of the program's time; `ms=0` ends it |
 | `program-crash`                       | The process dies of a memory fault and leaves its terminal as it was                                           |
 | `program-exit [code=<n>]`             | The program gives the terminal back and exits                                                                  |
-| `assert-program state=<state>`        | Fails unless the program is `running`, `exited [code=<n>]` or `killed [signal=<name>]`                          |
+| `assert-program state=<state>`        | Fails unless the program is `running`, `exited [code=<n>]` or `killed [signal=<name>]`                         |
 
 Time stands still unless `advance` moves it, so a slow program shows half a
 screen for as long as the playbook likes:
