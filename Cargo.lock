@@ -6670,6 +6670,7 @@ dependencies = [
  "bmux_sessions_plugin",
  "bmux_sessions_plugin_api",
  "bmux_snapshot_plugin_api",
+ "bmux_snapshot_runtime",
  "bmux_tabs_plugin_api",
  "bmux_terminal_grid",
  "bmux_terminal_protocol",
