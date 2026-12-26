@@ -457,7 +457,7 @@ mod tests {
             ComponentViewport::with_logical_offset(layout(), area, 2, 10).unwrap(),
         ] {
             let target = Target::default();
-            viewport.paint(&target);
+            let _ = viewport.paint(&target);
             assert_eq!(target.painted.get(), (10, 16));
             viewport.event(&target, &mouse(4, 6));
             assert_eq!(target.routed.get(), (10, 16));
