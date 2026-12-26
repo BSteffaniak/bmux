@@ -31,6 +31,7 @@ server autostart install
 config path
 config get behavior.pane_term
 config set behavior.pane_term xterm-256color
+config unset behavior.pane_term
 config profiles list
 config profiles show default
 logs path
@@ -109,6 +110,7 @@ sandbox run
 sandbox attach
 config get
 config set key
+config unset
 
 # Bad values.
 --log-level loud

@@ -213,6 +213,7 @@ Configuration management and inspection
 - `show` — Print the effective configuration
 - `get` — Get a configuration value by dotted key path
 - `set` — Set a configuration value in the config file
+- `unset` — Remove a configuration value from the config file, so that its default applies
 - `profiles` — Manage composition profiles
 - `scope` — Inspect scoped configuration resolution
 
@@ -269,7 +270,19 @@ Set a configuration value in the config file
 | Name | Description | Required |
 |------|-------------|----------|
 | `key` | Dotted key path (e.g. plugins.settings.bmux.tab_bar.height, behavior.mouse.enabled) | yes |
-| `value` | Value to set (booleans, integers, and strings are auto-detected) | yes |
+| `value` | Value to set, as TOML (true, 5, '["a", "b"]'); anything else is a string | yes |
+
+#### `bmux config unset`
+
+Remove a configuration value from the config file, so that its default applies
+
+**Usage:** `bmux config unset <KEY>`
+
+**Arguments:**
+
+| Name | Description | Required |
+|------|-------------|----------|
+| `key` | Dotted key path (e.g. plugins.settings.bmux.tab_bar.height, behavior.mouse.enabled) | yes |
 
 #### `bmux config profiles`
 

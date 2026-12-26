@@ -14,13 +14,14 @@ use super::{
     run_config_profiles_diff, run_config_profiles_evaluate, run_config_profiles_explain,
     run_config_profiles_lint, run_config_profiles_list, run_config_profiles_resolve,
     run_config_profiles_show, run_config_profiles_switch, run_config_scope_explain, run_config_set,
-    run_config_show, run_device_seal_broker, run_doctor, run_external_plugin_command,
-    run_keymap_doctor, run_keymap_explain, run_logs_level, run_logs_path, run_sandbox_bundle,
-    run_sandbox_cleanup, run_sandbox_doctor, run_sandbox_inspect, run_sandbox_list,
-    run_sandbox_open, run_sandbox_rebuild_index, run_sandbox_rerun, run_sandbox_run,
-    run_sandbox_status, run_sandbox_tail, run_sandbox_triage, run_sandbox_verify_bundle,
-    run_server_start, run_server_status, run_server_stop, run_server_whoami_principal,
-    run_session_attach, run_terminal_doctor, run_terminal_install_terminfo,
+    run_config_show, run_config_unset, run_device_seal_broker, run_doctor,
+    run_external_plugin_command, run_keymap_doctor, run_keymap_explain, run_logs_level,
+    run_logs_path, run_sandbox_bundle, run_sandbox_cleanup, run_sandbox_doctor,
+    run_sandbox_inspect, run_sandbox_list, run_sandbox_open, run_sandbox_rebuild_index,
+    run_sandbox_rerun, run_sandbox_run, run_sandbox_status, run_sandbox_tail, run_sandbox_triage,
+    run_sandbox_verify_bundle, run_server_start, run_server_status, run_server_stop,
+    run_server_whoami_principal, run_session_attach, run_terminal_doctor,
+    run_terminal_install_terminfo,
     server_autostart::{
         run_server_autostart_install, run_server_autostart_print, run_server_autostart_status,
         run_server_autostart_uninstall,
@@ -234,6 +235,7 @@ pub(super) fn built_in_handler_for_command(command: &Command) -> BuiltInHandlerI
             ConfigCommand::Show { .. } => BuiltInHandlerId::ConfigShow,
             ConfigCommand::Get { .. } => BuiltInHandlerId::ConfigGet,
             ConfigCommand::Set { .. } => BuiltInHandlerId::ConfigSet,
+            ConfigCommand::Unset { .. } => BuiltInHandlerId::ConfigUnset,
             ConfigCommand::Profiles { command } => match command {
                 ConfigProfilesCommand::List { .. } => BuiltInHandlerId::ConfigProfilesList,
                 ConfigProfilesCommand::Show { .. } => BuiltInHandlerId::ConfigProfilesShow,
@@ -494,6 +496,12 @@ pub(super) async fn dispatch_built_in_command(
                 command: ConfigCommand::Set { key, value },
             },
         ) => run_config_set(key, value),
+        (
+            BuiltInHandlerId::ConfigUnset,
+            Command::Config {
+                command: ConfigCommand::Unset { key },
+            },
+        ) => run_config_unset(key),
         (
             BuiltInHandlerId::ConfigScopeExplain,
             Command::Config {

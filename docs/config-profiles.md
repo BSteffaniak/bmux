@@ -185,6 +185,38 @@ Profile composition commands:
 - `bmux config profiles switch <profile-id>`
 - `bmux config profiles switch <profile-id> --dry-run`
 
+`lint` exits with 1 and lists the problems (file, line and key) when a
+configuration file has invalid settings or keys that bmux does not know.
+
+## Setting Values and Repairing the File
+
+`bmux config set KEY VALUE` takes a TOML value and changes only that key; comments
+stay. It refuses a change that bmux would not accept, and then the file stays as it
+was.
+
+```sh
+bmux config set behavior.mouse.enabled true
+bmux config set plugins.disabled '["bmux.sidebar"]'
+bmux config set plugins.settings.bmux.tab_bar.height 2
+bmux config unset behavior.mouse.enabled
+```
+
+`bmux config unset KEY` removes a setting or a whole table from the file, so that its
+default applies. This is also how to repair a setting that bmux no longer has, such as
+`status_bar`.
+
+The id of an installed plugin needs no quotes. Write any other part that has dots in
+quotes: `'plugins.settings."my.plugin".key'`.
+
+`bmux doctor`, `bmux config path`, `get`, `set`, `unset` and `profiles lint` also run when
+bmux cannot start with the file, or with the plugins it selects. `doctor` names each wrong
+setting with its line, and `config set` and `config unset` repair one setting at a time;
+they list what else is still wrong. A file that is not TOML at all has to be corrected in an
+editor.
+
+All of these use the file of the active slot, if there is one. The file keeps its owner,
+permissions and links. A read-only file, such as one that Nix manages, is not changed.
+
 Keybinding explain command:
 
 - `bmux keymap explain "ctrl+b %"`

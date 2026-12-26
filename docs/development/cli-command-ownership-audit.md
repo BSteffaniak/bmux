@@ -158,6 +158,7 @@ is not a claim about execution authority.
 | `config show`                | `ConfigShow`               | —                           |
 | `config get`                 | `ConfigGet`                | —                           |
 | `config set`                 | `ConfigSet`                | —                           |
+| `config unset`               | `ConfigUnset`              | —                           |
 | `config profiles list`       | `ConfigProfilesList`       | —                           |
 | `config profiles show`       | `ConfigProfilesShow`       | —                           |
 | `config profiles resolve`    | `ConfigProfilesResolve`    | —                           |

@@ -1,4 +1,4 @@
-mod installed;
+pub(super) mod installed;
 mod kernel_policy;
 mod live;
 mod live_change;

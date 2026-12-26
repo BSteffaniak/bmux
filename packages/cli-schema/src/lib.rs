@@ -864,8 +864,13 @@ pub enum ConfigCommand {
     Set {
         /// Dotted key path (e.g. plugins.settings.bmux.tab_bar.height, behavior.mouse.enabled)
         key: String [],
-        /// Value to set (booleans, integers, and strings are auto-detected)
+        /// Value to set, as TOML (true, 5, '["a", "b"]'); anything else is a string
         value: String [],
+    } [],
+    /// Remove a configuration value from the config file, so that its default applies
+    Unset {
+        /// Dotted key path (e.g. plugins.settings.bmux.tab_bar.height, behavior.mouse.enabled)
+        key: String [],
     } [],
     /// Manage composition profiles
     Profiles {

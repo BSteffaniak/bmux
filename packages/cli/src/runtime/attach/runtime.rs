@@ -14510,25 +14510,14 @@ fn apply_attach_profile_switch_with_path(
         attach_config_loader().is_none(),
         "this application pins configuration authority; select a profile in its source configuration and restart explicitly"
     );
-    let previous_config_source = if config_path.exists() {
-        Some(
-            std::fs::read_to_string(config_path)
-                .with_context(|| format!("failed reading {}", config_path.display()))?,
-        )
-    } else {
-        None
-    };
-
     let previous_keymap = attach_input_processor.keymap().clone();
     let previous_mouse_config = view_state.mouse.config.clone();
     let previous_clipboard_remote_sync = view_state.clipboard_remote_sync.clone();
     let previous_scrollback_config = view_state.scrollback_config.clone();
 
-    if let Err(error) =
+    let (previous_source, switched_source) =
         super::super::run_config_profiles_set_active_at_path(profile_id, config_path)
-    {
-        return Err(error.context("failed updating composition.active_profile"));
-    }
+            .context("failed updating composition.active_profile")?;
 
     let result = (|| -> Result<()> {
         let (resolved_config, selected_profile) =
@@ -14567,14 +14556,14 @@ fn apply_attach_profile_switch_with_path(
     })();
 
     if let Err(error) = result {
-        match previous_config_source {
-            Some(source) => {
-                let _ = std::fs::write(config_path, source);
-            }
-            None => {
-                let _ = std::fs::remove_file(config_path);
-            }
-        }
+        // Unless somebody else changed the file since.
+        let _ = bmux_config::update_file::<std::io::Error>(config_path, |source| {
+            Ok(if source == switched_source {
+                previous_source.clone()
+            } else {
+                source.to_owned()
+            })
+        });
         attach_input_processor.replace_keymap(previous_keymap);
         attach_input_processor.set_scroll_mode(view_state.scrollback_active());
         view_state.mouse.config = previous_mouse_config;
