@@ -10693,6 +10693,32 @@ async fn handle_attach_stream_server_event(
                     );
                 }
             }
+        } else if kind.as_str()
+            == bmux_recording_plugin_api::recording_failure_events_v1::EVENT_KIND.as_str()
+        {
+            use bmux_recording_plugin_api::recording_failure_events_v1::FailureEvent;
+            match serde_json::from_slice::<FailureEvent>(payload) {
+                Ok(FailureEvent::Failed { failure }) => {
+                    display_capture.close_recording(failure.recording_id);
+                    let what = if failure.rolling {
+                        "rolling recording"
+                    } else {
+                        "recording"
+                    };
+                    view_state.set_transient_status(
+                        format!("{what} failed: {}", failure.reason),
+                        Instant::now(),
+                        super::ipc_policy::ATTACH_FAILURE_STATUS_TTL,
+                    );
+                }
+                Err(error) => {
+                    switchy_log::warn!(
+                        kind = %kind,
+                        error = %error,
+                        "decoding forwarded recording failure payload",
+                    );
+                }
+            }
         } else if kind.as_str() == bmux_pane_runtime_plugin_api::PRODUCER_BARRIERS_CHANGED_KIND {
             view_state.producer_barriers_changed = true;
         } else if kind.as_str() == bmux_pane_runtime_plugin_api::FRAME_PUSH_KIND {
