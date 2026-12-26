@@ -5139,6 +5139,7 @@ dependencies = [
  "bmux_plugin_sdk",
  "bmux_plugin_test",
  "bmux_tabs_plugin_api",
+ "bmux_test_support",
  "bmux_toml",
  "serde",
  "serde_json",

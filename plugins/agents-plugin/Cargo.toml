@@ -38,8 +38,9 @@ switchy_regex = { workspace = true }
 switchy_uuid  = { workspace = true }
 
 [dev-dependencies]
-bmux_plugin_test = { workspace = true }
-switchy_fs       = { workspace = true, features = ["std"] }
+bmux_plugin_test  = { workspace = true }
+bmux_test_support = { workspace = true }
+switchy_fs        = { workspace = true, features = ["std"] }
 
 [features]
 # Package this crate as a dynamic library for one component. Only the

@@ -232,6 +232,12 @@ impl Tracker {
         track.report_epoch = self.epoch;
     }
 
+    /// Whether time alone can change an answer: a pane has an agent, or its
+    /// foreground jobs are still to be read.
+    pub fn follows_time(&self) -> bool {
+        !self.tracks.is_empty() || self.foregrounds_changed()
+    }
+
     /// Whether any pane's foreground job changed since the jobs were last
     /// taken (by the views last taken), so they should be read again.
     #[must_use]
@@ -704,7 +710,10 @@ mod tests {
         };
         tracker.set_views(vec![at(0)]);
         assert!(tracker.foregrounds_changed(), "never taken");
+        assert!(tracker.follows_time());
         tracker.set_jobs(&[], &catalog());
+        assert!(!tracker.follows_time(), "no agent, nothing to read");
+        assert!(Pane::claude().tracker.follows_time());
         assert!(!tracker.foregrounds_changed());
         tracker.set_views(vec![at(0)]);
         assert!(!tracker.foregrounds_changed());

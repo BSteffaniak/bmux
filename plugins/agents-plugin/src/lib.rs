@@ -55,8 +55,9 @@ use declaration::provides::agents_state::v1::AgentsState;
 /// The least time between two passes: a burst of output wakes the observer
 /// once per this, not once per event.
 const MIN_PASS_INTERVAL: Duration = Duration::from_millis(100);
-/// A pass runs at least this often, so time alone (an agent without rules
-/// going quiet) is noticed.
+/// While a pane has an agent, a pass runs at least this often, so time alone
+/// (an agent without rules going quiet) is noticed. Without one, only events
+/// start a pass.
 const SAFETY_PASS: Duration = Duration::from_secs(1);
 
 fn now_ms() -> u64 {
@@ -456,14 +457,18 @@ impl Observer {
 
         tasks
             .spawn_background("agents-observer", move |mut cancellation| async move {
+                let mut timed = true;
                 loop {
                     switchy_async::select! {
                         () = cancellation.cancelled() => return Ok(()),
                         () = wake.notified() => {}
-                        () = sleep(SAFETY_PASS) => {}
+                        () = sleep(SAFETY_PASS), if timed => {}
                     }
-                    observer.pass().await;
-                    sleep(MIN_PASS_INTERVAL).await;
+                    timed = observer.pass().await;
+                    switchy_async::select! {
+                        () = cancellation.cancelled() => return Ok(()),
+                        () = sleep(MIN_PASS_INTERVAL) => {}
+                    }
                 }
             })
             .map_err(PluginCommandError::failed)
@@ -483,14 +488,15 @@ impl Observer {
 
     /// One pass: read every pane's retained signals, its foreground jobs when
     /// any changed, and its agent's changed screen; settle, and publish what
-    /// changed.
-    async fn pass(&self) {
+    /// changed. Returns whether time alone can change the next pass's answer:
+    /// a pane has an agent, or something could not be read.
+    async fn pass(&self) -> bool {
         let Some(views) = pane_views(&self.host).await else {
-            return;
+            return true;
         };
         let jobs_changed = {
             let Ok(mut tracker) = self.tracker.lock() else {
-                return;
+                return true;
             };
             tracker.set_views(views);
             tracker.foregrounds_changed()
@@ -500,7 +506,7 @@ impl Observer {
         }
         let screens = {
             let Ok(tracker) = self.tracker.lock() else {
-                return;
+                return true;
             };
             tracker.screens_to_read()
         };
@@ -509,7 +515,7 @@ impl Observer {
                 continue;
             };
             let Ok(mut tracker) = self.tracker.lock() else {
-                return;
+                return true;
             };
             let rules = tracker
                 .agent(pane_id)
@@ -517,12 +523,13 @@ impl Observer {
             tracker.apply_screen(pane_id, revision, &text, rules, now_ms());
         }
         let Ok(mut tracker) = self.tracker.lock() else {
-            return;
+            return true;
         };
         tracker.settle(now_ms(), |agent| self.knowledge.rules_for(agent));
         let panes = tracker.snapshot();
+        let timed = tracker.follows_time();
         if !tracker.changed(&panes) {
-            return;
+            return timed;
         }
         drop(tracker);
         let snapshot = AgentSnapshot {
@@ -535,6 +542,7 @@ impl Observer {
         {
             switchy_log::warn!(%error, "cannot publish agent states");
         }
+        timed
     }
 }
 
