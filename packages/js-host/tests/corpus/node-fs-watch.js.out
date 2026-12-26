@@ -1,0 +1,64 @@
+-- wrong
+watch [ 'none' ] failed { name: 'Error', code: 'ENOENT', message: "ENOENT: no such file or directory, watch 'none'", syscall: 'watch', path: 'none', filename: 'none', errno: -2 }
+watch [ 1 ] failed { name: 'TypeError', code: 'ERR_INVALID_ARG_TYPE', message: 'The "path" argument must be of type string or an instance of Buffer or URL. Received type number (1)', syscall: undefined, path: undefined, filename: undefined, errno: undefined }
+watch [ '.', 1 ] failed { name: 'TypeError', code: 'ERR_INVALID_ARG_TYPE', message: 'The "options" argument must be one of type string or object. Received type number (1)', syscall: undefined, path: undefined, filename: undefined, errno: undefined }
+watch [ '.', 'x' ] failed { name: 'TypeError', code: 'ERR_INVALID_ARG_VALUE', message: "The argument 'encoding' is invalid encoding. Received 'x'", syscall: undefined, path: undefined, filename: undefined, errno: undefined }
+watch [ '.', {}, 1 ] failed { name: 'TypeError', code: 'ERR_INVALID_ARG_TYPE', message: 'The "listener" argument must be of type function. Received type number (1)', syscall: undefined, path: undefined, filename: undefined, errno: undefined }
+watch [ '.', { recursive: 1 } ] failed { name: 'TypeError', code: 'ERR_INVALID_ARG_TYPE', message: 'The "options.recursive" property must be of type boolean. Received type number (1)', syscall: undefined, path: undefined, filename: undefined, errno: undefined }
+watch [ '.', { signal: 1 } ] failed { name: 'TypeError', code: 'ERR_INVALID_ARG_TYPE', message: 'The "options.signal" property must be an instance of AbortSignal. Received type number (1)', syscall: undefined, path: undefined, filename: undefined, errno: undefined }
+watch [ '.', { ignore: 1 } ] failed { name: 'TypeError', code: 'ERR_INVALID_ARG_TYPE', message: 'The "options.ignore" property must be one of type string or function or an instance of RegExp. Received type number (1)', syscall: undefined, path: undefined, filename: undefined, errno: undefined }
+watch [ '.', { ignore: [ 1 ] } ] failed { name: 'TypeError', code: 'ERR_INVALID_ARG_TYPE', message: 'The "options.ignore[0]" property must be one of type string or function or an instance of RegExp. Received type number (1)', syscall: undefined, path: undefined, filename: undefined, errno: undefined }
+promises.watch [ 'none' ] failed { name: 'Error', code: 'ENOENT', message: "ENOENT: no such file or directory, watch 'none'", syscall: 'watch', path: 'none', filename: 'none', errno: -2 }
+promises.watch [ '.', 1 ] failed { name: 'TypeError', code: 'ERR_INVALID_ARG_TYPE', message: 'The "options" argument must be of type object. Received type number (1)', syscall: undefined, path: undefined, filename: undefined, errno: undefined }
+promises.watch [ '.', { persistent: 1 } ] failed { name: 'TypeError', code: 'ERR_INVALID_ARG_TYPE', message: 'The "options.persistent" property must be of type boolean. Received type number (1)', syscall: undefined, path: undefined, filename: undefined, errno: undefined }
+promises.watch [ '.', { maxQueue: 'x' } ] failed { name: 'TypeError', code: 'ERR_INVALID_ARG_TYPE', message: `The "options.maxQueue" property must be of type number. Received type string ('x')`, syscall: undefined, path: undefined, filename: undefined, errno: undefined }
+promises.watch [ '.', { overflow: 'x' } ] failed { name: 'TypeError', code: 'ERR_INVALID_ARG_VALUE', message: "The property 'options.overflow' must be one of: 'ignore', 'error'. Received 'x'", syscall: undefined, path: undefined, filename: undefined, errno: undefined }
+promises.watch [ '.', { encoding: 'x' } ] failed { name: 'TypeError', code: 'ERR_INVALID_ARG_VALUE', message: "The argument 'encoding' is invalid encoding. Received 'x'", syscall: undefined, path: undefined, filename: undefined, errno: undefined }
+promises.watch [ '.', { signal: 1 } ] failed { name: 'TypeError', code: 'ERR_INVALID_ARG_TYPE', message: 'The "options.signal" property must be an instance of AbortSignal. Received type number (1)', syscall: undefined, path: undefined, filename: undefined, errno: undefined }
+promises.watch [ '.', { signal: AbortSignal { aborted: true } } ] failed { name: 'AbortError', code: 'ABORT_ERR', message: 'The operation was aborted', syscall: undefined, path: undefined, filename: undefined, errno: undefined }
+watchFile [ 'x' ] failed { name: 'TypeError', code: 'ERR_INVALID_ARG_TYPE', message: 'The "listener" argument must be of type function. Received undefined', syscall: undefined, path: undefined, filename: undefined, errno: undefined }
+watchFile [ 'x', {}, 1 ] failed { name: 'TypeError', code: 'ERR_INVALID_ARG_TYPE', message: 'The "listener" argument must be of type function. Received type number (1)', syscall: undefined, path: undefined, filename: undefined, errno: undefined }
+watchFile [ 1, [Function: none] ] failed { name: 'TypeError', code: 'ERR_INVALID_ARG_TYPE', message: 'The "path" argument must be of type string or an instance of Buffer or URL. Received type number (1)', syscall: undefined, path: undefined, filename: undefined, errno: undefined }
+watchFile [ 'x', { interval: 'x' }, [Function: none] ] failed { name: 'TypeError', code: 'ERR_INVALID_ARG_TYPE', message: `The "interval" argument must be of type number. Received type string ('x')`, syscall: undefined, path: undefined, filename: undefined, errno: undefined }
+unwatchFile undefined
+unwatchFile failed { name: 'TypeError', code: 'ERR_INVALID_ARG_TYPE', message: 'The "path" argument must be of type string or an instance of Buffer or URL. Received type number (1)', syscall: undefined, path: undefined, filename: undefined, errno: undefined }
+lengths 3 3 2 1
+-- names
+watcher 'FSWatcher' true true true
+new [ 'd rename a', 'd change a' ]
+empty [ 'd rename b' ]
+append [ 'd change a' ]
+rights [ 'd change a' ]
+rename [ 'd rename a', 'd rename c' ]
+move away [ 'd rename c' ]
+directory [ 'd rename m' ]
+below []
+delete [ 'd rename b' ]
+file [ 'f change f' ]
+file moved [ 'f rename f' ]
+file written [ 'f change f' ]
+file deleted [ 'f change f', 'f rename f' ]
+another []
+own rights [ 'd rename d' ]
+own move [ 'd rename d' ]
+same true
+closed [ 'closed' ]
+silent []
+-- below
+write [ 'r change s/t/f' ]
+new [ 'r rename s/t/n' ]
+directory [ 'r rename q' ]
+in it [ 'r rename q/z' ]
+several [ 'r rename a', 'r rename a/b', 'r rename a/b/c' ]
+in them [ 'r rename a/b/c/y' ]
+ignored [ 'some rename yes' ]
+-- signals
+aborted
+event [Object: null prototype] { eventType: 'rename', filename: 'P' }
+ended { name: 'AbortError', code: 'ABORT_ERR', message: 'The operation was aborted', syscall: undefined, path: undefined, filename: undefined, errno: undefined }
+-- files
+watcher 'StatWatcher' true true
+write [ [ 3, true, true, 'Stats' ], [ 1, true, true, 'Stats' ] ]
+delete [ [ 0, false, false, 'Stats' ], [ 3, true, true, 'Stats' ] ]
+stop
+missing [ [ 0n, false, false, 'BigIntStats' ], [ 0n, false, false, 'BigIntStats' ] ]

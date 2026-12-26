@@ -19,6 +19,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::disk::{self, Handle, On, Turn};
 use super::tasks::Task;
+use super::watch::{Watch, Watcher};
 use super::{Failure, Machine};
 use crate::access::{Denied, Need};
 use crate::system::Stream;
@@ -210,6 +211,24 @@ impl Machine {
     pub fn list(&self, path: &Path) -> Result<Task<Vec<(OsString, u8)>>, Failure> {
         let real = self.reach(Need::Read, path)?;
         Ok(self.on_path(move || disk::list(&real)))
+    }
+
+    /// Whether [`Self::watch`] can watch all below a directory at once. In a restricted run it
+    /// may not: each directory is checked. Needs nothing.
+    pub const fn watches_trees(&self) -> bool {
+        Watcher::WATCHES_TREES && !self.is_restricted()
+    }
+
+    /// Calls `tell`, from another thread, when something changes in a file or directory, or with
+    /// `whole` anywhere below it. Needs [`Need::Read`].
+    pub fn watch(
+        &self,
+        path: &Path,
+        whole: bool,
+        tell: impl Fn() + Send + Sync + 'static,
+    ) -> Result<Watch, Failure> {
+        let real = self.reach(Need::Read, path)?;
+        Ok(self.watcher.watch(&real, whole, tell)?)
     }
 
     /// What a link holds. Needs [`Need::Read`].

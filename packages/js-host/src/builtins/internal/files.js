@@ -232,6 +232,8 @@
     }
     function follow([act, a, b, c, d, e]) {
       if (act === "pause") setTimeout(() => go(), a);
+      // For a promise of the program's.
+      else if (act === "wait") Promise.resolve(a).then((value) => { process.nextTick(go, undefined, value); }, (error) => { process.nextTick(go, error); });
       else started[act](go, a, b, c, d, e);
     }
     let first;
@@ -283,6 +285,8 @@
     }
   }
   addMethods(Dirent.prototype, (entry, mode, type) => entry[kType] === type);
+
+  const typeOfMode = (mode) => constants[KINDS.find(([, kind]) => constants[kind] === (mode & S_IFMT))?.[2] ?? "UV_DIRENT_UNKNOWN"];
 
   // Whether a path leads to a directory, if one may know.
   function* isDirectory(path) {
@@ -742,6 +746,7 @@
     kHandle: Symbol("kHandle"),
     now, later, stepsNow, stepsLater,
     NONE, read, write, readv, writev, placeIn, writeAll, exists, existsSync, nativeRealpath,
+    checked, codeOf, named, systemError, toBits, toStats, typeOfMode, isDirectory, host,
     constants: { __proto__: null, ...files }, isView, toAppending, toData, toFd, toOptions, toPath, unlessAborted, writing,
     Dirent, Stats, toUnixTimestamp,
   };

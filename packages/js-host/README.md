@@ -41,7 +41,7 @@ whole run, and time for one turn. Every host needs a thread with
 
 - Some of Node's own modules (see below).
 
-Not there: `fetch`, and of `fs` `watch`, `cp`, `glob` and `opendir`.
+Not there: `fetch`.
 `using` declarations cannot be parsed, but `Symbol.dispose` and
 `Symbol.asyncDispose` exist.
 
@@ -124,15 +124,15 @@ What else differs from Node:
 
 **`fs`**
 
-- Not there yet: `watch`, `watchFile`, `cp`, `glob`, `opendir`,
-  `mkdtempDisposable` and `openAsBlob` in any form, nor `readLines` and
-  `readableWebStream` of `FileHandle`.
+- Not there yet: `openAsBlob`, nor `readLines` and `readableWebStream` of
+  `FileHandle`.
 - Functions with callbacks and promises work on up to four other threads, as in
   Node, so slow disks and pipes do not hold up timers. In a restricted run, what
   names a path is done at once instead, and only its callback comes later:
   otherwise a script could make a link of a directory after the path was checked.
 - What unfinished `read` and `write` calls hold outside of the script's memory is
   bounded by 16 MB, or one call that needs more; the rest starts as others finish.
+  Writes to pipes and the like have as much again for themselves.
   From a pipe or terminal, one `read` with a callback or promise gives 64 KB at most.
 - `close` of a `FileHandle` ends while a stream over it that was finished with
   `autoClose: false` is still there; in Node it then never ends. A `WriteStream`
@@ -142,6 +142,19 @@ What else differs from Node:
 - At the end of the program (also `process.exit`), work that was started may go on
   for half a second; Node waits until it is done. After a limit or Ctrl-C, only
   what already runs may.
+- `cpSync` does what `cp` does: Node's has other errors, does not replace links
+  that are there, and copies some links in spite of `dereference`.
+- `glob` finds names in another order, asks `exclude` once about each, and throws
+  if a restricted run may not look where a pattern leads. `**` and what follows
+  something special in a pattern do not go through links, unless `followSymlinks`
+  is set; in Node `**/*` goes through one. `?` stands for a whole character, also
+  for one of two UTF-16 units.
+- `opendir` reads a directory when it is opened, and its errors name the path.
+- `watch` with `recursive` tells of everything found in a new directory, also if
+  the system told it already, and does not tell of links whose targets change. For
+  a path that is not there it throws at once. What it tells is up to the system:
+  the calls of Linux are used as in Node, on macOS and Windows the `notify` crate.
+- `watchFile` looks at the file once before it returns.
 - `stat` with `throwIfNoEntry: false` calls back with `null` alone, not also with
   `undefined`. `rm` without a callback throws at once. `readv` reads
   the buffers one after the other, not in one step, and so does `writev` with

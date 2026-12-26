@@ -120,7 +120,13 @@ impl Runtime {
     }
 
     /// The module that `referrer` imports as `specifier`, loaded with what it imports.
-    fn load_import(&mut self, specifier: &str, referrer: &str) -> Result<usize, JsError> {
+    /// `names` are those it imports, if it cannot ask for others.
+    fn load_import(
+        &mut self,
+        specifier: &str,
+        referrer: &str,
+        names: Option<&[String]>,
+    ) -> Result<usize, JsError> {
         let realm = super::Realm(self.realm);
         let type_error = |message| ModuleFailure {
             class: "TypeError",
@@ -132,6 +138,10 @@ impl Runtime {
             Some(Loader::Whole(load)) => load(realm, specifier, referrer).map_err(type_error),
             Some(Loader::Steps(host)) => match host.resolve(realm, specifier, referrer) {
                 Ok(name) => {
+                    let name = match names {
+                        Some(names) => host.narrow(name, names),
+                        None => name,
+                    };
                     if let Some(&module) = self.modules.by_name.get(&(self.realm, name.clone())) {
                         return Ok(module);
                     }
@@ -248,7 +258,7 @@ impl Runtime {
         self.modules
             .by_name
             .insert((self.realm, name.to_string()), idx);
-        match self.load_requests(name, requests) {
+        match self.load_requests(idx, name, requests) {
             Ok(requested) => self.modules.records[idx].requested = requested,
             Err(error) => {
                 // Neither this module nor what loaded since (which may import it) can link, so
@@ -261,10 +271,28 @@ impl Runtime {
     }
 
     /// Loads the modules `name` imports; returns their indices.
-    fn load_requests(&mut self, name: &str, requests: Vec<Rc<str>>) -> Result<Vec<usize>, JsError> {
+    /// An atom as text, for the host.
+    fn export_name(&self, name: Atom) -> String {
+        self.atoms
+            .string(name)
+            .map(ToString::to_string)
+            .unwrap_or_default()
+    }
+
+    fn load_requests(
+        &mut self,
+        module: usize,
+        name: &str,
+        requests: Vec<Rc<str>>,
+    ) -> Result<Vec<usize>, JsError> {
         let mut requested = Vec::with_capacity(requests.len());
-        for spec in requests {
-            requested.push(self.load_import(&spec, name)?);
+        for (at, spec) in requests.into_iter().enumerate() {
+            let names = self.modules.records[module].info.names_from(at);
+            let names: Option<Vec<_>> = names.map(|names| {
+                let names = names.into_iter();
+                names.map(|name| self.export_name(name)).collect()
+            });
+            requested.push(self.load_import(&spec, name, names.as_deref())?);
         }
         Ok(requested)
     }
@@ -1032,7 +1060,7 @@ fn dynamic_import_job(
     };
     let spec = rt.display_value(&spec);
     let referrer = rt.display_value(&referrer);
-    let result = match rt.load_import(&spec, &referrer) {
+    let result = match rt.load_import(&spec, &referrer, None) {
         Err(JsError::Syntax(e)) => rt.compile_error(&e),
         Err(JsError::Thrown { value, .. }) => Err(Throw::Value(value)),
         Err(JsError::Terminated(t)) => return Err(Throw::Terminate(t)),

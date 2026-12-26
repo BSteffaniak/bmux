@@ -46,13 +46,16 @@ const SOURCES: &[(&str, &str)] = &[
         include_str!("internal/assertion-message.js"),
     ),
     ("internal/compare", include_str!("internal/compare.js")),
+    ("internal/copy", include_str!("internal/copy.js")),
     ("internal/deprecate", include_str!("internal/deprecate.js")),
+    ("internal/directory", include_str!("internal/directory.js")),
     ("internal/errors", include_str!("internal/errors.js")),
     (
         "internal/file-streams",
         include_str!("internal/file-streams.js"),
     ),
     ("internal/files", include_str!("internal/files.js")),
+    ("internal/glob", include_str!("internal/glob.js")),
     ("internal/inspect", include_str!("internal/inspect.js")),
     (
         "internal/parse-args",
@@ -65,6 +68,7 @@ const SOURCES: &[(&str, &str)] = &[
     ("internal/streams", include_str!("internal/streams.js")),
     ("internal/system", include_str!("internal/system.js")),
     ("internal/timers", include_str!("internal/timers.js")),
+    ("internal/watching", include_str!("internal/watching.js")),
     ("module", include_str!("module.js")),
     ("os", include_str!("os.js")),
     ("path", include_str!("path.js")),
@@ -122,12 +126,31 @@ pub fn missing(name: &str) -> ModuleFailure {
     }
 }
 
-/// The source of the ES module that exports `names` of a module of Node's.
-pub fn as_module(names: &str) -> String {
+/// The exports of a module of Node's that are made when somebody asks for them: a module that
+/// imports others spares them.
+pub fn costly(name: &str) -> &'static [&'static str] {
+    match name {
+        "fs" => &[
+            "Dir",
+            "FileReadStream",
+            "FileWriteStream",
+            "ReadStream",
+            "WriteStream",
+            "promises",
+        ],
+        _ => &[],
+    }
+}
+
+/// The source of the ES module that exports `names` of a module of Node's, but not those
+/// `without`.
+pub fn as_module(names: &str, without: &[&str]) -> String {
     let mut source = "const v=import.meta.builtin".to_string();
     let mut list = "v as default".to_string();
-    for (at, name) in names.split_ascii_whitespace().enumerate() {
-        let name = quoted(name.trim_end_matches("()"));
+    let names = names.split_ascii_whitespace();
+    let names = names.map(|name| name.trim_end_matches("()"));
+    for (at, name) in names.filter(|name| !without.contains(name)).enumerate() {
+        let name = quoted(name);
         let _ = write!(source, ",v{at}=v[{name}]");
         let _ = write!(list, ",v{at} as {name}");
     }
@@ -394,7 +417,7 @@ mod tests {
     #[test]
     fn imports_take_the_values_a_module_has() {
         assert_eq!(
-            as_module("sep join()"),
+            as_module("sep new join()", &["new"]),
             "const v=import.meta.builtin,v0=v[\"sep\"],v1=v[\"join\"];\
              export{v as default,v0 as \"sep\",v1 as \"join\"};"
         );

@@ -51,11 +51,6 @@ impl<T: Send + 'static> Task<T> {
         }
     }
 
-    /// Whether it may not be put off.
-    pub const fn is_at_once(&self) -> bool {
-        self.at_once
-    }
-
     /// Does it.
     pub fn now(self) -> io::Result<T> {
         (self.act)()
@@ -139,6 +134,19 @@ impl Shared {
     }
 }
 
+/// See [`Pool::signal`].
+pub struct Signal {
+    shared: Arc<Shared>,
+    id: u64,
+}
+
+impl Signal {
+    pub fn send(&self) {
+        self.shared.queue().done.push_back((self.id, Box::new(())));
+        self.shared.finished.notify_all();
+    }
+}
+
 impl Pool {
     fn start(&self, id: u64, job: Job) {
         let mut queue = self.0.queue();
@@ -166,6 +174,14 @@ impl Pool {
             if let Some((id, job)) = job.flatten() {
                 self.done(id, job());
             }
+        }
+    }
+
+    /// What tells the event loop something as `id`, from any thread.
+    pub fn signal(&self, id: u64) -> Signal {
+        Signal {
+            shared: Arc::clone(&self.0),
+            id,
         }
     }
 

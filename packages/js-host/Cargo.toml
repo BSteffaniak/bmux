@@ -27,6 +27,10 @@ rustix = { workspace = true, features = [
     "time",
 ] }
 
+# Elsewhere `rustix` has what hears of changes in files.
+[target.'cfg(not(any(target_os = "linux", target_os = "android")))'.dependencies]
+notify = { workspace = true }
+
 [dev-dependencies]
 bmux_test_tmp = { workspace = true }
 

@@ -3,6 +3,7 @@
 use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, VecDeque};
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use bmux_js::host::Rooted;
@@ -11,14 +12,14 @@ use bmux_js::{JsResult, Runtime, Value};
 
 use crate::host::State;
 use crate::machine::Failure;
-use crate::machine::tasks::{Outcome, Pool, Task};
+use crate::machine::tasks::{Outcome, Pool, Signal, Task};
 
 /// What the end of the program waits for work that runs. Node waits without a bound, which a
 /// pipe nobody reads makes forever.
 const END_TIME: Duration = Duration::from_millis(500);
 
-/// How many bytes unfinished work may hold together, outside of the script's memory. One that
-/// needs more is alone.
+/// How many bytes unfinished work may hold together, outside of the script's memory: that much on
+/// files, and as much on what may wait for another, such as pipes. One that needs more is alone.
 const HELD: usize = 16 * 1024 * 1024;
 
 /// Makes something with what is in the script's memory then.
@@ -27,15 +28,20 @@ type Make<T> = Box<dyn FnOnce(&Runtime) -> T>;
 /// A task that is made when there is room for the bytes it holds until it is finished.
 pub struct Start<T> {
     weight: usize,
-    at_once: bool,
+    may_wait: bool,
     task: Make<Task<T>>,
 }
 
 impl<T: 'static> Start<T> {
-    pub fn holding(weight: usize, task: impl FnOnce(&Runtime) -> Task<T> + 'static) -> Self {
+    /// `may_wait` is for what another has to go on for, who may need other work of this program.
+    pub fn holding(
+        weight: usize,
+        may_wait: bool,
+        task: impl FnOnce(&Runtime) -> Task<T> + 'static,
+    ) -> Self {
         Self {
             weight,
-            at_once: false,
+            may_wait,
             task: Box::new(task),
         }
     }
@@ -45,7 +51,7 @@ impl<T: Send + 'static> From<Task<T>> for Start<T> {
     fn from(task: Task<T>) -> Self {
         Self {
             weight: 0,
-            at_once: task.is_at_once(),
+            may_wait: false,
             task: Box::new(move |_| task),
         }
     }
@@ -59,6 +65,7 @@ struct Work {
     done: Rooted,
     finish: Finish,
     weight: usize,
+    may_wait: bool,
 }
 
 /// Starts a task in the pool.
@@ -70,22 +77,60 @@ struct Delayed {
     start: Begin,
 }
 
-/// The work that the event loop waits for. The values of the script stay here.
+/// What holds bytes, and what waits until it can.
 #[derive(Default)]
-pub struct Works {
-    pool: Pool,
-    waiting: RefCell<BTreeMap<u64, Work>>,
-    next: Cell<u64>,
+struct Room {
     /// The bytes held by what was started and is not finished.
     held: Cell<usize>,
     /// In the order the script asked for it.
     delayed: RefCell<VecDeque<Delayed>>,
 }
 
+impl Room {
+    const fn is_enough(&self, weight: usize) -> bool {
+        let held = self.held.get();
+        held == 0 || held.saturating_add(weight) <= HELD
+    }
+
+    /// The first that waits, if there is room for it now, which it then has.
+    fn next(&self) -> Option<Delayed> {
+        let mut delayed = self.delayed.borrow_mut();
+        let first = delayed.pop_front_if(|first| self.is_enough(first.weight))?;
+        self.held.set(self.held.get() + first.weight);
+        Some(first)
+    }
+}
+
+/// Makes what is told of a signal.
+type Hear = Rc<dyn Fn(&mut Runtime) -> JsResult<Value>>;
+
+/// What goes on until the script ends it, and tells it something now and then.
+struct Lasting {
+    /// `(undefined, value)`
+    tell: Rooted,
+    /// Makes the value, when there is a signal.
+    hear: Hear,
+    /// The program goes on for it.
+    keeps: bool,
+}
+
+/// The work that the event loop waits for. The values of the script stay here.
+#[derive(Default)]
+pub struct Works {
+    pool: Pool,
+    waiting: RefCell<BTreeMap<u64, Work>>,
+    lasting: RefCell<BTreeMap<u64, Lasting>>,
+    next: Cell<u64>,
+    files: Room,
+    /// Apart from the files, which may be what empties a pipe.
+    pipes: Room,
+}
+
 impl Works {
-    /// Does what `start` makes, when there is room for it and for all before it, then calls
-    /// `done` from the event loop: with an error, or with nothing and what `finish` makes of the
-    /// result. That it is not permitted is told the same way.
+    /// Does what `start` makes, then calls `done` from the event loop: with an error, or with
+    /// nothing and what `finish` makes of the result. That it is not permitted is told the same
+    /// way. What holds bytes starts when there is room for it and for all such work before it;
+    /// the rest never waits for that.
     pub fn start<T: Send + 'static>(
         &self,
         rt: &Runtime,
@@ -104,67 +149,122 @@ impl Works {
             finish(rt, state, result)
         };
         let finish = Box::new(finish);
-        let weight = start.as_ref().map_or(0, |start| start.weight);
+        let (weight, may_wait) = start
+            .as_ref()
+            .map_or((0, false), |start| (start.weight, start.may_wait));
         let work = Work {
             done,
             finish,
             weight,
+            may_wait,
         };
         self.waiting.borrow_mut().insert(id, work);
         let start = match start {
             Ok(start) => start,
             Err(failure) => return self.pool.done(id, Box::new(failure)),
         };
-        if start.at_once || (self.delayed.borrow().is_empty() && self.has_room(weight)) {
-            self.held.set(self.held.get() + weight);
+        if weight == 0 {
             (start.task)(rt).later(&self.pool, id);
             return;
         }
         let task = start.task;
-        self.delayed.borrow_mut().push_back(Delayed {
+        let room = self.room(may_wait);
+        room.delayed.borrow_mut().push_back(Delayed {
             weight,
             start: Box::new(move |rt, pool| task(rt).later(pool, id)),
         });
+        self.start_delayed(rt, room);
     }
 
-    const fn has_room(&self, weight: usize) -> bool {
-        let held = self.held.get();
-        weight == 0 || held == 0 || held.saturating_add(weight) <= HELD
+    const fn room(&self, may_wait: bool) -> &Room {
+        if may_wait { &self.pipes } else { &self.files }
     }
 
-    /// Takes the result that was there first, with its work.
-    fn take(&self) -> Option<(Work, Outcome)> {
-        let (id, outcome) = self.pool.take()?;
-        let work = self.waiting.borrow_mut().remove(&id)?;
-        Some((work, outcome))
-    }
-
-    /// For when what held `weight` bytes is finished: starts what there is room for now.
-    fn release(&self, rt: &Runtime, weight: usize) {
-        self.held.set(self.held.get() - weight);
-        loop {
-            let mut delayed = self.delayed.borrow_mut();
-            let first = delayed.front().map(|first| first.weight);
-            if !first.is_some_and(|weight| self.has_room(weight)) {
-                return;
-            }
-            let Some(first) = delayed.pop_front() else {
-                return;
-            };
-            drop(delayed);
-            self.held.set(self.held.get() + first.weight);
-            (first.start)(rt, &self.pool);
+    /// Starts what there is room for now.
+    fn start_delayed(&self, rt: &Runtime, room: &Room) {
+        while let Some(next) = room.next() {
+            (next.start)(rt, &self.pool);
         }
     }
 
-    /// How many are not finished.
-    pub fn waiting(&self) -> usize {
-        self.waiting.borrow().len()
+    /// Takes the result or signal that was there first.
+    fn take(&self) -> Option<Taken> {
+        let (id, outcome) = self.pool.take()?;
+        if let Some(work) = self.waiting.borrow_mut().remove(&id) {
+            return Some(Taken::Done(work, outcome));
+        }
+        let lasting = self.lasting.borrow();
+        // It may have ended since.
+        Some(lasting.get(&id).map_or(Taken::Nothing, |one| {
+            Taken::Heard(one.tell.clone(), Rc::clone(&one.hear))
+        }))
+    }
+
+    /// For when work is finished: gives the room for what it held to what waits for it.
+    fn release(&self, rt: &Runtime, weight: usize, may_wait: bool) {
+        if weight == 0 {
+            return;
+        }
+        let room = self.room(may_wait);
+        room.held.set(room.held.get() - weight);
+        self.start_delayed(rt, room);
+    }
+
+    fn has_delayed(&self) -> bool {
+        let any = |room: &Room| !room.delayed.borrow().is_empty();
+        any(&self.files) || any(&self.pipes)
+    }
+
+    /// A number for [`Self::last`], and what makes it tell the script something, from any
+    /// thread.
+    pub fn signal(&self) -> (u64, Signal) {
+        let id = self.next.get();
+        self.next.set(id + 1);
+        (id, self.pool.signal(id))
+    }
+
+    /// Calls `tell` with what `hear` gives for each signal, until [`Self::end_lasting`]. The
+    /// program goes on for it.
+    pub fn last(
+        &self,
+        id: u64,
+        tell: Rooted,
+        hear: impl Fn(&mut Runtime) -> JsResult<Value> + 'static,
+    ) {
+        let lasting = Lasting {
+            tell,
+            hear: Rc::new(hear),
+            keeps: true,
+        };
+        self.lasting.borrow_mut().insert(id, lasting);
+    }
+
+    pub fn end_lasting(&self, id: u64) {
+        let ended = self.lasting.borrow_mut().remove(&id);
+        // Outside the borrow: values go with it.
+        drop(ended);
+    }
+
+    /// Whether the program goes on for it.
+    pub fn keep_lasting(&self, id: u64, keeps: bool) {
+        if let Some(lasting) = self.lasting.borrow_mut().get_mut(&id) {
+            lasting.keeps = keeps;
+        }
+    }
+
+    /// Whether the program goes on for something.
+    pub fn is_working(&self) -> bool {
+        !self.waiting.borrow().is_empty() || self.lasting.borrow().values().any(|one| one.keeps)
+    }
+
+    /// Whether there can be something to finish or to tell.
+    pub fn is_heard(&self) -> bool {
+        !self.waiting.borrow().is_empty() || !self.lasting.borrow().is_empty()
     }
 
     /// How many can be finished now.
     pub fn count_done(&self) -> usize {
-        if self.waiting() == 0 {
+        if !self.is_heard() {
             return 0;
         }
         self.pool.count_done()
@@ -183,22 +283,32 @@ impl Works {
         }
         state.machine.end_waiting();
         let until = Instant::now() + END_TIME;
-        while starts && !self.delayed.borrow().is_empty() {
+        while starts && self.has_delayed() {
             let time = until.saturating_duration_since(Instant::now());
             if time.is_zero() || !self.pool.wait(time) {
                 break;
             }
-            while let Some((work, outcome)) = self.take() {
-                drop(outcome);
-                self.release(rt, work.weight);
+            while let Some(taken) = self.take() {
+                if let Taken::Done(work, _) = taken {
+                    self.release(rt, work.weight, work.may_wait);
+                }
             }
         }
         let time = until.saturating_duration_since(Instant::now());
         self.pool.end(starts, time);
         // Outside the borrow: values go with it.
-        drop(self.delayed.take());
+        drop((self.files.delayed.take(), self.pipes.delayed.take()));
         drop(self.waiting.take());
+        drop(self.lasting.take());
     }
+}
+
+/// What [`Works::take`] found.
+enum Taken {
+    Done(Work, Outcome),
+    Heard(Rooted, Hear),
+    /// A signal of what ended.
+    Nothing,
 }
 
 fn refusal(outcome: Box<dyn Any + Send>) -> Failure {
@@ -210,13 +320,18 @@ fn refusal(outcome: Box<dyn Any + Send>) -> Failure {
 }
 
 impl State {
-    /// Finishes the work that was done first: calls the script's function.
+    /// Finishes the work that was done first, or tells what there was a signal for: calls the
+    /// script's function.
     pub fn finish_work(&self, rt: &mut Runtime) -> JsResult<()> {
-        let Some((work, outcome)) = self.works.take() else {
-            return Ok(());
+        let (tell, result) = match self.works.take() {
+            None | Some(Taken::Nothing) => return Ok(()),
+            Some(Taken::Done(work, outcome)) => {
+                let result = (work.finish)(rt, self, outcome);
+                self.works.release(rt, work.weight, work.may_wait);
+                (work.done, result)
+            }
+            Some(Taken::Heard(tell, hear)) => (tell, hear(rt)),
         };
-        let result = (work.finish)(rt, self, outcome);
-        self.works.release(rt, work.weight);
         let args = match result {
             Ok(value) => vec![Value::Undefined, value],
             Err(Throw::Value(error)) => vec![error],
@@ -224,7 +339,6 @@ impl State {
         };
         let roots = rt.root_table();
         let _kept: Vec<_> = args.iter().map(|arg| roots.root(arg.clone())).collect();
-        rt.call(&work.done.value(), &Value::Undefined, &args)
-            .map(drop)
+        rt.call(&tell.value(), &Value::Undefined, &args).map(drop)
     }
 }

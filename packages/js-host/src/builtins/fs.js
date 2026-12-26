@@ -129,6 +129,38 @@
   }
 
   Object.assign(exports, { lchmod: undefined, lchmodSync: undefined, Dirent: core.Dirent, Stats: core.Stats, _toUnixTimestamp: core.toUnixTimestamp });
+  // ---------- Trees, directories and watching ----------
+
+  // These are compiled when a program calls them.
+  add("cpSync", 3, (src, dest, options) => { stepsNow(require("internal/copy").cp(src, dest, options)); });
+  add("cp", 4, (src, dest, options, callback) => {
+    if (typeof options === "function") [options, callback] = [undefined, options];
+    wantFunction(callback, "cb");
+    stepsLater(require("internal/copy").cp(src, dest, options, true), callback);
+  });
+  add("globSync", 2, (pattern, options) => stepsNow(require("internal/glob").glob(pattern, options)));
+  add("glob", 3, (pattern, options, callback) => {
+    if (typeof options === "function") [options, callback] = [undefined, options];
+    wantFunction(callback, "cb");
+    stepsLater(require("internal/glob").glob(pattern, options), callback);
+  });
+  add("opendirSync", 2, (path, options) => require("internal/directory").opendir(now, path, options));
+  add("opendir", 3, (path, options, callback) => {
+    if (typeof options === "function") [options, callback] = [undefined, options];
+    wantFunction(callback, "callback");
+    require("internal/directory").opendir(later(callback), path, options);
+  });
+  defineProperty(exports, "Dir", { get: () => require("internal/directory").Dir, set(value) { defineProperty(exports, "Dir", { value, writable: true }); }, enumerable: true, configurable: true });
+  add("mkdtempDisposableSync", 2, (prefix, options) => {
+    const path = stepsNow(steps.mkdtemp(prefix, options));
+    const whole = require("path").resolve(`${path}`);
+    const remove = () => { stepsNow(steps.rm(whole, { recursive: true, force: true })); };
+    return { path, remove, [Symbol.dispose]() { remove(); } };
+  });
+  add("watch", 3, (path, options, listener) => require("internal/watching").watch(path, options, listener));
+  add("watchFile", 3, (path, options, listener) => require("internal/watching").watchFile(path, options, listener));
+  add("unwatchFile", 2, (path, listener) => { require("internal/watching").unwatchFile(path, listener); });
+
   // The streams are compiled when a program asks for one. Programs may put others in their place.
   const streams = () => require("internal/file-streams");
   for (const [name, Class] of [["ReadStream", "ReadStream"], ["WriteStream", "WriteStream"], ["FileReadStream", "ReadStream"], ["FileWriteStream", "WriteStream"]]) {

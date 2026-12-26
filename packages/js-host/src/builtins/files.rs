@@ -240,6 +240,49 @@ const fn nothing(_rt: &mut Runtime, _state: &State, (): ()) -> JsResult<Value> {
     Ok(Value::Undefined)
 }
 
+/// Hearing of changes.
+fn define_watching(define: &mut Define<'_>) {
+    define.now("watchesTrees", |_, state, _| {
+        Ok(Value::Bool(state.machine.watches_trees()))
+    });
+    // `(path, whole, tell)`: a number for the others. `tell(undefined, changes)` hears of whether
+    // a content changed and of the name, in turn.
+    define.now("watch", |rt, state, args| {
+        let path = path(rt, state, args, 0)?;
+        let tell = rt.root_table().root(given(args, 2));
+        let (id, signal) = state.works.signal();
+        let watch = state
+            .machine
+            .watch(&path, flag(args, 1), move || signal.send());
+        done(rt, state, watch, |_, state, watch| {
+            state.works.last(id, tell, move |rt| {
+                let roots = rt.root_table();
+                let mut all = Vec::new();
+                for change in watch.changes().take() {
+                    all.push(roots.root(Value::Bool(change.is_content)));
+                    let name = change.name.map(|file| name(rt, &file)).transpose()?;
+                    all.push(roots.root(name.unwrap_or(Value::Null)));
+                }
+                let all = all.iter().map(Rooted::value).collect();
+                Ok(Value::Object(rt.new_array(all)))
+            });
+            // Far fewer than what a number can hold.
+            #[allow(clippy::cast_precision_loss)]
+            Ok(Value::Number(id as f64))
+        })
+    });
+    define.now("unwatch", |rt, state, args| {
+        state.works.end_lasting(u64::from(bits(rt, args, 0)?));
+        Ok(Value::Undefined)
+    });
+    // `(number, whether the program goes on for it)`
+    define.now("keepWatching", |rt, state, args| {
+        let id = u64::from(bits(rt, args, 0)?);
+        state.works.keep_lasting(id, flag(args, 1));
+        Ok(Value::Undefined)
+    });
+}
+
 /// The object with the functions.
 pub fn functions(rt: &mut Runtime, state: &Rc<State>) -> Value {
     let object = rt.new_object();
@@ -258,6 +301,7 @@ pub fn functions(rt: &mut Runtime, state: &Rc<State>) -> Value {
         define_looking(&mut define);
         define_changing(&mut define);
         define_open(&mut define);
+        define_watching(&mut define);
     }
     object.value()
 }
@@ -494,7 +538,7 @@ fn define_reading(define: &mut Define<'_>) {
         let size = rt.bytes_of(&into.value()).map_or(0, <[u8]>::len);
         let range = range(rt, args, size)?;
         let start = state.machine.read_open_later(number, range.len(), place);
-        let start = start.map(|(weight, task)| Start::holding(weight, move |_| task));
+        let start = start.map(|(weight, task)| Start::holding(weight, false, move |_| task));
         let finish = move |rt: &mut Runtime, _: &State, bytes: Vec<u8>| {
             // Its buffer may have been given away or cut meanwhile.
             let into = into.value();
@@ -535,8 +579,9 @@ fn define_reading(define: &mut Define<'_>) {
             return Ok((Ok(Task::ready(written).into()), finish));
         }
         let from = rt.root_table().root(from);
+        let may_wait = state.machine.may_wait(number).unwrap_or(false);
         let start = state.machine.write_open_later(number, place).map(|task| {
-            Start::holding(range.len(), move |rt| {
+            Start::holding(range.len(), may_wait, move |rt| {
                 // Its buffer may have been given away or cut meanwhile.
                 let from = from.value();
                 let bytes = rt.bytes_of(&from).and_then(|all| all.get(range));

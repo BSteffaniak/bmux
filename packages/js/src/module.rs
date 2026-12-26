@@ -21,6 +21,13 @@ pub trait ModuleHost {
         referrer: &str,
     ) -> Result<String, ModuleFailure>;
 
+    /// The module to load for one that imports only `names` from the module `name`: that one,
+    /// or another that has them, which spares the host to make the others.
+    fn narrow(&mut self, name: String, names: &[String]) -> String {
+        let _ = names;
+        name
+    }
+
     /// The source of the module `name`, which `referrer` is the first to import. Another import
     /// asks again if the module or what it imports cannot be loaded.
     ///
@@ -107,4 +114,22 @@ pub struct ModuleInfo {
     pub functions: Vec<(u16, Rc<FunctionCode>)>,
     /// The body uses top-level `await`.
     pub has_tla: bool,
+}
+
+impl ModuleInfo {
+    /// What the module imports by name from its request \`index\`; \`None\` if that can be all.
+    pub(crate) fn names_from(&self, index: usize) -> Option<Vec<Atom>> {
+        if self.star_exports.contains(&index) {
+            return None;
+        }
+        let imports = self.imports.iter().map(|(request, name)| (request, name));
+        let exports = self
+            .indirect_exports
+            .iter()
+            .map(|(_, request, name)| (request, name));
+        let all = imports.chain(exports);
+        all.filter(|(request, _)| **request == index)
+            .map(|(_, name)| *name)
+            .collect()
+    }
 }

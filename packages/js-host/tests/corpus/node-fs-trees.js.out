@@ -1,0 +1,311 @@
+-- copyOptions
+cp [] failed { name: 'TypeError', code: 'ERR_INVALID_ARG_TYPE', message: 'The "src" argument must be of type string or an instance of Buffer or URL. Received undefined', syscall: undefined, path: undefined, dest: undefined, errno: undefined, info: undefined }
+cp [ 1, 'a' ] failed { name: 'TypeError', code: 'ERR_INVALID_ARG_TYPE', message: 'The "src" argument must be of type string or an instance of Buffer or URL. Received type number (1)', syscall: undefined, path: undefined, dest: undefined, errno: undefined, info: undefined }
+cp [ 'x' ] failed { name: 'TypeError', code: 'ERR_INVALID_ARG_TYPE', message: 'The "dest" argument must be of type string or an instance of Buffer or URL. Received undefined', syscall: undefined, path: undefined, dest: undefined, errno: undefined, info: undefined }
+cp [ 'x', 1 ] failed { name: 'TypeError', code: 'ERR_INVALID_ARG_TYPE', message: 'The "dest" argument must be of type string or an instance of Buffer or URL. Received type number (1)', syscall: undefined, path: undefined, dest: undefined, errno: undefined, info: undefined }
+cp [ 'x\x00', 'a' ] failed { name: 'TypeError', code: 'ERR_INVALID_ARG_VALUE', message: "The argument 'src' must be a string, Uint8Array, or URL without null bytes. Received 'x\\x00'", syscall: undefined, path: undefined, dest: undefined, errno: undefined, info: undefined }
+cp [ 'x', 'n', 1 ] failed { name: 'TypeError', code: 'ERR_INVALID_ARG_TYPE', message: 'The "options" argument must be of type object. Received type number (1)', syscall: undefined, path: undefined, dest: undefined, errno: undefined, info: undefined }
+cp [ 'x', 'n', null ] failed { name: 'TypeError', code: 'ERR_INVALID_ARG_TYPE', message: 'The "options" argument must be of type object. Received null', syscall: undefined, path: undefined, dest: undefined, errno: undefined, info: undefined }
+cp [ 'x', 'n', 'a' ] failed { name: 'TypeError', code: 'ERR_INVALID_ARG_TYPE', message: `The "options" argument must be of type object. Received type string ('a')`, syscall: undefined, path: undefined, dest: undefined, errno: undefined, info: undefined }
+cp [ 'x', 'n', { force: 1 } ] failed { name: 'TypeError', code: 'ERR_INVALID_ARG_TYPE', message: 'The "options.force" property must be of type boolean. Received type number (1)', syscall: undefined, path: undefined, dest: undefined, errno: undefined, info: undefined }
+cp [ 'x', 'n', { filter: 1 } ] failed { name: 'TypeError', code: 'ERR_INVALID_ARG_TYPE', message: 'The "options.filter" property must be of type function. Received type number (1)', syscall: undefined, path: undefined, dest: undefined, errno: undefined, info: undefined }
+cp [ 'x', 'n', { mode: 9 } ] failed { name: 'RangeError', code: 'ERR_OUT_OF_RANGE', message: 'The value of "mode" is out of range. It must be >= 0 && <= 7. Received 9', syscall: undefined, path: undefined, dest: undefined, errno: undefined, info: undefined }
+cp [ 'x', 'n', { mode: 'x' } ] failed { name: 'TypeError', code: 'ERR_INVALID_ARG_TYPE', message: `The "mode" argument must be of type number. Received type string ('x')`, syscall: undefined, path: undefined, dest: undefined, errno: undefined, info: undefined }
+cp [ 'x', 'n', { recursive: 'x' } ] failed { name: 'TypeError', code: 'ERR_INVALID_ARG_TYPE', message: `The "options.recursive" property must be of type boolean. Received type string ('x')`, syscall: undefined, path: undefined, dest: undefined, errno: undefined, info: undefined }
+cp [ 'x', 'n', { errorOnExist: 0 } ] failed { name: 'TypeError', code: 'ERR_INVALID_ARG_TYPE', message: 'The "options.errorOnExist" property must be of type boolean. Received type number (0)', syscall: undefined, path: undefined, dest: undefined, errno: undefined, info: undefined }
+cp [ 'x', 'n', { preserveTimestamps: 0 } ] failed { name: 'TypeError', code: 'ERR_INVALID_ARG_TYPE', message: 'The "options.preserveTimestamps" property must be of type boolean. Received type number (0)', syscall: undefined, path: undefined, dest: undefined, errno: undefined, info: undefined }
+cp [ 'x', 'n', { dereference: true, verbatimSymlinks: true } ] failed { name: 'TypeError', code: 'ERR_INCOMPATIBLE_OPTION_PAIR', message: 'Option "dereference" cannot be used in combination with option "verbatimSymlinks"', syscall: undefined, path: undefined, dest: undefined, errno: undefined, info: undefined }
+cp { name: 'TypeError', code: 'ERR_INVALID_ARG_TYPE', message: 'The "cb" argument must be of type function. Received undefined', syscall: undefined, path: undefined, dest: undefined, errno: undefined, info: undefined }
+cp { name: 'TypeError', code: 'ERR_INVALID_ARG_TYPE', message: 'The "cb" argument must be of type function. Received undefined', syscall: undefined, path: undefined, dest: undefined, errno: undefined, info: undefined }
+cp { name: 'TypeError', code: 'ERR_INVALID_ARG_TYPE', message: 'The "dest" argument must be of type string or an instance of Buffer or URL. Received type number (1)', syscall: undefined, path: undefined, dest: undefined, errno: undefined, info: undefined }
+lengths 4 3 3 'cp'
+called null 'x'
+called { name: 'Error', code: 'ENOENT', message: "ENOENT: no such file or directory, lstat 'none'", syscall: 'lstat', path: 'none', dest: undefined, errno: -2, info: undefined }
+-- copyFiles
+cp [ 'none', 'a' ] failed { name: 'Error', code: 'ENOENT', message: "ENOENT: no such file or directory, lstat 'none'", syscall: 'lstat', path: 'none', dest: undefined, errno: -2, info: undefined }
+cp [ 'x', 'new/deep/x' ] undefined
+cp [ 'x', 'kept', { preserveTimestamps: true } ] undefined
+time 2000
+cp [ 'x', 'y', { force: false } ] undefined
+y 'y'
+cp [ 'x', 'y', { force: false, errorOnExist: true } ] failed { name: 'SystemError', code: 'ERR_FS_CP_EEXIST', message: 'Target already exists: cp returned EEXIST (y already exists) y', syscall: 'cp', path: 'y', dest: undefined, errno: 17, info: { message: 'y already exists', path: 'y', syscall: 'cp', errno: 17, code: 'EEXIST' } }
+cp [ 'x', 'y', { mode: 1 } ] undefined
+y 'x' '700'
+cp [ 'x', 'x' ] failed { name: 'SystemError', code: 'ERR_FS_CP_EINVAL', message: 'Invalid src or dest: cp returned EINVAL (src and dest cannot be the same) x', syscall: 'cp', path: 'x', dest: undefined, errno: 22, info: { message: 'src and dest cannot be the same', path: 'x', syscall: 'cp', errno: 22, code: 'EINVAL' } }
+cp [ 'x', 'dir' ] failed { name: 'SystemError', code: 'ERR_FS_CP_NON_DIR_TO_DIR', message: 'Cannot overwrite directory with non-directory: cp returned ENOTDIR (cannot overwrite directory dir with non-directory x) dir', syscall: 'cp', path: 'dir', dest: undefined, errno: 20, info: { message: 'cannot overwrite directory dir with non-directory x', path: 'dir', syscall: 'cp', errno: 20, code: 'ENOTDIR' } }
+cp [ 'x', 'y/z' ] failed { name: 'Error', code: 'ENOTDIR', message: "ENOTDIR: not a directory, lstat 'y/z'", syscall: 'lstat', path: 'y/z', dest: undefined, errno: -20, info: undefined }
+cp [ 'locked', 'locked2', { preserveTimestamps: true } ] undefined
+cp [ 'locked', 'locked2' ] undefined
+rights '444'
+cp [ 'x', 'filtered', { filter: [AsyncFunction: filter] } ] undefined
+cp [ 'x', 'filtered', { filter: [Function: filter] } ] failed { name: 'Error', code: undefined, message: 'mine', syscall: undefined, path: undefined, dest: undefined, errno: undefined, info: undefined }
+cp [ 'x', 'filtered', { filter: [AsyncFunction: filter] } ] failed { name: 'Error', code: undefined, message: 'mine later', syscall: undefined, path: undefined, dest: undefined, errno: undefined, info: undefined }
+filtered false
+-- copyTrees
+cp [ 's', 's2' ] failed { name: 'SystemError', code: 'ERR_FS_EISDIR', message: 'Path is a directory: cp returned EISDIR (s is a directory (not copied)) s', syscall: 'cp', path: 's', dest: undefined, errno: 21, info: { message: 's is a directory (not copied)', path: 's', syscall: 'cp', errno: 21, code: 'EISDIR' } }
+cp [ 's', 'dir' ] failed { name: 'SystemError', code: 'ERR_FS_EISDIR', message: 'Path is a directory: cp returned EISDIR (s is a directory (not copied)) s', syscall: 'cp', path: 's', dest: undefined, errno: 21, info: { message: 's is a directory (not copied)', path: 's', syscall: 'cp', errno: 21, code: 'EISDIR' } }
+cp [ 's', 'x', { recursive: true } ] failed { name: 'SystemError', code: 'ERR_FS_CP_DIR_TO_NON_DIR', message: 'Cannot overwrite non-directory with directory: cp returned EISDIR (cannot overwrite non-directory x with directory s) x', syscall: 'cp', path: 'x', dest: undefined, errno: 21, info: { message: 'cannot overwrite non-directory x with directory s', path: 'x', syscall: 'cp', errno: 21, code: 'EISDIR' } }
+cp [ 's', 's', { recursive: true } ] failed { name: 'SystemError', code: 'ERR_FS_CP_EINVAL', message: 'Invalid src or dest: cp returned EINVAL (src and dest cannot be the same) s', syscall: 'cp', path: 's', dest: undefined, errno: 22, info: { message: 'src and dest cannot be the same', path: 's', syscall: 'cp', errno: 22, code: 'EINVAL' } }
+cp [ 's', 's/sub/more', { recursive: true } ] failed { name: 'SystemError', code: 'ERR_FS_CP_EINVAL', message: 'Invalid src or dest: cp returned EINVAL (cannot copy s to a subdirectory of self s/sub/more) s/sub/more', syscall: 'cp', path: 's/sub/more', dest: undefined, errno: 22, info: { message: 'cannot copy s to a subdirectory of self s/sub/more', path: 's/sub/more', syscall: 'cp', errno: 22, code: 'EINVAL' } }
+cp [ 's', 's2', { recursive: true } ] undefined
+  s2: [ 'f 644', 'in 755', 'in/deep 755', 'in/g 644', 'ld -> /D/s/in', 'lost -> /D/s/gone', 'rel -> /D/s/f' ]
+cp [ 's', 's3', { recursive: true, verbatimSymlinks: true } ] undefined
+  s3: [ 'f 644', 'in 755', 'in/deep 755', 'in/g 644', 'ld -> in', 'lost -> gone', 'rel -> f' ]
+cp [ 's', 's4', { recursive: true, dereference: true } ] undefined
+  s4: [ 'f 644', 'in 755', 'in/deep 755', 'in/g 644', 'ld 755', 'ld/deep 755', 'ld/g 644', 'rel 644' ]
+cp [ 's', 's2', { recursive: true } ] failed { name: 'SystemError', code: 'ERR_FS_CP_EINVAL', message: 'Invalid src or dest: cp returned EINVAL (cannot copy /D/s/in to a subdirectory of self /D/s/in) s2/ld', syscall: 'cp', path: 's2/ld', dest: undefined, errno: 22, info: { message: 'cannot copy /D/s/in to a subdirectory of self /D/s/in', path: 's2/ld', syscall: 'cp', errno: 22, code: 'EINVAL' } }
+cp [ 's', 's2', { recursive: true, force: false, errorOnExist: true } ] failed { name: 'SystemError', code: 'ERR_FS_CP_EEXIST', message: 'Target already exists: cp returned EEXIST (s2 already exists) s2', syscall: 'cp', path: 's2', dest: undefined, errno: 17, info: { message: 's2 already exists', path: 's2', syscall: 'cp', errno: 17, code: 'EEXIST' } }
+cp [ 's', 's5', { recursive: true, filter: [Function: filter] } ] undefined
+asked [ 's s5', 's/f s5/f', 's/in s5/in', 's/ld s5/ld', 's/rel s5/rel' ]
+  s5: [ 'f 644', 'ld -> /D/s/in', 'rel -> /D/s/f' ]
+cp [ 's', 's6', { recursive: true, filter: [Function: filter] } ] undefined
+nothing false
+cp [ 's', 'into', { recursive: true } ] failed { name: 'SystemError', code: 'ERR_FS_CP_NON_DIR_TO_DIR', message: 'Cannot overwrite directory with non-directory: cp returned ENOTDIR (cannot overwrite directory into/f with non-directory s/f) into/f', syscall: 'cp', path: 'into/f', dest: undefined, errno: 20, info: { message: 'cannot overwrite directory into/f with non-directory s/f', path: 'into/f', syscall: 'cp', errno: 20, code: 'ENOTDIR' } }
+cp [ 's', 'onto', { recursive: true } ] failed { name: 'SystemError', code: 'ERR_FS_CP_DIR_TO_NON_DIR', message: 'Cannot overwrite non-directory with directory: cp returned EISDIR (cannot overwrite non-directory onto/in with directory s/in) onto/in', syscall: 'cp', path: 'onto/in', dest: undefined, errno: 21, info: { message: 'cannot overwrite non-directory onto/in with directory s/in', path: 'onto/in', syscall: 'cp', errno: 21, code: 'EISDIR' } }
+cp [ 'closed', 'closed2', { recursive: true } ] undefined
+rights '500'
+-- copyLinks
+cp [ 'lx', 'lx2' ] undefined
+lx2 '/D/x'
+cp [ 'lx', 'y' ] failed { name: 'Error', code: 'EEXIST', message: "EEXIST: file already exists, symlink '/D/x' -> 'y'", syscall: 'symlink', path: '/D/x', dest: 'y', errno: -17, info: undefined }
+cp [ 'lx', 'lx2' ] undefined
+cp [ 'y', 'lx2' ] undefined
+lx2 true 'x'
+cp [ 'ls', 'ls2' ] undefined
+ls2 '/D/s'
+cp [ 'ls', 'ls3', { dereference: true } ] failed { name: 'SystemError', code: 'ERR_FS_EISDIR', message: 'Path is a directory: cp returned EISDIR (ls is a directory (not copied)) ls', syscall: 'cp', path: 'ls', dest: undefined, errno: 21, info: { message: 'ls is a directory (not copied)', path: 'ls', syscall: 'cp', errno: 21, code: 'EISDIR' } }
+cp [ 'ls', 's/in/back', { recursive: true, dereference: true } ] failed { name: 'SystemError', code: 'ERR_FS_CP_EINVAL', message: 'Invalid src or dest: cp returned EINVAL (cannot copy ls to a subdirectory of self /D/s/in) /D/s/in', syscall: 'cp', path: '/D/s/in', dest: undefined, errno: 22, info: { message: 'cannot copy ls to a subdirectory of self /D/s/in', path: '/D/s/in', syscall: 'cp', errno: 22, code: 'EINVAL' } }
+cp [ 'round', 'round2', { recursive: true } ] undefined
+  round2: [ 'a 755', 'a/up -> /D/round' ]
+cp [ 'k', 'm', { recursive: true } ] failed { name: 'SystemError', code: 'ERR_FS_CP_SYMLINK_TO_SUBDIRECTORY', message: 'Cannot overwrite symlink in subdirectory of self: cp returned EINVAL (cannot overwrite /D/s with /D/s/in) m/l', syscall: 'cp', path: 'm/l', dest: undefined, errno: 22, info: { message: 'cannot overwrite /D/s with /D/s/in', path: 'm/l', syscall: 'cp', errno: 22, code: 'EINVAL' } }
+cp [ 'm', 'k', { recursive: true } ] failed { name: 'SystemError', code: 'ERR_FS_CP_EINVAL', message: 'Invalid src or dest: cp returned EINVAL (cannot copy /D/s to a subdirectory of self /D/s/in) k/l', syscall: 'cp', path: 'k/l', dest: undefined, errno: 22, info: { message: 'cannot copy /D/s to a subdirectory of self /D/s/in', path: 'k/l', syscall: 'cp', errno: 22, code: 'EINVAL' } }
+links '../s/in' '../s'
+-- copySync
+cpSync undefined
+cpSync undefined
+  sync: [ 's 755', 's/f 644', 's/in 755', 's/in/deep 755', 's/in/g 644', 's/ld -> /D/s/in', 's/rel -> /D/s/f', 'x 700' ]
+cpSync undefined
+cpSync [] failed { name: 'TypeError', code: 'ERR_INVALID_ARG_TYPE', message: 'The "src" argument must be of type string or an instance of Buffer or URL. Received undefined', syscall: undefined, path: undefined, dest: undefined, errno: undefined, info: undefined }
+cpSync [ 'x' ] failed { name: 'TypeError', code: 'ERR_INVALID_ARG_TYPE', message: 'The "dest" argument must be of type string or an instance of Buffer or URL. Received undefined', syscall: undefined, path: undefined, dest: undefined, errno: undefined, info: undefined }
+cpSync [ 'x', 'n', 1 ] failed { name: 'TypeError', code: 'ERR_INVALID_ARG_TYPE', message: 'The "options" argument must be of type object. Received type number (1)', syscall: undefined, path: undefined, dest: undefined, errno: undefined, info: undefined }
+cpSync [ 'x', 'n', { mode: 9 } ] failed { name: 'RangeError', code: 'ERR_OUT_OF_RANGE', message: 'The value of "mode" is out of range. It must be >= 0 && <= 7. Received 9', syscall: undefined, path: undefined, dest: undefined, errno: undefined, info: undefined }
+cpSync [ 'none', 'n' ] failed { name: 'Error', code: 'ENOENT', message: "ENOENT: no such file or directory, lstat 'none'", syscall: 'lstat', path: 'none', dest: undefined, errno: -2, info: undefined }
+cpSync [ 'x', 'n', { filter: [AsyncFunction: filter] } ] failed { name: 'TypeError', code: 'ERR_INVALID_RETURN_VALUE', message: 'Expected boolean to be returned from the "filter" function but got an instance of Promise.', syscall: undefined, path: undefined, dest: undefined, errno: undefined, info: undefined }
+-- directories
+opendir options failed { name: 'RangeError', code: 'ERR_OUT_OF_RANGE', message: 'The value of "options.bufferSize" is out of range. It must be >= 1 && <= 4294967295. Received 0', syscall: undefined, path: undefined, dest: undefined, errno: undefined, info: undefined }
+opendir options failed { name: 'TypeError', code: 'ERR_INVALID_ARG_TYPE', message: `The "options.bufferSize" property must be of type number. Received type string ('1')`, syscall: undefined, path: undefined, dest: undefined, errno: undefined, info: undefined }
+opendir options failed { name: 'TypeError', code: 'ERR_INVALID_ARG_VALUE', message: "The argument 'encoding' is invalid encoding. Received 'x'", syscall: undefined, path: undefined, dest: undefined, errno: undefined, info: undefined }
+opendir path failed { name: 'TypeError', code: 'ERR_INVALID_ARG_TYPE', message: 'The "path" argument must be of type string or an instance of Buffer or URL. Received type number (1)', syscall: undefined, path: undefined, dest: undefined, errno: undefined, info: undefined }
+missing failed { name: 'Error', code: 'ENOENT', message: "ENOENT: no such file or directory, opendir 'none'", syscall: 'opendir', path: 'none', dest: undefined, errno: -2, info: undefined }
+no directory failed { name: 'Error', code: 'ENOTDIR', message: "ENOTDIR: not a directory, opendir 'o/f'", syscall: 'opendir', path: 'o/f', dest: undefined, errno: -20, info: undefined }
+no callback failed { name: 'TypeError', code: 'ERR_INVALID_ARG_TYPE', message: 'The "callback" argument must be of type function. Received undefined', syscall: undefined, path: undefined, dest: undefined, errno: undefined, info: undefined }
+made failed { name: 'TypeError', code: 'ERR_MISSING_ARGS', message: 'The "handle" argument must be specified', syscall: undefined, path: undefined, dest: undefined, errno: undefined, info: undefined }
+Dir 'Dir' 3 2 3
+names 'o' [ [ '.dot', 'o', true, false ], [ 'b', 'o', false, true ], [ 'f', 'o', true, false ] ] null
+closed undefined
+readSync failed { name: 'Error', code: 'ERR_DIR_CLOSED', message: 'Directory handle was closed', syscall: undefined, path: undefined, dest: undefined, errno: undefined, info: undefined }
+closeSync failed { name: 'Error', code: 'ERR_DIR_CLOSED', message: 'Directory handle was closed', syscall: undefined, path: undefined, dest: undefined, errno: undefined, info: undefined }
+read failed { name: 'Error', code: 'ERR_DIR_CLOSED', message: 'Directory handle was closed', syscall: undefined, path: undefined, dest: undefined, errno: undefined, info: undefined }
+read failed { name: 'Error', code: 'ERR_DIR_CLOSED', message: 'Directory handle was closed', syscall: undefined, path: undefined, dest: undefined, errno: undefined, info: undefined }
+close failed { name: 'Error', code: 'ERR_DIR_CLOSED', message: 'Directory handle was closed', syscall: undefined, path: undefined, dest: undefined, errno: undefined, info: undefined }
+recursive [ 'o .dot', 'o b', 'o f', 'o/b c', 'o/b g', 'o/b/c h' ]
+left failed { name: 'Error', code: 'ERR_DIR_CLOSED', message: 'Directory handle was closed', syscall: undefined, path: undefined, dest: undefined, errno: undefined, info: undefined }
+busy failed { name: 'Error', code: 'ERR_DIR_CONCURRENT_OPERATION', message: 'Cannot do synchronous work on directory handle with concurrent asynchronous operations', syscall: undefined, path: undefined, dest: undefined, errno: undefined, info: undefined }
+busy failed { name: 'Error', code: 'ERR_DIR_CONCURRENT_OPERATION', message: 'Cannot do synchronous work on directory handle with concurrent asynchronous operations', syscall: undefined, path: undefined, dest: undefined, errno: undefined, info: undefined }
+read 'string'
+both [ false, false, true ]
+callback null null
+callback null
+bytes <Buffer 6f> true
+-- forAWhile
+now [ 'path', 'remove', Symbol(Symbol.dispose) ] 12 0
+removed undefined false undefined undefined
+later [ 'path', 'remove', Symbol(Symbol.asyncDispose) ] 14 true
+removed false undefined
+wrong failed { name: 'TypeError', code: 'ERR_INVALID_ARG_TYPE', message: 'The "prefix" argument must be of type string or an instance of Buffer or URL. Received type number (1)', syscall: undefined, path: undefined, dest: undefined, errno: undefined, info: undefined }
+missing failed { name: 'Error', code: 'ENOENT', message: "ENOENT: no such file or directory, mkdtemp 'no/such/aXXXXXX'", syscall: 'mkdtemp', path: 'no/such/aXXXXXX', dest: undefined, errno: -2, info: undefined }
+-- patterns
+* [
+  'a',    'e',
+  'f.js', 'g.ts',
+  'la',   'lost',
+  'n01',  'n02',
+  'n3'
+]
+** [
+  '.',          'a',
+  'a/F.JS',     'a/[x].js',
+  'a/b',        'a/b/c',
+  'a/b/c/i.js', 'a/b/h.js',
+  'a/f.js',     'e',
+  'e/one',      'e/to-a',
+  'f.js',       'g.ts',
+  'la',         'lost',
+  'n01',        'n02',
+  'n3'
+]
+**/ [ '.', 'a', 'a/b', 'a/b/c', 'e' ]
+*/ [ 'a', 'e' ]
+a/** [ 'a', 'a/F.JS', 'a/[x].js', 'a/b', 'a/b/c', 'a/b/c/i.js', 'a/b/h.js', 'a/f.js' ]
+**/*.js [ 'a/[x].js', 'a/b/c/i.js', 'a/b/h.js', 'a/f.js', 'f.js' ]
+.* [ '.dot', '.hid' ]
+**/.* [ '.dot', '.hid', 'a/.dot' ]
+*.{js,ts} [ 'f.js', 'g.ts' ]
+a/{b,b/c}/* [ 'a/b/c', 'a/b/c/i.js', 'a/b/h.js' ]
+a/[[]x].js [ 'a/[x].js' ]
+a/\[x].js []
+a/[f-g].js [ 'a/f.js' ]
+a/[!f]* [ 'a/F.JS', 'a/[x].js', 'a/b' ]
+a/[^f]* [ 'a/F.JS', 'a/[x].js', 'a/b' ]
+?.js [ 'f.js' ]
++(f|g).* [ 'f.js', 'g.ts' ]
+!(f).js []
+!(f)* [
+  'a',    'e',
+  'g.ts', 'la',
+  'lost', 'n01',
+  'n02',  'n3'
+]
+@(f|g).js [ 'f.js' ]
+*(f|a) [ 'a' ]
+?(f).js [ 'f.js' ]
+a/!(f|F).* [ 'a/[x].js' ]
+a/*(f|[[]x]).js [ 'a/[x].js', 'a/f.js' ]
+./*.js [ 'f.js' ]
+././a/* [ 'a/F.JS', 'a/[x].js', 'a/b', 'a/f.js' ]
+a/../*.js [ 'f.js' ]
+../g/*.js [ '../g/f.js' ]
+a//f.js [ 'a/f.js' ]
+a/b/ [ 'a/b' ]
+a/f.js/ []
+ []
+. []
+.. []
+a/. [ 'a' ]
+a/*/. [ 'a/b' ]
+a/**/b/** [ 'a/b', 'a/b/c', 'a/b/c/i.js', 'a/b/h.js' ]
+**/b [ 'a/b' ]
+**/b/**/*.js [ 'a/b/c/i.js', 'a/b/h.js' ]
+e/** [ 'e', 'e/one', 'e/to-a' ]
+e/to-a/* [ 'e/to-a/F.JS', 'e/to-a/[x].js', 'e/to-a/b', 'e/to-a/f.js' ]
+e/*/f.js []
+**/to-a/** []
+la/* [ 'la/F.JS', 'la/[x].js', 'la/b', 'la/f.js' ]
+lost [ 'lost' ]
+lo* [ 'lost' ]
+none []
+none/* []
+a/**b [ 'a/b' ]
+a/**.js [ 'a/[x].js', 'a/f.js' ]
+n{01..03} [ 'n01', 'n02' ]
+n{1..3} [ 'n3' ]
+{a,e}/* [ 'a/F.JS', 'a/[x].js', 'a/b', 'a/f.js', 'e/one', 'e/to-a' ]
+a/b/.. [ 'a' ]
+#f []
+!f.js []
+[a] [ 'a' ]
+[] []
+[ []
+a/[x].js []
+a/[[:alpha:]].js [ 'a/f.js' ]
+a/[[:upper:]]* [ 'a/F.JS' ]
+{a []
+{a} []
+{a,} [ 'a' ]
+a/{,b/}*.js [ 'a/[x].js', 'a/b/h.js', 'a/f.js' ]
+**/**/f.js [ 'a/f.js', 'f.js' ]
+.//f.js [ 'f.js' ]
+a/**/ [ 'a', 'a/b', 'a/b/c' ]
+**/c/ [ 'a/b/c' ]
+*/*/* [ 'a/b/c', 'a/b/h.js' ]
+a/b/../* [ 'a/F.JS', 'a/[x].js', 'a/b', 'a/f.js' ]
+**/** [
+  '.',          'a',
+  'a/F.JS',     'a/[x].js',
+  'a/b',        'a/b/c',
+  'a/b/c/i.js', 'a/b/h.js',
+  'a/f.js',     'e',
+  'e/one',      'e/to-a',
+  'f.js',       'g.ts',
+  'la',         'lost',
+  'n01',        'n02',
+  'n3'
+]
+.hid/** [ '.hid', '.hid/x', '.hid/x/j.js' ]
+*/x []
+.*/x/* [ '.hid/x/j.js' ]
+several [ 'e/one', 'e/to-a', 'f.js' ]
+whole [ '/D/g/f.js' ]
+options [ 'cwd' ] [ '[x].js', 'b/c/i.js', 'b/h.js', 'f.js' ]
+options [ 'cwd' ] []
+options [ 'cwd' ] [ '[x].js', 'b/c/i.js', 'b/h.js', 'f.js' ]
+options [ 'a' ] [ 'f.js' ]
+options [ 'a/**' ] [ 'f.js' ]
+options [ '**/b' ] [ 'a/[x].js', 'a/f.js', 'f.js' ]
+options [ '*.js' ] [ 'a/[x].js', 'a/b/c/i.js', 'a/b/h.js', 'a/f.js' ]
+options [Function: exclude] [ 'f.js' ]
+options [Function: exclude] []
+options [ 'followSymlinks' ] [
+  'a/[x].js',      'a/b/c/i.js',
+  'a/b/h.js',      'a/f.js',
+  'e/to-a/[x].js', 'e/to-a/b/c/i.js',
+  'e/to-a/b/h.js', 'e/to-a/f.js',
+  'f.js',          'la/[x].js',
+  'la/b/c/i.js',   'la/b/h.js',
+  'la/f.js'
+]
+entries [ [ 'f.js', '.', true ], [ 'f.js', 'a', true ] ]
+entries [ [ 'f.js', 'a', true ] ]
+entries [ [ 'f.js', '/D/g/a', true ] ]
+glob [] failed { name: 'TypeError', code: 'ERR_INVALID_ARG_TYPE', message: 'The "patterns" argument must be of type string. Received undefined', syscall: undefined, path: undefined, dest: undefined, errno: undefined, info: undefined }
+glob [ 1 ] failed { name: 'TypeError', code: 'ERR_INVALID_ARG_TYPE', message: 'The "patterns" argument must be of type string. Received type number (1)', syscall: undefined, path: undefined, dest: undefined, errno: undefined, info: undefined }
+glob [ [ 1 ] ] failed { name: 'TypeError', code: 'ERR_INVALID_ARG_TYPE', message: 'The "patterns[0]" argument must be of type string. Received type number (1)', syscall: undefined, path: undefined, dest: undefined, errno: undefined, info: undefined }
+glob [ '*', { exclude: 'x' } ] failed { name: 'TypeError', code: 'ERR_INVALID_ARG_TYPE', message: `The "options.exclude" property must be of type function or string[]. Received type string ('x')`, syscall: undefined, path: undefined, dest: undefined, errno: undefined, info: undefined }
+glob [ '*', { exclude: [ 1 ] } ] failed { name: 'TypeError', code: 'ERR_INVALID_ARG_TYPE', message: 'The "options.exclude[0]" property must be of type string. Received type number (1)', syscall: undefined, path: undefined, dest: undefined, errno: undefined, info: undefined }
+no callback failed { name: 'TypeError', code: 'ERR_INVALID_ARG_TYPE', message: 'The "cb" argument must be of type function. Received undefined', syscall: undefined, path: undefined, dest: undefined, errno: undefined, info: undefined }
+callback null [ 'f.js' ]
+later [ 'a/[x].js', 'a/b/c/i.js', 'a/b/h.js', 'a/f.js', 'f.js' ]
+-- matching
+match '.dot' '*' false false false
+match 'a/b' 'a/*' true true true
+match 'a/b/' 'a/*' true true true
+match 'a/b' 'a/**' true true true
+match 'a' 'a/**' false false false
+match 'a/.x/b' '**/b' false false false
+match 'a/x/y/b' '**/b' true true true
+match 'a' '**' true true true
+match './a' 'a' false false false
+match 'a' './a' false false false
+match '/a' 'a' false false false
+match '/a/b' '/*/b' true true true
+match 'a/b' '*' false false false
+match 'A' 'a' false false false
+match 'a\\b' 'a/b' false false true
+match 'a/b' 'a\\b' true true true
+match 'x' '{x,y}' true true true
+match 'a/../b' 'b' true true true
+match '' '' true true true
+match 'a' '!b' false false false
+match 'a//b' 'a/b' true true true
+match '..' '**' false false false
+match 'a/b/c' 'a/**/c' true true true
+match 'a/c' 'a/**/c' true true true
+match 'foo.test.js' '*.@(test|spec).js' true true true
+match 'foo.js' '!(*.test).js' true true true
+match 'foo.test.js' '!(*.test).js' false false false
+match 'é' '?' true true true
+match 'a.b' 'a?b' true true true
+match 'a+b' 'a+b' true true true
+match 'ab' 'a[b-a]' false false false
+match 'a-b' 'a-*' true true true
+match 'a-b' 'a[-x]b' true true true
+match 'a-b' 'a[x-]*' true true true
+match 'a^b' '?[x^]b' true true true
+match 'a$b' '*$b' true true true
+match 'a|b' '*|b' true true true
+match 'a}b)' '?}b)' true true true
+match 'a#b&c,d e~f' '?#b&c,d e~f' true true true
+match 'a]b' '?]b' true true true
+match 'a]b' '?[]]b' true true true
+match failed { name: 'TypeError', code: 'ERR_INVALID_ARG_TYPE', message: 'The "path" argument must be of type string. Received type number (1)', syscall: undefined, path: undefined, dest: undefined, errno: undefined, info: undefined }
+match failed { name: 'TypeError', code: 'ERR_INVALID_ARG_TYPE', message: 'The "pattern" argument must be of type string. Received type number (1)', syscall: undefined, path: undefined, dest: undefined, errno: undefined, info: undefined }

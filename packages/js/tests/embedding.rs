@@ -313,6 +313,53 @@ fn hidden_scripts_are_not_in_stack_traces() {
     );
 }
 
+/// Gives each module's own importers what they ask for.
+struct Narrow(Rc<RefCell<Vec<String>>>);
+
+impl ModuleHost for Narrow {
+    fn resolve(&mut self, _: Realm, name: &str, _: &str) -> Result<String, ModuleFailure> {
+        Ok(name.to_string())
+    }
+
+    fn narrow(&mut self, name: String, names: &[String]) -> String {
+        self.0
+            .borrow_mut()
+            .push(format!("{name}: {}", names.join(" ")));
+        if names.iter().any(|name| name == "b") || name != "all" {
+            return name;
+        }
+        "some".to_string()
+    }
+
+    fn fetch(&mut self, _: Realm, name: &str, _: &str) -> Result<String, ModuleFailure> {
+        Ok(match name {
+            "all" => "export const a = 1, b = 2; export default 3;",
+            "some" => "export const a = 'some'; export default 'other';",
+            "again" => "export { a as x } from 'all'; export { b } from 'all'; import 'all';",
+            "star" => "export * from 'all'; import { a } from 'all'; globalThis.star = a;",
+            _ => {
+                "import d, { a } from 'all'; import * as all from 'again'; \
+                  import { a as whole } from 'star'; import 'all'; \
+                  globalThis.found = [d, a, all.x, all.b, whole, star].join();"
+            }
+        }
+        .to_string())
+    }
+}
+
+#[test]
+fn a_module_host_hears_which_names_are_imported() {
+    let mut rt = runtime();
+    let asked = Rc::new(RefCell::new(Vec::new()));
+    rt.set_module_host(Box::new(Narrow(Rc::clone(&asked))));
+    rt.eval_module("await import('main'); await import('all');", "first")
+        .unwrap();
+    let found = rt.get_global("found").unwrap();
+    assert_eq!(rt.display_value(&found), "other,some,1,2,1,1");
+    // Not for what can ask for all.
+    assert_eq!(asked.take(), ["all: default a", "all: a b", "star: a"]);
+}
+
 /// Modules by name; `run(name)` in scripts runs one at once.
 struct Sources(std::collections::BTreeMap<&'static str, &'static str>);
 

@@ -12,6 +12,46 @@ fn run(code: &str) -> Run {
 }
 
 #[test]
+fn only_what_is_watched_with_persistence_keeps_the_program() {
+    let run = run(r#"
+        const fs = require("fs"), root = fs.mkdtempSync(require("path").join(require("os").tmpdir(), "js-watch-"));
+        const none = () => {};
+        fs.watchFile("none", { interval: 20, persistent: false }, none);
+        fs.watch(root, { persistent: false }, none);
+        fs.watch(root).unref();
+        const watcher = fs.watch(root);
+        let ended = false;
+        setTimeout(() => { ended = true; fs.rmdirSync(root); watcher.close(); }, 50).unref();
+        process.on("exit", () => console.log(ended));
+    "#);
+    assert_eq!(
+        (run.out.as_str(), run.err.as_str(), run.code),
+        ("true\n", "", 0)
+    );
+}
+
+/// An import of only some names spares the others: nobody may notice.
+#[test]
+fn imports_of_some_names_have_the_same_values() {
+    let run = run(r#"
+        import fs, { readFileSync } from "fs";
+        import { ReadStream, promises } from "node:fs";
+        import * as all from "fs";
+        export { createReadStream as made } from "fs";
+        const later = await import("fs");
+        const own = await import("node:fs/promises");
+        console.log(fs === all.default, readFileSync === all.readFileSync, ReadStream === all.ReadStream, later === all,
+            promises === all.promises, own.default === promises, Object.keys(fs).every((name) => fs[name] === all[name]));
+    "#);
+    assert_eq!(
+        (run.out.as_str(), run.err.as_str()),
+        ("true true true true true true true\n", "")
+    );
+    let none = self::run(r#"import { nope } from "fs"; import "path";"#).err;
+    assert!(none.contains("'node:fs' has no export 'nope'"), "{none}");
+}
+
+#[test]
 fn what_is_missing_says_so() {
     let modules = run(r#"
         for (const load of [() => require("net"), () => require("node:http")]) {
@@ -130,14 +170,14 @@ fn files_are_written_and_read() {
             try { act(); } catch (error) { console.log(error.code, error.syscall); }
         fs.rmSync(root, { recursive: true });
         console.log(fs.existsSync(root));
-        try { fs.watch("x", () => {}); } catch (error) { console.log(error.message); }
+        try { fs.openAsBlob("x"); } catch (error) { console.log(error.message); }
     "#);
     assert_eq!(
         (run.out.as_str(), run.err.as_str()),
         (
             "ONE more [ 'b', 'three' ]\n8 true false\n4 more 3  more\n\
              ENOENT open\nEBADF close\nEEXIST mkdir\nENOTEMPTY rmdir\nfalse\n\
-             Node's fs.watch() is not available in bmux js\n",
+             Node's fs.openAsBlob() is not available in bmux js\n",
             ""
         )
     );

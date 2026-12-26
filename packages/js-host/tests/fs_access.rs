@@ -143,6 +143,48 @@ fn streams_are_not_led_out() {
 }
 
 #[test]
+fn trees_are_not_walked_out() {
+    let tree = Tree::new("trees");
+    let code = "
+        t('cp file', () => fs.cpSync('to-file', 'n', { dereference: true })); t('cp into', () => fs.cpSync('file', 'to-dir/n'));
+        t('cp tree in', () => fs.cpSync('to-dir', 'n', { recursive: true, dereference: true }));
+        t('cp tree', () => fs.cpSync(out, 'n', { recursive: true }));
+        t('cp out', () => fs.cpSync('dir', out + 'n', { recursive: true }));
+        t('cp below', () => fs.cpSync('dir', 'n', { recursive: true, dereference: true }));
+        t('glob', () => fs.globSync('to-dir/*')); t('glob', () => fs.globSync('../out/*'));
+        t('glob', () => fs.globSync('*', { cwd: 'to-dir' }));
+        t('glob', () => fs.globSync('**/inner', { followSymlinks: true }));
+        t('opendir', () => fs.opendirSync('to-dir'));
+        t('watch', () => fs.watch('to-file')); t('watch', () => fs.watch('to-dir', { recursive: true }));
+        t('watchFile', () => fs.watchFile('to-file', () => {}));
+        t('for a while', () => fs.mkdtempDisposableSync('to-dir/x'));
+        fs.promises.cp('to-file', 'n', { dereference: true }).catch((e) => t('cp', () => { throw e; }));";
+    let refused = tree.tries(code, &["p"], &["p"]);
+    for line in refused.lines() {
+        assert!(line.contains(" ERR_ACCESS_DENIED "), "{line}");
+    }
+    assert_eq!(refused.lines().count(), 16, "{refused}");
+    // The links themselves can be copied, as they can be made.
+    let code = "
+        fs.rmSync('n', { recursive: true, force: true });
+        t('cp', () => fs.cpSync('dir', 'n', { recursive: true })); t('copied', () => fs.readdirSync('n/to-dir'));
+        console.log(fs.globSync('**').sort().join(' ')); console.log(fs.globSync(['to-*', '**/to-dir', '*/']).sort().join(' '));
+        const all = fs.opendirSync('dir', { recursive: true }), names = [];
+        for (let e; (e = all.readSync());) names.push(e.name);
+        console.log(names.sort().join(' '));
+        const heard = []; const w = fs.watch('.', { recursive: true }, (type, name) => heard.push(name));
+        fs.writeFileSync('dir/new', ''); fs.promises.watch(out).next().catch((e) => console.log(e.code));
+        setTimeout(() => { w.close(); console.log(heard.includes('dir/new')); }, 200);";
+    let own = tree.tries(code, &["p"], &["p"]);
+    assert_eq!(
+        own,
+        "cp ok\ncopied ERR_ACCESS_DENIED Read\n\
+         . dir dir/inner dir/to-dir file main.js n n/inner n/to-dir to-dir to-file to-new\n\
+         dir dir/to-dir n n/to-dir to-dir to-file to-new\ninner to-dir\nERR_ACCESS_DENIED\ntrue\n"
+    );
+}
+
+#[test]
 fn links_in_an_open_place_can_be_handled_themselves() {
     let tree = Tree::new("itself");
     let code = "

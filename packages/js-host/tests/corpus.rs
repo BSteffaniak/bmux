@@ -45,11 +45,12 @@ fn is_of_other_systems(script: &Path) -> bool {
         "node-fs.js",
         "node-fs-later.js",
         "node-fs-streams.js",
+        "node-fs-trees.js",
         "node-os.js",
         "node-process.js",
     ];
-    // The numbers and names of errors and signals.
-    let of_linux = ["node-util-system.js"];
+    // The numbers and names of errors and signals, and what is told of changes.
+    let of_linux = ["node-fs-watch.js", "node-util-system.js"];
     let is_one = |names: &[&str]| names.iter().any(|name| script.ends_with(name));
     !cfg!(unix) && is_one(&of_unix) || !cfg!(target_os = "linux") && is_one(&of_linux)
 }

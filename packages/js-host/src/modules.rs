@@ -27,6 +27,9 @@ const JSON_MODULE: &str = "export default import.meta.json;";
 /// Stands before the names of Node's modules.
 const BUILTIN: &str = "node:";
 
+/// Stands after such a name for a module without its costly exports (see [`builtins::costly`]).
+const CHEAP: &str = "?cheap";
+
 /// The file system as the resolver sees it: what may not be read is not there.
 pub struct ModuleFiles {
     machine: Rc<Machine>,
@@ -162,6 +165,28 @@ impl ModuleHost for Modules {
         }
     }
 
+    fn narrow(&mut self, name: String, names: &[String]) -> String {
+        let Some(module) = name.strip_prefix(BUILTIN) else {
+            return name;
+        };
+        let costly = builtins::costly(module);
+        if costly.is_empty() {
+            return name;
+        }
+        let known = builtins::names(module).unwrap_or_default();
+        let is_cheap = |wanted: &String| {
+            let mut known = known.split_ascii_whitespace();
+            wanted == "default"
+                || !costly.contains(&wanted.as_str())
+                    && known.any(|name| name.trim_end_matches("()") == wanted)
+        };
+        // An error for what is not there names the module as it is.
+        if !names.iter().all(is_cheap) {
+            return name;
+        }
+        format!("{name}{CHEAP}")
+    }
+
     fn fetch(&mut self, _: Realm, name: &str, referrer: &str) -> Result<String, ModuleFailure> {
         self.0.fetch(name, referrer)
     }
@@ -294,8 +319,11 @@ impl State {
             ));
         }
         if let Some(name) = name.strip_prefix(BUILTIN) {
+            let (name, without) = name
+                .strip_suffix(CHEAP)
+                .map_or((name, &[][..]), |name| (name, builtins::costly(name)));
             let names = builtins::names(name).unwrap_or_default();
-            return Ok(builtins::as_module(names));
+            return Ok(builtins::as_module(names, without));
         }
         let path = PathBuf::from(shown(name));
         let file = format!("'{}' imported from {}", path.display(), shown(referrer));
@@ -350,8 +378,9 @@ pub fn import_meta(state: &Rc<State>, rt: &mut Runtime, meta: Gc, name: &str) ->
         let key = rt.key(key);
         rt.create_data_property(meta, key, value).map(|_| ())
     };
-    if let Some(name) = name.strip_prefix(BUILTIN) {
-        rt.hide_in_stacks(&format!("{BUILTIN}{name}"));
+    if let Some(module) = name.strip_prefix(BUILTIN) {
+        rt.hide_in_stacks(name);
+        let name = module.strip_suffix(CHEAP).unwrap_or(module);
         let exports = state.builtin(rt, name)?;
         return set(rt, "builtin", exports);
     }

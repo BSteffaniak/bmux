@@ -149,6 +149,7 @@ fn files_refused(machine: &Machine) -> Vec<(&'static str, Denied)> {
         ("stat", why(machine.stat(none, true))),
         ("access", why(machine.access(none, 0))),
         ("list", why(machine.list(none))),
+        ("watch", why(machine.watch(none, false, || {}))),
         ("read_link", why(machine.read_link(none))),
         ("real_path", why(machine.real_path(none))),
         ("space", why(machine.space(none))),
@@ -266,6 +267,7 @@ fn every_method_that_needs_a_permission_refuses_without() {
             "unread_module",
             "wait_for",
             "wall_ms",
+            "watches_trees",
             "write",
             "write_open",
             "write_open_later",
@@ -283,7 +285,7 @@ fn only_the_machine_uses_the_crates_that_reach_the_system() {
                 look(&path, found);
             } else if path.extension().is_some_and(|end| end == "rs") {
                 let source = std::fs::read_to_string(&path).unwrap();
-                let crates = ["rustix", "sysinfo", "libc", "windows_sys"];
+                let crates = ["rustix", "sysinfo", "libc", "windows_sys", "notify"];
                 if crates
                     .iter()
                     .any(|name| source.contains(&format!("{name}::")))
@@ -298,7 +300,10 @@ fn only_the_machine_uses_the_crates_that_reach_the_system() {
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
         &mut found,
     );
-    assert_eq!(found.into_iter().collect::<Vec<_>>(), ["disk.rs", "os.rs"]);
+    assert_eq!(
+        found.into_iter().collect::<Vec<_>>(),
+        ["disk.rs", "os.rs", "watch.rs"]
+    );
 }
 
 #[test]

@@ -8,6 +8,7 @@ mod disk;
 pub mod files;
 mod os;
 pub mod tasks;
+pub mod watch;
 
 use std::cell::OnceCell;
 use std::ffi::OsStr;
@@ -20,6 +21,7 @@ use bmux_js_resolve::FileKind;
 
 use files::OpenFiles;
 use tasks::Task;
+use watch::Watcher;
 
 use crate::access::{Access, Denied, Need, Permissions, Place};
 use crate::system::{Stream, System, is_plain_name, real_path};
@@ -81,6 +83,7 @@ pub struct Machine {
     /// The places in the permissions that are links: to read, and to write.
     links: [Vec<PathBuf>; 2],
     open: OpenFiles,
+    watcher: Watcher,
     /// Where a program that is in no file runs.
     directory: PathBuf,
     program: OnceCell<Program>,
@@ -130,6 +133,7 @@ impl Machine {
             permissions,
             links,
             open: OpenFiles::default(),
+            watcher: Watcher::default(),
             directory: directory.to_path_buf(),
             program: OnceCell::new(),
         }

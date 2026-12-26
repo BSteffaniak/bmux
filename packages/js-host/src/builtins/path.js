@@ -322,6 +322,8 @@
     "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9", "COM\xb9", "COM\xb2", "COM\xb3", "LPT\xb9", "LPT\xb2", "LPT\xb3",
   ];
 
+  posix.matchesGlob = function matchesGlob(path, pattern) { return require("internal/glob").matchesGlob(path, pattern, false); };
+  win32.matchesGlob = function matchesGlob(path, pattern) { return require("internal/glob").matchesGlob(path, pattern, true); };
   posix.win32 = win32.win32 = win32;
   posix.posix = win32.posix = posix;
   posix._makeLong = posix.toNamespacedPath;

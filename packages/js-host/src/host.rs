@@ -945,7 +945,7 @@ impl Host {
             self.checkpoint()?;
             let timers = self.state.timers.borrow();
             let none = timers.next_due().is_none() && !timers.has_immediates();
-            if none && self.state.works.waiting() == 0 {
+            if none && !self.state.works.is_working() {
                 break;
             }
         }
@@ -967,7 +967,7 @@ impl Host {
             if self.state.timers.borrow().has_immediates() {
                 continue;
             }
-            let working = self.state.works.waiting() > 0;
+            let working = self.state.works.is_working();
             let due = {
                 let timers = self.state.timers.borrow();
                 if working {
@@ -994,13 +994,13 @@ impl Host {
     pub(crate) fn next_round(&self) -> Option<Duration> {
         let due = self.state.timers.borrow().next_any();
         let time = due.map(|due| due.saturating_sub(self.state.machine.elapsed()));
-        let work = (self.state.works.waiting() > 0).then_some(WORK_INTERVAL);
+        let work = self.state.works.is_heard().then_some(WORK_INTERVAL);
         time.into_iter().chain(work).min()
     }
 
     /// Waits, but not past the end of the run, nor after work is done.
     pub(crate) fn wait(&self, duration: Duration) -> Result<(), Stop> {
-        if self.state.works.waiting() > 0 {
+        if self.state.works.is_heard() {
             return self.wait_for_work(duration);
         }
         let left = self

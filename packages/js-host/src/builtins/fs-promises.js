@@ -191,6 +191,26 @@
     realpath: async (path, options) => act(core.nativeRealpath, path, options),
     async lchmod() { throw fail(Error, "ERR_METHOD_NOT_IMPLEMENTED", "The lchmod() method is not implemented"); },
   };
+  const add = (name, length, function_) => {
+    defineProperty(function_, "name", { value: name, configurable: true });
+    defineProperty(function_, "length", { value: length, configurable: true });
+    exports[name] = function_;
+  };
+  add("cp", 3, async (src, dest, options) => run(require("internal/copy").cp(src, dest, options, true)));
+  add("glob", 2, async function* (pattern, options) {
+    const { Walk } = require("internal/glob");
+    const walk = new Walk(pattern, options);
+    while (!walk.isOver) yield* await run(walk.next());
+  });
+  add("opendir", 3, async (path, options) => act(require("internal/directory").opendir, path, options));
+  add("mkdtempDisposable", 2, async (prefix, options) => {
+    const path = await run(steps.mkdtemp(prefix, options));
+    const whole = require("path").resolve(`${path}`);
+    const remove = async () => { await run(steps.rm(whole, { recursive: true, force: true })); };
+    return { path, remove, async [Symbol.asyncDispose]() { await remove(); } };
+  });
+  add("watch", 1, async function* (path, options) { yield* require("internal/watching").changes(path, options); });
+  defineProperty(exports.watch, "name", { value: "_watch", configurable: true });
   const LENGTHS = {
     access: 1, chmod: 2, chown: 3, copyFile: 3, lchown: 3, link: 2, lstat: 1, lutimes: 3, mkdir: 2, mkdtemp: 2, readlink: 2, rename: 2, rm: 2,
     rmdir: 2, stat: 1, statfs: 1, symlink: 3, truncate: 1, unlink: 1, utimes: 3,
@@ -198,9 +218,7 @@
   for (const [name, length] of Object.entries(LENGTHS)) {
     const one = acts[name], several = steps[name];
     const function_ = one ? async (a, b, c) => act(one, a, b, c) : async (a, b, c) => run(several(a, b, c));
-    defineProperty(function_, "name", { value: name, configurable: true });
-    defineProperty(function_, "length", { value: length, configurable: true });
-    exports[name] = function_;
+    add(name, length, function_);
   }
   defineProperty(exports, "constants", { value: constants, enumerable: true, configurable: true, writable: true });
   return exports;
