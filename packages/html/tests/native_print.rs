@@ -672,6 +672,21 @@ fn text_running_down_shows_every_glyph_once() {
         assert_eq!(shown.chars().filter(|c| *c == 'q').count(), 12, "{margin}");
         assert_eq!(shown.chars().count(), 6 * letters.len(), "{margin}");
     }
+    // Pages that hold no whole number of glyphs, where text that is not split by its glyphs
+    // (here runes) leaves no place to end above all of them.
+    let upright = "\u{1401}".repeat(52);
+    let every = |top: u32| {
+        format!("<div style='position:absolute;top:{top}px;height:900px'>{upright}</div>")
+    };
+    let every: String = (0..16).map(every).collect();
+    let runes = "\u{16a0}".repeat(52);
+    for margin in ["24.5px 0", "26px 0", "28px 0"] {
+        let body = format!(
+            "<body style='margin:0'><div style='writing-mode:vertical-rl;height:900px'>{every}<div style='position:absolute;top:0;height:900px'>{runes}</div></div>"
+        );
+        let shown = sheets(margin, &body).concat();
+        assert_eq!(shown.matches('\u{1401}').count(), 16 * 52, "{margin}");
+    }
     // Beside an image, too.
     let body = "<body style='margin:0'><img width=9 height=280 style='vertical-align:-20px'>line";
     assert_eq!(sheets("20px", body).concat().matches("line").count(), 1);

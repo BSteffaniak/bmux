@@ -3419,8 +3419,9 @@ fn is_text_line(f: &Fragment) -> bool {
 
 /// Where to cut `children`, sliced at `limit`, so that no text is cut in two.
 ///
-/// Above the line of text, or the glyph of text running down the page, that is there: above the first of them there, or `limit` when that
-/// would leave less than a quarter of the room.
+/// Above the first line of text, or glyph of text running down the page, that is there; or at
+/// `limit` when that would leave less than a quarter of the room. Text running down the page
+/// from its start on gets no more glyphs than fit.
 #[must_use]
 pub fn above_lines(children: &[Child], limit: f32, reaches: &Reaches) -> f32 {
     /// The top of the highest line or glyph across `y`, or `y`.
@@ -3448,20 +3449,63 @@ pub fn above_lines(children: &[Child], limit: f32, reaches: &Reaches) -> f32 {
             .fold(y, f32::min)
     }
     let mut at = limit;
+    let mut found = None;
     for _ in 0..32 {
         let above = children
             .iter()
             .map(|child| visit(child, at, reaches))
             .fold(at, f32::min);
         if above >= at - EPSILON {
-            return at;
+            found = Some(at);
+            break;
         }
         if above < limit / 4.0 {
             break;
         }
         at = above;
     }
-    limit
+    let mut at = found.unwrap_or(limit);
+    // (Once for each height of glyphs.)
+    for _ in 0..8 {
+        let fits = children
+            .iter()
+            .map(|child| glyphs_fit(child, 0.0, at, reaches))
+            .fold(at, f32::min);
+        if fits >= at || fits < limit / 4.0 {
+            break;
+        }
+        at = fits;
+    }
+    at
+}
+
+/// Where at most to cut `child`, sliced from `from` to `to`, so that text running down the
+/// page has room for its glyphs there ([`glyphs_within`]): those cut in two count where
+/// their larger part is, which may make one more than fits. Of a whole number of them, no
+/// column gets more.
+fn glyphs_fit(child: &Child, from: f32, to: f32, reaches: &Reaches) -> f32 {
+    let (f, top) = (&child.fragment, child.offset.y);
+    let (reach_top, reach_bottom) = reach(f, top);
+    let room = to - from;
+    if reach_top >= to || reach_bottom <= from || reach_bottom - reach_top <= room / 2.0 {
+        return to;
+    }
+    if let Some(glyphs) = reaches.glyphs(f) {
+        let (count, height) = (glyphs.0.len(), glyphs.1);
+        let first = glyphs_above(from - top, height, count);
+        let last = glyphs_above(to - top, height, count);
+        #[allow(clippy::cast_precision_loss)]
+        // Far fewer glyphs than f32 counts exactly.
+        let shown = (last - first) as f32 * height;
+        return if shown <= room + EPSILON {
+            to
+        } else {
+            (room / height).floor().mul_add(height, from)
+        };
+    }
+    let near = reaches.near(f, from - top, to - top).iter();
+    near.map(|inner| glyphs_fit(inner, from - top, to - top, reaches) + top)
+        .fold(to, f32::min)
 }
 
 /// `children` without what lies wholly outside `shown` ([`overhang`] shows the same
