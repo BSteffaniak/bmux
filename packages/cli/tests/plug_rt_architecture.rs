@@ -111,6 +111,7 @@ fn plugin_code_never_builds_a_runtime() {
                     .unwrap_or(&path)
                     .display()
                     .to_string()
+                    .replace('\\', "/")
                     .replace("../", "");
                 observed.push((relative, count));
             }

@@ -2163,6 +2163,7 @@ mod tests {
             let text = std::fs::read_to_string(&file).unwrap_or_default();
             if text.contains("pin ") {
                 let name = file.strip_prefix(root.path()).unwrap().to_string_lossy();
+                let name = name.replace('\\', "/");
                 // Run directories and segment names carry the process id and a fresh UUID.
                 let mut name = name.split('_').next().unwrap().to_owned();
                 if let Some(start) = name.find("runs/") {

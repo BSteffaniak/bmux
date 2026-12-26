@@ -113,9 +113,9 @@ fn shutdown_with_leaked_admission_is_bounded_and_names_the_holder() {
         report.instance == instance.id()
             && report.holders.iter().any(|holder| {
                 holder.label.as_deref() == Some("never-settles")
-                    && holder
-                        .site
-                        .is_some_and(|site| site.file().ends_with("runtime_owner/tests.rs"))
+                    && holder.site.is_some_and(|site| {
+                        std::path::Path::new(site.file()).ends_with("runtime_owner/tests.rs")
+                    })
             })
     }));
     let text = error.to_string();

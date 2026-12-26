@@ -6,12 +6,34 @@ use bmux_pane_runtime_plugin_api::{pane_runtime_commands, pane_runtime_state};
 use bmux_tabs_plugin_api::tabs_commands;
 use std::time::{Duration, Instant};
 
+/// A shell every system of this kind has.
+const SHELL: &str = if cfg!(windows) {
+    "cmd.exe"
+} else {
+    "/bin/bash"
+};
+/// An absolute directory that does not exist.
+const ABSENT_DIRECTORY: &str = if cfg!(windows) {
+    r"C:\execution-only\project"
+} else {
+    "/execution-only/project"
+};
+
+/// A line that has [`SHELL`] write its working directory to `report`.
+fn report_directory(report: &std::path::Path) -> String {
+    if cfg!(windows) {
+        format!("cd > \"{}\"\r", report.display())
+    } else {
+        format!("printf '%s\\n' \"$PWD\" > '{}'\n", report.display())
+    }
+}
+
 #[switchy_async::test]
 async fn cli_directory_explanation_does_not_create_executions() {
     let mut server = support::ServerEnv::new("explain-directory");
-    server.write_config("[general]\ndefault_shell = '/bin/bash'\n");
+    server.write_config(&format!("[general]\ndefault_shell = '{SHELL}'\n"));
     server.start();
-    let endpoint = bmux_ipc::IpcEndpoint::UnixSocket(server.runtime_dir.join("server.sock"));
+    let endpoint = server.endpoint();
     let mut connection =
         bmux_client::BmuxClient::connect(&endpoint, support::HANG_GUARD, "explain-directory-test")
             .await
@@ -24,7 +46,7 @@ async fn cli_directory_explanation_does_not_create_executions() {
         "--operation",
         "pane",
         "--cwd",
-        "/execution-only/project",
+        ABSENT_DIRECTORY,
     ]);
     assert!(
         output.status.success(),
@@ -33,7 +55,7 @@ async fn cli_directory_explanation_does_not_create_executions() {
     );
     let report: serde_json::Value = serde_json::from_slice(&output.stdout)
         .unwrap_or_else(|error| panic!("invalid explanation JSON: {error}; {:?}", output));
-    assert_eq!(report["cwd"], "/execution-only/project");
+    assert_eq!(report["cwd"], ABSENT_DIRECTORY);
     assert_eq!(report["policy"]["source"], "path");
     assert_eq!(report["creation_validated"], false);
     let after = bmux_sessions_plugin_api::sessions_state::client::list_sessions(&mut connection)
@@ -47,9 +69,9 @@ async fn absent_directory_settings_split_reaches_real_shell() {
     use bmux_pane_runtime_plugin_api::attach_runtime_commands::{self, client as attach};
 
     let mut server = support::ServerEnv::new("spawn-default-shell");
-    server.write_config("[general]\ndefault_shell = '/bin/bash'\n");
+    server.write_config(&format!("[general]\ndefault_shell = '{SHELL}'\n"));
     server.start();
-    let endpoint = bmux_ipc::IpcEndpoint::UnixSocket(server.runtime_dir.join("server.sock"));
+    let endpoint = server.endpoint();
     let mut connection =
         bmux_client::BmuxClient::connect(&endpoint, support::HANG_GUARD, "spawn-default-test")
             .await
@@ -107,7 +129,7 @@ async fn absent_directory_settings_split_reaches_real_shell() {
         &mut connection,
         session.session_id,
         pane,
-        format!("printf '%s\\n' \"$PWD\" > '{}'\n", report.display()).into_bytes(),
+        report_directory(&report).into_bytes(),
     )
     .await
     .unwrap()
@@ -139,13 +161,14 @@ async fn absent_directory_settings_split_reaches_real_shell() {
 #[switchy_async::test]
 async fn unsupported_directory_aware_split_preserves_existing_runtime() {
     let mut server = support::ServerEnv::new("spawn-directory");
-    server.write_config(
-        "[general]\ndefault_shell = '/bin/bash'\n\
+    server.write_config(&format!(
+        "[general]\ndefault_shell = '{SHELL}'\n\
          [plugins.settings.\"bmux.tabs\".cwd.new_pane]\n\
-         source = 'path'\npath = '/tmp'\n",
-    );
+         source = 'path'\npath = '{}'\n",
+        server.root().display()
+    ));
     server.start();
-    let endpoint = bmux_ipc::IpcEndpoint::UnixSocket(server.runtime_dir.join("server.sock"));
+    let endpoint = server.endpoint();
     let mut connection =
         bmux_client::BmuxClient::connect(&endpoint, support::HANG_GUARD, "spawn-directory-test")
             .await

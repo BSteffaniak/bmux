@@ -2087,14 +2087,10 @@ mod tests {
         let spec =
             service_spec_with_executable(Platform::MacOs, "work", PathBuf::from("/bin/bmux"))
                 .expect("spec");
+        let config = Path::new("/home/test/config").join("bmux.toml");
         assert_eq!(
             &spec.arguments[..4],
-            [
-                "--config",
-                "/home/test/config/bmux.toml",
-                "--runtime",
-                "work"
-            ]
+            ["--config", config.to_str().unwrap(), "--runtime", "work"]
         );
         // SAFETY: ENV_LOCK serializes environment mutation in this module.
         unsafe {
@@ -2235,7 +2231,7 @@ mod tests {
         ]);
         install_with_runner(&repaired, &declaration, true, &runner).expect("repair declaration");
         let contents = std::fs::read_to_string(&path).expect("updated declaration");
-        assert!(contents.contains(&repaired.executable.to_string_lossy().to_string()));
+        assert!(contents.contains(&systemd_quote(&repaired.executable.to_string_lossy())));
         let _ = std::fs::remove_dir_all(path.parent().expect("parent"));
     }
 

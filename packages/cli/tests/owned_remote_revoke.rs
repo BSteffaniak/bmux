@@ -37,7 +37,10 @@ fn revoke_without_device_on_a_fresh_install_reports_usage_not_lifecycle_failure(
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert!(
         stderr.contains("required arguments were not provided")
-            && stderr.contains("Usage: bmux remote revoke <DEVICE>"),
+            && stderr.contains(&format!(
+                "Usage: bmux{} remote revoke <DEVICE>",
+                std::env::consts::EXE_SUFFIX
+            )),
         "unexpected usage error: {stderr}"
     );
     assert!(
