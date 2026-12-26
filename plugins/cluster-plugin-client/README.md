@@ -13,3 +13,12 @@ starts from a fresh snapshot, on the tab it showed. It stays with the workspace 
 was opened on, also when that has another name by then. An ingress that left the
 cluster, a workspace that is gone or empty, and a refusal by the server end the
 attach with the reason. Input is not sent again on a new connection.
+
+## Machines that are down
+
+Each machine whose panes are in view is asked by itself and followed over its
+own connection. One that is silent for 5 seconds, or cannot be reached, is
+unreachable: its panes show a notice with its name in place of their screens,
+refuse input (never kept for later), and come back by themselves. Unreachable
+is what this viewer sees. It is no word about the programs, which may still run
+(see ADR-0004).

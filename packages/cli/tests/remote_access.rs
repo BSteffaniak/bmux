@@ -2396,6 +2396,16 @@ fn answered(attach: &mut Term, line: &str) {
     attach.wait_text(&format!("SEEN:{line}."), STEP);
 }
 
+/// Waits until a lost attach shows the pane again, with its answer to `line`. The ingress may be
+/// back before it reaches the pane's machine: the pane says so meanwhile, and refuses input.
+#[cfg(feature = "bundled-plugin-cluster")]
+fn shown_again(attach: &mut Term, line: &str) {
+    let answer = format!("SEEN:{line}.");
+    attach.wait_screen("the pane again", STEP, |screen| {
+        !screen.contains(LOST) && screen.contains(&answer)
+    });
+}
+
 /// How often the pane answered `line`.
 #[cfg(feature = "bundled-plugin-cluster")]
 fn answers(attach: &Term, line: &str) -> usize {
@@ -2422,7 +2432,7 @@ fn gate10_a_cluster_attach_outlives_its_ingress_restarting() {
     // Typed under the banner: goes nowhere.
     attach.send(b"nowhere\r");
     node_a.env.start();
-    attach.wait_screen("the banner gone", STEP, |screen| !screen.contains(LOST));
+    shown_again(&mut attach, &before);
     // Ends whatever part of a line arrived before the break.
     attach.send(b"\r");
     answered(&mut attach, &after);
@@ -2453,7 +2463,7 @@ fn gate10_a_cluster_attach_resumes_after_a_commit_during_the_break() {
     echo_workspace(&node_a, "meanwhile", "node-b");
     signal(viewer, "CONT");
     attach.wait_text(LOST, STEP);
-    attach.wait_screen("the banner gone", STEP, |screen| !screen.contains(LOST));
+    shown_again(&mut attach, &before);
     answered(&mut attach, &after);
     assert_eq!(answers(&attach, &before), 1, "{}", attach.text());
     assert_eq!(answers(&attach, &after), 1, "{}", attach.text());
@@ -2477,7 +2487,7 @@ fn gate10_a_cluster_attach_types_on_after_its_follower_restarts() {
     node_b.env.kill();
     attach.wait_text(LOST, STEP);
     node_b.env.start();
-    attach.wait_screen("the banner gone", STEP, |screen| !screen.contains(LOST));
+    shown_again(&mut attach, "LINE4");
     let after = marker("after");
     answered(&mut attach, &after);
     assert_eq!(answers(&attach, &after), 1, "{}", attach.text());
@@ -2526,7 +2536,7 @@ fn gate10_a_cluster_attach_ignores_a_saved_host_named_like_the_cluster() {
     // Attempts run while only the namesake answers.
     attach.wait_text("(attempt 3", STEP);
     node_a.env.start();
-    attach.wait_screen("the banner gone", STEP, |screen| !screen.contains(LOST));
+    shown_again(&mut attach, &before);
     answered(&mut attach, &after);
     assert_eq!(answers(&attach, &before), 1, "{}", attach.text());
 }
@@ -2552,7 +2562,7 @@ fn gate10_a_cluster_attach_through_a_target_reopens_on_that_target() {
     node_a.env.kill();
     attach.wait_text(LOST, STEP);
     node_a.env.start();
-    attach.wait_screen("the banner gone", STEP, |screen| !screen.contains(LOST));
+    shown_again(&mut attach, &before);
     answered(&mut attach, &after);
     assert_eq!(answers(&attach, &before), 1, "{}", attach.text());
 }
