@@ -4366,12 +4366,26 @@ impl TerminalGrid {
         height: u16,
         budget: &mut usize,
     ) -> Result<(i64, usize), HistorySliceError> {
-        if width == 0 || height == 0 || row >= self.main_rows.len() || column >= self.width {
+        self.position_after_resize(row, column, (width, height), false, budget)
+    }
+
+    /// As [`Self::live_position_after_resize`]; with `below`, rows under the cursor and all text
+    /// (also under the screen) have positions too.
+    fn position_after_resize(
+        &self,
+        row: usize,
+        column: usize,
+        (width, height): (u16, u16),
+        below: bool,
+        budget: &mut usize,
+    ) -> Result<(i64, usize), HistorySliceError> {
+        if width == 0 || height == 0 || column >= self.width {
             return Err(HistorySliceError::Unavailable);
         }
-        if self.main_rows[row]
-            .cells()
-            .get(column)
+        if self
+            .main_rows
+            .get(row)
+            .and_then(|row| row.cells().get(column))
             .is_some_and(Cell::is_wide_continuation)
         {
             return Err(HistorySliceError::Unavailable);
@@ -4389,7 +4403,22 @@ impl TerminalGrid {
             .collect::<Vec<_>>();
         Self::trim_resize_rows(&mut source, main_cursor);
         if row >= source.len() {
-            return Err(HistorySliceError::Unavailable);
+            if !below {
+                return Err(HistorySliceError::Unavailable);
+            }
+            // Below the cursor and all text, where resizing drops the blank rows: it stays as
+            // far below what is left.
+            let width = usize::from(width);
+            let total: usize = capture
+                .live_logical_lines(&source)
+                .iter()
+                .map(|line| projected_row_count(&line.cells(), width))
+                .sum();
+            let absolute = i64::try_from(total + row - source.len() + column / width)
+                .map_err(|_| HistorySliceError::BudgetExhausted)?;
+            let top = i64::try_from(total.saturating_sub(usize::from(height)))
+                .map_err(|_| HistorySliceError::BudgetExhausted)?;
+            return Ok((absolute - top, column % width));
         }
         let anchor = capture
             .live_cursor_anchor(
@@ -4456,11 +4485,11 @@ impl TerminalGrid {
         budget: &mut usize,
     ) -> Result<(i64, usize), HistorySliceError> {
         if row >= 0 {
-            return self.live_position_after_resize(
+            return self.position_after_resize(
                 usize::try_from(row).map_err(|_| HistorySliceError::Unavailable)?,
                 column,
-                width,
-                height,
+                (width, height),
+                true,
                 budget,
             );
         }
@@ -6412,6 +6441,22 @@ mod tests {
         assert!(grid.live_position_after_resize(0, 0, 4, 2, &mut 0).is_err());
         grid.resize(4, 2).unwrap();
         assert_eq!(grid.display_rows(0, 2)[1].cells()[2].text(), "k");
+    }
+
+    /// An image may be placed below the cursor and all text (its program homed the cursor), or
+    /// below the screen once it shrank.
+    #[test]
+    fn resize_anchors_below_all_text_keep_their_distance() {
+        let mut grid = TerminalGrid::new(8, 6, GridLimits::default()).unwrap();
+        grid.process(b"text\x1b[H");
+        let at = |row, width, height| {
+            grid.retained_position_after_resize(row, 0, width, height, &mut 100_000)
+        };
+        assert_eq!(at(3, 20, 6), Ok((3, 0)));
+        assert_eq!(at(3, 8, 2), Ok((3, 0)));
+        assert_eq!(at(9, 8, 6), Ok((9, 0)));
+        // The text above takes two rows now.
+        assert_eq!(at(3, 2, 6), Ok((4, 0)));
     }
 
     #[test]

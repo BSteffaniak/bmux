@@ -5629,18 +5629,30 @@ impl PaneRuntimeHandle {
                             .map(|row| (row, column))
                             .ok_or_else(|| std::io::Error::other("image resize anchor overflow"));
                     }
-                    let (row, column) = grid
-                        .grid()
-                        .retained_position_after_resize(
+                    let mut map = |column| {
+                        grid.grid().retained_position_after_resize(
                             row,
                             usize::from(column),
                             cols,
                             rows,
                             &mut budget,
                         )
-                        .map_err(|error| {
+                    };
+                    // An image over the second half of a wide character keeps its row. One whose
+                    // row cannot be found stays where it is: no image keeps a pane from
+                    // taking its size.
+                    let mapped = match map(column) {
+                        Err(bmux_terminal_grid::HistorySliceError::Unavailable) => map(0),
+                        mapped => mapped,
+                    };
+                    let (row, column) = match mapped {
+                        Err(bmux_terminal_grid::HistorySliceError::Unavailable) => {
+                            return Ok((row, column));
+                        }
+                        mapped => mapped.map_err(|error| {
                             std::io::Error::other(format!("image reflow anchor: {error:?}"))
-                        })?;
+                        })?,
+                    };
                     Ok((row, u16::try_from(column).map_err(std::io::Error::other)?))
                 }) {
                     warn!(%error, "image resize failed; retaining previous geometry");
