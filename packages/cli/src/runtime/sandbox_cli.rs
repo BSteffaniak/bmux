@@ -943,7 +943,7 @@ pub(super) fn run_sandbox_inspect(
     )?;
     let manifest = read_manifest(&root)?;
     let log_dir = root.join("logs");
-    let latest_log = newest_regular_file(&log_dir);
+    let latest_log = newest_log_file(&log_dir);
     let log_tail = read_log_tail(&root, tail);
     let running = sandbox_process_alive(&root) || sandbox_socket_alive(&root);
 
@@ -1012,7 +1012,7 @@ pub(super) fn run_sandbox_tail(
     )?;
     let manifest = read_manifest(&root)?;
     let log_dir = root.join("logs");
-    let latest_log = newest_regular_file(&log_dir);
+    let latest_log = newest_log_file(&log_dir);
     let log_tail = read_log_tail(&root, tail);
 
     if json {
@@ -1065,7 +1065,7 @@ pub(super) fn run_sandbox_open(
     )?;
     let manifest = read_manifest(&root)?;
     let log_dir = root.join("logs");
-    let latest_log = newest_regular_file(&log_dir);
+    let latest_log = newest_log_file(&log_dir);
     let repro = format_repro_command_from_manifest(&manifest);
 
     if json {
@@ -1169,7 +1169,7 @@ fn build_triage_snapshot(
 ) -> TriageSnapshot {
     let running = sandbox_process_alive(root) || sandbox_socket_alive(root);
     let log_dir = root.join("logs");
-    let latest_log = newest_regular_file(&log_dir);
+    let latest_log = newest_log_file(&log_dir);
     let log_tail = read_log_tail(root, options.tail);
     let repro = format_repro_command_from_manifest(manifest);
 
@@ -3140,7 +3140,7 @@ fn format_known_sources(candidates: &[SandboxCandidate]) -> String {
 
 fn read_log_tail(root: &Path, tail: usize) -> Vec<String> {
     let log_dir = root.join("logs");
-    let Some(log_path) = newest_regular_file(&log_dir) else {
+    let Some(log_path) = newest_log_file(&log_dir) else {
         return vec!["<no log files found>".to_string()];
     };
 
@@ -3156,14 +3156,17 @@ fn read_log_tail(root: &Path, tail: usize) -> Vec<String> {
     lines
 }
 
-fn newest_regular_file(dir: &Path) -> Option<PathBuf> {
+/// The newest log file in `dir`. Lock files and other hidden ones are none.
+fn newest_log_file(dir: &Path) -> Option<PathBuf> {
     let entries = std::fs::read_dir(dir).ok()?;
     entries
         .flatten()
         .filter_map(|entry| {
             let path = entry.path();
             let modified = entry.metadata().ok()?.modified().ok()?;
-            if path.is_file() {
+            let hidden = entry.file_name().to_string_lossy().starts_with('.');
+            let is_log = path.extension().is_some_and(|extension| extension == "log");
+            if is_log && !hidden && path.is_file() {
                 Some((path, modified))
             } else {
                 None
@@ -3521,7 +3524,7 @@ fn is_pid_alive(pid: u32) -> bool {
 mod tests {
     use super::{
         SandboxEnvModeArg, SandboxPaths, apply_sandbox_env, directory_sha256_hex, exit_code_to_u8,
-        file_sha256_hex, sanitize_component,
+        file_sha256_hex, newest_log_file, sanitize_component,
     };
 
     fn env_value(command: &std::process::Command, key: &str) -> Option<std::ffi::OsString> {
@@ -3532,6 +3535,24 @@ mod tests {
                 None
             }
         })
+    }
+
+    #[test]
+    fn only_a_log_is_the_latest_log() {
+        let temp = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        for name in [
+            ".bmux.log.prune.lock",
+            ".bmux.log.lock",
+            ".hidden.log",
+            "notes.txt",
+        ] {
+            std::fs::write(temp.path().join(name), "").unwrap();
+        }
+        std::fs::create_dir(temp.path().join("directory.log")).unwrap();
+        assert_eq!(newest_log_file(temp.path()), None);
+        let log = temp.path().join("bmux.1.log");
+        std::fs::write(&log, "line\n").unwrap();
+        assert_eq!(newest_log_file(temp.path()), Some(log));
     }
 
     #[test]
