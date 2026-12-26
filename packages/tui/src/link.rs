@@ -6,7 +6,7 @@
 //! encoders write a link from it (OSC 8) and frontends ask it what a cell links to
 //! ([`crate::presentation::PreparedPresentation::link_at`]).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
 
 /// A hyperlink's key: a fixed hash (32-bit FNV-1a) of its `id` parameter and URI.
@@ -35,6 +35,12 @@ impl LinkKey {
         feed(0xff);
         uri.bytes().for_each(&mut feed);
         Self(NonZeroU32::new(hash).unwrap_or(NonZeroU32::MIN))
+    }
+
+    /// The key that is the number `key` ([`Self::get`]).
+    #[must_use]
+    pub const fn from_number(key: NonZeroU32) -> Self {
+        Self(key)
     }
 
     /// The key as a number.
@@ -83,13 +89,21 @@ impl Hyperlink {
 
 /// Hyperlinks by key.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct LinkTable(BTreeMap<LinkKey, Hyperlink>);
+pub struct LinkTable {
+    links: BTreeMap<LinkKey, Hyperlink>,
+    /// Keys that named two links at once: cells name neither, since which one a cell meant is
+    /// not known.
+    ambiguous: BTreeSet<LinkKey>,
+}
 
 impl LinkTable {
     /// An empty table.
     #[must_use]
     pub const fn new() -> Self {
-        Self(BTreeMap::new())
+        Self {
+            links: BTreeMap::new(),
+            ambiguous: BTreeSet::new(),
+        }
     }
 
     /// Longest URI a table keeps, in bytes, as terminals bound it.
@@ -113,11 +127,14 @@ impl LinkTable {
             return None;
         }
         let key = LinkKey::of(uri, id);
-        match self.0.get(&key) {
+        if self.ambiguous.contains(&key) {
+            return None;
+        }
+        match self.links.get(&key) {
             Some(held) if held.uri == uri && held.id.as_deref() == id => Some(key),
             Some(_) => None,
             None => {
-                self.0.insert(
+                self.links.insert(
                     key,
                     Hyperlink {
                         uri: uri.to_owned(),
@@ -132,42 +149,59 @@ impl LinkTable {
     /// The link `key` names.
     #[must_use]
     pub fn get(&self, key: LinkKey) -> Option<&Hyperlink> {
-        self.0.get(&key)
+        self.links.get(&key)
     }
 
     /// Whether the table holds `key`.
     #[must_use]
     pub fn contains(&self, key: LinkKey) -> bool {
-        self.0.contains_key(&key)
+        self.links.contains_key(&key)
     }
 
     /// Links held.
     #[must_use]
     pub fn len(&self) -> usize {
-        self.0.len()
+        self.links.len()
     }
 
     /// Whether the table holds no link.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.links.is_empty()
     }
 
     /// Every link, by key.
     pub fn iter(&self) -> impl Iterator<Item = (LinkKey, &Hyperlink)> {
-        self.0.iter().map(|(key, link)| (*key, link))
+        self.links.iter().map(|(key, link)| (*key, link))
     }
 
-    /// Add every link of `other` this table lacks.
+    /// Whether adding `other`'s links would change nothing.
+    #[must_use]
+    pub(crate) fn covers(&self, other: &Self) -> bool {
+        other.ambiguous.is_subset(&self.ambiguous)
+            && other.links.iter().all(|(key, link)| {
+                self.links.get(key) == Some(link) || self.ambiguous.contains(key)
+            })
+    }
+
+    /// Add every link of `other` this table lacks. A key that names another link in `other`
+    /// than here names none from then on: cells of either would show the other's target.
     pub fn extend_from(&mut self, other: &Self) {
-        for (key, link) in &other.0 {
-            self.0.entry(*key).or_insert_with(|| link.clone());
+        self.ambiguous.extend(&other.ambiguous);
+        for (key, link) in &other.links {
+            if self.links.entry(*key).or_insert_with(|| link.clone()) != link {
+                self.ambiguous.insert(*key);
+            }
+        }
+        for key in &self.ambiguous {
+            self.links.remove(key);
         }
     }
 
     /// Drop every link `keep` declines.
     pub fn retain(&mut self, mut keep: impl FnMut(LinkKey) -> bool) {
-        self.0.retain(|key, _| keep(*key));
+        self.links.retain(|key, _| keep(*key));
+        self.ambiguous.retain(|key| keep(*key));
     }
 }
 
@@ -187,5 +221,42 @@ mod tests {
         let mut out = Vec::new();
         table.get(key).unwrap().write_open(&mut out).unwrap();
         assert_eq!(out, b"\x1b]8;id=x;https://a\x1b\\");
+    }
+
+    /// Two links of one key (found by search; anyone can make one) never show each other's
+    /// target, whichever was painted first.
+    #[test]
+    fn a_key_two_links_share_names_neither() {
+        let (first, second) = colliding();
+        let key = LinkKey::of(&first, None);
+        let table = |uri: &str| {
+            let mut table = LinkTable::new();
+            table.insert(uri, None).unwrap();
+            table
+        };
+        let mut merged = table(&first);
+        assert!(merged.covers(&table(&first)));
+        assert!(!merged.covers(&table(&second)));
+        merged.extend_from(&table(&second));
+        assert_eq!(merged.get(key), None);
+        assert_eq!(merged.insert(&first, None), None);
+        // Frames that go on painting either change nothing, until no cell names the key.
+        assert!(merged.covers(&table(&first)) && merged.covers(&table(&second)));
+        merged.extend_from(&table(&second));
+        assert_eq!(merged.get(key), None);
+        merged.retain(|_| false);
+        assert_eq!(merged.insert(&second, None), Some(key));
+    }
+
+    /// Two different URIs with one key.
+    fn colliding() -> (String, String) {
+        let mut seen = BTreeMap::new();
+        for index in 0..u32::MAX {
+            let uri = format!("https://a/{index}");
+            if let Some(other) = seen.insert(LinkKey::of(&uri, None), index) {
+                return (format!("https://a/{other}"), uri);
+            }
+        }
+        unreachable!("32-bit keys collide long before");
     }
 }

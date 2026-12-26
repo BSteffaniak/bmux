@@ -1136,7 +1136,7 @@ impl PresentationState {
         committed: &Arc<crate::link::LinkTable>,
         painted: &crate::link::LinkTable,
     ) -> Arc<crate::link::LinkTable> {
-        if painted.iter().all(|(key, _)| committed.contains(key)) {
+        if committed.covers(painted) {
             return Arc::clone(committed);
         }
         let mut links = crate::link::LinkTable::clone(committed);
