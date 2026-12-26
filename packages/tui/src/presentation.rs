@@ -149,6 +149,9 @@ pub struct ProjectedMetadata {
     pub semantics: std::collections::BTreeMap<String, crate::semantic::ProjectedBounds>,
 }
 
+/// The logical text selection fragments refer to, by its source.
+pub type SelectionText = std::collections::BTreeMap<crate::selection::SelectionContentId, String>;
+
 /// Complete owned output of the authoritative paint/retention path.
 ///
 /// Cell coordinates and all metadata share the same clipped paint geometry.
@@ -171,11 +174,13 @@ pub struct PreparedPresentation {
     image_scene: ImageScene,
     image_delta: ImageSceneDelta,
     selection: SelectionScene,
-    selection_text: std::collections::BTreeMap<crate::selection::SelectionContentId, String>,
+    /// Shared with the producer, which keeps it from frame to frame; `None` when empty.
+    selection_text: Option<Arc<SelectionText>>,
     semantics: SemanticScene,
     /// The targets of the hyperlinks the cells name.
     links: Arc<crate::link::LinkTable>,
-    projected_metadata: Option<ProjectedMetadata>,
+    /// Shared with the producer, like `selection_text`.
+    projected_metadata: Option<Arc<ProjectedMetadata>>,
     metadata_availability: Vec<SurfaceMetadataAvailability>,
     damage: Damage,
     scroll_hints: Vec<(Rect, i64)>,
@@ -252,8 +257,8 @@ impl PreparedPresentation {
     /// Exact metadata installed with this immutable output snapshot. `None` means
     /// no projection metadata was supplied, not an empty transformed scene.
     #[must_use]
-    pub const fn projected_metadata(&self) -> Option<&ProjectedMetadata> {
-        self.projected_metadata.as_ref()
+    pub fn projected_metadata(&self) -> Option<&ProjectedMetadata> {
+        self.projected_metadata.as_deref()
     }
 
     /// Attach complete projection bounds to their matching prepared scenes.
@@ -261,9 +266,10 @@ impl PreparedPresentation {
     /// Rejects partial ID sets, invalid bounds, non-full output, or excess budget.
     pub fn set_projected_metadata(
         &mut self,
-        metadata: ProjectedMetadata,
+        metadata: impl Into<Arc<ProjectedMetadata>>,
         limits: PresentationLimits,
     ) -> Result<(), PresentationLimitError> {
+        let metadata = metadata.into();
         let area = self.buffer.area();
         let valid = |bounds: &crate::semantic::ProjectedBounds| {
             bounds.pixel_cover([1.0, 1.0]).is_some()
@@ -476,10 +482,9 @@ impl PreparedPresentation {
 
     /// Caller-owned immutable logical text referenced by selection fragments.
     #[must_use]
-    pub const fn selection_text(
-        &self,
-    ) -> &std::collections::BTreeMap<crate::selection::SelectionContentId, String> {
-        &self.selection_text
+    pub fn selection_text(&self) -> &SelectionText {
+        static NONE: SelectionText = SelectionText::new();
+        self.selection_text.as_deref().unwrap_or(&NONE)
     }
 
     /// Install bounded producer text before output, never reconstructing it from cells.
@@ -488,8 +493,9 @@ impl PreparedPresentation {
     /// Rejects oversized or invalid logical source mappings.
     pub fn set_selection_text(
         &mut self,
-        text: std::collections::BTreeMap<crate::selection::SelectionContentId, String>,
+        text: impl Into<Arc<SelectionText>>,
     ) -> Result<(), PresentationLimitError> {
+        let text = text.into();
         if text.len() > 4096
             || text
                 .iter()
@@ -504,7 +510,7 @@ impl PreparedPresentation {
         {
             return Err(PresentationLimitError::Bytes);
         }
-        self.selection_text = text;
+        self.selection_text = (!text.is_empty()).then_some(text);
         Ok(())
     }
     /// Project an external compositor's committed active focus onto this output.
@@ -741,7 +747,7 @@ impl PreparedPresentation {
         if let Some(scope) = self.focus.active_scope() {
             add(0, scope.as_str().len())?;
         }
-        for (id, text) in &self.selection_text {
+        for (id, text) in self.selection_text() {
             add(1, id.as_str().len().saturating_add(text.len()))?;
         }
         for scope in self.selection.scopes() {
@@ -1113,10 +1119,10 @@ pub struct PresentationState {
     image_delta: ImageSceneDelta,
     cursor: Option<Cursor>,
     selection: SelectionScene,
-    selection_text: std::collections::BTreeMap<crate::selection::SelectionContentId, String>,
+    selection_text: Option<Arc<SelectionText>>,
     semantics: SemanticScene,
     links: Arc<crate::link::LinkTable>,
-    projected_metadata: Option<ProjectedMetadata>,
+    projected_metadata: Option<Arc<ProjectedMetadata>>,
     metadata_availability: Vec<SurfaceMetadataAvailability>,
     clock: Option<crate::clock::PresentationClock>,
     picture_cache: PictureCacheSlot,
@@ -1170,7 +1176,7 @@ impl PresentationState {
             image_delta: ImageSceneDelta::default(),
             cursor: None,
             selection: SelectionScene::new(),
-            selection_text: std::collections::BTreeMap::new(),
+            selection_text: None,
             semantics: SemanticScene::new(),
             links: Arc::default(),
             projected_metadata: None,
@@ -1892,7 +1898,7 @@ impl PresentationState {
                     image_scene,
                     image_delta,
                     selection,
-                    selection_text: std::collections::BTreeMap::new(),
+                    selection_text: None,
                     semantics,
                     links,
                     projected_metadata: None,
@@ -3189,11 +3195,11 @@ mod tests {
             .unwrap();
         assert!(
             prepared
-                .set_selection_text([("source".into(), "x".to_owned())].into())
+                .set_selection_text(SelectionText::from([("source".into(), "x".to_owned())]))
                 .is_err()
         );
         prepared
-            .set_selection_text([("source".into(), "界".to_owned())].into())
+            .set_selection_text(SelectionText::from([("source".into(), "界".to_owned())]))
             .unwrap();
         assert_eq!(
             prepared.selection_text()[&crate::selection::SelectionContentId::new("source")],
@@ -3204,11 +3210,11 @@ mod tests {
                 .present_prepared(Some(prepared.clone()), |_, _| Err::<(), _>("failed"))
                 .is_err()
         );
-        assert!(state.selection_text.is_empty());
+        assert!(state.selection_text.is_none());
         state
             .present_prepared(Some(prepared), |_, _| Ok::<_, ()>(()))
             .unwrap();
-        assert_eq!(state.selection_text.len(), 1);
+        assert_eq!(state.selection_text.as_ref().unwrap().len(), 1);
     }
 
     #[test]
@@ -3252,7 +3258,7 @@ mod tests {
         state
             .present_prepared(Some(prepared), |_, _| Ok::<_, ()>(()))
             .unwrap();
-        assert_eq!(state.projected_metadata, Some(metadata));
+        assert_eq!(state.projected_metadata.as_deref(), Some(&metadata));
         let next = state
             .prepare(Damage::Regions(vec![Rect::new(0, 0, 1, 1)]), |_| {})
             .unwrap();

@@ -462,3 +462,46 @@ fn a_hold_running_out_between_reads_is_not_a_backlog_without_a_deadline() {
     assert!(!backlogged || deadline.is_some());
     assert!(!backlogged, "the hold had run out by the second read");
 }
+
+/// A frame that changed neither shares its selection text and exact bounds with the last one:
+/// neither is copied frame by frame.
+#[test]
+fn frames_share_unchanged_selection_text_and_bounds() {
+    let fixture = attach_view_state_with_scrollback_fixture();
+    let layout = fixture.cached_layout_state.clone().unwrap();
+    let mut view = AttachViewState::with_private_presentation(AttachOpenInfo {
+        context_id: None,
+        session_id: layout.session_id,
+        can_write: true,
+    });
+    view.pane_buffers = fixture.pane_buffers;
+    view.presentation_only = true;
+    let frames = Arc::new(Mutex::new(Vec::new()));
+    let delivered = Arc::clone(&frames);
+    view.set_observer(
+        super::super::observer::AttachObserverPublisher::for_prepared_delivery(
+            1,
+            move |delivery| {
+                delivered.lock().unwrap().push(delivery.prepared);
+                Ok(())
+            },
+        ),
+    );
+    publish(&view, 1, 1);
+    for _ in 0..2 {
+        view.dirty.mark_full_frame(AttachDirtySource::ManualRedraw);
+        render(&mut view, &layout);
+    }
+    let frames = std::mem::take(&mut *frames.lock().unwrap());
+    let [first, second] = frames.as_slice() else {
+        panic!("{} frames", frames.len());
+    };
+    assert_ne!(first.selection_text(), &BTreeMap::new());
+    assert!(std::ptr::eq(
+        first.selection_text(),
+        second.selection_text()
+    ));
+    let bounds = [first, second].map(|frame| frame.projected_metadata().unwrap());
+    assert_ne!(bounds[0].semantics, BTreeMap::new());
+    assert!(std::ptr::eq(bounds[0], bounds[1]));
+}

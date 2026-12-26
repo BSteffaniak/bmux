@@ -1,17 +1,17 @@
 //! Project caller-owned descriptions through the same retained visibility authority.
 use bmux_attach_pipeline::RetainedCompositor;
+use bmux_tui::presentation::{ProjectedMetadata, SelectionText};
 use bmux_tui::{geometry::Rect, selection::SelectionScene, semantic::SemanticScene};
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 
+/// Kept from frame to frame. The text and the bounds are shared with every frame that shows them.
 pub(super) struct MetadataProjection {
     pub selection: SelectionScene,
     pub semantics: SemanticScene,
-    pub text: BTreeMap<bmux_tui::selection::SelectionContentId, String>,
+    pub text: Arc<SelectionText>,
     /// Exact root-cell bounds. Cell-only scenes are conservative envelopes;
     /// native fractional hit testing must use these, not overlapping envelopes.
-    pub selection_bounds:
-        BTreeMap<bmux_tui::selection::SelectionFragmentId, bmux_tui::semantic::ProjectedBounds>,
-    pub semantic_bounds: BTreeMap<String, bmux_tui::semantic::ProjectedBounds>,
+    pub bounds: Arc<ProjectedMetadata>,
 }
 
 fn visible_strips(
@@ -59,13 +59,10 @@ pub(super) fn project_with_sources(
     area: Rect,
     projected: &BTreeMap<switchy_uuid::Uuid, bmux_plugin::surface::PluginSurfaceMetadata>,
 ) -> bmux_error::Result<MetadataProjection> {
-    let mut result = MetadataProjection {
-        selection: SelectionScene::new(),
-        semantics: SemanticScene::new(),
-        text: BTreeMap::new(),
-        selection_bounds: BTreeMap::new(),
-        semantic_bounds: BTreeMap::new(),
-    };
+    let mut selection = SelectionScene::new();
+    let mut semantics = SemanticScene::new();
+    let mut shown_text = SelectionText::new();
+    let mut exact_bounds = ProjectedMetadata::default();
     let mut work = 0_usize;
     let mut source_work = 0_usize;
     let mut fragment_work = 0_usize;
@@ -193,9 +190,9 @@ pub(super) fn project_with_sources(
                 fragment.content_id = namespace(fragment.content_id.as_str()).into();
                 fragment.area = rect;
                 if let Some(exact) = exact {
-                    result.selection_bounds.insert(fragment.id.clone(), exact);
+                    exact_bounds.selection.insert(fragment.id.clone(), exact);
                 }
-                result.selection.push_fragment(fragment);
+                selection.push_fragment(fragment);
             }
             // Retain ancestors only for visible logical fragments. Container bounds
             // are descriptive, never hit targets: this path installs no controller.
@@ -252,7 +249,7 @@ pub(super) fn project_with_sources(
                 scope.area = Rect::new(left, top, right - left, bottom - top);
                 scope.initiation_area = Rect::new(left, top, 0, 0);
                 scope.capture = bmux_tui::selection::SelectionCapture::Disabled;
-                result.selection.push_scope(scope);
+                selection.push_scope(scope);
             }
         }
         if let Some(scene) = &metadata.semantics {
@@ -300,17 +297,16 @@ pub(super) fn project_with_sources(
                         accessibility.disabled = true;
                     }
                     if let Some(exact) = exact {
-                        result.semantic_bounds.insert(region.id.clone(), exact);
+                        exact_bounds.semantics.insert(region.id.clone(), exact);
                     }
-                    result.semantics.push(region);
+                    semantics.push(region);
                 }
             }
         }
         for (id, text) in &metadata.text {
             let id = namespace(id.as_str());
             // Do not transport source content which has no visible logical fragment.
-            if !result
-                .selection
+            if !selection
                 .fragments()
                 .iter()
                 .any(|fragment| fragment.content_id.as_str() == id)
@@ -320,29 +316,32 @@ pub(super) fn project_with_sources(
             text_bytes = text_bytes.saturating_add(text.len());
             if id.len() > 1024
                 || text.len() > 65_536
-                || result.text.len() >= 4096
+                || shown_text.len() >= 4096
                 || text_bytes > 1_048_576
             {
                 bmux_error::bail!("logical source text budget exceeded");
             }
-            result.text.insert(id.into(), text.clone());
+            shown_text.insert(id.into(), text.clone());
         }
-        if result
-            .selection
+        if selection
             .scopes()
             .len()
-            .saturating_add(result.selection.fragments().len())
-            .saturating_add(result.semantics.regions().len())
+            .saturating_add(selection.fragments().len())
+            .saturating_add(semantics.regions().len())
             > 131_072
         {
             bmux_error::bail!("metadata entry budget exceeded");
         }
     }
-    result
-        .selection
+    selection
         .validate()
         .map_err(|error| bmux_error::err!("invalid projected logical scene: {error:?}"))?;
-    Ok(result)
+    Ok(MetadataProjection {
+        selection,
+        semantics,
+        text: Arc::new(shown_text),
+        bounds: Arc::new(exact_bounds),
+    })
 }
 
 #[cfg(test)]
@@ -424,7 +423,7 @@ mod tests {
             assert_eq!(committed.selection.fragments().len(), 2);
             let wide = &committed.selection.fragments()[1];
             assert_eq!(wide.source_range, 1..4);
-            let exact = committed.selection_bounds[&wide.id];
+            let exact = committed.bounds.selection[&wide.id];
             assert_eq!(exact.min[0], 2.0 + f64::from(scale) / 1000.0);
             assert_eq!(committed.text[&wide.content_id], "A界");
             let cover = RetainedSurface::new(

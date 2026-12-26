@@ -850,16 +850,10 @@ fn deliver_prepared_inner(
         .set_grid_fragments(zoom_grids, limits)
         .map_err(|error| bmux_error::err!("zoom fragment admission failed: {error:?}"))?;
     prepared
-        .set_selection_text(metadata.text.clone())
+        .set_selection_text(Arc::clone(&metadata.text))
         .map_err(|error| bmux_error::err!("logical source admission failed: {error:?}"))?;
     prepared
-        .set_projected_metadata(
-            bmux_tui::presentation::ProjectedMetadata {
-                selection: metadata.selection_bounds.clone(),
-                semantics: metadata.semantic_bounds.clone(),
-            },
-            limits,
-        )
+        .set_projected_metadata(Arc::clone(&metadata.bounds), limits)
         .map_err(|error| bmux_error::err!("projected metadata admission failed: {error:?}"))?;
     if view.retained_compositor.surfaces().len() > 4096 {
         bmux_error::bail!(

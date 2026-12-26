@@ -796,13 +796,10 @@ mod metadata_availability_tests {
                 })
                 .unwrap();
             prepared
-                .set_selection_text(
-                    [
-                        ("source".into(), "hi".to_owned()),
-                        ("private".into(), "PRIVATE-NOTES-NEVER-PUBLISH".to_owned()),
-                    ]
-                    .into(),
-                )
+                .set_selection_text(bmux_tui::presentation::SelectionText::from([
+                    ("source".into(), "hi".to_owned()),
+                    ("private".into(), "PRIVATE-NOTES-NEVER-PUBLISH".to_owned()),
+                ]))
                 .unwrap();
             prepared
         };
