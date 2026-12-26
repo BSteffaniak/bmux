@@ -200,6 +200,12 @@ struct ReconcileJob {
 }
 
 /// The queue of this activation's reconciler task.
+///
+/// Unbounded on purpose. A change is queued under the follow state's write
+/// guard, so a full queue could not wait without stopping every reader, and a
+/// dropped or replaced one would lose its membership move and its caller's
+/// answer. It grows only when a client's selected target really changes, by a
+/// few words each time.
 #[derive(Clone)]
 struct Reconciler {
     jobs: switchy_async::sync::mpsc::UnboundedSender<ReconcileJob>,
