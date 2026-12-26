@@ -742,3 +742,29 @@ fn columns_going_on_alone_fill_their_pages() {
         assert!(pages < 10, "{pages}");
     }
 }
+
+/// A table's header repeats on every page unless it takes a quarter of one or more: the rows
+/// would have no room (CSS Tables 3 §6.2).
+#[test]
+fn only_low_table_headers_repeat() {
+    // (A page has 260px: a header repeats below 65px.)
+    let rows: String = (0..90).map(|row| format!("<tr><td>r{row}")).collect();
+    let table = |height: u32, inside: &str| {
+        format!("<table><thead><tr><td height={height}>head</thead>{inside}</table>")
+    };
+    let low = sheets("20px", &table(40, &rows));
+    assert!(low.iter().all(|page| page.starts_with("head")), "{low:?}");
+    let want: String = (0..90).map(|row| format!("r{row}")).collect();
+    for height in [70, 200, 250] {
+        let high = sheets("20px", &table(height, &rows));
+        assert_eq!(high.concat(), format!("head{want}"), "{height}");
+        assert!(high.len() < 13, "{height}: {}", high.len());
+    }
+    // Columns in it take the whole page too.
+    let columns = table(
+        200,
+        "<tr><td><div style='columns:2'><table><td height=1800></table></div>",
+    );
+    let pages = sheets("20px", &columns);
+    assert!(pages.len() < 8, "{}", pages.len());
+}

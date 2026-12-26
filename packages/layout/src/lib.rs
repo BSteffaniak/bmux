@@ -704,8 +704,19 @@ impl LayoutTree {
     /// the inline size of every page; each page's area sets how much content it holds. The
     /// content is fragmented along its block axis (`fragmentation`); each page comes back
     /// as a fragment of its box (physical) holding the document's piece in its area.
-    #[allow(clippy::too_many_lines)]
     pub fn paginate_with(
+        &mut self,
+        measurer: &dyn TextMeasurer,
+        spec: &mut dyn FnMut(&PageRequest<'_>) -> PageSpec,
+    ) -> Vec<Page> {
+        let pages = self.pages_with(measurer, spec);
+        self.boxes.repeats_below = None;
+        pages
+    }
+
+    /// [`Self::paginate_with`], leaving `BoxTree::repeats_below` set.
+    #[allow(clippy::too_many_lines)]
+    fn pages_with(
         &mut self,
         measurer: &dyn TextMeasurer,
         spec: &mut dyn FnMut(&PageRequest<'_>) -> PageSpec,
@@ -732,6 +743,19 @@ impl LayoutTree {
             left: left_page(0),
             blank: false,
         });
+        // The headers and footers of tables repeat when they fit in a quarter of a page: of
+        // the lower one of a left and a right page.
+        let repeats_below = |one: &PageSpec, next: &PageSpec| {
+            let height = |spec: &PageSpec| logical(spec.area()).height;
+            Some(height(one).min(height(next)) / 4.0)
+        };
+        let second = spec(&PageRequest {
+            index: 1,
+            name: None,
+            left: left_page(1),
+            blank: false,
+        });
+        self.boxes.repeats_below = repeats_below(&first, &second);
         let mut flow = self.paged_flow(first.area(), measurer, None, None);
         // What planning nested multi-column containers may take, for all the pages.
         let mut budget = fragmentation::PlanBudget {
@@ -792,14 +816,12 @@ impl LayoutTree {
             };
             let on = if index == 0 { first } else { spec(&request) };
             let page_area = logical(on.area());
-            for spec in [
-                &on,
-                &spec(&PageRequest {
-                    index: index + 1,
-                    left: left_page(index + 1),
-                    ..request
-                }),
-            ] {
+            let after = spec(&PageRequest {
+                index: index + 1,
+                left: left_page(index + 1),
+                ..request
+            });
+            for spec in [&on, &after] {
                 let (start, end) = across(spec, mode);
                 paper = (paper.0.min(start), paper.1.max(end));
             }
@@ -833,6 +855,8 @@ impl LayoutTree {
                 // Laying out again counts too: past the budget it plans nothing either.
                 let share = budget.is_spent().then_some(0);
                 let before = self.stats.columns.total.steps;
+                let repeated =
+                    std::mem::replace(&mut self.boxes.repeats_below, repeats_below(&on, &after));
                 let laid = self.paged_flow(on.area(), measurer, resume, share);
                 budget.steps += self.stats.columns.total.steps - before;
                 if budget.steps > budget.most
@@ -862,6 +886,8 @@ impl LayoutTree {
                     from = at;
                     start = from;
                     carry = going_on;
+                } else {
+                    self.boxes.repeats_below = repeated;
                 }
             }
             let info = flow.info(&self.boxes, budget);

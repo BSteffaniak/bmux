@@ -237,6 +237,9 @@ pub struct BoxTree {
     viewport: ViewportOverflow,
     /// Boxes left unused by subtree rebuilds (still in `boxes`, reachable from nothing).
     garbage: usize,
+    /// While it is laid out in pages: how tall a table's header or footer may be to repeat
+    /// (`BreakInfo::repeats_below`).
+    pub(crate) repeats_below: Option<f32>,
 }
 
 /// The `overflow` the viewport takes from the root element or the HTML `body` (CSS Overflow 3
@@ -377,6 +380,7 @@ impl BoxTree {
             orthogonal,
             viewport,
             garbage: 0,
+            repeats_below: None,
         }
     }
 

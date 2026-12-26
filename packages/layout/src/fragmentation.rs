@@ -113,6 +113,14 @@ pub trait BreakInfo {
     /// The break-related values of box `id`.
     fn breaks(&self, id: BoxId) -> BoxBreaks;
 
+    /// How tall the header or footer of a table is at least that does not repeat.
+    ///
+    /// On pages it is a quarter of their height (CSS Tables 3 §6.2), so that they always
+    /// have room for the rows.
+    fn repeats_below(&self) -> f32 {
+        f32::INFINITY
+    }
+
     /// The unbroken column content of the multi-column container whose fragment is
     /// `fragment`, when its layout kept it (inside an outer fragmentation context):
     /// fragmenting the container plans its columns again in each outer fragmentainer.
@@ -1314,9 +1322,14 @@ impl<'f> Iterator for Ungrouped<'f> {
 }
 
 fn box_breaks(info: &dyn BreakInfo, fragment: &Fragment) -> BoxBreaks {
-    fragment
+    let mut breaks = fragment
         .box_id
-        .map_or_else(|| NoBreakInfo.breaks(BoxId(0)), |id| info.breaks(id))
+        .map_or_else(|| NoBreakInfo.breaks(BoxId(0)), |id| info.breaks(id));
+    if breaks.table_part != TablePart::None && fragment.size.height >= info.repeats_below() {
+        // Too tall to repeat: rows like any other.
+        breaks.table_part = TablePart::None;
+    }
+    breaks
 }
 
 /// The kept column content of a multi-column container's fragment, when it matches the
@@ -4177,6 +4190,10 @@ const fn trim(mut sides: Sides, top: bool, bottom: bool) -> Sides {
 }
 
 impl BreakInfo for crate::boxtree::BoxTree {
+    fn repeats_below(&self) -> f32 {
+        self.repeats_below.unwrap_or(f32::INFINITY)
+    }
+
     fn breaks(&self, id: BoxId) -> BoxBreaks {
         let b = self.get(id);
         let style = &b.style;
