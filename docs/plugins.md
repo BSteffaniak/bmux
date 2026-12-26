@@ -545,7 +545,12 @@ collection, replacement and finalization.
 - Participants that change saved state report it with the typed
   `snapshot-changes-v1` `mark-dirty` command (coalesced on their side by
   `bmux_plugin::coalesced_report::CoalescedReport`). A plug-rt task saves
-  once a change has settled for `debounce-ms` (1000 by default).
+  once a change has settled for `debounce-ms` (1000 by default), or after ten
+  windows if changes never pause. A save takes the mark before it collects the
+  sections, so a change meanwhile leads to another save, and sets it again if it
+  fails.
+- A restore a user asks for (`bmux server restore`) keeps saves waiting until it
+  is done, and refused if it fails, so nothing replaces the file it reads.
 - The plugin's host lifecycle startup step restores the saved file after
   every plugin is active and before the server reports ready; participant
   restores are admitted only during that step.
