@@ -320,16 +320,11 @@ impl BmuxSnapshotOrchestrator {
             Some(match self.keep_source(source).await {
                 Ok(kept) => (
                     true,
-                    format!(
-                        "not everything was restored; what was saved is kept in {}: {failures}",
-                        kept.display()
-                    ),
+                    format!("{failures}. What was saved is kept in {}", kept.display()),
                 ),
                 Err(error) => (
                     false,
-                    format!(
-                        "not everything was restored, and keeping what was saved failed ({error}): {failures}"
-                    ),
+                    format!("{failures}. Keeping a copy of what was saved failed: {error}"),
                 ),
             })
         };

@@ -1,6 +1,7 @@
 //! The notice about a startup restore that left something out. The server
 //! usually starts before anyone is there to read it, so it waits for the
-//! first client that attaches, and is shown by the tab bar.
+//! first client that attaches to a tab, and is shown by the tab bar. Someone
+//! whose view has no tab reads it once they open one.
 
 use bmux_pane_runtime_plugin_api::pane_runtime_events::{EVENT_KIND, PaneEvent};
 use bmux_plugin_sdk::PluginCommandError;
@@ -91,13 +92,18 @@ impl Notice {
     /// are saved all the same.
     pub(crate) fn show(self, saving: bool, error: &SnapshotOrchestratorError) {
         let title = if saving {
-            "Not all of your saved sessions were restored"
+            "Some sessions were not restored"
         } else {
-            "Saved sessions were not restored, and changes are not being saved"
+            "Not restored, and nothing is saved now"
         };
+        let error = match error {
+            SnapshotOrchestratorError::Other(error) => error.clone(),
+            error => error.to_string(),
+        };
+        // The card shows about three short lines: first where to read it all.
         let _ = self.0.send(Text {
             title,
-            body: error.to_string(),
+            body: format!("See `bmux server status`: {error}"),
         });
     }
 }
