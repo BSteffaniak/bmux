@@ -4667,6 +4667,18 @@ async fn apply_attach_runtime_actions(
                         runtime.state.scrollback_offset.saturating_sub(20);
                 }
             }
+            bmux_keybind::RuntimeAction::ScrollUpHalfPage => {
+                if runtime.state.scrollback_active {
+                    runtime.state.scrollback_offset =
+                        runtime.state.scrollback_offset.saturating_add(10);
+                }
+            }
+            bmux_keybind::RuntimeAction::ScrollDownHalfPage => {
+                if runtime.state.scrollback_active {
+                    runtime.state.scrollback_offset =
+                        runtime.state.scrollback_offset.saturating_sub(10);
+                }
+            }
             bmux_keybind::RuntimeAction::ScrollTop => {
                 if runtime.state.scrollback_active {
                     runtime.state.scrollback_offset = usize::MAX / 2;
@@ -4853,6 +4865,8 @@ async fn apply_attach_runtime_actions(
             | bmux_keybind::RuntimeAction::MoveCursorRight
             | bmux_keybind::RuntimeAction::MoveCursorUp
             | bmux_keybind::RuntimeAction::MoveCursorDown
+            | bmux_keybind::RuntimeAction::MoveCursorLineStart
+            | bmux_keybind::RuntimeAction::MoveCursorLineEnd
             | bmux_keybind::RuntimeAction::CopyScrollback
             | bmux_keybind::RuntimeAction::ExitMode
             | bmux_keybind::RuntimeAction::EnterMode(_)

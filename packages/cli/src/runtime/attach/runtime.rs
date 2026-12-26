@@ -13274,6 +13274,18 @@ pub fn handle_attach_ui_action_at(
                 attach_scrollback_page_size(view_state).cast_signed(),
             );
         }
+        RuntimeAction::ScrollUpHalfPage => {
+            step_attach_scrollback(
+                view_state,
+                -(attach_scrollback_half_page_size(view_state).cast_signed()),
+            );
+        }
+        RuntimeAction::ScrollDownHalfPage => {
+            step_attach_scrollback(
+                view_state,
+                attach_scrollback_half_page_size(view_state).cast_signed(),
+            );
+        }
         RuntimeAction::ScrollTop if view_state.scrollback_active() => {
             let max_offset = max_attach_scrollback(view_state);
             if let Some(pane) = view_state.focused_pane_id() {
@@ -13304,6 +13316,14 @@ pub fn handle_attach_ui_action_at(
         }
         RuntimeAction::MoveCursorDown => {
             move_attach_scrollback_cursor_vertical(view_state, 1);
+        }
+        RuntimeAction::MoveCursorLineStart => {
+            if let Some(view) = view_state.focused_scrollback_mut() {
+                view.cursor.col = 0;
+            }
+        }
+        RuntimeAction::MoveCursorLineEnd => {
+            move_attach_scrollback_cursor_to_line_end(view_state);
         }
         RuntimeAction::BeginSelection if begin_attach_selection(view_state) => {
             view_state.set_transient_status(
@@ -13660,6 +13680,61 @@ pub fn move_attach_scrollback_cursor_horizontal(view_state: &mut AttachViewState
     };
     view.cursor.col =
         adjust_scrollback_cursor_component(view.cursor.col, delta, inner_w.saturating_sub(1));
+}
+
+/// Move the cursor to the last text of its row, or to the start of a blank one.
+fn move_attach_scrollback_cursor_to_line_end(view_state: &mut AttachViewState) {
+    let Some(pane_id) = view_state.focused_pane_id() else {
+        return;
+    };
+    let Some(position) = attach_scrollback_cursor_position(view_state, pane_id) else {
+        return;
+    };
+    let Some(col) = with_attach_scrollback_row(view_state, pane_id, position.line, |cells| {
+        last_text_column(cells)
+    }) else {
+        return;
+    };
+    if let Some(view) = view_state.scrollback_for_mut(pane_id) {
+        view.cursor.col = col;
+    }
+    clamp_attach_scrollback_cursor_for(view_state, pane_id);
+}
+
+/// Read the texts of the cells of the shown history row `line`: a space where the row never
+/// wrote, nothing for the second half of a wide character.
+fn with_attach_scrollback_row<T>(
+    view_state: &AttachViewState,
+    pane_id: Uuid,
+    line: u64,
+    read: impl FnOnce(&[&str]) -> T,
+) -> Option<T> {
+    let (_, inner_h) = attach_pane_inner_size(view_state, pane_id)?;
+    let view = view_state.scrollback_for(pane_id);
+    let buffer = view_state.pane_buffers.get(&pane_id)?;
+    let (rows, base) = buffer.scrollback_render_window(view.as_ref(), inner_h);
+    let row = base
+        .viewport_row_for_line(line, rows.len())
+        .and_then(|index| rows.get(index))?;
+    let cells: Vec<&str> = (0..buffer.terminal_grid.grid().width())
+        .map(|column| {
+            row.cells().get(column).map_or(" ", |cell| {
+                if cell.is_wide_continuation() {
+                    ""
+                } else {
+                    cell.text()
+                }
+            })
+        })
+        .collect();
+    Some(read(&cells))
+}
+
+fn last_text_column(cells: &[&str]) -> usize {
+    cells
+        .iter()
+        .rposition(|text| selection_word_class(text) != 0)
+        .unwrap_or(0)
 }
 
 pub fn move_attach_scrollback_cursor_vertical(view_state: &mut AttachViewState, delta: isize) {
@@ -14042,6 +14117,10 @@ pub fn clamp_attach_scrollback_cursor(view_state: &mut AttachViewState) {
 
 pub fn attach_scrollback_page_size(view_state: &AttachViewState) -> usize {
     focused_attach_pane_inner_size(view_state).map_or(10, |(_, inner_h)| inner_h)
+}
+
+fn attach_scrollback_half_page_size(view_state: &AttachViewState) -> usize {
+    (attach_scrollback_page_size(view_state) / 2).max(1)
 }
 
 pub fn focused_attach_pane_buffer(
@@ -17279,6 +17358,8 @@ pub fn build_attach_help_lines_from(
             | RuntimeAction::ScrollDownLine
             | RuntimeAction::ScrollUpPage
             | RuntimeAction::ScrollDownPage
+            | RuntimeAction::ScrollUpHalfPage
+            | RuntimeAction::ScrollDownHalfPage
             | RuntimeAction::ScrollTop
             | RuntimeAction::ScrollBottom
             | RuntimeAction::BeginSelection
@@ -17373,6 +17454,8 @@ pub const fn is_attach_runtime_action(action: &RuntimeAction) -> bool {
         | RuntimeAction::ScrollDownLine
         | RuntimeAction::ScrollUpPage
         | RuntimeAction::ScrollDownPage
+        | RuntimeAction::ScrollUpHalfPage
+        | RuntimeAction::ScrollDownHalfPage
         | RuntimeAction::ScrollTop
         | RuntimeAction::ScrollBottom
         | RuntimeAction::BeginSelection
@@ -17380,6 +17463,8 @@ pub const fn is_attach_runtime_action(action: &RuntimeAction) -> bool {
         | RuntimeAction::MoveCursorRight
         | RuntimeAction::MoveCursorUp
         | RuntimeAction::MoveCursorDown
+        | RuntimeAction::MoveCursorLineStart
+        | RuntimeAction::MoveCursorLineEnd
         | RuntimeAction::CopyScrollback
         | RuntimeAction::ConfirmScrollback
         | RuntimeAction::ShowHelp
@@ -18316,6 +18401,7 @@ async fn handle_attach_ui_action_with_scrollback(
         action,
         RuntimeAction::ScrollUpLine
             | RuntimeAction::ScrollUpPage
+            | RuntimeAction::ScrollUpHalfPage
             | RuntimeAction::ScrollTop
             | RuntimeAction::MoveCursorUp
     ) && view_state.scrollback_active();
@@ -19834,6 +19920,8 @@ const fn read_only_action_allowed(action: &AttachEventAction) -> bool {
                 | RuntimeAction::ScrollDownLine
                 | RuntimeAction::ScrollUpPage
                 | RuntimeAction::ScrollDownPage
+                | RuntimeAction::ScrollUpHalfPage
+                | RuntimeAction::ScrollDownHalfPage
                 | RuntimeAction::ScrollTop
                 | RuntimeAction::ScrollBottom
                 | RuntimeAction::BeginSelection
@@ -19841,6 +19929,8 @@ const fn read_only_action_allowed(action: &AttachEventAction) -> bool {
                 | RuntimeAction::MoveCursorRight
                 | RuntimeAction::MoveCursorUp
                 | RuntimeAction::MoveCursorDown
+                | RuntimeAction::MoveCursorLineStart
+                | RuntimeAction::MoveCursorLineEnd
                 | RuntimeAction::ExitMode
                 | RuntimeAction::EnterMode(_)
         ),
@@ -23442,40 +23532,16 @@ fn select_attach_word_or_line(
     if !enter_attach_scrollback_for(view_state, pane_id) {
         return false;
     }
-    let Some((_, inner_h)) = attach_pane_inner_size(view_state, pane_id) else {
-        return false;
-    };
-    let view = view_state.scrollback_for(pane_id);
-    let Some(buffer) = view_state.pane_buffers.get(&pane_id) else {
-        return false;
-    };
-    let (rows, base) = buffer.scrollback_render_window(view.as_ref(), inner_h);
-    let width = buffer.terminal_grid.grid().width();
-    let Some(row) = base
-        .viewport_row_for_line(position.line, rows.len())
-        .and_then(|index| rows.get(index))
+    let Some((start, end)) =
+        with_attach_scrollback_row(view_state, pane_id, position.line, |cells| {
+            if line {
+                (0, last_text_column(cells))
+            } else {
+                selection_word_bounds(cells, position.col)
+            }
+        })
     else {
         return false;
-    };
-    let cells: Vec<&str> = (0..width)
-        .map(|column| {
-            row.cells().get(column).map_or(" ", |cell| {
-                if cell.is_wide_continuation() {
-                    ""
-                } else {
-                    cell.text()
-                }
-            })
-        })
-        .collect();
-    let (start, end) = if line {
-        let last = cells
-            .iter()
-            .rposition(|text| selection_word_class(text) != 0)
-            .unwrap_or(0);
-        (0, last)
-    } else {
-        selection_word_bounds(&cells, position.col)
     };
     let anchor = AttachScrollbackPosition {
         line: position.line,
@@ -23576,12 +23642,16 @@ fn mark_attach_ui_action_dirty(
             | RuntimeAction::ScrollDownLine
             | RuntimeAction::ScrollUpPage
             | RuntimeAction::ScrollDownPage
+            | RuntimeAction::ScrollUpHalfPage
+            | RuntimeAction::ScrollDownHalfPage
             | RuntimeAction::ScrollTop
             | RuntimeAction::ScrollBottom
             | RuntimeAction::MoveCursorLeft
             | RuntimeAction::MoveCursorRight
             | RuntimeAction::MoveCursorUp
             | RuntimeAction::MoveCursorDown
+            | RuntimeAction::MoveCursorLineStart
+            | RuntimeAction::MoveCursorLineEnd
             | RuntimeAction::BeginSelection
             | RuntimeAction::CopyScrollback
             | RuntimeAction::ConfirmScrollback
@@ -24463,10 +24533,14 @@ pub(super) fn action_supports_repeat(action: &RuntimeAction) -> bool {
         | RuntimeAction::ScrollDownLine
         | RuntimeAction::ScrollUpPage
         | RuntimeAction::ScrollDownPage
+        | RuntimeAction::ScrollUpHalfPage
+        | RuntimeAction::ScrollDownHalfPage
         | RuntimeAction::MoveCursorLeft
         | RuntimeAction::MoveCursorRight
         | RuntimeAction::MoveCursorUp
         | RuntimeAction::MoveCursorDown
+        | RuntimeAction::MoveCursorLineStart
+        | RuntimeAction::MoveCursorLineEnd
         | RuntimeAction::ForwardToPane(_) => true,
         // Plugin commands: delegate to the manifest flag.
         RuntimeAction::PluginCommand {
@@ -24528,6 +24602,8 @@ pub fn runtime_action_to_attach_event_action(action: RuntimeAction) -> AttachEve
         | RuntimeAction::ScrollDownLine
         | RuntimeAction::ScrollUpPage
         | RuntimeAction::ScrollDownPage
+        | RuntimeAction::ScrollUpHalfPage
+        | RuntimeAction::ScrollDownHalfPage
         | RuntimeAction::ScrollTop
         | RuntimeAction::ScrollBottom
         | RuntimeAction::BeginSelection
@@ -24535,6 +24611,8 @@ pub fn runtime_action_to_attach_event_action(action: RuntimeAction) -> AttachEve
         | RuntimeAction::MoveCursorRight
         | RuntimeAction::MoveCursorUp
         | RuntimeAction::MoveCursorDown
+        | RuntimeAction::MoveCursorLineStart
+        | RuntimeAction::MoveCursorLineEnd
         | RuntimeAction::CopyScrollback
         | RuntimeAction::ConfirmScrollback => AttachEventAction::Ui(action),
     }
@@ -32163,6 +32241,41 @@ mod tests {
             view_state.mouse.config.effective_wheel_propagation(),
             MouseWheelPropagation::Auto
         );
+    }
+
+    #[test]
+    fn half_pages_and_line_ends_move_the_scrollback_view_and_cursor() {
+        let now = Instant::now();
+        let mut state = attach_view_state_with_scrollback_fixture();
+        let pane = state.focused_pane_id().unwrap();
+        append_pane_output(
+            state.pane_buffers.get_mut(&pane).unwrap(),
+            "\r  six\r\na 世\r\n\r\n\r\n\r\n".as_bytes(),
+        );
+        assert!(enter_attach_scrollback(&mut state));
+        let act = |state: &mut AttachViewState, action| {
+            handle_attach_ui_action_at(&action, state, now);
+            let offset = state.requested_scroll_offset(pane).unwrap();
+            if let Some(view) = state.scrollback_for_mut(pane) {
+                view.offset = offset;
+            }
+            offset
+        };
+        // The pane shows four rows.
+        assert_eq!(act(&mut state, RuntimeAction::ScrollUpHalfPage), 2);
+        assert_eq!(act(&mut state, RuntimeAction::ScrollUpHalfPage), 4);
+        assert_eq!(act(&mut state, RuntimeAction::ScrollDownHalfPage), 2);
+
+        let mut columns = Vec::new();
+        for row in 0..4 {
+            state.scrollback_for_mut(pane).unwrap().cursor = AttachScrollbackCursor { row, col: 1 };
+            act(&mut state, RuntimeAction::MoveCursorLineEnd);
+            columns.push(state.scrollback_for(pane).unwrap().cursor.col);
+            act(&mut state, RuntimeAction::MoveCursorLineStart);
+            assert_eq!(state.scrollback_for(pane).unwrap().cursor.col, 0);
+        }
+        // "  six", then "a 世" (on the wide character's first cell), then blank rows.
+        assert_eq!(columns, [4, 2, 0, 0]);
     }
 
     #[test]
