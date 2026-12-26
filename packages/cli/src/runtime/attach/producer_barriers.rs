@@ -613,7 +613,7 @@ mod tests {
                 .await
                 .expect("all three calls are made")
                 .unwrap();
-            asked.push(request.operation.clone());
+            asked.push(request.operation);
         }
         asked.sort();
         assert_eq!(
