@@ -46,6 +46,7 @@ pub mod principal_bootstrap;
 mod providers;
 mod storage;
 pub mod transfer_staging;
+pub mod worker_leases;
 pub mod worker_pane_runtime;
 pub mod worker_reconciler;
 pub mod worker_runtime;
@@ -602,7 +603,7 @@ impl Plugin for ClusterPlugin {
             .provide_with_service_context::<dyn bmux_cluster_plugin_api::cluster_control_state_v2::v2::ClusterControlState>()
             .provide_with_service_context::<dyn bmux_cluster_plugin_api::cluster_attach_command::v1::ClusterAttachCommand>()
             .provide_with_service_context::<dyn bmux_cluster_plugin_api::cluster_attach_state::v2::ClusterAttachState>()
-            .provide_with_service_context::<dyn bmux_cluster_plugin_api::cluster_worker_command::v2::ClusterWorkerCommand>()
+            .provide_with_service_context::<dyn bmux_cluster_plugin_api::cluster_worker_command::v3::ClusterWorkerCommand>()
             .provide_with_service_context::<dyn bmux_cluster_plugin_api::cluster_worker_state::v2::ClusterWorkerState>()
             .provide_with_service_context::<dyn bmux_cluster_plugin_api::cluster_control_watch::v1::ClusterControlWatch>()
             .provide_with_service_context::<dyn bmux_cluster_plugin_api::cluster_worker_stream::v1::ClusterWorkerStream>()
@@ -613,6 +614,7 @@ impl Plugin for ClusterPlugin {
             .provide_with_service_context::<dyn bmux_cluster_plugin_api::cluster_peer_auth::v1::ClusterPeerAuth>()
             .provide_with_service_context::<dyn bmux_cluster_plugin_api::cluster_peer_read::v1::ClusterPeerRead>()
             .provide_with_service_context::<dyn bmux_cluster_plugin_api::cluster_peer_mutate::v1::ClusterPeerMutate>()
+            .provide_with_service_context::<dyn bmux_cluster_plugin_api::cluster_peer_lease::v1::ClusterPeerLease>()
             .provide_with_service_context::<dyn bmux_cluster_plugin_api::cluster_peer_voter_change::v1::ClusterPeerVoterChange>()
             .provide_with_service_context::<dyn bmux_cluster_plugin_api::cluster_workspace_command::v1::ClusterWorkspaceCommand>()
             .provide_with_service_context::<dyn bmux_cluster_plugin_api::cluster_workspace_state::v1::ClusterWorkspaceState>()
@@ -3270,7 +3272,7 @@ mod tests {
     #[test]
     fn remote_protocols_are_exact_proof_protocols_with_remote_classes() {
         let operations = admission::remote_protocol_operations();
-        assert_eq!(operations.len(), 22);
+        assert_eq!(operations.len(), 24);
         let declarations = plugin_definition().declarations().unwrap().services;
         for (kind, capability, interface, operation) in operations {
             assert!(admission::remote_protocol(

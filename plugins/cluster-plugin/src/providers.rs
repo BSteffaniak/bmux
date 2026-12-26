@@ -1210,7 +1210,21 @@ impl bmux_cluster_plugin_api::cluster_attach_state::v2::ClusterAttachState for C
     }
 }
 
-impl bmux_cluster_plugin_api::cluster_worker_command::v2::ClusterWorkerCommand for ClusterPlugin {
+impl bmux_cluster_plugin_api::cluster_worker_command::v3::ClusterWorkerCommand for ClusterPlugin {
+    async fn accept_lease(
+        &self,
+        cx: &Call,
+        authority: bmux_cluster_plugin_api::cluster_types::WorkerAuthority,
+    ) -> author::Result<Result<u64, bmux_cluster_plugin_api::cluster_types::WorkerServiceError>>
+    {
+        let ctx = admitted(cx)?;
+        let handles = self.handles()?;
+        serving(ctx, async {
+            Ok(handles.worker_command.accept_lease(authority).await)
+        })
+        .await
+    }
+
     async fn launch(
         &self,
         cx: &Call,
@@ -1685,6 +1699,26 @@ impl bmux_cluster_plugin_api::cluster_peer_mutate::v1::ClusterPeerMutate for Clu
         serving(
             ctx,
             native_consensus_service::peer_mutation(ctx, &self.nodes, request),
+        )
+        .await
+    }
+}
+
+impl bmux_cluster_plugin_api::cluster_peer_lease::v1::ClusterPeerLease for ClusterPlugin {
+    async fn issue(
+        &self,
+        cx: &Call,
+        request: bmux_cluster_plugin_api::cluster_types::RaftRpcRequest,
+    ) -> author::Result<
+        Result<
+            bmux_cluster_plugin_api::cluster_types::WorkerLeaseGrant,
+            bmux_cluster_plugin_api::cluster_types::ControlServiceError,
+        >,
+    > {
+        let ctx = admitted(cx)?;
+        serving(
+            ctx,
+            native_consensus_service::peer_lease(ctx, &self.nodes, request),
         )
         .await
     }

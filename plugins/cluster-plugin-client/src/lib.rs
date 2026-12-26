@@ -848,7 +848,7 @@ impl ClusterAttachSession {
     }
 
     /// Writes `batch` to its worker through the ingress. The ingress checks that the execution
-    /// generation is still the pane's and fences the write with a fresh lease. A failure that
+    /// generation is still the pane's and fences the write with the lease it holds. A failure that
     /// can pass (the worker briefly unreachable, a lease overtaken or expired, the reply lost)
     /// is retried with the same command, which the worker applies at most once; any other
     /// failure, or one that outlasts the retries, is returned: input is never dropped silently.
@@ -2414,8 +2414,8 @@ fn input_batches(inputs: Vec<EncodedInput>) -> Vec<InputBatch> {
 }
 
 /// Whether an input write that failed with `error` may succeed when retried with the same
-/// command: the worker was unreachable, or the lease the ingress issued was overtaken by a
-/// newer one or expired before the worker saw it (a retry is issued a fresh lease).
+/// command: the worker was unreachable or no lease could be had yet, or the ingress' lease was
+/// overtaken by a newer one or expired before the worker saw it (a retry gets another).
 const fn input_error_is_transient(
     error: &bmux_cluster_plugin_api::cluster_types::WorkerServiceError,
 ) -> bool {

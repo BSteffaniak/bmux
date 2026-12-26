@@ -180,6 +180,23 @@ interface cluster-types {
         lease_signature: bytes,
     }
 
+    // What an ingress asks the leader for: authority for one principal to type into and
+    // resize one execution generation.
+    record worker-lease-request {
+        workspace_id: workspace-id,
+        execution_id: execution-id,
+        generation: u64,
+        principal_id: string,
+    }
+
+    // An interactive lease the leader issued after confirming its quorum, the worker it
+    // names, and the control revision it was issued at.
+    record worker-lease-grant {
+        authority: worker-authority,
+        worker: cluster-member,
+        control_revision: u64,
+    }
+
     record worker-launch-spec {
         program: string?,
         args: list<string>,
@@ -842,9 +859,14 @@ interface cluster-attach-state {
 
 @capability(CLUSTER_WRITE)
 // v2: leases gained the `observe` class and executions lost their output cursors.
-@interface-version(2)
+// v3: interactive leases are issued by the leader of their term, never by the ingress, and
+// `accept-lease` hands the worker one ahead of the input it authorizes.
+@interface-version(3)
 @access(input)
 interface cluster-worker-command {
+    // Verifies an interactive lease against consensus and accepts it, so that input under it
+    // needs no consensus read. Returns how many milliseconds it stays accepted.
+    command accept-lease(authority: cluster-types.worker-authority) -> result<u64, cluster-types.worker-service-error>;
     command launch(command_id: cluster-types.command-id, authority: cluster-types.worker-authority, spec: cluster-types.worker-launch-spec) -> result<cluster-types.worker-launch-result, cluster-types.worker-service-error>;
     command adopt(command_id: cluster-types.command-id, authority: cluster-types.worker-authority, spec: cluster-types.worker-adoption-spec) -> result<cluster-types.worker-launch-result, cluster-types.worker-service-error>;
     command input(command_id: cluster-types.command-id, authority: cluster-types.worker-authority, data: bytes) -> result<cluster-types.worker-mutation-ack, cluster-types.worker-service-error>;
@@ -1175,6 +1197,17 @@ interface cluster-peer-mutate {
     command mutate(request: cluster-types.raft-rpc-request) -> result<cluster-types.control-response, cluster-types.control-service-error>;
 }
 
+// An interactive worker lease an active member asks the leader for (ADR-0002: the leader
+// issues control leases, so one term has one order of them). Signed and proven like
+// `cluster-peer-mutate`; the payload is a `worker-lease-request`. The leader never forwards
+// it: when it no longer leads it answers `not-leader`.
+@capability(CLUSTER_AUTH)
+@interface-version(1)
+@access(manage)
+interface cluster-peer-lease {
+    command issue(request: cluster-types.raft-rpc-request) -> result<cluster-types.worker-lease-grant, cluster-types.control-service-error>;
+}
+
 // A signed voter change (a join's promotion, a voter's removal) a member
 // forwards to the current leader, where Raft membership changes must be
 // proposed. The voter-change authorization is the proof. The leader applies it
@@ -1248,6 +1281,7 @@ interface cluster-connection-events {
 world cluster {
     provide cluster-peer-read;
     provide cluster-peer-mutate;
+    provide cluster-peer-lease;
     provide cluster-peer-voter-change;
     provide cluster-workspace-command;
     provide cluster-workspace-state;

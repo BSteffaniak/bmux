@@ -235,7 +235,13 @@ where
     }
 }
 
-async fn reconcile_once<C>(
+/// Launches what committed workflows still wait for, if this node leads, and returns how many
+/// it completed.
+///
+/// # Errors
+///
+/// Returns why a workflow could not be read, launched or completed; it stays pending.
+pub async fn reconcile_once<C>(
     caller: &C,
     identity: &NodeIdentity,
     nodes: &ConsensusNodeRegistry,
@@ -444,7 +450,7 @@ async fn launch_execution<W: WorkerWorkflowClient>(
         .iter()
         .find(|pane| pane.pane_id == *pane_id)
         .ok_or_else(|| "assigned pane disappeared during reconciliation".to_string())?;
-    let (control_term, lease_sequence) = node.next_lease();
+    let (control_term, lease_sequence) = node.next_lifecycle_lease(&assignment.execution_id);
     let mut authority = WorkerAuthority {
         cluster_id: view.cluster_id.clone(),
         workspace_id: WorkspaceId {

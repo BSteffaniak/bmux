@@ -368,11 +368,36 @@ pub type Registrar = Arc<
 pub struct Network {
     pub callers: Mutex<BTreeMap<String, Arc<TestCaller>>>,
     pub down: Mutex<BTreeSet<String>>,
+    /// Interfaces no endpoint answers: without the consensus ones there is no quorum, though
+    /// every endpoint stays reachable.
+    pub refused: Mutex<BTreeSet<&'static str>>,
+    /// How long an asynchronous invocation takes on top of its work.
+    pub latency: Mutex<Option<Latency>>,
     /// `(target, interface, operation)` of every delivered invocation.
     pub trace: Mutex<Vec<(String, String, String)>>,
 }
 
+/// A simulated link: every invocation waits one round trip, and each `lost_every`th waits
+/// `retransmit` more.
+#[derive(Clone, Copy)]
+pub struct Latency {
+    pub round_trip: Duration,
+    pub lost_every: usize,
+    pub retransmit: Duration,
+}
+
 impl Network {
+    /// How long the invocation about to be delivered is on the way.
+    fn travel_time(&self) -> Option<Duration> {
+        let latency = (*self.latency.lock().unwrap())?;
+        let sent = self.trace.lock().unwrap().len() + 1;
+        Some(if sent.is_multiple_of(latency.lost_every) {
+            latency.round_trip + latency.retransmit
+        } else {
+            latency.round_trip
+        })
+    }
+
     /// Delivered invocations of `interface`/`operation` to `endpoint`.
     pub fn delivered(&self, endpoint: &str, interface: &str, operation: &str) -> usize {
         self.trace
@@ -422,13 +447,22 @@ impl bmux_plugin::ServiceCaller for TestCaller {
         &self,
         request: bmux_plugin_sdk::HostServiceOwnedRequest,
     ) -> bmux_plugin_sdk::definition::PluginFuture<'_, bmux_plugin_sdk::Result<Vec<u8>>> {
-        Box::pin(std::future::ready(self.call_service_raw(
-            &request.capability,
-            request.kind,
-            &request.interface,
-            &request.operation,
-            request.payload,
-        )))
+        Box::pin(async move {
+            // Only what leaves this host travels.
+            if request.interface
+                == bmux_connections_plugin_api::connections_commands::INTERFACE_ID.as_str()
+                && let Some(travel_time) = self.network.travel_time()
+            {
+                tokio::time::sleep(travel_time).await;
+            }
+            self.call_service_raw(
+                &request.capability,
+                request.kind,
+                &request.interface,
+                &request.operation,
+                request.payload,
+            )
+        })
     }
 
     fn host_connection(&self) -> Option<&bmux_plugin_sdk::HostConnectionInfo> {
@@ -481,6 +515,10 @@ impl bmux_plugin::ServiceCaller for TestCaller {
             if down.contains(&self.endpoint) || down.contains(&invocation.target) {
                 return Err(unsupported());
             }
+        }
+        let interface_id = invocation.interface_id.as_str();
+        if self.network.refused.lock().unwrap().contains(interface_id) {
+            return Err(unsupported());
         }
         let remote = self
             .network
@@ -543,7 +581,7 @@ impl TestCaller {
     }
 }
 
-/// Serve peer challenges from the remote's member view and every other
+/// Serve peer authentication from the remote's member view and every other
 /// invocation through the remote's generated portable providers.
 fn deliver(
     remote: &Arc<TestCaller>,
@@ -571,6 +609,21 @@ fn deliver(
             )
             .map_err(|_| unsupported())?;
             encode_service_message(&challenge)?
+        } else if (
+            invocation.interface_id.as_str(),
+            invocation.operation.as_str(),
+        ) == ("cluster-peer-auth/v1", "authenticate")
+        {
+            let request: bmux_cluster_plugin_api::cluster_peer_auth::client::AuthenticateRequest =
+                decode_service_message(&invocation.payload)?;
+            let (_, members) = remote.members.snapshot();
+            let peer = crate::membership::authenticate_peer_for_members(
+                remote.as_ref(),
+                &request,
+                &members,
+            )
+            .map_err(|_| unsupported())?;
+            encode_service_message(&peer)?
         } else {
             let register = remote
                 .service

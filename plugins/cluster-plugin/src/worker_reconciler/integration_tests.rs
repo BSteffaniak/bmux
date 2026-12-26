@@ -97,11 +97,21 @@ struct IdentityVerifier(BTreeMap<String, NodeIdentity>);
 
 #[allow(clippy::unused_async_trait_impl)]
 impl WorkerLeaseVerifier for IdentityVerifier {
-    async fn verify(&self, authority: &WorkerAuthority, payload: &[u8]) -> Result<(), String> {
+    async fn verify(
+        &self,
+        authority: &WorkerAuthority,
+        payload: &[u8],
+    ) -> Result<u64, WorkerServiceError> {
         self.0
             .get(&authority.issuer_node_id)
-            .ok_or_else(|| "unknown test lease issuer".to_string())?
-            .verify(payload, &authority.lease_signature)
+            .ok_or_else(|| "unknown test lease issuer".to_string())
+            .and_then(|issuer| issuer.verify(payload, &authority.lease_signature))
+            .map_err(|reason| WorkerServiceError::InvalidRequest { reason })?;
+        Ok(0)
+    }
+
+    fn recheck(&self, _: &WorkerAuthority, revision: u64) -> Result<u64, WorkerServiceError> {
+        Ok(revision)
     }
 }
 
