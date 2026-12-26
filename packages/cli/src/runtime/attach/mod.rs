@@ -31,6 +31,7 @@ mod kept_presentations;
 pub mod layout;
 mod local_presentation;
 mod metadata;
+mod native_clipboard;
 mod native_input_metrics;
 pub mod observer;
 mod pane_images;

@@ -3147,6 +3147,8 @@ async fn an_idle_attachment_sleeps_over_frozen_scrollback() {
     attachment.end().await;
 }
 
+// ── Large input on its way to a pane ────────────────────────────────────
+
 fn pane_takes_input() -> FakeAnswer {
     let taken = Ok::<_, pane_commands::PaneCommandError>(pane_commands::PaneAck {
         session_id: FAKE_SESSION,
@@ -3154,203 +3156,6 @@ fn pane_takes_input() -> FakeAnswer {
     });
     FakeAnswer::Reply(bmux_plugin_sdk::encode_service_message(&taken).unwrap())
 }
-
-// ── A native host's whole attachment ────────────────────────────────────
-
-struct NativeAttachment {
-    server: FakeAttachServer,
-    handle: NativeAttachHandle,
-    /// The servers its reconnects reach; none is left at first.
-    slots: ServerSlots,
-    frames: Arc<Mutex<Vec<(u64, String)>>>,
-    attach: switchy_async::task::JoinHandle<Result<AttachRunOutcome>>,
-}
-
-impl NativeAttachment {
-    async fn start(
-        clipboard: impl FnMut(NativeClipboardRequest) -> Result<Option<String>> + Send + 'static,
-    ) -> Self {
-        let (client, server) = FakeAttachServer::connect(FakeSession::Present).await;
-        server.answer("pane-direct-input", pane_takes_input());
-        server.answer("write-some", pane_takes(u32::MAX));
-        let frames = Arc::new(Mutex::new(Vec::new()));
-        let seen = Arc::clone(&frames);
-        let (handle, mut host) = NativeAttachHost::channel(80, 24, 1, move |delivery| {
-            let buffer = delivery.prepared.buffer();
-            let text = (0..24)
-                .filter_map(|row| buffer.row_symbols(row))
-                .collect::<Vec<_>>()
-                .join("\n");
-            seen.lock()
-                .unwrap()
-                .push((delivery.identity.viewport_generation, text));
-            Ok(())
-        })
-        .unwrap();
-        host.set_clipboard(clipboard);
-        let slots: ServerSlots = Arc::default();
-        let next = Arc::clone(&slots);
-        host.set_reconnect(move || {
-            let slot = next.lock().unwrap().pop_front().flatten();
-            async move {
-                let Some((session, server)) = slot else {
-                    bmux_error::bail!("connection refused");
-                };
-                let (client, fake) = FakeAttachServer::connect(session).await;
-                *server.lock().unwrap() = Some(fake);
-                Ok(client)
-            }
-        });
-        let attach = switchy_async::task::spawn(async move {
-            run_native_with_client(
-                client,
-                &FAKE_SESSION.to_string(),
-                BmuxConfig::default(),
-                host,
-            )
-            .await
-        });
-        eventually("the first frame", || {
-            server.served("attach-snapshot-state") > 0 && !frames.lock().unwrap().is_empty()
-        })
-        .await;
-        Self {
-            server,
-            handle,
-            slots,
-            frames,
-            attach,
-        }
-    }
-
-    fn send(&self, event: NativeAttachEvent) {
-        self.handle.try_send(event).unwrap();
-    }
-
-    fn key(&self, character: &str) {
-        use bmux_frontend_runtime::input::{
-            InputEvent, KeyEvent, KeyLocation, KeyPhase, LogicalKey, Modifiers, PhysicalKey,
-        };
-        self.send(NativeAttachEvent::Input(InputEvent::Key(KeyEvent {
-            physical: PhysicalKey::Unidentified,
-            location: KeyLocation::Standard,
-            unmodified: None,
-            logical: LogicalKey::Character(character.into()),
-            phase: KeyPhase::Press,
-            modifiers: Modifiers::default(),
-            text: Some(character.into()),
-        })));
-    }
-
-    fn resize(&self, columns: u16, rows: u16, viewport_generation: u64) {
-        self.send(NativeAttachEvent::Resize {
-            columns,
-            rows,
-            viewport_generation,
-        });
-    }
-
-    /// The last frame, and the viewport it was drawn for.
-    fn shows(&self) -> (u64, String) {
-        self.frames.lock().unwrap().last().cloned().unwrap()
-    }
-
-    /// Lose the connection, with nothing to reconnect to yet.
-    async fn lose_connection(&self) {
-        self.server.kill.notify_one();
-        eventually("the banner", || self.shows().1.contains("connection lost")).await;
-    }
-
-    /// Let the next attempt succeed, and wait until the view is rebuilt from the new server.
-    async fn reconnect(&self) -> FakeAttachServer {
-        let server = Arc::new(Mutex::new(None::<FakeAttachServer>));
-        self.slots
-            .lock()
-            .unwrap()
-            .push_back(Some((FakeSession::Present, Arc::clone(&server))));
-        eventually("the rehydrate on the new connection", || {
-            server
-                .lock()
-                .unwrap()
-                .as_ref()
-                .is_some_and(|server| server.served("attach-snapshot-state") > 0)
-        })
-        .await;
-        eventually("the banner taken down", || {
-            !self.shows().1.contains("connection lost")
-        })
-        .await;
-        server.lock().unwrap().take().unwrap()
-    }
-
-    /// The host closes the view.
-    async fn end(self) {
-        self.send(NativeAttachEvent::Close);
-        switchy_async::time::timeout(HANG_GUARD, self.attach)
-            .await
-            .expect("closing the view ends the attachment")
-            .unwrap()
-            .unwrap();
-    }
-}
-
-fn no_clipboard(_: NativeClipboardRequest) -> Result<Option<String>> {
-    bmux_error::bail!("no clipboard")
-}
-
-#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_window_resized_while_reconnecting_shows_the_banner_and_then_the_view_at_its_size() {
-    let attachment = NativeAttachment::start(no_clipboard).await;
-    attachment.lose_connection().await;
-    attachment.resize(100, 30, 2);
-    eventually("the banner at the new size", || {
-        let (generation, text) = attachment.shows();
-        generation == 2 && text.contains("connection lost")
-    })
-    .await;
-    let server = attachment.reconnect().await;
-    eventually("the new size at the server", || {
-        server
-            .asked::<attach_terminal_commands::client::AttachSetViewportRequest>(
-                "attach-set-viewport",
-            )
-            .last()
-            .is_some_and(|request| (request.cols, request.rows) == (100, 30))
-    })
-    .await;
-    assert_eq!(attachment.shows().0, 2);
-    attachment.end().await;
-}
-
-#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
-async fn focus_and_visibility_that_changed_while_reconnecting_reach_the_new_connection() {
-    use bmux_clients_plugin_api::clients_presence_commands_v1::client::SetTerminalFocusRequest;
-    use bmux_frontend_runtime::input::InputEvent;
-    let attachment = NativeAttachment::start(no_clipboard).await;
-    attachment.send(NativeAttachEvent::Visibility { visible: false });
-    eventually("the hidden view reported", || {
-        attachment.server.served("set-view-visible") > 0
-    })
-    .await;
-    attachment.lose_connection().await;
-    attachment.send(NativeAttachEvent::Visibility { visible: true });
-    attachment.send(NativeAttachEvent::Input(InputEvent::Focus(false)));
-    // Taken by the time a frame of the size sent after them shows.
-    attachment.resize(100, 30, 2);
-    eventually("the banner at the new size", || attachment.shows().0 == 2).await;
-    let server = attachment.reconnect().await;
-    let focus: Vec<bool> = server
-        .asked::<SetTerminalFocusRequest>("set-terminal-focus")
-        .into_iter()
-        .map(|request| request.focused)
-        .collect();
-    assert_eq!(focus, [false], "the window lost the keyboard");
-    // A new connection counts a view as visible until it hears otherwise.
-    assert_eq!(server.served("set-view-visible"), 0, "the view shows");
-    attachment.end().await;
-}
-
-// ── Large input on its way to a pane ────────────────────────────────────
 
 /// The answer to a part of large input: the pane took so many bytes of it.
 fn pane_takes(count: u32) -> FakeAnswer {
@@ -3581,6 +3386,201 @@ async fn a_refused_paste_is_told_and_leaves_no_half_typed_line() {
     );
 }
 
+// ── A native host's whole attachment ────────────────────────────────────
+
+struct NativeAttachment {
+    server: FakeAttachServer,
+    handle: NativeAttachHandle,
+    /// The servers its reconnects reach; none is left at first.
+    slots: ServerSlots,
+    frames: Arc<Mutex<Vec<(u64, String)>>>,
+    attach: switchy_async::task::JoinHandle<Result<AttachRunOutcome>>,
+}
+
+impl NativeAttachment {
+    async fn start(
+        clipboard: impl FnMut(NativeClipboardRequest) -> Result<Option<String>> + Send + 'static,
+    ) -> Self {
+        let (client, server) = FakeAttachServer::connect(FakeSession::Present).await;
+        server.answer("pane-direct-input", pane_takes_input());
+        server.answer("write-some", pane_takes(u32::MAX));
+        let frames = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&frames);
+        let (handle, mut host) = NativeAttachHost::channel(80, 24, 1, move |delivery| {
+            let buffer = delivery.prepared.buffer();
+            let text = (0..24)
+                .filter_map(|row| buffer.row_symbols(row))
+                .collect::<Vec<_>>()
+                .join("\n");
+            seen.lock()
+                .unwrap()
+                .push((delivery.identity.viewport_generation, text));
+            Ok(())
+        })
+        .unwrap();
+        host.set_clipboard(clipboard);
+        let slots: ServerSlots = Arc::default();
+        let next = Arc::clone(&slots);
+        host.set_reconnect(move || {
+            let slot = next.lock().unwrap().pop_front().flatten();
+            async move {
+                let Some((session, server)) = slot else {
+                    bmux_error::bail!("connection refused");
+                };
+                let (client, fake) = FakeAttachServer::connect(session).await;
+                *server.lock().unwrap() = Some(fake);
+                Ok(client)
+            }
+        });
+        let attach = switchy_async::task::spawn(async move {
+            run_native_with_client(
+                client,
+                &FAKE_SESSION.to_string(),
+                BmuxConfig::default(),
+                host,
+            )
+            .await
+        });
+        eventually("the first frame", || {
+            server.served("attach-snapshot-state") > 0 && !frames.lock().unwrap().is_empty()
+        })
+        .await;
+        Self {
+            server,
+            handle,
+            slots,
+            frames,
+            attach,
+        }
+    }
+
+    fn send(&self, event: NativeAttachEvent) {
+        self.handle.try_send(event).unwrap();
+    }
+
+    fn key(&self, character: &str) {
+        use bmux_frontend_runtime::input::{
+            InputEvent, KeyEvent, KeyLocation, KeyPhase, LogicalKey, Modifiers, PhysicalKey,
+        };
+        self.send(NativeAttachEvent::Input(InputEvent::Key(KeyEvent {
+            physical: PhysicalKey::Unidentified,
+            location: KeyLocation::Standard,
+            unmodified: None,
+            logical: LogicalKey::Character(character.into()),
+            phase: KeyPhase::Press,
+            modifiers: Modifiers::default(),
+            text: Some(character.into()),
+        })));
+    }
+
+    fn resize(&self, columns: u16, rows: u16, viewport_generation: u64) {
+        self.send(NativeAttachEvent::Resize {
+            columns,
+            rows,
+            viewport_generation,
+        });
+    }
+
+    /// The last frame, and the viewport it was drawn for.
+    fn shows(&self) -> (u64, String) {
+        self.frames.lock().unwrap().last().cloned().unwrap()
+    }
+
+    /// Lose the connection, with nothing to reconnect to yet.
+    async fn lose_connection(&self) {
+        self.server.kill.notify_one();
+        eventually("the banner", || self.shows().1.contains("connection lost")).await;
+    }
+
+    /// Let the next attempt succeed, and wait until the view is rebuilt from the new server.
+    async fn reconnect(&self) -> FakeAttachServer {
+        let server = Arc::new(Mutex::new(None::<FakeAttachServer>));
+        self.slots
+            .lock()
+            .unwrap()
+            .push_back(Some((FakeSession::Present, Arc::clone(&server))));
+        eventually("the rehydrate on the new connection", || {
+            server
+                .lock()
+                .unwrap()
+                .as_ref()
+                .is_some_and(|server| server.served("attach-snapshot-state") > 0)
+        })
+        .await;
+        eventually("the banner taken down", || {
+            !self.shows().1.contains("connection lost")
+        })
+        .await;
+        server.lock().unwrap().take().unwrap()
+    }
+
+    /// The host closes the view.
+    async fn end(self) {
+        self.send(NativeAttachEvent::Close);
+        switchy_async::time::timeout(HANG_GUARD, self.attach)
+            .await
+            .expect("closing the view ends the attachment")
+            .unwrap()
+            .unwrap();
+    }
+}
+
+fn no_clipboard(_: NativeClipboardRequest) -> Result<Option<String>> {
+    bmux_error::bail!("no clipboard")
+}
+
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_window_resized_while_reconnecting_shows_the_banner_and_then_the_view_at_its_size() {
+    let attachment = NativeAttachment::start(no_clipboard).await;
+    attachment.lose_connection().await;
+    attachment.resize(100, 30, 2);
+    eventually("the banner at the new size", || {
+        let (generation, text) = attachment.shows();
+        generation == 2 && text.contains("connection lost")
+    })
+    .await;
+    let server = attachment.reconnect().await;
+    eventually("the new size at the server", || {
+        server
+            .asked::<attach_terminal_commands::client::AttachSetViewportRequest>(
+                "attach-set-viewport",
+            )
+            .last()
+            .is_some_and(|request| (request.cols, request.rows) == (100, 30))
+    })
+    .await;
+    assert_eq!(attachment.shows().0, 2);
+    attachment.end().await;
+}
+
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn focus_and_visibility_that_changed_while_reconnecting_reach_the_new_connection() {
+    use bmux_clients_plugin_api::clients_presence_commands_v1::client::SetTerminalFocusRequest;
+    use bmux_frontend_runtime::input::InputEvent;
+    let attachment = NativeAttachment::start(no_clipboard).await;
+    attachment.send(NativeAttachEvent::Visibility { visible: false });
+    eventually("the hidden view reported", || {
+        attachment.server.served("set-view-visible") > 0
+    })
+    .await;
+    attachment.lose_connection().await;
+    attachment.send(NativeAttachEvent::Visibility { visible: true });
+    attachment.send(NativeAttachEvent::Input(InputEvent::Focus(false)));
+    // Taken by the time a frame of the size sent after them shows.
+    attachment.resize(100, 30, 2);
+    eventually("the banner at the new size", || attachment.shows().0 == 2).await;
+    let server = attachment.reconnect().await;
+    let focus: Vec<bool> = server
+        .asked::<SetTerminalFocusRequest>("set-terminal-focus")
+        .into_iter()
+        .map(|request| request.focused)
+        .collect();
+    assert_eq!(focus, [false], "the window lost the keyboard");
+    // A new connection counts a view as visible until it hears otherwise.
+    assert_eq!(server.served("set-view-visible"), 0, "the view shows");
+    attachment.end().await;
+}
+
 #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_long_clipboard_paste_reaches_the_pane_whole() {
     let text = "bmux ".repeat(40 * 1024);
@@ -3617,5 +3617,27 @@ async fn a_refused_paste_is_shown() {
         attachment.shows().1.contains("Paste stopped")
     })
     .await;
+    attachment.end().await;
+}
+
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_clipboard_that_takes_its_time_holds_up_only_what_follows_the_paste() {
+    let (answer, answers) = std::sync::mpsc::channel::<String>();
+    let attachment =
+        NativeAttachment::start(move |_| Ok(Some(answers.recv_timeout(HANG_GUARD).unwrap()))).await;
+    attachment.key("a");
+    attachment.send(NativeAttachEvent::PasteFromClipboard);
+    attachment.key("b");
+    // The attachment goes on: it takes the window's new size and draws it.
+    attachment.resize(100, 30, 2);
+    eventually("a frame of the new size", || attachment.shows().0 == 2).await;
+    let arrived = || -> Vec<u8> {
+        let inputs = attachment.server.inputs();
+        inputs.into_iter().flat_map(|(_, bytes)| bytes).collect()
+    };
+    assert_eq!(arrived(), b"a", "the key after the paste waits for it");
+    answer.send("pasted".to_owned()).unwrap();
+    eventually("the paste and the key", || arrived().len() >= 8).await;
+    assert_eq!(arrived(), b"apastedb");
     attachment.end().await;
 }

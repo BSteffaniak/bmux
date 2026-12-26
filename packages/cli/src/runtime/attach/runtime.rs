@@ -791,8 +791,6 @@ pub enum NativeClipboardRequest {
     /// The primary selection's text, for a middle-click paste.
     ReadPrimary,
 }
-type NativeClipboardCallback =
-    Arc<Mutex<Box<dyn FnMut(NativeClipboardRequest) -> Result<Option<String>> + Send>>>;
 type NativeConfigLoader = Arc<dyn Fn() -> bmux_config::Result<BmuxConfig> + Send + Sync>;
 /// What one native attachment's lookups read: its config paths, a pinned
 /// config loader and its clipboard.
@@ -800,7 +798,7 @@ type NativeConfigLoader = Arc<dyn Fn() -> bmux_config::Result<BmuxConfig> + Send
 struct NativeAttachScope {
     config_paths: Option<ConfigPaths>,
     config_loader: Option<NativeConfigLoader>,
-    clipboard: Option<NativeClipboardCallback>,
+    clipboard: Option<NativeClipboard>,
 }
 
 switchy_async::task_local! {
@@ -858,14 +856,10 @@ fn load_attach_config() -> bmux_config::Result<BmuxConfig> {
     })
 }
 
-fn native_clipboard_request(request: NativeClipboardRequest) -> Option<Result<Option<String>>> {
-    let callback = native_attach(|scope| scope.clipboard.clone())?;
-    Some(
-        callback
-            .lock()
-            .map_err(|_| bmux_error::err!("native clipboard callback poisoned"))
-            .and_then(|mut callback| callback(request)),
-    )
+/// Ask the native host's clipboard for `request` without waiting for it; `None` for an
+/// attachment without one (a terminal's).
+fn ask_native_clipboard(request: NativeClipboardRequest) -> Option<Result<ClipboardAnswer>> {
+    native_attach(|scope| scope.clipboard.clone()).map(|clipboard| clipboard.ask(request))
 }
 
 /// Native half of the existing BMUX attach orchestrator. Implements no `Write`
@@ -1353,22 +1347,24 @@ pub async fn run_native_with_client(
             crate::runtime::attach_selected::local_attach_reconnect(config.clone(), paths)
         })
     });
-    let clipboard = host.clipboard.take().or_else(|| {
-        let callback: NativeClipboardCallback = Arc::new(Mutex::new(Box::new(|_| {
-            bmux_error::bail!("native clipboard is unavailable")
-        })));
-        Some(callback)
-    });
+    let (clipboard, clipboard_service) =
+        NativeClipboard::start(host.clipboard.take().unwrap_or_else(|| {
+            Arc::new(Mutex::new(Box::new(|_| {
+                bmux_error::bail!("native clipboard is unavailable")
+            })))
+        }));
     let scope = NativeAttachScope {
         config_paths: host.config_paths.take(),
         config_loader: host.config_loader.take(),
-        clipboard,
+        clipboard: Some(clipboard),
     };
-    within_native_attach(
+    let outcome = within_native_attach(
         scope,
         Box::pin(run_native_scoped(client, target, config, host, reconnect)),
     )
-    .await
+    .await;
+    clipboard_service.finish().await;
+    outcome
 }
 
 async fn run_native_scoped(
@@ -2603,6 +2599,10 @@ use super::events::{AttachLoopControl, AttachLoopEvent, AttachTerminalEvent};
 use super::input::{
     TerminalGeometry, TerminalInputEvent, TerminalKeyEvent, TerminalMouseButton,
     TerminalMouseEvent, TerminalMousePhase,
+};
+use super::native_clipboard::{
+    ClipboardAnswer, ClipboardDone, NativeClipboard, NativeClipboardCallback, PasteKind,
+    PasteTarget,
 };
 use super::prompt_ui::{
     AttachCloseFallbackTarget, AttachInternalPromptAction, AttachPromptCompletion,
@@ -8350,6 +8350,21 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                         BannerInput::Repaint | BannerInput::Close | BannerInput::Other => {}
                     }
                 }
+                // What the user does after asking for a paste comes after it.
+                let result = match result {
+                    AttachHostEvent::Native(event) => {
+                        let Some(event) = view_state.clipboard_work.hold(event) else {
+                            if view_state.clipboard_work.overfull() {
+                                let _ = view_state.clipboard_work.give_up_paste();
+                                clipboard_paste_unavailable(&mut view_state);
+                                requeue_native_events(terminal, view_state.clipboard_work.release());
+                            }
+                            break 'host_input;
+                        };
+                        AttachHostEvent::Native(event)
+                    }
+                    event @ AttachHostEvent::Terminal(_) => event,
+                };
                 view_state.pane_zoom.shared_pointer_root = None;
                 let result = match result {
                     AttachHostEvent::Native(NativeAttachEvent::PointerAt { identity, point, event }) => {
@@ -8430,10 +8445,10 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                     }
                     AttachHostEvent::Terminal(event) => event,
                     AttachHostEvent::Native(NativeAttachEvent::PasteFromClipboard) => {
-                        let Some(event) = native_clipboard_paste(&mut view_state) else {
-                            break 'host_input;
-                        };
-                        event
+                        if !ask_native_paste(&mut view_state, PasteKind::Clipboard) {
+                            clipboard_paste_unavailable(&mut view_state);
+                        }
+                        break 'host_input;
                     }
                     AttachHostEvent::Native(NativeAttachEvent::CopySelection) => {
                         copy_native_selection(&mut view_state, Instant::now());
@@ -9088,6 +9103,45 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                     view_state.prompt.scoped_cancelled().await;
                 }
             } => {}
+
+            // The clipboard answered. An event set aside earlier is handled first.
+            done = view_state.clipboard_work.done(), if deferred_host_event.is_none() => {
+                match done {
+                    ClipboardDone::Copy { primary, result } => {
+                        native_copy_done(&mut view_state, primary, result);
+                    }
+                    ClipboardDone::Paste { kind, target, text } => {
+                        let held = view_state.clipboard_work.release();
+                        let modal = view_state
+                            .link
+                            .banner()
+                            .is_some_and(|banner| banner.modal());
+                        // A modal banner takes the keyboard: input for the session is dropped.
+                        if !modal {
+                            requeue_native_events(terminal, held);
+                            if let Some(text) =
+                                native_paste_text(&mut view_state, &kind, &target, text)
+                            {
+                                match kind {
+                                    PasteKind::Clipboard => {
+                                        deferred_host_event =
+                                            Some(AttachHostEvent::Terminal(Event::Paste(text)));
+                                    }
+                                    PasteKind::Primary { pane } => {
+                                        let _ = attach_try!('attach_loop, view_state, exit_reason,
+                                            AttachOp::Input,
+                                            paste_primary_into(
+                                                &mut client, &mut view_state, pane, &text
+                                            )
+                                            .await
+                                            .map_err(map_attach_client_error));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
 
             // A pane took (or refused) a part of large input: the next one goes out.
             answer = view_state.pane_transfers.answered() => {
@@ -10388,7 +10442,13 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
     }
     attach_plugins.reconnected();
     resume_view_after_reconnect(&mut view_state, reattached.info);
-    if let Some(notice) = view_state.pane_transfers.connection_lost() {
+    let paste_lost = view_state.clipboard_work.give_up_paste();
+    let _ = view_state.clipboard_work.release();
+    let notice = view_state
+        .pane_transfers
+        .connection_lost()
+        .or_else(|| paste_lost.then(|| "Paste stopped: the connection was lost".to_owned()));
+    if let Some(notice) = notice {
         view_state.set_transient_status(notice, Instant::now(), PASTE_STOPPED_STATUS_TTL);
     }
     release_buttons_after_outage(&mut client, &mut view_state, released).await;
@@ -13544,7 +13604,13 @@ pub struct ClipboardWriteRequest {
 /// Copies `text` on this machine for an attachment. The clipboard provider runs in this
 /// process with the attachment's command runtime selected: an attach entered without one on
 /// its thread (`connect <host>` hands it over explicitly) must still reach the provider.
-fn copy_text_for_attach(view_state: &AttachViewState, text: &str) -> Result<()> {
+///
+/// A native host's clipboard is only asked: how it went comes later ([`native_copy_done`]).
+fn copy_text_for_attach(view_state: &mut AttachViewState, text: &str) -> Result<()> {
+    if let Some(asked) = ask_native_clipboard(NativeClipboardRequest::WriteText(text.to_owned())) {
+        view_state.clipboard_work.copying(asked?, false);
+        return Ok(());
+    }
     let _selected = view_state
         .command_state
         .as_ref()
@@ -13553,12 +13619,6 @@ fn copy_text_for_attach(view_state: &AttachViewState, text: &str) -> Result<()> 
 }
 
 pub fn copy_text_with_clipboard_plugin(text: &str) -> Result<()> {
-    if let Some(result) =
-        native_clipboard_request(NativeClipboardRequest::WriteText(text.to_string()))
-    {
-        result?;
-        return Ok(());
-    }
     let config = load_attach_config()?;
     let paths = attach_config_paths();
     let registry = scan_available_plugins(&config, &paths)?;
@@ -22052,16 +22112,7 @@ async fn handle_attach_mouse_event_at(
         MouseEventKind::Down(MouseButton::Middle)
             if let Some(target) =
                 middle_click_paste_target(view_state, target_context.focus_target, mouse_event)
-                && let Some(Ok(Some(text))) =
-                    native_clipboard_request(NativeClipboardRequest::ReadPrimary) =>
-        {
-            if focused_attach_pane_id(view_state) != Some(target) {
-                focus_attach_pane(client, view_state, target).await?;
-            }
-            if let Some(bytes) = pane_paste_bytes(view_state, &text) {
-                send_attach_bytes_to_focused(client, view_state, bytes).await?;
-            }
-        }
+                && ask_native_paste(view_state, PasteKind::Primary { pane: target }) => {}
         MouseEventKind::Down(_) | MouseEventKind::Up(_) | MouseEventKind::Drag(_) => {
             if should_forward_click_like_mouse(view_state)
                 && !shift_overrides_pane_mouse(mouse_event)
@@ -22474,18 +22525,127 @@ pub fn attach_pane_input_mode(
 
 // Clipboard failures are local input failures, not attach/session failures. Never
 // expose backend error strings: a host callback may include clipboard contents.
-fn native_clipboard_paste(view: &mut AttachViewState) -> Option<Event> {
-    match native_clipboard_request(NativeClipboardRequest::ReadText) {
-        Some(Ok(Some(text))) => Some(Event::Paste(text)),
-        Some(Ok(None)) => None,
-        None | Some(Err(_)) => {
-            view.set_transient_status(
-                "Clipboard paste unavailable".to_owned(),
-                Instant::now(),
-                ATTACH_TRANSIENT_STATUS_TTL,
-            );
-            None
+fn clipboard_paste_unavailable(view: &mut AttachViewState) {
+    view.set_transient_status(
+        "Clipboard paste unavailable".to_owned(),
+        Instant::now(),
+        ATTACH_TRANSIENT_STATUS_TTL,
+    );
+}
+
+/// Ask the native host for the text of a paste; its input is held back until the text is there.
+/// `false` if there is no native host, or it takes no more requests.
+fn ask_native_paste(view: &mut AttachViewState, kind: PasteKind) -> bool {
+    let request = match kind {
+        PasteKind::Clipboard => NativeClipboardRequest::ReadText,
+        PasteKind::Primary { .. } => NativeClipboardRequest::ReadPrimary,
+    };
+    let Some(Ok(answer)) = ask_native_clipboard(request) else {
+        return false;
+    };
+    let target = paste_target(view);
+    view.clipboard_work.pasting(answer, kind, target);
+    true
+}
+
+fn paste_target(view: &AttachViewState) -> PasteTarget {
+    PasteTarget {
+        attached: view.attached_id,
+        pane: focused_attach_pane_id(view),
+        prompt: view.prompt.pointer_scene().map(|prompt| prompt.serial),
+        control: view.plugin_focus.focused().cloned(),
+    }
+}
+
+/// The text to paste, if it came and what it was asked for still is where it goes.
+fn native_paste_text(
+    view: &mut AttachViewState,
+    kind: &PasteKind,
+    target: &PasteTarget,
+    text: std::result::Result<Option<String>, String>,
+) -> Option<String> {
+    // Without a primary selection a middle click pastes nothing, as everywhere.
+    if text.is_err() && *kind == PasteKind::Clipboard {
+        clipboard_paste_unavailable(view);
+    }
+    let text = text.ok()??;
+    let now = paste_target(view);
+    let there = match kind {
+        PasteKind::Clipboard => now == *target,
+        PasteKind::Primary { pane } => {
+            now.attached == target.attached
+                && now.prompt == target.prompt
+                && attach_scene_pane_content_rect(view, *pane).is_some()
         }
+    };
+    if !there {
+        view.set_transient_status(
+            "Paste cancelled: the focus moved".to_owned(),
+            Instant::now(),
+            PASTE_STOPPED_STATUS_TTL,
+        );
+        return None;
+    }
+    Some(text)
+}
+
+/// Middle-click focuses the pane it was made in and pastes there.
+async fn paste_primary_into(
+    client: &mut StreamingBmuxClient,
+    view: &mut AttachViewState,
+    pane: Uuid,
+    text: &str,
+) -> std::result::Result<(), ClientError> {
+    if focused_attach_pane_id(view) != Some(pane) {
+        focus_attach_pane(client, view, pane).await?;
+    }
+    if let Some(bytes) = pane_paste_bytes(view, text) {
+        send_attach_bytes_to_focused(client, view, bytes).await?;
+    }
+    Ok(())
+}
+
+/// A copy the native host was asked for was made, or not: say so if it was not.
+fn native_copy_done(
+    view: &mut AttachViewState,
+    primary: bool,
+    result: std::result::Result<(), String>,
+) {
+    let Err(error) = result else {
+        if primary {
+            view.clipboard_work.primary_refused = false;
+        }
+        return;
+    };
+    switchy_log::warn!(%error, primary, "attach.clipboard.copy_failed");
+    if primary {
+        // Every selection is offered: only Linux has a primary selection to miss, and it is
+        // said once, not after each drag.
+        let told = std::mem::replace(&mut view.clipboard_work.primary_refused, true);
+        if told || !cfg!(target_os = "linux") {
+            return;
+        }
+        view.set_transient_status(
+            "The selection cannot be pasted with the middle button".to_owned(),
+            Instant::now(),
+            ATTACH_TRANSIENT_STATUS_TTL,
+        );
+        return;
+    }
+    view.set_transient_status(
+        format_clipboard_service_error(&bmux_error::err!("{error}")),
+        Instant::now(),
+        ATTACH_TRANSIENT_STATUS_TTL,
+    );
+}
+
+/// Put `events` before everything the host still has to hand over, in their order.
+fn requeue_native_events<T: AttachHost + ?Sized>(
+    terminal: &mut T,
+    events: std::collections::VecDeque<NativeAttachEvent>,
+) {
+    for event in events.into_iter().rev() {
+        terminal.queue_native_event(event);
     }
 }
 
@@ -23347,7 +23507,11 @@ fn update_attach_mouse_selection_drag_at(
 /// middle click pastes it elsewhere.
 fn publish_primary_selection(view_state: &mut AttachViewState) {
     if let Some(text) = selected_attach_text(view_state).filter(|text| !text.is_empty()) {
-        let _ = native_clipboard_request(NativeClipboardRequest::WritePrimary(text));
+        match ask_native_clipboard(NativeClipboardRequest::WritePrimary(text)) {
+            Some(Ok(answer)) => view_state.clipboard_work.copying(answer, true),
+            Some(Err(error)) => native_copy_done(view_state, true, Err(error.to_string())),
+            None => {}
+        }
     }
 }
 
@@ -24301,19 +24465,20 @@ mod tests {
             .unwrap();
             let copied = Arc::new(Mutex::new(Vec::new()));
             let seen = copied.clone();
-            let clipboard: NativeClipboardCallback =
-                Arc::new(Mutex::new(Box::new(move |request| {
+            let (clipboard, service) =
+                NativeClipboard::start(Arc::new(Mutex::new(Box::new(move |request| {
                     if let NativeClipboardRequest::WriteText(text) = request {
                         seen.lock().unwrap().push(text);
                     }
                     Ok(None)
-                })));
+                }))));
             let scope = NativeAttachScope {
                 config_paths: Some(paths.clone()),
                 config_loader: None,
                 clipboard: Some(clipboard),
             };
             let run = within_native_attach(scope, async move {
+                let mut view = attach_view_state_with_scrollback_fixture();
                 for _ in 0..3 {
                     let own = attach_config_paths();
                     assert_eq!(
@@ -24331,10 +24496,14 @@ mod tests {
                         Some(format!("/{name}/shell")),
                         "{name}: profile reload"
                     );
-                    copy_text_with_clipboard_plugin(name).unwrap();
+                    copy_text_for_attach(&mut view, name).unwrap();
                     switchy_async::task::yield_now().await;
                 }
             });
+            let run = async move {
+                Box::pin(run).await;
+                service.finish().await;
+            };
             (run, copied)
         };
         let (run_a, copied_a) = attachment("a");
@@ -24380,66 +24549,90 @@ mod tests {
         );
     }
 
-    #[test]
-    fn native_clipboard_copy_uses_scoped_owner_and_reports_failure() {
+    #[switchy_async::test]
+    async fn native_clipboard_copy_uses_scoped_owner_and_reports_failure_when_it_is_known() {
         let writes = Arc::new(Mutex::new(Vec::new()));
         let seen = writes.clone();
-        let callback: NativeClipboardCallback =
-            Arc::new(Mutex::new(Box::new(move |request| match request {
-                NativeClipboardRequest::WriteText(text) => {
-                    seen.lock().unwrap().push(text);
-                    Ok(None)
-                }
-                NativeClipboardRequest::ReadText
-                | NativeClipboardRequest::WritePrimary(_)
-                | NativeClipboardRequest::ReadPrimary => {
-                    Err(bmux_error::err!("clipboard read refused"))
-                }
-            })));
+        let (clipboard, service) =
+            NativeClipboard::start(Arc::new(Mutex::new(Box::new(move |request| {
+                let NativeClipboardRequest::WriteText(text) = request else {
+                    bmux_error::bail!("only text is copied here");
+                };
+                let refused = text == "more text";
+                seen.lock().unwrap().push(text);
+                bmux_error::ensure!(!refused, "clipboard owner is gone");
+                Ok(None)
+            }))));
         let scope = NativeAttachScope {
-            clipboard: Some(callback),
+            clipboard: Some(clipboard),
             ..NativeAttachScope::default()
         };
-        NATIVE_ATTACH.sync_scope(scope, || {
-            copy_text_with_clipboard_plugin("selected text").unwrap();
-            assert_eq!(*writes.lock().unwrap(), vec!["selected text"]);
-            assert!(
-                native_clipboard_request(NativeClipboardRequest::ReadText)
-                    .unwrap()
-                    .is_err()
-            );
-        });
+        Box::pin(within_native_attach(scope, async {
+            let mut view = attach_view_state_with_scrollback_fixture();
+            view.transient_status = None;
+            for (text, status) in [
+                ("selected text", None),
+                (
+                    "more text",
+                    Some("clipboard copy failed: clipboard owner is gone"),
+                ),
+            ] {
+                copy_text_for_attach(&mut view, text).unwrap();
+                let ClipboardDone::Copy { primary, result } = view.clipboard_work.done().await
+                else {
+                    panic!("a copy was asked for");
+                };
+                native_copy_done(&mut view, primary, result);
+                assert_eq!(view.transient_status.as_deref(), status);
+            }
+        }))
+        .await;
+        service.finish().await;
+        assert_eq!(*writes.lock().unwrap(), ["selected text", "more text"]);
     }
 
-    #[test]
-    fn native_clipboard_paste_failure_is_recoverable_and_redacted() {
-        let mut view = attach_view_state_with_scrollback_fixture();
-        let callback: NativeClipboardCallback = Arc::new(Mutex::new(Box::new(|_| {
-            Err(bmux_error::err!("secret clipboard backend content"))
-        })));
-        let with_clipboard = |callback: NativeClipboardCallback| NativeAttachScope {
-            clipboard: Some(callback),
+    #[switchy_async::test]
+    async fn native_clipboard_paste_failure_is_recoverable_and_redacted() {
+        let mut answers = std::collections::VecDeque::from([
+            Err("secret clipboard backend content"),
+            Ok(Some("recovered\n世界".to_owned())),
+            Ok(None),
+            Ok(Some("for another pane".to_owned())),
+        ]);
+        let (clipboard, _service) =
+            NativeClipboard::start(Arc::new(Mutex::new(Box::new(move |_| {
+                let answer = answers.pop_front().expect("four pastes");
+                answer.map_err(|error| bmux_error::err!("{error}"))
+            }))));
+        let scope = NativeAttachScope {
+            clipboard: Some(clipboard),
             ..NativeAttachScope::default()
         };
-        NATIVE_ATTACH.sync_scope(with_clipboard(callback), || {
-            assert!(native_clipboard_paste(&mut view).is_none());
-        });
-        assert_eq!(
-            view.transient_status.as_deref(),
-            Some("Clipboard paste unavailable")
-        );
-        let callback: NativeClipboardCallback =
-            Arc::new(Mutex::new(Box::new(|_| Ok(Some("recovered\n世界".into())))));
-        NATIVE_ATTACH.sync_scope(with_clipboard(callback), || {
-            assert_eq!(
-                native_clipboard_paste(&mut view),
-                Some(Event::Paste("recovered\n世界".into()))
-            );
-        });
-        let callback: NativeClipboardCallback = Arc::new(Mutex::new(Box::new(|_| Ok(None))));
-        NATIVE_ATTACH.sync_scope(with_clipboard(callback), || {
-            assert!(native_clipboard_paste(&mut view).is_none());
-        });
+        Box::pin(within_native_attach(scope, async {
+            let mut view = attach_view_state_with_scrollback_fixture();
+            for (moved, pasted, status) in [
+                (false, None, Some("Clipboard paste unavailable")),
+                (false, Some("recovered\n世界"), None),
+                (false, None, None),
+                (true, None, Some("Paste cancelled: the focus moved")),
+            ] {
+                view.transient_status = None;
+                assert!(ask_native_paste(&mut view, PasteKind::Clipboard));
+                let ClipboardDone::Paste { kind, target, text } = view.clipboard_work.done().await
+                else {
+                    panic!("a paste was asked for");
+                };
+                if moved {
+                    view.cached_layout_state.as_mut().unwrap().focused_pane_id = Uuid::new_v4();
+                }
+                assert_eq!(
+                    native_paste_text(&mut view, &kind, &target, text).as_deref(),
+                    pasted
+                );
+                assert_eq!(view.transient_status.as_deref(), status);
+            }
+        }))
+        .await;
     }
 
     #[switchy_async::test]
