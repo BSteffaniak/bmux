@@ -224,6 +224,14 @@ impl Document {
     ) -> std::result::Result<T, Box<DecodeFailure>> {
         crate::located::decode(self)
     }
+    /// [`Document::decode_located`], with the table keys the target type has no field for,
+    /// which decoding otherwise skips in silence. Content that serde buffers first
+    /// (`flatten`, untagged and internally tagged enums) is not looked into.
+    pub fn decode_with_unknown<T: DeserializeOwned>(
+        &self,
+    ) -> std::result::Result<(T, Vec<crate::UnknownKey>), Box<crate::DecodeFailure>> {
+        crate::located::decode_with_unknown(self)
+    }
     /// Origin of the node at `path`, or of its nearest ancestor with recorded
     /// provenance. The path need not exist in `value`; None means no prefix,
     /// including the root, has a recorded origin.
