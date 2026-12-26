@@ -17,11 +17,13 @@
 //! reached the runtimes, which stopping or finalizing a recording does first:
 //! a push the host completed is either taken by the consumer or still queued
 //! on the stream, so once the consumer finds the stream empty after the flush
-//! began, everything pushed before it was fed. Deactivation stops the
+//! began, everything pushed before it was fed. The stream never holds more
+//! than its window, so it was also fed once the consumer took that many events:
+//! under steady output the stream may never be empty. Deactivation stops the
 //! consumer and drains what is left on its own operation
 //! ([`HostCapture::drain`]).
 use bmux_plugin_sdk::rt;
-use bmux_recording_bridge::{Attached, CaptureFilter, Frame, Next, RemoteBridge};
+use bmux_recording_bridge::{ATTACH_WINDOW, Attached, CaptureFilter, Frame, Next, RemoteBridge};
 use bmux_recording_runtime::RecordingSinkHandle;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -73,7 +75,7 @@ impl InterestReporter {
 struct Shared {
     /// Flushes requested so far.
     requested: AtomicU64,
-    /// Requests the consumer answered by finding the stream empty.
+    /// Requests the consumer answered, having fed every event pushed before them.
     drained: AtomicU64,
     /// The consumer stopped for good (the host ended the stream).
     ended: AtomicBool,
@@ -259,8 +261,9 @@ fn feed(frame: Result<Frame, String>, sink: &RecordingSinkHandle, remote: Remote
 }
 
 /// Feed the attachment's events to `sink` on this blocking-pool thread,
-/// answering flushes whenever the stream is empty, until the host ends the
-/// stream or deactivation stops it (handing the stream back).
+/// answering flushes whenever the stream is empty or a whole window was fed
+/// since they came, until the host ends the stream or deactivation stops it
+/// (handing the stream back).
 fn consume(
     mut attached: Attached,
     sink: &RecordingSinkHandle,
@@ -270,6 +273,8 @@ fn consume(
     if let Ok(mut consumer) = shared.consumer.lock() {
         *consumer = Some(std::thread::current());
     }
+    // The flushes being answered, and how many events may still precede them.
+    let mut preceding: Option<(u64, u32)> = None;
     let returned = loop {
         if shared.stopping.load(Ordering::Acquire) {
             break Some(attached);
@@ -277,10 +282,22 @@ fn consume(
         // Read before looking: a flush requested by now follows every push
         // it waits for, so the stream holds any that were not fed.
         let requested = shared.requested.load(Ordering::Acquire);
+        if preceding.is_none() && requested != shared.drained.load(Ordering::Acquire) {
+            preceding = Some((requested, ATTACH_WINDOW));
+        }
         if let Some(frame) = attached.try_next() {
             feed(frame, sink, remote);
+            if let Some((flushes, events)) = &mut preceding {
+                *events -= 1;
+                if *events == 0 {
+                    shared.drained.store(*flushes, Ordering::Release);
+                    shared.progress.notify_waiters();
+                    preceding = None;
+                }
+            }
             continue;
         }
+        preceding = None;
         // Nothing queued: every push completed before those flushes was fed.
         shared.drained.store(requested, Ordering::Release);
         shared.progress.notify_waiters();

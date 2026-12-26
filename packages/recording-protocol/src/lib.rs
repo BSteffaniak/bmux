@@ -4,6 +4,8 @@
 #![warn(clippy::all, clippy::pedantic)]
 #![allow(clippy::module_name_repetitions)]
 
+pub mod live_files;
+
 use bmux_attach_image_protocol::AttachPaneImage;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use switchy_uuid::Uuid;

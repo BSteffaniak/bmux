@@ -179,9 +179,6 @@ impl provides::recording_commands::v3::RecordingCommands for RecordingPlugin {
         .await
     }
 
-    // Job state is in memory: the body awaits nothing, but generated
-    // provider methods are `async fn` by signature.
-    #[allow(clippy::unused_async_trait_impl)]
     async fn queue_cut(
         &self,
         _cx: &Call,
@@ -200,7 +197,10 @@ impl provides::recording_commands::v3::RecordingCommands for RecordingPlugin {
             end_epoch_ms,
             without_input,
         };
-        self.active_owner()?
+        let owner = self.active_owner()?;
+        // What the host produced before this call belongs to the cut.
+        owner.flush_host_capture().await?;
+        owner
             .recording_queue_cut_generated(request)
             .map_err(|error| author::Error::failed(recording_error_message(&error)))
     }

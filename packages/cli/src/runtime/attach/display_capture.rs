@@ -1,15 +1,19 @@
 use bmux_error::{Context, Result};
+use bmux_recording_protocol::live_files::{
+    DisplayTrackClock, SEGMENTS_LOCK_FILE_NAME, display_clock_file_name, display_lock_file_name,
+};
 use bmux_recording_protocol::{
     DisplayActivityKind, DisplayCursorShape, DisplayTrackEnvelope, DisplayTrackEvent, write_frame,
 };
 use bmux_terminal::terminal;
 use std::collections::VecDeque;
+use std::fs::{File, TryLockError};
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock, mpsc};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use switchy_uuid::Uuid;
 
 mod terminal_profile;
@@ -150,6 +154,9 @@ fn capture_stream_open_metrics() -> (Option<u16>, Option<u16>, Option<u16>, Opti
 const DISPLAY_CAPTURE_QUEUE_CAPACITY: usize = 4096;
 const DISPLAY_CAPTURE_SEGMENT_MAX_AGE: Duration = Duration::from_secs(2);
 const DISPLAY_CAPTURE_PRUNE_GRACE: Duration = Duration::from_secs(5);
+/// How long a new track waits for a cut that looks at its lock at this moment.
+const DISPLAY_LOCK_GRACE: Duration = Duration::from_millis(250);
+
 pub(super) struct DisplayCaptureWriter {
     sender: mpsc::SyncSender<DisplayCaptureCommand>,
     queued_commands: Arc<AtomicUsize>,
@@ -195,6 +202,8 @@ enum DisplayCaptureCommand {
         cursor_state: Option<crate::runtime::attach::state::AttachCursorState>,
         cursor_changed: bool,
     },
+    /// Flush without telling the sender: a cut reads the track's clock.
+    Sync,
     Flush(mpsc::Sender<Result<()>>),
     Close(mpsc::Sender<Result<()>>),
 }
@@ -248,6 +257,79 @@ struct DisplayCaptureFileWriter {
     segment_index: u64,
     segment_start_ns: u64,
     closed_segments: VecDeque<(PathBuf, u64)>,
+    /// Set while this writes into a rolling recording, which may be cut at any time.
+    live: Option<LiveTrack>,
+}
+
+/// Tells the server that this client writes a display track, and up to when it is on disk (see
+/// [`bmux_recording_protocol::live_files`]).
+struct LiveTrack {
+    /// Held locked as long as the track is written; the system lets go of it with the process.
+    lock: File,
+    lock_path: PathBuf,
+    clock_path: PathBuf,
+}
+
+impl LiveTrack {
+    fn announce(recording_path: &Path, client_id: Uuid) -> Result<Self> {
+        let lock_path = recording_path.join(display_lock_file_name(client_id));
+        let lock = open_display_track_file(&lock_path)?;
+        let deadline = Instant::now() + DISPLAY_LOCK_GRACE;
+        while matches!(lock.try_lock(), Err(TryLockError::WouldBlock)) {
+            if Instant::now() >= deadline {
+                switchy_log::warn!("display track lock {} is taken", lock_path.display());
+                break;
+            }
+            thread::sleep(Duration::from_millis(2));
+        }
+        Ok(Self {
+            lock,
+            lock_path,
+            clock_path: recording_path.join(display_clock_file_name(client_id)),
+        })
+    }
+
+    /// Every frame up to `clock` is on disk.
+    fn written_up_to(&self, clock: DisplayTrackClock) -> Result<()> {
+        // A reader sees the old clock or the new one, and never a part.
+        let next = self.clock_path.with_extension("clock.tmp");
+        std::fs::write(&next, clock.to_string())
+            .and_then(|()| std::fs::rename(&next, &self.clock_path))
+            .with_context(|| {
+                format!(
+                    "failed writing display track clock {}",
+                    self.clock_path.display()
+                )
+            })
+    }
+}
+
+impl Drop for LiveTrack {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.lock_path);
+        // Closing the file is not enough: a child process being started may hold a copy of it.
+        let _ = self.lock.unlock();
+    }
+}
+
+/// Whether old segments may be removed now.
+enum Removal {
+    /// Yes, as long as this file is open.
+    Allowed(Option<File>),
+    /// A cut reads them: remove them later.
+    Later,
+}
+
+fn may_remove_segments(recording_path: &Path) -> Removal {
+    let Ok(lock) = open_display_track_file(&recording_path.join(SEGMENTS_LOCK_FILE_NAME)) else {
+        return Removal::Allowed(None);
+    };
+    match lock.try_lock() {
+        Ok(()) => Removal::Allowed(Some(lock)),
+        Err(TryLockError::WouldBlock) => Removal::Later,
+        // A file system without locks: a cut could not take one either.
+        Err(TryLockError::Error(_)) => Removal::Allowed(None),
+    }
 }
 
 impl DisplayCaptureWriter {
@@ -341,6 +423,11 @@ impl DisplayCaptureWriter {
         self.enqueue(DisplayCaptureCommand::Event(DisplayTrackEvent::Activity {
             kind,
         }))
+    }
+
+    /// Have everything recorded so far written to disk, without waiting for it.
+    pub(super) fn request_sync(&self) -> Result<()> {
+        self.enqueue(DisplayCaptureCommand::Sync)
     }
 
     pub(super) fn record_stream_closed(&mut self) -> Result<()> {
@@ -568,6 +655,9 @@ impl DisplayCaptureFileWriter {
                 recording_path.display()
             )
         })?;
+        let live = rolling_window
+            .map(|_| LiveTrack::announce(recording_path, client_id))
+            .transpose()?;
         let display_track_path =
             display_track_output_path(recording_path, client_id, 0, rolling_window);
         let file = open_display_track_file(&display_track_path)?;
@@ -601,11 +691,28 @@ impl DisplayCaptureFileWriter {
             segment_index: 0,
             segment_start_ns: 0,
             closed_segments: VecDeque::new(),
+            live,
         })
     }
 
     fn record_stream_opened(&mut self) -> Result<()> {
-        self.segment.write_baseline(self.elapsed_ns())
+        self.segment.write_baseline(self.elapsed_ns())?;
+        self.sync()
+    }
+
+    /// Flush, and tell a cut up to when the track is on disk.
+    fn sync(&mut self) -> Result<()> {
+        self.flush()?;
+        let Some(live) = &self.live else {
+            return Ok(());
+        };
+        let wall = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default();
+        live.written_up_to(DisplayTrackClock {
+            mono_ns: self.elapsed_ns(),
+            wall_epoch_ns: duration_nanos_u64(wall),
+        })
     }
 
     fn elapsed_ns(&self) -> u64 {
@@ -661,6 +768,7 @@ impl DisplayCaptureFileWriter {
         self.segment
             .replace_output(open_display_track_file(&new_path)?)?;
         self.segment.write_baseline(end_ns)?;
+        self.sync()?;
         self.prune_closed_segments(end_ns)
     }
 
@@ -670,6 +778,17 @@ impl DisplayCaptureFileWriter {
         };
         let retention = window.saturating_add(DISPLAY_CAPTURE_PRUNE_GRACE);
         let cutoff_ns = now_ns.saturating_sub(duration_nanos_u64(retention));
+        if self
+            .closed_segments
+            .front()
+            .is_none_or(|(_, end_ns)| *end_ns >= cutoff_ns)
+        {
+            return Ok(());
+        }
+        // A cut that reads them now gets to finish; the next rotation removes them.
+        let Removal::Allowed(_lock) = may_remove_segments(&self.recording_path) else {
+            return Ok(());
+        };
         while self
             .closed_segments
             .front()
@@ -716,6 +835,8 @@ fn stop_capture_output(writer: &mut DisplayCaptureFileWriter) {
         // failed tail remains incomplete and must not be appended to or retried.
         let _ = output.into_parts();
     }
+    // No cut waits for this track any more.
+    writer.live = None;
 }
 
 fn display_capture_writer_loop(
@@ -751,6 +872,9 @@ fn display_capture_writer_loop(
                     Ok(())
                 });
             }
+            DisplayCaptureCommand::Sync => {
+                let _ = capture_write(writer, failure, DisplayCaptureFileWriter::sync);
+            }
             DisplayCaptureCommand::Flush(ack) => {
                 let _ = ack.send(capture_write(
                     writer,
@@ -761,7 +885,7 @@ fn display_capture_writer_loop(
             DisplayCaptureCommand::Close(ack) => {
                 let result = capture_write(writer, failure, |writer| {
                     writer.record(DisplayTrackEvent::StreamClosed)?;
-                    writer.flush()
+                    writer.sync()
                 });
                 let _ = ack.send(result);
                 break;
@@ -1350,6 +1474,70 @@ mod tests {
             !display_track_segment_path(dir.path(), client_id, 0).exists(),
             "segments older than the retention window are pruned"
         );
+    }
+
+    fn clock(dir: &Path, client_id: Uuid) -> DisplayTrackClock {
+        std::fs::read_to_string(dir.join(display_clock_file_name(client_id)))
+            .expect("the clock is readable")
+            .parse()
+            .expect("a clock")
+    }
+
+    /// A cut reads what was drawn before it asked, and sees which clients write.
+    #[test]
+    fn a_sync_puts_every_frame_on_disk_and_says_so() {
+        let dir = switchy_fs::standard::temp_dir::tempdir().expect("tempdir");
+        let client_id = Uuid::new_v4();
+        let mut capture =
+            DisplayCaptureWriter::open(Uuid::new_v4(), dir.path(), client_id, Some(10))
+                .expect("capture opens");
+        let lock_path = dir.path().join(display_lock_file_name(client_id));
+        assert!(
+            matches!(
+                File::open(&lock_path).expect("lock file").try_lock_shared(),
+                Err(TryLockError::WouldBlock)
+            ),
+            "the client holds its lock while it writes"
+        );
+        let opened = clock(dir.path(), client_id);
+        capture
+            .record_frame(Arc::from(&b"the last line"[..]), None, false)
+            .expect("frame queued");
+        capture.request_sync().expect("sync queued");
+        bmux_test_support::wait::until("the track to be on disk", || {
+            clock(dir.path(), client_id) != opened
+        });
+        let synced = clock(dir.path(), client_id);
+        assert!(synced.wall_epoch_ns >= opened.wall_epoch_ns);
+        let events = segment_events(&display_track_segment_path(dir.path(), client_id, 0));
+        let frame = events
+            .iter()
+            .find(|frame| {
+                matches!(&frame.event, DisplayTrackEvent::FrameBytes { data }
+                    if data.as_slice() == b"the last line")
+            })
+            .expect("the frame is on disk");
+        assert!(frame.mono_ns <= synced.mono_ns);
+
+        capture.record_stream_closed().expect("capture closes");
+        assert!(!lock_path.exists(), "a closed track is not waited for");
+    }
+
+    /// Old segments stay while a cut reads them, and go afterwards.
+    #[test]
+    fn segments_a_cut_reads_are_not_pruned() {
+        let dir = switchy_fs::standard::temp_dir::tempdir().expect("tempdir");
+        let (mut writer, client_id) = rolling_writer(dir.path());
+        let first = display_track_segment_path(dir.path(), client_id, 0);
+        let cut = open_display_track_file(&dir.path().join(SEGMENTS_LOCK_FILE_NAME))
+            .expect("lock file opens");
+        cut.lock_shared().expect("the cut locks");
+        writer.rotate(5 * SECOND_NS).expect("rotates");
+        writer.rotate(50 * SECOND_NS).expect("rotates");
+        assert!(first.exists(), "a cut reads it");
+        drop(cut);
+        writer.rotate(55 * SECOND_NS).expect("rotates");
+        assert!(!first.exists(), "the cut is done");
     }
 
     /// An empty image update for an already-empty screen writes nothing, so it
