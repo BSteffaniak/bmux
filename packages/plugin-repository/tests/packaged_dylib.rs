@@ -29,9 +29,9 @@ async fn a_packaged_plugin_is_published_and_installed_over_http() {
     let directory = temp_dir();
     let repository = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let packaged = directory.path().join("packaged");
-    // `<target>/<profile>/deps/<test>`: share the dylib builds other tests use.
-    let exe = std::env::current_exe().unwrap();
-    let target_dir = exe.ancestors().nth(3).unwrap().join("plugin-dylib");
+    // Share the dylib builds other tests use, in `<target>/plugin-dylib`; Cargo names
+    // `<target>/tmp`.
+    let target_dir = Path::new(env!("CARGO_TARGET_TMPDIR")).with_file_name("plugin-dylib");
     let python = if cfg!(windows) { "python" } else { "python3" };
     let output = Command::new(python)
         .arg("-B")

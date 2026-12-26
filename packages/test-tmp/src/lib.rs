@@ -1,4 +1,5 @@
-//! Where bmux tests create their temporary directories.
+//! Where bmux tests create their temporary directories, and where they find the
+//! programs of their own build ([`cargo_layout`]).
 //!
 //! Fixtures that start servers once kept Unix socket paths short (macOS allows 103
 //! bytes) by writing straight to `/tmp`; `bmux_socket_path` now aliases over-long
@@ -14,6 +15,7 @@
 //! rejects test code that names `/tmp` or calls `std::env::temp_dir()` itself.
 use std::path::{Path, PathBuf};
 
+pub mod cargo_layout;
 #[cfg(windows)]
 mod windows;
 
