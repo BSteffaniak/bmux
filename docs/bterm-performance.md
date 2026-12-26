@@ -23,6 +23,7 @@ from the window, the attach client and the server order against each other. Use
 
 | Mark (`latency.*`)        | Where                                                               |
 | ------------------------- | ------------------------------------------------------------------- |
+| `key.sent`                | (`perf-bterm-keys.py`) a key is about to be given to the X server   |
 | `key.input`               | bterm platform: a key arrived (starts the trace: `seq`, `t0_ns`)    |
 | `key.attach_dequeue`      | the attach loop took the traced key off its input queue             |
 | `key.socket_write`        | its input bytes were written to the server socket (`pane_id`)       |
@@ -58,6 +59,13 @@ switches; its stderr is the runtime directory's `companion-startup.log`), type
 slowly, exit
 (buffered marks are written at exit), and pass bterm's stderr and that log.
 `scripts/perf-bterm-keys.py` does this on X11 (Xvfb) with typed keys.
+
+`key.input` is stamped by the window's thread once it is free to take the key, so a trace from
+there leaves out the wait behind a slow frame. The script marks when it sent each key
+(`key.sent`); given those marks, `report-key-latency` counts every `key_to_<stage>` from the
+sending and adds `key_to_input`, the wait itself. Its figures from before 2026-12-26 count from
+`key.input`. `--load flood`, `repaint` or `picture` has a second pane print lines, rewrite all
+its cells, or show a new 4096x4096 PNG every second while the keys are typed.
 
 ### Echo benchmark and `perf/bterm-key-latency.toml`
 

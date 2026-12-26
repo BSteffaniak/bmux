@@ -386,7 +386,7 @@ fn run_native_key_latency_benchmark(
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
-        let derived = key_latency::derive(&events, scenario);
+        let derived = key_latency::derive(&events, scenario)?;
         let warmup = options.warmup;
         // Warmup keys are traced too; report only the measured ones.
         let measured = derived.into_iter().skip(warmup).collect::<Vec<_>>();
@@ -513,7 +513,7 @@ fn run_report_key_latency(args: Vec<String>) -> Result<(), String> {
             .map_err(|error| format!("failed reading {input}: {error}"))?;
         events.extend(parse_phase_events_input(&text));
     }
-    let derived = key_latency::derive(&events, &scenario);
+    let derived = key_latency::derive(&events, &scenario)?;
     let mut fields = BTreeMap::<String, Vec<f64>>::new();
     for event in &derived {
         for (key, value) in event.as_object().into_iter().flatten() {

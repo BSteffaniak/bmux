@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Keystroke latency of a real bterm window, from key arrival to present, on X11.
+"""Keystroke latency of a real bterm window, from sending the key to present, on X11.
 
     cargo xtask bterm build --profile release
     cargo build --release -p bmux_perf_tools
     scripts/perf-bterm-keys.py [--bterm EXECUTABLE] \
         --perf-tools "$CARGO_TARGET_DIR/release/bmux-perf-tools" \
-        [--keys 60] [--interval 0.15] [--settle 15] [--output keys.json]
+        [--keys 60] [--interval 0.15] [--settle 15] \
+        [--load none|flood|repaint|picture] [--output keys.json]
 
 (inside `nix develop`). --bterm is by default the bundle built last (bterm-run/<host>/latest.json
 in the Cargo target directory).
@@ -13,27 +14,42 @@ in the Cargo target directory).
 Starts a private X server (Xvfb, its own display number) with Mesa's software Vulkan
 (lavapipe), launches bterm on a private managed root with latency tracing on
 (`BMUX_LATENCY_TRACE=1`; its companion inherits it and writes its marks to its runtime
-directory's `companion-startup.log`), types --keys characters into the window with xdotool (XTEST),
-one every --interval seconds so each echoes before the next, then joins both processes'
-marks with `bmux-perf-tools report-key-latency`: key arrival to PTY write, accepted frame,
-main-thread receipt, surface acquisition and present, per stage.
+directory's `companion-startup.log`), types --keys characters into the window (XTEST), one
+about every --interval seconds so each echoes before the next, then joins both processes'
+marks with `bmux-perf-tools report-key-latency`: sending the key to its arrival, PTY write,
+accepted frame, main-thread receipt, surface acquisition and present, per stage.
+
+Times count from just before the X server is given the key, not from when bterm sees it: a
+busy window sees it late, and `key_to_input` is that wait. The run fails unless every key
+sent arrived at the window and at the program.
+
+--load has a second pane beside the one typed into draw all the while: `flood` prints lines
+as fast as it can, `repaint` rewrites all of its cells, and `picture` shows a new 4096x4096
+PNG every second. The marks of frames do not say whose cells they show, so under load the
+stages from `frame` on are those of the first frame after the echo was applied.
 
 Marks are written as they happen (not buffered), since bterm is stopped with a signal.
 Timings on lavapipe include software rendering; compare runs only with each other. It
 reads and signals only processes it started or whose command line or environment names its
-own fresh /tmp root. xdotool and Xvfb come from PATH, else from Nix (nixpkgs#xdotool,
-nixpkgs#xorg.xorgserver).
+own fresh /tmp root. xdotool and Xvfb come from PATH, libX11 and libXtst from LD_LIBRARY_PATH,
+else from Nix (nixpkgs#xdotool, nixpkgs#xorg.xorgserver, nixpkgs#xorg.libX11,
+nixpkgs#xorg.libXtst).
 """
 import argparse
+import base64
+import ctypes
 import json
 import os
 from pathlib import Path
+import random
 import shutil
 import signal
+import struct
 import subprocess
 import sys
 import tempfile
 import time
+import zlib
 
 
 def latest_bterm():
@@ -46,18 +62,106 @@ def latest_bterm():
 
 
 def tool(name, attribute):
-    found = shutil.which(name)
-    if found:
-        return found
+    return shutil.which(name) or from_nix("bin", name, attribute)
+
+
+def library(name, attribute):
+    for folder in filter(None, os.environ.get("LD_LIBRARY_PATH", "").split(":")):
+        if (Path(folder) / name).exists():
+            return ctypes.CDLL(str(Path(folder) / name))
+    return ctypes.CDLL(from_nix("lib", name, attribute))
+
+
+def from_nix(folder, name, attribute):
     out = subprocess.run(
         ["nix", "build", "--no-link", "--print-out-paths", f"nixpkgs#{attribute}"],
         capture_output=True, text=True, check=True,
     ).stdout.split()
     for path in out:
-        candidate = Path(path) / "bin" / name
+        candidate = Path(path) / folder / name
         if candidate.exists():
             return str(candidate)
     raise RuntimeError(f"{name} not found (nixpkgs#{attribute})")
+
+
+class Keyboard:
+    """Presses keys on a display through XTEST, noting when each press was sent."""
+
+    def __init__(self, display):
+        self.x = library("libX11.so.6", "xorg.libX11")
+        self.test = library("libXtst.so.6", "xorg.libXtst")
+        self.x.XOpenDisplay.restype = ctypes.c_void_p
+        self.x.XStringToKeysym.restype = ctypes.c_ulong
+        self.x.XKeysymToKeycode.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+        self.x.XKeysymToKeycode.restype = ctypes.c_ubyte
+        self.display = ctypes.c_void_p(self.x.XOpenDisplay(display.encode()))
+        if not self.display:
+            raise RuntimeError(f"cannot open display {display}")
+        self.sent = []
+
+    def press(self, name, setup=False):
+        code = self.x.XKeysymToKeycode(self.display, self.x.XStringToKeysym(name.encode()))
+        if not code:
+            raise RuntimeError(f"no key for {name}")
+        # The marks' clock (bmux_perf_telemetry::trace::clock_ns) is the system's too.
+        self.sent.append({"phase": "latency.key.sent", "t_ns": time.time_ns(), "setup": setup})
+        for down in (1, 0):
+            self.test.XTestFakeKeyEvent(self.display, code, down, ctypes.c_ulong(0))
+            self.x.XSync(self.display, 0)
+
+
+def png(width, height, color):
+    chunk = lambda kind, data: struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress((b"\0" + bytes(color) * width) * height, 1)) + chunk(b"IEND", b""))
+
+
+def kitty(image):
+    """Escapes that show the PNG `image` in 20 by 10 cells at the top left."""
+    data = base64.b64encode(image)
+    pieces = [data[at:at + 4096] for at in range(0, len(data), 4096)]
+    out = b"\x1b[H"
+    for index, piece in enumerate(pieces):
+        first = b"a=T,f=100,q=2,C=1,c=20,r=10," if index == 0 else b""
+        out += b"\x1b_G" + first + b"m=%d;" % (index + 1 < len(pieces)) + piece + b"\x1b\\"
+    return out
+
+
+def write_shell(root, load, seconds):
+    """The panes' program. The first pane draws the load, if any, once `root/go` exists. The
+    one typed into echoes each key itself and keeps them in `root/typed`: the terminal
+    driver's own echo can be read before the key's write returns, and then goes unmatched."""
+    if load == "repaint":
+        frames = b"".join(
+            b"".join(b"\x1b[%d;1H\x1b[3%dm" % (row + 1, (row + frame) % 8) + bytes([33 + (row + frame) % 94]) * 200
+                     for row in range(100))
+            for frame in range(94))
+        (root / "frames").write_bytes(b"\x1b[?7l" + frames)
+    elif load == "picture":
+        # Every one is new: one shown before may still be decoded, or on the GPU.
+        for number in range(seconds):
+            color = (number * 7 % 256, number // 256, 128)
+            (root / f"picture-{number:04}").write_bytes(kitty(png(4096, 4096, color)))
+    draw = {
+        "flood": "exec yes 'the quick brown fox jumps over the lazy dog'",
+        "repaint": f"while :; do cat '{root}/frames'; done",
+        "picture": f"for each in '{root}'/picture-*; do cat \"$each\"; sleep 1; done; sleep 1000",
+    }
+    script = root / "shell"
+    script.write_text("#!/bin/sh\n" + (
+        f"if mkdir '{root}/load' 2>/dev/null; then\n"
+        f"while [ ! -e '{root}/go' ]; do sleep 0.1; done\n{draw[load]}\nfi\n" if load in draw else ""
+    ) + f"echo ready; stty -icanon -echo; exec tee '{root}/typed'\n")
+    script.chmod(0o755)
+    return script
+
+
+def wait_for(what, done, seconds=20):
+    deadline = time.monotonic() + seconds
+    while not done():
+        if time.monotonic() > deadline:
+            raise RuntimeError(f"timed out: {what}")
+        time.sleep(0.05)
 
 
 def lavapipe_icd():
@@ -107,6 +211,8 @@ def main():
     parser.add_argument("--keys", type=int, default=60)
     parser.add_argument("--interval", type=float, default=0.15)
     parser.add_argument("--settle", type=float, default=15.0)
+    parser.add_argument("--load", choices=["none", "flood", "repaint", "picture"], default="none",
+                        help="what a second pane draws meanwhile")
     parser.add_argument("--display", type=int, default=0, help="X display number (default: free one)")
     parser.add_argument("--output")
     parser.add_argument("--keep", action="store_true")
@@ -114,6 +220,8 @@ def main():
     args.bterm = args.bterm or latest_bterm()
     if not sys.platform.startswith("linux"):
         parser.error("Linux only")
+    if args.keys < 1:
+        parser.error("--keys: at least 1")
     xvfb, xdotool = tool("Xvfb", "xorg.xorgserver"), tool("xdotool", "xdotool")
     display = args.display or next(n for n in range(140, 400) if not Path(f"/tmp/.X11-unix/X{n}").exists())
     root = Path(tempfile.mkdtemp(prefix="bterm-keys-", dir="/tmp"))
@@ -121,12 +229,15 @@ def main():
     for name in ["home", "config", "data", "state", "cache", "managed", "xdg"]:
         (root / name).mkdir(mode=0o700)
     overlay = root / "bmux-overlay.toml"
+    shell = write_shell(root, args.load, int(args.keys * args.interval * 1.5) + 20)
     overlay.write_text(
         "[general]\n"
-        'default_shell = "/bin/sh"\n'
+        f'default_shell = "{shell}"\n'
         "[behavior]\n"
         "restore_last_layout = false\n"
         "pane_shell_integration = false\n"
+        "[keybindings.global]\n"
+        '"1" = "split_focused_vertical"\n'
     )
     icd = lavapipe_icd()
     env = {key: value for key, value in os.environ.items() if key in ("PATH", "LD_LIBRARY_PATH", "LANG", "LC_ALL")}
@@ -136,6 +247,10 @@ def main():
         "XDG_RUNTIME_DIR": str(root / "xdg"),
         "VK_ICD_FILENAMES": icd,
         "VK_DRIVER_FILES": icd,
+        # Nor may looking for adapters load another driver: no OpenGL, no implicit layers.
+        "WGPU_BACKEND": "vulkan",
+        "__EGL_VENDOR_LIBRARY_FILENAMES": "/dev/null",
+        "VK_IMPLICIT_LAYER_PATH": str(root / "xdg"),
         "HOME": str(root / "home"),
         "XDG_CONFIG_HOME": str(root / "config"),
         "XDG_DATA_HOME": str(root / "data"),
@@ -176,18 +291,37 @@ def main():
             raise RuntimeError("bterm window not found")
         window = windows[-1]
         subprocess.run([xdotool, "windowfocus", "--sync", window], env=xenv, check=False, timeout=10)
-        for index in range(args.keys):
-            key = chr(ord("a") + index % 26)
-            subprocess.run([xdotool, "key", "--window", window, key], env=xenv, check=True, timeout=10)
-            time.sleep(args.interval)
+        keyboard = Keyboard(f":{display}")
+        typed = root / "typed"
+        # Let the window take the focus.
         time.sleep(1.0)
+        if args.load != "none":
+            keyboard.press("1", setup=True)
+            wait_for("the second pane", typed.exists)
+            time.sleep(1.0)
+            (root / "go").touch()
+        wait_for("the pane's program", typed.exists)
+        time.sleep(2.0)
+        # Uneven, so that keys fall anywhere in the load's own rhythm; the same every run.
+        pause = random.Random(1)
+        letters = "".join(chr(ord("a") + index % 26) for index in range(args.keys))
+        for key in letters:
+            keyboard.press(key)
+            time.sleep(args.interval * pause.uniform(0.75, 1.25))
+        keyboard.press("Return", setup=True)
+        wait_for("the keys at the program", lambda: typed.read_text().endswith("\n"), 60)
+        if typed.read_text() != letters + "\n":
+            raise RuntimeError(f"the program got {typed.read_text()!r}, not {letters!r}")
+        time.sleep(1.0)
+        sent = root / "sent.json"
+        sent.write_text(json.dumps(keyboard.sent))
         runtimes = companion_runtime_dirs(owned_processes(root, [bterm.pid]))
         companion_logs = [path / "companion-startup.log" for path in runtimes]
         if not companion_logs:
             raise RuntimeError("the companion's runtime directory (its marks) was not found")
-        inputs = [str(root / "bterm.stderr"), *map(str, companion_logs)]
+        inputs = [str(sent), str(root / "bterm.stderr"), *map(str, companion_logs)]
         report = root / "keys.json"
-        command = [args.perf_tools, "report-key-latency", "--scenario", "bterm-x11", "--out-json", str(report)]
+        command = [args.perf_tools, "report-key-latency", "--scenario", f"bterm-x11-{args.load}", "--out-json", str(report)]
         for path in inputs:
             command += ["--input", path]
         printed = subprocess.run(command, capture_output=True, text=True, check=True).stdout
@@ -196,6 +330,7 @@ def main():
         result.pop("events", None)
         result["inputs"] = [Path(path).name for path in inputs]
         result["keys_typed"] = args.keys
+        result["load"] = args.load
     except Exception as error:  # noqa: BLE001 - reported in the result
         failure = f"{type(error).__name__}: {error}"
     finally:

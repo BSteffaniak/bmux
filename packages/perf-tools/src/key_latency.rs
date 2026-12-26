@@ -7,9 +7,15 @@
 //! mark has `t_ns` on one machine-wide clock. A keystroke's stages are joined in order:
 //! each stage is the first mark of its kind, at or after the previous stage, that matches
 //! what the keystroke is known by (its `seq` for key marks, the pane its input was
-//! written to for pane and attach-frame marks). Keys are expected one at a time (each
+//! written to for pane and attach-frame marks). The one exception: a program's echo can be
+//! read before the write of the key is marked as returned, so the read follows the resolved
+//! input, not the write. Keys are expected one at a time (each
 //! waits for its echo), as the echo benchmarks send them; overlapping keystrokes can be
 //! credited with one another's frames.
+//!
+//! Whoever sends the keys may mark when it sent each (`latency.key.sent`). A key waits in the
+//! system's queue while the window's thread is busy, which no mark of the window's shows, so
+//! keystrokes are then timed from there, and `key_to_input_us` is that wait.
 //!
 //! [`derive`] turns the marks into one `key_latency` phase event per keystroke with
 //! `key_to_<stage>_us` fields, which `perf/bterm-key-latency.toml` reports on.
@@ -146,8 +152,13 @@ fn micros(from: u64, to: u64) -> f64 {
 /// acceptance (`latency.key.accepted`, written by an echo benchmark when the echo was in
 /// an accepted frame) when there is one, else its first published frame after its echo
 /// was applied. Stages with no mark are left out of the event.
-#[must_use]
-pub fn derive(events: &[Value], scenario: &str) -> Vec<Value> {
+///
+/// Times count from `latency.key.sent` where there are such marks, one for every key; a key
+/// sent with `setup` is left out.
+///
+/// # Errors
+/// The keys sent are not the keys that arrived, so which is which is unknown.
+pub fn derive(events: &[Value], scenario: &str) -> Result<Vec<Value>, String> {
     let mut by_phase: BTreeMap<&str, Vec<Mark<'_>>> = BTreeMap::new();
     for event in events {
         let (Some(phase), Some(t_ns)) = (str_field(event, "phase"), u64_field(event, "t_ns"))
@@ -171,19 +182,42 @@ pub fn derive(events: &[Value], scenario: &str) -> Vec<Value> {
         .filter_map(|mark| Some((u64_field(mark.event, "seq")?, mark.t_ns)))
         .collect();
     let Some(keys) = by_phase.get("latency.key.input") else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
+    let sent = by_phase.get("latency.key.sent");
+    if let Some(sent) = sent
+        && (sent.len() != keys.len()
+            || sent
+                .iter()
+                .zip(keys)
+                .any(|(sent, key)| sent.t_ns > key.t_ns))
+    {
+        return Err(format!(
+            "{} keys sent, {} arrived: they cannot be matched",
+            sent.len(),
+            keys.len()
+        ));
+    }
     let mut out = Vec::new();
-    for key in keys {
+    for (index, key) in keys.iter().enumerate() {
         let Some(seq) = u64_field(key.event, "seq") else {
             continue;
         };
-        let t0 = u64_field(key.event, "t0_ns").unwrap_or(key.t_ns);
+        let arrived = u64_field(key.event, "t0_ns").unwrap_or(key.t_ns);
+        // Keys arrive in the order they were sent.
+        let sent = sent.map(|sent| &sent[index]);
+        if sent.is_some_and(|sent| sent.event.get("setup") == Some(&json!(true))) {
+            continue;
+        }
+        let t0 = sent.map_or(arrived, |sent| sent.t_ns);
         let mut fields = Map::new();
         fields.insert("phase".into(), json!("key_latency"));
         fields.insert("scenario".into(), json!(scenario));
         fields.insert("seq".into(), json!(seq));
-        let mut after = t0;
+        if sent.is_some() {
+            fields.insert("key_to_input_us".into(), json!(micros(t0, arrived)));
+        }
+        let mut after = arrived;
         let mut pane: Option<&str> = None;
         let mut request: Option<u64> = None;
         for stage in STAGES {
@@ -219,7 +253,10 @@ pub fn derive(events: &[Value], scenario: &str) -> Vec<Value> {
                 found.t_ns
             };
             fields.insert(format!("key_to_{}_us", stage.name), json!(micros(t0, at)));
-            after = at;
+            // The echo may be read before the write that caused it is marked as returned.
+            if stage.name != "pty_write" {
+                after = at;
+            }
         }
         if !fields.contains_key("key_to_frame_us")
             && let Some(at) = accepted.get(&seq)
@@ -228,7 +265,7 @@ pub fn derive(events: &[Value], scenario: &str) -> Vec<Value> {
         }
         out.push(Value::Object(fields));
     }
-    out
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -278,7 +315,8 @@ mod tests {
             // Another pane's activity never counts for this key.
             mark("latency.pane.pty_written", 3_600, &other),
             mark("latency.pane.pty_written", 4_000, &pane),
-            mark("latency.pane.pty_read", 3_900, &pane),
+            // Read before the input reached the pane: not its echo.
+            mark("latency.pane.pty_read", 3_400, &pane),
             mark("latency.pane.pty_read", 5_000, &pane),
             mark("latency.pane.frame_built", 6_000, &pane),
             mark(
@@ -293,7 +331,7 @@ mod tests {
             mark("latency.bterm.output_received", 9_000, &json!({})),
             mark("latency.bterm.presented", 10_000, &json!({})),
         ];
-        let derived = derive(&events, "plain");
+        let derived = derive(&events, "plain").unwrap();
         assert_eq!(derived.len(), 1);
         let key = &derived[0];
         assert_eq!(key["scenario"], "plain");
@@ -313,6 +351,21 @@ mod tests {
         assert_eq!(key["key_to_output_received_us"], 8.0);
         assert_eq!(key["key_to_present_us"], 9.0);
         assert!(key.get("key_to_surface_acquired_us").is_none());
+    }
+
+    #[test]
+    fn an_echo_read_before_its_write_returned_is_the_keys_own() {
+        let pane = json!({"pane_id": "p1"});
+        let events = vec![
+            mark("latency.key.input", 100, &json!({"seq": 1})),
+            mark("latency.pane.input_resolved", 200, &pane),
+            mark("latency.pane.pty_read", 290, &pane),
+            mark("latency.pane.pty_written", 300, &pane),
+            mark("latency.pane.pty_read", 9_000, &pane),
+        ];
+        let derived = derive(&events, "plain").unwrap();
+        assert_eq!(derived[0]["key_to_pty_write_us"], 0.2);
+        assert_eq!(derived[0]["key_to_pty_read_us"], 0.19);
     }
 
     #[test]
@@ -338,7 +391,7 @@ mod tests {
             ),
             mark("latency.pane.pty_written", 1_100, &pane),
         ];
-        let derived = derive(&events, "plain");
+        let derived = derive(&events, "plain").unwrap();
         assert_eq!(derived.len(), 2);
         assert_eq!(derived[0]["key_to_pty_write_us"], 0.05);
         assert_eq!(derived[1]["key_to_pty_write_us"], 0.1);
@@ -346,6 +399,42 @@ mod tests {
 
     #[test]
     fn no_keys_no_events() {
-        assert!(derive(&[json!({"phase": "latency.pane.pty_read", "t_ns": 1})], "x").is_empty());
+        let events = [json!({"phase": "latency.pane.pty_read", "t_ns": 1})];
+        assert_eq!(derive(&events, "x"), Ok(Vec::new()));
+    }
+
+    #[test]
+    fn a_sent_key_is_timed_from_its_sending() {
+        let input = |seq: u64, t: u64| mark("latency.key.input", t, &json!({"seq": seq}));
+        let dequeue = |seq: u64, t| mark("latency.key.attach_dequeue", t, &json!({"seq": seq}));
+        let present = |t| mark("latency.bterm.presented", t, &json!({}));
+        let mut events = vec![
+            mark("latency.key.sent", 1_000, &json!({"setup": true})),
+            input(1, 2_000),
+            // Two wait together for the window's thread.
+            mark("latency.key.sent", 10_000, &json!({})),
+            mark("latency.key.sent", 20_000, &json!({})),
+            // A frame shown meanwhile answers neither.
+            present(25_000),
+            input(2, 30_000),
+            dequeue(2, 31_000),
+            input(3, 32_000),
+            dequeue(3, 33_000),
+            present(40_000),
+        ];
+        let derived = derive(&events, "x").unwrap();
+        assert_eq!(derived.len(), 2, "the setup key is left out");
+        for (key, seq, input, dequeue, shown) in [
+            (&derived[0], 2, 20.0, 21.0, 30.0),
+            (&derived[1], 3, 12.0, 13.0, 20.0),
+        ] {
+            assert_eq!(key["seq"], seq);
+            assert_eq!(key["key_to_input_us"], input);
+            assert_eq!(key["key_to_attach_dequeue_us"], dequeue);
+            assert_eq!(key["key_to_present_us"], shown);
+        }
+        // One lost: no telling which.
+        events.remove(5);
+        assert!(derive(&events, "x").is_err());
     }
 }
