@@ -2506,6 +2506,25 @@ impl PaneResurrectionRuntime {
         }
     }
 
+    /// Whether a snapshot saves what an inspection of the pane finds, rather
+    /// than what its shell reported.
+    fn is_inspected(&self) -> bool {
+        !self.frozen && self.active_command_source != Some(PaneCommandSource::Verbatim)
+    }
+
+    /// Whether a snapshot with this `inspection` would save something else
+    /// than what is known.
+    fn differs_from(&self, inspection: &ProcessInspectionResult) -> bool {
+        self.is_inspected()
+            && (inspection.command.as_ref().map_or_else(
+                || self.active_command_source == Some(PaneCommandSource::Inspection),
+                |command| self.active_command.as_ref() != Some(command),
+            ) || inspection
+                .cwd
+                .as_ref()
+                .is_some_and(|cwd| self.last_known_cwd.as_ref() != Some(cwd)))
+    }
+
     fn to_snapshot(&self) -> PaneResurrectionSnapshot {
         PaneResurrectionSnapshot {
             execution_token: self.execution_token.clone(),
@@ -7992,6 +8011,7 @@ impl SessionRuntimeManager {
         }
         runtime.attach_viewport = Some(viewport);
         resize_session_ptys(&self.padding_config, runtime);
+        self.host.mark_snapshot_dirty();
         Ok(viewport)
     }
 }
@@ -8321,6 +8341,7 @@ impl SessionRuntimeManager {
             self.register_pane_input(session_id, pane);
             pane.publication.decide(true);
         }
+        self.host.mark_snapshot_dirty();
         Ok(())
     }
 
@@ -9394,6 +9415,7 @@ impl SessionRuntimeManager {
                 // The leader leads its own session and therefore its own group.
                 *pgid = target_pid.and_then(|pid| i32::try_from(pid).ok());
             }
+            host.mark_snapshot_dirty();
             let mut child_killer = child.clone_killer();
             drop(pty_pair.slave);
 
@@ -10640,6 +10662,7 @@ impl SessionRuntimeManager {
             .publication
             .decide(true);
         self.apply_stored_attach_viewport(session_id);
+        self.host.mark_snapshot_dirty();
         Ok(pane_id)
     }
 
@@ -10747,6 +10770,7 @@ impl SessionRuntimeManager {
         session.focused_pane_id = pane_id;
         self.register_pane_input(session_id, &self.runtimes[&session_id].panes[&pane_id]);
         self.apply_stored_attach_viewport(session_id);
+        self.host.mark_snapshot_dirty();
         Ok(pane_id)
     }
 
@@ -10781,6 +10805,7 @@ impl SessionRuntimeManager {
             session.zoomed_pane_id = Some(pane_ids[next_index]);
             self.apply_stored_attach_viewport(session_id);
         }
+        self.host.mark_snapshot_dirty();
         Ok(self.runtimes[&session_id].focused_pane_id)
     }
 
@@ -10798,6 +10823,7 @@ impl SessionRuntimeManager {
             session.zoomed_pane_id = Some(pane_id);
             self.apply_stored_attach_viewport(session_id);
         }
+        self.host.mark_snapshot_dirty();
         Ok(pane_id)
     }
 
@@ -10809,7 +10835,10 @@ impl SessionRuntimeManager {
     ) -> Result<(Uuid, Option<RemovedRuntime>)> {
         let host = self.host.clone();
         let host = &host;
-        // Auto-unzoom on layout mutation.
+        // Auto-unzoom on layout mutation, even of a pane that then cannot be
+        // closed: so the mark comes first. A snapshot reads the panes under the
+        // manager's lock, held here until the change is whole.
+        host.mark_snapshot_dirty();
         if let Some(session) = self.runtimes.get_mut(&session_id) {
             session.zoomed_pane_id = None;
         }
@@ -11004,6 +11033,7 @@ impl SessionRuntimeManager {
             &self.runtimes[&session_id].panes[&restarted_pane_id],
         );
         self.apply_stored_attach_viewport(session_id);
+        self.host.mark_snapshot_dirty();
         Ok(restarted_pane_id)
     }
 
@@ -11018,7 +11048,9 @@ impl SessionRuntimeManager {
             .runtimes
             .get_mut(&session_id)
             .ok_or_else(|| bmux_error::err!("runtime not found for session {}", session_id.0))?;
-        // Auto-unzoom on layout mutation.
+        // Auto-unzoom on layout mutation, even for a pane that is not there: so
+        // the mark comes first (as in `close_pane`).
+        self.host.mark_snapshot_dirty();
         session.zoomed_pane_id = None;
         let pane_id =
             resolve_pane_id_from_selector(session, &target.unwrap_or(PaneSelector::Active))
@@ -11145,6 +11177,7 @@ impl SessionRuntimeManager {
         session.focused_pane_id = pane_id;
         self.register_pane_input(session_id, &self.runtimes[&session_id].panes[&pane_id]);
         self.apply_stored_attach_viewport(session_id);
+        self.host.mark_snapshot_dirty();
         Ok(floating_summary(surface))
     }
 
@@ -11205,6 +11238,7 @@ impl SessionRuntimeManager {
         update(surface, min_z, max_z);
         let summary = floating_summary(*surface);
         self.apply_stored_attach_viewport(owner_session_id);
+        self.host.mark_snapshot_dirty();
         Ok(summary)
     }
 
@@ -11253,6 +11287,8 @@ impl SessionRuntimeManager {
                 session.focused_pane_id = pane_id;
             }
         }
+        // The cursor's owners changed even when no surface shows the pane.
+        self.host.mark_snapshot_dirty();
         let surface = found.ok_or_else(|| bmux_error::err!("floating pane not found"))?;
         if let Some(owner_session_id) = owner_session_id {
             self.apply_stored_attach_viewport(owner_session_id);
@@ -11962,6 +11998,7 @@ impl SessionRuntimeManager {
             .remove(&session_id)
             .ok_or_else(|| bmux_error::err!("runtime not found for session {}", session_id.0))?;
         self.unregister_session_inputs(session_id, runtime.panes.keys().copied());
+        self.host.mark_snapshot_dirty();
 
         Ok(RemovedRuntime {
             session_id,
@@ -11972,6 +12009,7 @@ impl SessionRuntimeManager {
     fn remove_all_runtimes(&mut self) -> Vec<RemovedRuntime> {
         self.padding_previews.clear();
         let runtimes = std::mem::take(&mut self.runtimes);
+        self.host.mark_snapshot_dirty();
         if let Ok(mut index) = self.pane_input_index.write() {
             index.clear();
         }
@@ -12209,6 +12247,9 @@ impl SessionRuntimeManager {
         }
         runtime.attach_viewport = Some(sizing.viewport);
         resize_session_ptys(&self.padding_config, runtime);
+        if changed {
+            self.host.mark_snapshot_dirty();
+        }
         if let Some(revision) = self.bump_attach_view_revision(session_id) {
             self.pending_layout_revisions.insert(session_id, revision);
         }
@@ -14767,9 +14808,8 @@ impl bmux_pane_runtime_state::SessionRuntimeManagerApi for ServerSessionRuntimeA
                     .resurrection_state
                     .lock()
                     .map_err(|_| bmux_error::err!("resurrection state lock poisoned"))?;
-                (!state.frozen
+                (state.is_inspected()
                     && !pane.exited.load(Ordering::SeqCst)
-                    && state.active_command_source != Some(PaneCommandSource::Verbatim)
                     && pane.meta.launch.is_none())
                 .then(|| state.inspection_version())
             };
@@ -15570,6 +15610,36 @@ struct ForegroundTarget {
     execution: Arc<execution::ExecutionCapture>,
     own_group: Arc<switchy_thread::sync::Mutex<Option<i32>>>,
     launched: bool,
+    process_id: Arc<switchy_thread::sync::Mutex<Option<u32>>>,
+    shell: String,
+    resurrection_state: Arc<switchy_thread::sync::Mutex<PaneResurrectionRuntime>>,
+}
+
+impl ForegroundTarget {
+    /// Whether a snapshot would now save another command or directory of the
+    /// pane than it last did. Only of a pane whose shell does not report them.
+    async fn saves_something_else(&self) -> bool {
+        let unreported = self
+            .resurrection_state
+            .lock()
+            .is_ok_and(|state| state.is_inspected() && state.observed_cwd.is_none());
+        if self.launched || !unreported {
+            return false;
+        }
+        let group = self.own_group.lock().ok().and_then(|group| *group);
+        let process_id = self.process_id.lock().ok().and_then(|id| *id);
+        let shell = self.shell.clone();
+        let inspected = bmux_plugin_sdk::rt::spawn_blocking(move || {
+            inspect_process_group_command_and_cwd(group, process_id, &shell)
+        })
+        .await;
+        let Ok(Some(inspection)) = inspected else {
+            return false;
+        };
+        self.resurrection_state
+            .lock()
+            .is_ok_and(|state| state.differs_from(&inspection))
+    }
 }
 
 /// Keep every pane's retained foreground current: look at a pane whenever it
@@ -15615,6 +15685,9 @@ async fn observe_foregrounds(manager: switchy_thread::sync::Weak<Mutex<SessionRu
                         execution: Arc::clone(&pane.execution),
                         own_group: Arc::clone(&pane.process_group_id),
                         launched: pane.meta.launch.is_some(),
+                        process_id: Arc::clone(&pane.process_id),
+                        shell: pane.meta.shell.clone(),
+                        resurrection_state: Arc::clone(&pane.resurrection_state),
                     })
                     .collect::<Vec<_>>();
                 (manager.host.clone(), targets)
@@ -15640,6 +15713,9 @@ async fn observe_foregrounds(manager: switchy_thread::sync::Weak<Mutex<SessionRu
                     pane_id: target.pane_id,
                     revision,
                 });
+            }
+            if refresh && target.foreground.take_active() && target.saves_something_else().await {
+                host.mark_snapshot_dirty();
             }
         }
         bmux_plugin_sdk::rt::time::sleep(MIN_INTERVAL).await;
@@ -19882,6 +19958,33 @@ exit 7"#
         .await
         .unwrap();
         assert!(state.lock().unwrap().frozen);
+    }
+
+    /// Only what a snapshot would save counts as a change of it.
+    #[test]
+    fn an_inspection_differs_when_a_snapshot_would_save_it() {
+        let found = |command: Option<&str>, cwd: &str| ProcessInspectionResult {
+            command: command.map(str::to_owned),
+            cwd: Some(cwd.to_owned()),
+        };
+        let mut state = PaneResurrectionRuntime {
+            last_known_cwd: Some("/work".into()),
+            ..PaneResurrectionRuntime::default()
+        };
+        assert!(!state.differs_from(&found(None, "/work")));
+        assert!(state.differs_from(&found(None, "/other")));
+        assert!(state.differs_from(&found(Some("make"), "/work")));
+        state.apply_inspection(
+            &state.inspection_version(),
+            Some(found(Some("make"), "/work")),
+        );
+        assert!(!state.differs_from(&found(Some("make"), "/work")));
+        assert!(state.differs_from(&found(None, "/work")));
+        state.apply_event(PaneShellMetadataEvent::CommandStart {
+            command: "make all".into(),
+            cwd: "/work".into(),
+        });
+        assert!(!state.differs_from(&found(Some("cc -c a.c"), "/other")));
     }
 
     #[test]
