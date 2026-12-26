@@ -9,6 +9,11 @@ on:
 permissions:
   contents: read
 
+# A caller's name would stand in `github.workflow`, and its run would cancel itself.
+concurrency:
+  group: live-validation-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   offline:
     runs-on: ubuntu-24.04
