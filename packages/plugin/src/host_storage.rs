@@ -44,8 +44,15 @@ pub fn read(path: &Path) -> io::Result<Option<Vec<u8>>> {
 /// Store `value` in `path`: afterwards a crash or a power cut leaves it there.
 ///
 /// # Errors
-/// Returns errors creating the directory or writing the file; the previous value then remains.
+/// Returns errors creating the directory or writing the file, and refuses a value too large for
+/// [`read`]; the previous value then remains.
 pub fn write(path: &Path, value: &[u8]) -> io::Result<()> {
+    if value.len() > bmux_plugin_sdk::abi::MAX_BUFFER_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "value exceeds transport bound",
+        ));
+    }
     if let Some(parent) = path.parent() {
         prepare(parent)?;
     }
@@ -71,4 +78,21 @@ fn prepare(directory: &Path) -> io::Result<()> {
             .insert(directory.to_path_buf());
     });
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bmux_plugin_sdk::abi::MAX_BUFFER_BYTES;
+
+    #[test]
+    fn a_value_too_large_to_read_back_is_refused_and_the_previous_one_stays() {
+        let data = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let path = path(data.path(), "plugin", "key");
+        let largest = vec![7; MAX_BUFFER_BYTES];
+        write(&path, &largest).unwrap();
+        let error = write(&path, &vec![8; MAX_BUFFER_BYTES + 1]).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(read(&path).unwrap(), Some(largest));
+    }
 }
