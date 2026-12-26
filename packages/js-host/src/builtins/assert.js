@@ -5,7 +5,8 @@
   const { fail: failure, described, invalidType, invalidValue, wantFunction, wantOneOf } = require("internal/errors");
   const { inspect } = require("internal/inspect");
   const AssertionError = require("internal/assertion-error");
-  const same = require("internal/compare");
+  let compare; // Read when values are first compared deeply.
+  const same = () => (compare ??= require("internal/compare"));
   const { defineProperty } = Object;
 
   const isRegExp = (value) => natives.typeOf(value) === "RegExp";
@@ -38,13 +39,13 @@
     ["equal", "==", (a, b) => a == b || (Number.isNaN(a) && Number.isNaN(b))],
     // eslint-disable-next-line eqeqeq
     ["notEqual", "!=", (a, b) => a != b && !(Number.isNaN(a) && Number.isNaN(b))],
-    ["deepEqual", undefined, (a, b) => same.loose(a, b)],
-    ["notDeepEqual", undefined, (a, b) => !same.loose(a, b)],
-    ["deepStrictEqual", undefined, (a, b, options) => same.strict(a, b, options?.skipPrototype)],
-    ["notDeepStrictEqual", undefined, (a, b, options) => !same.strict(a, b, options?.skipPrototype)],
+    ["deepEqual", undefined, (a, b) => same().loose(a, b)],
+    ["notDeepEqual", undefined, (a, b) => !same().loose(a, b)],
+    ["deepStrictEqual", undefined, (a, b, options) => same().strict(a, b, options?.skipPrototype)],
+    ["notDeepStrictEqual", undefined, (a, b, options) => !same().strict(a, b, options?.skipPrototype)],
     ["strictEqual", undefined, Object.is],
     ["notStrictEqual", undefined, (a, b) => !Object.is(a, b)],
-    ["partialDeepStrictEqual", undefined, (a, b) => same.partial(a, b)],
+    ["partialDeepStrictEqual", undefined, (a, b) => same().partial(a, b)],
   ]) {
     prototype[name] = { [name](actual, expected, message) {
       if (arguments.length < 2) throw failure(TypeError, "ERR_MISSING_ARGS", 'The "actual" and "expected" arguments must be specified');
@@ -168,7 +169,7 @@
     else if (keys.length === 0) throw invalidValue("error", expected, "may not be an empty object");
     for (const key of keys) {
       if (typeof actual[key] === "string" && isRegExp(expected[key]) && expected[key].exec(actual[key]) !== null) continue;
-      if (key in actual && same.strict(actual[key], expected[key])) continue;
+      if (key in actual && same().strict(actual[key], expected[key])) continue;
       if (message) refuse(self, start, actual, expected, message);
       const error = new AssertionError({ actual: new Comparison(actual, keys), expected: new Comparison(expected, keys, actual), operator: "deepStrictEqual", stackStartFn: start });
       throw Object.assign(error, { actual, expected, operator: start.name });
@@ -326,7 +327,7 @@
   }
 
   assert.AssertionError = AssertionError;
-  assert.CallTracker = require("util").deprecate(CallTracker, "assert.CallTracker is deprecated.", "DEP0173");
+  assert.CallTracker = require("internal/deprecate")(CallTracker, "assert.CallTracker is deprecated.", "DEP0173");
   assert.ok = assert;
   for (const name of [
     "fail", "equal", "notEqual", "deepEqual", "notDeepEqual", "deepStrictEqual", "notDeepStrictEqual", "strictEqual", "notStrictEqual",

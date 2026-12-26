@@ -38,7 +38,12 @@ const SOURCES: &[(&str, &str)] = &[
         "internal/assertion-error",
         include_str!("internal/assertion-error.js"),
     ),
+    (
+        "internal/assertion-message",
+        include_str!("internal/assertion-message.js"),
+    ),
     ("internal/compare", include_str!("internal/compare.js")),
+    ("internal/deprecate", include_str!("internal/deprecate.js")),
     ("internal/errors", include_str!("internal/errors.js")),
     ("internal/inspect", include_str!("internal/inspect.js")),
     (
