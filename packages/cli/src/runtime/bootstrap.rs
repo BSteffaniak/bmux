@@ -5,8 +5,8 @@ use bmux_clients_plugin_api::clients_state;
 use bmux_config::{BmuxConfig, ConfigPaths};
 use bmux_contexts_plugin_api::contexts_commands::{self, ContextAck as ContextAckRecord};
 use bmux_diagnostic_log::{
-    BackgroundGuard, BackgroundWriter, DiagnosticLogConfig, DiagnosticLogMode, DiagnosticLogWriter,
-    QueueLimit,
+    BackgroundGuard, BackgroundWriter, DiagnosticLogConfig, DiagnosticLogHandle, DiagnosticLogMode,
+    DiagnosticLogWriter, QueueLimit,
 };
 use bmux_error::{Context, Result};
 use bmux_recording_bootstrap::recording_plugin_config;
@@ -1663,17 +1663,27 @@ pub(super) fn init_logging(
 
     let mut log_config = moosicbox_log_runtime::switchy_init::InitConfig::new(&paths);
     log_config.default_env_filter = Some(default_log_filter(runtime_level));
-    log_config.sinks.file = match mode {
-        DiagnosticLogMode::Segmented => unreachable!("segmented mode handled above"),
-        DiagnosticLogMode::Unified => Some(moosicbox_log_runtime::sinks::FileSinkConfig {
-            mode: moosicbox_log_runtime::sinks::FileMode::Exact(unified_log_file_name(scope)),
-        }),
-        DiagnosticLogMode::Off => None,
-    };
     // The library's stderr sink logs at the file's level; this one is filtered on
-    // its own (see `stderr_log_level`).
+    // its own (see `stderr_log_level`). Its file sink never rotates.
     log_config.sinks.stderr = false;
     let mut background = Vec::new();
+    let mut file = None;
+    if mode == DiagnosticLogMode::Unified {
+        let opened = moosicbox_log_runtime::ensure_paths(&paths)
+            .map_err(Into::into)
+            .and_then(|()| unified_file_layer(log_files(&paths, &config, scope, mode)));
+        match opened {
+            Ok((layer, queued, handle)) => {
+                log_config.extra_layers.push(Box::new(layer));
+                background.push(queued);
+                file = Some(handle);
+            }
+            Err(error) => {
+                eprintln!("bmux warning: failed to initialize file logging: {error}");
+                return None;
+            }
+        }
+    }
     if let Some(level) = stderr_level {
         let (layer, queued) = stderr_layer(level, scope);
         log_config.extra_layers.push(Box::new(layer));
@@ -1692,6 +1702,7 @@ pub(super) fn init_logging(
             );
             return Some(RuntimeLoggingHandle::Moosicbox {
                 _handle: handle,
+                _file: file,
                 _background: background,
             });
         }
@@ -1803,11 +1814,70 @@ const fn config_log_mode(mode: bmux_config::DiagnosticLogModeConfig) -> Diagnost
     }
 }
 
-const fn unified_log_file_name(scope: LogProcessScope) -> &'static str {
-    match scope {
-        LogProcessScope::Server | LogProcessScope::Command => "bmux.log",
-        LogProcessScope::Client => "bmux-client.log",
+/// Where a process logs to, and how much of it is kept.
+fn log_files(
+    paths: &moosicbox_log_runtime::LogRuntimePaths,
+    config: &BmuxConfig,
+    scope: LogProcessScope,
+    mode: DiagnosticLogMode,
+) -> DiagnosticLogConfig {
+    const MIB: u64 = 1024 * 1024;
+    let logs = &config.logs;
+    let (kind, run_dir, unified_prefix, limits) = match scope {
+        LogProcessScope::Client => ("client", "clients", "bmux-client", logs.client_limits()),
+        LogProcessScope::Server => ("server", "server", "bmux", logs.server_limits()),
+        // A server that writes to the same file sets its limits.
+        LogProcessScope::Command
+            if config_log_mode(logs.server.mode) == DiagnosticLogMode::Unified =>
+        {
+            ("command", "commands", "bmux", logs.server_limits())
+        }
+        LogProcessScope::Command => ("command", "commands", "bmux", logs.command_limits()),
+    };
+    let (root_dir, file_prefix) = if mode == DiagnosticLogMode::Segmented {
+        (paths.log_dir.join(run_dir), kind)
+    } else {
+        (paths.log_dir.clone(), unified_prefix)
+    };
+    DiagnosticLogConfig {
+        root_dir,
+        kind: kind.to_owned(),
+        file_prefix: file_prefix.to_owned(),
+        run_id: format!("{}-{}", std::process::id(), Uuid::new_v4()),
+        mode,
+        segment_bytes: (limits.segment_mb as u64).saturating_mul(MIB),
+        retention_days: limits.retention_days,
+        max_total_bytes: (limits.max_total_mb as u64).saturating_mul(MIB),
+        prune_interval: std::time::Duration::from_secs(logs.prune_interval_secs),
+        subject_id: None,
     }
+}
+
+/// The layer writing to the file that processes share, its queue, and the
+/// handle of the file, to be dropped after the queue.
+fn unified_file_layer(
+    config: DiagnosticLogConfig,
+) -> bmux_error::Result<(
+    FmtLayer,
+    (BackgroundWriter, BackgroundGuard),
+    DiagnosticLogHandle,
+)> {
+    // What is queued is written at once, and must fit a segment, with the line
+    // that reports what was dropped.
+    let half = usize::try_from(config.segment_limit().bytes / 2).unwrap_or(usize::MAX);
+    let limit = QueueLimit {
+        lines: 128_000,
+        bytes: QueueLimit::default().bytes.min(half),
+    };
+    let (file, handle) = DiagnosticLogWriter::start(config)?;
+    let queue = BackgroundWriter::start("bmux-log", limit, file, |count| {
+        format!("bmux: {count} log lines were dropped here\n").into_bytes()
+    })?;
+    let writer = queue.0.clone();
+    let layer = FmtLayer::new(move || writer.clone())
+        .with_ansi(false)
+        .with_target(false);
+    Ok((layer, queue, handle))
 }
 
 fn init_segmented_logging(
@@ -1817,34 +1887,8 @@ fn init_segmented_logging(
     runtime_level: &str,
     stderr_level: Option<Level>,
 ) -> bmux_error::Result<RuntimeLoggingHandle> {
-    let (root_dir, file_prefix, segment_mb, retention_days, max_total_mb) = match scope {
-        LogProcessScope::Server | LogProcessScope::Command => (
-            paths.log_dir.join("server"),
-            "server",
-            config.logs.server.segment_mb,
-            config.logs.server.retention_days,
-            config.logs.server.max_total_mb,
-        ),
-        LogProcessScope::Client => (
-            paths.log_dir.join("clients"),
-            "client",
-            config.logs.client.segment_mb,
-            config.logs.client.retention_days,
-            config.logs.client.max_total_mb,
-        ),
-    };
-    let run_id = format!("{}-{}", std::process::id(), Uuid::new_v4());
-    let (writer, handle) = DiagnosticLogWriter::start(DiagnosticLogConfig {
-        root_dir,
-        kind: file_prefix.to_owned(),
-        file_prefix: file_prefix.to_owned(),
-        run_id,
-        mode: DiagnosticLogMode::Segmented,
-        segment_mb,
-        retention_days,
-        max_total_mb,
-        subject_id: None,
-    })?;
+    let files = log_files(paths, config, scope, DiagnosticLogMode::Segmented);
+    let (writer, handle) = DiagnosticLogWriter::start(files)?;
     let (non_blocking_writer, guard) = moosicbox_log_runtime::writer::non_blocking(writer);
     let filter = Filter::try_new(&default_log_filter(runtime_level))?;
     let mut layers: Vec<Box<dyn Layer>> = vec![Box::new(FmtLayer::new(non_blocking_writer))];
