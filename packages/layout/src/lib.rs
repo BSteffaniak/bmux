@@ -755,6 +755,11 @@ impl LayoutTree {
         // means they go round in circles.
         let mut stays = 0_usize;
         let mut circle: Option<fragmentation::Carry> = None;
+        // What the previous page could not break goes on over the next ones.
+        let mut hang = Hang::default();
+        // Between where the widest of the pages shows something in the inline direction:
+        // what is off the side of a narrow one may show on the next.
+        let mut paper = across(&first, mode);
         loop {
             let name = flow.name_at(from);
             let index = pages.len();
@@ -769,7 +774,7 @@ impl LayoutTree {
                 };
                 let spec = spec(&request);
                 let sheet = Fragment::new(FragmentKind::Box, logical(spec.area()));
-                pages.push(page_of(&request, spec, &sheet, mode));
+                pages.push(page_of(&request, spec, &sheet, mode, &Cut::default()));
                 continue;
             }
             let request = PageRequest {
@@ -778,8 +783,19 @@ impl LayoutTree {
                 left: left_page(index),
                 blank: false,
             };
-            let spec = if index == 0 { first } else { spec(&request) };
-            let page_area = logical(spec.area());
+            let on = if index == 0 { first } else { spec(&request) };
+            let page_area = logical(on.area());
+            for spec in [
+                &on,
+                &spec(&PageRequest {
+                    index: index + 1,
+                    left: left_page(index + 1),
+                    ..request
+                }),
+            ] {
+                let (start, end) = across(spec, mode);
+                paper = (paper.0.min(start), paper.1.max(end));
+            }
             // A page of another inline size lays the content out again at it, and goes on
             // from the same content (the box or line the previous page ended before).
             //
@@ -810,7 +826,7 @@ impl LayoutTree {
                 // Laying out again counts too: past the budget it plans nothing either.
                 let share = budget.is_spent().then_some(0);
                 let before = self.stats.columns.total.steps;
-                let laid = self.paged_flow(spec.area(), measurer, resume, share);
+                let laid = self.paged_flow(on.area(), measurer, resume, share);
                 budget.steps += self.stats.columns.total.steps - before;
                 if budget.steps > budget.most
                     && budget.ran_out(
@@ -857,10 +873,53 @@ impl LayoutTree {
             let window = fragmentation::Window {
                 from,
                 lead,
-                height: page_area.height,
+                height: page_area.height - hang.room,
                 first: index == 0,
                 spans: true,
             };
+            // What follows the end of what goes on starts below it, when some of it fits
+            // there; else on the next page.
+            if hang.room > 0.0 {
+                let (next, slice) = fragmentation::fit(&content, window, start, &carry);
+                let bottom = next.as_ref().map_or(flow.end, |p| p.end.min(slice.end));
+                if slice.end <= start || bottom - from > window.height - lead + 0.01 {
+                    if hang.pass_unseen(&info, page_area.height, paper) {
+                        budget = info.plans.budget();
+                        continue;
+                    }
+                    let sheet = hang.sheet(&flow, page_area);
+                    let cut = hang.pass(&sheet, &flow, &info, paper);
+                    pages.push(page_of(&request, on, &sheet, mode, &cut));
+                    budget = info.plans.budget();
+                    continue;
+                }
+            } else if !hang.over.is_empty() {
+                // Only boxes going on beside it: what follows them moves up to its end.
+                let (next, slice) = fragmentation::fit(&content, window, start, &carry);
+                if let Some(next) = next.filter(|next| next.forced.is_none())
+                    && slice.end > start
+                    && next.y > from
+                    && !fragmentation::shows(&flow.items, &info, &slice)
+                {
+                    let room = hang.bottom();
+                    let short = fragmentation::Slice {
+                        end: slice.end.min(from + room),
+                        ..slice.clone()
+                    };
+                    let beside = fragmentation::cut(&flow.items, &info, &short);
+                    hang.over.extend(
+                        beside
+                            .into_iter()
+                            .map(|(offset, fragment)| Child { offset, fragment }),
+                    );
+                    hang.room = room;
+                    carry = fragmentation::Carry::next(&content, &slice);
+                    start = slice.end;
+                    from = next.y.max(start);
+                    budget = info.plans.budget();
+                    continue;
+                }
+            }
             let at = fragmentation::Resume {
                 start,
                 origin: from,
@@ -873,7 +932,7 @@ impl LayoutTree {
             let (next, sheet) = info.plans.settled(most, || {
                 let (next, slice) = fragmentation::fit(&content, window, start, &at.carry);
                 let Some(next) = next else {
-                    let sheet = sheet_of(&flow, &info, &slice, page_area);
+                    let sheet = sheet_of(&flow, &info, &slice, page_area, &hang);
                     return (None, sheet);
                 };
                 let mut going_on = fragmentation::Carry::next(&content, &slice);
@@ -882,17 +941,44 @@ impl LayoutTree {
                 // behind (which may take a page alone).
                 if going_on == at.carry || circle.as_ref() == Some(&going_on) {
                     let end = slice.end;
-                    (next, slice) = fragmentation::move_on(&at, next, slice, page_area.height);
+                    (next, slice) = fragmentation::move_on(&at, next, slice, window.height);
                     if slice.end > end {
                         going_on = fragmentation::Carry::next(&content, &slice);
                     }
                 }
-                let sheet = sheet_of(&flow, &info, &slice, page_area);
+                let sheet = sheet_of(&flow, &info, &slice, page_area, &hang);
                 (Some((next, slice.end, going_on)), sheet)
             });
-            pages.push(page_of(&request, spec, &sheet, mode));
+            let below = next.as_ref().map(|(next, ..)| next);
+            let below = below.filter(|next| next.forced.is_none());
+            // Where the content after this page's would be on it.
+            let tail = below.map_or(f32::INFINITY, |next| hang.room + lead + next.y - from);
+            hang.room = tail;
+            let cut = hang.pass(&sheet, &flow, &info, paper);
+            pages.push(page_of(&request, on, &sheet, mode, &cut));
             self.stats.columns.add(info.plans.work());
             budget = info.plans.budget();
+            // The pages it takes alone.
+            while !hang.over.is_empty() {
+                let index = pages.len();
+                let request = PageRequest {
+                    index,
+                    name: name.as_deref(),
+                    left: left_page(index),
+                    blank: false,
+                };
+                let on = spec(&request);
+                let area = logical(on.area());
+                if hang.room < area.height - 0.01 {
+                    break;
+                }
+                let sheet = hang.sheet(&flow, area);
+                let cut = hang.pass(&sheet, &flow, &info, paper);
+                pages.push(page_of(&request, on, &sheet, mode, &cut));
+            }
+            if hang.over.is_empty() {
+                hang.room = 0.0;
+            }
             let Some((next, end, going_on)) = next else {
                 return pages;
             };
@@ -1233,30 +1319,214 @@ fn sheet_of(
     info: &dyn fragmentation::BreakInfo,
     slice: &fragmentation::Slice,
     size: Size,
+    hang: &Hang,
 ) -> Fragment {
     let mut sheet = Fragment::new(FragmentKind::Box, size);
-    sheet.children = fragmentation::cut(&flow.items, info, slice)
+    let pieces = fragmentation::cut(&flow.items, info, slice)
         .into_iter()
-        .map(|(offset, fragment)| Child { offset, fragment })
+        .map(|(offset, fragment)| Child {
+            offset: Point::new(offset.x, offset.y + hang.room),
+            fragment,
+        });
+    sheet.children = hang
+        .over
+        .iter()
+        .cloned()
+        .chain(pieces)
         .chain(flow.fixed.iter().cloned())
         .collect();
     sheet.compute_overflow();
     sheet
 }
 
+/// Between where the paper shows something in the inline direction, from the start of the
+/// page area: its margins included.
+const fn across(spec: &PageSpec, mode: bmux_css::properties::keywords::WritingMode) -> (f32, f32) {
+    let margins = &spec.margins;
+    if mode.is_vertical() {
+        (-margins.top, spec.size.height - margins.top)
+    } else {
+        (-margins.left, spec.size.width - margins.left)
+    }
+}
+
+/// Where a page's sheet is cut for what goes on over several pages ([`Hang`]).
+#[derive(Default)]
+struct Cut {
+    /// How many of its first fragments go on from the page before: cut at its start.
+    before: usize,
+    /// How many of its last fragments are fixed to the page: not cut.
+    fixed: usize,
+    /// Where the rest is cut, when some of it goes on to the next page.
+    end: Option<f32>,
+}
+
+/// What goes on over the pages after the one it starts on because it is taller than a page
+/// and may not break ([`fragmentation::overhang`]).
+#[derive(Default)]
+struct Hang {
+    /// Its fragments, where the next page shows them.
+    over: Vec<Child>,
+    /// Where the content after it starts on that page (0: at the top, beside it).
+    room: f32,
+    /// Whether the page before had less room than [`Self::LEAST`].
+    tight: bool,
+}
+
+impl Hang {
+    /// Pages with less room than this (four lines) take no slices: a tall box would
+    /// take a pile of nearly empty paper. What does not fit on one reaches out of it.
+    ///
+    /// Only one such page between larger ones (left pages smaller than right ones, say) takes
+    /// its slice, when a line fits on it.
+    const LEAST: f32 = 64.0;
+
+    /// Moves on past the page showing `sheet`, `room` being where the content after the
+    /// sheet's would start on it. Where the page cuts what goes on: at its end, or above the
+    /// lines of text there.
+    fn pass(
+        &mut self,
+        sheet: &Fragment,
+        flow: &PagedFlow,
+        info: &dyn fragmentation::BreakInfo,
+        across: (f32, f32),
+    ) -> Cut {
+        let of = Cut {
+            before: self.over.len(),
+            fixed: flow.fixed.len(),
+            end: None,
+        };
+        let children = &sheet.children[..sheet.children.len() - flow.fixed.len()];
+        let height = sheet.size.height;
+        let Self { room, tight, .. } = std::mem::take(self);
+        self.tight = height < Self::LEAST;
+        if self.tight && (tight || of.before == 0 || height < Self::LEAST / 4.0) {
+            return of;
+        }
+        let cut = fragmentation::above_lines(children, height);
+        self.over = fragmentation::overhang(children, info, cut);
+        self.room = (room - cut).max(0.0);
+        let reach = self.bottom();
+        self.move_up(cut);
+        // Every page leaves less of it, whatever its size and the page's: this is what makes
+        // the pages it takes come to their end. (A number so large that taking a page off
+        // changes nothing ends here too.)
+        let left = self.bottom() < reach;
+        let mark = fragmentation::next_mark(&self.over, info, 0.0, height, across);
+        let Some(mark) = mark.filter(|_| left) else {
+            // Only empty room goes on: it takes no pages, and what follows starts the next.
+            self.over.clear();
+            self.room = 0.0;
+            return of;
+        };
+        // Pages that would show nothing of it, nor anything after it, are left out.
+        let empty = (mark.min(self.room) / height).floor();
+        if empty >= 1.0 {
+            self.move_up(empty * height);
+            self.room = empty.mul_add(-height, self.room).max(0.0);
+        }
+        Cut {
+            end: Some(cut),
+            ..of
+        }
+    }
+
+    fn move_up(&mut self, by: f32) {
+        for child in &mut self.over {
+            child.offset.y -= by;
+        }
+    }
+
+    /// Instead of a page of `height` that it would take alone without showing anything there:
+    /// moves on past it, and what follows it takes the page. Whether it did.
+    fn pass_unseen(
+        &mut self,
+        info: &dyn fragmentation::BreakInfo,
+        height: f32,
+        across: (f32, f32),
+    ) -> bool {
+        match fragmentation::next_mark(&self.over, info, 0.0, height, across) {
+            Some(mark) if mark < height => return false,
+            Some(_) => self.move_up(height),
+            None => self.over.clear(),
+        }
+        self.room = 0.0;
+        true
+    }
+
+    /// Where it ends on the page.
+    fn bottom(&self) -> f32 {
+        let bottom = |child: &Child| fragmentation::reach(&child.fragment, child.offset.y).1;
+        self.over.iter().map(bottom).fold(0.0, f32::max)
+    }
+
+    /// A page it takes alone.
+    fn sheet(&self, flow: &PagedFlow, size: Size) -> Fragment {
+        let mut sheet = Fragment::new(FragmentKind::Box, size);
+        sheet.children = self.over.iter().chain(&flow.fixed).cloned().collect();
+        sheet.compute_overflow();
+        sheet
+    }
+}
+
 /// A page's fragment: `sheet` (the page area's content, logical) mapped to physical and
-/// placed inside the page box.
+/// placed inside the page box, cut as `cut` says.
 fn page_of(
     request: &PageRequest<'_>,
     spec: PageSpec,
     sheet: &Fragment,
     mode: bmux_css::properties::keywords::WritingMode,
+    cut: &Cut,
 ) -> Page {
     let mut page = Fragment::new(FragmentKind::Box, spec.size);
-    page.children.push(Child {
-        offset: Point::new(spec.margins.left, spec.margins.top),
-        fragment: Arc::new(writing::physical_fragment(sheet, mode)),
-    });
+    let area = Point::new(spec.margins.left, spec.margins.top);
+    if cut.before == 0 && cut.end.is_none() {
+        page.children.push(Child {
+            offset: area,
+            fragment: Arc::new(writing::physical_fragment(sheet, mode)),
+        });
+    } else {
+        // Its parts, each with where it is cut (only in the block direction: up to the
+        // page box in the inline one).
+        let (rest, fixed) = sheet.children.split_at(sheet.children.len() - cut.fixed);
+        let (before, own) = rest.split_at(cut.before);
+        let far = spec.size.width + spec.size.height;
+        let end = cut.end.unwrap_or(far);
+        let height = sheet.size.height;
+        for (part, from, to) in [(before, 0.0, end), (own, -far, end), (fixed, -far, far)] {
+            if part.is_empty() {
+                continue;
+            }
+            let mut sheet = sheet.childless();
+            let shown = fragmentation::Shown {
+                from,
+                end: to,
+                page: height,
+            };
+            sheet.children = fragmentation::within(part, shown);
+            sheet.compute_overflow();
+            let shown = Rect::new(-far, from, far.mul_add(2.0, sheet.size.width), to - from);
+            let page_box = Rect::from_origin_size(Point::ZERO, spec.size);
+            let shown = writing::map_rect(
+                shown,
+                sheet.size,
+                mode,
+                bmux_css::properties::keywords::WritingMode::HorizontalTb,
+            )
+            .translate(area)
+            .intersect(&page_box);
+            let mut clip = Fragment::new(FragmentKind::Box, Size::new(shown.width, shown.height));
+            clip.flags.scroll_container = true;
+            clip.children.push(Child {
+                offset: area - Point::new(shown.x, shown.y),
+                fragment: Arc::new(writing::physical_fragment(&sheet, mode)),
+            });
+            page.children.push(Child {
+                offset: Point::new(shown.x, shown.y),
+                fragment: Arc::new(clip),
+            });
+        }
+    }
     page.compute_overflow();
     Page {
         index: request.index,

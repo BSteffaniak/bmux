@@ -397,3 +397,279 @@ fn a_document_prints_the_same_pages_however_it_was_laid_out_before() {
         );
     }
 }
+
+/// What may not break and is taller than a page goes on over the next ones, and what follows
+/// it starts below its end.
+#[test]
+fn content_taller_than_a_page_goes_on_over_the_next_ones() {
+    // (A page's area is 260px tall, rows of 16px.)
+    let lines = |height: u32| {
+        (0..height / 16)
+            .map(|n| format!("w{n}<br>"))
+            .collect::<String>()
+    };
+    for height in [400_u32, 700] {
+        let lines = lines(height);
+        let tall = [
+            format!("<img width=50 height={height} style='display:block'>"),
+            format!("<img width=50 height={height}>"),
+            format!("<video width=50 height={height} style='display:block'></video>"),
+            format!(
+                "<svg width=50 height={height} style='display:block'><rect width=50 height={height} /></svg>"
+            ),
+            format!("<canvas width=50 height={height} style='display:block'></canvas>"),
+            format!("<div style='display:inline-block;border:1px solid'>{lines}</div>"),
+            format!("<div style='overflow:auto;border:1px solid;height:{height}px'>{lines}</div>"),
+        ];
+        for tall in &tall {
+            for around in [
+                "<div>TALL</div>",
+                "<table><tr><td>TALL</td><td>side</td></tr></table>",
+                "<div style='float:left'>TALL</div>side",
+                "<div style='display:flex'><div>TALL</div><div>side</div></div>",
+            ] {
+                let html = format!(
+                    "<!DOCTYPE html><style>@page{{size:400px 300px;margin:20px}}body{{margin:0}}</style>\
+                     <div>before</div>{}<div style='clear:both'>after</div>",
+                    around.replace("TALL", tall)
+                );
+                let document = HtmlEngine::native()
+                    .load(&html, None, PagePolicy::default())
+                    .unwrap();
+                let _ = document.layout(Viewport::new(100, 40));
+                let pages = document
+                    .paginate(PrintSetup::a4(CellPixels::DEFAULT))
+                    .unwrap()
+                    .expect("the native engine prints");
+                // Every word once, inside its page's margins.
+                let mut words = Vec::new();
+                for page in &pages {
+                    for run in &page.snapshot.runs {
+                        let shows = run.clip.is_none_or(|clip| {
+                            let last = clip.row + clip.height;
+                            (clip.row..last).contains(&run.origin.row)
+                        });
+                        if shows && run.kind == TextRunKind::Content {
+                            assert!((1..=17).contains(&run.origin.row), "{run:?} in {html}");
+                            words.push((run.text.trim().to_string(), page.index, run.origin.row));
+                        }
+                    }
+                    let shown = &page.snapshot;
+                    assert!(
+                        !(shown.runs.is_empty()
+                            && shown.rules.is_empty()
+                            && shown.islands.is_empty()
+                            && shown.boxes.is_empty()),
+                        "page {} is empty: {html}",
+                        page.index
+                    );
+                }
+                words.retain(|(word, ..)| !word.is_empty());
+                let mut names: Vec<_> = words.iter().map(|(word, ..)| word.clone()).collect();
+                names.sort();
+                let mut want = vec!["before".to_string(), "after".to_string()];
+                if around.contains("side") {
+                    want.push("side".to_string());
+                }
+                if tall.contains("w0") {
+                    want.extend((0..height / 16).map(|n| format!("w{n}")));
+                }
+                want.sort();
+                assert_eq!(names, want, "{html}");
+                // What follows it starts where it ends: neither over it nor a page later.
+                let place = |name: &str| {
+                    let found = words.iter().find(|(word, ..)| word == name).unwrap();
+                    u32::try_from(found.1).unwrap() * 260 + found.2 * 16
+                };
+                let least = place("before") + height;
+                let after = place("after");
+                assert!(
+                    (least..least + 330).contains(&after),
+                    "after at {after}, not below {least}: {html}"
+                );
+            }
+        }
+    }
+}
+
+/// Pages without room for a line do not go on with what is taller than a page: it would
+/// never end.
+#[test]
+fn content_taller_than_a_page_ends_on_pages_without_room() {
+    for margin in [100, 98, 90] {
+        let html = format!(
+            "<!DOCTYPE html><style>@page{{size:300px 200px;margin:20px}}@page y{{margin:{margin}px 20px}}</style>\
+             <p>before<div style='page:y'><div style='display:inline-block;height:3000px'>tall<br>\
+             <img width=5 height=700></div><p>beside</div><p>after"
+        );
+        let document = HtmlEngine::native()
+            .load(&html, None, PagePolicy::default())
+            .unwrap();
+        let pages = document
+            .paginate(PrintSetup::a4(CellPixels::DEFAULT))
+            .unwrap()
+            .expect("the native engine prints");
+        assert!(pages.len() < 200, "{margin}: {} pages", pages.len());
+        let shown = pages.iter().map(|page| text(&page.snapshot));
+        assert!(shown.collect::<String>().contains("after"), "{margin}");
+    }
+}
+
+/// What sticks out of a box that may not break, below the page's end, goes on too, and text
+/// moved into the page's margin (or on a page that is all margin) still shows.
+#[test]
+fn content_reaching_out_of_its_box_shows_on_the_next_pages() {
+    let vertical = "<img width=10 height=300><div style='writing-mode:vertical-rl;height:50px'>\
+                    <img width=10 height=500>far</div>";
+    let cases = [
+        ("margin:20px", vertical, "far"),
+        (
+            "margin:4cm 1cm",
+            "<p>words<div style='display:inline-block;height:3000px'>tall</div>",
+            "wordstall",
+        ),
+        (
+            "margin:4cm 1cm",
+            "words<img width=14 height=30><div style='columns:3;column-fill:auto;height:200px'>\
+             amet dolor</div>",
+            "wordsametdolor",
+        ),
+        (
+            "margin:20px",
+            "<img width=10 height=500><p style='position:relative;top:-40px'>words",
+            "words",
+        ),
+        // Lines of text running down that are longer than a page.
+        (
+            "margin:22px",
+            "<body style='margin:0'><div style='writing-mode:vertical-rl;height:900px;font-size:16px'>\
+             abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz</div>",
+            "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz",
+        ),
+    ];
+    for (page, body, words) in cases {
+        let html = format!("<!DOCTYPE html><style>@page{{size:300px 300px;{page}}}</style>{body}");
+        let document = HtmlEngine::native()
+            .load(&html, None, PagePolicy::default())
+            .unwrap();
+        let pages = document
+            .paginate(PrintSetup::a4(CellPixels::DEFAULT))
+            .unwrap()
+            .expect("the native engine prints");
+        let shown: String = pages.iter().map(|page| text(&page.snapshot)).collect();
+        let shown: String = shown.split_whitespace().collect();
+        assert_eq!(shown, words, "{html}");
+    }
+}
+
+/// The pages of `body` on paper of 300px by 300px with `margin`: the text on each.
+fn sheets(margin: &str, body: &str) -> Vec<String> {
+    let html =
+        format!("<!DOCTYPE html><style>@page{{size:300px 300px;margin:{margin}}}</style>{body}");
+    let document = HtmlEngine::native()
+        .load(&html, None, PagePolicy::default())
+        .unwrap();
+    let pages = document
+        .paginate(PrintSetup::a4(CellPixels::DEFAULT))
+        .unwrap()
+        .expect("the native engine prints");
+    let shown = |page: &bmux_html::PrintedPage| {
+        let runs = page.snapshot.runs.iter();
+        let shown = runs.filter(|run| {
+            run.clip
+                .is_none_or(|clip| (clip.row..clip.row + clip.height).contains(&run.origin.row))
+        });
+        shown.map(|run| run.text.trim()).collect::<String>()
+    };
+    pages.iter().map(shown).collect()
+}
+
+/// What is taller than a page takes pages only as far as there is something to see in it.
+#[test]
+fn empty_room_in_what_is_taller_than_a_page_takes_no_pages() {
+    // (A page has 260px.)
+    let tall = |style: &str, inside: &str| {
+        format!(
+            "<p>before<div style='display:inline-block;height:3000px;{style}'>{inside}</div><p>after"
+        )
+    };
+    // Its text is at its start: one page, and what follows it on the next.
+    let text = sheets("20px", &tall("", "tall"));
+    assert!(
+        text.len() <= 3 && text.concat() == "beforetallafter",
+        "{text:?}"
+    );
+    let hidden = "tall<div style='visibility:hidden;border:1px solid;height:2000px'>unseen</div>";
+    assert_eq!(sheets("20px", &tall("", hidden)).len(), text.len());
+    // A background like the page's is not seen either; another one, or a border, is.
+    assert_eq!(
+        sheets("20px", &tall("background:white", "tall")).len(),
+        text.len()
+    );
+    assert!(sheets("20px", &tall("background:silver;width:9px", "tall")).len() > 11);
+    assert!(sheets("20px", &tall("border:1px solid", "tall")).len() > 11);
+    // Nor is what runs off the side of the paper.
+    let aside = "tall<p style='position:absolute;left:900px;top:2000px'>aside</p>";
+    assert_eq!(
+        sheets("20px", &tall("position:relative", aside)).len(),
+        text.len()
+    );
+    // (On none of the pages: here every other one is narrow.)
+    let html = "<style>@page:left{size:200px 300px}</style><div style='display:inline-block;\
+                position:relative;height:900px'>tall<p style='position:absolute;left:250px;\
+                top:600px'>aside</p></div><p>after";
+    assert_eq!(sheets("20px", html).concat(), "tallasideafter");
+    // Something further down shows, without the empty pages before it.
+    let far = "tall<div style='height:2000px'></div>far";
+    let text = sheets("20px", &tall("", far));
+    assert!(
+        text.len() <= 4 && text.concat() == "beforetallfarafter",
+        "{text:?}"
+    );
+}
+
+/// Pages without room for a few lines take no slices.
+#[test]
+fn pages_with_little_room_take_no_slices() {
+    let tall = "<img width=5 height=3000 style='display:block'>after";
+    assert!(sheets("20px", tall).len() > 11);
+    assert!(sheets("125px 20px", tall).len() <= 3);
+    // One between larger ones does, and what is left goes on after it.
+    let body = "<style>@page:left{margin:125px 20px}</style><img width=5 height=700>line<p>after";
+    let text = sheets("20px", body);
+    assert!(text.len() <= 7 && text.concat() == "lineafter", "{text:?}");
+}
+
+/// Pages end between the glyphs of text running down them, and between its lines.
+#[test]
+fn text_running_down_shows_every_glyph_once() {
+    let letters = "abcdefghijklmnopqrstuvwxyz".repeat(2);
+    for top in [0, 3, 8, 13] {
+        for size in [900, 400] {
+            let body = format!(
+                "<body style='margin:{top}px 0 0'><div style='writing-mode:vertical-rl;height:{size}px'>{letters}</div>"
+            );
+            let mut shown: Vec<char> = sheets("22px", &body).concat().chars().collect();
+            shown.sort_unstable();
+            let mut want: Vec<char> = letters.chars().collect();
+            want.sort_unstable();
+            assert_eq!(shown, want, "{top} {size}");
+        }
+    }
+    // Columns of letters that do not end at the same heights.
+    let column = |top: u32| {
+        format!("<div style='position:absolute;top:{top}px;height:900px'>{letters}</div>")
+    };
+    let columns: String = [0, 3, 6, 9, 12, 15].map(column).concat();
+    for margin in ["20px", "22px", "25px", "27px"] {
+        let body = format!(
+            "<body style='margin:0'><div style='writing-mode:vertical-rl;height:900px'>{columns}</div>"
+        );
+        let shown = sheets(margin, &body).concat();
+        assert_eq!(shown.chars().filter(|c| *c == 'q').count(), 12, "{margin}");
+        assert_eq!(shown.chars().count(), 6 * letters.len(), "{margin}");
+    }
+    // Beside an image, too.
+    let body = "<body style='margin:0'><img width=9 height=280 style='vertical-align:-20px'>line";
+    assert_eq!(sheets("20px", body).concat().matches("line").count(), 1);
+}

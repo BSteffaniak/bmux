@@ -92,8 +92,24 @@ pub struct BoxBreaks {
     pub monolithic: bool,
 }
 
+/// What a box paints itself, besides its contents.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Marks {
+    /// All of it: a background that shows on the page, a replaced element.
+    pub fill: bool,
+    /// Its border.
+    pub border: bool,
+    /// The text in it (an unseen box takes room only).
+    pub text: bool,
+}
+
 /// Where fragmentation finds the styles of the boxes behind fragments.
 pub trait BreakInfo {
+    /// What box `id` paints itself.
+    fn marks(&self, _id: BoxId) -> Marks {
+        Marks::default()
+    }
+
     /// The break-related values of box `id`.
     fn breaks(&self, id: BoxId) -> BoxBreaks;
 
@@ -1211,7 +1227,8 @@ fn column_flow<'a>(fragment: &Fragment, info: &'a dyn BreakInfo) -> Option<&'a C
 }
 
 /// The block extent of `f` at `top` with what overflows it.
-fn reach(f: &Fragment, top: f32) -> (f32, f32) {
+#[must_use]
+pub fn reach(f: &Fragment, top: f32) -> (f32, f32) {
     (
         top + f.overflow.y.min(0.0),
         top + f.overflow.bottom().max(f.size.height),
@@ -2894,6 +2911,385 @@ pub fn cut(
         .collect()
 }
 
+/// What of `children` goes on past the fragmentainer's end at `limit` because it may not break.
+///
+/// Images, scroll containers and lines reaching below it, in the boxes around them. Empty
+/// when there is nothing of the kind.
+///
+/// §4.4 lets such content be sliced when it is taller than the fragmentainer: the next ones
+/// show the same fragments moved up, when there is something to see there ([`next_mark`]).
+#[must_use]
+pub fn overhang(children: &[Child], info: &dyn BreakInfo, limit: f32) -> Vec<Child> {
+    fn visit(child: &Child, info: &dyn BreakInfo, limit: f32, found: &mut bool) -> Option<Child> {
+        let (f, top) = (&child.fragment, child.offset.y);
+        let (_, reach_bottom) = reach(f, top);
+        if reach_bottom <= limit + EPSILON {
+            return None;
+        }
+        if !f.is_group() && !breakable(f, info) {
+            *found = true;
+            return Some(child.clone());
+        }
+        let inside: Vec<Child> = f
+            .children
+            .iter()
+            .filter_map(|inner| visit(inner, info, limit - top, found))
+            .collect();
+        let over = top + f.size.height > limit + EPSILON;
+        (over || !inside.is_empty()).then(|| {
+            let mut around = f.childless();
+            around.children = inside;
+            around.compute_overflow();
+            Child {
+                offset: child.offset,
+                fragment: Arc::new(around),
+            }
+        })
+    }
+    let mut found = false;
+    let over = children
+        .iter()
+        .filter_map(|child| visit(child, info, limit, &mut found))
+        .collect();
+    if found { over } else { Vec::new() }
+}
+
+/// The part of the content that a page shows, for content shown in parts on several pages.
+#[derive(Debug, Clone, Copy)]
+pub struct Shown {
+    /// Where it starts.
+    pub from: f32,
+    /// Where it ends.
+    pub end: f32,
+    /// How much a page shows: a line of text over half of it may be shown in parts.
+    pub page: f32,
+}
+
+impl Shown {
+    const fn moved(self, by: f32) -> Self {
+        Self {
+            from: self.from - by,
+            end: self.end - by,
+            page: self.page,
+        }
+    }
+
+    /// Whether text from `top` to `bottom` shows: on the page its middle is on, so that it
+    /// shows once wherever pages end, or on every one it reaches when it is as tall as one.
+    const fn has_text(self, top: f32, bottom: f32) -> bool {
+        if bottom - top > self.page / 2.0 {
+            return top < self.end - EPSILON && bottom > self.from + EPSILON;
+        }
+        let middle = f32::midpoint(top, bottom);
+        middle >= self.from && middle < self.end
+    }
+
+    /// Where text of `height` at `top` goes: moved by the part of a line or glyph that is
+    /// over an end of the page, where it would not show on a grid of cells.
+    const fn text_top(self, top: f32, height: f32) -> f32 {
+        if height > self.page / 2.0 {
+            return top;
+        }
+        top.min(self.end - height).max(self.from)
+    }
+}
+
+/// The glyphs of a run of text going down the page, each as high as the others: where each
+/// starts in its text (in visual order), and their height. `None` for other text, and for
+/// text with characters that share a glyph.
+fn glyphs_down(f: &Fragment) -> Option<(Vec<usize>, f32)> {
+    let FragmentKind::Text(text) = &f.kind else {
+        return None;
+    };
+    let alone = |c: char| {
+        c.is_ascii()
+            || matches!(c, '\u{a0}'..='\u{ac}' | '\u{ae}'..='\u{24f}' | '\u{391}'..='\u{3c9}'
+                | '\u{410}'..='\u{44f}' | '\u{3000}'..='\u{3029}' | '\u{3041}'..='\u{3096}'
+                | '\u{30a0}'..='\u{30ff}' | '\u{3400}'..='\u{9fff}' | '\u{ac00}'..='\u{d7a3}'
+                | '\u{ff01}'..='\u{ff60}')
+    };
+    if !text.vertical || !text.as_str().chars().all(alone) {
+        return None;
+    }
+    let mut starts: Vec<usize> = text.as_str().char_indices().map(|(at, _)| at).collect();
+    if text.rtl {
+        starts.reverse();
+    }
+    #[allow(clippy::cast_precision_loss)]
+    // Far fewer glyphs than f32 counts exactly.
+    let height = f.size.height / starts.len() as f32;
+    (height > 0.0 && height.is_finite()).then_some((starts, height))
+}
+
+/// How many of `count` glyphs of `height` start above `y` from the first one's top, one cut
+/// in two counting where its larger part is.
+const fn glyphs_above(y: f32, height: f32, count: usize) -> usize {
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::cast_precision_loss
+    )]
+    // Clamped to 0..=count first.
+    let above = (y / height).round().clamp(0.0, count as f32) as usize;
+    above
+}
+
+/// The part of a run of text going down the page that `shown` holds.
+fn glyphs_within(child: &Child, shown: Shown) -> Option<Child> {
+    let (starts, height) = glyphs_down(&child.fragment)?;
+    let top = child.offset.y;
+    let first = glyphs_above(shown.from - top, height, starts.len());
+    let last = glyphs_above(shown.end - top, height, starts.len());
+    if first >= last {
+        return None;
+    }
+    // (Moved inside the page by no more than half a glyph, however many there are.)
+    let place = |top: f32, tall: f32| {
+        let over = (top + tall - shown.end).max(0.0);
+        Point::new(child.offset.x, (top - over).max(shown.from))
+    };
+    if last - first == starts.len() {
+        return Some(Child {
+            offset: place(top, child.fragment.size.height),
+            fragment: Arc::clone(&child.fragment),
+        });
+    }
+    let mut part = child.fragment.childless();
+    let FragmentKind::Text(text) = &mut part.kind else {
+        return None;
+    };
+    // (In the text, which goes up the page when it runs right to left.)
+    let kept = &starts[first..last];
+    let start = kept.iter().copied().min()?;
+    let after = kept.iter().copied().max()?;
+    let length = text.as_str()[after..].chars().next()?.len_utf8();
+    let end = after + length;
+    if text.source_range.len() == text.range.len() {
+        let source = text.source_range.start;
+        text.source_range = source + start..source + end;
+    }
+    let base = text.range.start;
+    text.range = base + start..base + end;
+    #[allow(clippy::cast_precision_loss)]
+    // Far fewer glyphs than f32 counts exactly.
+    let (above, tall) = (first as f32 * height, (last - first) as f32 * height);
+    part.size.height = tall;
+    part.compute_overflow();
+    Some(Child {
+        offset: place(top + above, tall),
+        fragment: Arc::new(part),
+    })
+}
+
+/// Where the first thing to see in `children` at or below `from` starts.
+///
+/// On pages of height `page` that show what lies between `across` in the inline direction
+/// (what runs off the side of the paper shows on none). Text, an image, a border, a background unlike the page's;
+/// `None` when only empty room is left, which takes no pages.
+#[must_use]
+pub fn next_mark(
+    children: &[Child],
+    info: &dyn BreakInfo,
+    from: f32,
+    page: f32,
+    across: (f32, f32),
+) -> Option<f32> {
+    fn visit(
+        child: &Child,
+        info: &dyn BreakInfo,
+        shown: Shown,
+        across: (f32, f32),
+        first: &mut Option<f32>,
+    ) {
+        let (f, top) = (&child.fragment, child.offset.y);
+        let bottom = top + f.size.height;
+        let from = shown.from;
+        if reach(f, top).1 <= from + EPSILON {
+            return;
+        }
+        let left = child.offset.x;
+        let on_paper = left < across.1 - EPSILON && left + f.size.width > across.0 + EPSILON;
+        let mut see = |start: f32, end: f32| {
+            if on_paper && end > from + EPSILON {
+                let at = start.max(from);
+                *first = Some(first.map_or(at, |first| first.min(at)));
+            }
+        };
+        let marks = f.box_id.map(|id| info.marks(id)).unwrap_or_default();
+        if let FragmentKind::Text(text) = &f.kind {
+            if !marks.text || text.as_str().trim().is_empty() {
+                return;
+            }
+            if let Some((starts, height)) = glyphs_down(f) {
+                let above = glyphs_above(from - top, height, starts.len());
+                if above < starts.len() {
+                    #[allow(clippy::cast_precision_loss)]
+                    // Far fewer glyphs than f32 counts exactly.
+                    let start = (above as f32).mul_add(height, top);
+                    see(start, bottom);
+                }
+            } else if shown.has_text(top, bottom) {
+                see(top, bottom);
+            }
+            return;
+        }
+        if marks.fill {
+            see(top, bottom);
+        }
+        if marks.border {
+            let sides = &f.border;
+            if sides.left > 0.0 || sides.right > 0.0 {
+                see(top, bottom);
+            }
+            if sides.top > 0.0 {
+                see(top, top + sides.top);
+            }
+            if sides.bottom > 0.0 {
+                see(bottom - sides.bottom, bottom);
+            }
+        }
+        for rule in &f.column_rules {
+            see(top + rule.y, top + rule.bottom());
+        }
+        let mut inside = None;
+        for inner in &f.children {
+            let across = (across.0 - left, across.1 - left);
+            visit(inner, info, shown.moved(top), across, &mut inside);
+        }
+        // (What a scroll container hides below its end is not seen.)
+        if let Some(at) = inside.map(|at| at + top)
+            && !(f.flags.scroll_container && at >= bottom)
+        {
+            *first = Some(first.map_or(at, |first| first.min(at)));
+        }
+    }
+    let shown = Shown {
+        from,
+        end: f32::INFINITY,
+        page,
+    };
+    let mut first = None;
+    for child in children {
+        visit(child, info, shown, across, &mut first);
+    }
+    first
+}
+
+/// Whether `f` is a line of text running across, without an image or another box in it. (A
+/// line running down the page may be longer than it: it is cut between its glyphs.)
+fn is_text_line(f: &Fragment) -> bool {
+    fn holds_box(f: &Fragment) -> bool {
+        f.children.iter().any(|child| match &child.fragment.kind {
+            FragmentKind::Text(text) => text.vertical,
+            // (A line break is a box without a width.)
+            FragmentKind::Box => child.fragment.size.width > 0.0,
+            _ => holds_box(&child.fragment),
+        })
+    }
+    matches!(f.kind, FragmentKind::Line { .. }) && !holds_box(f)
+}
+
+/// Where to cut `children`, sliced at `limit`, so that no text is cut in two.
+///
+/// Above the line of text, or the glyph of text running down the page, that is there: above the first of them there, or `limit` when that
+/// would leave less than a quarter of the room.
+#[must_use]
+pub fn above_lines(children: &[Child], limit: f32) -> f32 {
+    /// The top of the highest line or glyph across `y`, or `y`.
+    fn visit(child: &Child, y: f32) -> f32 {
+        let (f, top) = (&child.fragment, child.offset.y);
+        let (reach_top, reach_bottom) = reach(f, top);
+        if reach_top >= y - EPSILON || reach_bottom <= y + EPSILON {
+            return y;
+        }
+        let across = top < y - EPSILON && top + f.size.height > y + EPSILON;
+        if let Some((_, height)) = glyphs_down(f) {
+            let glyph = ((y - top + EPSILON) / height).floor().mul_add(height, top);
+            return if across && glyph < y - EPSILON {
+                glyph
+            } else {
+                y
+            };
+        }
+        if is_text_line(f) || matches!(f.kind, FragmentKind::Text(_)) {
+            return if across { top } else { y };
+        }
+        let inside = f.children.iter().map(|inner| visit(inner, y - top) + top);
+        inside.fold(y, f32::min)
+    }
+    let mut at = limit;
+    for _ in 0..32 {
+        let above = children
+            .iter()
+            .map(|child| visit(child, at))
+            .fold(at, f32::min);
+        if above >= at - EPSILON {
+            return at;
+        }
+        if above < limit / 4.0 {
+            break;
+        }
+        at = above;
+    }
+    limit
+}
+
+/// `children` without what lies wholly outside `shown` ([`overhang`] shows the same
+/// fragments on several pages), every piece of text on one page only.
+#[must_use]
+pub fn within(children: &[Child], shown: Shown) -> Vec<Child> {
+    fn visit(child: &Child, shown: Shown) -> Option<Child> {
+        let (f, top) = (&child.fragment, child.offset.y);
+        let bottom = top + f.size.height;
+        if matches!(f.kind, FragmentKind::Text(_)) {
+            if glyphs_down(f).is_some() {
+                return glyphs_within(child, shown);
+            }
+            return shown.has_text(top, bottom).then(|| Child {
+                offset: Point::new(child.offset.x, shown.text_top(top, f.size.height)),
+                fragment: Arc::clone(&child.fragment),
+            });
+        }
+        let (reach_top, reach_bottom) = reach(f, top);
+        if reach_top >= shown.end - EPSILON || reach_bottom <= shown.from + EPSILON {
+            return None;
+        }
+        if f.children.is_empty()
+            || (reach_top >= shown.from - EPSILON && reach_bottom <= shown.end + EPSILON)
+        {
+            return Some(child.clone());
+        }
+        let mut around = f.childless();
+        around.children = (f.children.iter())
+            .filter_map(|inner| visit(inner, shown.moved(top)))
+            .collect();
+        around.compute_overflow();
+        Some(Child {
+            offset: child.offset,
+            fragment: Arc::new(around),
+        })
+    }
+    children
+        .iter()
+        .filter_map(|child| visit(child, shown))
+        .collect()
+}
+
+/// Whether `slice` shows anything of `items` besides boxes going on from before it.
+#[must_use]
+pub fn shows(items: &[(Point, Arc<Fragment>)], info: &dyn BreakInfo, slice: &Slice) -> bool {
+    fn visit(f: &Fragment, top: f32, info: &dyn BreakInfo) -> bool {
+        (!f.is_group() && !breakable(f, info))
+            || (top > EPSILON && f.size.height > EPSILON)
+            || f.children
+                .iter()
+                .any(|child| visit(&child.fragment, top + child.offset.y, info))
+    }
+    cut(items, info, slice)
+        .iter()
+        .any(|(at, piece)| visit(piece, at.y, info))
+}
+
 /// How far each of `pieces` (at their positions in the content) moves down for the pieces
 /// above it that grew (cloned decorations, repeated table parts, lagging content): along
 /// the deepest chain of grown pieces each ending above the next one's top, so growth of
@@ -3567,6 +3963,46 @@ impl BreakInfo for crate::boxtree::BoxTree {
                 || style.is_scroll_container()
                 || b.orthogonal.is_some(),
         }
+    }
+
+    fn marks(&self, id: BoxId) -> Marks {
+        let b = self.get(id);
+        let style = &b.style;
+        if style.inherited.visibility != bmux_css::properties::keywords::Visibility::Visible {
+            return Marks::default();
+        }
+        let reset = &style.reset;
+        let shows = |color| style.resolve_color(color).to_rgba8()[3] > 0;
+        let background = style.resolve_color(&reset.background_color).to_rgba8();
+        Marks {
+            fill: matches!(b.kind, crate::boxtree::BoxKind::Replaced(_))
+                || (background[3] > 0 && background != self.paper())
+                || (reset.background_image.iter())
+                    .any(|image| !matches!(image, bmux_css::properties::values::Image::None))
+                || !reset.box_shadow.is_empty(),
+            border: shows(&reset.border_top_color)
+                || shows(&reset.border_right_color)
+                || shows(&reset.border_bottom_color)
+                || shows(&reset.border_left_color),
+            text: true,
+        }
+    }
+}
+
+impl crate::boxtree::BoxTree {
+    /// The colour of the pages: the background of the root element, else of its body, else
+    /// white (CSS Backgrounds 3 §2.11).
+    fn paper(&self) -> [u8; 4] {
+        let background = |id: BoxId| {
+            let style = &self.get(id).style;
+            let color = style.resolve_color(&style.reset.background_color);
+            Some(color.to_rgba8()).filter(|color| color[3] > 0)
+        };
+        let root = self.root();
+        let body = || root.and_then(|id| self.get(id).children.first().copied());
+        root.and_then(background)
+            .or_else(|| body().and_then(background))
+            .unwrap_or([255; 4])
     }
 }
 

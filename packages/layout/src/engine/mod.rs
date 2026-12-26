@@ -836,6 +836,10 @@ impl crate::fragmentation::BreakInfo for Kept<'_> {
         crate::fragmentation::BreakInfo::breaks(self.tree, id)
     }
 
+    fn marks(&self, id: BoxId) -> crate::fragmentation::Marks {
+        crate::fragmentation::BreakInfo::marks(self.tree, id)
+    }
+
     /// The column content kept with the output of `fragment`'s size (the layout of a
     /// fragment replayed from a flow record may not be the box's latest).
     fn column_flow(&self, fragment: &Fragment) -> Option<&crate::fragmentation::ColumnFlow> {
