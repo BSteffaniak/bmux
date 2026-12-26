@@ -1542,6 +1542,9 @@ impl NativePage {
         self.finish_parsing();
         self.styles.set_media(bmux_css::media::MediaType::Print);
         self.restyle(viewport);
+        // The sizes of images and the like are those of the print styles, whether or not the
+        // document was laid out for a screen before.
+        self.prepare_replaced(cell, None);
         let source = source::Source {
             dom: &self.native.dom,
             styles: &self.styles,
@@ -1595,6 +1598,7 @@ impl NativePage {
         // Back to screen styles: everything restyles, and the boxes and layout are rebuilt.
         self.styles.set_media(bmux_css::media::MediaType::Screen);
         self.restyle(self.viewport);
+        self.replaced_cell = None;
         self.built = None;
         self.laid = None;
         self.laid_key = None;

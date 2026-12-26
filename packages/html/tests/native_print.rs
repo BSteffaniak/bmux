@@ -315,3 +315,85 @@ fn pages_with_next_to_no_room_come_to_their_end() {
         assert!(pages.len() < 40, "{} pages", pages.len());
     }
 }
+
+/// What each page holds: its name, size, text and lines with their places.
+fn printed(document: &bmux_html::Document) -> Vec<String> {
+    let pages = document
+        .paginate(PrintSetup::a4(CellPixels::DEFAULT))
+        .unwrap()
+        .expect("the native engine prints");
+    let page = |page: &bmux_html::PrintedPage| {
+        let shown = &page.snapshot;
+        let runs: Vec<_> = shown.runs.iter().map(|r| (&r.text, r.origin)).collect();
+        format!("{:?} {:?} {runs:?} {:?}", page.name, page.size, shown.rules)
+    };
+    pages.iter().map(page).collect()
+}
+
+/// A document prints the same pages however it was laid out before: not at all, for screens
+/// of any size, or for a print.
+#[test]
+fn a_document_prints_the_same_pages_however_it_was_laid_out_before() {
+    const OPEN: [&str; 14] = [
+        "<div>",
+        "<p>",
+        "<section style=\"columns:2\">",
+        "<div style=\"display:flex\">",
+        "<div style=\"float:left;width:40%\">",
+        "<div style=\"position:relative;top:20px\">",
+        "<div style=\"break-before:page\">",
+        "<div style=\"break-inside:avoid;border:1px solid\">",
+        "<div style=\"page:wide\">",
+        "<table border=1><tr><td>",
+        "<ul><li>",
+        "<div style=\"height:600px\">",
+        "<div class=screen>",
+        "<div class=paper>",
+    ];
+    // (xorshift)
+    let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut pick = |n: u64| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state % n
+    };
+    for number in 0..300 {
+        let mut html = String::from(
+            "<!DOCTYPE html><style>@page wide{size:a4 landscape}@media print{.screen{display:none}\
+             img{max-width:200px}}@media screen{.paper{display:none}}</style>",
+        );
+        for _ in 0..6 + pick(20) {
+            match pick(5) {
+                0 | 1 => html += OPEN[usize::try_from(pick(14)).unwrap()],
+                2 => {
+                    let (width, height) = (1 + pick(400), 1 + pick(700));
+                    html += &format!("<img width={width} height={height}>");
+                }
+                3 => html += "</div></section></p>",
+                _ => html += &"some words to print ".repeat(1 + usize::try_from(pick(30)).unwrap()),
+            }
+        }
+        let load = || {
+            HtmlEngine::native()
+                .load(&html, None, PagePolicy::default())
+                .unwrap()
+        };
+        let fresh = load();
+        let first = printed(&fresh);
+        assert!(printed(&fresh) == first, "{number}, printed twice: {html}");
+        let screen = load();
+        let shown = text(&screen.layout(Viewport::new(100, 40)));
+        assert!(
+            printed(&screen) == first,
+            "{number}, after a screen: {html}"
+        );
+        let again = text(&screen.layout(Viewport::new(100, 40)));
+        assert!(again == shown, "{number}, the screen after a print: {html}");
+        let _ = screen.layout(Viewport::new(37, 12));
+        assert!(
+            printed(&screen) == first,
+            "{number}, after a small one: {html}"
+        );
+    }
+}
