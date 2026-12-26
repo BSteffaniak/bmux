@@ -108,7 +108,7 @@ fn staged(path: &Path, id: Uuid, publish: impl FnOnce(&Path) -> io::Result<()>) 
 }
 
 /// Create `directory` and what is missing above it, so that they outlast a power cut.
-fn create_directories(directory: &Path) -> io::Result<()> {
+pub(crate) fn create_directories(directory: &Path) -> io::Result<()> {
     let missing: Vec<_> = directory
         .ancestors()
         .take_while(|directory| !switchy_fs::exists(directory))
@@ -123,7 +123,7 @@ fn create_directories(directory: &Path) -> io::Result<()> {
 }
 
 /// Make changes to `directory`'s entries durable, where the system can.
-fn sync_directory(directory: &Path) -> io::Result<()> {
+pub(crate) fn sync_directory(directory: &Path) -> io::Result<()> {
     match switchy_fs::sync::sync_directory(directory) {
         Err(error) if error.kind() == io::ErrorKind::Unsupported => Ok(()),
         result => result,
