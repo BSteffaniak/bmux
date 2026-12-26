@@ -122,17 +122,16 @@ const fn needs_enhanced_encoding(stroke: &KeyStroke) -> bool {
     let has_command_like_modifier = mods.super_key || mods.hyper || mods.meta;
 
     match stroke.key {
-        // Chars: legacy handles Ctrl (control codes), Alt+char, and Shift+alpha (uppercase).
-        // Need CSI u only for command-like modifiers.
-        KeyCode::Char(_) => has_command_like_modifier,
+        // Chars and Space: legacy handles Ctrl (control codes), the Alt prefix, and Shift+alpha
+        // (uppercase). Need CSI u only for command-like modifiers.
+        KeyCode::Char(_) | KeyCode::Space => has_command_like_modifier,
 
-        // Enter, Backspace, Escape, Space: legacy only handles Alt prefix.
-        // Tab additionally has a widely-supported legacy Shift+Tab sequence
-        // (ESC [ Z), so only Ctrl or command-like modifiers require CSI u there.
-        KeyCode::Tab => mods.ctrl || has_command_like_modifier,
-        KeyCode::Enter | KeyCode::Backspace | KeyCode::Escape | KeyCode::Space => {
-            mods.ctrl || mods.shift || has_command_like_modifier
-        }
+        // Tab has a widely-supported legacy Shift+Tab sequence (ESC [ Z), and terminals send
+        // Shift+Backspace as Backspace, so only Ctrl or command-like modifiers require CSI u.
+        KeyCode::Tab | KeyCode::Backspace => mods.ctrl || has_command_like_modifier,
+
+        // Enter, Escape: legacy only handles the Alt prefix.
+        KeyCode::Enter | KeyCode::Escape => mods.ctrl || mods.shift || has_command_like_modifier,
 
         // Arrows, navigation and F-keys: the same bytes as legacy but for command-like
         // modifiers, whose bits differ (xterm's Meta is the protocol's Super).
@@ -154,6 +153,31 @@ const fn needs_enhanced_encoding(stroke: &KeyStroke) -> bool {
 mod tests {
     use super::*;
     use crate::types::{KeyCode, KeyStroke, Modifiers};
+
+    /// Shift+Backspace, Ctrl+Space and Shift+Space have legacy bytes, so a program that did not
+    /// ask for kitty keys gets those, as xterm sends them, from any host.
+    #[test]
+    fn shift_backspace_and_modified_space_are_legacy_bytes() {
+        let shift = Modifiers {
+            shift: true,
+            ..Modifiers::NONE
+        };
+        let ctrl = Modifiers {
+            ctrl: true,
+            ..Modifiers::NONE
+        };
+        for enhanced in [false, true] {
+            for (key, modifiers, bytes) in [
+                (KeyCode::Backspace, shift, b"\x7f"),
+                (KeyCode::Space, ctrl, b"\x00"),
+                (KeyCode::Char(' '), ctrl, b"\x00"),
+                (KeyCode::Space, shift, b" "),
+            ] {
+                let stroke = KeyStroke::with_modifiers(key, modifiers);
+                assert_eq!(encode_key(&stroke, enhanced).unwrap(), bytes, "{stroke:?}");
+            }
+        }
+    }
 
     #[test]
     fn plain_enter_uses_legacy() {
