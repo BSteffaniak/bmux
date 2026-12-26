@@ -1131,6 +1131,20 @@ impl NativeAttachHost {
         ))
     }
 }
+/// The steps of one native scroll that are taken. Each becomes an event of its own, so there is
+/// a bound; a wheel spun faster (or a backlog of it merged by the window) scrolls that far and
+/// no further.
+const fn scroll_steps(delta: i16) -> i16 {
+    const MOST: i16 = 256;
+    if delta > MOST {
+        MOST
+    } else if delta < -MOST {
+        -MOST
+    } else {
+        delta
+    }
+}
+
 impl AttachHost for NativeAttachHost {
     fn viewport_guard(&self) -> Option<Arc<dyn Fn() -> bool + Send + Sync>> {
         self.viewport_guard.clone()
@@ -1241,10 +1255,7 @@ impl AttachHost for NativeAttachHost {
                     },
             } = &event
             {
-                bmux_error::ensure!(
-                    delta_x.unsigned_abs() <= 256 && delta_y.unsigned_abs() <= 256,
-                    "native scroll batch exceeds admission bound"
-                );
+                let (delta_x, delta_y) = (scroll_steps(*delta_x), scroll_steps(*delta_y));
                 for (x, y, count) in [
                     (0, delta_y.signum(), delta_y.unsigned_abs()),
                     (delta_x.signum(), 0, delta_x.unsigned_abs()),
@@ -1272,12 +1283,7 @@ impl AttachHost for NativeAttachHost {
                 modifiers,
             } = event
             {
-                // Bound work per native input. The UI accumulates fractional
-                // deltas before admission; preserve each admitted whole step.
-                bmux_error::ensure!(
-                    u32::from(delta_x.unsigned_abs()) + u32::from(delta_y.unsigned_abs()) <= 256,
-                    "native scroll burst exceeds bounded budget"
-                );
+                let (delta_x, delta_y) = (scroll_steps(delta_x), scroll_steps(delta_y));
                 for _ in 0..delta_y.unsigned_abs() {
                     self.pending.push_back(NativeAttachEvent::Scroll {
                         identity,
@@ -24204,7 +24210,7 @@ mod tests {
     }
 
     #[switchy_async::test]
-    async fn native_host_has_no_writer_and_expands_bounded_scroll_without_loss() {
+    async fn native_host_has_no_writer_and_expands_scroll_up_to_its_bound() {
         let (handle, mut host) = NativeAttachHost::channel(80, 24, 1, |_| Ok(())).unwrap();
         assert!(host.output().is_none());
         assert!(host.presentation_only());
@@ -24223,7 +24229,26 @@ mod tests {
                 modifiers: bmux_frontend_runtime::input::Modifiers::default(),
             })
             .unwrap();
-        for expected in [(0, 1), (0, 1), (-1, 0)] {
+        // A wheel spun faster scrolls as far as one event may.
+        handle
+            .try_send(NativeAttachEvent::Scroll {
+                identity: bmux_frontend_runtime::presentation::PresentationIdentity {
+                    epoch: Uuid::nil(),
+                    attached_id: Uuid::nil(),
+                    viewport_generation: 1,
+                    revision: 1,
+                },
+                column: 4,
+                row: 5,
+                delta_x: 0,
+                delta_y: i16::MIN,
+                modifiers: bmux_frontend_runtime::input::Modifiers::default(),
+            })
+            .unwrap();
+        let steps = [(0, 1), (0, 1), (-1, 0)]
+            .into_iter()
+            .chain(std::iter::repeat_n((0, -1), 256));
+        for expected in steps {
             let Some(AttachHostEvent::Native(NativeAttachEvent::Scroll {
                 delta_x,
                 delta_y,
