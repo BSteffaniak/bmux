@@ -2876,7 +2876,7 @@ async fn run_command_on_selected_target(
             Some(&state),
             &plugin_id,
             &command_name,
-            &args,
+            CommandArguments::Parsed(&args),
             None,
             None,
             Vec::new(),
@@ -2985,7 +2985,7 @@ pub(super) fn run_plugin_keybinding_command_with_dispatch(
         Some(state),
         plugin_id,
         command_name,
-        args,
+        CommandArguments::Requested(args),
         None,
         caller_client_id,
         active_keybindings,
@@ -3004,7 +3004,7 @@ pub(super) fn run_plugin_command_with_selected_dispatch(
         Some(state),
         &request.plugin_id,
         &request.command_name,
-        &request.arguments,
+        CommandArguments::Requested(&request.arguments),
         None,
         None,
         Vec::new(),
@@ -3047,7 +3047,7 @@ pub(super) fn run_plugin_command_with_service_authority(
         Some(state),
         &request.plugin_id,
         &request.command_name,
-        &request.arguments,
+        CommandArguments::Requested(&request.arguments),
         None,
         caller_client_id,
         Vec::new(),
@@ -3102,7 +3102,7 @@ pub(super) fn run_plugin_keybinding_command_with_state(
         Some(state),
         plugin_id,
         command_name,
-        args,
+        CommandArguments::Requested(args),
         kernel_client_factory,
         caller_client_id,
         Vec::new(),
@@ -3188,7 +3188,7 @@ pub(super) fn run_plugin_command_internal(
         None,
         plugin_id,
         command_name,
-        args,
+        CommandArguments::Requested(args),
         kernel_client_factory,
         caller_client_id,
         active_keybindings,
@@ -3242,12 +3242,49 @@ fn settle_command_cleanup<T>(work: impl std::future::Future<Output = T>) -> T {
     }
 }
 
+/// A plugin command's arguments, by whether the command's declaration was
+/// applied to them already.
+#[derive(Clone, Copy)]
+enum CommandArguments<'a> {
+    /// Checked and normalized by the command line parser. Checking again would
+    /// refuse values it accepted, such as one given as `--name=--force`.
+    Parsed(&'a [String]),
+    /// As a key binding, a plugin or a server's client wrote them.
+    Requested(&'a [String]),
+}
+
+impl CommandArguments<'_> {
+    /// What the plugin gets. A command it does not declare is left to it to refuse.
+    fn for_command(
+        self,
+        commands: &[bmux_plugin_sdk::PluginCommand],
+        name: &str,
+    ) -> Result<Vec<String>> {
+        let command = commands.iter().find(|command| command.name == name);
+        match (self, command) {
+            (Self::Parsed(arguments), Some(command)) => Ok(command
+                .normalize_inline_option_values(arguments)
+                .unwrap_or_else(|| arguments.to_vec())),
+            (Self::Requested(arguments), Some(command)) => {
+                PluginCommandRegistry::accept_arguments(command, arguments).map_err(|error| {
+                    // The parser's own words say what is wrong with which argument.
+                    let refused = error
+                        .downcast_ref::<bmux_cli_args::Error>()
+                        .map(ToString::to_string);
+                    refused.map_or(error, bmux_error::Error::msg)
+                })
+            }
+            (Self::Parsed(arguments) | Self::Requested(arguments), None) => Ok(arguments.to_vec()),
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)] // Command execution context is assembled from separate runtime subsystems.
 fn run_plugin_command_internal_with_state(
     provided_state: Option<&RuntimeCommandState>,
     plugin_id: &str,
     command_name: &str,
-    args: &[String],
+    arguments: CommandArguments<'_>,
     kernel_client_factory: Option<&KernelClientFactory>,
     caller_client_id: Option<switchy_uuid::Uuid>,
     active_keybindings: Vec<bmux_plugin_sdk::ActiveKeybinding>,
@@ -3285,15 +3322,10 @@ fn run_plugin_command_internal_with_state(
         bmux_error::bail!("{}", format_plugin_not_enabled_message(plugin_id));
     }
     // Every entry point (CLI, keybinding, bridge, server) reaches the plugin
-    // through this one place, so inline `--option=value` forms are accepted
-    // for all plugin commands against their declared argument schema.
-    let normalized_args = plugin
-        .declaration
-        .commands
-        .iter()
-        .find(|command| command.name == command_name)
-        .and_then(|command| command.normalize_inline_option_values(args));
-    let args = normalized_args.as_deref().unwrap_or(args);
+    // through this one place, so no command acts on arguments it does not
+    // declare: a misspelled option must not mean "no option given".
+    let args = arguments.for_command(&plugin.declaration.commands, command_name)?;
+    let args = args.as_slice();
     let lookup_us = lookup_started.elapsed().as_micros();
 
     let context_started = Instant::now();
