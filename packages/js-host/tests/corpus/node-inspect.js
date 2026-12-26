@@ -77,3 +77,11 @@ print(1, { colors: true });
 print(Object.keys(inspect.colors).length);
 print(inspect.styles);
 try { inspect.defaultOptions = null; } catch (error) { console.log(error.code, error.message); }
+
+// Errors of classes made without `class`.
+function Old(message) { this.message = message; this.name = "Old"; }
+util.inherits(Old, Error);
+function Bare(message) { this.message = message; }
+util.inherits(Bare, Error);
+console.log(new Old("x"), new Bare("y"), { list: [new Bare("q")] }, Object.create(Error.prototype), Error.prototype, TypeError.prototype);
+console.log(Object.assign(Object.create(TypeError.prototype), { message: "m", code: 1 }), Object.assign(new Bare("w"), { stack: "my stack" }));

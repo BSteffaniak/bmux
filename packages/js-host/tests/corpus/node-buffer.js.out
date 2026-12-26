@@ -460,6 +460,15 @@ true false false true
 isUtf8 TypeError ERR_INVALID_ARG_TYPE The "input" argument must be an instance of ArrayBuffer, Buffer, or TypedArray. Received type string ('a')
 <Buffer 61 62 63 61 62 63 61 62 3f> <Buffer 61 00 00 00 63 00 64 00> <Buffer ef bf bd>
 transcode Error U_ILLEGAL_ARGUMENT_ERROR Unable to transcode Buffer [U_ILLEGAL_ARGUMENT_ERROR]
+utf8 latin1 <Buffer 61 ad 3f>
+utf8 ascii <Buffer 61 3f>
+latin1 ascii <Buffer >
+ascii latin1 <Buffer 3f>
+ascii ucs2 <Buffer ad 00>
+ucs2 utf8 Error U_INVALID_CHAR_FOUND Unable to transcode Buffer [U_INVALID_CHAR_FOUND]
+ucs2 ucs2 <Buffer fd ff>
+one byte Error U_INVALID_CHAR_FOUND Unable to transcode Buffer [U_INVALID_CHAR_FOUND]
+odd [ <Buffer 01 02 fd ff>, <Buffer fd ff> ]
 byteLength [ 8, 11, 3 ]
 byteLength TypeError ERR_INVALID_ARG_TYPE The "string" argument must be of type string or an instance of Buffer or ArrayBuffer. Received type number (1)
 <Buffer 2f 61 20 62 2f ff> <Buffer 61 20 62 25 7a 7a ff>

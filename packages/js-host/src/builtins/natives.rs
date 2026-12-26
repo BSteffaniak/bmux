@@ -219,6 +219,28 @@ fn define_modules(rt: &mut Runtime, state: &Rc<State>, natives: Gc) {
         let kind = own.system.kind(Path::new(&path));
         Ok(Value::Bool(kind == Some(FileKind::File)))
     });
+    // `(name, line)`: that line of a script or module, as it was written.
+    let own = Rc::clone(state);
+    rt.define_function(natives, "sourceLine", 2, move |rt, _, args| {
+        let name = text(rt, args, 0)?;
+        let line = integer(rt, args, 1)?.and_then(|line| usize::try_from(line).ok());
+        let line = line.and_then(|line| line.checked_sub(1)).unwrap_or(0);
+        let compiled = {
+            let compiling = own.compiling.borrow();
+            let same = compiling.0 == name;
+            let found = compiling.1.source().lines().nth(line);
+            found.filter(|_| same).map(str::to_string)
+        };
+        let found = compiled.or_else(|| {
+            let path = match Url::parse(&name) {
+                Ok(url) => url_to_path(&url).ok()?,
+                Err(_) => name.into(),
+            };
+            let source = path.is_absolute().then(|| own.system.read(&path).ok());
+            source??.lines().nth(line).map(str::to_string)
+        });
+        Ok(optional(rt, found.as_deref()))
+    });
     // The path that a `file:` URL names.
     rt.define_function(natives, "urlToPath", 1, |rt, _, args| {
         let url = text(rt, args, 0)?;

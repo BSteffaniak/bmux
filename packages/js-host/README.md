@@ -72,12 +72,11 @@ A module that cannot be parsed is an error whose message says where.
 
 ## Node's modules
 
-There are `buffer`, `constants`, `events`, `module`, `os`, `path`, `process`,
-`punycode`, `querystring`, `string_decoder`, `sys`, `url` and `util`, with and
-without `node:`,
-for `require`, `import` and `process.getBuiltinModule`. Each is a file in
-`src/builtins/`, compiled when a script first asks for it, so scripts that use
-none pay for none.
+There are `assert`, `buffer`, `constants`, `events`, `module`, `os`, `path`,
+`process`, `punycode`, `querystring`, `string_decoder`, `sys`, `timers`,
+`timers/promises`, `url` and `util`, with and without `node:`, for `require`,
+`import` and `process.getBuiltinModule`. Each is a file in `src/builtins/`,
+compiled when a script first asks for it, so scripts that use none pay for none.
 
 They follow Node 24.18.0, and `process.version` and `process.versions.node` say
 so: packages choose what they use by that number, and it is the version whose
@@ -105,6 +104,16 @@ output the tests hold them to. `process.versions.bmux` tells `bmux js` apart.
   `buffer.constants.MAX_LENGTH` says so. Small ones do not share a pool:
   `buffer.buffer` holds the bytes of that buffer alone. The global `Buffer` is
   made when a script first asks for it. There is no `Blob` and no `File`.
+- Searching for UTF-16 text in a buffer with an odd number of bytes finds it or
+  gives -1; Node can give a place where it is not.
+- Timers show themselves without the lists Node keeps them in, and setting one
+  with a delay out of range does not warn.
+- The messages of `assert` have no colors, not even on a terminal.
+- `assert.deepEqual([1], [null])` throws. Node takes `null` in an expected array
+  for equal to anything there, a mistake that only the loose comparison has.
+- `Error.captureStackTrace(object)` writes the first line of `object.stack` at
+  once; Node does when it is first read, with the `message` it has by then. An
+  error's `stack` can only be set to a string.
 - `url.parse` does not refuse host names whose `xn--` labels are none.
 - What `util.parseEnv` reads after `NAME=` is empty, not the next line.
 

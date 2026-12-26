@@ -1,0 +1,2299 @@
+## the module
+true true true ok true
+AssertionError Assert AssertionError CallTracker deepEqual deepStrictEqual doesNotMatch doesNotReject doesNotThrow equal fail ifError match notDeepEqual notDeepStrictEqual notEqual notStrictEqual ok partialDeepStrictEqual rejects strict strictEqual throws
+## truth
+ok holds
+ok AssertionError ERR_ASSERTION true ==
+The expression evaluated to a falsy value:
+
+  assert(0)
+
+ok AssertionError ERR_ASSERTION true ==
+The expression evaluated to a falsy value:
+
+  assert.ok(typeof 123 === "string", undefined)
+
+ok AssertionError ERR_ASSERTION true ==
+The expression evaluated to a falsy value:
+
+  assert.ok("a)" === 'b;' || (null), null)
+
+ok AssertionError ERR_ASSERTION true ==
+The expression evaluated to a falsy value:
+
+  assert['ok'](false)
+
+ok AssertionError ERR_ASSERTION true ==
+The expression evaluated to a falsy value:
+
+  assert.strict(false /* ) */ && "\t")
+
+ok AssertionError ERR_ASSERTION true ==
+The expression evaluated to a falsy value:
+
+  assert.ok(
+
+ok AssertionError ERR_ASSERTION true ==
+No value argument passed to `assert.ok()`
+ok AssertionError ERR_ASSERTION false ==
+words
+ok TypeError undefined undefined undefined
+own
+## two values
+#### 1 2
+equal AssertionError ERR_ASSERTION true ==
+1 == 2
+notEqual holds
+deepEqual AssertionError ERR_ASSERTION true deepEqual
+Expected values to be loosely deep-equal:
+
+1
+
+should loosely deep-equal
+
+2
+notDeepEqual holds
+strictEqual AssertionError ERR_ASSERTION true strictEqual
+Expected values to be strictly equal:
+
+1 !== 2
+
+notStrictEqual holds
+deepStrictEqual AssertionError ERR_ASSERTION true deepStrictEqual
+Expected values to be strictly deep-equal:
+
+1 !== 2
+
+notDeepStrictEqual holds
+partialDeepStrictEqual AssertionError ERR_ASSERTION true partialDeepStrictEqual
+Expected values to be partially and strictly deep-equal:
+
+1 !== 2
+
+#### 1 '1'
+equal holds
+notEqual AssertionError ERR_ASSERTION true !=
+1 != '1'
+deepEqual holds
+notDeepEqual AssertionError ERR_ASSERTION true notDeepEqual
+Expected values not to be loosely deep-equal:
+
+1
+
+should not loosely deep-equal
+
+'1'
+strictEqual AssertionError ERR_ASSERTION true strictEqual
+Expected values to be strictly equal:
+
+1 !== '1'
+
+notStrictEqual holds
+deepStrictEqual AssertionError ERR_ASSERTION true deepStrictEqual
+Expected values to be strictly deep-equal:
+
+1 !== '1'
+
+notDeepStrictEqual holds
+partialDeepStrictEqual AssertionError ERR_ASSERTION true partialDeepStrictEqual
+Expected values to be partially and strictly deep-equal:
+
+1 !== '1'
+
+#### NaN NaN
+equal holds
+notEqual AssertionError ERR_ASSERTION true !=
+NaN != NaN
+deepEqual holds
+notDeepEqual AssertionError ERR_ASSERTION true notDeepEqual
+Expected "actual" not to be loosely deep-equal to:
+
+NaN
+strictEqual holds
+notStrictEqual AssertionError ERR_ASSERTION true notStrictEqual
+Expected "actual" to be strictly unequal to: NaN
+deepStrictEqual holds
+notDeepStrictEqual AssertionError ERR_ASSERTION true notDeepStrictEqual
+Expected "actual" not to be strictly deep-equal to: NaN
+partialDeepStrictEqual holds
+#### 0 -0
+equal holds
+notEqual AssertionError ERR_ASSERTION true !=
+0 != -0
+deepEqual holds
+notDeepEqual AssertionError ERR_ASSERTION true notDeepEqual
+Expected values not to be loosely deep-equal:
+
+0
+
+should not loosely deep-equal
+
+-0
+strictEqual AssertionError ERR_ASSERTION true strictEqual
+Expected values to be strictly equal:
++ actual - expected
+
++ 0
+- -0
+
+notStrictEqual holds
+deepStrictEqual AssertionError ERR_ASSERTION true deepStrictEqual
+Expected values to be strictly deep-equal:
++ actual - expected
+
++ 0
+- -0
+
+notDeepStrictEqual holds
+partialDeepStrictEqual AssertionError ERR_ASSERTION true partialDeepStrictEqual
+Expected values to be partially and strictly deep-equal:
++ actual - expected
+
++ 0
+- -0
+
+#### 'a' 'b'
+equal AssertionError ERR_ASSERTION true ==
+'a' == 'b'
+notEqual holds
+deepEqual AssertionError ERR_ASSERTION true deepEqual
+Expected values to be loosely deep-equal:
+
+'a'
+
+should loosely deep-equal
+
+'b'
+notDeepEqual holds
+strictEqual AssertionError ERR_ASSERTION true strictEqual
+Expected values to be strictly equal:
+
+'a' !== 'b'
+
+notStrictEqual holds
+deepStrictEqual AssertionError ERR_ASSERTION true deepStrictEqual
+Expected values to be strictly deep-equal:
+
+'a' !== 'b'
+
+notDeepStrictEqual holds
+partialDeepStrictEqual AssertionError ERR_ASSERTION true partialDeepStrictEqual
+Expected values to be partially and strictly deep-equal:
+
+'a' !== 'b'
+
+#### 'hello there' 'hello world'
+equal AssertionError ERR_ASSERTION true ==
+'hello there' == 'hello world'
+notEqual holds
+deepEqual AssertionError ERR_ASSERTION true deepEqual
+Expected values to be loosely deep-equal:
+
+'hello there'
+
+should loosely deep-equal
+
+'hello world'
+notDeepEqual holds
+strictEqual AssertionError ERR_ASSERTION true strictEqual
+Expected values to be strictly equal:
++ actual - expected
+
++ 'hello there'
+- 'hello world'
+         ^
+
+notStrictEqual holds
+deepStrictEqual AssertionError ERR_ASSERTION true deepStrictEqual
+Expected values to be strictly deep-equal:
++ actual - expected
+
++ 'hello there'
+- 'hello world'
+         ^
+
+notDeepStrictEqual holds
+partialDeepStrictEqual AssertionError ERR_ASSERTION true partialDeepStrictEqual
+Expected values to be partially and strictly deep-equal:
++ actual - expected
+
++ 'hello there'
+- 'hello world'
+         ^
+
+#### 'ab\ncd' 'ab\nce'
+equal AssertionError ERR_ASSERTION true ==
+'ab\ncd' == 'ab\nce'
+notEqual holds
+deepEqual AssertionError ERR_ASSERTION true deepEqual
+Expected values to be loosely deep-equal:
+
+'ab\ncd'
+
+should loosely deep-equal
+
+'ab\nce'
+notDeepEqual holds
+strictEqual AssertionError ERR_ASSERTION true strictEqual
+Expected values to be strictly equal:
+
+'ab\ncd' !== 'ab\nce'
+
+notStrictEqual holds
+deepStrictEqual AssertionError ERR_ASSERTION true deepStrictEqual
+Expected values to be strictly deep-equal:
+
+'ab\ncd' !== 'ab\nce'
+
+notDeepStrictEqual holds
+partialDeepStrictEqual AssertionError ERR_ASSERTION true partialDeepStrictEqual
+Expected values to be partially and strictly deep-equal:
+
+'ab\ncd' !== 'ab\nce'
+
+#### null undefined
+equal holds
+notEqual AssertionError ERR_ASSERTION true !=
+null != undefined
+deepEqual holds
+notDeepEqual AssertionError ERR_ASSERTION true notDeepEqual
+Expected values not to be loosely deep-equal:
+
+null
+
+should not loosely deep-equal
+
+undefined
+strictEqual AssertionError ERR_ASSERTION true strictEqual
+Expected values to be strictly equal:
++ actual - expected
+
++ null
+- undefined
+
+notStrictEqual holds
+deepStrictEqual AssertionError ERR_ASSERTION true deepStrictEqual
+Expected values to be strictly deep-equal:
++ actual - expected
+
++ null
+- undefined
+
+notDeepStrictEqual holds
+partialDeepStrictEqual AssertionError ERR_ASSERTION true partialDeepStrictEqual
+Expected values to be partially and strictly deep-equal:
++ actual - expected
+
++ null
+- undefined
+
+#### [ 1, 2 ] [ 1, 2 ]
+equal AssertionError ERR_ASSERTION true ==
+[
+  1,
+  2
+] == [
+  1,
+  2
+]
+notEqual holds
+deepEqual holds
+notDeepEqual AssertionError ERR_ASSERTION true notDeepEqual
+Expected "actual" not to be loosely deep-equal to:
+
+[
+  1,
+  2
+]
+strictEqual AssertionError ERR_ASSERTION true strictEqual
+Values have same structure but are not reference-equal:
+
+[
+  1,
+  2
+]
+
+notStrictEqual holds
+deepStrictEqual holds
+notDeepStrictEqual AssertionError ERR_ASSERTION true notDeepStrictEqual
+Expected "actual" not to be strictly deep-equal to:
+
+[
+  1,
+  2
+]
+
+partialDeepStrictEqual holds
+#### [ 1, 2, 3 ] [ 1, 3 ]
+equal AssertionError ERR_ASSERTION true ==
+[
+  1,
+  2,
+  3
+] == [
+  1,
+  3
+]
+notEqual holds
+deepEqual AssertionError ERR_ASSERTION true deepEqual
+Expected values to be loosely deep-equal:
+
+[
+  1,
+  2,
+  3
+]
+
+should loosely deep-equal
+
+[
+  1,
+  3
+]
+notDeepEqual holds
+strictEqual AssertionError ERR_ASSERTION true strictEqual
+Expected "actual" to be reference-equal to "expected":
++ actual - expected
+
+  [
+    1,
++   2,
+    3
+  ]
+
+notStrictEqual holds
+deepStrictEqual AssertionError ERR_ASSERTION true deepStrictEqual
+Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    1,
++   2,
+    3
+  ]
+
+notDeepStrictEqual holds
+partialDeepStrictEqual holds
+#### { a: 1 } { a: 1 }
+equal AssertionError ERR_ASSERTION true ==
+{
+  a: 1
+} == {
+  a: 1
+}
+notEqual holds
+deepEqual holds
+notDeepEqual AssertionError ERR_ASSERTION true notDeepEqual
+Expected "actual" not to be loosely deep-equal to:
+
+{
+  a: 1
+}
+strictEqual AssertionError ERR_ASSERTION true strictEqual
+Values have same structure but are not reference-equal:
+
+{
+  a: 1
+}
+
+notStrictEqual holds
+deepStrictEqual holds
+notDeepStrictEqual AssertionError ERR_ASSERTION true notDeepStrictEqual
+Expected "actual" not to be strictly deep-equal to:
+
+{
+  a: 1
+}
+
+partialDeepStrictEqual holds
+#### { a: 1, b: { c: [ 1 ] } } { a: 1, b: { c: [ 2 ] } }
+equal AssertionError ERR_ASSERTION true ==
+{
+  a: 1,
+  b: {
+    c: [
+      1
+    ]
+  }
+} == {
+  a: 1,
+  b: {
+    c: [
+      2
+    ]
+  }
+}
+notEqual holds
+deepEqual AssertionError ERR_ASSERTION true deepEqual
+Expected values to be loosely deep-equal:
+
+{
+  a: 1,
+  b: {
+    c: [
+      1
+    ]
+  }
+}
+
+should loosely deep-equal
+
+{
+  a: 1,
+  b: {
+    c: [
+      2
+    ]
+  }
+}
+notDeepEqual holds
+strictEqual AssertionError ERR_ASSERTION true strictEqual
+Expected "actual" to be reference-equal to "expected":
++ actual - expected
+
+  {
+    a: 1,
+    b: {
+      c: [
++       1
+-       2
+      ]
+    }
+  }
+
+notStrictEqual holds
+deepStrictEqual AssertionError ERR_ASSERTION true deepStrictEqual
+Expected values to be strictly deep-equal:
++ actual - expected
+
+  {
+    a: 1,
+    b: {
+      c: [
++       1
+-       2
+      ]
+    }
+  }
+
+notDeepStrictEqual holds
+partialDeepStrictEqual AssertionError ERR_ASSERTION true partialDeepStrictEqual
+Expected values to be partially and strictly deep-equal:
++ actual - expected
+
+  {
+    a: 1,
+    b: {
+      c: [
++       1
+-       2
+      ]
+    }
+  }
+
+#### { a: 1, b: 2 } { a: 1 }
+equal AssertionError ERR_ASSERTION true ==
+{
+  a: 1,
+  b: 2
+} == {
+  a: 1
+}
+notEqual holds
+deepEqual AssertionError ERR_ASSERTION true deepEqual
+Expected values to be loosely deep-equal:
+
+{
+  a: 1,
+  b: 2
+}
+
+should loosely deep-equal
+
+{
+  a: 1
+}
+notDeepEqual holds
+strictEqual AssertionError ERR_ASSERTION true strictEqual
+Expected "actual" to be reference-equal to "expected":
++ actual - expected
+
+  {
+    a: 1,
++   b: 2
+  }
+
+notStrictEqual holds
+deepStrictEqual AssertionError ERR_ASSERTION true deepStrictEqual
+Expected values to be strictly deep-equal:
++ actual - expected
+
+  {
+    a: 1,
++   b: 2
+  }
+
+notDeepStrictEqual holds
+partialDeepStrictEqual holds
+#### { a: 1 } 1
+equal AssertionError ERR_ASSERTION true ==
+{
+  a: 1
+} == 1
+notEqual holds
+deepEqual AssertionError ERR_ASSERTION true deepEqual
+Expected values to be loosely deep-equal:
+
+{
+  a: 1
+}
+
+should loosely deep-equal
+
+1
+notDeepEqual holds
+strictEqual AssertionError ERR_ASSERTION true strictEqual
+Expected values to be strictly equal:
++ actual - expected
+
++ {
++   a: 1
++ }
+- 1
+
+notStrictEqual holds
+deepStrictEqual AssertionError ERR_ASSERTION true deepStrictEqual
+Expected values to be strictly deep-equal:
++ actual - expected
+
++ {
++   a: 1
++ }
+- 1
+
+notDeepStrictEqual holds
+partialDeepStrictEqual AssertionError ERR_ASSERTION true partialDeepStrictEqual
+Expected values to be partially and strictly deep-equal:
++ actual - expected
+
++ {
++   a: 1
++ }
+- 1
+
+#### [Function (anonymous)] [Function (anonymous)]
+equal AssertionError ERR_ASSERTION true ==
+[Function (anonymous)] == [Function (anonymous)]
+notEqual holds
+deepEqual AssertionError ERR_ASSERTION true deepEqual
+Expected values to be loosely deep-equal:
+
+[Function (anonymous)]
+
+should loosely deep-equal
+
+[Function (anonymous)]
+notDeepEqual holds
+strictEqual AssertionError ERR_ASSERTION true strictEqual
+Expected "actual" to be reference-equal to "expected":
++ actual - expected
+
++ [Function (anonymous)]
+- [Function (anonymous)]
+
+notStrictEqual holds
+deepStrictEqual AssertionError ERR_ASSERTION true deepStrictEqual
+Expected values to be strictly deep-equal:
++ actual - expected
+
++ [Function (anonymous)]
+- [Function (anonymous)]
+
+notDeepStrictEqual holds
+partialDeepStrictEqual AssertionError ERR_ASSERTION true partialDeepStrictEqual
+Expected values to be partially and strictly deep-equal:
++ actual - expected
+
++ [Function (anonymous)]
+- [Function (anonymous)]
+
+#### Map(1) { 1 => { a: 1 } } Map(1) { 1 => { a: 2 } }
+equal AssertionError ERR_ASSERTION true ==
+Map(1) {
+  1 => {
+    a: 1
+  }
+} == Map(1) {
+  1 => {
+    a: 2
+  }
+}
+notEqual holds
+deepEqual AssertionError ERR_ASSERTION true deepEqual
+Expected values to be loosely deep-equal:
+
+Map(1) {
+  1 => {
+    a: 1
+  }
+}
+
+should loosely deep-equal
+
+Map(1) {
+  1 => {
+    a: 2
+  }
+}
+notDeepEqual holds
+strictEqual AssertionError ERR_ASSERTION true strictEqual
+Expected "actual" to be reference-equal to "expected":
++ actual - expected
+
+  Map(1) {
+    1 => {
++     a: 1
+-     a: 2
+    }
+  }
+
+notStrictEqual holds
+deepStrictEqual AssertionError ERR_ASSERTION true deepStrictEqual
+Expected values to be strictly deep-equal:
++ actual - expected
+
+  Map(1) {
+    1 => {
++     a: 1
+-     a: 2
+    }
+  }
+
+notDeepStrictEqual holds
+partialDeepStrictEqual AssertionError ERR_ASSERTION true partialDeepStrictEqual
+Expected values to be partially and strictly deep-equal:
++ actual - expected
+
+  Map(1) {
+    1 => {
++     a: 1
+-     a: 2
+    }
+  }
+
+#### Set(1) { 1 } Set(1) { 2 }
+equal AssertionError ERR_ASSERTION true ==
+Set(1) {
+  1
+} == Set(1) {
+  2
+}
+notEqual holds
+deepEqual AssertionError ERR_ASSERTION true deepEqual
+Expected values to be loosely deep-equal:
+
+Set(1) {
+  1
+}
+
+should loosely deep-equal
+
+Set(1) {
+  2
+}
+notDeepEqual holds
+strictEqual AssertionError ERR_ASSERTION true strictEqual
+Expected "actual" to be reference-equal to "expected":
++ actual - expected
+
+  Set(1) {
++   1
+-   2
+  }
+
+notStrictEqual holds
+deepStrictEqual AssertionError ERR_ASSERTION true deepStrictEqual
+Expected values to be strictly deep-equal:
++ actual - expected
+
+  Set(1) {
++   1
+-   2
+  }
+
+notDeepStrictEqual holds
+partialDeepStrictEqual AssertionError ERR_ASSERTION true partialDeepStrictEqual
+Expected values to be partially and strictly deep-equal:
++ actual - expected
+
+  Set(1) {
++   1
+-   2
+  }
+
+#### 1970-01-01T00:00:00.000Z 1970-01-01T00:00:00.001Z
+equal AssertionError ERR_ASSERTION true ==
+1970-01-01T00:00:00.000Z == 1970-01-01T00:00:00.001Z
+notEqual holds
+deepEqual AssertionError ERR_ASSERTION true deepEqual
+Expected values to be loosely deep-equal:
+
+1970-01-01T00:00:00.000Z
+
+should loosely deep-equal
+
+1970-01-01T00:00:00.001Z
+notDeepEqual holds
+strictEqual AssertionError ERR_ASSERTION true strictEqual
+Expected "actual" to be reference-equal to "expected":
++ actual - expected
+
++ 1970-01-01T00:00:00.000Z
+- 1970-01-01T00:00:00.001Z
+
+notStrictEqual holds
+deepStrictEqual AssertionError ERR_ASSERTION true deepStrictEqual
+Expected values to be strictly deep-equal:
++ actual - expected
+
++ 1970-01-01T00:00:00.000Z
+- 1970-01-01T00:00:00.001Z
+
+notDeepStrictEqual holds
+partialDeepStrictEqual AssertionError ERR_ASSERTION true partialDeepStrictEqual
+Expected values to be partially and strictly deep-equal:
++ actual - expected
+
++ 1970-01-01T00:00:00.000Z
+- 1970-01-01T00:00:00.001Z
+
+#### /a/g /a/i
+equal AssertionError ERR_ASSERTION true ==
+/a/g == /a/i
+notEqual holds
+deepEqual AssertionError ERR_ASSERTION true deepEqual
+Expected values to be loosely deep-equal:
+
+/a/g
+
+should loosely deep-equal
+
+/a/i
+notDeepEqual holds
+strictEqual AssertionError ERR_ASSERTION true strictEqual
+Expected "actual" to be reference-equal to "expected":
++ actual - expected
+
++ /a/g
+- /a/i
+
+notStrictEqual holds
+deepStrictEqual AssertionError ERR_ASSERTION true deepStrictEqual
+Expected values to be strictly deep-equal:
++ actual - expected
+
++ /a/g
+- /a/i
+
+notDeepStrictEqual holds
+partialDeepStrictEqual AssertionError ERR_ASSERTION true partialDeepStrictEqual
+Expected values to be partially and strictly deep-equal:
++ actual - expected
+
++ /a/g
+- /a/i
+
+#### Error: a Error: b
+equal AssertionError ERR_ASSERTION true ==
+[Error: a] == [Error: b]
+notEqual holds
+deepEqual AssertionError ERR_ASSERTION true deepEqual
+Expected values to be loosely deep-equal:
+
+[Error: a]
+
+should loosely deep-equal
+
+[Error: b]
+notDeepEqual holds
+strictEqual AssertionError ERR_ASSERTION true strictEqual
+Expected "actual" to be reference-equal to "expected":
++ actual - expected
+
++ [Error: a]
+- [Error: b]
+
+notStrictEqual holds
+deepStrictEqual AssertionError ERR_ASSERTION true deepStrictEqual
+Expected values to be strictly deep-equal:
++ actual - expected
+
++ [Error: a]
+- [Error: b]
+
+notDeepStrictEqual holds
+partialDeepStrictEqual AssertionError ERR_ASSERTION true partialDeepStrictEqual
+Expected values to be partially and strictly deep-equal:
++ actual - expected
+
++ [Error: a]
+- [Error: b]
+
+#### Symbol(Symbol.iterator) 1n
+equal AssertionError ERR_ASSERTION true ==
+Symbol(Symbol.iterator) == 1n
+notEqual holds
+deepEqual AssertionError ERR_ASSERTION true deepEqual
+Expected values to be loosely deep-equal:
+
+Symbol(Symbol.iterator)
+
+should loosely deep-equal
+
+1n
+notDeepEqual holds
+strictEqual AssertionError ERR_ASSERTION true strictEqual
+Expected values to be strictly equal:
++ actual - expected
+
++ Symbol(Symbol.iterator)
+- 1n
+
+notStrictEqual holds
+deepStrictEqual AssertionError ERR_ASSERTION true deepStrictEqual
+Expected values to be strictly deep-equal:
++ actual - expected
+
++ Symbol(Symbol.iterator)
+- 1n
+
+notDeepStrictEqual holds
+partialDeepStrictEqual AssertionError ERR_ASSERTION true partialDeepStrictEqual
+Expected values to be partially and strictly deep-equal:
++ actual - expected
+
++ Symbol(Symbol.iterator)
+- 1n
+
+#### [ [
+equal AssertionError ERR_ASSERTION true ==
+[
+  0,
+  1,
+  2,
+  3,
+  4,
+  'x5',
+  6,
+  7,
+  8,
+  9,
+  10,
+  11,
+  12,
+  13,
+  14,
+  15,
+  16,
+  17,
+  18,
+  19,
+  20,
+  21,
+  22,
+  23,
+  24,
+  25,
+  26,
+  27,
+  28,
+  29
+] == [
+  0,
+  1,
+  2,
+  3,
+  4,
+  5,
+  6,
+  7,
+  8,
+  9,
+  10,
+  11,
+  12,
+  13,
+  14,
+  15,
+  16,
+  17,
+  18,
+  19,
+  'x20',
+  21,
+  22,
+  23,
+  24,
+  25,
+  26,
+  27,
+  28,
+  29
+]
+notEqual holds
+deepEqual AssertionError ERR_ASSERTION true deepEqual
+Expected values to be loosely deep-equal:
+
+[
+  0,
+  1,
+  2,
+  3,
+  4,
+  'x5',
+  6,
+  7,
+  8,
+  9,
+  10,
+  11,
+  12,
+  13,
+  14,
+  15,
+  16,
+  17,
+  18,
+  19,
+  20,
+  21,
+  22,
+  23,
+  24,
+  25,
+  26,
+  27,
+  28,
+  29
+]
+
+should loosely deep-equal
+
+[
+  0,
+  1,
+  2,
+  3,
+  4,
+  5,
+  6,
+  7,
+  8,
+  9,
+  10,
+  11,
+  12,
+  13,
+  14,
+  15,
+  16,
+  17,
+  18,
+  19,
+  'x20',
+  21,
+  22,
+  23,
+  24,
+  25,
+  26,
+  27,
+  28,
+  29
+]
+notDeepEqual holds
+strictEqual AssertionError ERR_ASSERTION true strictEqual
+Expected "actual" to be reference-equal to "expected":
++ actual - expected
+... Skipped lines
+
+  [
+    0,
+    1,
+    2,
+    3,
+    4,
++   'x5',
+-   5,
+    6,
+    7,
+    8,
+    9,
+    10,
+...
+    19,
++   20,
+-   'x20',
+    21,
+    22,
+    23,
+    24,
+    25,
+
+notStrictEqual holds
+deepStrictEqual AssertionError ERR_ASSERTION true deepStrictEqual
+Expected values to be strictly deep-equal:
++ actual - expected
+... Skipped lines
+
+  [
+    0,
+    1,
+    2,
+    3,
+    4,
++   'x5',
+-   5,
+    6,
+    7,
+    8,
+    9,
+    10,
+...
+    19,
++   20,
+-   'x20',
+    21,
+    22,
+    23,
+    24,
+    25,
+
+notDeepStrictEqual holds
+partialDeepStrictEqual AssertionError ERR_ASSERTION true partialDeepStrictEqual
+Expected values to be partially and strictly deep-equal:
++ actual - expected
+... Skipped lines
+
+  [
+    0,
+    1,
+    2,
+    3,
+    4,
++   'x5',
+-   5,
+    6,
+    7,
+    8,
+    9,
+    10,
+...
+    19,
++   20,
+-   'x20',
+    21,
+    22,
+    23,
+    24,
+    25,
+
+#### [ [
+equal AssertionError ERR_ASSERTION true ==
+[
+  0,
+  'x1',
+  2,
+  3,
+  4,
+  5,
+  6,
+  7,
+  8,
+  9,
+  10,
+  11,
+  12,
+  13,
+  14,
+  15,
+  16,
+  17,
+  18,
+  19,
+  20,
+  21,
+  22,
+  23,
+  24,
+  25,
+  26,
+  27,
+  28,
+  29,
+  30,
+  31,
+  32,
+  33,
+  34,
+  35,
+  36,
+  37,
+  38,
+  39,
+  40,
+  41,
+  42,
+  43,
+  44,
+  45,
+  46,
+  47,
+  48,
+  49,
+  50,
+  51,
+  52,
+  53,
+  54,
+  55,
+  56,
+  57,
+  58,
+  59
+] == [
+  0,
+  1,
+  'x2',
+  3,
+  4,
+  5,
+  6,
+  7,
+  8,
+  9,
+  10,
+  11,
+  12,
+  13,
+  14,
+  15,
+  16,
+  17,
+  18,
+  19,
+  20,
+  21,
+  22,
+  23,
+  24,
+  25,
+  26,
+  27,
+  28,
+  29,
+  30,
+  31,
+  32,
+  33,
+  34,
+  35,
+  36,
+  37,
+  38,
+  39,
+  40,
+  41,
+  42,
+  43,
+  44,
+  45,
+  46,
+  47,
+  48,
+  49,
+  'x50',
+  51,
+  52,
+  53,
+  54,
+  55,
+  56,
+  57,
+  58,
+  'x59'
+]
+notEqual holds
+deepEqual AssertionError ERR_ASSERTION true deepEqual
+Expected values to be loosely deep-equal:
+
+[
+  0,
+  'x1',
+  2,
+  3,
+  4,
+  5,
+  6,
+  7,
+  8,
+  9,
+  10,
+  11,
+  12,
+  13,
+  14,
+  15,
+  16,
+  17,
+  18,
+  19,
+  20,
+  21,
+  22,
+  23,
+  24,
+  25,
+  26,
+  27,
+  28,
+  29,
+  30,
+  31,
+  32,
+  33,
+  34,
+  35,
+  36,
+  37,
+  38,
+  39,
+  40,
+  41,
+  42,
+  43,
+  44,
+  45,
+  46,
+  47,
+  48,
+  49,
+  50,
+  51,
+  52,
+  53,
+  54,
+  55,
+  56,
+  57,
+  58,
+  59
+]
+
+should loosely deep-equal
+
+[
+  0,
+  1,
+  'x2',
+  3,
+  4,
+  5,
+  6,
+  7,
+  8,
+  9,
+  10,
+  11,
+  12,
+  13,
+  14,
+  15,
+  16,
+  17,
+  18,
+  19,
+  20,
+  21,
+  22,
+  23,
+  24,
+  25,
+  26,
+  27,
+  28,
+  29,
+  30,
+  31,
+  32,
+  33,
+  34,
+  35,
+  36,
+  37,
+  38,
+  39,
+  40,
+  41,
+  42,
+  43,
+  44,
+  45,
+  46,
+  47,
+  48,
+  49,
+  'x50',
+  51,
+  52,
+  53,
+  54,
+  55,
+  56,
+  57,
+  58,
+  'x59'
+]
+notDeepEqual holds
+strictEqual AssertionError ERR_ASSERTION true strictEqual
+Expected "actual" to be reference-equal to "expected":
++ actual - expected
+... Skipped lines
+
+  [
+    0,
++   'x1',
++   2,
+-   1,
+-   'x2',
+    3,
+    4,
+    5,
+    6,
+    7,
+...
+    49,
++   50,
+-   'x50',
+    51,
+    52,
+    53,
+    54,
+    55,
+...
+    58,
++   59
+-   'x59'
+  ]
+
+notStrictEqual holds
+deepStrictEqual AssertionError ERR_ASSERTION true deepStrictEqual
+Expected values to be strictly deep-equal:
++ actual - expected
+... Skipped lines
+
+  [
+    0,
++   'x1',
++   2,
+-   1,
+-   'x2',
+    3,
+    4,
+    5,
+    6,
+    7,
+...
+    49,
++   50,
+-   'x50',
+    51,
+    52,
+    53,
+    54,
+    55,
+...
+    58,
++   59
+-   'x59'
+  ]
+
+notDeepStrictEqual holds
+partialDeepStrictEqual AssertionError ERR_ASSERTION true partialDeepStrictEqual
+Expected values to be partially and strictly deep-equal:
++ actual - expected
+... Skipped lines
+
+  [
+    0,
++   'x1',
++   2,
+-   1,
+-   'x2',
+    3,
+    4,
+    5,
+    6,
+    7,
+...
+    49,
++   50,
+-   'x50',
+    51,
+    52,
+    53,
+    54,
+    55,
+...
+    58,
++   59
+-   'x59'
+  ]
+
+#### 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+equal AssertionError ERR_ASSERTION true ==
+'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx' == 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx'
+notEqual holds
+deepEqual AssertionError ERR_ASSERTION true deepEqual
+Expected values to be loosely deep-equal:
+
+'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx'
+
+should loosely deep-equal
+
+'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx'
+notDeepEqual holds
+strictEqual AssertionError ERR_ASSERTION true strictEqual
+Expected values to be strictly equal:
++ actual - expected
+
++ 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx'
+- 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx'
+
+notStrictEqual holds
+deepStrictEqual AssertionError ERR_ASSERTION true deepStrictEqual
+Expected values to be strictly deep-equal:
++ actual - expected
+
++ 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx'
+- 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx'
+
+notDeepStrictEqual holds
+partialDeepStrictEqual AssertionError ERR_ASSERTION true partialDeepStrictEqual
+Expected values to be partially and strictly deep-equal:
++ actual - expected
+
++ 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx'
+- 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx'
+
+#### [ [
+equal AssertionError ERR_ASSERTION true ==
+[
+  0,
+  1,
+  2,
+  3,
+  4,
+  5,
+  6,
+  7,
+  8,
+  9,
+  10,
+  11,
+  12,
+  13,
+  14,
+  15,
+  16,
+  17,
+  18,
+  19,
+  20,
+  21,
+  22,
+  23,
+  24,
+  25,
+  26,
+  27,
+  28,
+  29,
+  30,
+  31,
+  32,
+  33,
+  34,
+  35,
+  36,
+  37,
+  38,
+  39,
+  40,
+  41,
+  42,
+  43,
+  44,
+  45,
+  46,
+  47,
+  48,
+  49,
+  50,
+  51,
+  52,
+  53,
+  54,
+  55,
+  56,
+  57,
+  58,
+  59
+] == [
+  0,
+  1,
+  2,
+  3,
+  4,
+  5,
+  6,
+  7,
+  8,
+  9,
+  10,
+  11,
+  12,
+  13,
+  14,
+  15,
+  16,
+  17,
+  18,
+  19,
+  20,
+  21,
+  22,
+  23,
+  24,
+  25,
+  26,
+  27,
+  28,
+  29,
+  30,
+  31,
+  32,
+  33,
+  34,
+  35,
+  36,
+  37,
+  38,
+  39,
+  40,
+  41,
+  42,
+  43,
+  44,
+  45,
+  46,
+  47,
+  48,
+  49,
+  50,
+  51,
+  52,
+  53,
+  54,
+  55,
+  56,
+  57,
+  58,
+  59
+]
+notEqual holds
+deepEqual holds
+notDeepEqual AssertionError ERR_ASSERTION true notDeepEqual
+Expected "actual" not to be loosely deep-equal to:
+
+[
+  0,
+  1,
+  2,
+  3,
+  4,
+  5,
+  6,
+  7,
+  8,
+  9,
+  10,
+  11,
+  12,
+  13,
+  14,
+  15,
+  16,
+  17,
+  18,
+  19,
+  20,
+  21,
+  22,
+  23,
+  24,
+  25,
+  26,
+  27,
+  28,
+  29,
+  30,
+  31,
+  32,
+  33,
+  34,
+  35,
+  36,
+  37,
+  38,
+  39,
+  40,
+  41,
+  42,
+  43,
+  44,
+  45,
+  46,
+  47,
+  48,
+  49,
+  50,
+  51,
+  52,
+  53,
+  54,
+  55,
+  56,
+  57,
+  58,
+  59
+]
+strictEqual AssertionError ERR_ASSERTION true strictEqual
+Values have same structure but are not reference-equal:
+
+... Skipped lines
+[
+  0,
+  1,
+  2,
+  3,
+  4,
+  5,
+  6,
+  7,
+  8,
+  9,
+  10,
+  11,
+  12,
+  13,
+  14,
+  15,
+  16,
+  17,
+  18,
+  19,
+  20,
+  21,
+  22,
+  23,
+  24,
+  25,
+  26,
+  27,
+  28,
+  29,
+  30,
+  31,
+  32,
+  33,
+  34,
+  35,
+  36,
+  37,
+  38,
+  39,
+  40,
+  41,
+  42,
+  43,
+  44,
+  45,
+  46,
+  47,
+  48,
+...}
+
+notStrictEqual holds
+deepStrictEqual holds
+notDeepStrictEqual AssertionError ERR_ASSERTION true notDeepStrictEqual
+Expected "actual" not to be strictly deep-equal to:
+
+[
+  0,
+  1,
+  2,
+  3,
+  4,
+  5,
+  6,
+  7,
+  8,
+  9,
+  10,
+  11,
+  12,
+  13,
+  14,
+  15,
+  16,
+  17,
+  18,
+  19,
+  20,
+  21,
+  22,
+  23,
+  24,
+  25,
+  26,
+  27,
+  28,
+  29,
+  30,
+  31,
+  32,
+  33,
+  34,
+  35,
+  36,
+  37,
+  38,
+  39,
+  40,
+  41,
+  42,
+  43,
+  44,
+...
+
+partialDeepStrictEqual holds
+#### [ 1, 2, 3 ] { '0': 1 }
+equal AssertionError ERR_ASSERTION true ==
+[
+  1,
+  2,
+  3
+] == {
+  '0': 1
+}
+notEqual holds
+deepEqual AssertionError ERR_ASSERTION true deepEqual
+Expected values to be loosely deep-equal:
+
+[
+  1,
+  2,
+  3
+]
+
+should loosely deep-equal
+
+{
+  '0': 1
+}
+notDeepEqual holds
+strictEqual AssertionError ERR_ASSERTION true strictEqual
+Expected "actual" to be reference-equal to "expected":
++ actual - expected
+
++ [
++   1,
++   2,
++   3
++ ]
+- {
+-   '0': 1
+- }
+
+notStrictEqual holds
+deepStrictEqual AssertionError ERR_ASSERTION true deepStrictEqual
+Expected values to be strictly deep-equal:
++ actual - expected
+
++ [
++   1,
++   2,
++   3
++ ]
+- {
+-   '0': 1
+- }
+
+notDeepStrictEqual holds
+partialDeepStrictEqual AssertionError ERR_ASSERTION true partialDeepStrictEqual
+Expected values to be partially and strictly deep-equal:
++ actual - expected
+
++ [
++   1,
++   2,
++   3
++ ]
+- {
+-   '0': 1
+- }
+
+#### <Buffer 61> <Buffer 62>
+equal AssertionError ERR_ASSERTION true ==
+Buffer(1) [Uint8Array] [
+  97
+] == Buffer(1) [Uint8Array] [
+  98
+]
+notEqual holds
+deepEqual AssertionError ERR_ASSERTION true deepEqual
+Expected values to be loosely deep-equal:
+
+Buffer(1) [Uint8Array] [
+  97
+]
+
+should loosely deep-equal
+
+Buffer(1) [Uint8Array] [
+  98
+]
+notDeepEqual holds
+strictEqual AssertionError ERR_ASSERTION true strictEqual
+Expected "actual" to be reference-equal to "expected":
++ actual - expected
+
+  Buffer(1) [Uint8Array] [
++   97
+-   98
+  ]
+
+notStrictEqual holds
+deepStrictEqual AssertionError ERR_ASSERTION true deepStrictEqual
+Expected values to be strictly deep-equal:
++ actual - expected
+
+  Buffer(1) [Uint8Array] [
++   97
+-   98
+  ]
+
+notDeepStrictEqual holds
+partialDeepStrictEqual AssertionError ERR_ASSERTION true partialDeepStrictEqual
+Expected values to be partially and strictly deep-equal:
++ actual - expected
+
+  Buffer(1) [Uint8Array] [
++   97
+-   98
+  ]
+
+#### [Object: null prototype] {} {}
+equal AssertionError ERR_ASSERTION true ==
+[Object: null prototype] {} == {}
+notEqual holds
+deepEqual holds
+notDeepEqual AssertionError ERR_ASSERTION true notDeepEqual
+Expected values not to be loosely deep-equal:
+
+[Object: null prototype] {}
+
+should not loosely deep-equal
+
+{}
+strictEqual AssertionError ERR_ASSERTION true strictEqual
+Expected "actual" to be reference-equal to "expected":
++ actual - expected
+
++ [Object: null prototype] {}
+- {}
+
+notStrictEqual holds
+deepStrictEqual AssertionError ERR_ASSERTION true deepStrictEqual
+Expected values to be strictly deep-equal:
++ actual - expected
+
++ [Object: null prototype] {}
+- {}
+
+notDeepStrictEqual holds
+partialDeepStrictEqual holds
+#### 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 1
+equal AssertionError ERR_ASSERTION true ==
+'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa... == 1
+notEqual holds
+deepEqual AssertionError ERR_ASSERTION true deepEqual
+Expected values to be loosely deep-equal:
+
+'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa...
+
+should loosely deep-equal
+
+1
+notDeepEqual holds
+strictEqual AssertionError ERR_ASSERTION true strictEqual
+Expected values to be strictly equal:
++ actual - expected
+
++ 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+- 1
+
+notStrictEqual holds
+deepStrictEqual AssertionError ERR_ASSERTION true deepStrictEqual
+Expected values to be strictly deep-equal:
++ actual - expected
+
++ 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+- 1
+
+notDeepStrictEqual holds
+partialDeepStrictEqual AssertionError ERR_ASSERTION true partialDeepStrictEqual
+Expected values to be partially and strictly deep-equal:
++ actual - expected
+
++ 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+- 1
+
+#### { a: { b: 1 } } { a: {} }
+equal AssertionError ERR_ASSERTION true ==
+{
+  a: {
+    b: 1
+  }
+} == {
+  a: {}
+}
+notEqual holds
+deepEqual AssertionError ERR_ASSERTION true deepEqual
+Expected values to be loosely deep-equal:
+
+{
+  a: {
+    b: 1
+  }
+}
+
+should loosely deep-equal
+
+{
+  a: {}
+}
+notDeepEqual holds
+strictEqual AssertionError ERR_ASSERTION true strictEqual
+Expected "actual" to be reference-equal to "expected":
++ actual - expected
+
+  {
++   a: {
++     b: 1
++   }
+-   a: {}
+  }
+
+notStrictEqual holds
+deepStrictEqual AssertionError ERR_ASSERTION true deepStrictEqual
+Expected values to be strictly deep-equal:
++ actual - expected
+
+  {
++   a: {
++     b: 1
++   }
+-   a: {}
+  }
+
+notDeepStrictEqual holds
+partialDeepStrictEqual holds
+message AssertionError ERR_ASSERTION false strictEqual
+own words
+
+1 !== 2
+
+message AssertionError ERR_ASSERTION false ==
+own words
+message RangeError undefined undefined undefined
+own
+arguments TypeError ERR_MISSING_ARGS undefined undefined
+The "actual" and "expected" arguments must be specified
+## fail
+fail AssertionError ERR_ASSERTION true fail
+Failed
+fail AssertionError ERR_ASSERTION false fail
+words
+fail TypeError undefined undefined undefined
+own
+fail AssertionError ERR_ASSERTION true !=
+1 != 2
+fail AssertionError ERR_ASSERTION true >
+1 > 2
+fail AssertionError ERR_ASSERTION false >
+words
+## exceptions
+throws holds
+throws holds
+throws AssertionError ERR_ASSERTION true throws
+The error is expected to be an instance of "RangeError". Received "TypeError"
+
+Error message:
+
+Wrong value
+throws holds
+throws AssertionError ERR_ASSERTION true throws
+The input did not match the regular expression /nothing/. Input:
+
+'TypeError: Wrong value'
+
+throws holds
+throws holds
+throws AssertionError ERR_ASSERTION true throws
+Expected values to be strictly deep-equal:
++ actual - expected
+
+  Comparison {
++   message: 'Wrong value'
+-   code: 1,
+-   message: 'other'
+  }
+
+throws holds
+throws AssertionError ERR_ASSERTION true throws
+Expected values to be strictly deep-equal:
++ actual - expected
+
+  Comparison {
+    message: 'Wrong value',
++   name: 'TypeError'
+-   name: 'Error'
+  }
+
+throws holds
+throws AssertionError ERR_ASSERTION true throws
+The validation function is expected to return "true". Received false
+
+Caught error:
+
+TypeError: Wrong value
+throws AssertionError ERR_ASSERTION true throws
+The "named" validation function is expected to return "true". Received undefined
+
+Caught error:
+
+TypeError: Wrong value
+throws TypeError ERR_INVALID_ARG_VALUE undefined undefined
+The argument 'error' may not be an empty object. Received {}
+throws holds
+throws TypeError ERR_AMBIGUOUS_ARGUMENT undefined undefined
+The "error/message" argument is ambiguous. The error message "Wrong value" is identical to the message.
+throws TypeError ERR_INVALID_ARG_TYPE undefined undefined
+The "error" argument must be of type function or an instance of Error, RegExp, or Object. Received type number (1)
+throws TypeError ERR_INVALID_ARG_TYPE undefined undefined
+The "error" argument must be of type function or an instance of Error, RegExp, or Object. Received type string ('a')
+throws AssertionError ERR_ASSERTION false throws
+words
+throws AssertionError ERR_ASSERTION false throws
+words
+throws AssertionError ERR_ASSERTION false throws
+Missing expected exception.
+throws AssertionError ERR_ASSERTION false throws
+Missing expected exception: words
+throws AssertionError ERR_ASSERTION false throws
+Missing expected exception (TypeError).
+throws AssertionError ERR_ASSERTION false throws
+Missing expected exception (TypeError): words
+throws TypeError ERR_INVALID_ARG_TYPE undefined undefined
+The "fn" argument must be of type function. Received type number (1)
+throws AssertionError ERR_ASSERTION true throws
+Expected values to be strictly deep-equal:
++ actual - expected
+
++ 1
+- {
+-   a: 1
+- }
+
+throws TypeError ERR_AMBIGUOUS_ARGUMENT undefined undefined
+The "error/message" argument is ambiguous. The error "x" is identical to the message.
+throws AssertionError ERR_ASSERTION true throws
+The error is expected to be an instance of "RangeError". Received "1"
+throws AssertionError ERR_ASSERTION true throws
+The error is expected to be an instance of "Mine". Received an error with identical name but a different prototype.
+
+Error message:
+
+m
+doesNotThrow holds
+doesNotThrow AssertionError ERR_ASSERTION false doesNotThrow
+Got unwanted exception.
+Actual message: "Wrong value"
+doesNotThrow AssertionError ERR_ASSERTION false doesNotThrow
+Got unwanted exception: words
+Actual message: "Wrong value"
+doesNotThrow AssertionError ERR_ASSERTION false doesNotThrow
+Got unwanted exception.
+Actual message: "Wrong value"
+doesNotThrow TypeError undefined undefined undefined
+Wrong value
+doesNotThrow AssertionError ERR_ASSERTION false doesNotThrow
+Got unwanted exception: words
+Actual message: "Wrong value"
+doesNotThrow TypeError ERR_INVALID_ARG_TYPE undefined undefined
+The "expected" argument must be of type function or an instance of RegExp. Received an instance of Object
+doesNotThrow TypeError ERR_INVALID_ARG_TYPE undefined undefined
+The "fn" argument must be of type function. Received type number (1)
+rejects holds
+rejects holds
+rejects holds
+rejects AssertionError ERR_ASSERTION The input did not match the regular expression /yes/. Input:
+
+'Error: no'
+
+rejects AssertionError ERR_ASSERTION Missing expected rejection.
+rejects AssertionError ERR_ASSERTION Missing expected rejection (Error): words
+rejects TypeError ERR_INVALID_RETURN_VALUE Expected instance of Promise to be returned from the "promiseFn" function but got type number (1).
+rejects TypeError ERR_INVALID_ARG_TYPE The "promiseFn" argument must be of type function or an instance of Promise. Received type number (1)
+rejects TypeError undefined Wrong value
+rejects TypeError ERR_AMBIGUOUS_ARGUMENT The "error/message" argument is ambiguous. The error message "no" is identical to the message.
+rejects TypeError ERR_INVALID_ARG_TYPE The "promiseFn" argument must be of type function or an instance of Promise. Received undefined
+doesNotReject AssertionError ERR_ASSERTION Got unwanted rejection.
+Actual message: "no"
+doesNotReject AssertionError ERR_ASSERTION Got unwanted rejection.
+Actual message: "no"
+doesNotReject holds
+doesNotReject Error undefined no
+doesNotReject AssertionError ERR_ASSERTION Got unwanted rejection: words
+Actual message: "no"
+ifError holds
+ifError holds
+ifError AssertionError ERR_ASSERTION false ifError
+ifError got unwanted exception: 0
+ifError AssertionError ERR_ASSERTION false ifError
+ifError got unwanted exception: 'a'
+ifError AssertionError ERR_ASSERTION false ifError
+ifError got unwanted exception: inner
+ifError AssertionError ERR_ASSERTION false ifError
+ifError got unwanted exception: TypeError
+ifError AssertionError ERR_ASSERTION false ifError
+ifError got unwanted exception: m
+match holds
+doesNotMatch AssertionError ERR_ASSERTION true doesNotMatch
+The input was expected to not match the regular expression /b/. Input:
+
+'abc'
+
+match AssertionError ERR_ASSERTION true match
+The input did not match the regular expression /x/. Input:
+
+'abc'
+
+doesNotMatch holds
+match AssertionError ERR_ASSERTION true match
+The "string" argument must be of type string. Received type number (1)
+doesNotMatch AssertionError ERR_ASSERTION true doesNotMatch
+The "string" argument must be of type string. Received type number (1)
+match TypeError ERR_INVALID_ARG_TYPE undefined undefined
+The "regexp" argument must be an instance of RegExp. Received type string ('b')
+doesNotMatch TypeError ERR_INVALID_ARG_TYPE undefined undefined
+The "regexp" argument must be an instance of RegExp. Received type string ('b')
+match AssertionError ERR_ASSERTION false match
+words
+doesNotMatch holds
+match Error undefined undefined undefined
+own
+doesNotMatch holds
+## AssertionError
+true [
+  'generatedMessage',
+  'code',
+  'actual',
+  'expected',
+  'operator',
+  'diff'
+] AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+
+1 !== 2
+ AssertionError [ERR_ASSERTION]: Expected values to be strictly equal: {
+  generatedMessage: true,
+  code: 'ERR_ASSERTION',
+  actual: 1,
+  expected: 2,
+  operator: 'strictEqual',
+  diff: 'simple'
+}
+options TypeError ERR_INVALID_ARG_TYPE undefined undefined
+The "options" argument must be of type object. Received type string ('a')
+new AssertionError ERR_ASSERTION false undefined
+m
+new AssertionError ERR_ASSERTION true is
+1 is 2
+new AssertionError ERR_ASSERTION true undefined
+1 undefined 2
+[stack] {
+  generatedMessage: false,
+  code: 'ERR_ASSERTION',
+  actual: 'a\na\na\na\na\na\na\na\na\na\n...',
+  expected: [Object],
+  operator: 'o',
+  diff: 'simple'
+}
+## Assert
+full AssertionError ERR_ASSERTION true deepStrictEqual
+Expected values to be strictly deep-equal:
++ actual - expected
+... Skipped lines
+
+  [
+    0,
+    1,
+    2,
+    3,
+...
+    29,
++   30,
+-   'x30',
+    31,
+    32,
+    33,
+    34,
+    35,
+
+strict AssertionError ERR_ASSERTION true strictEqual
+Expected values to be strictly equal:
+
+1 !== '1'
+
+loose holds
+prototypes holds
+diff TypeError ERR_INVALID_ARG_VALUE undefined undefined
+The property 'options.diff' must be one of: 'simple', 'full'. Received 'x'
+call TypeError ERR_CONSTRUCT_CALL_REQUIRED undefined undefined
+Class constructor Assert cannot be invoked without `new`
+## CallTracker
+1 [ [ 1 ] ] [
+  {
+    message: 'Expected the name function to be executed 2 time(s) but was executed 1 time(s).',
+    actual: 1,
+    expected: 2,
+    operator: 'name'
+  }
+]
+verify AssertionError ERR_ASSERTION false undefined
+Expected the name function to be executed 2 time(s) but was executed 1 time(s).
+verify holds
+tracked TypeError ERR_INVALID_ARG_VALUE undefined undefined
+The argument 'tracked' is not a tracked function. Received 1

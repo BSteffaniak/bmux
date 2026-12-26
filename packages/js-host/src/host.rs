@@ -21,8 +21,9 @@ use crate::inspect::{InspectOptions, Shows, escape_controls, inspect};
 use crate::modules::{self, Modules, SystemFiles};
 use crate::process;
 use crate::prompt::PromptState;
+use crate::schedule::Shapes;
 use crate::system::{Stream, System};
-use crate::timers::{Callback, Timers, delay};
+use crate::timers::{Callback, Timer, Timers, delay};
 use crate::typescript::{self, Code};
 
 const PRELUDE: &str = include_str!("prelude.js");
@@ -130,6 +131,8 @@ pub struct State {
     pub resolver: Resolver<SystemFiles>,
     pub console: RefCell<Console>,
     pub timers: RefCell<Timers>,
+    /// What timer objects are made of, once there is one.
+    pub timer_shapes: RefCell<Option<Shapes>>,
     /// What `process.nextTick` queued.
     ticks: RefCell<VecDeque<Callback>>,
     /// `process.exit` was called.
@@ -334,6 +337,7 @@ impl Host {
             current: RefCell::new(options.directory.clone()),
             console: RefCell::default(),
             timers: RefCell::default(),
+            timer_shapes: RefCell::default(),
             ticks: RefCell::default(),
             exit: Cell::new(None),
             fatal: RefCell::default(),
@@ -849,7 +853,9 @@ impl Host {
 
     fn invoke(&mut self, callback: &Callback) -> Result<(), Stop> {
         let args: Vec<Value> = callback.args.iter().map(Rooted::value).collect();
-        self.guarded(|rt, _| rt.call_function(&callback.function.value(), &Value::Undefined, &args))
+        let this = callback.this.as_ref().map(Rooted::value);
+        let this = this.unwrap_or_default();
+        self.guarded(|rt, _| rt.call_function(&callback.function.value(), &this, &args))
             .map(|_| ())
     }
 
@@ -863,21 +869,21 @@ impl Host {
         };
         loop {
             let due = self.state.timers.borrow_mut().take_due(mark);
-            let Some((callback, repeat)) = due else {
+            let Some(callback) = due else {
                 break;
             };
             let result = self.call(&callback);
             // One that had to be stopped does not come back.
-            if let Some(repeat) = repeat
-                && matches!(result, Ok(()) | Err(Stop::Error(_)))
-            {
-                self.state.timers.borrow_mut().finish(repeat);
-            }
+            let go_on = matches!(result, Ok(()) | Err(Stop::Error(_)));
+            self.state.timers.borrow_mut().finish(go_on);
             result?;
+        }
+        if !self.state.timers.borrow().has_immediates() {
+            return Ok(());
         }
         let last = self.state.timers.borrow().last_id();
         loop {
-            let next = self.state.timers.borrow_mut().take_immediate(last);
+            let next = self.state.timers.borrow_mut().next_immediate(last);
             let Some(callback) = next else {
                 break;
             };
@@ -1130,10 +1136,12 @@ fn install_prelude(rt: &mut Runtime, state: &Rc<State>) -> Option<Rooted> {
         rt.define_function(natives, "setBackgroundTimer", 2, move |rt, _, args| {
             let callback = callback(rt, args, 2)?;
             let ms = rt.to_number(&args.get(1).cloned().unwrap_or_default())?;
-            let id = timers
-                .timers
-                .borrow_mut()
-                .set_background(callback, delay(ms));
+            let id = timers.timers.borrow_mut().set(Timer {
+                callback,
+                delay: delay(ms),
+                repeat: false,
+                held: false,
+            });
             Ok(Value::from(id))
         });
         let global = Value::Object(rt.global_object());
@@ -1189,6 +1197,7 @@ fn callback(rt: &mut Runtime, args: &[Value], from: usize) -> JsResult<Callback>
     let roots = rt.root_table();
     Ok(Callback {
         function: roots.root(function),
+        this: None,
         args: args
             .iter()
             .skip(from)
@@ -1199,35 +1208,8 @@ fn callback(rt: &mut Runtime, args: &[Value], from: usize) -> JsResult<Callback>
 
 /// Defines the timer functions, `queueMicrotask` and `performance`.
 fn install_timers(rt: &mut Runtime, state: &Rc<State>) {
+    crate::schedule::install(rt, state);
     let global = rt.global_object();
-    for (name, repeat) in [("setTimeout", false), ("setInterval", true)] {
-        let state = Rc::clone(state);
-        rt.define_function(global, name, 2, move |rt, _, args| {
-            let callback = callback(rt, args, 2)?;
-            let ms = match args.get(1) {
-                Some(ms) => rt.to_number(ms)?,
-                None => 0.0,
-            };
-            let id = state.timers.borrow_mut().set(callback, delay(ms), repeat);
-            Ok(Value::from(id))
-        });
-    }
-    let immediate = Rc::clone(state);
-    rt.define_function(global, "setImmediate", 1, move |rt, _, args| {
-        let callback = callback(rt, args, 1)?;
-        let id = immediate.timers.borrow_mut().set_immediate(callback);
-        Ok(Value::from(id))
-    });
-    for name in ["clearTimeout", "clearInterval", "clearImmediate"] {
-        let state = Rc::clone(state);
-        rt.define_function(global, name, 1, move |rt, _, args| {
-            if let Some(id @ (Value::Number(_) | Value::String(_))) = args.first() {
-                let id = rt.to_uint32(id)?;
-                state.timers.borrow_mut().clear(id);
-            }
-            Ok(Value::Undefined)
-        });
-    }
     // Runs a microtask, whose exception ends the program before any later one runs.
     let fatal = Rc::clone(state);
     let run = rt.create_function("", 1, move |rt, _, args| {

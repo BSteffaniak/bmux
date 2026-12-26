@@ -2054,7 +2054,7 @@ impl Runtime {
             Value::Bool(b) => f64::from(u8::from(*b)),
             Value::String(s) => self.heap.with_units(*s, crate::number::string_to_number),
             Value::Symbol(_) => {
-                return self.type_error("cannot convert a Symbol value to a number");
+                return self.type_error("Cannot convert a Symbol value to a number");
             }
             Value::BigInt(_) => {
                 return self.type_error("cannot convert a BigInt value to a number");
@@ -2210,7 +2210,7 @@ impl Runtime {
                 JsStr::from_text(b.get(&self.heap).to_string_radix(10), &mut self.heap)
             }
             Value::Symbol(_) => {
-                return self.type_error("cannot convert a Symbol value to a string");
+                return self.type_error("Cannot convert a Symbol value to a string");
             }
             Value::Object(_) => {
                 let p = self.to_primitive(v, Some("string"))?;

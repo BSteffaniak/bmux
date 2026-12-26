@@ -118,6 +118,11 @@ console.log(buffer.isUtf8(hay), buffer.isUtf8(Buffer.from([0xff])), buffer.isAsc
 attempt("isUtf8", () => buffer.isUtf8("a"));
 console.log(buffer.transcode(hay, "utf8", "latin1"), buffer.transcode(one, "latin1", "ucs2"), buffer.transcode(Buffer.from("\u00e9", "latin1"), "ascii", "utf8"));
 attempt("transcode", () => buffer.transcode(hay, "utf8", "hex"));
+for (const [text, from, to] of [["a\u00ad\u200b\u4e00", "utf8", "latin1"], ["a\u00ad\u200b\u4e00", "utf8", "ascii"], ["\u00ad", "latin1", "ascii"], ["\u00ad", "ascii", "latin1"], ["\u00ad", "ascii", "ucs2"], ["\ud800", "ucs2", "utf8"], ["\ud800", "ucs2", "ucs2"]]) {
+  attempt(`${from} ${to}`, () => buffer.transcode(Buffer.from(text, from), from, to));
+}
+attempt("one byte", () => buffer.transcode(Buffer.from([1]), "ucs2", "utf8"));
+attempt("odd", () => [buffer.transcode(Buffer.from([1, 2, 3]), "ucs2", "ucs2"), buffer.transcode(Buffer.from([0, 0xd8, 3]), "ucs2", "ucs2")]);
 attempt("byteLength", () => [Buffer.byteLength(raw), Buffer.byteLength(hay), Buffer.byteLength("abc", "nope")]);
 attempt("byteLength", () => Buffer.byteLength(1));
 console.log(require("url").fileURLToPathBuffer("file:///a%20b/%ff"), require("querystring").unescapeBuffer("a%20b%zz%ff"));

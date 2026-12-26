@@ -429,12 +429,12 @@
     const refused = (code, errno) => Object.assign(fail(Error, code, `Unable to transcode Buffer [${code}]`), { errno });
     if (before === undefined || after === undefined) throw refused("U_ILLEGAL_ARGUMENT_ERROR", 1);
     let text = bytes.text(source, before === ASCII ? LATIN1 : before, 0, source.length);
-    if (before === ASCII && after === UTF8) text = text.replace(/[^\0-\x7f]/g, "\ufffd");
-    if (before === UTF8 ? after === UCS2 && !bytes.isUtf8(source) : after === UTF8 && !text.isWellFormed()) throw refused("U_INVALID_CHAR_FOUND", 10);
-    if (before === UCS2 && after === UCS2) text = text.toWellFormed() + (source.length % 2 ? "\ufffd" : "");
-    // What the narrower encodings lack becomes a question mark.
-    if (after === LATIN1 && before === ASCII) text = text.replace(/[^\0-\x7f]/g, "?");
-    else if (after === LATIN1) text = text.replace(/[^\0-\xff]/gu, "?");
+    if (before === ASCII && after !== UCS2) text = text.replace(/[^\0-\x7f]/g, "\ufffd");
+    if (before === UTF8 ? after === UCS2 && !bytes.isUtf8(source) : after === UTF8 && (text === "" || !text.isWellFormed())) throw refused("U_INVALID_CHAR_FOUND", 10);
+    if (before === UCS2 && after === UCS2) text = text.toWellFormed() + (source.length % 2 && !/[\ud800-\udbff]$/.test(text) ? "\ufffd" : "");
+    // What the narrower encodings lack becomes a question mark, or nothing if it is not seen.
+    if (after === LATIN1 || after === ASCII) text = text.replace(/\p{Default_Ignorable_Code_Point}/gu, (c) => (c <= "\xff" && after === LATIN1 ? c : ""));
+    if (after === LATIN1) text = text.replace(/[^\0-\xff]/gu, "?");
     else if (after === ASCII) text = text.replace(/[^\0-\x7f]/gu, "?");
     return bytes.from(text, after);
   }

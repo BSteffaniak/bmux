@@ -19,6 +19,7 @@ mod machine;
 mod modules;
 mod process;
 mod prompt;
+mod schedule;
 mod system;
 mod timers;
 mod typescript;

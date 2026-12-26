@@ -22,7 +22,7 @@
       return typeof a !== "function" && typeof b !== "function" && (a == b || (a !== a && b !== b));
     }
     if (b === null || typeof b !== "object") return false;
-    if (mode === STRICT && getPrototypeOf(a) !== getPrototypeOf(b)) return false;
+    if (mode === STRICT && !seen.anyPrototype && getPrototypeOf(a) !== getPrototypeOf(b)) return false;
     if (toString.call(a) !== toString.call(b)) return false;
     const type = typeOf(a);
     const other = typeOf(b);
@@ -178,8 +178,9 @@
     });
   }
 
-  const start = (mode) => (a, b) => {
+  const start = (mode) => (a, b, anyPrototype = false) => {
     const seen = new Map();
+    seen.anyPrototype = anyPrototype;
     seen.right = new Set();
     return same(a, b, mode, seen);
   };

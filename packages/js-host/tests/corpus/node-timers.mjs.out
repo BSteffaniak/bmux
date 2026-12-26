@@ -1,0 +1,54 @@
+## the objects
+object Timeout true true false true true
+number true 60 null [ 1, 2 ] function
+true true -1 null true
+Immediate true false true [object Object] false
+false
+true false
+[
+  [ 'setTimeout', 2 ],
+  [ 'setInterval', 2 ],
+  [ 'setImmediate', 1 ],
+  [ 'clearTimeout', 1 ]
+] [ 1, 7, 1, 1, 1 ]
+setTimeout TypeError ERR_INVALID_ARG_TYPE The "callback" argument must be of type function. Received undefined undefined
+setTimeout TypeError ERR_INVALID_ARG_TYPE The "callback" argument must be of type function. Received type string ('x') undefined
+setInterval TypeError ERR_INVALID_ARG_TYPE The "callback" argument must be of type function. Received undefined undefined
+setInterval TypeError ERR_INVALID_ARG_TYPE The "callback" argument must be of type function. Received type string ('x') undefined
+setImmediate TypeError ERR_INVALID_ARG_TYPE The "callback" argument must be of type function. Received undefined undefined
+setImmediate TypeError ERR_INVALID_ARG_TYPE The "callback" argument must be of type function. Received type string ('x') undefined
+immediate true [ 3 ]
+called true [ 1, 2 ] true false
+## starting over
+again 1
+again 2
+again 3
+again 4
+4
+7 1 -1
+once
+before
+postponed
+## promises
+true true true true
+undefined value soon undefined undefined undefined
+tick
+tick
+tick
+aborted AbortError ABORT_ERR The operation was aborted why
+late AbortError ABORT_ERR The operation was aborted AbortError
+immediate AbortError ABORT_ERR The operation was aborted AbortError
+wait TypeError ERR_INVALID_ARG_TYPE The "delay" argument must be of type number. Received type string ('x') undefined
+wait TypeError ERR_INVALID_ARG_TYPE The "delay" argument must be of type number. Received null undefined
+wait TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (1) undefined
+wait TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received null undefined
+wait TypeError ERR_INVALID_ARG_TYPE The "options.signal" property must be an instance of AbortSignal. Received type number (1) undefined
+wait TypeError ERR_INVALID_ARG_TYPE The "options.ref" property must be of type boolean. Received type number (1) undefined
+every AbortError ABORT_ERR The operation was aborted AbortError
+every AbortError ABORT_ERR The operation was aborted AbortError
+every TypeError ERR_INVALID_ARG_TYPE The "delay" argument must be of type number. Received type string ('x') undefined
+{ value: 'q', done: false } { value: 'z', done: true } { value: undefined, done: true }
+scheduler TypeError ERR_INVALID_ARG_TYPE The "delay" argument must be of type number. Received type string ('x') undefined
+## what is not waited for
+this round
+last

@@ -168,3 +168,5 @@ Money<1> at 0! own
   module: 'underline'
 }
 ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received null
+[Old: x] [Bare [Error]: y] { list: [ [Bare [Error]: q] ] } [Error] {} [Error [TypeError]]
+[TypeError: m] { code: 1 } [my stack] { message: 'w' }

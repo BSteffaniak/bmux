@@ -86,6 +86,23 @@ pub enum ObjectView {
 }
 
 impl Runtime {
+    /// Whether `value` inherits from `Error.prototype`, like the instances of old-style error
+    /// classes, without running script: a proxy ends the search.
+    #[must_use]
+    pub fn inherits_from_error(&self, value: &Value) -> bool {
+        let Value::Object(g) = value else {
+            return false;
+        };
+        let mut at = self.heap.obj(*g).proto;
+        while let Some(holder) = at {
+            if holder == self.intrinsics.error_prototype {
+                return true;
+            }
+            at = self.heap.obj(holder).proto;
+        }
+        false
+    }
+
     /// What kind of object `value` is, as the name of its class; `""` for a primitive. Unlike
     /// [`Self::object_view`], this copies nothing out of it.
     #[must_use]

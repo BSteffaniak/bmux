@@ -2,7 +2,7 @@
 // files of their own, read when a script first uses them.
 (function (natives, require, process) {
   "use strict";
-  const { fail, aborted: abortError, invalidType, outOfRange, wantFunction, wantOneOf, wantString } = require("internal/errors");
+  const { fail, invalidType, outOfRange, wantFunction, wantOneOf, wantString } = require("internal/errors");
   const { inspect } = require("internal/inspect");
   const { defineProperty, getOwnPropertyDescriptors, defineProperties, getPrototypeOf, setPrototypeOf } = Object;
 
@@ -226,26 +226,7 @@
   }
 
   // What the timers do for `promisify`.
-  const wait = (start, stop) => (first, second, third) => {
-    const [args, value, options] = start === setTimeout ? [[first], second, third] : [[], first, second];
-    const signal = options?.signal;
-    if (signal?.aborted) return Promise.reject(abortError(signal));
-    return new Promise((resolve, reject) => {
-      const onAbort = () => {
-        stop(timer);
-        reject(abortError(signal));
-      };
-      const timer = start(() => {
-        signal?.removeEventListener("abort", onAbort);
-        resolve(value);
-      }, ...args);
-      if (options?.ref === false) timer.unref?.();
-      signal?.addEventListener("abort", onAbort, { once: true });
-    });
-  };
-  for (const [start, stop] of [[setTimeout, clearTimeout], [setImmediate, clearImmediate]]) {
-    if (start[kPromisify] === undefined) defineProperty(start, kPromisify, { value: wait(start, stop), configurable: true });
-  }
+  require("timers");
 
   let sameValues;
   return {

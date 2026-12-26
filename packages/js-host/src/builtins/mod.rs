@@ -22,12 +22,18 @@ use crate::console;
 use crate::host::State;
 use crate::inspect::{Compact, Getters, InspectOptions, Sorted};
 use crate::modules::exception;
+use crate::schedule;
 
 /// The files of the modules, by name.
 const SOURCES: &[(&str, &str)] = &[
+    ("assert", include_str!("assert.js")),
     ("buffer", include_str!("buffer.js")),
     ("constants", include_str!("constants.js")),
     ("events", include_str!("events.js")),
+    (
+        "internal/assertion-error",
+        include_str!("internal/assertion-error.js"),
+    ),
     ("internal/compare", include_str!("internal/compare.js")),
     ("internal/errors", include_str!("internal/errors.js")),
     ("internal/inspect", include_str!("internal/inspect.js")),
@@ -36,6 +42,7 @@ const SOURCES: &[(&str, &str)] = &[
         include_str!("internal/parse-args.js"),
     ),
     ("internal/system", include_str!("internal/system.js")),
+    ("internal/timers", include_str!("internal/timers.js")),
     ("module", include_str!("module.js")),
     ("os", include_str!("os.js")),
     ("path", include_str!("path.js")),
@@ -43,6 +50,8 @@ const SOURCES: &[(&str, &str)] = &[
     ("punycode", include_str!("punycode.js")),
     ("querystring", include_str!("querystring.js")),
     ("string_decoder", include_str!("string_decoder.js")),
+    ("timers", include_str!("timers.js")),
+    ("timers/promises", include_str!("timers-promises.js")),
     ("url", include_str!("url.js")),
     ("util", include_str!("util.js")),
     ("util/types", include_str!("util-types.js")),
@@ -50,6 +59,7 @@ const SOURCES: &[(&str, &str)] = &[
 
 /// Modules that are a part of another: `(name, module, property)`, or all of it.
 const PARTS: &[(&str, &str, &str)] = &[
+    ("assert/strict", "assert", "strict"),
     ("path/posix", "path", "posix"),
     ("path/win32", "path", "win32"),
     ("sys", "util", ""),
@@ -175,6 +185,7 @@ impl State {
                 ))
             });
             natives::define(rt, self, object);
+            schedule::define(rt, self, object);
         }
         let listeners = self.listeners_of.borrow().as_ref().map(Rooted::value);
         let property = HostProperty {

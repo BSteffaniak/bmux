@@ -436,7 +436,12 @@ impl Inspector<'_> {
 
     /// What `value` is, with the values that says kept alive.
     fn view(&self, value: &Value) -> ObjectView {
-        let view = self.rt.object_view(value).unwrap_or(ObjectView::Ordinary);
+        let view = match self.rt.object_view(value) {
+            None | Some(ObjectView::Ordinary) if self.rt.inherits_from_error(value) => {
+                ObjectView::Error
+            }
+            view => view.unwrap_or(ObjectView::Ordinary),
+        };
         // One more than is shown would only be counted.
         let most = self.options.max_entries;
         match &view {
