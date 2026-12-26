@@ -840,6 +840,33 @@ fn a_long_box_beside_one_moved_to_the_next_page_shows_once() {
     }
 }
 
+/// Boxes positioned against a multi-column container show once on its pages, beside its
+/// columns: on the page their top is on, whole or (taller than a page) in slices.
+#[test]
+fn boxes_positioned_in_a_split_multicol_show_once() {
+    let numbered =
+        |from: usize, to: usize| -> Vec<String> { (from..=to).map(|w| format!("w{w}")).collect() };
+    let columns = numbered(1, 60);
+    for (top, last) in [(0, 63), (45, 63), (95, 63), (120, 63), (250, 63), (30, 90)] {
+        let aside = numbered(61, last);
+        let markup = format!(
+            r#"<div style="font-size:10px;line-height:10px;orphans:1;widows:1"><div style="columns:2;column-gap:0;width:80px;position:relative">{}<div style="position:absolute;top:{top}px;right:0;width:30px">{}</div></div></div>"#,
+            columns.join(" "),
+            aside.join(" "),
+        );
+        let (pages, _) = pages_with(&markup, &mut |_| PageSpec {
+            size: PAGE,
+            margins: Sides::ZERO,
+        });
+        assert!(pages.len() > 1);
+        let mut found = words(&pages);
+        found.sort_by_key(|word| word[1..].parse::<usize>().unwrap_or(0));
+        assert_eq!(found, numbered(1, last), "top {top}");
+        let first = words(&pages[..1]);
+        assert_eq!(first.contains(&aside[0]), top < 100, "top {top}: {first:?}");
+    }
+}
+
 /// Boxes beside each other each go on where they were at every width: each breaks its lines
 /// elsewhere there, and a short one that ended does not come back.
 #[test]

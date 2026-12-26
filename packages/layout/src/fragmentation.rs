@@ -1051,15 +1051,27 @@ impl Carry {
                     && reach_bottom <= window.end + EPSILON
                     && reach_top >= window.start - EPSILON)
                     || (!carried && reach_bottom <= window.start + EPSILON)
-                    || (top < window.start - EPSILON && window.carry.resume(f).is_none())
                 {
                     return false;
+                }
+                // The positioned boxes beside its columns go on by themselves.
+                let mut goes_on = false;
+                for (child, child_top, own_end) in sliced_beside_columns(f, top, window, info) {
+                    if visit(child, child_top, window, info, end, out) {
+                        goes_on = true;
+                    } else if reach(child, child_top).1 > own_end + EPSILON {
+                        out.flows.insert(Carry::key(child), own_end);
+                        goes_on = true;
+                    }
+                }
+                if top < window.start - EPSILON && window.carry.resume(f).is_none() {
+                    return goes_on;
                 }
                 // A multi-column container going on: where its content goes on from, and
                 // what lags in a spanner going on.
                 let plan = columns_plan(f, top, window, info, flow);
                 let Some(mut next) = plan.next.clone() else {
-                    return false;
+                    return goes_on;
                 };
                 // (In the spanner's own offsets: kept with the container's resume, apart
                 // from what lags behind the outer break.)
@@ -1104,6 +1116,7 @@ impl Carry {
             if let Some(from) = pushed_from {
                 each_near(f, top, &own, info, &mut |offset, child| {
                     let child_top = top + offset.y;
+                    whole_beside_columns(child, child_top, &own, info, out);
                     // (Also when it started above that, and reaches past it.)
                     let is_beside = child_top > from - EPSILON
                         || reach(child, child_top).1 > from + EPSILON
@@ -1125,6 +1138,96 @@ impl Carry {
         }
         out
     }
+}
+
+/// The absolutely positioned boxes that multi-column container `fragment` is the containing
+/// block of: beside its columns, not in them ([`ColumnFlow`]).
+fn positioned(fragment: &Fragment) -> impl Iterator<Item = (Point, &Arc<Fragment>)> {
+    children(fragment).filter(|(_, child)| child.flags.out_of_flow)
+}
+
+/// Whether `window` shows `child`, positioned at `top` in a multi-column container at
+/// `container` ([`positioned`]), and if so whether in slices.
+///
+/// The columns are planned again in each fragmentainer, but these stay where they were laid
+/// out: whole in the fragmentainer holding their top (moved up when they straddle its end),
+/// unless they are taller than it.
+fn shown_beside_columns(
+    child: &Fragment,
+    top: f32,
+    container: f32,
+    window: &Slice,
+    info: &dyn BreakInfo,
+) -> Option<bool> {
+    if window.carry.get(child).is_some() {
+        return Some(true);
+    }
+    let from = top.max(container);
+    (from >= window.start - EPSILON && from < window.end - EPSILON).then(|| {
+        let (_, bottom) = reach(child, top);
+        bottom - top > window.limit - window.origin + EPSILON && breakable(child, info)
+    })
+}
+
+/// The boxes beside the columns of `container` at `top` that `window` shows in slices, with
+/// their tops and where their windows end.
+fn sliced_beside_columns<'a>(
+    container: &'a Fragment,
+    top: f32,
+    window: &'a Slice,
+    info: &'a dyn BreakInfo,
+) -> impl Iterator<Item = (&'a Arc<Fragment>, f32, f32)> {
+    positioned(container).filter_map(move |(offset, child)| {
+        let child_top = top + offset.y;
+        (shown_beside_columns(child, child_top, top, window, info) == Some(true))
+            .then(|| (child, child_top, window.of(child).end))
+    })
+}
+
+/// Notes in `out` that the boxes `window` shows whole beside the columns of `container` at
+/// `top` (when it has columns) do not show again.
+fn whole_beside_columns(
+    container: &Fragment,
+    top: f32,
+    window: &Slice,
+    info: &dyn BreakInfo,
+    out: &mut Carry,
+) {
+    if column_flow(container, info).is_none() {
+        return;
+    }
+    for (offset, child) in positioned(container) {
+        if shown_beside_columns(child, top + offset.y, top, window, info) == Some(false) {
+            out.flows.entry(Carry::key(child)).or_insert(window.end);
+        }
+    }
+}
+
+/// What `slice` shows of the boxes beside the columns of `container` at `top`, for its piece
+/// at `piece_top`.
+fn positioned_pieces(
+    container: &Fragment,
+    top: f32,
+    piece_top: f32,
+    slice: &Slice,
+    info: &dyn BreakInfo,
+) -> Vec<Child> {
+    let placed = positioned(container).filter_map(|(offset, child)| {
+        let child_top = top + offset.y;
+        if shown_beside_columns(child, child_top, top, slice, info)? {
+            let (at, piece, _) = piece(child, Point::new(offset.x, child_top), slice, info, false)?;
+            return Some((Point::new(at.x, gap_top(at.y, slice)), piece));
+        }
+        let past = reach(child, child_top).1 - slice.limit;
+        let up = past.clamp(0.0, (child_top - slice.origin).max(0.0));
+        Some((Point::new(offset.x, child_top - up), Arc::clone(child)))
+    });
+    placed
+        .map(|(at, fragment)| Child {
+            offset: Point::new(at.x, at.y - piece_top),
+            fragment,
+        })
+        .collect()
 }
 
 /// Whether monolithic `child` at `top` goes to the next fragmentainer instead of `window`:
@@ -3486,10 +3589,15 @@ fn piece(
     if let Some(flow) = column_flow(fragment, info) {
         // Continuing from an earlier fragmentainer only while its columns do (the last row
         // placed the rest).
-        if top < slice.start - EPSILON && !slice.carry.columns.contains_key(&Carry::key(fragment)) {
+        let ended =
+            top < slice.start - EPSILON && !slice.carry.columns.contains_key(&Carry::key(fragment));
+        let shown = |(offset, child): (Point, &Arc<Fragment>)| {
+            shown_beside_columns(child, top + offset.y, top, slice, info).is_some()
+        };
+        if ended && !positioned(fragment).any(shown) {
             return None;
         }
-        return Some(columns_piece(fragment, origin, slice, info, flow));
+        return Some(columns_piece(fragment, origin, slice, info, (flow, ended)));
     }
     let breaks = box_breaks(info, fragment);
     let cut_top = carried || top < slice.start - EPSILON;
@@ -3579,15 +3687,25 @@ fn piece(
 }
 
 /// The piece of multi-column container `fragment` (at `origin`) in `slice`: its parts as
-/// [`columns_plan`] places them. Where they go on from is [`Carry::after`]'s.
+/// [`columns_plan`] places them (nothing when they `ended` already), and the boxes positioned
+/// beside its columns. Where they go on from is [`Carry::after`]'s.
 fn columns_piece(
     fragment: &Fragment,
     origin: Point,
     slice: &Slice,
     info: &dyn BreakInfo,
-    flow: &ColumnFlow,
+    (flow, ended): (&ColumnFlow, bool),
 ) -> (Point, Arc<Fragment>, f32) {
-    let plan = columns_plan(fragment, origin.y, slice, info, flow);
+    let plan = if ended {
+        Rc::new(ColumnsPlan {
+            placed: Vec::new(),
+            next: None,
+            end: 0.0,
+            spanner: None,
+        })
+    } else {
+        columns_plan(fragment, origin.y, slice, info, flow)
+    };
     let top = origin.y;
     let bottom = top + fragment.size.height;
     let cut_top = top < slice.start - EPSILON;
@@ -3656,6 +3774,7 @@ fn columns_piece(
         } else {
             trail
         };
+    children.extend(positioned_pieces(fragment, top, piece_top, slice, info));
     out.children = children;
     out.size.height = height;
     out.compute_overflow();
@@ -4547,8 +4666,18 @@ impl Resumed {
         }
         let started = top < y - EPSILON || carry.get(f).is_some();
         if let Some(flow) = column_flow(f, info) {
+            for (offset, child) in positioned(f) {
+                let child_top = top + offset.y;
+                if carry.get(child).is_some() {
+                    self.walk(child, child_top, info, carry, y, texts);
+                } else {
+                    texts.take(child, child_top.max(top) < y - EPSILON);
+                }
+            }
             let Some(resume) = carry.resume(f) else {
-                texts.take(f, started);
+                for (_, child) in children(f).filter(|(_, child)| !child.flags.out_of_flow) {
+                    texts.take(child, started);
+                }
                 return;
             };
             for (index, part) in flow.parts.iter().enumerate() {
