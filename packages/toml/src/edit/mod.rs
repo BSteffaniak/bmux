@@ -305,6 +305,91 @@ impl Entries {
         self.entry_with(&Key::new(key), || Item::None)
     }
 
+    /// How many keys of `path` lead to something that has to be a table and is not.
+    fn blocked(&self, path: &[&str]) -> Option<usize> {
+        let (key, rest) = path.split_first()?;
+        if rest.is_empty() {
+            return None;
+        }
+        let below = match self.get(key)? {
+            Item::Table(table) => &table.entries,
+            Item::Value(Value::InlineTable(table)) => &table.entries,
+            _ => return Some(1),
+        };
+        below.blocked(rest).map(|length| length + 1)
+    }
+
+    /// [`Document::set`] in a table that is `inline` or `dotted` as said, along a path that
+    /// is not [`Entries::blocked`].
+    fn set(&mut self, path: &[&str], mut value: Value, inline: bool, dotted: bool) {
+        let (key, rest) = path.split_first().expect("a value needs a key");
+        let item = self.entry(key);
+        if rest.is_empty() {
+            *value.decor_mut() = item
+                .as_value()
+                .map_or(Decor::EMPTY, |old| old.decor().clone());
+            *item = Item::Value(value);
+            return;
+        }
+        if item.is_none() {
+            *item = if inline {
+                Item::Value(Value::InlineTable(InlineTable::default()))
+            } else {
+                Item::Table(Table {
+                    implicit: true,
+                    dotted,
+                    ..Table::default()
+                })
+            };
+        }
+        match item {
+            Item::Table(table) => table.entries.set(rest, value, false, table.dotted),
+            Item::Value(Value::InlineTable(table)) => {
+                table.entries.set(rest, value, true, table.dotted);
+            }
+            _ => unreachable!("only tables are on the way"),
+        }
+    }
+
+    /// [`Document::unset`] in this table: the comments above what was removed, unless a key
+    /// after it took them over, and where the table they stood in was in the input.
+    fn unset(&mut self, path: &[&str]) -> Option<(String, Option<isize>)> {
+        let (key, rest) = path.split_first()?;
+        self.get(key)?;
+        let index = self.position(key)?;
+        let (comments, position, next) = if rest.is_empty() {
+            let (key, item) = self.items.remove(index);
+            let position = match &item {
+                Item::Table(table) => table.position,
+                Item::ArrayOfTables(array) => array.tables.first().and_then(|t| t.position),
+                _ => None,
+            };
+            (comments_above(&key, &item), position, index)
+        } else {
+            match &mut self.items[index].1 {
+                Item::Table(table) => {
+                    let (comments, position) = table.entries.unset(rest)?;
+                    let position = position.or(table.position);
+                    (comments, position, index + 1)
+                }
+                Item::Value(Value::InlineTable(table)) => {
+                    table.entries.unset(rest)?;
+                    return Some((String::new(), None));
+                }
+                _ => return None,
+            }
+        };
+        // Only what stood among this table's own keys can stay among them.
+        if position.is_none()
+            && !comments.is_empty()
+            && let Some(key) = self.items[next..].iter_mut().find_map(first_written_key)
+        {
+            prepend(&mut key.leaf_decor.prefix, comments);
+            return Some((String::new(), None));
+        }
+        Some((comments, position))
+    }
+
     /// Removes `key`, keeping the order of the rest.
     fn remove_entry(&mut self, key: &str) -> Option<(Key, Item)> {
         self.position(key).map(|index| self.items.remove(index))
@@ -314,6 +399,55 @@ impl Entries {
     fn is_empty(&self) -> bool {
         self.items.iter().all(|(_, item)| item.is_none())
     }
+}
+
+fn prepend(text: &mut Option<String>, mut before: String) {
+    before.push_str(text.as_deref().unwrap_or_default());
+    *text = Some(before);
+}
+
+/// The key that starts the first line `entry` has in its table's body.
+fn first_written_key((key, item): &mut (Key, Item)) -> Option<&mut Key> {
+    match item {
+        Item::Value(Value::InlineTable(table)) if table.dotted => {
+            table.entries.items.iter_mut().find_map(first_written_key)
+        }
+        Item::Value(_) => Some(key),
+        Item::Table(table) if table.dotted => {
+            table.entries.items.iter_mut().find_map(first_written_key)
+        }
+        _ => None,
+    }
+}
+
+/// The comment lines before `item`, empty without any.
+fn comments_above(key: &Key, item: &Item) -> String {
+    let below = |entries: &Entries| {
+        let above = entries
+            .items
+            .iter()
+            .map(|(k, item)| comments_above(k, item));
+        above.collect::<String>()
+    };
+    let prefix = match item {
+        Item::None => None,
+        Item::Value(Value::InlineTable(table)) if table.dotted => return below(&table.entries),
+        Item::Table(table) if table.dotted => return below(&table.entries),
+        Item::Table(table) if table.implicit => {
+            let first = table.entries.items.first();
+            return first.map_or_else(String::new, |(key, item)| comments_above(key, item));
+        }
+        Item::Value(_) => key.leaf_decor.prefix.as_ref(),
+        Item::Table(table) => table.decor.prefix.as_ref(),
+        Item::ArrayOfTables(array) => array
+            .tables
+            .first()
+            .and_then(|table| table.decor.prefix.as_ref()),
+    };
+    prefix
+        .filter(|prefix| prefix.contains('#'))
+        .cloned()
+        .unwrap_or_default()
 }
 
 /// A `[table]`, or the document root.
@@ -374,6 +508,25 @@ impl Table {
     /// The item at `key`, appended as [`Item::None`] when missing.
     pub fn entry(&mut self, key: &str) -> &mut Item {
         self.entries.entry(key)
+    }
+
+    /// Where the first header after `position` in the input is, here or below, and the text
+    /// around it.
+    fn next_header(&mut self, position: isize) -> Option<(isize, &mut Decor)> {
+        let own = self
+            .position
+            .filter(|own| *own > position && !self.implicit)
+            .map(|own| (own, &mut self.decor));
+        let items = self.entries.items.iter_mut();
+        items
+            .flat_map(|(_, item)| match item {
+                Item::Table(table) => std::slice::from_mut(table),
+                Item::ArrayOfTables(array) => array.tables.as_mut_slice(),
+                _ => &mut [],
+            })
+            .filter_map(|table| table.next_header(position))
+            .chain(own)
+            .min_by_key(|(position, _)| *position)
     }
 }
 
@@ -450,6 +603,47 @@ impl Document {
         }
     }
 
+    /// Sets the value at `path`, creating the tables on the way. A value that existed keeps
+    /// its key's spelling and the comments around it, and inline tables stay inline.
+    ///
+    /// # Errors
+    /// Returns the length of the prefix of `path` that is there but is not a table; the
+    /// document is unchanged then.
+    ///
+    /// # Panics
+    /// Panics when `path` is empty.
+    pub fn set(&mut self, path: &[&str], value: Value) -> Result<(), usize> {
+        assert!(!path.is_empty(), "a value needs a key");
+        if let Some(length) = self.root.entries.blocked(path) {
+            return Err(length);
+        }
+        // Comments that were all there is stay on top.
+        if self.root.entries.is_empty() && !self.trailing.is_empty() {
+            let mut comments = std::mem::take(&mut self.trailing);
+            if !comments.ends_with('\n') {
+                comments.push('\n');
+            }
+            self.root.decor.prefix = Some(comments);
+        }
+        self.root.entries.set(path, value, false, false);
+        Ok(())
+    }
+
+    /// Removes the value or table at `path`; whether there was one. The comments above it
+    /// stay, those beside and in it go. The tables it was in stay too.
+    pub fn unset(&mut self, path: &[&str]) -> bool {
+        let Some((comments, position)) = self.root.entries.unset(path) else {
+            return false;
+        };
+        if !comments.is_empty() {
+            match self.root.next_header(position.unwrap_or(0)) {
+                Some((_, decor)) => prepend(&mut decor.prefix, comments),
+                None => self.trailing.insert_str(0, &comments),
+            }
+        }
+        true
+    }
+
     /// The top-level table.
     pub const fn root_mut(&mut self) -> &mut Table {
         &mut self.root
@@ -488,5 +682,133 @@ impl std::ops::Index<&str> for Document {
 
     fn index(&self, key: &str) -> &Item {
         &self.root[key]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Document, Value};
+
+    fn set(text: &str, path: &[&str], value: impl Into<Value>) -> String {
+        let mut document: Document = text.parse().unwrap();
+        document.set(path, value.into()).unwrap();
+        let written = document.to_string();
+        let parsed = crate::from_str::<crate::Value>(&written).unwrap();
+        let mut found = &parsed;
+        for key in path {
+            found = found.get(*key).unwrap();
+        }
+        written
+    }
+
+    #[test]
+    fn set_keeps_comments_and_layout() {
+        assert_eq!(
+            set("# top\n[a]\n# why\n'b' = 1 # note\nc = 2\n", &["a", "b"], 3),
+            "# top\n[a]\n# why\n'b' = 3 # note\nc = 2\n"
+        );
+        assert_eq!(
+            set("a = { b = 1 } # note\n", &["a", "b"], true),
+            "a = { b = true } # note\n"
+        );
+        assert_eq!(
+            set("a.b = 1\n[z]\n", &["a", "c"], 2),
+            "a.b = 1\na.c = 2\n[z]\n"
+        );
+    }
+
+    #[test]
+    fn set_writes_only_the_headers_it_needs() {
+        assert_eq!(
+            set("", &["a", "b.c", "d"], 1).trim_start(),
+            "[a.\"b.c\"]\nd = 1\n"
+        );
+        assert_eq!(
+            set("[a.x]\ny = 1\n", &["a", "b"], 1).matches("[a]").count(),
+            1
+        );
+    }
+
+    #[test]
+    fn set_stays_below_a_file_of_comments() {
+        assert_eq!(set("# mine", &["a"], 1), "# mine\na = 1\n");
+        assert_eq!(set("# mine\n", &["a", "b"], 1), "# mine\n[a]\nb = 1\n");
+    }
+
+    #[test]
+    fn set_goes_through_every_kind_of_table() {
+        for text in [
+            "a.b.c = 1\n",
+            "a = { b.c = 1 }\n",
+            "[a]\nb = {}\n",
+            "[a.b]\n",
+            "[a]\nb.c = 1\n",
+        ] {
+            set(text, &["a", "b", "new", "leaf"], 1);
+            set(text, &["a", "b"], "replaced");
+        }
+    }
+
+    #[test]
+    fn unset_removes_only_what_it_names() {
+        for (text, path, expected) in [
+            (
+                "# top\n\n# why\na = 1 # note\nb = 2\n",
+                &["a"][..],
+                "# top\n\n# why\nb = 2\n",
+            ),
+            ("a = 1\n# last\nb = 2\n", &["b"], "a = 1\n# last\n"),
+            // Tables, with what is in them.
+            (
+                "# mine\n[s]\n# in\nx = 1\n\n[s.t]\ny = 1\n\n[z]\nw = 1\n",
+                &["s"],
+                "# mine\n\n[z]\nw = 1\n",
+            ),
+            (
+                "[a]\n# why\nx = 1\n[b]\ny = 1\n",
+                &["a", "x"],
+                "[a]\n# why\n[b]\ny = 1\n",
+            ),
+            (
+                "# first\n[[t]]\nx = 1\n[[t]]\nx = 2\n[a]\n",
+                &["t"],
+                "# first\n[a]\n",
+            ),
+            // The next line is one of a table written earlier in the tree.
+            (
+                "[b]\n# why\nx = 1\n[a.c]\ny = 1\n[b.d]\nz = 1\n",
+                &["b", "x"],
+                "[b]\n# why\n[a.c]\ny = 1\n[b.d]\nz = 1\n",
+            ),
+            // Every way to write a table.
+            ("# d\na.b = 1\na.c = 2\n", &["a", "b"], "# d\na.c = 2\n"),
+            ("# d\na.b = 1\nc = 2\n", &["a"], "# d\nc = 2\n"),
+            ("# d\na.b = 1\nc.d = 2\n", &["a", "b"], "# d\nc.d = 2\n"),
+            (
+                "a = { b = 1, c = 2 } # n\n",
+                &["a", "b"],
+                "a = { c = 2 } # n\n",
+            ),
+        ] {
+            let mut document: Document = text.parse().unwrap();
+            assert!(document.unset(path), "{text:?}");
+            let written = document.to_string();
+            assert_eq!(written, expected, "{text:?}");
+            assert!(!written.parse::<Document>().unwrap().unset(path));
+        }
+        let text = "# c\na = 1\n[[t]]\nx = 1\n";
+        let mut document: Document = text.parse().unwrap();
+        for path in [&["b"][..], &["a", "b"], &["t", "x"], &[]] {
+            assert!(!document.unset(path), "{path:?}");
+        }
+        assert_eq!(document.to_string(), text);
+    }
+
+    #[test]
+    fn set_refuses_to_go_through_a_value() {
+        let mut document: Document = "a.b = 1\n[[t]]\n".parse().unwrap();
+        assert_eq!(document.set(&["a", "b", "c"], 1.into()), Err(2));
+        assert_eq!(document.set(&["t", "c"], 1.into()), Err(1));
+        assert_eq!(document.to_string(), "a.b = 1\n[[t]]\n");
     }
 }

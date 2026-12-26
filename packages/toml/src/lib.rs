@@ -28,4 +28,5 @@ pub use error::Error;
 pub use serde_support::{
     SerializeError, convert, from_str, from_value, to_string, to_string_pretty, to_value,
 };
+pub use tree::line_of;
 pub use value::{Array, Index, Table, Value};
