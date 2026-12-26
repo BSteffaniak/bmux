@@ -9,6 +9,11 @@ use bmux_plugin::{ServiceCaller, ServiceCallerDispatchClient};
 use bmux_plugin_sdk::{TypedDispatchClient, TypedDispatchClientError};
 use std::future::Future;
 
+/// How long an attach waits for a worker before it counts as unreachable for now: the time
+/// without contact after which ADR-0004 calls a worker unavailable, and no longer than an
+/// interactive lease lasts.
+pub const ATTACH_WORKER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// Generated typed-client transport bound to one explicit connection endpoint.
 ///
 /// This stays private to the consuming plugin: the stable contracts remain the
@@ -68,6 +73,14 @@ impl<'a, C: ServiceCaller + ?Sized> EndpointDispatchClient<'a, C> {
             max_attempts: 1,
             retry_backoff_ms: 0,
         })
+    }
+
+    /// One call to a worker for an attached viewer, given up after [`ATTACH_WORKER_TIMEOUT`]
+    /// (in the host too), so that a machine that is asleep holds neither the viewer's other
+    /// panes nor the host's callbacks. Never repeated by the host: what a viewer typed must not
+    /// reach the worker after the viewer was told that it was refused.
+    pub fn for_attach(caller: &'a C, endpoint: impl Into<String>) -> Self {
+        Self::within(caller, endpoint, ATTACH_WORKER_TIMEOUT)
     }
 
     pub const fn with_options(mut self, options: InvocationOptions) -> Self {
@@ -379,7 +392,7 @@ where
 
 /// [`mutually_authenticate_endpoint`], making each call through a client from
 /// `remote`.
-async fn mutually_authenticate_via<'a, C>(
+pub async fn mutually_authenticate_via<'a, C>(
     caller: &'a C,
     remote: impl Fn() -> EndpointDispatchClient<'a, C>,
     local_node_id: &str,

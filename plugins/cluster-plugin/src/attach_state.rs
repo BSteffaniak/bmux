@@ -1,6 +1,6 @@
 //! Authenticated ingress facade for attach-time worker reads.
 
-use crate::endpoint::EndpointDispatchClient;
+use crate::endpoint::{ATTACH_WORKER_TIMEOUT, EndpointDispatchClient};
 use crate::worker_leases::{LeaseKeeper, LeaseKey, authenticated_worker, refused_for_lease};
 use bmux_cluster_plugin_api::cluster_types::{
     AttachLayout, AttachLayoutRect, ControlServiceError, ControlStateView, ExecutionId,
@@ -40,6 +40,23 @@ impl<C> AttachStateServiceHandle<C>
 where
     C: ServiceCaller + crate::ClusterRuntimeOps + Send + Sync + 'static,
 {
+    /// The control state, or that it cannot be read now: a viewer waits for it no longer than for
+    /// a worker.
+    async fn control_view(&self) -> Result<ControlStateView, WorkerServiceError> {
+        bmux_plugin_sdk::rt::time::timeout(
+            ATTACH_WORKER_TIMEOUT,
+            self.control.read_linearizable_or_forward(),
+        )
+        .await
+        .map_err(|_| WorkerServiceError::Unavailable {
+            reason: format!(
+                "the cluster's control state could not be read within {} s",
+                ATTACH_WORKER_TIMEOUT.as_secs()
+            ),
+        })?
+        .map_err(|error| control_error(&error))
+    }
+
     /// Sends `command` to its worker under the lease held for `key`, and once more under a
     /// new one when the worker refuses that lease.
     async fn send_leased<F>(
@@ -206,7 +223,7 @@ where
             };
             let (command_id, data) = (&command_id, &data);
             self.send_leased(&key, |endpoint, authority| async move {
-                let mut remote = EndpointDispatchClient::new(self.caller.as_ref(), endpoint);
+                let mut remote = EndpointDispatchClient::for_attach(self.caller.as_ref(), endpoint);
                 bmux_cluster_plugin_api::cluster_worker_command::client::input(
                     &mut remote,
                     command_id.clone(),
@@ -244,7 +261,7 @@ where
             let command_id = &request.command_id;
             let (cols, rows) = (request.cols, request.rows);
             self.send_leased(&key, |endpoint, authority| async move {
-                let mut remote = EndpointDispatchClient::new(self.caller.as_ref(), endpoint);
+                let mut remote = EndpointDispatchClient::for_attach(self.caller.as_ref(), endpoint);
                 bmux_cluster_plugin_api::cluster_worker_command::client::resize(
                     &mut remote,
                     command_id.clone(),
@@ -333,6 +350,8 @@ where
         })
     }
 
+    /// All of `executions` or none: a viewer asks for each worker's by themselves, so a worker
+    /// that does not answer holds back only its own.
     fn routes<'a>(
         &'a self,
         workspace_id: WorkspaceId,
@@ -346,11 +365,7 @@ where
         >,
     > {
         Box::pin(async move {
-            let view = self
-                .control
-                .read_linearizable_or_forward()
-                .await
-                .map_err(|error| control_error(&error))?;
+            let view = self.control_view().await?;
             let identity = crate::membership::load_or_create_node_identity(self.caller.as_ref())
                 .map_err(|reason| WorkerServiceError::Unavailable { reason })?;
             let mut endpoints = std::collections::BTreeMap::<String, String>::new();
