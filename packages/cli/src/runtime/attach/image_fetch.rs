@@ -21,7 +21,7 @@ use bmux_pane_runtime_plugin_api::attach_image_contents_v1::{
     PaneImageDeltas, client as contents,
 };
 use bmux_pane_runtime_plugin_api::attach_runtime_state::client as state;
-use bmux_plugin_sdk::{TypedDispatchClient, TypedServiceClientError};
+use bmux_plugin_sdk::TypedDispatchClient;
 use switchy_async::stream::{FuturesUnordered, StreamExt};
 use switchy_async::sync::{Notify, mpsc};
 use switchy_async::time::Instant;
@@ -492,14 +492,6 @@ impl Held {
     }
 }
 
-/// Whether the server said it has no provider for `attach-image-contents-v1`. Any other failure
-/// is no reason to fall back.
-fn no_contents(error: &TypedServiceClientError) -> bool {
-    let error = error.to_string();
-    error.contains("no provider for service")
-        && error.contains("interface='attach-image-contents-v1'")
-}
-
 /// Ask `client` for `asked`, with the images' bytes in the answer if `whole`.
 pub(super) async fn request_answer<C: TypedDispatchClient>(
     mut client: C,
@@ -523,7 +515,7 @@ pub(super) async fn request_answer<C: TypedDispatchClient>(
     match contents::image_deltas(&mut client, session, panes, since).await {
         Ok(Ok(deltas)) => Ok(Answer::Deltas(deltas)),
         Ok(Err(error)) => Err(format!("{error:?}")),
-        Err(error) if no_contents(&error) => Ok(Answer::NoContents),
+        Err(error) if error.is_service_absent() => Ok(Answer::NoContents),
         Err(error) => Err(error.to_string()),
     }
 }
@@ -861,9 +853,11 @@ mod tests {
             };
             let mut served = self.0.lock().unwrap();
             if interface == "attach-image-contents-v1" && served.without_contents {
-                return failure(&format!(
-                    "no provider for service capability='x' kind='Query' interface='{interface}' \
-                     operation='{operation}'"
+                return Err(TypedDispatchClientError::server_code(
+                    interface,
+                    operation,
+                    bmux_ipc::ErrorCode::NotFound,
+                    "no provider for service",
                 ));
             }
             let reply = match operation {

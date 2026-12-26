@@ -136,7 +136,15 @@ pub struct AsyncServiceRequest {
     pub interface_id: String,
     pub operation: String,
     pub payload: Vec<u8>,
-    response: switchy_async::sync::oneshot::Sender<Result<Vec<u8>, String>>,
+    response: switchy_async::sync::oneshot::Sender<Result<Vec<u8>, CallFailure>>,
+}
+
+/// Why a call has no result.
+#[derive(Debug)]
+struct CallFailure {
+    /// What the server answered it with, if it did.
+    code: Option<bmux_ipc::ErrorCode>,
+    message: String,
 }
 
 impl AsyncServiceRequest {
@@ -156,11 +164,32 @@ impl AsyncServiceRequest {
             Ok(bytes) if bytes.len() > MAX_ASYNC_SERVICE_BYTES => {
                 Err("async service response exceeds size limit".into())
             }
-            Err(message) if message.len() > MAX_ASYNC_SERVICE_BYTES => {
-                Err("async service error exceeds size limit".into())
-            }
             response => response,
         };
+        self.answer(response.map_err(|message| (None, message)))
+    }
+
+    /// Complete a request the server answered with an error. The caller sees its `code`, and
+    /// can tell a service the server does not have from a call that failed.
+    ///
+    /// # Errors
+    /// Returns an error if the caller has stopped waiting.
+    pub fn refuse(self, code: bmux_ipc::ErrorCode, message: String) -> Result<(), String> {
+        self.answer(Err((Some(code), message)))
+    }
+
+    fn answer(
+        self,
+        response: Result<Vec<u8>, (Option<bmux_ipc::ErrorCode>, String)>,
+    ) -> Result<(), String> {
+        let response = response.map_err(|(code, message)| CallFailure {
+            code,
+            message: if message.len() > MAX_ASYNC_SERVICE_BYTES {
+                "async service error exceeds size limit".into()
+            } else {
+                message
+            },
+        });
         self.response
             .send(response)
             .map_err(|_| "async service caller closed".into())
@@ -406,7 +435,12 @@ impl TypedDispatchClient for AsyncServiceClient {
         let result = receiver
             .await
             .map_err(|_| closed("async service response closed"))?
-            .map_err(|message| error(&message))?;
+            .map_err(|CallFailure { code, message }| match code {
+                Some(code) => {
+                    TypedDispatchClientError::server_code(interface_id, operation, code, message)
+                }
+                None => error(&message),
+            })?;
         if result.len() > MAX_ASYNC_SERVICE_BYTES {
             return Err(error("async service response exceeds size limit"));
         }
@@ -563,6 +597,44 @@ mod tests {
         assert!(call.await.expect_err("cancelled").is_cancelled());
         assert!(request.is_cancelled());
         assert!(request.respond(Ok(vec![])).is_err());
+    }
+
+    #[switchy_async::test]
+    async fn a_service_the_server_lacks_is_absent_over_the_route_too() {
+        let (sender, mut requests) = switchy_async::sync::mpsc::channel(1);
+        let mut client = AsyncServiceClient::bind(1, sender).expect("route");
+        let denied = bmux_plugin_sdk::RemoteAccessDenied::Undeclared.refusal("new-service.read");
+        for (answer, absent) in [
+            (
+                Some((
+                    bmux_ipc::ErrorCode::NotFound,
+                    "no provider for service x".to_owned(),
+                )),
+                true,
+            ),
+            (Some((bmux_ipc::ErrorCode::PermissionDenied, denied)), true),
+            (
+                Some((
+                    bmux_ipc::ErrorCode::Internal,
+                    "no provider for service x".to_owned(),
+                )),
+                false,
+            ),
+            (None, false),
+        ] {
+            let call = client.invoke_service_raw("c", InvokeServiceKind::Query, "i", "o", vec![]);
+            let host = async {
+                let request = requests.recv().await.expect("request");
+                match answer {
+                    Some((code, message)) => request.refuse(code, message),
+                    None => request.respond(Err("no provider for service x".into())),
+                }
+                .expect("reply");
+            };
+            let (result, ()) = switchy_async::join!(call, host);
+            let error = bmux_plugin_sdk::TypedServiceClientError::from(result.unwrap_err());
+            assert_eq!(error.is_service_absent(), absent, "{error}");
+        }
     }
 
     #[switchy_async::test]

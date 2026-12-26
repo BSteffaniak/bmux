@@ -9646,16 +9646,17 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                     let response = client.start_request(invoke).await;
                     switchy_async::task::spawn(async move {
                     let _permit = permit;
-                    let result = match response {
+                    let response = match response {
                         Ok(response) => response.await,
                         Err(error) => Err(error),
-                    }.map_err(|error| error.to_string()).and_then(|response| {
-                        match response {
-                            bmux_ipc::Response::Ok(bmux_ipc::ResponsePayload::ServiceInvoked { payload }) => Ok(payload),
-                            other => Err(format!("unexpected async service response: {other:?}")),
-                        }
-                    });
-                    let _ = request.respond(result);
+                    };
+                    let _ = match response {
+                        Ok(bmux_ipc::Response::Ok(bmux_ipc::ResponsePayload::ServiceInvoked { payload })) => request.respond(Ok(payload)),
+                        Ok(bmux_ipc::Response::Err(error)) => request.refuse(error.code, error.message),
+                        Ok(other) => request.respond(Err(format!("unexpected async service response: {other:?}"))),
+                        Err(bmux_client::ClientError::ServerError { code, message }) => request.refuse(code, message),
+                        Err(error) => request.respond(Err(error.to_string())),
+                    };
                     });
                 }
             }
