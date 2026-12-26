@@ -73,8 +73,12 @@ impl Drive {
         .map(|(key, value)| format!("{key}={value}"))
         .collect::<Vec<_>>();
         let binary = super::support::bmux_binary();
+        // A killed test cannot run `drop`: the session ends with this process.
+        let owner = std::process::id().to_string();
         let mut start = vec![
             "start",
+            "--owner-pid",
+            &owner,
             "--name",
             "attach",
             "--size",

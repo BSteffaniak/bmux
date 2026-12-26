@@ -41,7 +41,9 @@ actions.
 
 - `bmux drive start [--size 80x24] [--cwd DIR] [--env K=V] [--name N] -- PROGRAM ARGS...`
   starts a program. It inherits your environment (PATH, HOME, ...), with
-  `TERM=xterm-256color`. Relative program paths resolve against `--cwd`.
+  `TERM=xterm-256color`. Relative program paths resolve against `--cwd`. With
+  `--owner-pid PID` the session ends when that process exits: a test passes its
+  own id, so that a killed test leaves no session behind.
 - `bmux drive press KEY...` sends keys: `Enter Esc Tab S-Tab Backspace Space Up
   Down Left Right Home End PgUp PgDn Insert Delete F1`-`F12`, single characters
   (`q`, `Q`, `/`, `:`), `C-c` (ctrl), `M-x` (alt), `S-Up` (shift), `C-M-Left`,

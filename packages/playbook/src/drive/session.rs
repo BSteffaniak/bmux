@@ -354,8 +354,9 @@ pub struct LaunchOptions {
     pub rows: u16,
 }
 
-/// Create the session directory and its private daemon server.
-pub async fn start_server(dir: &Path, bmux: &Path) -> Result<()> {
+/// Create the session directory and its private daemon server, which ends when
+/// process `owner` does, if one is given.
+pub async fn start_server(dir: &Path, bmux: &Path, owner: Option<u32>) -> Result<()> {
     private_drive_home()?;
     sandbox::create_private_directory(dir)
         .with_context(|| format!("drive session directory {} already exists", dir.display()))?;
@@ -394,6 +395,10 @@ pub async fn start_server(dir: &Path, bmux: &Path) -> Result<()> {
     let mut command = ProcessCommand::new(bmux);
     command.arg("server").arg("start").arg("--daemon");
     sandbox::apply_sandbox_env(&mut command, &paths, &root, &env, SandboxEnvMode::Inherit);
+    match owner {
+        Some(owner) => command.env("BMUX_SERVER_OWNER_PID", owner.to_string()),
+        None => command.env_remove("BMUX_SERVER_OWNER_PID"),
+    };
     let output = command
         .stdin(Stdio::null())
         .output()

@@ -234,6 +234,8 @@ pub struct StartOptions {
     pub rows: u16,
     pub timeout: Duration,
     pub quiet: Duration,
+    /// End the session when this process exits.
+    pub owner_pid: Option<u32>,
 }
 
 /// Input an agent sends.
@@ -322,7 +324,7 @@ impl Driver {
         };
         let resolved = session::resolve_program(program, &cwd)?;
         let dir = session::session_dir(&name);
-        if let Err(error) = session::start_server(&dir, &self.bmux).await {
+        if let Err(error) = session::start_server(&dir, &self.bmux, options.owner_pid).await {
             let _ = std::fs::remove_dir_all(&dir);
             return Err(error);
         }

@@ -512,6 +512,11 @@ async fn run_server_start_inner(
     let _managed_executable =
         super::startup_ownership::attest_managed_executable(foreground_internal)?;
     let managed_idle_policy = super::managed_companion::ManagedIdlePolicy::capture()?;
+    let launch_owner = if foreground_internal {
+        super::launch_owner::capture()?
+    } else {
+        None
+    };
     // Directory preparation can only tighten safe default-path permissions; it
     // never grants the launcher endpoint or lifetime-claim mutation authority.
     paths.ensure_runtime_dir()?;
@@ -882,6 +887,14 @@ async fn run_server_start_inner(
         std::future::pending::<()>().await;
     };
     switchy_async::pin!(managed_idle);
+    // Raced against the run, which it ends by asking for an ordinary shutdown.
+    let owner_exit = async {
+        super::launch_owner::exited(launch_owner).await;
+        switchy_log::info!("the process this server belongs to has exited; shutting down");
+        server.request_shutdown();
+        std::future::pending::<()>().await;
+    };
+    switchy_async::pin!(owner_exit);
     let listener = ownership.bind_endpoint(server.endpoint())?;
     #[cfg(unix)]
     let neutral = if live_plugins
@@ -920,6 +933,7 @@ async fn run_server_start_inner(
     let run_result = switchy_async::select! {
         result = single_terminal => result,
         () = &mut managed_idle => unreachable!("idle watcher remains pending after shutdown request"),
+        () = &mut owner_exit => unreachable!("owner watcher remains pending after shutdown request"),
         result = &mut server_loop => result,
         result = &mut plugin_bridge => result,
         () = &mut plugin_changes => unreachable!("plugin changes are served until shutdown"),

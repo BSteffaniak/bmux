@@ -288,3 +288,75 @@ fn drive_refuses_a_home_other_users_can_write() {
     std::fs::set_permissions(&drive, std::fs::Permissions::from_mode(0o700))
         .expect("restore drive home");
 }
+
+/// A session started for a process ends with it, however that process ends:
+/// a killed test runs none of its cleanup.
+#[test]
+fn a_session_ends_when_its_owner_is_killed() {
+    let home = Home::new();
+    let mut owner = Command::new("sleep").arg("600").spawn().expect("an owner");
+    let owner_pid = owner.id().to_string();
+    let program_file = home.path().join("program");
+    let program = format!("echo $$ > '{}'; exec sleep 600", program_file.display());
+    let start = home.json(&[
+        "start",
+        "--name",
+        "owned",
+        "--owner-pid",
+        &owner_pid,
+        "--",
+        "sh",
+        "-c",
+        &program,
+    ]);
+    assert_eq!(start["ok"], true, "{start:#}");
+    let server = pid_in(&server_metadata(&home.path().join("drive")));
+    bmux_test_support::wait::until("the program to start", || {
+        std::fs::read_to_string(&program_file).is_ok_and(|pid| pid.ends_with('\n'))
+    });
+    let program: libc::pid_t = std::fs::read_to_string(&program_file)
+        .expect("the program's id")
+        .trim()
+        .parse()
+        .expect("a process id");
+    // It stays for as long as its owner does.
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(alive(server) && alive(program), "the owner still runs");
+
+    owner.kill().expect("kill the owner");
+    owner.wait().expect("the owner's exit");
+    bmux_test_support::wait::until("the server to end", || !alive(server));
+    bmux_test_support::wait::until("the program to end", || !alive(program));
+}
+
+fn alive(pid: libc::pid_t) -> bool {
+    // SAFETY: signal 0 only checks that the process exists.
+    unsafe { libc::kill(pid, 0) == 0 }
+}
+
+/// The metadata file of the one server running under `directory`.
+fn server_metadata(directory: &Path) -> PathBuf {
+    let mut directories = vec![directory.to_path_buf()];
+    while let Some(directory) = directories.pop() {
+        for entry in std::fs::read_dir(directory).expect("a drive directory") {
+            let entry = entry.expect("an entry");
+            if entry.file_name() == "server-meta.json" {
+                return entry.path();
+            }
+            if entry.file_type().expect("its type").is_dir() {
+                directories.push(entry.path());
+            }
+        }
+    }
+    panic!("no server metadata");
+}
+
+fn pid_in(metadata: &Path) -> libc::pid_t {
+    let metadata: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(metadata).expect("server metadata"))
+            .expect("server metadata is JSON");
+    metadata["pid"]
+        .as_i64()
+        .and_then(|pid| pid.try_into().ok())
+        .expect("a process id")
+}

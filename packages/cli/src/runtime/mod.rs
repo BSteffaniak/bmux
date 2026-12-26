@@ -44,6 +44,7 @@ mod dispatch;
 mod doctor_cli;
 #[cfg(feature = "saved-hosts")]
 mod kiosk_cli;
+mod launch_owner;
 mod logs_cli;
 mod logs_watch;
 mod managed_companion;

@@ -240,6 +240,9 @@ pub struct StartArgs {
     pub env: Vec<String> [.long().value_name("KEY=VALUE")],
     /// Seconds to wait for the first screen to settle
     pub timeout: f64 [.long().default_value(DEFAULT_START_TIMEOUT.as_secs_f64().to_string())],
+    /// End the session when this process exits (a test passes its own id, so
+    /// that nothing outlives it when it is killed)
+    pub owner_pid: Option<u32> [.long().value_name("PID")],
     /// The program and its arguments, after --
     pub command: Vec<String> [.last(true).required(true).value_name("PROGRAM")],
 }
@@ -265,6 +268,7 @@ impl StartArgs {
             rows,
             timeout: seconds(self.timeout)?,
             quiet: DEFAULT_QUIET,
+            owner_pid: self.owner_pid,
         })
     }
 }

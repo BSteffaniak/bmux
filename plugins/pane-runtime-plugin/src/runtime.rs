@@ -4716,6 +4716,8 @@ fn clear_managed_launch_env(command: &mut SpawnCommand) {
         "BMUX_MANAGED_TARGET_IDENTITY",
         "BMUX_MANAGED_TARGET_ID",
         "BMUX_MANAGED_IDLE_GRACE_SECONDS",
+        // A server that ends with the process that started it (`bmux drive`).
+        "BMUX_SERVER_OWNER_PID",
     ] {
         command.env_remove(key);
     }
@@ -17689,6 +17691,7 @@ exit 7"#
             "BMUX_MANAGED_TARGET_IDENTITY",
             "BMUX_MANAGED_TARGET_ID",
             "BMUX_MANAGED_IDLE_GRACE_SECONDS",
+            "BMUX_SERVER_OWNER_PID",
         ] {
             command.env(key, "parent-owned");
         }
@@ -17699,6 +17702,7 @@ exit 7"#
             "BMUX_MANAGED_TARGET_IDENTITY",
             "BMUX_MANAGED_TARGET_ID",
             "BMUX_MANAGED_IDLE_GRACE_SECONDS",
+            "BMUX_SERVER_OWNER_PID",
         ] {
             assert!(command.get_env(key).is_none());
         }
