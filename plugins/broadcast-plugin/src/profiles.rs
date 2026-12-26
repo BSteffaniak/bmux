@@ -137,6 +137,15 @@ pub(crate) fn selected(root: &Path, selected: Option<&str>) -> Result<Profile, &
         .cloned()
         .ok_or("profile_not_found")
 }
+/// The lock on the profiles, released explicitly: closing the file is not enough while a
+/// child that another thread is starting still has its copy of the open file.
+struct ProfilesLock(std::fs::File);
+impl Drop for ProfilesLock {
+    fn drop(&mut self) {
+        // On failure, closing the file still releases it.
+        let _ = self.0.unlock();
+    }
+}
 /// Lock the entire read-modify-write transaction. Never used by inspection.
 pub(crate) fn update(
     root: &Path,
@@ -148,8 +157,9 @@ pub(crate) fn update(
     profile.validate()?;
     let dir = root.join("broadcast");
     private_dir(&dir, true)?;
-    let _lock =
-        crate::platform::lock(&dir.join("profiles.lock")).map_err(|_| "profiles_locked_retry")?;
+    let _lock = ProfilesLock(
+        crate::platform::lock(&dir.join("profiles.lock")).map_err(|_| "profiles_locked_retry")?,
+    );
     let mut profiles = load(root)?;
     if !profiles.profiles.contains_key(key) && profiles.profiles.len() >= 32 {
         return Err("profile_limit");
@@ -218,6 +228,17 @@ mod tests {
         assert_eq!(selected(dir.path(), None).unwrap().channel, "a");
         assert_eq!(selected(dir.path(), Some("b")).unwrap().channel, "b");
         assert!(selected(dir.path(), Some("missing")).is_err());
+    }
+    #[test]
+    fn a_copy_of_the_open_lock_file_does_not_keep_the_lock() {
+        let dir = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let path = dir.path().join("profiles.lock");
+        let lock = ProfilesLock(crate::platform::lock(&path).unwrap());
+        // What a child has between its fork and its exec.
+        let _copy = lock.0.try_clone().unwrap();
+        assert!(crate::platform::lock(&path).is_err());
+        drop(lock);
+        assert!(crate::platform::lock(&path).is_ok());
     }
     #[test]
     fn corrupt_is_not_reset() {
