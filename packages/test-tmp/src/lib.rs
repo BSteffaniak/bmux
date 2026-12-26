@@ -60,6 +60,86 @@ fn default_root() -> PathBuf {
     std::env::temp_dir()
 }
 
+/// The variable naming the cache of executable digests and images
+/// (`bmux_plugin::EXECUTABLE_DIGEST_CACHE_ENV`).
+const DIGEST_CACHE_ENV: &str = "BMUX_EXECUTABLE_DIGEST_CACHE";
+
+/// Has this process, and every bmux it starts, share the run's [`executable_digest_cache`]
+/// by setting `BMUX_EXECUTABLE_DIGEST_CACHE` when it is not set.
+///
+/// Test support calls this before it starts a bmux or loads a plugin's library, so tests run
+/// without nextest never use the user's own cache.
+///
+/// # Panics
+/// As [`executable_digest_cache`].
+pub fn share_executable_digests() {
+    static SHARED: std::sync::Once = std::sync::Once::new();
+    SHARED.call_once(|| {
+        let selected = std::env::var_os(DIGEST_CACHE_ENV);
+        if cfg!(unix) && selected.is_none_or(|path| !Path::new(&path).is_absolute()) {
+            let directory = executable_digest_cache();
+            // SAFETY: a test process, before its first bmux. The standard library
+            // serialises this with every access through it, as tests' other code uses.
+            unsafe { std::env::set_var(DIGEST_CACHE_ENV, directory) };
+        }
+    });
+}
+
+/// The directory where the tests of a run remember executable digests and images: the one
+/// `BMUX_EXECUTABLE_DIGEST_CACHE` names, otherwise the one nextest runs use
+/// (`scripts/nextest-test-tmpdir.sh`), created if missing.
+///
+/// It is under [`root`], like the state of the servers that tests start. Each server keeps a
+/// copy of its executable there, over a gigabyte for a debug build, which can only be a hard
+/// link of a remembered one on the same mount.
+///
+/// # Panics
+/// When the directory cannot be created, or is not the current user's alone.
+#[must_use]
+pub fn executable_digest_cache() -> PathBuf {
+    if let Some(selected) = std::env::var_os(DIGEST_CACHE_ENV).map(PathBuf::from)
+        && selected.is_absolute()
+    {
+        return selected;
+    }
+    digest_cache_in(&root())
+}
+
+#[cfg(unix)]
+fn digest_cache_in(root: &Path) -> PathBuf {
+    use std::os::unix::fs::MetadataExt as _;
+    // What this process creates is owned by its effective user.
+    let probe = scratch_dir_in(root, "bmux-test-user");
+    let user = std::fs::metadata(&probe)
+        .unwrap_or_else(|error| panic!("inspect {}: {error}", probe.display()))
+        .uid();
+    let directory = root.join(format!("bmux-test-{user}"));
+    let cache = directory.join("executable-digests");
+    for path in [&directory, &cache] {
+        match create_private_dir(path) {
+            Err(error) if error.kind() != std::io::ErrorKind::AlreadyExists => {
+                panic!("create {}: {error}", path.display())
+            }
+            _ => {}
+        }
+        // Not through a symbolic link, and never a directory another user could change.
+        let metadata = std::fs::symlink_metadata(path)
+            .unwrap_or_else(|error| panic!("inspect {}: {error}", path.display()));
+        assert!(
+            metadata.is_dir() && metadata.uid() == user && metadata.mode() & 0o077 == 0,
+            "{} is not a private directory of the current user",
+            path.display()
+        );
+    }
+    cache
+}
+
+/// Elsewhere executable digests are not remembered.
+#[cfg(not(unix))]
+fn digest_cache_in(root: &Path) -> PathBuf {
+    root.join("bmux-executable-digests")
+}
+
 /// Creates the directory `path` (which must not exist; its parent must) private to
 /// the current user: mode `0o700` on Unix, and on Windows owned by the current user
 /// with a protected DACL granting only that user, inherited by what is created in it.
@@ -368,6 +448,30 @@ mod tests {
         .unwrap();
         assert!(!first.exists());
         assert!(!second.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_digest_cache_is_private_and_shared_by_a_run() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let root = PrivateRoot::new("digests");
+        let cache = digest_cache_in(root.path());
+        assert!(cache.starts_with(root.path()));
+        for path in [&cache, cache.parent().unwrap()] {
+            let mode = std::fs::metadata(path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o700, "{}", path.display());
+        }
+        std::fs::write(cache.join("entry"), b"").unwrap();
+        assert_eq!(digest_cache_in(root.path()), cache);
+        assert!(cache.join("entry").exists());
+
+        std::fs::set_permissions(&cache, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let shared = root.path().to_path_buf();
+        assert!(
+            std::thread::spawn(move || digest_cache_in(&shared))
+                .join()
+                .is_err()
+        );
     }
 
     #[test]

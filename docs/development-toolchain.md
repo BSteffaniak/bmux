@@ -89,7 +89,9 @@ The same script points `BMUX_EXECUTABLE_DIGEST_CACHE` at a directory inside it.
 BMUX remembers each executable's SHA-256 by its file identity (and where
 verified
 retained images of it were published), so a build is hashed once per run, and
-later servers hard-link its retained image instead of copying it. Outside tests
+later servers hard-link its retained image instead of copying it. Hard links do not cross
+mounts, so the directory has to be on the mount of the tests' state. Without nextest,
+`bmux_test_tmp::share_executable_digests` selects the same directory. Outside tests
 the cache lives in the user's cache directory, found from the account database,
 so processes with an isolated `HOME` share it too.
 

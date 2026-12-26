@@ -222,6 +222,7 @@ impl TestHost {
     }
 
     fn over(mode: Mode, data_dir: std::path::PathBuf, stores_files: bool) -> Self {
+        bmux_test_tmp::share_executable_digests();
         let extensions = Arc::new(ExtensionPoints::new());
         bmux_plugin::host_lifecycle::declare(&extensions)
             .expect("a fresh host declares the lifecycle point once");

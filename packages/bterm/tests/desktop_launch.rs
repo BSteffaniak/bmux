@@ -9,6 +9,10 @@ fn command(root: &std::path::Path) -> Command {
     let mut command = Command::new(stable_executable::cargo_bin(env!("CARGO_BIN_EXE_bterm")));
     command
         .env_clear()
+        .env(
+            "BMUX_EXECUTABLE_DIGEST_CACHE",
+            bmux_test_tmp::executable_digest_cache(),
+        )
         .env("HOME", root)
         .env("XDG_CONFIG_HOME", root.join("config"))
         .env("XDG_DATA_HOME", root.join("data"))

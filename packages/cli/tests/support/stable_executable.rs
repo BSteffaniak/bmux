@@ -23,6 +23,9 @@ use std::path::{Path, PathBuf};
 /// `uplifted` itself when no link can be made.
 #[must_use]
 pub fn cargo_bin(uplifted: &str) -> PathBuf {
+    // The servers it starts keep a copy of it: a link of the run's, never one of the
+    // user's own cache.
+    bmux_test_tmp::share_executable_digests();
     // Resolved once per test process and executable.
     static RESOLVED: std::sync::Mutex<Vec<(String, PathBuf)>> = std::sync::Mutex::new(Vec::new());
     let mut resolved = RESOLVED

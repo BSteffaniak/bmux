@@ -164,6 +164,10 @@ impl Inspection {
         ] {
             command.env(name, self.root.join(directory));
         }
+        command.env(
+            "BMUX_EXECUTABLE_DIGEST_CACHE",
+            bmux_test_tmp::executable_digest_cache(),
+        );
         // Inspection uses only the selected bundle, never PATH discovery.
         command.env("PATH", self.root.join("w"));
         // A coverage build (cargo llvm-cov) writes its profile where this names, outside

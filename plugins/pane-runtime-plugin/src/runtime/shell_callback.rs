@@ -167,6 +167,7 @@ mod tests {
     /// to it is caught again (here, rewriting it with bytes of the same length).
     #[test]
     fn prepared_images_are_reused_until_their_file_changes() {
+        bmux_test_support::share_executable_digests();
         let temporary = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let root = temporary.path().canonicalize().unwrap();
         let first = super::prepare(&root).unwrap();
@@ -216,6 +217,7 @@ mod tests {
 
     #[test]
     fn cached_callback_survives_source_removal_and_rejects_corruption() {
+        bmux_test_support::share_executable_digests();
         let temporary = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let root = temporary.path().canonicalize().unwrap();
         let source = root.join("bmux");

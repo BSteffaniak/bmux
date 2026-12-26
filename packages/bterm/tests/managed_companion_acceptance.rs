@@ -134,6 +134,10 @@ impl Fixture {
         ] {
             command.env(key, self.root.join(relative));
         }
+        command.env(
+            "BMUX_EXECUTABLE_DIGEST_CACHE",
+            bmux_test_tmp::executable_digest_cache(),
+        );
         // No executable may be selected through the caller's PATH.
         command.env("PATH", "/usr/bin:/bin");
         command

@@ -13,4 +13,4 @@ pub mod wait;
 pub mod wire_fixture;
 pub mod xterm_oracle;
 
-pub use bmux_test_tmp::scratch_dir;
+pub use bmux_test_tmp::{scratch_dir, share_executable_digests};

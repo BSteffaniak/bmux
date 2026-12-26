@@ -143,6 +143,7 @@ async fn scoped_static_loader_creation_and_retained_outcome_parity() {
     .await;
 }
 fn dynamic_artifact() -> DefinitionArtifact {
+    bmux_test_support::share_executable_digests();
     let path = std::env::var_os("BMUX_ACCEPTANCE_NATIVE_ARTIFACT")
         .expect("set BMUX_ACCEPTANCE_NATIVE_ARTIFACT to the scoped_loader_native cdylib (tests/native_loader_parity.py does)");
     let path = std::path::PathBuf::from(path);
@@ -574,6 +575,7 @@ async fn scoped_dynamic_host_services_async_route_and_subscriptions() {
 #[test]
 #[ignore = "needs the rejection fixtures: run tests/native_loader_parity.py"]
 fn native_loader_rejections() {
+    bmux_test_support::share_executable_digests();
     let root = std::path::PathBuf::from(std::env::var_os("BMUX_REJECTION_FIXTURES").unwrap());
     let details = |path: &std::path::Path| {
         let Err(bmux_plugin_sdk::PluginError::ServiceProtocol { details }) =
