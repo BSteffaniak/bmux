@@ -12,18 +12,24 @@
 //! [`AttachPlugins::next`]): a stopping frontend may wait for a prompt that
 //! only the loop can take down. A plugin's new version starts only after the
 //! instance of the old one ended.
+//!
+//! Changed settings take the same way for the plugins that say they take them live: their
+//! instance here is started again with the new ones, and with the previous ones when that fails.
+//! While the server's part refuses them, the instance here has the settings that part keeps.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, RwLock};
 
+use bmux_config::live::LiveSettings;
 use bmux_config::{BmuxConfig, ConfigPaths};
 use bmux_plugin::attach_presentation_port::AttachPresentationFacts;
 use bmux_plugin::{AttachAlerts, AttachPresentationResources, PluginRegistry, RegisteredPlugin};
 use bmux_plugin_sdk::definition::ComponentRole;
 use bmux_plugin_sdk::host_points::{
     host_installed_events,
+    host_plugin_settings::RefusedSettings,
     host_plugins_events::{self, PluginSet},
 };
 use switchy_async::sync::{broadcast, watch};
@@ -74,6 +80,14 @@ pub struct Changed {
     pub registry: PluginRegistry,
     /// Changed plugins whose old instance did not end.
     pub stuck: BTreeSet<String>,
+    /// Plugins that did not start with their changed settings and run with the previous ones.
+    pub refused: BTreeSet<String>,
+}
+
+/// Plugins being started again for their changed settings, and what to go back to.
+struct Resetting {
+    ids: BTreeSet<String>,
+    before: BmuxConfig,
 }
 
 /// See the [module documentation](self).
@@ -95,7 +109,21 @@ pub struct AttachPlugins {
     /// The step under way, and whether another change arrived meanwhile.
     step: Option<RunningStep>,
     again: bool,
+    /// What the configuration files say, and whether that or `held` still has to be taken over
+    /// after the step under way.
+    wanted: BmuxConfig,
+    stale: bool,
+    /// The settings that the server's parts of some plugins go on with, because they refused the
+    /// ones in the files. Their parts here have the same.
+    held: PluginSettings,
+    resetting: Option<Resetting>,
+    /// The settings that plugins here did not start with. They are tried again when they are
+    /// different, not with every change of something else.
+    refused: PluginSettings,
 }
+
+/// By plugin id; `None` for no settings at all.
+pub type PluginSettings = BTreeMap<String, Option<bmux_toml::Value>>;
 
 impl AttachPlugins {
     /// Show the plugins of `registry` in `view`.
@@ -142,6 +170,11 @@ impl AttachPlugins {
             server: None,
             step: None,
             again: false,
+            wanted: config.clone(),
+            stale: false,
+            held: PluginSettings::new(),
+            resetting: None,
+            refused: PluginSettings::new(),
         };
         let started = plugins.show(None, view).await;
         plugins.keep(started);
@@ -152,6 +185,143 @@ impl AttachPlugins {
     #[must_use]
     pub fn fired(&self) -> Arc<Fired> {
         Arc::clone(&self.fired)
+    }
+
+    /// The plugins shown now.
+    #[must_use]
+    pub const fn registry(&self) -> Option<&PluginRegistry> {
+        self.registry.as_ref()
+    }
+
+    /// Say in `settings` which plugins run on with the settings they have.
+    pub fn hold_settings(&self, settings: &LiveSettings, view: &AttachViewState) {
+        let Some(registry) = &self.registry else {
+            return;
+        };
+        let enabled = view
+            .command_state
+            .as_ref()
+            .map(|state| &state.enabled_plugins);
+        settings.hold_plugins(
+            registry
+                .iter()
+                .filter(|plugin| !plugin.declaration.lifecycle.live_settings)
+                .map(|plugin| plugin.declaration.id.as_str())
+                .filter(|id| {
+                    enabled.is_none_or(|enabled| enabled.iter().any(|enabled| enabled == id))
+                }),
+        );
+    }
+
+    /// Go on with `config`, once the step under way is done.
+    pub fn configure(&mut self, config: &BmuxConfig, view: &mut AttachViewState) {
+        self.wanted = config.clone();
+        self.renew(view);
+    }
+
+    /// Give the plugins in `held` these settings and not the configured ones, until they are no
+    /// longer in it.
+    pub fn hold_back(&mut self, held: PluginSettings, view: &mut AttachViewState) {
+        if self.held != held {
+            self.held = held;
+            self.renew(view);
+        }
+    }
+
+    fn renew(&mut self, view: &mut AttachViewState) {
+        self.stale = true;
+        if self.step.is_none() {
+            self.take_config(view);
+        }
+    }
+
+    /// Use the configuration that waits: start the plugins shown here again
+    /// whose settings are different, if they take them live.
+    fn take_config(&mut self, view: &mut AttachViewState) {
+        if !std::mem::take(&mut self.stale) {
+            return;
+        }
+        let Some(registry) = self.registry.clone() else {
+            return;
+        };
+        let mut next = self.wanted.clone();
+        for (id, settings) in &self.held {
+            set_settings(&mut next, id, settings.as_ref());
+        }
+        keep_refused(&mut self.refused, &self.config, &mut next);
+        let before = std::mem::replace(&mut self.config, next);
+        self.replace_command_state(registry.clone(), view);
+        let ids = resettable(&registry, &before, &self.config);
+        if ids.is_empty() {
+            return;
+        }
+        switchy_log::info!(?ids, "attach.plugins.settings_changed");
+        self.resetting = Some(Resetting {
+            ids: ids.clone(),
+            before,
+        });
+        self.stop(registry, ids, view);
+    }
+
+    /// Run this client's plugin commands with `registry` and the configuration.
+    fn replace_command_state(&self, registry: PluginRegistry, view: &mut AttachViewState) {
+        let state = view.command_state.as_ref().and_then(|state| {
+            state
+                .with(self.config.clone(), registry)
+                .inspect_err(|error| {
+                    switchy_log::warn!(error = %format!("{error:#}"), "attach keeps its previous commands");
+                })
+                .ok()
+        });
+        if state.is_some() {
+            view.command_state = state;
+        }
+    }
+
+    /// Take down what the plugins `changed` show, then go on with `next`.
+    fn stop(&mut self, next: PluginRegistry, changed: BTreeSet<String>, view: &AttachViewState) {
+        self.shown.retain(|id, _| !changed.contains(id));
+        let ending = view
+            .owned_frontends
+            .as_ref()
+            .map(|frontends| frontends.take(&changed));
+        self.step = Some(Box::pin(async move {
+            let stuck = match ending {
+                Some(ending) => ending.deactivate().await,
+                None => BTreeSet::new(),
+            };
+            Step::Stopped {
+                next,
+                changed,
+                stuck,
+            }
+        }));
+    }
+
+    /// Start those of `started` that failed with changed settings again with
+    /// the previous ones. Returns their ids.
+    fn go_back(&mut self, started: &Started, view: &mut AttachViewState) -> BTreeSet<String> {
+        let Some(Resetting { ids, before }) = self.resetting.take() else {
+            return BTreeSet::new();
+        };
+        let failed = started
+            .iter()
+            .filter(|(id, kept)| kept.is_none() && ids.contains(id))
+            .map(|(id, _)| id.clone())
+            .collect::<BTreeSet<_>>();
+        if failed.is_empty() {
+            return failed;
+        }
+        for id in &failed {
+            let refused = set_settings(&mut self.config, id, before.plugins.settings.get(id));
+            self.refused.insert(id.clone(), refused);
+        }
+        if let Some(registry) = self.registry.clone() {
+            self.replace_command_state(registry, view);
+        }
+        let starting = self.show(Some(&failed), view);
+        self.step = Some(Box::pin(async move { Step::Kept(starting.await) }));
+        failed
     }
 
     /// Whether `step` announces other plugins than the server had when this
@@ -235,48 +405,25 @@ impl AttachPlugins {
         match step {
             Step::Announced(set) => self.announced(set),
             Step::Installed => self.follow(),
-            Step::Scanned(None) => self.finish(),
+            Step::Scanned(None) => self.finish(view),
             Step::Scanned(Some(scanned)) => {
                 let next = admissible(self.server.as_deref(), self.registry.as_ref(), scanned);
                 let changed = changes(self.registry.as_ref(), &next);
                 if changed.is_empty() {
-                    self.finish();
+                    self.finish(view);
                     return None;
                 }
                 switchy_log::info!(?changed, "attach.plugins.changed");
-                self.shown.retain(|id, _| !changed.contains(id));
-                let ending = view
-                    .owned_frontends
-                    .as_ref()
-                    .map(|frontends| frontends.take(&changed));
-                self.step = Some(Box::pin(async move {
-                    let stuck = match ending {
-                        Some(ending) => ending.deactivate().await,
-                        None => BTreeSet::new(),
-                    };
-                    Step::Stopped {
-                        next,
-                        changed,
-                        stuck,
-                    }
-                }));
+                // Another version may take what this one did not.
+                self.refused.retain(|id, _| !changed.contains(id));
+                self.stop(next, changed, view);
             }
             Step::Stopped {
                 next,
                 mut changed,
                 stuck,
             } => {
-                let command_state = view.command_state.as_ref().and_then(|state| {
-                    state
-                        .with_registry(next.clone())
-                        .inspect_err(|error| {
-                            switchy_log::warn!(error = %format!("{error:#}"), "attach keeps its previous commands");
-                        })
-                        .ok()
-                });
-                if command_state.is_some() {
-                    view.command_state = command_state;
-                }
+                self.replace_command_state(next.clone(), view);
                 changed.retain(|id| !stuck.contains(id));
                 self.registry = Some(next.clone());
                 let starting = self.show(Some(&changed), view);
@@ -284,11 +431,21 @@ impl AttachPlugins {
                 return Some(Changed {
                     registry: next,
                     stuck,
+                    refused: BTreeSet::new(),
                 });
             }
             Step::Kept(started) => {
+                let refused = self.go_back(&started, view);
                 self.keep(started);
-                self.finish();
+                if refused.is_empty() {
+                    self.finish(view);
+                } else if let Some(registry) = self.registry.clone() {
+                    return Some(Changed {
+                        registry,
+                        stuck: BTreeSet::new(),
+                        refused,
+                    });
+                }
             }
         }
         None
@@ -300,7 +457,8 @@ impl AttachPlugins {
         }
     }
 
-    fn finish(&mut self) {
+    fn finish(&mut self, view: &mut AttachViewState) {
+        self.take_config(view);
         if std::mem::take(&mut self.again) {
             self.follow();
         }
@@ -418,6 +576,61 @@ fn admissible(
     next
 }
 
+/// Give the plugin `id` other settings in `config`. Returns those it had.
+fn set_settings(
+    config: &mut BmuxConfig,
+    id: &str,
+    settings: Option<&bmux_toml::Value>,
+) -> Option<bmux_toml::Value> {
+    let all = &mut config.plugins.settings;
+    match settings {
+        Some(settings) => all.insert(id.to_owned(), settings.clone()),
+        None => all.remove(id),
+    }
+}
+
+/// The settings that the plugins in `refused` go on with in the server.
+pub fn kept_by_server<'a>(
+    refused: impl IntoIterator<Item = &'a RefusedSettings>,
+) -> PluginSettings {
+    let kept = |refused: &RefusedSettings| {
+        let mut document = bmux_toml::from_str::<bmux_toml::Table>(refused.kept.as_ref()?)
+            .inspect_err(
+                |_| switchy_log::warn!(plugin_id = %refused.id, "attach.plugins.kept_unreadable"),
+            )
+            .ok()?;
+        Some((refused.id.clone(), document.remove("settings")))
+    };
+    refused.into_iter().filter_map(kept).collect()
+}
+
+/// Leave the plugins whose settings in `next` are still those they refused with the ones they
+/// run with, and forget the refusals that are over.
+fn keep_refused(refused: &mut PluginSettings, running: &BmuxConfig, next: &mut BmuxConfig) {
+    refused.retain(|id, refused| next.plugins.settings.get(id) == refused.as_ref());
+    for id in refused.keys() {
+        set_settings(next, id, running.plugins.settings.get(id));
+    }
+}
+
+/// The plugins with a part here whose settings differ between two configurations and that take
+/// them live.
+fn resettable(
+    registry: &PluginRegistry,
+    before: &BmuxConfig,
+    after: &BmuxConfig,
+) -> BTreeSet<String> {
+    registry
+        .iter()
+        .filter(|plugin| {
+            plugin.declaration.lifecycle.live_settings
+                && plugin.has_component(ComponentRole::Frontend)
+        })
+        .map(|plugin| plugin.manifest.id.clone())
+        .filter(|id| before.plugins.settings.get(id) != after.plugins.settings.get(id))
+        .collect()
+}
+
 /// The plugins that differ between what is `shown` and `next`.
 fn changes(shown: Option<&PluginRegistry>, next: &PluginRegistry) -> BTreeSet<String> {
     let same = |left: &RegisteredPlugin, right: &RegisteredPlugin| {
@@ -518,6 +731,82 @@ mod tests {
             ["b.newer", "c.gone", "d.new"]
         );
         assert_eq!(changes(None, &next).len(), 3);
+    }
+
+    #[test]
+    fn only_frontends_that_take_changed_settings_start_again() {
+        let mut registry = registry(&[
+            ("a.live", "1.0.0", "frontend"),
+            ("b.held", "1.0.0", "frontend"),
+            ("c.same", "1.0.0", "frontend"),
+        ]);
+        let mut shown = PluginRegistry::new();
+        for plugin in registry.iter() {
+            let mut plugin = plugin.clone();
+            plugin.declaration.lifecycle.live_settings = plugin.manifest.id != "b.held";
+            shown.register(plugin).expect("one plugin per id");
+        }
+        std::mem::swap(&mut registry, &mut shown);
+        let before = BmuxConfig::default();
+        let mut after = before.clone();
+        for id in ["a.live", "b.held", "d.absent"] {
+            let settings = bmux_toml::Value::Table(bmux_toml::Table::new());
+            after.plugins.settings.insert(id.to_owned(), settings);
+        }
+        let changed = resettable(&registry, &before, &after);
+        assert_eq!(changed.iter().collect::<Vec<_>>(), ["a.live"]);
+    }
+
+    #[test]
+    fn refused_settings_are_not_tried_again_until_they_change() {
+        let config = |value: Option<i64>| {
+            let mut config = BmuxConfig::default();
+            if let Some(value) = value {
+                let settings = bmux_toml::Value::Integer(value);
+                config
+                    .plugins
+                    .settings
+                    .insert("a.live".to_owned(), settings);
+            }
+            config
+        };
+        let running = config(None);
+        let mut refused = PluginSettings::from([("a.live".to_owned(), Some(2.into()))]);
+        // Something else changed.
+        let mut next = config(Some(2));
+        keep_refused(&mut refused, &running, &mut next);
+        assert_eq!(next.plugins.settings, running.plugins.settings);
+        assert_eq!(refused.len(), 1);
+        let mut next = config(Some(3));
+        keep_refused(&mut refused, &running, &mut next);
+        assert_eq!(next.plugins.settings, config(Some(3)).plugins.settings);
+        assert!(refused.is_empty());
+    }
+
+    #[test]
+    fn the_settings_that_the_server_keeps_arrive_as_they_are() {
+        let text = "label = 'a \"b\"'\nnested = { on = true, at = 2026-12-26, list = [1, 2.5] }\n";
+        let settings = bmux_toml::Value::Table(bmux_toml::from_str(text).unwrap());
+        let refused = |id: &str, kept| RefusedSettings {
+            id: id.to_owned(),
+            reason: String::new(),
+            runs: true,
+            kept,
+        };
+        let document = crate::runtime::plugin_runtime::kept_document;
+        let kept = kept_by_server(&[
+            refused("a.some", Some(document(Some(&settings)))),
+            refused("b.none", Some(document(None))),
+            refused("c.gone", None),
+        ]);
+        assert_eq!(
+            kept,
+            [
+                ("a.some".to_owned(), Some(settings)),
+                ("b.none".to_owned(), None)
+            ]
+            .into()
+        );
     }
 
     #[test]

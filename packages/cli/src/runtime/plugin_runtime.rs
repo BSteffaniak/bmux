@@ -8,6 +8,8 @@ pub(super) use event_queue::{
     STARTING_WAIT, STOP_EVENTS_LIMIT, dispatch_event, dispatch_stopping_event,
 };
 pub(super) use live::{LiveFacts, LivePlugin, LivePlugins, PluginSnapshot};
+#[cfg(test)]
+pub(super) use live_change::kept_document;
 pub(super) use live_change::{
     ConfigChanges, PluginChanges, PluginHost, PluginProblems, SettingsRefusals, running_plugins,
 };
@@ -74,17 +76,12 @@ impl RuntimeCommandState {
         self.connection_target.as_deref()
     }
 
-    /// This runtime with the plugins of `registry` instead of its own.
-    pub(super) fn with_registry(&self, registry: PluginRegistry) -> Result<Self> {
+    /// This runtime with `config` and the plugins of `registry` instead of its own.
+    pub(super) fn with(&self, config: BmuxConfig, registry: PluginRegistry) -> Result<Self> {
         let state = Self {
             connection_target: self.connection_target.clone(),
             runtime_owner: self.runtime_owner.clone(),
-            ..compose_runtime_command_state(
-                self.config.clone(),
-                self.paths.clone(),
-                Arc::new(registry),
-                None,
-            )?
+            ..compose_runtime_command_state(config, self.paths.clone(), Arc::new(registry), None)?
         };
         mark_runtime_command_state_remote(&state);
         Ok(state)

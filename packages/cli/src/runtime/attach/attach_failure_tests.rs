@@ -2736,6 +2736,47 @@ fn attach_state_reply<T: serde::Serialize>(value: T) -> FakeAnswer {
     )
 }
 
+/// Scroll up, and wait for the capture of the history that frozen scrollback takes.
+async fn scroll_into_a_capture(server: &FakeAttachServer, handle: &HeadlessAttachTerminalHandle) {
+    use bmux_pane_runtime_plugin_api::attach_runtime_state as state;
+    server.answer(
+        "attach-history-capture-v1",
+        attach_state_reply(state::HistoryCaptureV1 {
+            width: 78,
+            height: 22,
+            history_truncated: false,
+            history_line_count: 200,
+            capture_id: Uuid::from_u128(0xca97),
+            pin: state::PaneScrollbackPin {
+                pane_id: FAKE_PANE,
+                pin_id: 1,
+                total_scrolled_rows: 100,
+                max_scrollback_offset: 100,
+                stream_end: 0,
+            },
+        }),
+    );
+    for operation in [
+        "read-capture-slices",
+        "attach-history-slice-v1",
+        "attach-main-row-slice-v1",
+    ] {
+        server.answer(operation, FakeAnswer::Silence);
+    }
+    handle
+        .send_event(Event::Mouse(MouseEvent {
+            kind: MouseEventKind::ScrollUp,
+            column: 10,
+            row: 10,
+            modifiers: KeyModifiers::NONE,
+        }))
+        .unwrap();
+    eventually("the frozen scrollback", || {
+        server.served("attach-history-capture-v1") > 0 && handle.scrollback_active()
+    })
+    .await;
+}
+
 impl QuietAttachment {
     async fn start(config: BmuxConfig) -> Self {
         let (client, server) = FakeAttachServer::connect(FakeSession::Present).await;
@@ -2843,48 +2884,7 @@ impl QuietAttachment {
             bmux_config::ScrollbackMode::Frozen,
         )
         .unwrap();
-        self.scroll_into_a_capture().await;
-    }
-
-    /// Scroll up, and wait for the capture of the history that frozen scrollback takes.
-    async fn scroll_into_a_capture(&self) {
-        use bmux_pane_runtime_plugin_api::attach_runtime_state as state;
-        self.server.answer(
-            "attach-history-capture-v1",
-            attach_state_reply(state::HistoryCaptureV1 {
-                width: 78,
-                height: 22,
-                history_truncated: false,
-                history_line_count: 200,
-                capture_id: Uuid::from_u128(0xca97),
-                pin: state::PaneScrollbackPin {
-                    pane_id: FAKE_PANE,
-                    pin_id: 1,
-                    total_scrolled_rows: 100,
-                    max_scrollback_offset: 100,
-                    stream_end: 0,
-                },
-            }),
-        );
-        for operation in [
-            "read-capture-slices",
-            "attach-history-slice-v1",
-            "attach-main-row-slice-v1",
-        ] {
-            self.server.answer(operation, FakeAnswer::Silence);
-        }
-        self.handle
-            .send_event(Event::Mouse(MouseEvent {
-                kind: MouseEventKind::ScrollUp,
-                column: 10,
-                row: 10,
-                modifiers: KeyModifiers::NONE,
-            }))
-            .unwrap();
-        eventually("the frozen scrollback", || {
-            self.server.served("attach-history-capture-v1") > 0 && self.handle.scrollback_active()
-        })
-        .await;
+        scroll_into_a_capture(&self.server, &self.handle).await;
     }
 
     /// How often the loop runs in ten seconds in which nothing happens.
@@ -4378,6 +4378,9 @@ async fn scrollback_freezes_as_the_attachments_own_configuration_says() {
     let mut config = BmuxConfig::default();
     config.behavior.scrollback.mode = bmux_config::ScrollbackMode::Frozen;
     let attachment = QuietAttachment::start(config).await;
-    attachment.scroll_into_a_capture().await;
+    scroll_into_a_capture(&attachment.server, &attachment.handle).await;
     attachment.end().await;
 }
+
+#[path = "live_config_tests.rs"]
+mod live_config_tests;
