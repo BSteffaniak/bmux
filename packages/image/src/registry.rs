@@ -36,6 +36,43 @@ struct KittyChunkAccumulator {
     /// The first chunk's medium, compression, quietness and placement: later chunks carry only
     /// their data.
     details: crate::model::KittyTransmitDetails,
+    /// The bytes `data` was made for.
+    reserved: usize,
+}
+
+#[cfg(feature = "kitty")]
+impl KittyChunkAccumulator {
+    /// The bytes it holds, or has room for from the start.
+    fn held(&self) -> usize {
+        self.data.len().max(self.reserved)
+    }
+}
+
+/// How many bytes a chunked transmission says it will have: raw pixels sent as they are, at most
+/// `limit`. 0 when it does not say.
+#[cfg(feature = "kitty")]
+fn announced_bytes(
+    format: crate::model::KittyFormat,
+    width: u32,
+    height: u32,
+    details: &crate::model::KittyTransmitDetails,
+    limit: usize,
+) -> usize {
+    let channels = match format {
+        crate::model::KittyFormat::Rgb => 3,
+        crate::model::KittyFormat::Rgba => 4,
+        crate::model::KittyFormat::Png => return 0,
+    };
+    if details.compressed || details.medium != crate::model::KittyMedium::Direct {
+        return 0;
+    }
+    // Sizes come from the pane's output: never let their product overflow.
+    u64::from(width)
+        .checked_mul(u64::from(height))
+        .and_then(|pixels| pixels.checked_mul(channels))
+        .and_then(|bytes| usize::try_from(bytes).ok())
+        .filter(|bytes| *bytes <= limit)
+        .unwrap_or(0)
 }
 
 /// Image bytes shared by every registry of one budget (all of a server's panes), and the most
@@ -666,7 +703,7 @@ impl ImageRegistry {
             .saturating_add(
                 self.kitty_pending_chunks
                     .values()
-                    .map(|image| image.data.len())
+                    .map(KittyChunkAccumulator::held)
                     .sum::<usize>(),
             );
         held
@@ -1575,12 +1612,19 @@ impl ImageRegistry {
                         let acc = self
                             .kitty_pending_chunks
                             .entry(image_id)
-                            .or_insert_with(|| KittyChunkAccumulator {
-                                data: Vec::new(),
-                                format,
-                                width,
-                                height,
-                                details,
+                            .or_insert_with(|| {
+                                // Not grown step by step, each a copy under the pane's locks.
+                                let mut data = Vec::new();
+                                let bytes = announced_bytes(format, width, height, &details, limit);
+                                let reserved = data.try_reserve_exact(bytes).map_or(0, |()| bytes);
+                                KittyChunkAccumulator {
+                                    data,
+                                    format,
+                                    width,
+                                    height,
+                                    details,
+                                    reserved,
+                                }
                             });
                         if acc.data.len().saturating_add(data.len()) > limit {
                             let quiet = acc.details.quiet;
@@ -1742,7 +1786,7 @@ impl ImageRegistry {
                 .saturating_add(
                     self.kitty_pending_chunks
                         .values()
-                        .map(|image| image.data.len())
+                        .map(KittyChunkAccumulator::held)
                         .sum::<usize>(),
                 );
             if bytes <= limit
@@ -2201,6 +2245,58 @@ mod tests {
             assert!(images.is_empty());
             assert_eq!(budget, 0);
         }
+    }
+
+    /// Raw pixels sent in chunks get their room at the first one; what a size only claims stays
+    /// within the registry's limits.
+    #[cfg(feature = "kitty")]
+    #[test]
+    fn chunked_pixels_are_collected_in_a_buffer_of_their_size() {
+        use crate::model::{KittyCommand, KittyFormat, KittyTransmitDetails};
+        let chunk = |registry: &mut ImageRegistry, image_id, side, format, compressed| {
+            registry.handle_kitty_command(
+                KittyCommand::Transmit {
+                    image_id,
+                    format,
+                    data: vec![7; 16],
+                    width: side,
+                    height: side,
+                    more_chunks: true,
+                    details: KittyTransmitDetails {
+                        compressed,
+                        ..KittyTransmitDetails::default()
+                    },
+                },
+                8,
+                16,
+            );
+        };
+        let mut registry = ImageRegistry::new(100, 10_000);
+        let room =
+            |registry: &ImageRegistry, id| registry.kitty_pending_chunks[&id].data.capacity();
+        chunk(&mut registry, 1, 20, KittyFormat::Rgba, false);
+        assert_eq!(room(&registry, 1), 1_600);
+        chunk(&mut registry, 1, 20, KittyFormat::Rgba, false);
+        assert_eq!(room(&registry, 1), 1_600);
+        assert_eq!(registry.kitty_pending_chunks[&1].data, [7; 32]);
+        // Compressed or encoded bytes and sizes over the limit say nothing about what will come.
+        let mut other = ImageRegistry::new(100, 10_000);
+        chunk(&mut other, 1, 20, KittyFormat::Rgba, true);
+        chunk(&mut other, 2, 20, KittyFormat::Png, false);
+        chunk(&mut other, 3, u32::MAX, KittyFormat::Rgba, false);
+        for id in 1..=3 {
+            assert!(room(&other, id) < 1_600, "image {id}");
+        }
+        // Transfers begun and never finished hold no more together than finished ones.
+        for id in 2..50 {
+            chunk(&mut registry, id, 20, KittyFormat::Rgba, false);
+        }
+        let held = |registry: &ImageRegistry| {
+            let pending = registry.kitty_pending_chunks.values();
+            pending.map(|chunks| chunks.data.capacity()).sum::<usize>()
+        };
+        assert!(held(&registry) <= 10_000, "{}", held(&registry));
+        assert!(registry.kitty_pending_chunks.contains_key(&49));
     }
 
     #[test]
