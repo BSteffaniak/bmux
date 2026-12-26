@@ -249,6 +249,11 @@ fn a_window_samples_what_the_cpu_would_show() {
     }
     let report = raster.report().expect("drawn");
     assert_eq!(about_images(&report).0, LAYER, "{report}");
+    let why = &report.choice("backend").expect("a backend").why;
+    assert!(
+        why.contains("window's GPU"),
+        "no program asked for the CPU: {report}"
+    );
 }
 
 /// Without the GPU there are images instead, the report says why, and a new device is taken up.

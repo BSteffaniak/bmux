@@ -743,6 +743,12 @@ impl Window {
         let mut report = drew.report();
         let [columns, rows] = self.density;
         let layer = "a texture the window samples itself";
+        if why.is_none()
+            && let Some(cells) = report.choices.iter_mut().find(|c| c.about == "backend")
+        {
+            "for the cells, which are needed at once; the window's GPU draws the image"
+                .clone_into(&mut cells.why);
+        }
         report.choices.push(why.map_or_else(
             || Choice {
                 about: "image",
