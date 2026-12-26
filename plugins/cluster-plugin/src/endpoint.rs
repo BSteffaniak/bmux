@@ -54,6 +54,15 @@ impl<'a, C: ServiceCaller + ?Sized> EndpointDispatchClient<'a, C> {
         endpoint: impl Into<String>,
         timeout: std::time::Duration,
     ) -> Self {
+        Self::within(caller, endpoint, timeout)
+    }
+
+    /// One attempt bounded by `timeout`, in the host as well.
+    pub fn within(
+        caller: &'a C,
+        endpoint: impl Into<String>,
+        timeout: std::time::Duration,
+    ) -> Self {
         Self::new(caller, endpoint).with_options(InvocationOptions {
             timeout_ms: u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX),
             max_attempts: 1,
