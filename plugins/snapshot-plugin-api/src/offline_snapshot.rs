@@ -815,7 +815,7 @@ mod tests {
         let sessions_after: SessionManagerSnapshot = decode_section(&decoded, SESSIONS_SECTION_ID)
             .unwrap()
             .unwrap();
-        assert!(sessions_after.0.is_empty());
+        assert_eq!(sessions_after.0, [] as [bmux_session_models::Session; 0]);
 
         // Contexts section has no entries.
         let contexts_after: ContextStateSnapshot = decode_section(&decoded, CONTEXTS_SECTION_ID)

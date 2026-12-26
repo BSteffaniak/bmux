@@ -7,6 +7,9 @@ participant plugins.
   serves the `StatefulPlugin` handles it creates through the snapshot
   plugin's participant extension point (`bmux.snapshot.participant/v1`),
   in either packaging mode.
+- `SavedState` — the lock a participant plugin keeps its state in: every
+  write that changes the part a snapshot contains is reported.
+  `changes_report!` makes the report (`snapshot-changes-v1`).
 - `SnapshotDirtyFlag` — whether and when saved state changed; the snapshot
   plugin marks it when a participant reports a change and saves once the
   changes settle, or after ten debounce windows when they do not. A save takes
