@@ -3,6 +3,7 @@
 //!
 //! Nothing here takes a runtime lock, so output goes on while directories are removed. What a
 //! running process owns, in this server or another, is never touched (see [`super::ownership`]).
+use super::cut_sources::{Removal, may_remove_segments};
 use super::ownership::{OWNER_LOCK_FILE_NAME, Owner, OwnerLock, owner_of};
 use super::{
     Flow, MANIFEST_FILE_NAME, PROCESS_CAPTURE_FILE_NAME, RecordingOutcome, SegmentEnd,
@@ -10,6 +11,7 @@ use super::{
     read_segment, write_settled_manifest,
 };
 use bmux_error::{Context, Result};
+use bmux_recording_protocol::live_files::SEGMENTS_LOCK_FILE_NAME;
 use bmux_recording_protocol::{RECORDING_FORMAT_VERSION, RecordingSummary};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -385,6 +387,7 @@ fn holds_only_recording_files(dir: &Path) -> bool {
             return false;
         };
         name == OWNER_LOCK_FILE_NAME
+            || name == SEGMENTS_LOCK_FILE_NAME
             || name == "owner-client-id.txt"
             || name.starts_with("events_")
             || name.starts_with("display-")
@@ -392,14 +395,27 @@ fn holds_only_recording_files(dir: &Path) -> bool {
     })
 }
 
-/// Set aside the runs earlier processes left in a rolling root; `sweep_set_aside` removes them.
-pub(super) fn set_aside_orphaned_runs(root: &Path) -> Result<()> {
+/// Set aside the runs in a rolling root that nobody writes and no cut reads, of this process and
+/// of earlier ones; `sweep_set_aside` removes them.
+pub(super) fn set_aside_ended_runs(root: &Path) -> Result<()> {
     for dir in directories(root)? {
-        if Uuid::parse_str(file_name(&dir)).is_ok() && !matches!(owner_of(&dir), Owner::Live) {
+        // No cut starts on a run that ended, so its segments stay free once they are.
+        if Uuid::parse_str(file_name(&dir)).is_ok()
+            && !matches!(owner_of(&dir), Owner::Live)
+            && matches!(may_remove_segments(&dir), Removal::Allowed(_))
+        {
             set_aside(&dir);
         }
     }
     Ok(())
+}
+
+/// Remove the runs in a rolling root that nobody writes and no cut reads.
+pub(crate) fn remove_ended_runs(root: &Path, remove: &RemoveTree) {
+    if let Err(error) = set_aside_ended_runs(root) {
+        switchy_log::warn!("{error:#}");
+    }
+    sweep_set_aside(root, remove);
 }
 
 /// Take the recording `id` out of `root`. The caller removes the returned directory.

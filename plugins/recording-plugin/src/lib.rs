@@ -720,6 +720,52 @@ const PRUNE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(3600)
 /// Queued cut and export jobs admitted at once.
 const MAX_RECORDING_TASKS: usize = 16;
 
+/// Counts the cuts that still need the rolling recording. A cut is counted while the rolling
+/// runtime is locked. Clearing the recording, and starting another after one that failed, drop
+/// it under that lock once there are none: neither takes an accepted cut's source away.
+#[derive(Default)]
+struct AcceptedCuts {
+    running: Mutex<usize>,
+    done: std::sync::Condvar,
+}
+
+impl AcceptedCuts {
+    fn accept(self: &Arc<Self>) -> AcceptedCut {
+        *self.count() += 1;
+        AcceptedCut(Arc::clone(self))
+    }
+
+    fn any(&self) -> bool {
+        *self.count() > 0
+    }
+
+    fn wait_until_done(&self) {
+        let mut running = self.count();
+        while *running > 0 {
+            running = self
+                .done
+                .wait(running)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+    }
+
+    fn count(&self) -> std::sync::MutexGuard<'_, usize> {
+        self.running
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+/// One accepted cut, until this is dropped.
+struct AcceptedCut(Arc<AcceptedCuts>);
+
+impl Drop for AcceptedCut {
+    fn drop(&mut self) {
+        *self.0.count() -= 1;
+        self.0.done.notify_all();
+    }
+}
+
 #[derive(Clone)]
 pub struct RecordingOwner {
     host: Arc<dyn RecordingHost>,
@@ -728,6 +774,8 @@ pub struct RecordingOwner {
     rolling: Arc<RwLock<RollingRecordingRuntimeHandle>>,
     jobs: Arc<Mutex<BTreeMap<switchy_uuid::Uuid, recording_types::RecordingJob>>>,
     cut_lock: Arc<Mutex<()>>,
+    /// Cuts that were accepted and still need the rolling recording.
+    accepted_cuts: Arc<AcceptedCuts>,
     tasks: Arc<Mutex<Vec<rt::JoinHandle<()>>>>,
     prune: Arc<Mutex<Option<PruneWorker>>>,
     process: Arc<RwLock<Option<process_runtime::ProcessBinding>>>,
@@ -767,6 +815,7 @@ impl RecordingOwner {
             rolling: Arc::new(RwLock::new(RollingRecordingRuntimeHandle(rolling))),
             jobs: Arc::new(Mutex::new(BTreeMap::new())),
             cut_lock: Arc::new(Mutex::new(())),
+            accepted_cuts: Arc::default(),
             tasks: Arc::new(Mutex::new(Vec::new())),
             prune: Arc::new(Mutex::new(None)),
             process: Arc::new(RwLock::new(None)),
@@ -1140,6 +1189,12 @@ impl RecordingOwner {
         end_epoch_ms: Option<u64>,
         without_input: bool,
     ) -> bmux_error::Result<RecordingSummary> {
+        // Clients write what they drew before this moment, and the cut waits for it.
+        let told_at_ns = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()
+            .and_then(|now| u64::try_from(now.as_nanos()).ok())
+            .unwrap_or(0);
         self.publish_recording_cut_started(
             last_seconds,
             name.clone(),
@@ -1150,6 +1205,7 @@ impl RecordingOwner {
             cut_window(last_seconds, start_epoch_ms, end_epoch_ms),
             name,
             without_input,
+            told_at_ns,
         )
     }
 
@@ -1158,6 +1214,7 @@ impl RecordingOwner {
         window: bmux_error::Result<CutWindow>,
         name: Option<String>,
         without_input: bool,
+        told_at_ns: u64,
     ) -> bmux_error::Result<RecordingSummary> {
         let window = window?;
         let config = self.config_handle();
@@ -1167,7 +1224,7 @@ impl RecordingOwner {
         let output_root = cfg.recordings_dir.clone();
         drop(cfg);
 
-        let plan = {
+        let (mut plan, _accepted) = {
             let handle = self.rolling_handle();
             let guard = handle.read().map_err(|_| {
                 bmux_error::err!("recording rolling runtime handle lock is poisoned")
@@ -1179,8 +1236,12 @@ impl RecordingOwner {
             let runtime = rolling.as_mut().ok_or_else(|| {
                 bmux_error::err!("recording cut requires rolling recording mode to be enabled")
             })?;
-            runtime.prepare_cut(output_root, window, name, without_input)?
+            let plan = runtime.prepare_cut(output_root, window, name, without_input)?;
+            (plan, self.accepted_cuts.accept())
         };
+        // Before the cut's turn: cuts that wait for each other wait for the writers together.
+        plan.displays_told_at(told_at_ns);
+        plan.wait_for_sources();
 
         let _cut_guard = self
             .cut_filesystem_lock()
@@ -1266,8 +1327,16 @@ impl RecordingOwner {
             let Ok(guard) = handle.read() else {
                 return clear_report_response(&root, false, false, None, None, &usage_before);
             };
-            let Ok(mut rolling) = guard.0.lock() else {
-                return clear_report_response(&root, false, false, None, None, &usage_before);
+            let mut rolling = loop {
+                let Ok(rolling) = guard.0.lock() else {
+                    return clear_report_response(&root, false, false, None, None, &usage_before);
+                };
+                if !self.accepted_cuts.any() {
+                    break rolling;
+                }
+                // Recording goes on while the cuts finish.
+                drop(rolling);
+                self.accepted_cuts.wait_until_done();
             };
             let Some(runtime) = rolling.as_mut() else {
                 return clear_report_response(&root, false, false, None, None, &usage_before);
@@ -1338,15 +1407,40 @@ impl RecordingOwner {
             return None;
         }
 
+        let options_empty = rolling_start_options_is_empty(&options);
         let handle = self.rolling_handle();
         let Ok(guard) = handle.read() else {
             return None;
         };
+        // A run that failed or was stopped goes first: it may fill the disk the new one needs.
+        // Its files are removed without the lock every output chunk takes, and once the cuts
+        // accepted before have what they need of it.
+        loop {
+            let Ok(mut rolling) = guard.0.lock() else {
+                return None;
+            };
+            let Some(runtime) = rolling.as_mut() else {
+                break;
+            };
+            if let Some(active) = runtime.status().active {
+                return options_empty.then_some(active);
+            }
+            if self.accepted_cuts.any() {
+                drop(rolling);
+                self.accepted_cuts.wait_until_done();
+                continue;
+            }
+            if runtime.failure().is_some() {
+                // The failure was reported when it happened.
+                drop(runtime.stop(None));
+            }
+            break;
+        }
+        maintenance::remove_ended_runs(&rolling_dir, &*self.remove_tree);
+
         let Ok(mut rolling) = guard.0.lock() else {
             return None;
         };
-
-        let options_empty = rolling_start_options_is_empty(&options);
         let runtime = rolling.get_or_insert_with(|| {
             self.new_rolling_runtime(&rolling_dir, segment_mb, resolved.window_secs)
         });
@@ -1754,6 +1848,8 @@ impl RecordingOwner {
         })?;
         // What a rolling recording that failed wrote before can still be cut.
         let has_active = runtime.held_recording().is_some();
+        // Counted from here on, so that nothing clears the recording before the job cuts it.
+        let accepted = self.accepted_cuts.accept();
         let _ = runtime;
         drop(rolling);
         drop(guard);
@@ -1798,7 +1894,8 @@ impl RecordingOwner {
         // Cutting and exporting are file and CPU work: the host's blocking
         // pool runs them, owned by this activation.
         tasks.push(rt::spawn_blocking_named("recording-cut-job", move || {
-            let run = std::panic::AssertUnwindSafe(|| owner.run_queued_cut_job(job_id, req));
+            let run =
+                std::panic::AssertUnwindSafe(|| owner.run_queued_cut_job(job_id, req, accepted));
             if std::panic::catch_unwind(run).is_err() {
                 owner
                     .task_panicked
@@ -1907,19 +2004,27 @@ impl RecordingOwner {
     fn rolling_handle(&self) -> Arc<RwLock<RollingRecordingRuntimeHandle>> {
         Arc::clone(&self.rolling)
     }
-    fn run_queued_cut_job(&self, job_id: switchy_uuid::Uuid, req: QueueCutRequest) {
+    fn run_queued_cut_job(
+        &self,
+        job_id: switchy_uuid::Uuid,
+        req: QueueCutRequest,
+        accepted: AcceptedCut,
+    ) {
         let cutting = self.update_recording_job(job_id, |job| {
             job.status = recording_types::RecordingJobStatus::Cutting;
         });
         self.publish_recording_job_updated(&cutting);
 
-        let summary = match self.announced_cut(
+        let cut = self.announced_cut(
             req.last_seconds,
             req.name,
             req.start_epoch_ms,
             req.end_epoch_ms,
             req.without_input.unwrap_or(false),
-        ) {
+        );
+        // Exporting reads the cut, and not the rolling recording.
+        drop(accepted);
+        let summary = match cut {
             Ok(summary) => summary,
             Err(error) => {
                 let reason = error.to_string();
@@ -2740,6 +2845,123 @@ mod tests {
         );
         assert!(second.jobs.lock().unwrap().is_empty());
     }
+    fn start_rolling(owner: &super::RecordingOwner) -> super::RecordingSummary {
+        owner
+            .handle_rolling_start(super::RecordingRollingStartOptions {
+                window_secs: Some(300),
+                name: None,
+                event_kinds: Some(vec![super::RecordingEventKind::PaneOutputRaw]),
+                capture_input: None,
+                capture_output: None,
+                capture_events: None,
+                capture_protocol_replies: None,
+                capture_images: None,
+            })
+            .expect("rolling recording starts")
+    }
+
+    fn queue_cut(owner: &super::RecordingOwner) -> super::recording_types::RecordingJob {
+        owner
+            .recording_queue_cut_generated(super::QueueCutRequest {
+                last_seconds: None,
+                name: None,
+                export_fps: None,
+                start_epoch_ms: None,
+                end_epoch_ms: None,
+                without_input: None,
+            })
+            .unwrap()
+    }
+
+    /// Record until the rolling recording in `run` fails, as on a full disk.
+    fn fail_rolling(owner: &super::RecordingOwner, run: &super::RecordingSummary) {
+        std::fs::create_dir(Path::new(&run.path).join("events_1.bin")).unwrap();
+        for _ in 0..8 {
+            record_output(owner, &vec![b'x'; 1024 * 1024]);
+        }
+        bmux_test_support::wait::until("the failure", || !owner.handle_failures().is_empty());
+    }
+
+    /// A cut that was accepted has its source, also when clearing is asked for right after.
+    #[switchy_async::test]
+    async fn clearing_waits_for_accepted_cuts() {
+        use bmux_recording_protocol::live_files::display_lock_file_name;
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let owner = owner(root.path());
+        let run = start_rolling(&owner);
+        record_output(&owner, b"kept");
+        // An attached client that does not answer: the cut waits for it.
+        let slow = display_lock_file_name(switchy_uuid::Uuid::new_v4());
+        let slow = std::fs::File::create(Path::new(&run.path).join(slow)).unwrap();
+        slow.lock().unwrap();
+        let job = queue_cut(&owner);
+        let clearing = owner.clone();
+        let report = super::author::blocking("clear", move || clearing.handle_rolling_clear(true))
+            .await
+            .unwrap();
+        assert!(report.was_active && report.restarted);
+        assert!(!Path::new(&run.path).exists());
+        owner.drain_tasks().await.unwrap();
+        let job = owner.recording_job_status_generated(job.id).unwrap();
+        assert_eq!(job.error, None);
+        let cut = owner.handle_list().unwrap().remove(0);
+        assert_eq!(Some(cut.id), job.recording_id);
+        assert_eq!(cut.event_count, 1);
+        super::author::blocking("stop", move || owner.handle_rolling_stop().unwrap())
+            .await
+            .unwrap();
+    }
+
+    /// A cut of a failed recording that was accepted has its source, also when its job did not
+    /// begin before rolling recording is started again.
+    #[switchy_async::test]
+    async fn starting_rolling_again_waits_for_accepted_cuts() {
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let owner = owner(root.path());
+        let failed = start_rolling(&owner);
+        record_output(&owner, b"last words");
+        fail_rolling(&owner, &failed);
+        // Accepted, with a job that has not begun: nothing holds the segments yet.
+        let accepted = owner.accepted_cuts.accept();
+        let starting = owner.clone();
+        let start = std::thread::spawn(move || start_rolling(&starting));
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert!(!start.is_finished(), "it waits for the cut");
+        assert_eq!(owner.handle_failures()[0].recording_id, failed.id);
+        let job = queue_cut(&owner);
+        drop(accepted);
+        let next = super::author::blocking("start", move || start.join().unwrap())
+            .await
+            .unwrap();
+        assert_ne!(next.id, failed.id);
+        assert!(!Path::new(&failed.path).exists());
+        owner.drain_tasks().await.unwrap();
+        let job = owner.recording_job_status_generated(job.id).unwrap();
+        assert_eq!(job.error, None);
+        let cut = owner.handle_list().unwrap().remove(0);
+        assert_eq!(Some(cut.id), job.recording_id);
+        assert_eq!(cut.event_count, 9, "everything the failed one wrote");
+        super::author::blocking("stop", move || owner.handle_rolling_stop().unwrap())
+            .await
+            .unwrap();
+    }
+
+    /// A disk filled by a rolling recording has room for the next one.
+    #[test]
+    fn starting_rolling_again_removes_the_run_that_failed() {
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let owner = owner(root.path());
+        let failed = start_rolling(&owner);
+        fail_rolling(&owner, &failed);
+        let next = start_rolling(&owner);
+        let left = std::fs::read_dir(root.path().join("rolling"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect::<Vec<_>>();
+        assert_eq!(left, [Path::new(&next.path)]);
+        owner.handle_rolling_stop().unwrap();
+    }
+
     #[switchy_async::test]
     async fn standalone_activation_preserves_enabled_preference_without_capture_runtime() {
         let root = switchy_fs::standard::temp_dir::tempdir().unwrap();

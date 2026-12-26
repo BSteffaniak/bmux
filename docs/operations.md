@@ -122,6 +122,13 @@ bmux recording status --json
 bmux recording prune --older-than 14 --json
 ```
 
+A recording whose disk fills up fails: attached clients are told, and `recording
+status` and `recording stop` give the reason. One whose server ended first is
+marked `interrupted` when a server starts again. `recording list` shows both,
+and what they recorded until then can be exported. They are pruned as any other,
+but their retention begins when they were marked: recordings that crashed long
+ago are listed first after an upgrade, and only deleted `retention_days` later.
+
 ## Playbook Maintenance
 
 ```bmux-cli
