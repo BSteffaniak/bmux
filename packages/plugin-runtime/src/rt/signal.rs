@@ -43,9 +43,13 @@ fn unsupported(kind: SignalKind) -> io::Error {
     )
 }
 
-/// `SIGTSTP`, whose number differs between Unix families.
+/// `SIGTSTP`, whose number differs between Unix families. Simulated signals have Linux's.
 #[cfg(unix)]
-const SIGTSTP: i32 = if cfg!(any(target_os = "linux", target_os = "android")) {
+const SIGTSTP: i32 = if cfg!(any(
+    feature = "simulator",
+    target_os = "linux",
+    target_os = "android"
+)) {
     20
 } else {
     18

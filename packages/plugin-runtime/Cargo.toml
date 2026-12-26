@@ -34,6 +34,7 @@ switchy_log = { workspace = true }
 switchy_simulation = { workspace = true, optional = true }
 switchy_thread = { workspace = true, features = ["std"] }
 switchy_time = { workspace = true, features = ["std"] }
+switchy_udp = { workspace = true, features = ["net"] }
 # The peer-to-peer contract (`rt::quic::p2p`) and its serde forms, in every
 # packaging: its core runs on whichever runtime the image selects, so a
 # dynamic plugin gets it without Tokio. Its iroh backend is added below for
@@ -57,6 +58,7 @@ simulator = [
     "dep:switchy_simulation",
     "switchy_async/thread-simulator",
     "switchy_thread/simulator",
+    "switchy_udp/simulator",
     "switchy_uuid/simulator",
 ]
 # QUIC host IO (`rt::quic`): switchy_p2p's iroh endpoints driven on the host
@@ -77,8 +79,9 @@ dylib-tokio = []
 [package.metadata.switchy.simulation]
 # What bundled plugins run on. Not: a dynamic library's side of the host table, its host IO,
 # and QUIC. (`cargo sim server --coverage` fails if a line of another file runs.)
-# The host routes of the process and network APIs have the sockets each system has.
-os-named-in = ["rt/net.rs", "rt/process.rs"]
+# The host routes of the process and network APIs have the sockets each system has, and the
+# signal API the signals.
+os-named-in = ["rt/net.rs", "rt/process.rs", "rt/signal.rs"]
 only = [
     "background.rs",
     "identity.rs",
@@ -90,6 +93,7 @@ only = [
     "rt/process.rs",
     "rt/scope.rs",
     "rt/services.rs",
+    "rt/signal.rs",
     "rt/task.rs",
     "rt/time.rs",
     "run_shared.rs",

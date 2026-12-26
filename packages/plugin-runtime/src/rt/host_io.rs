@@ -119,7 +119,7 @@ enum Stream {
     /// Each delivery reads as one byte; end of stream once closed.
     Signal(NativeSignal),
     /// A connected socket: each read is one datagram, each write sends one.
-    Udp(switchy_async::net::UdpSocket),
+    Udp(switchy_udp::UdpSocket),
     /// A bound socket: each datagram read or written carries its peer in a
     /// [`net::PEER_HEADER`] ahead of it.
     UdpBound(Box<UdpBound>),
@@ -133,7 +133,7 @@ enum Stream {
 const PIPE_BUFFER: usize = 64 * 1024;
 
 struct UdpBound {
-    socket: switchy_async::net::UdpSocket,
+    socket: switchy_udp::UdpSocket,
     /// Where a datagram lands before its header is put in front.
     scratch: Vec<u8>,
 }
@@ -478,7 +478,7 @@ impl PlugRtHost {
             }
             OpenRequest::UdpBind { addr } => {
                 let opening: Opening = Box::pin(async move {
-                    let socket = switchy_async::net::UdpSocket::bind(addr.as_str()).await?;
+                    let socket = switchy_udp::UdpSocket::bind(addr.as_str()).await?;
                     Ok(Object::Stream(Stream::UdpBound(Box::new(UdpBound {
                         socket,
                         scratch: vec![0; 65_535],

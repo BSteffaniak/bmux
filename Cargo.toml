@@ -608,6 +608,7 @@ switchy_share_relay           = { git = "https://github.com/MoosicBox/MoosicBox"
 switchy_simulation            = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
 switchy_thread                = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
 switchy_time                  = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
+switchy_udp                   = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
 switchy_unicode_normalization = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
 switchy_url                   = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
 switchy_uuid                  = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }

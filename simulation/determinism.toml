@@ -1718,6 +1718,12 @@ verdict = "controlled"
 reason = "The switchy simulators and the simvar harness: they provide the controlled versions."
 
 [[audit]]
+name = "switchy_udp"
+version = "*"
+verdict = "controlled"
+reason = "The switchy simulators and the simvar harness: they provide the controlled versions."
+
+[[audit]]
 name = "switchy_process"
 version = "*"
 verdict = "controlled"

@@ -432,7 +432,7 @@ fn cut(datagram: &[u8], buf: &mut [u8]) -> usize {
 
 enum Socket {
     #[cfg(not(bmux_plugin_dylib))]
-    Local(switchy_async::net::UdpSocket),
+    Local(switchy_udp::UdpSocket),
     Remote(RemoteObject),
 }
 
@@ -463,7 +463,7 @@ impl UdpSocket {
             #[cfg(not(bmux_plugin_dylib))]
             Route::Local => {
                 super::io::check_local(super::io::HostIo::Udp)?;
-                Socket::Local(switchy_async::net::UdpSocket::bind(addr.as_str()).await?)
+                Socket::Local(switchy_udp::UdpSocket::bind(addr.as_str()).await?)
             }
             Route::Remote { .. } => {
                 Socket::Remote(route.open(&OpenRequest::UdpBind { addr }).await?)
@@ -602,13 +602,13 @@ impl UdpSocket {
 }
 
 /// A native socket on an ephemeral port of `addr`'s family, connected to it.
-pub(crate) async fn connect_native(addr: SocketAddr) -> io::Result<switchy_async::net::UdpSocket> {
+pub(crate) async fn connect_native(addr: SocketAddr) -> io::Result<switchy_udp::UdpSocket> {
     let any: IpAddr = if addr.is_ipv4() {
         Ipv4Addr::UNSPECIFIED.into()
     } else {
         Ipv6Addr::UNSPECIFIED.into()
     };
-    let socket = switchy_async::net::UdpSocket::bind(SocketAddr::new(any, 0)).await?;
+    let socket = switchy_udp::UdpSocket::bind(SocketAddr::new(any, 0)).await?;
     socket.connect(addr).await?;
     Ok(socket)
 }
