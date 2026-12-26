@@ -19,6 +19,23 @@ use crate::{
     WriteCustomEventRequest, recording_error_message,
 };
 
+/// Have the pane runtime write what every session looks like now, which a
+/// recording started inside existing sessions could not know otherwise. A
+/// recording is as good as it can be without it, so a missing or refusing
+/// pane runtime does not fail the start.
+async fn record_initial_state(cx: &Call) {
+    let Some(host) = cx.host() else {
+        return;
+    };
+    let mut client = bmux_plugin::ServiceCallerDispatchClient::new_async(host);
+    if let Err(error) =
+        bmux_pane_runtime_plugin_api::pane_runtime_recording_v1::client::record_layouts(&mut client)
+            .await
+    {
+        switchy_log::warn!(%error, "the recording does not know the layout it starts with");
+    }
+}
+
 fn operation_failed(error: &bmux_error::Error) -> author::Error {
     author::Error::failed(format!("{error:#}"))
 }
@@ -75,7 +92,7 @@ impl provides::recording_state::v1::RecordingState for RecordingPlugin {
 impl provides::recording_commands::v3::RecordingCommands for RecordingPlugin {
     async fn start(
         &self,
-        _cx: &Call,
+        cx: &Call,
         session_id: Option<Uuid>,
         capture_input: bool,
         name: Option<String>,
@@ -89,10 +106,15 @@ impl provides::recording_commands::v3::RecordingCommands for RecordingPlugin {
             profile,
             event_kinds,
         };
-        self.with_owner("recording-start", move |owner| {
-            owner.recording_start_generated(request)
-        })
-        .await
+        let started = self
+            .with_owner("recording-start", move |owner| {
+                owner.recording_start_generated(request)
+            })
+            .await?;
+        if started.is_ok() {
+            record_initial_state(cx).await;
+        }
+        Ok(started)
     }
 
     async fn stop(
@@ -198,13 +220,18 @@ impl provides::recording_commands::v3::RecordingCommands for RecordingPlugin {
 
     async fn rolling_start(
         &self,
-        _cx: &Call,
+        cx: &Call,
         options: types::RecordingRollingStartOptions,
     ) -> author::Result<Result<types::RecordingSummary, types::RecordingError>> {
-        self.with_owner("recording-rolling-start", move |owner| {
-            owner.recording_rolling_start_generated(options)
-        })
-        .await
+        let started = self
+            .with_owner("recording-rolling-start", move |owner| {
+                owner.recording_rolling_start_generated(options)
+            })
+            .await?;
+        if started.is_ok() {
+            record_initial_state(cx).await;
+        }
+        Ok(started)
     }
 
     async fn rolling_stop(
@@ -219,13 +246,18 @@ impl provides::recording_commands::v3::RecordingCommands for RecordingPlugin {
 
     async fn rolling_clear(
         &self,
-        _cx: &Call,
+        cx: &Call,
         restart_if_active: bool,
     ) -> author::Result<types::RecordingRollingClearReport> {
-        self.with_owner("recording-rolling-clear", move |owner| {
-            owner.recording_rolling_clear_generated(restart_if_active)
-        })
-        .await
+        let report = self
+            .with_owner("recording-rolling-clear", move |owner| {
+                owner.recording_rolling_clear_generated(restart_if_active)
+            })
+            .await?;
+        if report.restarted {
+            record_initial_state(cx).await;
+        }
+        Ok(report)
     }
 
     async fn prune(&self, _cx: &Call, older_than_days: Option<u64>) -> author::Result<u64> {

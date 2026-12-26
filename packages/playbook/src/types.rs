@@ -339,7 +339,7 @@ pub enum Action {
     /// Split the focused (or target) pane.
     SplitPane {
         direction: SplitDirection,
-        #[allow(dead_code)]
+        /// The first pane's share, between 0 and 1.
         ratio: Option<f64>,
     },
     /// Focus a pane by index.

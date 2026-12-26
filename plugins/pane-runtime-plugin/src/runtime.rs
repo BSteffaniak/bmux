@@ -23,6 +23,7 @@ mod managed_scope;
 pub(crate) mod output_filters;
 pub(crate) mod pty;
 pub(crate) mod pty_writer;
+mod recorded_layout;
 pub(crate) mod reservations;
 mod resurrection_link;
 pub(crate) mod session_control;
@@ -1921,6 +1922,8 @@ struct SessionRuntimeManager {
     padding_previews: BTreeMap<Uuid, PanePaddingPreviewTransaction>,
     // Coalesced invalidations captured under the manager lock and published after unlock.
     pending_layout_revisions: BTreeMap<SessionId, u64>,
+    /// What recordings were last told of each session's panes.
+    recorded_layouts: recorded_layout::RecordedLayouts,
     /// Which attached client sizes each session (`viewport` settings).
     viewport_settings: viewport_owner::ViewportSettings,
     /// Names clients gave themselves, shown to other clients as the owner of
@@ -7440,6 +7443,17 @@ fn translate_attach_scene(scene: &mut AttachScene, dx: i32, dy: i32) {
     }
 }
 
+/// Write the layout of every session into the recordings that keep it.
+pub(crate) fn record_layouts(host: &PaneRuntimeHost) {
+    let recorded = with_viewport_manager(host, |manager| {
+        manager.record_layouts();
+        Ok(())
+    });
+    if let Err(error) = recorded {
+        debug!(?error, "no pane runtime to record layouts of");
+    }
+}
+
 /// The offset `client`'s scene of `session_id` sits at (see
 /// `SessionRuntimeManager::client_scene_offset`); positions a client sends in
 /// its own screen coordinates are moved back by it.
@@ -8197,6 +8211,7 @@ impl SessionRuntimeManager {
             restored_padding_overrides: BTreeMap::new(),
             padding_previews: BTreeMap::new(),
             pending_layout_revisions: BTreeMap::new(),
+            recorded_layouts: recorded_layout::RecordedLayouts::default(),
             viewport_settings: viewport_owner::ViewportSettings::default(),
             client_labels: BTreeMap::new(),
             pane_exit_tx,
@@ -12302,6 +12317,8 @@ impl SessionRuntimeManager {
         // Typing is using the session. Resize before delivering the input, so
         // the program sees its new size before the keystroke.
         self.note_viewport_interaction(session_id, client_id, viewport_owner::Interaction::Typing);
+        // Recorded in the same order.
+        self.record_layout_changes();
 
         let scene = self.build_attach_scene_for_client(session_id, client_id)?;
         let focused_pane_id = match scene.focus {
@@ -12776,6 +12793,7 @@ impl ServerSessionRuntimeAdapter {
         let hold_started = switchy_time::Instant::now();
         let result = f(&mut guard);
         let revisions = std::mem::take(&mut guard.pending_layout_revisions);
+        guard.record_layout_changes();
         let hold = hold_started.elapsed();
         self.mark_holder_end();
         drop(guard);
@@ -13097,8 +13115,10 @@ impl bmux_pane_runtime_state::SessionRuntimeManagerApi for ServerSessionRuntimeA
         session_id: SessionId,
         target: Option<PaneSelector>,
         direction: PaneSplitDirection,
+        ratio_percent: u8,
     ) -> bmux_pane_runtime_state::RuntimeFuture<'_, bmux_error::Result<Uuid>> {
-        Box::pin(self.split_fresh_shell(session_id, target, direction, None, 0.5, || Ok(())))
+        let ratio = f32::from(ratio_percent.clamp(10, 90)) / 100.0;
+        Box::pin(self.split_fresh_shell(session_id, target, direction, None, ratio, || Ok(())))
     }
 
     fn launch_pane(
@@ -15765,6 +15785,7 @@ fn with_padding_manager<R>(
     let (result, revisions, host) = {
         let mut manager = manager.lock().map_err(|_| SessionRuntimeError::Closed)?;
         let result = operation(&mut manager);
+        manager.record_layout_changes();
         (
             result,
             std::mem::take(&mut manager.pending_layout_revisions),
@@ -20648,6 +20669,7 @@ exit 7"#
             restored_padding_overrides: BTreeMap::new(),
             padding_previews: BTreeMap::new(),
             pending_layout_revisions: BTreeMap::new(),
+            recorded_layouts: recorded_layout::RecordedLayouts::default(),
             viewport_settings: viewport_owner::ViewportSettings::default(),
             client_labels: BTreeMap::new(),
             runtimes: BTreeMap::from([(session_id, runtime)]),
@@ -20816,6 +20838,7 @@ exit 7"#
             restored_padding_overrides: BTreeMap::new(),
             padding_previews: BTreeMap::new(),
             pending_layout_revisions: BTreeMap::new(),
+            recorded_layouts: recorded_layout::RecordedLayouts::default(),
             viewport_settings: viewport_owner::ViewportSettings::default(),
             client_labels: BTreeMap::new(),
             runtimes: BTreeMap::from([
@@ -20898,6 +20921,7 @@ exit 7"#
             restored_padding_overrides: BTreeMap::new(),
             padding_previews: BTreeMap::new(),
             pending_layout_revisions: BTreeMap::new(),
+            recorded_layouts: recorded_layout::RecordedLayouts::default(),
             viewport_settings: viewport_owner::ViewportSettings::default(),
             client_labels: BTreeMap::new(),
             runtimes: BTreeMap::from([
@@ -24855,6 +24879,7 @@ exit 7"#
             restored_padding_overrides: BTreeMap::new(),
             padding_previews: BTreeMap::new(),
             pending_layout_revisions: BTreeMap::new(),
+            recorded_layouts: recorded_layout::RecordedLayouts::default(),
             viewport_settings: viewport_owner::ViewportSettings::default(),
             client_labels: BTreeMap::new(),
             runtimes: BTreeMap::from([
@@ -24917,6 +24942,7 @@ exit 7"#
             restored_padding_overrides: BTreeMap::new(),
             padding_previews: BTreeMap::new(),
             pending_layout_revisions: BTreeMap::new(),
+            recorded_layouts: recorded_layout::RecordedLayouts::default(),
             viewport_settings: viewport_owner::ViewportSettings::default(),
             client_labels: BTreeMap::new(),
             runtimes: BTreeMap::from([
@@ -24971,6 +24997,7 @@ exit 7"#
             restored_padding_overrides: BTreeMap::new(),
             padding_previews: BTreeMap::new(),
             pending_layout_revisions: BTreeMap::new(),
+            recorded_layouts: recorded_layout::RecordedLayouts::default(),
             viewport_settings: viewport_owner::ViewportSettings::default(),
             client_labels: BTreeMap::new(),
             runtimes: BTreeMap::from([(session_id, runtime)]),
@@ -25029,6 +25056,7 @@ exit 7"#
             restored_padding_overrides: BTreeMap::new(),
             padding_previews: BTreeMap::new(),
             pending_layout_revisions: BTreeMap::new(),
+            recorded_layouts: recorded_layout::RecordedLayouts::default(),
             viewport_settings: viewport_owner::ViewportSettings::default(),
             client_labels: BTreeMap::new(),
             runtimes: BTreeMap::from([(session_id, runtime)]),
@@ -25079,6 +25107,7 @@ exit 7"#
             restored_padding_overrides: BTreeMap::new(),
             padding_previews: BTreeMap::new(),
             pending_layout_revisions: BTreeMap::new(),
+            recorded_layouts: recorded_layout::RecordedLayouts::default(),
             viewport_settings: viewport_owner::ViewportSettings::default(),
             client_labels: BTreeMap::new(),
             runtimes: BTreeMap::from([(session_id, runtime)]),

@@ -107,10 +107,12 @@ const fn pane_to_windows_selector(selector: &PaneSelector) -> tabs_commands::Sel
             name: None,
             index: None,
         },
+        // A playbook counts panes from 1, the tabs plugin from 0. There is no
+        // pane 0, and none at the index it wraps to either.
         PaneSelector::ByIndex(index) => tabs_commands::Selector {
             id: None,
             name: None,
-            index: Some(*index),
+            index: Some(index.wrapping_sub(1)),
         },
         PaneSelector::Active => tabs_commands::Selector {
             id: None,
@@ -3310,6 +3312,12 @@ async fn run_interactive_dsl_command(
     Ok(())
 }
 
+/// A split's share for its first pane, as a percentage.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // Within 0..=100.
+fn split_ratio_percent(ratio: f64) -> u32 {
+    (ratio * 100.0).round().clamp(0.0, 100.0) as u32
+}
+
 fn playbook_recording_event_kinds() -> Vec<RecordingEventKind> {
     vec![
         RecordingEventKind::PaneInputRaw,
@@ -3317,9 +3325,6 @@ fn playbook_recording_event_kinds() -> Vec<RecordingEventKind> {
         RecordingEventKind::ProtocolReplyRaw,
         RecordingEventKind::PaneImage,
         RecordingEventKind::ServerEvent,
-        RecordingEventKind::RequestStart,
-        RecordingEventKind::RequestDone,
-        RecordingEventKind::RequestError,
         RecordingEventKind::Custom,
     ]
 }
@@ -3692,10 +3697,7 @@ async fn execute_step_paced(
             Ok(None)
         }
 
-        Action::SplitPane {
-            direction,
-            ratio: _,
-        } => {
+        Action::SplitPane { direction, ratio } => {
             let sid = require_session(*session_id)?;
             require_attached(*attached)?;
             let ipc_dir = match direction {
@@ -3707,7 +3709,7 @@ async fn execute_step_paced(
                 Some(ipc_to_windows_selector(SessionSelector::ById(sid))),
                 None,
                 ipc_split_to_windows_direction(ipc_dir),
-                None,
+                ratio.map(split_ratio_percent),
             )
             .await
             .map_err(|e| bmux_error::err!("split-pane transport failed: {e}"))?

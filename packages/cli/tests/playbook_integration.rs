@@ -1316,72 +1316,108 @@ fn playbook_level_timeout_skips_remaining() {
 // I: from-recording CLI integration test
 // ---------------------------------------------------------------------------
 
-#[test]
-fn playbook_from_recording_cli() {
-    // Step 1: Run a playbook with --record to produce a recording.
-    let fixture = fixtures_dir().join("echo_hello.dsl");
-    let sandbox = BmuxCommandSandbox::new("from-recording");
+/// Run `bmux ARGS...` in `sandbox`; it must succeed. Returns its stdout and stderr.
+fn run_bmux(sandbox: &BmuxCommandSandbox, args: &[&str]) -> (String, String) {
     let output = sandbox
         .command()
-        .args([
+        .args(args)
+        .env("BMUX_PLAYBOOK_ENV_MODE", "clean")
+        .output()
+        .expect("run bmux");
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert!(
+        output.status.success(),
+        "bmux {args:?} failed. stdout: {stdout}\nstderr: {stderr}"
+    );
+    (stdout, stderr)
+}
+
+/// Record the playbook `name`, convert the recording, and run the result, with
+/// `sh` as the shell and a snapshot `end` added. Returns the report of the
+/// recorded run, the converted playbook, and the report of its run.
+fn record_convert_and_run(name: &str) -> (serde_json::Value, String, serde_json::Value) {
+    let sandbox = BmuxCommandSandbox::new("from-recording");
+    let fixture = fixtures_dir().join(name);
+    let (stdout, _) = run_bmux(
+        &sandbox,
+        &[
             "playbook",
             "run",
             "--json",
             "--record",
             fixture.to_str().unwrap(),
-        ])
-        .env("BMUX_PLAYBOOK_ENV_MODE", "inherit")
-        .output()
-        .expect("failed to run bmux playbook with recording");
-
-    assert!(
-        output.status.success(),
-        "recording-producing playbook failed. stdout: {}\nstderr: {}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
+        ],
     );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let json: serde_json::Value =
-        serde_json::from_str(&stdout).expect("recording-producing playbook must return JSON");
-    assert_eq!(
-        json["pass"], true,
-        "recording-producing playbook failed: {json}"
-    );
-    let recording_id = json["recording_id"]
-        .as_str()
-        .expect("successful recorded playbook must return recording_id");
+    let recorded: serde_json::Value = serde_json::from_str(&stdout).expect("report of the run");
+    let id = recorded["recording_id"].as_str().expect("recording id");
 
-    // Step 2: Run from-recording to generate DSL from the recording.
-    let from_output = sandbox
+    let (dsl, warnings) = run_bmux(&sandbox, &["playbook", "from-recording", id]);
+    assert!(!warnings.contains("warning:"), "{warnings}\n{dsl}");
+
+    // A recording does not say which shell its panes ran.
+    let again = sandbox.root.path().join("again.dsl");
+    std::fs::write(&again, format!("@shell sh\n{dsl}snapshot id=end\n")).unwrap();
+    let output = sandbox
         .command()
-        .args(["playbook", "from-recording", recording_id])
+        .args(["playbook", "run", "--json", again.to_str().unwrap()])
+        .env("BMUX_PLAYBOOK_ENV_MODE", "clean")
         .output()
-        .expect("failed to run bmux playbook from-recording");
+        .expect("run the converted playbook");
+    let report: serde_json::Value =
+        serde_json::from_slice(&output.stdout).expect("report of the converted playbook");
+    assert_eq!(report["pass"], true, "{dsl}\n{report:#}");
+    (recorded, dsl, report)
+}
 
-    let dsl = String::from_utf8_lossy(&from_output.stdout);
-    assert!(
-        from_output.status.success(),
-        "from-recording should succeed. stderr: {}",
-        String::from_utf8_lossy(&from_output.stderr)
-    );
+/// Index, focus and text of each pane in the snapshot `end`.
+fn end_screens(report: &serde_json::Value) -> Vec<(u64, bool, String)> {
+    let snapshot = report["snapshots"]
+        .as_array()
+        .and_then(|all| all.iter().find(|snapshot| snapshot["id"] == "end"))
+        .unwrap_or_else(|| panic!("no snapshot: {report:#}"));
+    snapshot["panes"]
+        .as_array()
+        .expect("panes")
+        .iter()
+        .map(|pane| {
+            (
+                pane["index"].as_u64().expect("index"),
+                pane["focused"].as_bool().expect("focused"),
+                pane["screen_text"].as_str().expect("text").to_string(),
+            )
+        })
+        .collect()
+}
 
-    // Step 3: Verify the generated DSL contains expected elements.
-    assert!(
-        dsl.contains("assert-screen"),
-        "generated DSL should contain screen assertions: {dsl}"
-    );
-    assert!(
-        dsl.contains("hello_world_test"),
-        "generated DSL should preserve visible output: {dsl}"
-    );
+#[test]
+fn playbook_from_recording_cli() {
+    let (_, dsl, _) = record_convert_and_run("echo_hello.dsl");
+    for part in [
+        "\nnew-session\n",
+        "\nsend-keys keys='",
+        "\nwait-for pattern='",
+        "assert-screen contains='hello_world_test'",
+    ] {
+        assert!(dsl.contains(part), "no {part:?} in: {dsl}");
+    }
+}
 
-    // Step 4: Validate the generated DSL parses cleanly.
-    let parse_result = bmux_cli::playbook::parse_dsl::parse_dsl(&dsl);
-    assert!(
-        parse_result.is_ok(),
-        "generated DSL should parse: {:?}",
-        parse_result.err()
-    );
+#[test]
+fn playbook_from_recording_two_panes() {
+    let (recorded, dsl, report) = record_convert_and_run("record_two_panes.dsl");
+    for part in [
+        "\n@viewport cols=80 rows=24\n",
+        "\nsplit-pane direction=vertical ratio=0.30\n",
+        "\nresize-viewport cols=100 rows=30\n",
+        "\nfocus-pane target=1\n",
+    ] {
+        assert!(dsl.contains(part), "no {part:?} in: {dsl}");
+    }
+    assert!(!dsl.contains("\nsleep"), "it can wait instead: {dsl}");
+    let screens = end_screens(&recorded);
+    assert_eq!(screens.len(), 2, "{recorded:#}");
+    assert_eq!(end_screens(&report), screens, "{dsl}");
 }
 
 // ---------------------------------------------------------------------------

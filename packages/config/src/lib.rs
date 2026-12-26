@@ -2029,7 +2029,7 @@ pub struct RecordingConfig {
     ///
     /// `None` falls back to `recording.capture_output`.
     pub rolling_capture_output: Option<bool>,
-    /// Override rolling capture of lifecycle/request/custom events.
+    /// Override rolling capture of lifecycle/custom events.
     ///
     /// `None` falls back to `recording.capture_events`.
     pub rolling_capture_events: Option<bool>,
@@ -2042,7 +2042,8 @@ pub struct RecordingConfig {
     /// `None` defaults to `false`.
     pub rolling_capture_images: Option<bool>,
     /// Explicit rolling event-kind allowlist. When non-empty, this takes
-    /// precedence over rolling capture category booleans.
+    /// precedence over rolling capture category booleans. Nothing records the
+    /// `request_*` kinds any more: they are left out.
     pub rolling_event_kinds: Vec<RecordingEventKindConfig>,
     /// Rotate recording segments at approximately this size in MB
     pub segment_mb: usize,

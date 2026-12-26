@@ -52,6 +52,9 @@ pub use recording_runtime::{
     execute_recording_cut, prune_old_recordings,
 };
 
+use bmux_pane_runtime_plugin_api::pane_runtime_recorded_events_v1::{
+    EVENT_KIND as RECORDED_LAYOUT_KIND, RecordedEvent,
+};
 use bmux_plugin_sdk::author::{self, Activation, Call, Deactivation, Declarations, Plugin};
 use bmux_plugin_sdk::prelude::*;
 use bmux_plugin_sdk::rt;
@@ -80,6 +83,22 @@ pub struct ManualRecordingRuntimeHandle(pub Arc<Mutex<RecordingRuntime>>);
 /// The rolling recording runtime an activation owns. The inner option is
 /// `None` when rolling recording is disabled in config.
 pub struct RollingRecordingRuntimeHandle(pub Arc<Mutex<Option<RecordingRuntime>>>);
+
+/// What `payload` says of a session's layout, if the pane runtime wrote it.
+fn recorded_layout_event(payload: &RecordingPayload) -> Option<RecordedEvent> {
+    let RecordingPayload::ServerEvent {
+        event: bmux_ipc::Event::PluginBusEvent { kind, payload },
+    } = payload
+    else {
+        return None;
+    };
+    if kind != RECORDED_LAYOUT_KIND.as_str() {
+        return None;
+    }
+    serde_json::from_slice(payload)
+        .inspect_err(|error| switchy_log::warn!(%error, "unreadable recorded layout"))
+        .ok()
+}
 
 struct StartRequest {
     session_id: Option<switchy_uuid::Uuid>,
@@ -1733,6 +1752,7 @@ impl RecordingOwner {
         &self,
         options: recording_types::RecordingRollingStartOptions,
     ) -> Result<recording_types::RecordingSummary, recording_types::RecordingError> {
+        refuse_request_kinds(options.event_kinds.as_deref())?;
         let recording = self
             .handle_rolling_start(options.into())
             .ok_or(recording_types::RecordingError::Unavailable)?;
@@ -1758,6 +1778,7 @@ impl RecordingOwner {
         &self,
         req: StartRequest,
     ) -> Result<recording_types::RecordingSummary, recording_types::RecordingError> {
+        refuse_request_kinds(req.event_kinds.as_deref())?;
         let recording = self
             .handle_start(
                 req.session_id,
@@ -2301,10 +2322,25 @@ fn empty_rolling_status(root_path: String) -> RecordingRollingStatus {
 // Helpers
 // ────────────────────────────────────────────────────────────────────
 
+/// Why a recording that asks for request events does not start.
+const REQUEST_KINDS_REFUSED: &str = "nothing records request-start, request-done and request-error events any more; server-event holds how layouts, focus and sizes changed";
+
+fn refuse_request_kinds(
+    kinds: Option<&[recording_types::RecordingEventKind]>,
+) -> Result<(), recording_types::RecordingError> {
+    let refused = kinds
+        .into_iter()
+        .flatten()
+        .any(|kind| !RecordingEventKind::from(*kind).is_recorded());
+    if refused {
+        return Err(generated_failed(REQUEST_KINDS_REFUSED));
+    }
+    Ok(())
+}
+
 fn default_event_kinds() -> Vec<RecordingEventKind> {
     use RecordingEventKind::{
-        PaneImage, PaneInputRaw, PaneOutputRaw, ProtocolReplyRaw, RequestDone, RequestError,
-        RequestStart, ServerEvent,
+        PaneImage, PaneInputRaw, PaneOutputRaw, ProtocolReplyRaw, ServerEvent,
     };
     vec![
         PaneInputRaw,
@@ -2312,9 +2348,6 @@ fn default_event_kinds() -> Vec<RecordingEventKind> {
         ProtocolReplyRaw,
         PaneImage,
         ServerEvent,
-        RequestStart,
-        RequestDone,
-        RequestError,
     ]
 }
 

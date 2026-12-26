@@ -1,6 +1,7 @@
 pub(crate) mod writer_ack;
 
 use bmux_error::{Context, Result};
+use bmux_pane_runtime_plugin_api::pane_runtime_recorded_events_v1::RecordedEvent;
 use bmux_recording_protocol::{
     DisplayTrackEnvelope, DisplayTrackEvent, RECORDING_FORMAT_VERSION,
     RecordingEventEnvelope as ProtocolRecordingEventEnvelope, RecordingEventKind,
@@ -129,8 +130,66 @@ struct QueuedEvent {
     payload_bytes: u64,
     /// An output event's bytes, for a process capture's live output file.
     live_output: Option<Vec<u8>>,
+    /// What it says of a session's layout, if it says anything.
+    layout: Option<LayoutChange>,
     /// The encoded envelope, written as one frame.
     encoded: Vec<u8>,
+}
+
+/// What a recorded event says of a session's layout. A layout holds until the
+/// next one, so whatever drops earlier events (a rolling recording's pruned
+/// segments, a cut) must carry the last one on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LayoutChange {
+    /// The session's whole layout.
+    Now(Uuid),
+    /// The session closed.
+    Closed(Uuid),
+}
+
+fn layout_change(payload: &RecordingPayload) -> Option<LayoutChange> {
+    Some(match crate::recorded_layout_event(payload)? {
+        RecordedEvent::Layout { value } => LayoutChange::Now(value.session_id),
+        RecordedEvent::SessionClosed { session_id } => LayoutChange::Closed(session_id),
+    })
+}
+
+/// Each open session's last layout.
+struct LastLayouts<T>(BTreeMap<Uuid, T>);
+
+impl<T> LastLayouts<T> {
+    const fn new() -> Self {
+        Self(BTreeMap::new())
+    }
+
+    fn apply(&mut self, change: LayoutChange, event: impl FnOnce() -> T) {
+        match change {
+            LayoutChange::Now(session) => {
+                self.0.insert(session, event());
+            }
+            LayoutChange::Closed(session) => {
+                self.0.remove(&session);
+            }
+        }
+    }
+}
+
+impl LastLayouts<Vec<u8>> {
+    /// Keep a written layout, if the recording is a rolling one.
+    fn remember(&mut self, event: &QueuedEvent, rolling: bool) {
+        if rolling && let Some(change) = event.layout {
+            self.apply(change, || event.encoded.clone());
+        }
+    }
+
+    /// Begin a segment with these: the segments that hold them may be pruned
+    /// before it. They keep their sequence numbers, so a cut knows those it has
+    /// already.
+    fn write(&self, writer: &mut impl Write) -> std::io::Result<()> {
+        self.0
+            .values()
+            .try_for_each(|encoded| write_encoded_frame(writer, encoded))
+    }
 }
 
 /// What a recording with these settings keeps, as the host bridge filters.
@@ -645,6 +704,7 @@ impl RecordingRuntime {
             bmux_error::bail!("recording event exceeds bounded capture payload limit");
         }
         let payload_bytes = payload_size(&envelope.payload);
+        let layout = layout_change(&envelope.payload);
         let live_output = match envelope.payload {
             RecordingPayload::Bytes { data }
                 if active.live_output && kind == RecordingEventKind::PaneOutputRaw =>
@@ -659,6 +719,7 @@ impl RecordingRuntime {
             kind,
             payload_bytes,
             live_output,
+            layout,
             encoded,
         };
         // The independent writer never takes the runtime lock. Blocking here
@@ -776,18 +837,21 @@ impl RecordingRuntime {
 /// requested window, or the cut output cannot be written.
 pub fn execute_recording_cut(plan: RecordingCutPlan) -> Result<RecordingSummary> {
     let segment_names = list_segment_names(&plan.source_dir)?;
-    let kept = |event: &RecordingEventEnvelope| {
-        (plan.window.start..=plan.window.end).contains(&event.wall_epoch_ms)
-            && !(plan.without_input && event.kind == RecordingEventKind::PaneInputRaw)
-    };
     // The window's first event, found before anything is written: a window without events
     // leaves no cut directory behind.
     let mut first = None;
+    // The layouts the window begins with.
+    let mut layouts = LastLayouts::<RecordingEventEnvelope>::new();
     for name in &segment_names {
         for_each_recording_event(&plan.source_dir.join(name), |event| {
-            if kept(&event) {
+            if plan.keeps(&event) {
                 first = Some(event);
                 return Ok(Flow::Stop);
+            }
+            if event.wall_epoch_ms < plan.window.start
+                && let Some(change) = layout_change(&event.payload)
+            {
+                layouts.apply(change, || event);
             }
             Ok(Flow::Continue)
         })?;
@@ -818,24 +882,16 @@ pub fn execute_recording_cut(plan: RecordingCutPlan) -> Result<RecordingSummary>
         )
     })?;
 
-    // One event at a time, from one segment at a time: a cut holds neither the window's events
-    // nor more than the segment it reads.
-    let mut output = RotatingSegments::open(&cut_dir, plan.segment_mb)?;
-    let mut event_count = 0_u64;
-    let mut payload_bytes = 0_u64;
-    for name in &segment_names {
-        for_each_recording_event(&plan.source_dir.join(name), |mut event| {
-            if kept(&event) {
-                event_count = event_count.saturating_add(1);
-                event.seq = event_count;
-                event.mono_ns = event.mono_ns.saturating_sub(first_mono_ns);
-                payload_bytes = payload_bytes.saturating_add(payload_size(&event.payload));
-                output.write(&event)?;
-            }
-            Ok(Flow::Continue)
-        })?;
-    }
-    let segments = output.finish()?;
+    let (segments, event_count, payload_bytes) = write_cut_events(
+        &plan,
+        &segment_names,
+        &cut_dir,
+        layouts,
+        &CutStart {
+            mono_ns: first_mono_ns,
+            epoch_ms: started_epoch_ms,
+        },
+    )?;
     let summary = RecordingSummary {
         id,
         name: plan.name,
@@ -865,6 +921,67 @@ pub fn execute_recording_cut(plan: RecordingCutPlan) -> Result<RecordingSummary>
     finalized.total_segment_bytes = compute_total_segment_bytes(&cut_dir, &finalized.segments);
     write_manifest(&cut_dir.join(MANIFEST_FILE_NAME), &finalized)?;
     Ok(finalized)
+}
+
+impl RecordingCutPlan {
+    /// Whether the cut holds this event.
+    fn keeps(&self, event: &RecordingEventEnvelope) -> bool {
+        (self.window.start..=self.window.end).contains(&event.wall_epoch_ms)
+            && !(self.without_input && event.kind == RecordingEventKind::PaneInputRaw)
+    }
+}
+
+/// The times of a cut's first event in the recording it is cut from.
+struct CutStart {
+    mono_ns: u64,
+    epoch_ms: u64,
+}
+
+/// Write a cut's events, after the `layouts` its window begins with. Returns its
+/// segments, and how many events and payload bytes they hold.
+///
+/// One event at a time, from one segment at a time: a cut holds neither the window's events
+/// nor more than the segment it reads.
+fn write_cut_events(
+    plan: &RecordingCutPlan,
+    segment_names: &[String],
+    cut_dir: &Path,
+    layouts: LastLayouts<RecordingEventEnvelope>,
+    start: &CutStart,
+) -> Result<(Vec<String>, u64, u64)> {
+    let mut output = RotatingSegments::open(cut_dir, plan.segment_mb)?;
+    let mut event_count = 0_u64;
+    let mut payload_bytes = 0_u64;
+    for mut layout in layouts.0.into_values() {
+        event_count = event_count.saturating_add(1);
+        layout.seq = event_count;
+        layout.mono_ns = 0;
+        layout.wall_epoch_ms = start.epoch_ms;
+        payload_bytes = payload_bytes.saturating_add(payload_size(&layout.payload));
+        output.write(&layout)?;
+    }
+    // The layouts are written in order, unlike events of different panes.
+    let mut last_layout_seq = 0;
+    for name in segment_names {
+        for_each_recording_event(&plan.source_dir.join(name), |mut event| {
+            if plan.keeps(&event) {
+                if layout_change(&event.payload).is_some() {
+                    // A segment may begin with layouts an earlier one holds.
+                    if event.seq <= last_layout_seq {
+                        return Ok(Flow::Continue);
+                    }
+                    last_layout_seq = event.seq;
+                }
+                event_count = event_count.saturating_add(1);
+                event.seq = event_count;
+                event.mono_ns = event.mono_ns.saturating_sub(start.mono_ns);
+                payload_bytes = payload_bytes.saturating_add(payload_size(&event.payload));
+                output.write(&event)?;
+            }
+            Ok(Flow::Continue)
+        })?;
+    }
+    Ok((output.finish()?, event_count, payload_bytes))
 }
 
 /// Resolve a requested window to wall-clock bounds at `now_ms`.
@@ -955,6 +1072,7 @@ fn writer_loop(
     let mut raw_watermark = 0_u64;
     let mut flush_deadline: Option<Instant> = None;
     let mut written_seq = 0_u64;
+    let mut last_layouts = LastLayouts::<Vec<u8>>::new();
 
     loop {
         let received = receive_writer_event(rx, rolling_window_ms.is_some(), flush_deadline);
@@ -969,14 +1087,13 @@ fn writer_loop(
                     progress,
                 )?;
                 written_seq = event.seq;
+                last_layouts.remember(&event, rolling_window_ms.is_some());
                 let payload_sz = event.payload_bytes;
                 event_count.fetch_add(1, Ordering::SeqCst);
                 payload_bytes.fetch_add(payload_sz, Ordering::SeqCst);
                 segment_bytes = segment_bytes.saturating_add(payload_sz);
 
-                if current_segment_start_wall_ms.is_none() {
-                    current_segment_start_wall_ms = Some(event.wall_epoch_ms);
-                }
+                current_segment_start_wall_ms.get_or_insert(event.wall_epoch_ms);
 
                 // Periodic flush + manifest update.
                 if event.seq % 128 == 0 {
@@ -1004,7 +1121,8 @@ fn writer_loop(
                     segment_bytes = 0;
                     current_segment_start_wall_ms = None;
                     segment_name = format!("events_{segment_index}.bin");
-                    writer = open_next_recording_segment(recording_dir, &segment_name)?;
+                    writer =
+                        open_next_recording_segment(recording_dir, &segment_name, &last_layouts)?;
                     summary.segments.push(segment_name.clone());
 
                     if let Some(window_ms) = rolling_window_ms {
@@ -1075,11 +1193,14 @@ fn write_writer_checkpoint(
 fn open_next_recording_segment(
     recording_dir: &Path,
     segment_name: &str,
+    layouts: &LastLayouts<Vec<u8>>,
 ) -> Result<BufWriter<std::fs::File>> {
     let segment_path = recording_dir.join(segment_name);
     let file = crate::platform::open_append(&segment_path)
         .with_context(|| format!("failed opening new segment file {}", segment_path.display()))?;
-    Ok(BufWriter::new(file))
+    let mut writer = BufWriter::new(file);
+    layouts.write(&mut writer)?;
+    Ok(writer)
 }
 
 fn receive_writer_event(

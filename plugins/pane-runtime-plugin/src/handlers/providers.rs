@@ -49,6 +49,7 @@ use bmux_pane_runtime_plugin_api::pane_runtime_presentation_wait_v1::{
 use bmux_pane_runtime_plugin_api::pane_runtime_readiness_v1::{
     self as readiness_api, ManagedIdleStatus, ManagedPreparationLease, RuntimeReadiness,
 };
+use bmux_pane_runtime_plugin_api::pane_runtime_recording_v1 as recording_api;
 use bmux_pane_runtime_plugin_api::pane_runtime_shared_input_v1 as shared_input_api;
 use bmux_pane_runtime_plugin_api::pane_runtime_spawn_v1::{
     self as spawn_api, DirectoryObservation, SourceExecution, SpawnError,
@@ -746,6 +747,12 @@ fn local_launch_policy(cx: &Call) -> author::Result<()> {
         ));
     }
     Ok(())
+}
+
+impl recording_api::v1::PaneRuntimeRecordingV1 for crate::PaneRuntimePlugin {
+    async fn record_layouts(&self, cx: &Call) -> author::Result<()> {
+        settled(self, cx, |host, _| crate::runtime::record_layouts(host)).await
+    }
 }
 
 type Readiness<T> = author::Result<Result<T, String>>;

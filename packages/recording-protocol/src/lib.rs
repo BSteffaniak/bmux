@@ -30,6 +30,29 @@ pub enum RecordingEventKind {
     Custom,
 }
 
+impl RecordingEventKind {
+    /// The kinds a recording can keep. Nothing records requests any more: only
+    /// recordings made by earlier versions hold `RequestStart`, `RequestDone`
+    /// and `RequestError`.
+    pub const RECORDED: [Self; 6] = [
+        Self::PaneInputRaw,
+        Self::PaneOutputRaw,
+        Self::ProtocolReplyRaw,
+        Self::PaneImage,
+        Self::ServerEvent,
+        Self::Custom,
+    ];
+
+    /// Whether a new recording can keep this kind.
+    #[must_use]
+    pub const fn is_recorded(self) -> bool {
+        !matches!(
+            self,
+            Self::RequestStart | Self::RequestDone | Self::RequestError
+        )
+    }
+}
+
 /// Recording event payload.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

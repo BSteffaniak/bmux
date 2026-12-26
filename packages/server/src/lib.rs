@@ -5520,17 +5520,7 @@ fn server_ipc_request_phase_payload(
 }
 
 fn all_recording_event_kinds() -> Vec<RecordingEventKind> {
-    vec![
-        RecordingEventKind::PaneInputRaw,
-        RecordingEventKind::PaneOutputRaw,
-        RecordingEventKind::ProtocolReplyRaw,
-        RecordingEventKind::PaneImage,
-        RecordingEventKind::ServerEvent,
-        RecordingEventKind::RequestStart,
-        RecordingEventKind::RequestDone,
-        RecordingEventKind::RequestError,
-        RecordingEventKind::Custom,
-    ]
+    RecordingEventKind::RECORDED.to_vec()
 }
 
 fn normalize_recording_event_kinds(event_kinds: &[RecordingEventKind]) -> Vec<RecordingEventKind> {
@@ -5565,13 +5555,7 @@ fn recording_event_kinds_from_flags(
         event_kinds.push(RecordingEventKind::PaneImage);
     }
     if capture_events {
-        event_kinds.extend([
-            RecordingEventKind::ServerEvent,
-            RecordingEventKind::RequestStart,
-            RecordingEventKind::RequestDone,
-            RecordingEventKind::RequestError,
-            RecordingEventKind::Custom,
-        ]);
+        event_kinds.extend([RecordingEventKind::ServerEvent, RecordingEventKind::Custom]);
     }
     normalize_recording_event_kinds(&event_kinds)
 }
@@ -5616,15 +5600,19 @@ pub fn rolling_recording_settings_from_config(config: &BmuxConfig) -> RollingRec
             config.recording.rolling_capture_images.unwrap_or(false),
         )
     } else {
-        normalize_recording_event_kinds(
-            &config
-                .recording
-                .rolling_event_kinds
-                .iter()
-                .copied()
-                .map(recording_event_kind_from_config)
-                .collect::<Vec<_>>(),
-        )
+        let configured = config
+            .recording
+            .rolling_event_kinds
+            .iter()
+            .copied()
+            .map(recording_event_kind_from_config)
+            .collect::<Vec<_>>();
+        if configured.iter().any(|kind| !kind.is_recorded()) {
+            warn!(
+                "recording.rolling_event_kinds: nothing records request_start, request_done and request_error any more; they are left out"
+            );
+        }
+        normalize_recording_event_kinds(&configured)
     };
     RollingRecordingSettings {
         window_secs: config.recording.rolling_window_secs,
@@ -5672,13 +5660,7 @@ pub fn apply_rolling_start_options(
                 set_event_kind_enabled(&mut event_kinds, RecordingEventKind::PaneImage, enabled);
             }
             if let Some(enabled) = options.capture_events {
-                for kind in [
-                    RecordingEventKind::ServerEvent,
-                    RecordingEventKind::RequestStart,
-                    RecordingEventKind::RequestDone,
-                    RecordingEventKind::RequestError,
-                    RecordingEventKind::Custom,
-                ] {
+                for kind in [RecordingEventKind::ServerEvent, RecordingEventKind::Custom] {
                     set_event_kind_enabled(&mut event_kinds, kind, enabled);
                 }
             }

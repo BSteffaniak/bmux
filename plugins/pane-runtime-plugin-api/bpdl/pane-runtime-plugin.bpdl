@@ -35,6 +35,7 @@ capability PANE_RUNTIME_LIVE_PRESENTATION_V1 = bmux.pane_runtime.live.presentati
 capability PANE_RUNTIME_POINTER_GRID_V1 = bmux.pane_runtime.pointer_grid.v1;
 capability PANE_RUNTIME_HUMAN_INPUT_V1 = bmux.pane_runtime.human.input.v1;
 capability PANE_RUNTIME_OUTPUT_FILTERS_V1 = bmux.pane_runtime.output_filters.v1;
+capability PANE_RUNTIME_RECORDING_V1 = bmux.pane_runtime.recording.v1;
 
 @capability(PANE_RUNTIME_ENVIRONMENT_V1)
 @access(input)
@@ -2010,6 +2011,69 @@ interface pane-runtime-output-filters-v1 {
     command set-rules(rules: list<output-rule>) -> result<unit, output-filter-error>;
 }
 
+// What a recording keeps of a session's panes: where they are, which has the
+// focus, and their sizes. The pane runtime writes one `layout` when a
+// recording starts and one whenever a session's layout changes, as a
+// `server-event` of this interface's event kind with a JSON payload. They go
+// to recordings only, never onto the plugin bus, and never hold input or
+// output.
+interface pane-runtime-recorded-events-v1 {
+    enum recorded-split-direction {
+        // The panes are side by side.
+        vertical,
+        // The panes are one above the other.
+        horizontal,
+    }
+
+    // A layout tree as its nodes in order: a `split` is followed by all of its
+    // first part (left or top), then by all of its second.
+    variant recorded-node {
+        pane { pane_id: uuid },
+        // `ratio_percent` is the share of the first part.
+        split { direction: recorded-split-direction, ratio_percent: u8 },
+    }
+
+    record recorded-size { cols: u16, rows: u16 }
+
+    record recorded-pane {
+        pane_id: uuid,
+        // The size its program sees.
+        size: recorded-size,
+        // Its program ended; the pane still shows what it left.
+        exited: bool,
+    }
+
+    record recorded-layout {
+        session_id: uuid,
+        // The area the panes share, without what a client shows around it.
+        // Absent until a client gave the session a size.
+        size: recorded-size?,
+        layout: list<recorded-node>,
+        // Every pane: the tiled ones in the order of `layout`, then the
+        // floating ones.
+        panes: list<recorded-pane>,
+        floating_pane_ids: list<uuid>,
+        focused_pane_id: uuid,
+        zoomed_pane_id: uuid?,
+    }
+
+    variant recorded-event {
+        layout { value: recorded-layout },
+        session-closed { session_id: uuid },
+    }
+
+    events recorded-event;
+}
+
+// The recording plugin asks for the state its new recording begins with.
+@capability(PANE_RUNTIME_RECORDING_V1)
+@access(input)
+interface pane-runtime-recording-v1 {
+    // Write a `layout` for every session into the recordings that keep it.
+    // They are written when this returns.
+    command record-layouts() -> unit;
+}
+
 /// What `bmux.pane_runtime` provides to and requires from the host and other plugins.
 ///
 /// Native terminal-session operations are implemented. Durable
@@ -2040,6 +2104,7 @@ world pane-runtime {
     provide pane-runtime-environment-v1;
     provide pane-runtime-spawn-v1;
     provide pane-runtime-output-filters-v1;
+    provide pane-runtime-recording-v1;
     require capability bmux.clients.read;
     require capability bmux.clients.write;
     require capability bmux.contexts.read;

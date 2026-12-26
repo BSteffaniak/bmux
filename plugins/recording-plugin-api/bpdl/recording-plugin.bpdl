@@ -153,7 +153,10 @@ interface recording-types {
         pane-output-raw,
         protocol-reply-raw,
         pane-image,
+        // What plugins say of their own state, such as a session's layout.
         server-event,
+        // Only recordings made by earlier versions hold the three request
+        // kinds. A recording that asks for them is refused.
         request-start,
         request-done,
         request-error,
@@ -372,6 +375,7 @@ world recording {
     require optional capability bmux.pane_runtime.presentation.v1;
     require optional capability bmux.pane_runtime.presentation.wait.v1;
     require optional capability bmux.pane_runtime.pointer_grid.v1;
+    require optional capability bmux.pane_runtime.recording.v1;
 
     provide feature bmux.recording;
     provide feature bmux.recording.process.v4;

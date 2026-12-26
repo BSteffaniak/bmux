@@ -401,7 +401,12 @@ pub async fn split_pane(
     ensure_session_mutation_allowed(ctx, session_id, "pane.split").await?;
     let pane_id = handle
         .0
-        .split_pane(session_id, target_selector(req.target), direction)
+        .split_pane(
+            session_id,
+            target_selector(req.target),
+            direction,
+            req.ratio_percent,
+        )
         .await
         .map_err(|e| failed_command(e.to_string()))?;
     emit_attach_view_changed_scene(host, session_id);

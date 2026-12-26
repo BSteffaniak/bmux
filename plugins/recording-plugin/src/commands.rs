@@ -444,7 +444,11 @@ async fn run_playbook_from_recording(
         bmux_error::bail!("playbook from-recording requires a recording id/name or unique prefix");
     };
     let events = load_recording_events(owner, host, context, recording_id).await?;
-    let playbook_dsl = crate::from_recording::events_to_playbook(&events);
+    let conversion = crate::from_recording::events_to_playbook(&events);
+    for warning in &conversion.warnings {
+        eprintln!("warning: {warning}");
+    }
+    let playbook_dsl = conversion.playbook;
     if let Some(output) = args.option("output").or_else(|| args.short_option("o")) {
         std::fs::write(&output, playbook_dsl)
             .with_context(|| format!("failed writing playbook to {output}"))?;
@@ -1170,26 +1174,16 @@ fn parse_event_kind(value: &str) -> Result<RecordingEventKind> {
         "protocol_reply_raw" => Ok(RecordingEventKind::ProtocolReplyRaw),
         "pane_image" => Ok(RecordingEventKind::PaneImage),
         "server_event" => Ok(RecordingEventKind::ServerEvent),
-        "request_start" => Ok(RecordingEventKind::RequestStart),
-        "request_done" => Ok(RecordingEventKind::RequestDone),
-        "request_error" => Ok(RecordingEventKind::RequestError),
+        "request_start" | "request_done" | "request_error" => {
+            bmux_error::bail!("{}", crate::REQUEST_KINDS_REFUSED)
+        }
         "custom" => Ok(RecordingEventKind::Custom),
         _ => bmux_error::bail!("unsupported recording event kind '{value}'"),
     }
 }
 
 fn all_recording_event_kinds() -> Vec<RecordingEventKind> {
-    vec![
-        RecordingEventKind::PaneInputRaw,
-        RecordingEventKind::PaneOutputRaw,
-        RecordingEventKind::ProtocolReplyRaw,
-        RecordingEventKind::PaneImage,
-        RecordingEventKind::ServerEvent,
-        RecordingEventKind::RequestStart,
-        RecordingEventKind::RequestDone,
-        RecordingEventKind::RequestError,
-        RecordingEventKind::Custom,
-    ]
+    RecordingEventKind::RECORDED.to_vec()
 }
 
 pub(crate) fn default_event_kinds_for_profile(
@@ -1202,18 +1196,12 @@ pub(crate) fn default_event_kinds_for_profile(
             RecordingEventKind::ProtocolReplyRaw,
             RecordingEventKind::PaneImage,
             RecordingEventKind::ServerEvent,
-            RecordingEventKind::RequestStart,
-            RecordingEventKind::RequestDone,
-            RecordingEventKind::RequestError,
             RecordingEventKind::Custom,
         ],
         recording_types::RecordingProfile::Functional => vec![
             RecordingEventKind::PaneOutputRaw,
             RecordingEventKind::PaneImage,
             RecordingEventKind::ServerEvent,
-            RecordingEventKind::RequestStart,
-            RecordingEventKind::RequestDone,
-            RecordingEventKind::RequestError,
             RecordingEventKind::Custom,
         ],
         recording_types::RecordingProfile::Visual => vec![RecordingEventKind::PaneOutputRaw],
