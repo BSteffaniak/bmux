@@ -36,6 +36,7 @@ mod from_recording;
 mod host_capture;
 mod interactive_command;
 mod interactive_terminal;
+mod jobs;
 mod platform;
 mod process_artifacts;
 mod process_bootstrap;
@@ -69,9 +70,9 @@ use bmux_recording_protocol::{
 use bmux_recording_runtime::{
     RecordMeta, RecordingSink, RecordingSinkHandle, RollingRecordingSettings,
 };
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
+use std::time::Instant;
 
 type RecordingPayload = ProtocolRecordingPayload<bmux_ipc::Event, bmux_ipc::ErrorCode>;
 
@@ -772,7 +773,7 @@ pub struct RecordingOwner {
     config: Arc<RwLock<RecordingPluginConfig>>,
     manual: Arc<RwLock<ManualRecordingRuntimeHandle>>,
     rolling: Arc<RwLock<RollingRecordingRuntimeHandle>>,
-    jobs: Arc<Mutex<BTreeMap<switchy_uuid::Uuid, recording_types::RecordingJob>>>,
+    jobs: Arc<Mutex<jobs::JobBook>>,
     cut_lock: Arc<Mutex<()>>,
     /// Cuts that were accepted and still need the rolling recording.
     accepted_cuts: Arc<AcceptedCuts>,
@@ -813,7 +814,7 @@ impl RecordingOwner {
             config: Arc::new(RwLock::new(config)),
             manual: Arc::new(RwLock::new(ManualRecordingRuntimeHandle(manual))),
             rolling: Arc::new(RwLock::new(RollingRecordingRuntimeHandle(rolling))),
-            jobs: Arc::new(Mutex::new(BTreeMap::new())),
+            jobs: Arc::default(),
             cut_lock: Arc::new(Mutex::new(())),
             accepted_cuts: Arc::default(),
             tasks: Arc::new(Mutex::new(Vec::new())),
@@ -1797,16 +1798,22 @@ impl RecordingOwner {
     fn recording_job_status_generated(
         &self,
         job_id: switchy_uuid::Uuid,
-    ) -> Option<recording_types::RecordingJob> {
+    ) -> Result<recording_types::RecordingJob, String> {
         self.recording_jobs()
-            .lock()
-            .ok()
-            .and_then(|jobs| jobs.get(&job_id).cloned())
+            .get(job_id, Instant::now())
+            .ok_or_else(|| {
+                format!(
+                    "no recording job {job_id}: it finished a while ago and its outcome is no \
+                     longer kept, or it never existed. `bmux recording list` shows the \
+                     recordings that cuts made"
+                )
+            })
     }
-    fn recording_jobs(
-        &self,
-    ) -> &Mutex<BTreeMap<switchy_uuid::Uuid, recording_types::RecordingJob>> {
-        &self.jobs
+    /// The jobs. Nothing that holds them can leave them half changed.
+    fn recording_jobs(&self) -> std::sync::MutexGuard<'_, jobs::JobBook> {
+        self.jobs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
     fn recording_list_generated(&self) -> Vec<recording_types::RecordingSummary> {
         Self::or_logged("list", self.handle_list())
@@ -1815,9 +1822,7 @@ impl RecordingOwner {
             .collect()
     }
     fn recording_list_jobs_generated(&self) -> Vec<recording_types::RecordingJob> {
-        self.recording_jobs()
-            .lock()
-            .map_or_default(|jobs| jobs.values().cloned().collect())
+        self.recording_jobs().list(Instant::now())
     }
     fn recording_prune_generated(&self, older_than_days: Option<u64>) -> u64 {
         u64::try_from(Self::or_logged("prune", self.handle_prune(older_than_days)))
@@ -1874,17 +1879,6 @@ impl RecordingOwner {
         tasks.retain(|task| !task.is_finished());
         if tasks.len() >= MAX_RECORDING_TASKS {
             return Err(generated_failed("recording task limit reached"));
-        }
-        if self
-            .jobs
-            .lock()
-            .map_err(|_| generated_failed("recording jobs poisoned"))?
-            .len()
-            >= 256
-        {
-            return Err(generated_failed(
-                "recording outcome retention full; new jobs unavailable",
-            ));
         }
         let job = new_recording_job(recording_types::RecordingJobKind::Cut);
         self.upsert_recording_job(job.clone());
@@ -2256,22 +2250,19 @@ impl RecordingOwner {
         job_id: switchy_uuid::Uuid,
         update: impl FnOnce(&mut recording_types::RecordingJob),
     ) -> recording_types::RecordingJob {
-        let mut jobs = self
-            .recording_jobs()
-            .lock()
-            .expect("recording jobs lock should not be poisoned");
-        let job = jobs.entry(job_id).or_insert_with(|| {
+        let now = Instant::now();
+        let mut jobs = self.recording_jobs();
+        let mut job = jobs.get(job_id, now).unwrap_or_else(|| {
             let mut job = new_recording_job(recording_types::RecordingJobKind::Cut);
             job.id = job_id;
             job
         });
-        update(job);
-        job.clone()
+        update(&mut job);
+        jobs.put(job.clone(), now);
+        job
     }
     fn upsert_recording_job(&self, job: recording_types::RecordingJob) {
-        if let Ok(mut jobs) = self.recording_jobs().lock() {
-            jobs.insert(job.id, job);
-        }
+        self.recording_jobs().put(job, Instant::now());
     }
 }
 fn should_queue_recording_cut_for_non_cli(context: &NativeCommandContext) -> bool {
@@ -2839,11 +2830,84 @@ mod tests {
         let second = owner(&root.path().join("second"));
         assert!(!std::sync::Arc::ptr_eq(&first.manual, &second.manual));
         assert!(!std::sync::Arc::ptr_eq(&first.cut_lock, &second.cut_lock));
-        first.jobs.lock().unwrap().insert(
-            switchy_uuid::Uuid::new_v4(),
-            super::new_recording_job(super::recording_types::RecordingJobKind::Cut),
+        first.upsert_recording_job(super::new_recording_job(
+            super::recording_types::RecordingJobKind::Cut,
+        ));
+        assert_eq!(first.recording_list_jobs_generated().len(), 1);
+        assert_eq!(second.recording_list_jobs_generated(), []);
+    }
+
+    /// Cuts go on however many were made before, and one whose outcome is gone says so.
+    #[switchy_async::test]
+    async fn three_hundred_cuts_are_accepted() {
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let owner = owner(root.path());
+        *owner.rolling.read().unwrap().0.lock().unwrap() =
+            Some(owner.new_rolling_runtime(&root.path().join("rolling"), 8, 300));
+        {
+            let handle = owner.rolling_handle();
+            let handle = handle.read().unwrap();
+            let mut rolling = handle.0.lock().unwrap();
+            let runtime = rolling.as_mut().unwrap();
+            runtime
+                .start(
+                    None,
+                    false,
+                    None,
+                    super::RecordingProfile::Functional,
+                    vec![super::RecordingEventKind::PaneOutputRaw],
+                )
+                .unwrap();
+            runtime
+                .record(
+                    super::RecordingEventKind::PaneOutputRaw,
+                    bmux_recording_protocol::RecordingPayload::Bytes {
+                        data: b"text".to_vec(),
+                    },
+                    super::RecordMeta::default(),
+                )
+                .unwrap();
+        }
+        let mut jobs = Vec::new();
+        for _ in 0..300 {
+            // As many run at once as are let in; the next is asked for again.
+            let job = loop {
+                let queued = owner.recording_queue_cut_generated(super::QueueCutRequest {
+                    last_seconds: None,
+                    name: None,
+                    export_fps: None,
+                    start_epoch_ms: None,
+                    end_epoch_ms: None,
+                    without_input: None,
+                });
+                match queued {
+                    Ok(job) => break job.id,
+                    Err(super::recording_types::RecordingError::Failed { reason })
+                        if reason == "recording task limit reached" =>
+                    {
+                        super::rt::time::sleep(std::time::Duration::from_millis(1)).await;
+                    }
+                    Err(error) => panic!("cut {} is refused: {error:?}", jobs.len()),
+                }
+            };
+            jobs.push(job);
+        }
+        owner.drain_tasks().await.unwrap();
+        let last = owner.recording_job_status_generated(jobs[299]).unwrap();
+        assert_eq!(
+            last.status,
+            super::recording_types::RecordingJobStatus::Completed
         );
-        assert!(second.jobs.lock().unwrap().is_empty());
+        let gone = owner.recording_job_status_generated(jobs[0]).unwrap_err();
+        assert!(gone.contains("no longer kept"), "{gone}");
+        assert_eq!(
+            owner.handle_list().unwrap().len(),
+            300,
+            "every cut is there"
+        );
+        super::author::blocking("stop", move || owner.handle_rolling_stop().unwrap())
+            .await
+            .unwrap();
     }
     fn start_rolling(owner: &super::RecordingOwner) -> super::RecordingSummary {
         owner

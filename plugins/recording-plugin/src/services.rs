@@ -63,7 +63,10 @@ impl provides::recording_state::v1::RecordingState for RecordingPlugin {
         _cx: &Call,
         job_id: Uuid,
     ) -> author::Result<Option<types::RecordingJob>> {
-        Ok(self.active_owner()?.recording_job_status_generated(job_id))
+        self.active_owner()?
+            .recording_job_status_generated(job_id)
+            .map(Some)
+            .map_err(author::Error::failed)
     }
 
     // Job state is in memory: the body awaits nothing, but generated

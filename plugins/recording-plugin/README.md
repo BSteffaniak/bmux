@@ -49,3 +49,6 @@ rolling recording waits for the cuts accepted before it. The last seconds of a
 rolling recording that failed are counted back from the failure. Events and
 display frames are placed on the wall clock, so a screen that stood still before
 the cut stands still for as long in it.
+
+The outcome of a queued cut is kept for an hour after it finished, and for the
+latest 128.
