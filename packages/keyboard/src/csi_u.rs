@@ -198,7 +198,11 @@ pub use crate::types::KeyEventKind;
 /// Contains the decoded key stroke, event kind and number of bytes consumed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DecodeResult {
+    /// The key by what it types: a symbol typed with Shift by that symbol, without Shift, where
+    /// the terminal reported it (`CSI 45:95;6u` is Ctrl+`_`), and a letter with Shift kept.
     pub stroke: KeyStroke,
+    /// What else the terminal said of a character key.
+    pub alternates: KeyAlternates,
     pub kind: KeyEventKind,
     pub consumed: usize,
 }
@@ -212,6 +216,7 @@ pub struct DecodeResult {
 /// Recognized formats:
 /// - `ESC [ <codepoint> u` (CSI u, no modifiers)
 /// - `ESC [ <codepoint> ; <modifier> u` (CSI u with modifiers)
+/// - `ESC [ <codepoint>:<shifted>:<base layout> ; <modifier> u` (CSI u with alternate keys)
 /// - `ESC [ 1 ; <modifier> <A-D|H|F|P-S>` (modified arrows/Home/End/F1-F4)
 /// - `ESC [ <number> ; <modifier> ~` (modified tilde keys)
 #[must_use]
@@ -285,8 +290,10 @@ pub fn decode(bytes: &[u8]) -> Option<DecodeResult> {
         let modifier_param = params.get(1).copied().unwrap_or(1);
         let modifiers = modifiers_from_param(u8::try_from(modifier_param).ok()?)?;
         let key = codepoint_to_keycode(codepoint)?;
+        let (stroke, alternates) = with_alternates(key, modifiers, params_bytes);
         return Some(DecodeResult {
-            stroke: KeyStroke::with_modifiers(key, modifiers),
+            stroke,
+            alternates,
             kind,
             consumed,
         });
@@ -300,6 +307,7 @@ pub fn decode(bytes: &[u8]) -> Option<DecodeResult> {
         let key = tilde_number_to_keycode(number)?;
         return Some(DecodeResult {
             stroke: KeyStroke::with_modifiers(key, modifiers),
+            alternates: KeyAlternates::default(),
             kind,
             consumed,
         });
@@ -333,12 +341,59 @@ pub fn decode(bytes: &[u8]) -> Option<DecodeResult> {
 
         return Some(DecodeResult {
             stroke: KeyStroke::with_modifiers(key, modifiers),
+            alternates: KeyAlternates::default(),
             kind,
             consumed,
         });
     }
 
     None
+}
+
+/// The stroke of a character key, and what the first field of its `parameters`
+/// (`key[:shifted[:base layout]]`) says beside it.
+fn with_alternates(
+    key: KeyCode,
+    mut modifiers: Modifiers,
+    parameters: &[u8],
+) -> (KeyStroke, KeyAlternates) {
+    let KeyCode::Char(unshifted) = key else {
+        return (
+            KeyStroke::with_modifiers(key, modifiers),
+            KeyAlternates::default(),
+        );
+    };
+    let mut codepoints = parameters
+        .split(|byte| *byte == b';')
+        .next()
+        .unwrap_or_default()
+        .split(|byte| *byte == b':')
+        .skip(1)
+        .map(|codepoint| {
+            std::str::from_utf8(codepoint)
+                .ok()?
+                .parse::<u32>()
+                .ok()
+                .and_then(char::from_u32)
+        });
+    let shifted = codepoints.next().flatten();
+    let alternates = KeyAlternates {
+        unshifted: Some(unshifted),
+        base_layout: codepoints.next().flatten(),
+        shift: modifiers.shift,
+    };
+    // An ASCII letter keeps binding notation: Shift says all that its uppercase does.
+    let typed = match shifted {
+        Some(shifted) if modifiers.shift && !unshifted.is_ascii_lowercase() => {
+            modifiers.shift = shifted.is_uppercase();
+            shifted
+        }
+        _ => unshifted,
+    };
+    (
+        KeyStroke::with_modifiers(KeyCode::Char(typed), modifiers),
+        alternates,
+    )
 }
 
 const fn tilde_number_to_keycode(number: u32) -> Option<KeyCode> {

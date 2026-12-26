@@ -209,9 +209,9 @@ fn run_raw_input_reader(
         // Kernel-driven poll(2) on (tty_fd, wake_fd): infinite timeout when
         // idle, exact remaining ESC disambiguation deadline when a partial
         // escape sequence is buffered, plus SIGWINCH resize notifications.
-        let item = match reader.wait() {
-            Ok(Some(packet)) => {
-                let Some(event) = packet.into_terminal_event() else {
+        let item = match reader.wait_item() {
+            Ok(Some(item)) => {
+                let Some(event) = item.into_terminal_event() else {
                     continue;
                 };
                 Ok(event)
@@ -773,11 +773,14 @@ fn queue_entry<W: Write>(writer: &mut W, options: TerminalOptions) -> io::Result
         queue!(writer, EnterAlternateScreen)?;
     }
     if options.keyboard_enhanced {
+        // Without alternate keys, Ctrl+_ would arrive as Ctrl+Shift+`-`, which does not say
+        // what the key types with Shift.
         queue!(
             writer,
             PushKeyboardEnhancementFlags(
                 KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES
                     | KeyboardEnhancementFlags::REPORT_EVENT_TYPES
+                    | KeyboardEnhancementFlags::REPORT_ALTERNATE_KEYS
             )
         )?;
     }
@@ -1117,6 +1120,21 @@ mod tests {
         bytes.clear();
         queue_restore(&mut bytes, TerminalOptions::default()).unwrap();
         assert_eq!(bytes, [] as [u8; 0]);
+    }
+
+    /// Escape codes, releases and alternate keys: what the input decoder needs to name a key.
+    #[test]
+    fn enhanced_keyboard_asks_for_alternate_keys_and_is_popped() {
+        let options = TerminalOptions {
+            keyboard_enhanced: true,
+            ..TerminalOptions::default()
+        };
+        let mut bytes = Vec::new();
+        queue_entry(&mut bytes, options).unwrap();
+        assert_eq!(bytes, b"\x1b[>7u");
+        bytes.clear();
+        queue_restore(&mut bytes, options).unwrap();
+        assert_eq!(bytes, b"\x1b[<1u");
     }
 
     #[test]

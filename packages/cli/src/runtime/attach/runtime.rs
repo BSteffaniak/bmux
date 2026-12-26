@@ -8856,11 +8856,8 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                                     trailing_owned_action = Some(action);
                                     break;
                                 }
-                                let normalized = TerminalInputEvent::Key(
-                                    TerminalKeyEvent::from(next_key),
-                                );
-                                let actions = attach_terminal_input_event_actions(
-                                    &normalized,
+                                let actions = attach_key_event_actions(
+                                    &next_key,
                                     &mut attach_input_processor,
                                     view_state.ui_mode,
                                 )?;
@@ -20073,7 +20070,6 @@ pub async fn handle_attach_terminal_event(
     if view_state.read_only {
         return read_only_terminal_event(
             client,
-            normalized_event.as_ref(),
             &raw_event,
             attach_input_processor,
             view_state,
@@ -20207,15 +20203,12 @@ pub async fn handle_attach_terminal_event(
         );
     }
 
-    let attach_actions = if let Some(normalized_event) = &normalized_event {
-        attach_terminal_input_event_actions(
-            normalized_event,
-            attach_input_processor,
-            view_state.ui_mode,
-        )?
-    } else {
-        attach_event_actions(&raw_event, attach_input_processor, view_state.ui_mode)?
-    };
+    let attach_actions = attach_host_event_actions(
+        &raw_event,
+        normalized_event.as_ref(),
+        attach_input_processor,
+        view_state.ui_mode,
+    )?;
 
     execute_attach_event_actions(
         attach_actions,
@@ -20240,7 +20233,6 @@ pub async fn handle_attach_terminal_event(
 )]
 async fn read_only_terminal_event(
     client: &mut StreamingBmuxClient,
-    normalized_event: Option<&TerminalInputEvent>,
     raw_event: &Event,
     attach_input_processor: &mut InputProcessor,
     view_state: &mut AttachViewState,
@@ -20249,16 +20241,11 @@ async fn read_only_terminal_event(
     now: Instant,
     geometry: TerminalGeometry,
 ) -> Result<AttachLoopControl> {
-    let actions = match normalized_event {
-        Some(event @ TerminalInputEvent::Key(_)) => {
-            attach_terminal_input_event_actions(event, attach_input_processor, view_state.ui_mode)?
-        }
-        None if matches!(raw_event, Event::Key(_)) => {
-            attach_event_actions(raw_event, attach_input_processor, view_state.ui_mode)?
-        }
-        // Paste, mouse and everything else never act for a read-only attachment.
-        _ => return Ok(AttachLoopControl::Continue),
-    };
+    // Paste, mouse and everything else never act for a read-only attachment.
+    if !matches!(raw_event, Event::Key(_)) {
+        return Ok(AttachLoopControl::Continue);
+    }
+    let actions = attach_event_actions(raw_event, attach_input_processor, view_state.ui_mode)?;
     let actions = actions
         .into_iter()
         .filter(read_only_action_allowed)
@@ -20360,7 +20347,7 @@ fn coalesceable_host_key(event: &AttachHostEvent) -> Option<KeyEvent> {
         AttachHostEvent::Terminal(Event::Key(key)) => *key,
         AttachHostEvent::Native(NativeAttachEvent::Input(
             bmux_frontend_runtime::input::InputEvent::Key(key),
-        )) => TerminalKeyEvent::from_native(key).and_then(|key| key.to_terminal())?,
+        )) => super::input::native_terminal_key(key)?,
         _ => return None,
     };
     is_coalesceable_plain_key(&key).then_some(key)
@@ -24972,35 +24959,29 @@ pub fn attach_event_actions(
     }
 }
 
-fn attach_terminal_input_event_actions(
-    event: &TerminalInputEvent,
+/// What a host's event does. A key is taken as the terminal sent it: the normalized one has
+/// neither its alternates nor its keypad state, and no name for media keys and lone modifiers.
+fn attach_host_event_actions(
+    raw: &Event,
+    normalized: Option<&TerminalInputEvent>,
     attach_input_processor: &mut InputProcessor,
     ui_mode: AttachUiMode,
 ) -> Result<Vec<AttachEventAction>> {
-    match event {
-        TerminalInputEvent::Key(key) => {
-            attach_terminal_key_event_actions(key, attach_input_processor, ui_mode)
+    match normalized {
+        None | Some(TerminalInputEvent::Key(_)) => {
+            attach_event_actions(raw, attach_input_processor, ui_mode)
         }
-        TerminalInputEvent::Mouse(mouse) => mouse.to_terminal().map_or_else(
+        Some(TerminalInputEvent::Mouse(mouse)) => mouse.to_terminal().map_or_else(
             || Ok(vec![AttachEventAction::Ignore]),
             |mouse| Ok(vec![AttachEventAction::Mouse(mouse)]),
         ),
-        TerminalInputEvent::Resize { .. }
-        | TerminalInputEvent::FocusGained
-        | TerminalInputEvent::FocusLost => Ok(vec![AttachEventAction::Redraw]),
-        TerminalInputEvent::Paste(text) => Ok(vec![AttachEventAction::Paste(text.clone())]),
+        Some(
+            TerminalInputEvent::Resize { .. }
+            | TerminalInputEvent::FocusGained
+            | TerminalInputEvent::FocusLost,
+        ) => Ok(vec![AttachEventAction::Redraw]),
+        Some(TerminalInputEvent::Paste(text)) => Ok(vec![AttachEventAction::Paste(text.clone())]),
     }
-}
-
-fn attach_terminal_key_event_actions(
-    key: &TerminalKeyEvent,
-    attach_input_processor: &mut InputProcessor,
-    ui_mode: AttachUiMode,
-) -> Result<Vec<AttachEventAction>> {
-    let Some(key) = key.to_terminal() else {
-        return Ok(vec![AttachEventAction::Ignore]);
-    };
-    attach_key_event_actions(&key, attach_input_processor, ui_mode)
 }
 
 #[allow(clippy::unnecessary_wraps)] // Result aligns with the broader action dispatch interface
@@ -25203,6 +25184,9 @@ pub fn is_attach_not_attached_runtime_error(error: &ClientError) -> bool {
 #[cfg(test)]
 #[path = "attach_failure_tests.rs"]
 mod attach_failure_tests;
+#[cfg(all(test, unix, feature = "kitty-keyboard"))]
+#[path = "host_key_tests.rs"]
+mod host_key_tests;
 #[cfg(test)]
 #[path = "native_input_tests.rs"]
 mod native_input_tests;

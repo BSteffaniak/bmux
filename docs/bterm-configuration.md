@@ -479,8 +479,8 @@ instead of typing composed characters (`¡`), dead keys (Option+E) included.
 ## Keyboard
 
 Keys keep what a terminal would report beyond the key: numeric keypad keys are
-keypad keys (`SS3` sequences in application keypad mode, `DECKPAM`; their own
-key numbers for programs using the kitty keyboard protocol), media keys and
+keypad keys (their own key numbers for programs using the kitty keyboard
+protocol; what they type for others, in application keypad mode too), media keys and
 modifiers pressed alone reach programs that asked for them with the kitty
 keyboard protocol, and the left and right modifiers are told apart. Those
 programs get a key by its unshifted name (Ctrl+Shift+`-`, not Ctrl+`_`) and, when

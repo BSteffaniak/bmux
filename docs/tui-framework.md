@@ -553,8 +553,9 @@ chord after it) never reaches the pane, and neither does its release. When
 focus moves to another pane while keys are held, the pane that got their
 presses is sent their releases, and the newly focused pane gets no release for
 a press it never saw. bmux reports no modifier-key events (pressing Shift
-alone), and a shifted symbol is reported by the character it types (`!`), as
-bmux does not know the keyboard layout.
+alone). A shifted symbol is named by its key (Ctrl+Shift+`-` is `CSI 45;6u`)
+where the host reports alternate keys, and by the character it types (`!`)
+otherwise, as bmux does not know the keyboard layout.
 
 ## Interaction and committed scenes
 

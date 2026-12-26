@@ -43,6 +43,8 @@ windows-sys = { workspace = true, features = [
 [features]
 default          = []
 fail-on-warnings = ["bmux_keyboard/fail-on-warnings"]
+# `event::decode_input`, for tests of what a terminal's bytes become.
+test-input = []
 
 # What simulations run of this crate (see switchy_cargo; `cargo sim NAME --check`).
 [package.metadata.switchy.simulation]

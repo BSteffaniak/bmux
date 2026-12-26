@@ -454,12 +454,15 @@ fn parse_csi_u(buffer: &[u8], raw_mode: bool) -> Parsed {
         _ => KeyAlternates::default(),
     };
     // With alternate keys reported, a shifted key carries the shifted
-    // character, which replaces the base key and absorbs Shift.
+    // character, which replaces the base key. A symbol absorbs Shift; an uppercase letter
+    // keeps it, as a letter's key is told with Shift from every terminal.
     if modifiers.contains(KeyModifiers::SHIFT)
         && let Some(shifted) = shifted
     {
         code = KeyCode::Char(shifted);
-        modifiers.remove(KeyModifiers::SHIFT);
+        if !shifted.is_uppercase() {
+            modifiers.remove(KeyModifiers::SHIFT);
+        }
     }
     key(KeyEvent {
         alternates,

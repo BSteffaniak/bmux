@@ -55,6 +55,7 @@ fn key_event_to_input_event(
     Some(InputEvent::Key(DecodedStroke {
         kind: key.kind,
         stroke,
+        unshifted: key.alternates.unshifted,
         raw,
         release: (key.kind != KeyEventKind::Release)
             .then(|| release_bytes(key, enhanced, modes, keyboard_flags))

@@ -80,10 +80,58 @@ pub struct KeymapDoctorReport {
 pub struct DecodedStroke {
     kind: bmux_terminal::event::KeyEventKind,
     stroke: KeyStroke,
+    /// What the key types without modifiers, where the host reports it.
+    unshifted: Option<char>,
     raw: Vec<u8>,
     /// What the key's release sends to a pane that asked for releases, where only the event
     /// knows it (a keypad key, a key with alternates).
     release: Option<Vec<u8>>,
+}
+
+impl DecodedStroke {
+    const fn names(&self) -> KeyNames {
+        KeyNames {
+            typed: self.stroke.key,
+            unshifted: self.unshifted,
+        }
+    }
+}
+
+/// What an event calls the key it is about, to find the press a release belongs to.
+///
+/// Shift can go down or up while a key is held, and then the release types another character
+/// than the press did: `2` pressed is released as `@`. What the key types without Shift stays,
+/// but a key that sends its text is only known by that text.
+#[derive(Debug, Clone, Copy)]
+struct KeyNames {
+    typed: KeyCode,
+    unshifted: Option<char>,
+}
+
+impl KeyNames {
+    /// Whether both name one key: they share a name, whatever its case.
+    fn same_key(self, other: Self) -> bool {
+        let ours = self.each();
+        other.each().iter().any(|name| ours.contains(name))
+    }
+
+    fn each(self) -> [KeyCode; 2] {
+        let lowercase = |key| match key {
+            KeyCode::Char(ch) => {
+                let mut lower = ch.to_lowercase();
+                match (lower.next(), lower.next()) {
+                    (Some(lower), None) => KeyCode::Char(lower),
+                    _ => key,
+                }
+            }
+            key => key,
+        };
+        let typed = lowercase(self.typed);
+        let unshifted = self
+            .unshifted
+            .map_or(typed, |ch| lowercase(KeyCode::Char(ch)));
+        [typed, unshifted]
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -106,7 +154,7 @@ pub struct InputProcessor {
     /// Keys whose presses were forwarded to the pane while it asked for key releases (kitty
     /// keyboard flag 2), with how they were encoded: only their releases are forwarded, so a
     /// release of a key a binding consumed never reaches the pane.
-    held: BTreeMap<KeyCode, HeldKey>,
+    held: Vec<HeldKey>,
     /// The same for keys that make no stroke (modifiers alone, media keys): the release each
     /// is owed.
     held_alone: BTreeMap<bmux_terminal::event::KeyCode, Vec<u8>>,
@@ -119,6 +167,7 @@ pub struct InputProcessor {
 /// A key held down in the pane: its press, and the pane's modes as it was forwarded.
 #[derive(Debug, Clone)]
 struct HeldKey {
+    names: KeyNames,
     stroke: KeyStroke,
     release: Option<Vec<u8>>,
     modes: KeyEncodingModes,
@@ -743,7 +792,7 @@ impl InputProcessor {
             enhanced,
             key_encoding_modes: KeyEncodingModes::default(),
             keyboard_flags: 0,
-            held: BTreeMap::new(),
+            held: Vec::new(),
             held_alone: BTreeMap::new(),
             target: None,
             now: Instant::now,
@@ -822,19 +871,27 @@ impl InputProcessor {
     /// key's press was, held back while its press waits in a chord, dropped otherwise (a binding
     /// took the press, or it was pressed before bmux saw it).
     fn process_release(&mut self, decoded: DecodedStroke, actions: &mut Vec<RuntimeAction>) {
-        let key = decoded.stroke.binding().key;
+        let key = decoded.names();
         if let Some(pending) = &mut self.pending
             && pending
                 .decoded
                 .iter()
-                .any(|pressed| pressed.stroke.binding().key == key)
+                .any(|pressed| pressed.names().same_key(key))
         {
             pending.released.push((pending.decoded.len(), decoded));
             return;
         }
-        if self.held.remove(&key).is_some() && !decoded.raw.is_empty() {
+        if self.let_go(key) && !decoded.raw.is_empty() {
             actions.push(RuntimeAction::ForwardToPane(decoded.raw));
         }
+    }
+
+    /// Forget that the key `names` names is held in the pane; whether it was. A key that
+    /// repeated after Shift changed is held under both characters, and let go of under both.
+    fn let_go(&mut self, names: KeyNames) -> bool {
+        let held = self.held.len();
+        self.held.retain(|key| !key.names.same_key(names));
+        self.held.len() < held
     }
 
     /// Forward a resolved chord's keys to the pane, with the releases that arrived while it was
@@ -847,18 +904,18 @@ impl InputProcessor {
         for (index, decoded) in pending.decoded.into_iter().enumerate() {
             bytes.extend_from_slice(&decoded.raw);
             if reports_releases {
-                self.held.insert(
-                    decoded.stroke.binding().key,
-                    HeldKey {
-                        stroke: decoded.stroke,
-                        release: decoded.release,
-                        modes: self.key_encoding_modes,
-                        keyboard_flags: self.keyboard_flags,
-                    },
-                );
+                let names = decoded.names();
+                self.let_go(names);
+                self.held.push(HeldKey {
+                    names,
+                    stroke: decoded.stroke,
+                    release: decoded.release,
+                    modes: self.key_encoding_modes,
+                    keyboard_flags: self.keyboard_flags,
+                });
             }
             while let Some((_, release)) = released.next_if(|(after, _)| *after <= index + 1) {
-                if self.held.remove(&release.stroke.binding().key).is_some() {
+                if self.let_go(release.names()) {
                     bytes.extend_from_slice(&release.raw);
                 }
             }
@@ -884,7 +941,7 @@ impl InputProcessor {
         let held_alone = std::mem::take(&mut self.held_alone);
         let previous = previous?;
         let mut bytes = Vec::new();
-        for key in held.into_values() {
+        for key in held {
             if let Some(release) = key.release.or_else(|| {
                 encode_key_event(
                     &key.stroke,
@@ -2508,9 +2565,9 @@ mod tests {
         processor
     }
 
-    /// Keypad keys type their characters, or `SS3` sequences in application keypad mode
-    /// (`DECKPAM`), or their own key numbers for a kitty-protocol pane; media keys and modifiers
-    /// alone reach only panes that asked for them.
+    /// Keypad keys type their characters, in application keypad mode (`DECKPAM`) too, or send
+    /// their own key numbers to a kitty-protocol pane; media keys and modifiers alone reach only
+    /// panes that asked for them.
     #[test]
     fn keypad_media_and_lone_modifier_keys_encode_for_the_panes_mode() {
         use bmux_terminal::event::{MediaKeyCode, ModifierKeyCode};
@@ -2531,11 +2588,11 @@ mod tests {
         processor.set_pane_input_mode(false, true, 0);
         assert_eq!(
             forwarded(processor.process_terminal_event(keypad(KeyCode::Char('1')))),
-            b"\x1bOq"
+            b"1"
         );
         assert_eq!(
             forwarded(processor.process_terminal_event(keypad(KeyCode::Enter))),
-            b"\x1bOM"
+            b"\r"
         );
         let media = || key_event(KeyCode::Media(MediaKeyCode::PlayPause), KeyModifiers::NONE);
         let shift = || {

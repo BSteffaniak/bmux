@@ -11,7 +11,7 @@ use crate::{
     event::{Event, FocusEvent, MouseButton, MouseEvent, MouseEventKind, MouseModifiers},
     geometry::{Point, Size},
 };
-use bmux_keyboard::{KeyCode, KeyStroke};
+use bmux_keyboard::{KeyCode, KeyStroke, encode::KeyAlternates};
 use std::{
     io::{self, Read},
     time::{Duration, Instant},
@@ -88,10 +88,33 @@ impl RawInputPacket {
     }
 }
 
+/// A [`RawInputPacket`], and what the terminal said of its key that a [`KeyStroke`] does not.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RawInputItem {
+    /// The input.
+    pub packet: RawInputPacket,
+    /// The key's other names, where the terminal reports alternate keys.
+    pub alternates: KeyAlternates,
+}
+
+impl RawInputItem {
+    /// [`RawInputPacket::into_terminal_event`], with the key's alternates.
+    #[must_use]
+    pub fn into_terminal_event(self) -> Option<bmux_terminal::event::Event> {
+        let mut event = self.packet.into_terminal_event()?;
+        if let bmux_terminal::event::Event::Key(key) = &mut event {
+            key.alternates = self.alternates;
+        }
+        Some(event)
+    }
+}
+
 struct Decoder {
     /// How long a lone ESC waits for the rest of a sequence.
     escape_wait: Duration,
     pending: Vec<u8>,
+    /// The alternates of the last packet's key.
+    alternates: KeyAlternates,
     /// How much of a pending paste has no end marker, so that a large one is searched once.
     paste_searched: usize,
     since: Option<Instant>,
@@ -115,6 +138,7 @@ impl Decoder {
         Self {
             escape_wait,
             pending: Vec::with_capacity(MAX_PENDING),
+            alternates: KeyAlternates::default(),
             paste_searched: 0,
             since: None,
             failed: false,
@@ -181,6 +205,7 @@ impl Decoder {
         self.pending[len - count..].wipe();
         self.pending.truncate(len - count);
         self.paste_searched = 0;
+        self.alternates = KeyAlternates::default();
         if self.pending.capacity() > MAX_PENDING && self.pending.len() <= MAX_PENDING {
             self.reallocate(MAX_PENDING);
         }
@@ -369,19 +394,27 @@ impl Decoder {
                     return Ok(self.opaque(end, now));
                 }
                 let decoded = bmux_keyboard::csi_u::decode(sequence)
-                    .map(|result| (result.stroke, result.consumed, result.kind))
+                    .map(|result| {
+                        (
+                            result.stroke,
+                            result.consumed,
+                            result.kind,
+                            result.alternates,
+                        )
+                    })
                     .or_else(|| {
                         bmux_keyboard::legacy::decode_escape(sequence).map(|result| {
                             (
                                 result.stroke,
                                 result.consumed,
                                 bmux_keyboard::csi_u::KeyEventKind::Press,
+                                KeyAlternates::default(),
                             )
                         })
                     });
                 // Require the whole frame: the legacy decoder's unknown-frame
                 // fallback consumes only ESC, but CSI-u can encode a real Escape.
-                if let Some((key, consumed, kind)) = decoded
+                if let Some((key, consumed, kind, alternates)) = decoded
                     && consumed == end
                 {
                     let packet = if kind == bmux_keyboard::csi_u::KeyEventKind::Press {
@@ -389,7 +422,9 @@ impl Decoder {
                     } else {
                         RawInputPacket::Key { stroke: key, kind }
                     };
-                    return Ok(self.take(end, packet, now));
+                    let packet = self.take(end, packet, now);
+                    self.alternates = alternates;
+                    return Ok(packet);
                 }
                 return Ok(self.opaque(end, now));
             }
@@ -632,9 +667,27 @@ impl RawInput {
     /// The first call reports the current size as a resize, and later size
     /// changes arrive through `SIGWINCH`. Nothing is polled: the wait ends on
     /// input or a wake, with a timeout only while a lone ESC is pending.
+    ///
+    /// A program that asked the terminal for alternate keys and matches releases to presses uses
+    /// [`Self::wait_item`]: a key is named by what it types, so `2` pressed, then Shift, is
+    /// released as `@`, and only the alternates say that both are one key.
     /// # Errors
     /// Returns read/poll/ioctl/budget errors; no bytes are silently truncated.
     pub fn wait(&mut self) -> io::Result<Option<RawInputPacket>> {
+        Ok(self.wait_item()?.map(|item| item.packet))
+    }
+
+    /// [`Self::wait`], with the alternates of a key.
+    /// # Errors
+    /// Returns what [`Self::wait`] does.
+    pub fn wait_item(&mut self) -> io::Result<Option<RawInputItem>> {
+        Ok(self.wait_packet()?.map(|packet| RawInputItem {
+            packet,
+            alternates: std::mem::take(&mut self.decoder.alternates),
+        }))
+    }
+
+    fn wait_packet(&mut self) -> io::Result<Option<RawInputPacket>> {
         use std::os::fd::AsRawFd;
         if self.size.is_none()
             && let Some(resize) = self.resized()?

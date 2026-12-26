@@ -1,9 +1,9 @@
 //! Keys beyond the main block: the numeric keypad, media keys and modifier keys on their own.
 //!
-//! Legacy terminals send keypad keys as the characters they type, or, in application keypad
-//! mode (DECKPAM, `ESC =`), as `SS3` sequences; they send nothing for media keys or modifiers
-//! alone. Programs that pushed kitty keyboard flags get the protocol's private-use key numbers
-//! for each, so they can tell keypad `1` from `1`, or see Shift pressed on its own.
+//! A legacy program gets keypad keys as the characters they type, in application keypad mode
+//! (DECKPAM, `ESC =`) too, and nothing for media keys or modifiers alone. Programs that pushed
+//! kitty keyboard flags get the protocol's private-use key numbers for each, so they can tell
+//! keypad `1` from `1`, or see Shift pressed on its own.
 
 use crate::encode::{KeyEncodingModes, flags};
 use crate::types::{KeyCode, KeyEventKind, KeyStroke, Modifiers};
@@ -144,21 +144,19 @@ impl KeypadKey {
         }
     }
 
-    /// The final byte of this key's `SS3` sequence in application keypad mode, for the keys
-    /// that type characters.
-    const fn application_final(self) -> Option<u8> {
-        Some(match self {
-            Self::Digit(digit) => b'p' + digit,
-            Self::Decimal => b'n',
-            Self::Divide => b'o',
-            Self::Multiply => b'j',
-            Self::Subtract => b'm',
-            Self::Add => b'k',
-            Self::Enter => b'M',
-            Self::Equal => b'X',
-            Self::Separator => b'l',
-            _ => return None,
-        })
+    /// Whether the key types text (Enter does not: it is a control code).
+    const fn types_text(self) -> bool {
+        matches!(
+            self,
+            Self::Digit(_)
+                | Self::Decimal
+                | Self::Divide
+                | Self::Multiply
+                | Self::Subtract
+                | Self::Add
+                | Self::Equal
+                | Self::Separator
+        )
     }
 }
 
@@ -249,9 +247,10 @@ const fn reported_kind(kind: KeyEventKind, keyboard_flags: u8) -> Option<KeyEven
 ///
 /// With kitty flags (`DISAMBIGUATE_ESCAPE_CODES` or more) keypad keys are their own key
 /// numbers, except that a key typing text sends that text (its release is still its number)
-/// unless the program asked for every key as an escape code. Otherwise, in application keypad mode, the keys that type characters send `SS3`
-/// sequences (`SS3 q` for 1) when unmodified, and the others what the main-block key sends;
-/// in normal keypad mode every key sends what its main-block twin does.
+/// unless the program asked for every key as an escape code. Otherwise every key sends what its
+/// main-block twin does, also in application keypad mode: a key that types `1` does so because
+/// Num Lock is on, and then `less`, which turns that mode on, must read `1` and not `SS3 q`.
+/// kitty sends no `SS3` for the keypad either.
 #[must_use]
 pub fn encode_keypad(
     key: KeypadKey,
@@ -272,7 +271,7 @@ pub fn encode_keypad(
                 ..modifiers
             })
             .is_empty()
-            && key.application_final().is_some()
+            && key.types_text()
             && let KeyCode::Char(typed) = key.main_key()
         {
             return Some(typed.to_string().into_bytes());
@@ -281,12 +280,6 @@ pub fn encode_keypad(
     }
     if kind == KeyEventKind::Release {
         return None;
-    }
-    if modes.application_keypad
-        && modifiers.is_empty()
-        && let Some(final_byte) = key.application_final()
-    {
-        return Some(vec![0x1b, b'O', final_byte]);
     }
     if key == KeypadKey::Begin {
         return Some(b"\x1b[E".to_vec());
@@ -356,29 +349,23 @@ mod tests {
     const PRESS: KeyEventKind = KeyEventKind::Press;
 
     #[test]
-    fn keypad_types_characters_in_normal_mode_and_ss3_in_application_mode() {
+    fn keypad_types_its_characters_in_every_keypad_mode() {
         let one = KeypadKey::Digit(1);
         let none = Modifiers::NONE;
-        assert_eq!(
-            encode_keypad(one, none, PRESS, false, NORMAL, 0),
-            Some(b"1".to_vec())
-        );
-        assert_eq!(
-            encode_keypad(one, none, PRESS, false, APPLICATION, 0),
-            Some(b"\x1bOq".to_vec())
-        );
-        assert_eq!(
-            encode_keypad(KeypadKey::Enter, none, PRESS, false, APPLICATION, 0),
-            Some(b"\x1bOM".to_vec())
-        );
-        assert_eq!(
-            encode_keypad(KeypadKey::Enter, none, PRESS, false, NORMAL, 0),
-            Some(b"\r".to_vec())
-        );
-        assert_eq!(
-            encode_keypad(KeypadKey::Add, none, PRESS, false, APPLICATION, 0),
-            Some(b"\x1bOk".to_vec())
-        );
+        for modes in [NORMAL, APPLICATION] {
+            for (key, bytes) in [
+                (one, "1"),
+                (KeypadKey::Decimal, "."),
+                (KeypadKey::Add, "+"),
+                (KeypadKey::Enter, "\r"),
+            ] {
+                assert_eq!(
+                    encode_keypad(key, none, PRESS, false, modes, 0),
+                    Some(bytes.into()),
+                    "{key:?} in {modes:?}"
+                );
+            }
+        }
         // Navigation keys (Num Lock off) send what the cursor keys send.
         assert_eq!(
             encode_keypad(KeypadKey::Up, none, PRESS, false, APPLICATION, 0),
