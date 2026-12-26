@@ -21,7 +21,7 @@ const PROFILE_SLOW: &str = "slow";
 /// Modal bindings are first-class and defined in `modes`.
 /// Legacy prefix/runtime/global bindings remain available for compatibility.
 #[derive(Debug, Clone, Serialize, Deserialize, ConfigDoc)]
-#[config_doc(section = "keybindings")]
+#[config_doc(section = "keybindings", reload = "live")]
 #[serde(default)]
 pub struct KeyBindingConfig {
     /// Initial interaction mode id. Mode ids are matched case-insensitively.
