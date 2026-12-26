@@ -12,7 +12,9 @@
 //! instance holds it, and other plugins reach follow state only through
 //! the plugin's typed services.
 
-use bmux_client_state::{ClientSummary, FollowEntry, FollowTargetGoneUpdate, FollowTargetUpdate};
+use bmux_client_state::{
+    ClientSummary, FollowEntry, FollowStateSnapshot, FollowTargetGoneUpdate, FollowTargetUpdate,
+};
 use bmux_session_models::{ClientId, SessionId};
 use std::collections::{BTreeMap, BTreeSet};
 use switchy_uuid::Uuid;
@@ -66,6 +68,25 @@ pub struct SelectionChange {
     pub client: ClientId,
     pub previous: Target,
     pub next: Target,
+}
+
+impl bmux_snapshot_runtime::Saved for FollowState {
+    type Part = FollowStateSnapshot;
+
+    fn saved(&self) -> FollowStateSnapshot {
+        FollowStateSnapshot {
+            connected_clients: self.connected_clients.clone(),
+            selected_contexts: self.selected_contexts.clone(),
+            selected_sessions: self.selected_sessions.clone(),
+            follows: self
+                .follows
+                .iter()
+                .map(|(id, entry)| (*id, (*entry).into()))
+                .collect(),
+            attached_stream_sessions: self.attached_stream_sessions.clone(),
+            attach_detach_allowed: self.attach_detach_allowed.clone(),
+        }
+    }
 }
 
 impl FollowState {
