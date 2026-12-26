@@ -9,6 +9,7 @@ mod fonts;
 mod gpu;
 mod gpu_timing;
 mod grid;
+mod image_upload;
 mod images;
 mod layers;
 mod native;

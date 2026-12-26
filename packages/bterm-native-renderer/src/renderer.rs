@@ -363,13 +363,15 @@ impl NativeRenderer {
     pub fn release_idle(&mut self, now: std::time::Instant) -> Option<std::time::Instant> {
         self.gpu.release_idle(now)
     }
-    /// Decode images that take a while (PNGs) on other threads from now on instead of within
+    /// Decode and upload images that take a while (PNGs, and raw pixels of more than 16 MiB as
+    /// RGBA) on other threads from now on instead of within
     /// the frame. Until one is there, its place shows what it showed before, or a placeholder.
     /// `wake` then runs on another thread. It should only cause [`Self::present_exposure`] or
     /// [`Self::present_shared`] to be called soon, which shows the image. It may run once more
     /// after the renderer is dropped, which cancels all decoding and does not wait for it.
     pub fn decode_images_in_background(&mut self, wake: impl Fn() + Send + Sync + 'static) {
-        self.images.decode_in_background(std::sync::Arc::new(wake));
+        self.images
+            .decode_in_background(self.gpu.uploads(), std::sync::Arc::new(wake));
     }
     /// Whether presenting the output last shown again would show images it lacked.
     #[must_use]
@@ -1367,8 +1369,10 @@ impl NativeRenderer {
         // What became of the pixels, if no texture held them.
         let mut decoded = None;
         let images = &mut self.images;
-        let bind = self.gpu.image_draw(payload, size, rect, || {
-            if let Some(texels) = images::raw_texels(payload) {
+        let bind = self.gpu.image_draw(payload, size, rect, |mips| {
+            if !images.waits_for(payload)
+                && let Some(texels) = images::raw_texels(payload)
+            {
                 decoded = Some(if texels.is_ok() {
                     Pixels::Ready(())
                 } else {
@@ -1376,10 +1380,14 @@ impl NativeRenderer {
                 });
                 return texels;
             }
-            let (outcome, texels) = match images.pixels(place, payload, Alpha::Premultiplied) {
-                Pixels::Ready(pixels) => (
+            let (outcome, texels) = match images.pixels(place, payload, Alpha::Premultiplied, mips)
+            {
+                Pixels::Ready(loaded) => (
                     Pixels::Ready(()),
-                    Ok(images::Texels::Rgba(pixels.rgba.into())),
+                    Ok(match loaded {
+                        images::Loaded::Pixels(pixels) => images::Texels::Rgba(pixels.rgba.into()),
+                        images::Loaded::Texture(texture) => images::Texels::Texture(texture),
+                    }),
                 ),
                 missing => (
                     if missing == Pixels::Pending {

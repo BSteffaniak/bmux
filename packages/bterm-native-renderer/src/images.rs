@@ -1,5 +1,6 @@
 //! Bounded image decoding. Visible geometry is supplied solely by PreparedPresentation.
 use crate::atlas::Slot;
+use crate::image_upload::Uploads;
 use crate::renderer::{
     RenderError,
     raster_cache::{Cache, EntryId, fold, mix},
@@ -16,8 +17,19 @@ use std::{
     sync::Arc,
 };
 
-const MAX_IMAGE_BYTES: usize = 64 * 1024 * 1024;
+pub(crate) const MAX_IMAGE_BYTES: usize = 64 * 1024 * 1024;
 const MAX_IMAGE_EDGE: u32 = 4096;
+/// Raw pixels of at most this many bytes (as RGBA) go to their texture within the frame that
+/// first shows them, a view redrawn every frame among them: up to about 1.5 ms. More are written
+/// on another thread, as a PNG's are.
+const MAX_AT_HAND_BYTES: usize = 16 * 1024 * 1024;
+
+/// Whether the frame that first shows `payload` also uploads it.
+fn at_hand(payload: &ImagePayload) -> bool {
+    let [width, height] = dimensions(payload);
+    matches!(payload, ImagePayload::Pixels { .. })
+        && width as usize * height as usize * 4 <= MAX_AT_HAND_BYTES
+}
 
 pub(crate) const fn dimensions(payload: &ImagePayload) -> [u32; 2] {
     let (ImagePayload::Png { width, height, .. } | ImagePayload::Pixels { width, height, .. }) =
@@ -25,7 +37,7 @@ pub(crate) const fn dimensions(payload: &ImagePayload) -> [u32; 2] {
     [*width, *height]
 }
 
-fn validate(payload: &ImagePayload) -> Result<(u32, u32, usize), RenderError> {
+pub(crate) fn validate(payload: &ImagePayload) -> Result<(u32, u32, usize), RenderError> {
     let [width, height] = dimensions(payload);
     if width == 0 || height == 0 || width > MAX_IMAGE_EDGE || height > MAX_IMAGE_EDGE {
         return Err(RenderError::Capacity(
@@ -57,6 +69,20 @@ fn validate(payload: &ImagePayload) -> Result<(u32, u32, usize), RenderError> {
     Ok((width, height, length))
 }
 
+/// Compare the fixed IHDR width and height before the decoder allocates metadata or pixels. It
+/// still validates the full header.
+pub(crate) fn check_png_size(bytes: &[u8], width: u32, height: u32) -> Result<(), RenderError> {
+    if !bytes.starts_with(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR")
+        || bytes.get(16..20) != Some(width.to_be_bytes().as_slice())
+        || bytes.get(20..24) != Some(height.to_be_bytes().as_slice())
+    {
+        return Err(RenderError::Image(
+            "PNG declared dimensions differ from encoded dimensions".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// The payload's pixels as straight RGBA. A PNG is given up with an error once `cancelled`.
 fn decode(payload: &ImagePayload, cancelled: impl FnMut() -> bool) -> Result<Vec<u8>, RenderError> {
     let (width, height, length) = validate(payload)?;
@@ -76,16 +102,7 @@ fn decode(payload: &ImagePayload, cancelled: impl FnMut() -> bool) -> Result<Vec
             rgba
         }
         ImagePayload::Png { bytes, .. } => {
-            // Compare the fixed IHDR width/height before the decoder allocates
-            // metadata or pixels. The decoder still validates the full header.
-            if !bytes.starts_with(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR")
-                || bytes.get(16..20) != Some(width.to_be_bytes().as_slice())
-                || bytes.get(20..24) != Some(height.to_be_bytes().as_slice())
-            {
-                return Err(RenderError::Image(
-                    "PNG declared dimensions differ from encoded dimensions".into(),
-                ));
-            }
+            check_png_size(bytes, width, height)?;
             bmux_raster::decode_cancellable(bytes, width, height, MAX_IMAGE_BYTES as u64, cancelled)
                 .map_err(RenderError::Image)?
                 .rgba
@@ -95,7 +112,7 @@ fn decode(payload: &ImagePayload, cancelled: impl FnMut() -> bool) -> Result<Vec
 
 /// Premultiply RGBA pixels by their alpha (the picture pipeline blends premultiplied colour).
 /// In linear light, as the texture's sRGB texels are read and blended.
-fn premultiply(rgba: &mut [u8]) {
+pub(crate) fn premultiply(rgba: &mut [u8]) {
     /// `TABLE[alpha << 8 | channel]`.
     static TABLE: std::sync::LazyLock<Vec<u8>> = std::sync::LazyLock::new(|| {
         (0..=u16::MAX)
@@ -159,6 +176,8 @@ pub(crate) enum Texels<'a> {
     Rgba(Cow<'a, [u8]>),
     /// RGB, widened on the way.
     Rgb(&'a [u8]),
+    /// In a texture already.
+    Texture(wgpu::Texture),
 }
 
 impl Texels<'_> {
@@ -166,6 +185,7 @@ impl Texels<'_> {
         match self {
             Self::Rgba(bytes) => bytes.len() / 4,
             Self::Rgb(bytes) => bytes.len() / 3,
+            Self::Texture(texture) => texture.width() as usize * texture.height() as usize,
         }
     }
 }
@@ -361,25 +381,49 @@ pub(crate) enum Pixels<T> {
     Failed,
 }
 
-pub(crate) type Source = (ImagePayload, Alpha);
+/// An image to decode, and for what.
+#[derive(Clone)]
+pub(crate) struct Source {
+    pub payload: ImagePayload,
+    pub alpha: Alpha,
+    /// Whether it is shown smaller than it is: its texture gets smaller levels then.
+    pub mips: bool,
+}
 
-/// What a decode ends with: its source again, and the pixels unless they cannot be had.
-type Landed = (Source, Option<Decoded>);
+/// A decoded image.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Loaded {
+    Pixels(Decoded),
+    /// Premultiplied, in the texture the frame draws it from.
+    Texture(wgpu::Texture),
+}
 
-pub(crate) fn decode_source(
-    (payload, alpha): &Source,
-    cancelled: impl FnMut() -> bool,
-) -> Result<Decoded, RenderError> {
-    let mut rgba = decode(payload, cancelled)?;
+/// What a decode ends with: its source again, and the image unless it cannot be had.
+type Landed = (Source, Option<Loaded>);
+
+fn decode_source(source: &Source, cancelled: impl FnMut() -> bool) -> Result<Decoded, RenderError> {
+    let mut rgba = decode(&source.payload, cancelled)?;
     let opaque = opaque(&rgba);
-    if *alpha == Alpha::Premultiplied && !opaque {
+    if source.alpha == Alpha::Premultiplied && !opaque {
         premultiply(&mut rgba);
     }
     Ok(Decoded {
         rgba,
-        alpha: *alpha,
+        alpha: source.alpha,
         opaque,
     })
+}
+
+/// Load `source` on another thread than the window's: into a texture, if that is what it is for.
+pub(crate) fn load(
+    source: &Source,
+    uploads: &Uploads,
+    cancelled: impl FnMut() -> bool,
+) -> Result<Loaded, RenderError> {
+    match source.alpha {
+        Alpha::Straight => decode_source(source, cancelled).map(Loaded::Pixels),
+        Alpha::Premultiplied => uploads.texture(source, cancelled).map(Loaded::Texture),
+    }
 }
 
 /// PNG pixels decoded within a frame, all of its images together: about a millisecond. More
@@ -395,7 +439,7 @@ const MAX_LANDINGS: u8 = 3;
 enum Progress {
     Wanted,
     /// Decoded, and not drawn yet.
-    Ready(Decoded),
+    Ready(Loaded),
     /// Drawn: a texture or the cache has it, as long as there is room.
     Drawn,
     Failed,
@@ -464,7 +508,7 @@ fn placements(frame: &PreparedPresentation) -> impl Iterator<Item = (&str, &Imag
 
 fn is_in(frame: &PreparedPresentation, missed: &Missed) -> bool {
     let (grid, key) = &missed.place;
-    let payload = &missed.source.0;
+    let payload = &missed.source.payload;
     let scene = frame.image_scene();
     (grid.is_empty()
         && scene
@@ -493,16 +537,20 @@ fn has_place(frame: &PreparedPresentation, (grid, key): &Place) -> bool {
 
 impl ImageStore {
     /// Decode in the background from now on, calling `wake` when a frame would show more.
-    pub(crate) fn decode_in_background(&mut self, wake: Arc<dyn Fn() + Send + Sync>) {
-        self.decode_in_background_with(wake, |source, cancel| {
-            decode_source(source, || cancel.is_cancelled()).ok()
+    pub(crate) fn decode_in_background(
+        &mut self,
+        uploads: Arc<Uploads>,
+        wake: Arc<dyn Fn() + Send + Sync>,
+    ) {
+        self.decode_in_background_with(wake, move |source, cancel| {
+            load(source, &uploads, || cancel.is_cancelled()).ok()
         });
     }
 
     pub(crate) fn decode_in_background_with(
         &mut self,
         wake: Arc<dyn Fn() + Send + Sync>,
-        decode: impl Fn(&Source, &Cancel) -> Option<Decoded> + Send + Sync + 'static,
+        decode: impl Fn(&Source, &Cancel) -> Option<Loaded> + Send + Sync + 'static,
     ) {
         let limits = Limits {
             queue: MAX_WANTED,
@@ -537,8 +585,8 @@ impl ImageStore {
         let mut payloads: Vec<ImagePayload> = Vec::new();
         for (grid, image) in placements(frame) {
             payloads.push(image.payload.clone());
-            // Raw pixels are at hand at once: what they replace is not shown again.
-            if matches!(image.payload, ImagePayload::Png { .. })
+            // What pixels at hand replace is not shown again.
+            if !at_hand(&image.payload)
                 && !self.shown.is_empty()
                 && let Some(last) = self.shown.get(&(grid.to_owned(), image.key.clone()))
                 && *last != image.payload
@@ -577,11 +625,11 @@ impl ImageStore {
                         Ok((_, Some(pixels))) => Progress::Ready(pixels),
                         Ok((_, None)) | Err(Panicked) => Progress::Failed,
                     };
-                    arrived.push((place, Some(known.source.0.clone())));
+                    arrived.push((place, Some(known.source.payload.clone())));
                 }
                 // Replaced meanwhile: still newer than what the image shows.
                 (None, Ok((source, Some(pixels)))) if has_place(frame, &place) => {
-                    self.shown.insert(place.clone(), source.0.clone());
+                    self.shown.insert(place.clone(), source.payload.clone());
                     self.missed.push(Missed {
                         id,
                         place: place.clone(),
@@ -639,11 +687,11 @@ impl ImageStore {
             .filter(|missed| matches!(missed.progress, Progress::Wanted))
             .take(MAX_WANTED)
             .map(|missed| {
-                let [width, height] = dimensions(&missed.source.0);
+                let [width, height] = dimensions(&missed.source.payload);
                 Request {
                     key: (
                         missed.place.clone(),
-                        missed.source.1 == Alpha::Premultiplied,
+                        missed.source.alpha == Alpha::Premultiplied,
                     ),
                     content: missed.id,
                     source: missed.source.clone(),
@@ -683,17 +731,23 @@ impl ImageStore {
     fn known(&mut self, payload: &ImagePayload, alpha: Alpha) -> Option<&mut Missed> {
         self.missed
             .iter_mut()
-            .find(|missed| missed.source.1 == alpha && missed.source.0 == *payload)
+            .find(|missed| missed.source.alpha == alpha && missed.source.payload == *payload)
     }
 
-    /// The pixels of `payload`, decoded now if that is quick, or else asked for. Without a
-    /// `place` only pixels already decoded are given.
+    /// Whether `payload` is loaded on another thread, not by the frame that first shows it.
+    pub(crate) fn waits_for(&self, payload: &ImagePayload) -> bool {
+        self.background.is_some() && !at_hand(payload)
+    }
+
+    /// The image `payload`, decoded now if that is quick, or else asked for. Without a
+    /// `place` only what is already decoded is given. `mips` as in [`Source`].
     pub(crate) fn pixels(
         &mut self,
         place: Option<&Place>,
         payload: &ImagePayload,
         alpha: Alpha,
-    ) -> Pixels<Decoded> {
+        mips: bool,
+    ) -> Pixels<Loaded> {
         let Ok((width, height, _)) = validate(payload) else {
             return Pixels::Failed;
         };
@@ -718,10 +772,14 @@ impl ImageStore {
         let Some(place) = place else {
             return Pixels::Pending;
         };
-        let source = (payload.clone(), alpha);
-        let raw = matches!(payload, ImagePayload::Pixels { .. });
+        let source = Source {
+            payload: payload.clone(),
+            alpha,
+            mips,
+        };
+        let waits = self.waits_for(payload);
         let size = u64::from(width) * u64::from(height);
-        if !raw && self.background.is_some() && landings < MAX_LANDINGS {
+        if waits && landings < MAX_LANDINGS {
             if size > self.inline_left {
                 self.miss(place, source, Progress::Wanted);
                 return Pixels::Pending;
@@ -729,16 +787,16 @@ impl ImageStore {
             self.inline_left -= size;
         }
         if let Ok(pixels) = decode_source(&source, || false) {
-            return Pixels::Ready(pixels);
+            return Pixels::Ready(Loaded::Pixels(pixels));
         }
-        if !raw && self.background.is_some() {
+        if waits {
             self.miss(place, source, Progress::Failed);
         }
         Pixels::Failed
     }
 
     fn miss(&mut self, place: &Place, source: Source, progress: Progress) {
-        if let Some(known) = self.known(&source.0, source.1) {
+        if let Some(known) = self.known(&source.payload, source.alpha) {
             known.progress = progress;
             return;
         }
@@ -778,13 +836,14 @@ impl ImageStore {
             if let Some(held) = self.cache.find_equal(payload, fingerprint) {
                 (held, true)
             } else {
-                match self.pixels(place, payload, Alpha::Straight) {
-                    Pixels::Ready(pixels) => {
+                match self.pixels(place, payload, Alpha::Straight, false) {
+                    Pixels::Ready(Loaded::Pixels(pixels)) => {
                         let held = self.cache.insert(payload, fingerprint, pixels.rgba);
                         (held, false)
                     }
                     Pixels::Pending => return Pixels::Pending,
-                    Pixels::Failed => return Pixels::Failed,
+                    // Straight pixels are not loaded into a texture.
+                    Pixels::Ready(Loaded::Texture(_)) | Pixels::Failed => return Pixels::Failed,
                 }
             }
         };

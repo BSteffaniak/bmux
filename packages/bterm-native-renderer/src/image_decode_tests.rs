@@ -1,7 +1,7 @@
 //! Frames while their images are decoded on other threads: they never wait, and show each
 //! image as soon as they can. The decodes here end when the test says so.
 use super::*;
-use crate::images::{Source, decode_source};
+use crate::images::{Alpha, Source, load};
 use bmux_decode_pool::Cancel;
 use bmux_tui::{
     geometry::{Point, Rect},
@@ -78,6 +78,7 @@ struct Gated {
 impl Gated {
     fn new() -> Option<Self> {
         let mut renderer = renderer()?;
+        let uploads = renderer.gpu.uploads();
         let (begin, begun) = channel();
         let (woken, wakes) = channel();
         renderer.images.decode_in_background_with(
@@ -88,14 +89,14 @@ impl Gated {
                 let (end, ended) = channel();
                 begin
                     .send(Begun {
-                        payload: source.0.clone(),
+                        payload: source.payload.clone(),
                         cancel: cancel.clone(),
                         end,
                     })
                     .ok()?;
                 // An error is a test that has ended, or let everything go.
                 let _ = ended.recv();
-                decode_source(source, || cancel.is_cancelled()).ok()
+                load(source, &uploads, || cancel.is_cancelled()).ok()
             },
         );
         renderer.set_telemetry_enabled(true);
@@ -369,4 +370,332 @@ fn images_of_a_local_grid_come_in_too() {
     gated.land(&decode, &frame);
     assert_eq!(gated.shown(), RED);
     gated.renderer.verify_retained_output(&frame).unwrap();
+}
+
+fn raw(
+    color: &[u8],
+    width: u32,
+    height: u32,
+    format: bmux_tui::image::ImagePixelFormat,
+) -> ImagePayload {
+    ImagePayload::Pixels {
+        bytes: color.repeat((width * height) as usize).into(),
+        width,
+        height,
+        format,
+    }
+}
+
+/// Raw pixels too many to upload within the frame come in like a PNG: until then the image shows
+/// what it showed before.
+#[test]
+fn large_raw_pixels_are_uploaded_in_the_background() {
+    use bmux_tui::image::ImagePixelFormat::{Rgb8, Rgba8, Rgba8Opaque};
+    let Some(mut gated) = Gated::new() else {
+        return;
+    };
+    let mut shown = gated.shown();
+    // The last byte of an opaque pixel is not looked at.
+    for (color, format, expected) in [
+        (&[255, 0, 0][..], Rgb8, RED),
+        (&GREEN[..], Rgba8, GREEN),
+        (&[0, 0, 255, 255][..], Rgba8Opaque, BLUE),
+    ] {
+        let payload = raw(color, 2100, 2000, format);
+        let frame = gated.show(&payload);
+        if format != Rgb8 {
+            assert_eq!(gated.shown(), shown, "{format:?}: until it is there");
+        }
+        let decode = gated.begun(&payload);
+        gated.land(&decode, &frame);
+        assert_eq!(gated.shown(), expected, "{format:?}");
+        shown = expected;
+    }
+}
+
+/// What `texture` holds, row after row.
+fn texels(renderer: &NativeRenderer, texture: &wgpu::Texture) -> Vec<u8> {
+    let context = renderer.gpu.context();
+    let (device, queue) = (context.device(), context.queue());
+    let stride = (texture.width() * 4).next_multiple_of(256);
+    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: u64::from(stride) * u64::from(texture.height()),
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut encoder = device.create_command_encoder(&Default::default());
+    encoder.copy_texture_to_buffer(
+        texture.as_image_copy(),
+        wgpu::TexelCopyBufferInfo {
+            buffer: &buffer,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(stride),
+                rows_per_image: None,
+            },
+        },
+        texture.size(),
+    );
+    queue.submit([encoder.finish()]);
+    buffer
+        .slice(..)
+        .map_async(wgpu::MapMode::Read, |mapped| mapped.unwrap());
+    device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+    let mapped = buffer.slice(..).get_mapped_range().unwrap().to_vec();
+    mapped
+        .chunks(stride as usize)
+        .flat_map(|row| &row[..texture.width() as usize * 4])
+        .copied()
+        .collect()
+}
+
+/// Pixels that differ from their neighbours, the row above and one another's alpha.
+fn noise(width: u32, height: u32, channels: u32) -> Vec<u8> {
+    let mut state = 0x9e37_79b9_u32;
+    (0..width * height * channels)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state.to_le_bytes()[1]
+        })
+        .collect()
+}
+
+fn source(payload: ImagePayload, mips: bool) -> Source {
+    Source {
+        payload,
+        alpha: Alpha::Premultiplied,
+        mips,
+    }
+}
+
+/// A texture filled in strips holds what decoding the whole image gives, for every kind of
+/// image, one strip or many, and in a texture that held another image before.
+#[test]
+fn strips_hold_the_pixels_of_a_whole_decode() {
+    use bmux_tui::image::ImagePixelFormat::{Rgb8, Rgba8, Rgba8Opaque};
+    let Some(renderer) = renderer() else {
+        return;
+    };
+    let uploads = renderer.gpu.uploads();
+    for (width, height) in [
+        (1, 1),
+        (3, 2),
+        (257, 1021),
+        (4096, 129),
+        (1, 4096),
+        (700, 900),
+    ] {
+        let mut payloads: Vec<ImagePayload> = (1..=4_u8)
+            .map(|channels| ImagePayload::Png {
+                bytes: bmux_raster::encode_png(
+                    width,
+                    height,
+                    channels,
+                    &noise(width, height, channels.into()),
+                )
+                .unwrap()
+                .into(),
+                width,
+                height,
+            })
+            .collect();
+        let sixteen_bit = bmux_raster::png::Layout {
+            color: bmux_raster::png::ColorType::Rgba,
+            sixteen_bit: true,
+        };
+        payloads.push(ImagePayload::Png {
+            bytes: bmux_raster::png::encode(
+                width,
+                height,
+                sixteen_bit,
+                &noise(width, height, 8),
+                bmux_raster::png::Compression::Fast,
+            )
+            .unwrap()
+            .into(),
+            width,
+            height,
+        });
+        for (channels, format) in [(3, Rgb8), (4, Rgba8), (4, Rgba8Opaque)] {
+            payloads.push(ImagePayload::Pixels {
+                bytes: noise(width, height, channels).into(),
+                width,
+                height,
+                format,
+            });
+        }
+        for (index, payload) in payloads.into_iter().enumerate() {
+            let expected = match &payload {
+                // Drawn as they are, whatever their alpha says.
+                ImagePayload::Pixels {
+                    bytes,
+                    format: Rgba8Opaque,
+                    ..
+                } => bytes.to_vec(),
+                ImagePayload::Pixels {
+                    bytes,
+                    format: Rgb8,
+                    ..
+                } => bytes
+                    .chunks(3)
+                    .flat_map(|p| [p[0], p[1], p[2], 255])
+                    .collect(),
+                _ => {
+                    let mut rgba = match &payload {
+                        ImagePayload::Pixels { bytes, .. } => bytes.to_vec(),
+                        ImagePayload::Png { bytes, .. } => {
+                            bmux_raster::decode(bytes, width, height, 1 << 26)
+                                .unwrap()
+                                .rgba
+                        }
+                    };
+                    crate::images::premultiply(&mut rgba);
+                    rgba
+                }
+            };
+            let texture = uploads
+                .texture(&source(payload, index % 2 == 0), || false)
+                .unwrap();
+            assert!(
+                texels(&renderer, &texture) == expected,
+                "{width}x{height}, image {index}"
+            );
+            uploads.keep(texture);
+        }
+    }
+}
+
+/// While an image goes to its texture the window draws on without it, another image goes to its
+/// own, and what is given up halfway is never shown.
+#[test]
+fn a_half_uploaded_image_is_not_shown() {
+    let Some(mut renderer) = renderer() else {
+        return;
+    };
+    let uploads = renderer.gpu.uploads();
+    let (at_half, half) = channel();
+    let (woken, wakes) = channel();
+    renderer.images.decode_in_background_with(
+        Arc::new(move || {
+            let _ = woken.send(());
+        }),
+        move |source: &Source, cancel| {
+            // PNGs ask before each row: past the first strips by the 900th.
+            let mut asked = 0;
+            load(source, &uploads, || {
+                asked += 1;
+                if asked == 900 && source.payload != png(BLUE, 1000) {
+                    let (go_on, wait) = channel::<()>();
+                    let _ = at_half.send(go_on);
+                    let _ = wait.recv();
+                }
+                cancel.is_cancelled()
+            })
+            .ok()
+        },
+    );
+    let area = area(&renderer);
+    let beside = Rect::new(20, 2, 8, 4);
+    let present = |renderer: &mut NativeRenderer, first: &ImagePayload| {
+        let frame = prepare(area, PictureCapabilities::default(), |cx| {
+            show(cx, "image", first);
+            let mut other = placement("other", &png(BLUE, 1000));
+            (other.destination, other.clip) = (beside, beside);
+            cx.push_image(ImageContribution::Present(other));
+        });
+        renderer.present_shared(frame).unwrap();
+    };
+    let shown = |renderer: &NativeRenderer, x: f32| {
+        let [cw, ch] = renderer.cell_size();
+        pixel(
+            &renderer.readback().unwrap(),
+            (x * cw) as u32,
+            (4.0 * ch) as u32,
+        )
+    };
+    let [red, green] = [RED, GREEN].map(|color| png(color, 1000));
+    present(&mut renderer, &red);
+    let placeholder = shown(&renderer, 6.0);
+    let go_on = half.recv_timeout(LIMIT).unwrap();
+    // The other image, meanwhile.
+    wakes.recv_timeout(LIMIT).unwrap();
+    present(&mut renderer, &red);
+    assert_eq!(shown(&renderer, 6.0), placeholder);
+    assert_eq!(shown(&renderer, 24.0), BLUE);
+    go_on.send(()).unwrap();
+    wakes.recv_timeout(LIMIT).unwrap();
+    present(&mut renderer, &red);
+    assert_eq!(shown(&renderer, 6.0), RED);
+
+    // Removed halfway: neither shown nor kept.
+    present(&mut renderer, &green);
+    let go_on = half.recv_timeout(LIMIT).unwrap();
+    assert_eq!(shown(&renderer, 6.0), RED);
+    let empty = prepare(area, PictureCapabilities::default(), |_| {});
+    renderer.present_shared(empty).unwrap();
+    go_on.send(()).unwrap();
+    present(&mut renderer, &green);
+    let go_on = half.recv_timeout(LIMIT).unwrap();
+    assert!(shown(&renderer, 6.0) != GREEN, "begun again");
+    go_on.send(()).unwrap();
+    wakes.recv_timeout(LIMIT).unwrap();
+    present(&mut renderer, &green);
+    assert_eq!(shown(&renderer, 6.0), GREEN);
+}
+
+/// A device lost while an image goes to its texture ends the load, and does not panic. Its
+/// renderer fails its next frame by itself, and what replaces it loads the image again.
+#[test]
+fn a_device_lost_halfway_ends_the_upload() {
+    if renderer().is_none() {
+        return;
+    }
+    let own = crate::device::own(&crate::device::environment_request()).unwrap();
+    let uploads = crate::image_upload::Uploads::new(own.device(), own.queue());
+    let mut asked = 0;
+    let result = load(&source(png(RED, 1000), true), &uploads, || {
+        asked += 1;
+        if asked == 900 {
+            own.device().destroy();
+            let _ = own.device().poll(wgpu::PollType::wait_indefinitely());
+            assert!(own.is_lost());
+        }
+        false
+    });
+    // Whatever it ends with, its device draws nothing any more.
+    drop(result);
+    assert_eq!(asked, 1000);
+}
+
+/// The texture of an image that was replaced is filled with the next one, and given back when no
+/// image comes.
+#[test]
+fn a_replaced_texture_is_used_again_and_then_given_back() {
+    let Some(mut renderer) = renderer() else {
+        return;
+    };
+    let (woken, wakes) = channel();
+    renderer.decode_images_in_background(move || {
+        let _ = woken.send(());
+    });
+    let area = area(&renderer);
+    for shade in 1..8 {
+        let payload = png([shade * 30, 0, 0, 255], 600);
+        let frame = prepare(area, PictureCapabilities::default(), |cx| {
+            show(cx, "image", &payload);
+        });
+        renderer.present_shared(Arc::clone(&frame)).unwrap();
+        wakes.recv_timeout(LIMIT).unwrap();
+        renderer.present_exposure(frame).unwrap();
+    }
+    assert!(renderer.gpu.image_texture_count() <= 2);
+    let uploads = renderer.gpu.uploads();
+    let bytes = uploads.kept_bytes();
+    assert!((600 * 600 * 4..600 * 600 * 6).contains(&bytes), "{bytes}");
+    let later = std::time::Instant::now() + Duration::from_secs(60);
+    renderer.release_idle(later);
+    assert_eq!(uploads.kept_bytes(), 0);
 }

@@ -3,6 +3,7 @@ use crate::SurfaceTarget;
 use crate::atlas::{Allocator, MAX_SIDE, Slot};
 use crate::device::{self, ErrorScopes};
 use crate::gpu_timing::{GpuTiming, Pass};
+use crate::image_upload::{Uploads, has_mips};
 use crate::images::{Texels, widen};
 use crate::renderer::{FrameTelemetry, PresentPolicy, RenderError, telemetry::elapsed_ns};
 use bmux_frontend_runtime::geometry::PhysicalSize;
@@ -355,6 +356,8 @@ pub(crate) struct Gpu {
     offscreen: Option<Offscreen>,
     /// Large images, each in a texture of its own.
     images: ImageTextures,
+    /// Fills textures for them on other threads.
+    uploads: std::sync::Arc<Uploads>,
     /// What samples the textures GPU layers brought.
     layer_binds: crate::layers::Binds,
     /// The sources of the layers the frame being drawn shows.
@@ -578,6 +581,17 @@ impl ImageTextures {
             .position(|entry| entry.size == size && entry.payload == *payload)
     }
 
+    fn bytes(&self) -> u64 {
+        self.entries.iter().map(ImageTexture::bytes).sum()
+    }
+
+    fn remove(&mut self, mut indices: Vec<usize>) {
+        indices.sort_unstable();
+        for index in indices.into_iter().rev() {
+            self.entries.swap_remove(index);
+        }
+    }
+
     /// Room for an image of `size`, `None` if what is on screen leaves none. A texture on screen
     /// is never taken, though this frame may not draw it again: a later one may, and its pixels
     /// may take a while to decode.
@@ -591,8 +605,7 @@ impl ImageTextures {
             return Some(ImageSlot::Reuse(index));
         }
         let mut count = self.entries.len() + 1;
-        let mut bytes =
-            self.entries.iter().map(ImageTexture::bytes).sum::<u64>() + image_bytes(size);
+        let mut bytes = self.bytes() + image_bytes(size);
         let mut candidates: Vec<usize> = (0..self.entries.len())
             .filter(|index| free(&self.entries[*index]))
             .collect();
@@ -1106,6 +1119,7 @@ impl Gpu {
         });
         let retained = retained_target(&device, &config);
         let output = OutputPipeline::new(&device, cache, config.format, &retained);
+        let uploads = std::sync::Arc::new(Uploads::new(&device, &queue));
         Ok(Self {
             retained,
             scratch: None,
@@ -1140,6 +1154,7 @@ impl Gpu {
             timing: None,
             pictures: PictureResources::default(),
             images: ImageTextures::default(),
+            uploads,
             layer_binds: Default::default(),
             layer_sources: Vec::new(),
             segments: Vec::new(),
@@ -1316,6 +1331,7 @@ impl Gpu {
             .filter(|entry| !entry.on_screen)
             .map(|entry| due(entry.shown));
         let staging = self.images.staging.iter().map(|(_, used)| due(*used));
+        let staging = staging.chain(self.uploads.release_idle(now));
         let scratch = self.scratch.iter().map(|scratch| due(scratch.used));
         images.chain(staging).chain(scratch).chain(atlases).min()
     }
@@ -1825,6 +1841,11 @@ impl Gpu {
         self.pictures.draws.len() - 1
     }
 
+    /// What fills textures for images on other threads.
+    pub(crate) fn uploads(&self) -> std::sync::Arc<Uploads> {
+        std::sync::Arc::clone(&self.uploads)
+    }
+
     /// Which image textures the frame about to be drawn shows, by the payload they hold.
     pub(crate) fn note_images_on_screen(&mut self, shows: impl Fn(&ImagePayload) -> bool) {
         let now = std::time::Instant::now();
@@ -1839,14 +1860,15 @@ impl Gpu {
 
     /// A draw of the image `payload` over `rect` (frame pixels) through the picture
     /// pipeline: sampled per pixel with linear filtering from a texture of its own, at the
-    /// image's own resolution. `pixels` gives its texels when no texture holds them. `None` when
-    /// the images on screen leave no room for it (the caller draws it through the atlas).
+    /// image's own resolution. `pixels` gives its texels when no texture holds them, given whether
+    /// it is shown smaller than it is. `None` when the images on screen leave no room for it (the
+    /// caller draws it through the atlas).
     pub(crate) fn image_draw<'a>(
         &mut self,
         payload: &ImagePayload,
         size: [u32; 2],
         rect: [f32; 4],
-        pixels: impl FnOnce() -> Result<Texels<'a>, RenderError>,
+        pixels: impl FnOnce(bool) -> Result<Texels<'a>, RenderError>,
     ) -> Result<Option<usize>, RenderError> {
         self.check_failure()?;
         if size[0] > self.device.limits().max_texture_dimension_2d
@@ -1866,39 +1888,46 @@ impl Gpu {
         let index = if let Some(index) = self.images.find(payload, size) {
             index
         } else {
+            if self.images.bytes() + image_bytes(size) + self.uploads.kept_bytes()
+                > MAX_IMAGE_TEXTURE_BYTES
+            {
+                self.uploads.forget_kept();
+            }
             let Some(slot) = self.images.slot(size) else {
                 return Ok(None);
             };
             // Had before any texture claims the payload: a failed decode leaves no entry that
             // would match it next frame with nothing uploaded.
-            let texels = pixels()?;
+            let texels = pixels(small)?;
             if texels.count() != size[0] as usize * size[1] as usize {
                 return Err(RenderError::Image("decoded image size mismatch".into()));
             }
-            let index = match slot {
-                ImageSlot::Reuse(index) => index,
-                ImageSlot::New(mut removed) => {
-                    removed.sort_unstable();
-                    for index in removed.into_iter().rev() {
-                        self.images.entries.swap_remove(index);
-                    }
+            let (index, held) = match (slot, texels) {
+                (slot, Texels::Texture(texture)) => {
+                    (self.adopt_image(slot, payload, texture)?, None)
+                }
+                (ImageSlot::Reuse(index), texels) => (index, Some(texels)),
+                (ImageSlot::New(removed), texels) => {
+                    self.images.remove(removed);
                     let Some(pipeline) = &self.pictures.pipeline else {
                         return Err(RenderError::Device("picture pipeline missing".into()));
                     };
-                    let entry =
-                        image_texture(&self.device, pipeline, (payload, size), frame, small);
+                    let texture = new_image_texture(&self.device, size, small);
+                    let entry = image_entry(&self.device, pipeline, payload, texture, frame);
                     #[cfg(test)]
                     {
                         self.picture_objects += 1;
                     }
                     self.images.entries.push(entry);
-                    self.images.entries.len() - 1
+                    (self.images.entries.len() - 1, Some(texels))
                 }
             };
-            self.images.entries[index].payload = payload.clone();
-            if let Err(error) = self.upload_image(index, &texels) {
-                self.images.entries.swap_remove(index);
-                return Err(error);
+            if let Some(texels) = held {
+                self.images.entries[index].payload = payload.clone();
+                if let Err(error) = self.upload_image(index, &texels) {
+                    self.images.entries.swap_remove(index);
+                    return Err(error);
+                }
             }
             index
         };
@@ -1912,6 +1941,40 @@ impl Gpu {
         entry.shown = std::time::Instant::now();
         let bind = entry.bind.clone();
         Ok(Some(self.push_draw(bind, stretched_over(rect))))
+    }
+
+    /// Draw `payload` from `texture`, which another thread filled, in the place of `slot`: which
+    /// image texture it now is. The one it replaces is kept for the next image.
+    fn adopt_image(
+        &mut self,
+        slot: ImageSlot,
+        payload: &ImagePayload,
+        texture: wgpu::Texture,
+    ) -> Result<usize, RenderError> {
+        let Some(pipeline) = &self.pictures.pipeline else {
+            return Err(RenderError::Device("picture pipeline missing".into()));
+        };
+        let entry = image_entry(&self.device, pipeline, payload, texture, self.images.frame);
+        #[cfg(test)]
+        {
+            self.picture_objects += 1;
+        }
+        if let Some(telemetry) = &mut self.telemetry {
+            telemetry.atlas_upload_count += 1;
+            telemetry.atlas_upload_bytes += image_bytes(entry.size);
+        }
+        Ok(match slot {
+            ImageSlot::Reuse(index) => {
+                let last = std::mem::replace(&mut self.images.entries[index], entry);
+                self.uploads.keep(last.texture);
+                index
+            }
+            ImageSlot::New(removed) => {
+                self.images.remove(removed);
+                self.images.entries.push(entry);
+                self.images.entries.len() - 1
+            }
+        })
     }
 
     /// A draw of `shared`, a texture of this context someone else made, over `rect` (frame
@@ -1944,12 +2007,12 @@ impl Gpu {
             return Err(RenderError::Device("picture pipeline missing".into()));
         };
         let entry = &mut self.images.entries[index];
-        let larger = image_texture(
+        let larger = image_entry(
             &self.device,
             pipeline,
-            (&entry.payload, entry.size),
+            &entry.payload,
+            new_image_texture(&self.device, entry.size, true),
             entry.used,
-            true,
         );
         let mut encoder = self.device.create_command_encoder(&Default::default());
         encoder.copy_texture_to_texture(
@@ -1987,6 +2050,9 @@ impl Gpu {
             aspect: wgpu::TextureAspect::All,
         };
         match texels {
+            Texels::Texture(_) => {
+                return Err(RenderError::Device("an image already in a texture".into()));
+            }
             Texels::Rgba(rgba) => self.queue.write_texture(
                 target,
                 rgba,
@@ -2752,20 +2818,19 @@ struct PictureMap { c0: vec4<f32>, c1: vec4<f32>, c2: vec4<f32> };
 }
 "#;
 
-fn image_texture(
+/// A texture for an image of `size`, with levels to show it smaller than it is if `mips`.
+pub(crate) fn new_image_texture(
     device: &wgpu::Device,
-    pipeline: &PicturePipeline,
-    (payload, size): (&ImagePayload, [u32; 2]),
-    frame: u64,
+    size: [u32; 2],
     mips: bool,
-) -> ImageTexture {
+) -> wgpu::Texture {
     let mut usage = wgpu::TextureUsages::TEXTURE_BINDING
         | wgpu::TextureUsages::COPY_DST
         | wgpu::TextureUsages::COPY_SRC;
     if mips {
         usage |= wgpu::TextureUsages::RENDER_ATTACHMENT;
     }
-    let texture = device.create_texture(&wgpu::TextureDescriptor {
+    device.create_texture(&wgpu::TextureDescriptor {
         label: Some("image"),
         size: wgpu::Extent3d {
             width: size[0],
@@ -2782,15 +2847,25 @@ fn image_texture(
         format: IMAGE_FORMAT,
         usage,
         view_formats: &[],
-    });
-    let levels = if mips {
+    })
+}
+
+/// What draws the image `payload` from `texture`, made by [`new_image_texture`].
+fn image_entry(
+    device: &wgpu::Device,
+    pipeline: &PicturePipeline,
+    payload: &ImagePayload,
+    texture: wgpu::Texture,
+    frame: u64,
+) -> ImageTexture {
+    let levels = if has_mips(&texture) {
         level_views(&texture)
     } else {
         Vec::new()
     };
     ImageTexture {
         payload: payload.clone(),
-        size,
+        size: [texture.width(), texture.height()],
         bind: pipeline.bind(device, &texture.create_view(&Default::default())),
         mips: pipeline.mip_binds(device, &levels),
         levels,
