@@ -31,6 +31,20 @@ lease negotiation. Event classification counters can still reveal timing. No
 claim is made to conceal traffic timing or input length from an observer of the
 terminal/operating system.
 
+### Who may produce input during a private interval
+
+The producers of a pane are the clients attached to it, or typing into it from
+another session. While a v2 interval is active, a client that is not among them
+is refused with a typed error (`private input is active`); the session and its
+programs are not touched, and the client may try again after the interval.
+Detaching ends a client's part in every pane it is no longer attached to.
+
+An interval whose last producer leaves is over: nobody is left to keep out, and
+a sole client that reconnects under a new identity must reach its own session.
+Recording of that pane stays suppressed for good, so what is typed into a
+prompt that is still open is not recorded either. The program's exit is still
+answered, and restores nothing.
+
 ## Threat model and integration requirements
 
 These mechanisms protect cooperating BMUX input and recording paths. They do
@@ -47,7 +61,11 @@ constant time; output that does not carry it is ignored, so a file or remote
 host printing the sequence cannot suppress recording or block input). The v2
 producer barrier uses `<marker>;enter-v2:<UUID>` and `<marker>;exit-v2:<UUID>`.
 A barrier that is refused or not acknowledged by every producer within its
-deadline is aborted: input reopens and recording stays suppressed. The
+deadline is aborted: input reopens and recording stays suppressed. It is
+refused at once when a producer declines or the producers change, not at the
+deadline. A program may ask again, with a fresh UUID: every producer must
+acknowledge the new request, no earlier acknowledgment counts, and recording
+does not resume after the exit of a pane whose request once failed. The
 pane-runtime plugin consumes that request before normal output projection and
 returns a bracketed-paste `bmux-input-capture-v1:` envelope containing generated
 `InputCaptureAckV1` public data. Suppression is established before the reply is

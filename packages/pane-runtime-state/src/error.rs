@@ -21,6 +21,14 @@ pub enum SessionRuntimeError {
     /// The pane's scrollback and images do not fit even with nothing else frozen.
     #[error("this pane's scrollback is too large to freeze")]
     FrozenScrollbackTooLarge,
+    /// A pane is taking private input from the clients attached before it.
+    #[error(
+        "a pane of this session is taking private input; try again when its program is done with it"
+    )]
+    PrivateInput,
+    /// No more clients can be admitted as producers of a pane's input.
+    #[error("too many clients or panes take input")]
+    InputProducersFull,
     /// Pane or session is closed / shutting down.
     #[error("session runtime is closed")]
     Closed,

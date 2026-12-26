@@ -7945,9 +7945,7 @@ impl SessionRuntimeManager {
         // Register readers before exposing attached membership. Never restart,
         // select a pane, mutate shared geometry or resize any PTY here.
         for pane in runtime.panes.values_mut() {
-            if !crate::private_input::register_producer(host, pane.meta.id, client.0) {
-                return Err(SessionRuntimeError::Closed);
-            }
+            crate::private_input::register_producer(host, pane.meta.id, client.0)?;
             pane.output_buffer
                 .lock()
                 .map_err(|_| SessionRuntimeError::Closed)?
@@ -10624,7 +10622,7 @@ impl SessionRuntimeManager {
         let pane = prepared.pane.take().expect("prepared split owns pane");
         for client in &session.attached_clients {
             bmux_error::ensure!(
-                crate::private_input::register_producer(host, pane_id, client.0),
+                crate::private_input::register_producer(host, pane_id, client.0).is_ok(),
                 "input producer budget exhausted"
             );
             if let Ok(mut output) = pane.output_buffer.lock() {
@@ -10729,7 +10727,7 @@ impl SessionRuntimeManager {
         );
         for client_id in client_ids {
             bmux_error::ensure!(
-                crate::private_input::register_producer(host, pane_id, client_id.0),
+                crate::private_input::register_producer(host, pane_id, client_id.0).is_ok(),
                 "input producer budget exhausted"
             );
             if let Ok(mut output) = handle.output_buffer.lock() {
@@ -12020,9 +12018,7 @@ impl SessionRuntimeManager {
                     .map_err(|_| SessionRuntimeError::Closed)
             })
             .collect::<Result<Vec<_>, _>>()?;
-        if !crate::private_input::register_producers(host, &pane_ids, client_id.0) {
-            return Err(SessionRuntimeError::Closed);
-        }
+        crate::private_input::register_producers(host, &pane_ids, client_id.0)?;
         runtime.attached_clients.insert(client_id);
         for output in &mut outputs {
             output.register_client_at_tail(client_id);
@@ -12083,8 +12079,7 @@ impl SessionRuntimeManager {
                 runtime
                     .scrollback_pins
                     .retain(|(pin_client_id, _), _| *pin_client_id != client_id);
-                for pane in runtime.panes.values_mut() {
-                    crate::private_input::unregister_producer(host, pane.meta.id, client_id.0);
+                for pane in runtime.panes.values() {
                     if let Ok(mut output) = pane.output_buffer.lock() {
                         output.unregister_client(client_id);
                     }
@@ -12103,6 +12098,14 @@ impl SessionRuntimeManager {
                 self.pending_layout_revisions.insert(session_id, revision);
             }
         }
+        // A retarget is attached to its next session already.
+        let still_shown = self
+            .runtimes
+            .values()
+            .filter(|runtime| runtime.attached_clients.contains(&client_id))
+            .flat_map(|runtime| runtime.panes.keys().copied())
+            .collect();
+        crate::private_input::retain_producer(host, client_id.0, &still_shown);
         // Labels outlive one attachment (a retarget ends one and begins
         // another); `set_client_label` prunes those of detached clients.
     }
@@ -12325,9 +12328,7 @@ impl SessionRuntimeManager {
         // target. Cross-session surfaces need not belong to the attached runtime.
         // Registration still rejects new producers during an active private scope
         // and invalidates an in-flight barrier when membership changes.
-        if !crate::private_input::register_producer(host, focused_pane_id, client_id.0) {
-            return Err(SessionRuntimeError::Closed);
-        }
+        crate::private_input::register_producer(host, focused_pane_id, client_id.0)?;
         let bytes = data.len();
         let recording_data = crate::private_input::with_producer_admission(
             host,
@@ -13588,9 +13589,7 @@ impl bmux_pane_runtime_state::SessionRuntimeManagerApi for ServerSessionRuntimeA
 
         // Register only after the authorized visible target has been resolved.
         // The admission barrier below remains authoritative for every write.
-        if !crate::private_input::register_producer(host, pane_id, client_id.0) {
-            return Err(SessionRuntimeError::Closed);
-        }
+        crate::private_input::register_producer(host, pane_id, client_id.0)?;
         let bytes = data.len();
         let send_started = switchy_time::Instant::now();
         let recording_data =
@@ -17828,11 +17827,8 @@ exit 7"#
         // The manager owns the activation host the test observes through.
         let host = manager.host.clone();
         let host = &host;
-        assert!(crate::private_input::register_producer(
-            host,
-            pane_id,
-            existing_client
-        ));
+        crate::private_input::register_producer(host, pane_id, existing_client)
+            .unwrap();
         let generation = crate::private_input::begin_barrier(host, pane_id, nonce, true).unwrap();
 
         // An in-flight barrier may admit membership only by invalidating its
@@ -17850,13 +17846,132 @@ exit 7"#
         ));
         assert_eq!(
             manager.begin_attach(session_id, client_id),
-            Err(SessionRuntimeError::Closed)
+            Err(SessionRuntimeError::PrivateInput)
         );
         assert!(
             !manager.runtimes[&session_id]
                 .attached_clients
                 .contains(&client_id)
         );
+    }
+
+    /// Attaching to (or switching to) a session whose pane takes private
+    /// input is refused, and never costs the session its programs, nor the
+    /// client the session it shows. Its only client reconnecting under a new identity gets back in.
+    #[switchy_async::test]
+    async fn an_attach_refused_by_private_input_leaves_the_session_running() {
+        use bmux_pane_runtime_plugin_api::attach_runtime_commands::AttachCommandError;
+        struct AnyToken;
+        impl bmux_attach_token_state::AttachTokens for AnyToken {
+            fn issue(&self, _: SessionId) -> bmux_attach_token_state::AttachGrant {
+                unreachable!("the test presents its own token")
+            }
+            fn consume(
+                &self,
+                _: SessionId,
+                _: Uuid,
+            ) -> Result<(), bmux_attach_token_state::AttachTokenValidationError> {
+                Ok(())
+            }
+            fn remove_for_session(&self, _: SessionId) {}
+        }
+        let session = SessionId(crate::ids::new_uuid());
+        let pane = crate::ids::new_uuid();
+        let owner = ClientId(crate::ids::new_uuid());
+        let other = SessionId(crate::ids::new_uuid());
+        let other_pane = crate::ids::new_uuid();
+        let mut manager = manager_with_runtime(session, runtime_with_panes(&[pane]));
+        manager.runtimes.insert(other, runtime_with_panes(&[other_pane]));
+        manager.host.attach_tokens =
+            Some(bmux_attach_token_state::AttachTokenPort::local(Arc::new(AnyToken)));
+        let host = manager.host.clone();
+        let execution = Arc::clone(&manager.runtimes[&session].panes[&pane].execution);
+        let manager = Arc::new(Mutex::new(manager));
+        let handle = bmux_pane_runtime_state::SessionRuntimeManagerHandle::new(
+            ServerSessionRuntimeAdapter::new(Arc::clone(&manager)),
+        );
+        host.install_runtime(|handles| handles.session = Some(handle.clone()));
+        handle.0.begin_attach(session, owner).unwrap();
+        let nonce = crate::ids::new_uuid();
+        let settle = |client: ClientId, entering| {
+            let generation =
+                crate::private_input::begin_barrier(&host, pane, nonce, entering).unwrap();
+            assert!(crate::private_input::acknowledge_producer(
+                &host, pane, nonce, generation, client.0, true
+            ));
+            assert!(crate::private_input::finish_barrier(
+                &host, pane, nonce, generation
+            ));
+        };
+        let untouched = || {
+            let manager = manager.lock().unwrap();
+            let runtime = &manager.runtimes[&session];
+            Arc::ptr_eq(&runtime.panes[&pane].execution, &execution)
+                && !execution.target_stop_issued.load(Ordering::SeqCst)
+        };
+        settle(owner, true);
+        let newcomer = ClientId(crate::ids::new_uuid());
+        handle.0.begin_attach(other, newcomer).unwrap();
+        handle.0.set_client_write_permission(other, newcomer, true);
+        crate::handlers::attach_commands::set_attached_stream(&host, newcomer, Some(other));
+        let shows_other = || {
+            crate::handlers::attach_commands::attached_stream(&host, newcomer) == Some(other)
+                && handle.0.client_can_write(other, newcomer)
+                && manager.lock().unwrap().runtimes[&other]
+                    .attached_clients
+                    .contains(&newcomer)
+        };
+        for open_with in [None, Some(crate::ids::new_uuid())] {
+            let refused = crate::handlers::attach_commands::test_begin_attach(
+                &host, newcomer, session, open_with,
+            )
+            .await;
+            assert!(
+                matches!(&refused, Err(AttachCommandError::Denied { reason }) if reason.contains("private input")),
+                "{refused:?}"
+            );
+            assert!(untouched());
+            assert!(shows_other(), "{open_with:?}");
+        }
+
+        handle.0.end_attach(session, owner);
+        for open_with in [None, Some(crate::ids::new_uuid())] {
+            crate::handlers::attach_commands::test_begin_attach(
+                &host, newcomer, session, open_with,
+            )
+            .await
+            .unwrap();
+        }
+        assert!(untouched());
+        settle(newcomer, false);
+    }
+
+    /// A client also produces for panes it was shown from other sessions:
+    /// leaving takes it out of their barriers too.
+    #[switchy_async::test]
+    async fn a_leaving_client_is_no_producer_of_another_sessions_panes() {
+        let (session, next) = (
+            SessionId(crate::ids::new_uuid()),
+            SessionId(crate::ids::new_uuid()),
+        );
+        let (pane, next_pane, shown) = (
+            crate::ids::new_uuid(),
+            crate::ids::new_uuid(),
+            crate::ids::new_uuid(),
+        );
+        let client = ClientId(crate::ids::new_uuid());
+        let mut manager = manager_with_runtime(session, runtime_with_panes(&[pane]));
+        manager.runtimes.insert(next, runtime_with_panes(&[next_pane]));
+        let host = manager.host.clone();
+        let produces = |pane| {
+            crate::private_input::with_producer_admission(&host, pane, client.0, || ()).is_some()
+        };
+        manager.begin_attach(session, client).unwrap();
+        crate::private_input::register_producer(&host, shown, client.0).unwrap();
+        // A retarget begins the next attach before it ends the previous.
+        manager.begin_attach(next, client).unwrap();
+        manager.end_attach(session, client);
+        assert!(!produces(pane) && !produces(shown) && produces(next_pane));
     }
 
     #[switchy_async::test]
@@ -20964,11 +21079,8 @@ exit 7"#
         // This fixture inserts attached_clients directly rather than using the
         // attach path, so establish the same authenticated producer membership
         // before exercising its cross-session routing behavior.
-        assert!(crate::private_input::register_producer(
-            host,
-            owner_pane_id,
-            client_id.0
-        ));
+        crate::private_input::register_producer(host, owner_pane_id, client_id.0)
+            .unwrap();
 
         let written = bmux_pane_runtime_state::SessionRuntimeManagerApi::write_input_to_pane(
             &adapter,
@@ -21046,11 +21158,8 @@ exit 7"#
         // This fixture inserts attached_clients directly rather than using the
         // attach path, so establish the same authenticated producer membership
         // before exercising its cross-session routing behavior.
-        assert!(crate::private_input::register_producer(
-            host,
-            owner_pane_id,
-            client_id.0
-        ));
+        crate::private_input::register_producer(host, owner_pane_id, client_id.0)
+            .unwrap();
 
         let write = || {
             bmux_pane_runtime_state::SessionRuntimeManagerApi::write_input_to_pane(

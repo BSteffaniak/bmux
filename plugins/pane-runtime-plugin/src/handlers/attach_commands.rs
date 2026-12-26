@@ -182,7 +182,7 @@ pub(crate) fn attached_stream(
     with_clients(host, |clients| clients.streams.get(&client).copied())
 }
 
-fn set_attached_stream(
+pub(crate) fn set_attached_stream(
     host: &crate::runtime::PaneRuntimeHost,
     client: ClientId,
     session: Option<SessionId>,
@@ -390,6 +390,38 @@ pub(crate) fn mark_test_local_attach_stream(
         session,
         Some(bmux_plugin::StreamOrigin::Local),
     );
+}
+
+/// How `attach-open` and a retarget begin an attach, without the owners'
+/// services around them.
+#[cfg(test)]
+pub(crate) async fn test_begin_attach(
+    host: &crate::runtime::PaneRuntimeHost,
+    client: ClientId,
+    session: SessionId,
+    open_with: Option<Uuid>,
+) -> Result<(), AttachCommandError> {
+    let deadline = CallerDeadline(None);
+    let result = if let Some(attach_token) = open_with {
+        let request = AttachOpenArgs {
+            session_id: session.0,
+            attach_token,
+        };
+        begin_open_attach(host, &request, client, deadline)
+            .await
+            .map(|_| ())
+    } else {
+        let runtime = host.registered_session_runtime().unwrap();
+        retarget_attach_stream(
+            host, &runtime, deadline, client, session, 80, 24, 0, 0, 0, 0, 8, 16,
+        )
+        .await
+        .map(|_| ())
+    };
+    result.map_err(|stop| match stop {
+        AttachStop::Rejected(error) => error,
+        AttachStop::StillStarting(_) => panic!("nothing starts"),
+    })
 }
 
 pub(crate) fn observer_identity(host: &crate::runtime::PaneRuntimeHost, client: ClientId) -> bool {
@@ -803,25 +835,6 @@ async fn retarget_attach_stream(
                 cell_pixel_height,
             )
         }
-        Err(SessionRuntimeError::Closed) => {
-            if let Some(removed) = runtime.0.remove_runtime(next_session_id) {
-                runtime.0.shutdown_removed_runtime(removed).await;
-            }
-            let _ = start_runtime_by(runtime, next_session_id, deadline).await?;
-            runtime.0.retarget_attach_stream(
-                previous_to_detach,
-                next_session_id,
-                client_id,
-                cols,
-                rows,
-                top_inset,
-                right_inset,
-                bottom_inset,
-                left_inset,
-                cell_pixel_width,
-                cell_pixel_height,
-            )
-        }
         Err(err) => Err(err),
     };
 
@@ -829,8 +842,13 @@ async fn retarget_attach_stream(
         Err(
             error @ (SessionRuntimeError::ResponseBudgetExceeded
             | SessionRuntimeError::FrozenScrollbackFull
-            | SessionRuntimeError::FrozenScrollbackTooLarge),
+            | SessionRuntimeError::FrozenScrollbackTooLarge
+            | SessionRuntimeError::InputProducersFull),
         ) => Err(failed(error.to_string()).into()),
+        Err(error @ SessionRuntimeError::PrivateInput) => Err(AttachCommandError::Denied {
+            reason: error.to_string(),
+        }
+        .into()),
         Ok(viewport) => {
             if let Some(prev) = previous_to_detach {
                 runtime
@@ -1145,28 +1163,12 @@ async fn begin_open_attach(
         }
     }
 
-    // End any previous attach stream for this client.
-    if let Some(prev) = attached_stream(host, client_id)
-        && prev != session_id
-    {
-        runtime.0.end_attach(prev, client_id);
-        runtime
-            .0
-            .set_client_write_permission(prev, client_id, false);
-        host.publish_pane_event(PaneEvent::ClientDetached { session_id: prev.0 });
-    }
-
-    // Begin attach with restart-on-NotFound/Closed semantics.
+    // Begin the attach, starting a session that has no runtime. One that is
+    // there is never replaced because it refused this client: that would end
+    // every program in it.
     let begin_result = match runtime.0.begin_attach(session_id, client_id) {
         Ok(()) => Ok(()),
         Err(SessionRuntimeError::NotFound) => {
-            let _ = start_runtime_by(&runtime, session_id, deadline).await?;
-            runtime.0.begin_attach(session_id, client_id)
-        }
-        Err(SessionRuntimeError::Closed) => {
-            if let Some(removed) = runtime.0.remove_runtime(session_id) {
-                runtime.0.shutdown_removed_runtime(removed).await;
-            }
             let _ = start_runtime_by(&runtime, session_id, deadline).await?;
             runtime.0.begin_attach(session_id, client_id)
         }
@@ -1177,9 +1179,27 @@ async fn begin_open_attach(
         Err(
             error @ (SessionRuntimeError::ResponseBudgetExceeded
             | SessionRuntimeError::FrozenScrollbackFull
-            | SessionRuntimeError::FrozenScrollbackTooLarge),
+            | SessionRuntimeError::FrozenScrollbackTooLarge
+            | SessionRuntimeError::InputProducersFull),
         ) => Err(failed(error.to_string()).into()),
-        Ok(()) => Ok(session_id),
+        Err(error @ SessionRuntimeError::PrivateInput) => Err(AttachCommandError::Denied {
+            reason: error.to_string(),
+        }
+        .into()),
+        Ok(()) => {
+            // End this client's previous attach stream, now that it has the next: one that is
+            // refused goes on showing (and writing to) the session it had.
+            if let Some(prev) = attached_stream(host, client_id)
+                && prev != session_id
+            {
+                runtime.0.end_attach(prev, client_id);
+                runtime
+                    .0
+                    .set_client_write_permission(prev, client_id, false);
+                host.publish_pane_event(PaneEvent::ClientDetached { session_id: prev.0 });
+            }
+            Ok(session_id)
+        }
         Err(SessionRuntimeError::NotFound | SessionRuntimeError::Closed) => {
             Err(AttachCommandError::SessionNotFound.into())
         }
@@ -1351,8 +1371,12 @@ pub fn attach_input(
         Err(
             error @ (SessionRuntimeError::ResponseBudgetExceeded
             | SessionRuntimeError::FrozenScrollbackFull
-            | SessionRuntimeError::FrozenScrollbackTooLarge),
+            | SessionRuntimeError::FrozenScrollbackTooLarge
+            | SessionRuntimeError::InputProducersFull),
         ) => Err(failed(error.to_string())),
+        Err(error @ SessionRuntimeError::PrivateInput) => Err(AttachCommandError::Denied {
+            reason: error.to_string(),
+        }),
         Ok((bytes, _pane_id)) => Ok(
             bmux_pane_runtime_plugin_api::attach_runtime_commands::AttachInputAccepted {
                 bytes: u32::try_from(bytes)
@@ -1386,8 +1410,12 @@ pub fn attach_output(
         Err(
             error @ (SessionRuntimeError::ResponseBudgetExceeded
             | SessionRuntimeError::FrozenScrollbackFull
-            | SessionRuntimeError::FrozenScrollbackTooLarge),
+            | SessionRuntimeError::FrozenScrollbackTooLarge
+            | SessionRuntimeError::InputProducersFull),
         ) => Err(failed(error.to_string())),
+        Err(error @ SessionRuntimeError::PrivateInput) => Err(AttachCommandError::Denied {
+            reason: error.to_string(),
+        }),
         Err(SessionRuntimeError::NotFound | SessionRuntimeError::Closed) => {
             Err(AttachCommandError::SessionNotFound)
         }

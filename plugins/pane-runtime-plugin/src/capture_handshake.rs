@@ -9,6 +9,8 @@
 use bmux_pane_runtime_plugin_api::attach_runtime_commands::InputCaptureAckV1;
 use switchy_uuid::Uuid;
 
+use super::private_input::BarrierProgress;
+
 const PREFIX: &[u8] = b"\x1b]633;bmux-input-capture-v1;";
 const MAX_REQUEST_BYTES: usize = 128;
 
@@ -100,18 +102,30 @@ impl CaptureHandshake {
                     let mut accepted = false;
                     if let Some(generation) = generation {
                         loop {
-                            // Producer acknowledgments precede the FIFO fence. This
-                            // never acknowledges bytes still queued for the PTY writer.
-                            if super::private_input::barrier_ready(host, pane_id, nonce, generation)
-                            {
-                                accepted = settle_writes()
-                                    && super::private_input::finish_barrier(
-                                        host, pane_id, nonce, generation,
-                                    );
-                                break;
-                            }
-                            if switchy_time::Instant::now() >= deadline {
-                                break;
+                            match super::private_input::barrier_progress(
+                                host, pane_id, nonce, generation,
+                            ) {
+                                // Producer acknowledgments precede the FIFO fence. This
+                                // never acknowledges bytes still queued for the PTY writer.
+                                BarrierProgress::Ready => {
+                                    accepted = settle_writes()
+                                        && super::private_input::finish_barrier(
+                                            host, pane_id, nonce, generation,
+                                        );
+                                    break;
+                                }
+                                // Waiting on would only hold back the pane's output.
+                                BarrierProgress::Denied => {
+                                    switchy_log::warn!(%pane_id, phase, "private input refused: an attached client cannot take part, or the attached clients changed");
+                                    break;
+                                }
+                                BarrierProgress::Waiting(unanswered)
+                                    if switchy_time::Instant::now() >= deadline =>
+                                {
+                                    switchy_log::warn!(%pane_id, phase, unanswered, "private input refused: attached clients did not answer in time");
+                                    break;
+                                }
+                                BarrierProgress::Waiting(_) => {}
                             }
                             switchy_thread::thread::sleep(std::time::Duration::from_millis(2));
                         }
@@ -229,9 +243,7 @@ mod tests {
         let pane = crate::ids::new_uuid();
         let client = crate::ids::new_uuid();
         let nonce = crate::ids::new_uuid();
-        assert!(super::super::private_input::register_producer(
-            host, pane, client
-        ));
+        super::super::private_input::register_producer(host, pane, client).unwrap();
         let request = format!("\x1b]633;bmux-input-capture-v1;marker;enter-v2:{nonce}\x07");
         let (output, replies) =
             CaptureHandshake::with_marker("marker").process(host, request.as_bytes(), pane);
@@ -249,5 +261,47 @@ mod tests {
             super::super::private_input::with_capture_barrier(host, pane, |capture| capture),
             Some(false)
         );
+    }
+
+    /// A client that cannot take part settles the request at once: the wait
+    /// for the others would only hold back the pane's output.
+    #[test]
+    fn a_refused_barrier_is_answered_before_its_deadline() {
+        use super::super::private_input;
+        let host = crate::runtime::PaneRuntimeHost::detached();
+        let pane = crate::ids::new_uuid();
+        let (client, silent) = (crate::ids::new_uuid(), crate::ids::new_uuid());
+        private_input::register_producer(&host, pane, client).unwrap();
+        private_input::register_producer(&host, pane, silent).unwrap();
+        let request = format!(
+            "\x1b]633;bmux-input-capture-v1;marker;enter-v2:{}\x07",
+            crate::ids::new_uuid()
+        );
+        let reader_host = host.clone();
+        let started = switchy_time::Instant::now();
+        let reader = switchy_thread::thread::spawn(move || {
+            CaptureHandshake::with_marker("marker").process(&reader_host, request.as_bytes(), pane)
+        });
+        let barrier = loop {
+            if let Some(barrier) = private_input::pending_barriers(&host, client).pop() {
+                break barrier;
+            }
+            switchy_thread::thread::sleep(std::time::Duration::from_millis(1));
+        };
+        private_input::acknowledge_producer(
+            &host,
+            pane,
+            barrier.nonce,
+            barrier.generation,
+            client,
+            false,
+        );
+        let (_, replies) = reader.join().unwrap();
+        assert!(
+            String::from_utf8(replies)
+                .unwrap()
+                .ends_with(":enter-v2:denied\x1b[201~")
+        );
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
     }
 }
