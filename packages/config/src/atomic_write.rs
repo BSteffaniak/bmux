@@ -193,16 +193,33 @@ impl std::fmt::Display for Unfinished {
 
 impl std::error::Error for Unfinished {}
 
-fn write_in_place(mut file: &File, contents: &str, staging: &Path) -> io::Result<()> {
-    let written = file
-        .seek(io::SeekFrom::Start(0))
-        .and_then(|_| file.write_all(contents.as_bytes()))
-        .and_then(|()| file.set_len(contents.len() as u64))
-        .and_then(|()| file.sync_all());
+fn write_in_place(file: &File, contents: &str, staging: &Path) -> io::Result<()> {
+    let written = write_all_but_the_start(file, contents).and_then(|()| {
+        let start = &contents.as_bytes()[..contents.len().min(1)];
+        write_start(file, start)
+    });
     written.map_err(|error| {
         let staging = staging.to_owned();
         io::Error::other(Unfinished { staging, error })
     })
+}
+
+/// Write `contents` with a null byte in place of the first. TOML has no such byte, so whoever
+/// reads the file before it is whole, or after a crash, finds it invalid: a part of a
+/// configuration can be valid and mean something else.
+fn write_all_but_the_start(mut file: &File, contents: &str) -> io::Result<()> {
+    if !contents.is_empty() {
+        write_start(file, b"\0")?;
+        file.write_all(&contents.as_bytes()[1..])?;
+    }
+    file.set_len(contents.len() as u64)?;
+    file.sync_all()
+}
+
+fn write_start(mut file: &File, start: &[u8]) -> io::Result<()> {
+    file.seek(io::SeekFrom::Start(0))?;
+    file.write_all(start)?;
+    file.sync_all()
 }
 
 #[cfg(unix)]
@@ -404,6 +421,23 @@ mod tests {
         put(&path, "b").unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "b");
         assert_eq!(entries(path.parent().unwrap()), 1);
+    }
+
+    #[test]
+    fn a_file_partly_written_in_place_is_not_valid() {
+        let root = switchy_fs::tempdir().unwrap();
+        let path = root.path().join("bmux.toml");
+        let new = "[general]\nserver_timeout = 7\n[behavior]\n";
+        std::fs::write(&path, format!("{new}kitty_keyboard = true\n")).unwrap();
+        let file = open_existing(&path).unwrap().unwrap();
+        write_all_but_the_start(&file, new).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        let check = crate::check_config_text(&path, &text, None);
+        assert_eq!(check.problems[0].kind, crate::ConfigProblemKind::Syntax);
+        for contents in [new, "", "é = 1", "x"] {
+            write_in_place(&file, contents, Path::new("unused")).unwrap();
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), contents);
+        }
     }
 
     #[test]
