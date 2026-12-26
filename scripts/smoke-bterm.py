@@ -635,10 +635,11 @@ class Smoke:
     def drawing(self, setup, words):
         """Meanwhile, the shell writes `words` (printf's) over and over, after `setup`."""
         end = self.root / secrets.token_hex(4)
-        self.desktop.type_line(
-            f"printf '{setup}'; until [ -e {end} ]; do printf {words}; sleep 0.01; done; "
-            f"printf '\\033[2 q\\033]112\\007'; rm {end}"
-        )
+        line = (f"printf '{setup}'; until [ -e {end} ]; do printf {words}; sleep 0.01; done; "
+                f"printf '\\033[2 q\\033]112\\007'; rm {end}")
+        if Path(self.environment["SHELL"]).name == "nu":
+            line = f"^sh -c r#'{line}'#"
+        self.desktop.type_line(line)
         try:
             yield
         finally:
