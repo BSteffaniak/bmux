@@ -1,0 +1,195 @@
+--- module
+true true isDestroyed,isDisturbed,isErrored,isReadable,isWritable,Readable,Writable,Duplex,Transform,PassThrough,duplexPair,pipeline,addAbortSignal,finished,destroy,compose,setDefaultHighWaterMark,getDefaultHighWaterMark,promises,Stream,_isArrayBufferView,_isUint8Array,_uint8ArrayToBuffer
+Readable Readable 1
+Writable Writable 1
+Duplex Duplex 1
+Transform Transform 1
+PassThrough PassThrough 1
+pipeline pipeline 0
+finished eos 3
+compose compose 0
+addAbortSignal addAbortSignal 2
+duplexPair duplexPair 1
+Readable destroy,_undestroy,_destroy,push,unshift,isPaused,setEncoding,read,_read,pipe,unpipe,on,addListener,removeListener,off,removeAllListeners,resume,pause,wrap,iterator,compose _events,_readableState,_maxListeners
+Writable pipe,write,cork,uncork,setDefaultEncoding,_write,_writev,end,destroy,_undestroy,_destroy _events,_writableState,_maxListeners
+Duplex write,cork,uncork,setDefaultEncoding,_write,_writev,end,destroy _events,_readableState,_writableState,allowHalfOpen,_maxListeners
+Transform _final,_transform,_write,_read _events,_readableState,_writableState,allowHalfOpen,_maxListeners,_eventsCount
+PassThrough _transform _events,_readableState,_writableState,allowHalfOpen,_maxListeners,_eventsCount
+map map 2 false
+filter filter 2 false
+forEach forEach 2 false
+toArray toArray 1 false
+some some 1 false
+every every 1 false
+find find 2 false
+flatMap flatMap 2 false
+drop drop 1 false
+take take 1 false
+reduce reduce 3 false
+compose compose 2 true
+Readable true true false false false
+Writable true false true false false
+Duplex true true true true false
+Transform true true true true true
+PassThrough true true true true true
+Stream true false false false false
+true true true
+65536 16 65536 16
+mark RangeError ERR_OUT_OF_RANGE: The value of "value" is out of range. It must be >= 0 && <= 9007199254740991. Received -1
+mark TypeError ERR_INVALID_ARG_VALUE: The property 'options.highWaterMark' is invalid. Received -1
+mark TypeError ERR_INVALID_ARG_VALUE: The property 'options.readableHighWaterMark' is invalid. Received 'a'
+mark 0
+encoding TypeError ERR_UNKNOWN_ENCODING: Unknown encoding: none
+encoding TypeError ERR_UNKNOWN_ENCODING: Unknown encoding: none
+Symbol(Symbol.dispose) Symbol(Symbol.asyncDispose) true true
+--- the way old packages extend
+data ABC
+data DEF
+true true
+data G
+data !
+upper prefinish
+upper end
+ended
+upper finish
+upper close
+true true true true
+--- reading
+_read 4
+_read 4
+read abc
+_read 4
+read def
+_read 4
+read ghi
+_read 4
+read j
+left 0 false
+left 0 false
+left 0 false
+left 0 false
+reader end
+reader close
+true false
+data 1
+paused pause
+paused resume
+true 1
+paused resume
+data first
+data { two: 2 }
+paused end
+paused close
+push false
+unshift false
+€a utf8
+� null
+back
+--- writing
+_write ab buffer
+true false true 4
+1 2
+_writev cd/buffer,e/buffer true
+slow drain
+written
+_write last buffer
+true false false
+twice true
+after false
+callback Error ERR_STREAM_WRITE_AFTER_END: write after end
+slow error Error ERR_STREAM_WRITE_AFTER_END: write after end
+slow close
+end Error ERR_STREAM_WRITE_AFTER_END: write after end
+string utf8
+string hex
+encoding TypeError ERR_UNKNOWN_ENCODING: Unknown encoding: none
+encoding TypeError ERR_UNKNOWN_ENCODING: Unknown encoding: none
+null TypeError ERR_STREAM_NULL_VALUES: May not write null values to stream
+number TypeError ERR_INVALID_ARG_TYPE: The "chunk" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received type number (1)
+no _write Error ERR_METHOD_NOT_IMPLEMENTED: The _write() method is not implemented
+no _transform Error ERR_METHOD_NOT_IMPLEMENTED: The _transform() method is not implemented
+pipe from error Error ERR_STREAM_CANNOT_PIPE: Cannot pipe, not readable
+no _read error Error ERR_METHOD_NOT_IMPLEMENTED: The _read() method is not implemented
+no _read close
+--- errors and destroy
+first Error undefined: no room
+second Error undefined: no room
+bad error Error undefined: no room
+bad close
+Error undefined: no room true true true false
+twice error Error ERR_MULTIPLE_CALLBACK: Callback called multiple times
+twice close
+_destroy Error undefined: torn
+destroy callback Error undefined: torn
+torn error Error undefined: torn
+torn close
+false null true true false true
+manual end
+false
+_construct
+_write early
+built prefinish
+built finish
+built close
+unbuilt error Error undefined: not built
+unbuilt close
+throws error Error undefined: read threw
+throws close
+--- half open
+half end
+half prefinish
+half finish
+half close
+true
+false true false
+--- pipe
+target pipe
+true 1
+source resume
+got one
+source pause
+target drain
+source resume
+got two
+source pause
+target drain
+source resume
+got three
+source pause
+source end
+source close
+target prefinish
+target finish
+target unpipe
+target close
+sink unpipe
+x false
+left unpipe
+both both one
+right unpipe
+0 false
+failing unpipe
+failing error Error undefined: pipe broke
+--- the oldest class
+end pipe
+got legacy
+asked to pause
+asked to resume
+end finish
+wrapped { a: 1 }
+unheard Error undefined: unheard
+--- for await
+1
+2
+3
+1
+true
+1
+false 2
+stopped close
+caught Error undefined: broke
+caught Error ERR_STREAM_PREMATURE_CLOSE: Premature close
+disposed error AbortError ABORT_ERR: The operation was aborted
+disposed close
+undefined true
+done

@@ -1,0 +1,72 @@
+channel,hasSubscribers,subscribe,tracingChannel,unsubscribe,Channel Channel 1
+true true a false false false
+undefined undefined true true
+first { n: 1 } a
+second { n: 1 } a
+true false false
+second two a
+true false undefined
+first 1 Symbol(s)
+once
+second x b
+second y b
+first y b
+channel TypeError ERR_INVALID_ARG_TYPE The "channel" argument must be one of type string or symbol. Received undefined
+subscribe TypeError ERR_INVALID_ARG_TYPE The "subscription" argument must be of type function. Received undefined
+tracingChannel TypeError ERR_INVALID_ARG_TYPE The "nameOrChannels" argument must be of type string or an instance of TracingChannel or Object. Received undefined
+channel TypeError ERR_INVALID_ARG_TYPE The "channel" argument must be one of type string or symbol. Received null
+subscribe TypeError ERR_INVALID_ARG_TYPE The "subscription" argument must be of type function. Received null
+tracingChannel TypeError ERR_INVALID_ARG_TYPE The "nameOrChannels" argument must be of type string or an instance of TracingChannel or Object. Received null
+channel TypeError ERR_INVALID_ARG_TYPE The "channel" argument must be one of type string or symbol. Received type number (1)
+subscribe TypeError ERR_INVALID_ARG_TYPE The "subscription" argument must be of type function. Received type number (1)
+tracingChannel TypeError ERR_INVALID_ARG_TYPE The "nameOrChannels" argument must be of type string or an instance of TracingChannel or Object. Received type number (1)
+channel TypeError ERR_INVALID_ARG_TYPE The "channel" argument must be one of type string or symbol. Received an instance of Object
+subscribe TypeError ERR_INVALID_ARG_TYPE The "subscription" argument must be of type function. Received an instance of Object
+tracingChannel TypeError undefined Cannot convert undefined or null to object
+first after the error c
+undefined true
+enter { d: 1, more: true }
+second { d: 1 } d
+leave { d: 1, more: true }
+[ [String: 'this'], [ 1, 2 ] ]
+second { d: 2 } d
+true false plain
+tracing:work:start,tracing:work:end,tracing:work:asyncStart,tracing:work:asyncEnd,tracing:work:error false
+true true
+  start { id: 1 }
+  end { id: 1, result: [ [String: 'me'], [ 1, 2 ] ] }
+[ [String: 'me'], [ 1, 2 ] ]
+  start { id: 2 }
+  error { id: 2, error: 'no' }
+  end { id: 2, error: 'no' }
+traceSync Error undefined no
+  start { id: 3 }
+  asyncStart { id: 3, result: 'x' }
+called null x
+  asyncEnd { id: 3, result: 'x' }
+  end { id: 3, result: 'x' }
+returned
+  start { id: 4 }
+  error { id: 4, error: 'bad' }
+  asyncStart { id: 4, error: 'bad' }
+called bad
+  asyncEnd { id: 4, error: 'bad' }
+  end { id: 4, error: 'bad' }
+traceCallback TypeError ERR_INVALID_ARG_TYPE The "callback" argument must be of type function. Received type number (1)
+  start { id: 5 }
+  end { id: 5 }
+uncaught from a subscriber
+  asyncStart { id: 5, result: 42 }
+  asyncEnd { id: 5, result: 42 }
+42
+  start { id: 6 }
+  end { id: 6 }
+  error { id: 6, error: 'rejected' }
+  asyncStart { id: 6, error: 'rejected' }
+  asyncEnd { id: 6, error: 'rejected' }
+caught rejected
+true false false
+quiet
+first { own: true } own:start
+1
+missing TypeError undefined Cannot convert undefined or null to object

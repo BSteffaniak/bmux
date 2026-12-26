@@ -29,6 +29,10 @@ const SOURCES: &[(&str, &str)] = &[
     ("assert", include_str!("assert.js")),
     ("buffer", include_str!("buffer.js")),
     ("constants", include_str!("constants.js")),
+    (
+        "diagnostics_channel",
+        include_str!("diagnostics_channel.js"),
+    ),
     ("events", include_str!("events.js")),
     (
         "internal/assertion-error",
@@ -41,6 +45,11 @@ const SOURCES: &[(&str, &str)] = &[
         "internal/parse-args",
         include_str!("internal/parse-args.js"),
     ),
+    (
+        "internal/stream-tools",
+        include_str!("internal/stream-tools.js"),
+    ),
+    ("internal/streams", include_str!("internal/streams.js")),
     ("internal/system", include_str!("internal/system.js")),
     ("internal/timers", include_str!("internal/timers.js")),
     ("module", include_str!("module.js")),
@@ -49,6 +58,9 @@ const SOURCES: &[(&str, &str)] = &[
     ("process", include_str!("process.js")),
     ("punycode", include_str!("punycode.js")),
     ("querystring", include_str!("querystring.js")),
+    ("stream", include_str!("stream.js")),
+    ("stream/consumers", include_str!("stream-consumers.js")),
+    ("stream/promises", include_str!("stream-promises.js")),
     ("string_decoder", include_str!("string_decoder.js")),
     ("timers", include_str!("timers.js")),
     ("timers/promises", include_str!("timers-promises.js")),

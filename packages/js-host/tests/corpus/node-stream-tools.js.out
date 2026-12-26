@@ -1,0 +1,128 @@
+true true true
+--- pipeline
+true
+sink A
+sink B
+callback undefined undefined
+failed Error undefined: bad chunk
+[ true, true, true ]
+false
+functions xxyy
+sink 1
+sink 2
+iterable undefined
+sink in
+sink array
+array undefined
+open a
+end: false undefined
+open more
+false true
+signal AbortError ABORT_ERR: The operation was aborted
+true
+signal AbortError ABORT_ERR: The operation was aborted
+early Error ERR_STREAM_PREMATURE_CLOSE: Premature close
+one TypeError ERR_MISSING_ARGS: The "streams" argument must be specified
+no callback TypeError ERR_INVALID_ARG_TYPE: The "streams[stream.length - 1]" property must be of type function. Received an instance of Writable
+source TypeError ERR_INVALID_RETURN_VALUE: Expected Iterable, AsyncIterable or Stream to be returned from the "source" function but got type number (1).
+transform TypeError ERR_INVALID_RETURN_VALUE: Expected AsyncIterable to be returned from the "transform[0]" function but got type number (1).
+destination TypeError ERR_INVALID_RETURN_VALUE: Expected AsyncIterable or Promise to be returned from the "destination" function but got type number (1).
+throws Error undefined: generator
+--- finished
+function 3
+written undefined
+read undefined
+both undefined
+3
+late undefined
+cut Error ERR_STREAM_PREMATURE_CLOSE: Premature close
+hurt Error undefined: hurt
+promise 0
+signal AbortError ABORT_ERR: The operation was aborted
+wrong TypeError ERR_INVALID_ARG_TYPE: The "stream" argument must be an instance of ReadableStream, WritableStream, or Stream. Received an instance of Object
+wrong TypeError ERR_INVALID_ARG_TYPE: The "callback" argument must be of type function. Received type number (1)
+cleanup TypeError ERR_INVALID_ARG_TYPE: The "cleanup" argument must be of type boolean. Received type number (1)
+--- addAbortSignal, destroy, duplexPair
+AbortError ABORT_ERR: The operation was aborted why
+signal TypeError ERR_INVALID_ARG_TYPE: The "signal" argument must be an instance of AbortSignal. Received an instance of Object
+stream TypeError ERR_INVALID_ARG_TYPE: The "stream" argument must be an instance of ReadableStream, WritableStream, or Stream. Received an instance of Object
+destroy AbortError ABORT_ERR: The operation was aborted
+taken
+far hello
+near hi
+far end
+--- from
+string [ 'whole' ]
+buffer [ <Buffer 77 68 6f 6c 65> ]
+promises [ 1, 2 ]
+null TypeError ERR_STREAM_NULL_VALUES: May not write null values to stream
+number TypeError ERR_INVALID_ARG_TYPE: The "iterable" argument must be an instance of Iterable. Received type number (5)
+1
+closed
+generator true
+true false 1
+--- Duplex.from
+iterable [ 'a', 'b' ]
+promise [ 'p' ]
+rejected Error undefined: rejected
+generator [ '<a>', '<b>' ]
+in a
+async function undefined
+w written
+pair [ 'r' ]
+true false false
+wrong TypeError ERR_INVALID_ARG_TYPE: The "body" argument must be of type function or an instance of Blob, ReadableStream, WritableStream, Stream, Iterable, AsyncIterable, or Promise or { readable, writable } pair. Received type number (1)
+wrong TypeError ERR_INVALID_RETURN_VALUE: Expected Iterable, AsyncIterable or AsyncFunction to be returned from the "body" function but got type number (1).
+--- compose
+compose [ 'ABC!' ]
+method [ 'A' ]
+nothing TypeError ERR_MISSING_ARGS: The "streams" argument must be specified
+order TypeError ERR_INVALID_ARG_VALUE: The argument 'streams[0]' must be readable. Received Writable {
+  _events: {
+    close: undefined,
+    error: undefined,
+    prefinish: undefined,
+    finish: undefined,
+    drain: ...
+order TypeError ERR_INVALID_ARG_VALUE: The argument 'streams[1]' must be writable. Received Readable {
+  _events: {
+    close: undefined,
+    error: undefined,
+    data: undefined,
+    end: undefined,
+    readable: undef...
+fails Error undefined: bad chunk
+--- every chunk
+map [ 2, 4, 6, 8, 10 ]
+map [ -1, -2, -3, -4, -5 ]
+filter [ 1, 3, 5 ]
+flatMap [ 1, 2, 2, 3, 3, 3 ]
+take [ 1, 2 ]
+drop [ 4, 5 ]
+chain [ 14.5, 21.5, 28.5 ]
+some true
+every false
+find 4
+find undefined
+1
+2
+forEach undefined
+reduce 15
+reduce 012345
+reduce TypeError ERR_MISSING_ARGS: Reduce of an empty stream requires an initial value
+throws Error undefined: mapper
+wrong TypeError ERR_INVALID_ARG_TYPE: The "fn" argument must be of type function. Received type number (1)
+wrong TypeError ERR_INVALID_ARG_TYPE: The "options" argument must be of type object. Received type number (1)
+wrong RangeError ERR_OUT_OF_RANGE: The value of "options.concurrency" is out of range. It must be >= 1 && <= 9007199254740991. Received 0
+wrong RangeError ERR_OUT_OF_RANGE: The value of "number" is out of range. It must be >= 0. Received -1
+wrong TypeError ERR_INVALID_ARG_TYPE: The "reducer" argument must be of type function. Received undefined
+signal AbortError ABORT_ERR: The operation was aborted
+signal AbortError ABORT_ERR: The operation was aborted
+--- consumers
+text a€b
+buffer <Buffer 61 e2 82 ac 62>
+arrayBuffer ArrayBuffer { [Uint8Contents]: <61 e2 82 ac 62>, [byteLength]: 5 }
+json { a: [ 1 ] }
+json SyntaxError
+iterable ab
+done

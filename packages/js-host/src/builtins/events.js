@@ -27,9 +27,12 @@
     if (this._events === undefined || this._events === Object.getPrototypeOf(this)._events) {
       this._events = { __proto__: null };
       this._eventsCount = 0;
+      this[kShapeMode] = false;
+    } else {
+      // Streams start with the names of their events, and those stay.
+      this[kShapeMode] = true;
     }
     this._maxListeners ||= undefined;
-    this[kShapeMode] = false;
     if (options?.captureRejections) {
       wantBoolean(options.captureRejections, "options.captureRejections");
       this[kCapture] = true;
@@ -169,7 +172,8 @@
     if (present === undefined) return this;
     if (present === listener || present.listener === listener) {
       this._eventsCount--;
-      if (this._eventsCount === 0) this._events = { __proto__: null };
+      if (this[kShapeMode]) events[type] = undefined;
+      else if (this._eventsCount === 0) this._events = { __proto__: null };
       else delete events[type];
       if (events.removeListener !== undefined) this.emit("removeListener", type, present.listener ?? listener);
       return this;
@@ -227,7 +231,7 @@
   }
   EventEmitter.prototype.listenerCount = listenerCount;
   EventEmitter.prototype.eventNames = function eventNames() {
-    return this._eventsCount > 0 ? Reflect.ownKeys(this._events) : [];
+    return this._eventsCount > 0 ? Reflect.ownKeys(this._events).filter((type) => this._events[type] !== undefined) : [];
   };
 
   // ---------- functions of the module ----------

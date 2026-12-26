@@ -15,6 +15,8 @@
   const show = Symbol("inspect");
 
   const define = (name, value) => defineProperty(global, name, { value, writable: true, enumerable: false, configurable: true });
+  // Compiled `using` declarations and Node's modules look for these.
+  for (const name of ["dispose", "asyncDispose"]) if (!Symbol[name]) defineProperty(Symbol, name, { value: Symbol(`Symbol.${name}`) });
   const tag = (Class, name) => defineProperty(Class.prototype, Symbol.toStringTag, { value: name, configurable: true });
   const enumerable = (Class, names) => { for (const name of names) defineProperty(Class.prototype, name, { enumerable: true }); };
 

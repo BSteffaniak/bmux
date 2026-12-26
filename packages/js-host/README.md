@@ -42,7 +42,8 @@ whole run, and time for one turn. Every host needs a thread with
 - Some of Node's own modules (see below).
 
 Not there: `fetch` and a file system API. Packages that need those cannot be
-loaded.
+loaded. `using` declarations cannot be parsed, but `Symbol.dispose` and
+`Symbol.asyncDispose` exist.
 
 A file is an ES module when it ends in `.mjs` or `.mts` or the `package.json` of
 its package has `"type": "module"`, and a CommonJS module when it ends in `.cjs`
@@ -72,8 +73,9 @@ A module that cannot be parsed is an error whose message says where.
 
 ## Node's modules
 
-There are `assert`, `buffer`, `constants`, `events`, `module`, `os`, `path`,
-`process`, `punycode`, `querystring`, `string_decoder`, `sys`, `timers`,
+There are `assert`, `buffer`, `constants`, `diagnostics_channel`, `events`,
+`module`, `os`, `path`, `process`, `punycode`, `querystring`, `stream`,
+`stream/consumers`, `stream/promises`, `string_decoder`, `sys`, `timers`,
 `timers/promises`, `url` and `util`, with and without `node:`, for `require`,
 `import` and `process.getBuiltinModule`. Each is a file in `src/builtins/`,
 compiled when a script first asks for it, so scripts that use none pay for none.
@@ -117,6 +119,12 @@ output the tests hold them to. `process.versions.bmux` tells `bmux js` apart.
 - `Error.captureStackTrace(object)` writes the first line of `object.stack` at
   once; Node does when it is first read, with the `message` it has by then. An
   error's `stack` can only be set to a string.
+- There are no web streams: no `stream/web`, `toWeb` and `fromWeb` throw, and
+  `pipeline`, `finished` and `compose` take Node's streams, iterables and
+  functions only. `stream/consumers` cannot make a `Blob`.
+- `_readableState` and `_writableState` have the names Node's have, but as plain
+  properties, so `inspect` shows more of them.
+- `inspect` of a channel of `diagnostics_channel` shows no `_index`.
 - `url.parse` does not refuse host names whose `xn--` labels are none.
 - What `util.parseEnv` reads after `NAME=` is empty, not the next line.
 
