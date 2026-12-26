@@ -214,11 +214,11 @@ const fn control_byte(c: char) -> Option<u8> {
     let lower = c.to_ascii_lowercase();
     match lower {
         'a'..='z' => Some(lower as u8 - b'a' + 1),
-        '@' | ' ' | '2' => Some(0),
-        '[' | '3' => Some(0x1b),
-        '\\' | '4' => Some(0x1c),
-        ']' | '5' => Some(0x1d),
-        '^' | '6' => Some(0x1e),
+        '@' | '`' | ' ' | '2' => Some(0),
+        '[' | '{' | '3' => Some(0x1b),
+        '\\' | '|' | '4' => Some(0x1c),
+        ']' | '}' | '5' => Some(0x1d),
+        '^' | '~' | '6' => Some(0x1e),
         '_' | '7' | '/' => Some(0x1f),
         '?' | '8' => Some(0x7f),
         _ => None,
@@ -483,6 +483,12 @@ mod tests {
         assert_eq!(keys("ctrl+c"), vec![3]);
         assert_eq!(keys("^C"), vec![3]);
         assert_eq!(keys("Ctrl+C"), vec![3]);
+    }
+
+    #[test]
+    fn ctrl_with_punctuation_is_a_control_byte() {
+        assert_eq!(keys("C-@ C-[ C-\\ C-] C-^"), [0, 0x1b, 0x1c, 0x1d, 0x1e]);
+        assert_eq!(keys("C-` C-{ C-| C-} C-~"), [0, 0x1b, 0x1c, 0x1d, 0x1e]);
     }
 
     #[test]
