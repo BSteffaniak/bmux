@@ -942,24 +942,33 @@ fn write_line(out: &mut Vec<u8>, cells: &[Cell]) {
     put(out, shape.wide as u64);
     out.push(u8::from(!shape.single));
     put(out, shape.text as u64);
-    for cell in logical() {
-        // One byte (nearly every cell) without a copy call.
-        match cell.text().as_bytes() {
-            [byte] => out.push(*byte),
-            text => out.extend_from_slice(text),
+    if shape.single && shape.wide == 0 && shape.text == shape.len {
+        // One byte a cell, as ASCII is: in one go.
+        out.extend(cells.iter().map(|cell| cell.text().as_bytes()[0]));
+    } else {
+        for cell in logical() {
+            // One byte (nearly every cell) without a copy call.
+            match cell.text().as_bytes() {
+                [byte] => out.push(*byte),
+                text => out.extend_from_slice(text),
+            }
         }
     }
-    let mut current = cells.first().map_or(0, |cell| cell.style.0);
-    for (index, cell) in (0_u64..).zip(logical()) {
-        if cell.style.0 != current {
-            put(out, index);
-            put(out, u64::from(cell.style.0));
-            current = cell.style.0;
+    if shape.runs > 0 {
+        let mut current = cells.first().map_or(0, |cell| cell.style.0);
+        for (index, cell) in (0_u64..).zip(logical()) {
+            if cell.style.0 != current {
+                put(out, index);
+                put(out, u64::from(cell.style.0));
+                current = cell.style.0;
+            }
         }
     }
-    for (index, cell) in (0_u64..).zip(logical()) {
-        if cell.width == 2 {
-            put(out, index);
+    if shape.wide > 0 {
+        for (index, cell) in (0_u64..).zip(logical()) {
+            if cell.width == 2 {
+                put(out, index);
+            }
         }
     }
     if !shape.single {
@@ -1027,21 +1036,7 @@ fn read_line(
     let malformed = FrameApplyError::Malformed("line inconsistent");
     cells.clear();
     match input.byte()? {
-        LINE_CELLS => {
-            for _ in 0..input.size()? {
-                let continuation = input.byte()? != 0;
-                let width = u8::try_from(input.number()?).map_err(|_| malformed)?;
-                let style = style_id(input.number()?)?;
-                let length = input.size()?;
-                let text = std::str::from_utf8(input.take(length)?).map_err(|_| malformed)?;
-                cells.push(if continuation {
-                    Cell::spacer(style)
-                } else {
-                    Cell::with_text(CellText::from_str(text), style, width)
-                });
-            }
-            Ok(())
-        }
+        LINE_CELLS => read_each_cell(input, cells, style_id),
         LINE_COMPACT => {
             let len = input.size()?;
             let mut style = style_id(input.number()?)?;
@@ -1058,6 +1053,16 @@ fn read_line(
             if ends {
                 input.skip_numbers(len)?;
             }
+            // Text of single-character cells that is all ASCII is one byte per cell.
+            let ascii = !ends && text.is_ascii();
+            if ascii && wide == 0 {
+                if text.len() != len {
+                    return Err(malformed);
+                }
+                return read_ascii_cells(cells, text.as_bytes(), style, runs, || {
+                    Ok((run_list.size()?, style_id(run_list.number()?)?))
+                });
+            }
             let (mut runs_left, mut wide_left) = (runs, wide);
             let mut next_run = None;
             if runs_left > 0 {
@@ -1070,8 +1075,6 @@ fn read_line(
                 wide_left -= 1;
             }
             cells.reserve(len + wide);
-            // Text of single-character cells that is all ASCII is one byte per cell.
-            let ascii = !ends && text.is_ascii();
             let mut chars = text.char_indices();
             let mut start = 0_usize;
             for index in 0..len as u64 {
@@ -1121,6 +1124,60 @@ fn read_line(
         }
         _ => Err(FrameApplyError::Malformed("unknown line form")),
     }
+}
+
+/// Read a line written cell by cell into `cells`.
+fn read_each_cell(
+    input: &mut Reader<'_>,
+    cells: &mut Vec<Cell>,
+    style_id: impl Fn(u64) -> Result<StyleId, FrameApplyError>,
+) -> Result<(), FrameApplyError> {
+    let malformed = FrameApplyError::Malformed("line inconsistent");
+    for _ in 0..input.size()? {
+        let continuation = input.byte()? != 0;
+        let width = u8::try_from(input.number()?).map_err(|_| malformed)?;
+        let style = style_id(input.number()?)?;
+        let length = input.size()?;
+        let text = std::str::from_utf8(input.take(length)?).map_err(|_| malformed)?;
+        cells.push(if continuation {
+            Cell::spacer(style)
+        } else {
+            Cell::with_text(CellText::from_str(text), style, width)
+        });
+    }
+    Ok(())
+}
+
+/// Read a line of one ASCII character a cell into `cells`, a run of one style at a time: `text`
+/// begins in `style`, and each `next_run` says where the next style begins.
+fn read_ascii_cells(
+    cells: &mut Vec<Cell>,
+    text: &[u8],
+    mut style: StyleId,
+    runs: usize,
+    mut next_run: impl FnMut() -> Result<(usize, StyleId), FrameApplyError>,
+) -> Result<(), FrameApplyError> {
+    let malformed = FrameApplyError::Malformed("line inconsistent");
+    cells.reserve(text.len());
+    let mut start = 0;
+    for run in 0..=runs {
+        let (end, next) = if run < runs {
+            next_run()?
+        } else {
+            (text.len(), style)
+        };
+        // Runs begin in order, inside the line; only the first may begin with it.
+        if end < start || (end == start && run > 0) {
+            return Err(malformed);
+        }
+        let text = text.get(start..end).ok_or(malformed)?;
+        cells.extend(
+            text.iter()
+                .map(|&byte| Cell::with_text(CellText::ascii(byte), style, 1)),
+        );
+        (start, style) = (end, next);
+    }
+    Ok(())
 }
 
 /// Append `value` as a LEB128 varint.
@@ -1322,5 +1379,64 @@ mod tests {
             replica.apply_frame(&frame, &mut cursor).unwrap();
             assert_eq!(replica.snapshot(0, 100_000), grid.snapshot(0, 100_000));
         }
+    }
+
+    /// Lines of every shape (one style, several, other text, wide cells, empty) read back as they
+    /// were written, and one-byte text whose runs are out of order or past the line is refused.
+    #[test]
+    fn lines_read_back_as_written_and_misplaced_runs_are_refused() {
+        let text = |text: &str, style| Cell::with_text(CellText::from_str(text), StyleId(style), 1);
+        let wide = |style| {
+            [
+                Cell::with_text(CellText::from_str("\u{4e2d}"), StyleId(style), 2),
+                Cell::spacer(StyleId(style)),
+            ]
+        };
+        let plain: Vec<Cell> = "plain".chars().map(|ch| text(&ch.to_string(), 1)).collect();
+        let runs = vec![text("a", 1), text("b", 2), text("c", 2), text("d", 0)];
+        let accent = vec![text("a", 1), text("\u{e9}", 1), text("b", 2)];
+        let combined = vec![text("e\u{301}", 1), text("b", 1)];
+        let mixed = [vec![text("a", 1)], wide(2).to_vec(), vec![text("b", 2)]].concat();
+        let ascii_wide = vec![
+            Cell::with_text(CellText::from_str("a"), StyleId(1), 2),
+            Cell::spacer(StyleId(1)),
+        ];
+        for cells in [vec![], plain, runs, accent, combined, mixed, ascii_wide] {
+            let mut line = Vec::new();
+            write_line(&mut line, &cells);
+            let mut read = vec![text("old", 0)];
+            let mut input = Reader::new(&line);
+            read_line(&mut input, &mut read, 3).unwrap();
+            assert_eq!(read, cells);
+            assert!(input.byte().is_err(), "all of {cells:?} is read");
+        }
+
+        for (runs, valid) in [
+            (&[(1, 2), (2, 0)][..], true),
+            (&[(2, 2), (1, 0)], false),
+            (&[(1, 2), (1, 0)], false),
+            (&[(3, 2)], false),
+            (&[(9, 2)], false),
+            (&[(1, 7)], false),
+        ] {
+            let mut line = vec![
+                LINE_COMPACT,
+                3,
+                1,
+                u8::try_from(runs.len()).unwrap(),
+                0,
+                0,
+                3,
+            ];
+            line.extend_from_slice(b"abc");
+            for &(first, style) in runs {
+                line.extend([first, style]);
+            }
+            let read = read_line(&mut Reader::new(&line), &mut Vec::new(), 3);
+            assert_eq!(read.is_ok(), valid, "{runs:?}");
+        }
+        // Less text than cells.
+        let short = [LINE_COMPACT, 3, 1, 0, 0, 0, 2, b'a', b'b'];
+        assert!(read_line(&mut Reader::new(&short), &mut Vec::new(), 3).is_err());
     }
 }

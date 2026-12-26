@@ -10073,7 +10073,7 @@ impl SessionRuntimeManager {
                                 // entire retained parser publication, not merely read.
                                 let Ok(requested_size) = last_requested_size_for_reader.lock() else { break; };
                                 let publication_ticket = reader.publication_ticket();
-                                let chunk = capture_output.as_slice();
+                                let chunk = capture_output.as_ref();
                                 host.record_lazily(
                                     RecordingEventKind::PaneOutputRaw,
                                     RecordMeta { session_id: Some(session_id.0), pane_id: Some(pane_id), client_id: None },

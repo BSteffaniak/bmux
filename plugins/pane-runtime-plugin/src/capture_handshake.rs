@@ -57,16 +57,28 @@ impl CaptureHandshake {
         bytes: &[u8],
         pane_id: Uuid,
     ) -> (Vec<u8>, Vec<u8>) {
-        self.process_with_fence(host, bytes, pane_id, || false)
+        let (output, replies) = self.process_with_fence(host, bytes, pane_id, || false);
+        (output.into_owned(), replies)
     }
 
-    pub(crate) fn process_with_fence(
+    /// Whether some of `bytes`, with none pending before them, may belong to a request: they hold
+    /// the start of one, or end inside it.
+    fn may_hold_request(bytes: &[u8]) -> bool {
+        (1..PREFIX.len()).any(|len| bytes.ends_with(&PREFIX[..len]))
+            || memchr::memmem::find(bytes, PREFIX).is_some()
+    }
+
+    pub(crate) fn process_with_fence<'bytes>(
         &mut self,
         host: &crate::runtime::PaneRuntimeHost,
-        bytes: &[u8],
+        bytes: &'bytes [u8],
         pane_id: Uuid,
         mut settle_writes: impl FnMut() -> bool,
-    ) -> (Vec<u8>, Vec<u8>) {
+    ) -> (std::borrow::Cow<'bytes, [u8]>, Vec<u8>) {
+        // Nearly every read: passed on as it is, not copied escape by escape.
+        if self.pending.is_empty() && !Self::may_hold_request(bytes) {
+            return (std::borrow::Cow::Borrowed(bytes), Vec::new());
+        }
         let mut output = Vec::with_capacity(bytes.len());
         let mut replies = Vec::new();
         let mut rest = bytes;
@@ -171,7 +183,7 @@ impl CaptureHandshake {
                 }
             }
         }
-        (output, replies)
+        (output.into(), replies)
     }
 }
 
@@ -287,7 +299,11 @@ mod tests {
         }
         for at in 0..=bytes.len() {
             let (first, second) = bytes.split_at(at);
-            assert_eq!(read(&mut [first, second].into_iter()), whole, "split at {at}");
+            assert_eq!(
+                read(&mut [first, second].into_iter()),
+                whole,
+                "split at {at}"
+            );
         }
         for size in 1..64 {
             assert_eq!(read(&mut bytes.chunks(size)), whole, "reads of {size}");
