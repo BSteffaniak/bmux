@@ -25,8 +25,9 @@
 //!    power since.
 //! 9. A pane opens on a running server, and what any client types into it is answered on its
 //!    screen.
-//! 10. Every server after a session was saved, or after a server that had it was asked to stop,
-//!     has that session and its pane, whatever happened since.
+//! 10. Every server after a session was saved, or after a server that had it was asked to stop
+//!     or was up for the time a change is saved in, has that session and its pane, whatever
+//!     happened since.
 //! 11. A client's tabs are listed with the names and in the order it was last answered; after a
 //!     restart, those saved are, as they were then or were answered since.
 
@@ -428,7 +429,12 @@ async fn operate(machine: &Machine, mut server: Process, crashes: u64) -> Option
         if machine.with_panes && one_in(2) {
             tabs::progress(machine).await;
         }
-        switchy_async::time::sleep(Duration::from_millis(draw(200))).await;
+        let pause = draw(200);
+        switchy_async::time::sleep(Duration::from_millis(pause)).await;
+        // Taken from a draw there is, so that recorded seeds keep their runs.
+        if machine.with_panes && pause.is_multiple_of(3) {
+            outlast_debounce(machine).await;
+        }
         check_up(machine, &server);
         if machine.with_panes && one_in(3) {
             let downs = machine.downs.load(Ordering::SeqCst);
@@ -437,8 +443,8 @@ async fn operate(machine: &Machine, mut server: Process, crashes: u64) -> Option
             checked(Invariant::Stops);
             match server.stop().await {
                 Ok(()) => {
-                    machine.panes.stopped(downs);
-                    machine.tabs.stopped(downs);
+                    machine.panes.keep(machine.panes.seen(downs));
+                    machine.tabs.keep(machine.tabs.seen(downs));
                 }
                 Err(error) => machine.fail(Invariant::Stops, error),
             }
@@ -466,6 +472,16 @@ async fn operate(machine: &Machine, mut server: Process, crashes: u64) -> Option
             tabs::check_kept(machine).await;
     }
     Some(server)
+}
+
+/// Give the server the time in which it saves a change by itself, asked by nobody: whatever ends
+/// it then, what clients saw before is kept.
+async fn outlast_debounce(machine: &Machine) {
+    let downs = machine.downs.load(Ordering::SeqCst);
+    let (panes, tabs) = (machine.panes.seen(downs), machine.tabs.seen(downs));
+    switchy_async::time::sleep(panes::SAVED_WITHIN).await;
+    machine.panes.keep(panes);
+    machine.tabs.keep(tabs);
 }
 
 fn check_up(machine: &Machine, server: &Process) {
