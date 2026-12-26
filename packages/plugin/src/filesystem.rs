@@ -40,15 +40,21 @@ pub fn create_dir_all_durable(path: &Path) -> io::Result<()> {
         .find(|directory| directory.as_os_str().is_empty() || switchy_fs::exists(directory))
         .map(Path::to_owned);
     sync::create_dir_all(path)?;
+    let parents = path
+        .ancestors()
+        .filter_map(Path::parent)
+        .map(|parent| {
+            if parent.as_os_str().is_empty() {
+                Path::new(".")
+            } else {
+                parent
+            }
+        })
+        .collect::<Vec<_>>();
     let mut ours = true;
-    for (depth, directory) in path.ancestors().enumerate() {
+    for (depth, (directory, flushed)) in path.ancestors().zip(flush_all(&parents)).enumerate() {
         ours &= existing.as_deref() != Some(directory);
-        let Some(parent) = directory.parent() else {
-            break;
-        };
-        let relative = parent.as_os_str().is_empty();
-        let parent = if relative { Path::new(".") } else { parent };
-        if let Err(error) = names::sync_directory(parent) {
+        if let Err(error) = flushed {
             // A directory this user may not open, or on a file system that does not flush
             // directories, is the system's own and older than `path`.
             if ours || depth == 0 {
@@ -56,11 +62,45 @@ pub fn create_dir_all_durable(path: &Path) -> io::Result<()> {
             }
             break;
         }
-        if relative {
-            break;
-        }
     }
     Ok(())
+}
+
+/// Flush each of `directories`, whose order does not matter, side by side: a disk that is
+/// asked for several flushes at once answers them together, where one after the other each
+/// waits for the disk again. Returns once all are done, with each one's result.
+fn flush_all(directories: &[&Path]) -> Vec<io::Result<()>> {
+    enum Flush {
+        Begun(switchy_thread::thread::JoinHandle<io::Result<()>>),
+        Done(io::Result<()>),
+    }
+    // Every one is begun before the first is waited for.
+    let mut flushes = Vec::with_capacity(directories.len());
+    for (index, directory) in directories.iter().enumerate() {
+        // The last one here; and here too what no thread could be started for, or where
+        // there is nothing to wait for.
+        let begun = (names::FLUSHES_DIRECTORIES && index + 1 < directories.len())
+            .then(|| directory.to_path_buf())
+            .and_then(|owned| {
+                switchy_thread::thread::Builder::new()
+                    .name("bmux-flush".into())
+                    .spawn(move || names::sync_directory(&owned))
+                    .ok()
+            });
+        flushes.push(begun.map_or_else(
+            || Flush::Done(names::sync_directory(directory)),
+            Flush::Begun,
+        ));
+    }
+    flushes
+        .into_iter()
+        .map(|flush| match flush {
+            Flush::Begun(thread) => thread
+                .join()
+                .unwrap_or_else(|_| Err(io::Error::other("flushing a directory panicked"))),
+            Flush::Done(result) => result,
+        })
+        .collect()
 }
 
 /// Atomically replace a value after flushing its complete contents.
@@ -162,6 +202,8 @@ mod names {
 
     use switchy_fs::sync;
 
+    pub(super) const FLUSHES_DIRECTORIES: bool = true;
+
     pub(super) fn publish_new(stage: &Path, path: &Path) -> io::Result<()> {
         sync::rename_noreplace(stage, path)
     }
@@ -198,6 +240,8 @@ mod names {
     use windows_sys::Win32::Storage::FileSystem::{
         MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
     };
+
+    pub(super) const FLUSHES_DIRECTORIES: bool = false;
 
     pub(super) fn publish_new(stage: &Path, path: &Path) -> io::Result<()> {
         move_file(stage, path, 0)
