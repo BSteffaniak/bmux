@@ -172,6 +172,7 @@ world tab-bar {
 // Global so it works in the default modal keymap's INSERT mode.
 component {
     name "bmux Tab Strip";
+    live-settings;
     roles backend frontend;
     execution native-fast;
 }

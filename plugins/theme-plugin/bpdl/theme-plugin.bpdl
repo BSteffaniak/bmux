@@ -119,6 +119,7 @@ component {
     name "bmux Theme";
     description "Colour themes, with a picker";
     live-reload;
+    live-settings;
     roles backend frontend;
     execution native-fast;
 }
