@@ -1,10 +1,9 @@
 @viewport cols=120 rows=40
 @shell sh
 new-session
-split-pane direction=vertical
-send-keys keys='printf "pane%s_marker\\n" 1\r' pane=1
-wait-for pattern='pane1_marker' pane=1 timeout=60000
-assert-screen contains='pane1_marker' pane=1
-send-keys keys='printf "pane%s_marker\\n" 2\r' pane=2
-wait-for pattern='pane2_marker' pane=2 timeout=60000
-assert-screen contains='pane2_marker' pane=2
+start-program name=prompt data.prompt='one> ' pane=1
+start-program name=prompt data.prompt='two> ' split=vertical pane=1
+send-keys keys='echo pane1_marker\r' pane=1
+send-keys keys='echo pane2_marker\r' pane=2
+assert-screen equals='one> echo pane1_marker\npane1_marker\none>' pane=1
+assert-screen equals='two> echo pane2_marker\npane2_marker\ntwo>' pane=2

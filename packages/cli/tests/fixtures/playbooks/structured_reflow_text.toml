@@ -1,0 +1,16 @@
+# Prints what structured_reflow_basic.dsl reflows.
+alternate_screen = false
+
+[[frame]]
+name = "long"
+text = "abcdefghijklmnopqrstuvwxyz0123456789\n"
+keys = { n = "hard" }
+
+[[frame]]
+name = "hard"
+text = "hard-newline-one\nhard-newline-two\n"
+keys = { n = "styled" }
+
+[[frame]]
+name = "styled"
+text = "{fg=red}styledabcdefghijklmnopqrstuvwxyz0123456789{/}\n"
