@@ -1,0 +1,82 @@
+ "http://user:pa%20ss@Host.COM:8080/p/a/t/h?query=string&a=1#hash" http://user:pa%20ss@host.com:8080/p/a/t/h?query=string&a=1#hash {"protocol":"http:","slashes":true,"auth":"user:pa ss","host":"host.com:8080","port":"8080","hostname":"host.com","hash":"#hash","search":"?query=string&a=1","query":{"query":"string","a":"1"},"pathname":"/p/a/t/h","path":"/p/a/t/h?query=string&a=1","href":"http://user:pa%20ss@host.com:8080/p/a/t/h?query=string&a=1#hash"}
+ "/path?x=y#z" /path?x=y#z {"protocol":null,"slashes":null,"auth":null,"host":null,"port":null,"hostname":null,"hash":"#z","search":"?x=y","query":{"x":"y"},"pathname":"/path","path":"/path?x=y","href":"/path?x=y#z"}
+ "/just/a/path" /just/a/path {"protocol":null,"slashes":null,"auth":null,"host":null,"port":null,"hostname":null,"hash":null,"search":null,"query":{},"pathname":"/just/a/path","path":"/just/a/path","href":"/just/a/path"}
+ "//host/path" //host/path {"protocol":null,"slashes":null,"auth":null,"host":null,"port":null,"hostname":null,"hash":null,"search":null,"query":{},"pathname":"//host/path","path":"//host/path","href":"//host/path"}
+ "mailto:a@b.c" mailto:a@b.c {"protocol":"mailto:","slashes":null,"auth":"a","host":"b.c","port":null,"hostname":"b.c","hash":null,"search":null,"query":{},"pathname":null,"path":null,"href":"mailto:a@b.c"}
+ "javascript:alert('hi')" javascript:alert('hi') {"protocol":"javascript:","slashes":null,"auth":null,"host":null,"port":null,"hostname":null,"hash":null,"search":null,"query":{},"pathname":"alert('hi')","path":"alert('hi')","href":"javascript:alert('hi')"}
+ "file:///etc/x" file:///etc/x {"protocol":"file:","slashes":true,"auth":null,"host":"","port":null,"hostname":"","hash":null,"search":null,"query":{},"pathname":"/etc/x","path":"/etc/x","href":"file:///etc/x"}
+ "x:y" x:y {"protocol":"x:","slashes":null,"auth":null,"host":"y","port":null,"hostname":"y","hash":null,"search":null,"query":{},"pathname":null,"path":null,"href":"x:y"}
+ "http://a.com\\b\\c?d\\e" http://a.com/b/c?d%5Ce {"protocol":"http:","slashes":true,"auth":null,"host":"a.com","port":null,"hostname":"a.com","hash":null,"search":"?d%5Ce","query":{"d\\e":""},"pathname":"/b/c","path":"/b/c?d%5Ce","href":"http://a.com/b/c?d%5Ce"}
+ "  http://a.com/ b<c>'d' " http://a.com/%20b%3Cc%3E%27d%27 {"protocol":"http:","slashes":true,"auth":null,"host":"a.com","port":null,"hostname":"a.com","hash":null,"search":null,"query":{},"pathname":"/%20b%3Cc%3E%27d%27","path":"/%20b%3Cc%3E%27d%27","href":"http://a.com/%20b%3Cc%3E%27d%27"}
+ "HTTP://[::1]:80/x" http://[::1]:80/x {"protocol":"http:","slashes":true,"auth":null,"host":"[::1]:80","port":"80","hostname":"::1","hash":null,"search":null,"query":{},"pathname":"/x","path":"/x","href":"http://[::1]:80/x"}
+ "http://münchen.de/ü" http://xn--mnchen-3ya.de/ü {"protocol":"http:","slashes":true,"auth":null,"host":"xn--mnchen-3ya.de","port":null,"hostname":"xn--mnchen-3ya.de","hash":null,"search":null,"query":{},"pathname":"/ü","path":"/ü","href":"http://xn--mnchen-3ya.de/ü"}
+ "http://a.com?q" http://a.com/?q {"protocol":"http:","slashes":true,"auth":null,"host":"a.com","port":null,"hostname":"a.com","hash":null,"search":"?q","query":{"q":""},"pathname":"/","path":"/?q","href":"http://a.com/?q"}
+ "http://a@b@c/" http://a%40b@c/ {"protocol":"http:","slashes":true,"auth":"a@b","host":"c","port":null,"hostname":"c","hash":null,"search":null,"query":{},"pathname":"/","path":"/","href":"http://a%40b@c/"}
+ "http://x:1:2/" http://x:2/:1/ {"protocol":"http:","slashes":true,"auth":null,"host":"x:2","port":"2","hostname":"x","hash":null,"search":null,"query":{},"pathname":"/:1/","path":"/:1/","href":"http://x:2/:1/"}
+ ""  {"protocol":null,"slashes":null,"auth":null,"host":null,"port":null,"hostname":null,"hash":null,"search":null,"query":{},"pathname":null,"path":null,"href":""}
+ "http://a_b.c*d/" http://a_b.c*d/ {"protocol":"http:","slashes":true,"auth":null,"host":"a_b.c*d","port":null,"hostname":"a_b.c*d","hash":null,"search":null,"query":{},"pathname":"/","path":"/","href":"http://a_b.c*d/"}
+ "//u:p@h/p" //u:p@h/p {"protocol":null,"slashes":true,"auth":"u:p","host":"h","port":null,"hostname":"h","hash":null,"search":null,"query":{},"pathname":"/p","path":"/p","href":"//u:p@h/p"}
+ "?a=b" ?a=b {"protocol":null,"slashes":null,"auth":null,"host":null,"port":null,"hostname":null,"hash":null,"search":"?a=b","query":{"a":"b"},"pathname":null,"path":"?a=b","href":"?a=b"}
+ "#h" #h {"protocol":null,"slashes":null,"auth":null,"host":null,"port":null,"hostname":null,"hash":"#h","search":null,"query":{},"pathname":null,"path":null,"href":"#h"}
+ host [Object: null prototype] { b: [ '1', '2' ] } true
+TypeError ERR_INVALID_ARG_TYPE: The "url" argument must be of type string. Received type number (1)
+a
+TypeError ERR_INVALID_URL: Invalid URL
+TypeError ERR_INVALID_ARG_TYPE: The "urlObject" argument must be one of type object or string. Received type number (1)
+TypeError ERR_INVALID_URL: Invalid URL
+ /one/two/three four /one/two/four
+ http://example.com/ /one http://example.com/one
+ http://example.com/one /two http://example.com/two
+ http://a/b/c/d;p?q ../../g http://a/g
+ http://a/b/c/d;p?q ?y http://a/b/c/d;p?y
+ http://a/b/c/d;p?q #s http://a/b/c/d;p?q#s
+ http://a/b //c/d http://c/d
+ http://a/b https:/x/y https://x/y
+ mailto:a@b.c d mailto:a@d
+ http://u:p@a/b /c http://u:p@a/c
+ a/b ../../../c ../../c
+ http://a/b/ . http://a/b/
+  x x
+ http://a foo:bar foo:bar
+ http://a.b/x y%3F%23?a=1&a=2&b=%C3%BC#h //[::1]:80 file:///x //u:p%40@h?a%23b
+ https://u:p@xn--mnchen-3ya.de:81/p?q#h https://münchen.de:81/p https://u:p@xn--mnchen-3ya.de:81/p?q#h
+ /a b/ü C:\a\b \\server\share\x true
+TypeError ERR_INVALID_URL_SCHEME: The URL must be of scheme file
+TypeError ERR_INVALID_FILE_URL_HOST: File URL host must be "localhost" or empty on linux
+TypeError ERR_INVALID_FILE_URL_PATH: File URL path must not include encoded / characters
+TypeError ERR_INVALID_ARG_TYPE: The "path" argument must be of type string or an instance of URL. Received type number (1)
+TypeError ERR_INVALID_URL: Invalid URL
+TypeError ERR_INVALID_FILE_URL_PATH: File URL path must be absolute
+ file:///a%20b/%25%23%3F%C3%BC%7E%5B%5C file:///x/ file:///C:/a/b%20c file://server/share/x
+TypeError ERR_INVALID_ARG_TYPE: The "path" argument must be of type string. Received type number (1) TypeError ERR_INVALID_ARG_VALUE: The argument 'path' Missing UNC resource path. Received '\\\\server'
+ xn--espaol-zwa.com español.com "" TypeError ERR_MISSING_ARGS: The "domain" argument must be specified
+ [Object: null prototype] {
+  protocol: 'https:',
+  hostname: '::1',
+  hash: '#z',
+  search: '?y',
+  pathname: '/x',
+  path: '/x?y',
+  href: 'https://a:b%20c@[::1]:9/x?y#z',
+  port: 9,
+  auth: 'a:b c'
+} true true
+ a=1&b=2&a=3 [Object: null prototype] { a: [ '1', '3' ], b: '2' }
+ a [Object: null prototype] { a: '' }
+ =x [Object: null prototype] { '': 'x' }
+ &&a=&= [Object: null prototype] { a: '', '': '' }
+ a=%20+b%zz&%41=%ff [Object: null prototype] { a: '  b%zz', A: '�' }
+ a==b [Object: null prototype] { a: '=b' }
+ %E4%BD%A0=好 [Object: null prototype] { '你': '好' }
+ hasOwnProperty=x&__proto__=1 [Object: null prototype] { hasOwnProperty: 'x', ['__proto__']: '1' }
+ [Object: null prototype] { a: '1', b: '2' } [Object: null prototype] { a: '%' } [Object: null prototype] {}
+ a=1&a=x%20y&a=true&b=%C3%BC%26%3D&c=&d=&e=&f=&g=10 a:1;b:2  <a>=<x>
+ a%20b!'()*~%C3%BC a b+c URIError ERR_INVALID_URI: URI malformed true
+bücher bcher-kva true
+mañana maana-pta true
+Willst du? Willst du?- true
+他们为什么不说中文 ihqwcrb4cv8a8dqg056pqjye true
+☃-⌘ --dqo34k true
+  true
+джумла@xn--p-8sbkgc5ag7bhce.xn--ba-lmcq mañana.com [ 97, 128512 ] a😀 2.1.0
+RangeError undefined: Invalid input RangeError undefined: Invalid input

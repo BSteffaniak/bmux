@@ -38,6 +38,9 @@ const SOURCES: &[(&str, &str)] = &[
     ("os", include_str!("os.js")),
     ("path", include_str!("path.js")),
     ("process", include_str!("process.js")),
+    ("punycode", include_str!("punycode.js")),
+    ("querystring", include_str!("querystring.js")),
+    ("url", include_str!("url.js")),
     ("util", include_str!("util.js")),
     ("util/types", include_str!("util-types.js")),
 ];
