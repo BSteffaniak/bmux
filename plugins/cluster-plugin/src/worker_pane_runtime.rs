@@ -60,6 +60,9 @@ impl TypedPaneRuntime {
             .unwrap_or_else(|_| Arc::clone(&self.caller))
     }
 
+    /// Pane runtime did not answer, so whether the operation was applied is not
+    /// known. Callers repeat what is `Unavailable`, which would type an input
+    /// twice; only [`Self::launch`] is safe to repeat.
     fn dispatch_error(
         operation: &'static str,
         error: impl std::fmt::Display,
@@ -103,6 +106,11 @@ impl WorkerPaneRuntime for TypedPaneRuntime {
             .map(str::trim)
             .filter(|program| !program.is_empty())
             .map(ToOwned::to_owned);
+        if program.is_none() && !spec.args.is_empty() {
+            return Err(WorkerServiceError::InvalidRequest {
+                reason: "launch arguments require a program".to_string(),
+            });
+        }
         let session_id = authority.execution_id.value;
         let pane_id = execution_pane_id(session_id);
         let caller = self.caller();
@@ -126,7 +134,10 @@ impl WorkerPaneRuntime for TypedPaneRuntime {
             spec.cols,
         )
         .await
-        .map_err(|error| Self::dispatch_error("ensure execution pane", error))?;
+        // Asked again, pane runtime finds the pane of this execution.
+        .map_err(|error| WorkerServiceError::Unavailable {
+            reason: format!("pane-runtime ensure execution pane dispatch failed: {error}"),
+        })?;
         launch.map_err(|error| Self::service_error("ensure execution pane", error))?;
         Ok((session_id, pane_id))
     }
@@ -433,5 +444,38 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(applied.lock().unwrap().len(), 2, "{applied:?}");
+    }
+
+    /// Only a launch may be repeated when its reply is lost.
+    #[switchy_async::test]
+    async fn only_a_launch_whose_reply_is_lost_is_unavailable() {
+        let runtime = TypedPaneRuntime::new(replies_lost(Arc::default()));
+        let (session, pane) = (switchy_uuid::Uuid::nil(), switchy_uuid::Uuid::nil());
+        let spec = WorkerLaunchSpec {
+            program: None,
+            args: Vec::new(),
+            cwd: None,
+            env: Vec::new(),
+            cols: 80,
+            rows: 24,
+        };
+        let launched = runtime
+            .launch(&lease(1, WorkerOperationClass::Lifecycle), &spec)
+            .await;
+        assert!(
+            matches!(launched, Err(WorkerServiceError::Unavailable { .. })),
+            "{launched:?}"
+        );
+        for answer in [
+            runtime.input(session, pane, b"x").await,
+            runtime.resize(session, pane, 80, 24).await,
+            runtime.signal(session, pane, WorkerSignal::Interrupt).await,
+            runtime.close(session, pane).await,
+        ] {
+            assert!(
+                matches!(answer, Err(WorkerServiceError::LocalRuntime { .. })),
+                "{answer:?}"
+            );
+        }
     }
 }
