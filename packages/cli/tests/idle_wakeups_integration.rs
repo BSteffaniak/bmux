@@ -1,0 +1,263 @@
+//! An idle bmux sleeps, with every plugin of this build loaded: its server and an attached client
+//! are left alone, and the kernel says how often each of their threads woke.
+#![cfg(all(target_os = "linux", feature = "bundled-plugin-playbook"))]
+
+#[path = "support/stable_executable.rs"]
+mod stable_executable;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use std::time::Duration;
+
+/// Wake-ups a second of the server and the client together, whatever their cause, with room for a
+/// busy machine. The timers have a limit of their own.
+const LIMIT: f64 = 60.0;
+/// The threads that write the logs, which this test alone keeps busy.
+const LOG_THREADS: [&str; 2] = ["tracing-appende", "bmux-stderr-log"];
+/// How often a second the timers made at one place may end. A task that looks every 250 ms is
+/// over it. Load makes timers end later, never more often.
+const TIMER_LIMIT: f64 = 2.0;
+/// What starts with the server is done after this long.
+const SETTLE: Duration = Duration::from_secs(8);
+const WINDOW: Duration = Duration::from_secs(8);
+const WINDOWS: usize = 5;
+
+/// A bmux of its own inside a hidden terminal.
+struct Idle {
+    root: PathBuf,
+}
+
+impl Idle {
+    fn start() -> Self {
+        let id = switchy_uuid::Uuid::new_v4().simple();
+        let idle = Self {
+            root: bmux_test_tmp::root().join(format!("bmi-{}", &id[..8])),
+        };
+        let bmux = stable_executable::cargo_bin(env!("CARGO_BIN_EXE_bmux"));
+        let mut args: Vec<String> = ["start", "--size", "80x24", "--timeout", "120"]
+            .map(str::to_owned)
+            .into();
+        for outer in ["outer", "inner"] {
+            for dir in ["config", "runtime", "data", "state", "logs", "xdg"] {
+                use std::os::unix::fs::DirBuilderExt as _;
+                std::fs::DirBuilder::new()
+                    .recursive(true)
+                    .mode(0o700)
+                    .create(idle.root.join(outer).join(dir))
+                    .expect("create test directory");
+            }
+        }
+        for (name, value) in idle.variables("inner") {
+            args.extend(["--env".to_owned(), format!("{name}={value}")]);
+        }
+        args.push("--".to_owned());
+        args.push(bmux.to_str().expect("UTF-8 path").to_owned());
+        args.extend(["--runtime", "default", "--target", "local"].map(str::to_owned));
+        let started = idle.drive(&args);
+        assert!(
+            started.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&started.stdout),
+            String::from_utf8_lossy(&started.stderr)
+        );
+        idle
+    }
+
+    fn variables(&self, which: &str) -> Vec<(&'static str, String)> {
+        let dir = |name: &str| self.root.join(which).join(name).display().to_string();
+        vec![
+            ("BMUX_NO_BASE_CONFIG", "1".to_owned()),
+            ("BMUX_CONFIG_DIR", dir("config")),
+            ("BMUX_RUNTIME_DIR", dir("runtime")),
+            ("BMUX_DATA_DIR", dir("data")),
+            ("BMUX_STATE_DIR", dir("state")),
+            ("BMUX_LOG_DIR", dir("logs")),
+            // Has each plugin timer that ends name the code that made it.
+            ("BMUX_LOG_LEVEL", "trace".to_owned()),
+            // Neither the desktop nor its clipboard.
+            ("BMUX_CLIPBOARD_BACKEND", "command".to_owned()),
+            ("XDG_RUNTIME_DIR", dir("xdg")),
+            ("WAYLAND_DISPLAY", "bmux-test-none".to_owned()),
+            ("DISPLAY", String::new()),
+        ]
+    }
+
+    fn drive(&self, args: &[String]) -> Output {
+        Command::new(stable_executable::cargo_bin(env!("CARGO_BIN_EXE_bmux")))
+            .arg("drive")
+            .args(args)
+            .current_dir(&self.root)
+            .envs(self.variables("outer"))
+            .env("BMUX_DRIVE_HOME", self.root.join("outer"))
+            .output()
+            .expect("run bmux drive")
+    }
+
+    /// The bmux processes under test: those that run with the inner folders.
+    fn processes(&self) -> Vec<PathBuf> {
+        let mark = format!(
+            "BMUX_RUNTIME_DIR={}",
+            self.root.join("inner/runtime").display()
+        );
+        std::fs::read_dir("/proc")
+            .expect("read /proc")
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| {
+                let bmux = std::fs::read_link(path.join("exe"))
+                    .is_ok_and(|exe| exe.to_string_lossy().contains("bmux"));
+                bmux && std::fs::read(path.join("environ")).is_ok_and(|environ| {
+                    environ
+                        .split(|byte| *byte == 0)
+                        .any(|it| it == mark.as_bytes())
+                })
+            })
+            .collect()
+    }
+
+    /// How often each thread of those processes went to sleep by itself so far.
+    fn sleeps(&self) -> BTreeMap<PathBuf, (String, u64)> {
+        let threads = self.processes().into_iter().flat_map(|process| {
+            std::fs::read_dir(process.join("task"))
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|task| task.path())
+        });
+        threads
+            .filter_map(|task| Some((task.clone(), thread(&task)?)))
+            .collect()
+    }
+}
+
+/// A thread's name with its process's command, and its voluntary context switches.
+fn thread(task: &Path) -> Option<(String, u64)> {
+    let status = std::fs::read_to_string(task.join("status")).ok()?;
+    let command = std::fs::read(task.join("cmdline")).ok()?;
+    let command = String::from_utf8_lossy(&command).replace('\0', " ");
+    let role = if command.contains("server") {
+        "server"
+    } else {
+        "client"
+    };
+    let field = |name: &str| status.lines().find_map(|line| line.strip_prefix(name));
+    let switches = field("voluntary_ctxt_switches:")?.trim().parse().ok()?;
+    Some((format!("{role} {}", field("Name:")?.trim()), switches))
+}
+
+impl Drop for Idle {
+    fn drop(&mut self) {
+        for process in self.processes() {
+            // Only this test's own server and client run with these folders.
+            if let Some(pid) = process.file_name() {
+                let _ = Command::new("kill").arg(pid).status();
+            }
+        }
+        let _ = self.drive(&["stop", "--no-screen"].map(str::to_owned));
+        if !std::thread::panicking() {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+}
+
+/// What woke during one window, a second, busiest thread first.
+fn window(idle: &Idle) -> Vec<(f64, String)> {
+    let before = idle.sleeps();
+    std::thread::sleep(WINDOW);
+    let after = idle.sleeps();
+    let roles: std::collections::BTreeSet<_> = after
+        .values()
+        .filter_map(|(name, _)| name.split(' ').next())
+        .collect();
+    assert_eq!(roles.len(), 2, "a server and a client run: {after:?}");
+    // A thread that began meanwhile is counted whole.
+    let mut woke: Vec<_> = after
+        .into_iter()
+        .map(|(task, (name, now))| {
+            let earlier = before.get(&task).map_or(0, |(_, earlier)| *earlier);
+            #[allow(clippy::cast_precision_loss)] // A few thousand at most.
+            let times = now.saturating_sub(earlier) as f64;
+            (times / WINDOW.as_secs_f64(), name)
+        })
+        .filter(|(rate, name)| {
+            *rate > 0.0 && !LOG_THREADS.iter().any(|thread| name.ends_with(thread))
+        })
+        .collect();
+    woke.sort_by(|a, b| b.0.total_cmp(&a.0));
+    woke
+}
+
+fn total(woke: &[(f64, String)]) -> f64 {
+    woke.iter().map(|(rate, _)| rate).sum()
+}
+
+/// How often the timers made at each place have ended so far, as the logs tell.
+fn timers(idle: &Idle) -> BTreeMap<String, u32> {
+    let mut ended = BTreeMap::new();
+    let mut folders = vec![idle.root.join("inner/logs")];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder).expect("read the logs").flatten() {
+            // Links to the latest logs would have them counted again.
+            let kind = entry.file_type().expect("a log's kind");
+            if kind.is_dir() {
+                folders.push(entry.path());
+            }
+            if !kind.is_file() {
+                continue;
+            }
+            let bytes = std::fs::read(entry.path()).unwrap_or_default();
+            for line in String::from_utf8_lossy(&bytes).lines() {
+                if let Some((_, place)) = line.split_once("timer ended, made at ") {
+                    *ended.entry(place.trim().to_owned()).or_default() += 1;
+                }
+            }
+        }
+    }
+    ended
+}
+
+#[test]
+fn an_idle_server_with_every_plugin_and_its_client_sleep() {
+    let idle = Idle::start();
+    std::thread::sleep(SETTLE);
+    let (started, before) = (std::time::Instant::now(), timers(&idle));
+    // The middle one of several windows: a busy machine disturbs some of them, and something that
+    // polls with pauses is quiet in some.
+    let mut windows: Vec<_> = (0..WINDOWS).map(|_| window(&idle)).collect();
+    windows.sort_by(|a, b| total(a).total_cmp(&total(b)));
+    let woke = &windows[WINDOWS / 2];
+    let (after, seconds) = (timers(&idle), started.elapsed().as_secs_f64());
+    assert!(!after.is_empty(), "the logs tell which timers ended");
+    let mut ended: Vec<_> = after
+        .into_iter()
+        .map(|(place, now)| {
+            let earlier = before.get(&place).copied().unwrap_or(0);
+            (f64::from(now.saturating_sub(earlier)) / seconds, place)
+        })
+        .filter(|(rate, _)| *rate > 0.0)
+        .collect();
+    ended.sort_by(|a, b| b.0.total_cmp(&a.0));
+    println!("timers ended a second: {ended:#.1?}");
+    let polls: Vec<_> = ended
+        .iter()
+        .filter(|(rate, _)| *rate > TIMER_LIMIT)
+        .collect();
+    assert!(polls.is_empty(), "something polls: {polls:#.1?}");
+    let threads: String = woke
+        .iter()
+        .map(|(rate, name)| format!("\n{rate:6.1}/s {name}"))
+        .collect();
+    let totals: Vec<_> = windows
+        .iter()
+        .map(|it| format!("{:.1}", total(it)))
+        .collect();
+    let report = format!(
+        "wake-ups a second in each window: {}, the middle one:{threads}",
+        totals.join(", ")
+    );
+    println!("{report}");
+    assert!(
+        total(woke) <= LIMIT,
+        "an idle bmux has {LIMIT} wake-ups a second at most; {report}"
+    );
+}

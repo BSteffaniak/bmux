@@ -34,6 +34,7 @@ mod bundled {
     use std::{
         fmt,
         future::{Future, IntoFuture},
+        panic::Location,
         pin::Pin,
         task::{Context, Poll},
         time::Duration,
@@ -117,6 +118,8 @@ mod bundled {
     #[must_use = "futures do nothing unless awaited"]
     pub struct Sleep {
         deadline: host::Instant,
+        /// The code that asked for it, told when it ends.
+        made_at: &'static Location<'static>,
         kind: SleepKind,
     }
 
@@ -159,17 +162,25 @@ mod bundled {
         type Output = ();
         fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
             // SAFETY: as in `reset`.
-            match unsafe { &mut self.get_unchecked_mut().kind } {
+            let this = unsafe { self.get_unchecked_mut() };
+            let polled = match &mut this.kind {
                 SleepKind::Host(sleep) => unsafe { Pin::new_unchecked(sleep) }.poll(cx),
                 SleepKind::Virtual(sleep) => sleep.poll(cx),
+            };
+            if polled.is_ready() {
+                // Says who wakes an idle host, and how often.
+                switchy_log::trace!("timer ended, made at {}", this.made_at);
             }
+            polled
         }
     }
 
     /// Waits until `deadline`.
+    #[track_caller]
     pub fn sleep_until(deadline: Instant) -> Sleep {
         Sleep {
             deadline: deadline.0,
+            made_at: Location::caller(),
             kind: match clock::current() {
                 Some(clock) => SleepKind::Virtual(VirtualSleep::new(&clock, deadline.0)),
                 None => SleepKind::Host(host::sleep_until(deadline.0)),
@@ -179,6 +190,7 @@ mod bundled {
 
     /// Waits for `duration`. A duration past the clock's range waits
     /// until a far future (30 years), as the runtime's own sleep does.
+    #[track_caller]
     pub fn sleep(duration: Duration) -> Sleep {
         const FAR_FUTURE: Duration = Duration::from_secs(86_400 * 365 * 30);
         let now = Instant::now();
@@ -255,6 +267,7 @@ mod bundled {
     }
 
     /// Requires `future` to complete within `duration`.
+    #[track_caller]
     pub fn timeout<F: IntoFuture>(duration: Duration, future: F) -> Timeout<F::IntoFuture> {
         Timeout {
             future: future.into_future(),
@@ -263,6 +276,7 @@ mod bundled {
     }
 
     /// Requires `future` to complete before `deadline`.
+    #[track_caller]
     pub fn timeout_at<F: IntoFuture>(deadline: Instant, future: F) -> Timeout<F::IntoFuture> {
         Timeout {
             future: future.into_future(),
@@ -325,6 +339,7 @@ mod bundled {
     /// # Panics
     /// When `period` is zero.
     #[must_use]
+    #[track_caller]
     pub fn interval(period: Duration) -> Interval {
         interval_at(Instant::now(), period)
     }
@@ -334,6 +349,7 @@ mod bundled {
     /// # Panics
     /// When `period` is zero.
     #[must_use]
+    #[track_caller]
     pub fn interval_at(start: Instant, period: Duration) -> Interval {
         assert!(period > Duration::ZERO, "`period` must be non-zero.");
         Interval {
