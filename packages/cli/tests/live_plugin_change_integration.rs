@@ -643,17 +643,21 @@ impl Repository {
     }
 }
 
-/// Take bmux's own repository out, as a person can, so that nothing here depends
-/// on what it offers or on the network.
+/// Take the repositories bmux comes with out, as a person can, so that nothing
+/// here depends on what they offer or on the network.
 #[cfg(feature = "bundled-plugin-marketplace")]
 fn without_own_repository(server: &support::ServerEnv) {
-    let own = bmux_plugin_repository::RepositoryLocation::parse("github:BSteffaniak/bmux")
-        .expect("bmux's own repository")
-        .id();
-    support::assert_success(
-        &server.run(&["plugin", "repository", "remove", &own]),
-        "remove bmux's own repository",
-    );
+    let listed = server.run(&["plugin", "repository", "list", "--json"]);
+    support::assert_success(&listed, "list the repositories");
+    let listed: Vec<serde_json::Value> =
+        serde_json::from_slice(&listed.stdout).expect("a list of repositories");
+    for own in listed {
+        let id = own["id"].as_str().expect("a repository's id");
+        support::assert_success(
+            &server.run(&["plugin", "repository", "remove", id]),
+            "remove a repository bmux comes with",
+        );
+    }
 }
 
 /// Both parts of each of `editions`, packaged apart from each other.

@@ -161,13 +161,22 @@ bmux plugin repository key bmux-plugins.key   # prints the public key
 gh secret set BMUX_PLUGIN_SIGNING_KEY < bmux-plugins.key
 ```
 
-The file is kept offline. The public key is in
-`plugins/marketplace-plugin/src/official.rs`: that builds the repository into
-bmux, which trusts it without asking. Nothing is published without the secret.
+The file is kept offline. `plugins/marketplace-plugin/repositories.toml` names
+the repository and its public key: that builds it into bmux, which trusts it
+without asking. Nothing is published without the secret, or when the published
+bmux does not trust the key it holds.
+
+This is only about what bmux trusts without asking. Publishing plugins needs no
+fork and no change here: anyone can host a repository on a website, in the
+releases of any GitHub project or in a folder, and people add it with
+`bmux plugin repository add` (see [plugin-ops.md](plugin-ops.md#repositories)).
+Someone who distributes a bmux of their own can list their repositories in
+`repositories.toml`, or none.
 
 To change the key, publish with `--successor NEW-PUBLIC-KEY` for a while, then
 with both keys, and then with the new one. Hosts ask the person before they
-trust a new key, and say whether the old one announced it.
+trust a new key, and say whether the old one announced it. Release a bmux with
+the new key in `repositories.toml` while both keys still sign.
 
 ### Explicit installation and slots
 

@@ -1,0 +1,15 @@
+# The plugin repositories this bmux comes with: built in, trusted without
+# asking, and called bmux's own. People can still add others or remove these.
+#
+# `location` is what `bmux plugin repository add` takes. `key` is the public
+# half of the key that signs the repository, printed by
+# `bmux plugin repository key FILE`. It is not a secret. It has to be here, and
+# not come from the repository, because it is what tells the real one from a
+# forged one. The secret half never belongs in this project.
+#
+# To build a bmux with plugins of your own, change this file. Without entries,
+# bmux comes with no repository. See "Plugin repository" in docs/distribution.md.
+
+[[repository]]
+key      = "cdcec43b8faa048cc2e2d05332392835f52707698aaf54f9bcea7dc63793e61c"
+location = "github:BSteffaniak/bmux"

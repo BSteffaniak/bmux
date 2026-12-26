@@ -28,6 +28,7 @@ bmux_plugin_ui              = { workspace = true }
 bmux_ports_discovery        = { workspace = true }
 bmux_presentation_scene     = { workspace = true }
 bmux_text_edit              = { workspace = true }
+bmux_toml                   = { workspace = true }
 bmux_unicode_segmentation   = { workspace = true }
 serde                       = { workspace = true, features = ["derive", "std"] }
 serde_json                  = { workspace = true }
@@ -68,5 +69,6 @@ fail-on-warnings = [
     "bmux_ports_discovery/fail-on-warnings",
     "bmux_presentation_scene/fail-on-warnings",
     "bmux_text_edit/fail-on-warnings",
+    "bmux_toml/fail-on-warnings",
     "bmux_unicode_segmentation/fail-on-warnings",
 ]

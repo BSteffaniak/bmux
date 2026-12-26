@@ -24,7 +24,9 @@ older_builds=4
 featured=(bmux.snapshot bmux.permissions bmux.clipboard bmux.js)
 
 site="$(mktemp -d)"
-trap 'rm -rf "$site"' EXIT
+# Empty, so that bmux tells what is built into it.
+state="$(mktemp -d)"
+trap 'rm -rf "$site" "$state"' EXIT
 
 if ! gh release view "$release" --repo "$repo" >/dev/null 2>&1; then
   # Told apart from a failed request, which must not start an empty repository.
@@ -80,11 +82,28 @@ for plugin in "${featured[@]}"; do
   arguments+=(--featured "$plugin")
 done
 
-"$bmux" plugin repository publish "$site" \
+report="$("$bmux" plugin repository publish "$site" \
   --name "bmux plugins" \
   --description "The plugins made with bmux" \
   --publisher "The bmux project" \
-  "${arguments[@]}"
+  "${arguments[@]}")"
+printf '%s\n' "$report"
+
+# Every bmux refuses an index signed by another key than the one built into it,
+# so nothing is uploaded that this one would refuse.
+trusted="$(BMUX_STATE_DIR="$state" "$bmux" plugin repository list --json | jq -r --arg repo "$repo" \
+  '.[] | select(.third_party | not)
+    | select(.location | ascii_downcase | contains("github.com/" + ($repo | ascii_downcase) + "/"))
+    | .fingerprint')"
+if [ -z "$trusted" ] || ! grep -qF "$trusted" <<<"$report"; then
+  {
+    echo "This bmux does not trust what was just signed, so nothing is uploaded."
+    echo "It trusts github:$repo signed by: ${trusted:-nobody}"
+    echo "Name the repository and the public key of BMUX_PLUGIN_SIGNING_KEY in"
+    echo "plugins/marketplace-plugin/repositories.toml, and release that bmux first."
+  } >&2
+  exit 1
+fi
 
 # The index names the libraries, so it goes last.
 libraries=()

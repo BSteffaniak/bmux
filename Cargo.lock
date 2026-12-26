@@ -6512,6 +6512,7 @@ dependencies = [
  "bmux_ports_discovery",
  "bmux_presentation_scene",
  "bmux_text_edit",
+ "bmux_toml",
  "bmux_unicode_segmentation",
  "serde",
  "serde_json",
