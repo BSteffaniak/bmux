@@ -60,7 +60,7 @@ plugins/cluster-plugin-api/bpdl/cluster-plugin.bpdl cluster-control-state/v1 6cf
 plugins/cluster-plugin-api/bpdl/cluster-plugin.bpdl cluster-control-state/v2 3324b414590afbc10f688d6efbd4de2d0973a388048a719bdc3d77bdcc61a849
 plugins/cluster-plugin-api/bpdl/cluster-plugin.bpdl cluster-attach-command/v1 07ebc71fae3807f6b9d89212c04daddd77a065cc69c1718fc65adc5ab61f46c5
 plugins/cluster-plugin-api/bpdl/cluster-plugin.bpdl cluster-attach-state/v2 6f4a849077db1791955a624309c7bb3d55b9b2f34d90ebe3f5dafb2d83e89838
-plugins/cluster-plugin-api/bpdl/cluster-plugin.bpdl cluster-worker-command/v2 cf9f24f9c9269f125ea62f1c8c09801031ae099bb413c5e549fc476d3c7f5e61
+plugins/cluster-plugin-api/bpdl/cluster-plugin.bpdl cluster-worker-command/v3 7f22d9b681de02d46be941efc0e323a50f5b3fbdb986b1f053a2da7e400fa38e
 plugins/cluster-plugin-api/bpdl/cluster-plugin.bpdl cluster-worker-state/v2 1343dc8621be5e807f8a344606c239b8af83c87ed78bdf004d8b94438dde5f51
 plugins/cluster-plugin-api/bpdl/cluster-plugin.bpdl cluster-control-watch/v1 1b3de06c65a494a6e2d02fbf53e62568bb4faf40671eaf512c88a0cf14ddf87d
 plugins/cluster-plugin-api/bpdl/cluster-plugin.bpdl cluster-worker-stream/v1 ce2e5050ba187ac6d0dd4907d267cb25aac1eb5e36d0fd5cb8ab8b088b9f0b81
@@ -76,6 +76,7 @@ plugins/cluster-plugin-api/bpdl/cluster-plugin.bpdl cluster-consensus-vote-types
 plugins/cluster-plugin-api/bpdl/cluster-plugin.bpdl cluster-peer-auth/v1 e0b80fcdc33ae2a42fc133a865ed2a6595a1518d7e189c29e687b588bb6a0e6b
 plugins/cluster-plugin-api/bpdl/cluster-plugin.bpdl cluster-peer-read/v1 2023843ff8c45c7887e54c427e8bb94a35a9d51a903b69994970f02f45cfd2cd
 plugins/cluster-plugin-api/bpdl/cluster-plugin.bpdl cluster-peer-mutate/v1 6e498cb4b0d94eaaf393c57fa65de0ddca0aaa8238bad245dbbee91fa4a239fa
+plugins/cluster-plugin-api/bpdl/cluster-plugin.bpdl cluster-peer-lease/v1 4454bf859c89cc0be9b69a3dd30fa3402cdd5ccf19f4339a4c361b429a091f49
 plugins/cluster-plugin-api/bpdl/cluster-plugin.bpdl cluster-peer-voter-change/v1 804164d52bef860335b8e412351b252e76bb6305ef624c93e838aa9383696175
 plugins/cluster-plugin-api/bpdl/cluster-plugin.bpdl cluster-workspace-types 5d3bd1d3b465a4fa66054d02c158e730cbdd2a4c3f0d4f43b55a0f9eb7c71a3d
 plugins/cluster-plugin-api/bpdl/cluster-plugin.bpdl cluster-workspace-command/v1 92b3a43b5911b7e6352d50ab45202a9cf388a0650c227a8f11a84c0131e85133

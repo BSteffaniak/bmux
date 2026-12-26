@@ -1608,6 +1608,16 @@ fn gate9_cluster_nodes_over_paired_transport_attach_across_hosts() {
     let typed = marker("typed");
     attach.send(format!("{}\r", typed.to_ascii_lowercase()).as_bytes());
     attach.wait_text(&format!("SEEN:{typed}"), STEP);
+
+    // Node B's owner attaches through its own ingress, and both type in turn.
+    let mut other = node_b.terminal("cluster-attach-other", &["attach", &target]);
+    other.wait_text(&format!("SEEN:{typed}"), STEP);
+    let typed = marker("other");
+    other.send(format!("{}\r", typed.to_ascii_lowercase()).as_bytes());
+    other.wait_text(&format!("SEEN:{typed}"), STEP);
+    let typed = marker("again");
+    attach.send(format!("{}\r", typed.to_ascii_lowercase()).as_bytes());
+    attach.wait_text(&format!("SEEN:{typed}"), STEP);
 }
 
 // ---------------------------------------------------------------------------------------
