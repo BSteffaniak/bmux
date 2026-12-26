@@ -5,6 +5,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use sha1::Sha1;
 use sha2::{Digest as _, Sha512};
@@ -62,6 +63,23 @@ impl Store {
         }
     }
 
+    /// Deletes what installs left behind that were killed more than a day ago.
+    pub fn tidy(&self) {
+        let day = Duration::from_hours(24);
+        for file in fs::read_dir(&self.directory)
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            let is_part = file.file_name().as_encoded_bytes().starts_with(b"part-");
+            let written = file.metadata().and_then(|file| file.modified());
+            let is_old = written.is_ok_and(|at| at.elapsed().is_ok_and(|age| age > day));
+            if is_part && is_old {
+                let _ = fs::remove_file(file.path());
+            }
+        }
+    }
+
     fn file(&self, digest: &[u8]) -> PathBuf {
         let name = hex(digest);
         self.directory.join(&name[..2]).join(name)
@@ -88,7 +106,6 @@ impl Store {
 
     /// Whether the archive with this hash was once fetched from `address` itself. A hash alone
     /// says nothing about where an archive comes from: a project's lock file can name any.
-    #[cfg(test)]
     pub fn came_from(&self, hash: &Hash, address: &str) -> bool {
         let Hash::Sha512(digests) = hash else {
             return false;

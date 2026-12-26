@@ -40,15 +40,22 @@ pub fn read(table: Option<&Value>) -> Result<Settings, String> {
                 settings.install.allow_sha1 = boolean(name, value)?;
                 continue;
             }
+            "install_allow_scripts" => {
+                let packages = texts(value);
+                settings.install.allow_scripts =
+                    packages.ok_or_else(|| expected(name, "a list of packages"))?;
+                continue;
+            }
             _ => return Err(wrong_settings(&format!("unknown setting '{name}'"))),
         };
-        let paths = value.as_array().and_then(|paths| {
-            let text = |path: &Value| path.as_str().map(str::to_string);
-            paths.iter().map(text).collect::<Option<Vec<_>>>()
-        });
-        *place = paths.ok_or_else(|| expected(name, "a list of paths"))?;
+        *place = texts(value).ok_or_else(|| expected(name, "a list of paths"))?;
     }
     Ok(settings)
+}
+
+fn texts(value: &Value) -> Option<Vec<String>> {
+    let text = |value: &Value| value.as_str().map(str::to_string);
+    value.as_array()?.iter().map(text).collect()
 }
 
 fn boolean(name: &str, value: &Value) -> Result<bool, String> {
@@ -83,14 +90,17 @@ mod tests {
     fn every_setting_is_read() {
         let text = "access = 'restricted'\nallow_fs_read = ['~/a', '/b']\n\
                     allow_fs_write = ['/c']\nallow_net = true\nallow_child_process = true\n\
-                    install_allow_sha1 = true";
+                    install_allow_sha1 = true\ninstall_allow_scripts = ['a@1.0.0']";
         let all = Settings {
             restricted: true,
             allow_fs_read: vec!["~/a".to_string(), "/b".to_string()],
             allow_fs_write: vec!["/c".to_string()],
             allow_net: true,
             allow_child_process: true,
-            install: InstallSettings { allow_sha1: true },
+            install: InstallSettings {
+                allow_sha1: true,
+                allow_scripts: vec!["a@1.0.0".to_string()],
+            },
         };
         assert_eq!(from(text), Ok(all));
     }
@@ -106,6 +116,10 @@ mod tests {
             ("allow_net = 'yes'", "allow_net has to be true or false"),
             ("allow_child_process = 1", "allow_child_process has to be"),
             ("install_allow_sha1 = 1", "install_allow_sha1 has to be"),
+            (
+                "install_allow_scripts = 'a@1.0.0'",
+                "install_allow_scripts has to be a list of packages",
+            ),
         ] {
             let error = from(text).unwrap_err();
             assert!(

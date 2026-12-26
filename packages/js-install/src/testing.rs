@@ -77,3 +77,14 @@ pub fn tree(directory: &Path) -> Vec<String> {
     out.sort();
     out
 }
+
+/// Whether the process with this number runs: it is there, and no zombie.
+#[cfg(unix)]
+pub fn runs(pid: &str) -> bool {
+    let ps = std::process::Command::new("ps")
+        .args(["-o", "stat=", "-p", pid])
+        .output()
+        .unwrap();
+    let state = String::from_utf8(ps.stdout).unwrap();
+    !state.trim().is_empty() && !state.trim().starts_with('Z')
+}

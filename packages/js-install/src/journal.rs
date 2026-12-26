@@ -38,7 +38,7 @@ impl Journal {
         match file.try_lock() {
             Ok(()) => Ok(Self { file, path }),
             Err(TryLockError::WouldBlock) => wrong(format!(
-                "Another install is running in {}",
+                "Another install is running in {}, or a script that one started",
                 project.display()
             )),
             Err(TryLockError::Error(error)) => Err(io("lock", &path)(error)),
@@ -82,6 +82,11 @@ impl Journal {
         self.write("")
     }
 
+    /// For the scripts of the install, which hold its lock as well.
+    pub const fn file(&self) -> &File {
+        &self.file
+    }
+
     fn write(&mut self, mark: &str) -> Result<()> {
         let mut write = || {
             self.file.set_len(0)?;
@@ -91,6 +96,13 @@ impl Journal {
         };
         let written: io::Result<()> = write();
         written.map_err(io("write", &self.path))
+    }
+}
+
+impl Drop for Journal {
+    /// Also for a program that a script left running, which has the file open as well.
+    fn drop(&mut self) {
+        let _ = self.file.unlock();
     }
 }
 

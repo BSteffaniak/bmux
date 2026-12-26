@@ -271,6 +271,22 @@ fn keeps_to_the_settings(home: &Home) {
         let error = String::from_utf8_lossy(&refused.stderr).into_owned();
         assert!(error.contains("bmux.toml"), "{error}");
     }
+    // Only the person allows install scripts. The setting is wrong, so that it shows who read it.
+    let allow = "install_allow_scripts = [\"a\"]";
+    let install = |code: i32, why: &str| {
+        let refused = home.run(&["js", "install"], "");
+        let error = String::from_utf8_lossy(&refused.stderr).into_owned();
+        assert_eq!(refused.status.code(), Some(code), "{error}");
+        assert!(error.contains(why), "{error}");
+    };
+    set(allow);
+    install(2, "'a' has no version");
+    std::fs::write(&config, &before).expect("restore settings");
+    let project = work.join("bmux.toml");
+    let text = format!("[plugins.settings.\"bmux.js\"]\n{allow}\n");
+    std::fs::write(&project, text).expect("write the project's settings");
+    install(1, "There is no package-lock.json");
+    std::fs::remove_file(&project).expect("remove the project's settings");
     std::fs::write(&config, before).expect("restore settings");
 }
 

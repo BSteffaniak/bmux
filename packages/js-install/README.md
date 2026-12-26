@@ -2,14 +2,15 @@
 
 Installs the npm packages that a `package-lock.json` lists into `node_modules`,
 for [`bmux js install`](../js-cli/README.md#installing-packages). It runs none
-of their code.
+of their code but the install scripts of packages that the person allows.
 
 ```rust,ignore
 let report = install(&project, &Options::default(), &around, &|done, all| {})?;
 ```
 
 `Around` has what belongs to the person: the home directory, bmux's cache, the
-environment, the network (a trait) and a flag that ends the install.
+environment, the network (a trait), a flag that ends the install, and who hears
+what install scripts print.
 
 ## Rules
 
@@ -33,6 +34,11 @@ place. If the process ends anywhere in between, the next install finishes or
 undoes it; `src/swap.rs` has a table of what is found and what is done then.
 Between the two renames there is no `node_modules` for a moment.
 
+Install scripts run after the renames, as they write down absolute paths. Until
+they are done the file says that they are due, and the old directory stays
+beside the new one: whatever breaks off, a failing script or Ctrl-C bring it
+back.
+
 A project could bring directories with these names. So a repair needs a random
 mark that the install left in bmux's cache directory, and stops if there is none
 or if one of the names is a link; then nothing is changed.
@@ -40,3 +46,16 @@ or if one of the names is a link; then nothing is changed.
 Archives are kept in bmux's cache directory by their SHA-512, which is checked
 again when they are read. Beside each is a list of the addresses it was really
 fetched from.
+
+## Install scripts
+
+`Options::allow_scripts` names packages. The project writes the lock file, so it
+could have other code under such a name, or in a package that the script loads.
+So the package and everything its own `package.json` leads to has to come from
+the registry of the person's `~/.npmrc`, or npm's, at the address of its name
+and version (`src/vouch.rs`). What was put into the store from another address
+is fetched again.
+
+Each script gets a session (on Windows a job object) of its own without input or
+terminal. It holds the project's lock, so that nothing is repaired under it if
+the installer is killed. What it leaves running is ended.

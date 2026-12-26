@@ -26,6 +26,9 @@ pub struct Settings {
 pub struct InstallSettings {
     /// `install_allow_sha1`: take packages whose lock file entry has only a SHA-1 hash.
     pub allow_sha1: bool,
+    /// `install_allow_scripts`: packages (`NAME@VERSION`) whose install scripts run in every
+    /// project.
+    pub allow_scripts: Vec<String>,
 }
 
 /// Where the person and the process are.

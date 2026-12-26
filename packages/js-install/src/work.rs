@@ -20,11 +20,14 @@ use crate::unpack::{Bounds, Rules, unpack};
 const WORKERS: usize = 8;
 
 /// What the threads share.
+#[derive(Clone)]
 pub struct Shared {
     pub interrupted: Arc<AtomicBool>,
     pub network: Arc<dyn Network>,
-    pub npmrc: Npmrc,
-    pub store: Store,
+    pub npmrc: Arc<Npmrc>,
+    pub store: Arc<Store>,
+    /// Fetch archives although they are in the store, and unpack none.
+    pub only_fetch: bool,
     pub bounds: Bounds,
     pub rules: Rules,
     /// Each archive is unpacked into the folder with its number in here.
@@ -135,7 +138,12 @@ impl Workers {
         };
         let shared = &self.shared;
         let goes_on = || self.goes_on();
-        let mut file = if let Some(file) = shared.store.open(&archive.hash) {
+        let known = if shared.only_fetch {
+            None
+        } else {
+            shared.store.open(&archive.hash)
+        };
+        let mut file = if let Some(file) = known {
             file
         } else {
             let Archive { label, address, .. } = archive;
@@ -143,6 +151,9 @@ impl Workers {
             let most = shared.bounds.archive_bytes;
             shared.store.add(archive, body, most, &goes_on)?
         };
+        if shared.only_fetch {
+            return Ok(());
+        }
         let _writing = self.writing.read();
         for (i, archive) in job {
             self.goes_on()?;

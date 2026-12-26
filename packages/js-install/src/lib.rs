@@ -3,7 +3,7 @@
 #![allow(clippy::multiple_crate_versions)]
 
 //! Installs the npm packages that a `package-lock.json` lists, into `node_modules`. It runs none
-//! of their code.
+//! of their code but the install scripts of packages that the person allows.
 
 mod base64;
 mod bins;
@@ -16,6 +16,8 @@ mod lock;
 mod names;
 mod npmrc;
 mod plan;
+mod process;
+mod scripts;
 mod store;
 mod swap;
 mod tar;
@@ -24,6 +26,7 @@ mod testing;
 #[cfg(test)]
 mod tests;
 mod unpack;
+mod vouch;
 mod work;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -38,6 +41,8 @@ pub use error::{Error, Result};
 pub use fetch::{Answer, Http, Network};
 pub use npmrc::Environment;
 pub use plan::Omit;
+pub use process::Say;
+pub use scripts::Approval;
 pub use swap::{KEPT, Repaired};
 pub use switchy_url::Url;
 
@@ -47,9 +52,11 @@ use journal::Journal;
 use lock::Lock;
 use npmrc::Npmrc;
 use plan::{Hash, Plan, System, Wanted, depth};
+use scripts::{Due, Tools};
 use store::Store;
 use swap::{LIST, Step, Swap, is_there};
 use unpack::Bounds;
+use vouch::Tree;
 
 /// What a person asks for.
 #[derive(Debug, Clone, Default)]
@@ -62,6 +69,10 @@ pub struct Options {
     pub replace: bool,
     /// Let packages be ten times as large as usual.
     pub raise_limits: bool,
+    /// Packages whose install scripts run. They have to be there, each in one version.
+    pub allow_scripts: Vec<Approval>,
+    /// The same, for all projects: they need not be there.
+    pub always_allow_scripts: Vec<Approval>,
 }
 
 /// The person's surroundings.
@@ -72,12 +83,15 @@ pub struct Around {
     pub cache: PathBuf,
     pub environment: Environment,
     pub network: Arc<dyn Network>,
-    /// Ends the install when it is set. `node_modules` is then as it was.
+    /// Ends the install when it is set. `node_modules` is then as it was. A script gets some time
+    /// to end, unless it is set again.
     pub interrupted: Arc<AtomicBool>,
+    /// Hears what install scripts print, from other threads.
+    pub say: Say,
 }
 
 /// What was done.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Report {
     /// What became of an earlier install that broke off.
     pub repaired: Repaired,
@@ -96,6 +110,14 @@ pub struct Report {
     pub ignored_token: bool,
     /// Packages with install scripts, which did not run.
     pub with_scripts: Vec<String>,
+    /// Those of them whose scripts the project's `package.json` would like to run.
+    pub suggested: Vec<String>,
+    /// Packages whose install scripts ran.
+    pub ran: Vec<String>,
+    /// Why optional packages were removed again: their scripts failed.
+    pub failed: Vec<String>,
+    /// Names with a dot in the old directory that went with it: scripts made new ones.
+    pub lost: Vec<String>,
     /// How many packages were checked with SHA-1 only.
     pub sha1: usize,
     /// The old directory is now [`KEPT`].
@@ -137,39 +159,23 @@ fn install_with(
     let asked = lock::read_package(project)?;
     let cache = around.cache.join("js-install");
     let mut journal = Journal::open(&cache, project)?;
-    let repaired = Swap::new(project, &journal.mark()?, step).repair()?;
+    let mark = journal.mark()?;
+    let broken_off = Swap::new(project, &mark, step);
+    let repaired = broken_off.repair()?;
     journal.end()?;
 
     let lock = lock::read(project)?;
     let npmrc = Npmrc::read(around.home.as_deref(), project, &around.environment)?;
+    let npmrc = Arc::new(npmrc);
     same_dependencies(&lock, "", &asked)?;
     let wanted = Wanted {
-        omit: match options.omit {
-            Some(omit) => omit,
-            None if !npmrc.omit.is_empty() => {
-                Omit::from_words(npmrc.omit.iter().map(String::as_str))
-                    .map_err(|error| Error::Message(format!(".npmrc: {error}")))?
-            }
-            None => Omit {
-                dev: around
-                    .environment
-                    .get("NODE_ENV")
-                    .is_some_and(|v| v == "production"),
-                ..Omit::default()
-            },
-        },
+        omit: omitted(options, &npmrc, &around.environment)?,
         allow_sha1: options.allow_sha1,
         system: system.clone(),
     };
     let plan = plan::plan(&lock, &npmrc, &wanted)?;
-    for (_, target) in &plan.links {
-        let folder = project.join(target);
-        let real = fs::canonicalize(&folder).map_err(io("find", &folder))?;
-        if !real.starts_with(project) {
-            return wrong(format!("'{target}' leads out of this project"));
-        }
-        same_dependencies(&lock, target, &lock::read_package(&folder)?)?;
-    }
+    let approved = scripts::approved(&plan, &options.allow_scripts, &options.always_allow_scripts)?;
+    check_own(project, &lock, &plan)?;
     let keep_old = existing::check(&project.join("node_modules"), options.replace)?;
     if keep_old && is_there(&project.join(KEPT))? {
         return wrong(format!(
@@ -179,7 +185,6 @@ fn install_with(
 
     let mut report = Report {
         repaired,
-        installed: 0,
         links: plan.links.len(),
         omitted: plan.omitted,
         other_systems: plan.other_systems.clone(),
@@ -190,39 +195,133 @@ fn install_with(
             .collect(),
         project_registries: npmrc.by_project().map(str::to_string).collect(),
         ignored_token: npmrc.ignored_token,
-        with_scripts: Vec::new(),
         sha1: plan
             .archives
             .iter()
             .filter(|archive| matches!(archive.hash, Hash::Sha1(_)))
             .count(),
         kept_old: keep_old,
+        ..Report::default()
     };
     let mark = journal.begin()?;
     let swap = Swap::new(project, &mark, step);
     let new = swap.begin()?;
     let made = make(
-        &new, project, &lock, npmrc, &plan, options, around, &cache, progress,
+        &new, project, &lock, &npmrc, &plan, &approved, options, around, &cache, progress,
     );
-    let made = made.and_then(|(installed, with_scripts)| {
-        report.installed = installed;
-        report.with_scripts = with_scripts;
-        if around.interrupted.load(Ordering::Relaxed) {
-            return Err(Error::Interrupted);
+    let made = match made {
+        Ok(_) if around.interrupted.load(Ordering::Relaxed) => Err(Error::Interrupted),
+        made => made,
+    };
+    let made = match made {
+        Ok(made) => made,
+        Err(error) => {
+            // The first error says more than one of tidying up after it.
+            if swap.delete_new().is_ok() {
+                let _ = journal.end();
+            }
+            return Err(error);
         }
-        Ok(())
-    });
-    if let Err(error) = made {
-        // The first error says more than one of tidying up after it.
-        if swap.delete_new().is_ok() {
-            let _ = journal.end();
-        }
-        return Err(error);
+    };
+    if let Some(tools) = &made.tools {
+        let run = scripts::Run {
+            current: &project.join("node_modules"),
+            lock: &lock,
+            plan: &plan,
+            npmrc: &npmrc,
+            tools,
+            around,
+            journal: journal.file(),
+            step,
+        };
+        swap.place(keep_old, true)?;
+        (report.installed, report.failed) = match run_scripts(&run, &swap, &made, keep_old) {
+            Ok(done) => done,
+            Err((error, is_undone)) => {
+                if is_undone {
+                    let _ = journal.end();
+                }
+                return Err(error);
+            }
+        };
+        report.ran = made.due.iter().map(|due| due.label.clone()).collect();
+    } else {
+        swap.finish(keep_old)?;
+        report.installed = made.folders.len();
     }
-    swap.finish(keep_old)?;
     // If that fails, the next install finds nothing to repair.
     let _ = journal.end();
+    report.suggested = scripts::suggested(&asked, &made.with_scripts);
+    report.with_scripts = made.with_scripts;
+    let lost = &broken_off.lost() | &swap.lost();
+    report.lost = lost.into_iter().collect();
     Ok(report)
+}
+
+/// What to leave out: what the person asks for, or `.npmrc`, or `NODE_ENV`.
+fn omitted(options: &Options, npmrc: &Npmrc, environment: &Environment) -> Result<Omit> {
+    if let Some(omit) = options.omit {
+        return Ok(omit);
+    }
+    if !npmrc.omit.is_empty() {
+        return Omit::from_words(npmrc.omit.iter().map(String::as_str))
+            .map_err(|error| Error::Message(format!(".npmrc: {error}")));
+    }
+    let is_production = |value: &String| value == "production";
+    Ok(Omit {
+        dev: environment.get("NODE_ENV").is_some_and(is_production),
+        ..Omit::default()
+    })
+}
+
+/// Runs the scripts that are due in the directory that is in its place now, and lets the old one
+/// go. Returns how many packages are left, and why optional ones were removed. If a script fails, the old directory comes back;
+/// the error says whether it did.
+fn run_scripts(
+    run: &scripts::Run<'_>,
+    swap: &Swap<'_>,
+    made: &Made,
+    keep_old: bool,
+) -> std::result::Result<(usize, Vec<String>), (Error, bool)> {
+    let left = |error| (error, false);
+    let removed = run.all(&made.due).map_err(left)?;
+    let listed = removed.and_then(|removed| {
+        let is_there = |folder: &&str| below(run.current, folder).symlink_metadata().is_ok();
+        let folders = made.folders.iter().map(String::as_str).filter(is_there);
+        // Scripts may have made some more.
+        let folders: Vec<&str> = folders.collect();
+        let project = run.current.parent().unwrap_or(run.current);
+        write_list(run.current, project, run.lock, run.plan, &folders)?;
+        Ok((folders.len(), removed))
+    });
+    match listed {
+        Ok((count, removed)) => {
+            swap.scripts_ran(keep_old).map_err(left)?;
+            let why = removed.into_iter().map(|removed| removed.why).collect();
+            Ok((count, why))
+        }
+        Err(error) => match swap.undo() {
+            Ok(()) => Err((error, true)),
+            Err(Error::Interrupted) => Err((Error::Interrupted, false)),
+            Err(undo) => {
+                let message = format!("{error}. That could not be undone: {undo}. Run this again");
+                Err((Error::Message(message), false))
+            }
+        },
+    }
+}
+
+/// Whether the project's own packages are in it, and as the lock file has them.
+fn check_own(project: &Path, lock: &Lock, plan: &Plan) -> Result<()> {
+    for (_, target) in &plan.links {
+        let folder = project.join(target);
+        let real = fs::canonicalize(&folder).map_err(io("find", &folder))?;
+        if !real.starts_with(project) {
+            return wrong(format!("'{target}' leads out of this project"));
+        }
+        same_dependencies(lock, target, &lock::read_package(&folder)?)?;
+    }
+    Ok(())
 }
 
 fn same_dependencies(lock: &Lock, folder: &str, asked: &lock::Package) -> Result<()> {
@@ -244,7 +343,17 @@ fn same_dependencies(lock: &Lock, folder: &str, asked: &lock::Package) -> Result
     ))
 }
 
-/// Makes everything in `new`; returns how many packages there are and which have install scripts.
+/// What is in the new directory.
+struct Made {
+    folders: Vec<String>,
+    /// Those with install scripts that will not run.
+    with_scripts: Vec<String>,
+    due: Vec<Due>,
+    /// What the scripts that are due need; `None` if there are none.
+    tools: Option<Tools>,
+}
+
+/// Makes everything in `new`.
 #[allow(
     clippy::too_many_arguments,
     reason = "the steps of one function, split for reading"
@@ -253,13 +362,14 @@ fn make(
     new: &Path,
     project: &Path,
     lock: &Lock,
-    npmrc: Npmrc,
+    npmrc: &Arc<Npmrc>,
     plan: &Plan,
+    approved: &BTreeSet<usize>,
     options: &Options,
     around: &Around,
     cache: &Path,
     progress: &dyn Fn(usize, usize),
-) -> Result<(usize, Vec<String>)> {
+) -> Result<Made> {
     let same = Same::of(new)?;
     one_name(plan.folders(), same)?;
     let mut bounds = Bounds::default();
@@ -273,8 +383,9 @@ fn make(
     let shared = work::Shared {
         interrupted: Arc::clone(&around.interrupted),
         network: Arc::clone(&around.network),
-        npmrc,
-        store: Store::new(cache.join("archives")),
+        npmrc: Arc::clone(npmrc),
+        store: Arc::new(Store::new(cache.join("archives"))),
+        only_fetch: false,
         bounds,
         rules: unpack::Rules {
             same,
@@ -282,7 +393,8 @@ fn make(
         },
         staging: staging.clone(),
     };
-    work::unpack_all(shared, &plan.archives, progress)?;
+    shared.store.tidy();
+    work::unpack_all(shared.clone(), &plan.archives, progress)?;
 
     // Outer folders first. What the lock file lists replaces what came in an outer archive.
     for (i, archive) in plan.archives.iter().enumerate() {
@@ -313,14 +425,58 @@ fn make(
         .filter(|folder| !missing.contains(folder))
         .collect();
     make_commands(new, project, lock, plan, &folders)?;
+    write_list(new, project, lock, plan, &folders)?;
+
+    let tree = Tree {
+        project,
+        new,
+        plan,
+        npmrc,
+    };
+    let (due, vouched) = scripts::due(&tree, approved)?;
+    fetch_unvouched(shared, plan, &vouched)?;
+    let tools = if due.is_empty() {
+        None
+    } else {
+        Some(Tools::find(&around.environment, project, &due)?)
+    };
     let with_scripts: BTreeSet<String> = folders
         .iter()
         .filter(|folder| lock.packages[**folder].in_bundle || !lock.packages[**folder].link)
-        .filter(|folder| has_scripts(&below(new, folder)))
+        .filter(|folder| !due.iter().any(|due| due.folder == ***folder))
+        .filter(|folder| {
+            let folder = below(new, folder);
+            !scripts::of(&folder, &scripts::read_package(&folder)).is_empty()
+        })
         .map(|folder| label(lock, folder))
         .collect();
-    write_list(new, project, lock, plan, &folders)?;
-    Ok((folders.len(), with_scripts.into_iter().collect()))
+    Ok(Made {
+        folders: folders.into_iter().map(str::to_string).collect(),
+        with_scripts: with_scripts.into_iter().collect(),
+        due,
+        tools,
+    })
+}
+
+/// Fetches those of the `vouched` archives again that were in the store, but from elsewhere. If the
+/// address has something else, the hash is wrong. A project could have put its own archive into the
+/// store, and name the registry's address with that hash later.
+fn fetch_unvouched(shared: work::Shared, plan: &Plan, vouched: &BTreeSet<usize>) -> Result<()> {
+    let archives = vouched.iter().map(|i| &plan.archives[*i]);
+    let archives: Vec<_> = archives
+        // Those with a SHA-1 only are never taken from the store.
+        .filter(|archive| matches!(archive.hash, Hash::Sha512(_)))
+        .filter(|archive| {
+            let address = archive.address.as_str();
+            !shared.store.came_from(&archive.hash, address)
+        })
+        .cloned()
+        .collect();
+    let shared = work::Shared {
+        only_fetch: true,
+        ..shared
+    };
+    work::unpack_all(shared, &archives, &|_, _| {})
 }
 
 /// An error if two of the `folders`, or folders around them, are one to the file system but have
@@ -407,22 +563,6 @@ fn make_commands(
         }
     }
     Ok(())
-}
-
-/// Whether npm would run something when it installs the package in `folder`.
-fn has_scripts(folder: &Path) -> bool {
-    let text = fs::read_to_string(folder.join("package.json")).unwrap_or_default();
-    let package: Value = serde_json::from_str(&text).unwrap_or_default();
-    let scripts = &package["scripts"];
-    let has = |name: &str| {
-        scripts[name]
-            .as_str()
-            .is_some_and(|script| !script.is_empty())
-    };
-    has("preinstall")
-        || has("install")
-        || has("postinstall")
-        || package["gypfile"] != Value::Bool(false) && folder.join("binding.gyp").is_file()
 }
 
 /// Leaves the list that npm leaves as well: what is there, so that the next install can tell

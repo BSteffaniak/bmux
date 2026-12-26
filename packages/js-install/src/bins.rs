@@ -64,13 +64,34 @@ pub fn link(
     package: &str,
     project: Option<&Path>,
 ) -> Result<bool> {
-    let directory = &around.join(".bin");
-    let to = directory.join(&command.name);
     let folder = around.join(package);
+    start(
+        &around.join(".bin"),
+        command,
+        &folder,
+        &format!("../{package}"),
+        project,
+    )
+}
+
+/// Makes a command in `directory` that runs a file of the package in `folder`, which is `from`
+/// from there. As [`link`].
+///
+/// # Errors
+///
+/// * A file cannot be written.
+pub fn start(
+    directory: &Path,
+    command: &Command,
+    folder: &Path,
+    from: &str,
+    project: Option<&Path>,
+) -> Result<bool> {
+    let to = directory.join(&command.name);
     let Ok(target) = fs::canonicalize(folder.join(&command.file)) else {
         return Ok(false);
     };
-    let within = fs::canonicalize(project.unwrap_or(&folder)).map_err(io("find", &folder))?;
+    let within = fs::canonicalize(project.unwrap_or(folder)).map_err(io("find", folder))?;
     if to.symlink_metadata().is_ok() || !target.is_file() || !target.starts_with(within) {
         return Ok(false);
     }
@@ -78,7 +99,7 @@ pub fn link(
     if project.is_none() {
         without_carriage_return(&target)?;
     }
-    let from = format!("../{package}/{}", command.file);
+    let from = format!("{from}/{}", command.file);
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
@@ -107,6 +128,33 @@ pub fn link(
         }
         Ok(true)
     }
+}
+
+/// Deletes a command that [`link`] made for `package`, unless another package has its name.
+///
+/// # Errors
+///
+/// * A file cannot be deleted.
+pub fn unlink(around: &Path, command: &Command, package: &str) -> Result<()> {
+    let to = around.join(".bin").join(&command.name);
+    let from = format!("../{package}/{}", command.file);
+    #[cfg(unix)]
+    let (is_it, endings) = (
+        fs::read_link(&to).is_ok_and(|to| to == Path::new(&from)),
+        [""],
+    );
+    #[cfg(not(unix))]
+    let (is_it, endings) = (
+        fs::read_to_string(&to).is_ok_and(|text| text.contains(&format!("/{from}\""))),
+        ["", ".cmd", ".ps1"],
+    );
+    if is_it {
+        for ending in endings {
+            let path = to.with_file_name(format!("{}{ending}", command.name));
+            fs::remove_file(&path).map_err(io("delete", &path))?;
+        }
+    }
+    Ok(())
 }
 
 /// A `#!` line that ends as on Windows starts nothing elsewhere.

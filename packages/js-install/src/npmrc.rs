@@ -28,8 +28,10 @@ pub struct Registry {
 pub struct Npmrc {
     /// By scope (`@name`), and `""` for all others.
     registries: BTreeMap<String, Registry>,
-    /// Registries of the person's file.
-    own: Vec<Url>,
+    /// Those of the person's file alone.
+    own: BTreeMap<String, Url>,
+    /// Variables that the person's file uses, mostly for tokens.
+    secrets: BTreeSet<String>,
     /// Kinds of packages to leave out; those of the project's file instead of the person's.
     pub omit: BTreeSet<String>,
     /// The value of `Authorization`, by `//host/path/` as the person's file has it.
@@ -62,10 +64,12 @@ impl Npmrc {
     fn add_own(&mut self, text: &str, env: &Environment) -> Result<()> {
         let mut auth: BTreeMap<String, BTreeMap<&str, String>> = BTreeMap::new();
         for (key, value) in entries(text) {
+            self.secrets
+                .extend(variables(&key).chain(variables(&value)));
             let (key, value) = (replaced(&key, env), replaced(&value, env));
             if let Some(scope) = registry_key(&key) {
                 let url = registry(&value, "~/.npmrc")?;
-                self.own.push(url.clone());
+                self.own.insert(scope.to_string(), url.clone());
                 let by_project = false;
                 self.registries
                     .insert(scope.to_string(), Registry { url, by_project });
@@ -117,7 +121,7 @@ impl Npmrc {
             }
             if let Some(scope) = registry_key(&key) {
                 let url = registry(&value, "the project's .npmrc")?;
-                if url.scheme() == "http" && !self.own.contains(&url) {
+                if url.scheme() == "http" && !self.own.values().any(|own| *own == url) {
                     return wrong(format!(
                         "The project's .npmrc names a registry without https: {}",
                         url.as_str()
@@ -146,6 +150,31 @@ impl Npmrc {
             .or_else(|| self.registries.get(""))
     }
 
+    /// Where the package `name` of this version is in the person's own registry, or npm's:
+    /// whatever the project says.
+    pub fn own_address(&self, name: &str, version: &str) -> Option<Url> {
+        let (scope, last) = name.split_once('/').unwrap_or(("", name));
+        let own = self.own.get(scope).or_else(|| self.own.get(""));
+        let mut address = match own {
+            Some(own) => own.clone(),
+            None => Url::parse(&format!("https://{DEFAULT_HOST}/")).ok()?,
+        };
+        address.set_pathname(&format!(
+            "{}{name}/-/{last}-{version}.tgz",
+            with_slash(address.path())
+        ));
+        address.set_search("");
+        address.set_hash("");
+        Some(address)
+    }
+
+    /// Whether the person's file uses the variable `name`.
+    pub fn is_secret(&self, name: &str) -> bool {
+        let is_it =
+            |secret: &String| secret == name || cfg!(windows) && secret.eq_ignore_ascii_case(name);
+        self.secrets.iter().any(is_it)
+    }
+
     /// The registries that the project's file names.
     pub fn by_project(&self) -> impl Iterator<Item = &str> {
         let registries = self.registries.values().filter(|r| r.by_project);
@@ -154,7 +183,7 @@ impl Npmrc {
 
     /// Whether the person's own file names a registry without https that `address` is below.
     pub fn allows_http(&self, address: &Url) -> bool {
-        self.own.iter().any(|own| {
+        self.own.values().any(|own| {
             own.scheme() == "http"
                 && own.host_str() == address.host_str()
                 && address.path().starts_with(&with_slash(own.path()))
@@ -261,6 +290,13 @@ fn plain(text: &str) -> String {
     out.trim().to_string()
 }
 
+/// The names in `${NAME}` and `${NAME?}`, also if they are escaped.
+fn variables(text: &str) -> impl Iterator<Item = String> {
+    let parts = text.split("${").skip(1);
+    let names = parts.filter_map(|part| Some(part.split_once('}')?.0));
+    names.map(|name| name.strip_suffix('?').unwrap_or(name).to_string())
+}
+
 /// `text` with the values of variables for `${NAME}` and `${NAME?}`. One that is not set stays as
 /// it is, or is empty with the question mark.
 fn replaced(text: &str, env: &Environment) -> String {
@@ -336,6 +372,33 @@ mod tests {
             ("${A", "${A"),
         ] {
             assert_eq!(replaced(text, &env), expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_project_does_not_change_where_a_package_belongs() {
+        let own = "registry=https://a.example/npm\n@s:registry=https://b.example/?x#y";
+        let project = "registry=https://c.example/\n@t:registry=https://c.example/";
+        let settings = npmrc(own, project).unwrap();
+        let address = |settings: &Npmrc, name: &str| {
+            let address = settings.own_address(name, "1.0.0").unwrap();
+            address.as_str().to_string()
+        };
+        let at = |name| address(&settings, name);
+        assert_eq!(at("x"), "https://a.example/npm/x/-/x-1.0.0.tgz");
+        assert_eq!(at("@t/x"), "https://a.example/npm/@t/x/-/x-1.0.0.tgz");
+        assert_eq!(at("@s/x"), "https://b.example/@s/x/-/x-1.0.0.tgz");
+        let settings = npmrc("", project).unwrap();
+        let npms = "https://registry.npmjs.org/x/-/x-1.0.0.tgz";
+        assert_eq!(address(&settings, "x"), npms);
+    }
+
+    #[test]
+    fn variables_of_the_persons_file_are_secret() {
+        let own = "//a.example/:_authToken=${TOKEN}\n//b.example/:_auth=x${OTHER?}y";
+        let settings = npmrc(own, "x=${HARMLESS}").unwrap();
+        for (name, expected) in [("TOKEN", true), ("OTHER", true), ("HARMLESS", false)] {
+            assert_eq!(settings.is_secret(name), expected, "{name}");
         }
     }
 

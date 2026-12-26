@@ -21,6 +21,10 @@ use crate::{
     install_with,
 };
 
+/// Install scripts are for `sh` here.
+#[cfg(unix)]
+mod scripts;
+
 #[derive(Clone)]
 enum Reply {
     Archive(Vec<u8>),
@@ -94,6 +98,23 @@ struct Test {
     interrupted: Arc<AtomicBool>,
     environment: Environment,
     options: Options,
+    said: Said,
+}
+
+/// What scripts printed.
+#[derive(Clone, Default)]
+struct Said(Arc<Mutex<Vec<String>>>);
+
+impl Said {
+    fn say(&self) -> crate::Say {
+        let lines = Arc::clone(&self.0);
+        Arc::new(move |label, line| lines.lock().unwrap().push(format!("{label}: {line}")))
+    }
+
+    #[cfg(unix)]
+    fn lines(&self) -> Vec<String> {
+        std::mem::take(&mut *self.0.lock().unwrap())
+    }
 }
 
 fn archive(files: &[(&str, &str)]) -> Vec<u8> {
@@ -123,6 +144,7 @@ impl Test {
             interrupted: Arc::default(),
             environment: Environment::new(),
             options: Options::default(),
+            said: Said::default(),
         }
     }
 
@@ -174,6 +196,7 @@ impl Test {
             environment: self.environment.clone(),
             network: registry.clone(),
             interrupted: Arc::clone(&self.interrupted),
+            say: self.said.say(),
         };
         let system = System {
             os: "linux".to_string(),
@@ -620,6 +643,24 @@ fn the_store_knows_where_an_archive_came_from() {
 }
 
 #[test]
+fn what_killed_installs_left_in_the_store_goes_after_a_day() {
+    let mut test = Test::with(&["a"]);
+    let archives = "cache/js-install/archives";
+    let (old, new) = (
+        format!("{archives}/part-1-0"),
+        format!("{archives}/part-2-0"),
+    );
+    test.directory.write(&[(&old, ""), (&new, "")]);
+    let long_ago = std::time::SystemTime::now() - Duration::from_hours(25);
+    let path = test.directory.path(&old);
+    let file = fs::File::options().write(true).open(path).unwrap();
+    file.set_modified(long_ago).unwrap();
+    test.run().unwrap();
+    let is_there = |name: &str| test.directory.path(name).exists();
+    assert_eq!((is_there(&old), is_there(&new)), (false, true));
+}
+
+#[test]
 fn package_json_has_to_fit() {
     let mut test = Test::with(&["a"]);
     test.root = json!({"dependencies": {"a": "1"}});
@@ -639,6 +680,7 @@ fn package_json_has_to_fit() {
             environment: Environment::new(),
             network: Arc::new(Registry::default()),
             interrupted: Arc::default(),
+            say: Said::default().say(),
         };
         crate::install(
             &test.directory.path("p"),
@@ -662,6 +704,7 @@ fn package_json_has_to_fit() {
         environment: Environment::new(),
         network: Arc::new(Registry::default()),
         interrupted: Arc::default(),
+        say: Said::default().say(),
     };
     let error = crate::install(
         &test.directory.path("p"),

@@ -58,14 +58,17 @@ does not choose versions: without a lock file, or if `package.json` asks for
 something else, it stops, and `npm install` makes a new one. (A script that is
 called `install` runs with `bmux js run install`.)
 
-| Option           | Does                                                               |
-| ---------------- | ------------------------------------------------------------------ |
-| `--omit=KIND`    | leaves out `dev`, `optional` or `peer` packages; can be repeated   |
-| `--allow-sha1`   | takes packages whose entry has only a SHA-1 hash                   |
-| `--replace`      | replaces a `node_modules` that has packages of unknown origin      |
-| `--raise-limits` | allows ten times the usual 256 MB, 1 GB unpacked and 100,000 files |
+| Option                 | Does                                                               |
+| ---------------------- | ------------------------------------------------------------------ |
+| `--allow-scripts=NAME` | runs the install scripts of a package; can be repeated             |
+| `--ignore-scripts`     | runs none, whatever your `bmux.toml` allows                        |
+| `--omit=KIND`          | leaves out `dev`, `optional` or `peer` packages; can be repeated   |
+| `--allow-sha1`         | takes packages whose entry has only a SHA-1 hash                   |
+| `--replace`            | replaces a `node_modules` that has packages of unknown origin      |
+| `--raise-limits`       | allows ten times the usual 256 MB, 1 GB unpacked and 100,000 files |
 
-- **Install scripts do not run.** The output names the packages that have some.
+- **Install scripts do not run** unless you allow it for a package. The output
+  names those that have some. See [Install scripts](#install-scripts).
 - Every archive has to have the SHA-512 hash of the lock file. SHA-1 can be
   forged; to take it always, set `install_allow_sha1 = true` in
   `[plugins.settings."bmux.js"]` of `bmux.toml`.
@@ -89,6 +92,55 @@ called `install` runs with `bmux js run install`.)
 
 A hostile package is still hostile once a script loads it: it can do what the
 script can. See [Access](#access).
+
+### Install scripts
+
+Some packages fetch or build a program when they are installed. A script that
+does so may do whatever you may, reading `~/.npmrc` included, so allow it only
+for packages that you trust:
+
+- `bmux js install --allow-scripts=esbuild` for this run and the version in the
+  lock file. If there are several, say which: `esbuild@0.25.0`.
+- For all your projects, in your own `bmux.toml`:
+
+  ```toml
+  [plugins.settings."bmux.js"]
+  install_allow_scripts = ["esbuild@0.25.0"]
+  ```
+
+A project cannot allow anything. If its `package.json` has `allowScripts`, the
+output only says so.
+
+**What you allow** is the package of that name and version and everything its
+`package.json` leads to, in the versions of the lock file. All of it has to come
+from the registry in your `~/.npmrc`, or npm's, at the usual address
+(`NAME/-/NAME-VERSION.tgz`); if a part comes from elsewhere, nothing is
+installed. Registries with other addresses, such as GitHub's, do not work here.
+Two things are not covered:
+
+- A script that loads something its `package.json` does not name, such as a
+  helper it can do without, finds what the project put into a folder above.
+- Packages inside of another one's archive cannot be allowed themselves.
+
+**How they run:**
+
+- With your `node` from `PATH`, never with `bmux js`, and with `node-gyp` from
+  `PATH` or from the npm beside that Node. Without them nothing is installed.
+- After `node_modules` is in place, one at a time: `preinstall` of all, then
+  `install`, then `postinstall`. They run at each install.
+- Without input and terminal. What they print is shown with the package's name;
+  control characters are replaced, so there are no colours.
+- With your environment, but without `npm_*` variables of your own and without
+  those that `~/.npmrc` uses as `${NAME}`. `PATH` begins with the commands of the
+  package and of what it needs directly; `node_modules/.bin` is not in it.
+- If one fails, or at Ctrl-C, `node_modules` is as it was before. A script has 5
+  seconds to end then; a second Ctrl-C ends it at once. If the package is
+  optional, only it is removed. What scripts did elsewhere stays.
+- The project's own scripts, such as `postinstall` and `prepare`, do not run.
+
+`bmux js` cannot load native add-ons, so what is built this way is for Node, or
+a
+program that is started.
 
 ## Access
 

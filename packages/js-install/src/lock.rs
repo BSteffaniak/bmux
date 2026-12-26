@@ -63,6 +63,8 @@ pub struct Package {
     pub libc: Option<Texts>,
     pub bin: Option<Value>,
     pub workspaces: Option<Value>,
+    /// Of a project's `package.json` only: scripts that it would like to run.
+    pub allow_scripts: Option<Value>,
     pub dependencies: Names,
     pub dev_dependencies: Names,
     pub optional_dependencies: Names,

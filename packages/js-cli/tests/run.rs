@@ -195,6 +195,140 @@ fn packages_are_installed_from_a_lock_file() {
     assert_eq!(install(&["run", "install"]), expected);
 }
 
+/// A registry on this machine that has one package, whose install script waits for a file: with
+/// the program itself, Ctrl-C and a kill in the middle.
+#[test]
+#[cfg(unix)]
+fn install_scripts_end_with_the_install_or_hold_its_lock() {
+    use std::io::{Read as _, Write as _};
+    use std::time::{Duration, Instant};
+
+    let directory = Path::new(env!("CARGO_TARGET_TMPDIR")).join("install-scripts");
+    let _ = std::fs::remove_dir_all(&directory);
+    let project = directory.join("p");
+    std::fs::create_dir_all(&project).unwrap();
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}/", server.local_addr().unwrap());
+    std::fs::write(directory.join(".npmrc"), format!("registry={address}")).unwrap();
+
+    // The program makes the archive and the lock file itself.
+    let make = r#"
+        const fs = require('fs'), zlib = require('zlib'), crypto = require('crypto');
+        const install = 'echo \x1b]0; $$; touch ../../started; ' +
+            'while [ ! -e ../../go ]; do sleep 0.1; done; echo x > made';
+        const text = Buffer.from(JSON.stringify({ name: 'a', version: '1.0.0', scripts: { install } }));
+        const header = Buffer.alloc(512);
+        header.write('package/package.json');
+        header.write('0000644\0', 100);
+        header.write(text.length.toString(8).padStart(11, '0') + '\0', 124);
+        header.write('        0', 148);
+        const sum = header.reduce((all, byte) => all + byte, 0);
+        header.write(sum.toString(8).padStart(6, '0') + '\0 ', 148);
+        const tar = Buffer.concat([header, text, Buffer.alloc(2048 - (text.length % 512))]);
+        const archive = zlib.gzipSync(tar);
+        const integrity = 'sha512-' + crypto.createHash('sha512').update(archive).digest('base64');
+        const resolved = process.argv[2] + 'a/-/a-1.0.0.tgz';
+        const root = { dependencies: { a: '1.0.0' } };
+        const packages = { '': root, 'node_modules/a': { version: '1.0.0', resolved, integrity } };
+        fs.writeFileSync('../a.tgz', archive);
+        fs.writeFileSync('package.json', JSON.stringify(root));
+        fs.writeFileSync('package-lock.json', JSON.stringify({ lockfileVersion: 3, packages }));
+    "#;
+    std::fs::write(project.join("make.js"), make).unwrap();
+    let made = program(&["make.js", &address])
+        .current_dir(&project)
+        .output()
+        .unwrap();
+    assert!(made.status.success(), "{made:?}");
+    let archive = std::fs::read(directory.join("a.tgz")).unwrap();
+    std::thread::spawn(move || {
+        for stream in server.incoming() {
+            let mut stream = stream.unwrap();
+            let mut request = [0; 4096];
+            let _ = stream.read(&mut request);
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                archive.len()
+            );
+            let _ = stream.write_all(&[head.as_bytes(), &archive].concat());
+        }
+    });
+    // Only its presence matters: the script is one for `sh`.
+    let node = directory.join("node");
+    std::fs::write(&node, "#!/bin/sh\n").unwrap();
+    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    std::fs::set_permissions(&node, mode).unwrap();
+    let path = format!("{}:{}", directory.display(), std::env::var("PATH").unwrap());
+
+    let install = |arguments: &[&str]| {
+        let mut command = program(&["install"]);
+        command
+            .args(arguments)
+            .current_dir(&project)
+            .env("HOME", &directory)
+            .env("PATH", &path)
+            .env_remove("XDG_CACHE_HOME")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        command.spawn().unwrap()
+    };
+    let started = project.join("started");
+    let until_started = || {
+        let begin = Instant::now();
+        while !started.exists() {
+            assert!(begin.elapsed() < Duration::from_secs(60), "no script runs");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        std::fs::remove_file(&started).unwrap();
+    };
+    let text = |bytes: Vec<u8>| String::from_utf8(bytes).unwrap();
+
+    let child = install(&["--allow-scripts=a"]);
+    until_started();
+    let number = child.id().to_string();
+    let sent = Command::new("sh")
+        .args(["-c", "kill -INT $0", &number])
+        .status();
+    assert!(sent.unwrap().success());
+    let ended = child.wait_with_output().unwrap();
+    let error = text(ended.stderr);
+    assert_eq!(ended.status.code(), Some(130), "{error}");
+    assert!(error.contains("a@1.0.0: > install: echo"), "{error}");
+    assert!(!error.contains('\x1b'), "{error}");
+    assert!(!project.join("node_modules").exists());
+
+    let mut child = install(&["--allow-scripts=a"]);
+    until_started();
+    child.kill().unwrap();
+    child.wait().unwrap();
+    let ended = install(&[]).wait_with_output().unwrap();
+    let error = text(ended.stderr);
+    assert!(error.contains("or a script that one started"), "{error}");
+    // Now the script ends, but nobody is there to say that it did.
+    std::fs::write(project.join("go"), "").unwrap();
+    let begin = Instant::now();
+    let output = loop {
+        let ended = install(&[]).wait_with_output().unwrap();
+        if ended.status.success() {
+            break text(ended.stdout);
+        }
+        assert!(begin.elapsed() < Duration::from_secs(60), "{ended:?}");
+    };
+    assert!(
+        output.starts_with("Undid an install that broke off\n"),
+        "{output}"
+    );
+    assert!(output.contains("which did not run: a@1.0.0"), "{output}");
+    assert!(!project.join("node_modules/a/made").exists());
+
+    let ended = install(&["--allow-scripts=a@1.0.0"])
+        .wait_with_output()
+        .unwrap();
+    assert!(ended.status.success(), "{ended:?}");
+    assert!(text(ended.stdout).contains("Ran the install scripts of a@1.0.0"));
+    assert!(project.join("node_modules/a/made").exists());
+}
+
 #[test]
 fn code_imports_from_the_working_directory() {
     let import = "import('./modules/data.json').then((m) => console.log(typeof m.default))";

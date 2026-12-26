@@ -17,6 +17,8 @@
 //! and nothing is taken for ours unless an install of this person broke off here, whose mark a state
 //! has to have ([`crate::journal`]).
 
+use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{ErrorKind, Write as _};
@@ -52,8 +54,9 @@ struct State {
 pub type Step<'a> = &'a dyn Fn(&str) -> Result<()>;
 
 /// What a repair did, for people.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Repaired {
+    #[default]
     Nothing,
     Finished,
     Undone,
@@ -64,6 +67,8 @@ pub struct Swap<'a> {
     /// That of the install that broke off or that is running; empty if there is none.
     mark: &'a str,
     step: Step<'a>,
+    /// Names with a dot that the old directory had and that went with it, as the new one has them.
+    lost: RefCell<BTreeSet<String>>,
 }
 
 impl<'a> Swap<'a> {
@@ -72,7 +77,12 @@ impl<'a> Swap<'a> {
             project,
             mark,
             step,
+            lost: RefCell::new(BTreeSet::new()),
         }
+    }
+
+    pub fn lost(&self) -> BTreeSet<String> {
+        self.lost.borrow().clone()
     }
 
     fn at(&self, name: &str) -> PathBuf {
@@ -179,21 +189,46 @@ impl<'a> Swap<'a> {
         Ok(new)
     }
 
-    /// Puts the new directory, which is complete, in place of the old one.
+    /// Puts the new directory, which is complete, in place of the old one, which goes.
+    ///
+    /// # Errors
+    ///
+    /// * As [`Self::place`]; or something cannot be tidied up.
+    pub fn finish(&self, keep_old: bool) -> Result<()> {
+        self.place(keep_old, false)?;
+        self.tidy(keep_old)
+    }
+
+    /// Install scripts have run in the new directory, so the old one goes.
+    ///
+    /// # Errors
+    ///
+    /// * Something cannot be written or tidied up.
+    pub fn scripts_ran(&self, keep_old: bool) -> Result<()> {
+        self.check()?;
+        write_to_disk(&self.at(CURRENT))?;
+        self.say(CURRENT, &self.state_of(keep_old, false))?;
+        self.tidy(keep_old)
+    }
+
+    fn state_of(&self, keep_old: bool, scripts_due: bool) -> State {
+        State {
+            mark: self.mark.to_string(),
+            scripts_due,
+            keep_old,
+        }
+    }
+
+    /// Puts the new directory in place of the old one, which stays beside it.
     ///
     /// # Errors
     ///
     /// * A directory cannot be renamed. Then the old one is in its place, or the message says where
     ///   it is.
-    pub fn finish(&self, keep_old: bool) -> Result<()> {
+    pub fn place(&self, keep_old: bool, scripts_due: bool) -> Result<()> {
         self.check()?;
-        let state = State {
-            mark: self.mark.to_string(),
-            scripts_due: false,
-            keep_old,
-        };
         write_to_disk(&self.at(NEW))?;
-        self.say(NEW, &state)?;
+        self.say(NEW, &self.state_of(keep_old, scripts_due))?;
         if is_there(&self.at(CURRENT))? {
             self.rename(CURRENT, OLD)?;
         }
@@ -205,11 +240,15 @@ impl<'a> Swap<'a> {
             }
             return Err(error);
         }
-        self.tidy(keep_old)
+        Ok(())
     }
 
     /// Back to the old directory, if there was one.
-    fn undo(&self) -> Result<()> {
+    ///
+    /// # Errors
+    ///
+    /// * A directory cannot be renamed or deleted. The next install tries again.
+    pub fn undo(&self) -> Result<()> {
         self.check()?;
         self.rename(CURRENT, NEW)?;
         if is_there(&self.at(OLD))? {
@@ -268,7 +307,12 @@ impl<'a> Swap<'a> {
                 .iter()
                 .any(|own| name == OsStr::new(own));
             let to = self.at(CURRENT).join(&name);
-            if !name.as_encoded_bytes().starts_with(b".") || is_ours || is_there(&to)? {
+            if !name.as_encoded_bytes().starts_with(b".") || is_ours {
+                continue;
+            }
+            if is_there(&to)? {
+                let name = name.to_string_lossy().into_owned();
+                self.lost.borrow_mut().insert(name);
                 continue;
             }
             (self.step)("move a dot name")?;
@@ -383,7 +427,7 @@ fn write_to_disk(directory: &Path) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{CURRENT, KEPT, NEW, OLD, Repaired, STATE, State, Swap};
+    use super::{CURRENT, KEPT, NEW, Repaired, STATE, Swap};
     use crate::error::{Error, Result};
     use crate::testing::{Directory, tree};
     use std::cell::Cell;
@@ -451,16 +495,7 @@ mod tests {
                     make_new(&directory, &swap)?;
                     if scripts {
                         // As far as an install with scripts comes before they end.
-                        let state = State {
-                            mark: "mark".to_string(),
-                            scripts_due: true,
-                            keep_old: keep,
-                        };
-                        swap.say(NEW, &state)?;
-                        if has_old {
-                            swap.rename(CURRENT, OLD)?;
-                        }
-                        swap.rename(NEW, CURRENT)
+                        swap.place(keep, true)
                     } else {
                         swap.finish(keep)
                     }

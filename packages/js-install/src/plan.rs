@@ -139,6 +139,9 @@ impl Omit {
 #[derive(Debug, Clone)]
 pub struct Archive {
     pub folder: String,
+    /// In the registry, as the lock file has it.
+    pub name: String,
+    pub version: Option<String>,
     /// `name@version`, as the lock file says.
     pub label: String,
     pub address: Url,
@@ -247,6 +250,8 @@ pub fn plan(lock: &Lock, npmrc: &Npmrc, wanted: &Wanted) -> Result<Plan> {
             let hash = hash(package, &label, wanted)?;
             plan.archives.push(Archive {
                 folder: path.to_string(),
+                name: own.to_string(),
+                version: package.version.clone(),
                 label,
                 address,
                 hash,
