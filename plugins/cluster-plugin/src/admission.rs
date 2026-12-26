@@ -9,6 +9,12 @@ const REMOTE_PROTOCOLS: &[(&str, &str, &[&str])] = &[
         "cluster-peer-read/v1",
         &["read_linearizable"],
     ),
+    // What the leader observes of the workers, asked by a signed member.
+    (
+        "bmux.server_clusters.auth",
+        "cluster-peer-observe/v1",
+        &["observe_workers"],
+    ),
     (
         "bmux.server_clusters.write",
         "cluster-command/v1",

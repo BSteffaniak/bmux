@@ -1186,6 +1186,17 @@ interface cluster-peer-read {
     command read_linearizable(request: cluster-types.raft-rpc-request) -> result<cluster-types.control-state-view, cluster-types.control-service-error>;
 }
 
+// What the leader knows now about the workers a new pane could run on
+// (ADR-0013), asked by a member that creates one. The signature binds the
+// leader and the named member the payload asks about (`string?`). A leader of
+// an earlier release does not provide this.
+@capability(CLUSTER_AUTH)
+@interface-version(1)
+@access(observe)
+interface cluster-peer-observe {
+    command observe_workers(request: cluster-types.raft-rpc-request) -> result<list<cluster-types.member-status>, cluster-types.control-service-error>;
+}
+
 // A control mutation a member forwards to the leader: the request is
 // target-bound, signed by the forwarding member, and carries a fresh
 // peer-authentication proof, so the leader admits it only from an active
@@ -1242,6 +1253,12 @@ interface cluster-workspace-types {
         created: bool,
     }
 
+    record workspace-placed {
+        workspace: workspace-created,
+        // Why the member was used although little is known about it.
+        warning: string?,
+    }
+
     record workspace-summary {
         workspace_id: cluster-types.workspace-id,
         name: string?,
@@ -1263,6 +1280,13 @@ interface cluster-workspace-command {
     command create(name: string, launch: cluster-workspace-types.workspace-launch) -> result<cluster-workspace-types.workspace-created, cluster-types.control-service-error>;
 }
 
+@capability(CLUSTER_WRITE)
+@interface-version(2)
+@access(owner-local)
+interface cluster-workspace-command {
+    command create(name: string, launch: cluster-workspace-types.workspace-launch) -> result<cluster-workspace-types.workspace-placed, cluster-types.control-service-error>;
+}
+
 @capability(CLUSTER_READ)
 @interface-version(1)
 @access(owner-local)
@@ -1280,10 +1304,12 @@ interface cluster-connection-events {
 /// What `bmux.cluster` provides to and requires from the host and other plugins.
 world cluster {
     provide cluster-peer-read;
+    provide cluster-peer-observe;
     provide cluster-peer-mutate;
     provide cluster-peer-lease;
     provide cluster-peer-voter-change;
-    provide cluster-workspace-command;
+    provide cluster-workspace-command@1;
+    provide cluster-workspace-command@2;
     provide cluster-workspace-state;
     provide cluster-consensus-rpc@1;
     provide cluster-consensus-rpc@2;
