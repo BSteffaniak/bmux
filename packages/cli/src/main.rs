@@ -36,6 +36,10 @@ fn build_primary_runtime() -> Result<switchy_async::runtime::Runtime, switchy_as
 }
 
 fn main() -> ExitCode {
+    // Before anything else: a process that only holds copied text stays small.
+    if let Some(code) = bmux_clipboard::run_or_register_keeper() {
+        return ExitCode::from(code);
+    }
     // Match #[switchy_async::main]'s default multi-thread runtime configuration, but own
     // its actual lifetime explicitly rather than just retaining borrowed Handles.
     let runtime = match build_primary_runtime() {

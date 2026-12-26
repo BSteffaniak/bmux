@@ -5,6 +5,7 @@
 use super::NativeImage;
 use crate::ClipboardError;
 
+pub mod keeper;
 mod wake;
 mod wayland;
 mod x11;
@@ -94,6 +95,11 @@ pub fn read_primary_text() -> Result<Option<String>, ClipboardError> {
     bytes
         .map(|bytes| String::from_utf8(bytes).map_err(|e| failure("native-unix", e.to_string())))
         .transpose()
+}
+/// Publish `text` so that it outlives this process where a [`keeper`] can run; elsewhere it lasts
+/// as with [`copy_text`].
+pub fn copy_lasting_text(text: &str) -> Result<(), ClipboardError> {
+    keeper::keep(text.as_bytes()).unwrap_or_else(|| copy_text(text))
 }
 pub fn read_text() -> Result<Option<String>, ClipboardError> {
     read(false)?

@@ -716,6 +716,26 @@ impl W {
         }
     }
 }
+/// The clipboard, owned by a process that does nothing else.
+pub(super) struct Keeper(W);
+impl Keeper {
+    pub(super) fn acquire(text: Vec<u8>) -> Result<Self, ClipboardError> {
+        let mut w = W::new()?;
+        w.set(text, false, false)?;
+        Ok(Self(w))
+    }
+    /// Serve the text until another client owns the clipboard and every transfer begun before
+    /// that is over, or until the compositor is gone. Rust programs ignore SIGPIPE, so a reader
+    /// that closes its pipe early ends only its own transfer.
+    pub(super) fn serve(self) {
+        let Self(mut w) = self;
+        while !(w.sources.is_empty() && w.sends.is_empty()) {
+            if w.pump(None, None).is_err() {
+                return;
+            }
+        }
+    }
+}
 fn transfer_expired(now: Instant, idle: Instant, total: Instant) -> bool {
     now >= idle || now >= total
 }
