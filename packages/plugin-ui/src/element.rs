@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 use bmux_plugin::surface::{PluginSurfaceCursor, PluginSurfaceRegion, PluginSurfaceRegionStates};
 use bmux_plugin::{
     AttachPointerButton, AttachPointerPhase, ContentEmbed, EmbedSource, ExtensionRect,
-    RenderLayerItem, RenderOp, RenderStyle, RenderTextSpan,
+    RenderLayerItem, RenderLinks, RenderOp, RenderStyle, RenderTextSpan,
 };
 use bmux_presentation_scene::picture::PictureDraw;
 use bmux_presentation_scene::scene::{Align, Anchor, OverlayArea, Side};
@@ -290,6 +290,8 @@ pub struct LiveState {
     pub origin: Option<(u16, u16)>,
     /// Its items, in its own coordinates.
     pub ops: Vec<RenderOp>,
+    /// The links its ops name.
+    pub links: RenderLinks,
     /// Patches waiting to be published.
     pub dirty: bool,
 }
@@ -309,8 +311,14 @@ impl LiveHandle {
     /// Replace what the handle shows (ops in its own coordinates). The runtime
     /// publishes it on its next flush without running the view.
     pub fn set(&self, ops: Vec<RenderOp>) {
+        self.set_linked(ops, RenderLinks::new());
+    }
+
+    /// [`Self::set`], with the links the ops' styles name.
+    pub fn set_linked(&self, ops: Vec<RenderOp>, links: RenderLinks) {
         if let Ok(mut state) = self.inner.lock() {
             state.ops = ops;
+            state.links = links;
             state.dirty = true;
         }
     }
@@ -372,6 +380,8 @@ pub struct Element<Msg> {
     role: Option<String>,
     /// Selection and semantics a painted component produced (surface cells).
     metadata: Option<Box<PaintedMetadata>>,
+    /// The links the element's styles name.
+    links: RenderLinks,
 }
 
 impl<Msg> Element<Msg> {
@@ -387,6 +397,7 @@ impl<Msg> Element<Msg> {
             caret: None,
             role: None,
             metadata: None,
+            links: RenderLinks::new(),
         }
     }
 
@@ -741,6 +752,22 @@ impl<Msg> Element<Msg> {
         self
     }
 
+    /// The links styles in the element (and in the elements within it) name:
+    ///
+    /// ```
+    /// # use bmux_plugin::{RenderLinks, RenderStyle};
+    /// # use bmux_plugin_ui::Element;
+    /// let mut links = RenderLinks::new();
+    /// let docs = links.insert("https://example.com/docs", None);
+    /// let element: Element<()> =
+    ///     Element::text("docs", RenderStyle::new().underline().linked(docs)).links(links);
+    /// ```
+    #[must_use]
+    pub fn links(mut self, links: RenderLinks) -> Self {
+        self.links = links;
+        self
+    }
+
     /// The text the fragments of [`Self::metadata`] index into, by content id.
     #[must_use]
     pub fn selection_text(mut self, text: BTreeMap<SelectionContentId, String>) -> Self {
@@ -820,11 +847,15 @@ pub struct Painted<Msg> {
     pub roles: Vec<(String, ExtensionRect, String)>,
     /// Metadata painted components produced.
     pub metadata: Vec<PaintedMetadata>,
+    /// The links the items' styles name.
+    pub links: RenderLinks,
 }
 
 impl<Msg> Painted<Msg> {
     pub fn extend(&mut self, other: Self) {
+        let painted = self.items.len();
         self.items.extend(other.items);
+        self.join_links(&other.links, painted);
         self.regions.extend(other.regions);
         self.handlers.extend(other.handlers);
         self.text.extend(other.text);
@@ -834,6 +865,21 @@ impl<Msg> Painted<Msg> {
         self.metadata.extend(other.metadata);
         if other.caret.is_some() {
             self.caret = other.caret;
+        }
+    }
+
+    /// Hold `links`, which the items from `painted` on came with. One that cannot be held
+    /// leaves them unlinked.
+    fn join_links(&mut self, links: &RenderLinks, painted: usize) {
+        let refused = self.links.join(links);
+        if refused.is_empty() {
+            return;
+        }
+        for op in self.items[painted..]
+            .iter_mut()
+            .filter_map(|(_, item)| item.as_op_mut())
+        {
+            op.unlink(|key| refused.contains(&key));
         }
     }
 }
@@ -850,6 +896,7 @@ impl<Msg> Default for Painted<Msg> {
             caret: None,
             roles: Vec::new(),
             metadata: Vec::new(),
+            links: RenderLinks::new(),
         }
     }
 }
@@ -1014,6 +1061,27 @@ impl<Msg: Clone> Element<Msg> {
 
     /// Paint into `rect` (surface-local), naming items under `path`.
     pub fn paint(
+        mut self,
+        rect: ExtensionRect,
+        path: &str,
+        cache: &mut LazyCache<Msg>,
+        out: &mut Painted<Msg>,
+    ) {
+        let links = std::mem::take(&mut self.links);
+        if links.is_empty() {
+            self.paint_content(rect, path, cache, out);
+            return;
+        }
+        // A layer inside is a surface of its own, which carries the links it names itself.
+        let (painted, layers) = (out.items.len(), out.layers.len());
+        self.paint_content(rect, path, cache, out);
+        out.join_links(&links, painted);
+        for layer in &mut out.layers[layers..] {
+            layer.painted.join_links(&links, 0);
+        }
+    }
+
+    fn paint_content(
         self,
         rect: ExtensionRect,
         path: &str,

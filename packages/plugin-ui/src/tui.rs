@@ -66,7 +66,8 @@ pub fn component_for<Msg: Clone>(
         Element::canvas(bmux_plugin::component_render::buffer_render_ops(
             &painted.buffer,
         ))
-        .key("paint"),
+        .key("paint")
+        .links(painted.links),
     )];
     // After the cells they draw over: items paint in key order, and `~` follows them.
     for (index, draw) in painted.pictures.into_iter().enumerate() {

@@ -19,6 +19,7 @@ from bmux_ui import (
     named,
     op_text,
     place,
+    spans,
     split,
     surface,
     text,
@@ -67,6 +68,37 @@ class Counter:
             self.picked = True
 
 
+class Links:
+    """Text with links and styled underlines, in every element that paints."""
+
+    def surfaces(self):
+        return [
+            surface(
+                "main",
+                column(
+                    [
+                        text("docs", Style(link="https://example.com/docs")),
+                        spans([("typo", Style(underline_style="Curly", underline_color=named("Red")))]),
+                        canvas(
+                            [
+                                op_text(0, 0, "two", Style(link="https://example.com/rows", link_id="a")),
+                                op_text(0, 1, "rows", Style(link="https://example.com/rows", link_id="a")),
+                            ],
+                            width=10,
+                            height=2,
+                        ),
+                        text("evil", Style(link="https://example.com/\x1b]0;owned\x07")),
+                        text("script", Style(link="javascript:alert(1)")),
+                    ]
+                ),
+                layout=split("right", 20),
+            )
+        ]
+
+    def update(self, msg) -> None:
+        pass
+
+
 def fired(surface_name: str, name: str, **fields) -> bytes:
     """What an attach client sends when a handler fires."""
     return encode({"surface": surface_name, "input": Variant(name, fields=fields)})
@@ -80,6 +112,7 @@ class DescriptionTests(unittest.TestCase):
     def test_frames_match_the_fixtures_rust_decodes(self) -> None:
         frames = {
             "description.bin": new_ui().description(),
+            "links.bin": DescribedUi(Links(), "example.python-ui").description(),
             "click.bin": fired("main", "Click", id="/1"),
         }
         for name, frame in frames.items():
@@ -106,6 +139,17 @@ class DescriptionTests(unittest.TestCase):
         # The same id in another surface is another element.
         self.assertIsNone(ui.message(decode(fired("main", "Activate", id="pick"))))
         self.assertEqual(ui.message(decode(fired("popups", "Key", id=None, key="esc"))), "close")
+
+    def test_a_link_travels_once_and_unset_styles_send_nothing_new(self) -> None:
+        nodes = decode(DescribedUi(Links(), "example.python-ui").description())["surfaces"][0]["root"]
+        self.assertNotIn("links", nodes)
+        docs, typo, rows = nodes["kind"].value[:3]
+        self.assertEqual(docs["links"], [{"uri": "https://example.com/docs"}])
+        self.assertNotIn("links", typo)
+        self.assertTrue(typo["kind"].value[0]["style"]["underline"])
+        self.assertEqual(rows["links"], [{"uri": "https://example.com/rows", "id": "a"}])
+        plain = Style(underline=True).encoded()
+        self.assertEqual(set(plain), {"fg", "bg", "bold", "underline", "italic", "reverse", "dim"})
 
     def test_unknown_options_are_refused(self) -> None:
         with self.assertRaises(TypeError):

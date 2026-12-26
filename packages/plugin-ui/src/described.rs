@@ -18,7 +18,8 @@ use std::sync::Arc;
 use bmux_plugin::layout::PluginLayoutRequest;
 use bmux_plugin::surface::PluginSurfaceCursor;
 use bmux_plugin::{
-    AttachInputModifiers, EmbedSource, ExtensionRect, RenderOp, RenderStyle, RenderTextSpan,
+    AttachInputModifiers, EmbedSource, ExtensionRect, RenderLinks, RenderOp, RenderStyle,
+    RenderTextSpan,
 };
 use bmux_presentation_scene::StateStyle;
 use serde::{Deserialize, Serialize};
@@ -103,6 +104,9 @@ pub struct Node {
     /// The terminal cursor, at this cell of the element, while it has focus.
     #[serde(default)]
     pub caret: Option<(u16, u16)>,
+    /// The links styles in it (and in the nodes within it) name ([`Element::links`]).
+    #[serde(default, skip_serializing_if = "RenderLinks::is_empty")]
+    pub links: RenderLinks,
 }
 
 impl Node {
@@ -126,6 +130,7 @@ impl Node {
             cursor: None,
             role: None,
             caret: None,
+            links: RenderLinks::new(),
         }
     }
 }
@@ -465,6 +470,9 @@ fn decorate(mut element: Element<DescribedInput>, node: &Node) -> Element<Descri
     }
     if let Some(role) = &node.role {
         element = element.role(role.clone());
+    }
+    if !node.links.is_empty() {
+        element = element.links(node.links.clone());
     }
     let Some(id) = node.id.clone() else {
         return element;
