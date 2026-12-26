@@ -10,12 +10,13 @@ use crate::consensus_network::ControlServiceHandle;
 use crate::endpoint::EndpointDispatchClient;
 use bmux_cluster_plugin_api::cluster_types::{
     ClusterMember, ClusterMemberState, ControlCommandError, ControlResourceKind,
-    ControlServiceError, ControlStateView, ExecutionId, WorkerAuthority, WorkerLeaseRequest,
-    WorkerOperationClass, WorkerServiceError, WorkspaceId,
+    ControlServiceError, ControlStateView, ExecutionId, WorkerAuthority, WorkerLeaseGrant,
+    WorkerLeaseRequest, WorkerOperationClass, WorkerServiceError, WorkspaceId,
 };
 use bmux_plugin::ServiceCaller;
 use bmux_plugin_sdk::rt::time::{Instant, sleep_until, timeout};
 use std::collections::{BTreeMap, BTreeSet};
+use std::future::Future;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 use switchy_async::sync::watch;
@@ -548,11 +549,13 @@ where
                 .await
                 .ok()
         };
-        let (granted, authenticated) = tokio::join!(granted, authenticated);
-        let grant = granted.map_err(|error| lease_error(error, key))?;
+        let (grant, authenticated) =
+            grant_and_authentication(granted, authenticated, known.as_ref())
+                .await
+                .map_err(|error| lease_error(error, key))?;
         let endpoint = match authenticated {
-            Some(endpoint) if known.as_ref() == Some(&grant.worker) => endpoint,
-            _ => {
+            Some(endpoint) => endpoint,
+            None => {
                 authenticated_worker(self.caller.as_ref(), &self.local_node_id, &grant.worker)
                     .await?
             }
@@ -580,6 +583,30 @@ where
             revision: grant.control_revision,
         })
     }
+}
+
+/// The leader's grant, with the endpoint of the worker `known` from the lease before if the grant
+/// names it and it `authenticated`. Once the grant names another, or there is none, what goes on
+/// at the previous address is given up: it may not answer any more.
+async fn grant_and_authentication(
+    granted: impl Future<Output = Result<WorkerLeaseGrant, ControlServiceError>> + Send,
+    authenticated: impl Future<Output = Option<String>> + Send,
+    known: Option<&ClusterMember>,
+) -> Result<(WorkerLeaseGrant, Option<String>), ControlServiceError> {
+    let mut granted = std::pin::pin!(granted);
+    let mut authenticated = std::pin::pin!(authenticated);
+    let (grant, early) = switchy_async::select! {
+        grant = &mut granted => (grant?, None),
+        endpoint = &mut authenticated => (granted.await?, Some(endpoint)),
+    };
+    let endpoint = if known != Some(&grant.worker) {
+        None
+    } else if let Some(endpoint) = early {
+        endpoint
+    } else {
+        authenticated.await
+    };
+    Ok((grant, endpoint))
 }
 
 /// The endpoint of an active worker, once it proved to be that member.

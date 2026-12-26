@@ -232,3 +232,48 @@ fn a_lease_that_runs_out_between_failed_renewals_has_lapsed() {
     assert_eq!(slot.next_acquisition(), None);
     assert_eq!(slot.want(), (true, LAPSED_WAIT));
 }
+
+/// The worker's member record changed, and nothing answers at its previous address: the grant
+/// does not wait for that. While the record is the same, the authentication is used.
+#[switchy_async::test]
+async fn a_grant_for_another_member_record_does_not_wait_for_the_previous_address() {
+    let mut leader = Leader::new();
+    let requester = leader.identity.node_id().to_string();
+    let (authority, worker) = leader
+        .ledger
+        .issue(
+            &leader.identity,
+            leader.term,
+            &leader.view,
+            &requester,
+            &request(10, 1),
+            1_000,
+        )
+        .unwrap();
+    let grant = WorkerLeaseGrant {
+        authority,
+        worker: worker.clone(),
+        control_revision: 1,
+    };
+    let granted = || std::future::ready(Ok(grant.clone()));
+    let mut moved = worker.clone();
+    moved.endpoint = Some("memory://previous".to_string());
+
+    let answer = grant_and_authentication(granted(), std::future::pending(), Some(&moved));
+    let (_, endpoint) = timeout(Duration::from_secs(60), answer)
+        .await
+        .expect("waited for the previous address")
+        .unwrap();
+    assert_eq!(endpoint, None);
+
+    // It may as well have answered before the grant came.
+    let answered = || std::future::ready(Some("memory://previous".to_string()));
+    let (_, endpoint) = grant_and_authentication(granted(), answered(), Some(&moved))
+        .await
+        .unwrap();
+    assert_eq!(endpoint, None);
+    let (_, endpoint) = grant_and_authentication(granted(), answered(), Some(&worker))
+        .await
+        .unwrap();
+    assert_eq!(endpoint.as_deref(), Some("memory://previous"));
+}
