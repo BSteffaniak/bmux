@@ -265,7 +265,7 @@ fn translate_key(surrogate: &mut Option<u16>, record: &KEY_EVENT_RECORD) -> Opti
             // the completed character is always a press.
             Some(Event::Key(KeyEvent::new(
                 KeyCode::Char(character),
-                typed_modifiers(record.dwControlKeyState),
+                typed_modifiers(record.dwControlKeyState, character),
             )))
         }
     }
@@ -290,12 +290,20 @@ const fn modifiers(state: u32) -> KeyModifiers {
     modifiers
 }
 
-/// The modifiers held beside a typed character. The console reports `AltGr` as Left Ctrl and
+/// The modifiers held beside the typed `character`. The console reports `AltGr` as Left Ctrl and
 /// Right Alt; they made the character (German `AltGr+Q` types `@`), and are no part of the key.
-const fn typed_modifiers(state: u32) -> KeyModifiers {
+///
+/// Windows takes any Ctrl with any Alt for `AltGr`, and types a visible character for them only
+/// where the layout has one there, so then they are no part of the key either.
+const fn typed_modifiers(state: u32, character: char) -> KeyModifiers {
     const ALT_GR: u32 = LEFT_CTRL_PRESSED | RIGHT_ALT_PRESSED;
+    const CTRL: u32 = LEFT_CTRL_PRESSED | RIGHT_CTRL_PRESSED;
+    const ALT: u32 = LEFT_ALT_PRESSED | RIGHT_ALT_PRESSED;
+    let visible = character > ' ' && character != '\x7f';
     if state & ALT_GR == ALT_GR {
         modifiers(state & !ALT_GR)
+    } else if state & CTRL != 0 && state & ALT != 0 && visible {
+        modifiers(state & !(CTRL | ALT))
     } else {
         modifiers(state)
     }
@@ -416,8 +424,9 @@ fn key_record(record: &KEY_EVENT_RECORD) -> Option<DecodedKey> {
             0x00..=0x1f => KeyCode::Char(layout_character(record)?),
             0xd800..=0xdfff => return Some(DecodedKey::Surrogate(unit)),
             unit => {
-                modifiers = typed_modifiers(record.dwControlKeyState);
-                KeyCode::Char(char::from_u32(u32::from(unit))?)
+                let character = char::from_u32(u32::from(unit))?;
+                modifiers = typed_modifiers(record.dwControlKeyState, character);
+                KeyCode::Char(character)
             }
         },
     };
@@ -526,10 +535,13 @@ mod tests {
             (ALT_GR | SHIFT_PRESSED, KeyModifiers::SHIFT),
             (ALT_GR | LEFT_ALT_PRESSED, KeyModifiers::ALT),
             (RIGHT_ALT_PRESSED, KeyModifiers::ALT),
+            // Any Ctrl with any Alt types what AltGr does.
+            (LEFT_CTRL_PRESSED | LEFT_ALT_PRESSED, KeyModifiers::NONE),
             (
-                LEFT_CTRL_PRESSED | LEFT_ALT_PRESSED,
-                KeyModifiers::CONTROL | KeyModifiers::ALT,
+                RIGHT_CTRL_PRESSED | LEFT_ALT_PRESSED | SHIFT_PRESSED,
+                KeyModifiers::SHIFT,
             ),
+            (LEFT_CTRL_PRESSED, KeyModifiers::CONTROL),
         ] {
             for (down, kind) in [(true, KeyEventKind::Press), (false, KeyEventKind::Release)] {
                 assert_eq!(
@@ -543,6 +555,19 @@ mod tests {
                 );
             }
         }
+        // Space is typed whatever is held, so Ctrl+Alt+Space stays a shortcut.
+        assert_eq!(
+            decoded(&record(
+                0x20,
+                u16::from(b' '),
+                true,
+                LEFT_CTRL_PRESSED | LEFT_ALT_PRESSED
+            )),
+            Some(KeyEvent::new(
+                KeyCode::Char(' '),
+                KeyModifiers::CONTROL | KeyModifiers::ALT
+            ))
+        );
         // A key that types nothing keeps them.
         assert_eq!(
             decoded(&record(VK_LEFT, 0, true, ALT_GR)),
