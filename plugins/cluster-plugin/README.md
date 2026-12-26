@@ -261,6 +261,8 @@ sides of that change:
 A worker keeps the outcomes of input and resize for five minutes, to answer retries once. The
 leader prunes control commands a day after they finished; it never prunes a pending workflow.
 
+`scripts/perf-cluster-input.sh` measures the input budgets of ADR-0008 (see `perf/README.md`).
+
 ## Service Contract Notes
 
 - `cluster-query/v1`
