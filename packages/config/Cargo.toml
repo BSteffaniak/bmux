@@ -68,7 +68,8 @@ simulator = [
 [package.metadata.switchy.simulation]
 os-named-in = ["paths.rs"]
 # Configuration a server or client loads. Application startup, artifact approval and web
-# settings are read only by the CLI and the web host, which no simulation runs.
+# settings are read only by the CLI and the web host, and checking and replacing the file is
+# the `config` commands' work; no simulation runs them.
 only = [
     "engine.rs",
     "keybind.rs",
