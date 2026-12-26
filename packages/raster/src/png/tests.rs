@@ -270,6 +270,83 @@ mod reference {
         );
     }
 
+    /// Strips of any height hold the same pixels as a whole decode, which fails for the same
+    /// files, and for the same reason.
+    fn strips_agree(name: &str, bytes: &[u8]) {
+        let limits = |rows: u64| [1 << 20, 5000 + rows];
+        for (rows, max_alloc) in [1_usize, 3, 1000]
+            .into_iter()
+            .flat_map(|rows| limits(rows as u64).map(|limit| (rows, limit)))
+        {
+            let whole = decode_png(bytes, 1024, 1024, max_alloc, || false);
+            let width = png_dimensions(bytes, 1 << 20).map_or(64, |(width, _)| width as usize);
+            if width > 1024 {
+                continue;
+            }
+            let mut strip = vec![0x5a; rows * width * 4];
+            let mut strips = Vec::new();
+            let result = decode_png_strips(
+                bytes,
+                (1024, 1024),
+                max_alloc,
+                &mut strip,
+                || false,
+                |first, pixels| {
+                    assert_eq!(first as usize * width * 4, strips.len(), "{name}");
+                    strips.extend_from_slice(pixels);
+                },
+            );
+            match (whole, result) {
+                (Ok(raster), result) => {
+                    assert_eq!(result, Ok(()), "{name}, {rows} rows");
+                    assert!(strips == raster.rgba, "{name}, {rows} rows: pixels differ");
+                }
+                (Err(expected), result) => assert_eq!(result, Err(expected), "{name}"),
+            }
+        }
+    }
+
+    #[test]
+    fn strips_are_the_rows_of_a_whole_decode() {
+        let mut decoded = 0;
+        for line in std::fs::read_to_string(fixtures().join("expected.tsv"))
+            .unwrap()
+            .lines()
+        {
+            let name = line.split('\t').next().unwrap();
+            let bytes = std::fs::read(fixtures().join(name)).unwrap();
+            decoded += usize::from(decode_png(&bytes, 1024, 1024, 1 << 20, || false).is_ok());
+            strips_agree(name, &bytes);
+            for index in 0..40 {
+                strips_agree(&format!("{name} mutated {index}"), &mutate(&bytes, index));
+            }
+        }
+        assert!(decoded > 100, "only {decoded} fixtures decode");
+    }
+
+    #[test]
+    fn strips_need_room_for_a_row_and_stop_when_cancelled() {
+        let png = encode_png(8, 8, 4, &[7; 256]).unwrap();
+        let decode = |strip: &mut [u8], polls: usize| {
+            let (mut polled, mut given) = (0, 0);
+            let result = decode_png_strips(
+                &png,
+                (8, 8),
+                1 << 20,
+                strip,
+                || {
+                    polled += 1;
+                    polled > polls
+                },
+                |_, _| given += 1,
+            );
+            (result.is_ok(), given)
+        };
+        assert_eq!(decode(&mut [0; 31], 99), (false, 0));
+        assert_eq!(decode(&mut [0; 64], 99), (true, 4));
+        assert_eq!(decode(&mut [0; 64], 5), (false, 2));
+    }
+
     #[test]
     fn fixtures_decode_like_the_reference() {
         check("expected.tsv", |name, _| {

@@ -210,6 +210,47 @@ pub fn validate_png(bytes: &[u8], width: u32, height: u32, max_alloc: u64) -> Re
     read_frame(&decoder, max_alloc, 0, || false).map(drop)
 }
 
+/// Decode a PNG to straight RGBA8 a strip of rows at a time, top to bottom: `strip` is filled
+/// with as many rows as fit (at least one) and given to `each` with the number of its first row,
+/// the last strip with those left. The image is never in memory whole, but for interlaced and
+/// sixteen-bit ones. The pixels are those of [`crate::decode`], within the same limits.
+///
+/// # Errors
+/// Those of [`crate::decode_cancellable`], and one when no row fits `strip`. Strips before the
+/// failure have been given out by then.
+pub fn decode_png_strips(
+    bytes: &[u8],
+    (max_width, max_height): (u32, u32),
+    max_alloc: u64,
+    strip: &mut [u8],
+    cancelled: impl FnMut() -> bool,
+    mut each: impl FnMut(u32, &mut [u8]),
+) -> Result<(), String> {
+    let decoder = open(bytes, max_width, max_height, max_alloc)?;
+    let header = *decoder.header();
+    if !header.interlaced && !decoder.layout().sixteen_bit {
+        // Refuse what a whole decode would.
+        let native = decoder.output_len().ok_or("PNG buffer length overflow")?;
+        let len = byte_len(header.width, header.height, 4)?;
+        if u64::try_from(native.max(len)).map_err(|e| e.to_string())? > max_alloc {
+            return Err("PNG buffer exceeds allocation limit".to_owned());
+        }
+        return decoder
+            .decode_rgba8_strips(strip, cancelled, each)
+            .map_err(|e| e.to_string());
+    }
+    let stride = header.width as usize * 4;
+    let fit = strip.len() / stride;
+    if fit == 0 {
+        return Err("no room for a row of the PNG".to_owned());
+    }
+    let mut raster = decode_png(bytes, max_width, max_height, max_alloc, cancelled)?;
+    for (index, rows) in raster.rgba.chunks_mut(fit * stride).enumerate() {
+        each((index * fit) as u32, rows);
+    }
+    Ok(())
+}
+
 pub(crate) fn decode_png(
     bytes: &[u8],
     max_width: u32,

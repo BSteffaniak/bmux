@@ -366,6 +366,87 @@ impl<'a> Decoder<'a> {
         )
     }
 
+    /// Decode an eight-bit, not interlaced image to RGBA8 a strip of rows at a time: `strip` is
+    /// filled with as many as fit (at least one) and given to `each` with the number of its
+    /// first row, the last strip with those left. Polls `cancelled` before each row.
+    ///
+    /// # Errors
+    /// Fails for other images, a strip too small for a row, corrupt image data, or with
+    /// [`Error::Cancelled`]. Strips before the failure have been given out by then.
+    pub fn decode_rgba8_strips(
+        &self,
+        strip: &mut [u8],
+        mut cancelled: impl FnMut() -> bool,
+        mut each: impl FnMut(u32, &mut [u8]),
+    ) -> Result<(), Error> {
+        let h = &self.header;
+        if h.interlaced || self.layout.sixteen_bit {
+            return Err(Error::Limits("not an image of eight-bit rows in order"));
+        }
+        let width = h.width as usize;
+        let stride = width * 4;
+        let fit = strip.len() / stride;
+        if fit == 0 {
+            return Err(Error::Limits("no room for a row"));
+        }
+        let image_data = image_data(&mut Chunks {
+            bytes: self.bytes,
+            pos: self.image_data_at,
+        })?;
+        let raw_bits = usize::from(h.bit_depth) * h.color.channels();
+        let raw_len = (width * raw_bits).div_ceil(8);
+        let transform = self.transform()?;
+        let mut rows = Rows::new(&image_data, self.filtered_len());
+        let mut prev = vec![0_u8; raw_len];
+        let mut current = vec![0_u8; raw_len];
+        let mut native = vec![0_u8; width * self.layout.bytes_per_pixel()];
+        let height = h.height as usize;
+        for first in (0..height).step_by(fit) {
+            let strip = &mut strip[..fit.min(height - first) * stride];
+            for row in strip.chunks_exact_mut(stride) {
+                if cancelled() {
+                    return Err(Error::Cancelled);
+                }
+                let filtered = rows.next(raw_len + 1)?;
+                unfilter(
+                    filtered[0],
+                    raw_bits.div_ceil(8),
+                    &filtered[1..],
+                    &prev,
+                    &mut current,
+                )
+                .map_err(Error::Format)?;
+                if matches!(transform, Transform::Copy) {
+                    to_rgba8(self.layout.color, &current, row);
+                } else {
+                    transform.apply(&current, &mut native, width);
+                    to_rgba8(self.layout.color, &native, row);
+                }
+                std::mem::swap(&mut prev, &mut current);
+            }
+            each(first as u32, strip);
+        }
+        Ok(())
+    }
+
+    /// Bytes of the image's filtered rows, all passes together.
+    fn filtered_len(&self) -> usize {
+        let h = &self.header;
+        let raw_bits = usize::from(h.bit_depth) * h.color.channels();
+        passes(h.interlaced)
+            .iter()
+            .map(|pass| {
+                let width = pass.count(h.width as usize, pass.x0, pass.dx);
+                let height = pass.count(h.height as usize, pass.y0, pass.dy);
+                if width == 0 {
+                    0
+                } else {
+                    ((width * raw_bits).div_ceil(8) + 1) * height
+                }
+            })
+            .sum()
+    }
+
     /// Decode rows into `out`: native samples, or converted to `(bytes per pixel,
     /// conversion)`.
     fn decode_rows(
@@ -386,19 +467,7 @@ impl<'a> Decoder<'a> {
             pos: self.image_data_at,
         })?;
         let raw_bits = usize::from(h.bit_depth) * h.color.channels();
-        let total: usize = passes(h.interlaced)
-            .iter()
-            .map(|pass| {
-                let width = pass.count(h.width as usize, pass.x0, pass.dx);
-                let height = pass.count(h.height as usize, pass.y0, pass.dy);
-                if width == 0 {
-                    0
-                } else {
-                    ((width * raw_bits).div_ceil(8) + 1) * height
-                }
-            })
-            .sum();
-        let mut rows = Rows::new(&image_data, total);
+        let mut rows = Rows::new(&image_data, self.filtered_len());
         let bpp = raw_bits.div_ceil(8);
         let transform = self.transform()?;
         // Rows already in the output layout unfilter straight into place, against the
