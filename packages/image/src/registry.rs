@@ -434,6 +434,11 @@ impl ImageRegistry {
                 pixel_size,
                 ..
             } => {
+                // Scrolling part of an image off the screen decodes it, so one that cannot be
+                // decoded is not kept.
+                if !crate::codec::sixel::decodable(pixel_size) {
+                    return;
+                }
                 let cell_size =
                     pixel_size_to_cells(pixel_size, cell_pixel_width, cell_pixel_height);
                 self.add_image(
@@ -2436,6 +2441,46 @@ mod tests {
         );
         assert_eq!(reg.images(), images);
         assert_eq!(reg.sequence(), revision);
+    }
+
+    /// A registry of 24 rows that was sent a Sixel image with this body.
+    #[cfg(feature = "sixel")]
+    fn with_sixel(body: &str) -> ImageRegistry {
+        let mut registry = ImageRegistry::default().with_viewport_height(24);
+        registry.handle_event(
+            ImageEvent::SixelImage {
+                pixel_size: crate::codec::sixel::estimate_pixel_size(body.as_bytes()),
+                data: body.as_bytes().to_vec(),
+                position: ImagePosition { row: 0, col: 0 },
+                filtered_byte_offset: 0,
+            },
+            8,
+            16,
+        );
+        registry
+    }
+
+    #[cfg(feature = "sixel")]
+    #[test]
+    fn scrolling_part_of_a_sixel_with_huge_repeats_off_the_screen_shows_the_rest() {
+        let mut registry = with_sixel(&format!("\"1;1;8;64{}", "!4294967295~-".repeat(11)));
+
+        registry.scroll_up(1).unwrap();
+
+        let [image] = registry.images() else {
+            panic!("the image is still partly visible");
+        };
+        assert_eq!((image.pixel_size.width, image.pixel_size.height), (8, 48));
+    }
+
+    #[cfg(feature = "sixel")]
+    #[test]
+    fn a_sixel_too_large_to_decode_does_not_stop_scrolling() {
+        for body in ["\"1;1;65535;65535~", "!4294967295~-~-~-~", ""] {
+            let mut registry = with_sixel(body);
+            assert!(registry.images().is_empty());
+            registry.scroll_up(1).unwrap();
+        }
     }
 
     #[test]

@@ -85,12 +85,12 @@ pub fn estimate_pixel_size(data: &[u8]) -> ImagePixelSize {
                     .split(|&b| b == b';')
                     .filter_map(|s| std::str::from_utf8(s).ok()?.parse().ok())
                     .collect();
-                if params.len() >= 4 {
-                    // Ph and Pv are params[2] and params[3].
-                    return ImagePixelSize {
-                        width: params[2],
-                        height: params[3],
-                    };
+                // An empty size says nothing.
+                if let [_, _, width, height, ..] = params[..]
+                    && width > 0
+                    && height > 0
+                {
+                    return ImagePixelSize { width, height };
                 }
                 continue;
             }
@@ -107,22 +107,53 @@ pub fn estimate_pixel_size(data: &[u8]) -> ImagePixelSize {
     }
 }
 
+/// The most pixels an image may have to be decoded: 64 MiB as RGBA.
+const MAX_DECODED_PIXELS: usize = 16 * 1024 * 1024;
+
+/// How often repeated sixels may paint each pixel, on average. Encoders paint a pixel once, or
+/// twice over a background.
+const MAX_PAINTS_PER_PIXEL: usize = 8;
+
+/// The colors of a VT340's 16 registers, in percent. Higher registers start with the same ones.
+const VT340_PALETTE: [[u32; 3]; 16] = [
+    [0, 0, 0],
+    [20, 20, 80],
+    [80, 13, 13],
+    [20, 80, 20],
+    [80, 20, 80],
+    [20, 80, 80],
+    [80, 80, 20],
+    [53, 53, 53],
+    [26, 26, 26],
+    [33, 33, 60],
+    [60, 26, 26],
+    [33, 60, 33],
+    [60, 33, 60],
+    [33, 60, 60],
+    [60, 60, 33],
+    [80, 80, 80],
+];
+
+/// Whether an image of `size` can be decoded: neither empty nor too large.
+pub(crate) const fn decodable(size: ImagePixelSize) -> bool {
+    let pixels = size.width as u64 * size.height as u64;
+    pixels > 0 && pixels <= MAX_DECODED_PIXELS as u64
+}
+
 /// Decode sixel image data to an RGBA pixel buffer.
 ///
-/// Returns `None` if the data is not valid sixel.
+/// The work is bounded by the length of `data` and the size of the image, whatever the repeat
+/// counts say: an image that keeps painting over itself with repeats is shown as it was when it
+/// had painted eight times its size.
+///
+/// Returns `None` if the image is empty or larger than 16 Mi pixels.
 pub fn decode(data: &[u8]) -> Option<PixelBuffer> {
     let size = estimate_pixel_size(data);
-    if size.width == 0 || size.height == 0 {
-        return None;
-    }
-
-    let width = size.width as usize;
-    let height = size.height as usize;
-    let mut pixels = vec![0u8; width * height * 4]; // RGBA
+    let mut canvas = SixelCanvas::new(size)?;
 
     // Color palette (up to 256 entries).
-    let mut palette = [[0u8; 4]; 256];
-    // Default palette entry 0 = transparent.
+    let mut palette: [[u8; 4]; 256] =
+        std::array::from_fn(|i| rgb_color(VT340_PALETTE[i % VT340_PALETTE.len()]));
     let mut current_color: usize = 0;
     let mut x: usize = 0;
     let mut band: usize = 0;
@@ -133,17 +164,10 @@ pub fn decode(data: &[u8]) -> Option<PixelBuffer> {
         match b {
             // Sixel data characters
             0x3F..=0x7E => {
-                let bits = b - 0x3F;
-                paint_sixel_column(
-                    &mut pixels,
-                    width,
-                    height,
-                    x,
-                    band,
-                    bits,
-                    &palette[current_color],
-                );
-                x += 1;
+                if !canvas.paint(x, 1, band, b - 0x3F, palette[current_color]) {
+                    break;
+                }
+                x = x.saturating_add(1);
             }
             b'$' => x = 0,
             b'-' => {
@@ -161,19 +185,10 @@ pub fn decode(data: &[u8]) -> Option<PixelBuffer> {
                     i += 1;
                 }
                 if i < data.len() && (0x3F..=0x7E).contains(&data[i]) {
-                    let bits = data[i] - 0x3F;
-                    for _ in 0..count {
-                        paint_sixel_column(
-                            &mut pixels,
-                            width,
-                            height,
-                            x,
-                            band,
-                            bits,
-                            &palette[current_color],
-                        );
-                        x += 1;
+                    if !canvas.paint(x, count, band, data[i] - 0x3F, palette[current_color]) {
+                        break;
                     }
+                    x = x.saturating_add(count);
                 }
             }
             b'#' => {
@@ -188,18 +203,20 @@ pub fn decode(data: &[u8]) -> Option<PixelBuffer> {
                     .filter_map(|s| std::str::from_utf8(s).ok()?.parse().ok())
                     .collect();
 
-                if params.len() == 1 {
+                match params[..] {
                     // Color selection: #<index>
-                    current_color = params[0] as usize % 256;
-                } else if params.len() >= 5 && params[1] == 2 {
-                    // HLS definition: #index;2;H;L;S  (we treat as RGB for simplicity)
-                    // TODO: proper HLS-to-RGB conversion.
-                    let idx = params[0] as usize % 256;
-                    let r = (params[2] * 255 / 100) as u8;
-                    let g = (params[3] * 255 / 100) as u8;
-                    let b_val = (params[4] * 255 / 100) as u8;
-                    palette[idx] = [r, g, b_val, 255];
-                    current_color = idx;
+                    [index] => current_color = index as usize % 256,
+                    // HLS definition: #<index>;1;<hue>;<lightness>;<saturation>
+                    [index, 1, hue, lightness, saturation, ..] => {
+                        current_color = index as usize % 256;
+                        palette[current_color] = hls_color(hue, lightness, saturation);
+                    }
+                    // RGB definition, in percent: #<index>;2;<red>;<green>;<blue>
+                    [index, 2, red, green, blue, ..] => {
+                        current_color = index as usize % 256;
+                        palette[current_color] = rgb_color([red, green, blue]);
+                    }
+                    _ => {}
                 }
                 continue;
             }
@@ -220,34 +237,93 @@ pub fn decode(data: &[u8]) -> Option<PixelBuffer> {
         width: size.width,
         height: size.height,
         format: PixelFormat::Rgba8,
-        data: pixels,
+        data: canvas.pixels,
     })
 }
 
-/// Paint a single sixel column (1 pixel wide, 6 pixels tall) into the pixel
-/// buffer at position (x, band*6).
-fn paint_sixel_column(
-    pixels: &mut [u8],
+/// The opaque color of red, green and blue in percent.
+fn rgb_color(percent: [u32; 3]) -> [u8; 4] {
+    let [r, g, b] = percent.map(|value| (value.min(100) * 255 / 100) as u8);
+    [r, g, b, 255]
+}
+
+/// The opaque color of a DEC hue in degrees (blue is 0, red 120, green 240) and a lightness and
+/// saturation in percent.
+fn hls_color(hue: u32, lightness: u32, saturation: u32) -> [u8; 4] {
+    let (lightness, saturation) = (lightness.min(100), saturation.min(100));
+    // The usual hue, with red at 0.
+    let hue = (hue % 360 + 240) % 360;
+
+    // In 1/10000.
+    let chroma = (100 - (2 * lightness).abs_diff(100)) * saturation;
+    let low = lightness * 100 - chroma / 2;
+    let rising = low + chroma * (hue % 60) / 60;
+    let falling = low + chroma * (60 - hue % 60) / 60;
+    let high = low + chroma;
+
+    let [r, g, b] = match hue / 60 {
+        0 => [high, rising, low],
+        1 => [falling, high, low],
+        2 => [low, high, rising],
+        3 => [low, falling, high],
+        4 => [rising, low, high],
+        _ => [high, low, falling],
+    }
+    .map(|value| ((value * 255 + 5000) / 10000).min(255) as u8);
+    [r, g, b, 255]
+}
+
+/// The picture a decode paints, and how much more its repeats may paint.
+struct SixelCanvas {
+    pixels: Vec<u8>, // RGBA
     width: usize,
     height: usize,
-    x: usize,
-    band: usize,
-    bits: u8,
-    color: &[u8; 4],
-) {
-    if x >= width {
-        return;
+    paints_left: usize,
+}
+
+impl SixelCanvas {
+    /// A transparent canvas, or `None` if `size` is not [`decodable`].
+    fn new(size: ImagePixelSize) -> Option<Self> {
+        if !decodable(size) {
+            return None;
+        }
+        let width = usize::try_from(size.width).ok()?;
+        let height = usize::try_from(size.height).ok()?;
+        let count = width * height;
+        Some(Self {
+            pixels: vec![0; count * 4],
+            width,
+            height,
+            paints_left: count * MAX_PAINTS_PER_PIXEL,
+        })
     }
-    for bit in 0..6 {
-        if bits & (1 << bit) != 0 {
+
+    /// Paint `count` equal sixels (1 pixel wide, 6 pixels tall) from column `x` of `band`, as
+    /// far as they are inside the picture. Returns whether the decode may go on: `false`, with
+    /// nothing or not all of it painted, once its repeats painted too much.
+    fn paint(&mut self, x: usize, count: usize, band: usize, bits: u8, color: [u8; 4]) -> bool {
+        let count = count.min(self.width.saturating_sub(x));
+        if count == 0 {
+            return true;
+        }
+        for bit in 0..6 {
             let y = band * 6 + bit;
-            if y < height {
-                let offset = (y * width + x) * 4;
-                if offset + 4 <= pixels.len() {
-                    pixels[offset..offset + 4].copy_from_slice(color);
+            if y >= self.height {
+                break;
+            }
+            if bits & (1 << bit) != 0 {
+                // One paint is paid for by the byte that asked for it.
+                let Some(paints_left) = self.paints_left.checked_sub(count - 1) else {
+                    return false;
+                };
+                self.paints_left = paints_left;
+                let start = (y * self.width + x) * 4;
+                for pixel in self.pixels[start..start + count * 4].as_chunks_mut::<4>().0 {
+                    *pixel = color;
                 }
             }
         }
+        true
     }
 }
 
@@ -648,6 +724,99 @@ mod tests {
         let size = estimate_pixel_size(data);
         assert_eq!(size.width, 80);
         assert_eq!(size.height, 48);
+    }
+
+    /// The color of the pixel at `x`, `y`.
+    fn pixel(buffer: &PixelBuffer, x: usize, y: usize) -> [u8; 4] {
+        let offset = (y * buffer.width as usize + x) * 4;
+        buffer.data[offset..offset + 4].try_into().unwrap()
+    }
+
+    #[test]
+    fn a_huge_repeat_ends_with_its_row() {
+        let red = [255, 0, 0, 255];
+        // As large as a count can be, which no loop would finish.
+        let repeat = "!99999999999999999999~".repeat(3);
+        let data = format!("\"1;1;8;64#1;2;100;0;0{repeat}-~{repeat}$~-");
+
+        let shown = decode(data.as_bytes()).unwrap();
+
+        assert_eq!((shown.width, shown.height), (8, 64));
+        for x in 0..8 {
+            assert_eq!(pixel(&shown, x, 0), red);
+            assert_eq!(pixel(&shown, x, 11), red);
+            assert_eq!(pixel(&shown, x, 12), [0; 4]);
+        }
+    }
+
+    #[test]
+    fn repeats_paint_a_picture_only_so_often() {
+        let red = "#1;2;100;0;0!4096~$".repeat(MAX_PAINTS_PER_PIXEL);
+        let green = "#2;2;0;100;0!4096~$".repeat(500_000);
+
+        let shown = decode(format!("\"1;1;4096;6{red}{green}").as_bytes()).unwrap();
+        assert_eq!(pixel(&shown, 0, 0), [255, 0, 0, 255]);
+        assert_eq!(pixel(&shown, 4095, 5), [255, 0, 0, 255]);
+
+        // Blank sixels only move, and single ones cost no more than their bytes.
+        let blank = "!4096?$".repeat(100_000);
+        let single = "~$".repeat(1000);
+        let shown = decode(format!("\"1;1;4096;6{blank}{single}#2;2;0;100;0~").as_bytes()).unwrap();
+        assert_eq!(pixel(&shown, 0, 0), [0, 255, 0, 255]);
+    }
+
+    #[test]
+    fn sizes_that_cannot_be_held_are_refused() {
+        for size in ["4294967295;4294967295", "4097;4096", "1;16777217"] {
+            assert!(
+                decode(format!("\"1;1;{size}~").as_bytes()).is_none(),
+                "{size}"
+            );
+        }
+        assert!(decode(b"!4294967295~").is_none());
+    }
+
+    #[test]
+    fn an_empty_declared_size_is_measured_instead() {
+        let shown = decode(b"\"1;1;0;0~~").unwrap();
+        assert_eq!((shown.width, shown.height), (2, 6));
+    }
+
+    #[test]
+    fn hls_colors_are_converted() {
+        let color = |definition: &str| {
+            let shown = decode(format!("#1;1;{definition}~").as_bytes()).unwrap();
+            pixel(&shown, 0, 0)
+        };
+
+        assert_eq!(color("0;50;100"), [0, 0, 255, 255]);
+        assert_eq!(color("360;50;100"), [0, 0, 255, 255]);
+        assert_eq!(color("60;50;100"), [255, 0, 255, 255]);
+        assert_eq!(color("120;50;100"), [255, 0, 0, 255]);
+        assert_eq!(color("180;50;100"), [255, 255, 0, 255]);
+        assert_eq!(color("240;50;100"), [0, 255, 0, 255]);
+        assert_eq!(color("300;50;100"), [0, 255, 255, 255]);
+        assert_eq!(color("0;0;100"), [0, 0, 0, 255]);
+        assert_eq!(color("0;100;100"), [255, 255, 255, 255]);
+        assert_eq!(color("77;50;0"), [128, 128, 128, 255]);
+        // Out of range
+        assert_eq!(color("4294967295;4294967295;4294967295"), [255; 4]);
+    }
+
+    #[test]
+    fn registers_start_with_the_vt340_colors() {
+        let shown = decode(b"#1~#7~#15~#17~").unwrap();
+
+        assert_eq!(pixel(&shown, 0, 0), [51, 51, 204, 255]);
+        assert_eq!(pixel(&shown, 1, 0), [135, 135, 135, 255]);
+        assert_eq!(pixel(&shown, 2, 0), [204, 204, 204, 255]);
+        assert_eq!(pixel(&shown, 3, 0), [51, 51, 204, 255]);
+    }
+
+    #[test]
+    fn rgb_colors_out_of_range_are_the_brightest() {
+        let shown = decode(b"#1;2;4294967295;101;0~").unwrap();
+        assert_eq!(pixel(&shown, 0, 0), [255, 255, 0, 255]);
     }
 
     #[test]
