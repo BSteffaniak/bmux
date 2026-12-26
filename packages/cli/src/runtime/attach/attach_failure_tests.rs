@@ -14,7 +14,7 @@ use bmux_ipc::{Envelope, EnvelopeKind, ErrorResponse, Response, ResponsePayload}
 use bmux_pane_runtime_plugin_api::attach_runtime_commands as attach_terminal_commands;
 use bmux_pane_runtime_plugin_api::pane_runtime_commands as pane_commands;
 use bmux_test_support::wait::HANG_GUARD;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn server_error(code: bmux_ipc::ErrorCode, message: &str) -> ClientError {
@@ -1097,6 +1097,8 @@ struct FakeAttachServer {
 enum FakeAnswer {
     Reply(Vec<u8>),
     Refuse,
+    /// The server cannot do it now.
+    Unavailable,
     Silence,
 }
 
@@ -1108,6 +1110,10 @@ impl FakeAnswer {
             Self::Refuse => Some(Response::Err(ErrorResponse {
                 code: bmux_ipc::ErrorCode::InvalidRequest,
                 message: "refused by the fake server".to_string(),
+            })),
+            Self::Unavailable => Some(Response::Err(ErrorResponse {
+                code: bmux_ipc::ErrorCode::Unavailable,
+                message: "the fake server is busy".to_string(),
             })),
             Self::Silence => None,
         }
@@ -1417,11 +1423,81 @@ impl FakeAttachServer {
         self.answers.lock().unwrap().insert(operation, answer);
     }
 
+    /// Push output, say when the input barriers change, and have none, nor images: nothing is
+    /// polled or tried again.
+    fn quiet(&self) {
+        use attach_terminal_commands as commands;
+        use bmux_pane_runtime_plugin_api::attach_image_contents_v1::PaneImageDeltas;
+        use bmux_pane_runtime_plugin_api::attach_paced_frames_v1::PacedFrameSubscription;
+        self.answer(
+            "subscribe",
+            attach_state_reply(PacedFrameSubscription {
+                enabled: true,
+                stream: 1,
+                window: 4,
+            }),
+        );
+        self.barriers(Vec::<commands::InputProducerBarrierV2>::new());
+        self.answer(
+            "image-deltas",
+            attach_state_reply(PaneImageDeltas {
+                epoch: Uuid::from_u128(1),
+                deltas: Vec::new(),
+            }),
+        );
+    }
+
+    /// Answer reads of the input barriers with these from now on.
+    fn barriers(&self, barriers: Vec<attach_terminal_commands::InputProducerBarrierV2>) {
+        let barriers = Ok::<_, attach_terminal_commands::AttachCommandError>(barriers);
+        self.answer(
+            "input-producer-barriers-v2",
+            FakeAnswer::Reply(bmux_plugin_sdk::encode_service_message(&barriers).unwrap()),
+        );
+    }
+
+    /// Say from now on that the pane was split.
+    fn has_two_panes(&self) {
+        use bmux_pane_runtime_plugin_api::attach_runtime_state as state;
+        let panes = [FAKE_PANE, SECOND_PANE];
+        self.answer(
+            "attach-layout-state",
+            attach_state_reply(state::AttachLayout {
+                session_id: FAKE_SESSION,
+                context_id: Some(FAKE_CONTEXT),
+                focused_pane_id: FAKE_PANE,
+                encoded: fake_layout_payload_of(&panes, Some(false)),
+            }),
+        );
+        self.answer(
+            "attach-snapshot-state",
+            attach_state_reply(state::AttachSnapshot {
+                session_id: FAKE_SESSION,
+                context_id: Some(FAKE_CONTEXT),
+                focused_pane_id: FAKE_PANE,
+                zoomed: false,
+                layout_encoded: fake_layout_payload_of(&panes, None),
+                chunks: Vec::new(),
+                pane_mouse_protocols: Vec::new(),
+                pane_input_modes: Vec::new(),
+            }),
+        );
+    }
+
     /// Send the client a pane runtime event.
     async fn announce(&self, event: pane_events::PaneEvent) {
+        self.publish(
+            pane_events::EVENT_KIND.as_str(),
+            serde_json::to_vec(&event).unwrap(),
+        )
+        .await;
+    }
+
+    /// Send the client a plugin's event.
+    async fn publish(&self, kind: &str, payload: Vec<u8>) {
         let event = bmux_ipc::Event::PluginBusEvent {
-            kind: pane_events::EVENT_KIND.as_str().to_string(),
-            payload: serde_json::to_vec(&event).unwrap(),
+            kind: kind.to_string(),
+            payload,
         };
         let writer = self.events.upgrade().expect("an open connection");
         writer
@@ -2382,6 +2458,14 @@ impl AttachTerminal for WatchedTerminal {
         self.embedder.next_event()
     }
 
+    fn fence_private_input(&mut self) -> Result<u64> {
+        Ok(1)
+    }
+
+    fn resume_private_input(&mut self, _generation: u64) -> Result<()> {
+        Ok(())
+    }
+
     fn take_embedder_frontend(
         &mut self,
     ) -> Option<super::super::frontend_bindings::EmbedderFrontend> {
@@ -2437,6 +2521,49 @@ struct QuietAttachment {
 
 const SECOND_PANE: Uuid = Uuid::from_u128(0x9a4f);
 
+/// A plugin publishes a panel, which embeds a pane's content when it says so.
+fn publish_test_panel(
+    registry: &bmux_plugin::surface::PluginSurfaceRegistry,
+    revision: u64,
+    embeds: bool,
+) {
+    use bmux_plugin::surface::{PluginSurfaceSnapshot, PluginSurfaceTarget};
+    let mut panel = tests::embedding_panel("panel", SECOND_PANE);
+    panel.revision = revision;
+    panel.target = PluginSurfaceTarget::Explicit(ExtensionRect::new(60, 0, 20, 24));
+    if !embeds {
+        panel
+            .items
+            .retain(|item| !matches!(item.item, bmux_plugin::RenderLayerItem::Embed(_)));
+    }
+    let surfaces = vec![panel];
+    registry
+        .publish("test.panel", PluginSurfaceSnapshot { revision, surfaces })
+        .unwrap();
+}
+
+/// Wait until the loop that counts `passes` sleeps.
+async fn asleep(passes: &AtomicUsize) {
+    let mut last = (usize::MAX, Instant::now());
+    eventually("a sleeping attach loop", || {
+        let passes = passes.load(Ordering::SeqCst);
+        if passes != last.0 {
+            last = (passes, Instant::now());
+        }
+        last.1.elapsed() > Duration::from_millis(300)
+    })
+    .await;
+}
+
+/// How often the loop that counts `passes` runs in ten seconds in which nothing happens.
+async fn idle_passes(passes: &AtomicUsize, showing: &str) -> usize {
+    let before = passes.load(Ordering::SeqCst);
+    switchy_async::time::sleep(Duration::from_secs(10)).await;
+    let passes = passes.load(Ordering::SeqCst) - before;
+    println!("idle for 10 s with {showing}: {passes} passes");
+    passes
+}
+
 fn attach_state_reply<T: serde::Serialize>(value: T) -> FakeAnswer {
     use bmux_pane_runtime_plugin_api::attach_runtime_state::AttachStateError;
     FakeAnswer::Reply(
@@ -2446,24 +2573,8 @@ fn attach_state_reply<T: serde::Serialize>(value: T) -> FakeAnswer {
 
 impl QuietAttachment {
     async fn start(config: BmuxConfig) -> Self {
-        use bmux_pane_runtime_plugin_api::attach_paced_frames_v1::PacedFrameSubscription;
-        use bmux_pane_runtime_plugin_api::attach_runtime_commands as commands;
         let (client, server) = FakeAttachServer::connect(FakeSession::Present).await;
-        server.answer(
-            "subscribe",
-            attach_state_reply(PacedFrameSubscription {
-                enabled: true,
-                stream: 1,
-                window: 4,
-            }),
-        );
-        // As every server that pushes: a read that finds no such service is tried again and again.
-        let barriers =
-            Ok::<_, commands::AttachCommandError>(Vec::<commands::InputProducerBarrierV2>::new());
-        server.answer(
-            "input-producer-barriers-v2",
-            FakeAnswer::Reply(bmux_plugin_sdk::encode_service_message(&barriers).unwrap()),
-        );
+        server.quiet();
         let ((prompts, actions), frontend) =
             super::super::frontend_bindings::EmbedderFrontend::new().unwrap();
         let retirement = frontend.retirement();
@@ -2517,15 +2628,7 @@ impl QuietAttachment {
 
     /// Wait until the loop sleeps.
     async fn settle(&self) {
-        let mut last = (usize::MAX, Instant::now());
-        eventually("a sleeping attach loop", || {
-            let passes = self.passes.load(Ordering::SeqCst);
-            if passes != last.0 {
-                last = (passes, Instant::now());
-            }
-            last.1.elapsed() > Duration::from_millis(300)
-        })
-        .await;
+        asleep(&self.passes).await;
     }
 
     fn shows(&self, text: &str) -> bool {
@@ -2547,49 +2650,12 @@ impl QuietAttachment {
 
     /// A plugin publishes a panel, which embeds a pane's content when it says so.
     fn publish_panel(&self, revision: u64, embeds: bool) {
-        use bmux_plugin::surface::{PluginSurfaceSnapshot, PluginSurfaceTarget};
-        let mut panel = tests::embedding_panel("panel", SECOND_PANE);
-        panel.revision = revision;
-        panel.target = PluginSurfaceTarget::Explicit(ExtensionRect::new(60, 0, 20, 24));
-        if !embeds {
-            panel
-                .items
-                .retain(|item| !matches!(item.item, bmux_plugin::RenderLayerItem::Embed(_)));
-        }
-        let surfaces = vec![panel];
-        self.surfaces
-            .get()
-            .unwrap()
-            .publish("test.panel", PluginSurfaceSnapshot { revision, surfaces })
-            .unwrap();
+        publish_test_panel(self.surfaces.get().unwrap(), revision, embeds);
     }
 
     /// The pane was split.
     async fn split(&mut self) {
-        use bmux_pane_runtime_plugin_api::attach_runtime_state as state;
-        let panes = [FAKE_PANE, SECOND_PANE];
-        self.server.answer(
-            "attach-layout-state",
-            attach_state_reply(state::AttachLayout {
-                session_id: FAKE_SESSION,
-                context_id: Some(FAKE_CONTEXT),
-                focused_pane_id: FAKE_PANE,
-                encoded: fake_layout_payload_of(&panes, Some(false)),
-            }),
-        );
-        self.server.answer(
-            "attach-snapshot-state",
-            attach_state_reply(state::AttachSnapshot {
-                session_id: FAKE_SESSION,
-                context_id: Some(FAKE_CONTEXT),
-                focused_pane_id: FAKE_PANE,
-                zoomed: false,
-                layout_encoded: fake_layout_payload_of(&panes, None),
-                chunks: Vec::new(),
-                pane_mouse_protocols: Vec::new(),
-                pane_input_modes: Vec::new(),
-            }),
-        );
+        self.server.has_two_panes();
         self.layout_changed().await;
     }
 
@@ -2605,7 +2671,6 @@ impl QuietAttachment {
 
     /// Scroll up in the pane, whose scrollback is frozen; its history never comes.
     async fn freeze(&self) {
-        use bmux_pane_runtime_plugin_api::attach_runtime_state as state;
         super::super::scrollback_modes::set_runtime_mode(
             &attach_config_paths(),
             FAKE_SESSION,
@@ -2613,6 +2678,12 @@ impl QuietAttachment {
             bmux_config::ScrollbackMode::Frozen,
         )
         .unwrap();
+        self.scroll_into_a_capture().await;
+    }
+
+    /// Scroll up, and wait for the capture of the history that frozen scrollback takes.
+    async fn scroll_into_a_capture(&self) {
+        use bmux_pane_runtime_plugin_api::attach_runtime_state as state;
         self.server.answer(
             "attach-history-capture-v1",
             attach_state_reply(state::HistoryCaptureV1 {
@@ -2653,11 +2724,7 @@ impl QuietAttachment {
 
     /// How often the loop runs in ten seconds in which nothing happens.
     async fn idle_passes(&self, showing: &str) -> usize {
-        let before = self.passes.load(Ordering::SeqCst);
-        switchy_async::time::sleep(Duration::from_secs(10)).await;
-        let passes = self.passes.load(Ordering::SeqCst) - before;
-        println!("idle for 10 s with {showing}: {passes} passes");
-        passes
+        idle_passes(&self.passes, showing).await
     }
 
     async fn end(self) {
@@ -2892,7 +2959,8 @@ async fn press(
     .unwrap();
 }
 
-/// The server pushed output and stopped: what one round leaves is read in the next.
+/// The server refuses to push a new pane's output: what one round of reads leaves of it is read
+/// in the next.
 #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
 async fn output_left_after_a_full_round_is_read() {
     use bmux_pane_runtime_plugin_api::attach_runtime_state::AttachPaneFrames;
@@ -2929,7 +2997,7 @@ async fn output_left_after_a_full_round_is_read() {
         .server
         .announce(pane_events::PaneEvent::OutputAvailable {
             session_id: FAKE_SESSION,
-            pane_id: FAKE_PANE,
+            pane_id: SECOND_PANE,
         })
         .await;
     eventually("more reads than one round makes", || {
@@ -3394,6 +3462,7 @@ struct NativeAttachment {
     /// The servers its reconnects reach; none is left at first.
     slots: ServerSlots,
     frames: Arc<Mutex<Vec<(u64, String)>>>,
+    watch: Arc<NativeAttachWatch>,
     attach: switchy_async::task::JoinHandle<Result<AttachRunOutcome>>,
 }
 
@@ -3404,6 +3473,7 @@ impl NativeAttachment {
         let (client, server) = FakeAttachServer::connect(FakeSession::Present).await;
         server.answer("pane-direct-input", pane_takes_input());
         server.answer("write-some", pane_takes(u32::MAX));
+        server.quiet();
         let frames = Arc::new(Mutex::new(Vec::new()));
         let seen = Arc::clone(&frames);
         let (handle, mut host) = NativeAttachHost::channel(80, 24, 1, move |delivery| {
@@ -3419,6 +3489,7 @@ impl NativeAttachment {
         })
         .unwrap();
         host.set_clipboard(clipboard);
+        let watch = Arc::clone(&host.watch);
         let slots: ServerSlots = Arc::default();
         let next = Arc::clone(&slots);
         host.set_reconnect(move || {
@@ -3428,18 +3499,15 @@ impl NativeAttachment {
                     bmux_error::bail!("connection refused");
                 };
                 let (client, fake) = FakeAttachServer::connect(session).await;
+                fake.quiet();
                 *server.lock().unwrap() = Some(fake);
                 Ok(client)
             }
         });
+        let mut config = BmuxConfig::default();
+        config.clipboard.osc52 = bmux_config::ClipboardOsc52Policy::Allow;
         let attach = switchy_async::task::spawn(async move {
-            run_native_with_client(
-                client,
-                &FAKE_SESSION.to_string(),
-                BmuxConfig::default(),
-                host,
-            )
-            .await
+            run_native_with_client(client, &FAKE_SESSION.to_string(), config, host).await
         });
         eventually("the first frame", || {
             server.served("attach-snapshot-state") > 0 && !frames.lock().unwrap().is_empty()
@@ -3450,8 +3518,65 @@ impl NativeAttachment {
             handle,
             slots,
             frames,
+            watch,
             attach,
         }
+    }
+
+    fn drawn(&self) -> usize {
+        self.frames.lock().unwrap().len()
+    }
+
+    async fn settle(&self) {
+        asleep(&self.watch.passes).await;
+    }
+
+    /// Cover the window, and wait until the attachment took that and what it had left to draw.
+    async fn hide(&self) {
+        let told = self.server.served("set-view-visible");
+        self.send(NativeAttachEvent::Visibility { visible: false });
+        eventually("the hidden view reported", || {
+            self.server.served("set-view-visible") > told
+        })
+        .await;
+        self.settle().await;
+    }
+
+    /// A program prints `text` and sets the clipboard to it: the `sequence`th push of output.
+    async fn output(&self, sequence: u64, text: &str) {
+        use bmux_pane_runtime_plugin_api::attach_paced_frames_v1::PacedFrames;
+        use bmux_pane_runtime_plugin_api::attach_runtime_state as state;
+        use bmux_terminal_grid::{GridLimits, ReplicaCursor, TerminalGridStream};
+        let mut source = TerminalGridStream::new(78, 22, GridLimits::default()).unwrap();
+        source.process(text.as_bytes());
+        let mut encoded = Vec::new();
+        source
+            .grid_mut()
+            .write_frame_since(ReplicaCursor::default(), 0, &mut encoded);
+        let push = PacedFrames {
+            stream: 1,
+            sequence,
+            frames: state::AttachPaneFrames {
+                frames: vec![state::PaneFrame {
+                    pane_id: FAKE_PANE,
+                    sync_update_active: false,
+                    sync_updates_ended: 0,
+                    encoded,
+                    replay_markers: Vec::new(),
+                    clipboard_writes: vec![state::PaneClipboardWrite {
+                        selection: "c".to_owned(),
+                        text: text.to_owned(),
+                    }],
+                }],
+                frames_still_pending: false,
+            },
+        };
+        self.server
+            .publish(
+                bmux_pane_runtime_plugin_api::PACED_FRAME_PUSH_KIND,
+                bmux_ipc::encode(&push).unwrap(),
+            )
+            .await;
     }
 
     fn send(&self, event: NativeAttachEvent) {
@@ -3720,4 +3845,373 @@ async fn a_view_that_closes_ends_the_paste_under_way() {
     let request: bmux_pane_runtime_plugin_api::pane_runtime_partial_input_v1::client::WriteSomeRequest =
         bmux_plugin_sdk::decode_service_message(&payloads.lock().unwrap()[last]).unwrap();
     assert_eq!(request.data, b"\x1b[201~");
+}
+
+// ── A view nobody can see ───────────────────────────────────────────────
+
+/// While the window is covered, output goes on being applied and acknowledged and what it sets
+/// the clipboard to is copied, but nothing is drawn: not for output, a plugin's surface or a
+/// changed layout. Shown again, the view is drawn once, as it is now.
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hidden_view_draws_nothing_until_it_shows_again() {
+    let copied = Arc::new(Mutex::new(Vec::new()));
+    let copies = Arc::clone(&copied);
+    let attachment = NativeAttachment::start(move |request| {
+        if let NativeClipboardRequest::WriteText(text) = request {
+            copies.lock().unwrap().push(text);
+        }
+        Ok(None)
+    })
+    .await;
+    let applied = || attachment.server.served("applied");
+    attachment.output(1, "seen").await;
+    eventually("the first output", || attachment.shows().1.contains("seen")).await;
+    attachment.hide().await;
+    let drawn = attachment.drawn();
+
+    for revision in 1..=20_u64 {
+        attachment
+            .output(revision + 1, &format!("unseen {revision}"))
+            .await;
+        let surfaces = attachment.watch.surfaces.get().unwrap();
+        publish_test_panel(surfaces, revision, false);
+        eventually("the output applied", || {
+            applied() > usize::try_from(revision).unwrap()
+        })
+        .await;
+    }
+    attachment.server.has_two_panes();
+    let hydrated = attachment.server.served("attach-snapshot-state");
+    attachment
+        .server
+        .announce(pane_events::PaneEvent::AttachViewChanged {
+            context_id: Some(FAKE_CONTEXT),
+            session_id: FAKE_SESSION,
+            revision: 1,
+            components: vec![pane_events::AttachViewComponent::Layout],
+        })
+        .await;
+    eventually("the new layout", || {
+        attachment.server.served("attach-snapshot-state") > hydrated
+    })
+    .await;
+    attachment.output(22, "unseen 21").await;
+    eventually("the last output applied", || applied() > 21).await;
+    attachment.settle().await;
+    assert_eq!(attachment.drawn(), drawn, "nothing is drawn unseen");
+    assert_eq!(
+        copied.lock().unwrap().last().map(String::as_str),
+        Some("unseen 21")
+    );
+
+    attachment.send(NativeAttachEvent::Visibility { visible: true });
+    eventually("the view as it is now", || attachment.drawn() > drawn).await;
+    let shown = attachment.shows().1;
+    assert!(
+        shown.contains("unseen 21") && shown.contains("panel"),
+        "{shown}"
+    );
+    attachment.settle().await;
+    assert_eq!(attachment.drawn(), drawn + 1);
+    attachment.end().await;
+}
+
+/// Losing the keyboard hides nothing. That a window is covered may never be taken back, but one
+/// that gets the keyboard or the pointer is seen; and a host that asks for a frame gets it.
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_view_is_drawn_when_something_says_that_it_is_seen() {
+    use bmux_frontend_runtime::input::{InputEvent, PhysicalPoint};
+    let attachment = NativeAttachment::start(no_clipboard).await;
+    attachment.send(NativeAttachEvent::Input(InputEvent::Focus(false)));
+    attachment.output(1, "without the keyboard").await;
+    eventually("a frame without the keyboard", || {
+        attachment.shows().1.contains("without the keyboard")
+    })
+    .await;
+    let position = PhysicalPoint { x: 1.0, y: 1.0 };
+    let retry = NativeAttachEvent::RetryPresentation {
+        viewport_generation: 1,
+    };
+    let signs = [
+        (NativeAttachEvent::Input(InputEvent::Focus(true)), true),
+        (
+            NativeAttachEvent::Input(InputEvent::PointerMoved { position }),
+            true,
+        ),
+        (retry, false),
+    ];
+    for (sequence, (sign, seen)) in (2..).step_by(2).zip(signs) {
+        attachment.hide().await;
+        let text = format!("covered {sequence}");
+        attachment.output(sequence, &text).await;
+        attachment.settle().await;
+        assert!(!attachment.shows().1.contains(&text));
+        attachment.send(sign);
+        eventually("the view", || attachment.shows().1.contains(&text)).await;
+        let text = format!("then {sequence}");
+        attachment.output(sequence + 1, &text).await;
+        attachment.settle().await;
+        assert_eq!(attachment.shows().1.contains(&text), seen, "{text}");
+        attachment.send(NativeAttachEvent::Visibility { visible: true });
+        eventually("the view", || attachment.shows().1.contains(&text)).await;
+    }
+    attachment.end().await;
+}
+
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_idle_window_sleeps_shown_hidden_and_on_a_new_connection() {
+    let attachment = NativeAttachment::start(no_clipboard).await;
+    attachment.settle().await;
+    let passes = idle_passes(&attachment.watch.passes, "a window").await;
+    assert!(passes <= 2, "{passes}");
+
+    attachment.hide().await;
+    attachment.output(1, "unseen").await;
+    attachment.settle().await;
+    let passes = idle_passes(&attachment.watch.passes, "a frame owed to a hidden window").await;
+    assert!(passes <= 2, "{passes}");
+
+    attachment.lose_connection().await;
+    attachment.send(NativeAttachEvent::Visibility { visible: true });
+    let _server = attachment.reconnect().await;
+    attachment.settle().await;
+    let passes = idle_passes(&attachment.watch.passes, "a new connection").await;
+    assert!(passes <= 2, "{passes}");
+    attachment.end().await;
+}
+
+// ── Input barriers, and calls that failed ───────────────────────────────
+
+fn barrier() -> attach_terminal_commands::InputProducerBarrierV2 {
+    attach_terminal_commands::InputProducerBarrierV2 {
+        pane_id: FAKE_PANE,
+        nonce: Uuid::from_u128(0xba),
+        generation: 1,
+        entering: true,
+    }
+}
+
+fn acknowledged(server: &FakeAttachServer) -> Vec<bool> {
+    server
+        .asked::<attach_terminal_commands::client::AcknowledgeInputProducerBarrierV2Request>(
+            "acknowledge-input-producer-barrier-v2",
+        )
+        .into_iter()
+        .map(|request| request.supported)
+        .collect()
+}
+
+async fn barriers_changed(server: &FakeAttachServer) {
+    server
+        .publish(
+            bmux_pane_runtime_plugin_api::PRODUCER_BARRIERS_CHANGED_KIND,
+            Vec::new(),
+        )
+        .await;
+}
+
+/// Held input is only a slow read of the barriers. It goes on where it was once they settle.
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_idle_attachment_sleeps_while_its_input_is_held() {
+    let _alone = EMBEDDER_FRONTENDS.lock().await;
+    let attachment = QuietAttachment::start(BmuxConfig::default()).await;
+    let server = &attachment.server;
+    server.answer("pane-direct-input", pane_takes_input());
+    server.barriers(vec![barrier()]);
+    barriers_changed(server).await;
+    eventually("the acknowledgment", || acknowledged(server) == [true]).await;
+    let passes = attachment.idle_passes("its input held").await;
+    // One read a second: its timer, its request and its answer.
+    assert!(passes <= 36, "{passes}");
+    assert_eq!(acknowledged(server), [true], "acknowledged once");
+
+    let key = Event::Key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE));
+    attachment.handle.send_event(key).unwrap();
+    attachment.settle().await;
+    assert_eq!(server.inputs(), [], "held");
+    server.barriers(Vec::new());
+    barriers_changed(server).await;
+    eventually("the key", || {
+        server.inputs() == [(FAKE_PANE, b"x".to_vec())]
+    })
+    .await;
+    attachment.end().await;
+}
+
+/// A window takes no part in private input: it says so at once, and its keys go on.
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_window_declines_private_input_at_once_and_goes_on() {
+    let attachment = NativeAttachment::start(no_clipboard).await;
+    attachment.server.barriers(vec![barrier()]);
+    barriers_changed(&attachment.server).await;
+    eventually("the answer", || {
+        !acknowledged(&attachment.server).is_empty()
+    })
+    .await;
+    assert!(!acknowledged(&attachment.server).contains(&true));
+    attachment.key("x");
+    eventually("the key", || !attachment.server.inputs().is_empty()).await;
+    attachment.end().await;
+}
+
+/// A server that is too busy for a resync is asked ever less often.
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_idle_attachment_sleeps_between_resyncs_that_fail() {
+    let _alone = EMBEDDER_FRONTENDS.lock().await;
+    let mut attachment = QuietAttachment::start(BmuxConfig::default()).await;
+    for operation in ["attach-layout-state", "attach-snapshot-state"] {
+        attachment.server.answer(operation, FakeAnswer::Unavailable);
+    }
+    attachment.layout_changed().await;
+    eventually("some resyncs", || {
+        attachment.server.served("attach-snapshot-state") > 4
+    })
+    .await;
+    let passes = attachment.idle_passes("a server too busy to resync").await;
+    assert!(passes <= 20, "{passes}");
+    attachment.end().await;
+}
+
+/// A subscription that failed says nothing about the next one: it is asked for again without
+/// anything else happening, and paced as before.
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_subscription_to_output_is_asked_for_again() {
+    use bmux_pane_runtime_plugin_api::attach_paced_frames_v1::client::SubscribeRequest;
+    let _alone = EMBEDDER_FRONTENDS.lock().await;
+    let mut attachment = QuietAttachment::start(BmuxConfig::default()).await;
+    attachment
+        .server
+        .answer("subscribe", FakeAnswer::Unavailable);
+    let before = attachment.server.served("subscribe");
+    attachment.split().await;
+    eventually("two more tries", || {
+        attachment.server.served("subscribe") >= before + 2
+    })
+    .await;
+    attachment.server.quiet();
+    let failed = attachment.server.served("subscribe");
+    eventually("another try", || {
+        attachment.server.served("subscribe") > failed
+    })
+    .await;
+    attachment.settle().await;
+    let asked = attachment.server.asked::<SubscribeRequest>("subscribe");
+    assert_eq!(
+        BTreeSet::from_iter(asked.last().unwrap().pane_ids.iter().copied()),
+        BTreeSet::from([FAKE_PANE, SECOND_PANE])
+    );
+    assert_eq!(attachment.server.served("attach-pane-frame-push"), 0);
+    let passes = attachment.idle_passes("both panes pushed").await;
+    assert!(passes <= 2, "{passes}");
+    assert_eq!(attachment.server.served("subscribe"), asked.len());
+    attachment.end().await;
+}
+
+fn catalog(
+    revision: u64,
+    session_id: Uuid,
+) -> bmux_control_catalog_plugin_api::control_catalog_state::Snapshot {
+    use bmux_control_catalog_plugin_api::control_catalog_state as catalog;
+    catalog::Snapshot {
+        revision,
+        sessions: Vec::new(),
+        contexts: Vec::new(),
+        context_session_bindings: vec![catalog::ContextSessionBinding {
+            context_id: FAKE_CONTEXT,
+            session_id,
+        }],
+    }
+}
+
+async fn catalog_changed(server: &FakeAttachServer, revision: u64, full_resync: bool) {
+    use bmux_control_catalog_plugin_api::control_catalog_events as events;
+    let event = events::CatalogEvent::Changed {
+        revision,
+        scopes: Vec::new(),
+        full_resync,
+    };
+    server
+        .publish(
+            events::EVENT_KIND.as_str(),
+            serde_json::to_vec(&event).unwrap(),
+        )
+        .await;
+}
+
+/// Reading a changed catalog holds up nothing: keys go on to the pane. A read that failed is
+/// repeated, and the context then followed to the session it is in now.
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_changed_catalog_is_read_beside_the_keys_until_it_comes() {
+    let _alone = EMBEDDER_FRONTENDS.lock().await;
+    let attachment = QuietAttachment::start(BmuxConfig::default()).await;
+    let server = &attachment.server;
+    server.answer("pane-direct-input", pane_takes_input());
+    server.answer("snapshot", FakeAnswer::Silence);
+    let before = server.served("snapshot");
+    catalog_changed(server, 7, false).await;
+    eventually("a read left unanswered", || {
+        server.served("snapshot") > before
+    })
+    .await;
+    let pressed = Instant::now();
+    let key = Event::Key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE));
+    attachment.handle.send_event(key).unwrap();
+    eventually("the key", || {
+        server.inputs() == [(FAKE_PANE, b"x".to_vec())]
+    })
+    .await;
+    // Not only once the read was given up, after minutes.
+    assert!(pressed.elapsed() < Duration::from_secs(30));
+    attachment.end().await;
+
+    let attachment = QuietAttachment::start(BmuxConfig::default()).await;
+    let server = &attachment.server;
+    server.answer("snapshot", FakeAnswer::Refuse);
+    let (before, opened) = (server.served("snapshot"), server.served("attach-open"));
+    catalog_changed(server, 7, false).await;
+    eventually("two more reads", || server.served("snapshot") >= before + 2).await;
+    let moved = bmux_plugin_sdk::encode_service_message(&catalog(7, Uuid::from_u128(0x5e56)));
+    server.answer("snapshot", FakeAnswer::Reply(moved.unwrap()));
+    eventually("the other session opened", || {
+        server.served("attach-open") > opened
+    })
+    .await;
+    attachment.end().await;
+}
+
+/// The catalog of a server that started again counts from the start. What the old one said is
+/// not newer than that, also when the first read of it failed.
+#[test]
+fn a_new_connection_takes_the_catalog_whatever_its_revision() {
+    let mut state = view();
+    apply_control_catalog_snapshot(&mut state, catalog(9, FAKE_SESSION));
+    assert_eq!(state.control_catalog_revision, 9);
+    let info = AttachOpenInfo {
+        context_id: Some(FAKE_CONTEXT),
+        session_id: FAKE_SESSION,
+        can_write: true,
+    };
+    resume_view_after_reconnect(&mut state, info);
+    assert!(state.catalog_needs_refresh, "read until an answer comes");
+    note_catalog_changed(&mut state, 2, false);
+    assert!(state.catalog_needs_reconcile);
+    state.catalog_needs_refresh = false;
+    apply_background_catalog_snapshot(&mut state, catalog(2, FAKE_SESSION));
+    assert_eq!(state.control_catalog_revision, 2);
+    // A full resync takes whatever comes, too.
+    note_catalog_changed(&mut state, 1, true);
+    assert!(state.catalog_needs_refresh);
+    apply_background_catalog_snapshot(&mut state, catalog(1, FAKE_SESSION));
+    assert_eq!(state.control_catalog_revision, 1);
+}
+
+/// The attachment runs with the configuration it was given: entering scrollback reads no other.
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn scrollback_freezes_as_the_attachments_own_configuration_says() {
+    let _alone = EMBEDDER_FRONTENDS.lock().await;
+    let mut config = BmuxConfig::default();
+    config.behavior.scrollback.mode = bmux_config::ScrollbackMode::Frozen;
+    let attachment = QuietAttachment::start(config).await;
+    attachment.scroll_into_a_capture().await;
+    attachment.end().await;
 }

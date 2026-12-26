@@ -884,6 +884,16 @@ pub struct NativeAttachHost {
     reconnect: Option<super::reconnect::AttachReconnect>,
     presentation_events_tap: Option<PresentationEventsTap>,
     alerts: Option<NativeAlertHandler>,
+    #[cfg(test)]
+    watch: Arc<NativeAttachWatch>,
+}
+
+/// What a test sees of a native attachment's loop.
+#[cfg(test)]
+#[derive(Default)]
+struct NativeAttachWatch {
+    passes: std::sync::atomic::AtomicUsize,
+    surfaces: std::sync::OnceLock<Arc<bmux_plugin::surface::PluginSurfaceRegistry>>,
 }
 
 /// Shows what the alert gate admitted (the bell, desktop notifications) for a native host.
@@ -1121,6 +1131,8 @@ impl NativeAttachHost {
                 reconnect: None,
                 presentation_events_tap: None,
                 alerts: None,
+                #[cfg(test)]
+                watch: Arc::default(),
             },
         ))
     }
@@ -1315,6 +1327,17 @@ impl AttachHost for NativeAttachHost {
     }
     fn restore_after_attach_ui(&mut self) -> Result<()> {
         Ok(())
+    }
+    // Called once in every pass.
+    #[cfg(test)]
+    fn observe_scrollback(&self, _active: bool) {
+        self.watch
+            .passes
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+    #[cfg(test)]
+    fn observe_surfaces(&self, surfaces: &Arc<bmux_plugin::surface::PluginSurfaceRegistry>) {
+        let _ = self.watch.surfaces.set(Arc::clone(surfaces));
     }
     #[cfg(any(
         feature = "image-sixel",

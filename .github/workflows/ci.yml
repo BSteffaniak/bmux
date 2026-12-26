@@ -747,6 +747,13 @@ jobs:
         shell: bash
         run: cargo nextest run -p bmux_cli --test remote_access --no-fail-fast
 
+      # An idle attach loop has to sleep. One that wakes itself again and again only when two
+      # clock readings differ goes unseen on a coarse clock: run these with none ever equal.
+      - name: Idle attach loop with a precise clock
+        if: ${{ runner.os == 'Linux' && !cancelled() }}
+        shell: bash
+        run: scripts/with-precise-clock.sh cargo nextest run -p bmux_cli --lib --no-fail-fast -E 'test(/^runtime::attach::.*idle/)'
+
       # Manual runs also report the gates still waiting on a lane, without failing the job.
       - name: Ignored remote access gates (informational)
         if: ${{ github.event_name == 'workflow_dispatch' }}
