@@ -251,6 +251,8 @@ struct ForwardingCaller {
     forwarded: Mutex<Vec<String>>,
     drop_next_mutation_response: std::sync::atomic::AtomicBool,
     incompatible_protocol: std::sync::atomic::AtomicBool,
+    /// The leader's release does not provide `cluster-peer-observe`.
+    earlier_leader: std::sync::atomic::AtomicBool,
 }
 
 impl Default for ForwardingCaller {
@@ -271,6 +273,7 @@ impl Default for ForwardingCaller {
             forwarded: Mutex::default(),
             drop_next_mutation_response: std::sync::atomic::AtomicBool::new(false),
             incompatible_protocol: std::sync::atomic::AtomicBool::new(false),
+            earlier_leader: std::sync::atomic::AtomicBool::new(false),
         }
     }
 }
@@ -303,6 +306,38 @@ impl ForwardingCaller {
             });
         }
         bmux_plugin_sdk::encode_service_message(&response)
+    }
+
+    /// The leader's answer to a member that asks what it knows of the workers.
+    fn peer_observation_response(
+        &self,
+        leader: &ControlServiceHandle<Self>,
+        runtime: &tokio::runtime::Handle,
+        payload: &[u8],
+    ) -> PluginResult<Vec<u8>> {
+        if self
+            .earlier_leader
+            .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            return Err(PluginError::UnsupportedHostOperation {
+                operation: "no provider",
+            });
+        }
+        let request: bmux_cluster_plugin_api::cluster_peer_observe::client::ObserveWorkersRequest =
+            decode_service_message(payload)?;
+        let (_, requested) = authenticate_request(
+            leader.caller.as_ref(),
+            super::PEER_OBSERVE_OPERATION,
+            leader.local_node_id,
+            request.request,
+        )
+        .unwrap();
+        let requested: Option<String> = decode_service_message(&requested)?;
+        let response = tokio::task::block_in_place(|| {
+            runtime.block_on(leader.observe_workers_or_forward(requested.as_deref()))
+        })
+        .map(Option::unwrap);
+        encode_service_message(&response)
     }
 
     fn bounded_forwarding_response(
@@ -465,6 +500,9 @@ impl ServiceCaller for ForwardingCaller {
         ) {
             ("cluster-peer-mutate/v1", "mutate") => {
                 self.peer_mutation_response(leader.as_ref(), &runtime, &invocation.payload)?
+            }
+            ("cluster-peer-observe/v1", "observe_workers") => {
+                self.peer_observation_response(leader.as_ref(), &runtime, &invocation.payload)?
             }
             (
                 "cluster-bounded-control-command/v1",
@@ -884,6 +922,288 @@ async fn follower_forwards_membership_reads_for_admitted_requests_as_the_plugin(
     );
     leader.shutdown().await.unwrap();
     follower.shutdown().await.unwrap();
+}
+
+const LEADER: &str = "tls://leader:7443";
+const FOLLOWER: &str = "tls://follower:7443";
+
+/// A leader and a follower, both workers, and the follower's control service.
+struct WorkspaceCluster {
+    leader: ConsensusNode,
+    follower: ConsensusNode,
+    caller: Arc<ForwardingCaller>,
+    service: ControlServiceHandle<ForwardingCaller>,
+    _roots: [TempDir; 2],
+}
+
+impl WorkspaceCluster {
+    async fn start() -> Self {
+        let roots = [TempDir::new().unwrap(), TempDir::new().unwrap()];
+        let (leader_caller, caller, enrollment) =
+            enrolled_forwarding_callers(Some(crate::membership::initializer_capabilities()));
+        let node_id = |caller: &ForwardingCaller| {
+            *crate::membership::load_node_identity(caller)
+                .unwrap()
+                .unwrap()
+                .node_id()
+        };
+        let (leader_id, follower_id) = (node_id(&leader_caller), node_id(&caller));
+        let (leader, follower) = start_forwarding_nodes(
+            &roots[0],
+            &roots[1],
+            leader_id,
+            follower_id,
+            &enrollment.member.cluster_id,
+        )
+        .await;
+        let registry = ConsensusNodeRegistry::default();
+        registry.insert(leader_id, leader.clone()).unwrap();
+        registry.insert(follower_id, follower.clone()).unwrap();
+        crate::consensus_membership::publish_members(
+            leader.clone(),
+            &leader_id.to_string(),
+            enrollment.members,
+        )
+        .await
+        .unwrap();
+        // The follower finds the leader's endpoint in the membership it applied.
+        crate::consensus_runtime::tests::wait_for_revision(
+            &follower,
+            leader.read_stale_view().unwrap().revision,
+        )
+        .await;
+        caller.set_leader(Arc::new(ControlServiceHandle::new(
+            leader_caller,
+            leader_id,
+            registry.clone(),
+        )));
+        let service = ControlServiceHandle::new(caller.clone(), follower_id, registry);
+        Self {
+            leader,
+            follower,
+            caller,
+            service,
+            _roots: roots,
+        }
+    }
+
+    async fn stop(self) {
+        self.leader.shutdown().await.unwrap();
+        self.follower.shutdown().await.unwrap();
+    }
+
+    /// What the leader's reconciler commits for the next launch.
+    async fn settle_next_launch(
+        &self,
+        availability: bmux_cluster_plugin_api::cluster_types::PaneAvailability,
+        reason: Option<&str>,
+    ) {
+        use bmux_cluster_plugin_api::cluster_types::PaneAvailability;
+        let pane = loop {
+            let view = self.leader.read_linearizable_view().await.unwrap();
+            let pending = view.panes.into_iter().find(|pane| {
+                pane.execution.is_some() && pane.availability == PaneAvailability::Pending
+            });
+            if let Some(pane) = pending {
+                break pane;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        };
+        self.commit(ControlCommandRequest::SetPaneAvailability {
+            pane_id: pane.pane_id,
+            expected_revision: pane.revision,
+            assignment: pane.execution.unwrap(),
+            availability,
+            reason: reason.map(ToString::to_string),
+        })
+        .await;
+    }
+
+    async fn commit(&self, request: ControlCommandRequest) {
+        let mut command = command(0, 0);
+        command.command_id.value = switchy_uuid::Uuid::new_v4();
+        command.request = request;
+        let response = self.leader.mutate(command).await.unwrap();
+        assert!(
+            matches!(
+                response.result,
+                bmux_cluster_plugin_api::cluster_types::ControlCommandResult::Accepted { .. }
+            ),
+            "{response:?}"
+        );
+    }
+
+    /// Creates workspace `dev` on the leader while its launch ends like this.
+    async fn create(
+        &self,
+        availability: bmux_cluster_plugin_api::cluster_types::PaneAvailability,
+        reason: Option<&str>,
+    ) -> Result<
+        bmux_cluster_plugin_api::cluster_workspace_types::WorkspacePlaced,
+        ControlServiceError,
+    > {
+        tokio::join!(
+            crate::workspace_service::create(&self.service, "dev", launch_on_leader()),
+            self.settle_next_launch(availability, reason),
+        )
+        .0
+    }
+}
+
+fn launch_on_leader() -> bmux_cluster_plugin_api::cluster_workspace_types::WorkspaceLaunch {
+    bmux_cluster_plugin_api::cluster_workspace_types::WorkspaceLaunch {
+        node: Some(LEADER.to_string()),
+        program: None,
+        args: Vec::new(),
+        cols: 80,
+        rows: 24,
+    }
+}
+
+fn reason_of<T: std::fmt::Debug>(result: Result<T, ControlServiceError>) -> String {
+    match result.unwrap_err() {
+        ControlServiceError::Rejected {
+            error:
+                bmux_cluster_plugin_api::cluster_types::ControlCommandError::InvalidTransition {
+                    reason,
+                },
+        } => reason,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// The leader starts panes, so a member asks it which workers can be reached;
+/// only a leader of an earlier release leaves the member to look for itself.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_pane_is_placed_by_what_the_leader_observes() {
+    use bmux_cluster_plugin_api::cluster_types::MemberLivenessState;
+    let cluster = WorkspaceCluster::start().await;
+    let view = cluster
+        .service
+        .read_linearizable_or_forward()
+        .await
+        .unwrap();
+    let liveness = |observed: &[bmux_cluster_plugin_api::cluster_types::MemberStatus],
+                    endpoint: &str| {
+        observed
+            .iter()
+            .find(|status| status.member.endpoint.as_deref() == Some(endpoint))
+            .map(|status| status.liveness)
+    };
+
+    // Nothing answers the leader's own calls.
+    let observed = crate::workspace_service::observe(&cluster.service, &view, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        liveness(&observed, LEADER),
+        Some(MemberLivenessState::Local)
+    );
+    assert_eq!(
+        liveness(&observed, FOLLOWER),
+        Some(MemberLivenessState::Unreachable)
+    );
+    let observed = crate::workspace_service::observe(&cluster.service, &view, Some(FOLLOWER))
+        .await
+        .unwrap();
+    assert_eq!(observed.len(), 1);
+    let error =
+        crate::workspace_service::choose_member(&view, &observed, Some(FOLLOWER)).unwrap_err();
+    assert!(error.contains("cannot be reached"), "{error}");
+
+    cluster
+        .caller
+        .earlier_leader
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let observed = crate::workspace_service::observe(&cluster.service, &view, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        liveness(&observed, FOLLOWER),
+        Some(MemberLivenessState::Local)
+    );
+    assert!(matches!(
+        liveness(&observed, LEADER),
+        Some(MemberLivenessState::Reachable | MemberLivenessState::Untrusted)
+    ));
+    cluster.stop().await;
+}
+
+/// A queued launch can be cancelled, and a failed one does not keep its name.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_queued_workspace_is_cancelled_and_a_failed_one_replaced() {
+    use bmux_cluster_plugin_api::cluster_types::{ControlCommandError, PaneAvailability};
+    let cluster = WorkspaceCluster::start().await;
+    let service = &cluster.service;
+
+    let waits = Some("leader cannot be reached");
+    let queued = reason_of(cluster.create(PaneAvailability::Unavailable, waits).await);
+    let again =
+        reason_of(crate::workspace_service::create(service, "dev", launch_on_leader()).await);
+    for reason in [queued, again] {
+        assert!(
+            reason.contains("still queued: leader cannot be reached")
+                && reason.contains("bmux cluster workspace remove dev"),
+            "{reason}"
+        );
+    }
+    let removed = crate::workspace_service::remove(service, "dev")
+        .await
+        .unwrap();
+    assert_eq!(removed.unconfirmed_node.as_deref(), Some(LEADER));
+    let view = cluster.leader.read_linearizable_view().await.unwrap();
+    assert_eq!((view.panes.len(), view.tabs.len()), (0, 0));
+    assert_eq!(
+        crate::workspace_service::list(service).await.unwrap().len(),
+        0
+    );
+    assert!(matches!(
+        crate::workspace_service::remove(service, "dev").await,
+        Err(ControlServiceError::Rejected {
+            error: ControlCommandError::NotFound { .. }
+        })
+    ));
+
+    // Each replacement is a new execution in a new workspace.
+    let mut executions = std::collections::BTreeSet::new();
+    for _ in 0..2 {
+        let failed = cluster
+            .create(PaneAvailability::Failed, Some("refused"))
+            .await;
+        let reason = reason_of(failed);
+        assert!(reason.contains("refused"), "{reason}");
+        let view = cluster.leader.read_linearizable_view().await.unwrap();
+        assert_eq!(view.panes.len(), 1);
+        executions.insert(view.panes[0].execution.clone().unwrap().execution_id.value);
+    }
+    // A removal that was interrupted after its first step.
+    let pane = cluster.leader.read_linearizable_view().await.unwrap().panes[0].clone();
+    cluster
+        .commit(ControlCommandRequest::RemovePane {
+            pane_id: pane.pane_id,
+            expected_revision: pane.revision,
+            expected_generation: None,
+        })
+        .await;
+    let placed = cluster.create(PaneAvailability::Ready, None).await.unwrap();
+    assert_eq!(placed.warning, None);
+    assert!(!placed.workspace.created);
+    let view = cluster.leader.read_linearizable_view().await.unwrap();
+    executions.insert(view.panes[0].execution.clone().unwrap().execution_id.value);
+    assert_eq!(executions.len(), 3);
+
+    let listed = crate::workspace_service::list(service).await.unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!((listed[0].panes, listed[0].ready), (1, 1));
+    assert!(matches!(
+        crate::workspace_service::create(service, "dev", launch_on_leader()).await,
+        Err(ControlServiceError::Rejected {
+            error: ControlCommandError::AlreadyExists { .. }
+        })
+    ));
+    let reason = reason_of(crate::workspace_service::remove(service, "dev").await);
+    assert!(reason.contains("has a pane that started"), "{reason}");
+    cluster.stop().await;
 }
 
 fn bounded_invocations(count: usize) -> Vec<String> {

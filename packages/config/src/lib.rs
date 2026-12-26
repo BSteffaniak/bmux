@@ -15,6 +15,8 @@ use std::path::PathBuf;
 use switchy_error_derive::Error;
 
 pub mod application;
+mod atomic_write;
+mod check;
 mod document_composition;
 mod engine;
 
@@ -26,6 +28,11 @@ pub use application::{
     ConfigFamilyResolution, ConfigLayer, ConfigRequirement, ConfigSource,
     capture_host_configuration, resolve_application_configuration,
     resolve_application_configuration_with_context,
+};
+pub use atomic_write::update_file;
+pub use check::{
+    ConfigCheck, ConfigProblem, ConfigProblemKind, check_config_files, check_config_text,
+    load_config_text, quoted_key,
 };
 
 const STARTUP_SNAPSHOT_MARKER: &str = "_bmux_startup_snapshot";
@@ -705,32 +712,45 @@ fn resolve_config_override_path(value: &std::ffi::OsStr) -> PathBuf {
 }
 
 fn reject_removed_presentation_settings(value: &bmux_toml::Value, path: &str) -> Result<()> {
-    let Some(table) = value.as_table() else {
-        return Ok(());
-    };
-    for (key, child) in table {
-        let child_path = if path.is_empty() {
-            key.clone()
-        } else {
-            format!("{path}.{key}")
-        };
+    let prefix: Vec<_> = path
+        .split('.')
+        .filter(|part| !part.is_empty())
+        .map(str::to_owned)
+        .collect();
+    removed_presentation_setting(value, &prefix).map_or(Ok(()), |(path, message)| {
+        Err(ConfigError::InvalidValue {
+            field: path.join("."),
+            value: message.to_owned(),
+        })
+    })
+}
+
+/// The first setting in `value`, which is at `path`, that bmux had once, and what is there
+/// instead.
+fn removed_presentation_setting(
+    value: &bmux_toml::Value,
+    path: &[String],
+) -> Option<(Vec<String>, &'static str)> {
+    for (key, child) in value.as_table()? {
+        let mut child_path = path.to_vec();
+        child_path.push(key.clone());
         if key == "status_bar" && path.is_empty() {
-            return Err(ConfigError::InvalidValue {
-                field: child_path,
-                value: "removed; configure plugins.settings.\"bmux.tab_bar\" or plugins.settings.\"bmux.sidebar\" instead"
-                    .to_string(),
-            });
+            return Some((
+                child_path,
+                "removed; configure plugins.settings.\"bmux.tab_bar\" or plugins.settings.\"bmux.sidebar\" instead",
+            ));
         }
-        if key == "status_position" && path.ends_with("appearance") {
-            return Err(ConfigError::InvalidValue {
-                field: child_path,
-                value: "removed; configure plugins.settings.\"bmux.tab_bar\".placement instead"
-                    .to_string(),
-            });
+        if key == "status_position" && path.last().is_some_and(|table| table == "appearance") {
+            return Some((
+                child_path,
+                "removed; configure plugins.settings.\"bmux.tab_bar\".placement instead",
+            ));
         }
-        reject_removed_presentation_settings(child, &child_path)?;
+        if let Some(found) = removed_presentation_setting(child, &child_path) {
+            return Some(found);
+        }
     }
-    Ok(())
+    None
 }
 
 fn load_toml_file(path: &std::path::Path) -> Result<bmux_toml::Value> {
@@ -744,14 +764,28 @@ fn load_toml_file(path: &std::path::Path) -> Result<bmux_toml::Value> {
     Ok(value)
 }
 
+const fn file_layer(path: PathBuf) -> bmux_config_composition::Layer {
+    bmux_config_composition::Layer::File {
+        path,
+        requirement: bmux_config_composition::Requirement::Required,
+    }
+}
+
 fn merged_raw_config_value_with_overrides(
     base_path: &std::path::Path,
     explicit_overrides: Option<&ConfigLoadOverrides>,
 ) -> Result<Option<bmux_toml::Value>> {
-    let mut source_paths = Vec::new();
-    if switchy_fs::exists(base_path) {
-        source_paths.push(base_path.to_path_buf());
-    }
+    let primary = switchy_fs::exists(base_path).then(|| file_layer(base_path.to_path_buf()));
+    merged_raw_config_value_with_primary(base_path, primary, explicit_overrides)
+}
+
+/// The layers of the configuration at `base_path`, with `primary` as what that file holds.
+fn merged_raw_config_value_with_primary(
+    base_path: &std::path::Path,
+    primary: Option<bmux_config_composition::Layer>,
+    explicit_overrides: Option<&ConfigLoadOverrides>,
+) -> Result<Option<bmux_toml::Value>> {
+    let mut sources: Vec<_> = primary.into_iter().collect();
 
     // Apply override layers (base / env / cli) only when:
     //   - the caller provided explicit non-empty overrides, OR
@@ -770,18 +804,10 @@ fn merged_raw_config_value_with_overrides(
 
     if !include_override_layers {
         let value = engine::compose(
-            source_paths
+            sources
                 .into_iter()
                 .enumerate()
-                .map(|(index, path)| {
-                    (
-                        format!("file:{index}"),
-                        bmux_config_composition::Layer::File {
-                            path,
-                            requirement: bmux_config_composition::Requirement::Required,
-                        },
-                    )
-                })
+                .map(|(index, layer)| (format!("file:{index}"), layer))
                 .collect(),
         )?;
         if let Some(value) = &value {
@@ -808,12 +834,12 @@ fn merged_raw_config_value_with_overrides(
         && let Some(base) = resolved_overrides.base_config_path.as_ref()
         && switchy_fs::exists(base)
     {
-        source_paths.insert(0, base.clone());
+        sources.insert(0, file_layer(base.clone()));
     }
 
     let state_overlay_path = ConfigPaths::default().state_config_file();
     if switchy_fs::exists(&state_overlay_path) {
-        source_paths.push(state_overlay_path);
+        sources.push(file_layer(state_overlay_path));
     }
 
     if let Some(value) = resolved_overrides.env_config_path {
@@ -821,21 +847,13 @@ fn merged_raw_config_value_with_overrides(
         if !switchy_fs::exists(&path) {
             return Err(ConfigError::FileNotFound { path });
         }
-        source_paths.push(path);
+        sources.push(file_layer(path));
     }
 
-    let mut layers: Vec<_> = source_paths
+    let mut layers: Vec<_> = sources
         .into_iter()
         .enumerate()
-        .map(|(index, path)| {
-            (
-                format!("file:{index}"),
-                bmux_config_composition::Layer::File {
-                    path,
-                    requirement: bmux_config_composition::Requirement::Required,
-                },
-            )
-        })
+        .map(|(index, layer)| (format!("file:{index}"), layer))
         .collect();
     if let Some(text) = resolved_overrides.env_config_toml {
         layers.push((
@@ -848,13 +866,7 @@ fn merged_raw_config_value_with_overrides(
         if !switchy_fs::exists(&path) {
             return Err(ConfigError::FileNotFound { path });
         }
-        layers.push((
-            "cli".into(),
-            bmux_config_composition::Layer::File {
-                path,
-                requirement: bmux_config_composition::Requirement::Required,
-            },
-        ));
+        layers.push(("cli".into(), file_layer(path)));
     }
     let merged = engine::compose(layers)?;
     if let Some(value) = &merged {
@@ -1817,11 +1829,15 @@ pub enum ClientDiagnosticLevel {
 #[config_doc(section = "logs")]
 #[serde(default)]
 pub struct LogsConfig {
-    /// Default completed-log retention for sinks that do not override it.
-    pub retention_days: u64,
-    /// Default maximum total disk usage in MiB for sinks that do not override it.
-    pub max_total_mb: usize,
-    /// Background prune cadence in seconds for long-running processes.
+    /// Days to keep completed logs whose own section does not say. Unset: 14, and
+    /// 7 for clients. 0 keeps them.
+    pub retention_days: Option<u64>,
+    /// Maximum disk usage in MiB of each kind of log (server, clients, other
+    /// commands) whose own section does not say. Unset: 512 for the server, 256
+    /// for clients, 64 for other commands. 0 sets no limit.
+    pub max_total_mb: Option<usize>,
+    /// Seconds between prunings in long-running processes, which also prune at
+    /// their start and when a log file is full. 0 disables these.
     pub prune_interval_secs: u64,
     /// Server process diagnostic log settings.
     #[config_doc(nested)]
@@ -1834,11 +1850,56 @@ pub struct LogsConfig {
 impl Default for LogsConfig {
     fn default() -> Self {
         Self {
-            retention_days: 14,
-            max_total_mb: 1024,
+            retention_days: None,
+            max_total_mb: None,
             prune_interval_secs: 3600,
             server: ServerLogConfig::default(),
             client: ClientLogConfig::default(),
+        }
+    }
+}
+
+/// How much of one kind of log is kept. In each, 0 sets no limit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LogLimits {
+    /// The size in MiB at which a file is rotated.
+    pub segment_mb: usize,
+    /// Days to keep completed logs.
+    pub retention_days: u64,
+    /// The size in MiB of all files together.
+    pub max_total_mb: usize,
+}
+
+impl LogsConfig {
+    /// The limits of the server's logs.
+    #[must_use]
+    pub fn server_limits(&self) -> LogLimits {
+        let server = &self.server;
+        LogLimits {
+            segment_mb: server.segment_mb,
+            retention_days: server.retention_days.or(self.retention_days).unwrap_or(14),
+            max_total_mb: server.max_total_mb.or(self.max_total_mb).unwrap_or(512),
+        }
+    }
+
+    /// The limits of the logs of attached clients.
+    #[must_use]
+    pub fn client_limits(&self) -> LogLimits {
+        let client = &self.client;
+        LogLimits {
+            segment_mb: client.segment_mb,
+            retention_days: client.retention_days.or(self.retention_days).unwrap_or(7),
+            max_total_mb: client.max_total_mb.or(self.max_total_mb).unwrap_or(256),
+        }
+    }
+
+    /// The limits of the log that all other commands share.
+    #[must_use]
+    pub fn command_limits(&self) -> LogLimits {
+        LogLimits {
+            segment_mb: 8,
+            retention_days: self.retention_days.unwrap_or(14),
+            max_total_mb: self.max_total_mb.unwrap_or(64),
         }
     }
 }
@@ -1852,10 +1913,10 @@ pub struct ServerLogConfig {
     pub mode: DiagnosticLogModeConfig,
     /// Segment rotation size in MiB.
     pub segment_mb: usize,
-    /// Completed-run retention in days.
-    pub retention_days: u64,
-    /// Maximum total disk usage in MiB.
-    pub max_total_mb: usize,
+    /// Days to keep completed logs. Unset: as `logs.retention_days` says.
+    pub retention_days: Option<u64>,
+    /// Maximum disk usage in MiB. Unset: as `logs.max_total_mb` says.
+    pub max_total_mb: Option<usize>,
 }
 
 impl Default for ServerLogConfig {
@@ -1863,8 +1924,8 @@ impl Default for ServerLogConfig {
         Self {
             mode: DiagnosticLogModeConfig::Segmented,
             segment_mb: 16,
-            retention_days: 14,
-            max_total_mb: 512,
+            retention_days: None,
+            max_total_mb: None,
         }
     }
 }
@@ -1880,10 +1941,10 @@ pub struct ClientLogConfig {
     pub diagnostic_level: ClientDiagnosticLevel,
     /// Segment rotation size in MiB.
     pub segment_mb: usize,
-    /// Completed-run retention in days.
-    pub retention_days: u64,
-    /// Maximum total disk usage in MiB.
-    pub max_total_mb: usize,
+    /// Days to keep completed logs. Unset: as `logs.retention_days` says.
+    pub retention_days: Option<u64>,
+    /// Maximum disk usage in MiB. Unset: as `logs.max_total_mb` says.
+    pub max_total_mb: Option<usize>,
     /// Slow frame warning threshold in milliseconds.
     pub slow_frame_ms: u64,
     /// Slow terminal write warning threshold in milliseconds.
@@ -1898,8 +1959,8 @@ impl Default for ClientLogConfig {
             mode: DiagnosticLogModeConfig::Segmented,
             diagnostic_level: ClientDiagnosticLevel::Basic,
             segment_mb: 8,
-            retention_days: 7,
-            max_total_mb: 256,
+            retention_days: None,
+            max_total_mb: None,
             slow_frame_ms: 50,
             slow_terminal_write_ms: 25,
             metrics_window_ms: 1000,
@@ -5891,6 +5952,35 @@ timeout_profile = "missing"
         assert_eq!(
             config.behavior.scrollback.pane_rules,
             [] as [crate::ScrollbackPaneRule; 0]
+        );
+    }
+
+    #[test]
+    fn log_limits_fall_back_to_the_common_ones_and_then_to_their_defaults() {
+        let limits = |toml: &str| {
+            let path = temp_config_path();
+            std::fs::write(&path, toml).expect("write logs config");
+            let logs = BmuxConfig::load_from_path(&path)
+                .expect("load logs config")
+                .logs;
+            std::fs::remove_dir_all(path.parent().expect("temp config parent")).ok();
+            [
+                logs.server_limits(),
+                logs.client_limits(),
+                logs.command_limits(),
+            ]
+            .map(|limits| (limits.retention_days, limits.max_total_mb))
+        };
+        assert_eq!(limits(""), [(14, 512), (7, 256), (14, 64)]);
+        assert_eq!(
+            limits("[logs]\nretention_days = 3\nmax_total_mb = 100\n"),
+            [(3, 100); 3]
+        );
+        assert_eq!(
+            limits(
+                "[logs]\nretention_days = 3\nmax_total_mb = 100\n[logs.server]\nretention_days = 0\n[logs.client]\nmax_total_mb = 9\n"
+            ),
+            [(0, 100), (3, 9), (3, 100)]
         );
     }
 

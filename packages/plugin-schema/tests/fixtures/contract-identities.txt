@@ -60,7 +60,7 @@ plugins/cluster-plugin-api/bpdl/cluster-plugin.bpdl cluster-control-state/v1 6cf
 plugins/cluster-plugin-api/bpdl/cluster-plugin.bpdl cluster-control-state/v2 3324b414590afbc10f688d6efbd4de2d0973a388048a719bdc3d77bdcc61a849
 plugins/cluster-plugin-api/bpdl/cluster-plugin.bpdl cluster-attach-command/v1 07ebc71fae3807f6b9d89212c04daddd77a065cc69c1718fc65adc5ab61f46c5
 plugins/cluster-plugin-api/bpdl/cluster-plugin.bpdl cluster-attach-state/v2 6f4a849077db1791955a624309c7bb3d55b9b2f34d90ebe3f5dafb2d83e89838
-plugins/cluster-plugin-api/bpdl/cluster-plugin.bpdl cluster-worker-command/v2 cf9f24f9c9269f125ea62f1c8c09801031ae099bb413c5e549fc476d3c7f5e61
+plugins/cluster-plugin-api/bpdl/cluster-plugin.bpdl cluster-worker-command/v3 7f22d9b681de02d46be941efc0e323a50f5b3fbdb986b1f053a2da7e400fa38e
 plugins/cluster-plugin-api/bpdl/cluster-plugin.bpdl cluster-worker-state/v2 1343dc8621be5e807f8a344606c239b8af83c87ed78bdf004d8b94438dde5f51
 plugins/cluster-plugin-api/bpdl/cluster-plugin.bpdl cluster-control-watch/v1 1b3de06c65a494a6e2d02fbf53e62568bb4faf40671eaf512c88a0cf14ddf87d
 plugins/cluster-plugin-api/bpdl/cluster-plugin.bpdl cluster-worker-stream/v1 ce2e5050ba187ac6d0dd4907d267cb25aac1eb5e36d0fd5cb8ab8b088b9f0b81
@@ -75,10 +75,13 @@ plugins/cluster-plugin-api/bpdl/cluster-plugin.bpdl cluster-consensus-snapshot/v
 plugins/cluster-plugin-api/bpdl/cluster-plugin.bpdl cluster-consensus-vote-types 201bdb585ab4800a646bbdff3ae7f89812a044e47e03cdb89c532bdfc1b9946e
 plugins/cluster-plugin-api/bpdl/cluster-plugin.bpdl cluster-peer-auth/v1 e0b80fcdc33ae2a42fc133a865ed2a6595a1518d7e189c29e687b588bb6a0e6b
 plugins/cluster-plugin-api/bpdl/cluster-plugin.bpdl cluster-peer-read/v1 2023843ff8c45c7887e54c427e8bb94a35a9d51a903b69994970f02f45cfd2cd
+plugins/cluster-plugin-api/bpdl/cluster-plugin.bpdl cluster-peer-observe/v1 1991393ed64feddb97e78636600350c332c9b1cbfb805f7d12110c92f817ff0c
 plugins/cluster-plugin-api/bpdl/cluster-plugin.bpdl cluster-peer-mutate/v1 6e498cb4b0d94eaaf393c57fa65de0ddca0aaa8238bad245dbbee91fa4a239fa
+plugins/cluster-plugin-api/bpdl/cluster-plugin.bpdl cluster-peer-lease/v1 4454bf859c89cc0be9b69a3dd30fa3402cdd5ccf19f4339a4c361b429a091f49
 plugins/cluster-plugin-api/bpdl/cluster-plugin.bpdl cluster-peer-voter-change/v1 804164d52bef860335b8e412351b252e76bb6305ef624c93e838aa9383696175
 plugins/cluster-plugin-api/bpdl/cluster-plugin.bpdl cluster-workspace-types 5d3bd1d3b465a4fa66054d02c158e730cbdd2a4c3f0d4f43b55a0f9eb7c71a3d
 plugins/cluster-plugin-api/bpdl/cluster-plugin.bpdl cluster-workspace-command/v1 92b3a43b5911b7e6352d50ab45202a9cf388a0650c227a8f11a84c0131e85133
+plugins/cluster-plugin-api/bpdl/cluster-plugin.bpdl cluster-workspace-command/v2 1b2318070fa6573eb3ec7a771bd2b59896cf062f42421f93a7648dfca97504a2
 plugins/cluster-plugin-api/bpdl/cluster-plugin.bpdl cluster-workspace-state/v1 2d0006bd9c8fca46666c62139c9be1bc0021579837522aacd89f6fee44a1a862
 plugins/cluster-plugin-api/bpdl/cluster-plugin.bpdl cluster-connection-events/v1 fa72a1a5768dc2dec6488316fd6fe3d4e8a581f3da119600a1194f67b5b4fc14
 plugins/connections-plugin-api/bpdl/connections-plugin.bpdl connection-types 98049b39ed4886521356a1b6471324fc20f859d4d39b880aa5a1a5c22a37d515
@@ -141,6 +144,7 @@ plugins/pane-runtime-plugin-api/bpdl/pane-runtime-plugin.bpdl pane-runtime-human
 plugins/pane-runtime-plugin-api/bpdl/pane-runtime-plugin.bpdl pane-runtime-execution-v4 9a425091576c65b48b382983c72a26a5eed9d3828fe619b18e224d16ae18a163
 plugins/pane-runtime-plugin-api/bpdl/pane-runtime-plugin.bpdl pane-runtime-presentation-wait-v1 db7f44cb897a3c8c21804ecc7e1b4df20726555eed4da1918d1ce8eb4291bbee
 plugins/pane-runtime-plugin-api/bpdl/pane-runtime-plugin.bpdl pane-runtime-presentation-v1 f5598dd9271ded4fb0a04530e64bff56cf788f025901e5519d32b8d72a0fcad2
+plugins/pane-runtime-plugin-api/bpdl/pane-runtime-plugin.bpdl pane-runtime-capture-v1 1f12da836bc07ab274b9b3751803370632f9a94acb1145522b5feb9b3e2b68dd
 plugins/pane-runtime-plugin-api/bpdl/pane-runtime-plugin.bpdl pane-runtime-view-size-v1 4b877b0aa3aca7fb3509a7d9c15aa450edbb73ef30af0a6c1865fb96f8f51505
 plugins/pane-runtime-plugin-api/bpdl/pane-runtime-plugin.bpdl pane-runtime-shared-input-v1 07b5cc775263ee02712393f7ced140ea1ddbe39dfc96e5f6379ca99d8bc99cbb
 plugins/pane-runtime-plugin-api/bpdl/pane-runtime-plugin.bpdl pane-runtime-partial-input-v1 dbe203ef355c2190976e43d2ecd380a64f033c4d3f6fec8838e57cfc2c55e850
@@ -191,9 +195,12 @@ plugins/recording-plugin-api/bpdl/recording-plugin.bpdl recording-process-human-
 plugins/recording-plugin-api/bpdl/recording-plugin.bpdl recording-process-presentation-wait-v1 397c24df0fb318c0d0a5d3a0b20087af5c78d1ee938f39980d8f07c611bd1417
 plugins/recording-plugin-api/bpdl/recording-plugin.bpdl recording-process-presentation-v1 c7c22546f627a40218e5a1bed0a9473c150904f715b3aca5884288ec5a5dc81c
 plugins/recording-plugin-api/bpdl/recording-plugin.bpdl recording-process-v4 bbf8cd7d60a55df635da8919946ee4f80a92ad865a0682faef2693b823e4ee50
+plugins/recording-plugin-api/bpdl/recording-plugin.bpdl recording-process-capture-v1 75a51592f244c2ea01aa8cb788abdfc95004009bab810e04393e8369f2c7c674
 plugins/recording-plugin-api/bpdl/recording-plugin.bpdl recording-types 50bf7d720829cc5c953b3bad4769d5bd0016708ce240ad53f9f73ef3e7dfa791
 plugins/recording-plugin-api/bpdl/recording-plugin.bpdl recording-events/v2 9dc43bd03d0a8ba5229e0326a6d1eabd3c363224a6706c38ffea5ca01b514814
 plugins/recording-plugin-api/bpdl/recording-plugin.bpdl recording-state 9ed4d2efdf7eafc43658a56c7d777fdbf136088ae1e7a8c70b9b2fa489050dd0
+plugins/recording-plugin-api/bpdl/recording-plugin.bpdl recording-failure-events-v1/v1 911776916b2ed02e9b4462e8d2ea420f4a5740472e32fcdefe53a9056cbc95ca
+plugins/recording-plugin-api/bpdl/recording-plugin.bpdl recording-failures-v1/v1 5c11c006cfc2061e8c3f74c40fdba4b36cb12f0022227deb714b317aab486f71
 plugins/recording-plugin-api/bpdl/recording-plugin.bpdl recording-commands/v3 737c4aae34d453607280f11880fb2d0a1cccc16274830d6b19a90f88edf2168c
 plugins/sessions-plugin-api/bpdl/sessions-plugin.bpdl sessions-program-v1 e5cb267dfafc7e3934b393a03d7bf1f4d74916f5f00eee8de6878596f9554352
 plugins/sessions-plugin-api/bpdl/sessions-plugin.bpdl sessions-spawn-v1 efd7489c343a6e8e2cb0a2282be19d54eb700b251500c8e74b2c823948d512ea
@@ -218,6 +225,7 @@ plugins/tabs-plugin-api/bpdl/tabs-plugin.bpdl tabs-placement-v1 2bc13c6b5b424019
 plugins/tabs-plugin-api/bpdl/tabs-plugin.bpdl tabs-state e9b26caf259c622daf33aa43c2d3f2f26c5289275a06f6699056f856f5d8a43f
 plugins/tabs-plugin-api/bpdl/tabs-plugin.bpdl tabs-catalog-v1 26c142fcf66cf9572b423be0ec7eab149886a0dfdca9b76f34a7f82ccb7e17e0
 plugins/tabs-plugin-api/bpdl/tabs-plugin.bpdl tabs-commands ad11e259a779db9c5f501bb4cf0942008c73bf0f1889154f0221a0342679f181
+plugins/tabs-plugin-api/bpdl/tabs-plugin.bpdl tabs-session-commands/v1 35bccede06e7abb75c417e5aa387f19eccf63ed3b82bc51a2f49e3a75f7240e7
 plugins/tabs-plugin-api/bpdl/tabs-plugin.bpdl tabs-personal-views/v1 dd19049b366017339a7118f4eccac3cf8a7a23b8c50619d5d16cb41a715f9168
 plugins/tabs-plugin-api/bpdl/tabs-plugin.bpdl tabs-personal-commands/v1 8990c3704bbf35432d7fc9478a92c601aebe28075b9ad5dca2c5e31b62b7fbe4
 plugins/tabs-plugin-api/bpdl/tabs-plugin.bpdl tabs-personal-attachment/v1 1527f11bbd9472ab6f6a74393662cf741a06703bccc6c488a379287ddf9b7df7

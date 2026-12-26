@@ -10,7 +10,9 @@ use bmux_pane_runtime_plugin_api::{
 use bmux_plugin_sdk::author::{self, Call};
 use bmux_recording_plugin_api::recording_process_presentation_v1::RecordingProcessPresentationV1Service;
 use bmux_recording_plugin_api::recording_process_v4::{self as process, RecordingProcessV4Service};
-use bmux_recording_plugin_api::recording_types as types;
+use bmux_recording_plugin_api::{
+    recording_failure_events_v1 as failures, recording_types as types,
+};
 use switchy_uuid::Uuid;
 
 use crate::declaration::provides;
@@ -61,7 +63,10 @@ impl provides::recording_state::v1::RecordingState for RecordingPlugin {
         _cx: &Call,
         job_id: Uuid,
     ) -> author::Result<Option<types::RecordingJob>> {
-        Ok(self.active_owner()?.recording_job_status_generated(job_id))
+        self.active_owner()?
+            .recording_job_status_generated(job_id)
+            .map(Some)
+            .map_err(author::Error::failed)
     }
 
     // Job state is in memory: the body awaits nothing, but generated
@@ -69,6 +74,13 @@ impl provides::recording_state::v1::RecordingState for RecordingPlugin {
     #[allow(clippy::unused_async_trait_impl)]
     async fn list_jobs(&self, _cx: &Call) -> author::Result<Vec<types::RecordingJob>> {
         Ok(self.active_owner()?.recording_list_jobs_generated())
+    }
+}
+
+impl provides::recording_failures_v1::v1::RecordingFailuresV1 for RecordingPlugin {
+    async fn list(&self, _cx: &Call) -> author::Result<Vec<failures::RecordingFailure>> {
+        self.with_owner("recording-failures", RecordingOwner::handle_failures)
+            .await
     }
 }
 
@@ -170,9 +182,6 @@ impl provides::recording_commands::v3::RecordingCommands for RecordingPlugin {
         .await
     }
 
-    // Job state is in memory: the body awaits nothing, but generated
-    // provider methods are `async fn` by signature.
-    #[allow(clippy::unused_async_trait_impl)]
     async fn queue_cut(
         &self,
         _cx: &Call,
@@ -191,7 +200,10 @@ impl provides::recording_commands::v3::RecordingCommands for RecordingPlugin {
             end_epoch_ms,
             without_input,
         };
-        self.active_owner()?
+        let owner = self.active_owner()?;
+        // What the host produced before this call belongs to the cut.
+        owner.flush_host_capture().await?;
+        owner
             .recording_queue_cut_generated(request)
             .map_err(|error| author::Error::failed(recording_error_message(&error)))
     }
@@ -489,6 +501,17 @@ impl provides::recording_process_human_input_v1::v1::RecordingProcessHumanInputV
     ) -> author::Result<Result<(), human::HumanInputError>> {
         let service = self.process(cx).await?;
         Ok(service.human_close(run_id, stream).await)
+    }
+}
+
+impl provides::recording_process_capture_v1::v1::RecordingProcessCaptureV1 for RecordingPlugin {
+    async fn warning(
+        &self,
+        cx: &Call,
+        run_id: Uuid,
+    ) -> author::Result<Result<Option<String>, process::ProcessError>> {
+        let service = self.process(cx).await?;
+        Ok(service.capture_warning(run_id).await)
     }
 }
 

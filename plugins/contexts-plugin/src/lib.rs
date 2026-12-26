@@ -35,7 +35,7 @@ pub use context_state::ContextState;
 use bmux_clients_plugin_api::clients_state;
 use bmux_context_state::{
     ContextSelector as PrimitiveContextSelector, ContextStateReader, ContextStateSnapshot,
-    ContextStateWriter, ContextSummary as PrimitiveContextSummary, RuntimeContext,
+    ContextStateWriter, ContextSummary as PrimitiveContextSummary,
 };
 use bmux_contexts_plugin_api::contexts_bindings_events_v1::{self, BindingsEvent};
 use bmux_contexts_plugin_api::contexts_cleared_selections_v1::{self, ClearedSelections};
@@ -65,6 +65,7 @@ use bmux_session_models::{ClientId, SessionId};
 use bmux_sessions_plugin_api::sessions_commands::{self, RenameSessionError};
 use bmux_sessions_plugin_api::sessions_state::SessionSelector;
 use bmux_snapshot_plugin_api::extension_points::participant_v1 as participant;
+use bmux_snapshot_runtime::SavedState;
 use std::collections::BTreeMap;
 use std::future::Future;
 use switchy_thread::sync::{Arc, RwLock};
@@ -75,7 +76,7 @@ use switchy_uuid::Uuid;
 const SELECTION_CLEARED: &str =
     "client selection was cleared; select through the contexts service to resume";
 
-/// Adapter wrapping the plugin's `Arc<RwLock<ContextState>>` and
+/// Adapter wrapping the plugin's `Arc<SavedState<ContextState>>` and
 /// implementing the domain-agnostic [`ContextStateReader`] +
 /// [`ContextStateWriter`] traits from `bmux_context_state`.
 ///
@@ -87,7 +88,7 @@ const SELECTION_CLEARED: &str =
 /// on the contexts plugin's own bus, so consumers observe confirmed deletion
 /// no matter which path removed the context.
 struct ContextStateAdapter {
-    inner: Arc<RwLock<ContextState>>,
+    inner: Arc<SavedState<ContextState>>,
     events: ContextEvents,
 }
 
@@ -272,29 +273,7 @@ impl ContextStateWriter for ContextStateAdapter {
 
     fn snapshot(&self) -> ContextStateSnapshot {
         self.with_read(
-            |state| {
-                let contexts = state
-                    .contexts
-                    .iter()
-                    .map(|(id, rc)| {
-                        (
-                            *id,
-                            RuntimeContext {
-                                id: rc.id,
-                                name: rc.name.clone(),
-                                attributes: rc.attributes.clone(),
-                                creation_order: rc.creation_order,
-                            },
-                        )
-                    })
-                    .collect();
-                ContextStateSnapshot {
-                    contexts,
-                    session_by_context: state.session_by_context.clone(),
-                    selected_by_client: state.selected_by_client.clone(),
-                    mru_contexts: state.mru_contexts.clone(),
-                }
-            },
+            bmux_snapshot_runtime::Saved::saved,
             ContextStateSnapshot::default(),
         )
     }
@@ -404,14 +383,14 @@ fn primitive_selector(selector: &StateContextSelector) -> Option<PrimitiveContex
 #[derive(Clone, Default)]
 struct ContextEvents {
     bus: Option<Arc<EventBus>>,
-    state: Option<Arc<RwLock<ContextState>>>,
+    state: Option<Arc<SavedState<ContextState>>>,
     /// The cleared selections last published, held while publishing so
     /// publications never overtake one another.
     cleared_published: Arc<switchy_thread::sync::Mutex<Vec<Uuid>>>,
 }
 
 impl ContextEvents {
-    fn new(bus: Option<Arc<EventBus>>, state: Option<Arc<RwLock<ContextState>>>) -> Self {
+    fn new(bus: Option<Arc<EventBus>>, state: Option<Arc<SavedState<ContextState>>>) -> Self {
         Self {
             bus,
             state,
@@ -490,7 +469,7 @@ impl ContextEvents {
     /// Returns `Err` rather than panicking when there is none: the typical
     /// cause is a handler firing on an instance whose `activate` did not
     /// run (typed dispatch should forward to the activated provider).
-    fn local_state(&self) -> Result<Arc<RwLock<ContextState>>, String> {
+    fn local_state(&self) -> Result<Arc<SavedState<ContextState>>, String> {
         self.state.clone().ok_or_else(|| {
             "contexts-plugin: no ContextState for this instance \
              (activate did not run here; typed dispatch should forward to the \
@@ -511,7 +490,7 @@ impl ContextsPlugin {
     /// An instance over explicit context state, for hosts and tests that
     /// compose the plugin directly rather than through activation.
     #[must_use]
-    pub fn with_state(state: Arc<RwLock<ContextState>>) -> Self {
+    pub fn with_state(state: Arc<SavedState<ContextState>>) -> Self {
         Self {
             events: RwLock::new(ContextEvents::new(None, Some(state))),
             snapshot: bmux_snapshot_runtime::OwnParticipants::new(),
@@ -604,7 +583,7 @@ impl Plugin for ContextsPlugin {
 
     // Activation only registers state and channels; nothing to await.
     fn activate(&self, cx: &mut Activation) -> impl Future<Output = author::Result<()>> + Send {
-        std::future::ready(self.activate_with(&cx.native_with_capabilities()))
+        std::future::ready(self.activate_with(&cx.native_with_capabilities(), cx.host().ok()))
     }
 }
 
@@ -638,8 +617,16 @@ impl ContextsPlugin {
     fn activate_with(
         &self,
         context: &NativeLifecycleContext,
+        host: Option<PluginHostServices>,
     ) -> std::result::Result<(), PluginCommandError> {
-        let state: Arc<RwLock<ContextState>> = Arc::new(RwLock::new(ContextState::default()));
+        let state: Arc<SavedState<ContextState>> = Arc::new(host.map_or_else(
+            || SavedState::new(ContextState::default()),
+            |host| {
+                let changes =
+                    bmux_snapshot_runtime::changes_report!("contexts-snapshot-changes", host);
+                SavedState::reporting(ContextState::default(), move || changes.signal())
+            },
+        ));
         *slot_mut(&self.events)? = ContextEvents::new(
             bmux_plugin::activation_event_bus(context),
             Some(Arc::clone(&state)),
@@ -1302,7 +1289,7 @@ async fn activate_context_exact_in_span(
 async fn activate_context_exact_in_state(
     events: &ContextEvents,
     cx: &Call,
-    state: &RwLock<ContextState>,
+    state: &SavedState<ContextState>,
     client_id: ClientId,
     context_id: Uuid,
 ) -> Result<ContextAck, SelectContextError> {
@@ -2296,7 +2283,7 @@ mod tests {
         let client = ClientId::new();
         let session = SessionId::new();
         let workspace = Uuid::new_v4();
-        let source = Arc::new(RwLock::new(ContextState::default()));
+        let source = Arc::new(SavedState::new(ContextState::default()));
         let source_adapter = ContextStateAdapter {
             inner: source,
             events: ContextEvents::default(),
@@ -2311,7 +2298,7 @@ mod tests {
         source_adapter
             .select_for_client(client, &PrimitiveContextSelector::ById(default.id))
             .unwrap();
-        let restored = Arc::new(RwLock::new(ContextState::default()));
+        let restored = Arc::new(SavedState::new(ContextState::default()));
         let adapter = ContextStateAdapter {
             inner: restored.clone(),
             events: ContextEvents::default(),
@@ -2418,13 +2405,13 @@ mod tests {
             .expect("attributes should update");
         assert_eq!(updated.attributes, attributes);
 
-        let inner = Arc::new(RwLock::new(context_state));
+        let inner = Arc::new(SavedState::new(context_state));
         let adapter = ContextStateAdapter {
             inner: Arc::clone(&inner),
             events: ContextEvents::default(),
         };
         let snapshot = adapter.snapshot();
-        let restored_inner = Arc::new(RwLock::new(ContextState::default()));
+        let restored_inner = Arc::new(SavedState::new(ContextState::default()));
         let restored_adapter = ContextStateAdapter {
             inner: Arc::clone(&restored_inner),
             events: ContextEvents::default(),
@@ -2590,7 +2577,7 @@ mod tests {
 
     #[switchy_async::test]
     async fn served_create_context_decodes_the_generated_request_for_the_service_caller() {
-        let state_handle = Arc::new(RwLock::new(ContextState::default()));
+        let state_handle = Arc::new(SavedState::new(ContextState::default()));
         let client = Uuid::new_v4();
         let host = install_contexts_test_router(Uuid::new_v4());
         let mut context = test_service_context(&host, client);
@@ -2751,7 +2738,7 @@ mod tests {
         let client = ClientId::new();
         let first_session = SessionId::new();
         let second_session = SessionId::new();
-        let state_handle = Arc::new(RwLock::new(ContextState::default()));
+        let state_handle = Arc::new(SavedState::new(ContextState::default()));
         let (first, second) = {
             let mut state = state_handle.write().unwrap();
             let first = state
@@ -2844,7 +2831,7 @@ mod tests {
         let invoker = ClientId::new();
         let other = ClientId::new();
         let session = SessionId::new();
-        let state_handle = Arc::new(RwLock::new(ContextState::default()));
+        let state_handle = Arc::new(SavedState::new(ContextState::default()));
         let (bound, unbound) = {
             let mut state = state_handle.write().unwrap();
             let bound = state
@@ -2932,7 +2919,7 @@ mod tests {
     fn only_an_explicit_clear_leaves_a_client_without_an_input_target_until_reselected() {
         let cleared = ClientId::new();
         let never_selected = ClientId::new();
-        let state_handle = Arc::new(RwLock::new(ContextState::default()));
+        let state_handle = Arc::new(SavedState::new(ContextState::default()));
         let events = ContextEvents::new(None, Some(Arc::clone(&state_handle)));
         let adapter = ContextStateAdapter {
             inner: Arc::clone(&state_handle),
@@ -3011,7 +2998,7 @@ mod tests {
     fn cleared_selections_are_published_as_they_change() {
         let cleared = ClientId::new();
         let other = ClientId::new();
-        let state_handle = Arc::new(RwLock::new(ContextState::default()));
+        let state_handle = Arc::new(SavedState::new(ContextState::default()));
         let bus = Arc::new(EventBus::new());
         bus.register_channel::<ContextEvent>(contexts_events::EVENT_KIND);
         bus.register_channel::<ClientSelectionEvent>(contexts_selection_events::EVENT_KIND);
@@ -3069,7 +3056,7 @@ mod tests {
         let bus = Arc::new(EventBus::new());
         bus.register_channel::<ContextEvent>(contexts_events::EVENT_KIND);
         let adapter = ContextStateAdapter {
-            inner: Arc::new(RwLock::new(ContextState::default())),
+            inner: Arc::new(SavedState::new(ContextState::default())),
             events: ContextEvents::new(Some(Arc::clone(&bus)), None),
         };
         let doomed = adapter.create(client, Some("doomed".into()), BTreeMap::new());
@@ -3099,7 +3086,7 @@ mod tests {
     async fn create_context_emits_created_selected_and_session_active_change_in_order() {
         // Ensure `ContextState` is registered for this test thread;
         // the plugin's `activate` normally does this during startup.
-        let state_handle = std::sync::Arc::new(std::sync::RwLock::new(ContextState::default()));
+        let state_handle = std::sync::Arc::new(SavedState::new(ContextState::default()));
         // The contexts-events channel is registered during `activate` on
         // the activation's bus; inject an explicit bus here instead.
         let bus = Arc::new(EventBus::new());

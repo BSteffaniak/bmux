@@ -25,6 +25,16 @@ to
 the selected runtime's logs. Remote endpoint loss alone cannot prove cleanup;
 remote completion remains unconfirmed until a completion protocol is available.
 
+A server that gets `SIGTERM` (`systemctl stop`, a logout, a reboot), `SIGINT`
+(Ctrl-C on a foreground server) or `SIGHUP` (its terminal closed) does what
+`bmux server stop` asks for, final save included. It ends anyway when that takes longer than twice the teardown timeout
+and 5 seconds (65 seconds by default), and at once on a second signal other than
+`SIGHUP`, which a logout sends as well. A program
+in a pane that the same signal ended, as at a logout, is saved as still running
+and so started again with the server. A server started with `SIGINT` ignored, as
+a script's `bmux server start &` is, or with `SIGHUP`, as by `nohup`, goes on
+ignoring it.
+
 ```bash
 # Start or inspect the server
 bmux server start

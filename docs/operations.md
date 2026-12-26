@@ -82,6 +82,42 @@ slot,
 and configuration selection; do not start a replacement or remove its socket or
 lifetime claim.
 
+## Log Files and Their Limits
+
+| Logs of | Files in the log directory | Kept by default |
+| --- | --- | --- |
+| the server | `server/runs/<run>/server_*.log` | 14 days, 512 MiB |
+| attached clients | `clients/runs/<run>/client_*.log` | 7 days, 256 MiB |
+| all other commands | `bmux.log`, then `bmux.1.log`, `bmux.2.log` and so on | 14 days, 64 MiB |
+
+`logs.server` and `logs.client` set `retention_days` and `max_total_mb` for their
+logs. `logs.retention_days` and `logs.max_total_mb` hold for commands, and for the
+other two where their own section does not say. `0` sets no limit. A file is full
+at `segment_mb` (8 MiB for commands), or at half of `max_total_mb` if that is
+less, so that the file before the newest one stays.
+
+With `logs.server.mode` or `logs.client.mode` set to `unified`, there are no run
+directories:
+
+- A unified server writes to `bmux.log`, the same log as commands. The server's
+  limits then hold for all of it, those of commands do not.
+- Unified clients share `bmux-client.log`, then `bmux-client.1.log` and so on, with
+  the limits of clients.
+
+Every process deletes what is beyond the limits, oldest first, when it starts,
+when a log file is full, and every `logs.prune_interval_secs`. A process that
+runs for long also deletes its own old files. The run directory of another
+process that still runs is never deleted, but it counts towards the total: a
+running process holds a lock on `run.lock` in it. With many processes at once the
+total can therefore exceed the limit by the files they are writing.
+
+`bmux logs tail` reads a full file to its end before it goes on with the next.
+`bmux logs watch` does not: what was written to a file since the watch last read
+it, for example while it was paused, is not shown once the next file has begun.
+It is still in the file. `watch` also shows the file written to last, so an older
+bmux that shares the log directory and writes to `bmux.log` makes it change back
+and forth.
+
 ## Runtime Directory Security and Upgrades
 
 On Unix, the socket directory must be owned by the effective user and have mode
@@ -121,6 +157,13 @@ Changing the runtime root does not migrate existing running work.
 bmux recording status --json
 bmux recording prune --older-than 14 --json
 ```
+
+A recording whose disk fills up fails: attached clients are told, and `recording
+status` and `recording stop` give the reason. One whose server ended first is
+marked `interrupted` when a server starts again. `recording list` shows both,
+and what they recorded until then can be exported. They are pruned as any other,
+but their retention begins when they were marked: recordings that crashed long
+ago are listed first after an upgrade, and only deleted `retention_days` later.
 
 ## Playbook Maintenance
 

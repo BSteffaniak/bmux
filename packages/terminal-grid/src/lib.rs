@@ -45,6 +45,8 @@ mod ecma48_regression_tests;
 #[cfg(test)]
 mod frame_tests;
 #[cfg(test)]
+mod region_history_tests;
+#[cfg(test)]
 mod stream_compat_tests;
 
 pub use colors::{ProgramColors, parse_color_spec};
@@ -54,8 +56,8 @@ pub use model::{
     CursorAppearance, FrameApplied, FrameApplyError, FrameSummary, GridLimits, GridMode,
     GridRowWindow, HistoryLineAssembly, HistorySlice, HistorySliceEnd, HistorySliceError,
     MouseProtocolEncoding, MouseProtocolMode, PhysicalRow, ProjectedRows, ProtocolState,
-    ReplicaCursor, ScreenRowSource, ScreenRows, ScreenSelectionRow, SelectionCell, TerminalGrid,
-    TerminalGridError, ViewportScroll, physical_row_is_blank,
+    RegionHistoryScroll, ReplicaCursor, ScreenRowSource, ScreenRows, ScreenSelectionRow,
+    SelectionCell, TerminalGrid, TerminalGridError, ViewportScroll, physical_row_is_blank,
 };
 pub use parser::{
     ChunkMark, HeaderValues, IgnoreSequences, MAX_OBSERVED_DCS_BYTES, MAX_OBSERVED_OSC_BYTES,
@@ -63,8 +65,8 @@ pub use parser::{
     TerminalProtocolTracker,
 };
 pub use render::{
-    content_text, full_screen_repaint_bytes, row_text, visible_text, visible_text_lines,
-    visible_text_trimmed,
+    content_text, full_screen_repaint_bytes, main_content_text, row_text, visible_text,
+    visible_text_lines, visible_text_trimmed,
 };
 pub use snapshot::{
     CellRunSnapshot, CursorSnapshot, GridSnapshot, RowSnapshot, ScrollRegionSnapshot,

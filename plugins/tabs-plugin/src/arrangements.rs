@@ -146,6 +146,7 @@ pub fn write_state_cached(
 ) -> Result<(), String> {
     write_state(caller, state)?;
     states.arrangement_cache.set(Some(state.clone()));
+    states.signal_snapshot_change();
     Ok(())
 }
 
@@ -187,9 +188,7 @@ pub fn write(
 ) -> Result<(), String> {
     let mut state = read_state_cached(states, caller)?.unwrap_or_default();
     state.orders = orders.clone();
-    write_state_cached(states, caller, &state)?;
-    states.signal_snapshot_change();
-    Ok(())
+    write_state_cached(states, caller, &state)
 }
 
 /// Switch the installation to the arrangement authority on first activation
@@ -282,7 +281,12 @@ impl StatefulPlugin for Arrangements {
         ID
     }
     fn restore_dependencies(&self) -> Vec<PluginEventKind> {
-        vec![PluginEventKind::from_static("bmux.contexts/context-state")]
+        // The workspaces first: restoring wakes the observer, which moves tabs
+        // out of workspaces that do not exist.
+        vec![
+            PluginEventKind::from_static("bmux.contexts/context-state"),
+            PluginEventKind::from_static("bmux.workspaces/catalog"),
+        ]
     }
 
     fn snapshot(&self) -> StatefulPluginResult<StatefulPluginSnapshot> {

@@ -45,6 +45,23 @@ pub fn read() -> io::Result<Event> {
     reader::read_event()
 }
 
+/// The events in `bytes`, everything a terminal in raw mode sent, decoded as [`read`] does.
+///
+/// Replies to queries and sequences that are not recognized are left out, and a sequence cut
+/// off at the end is dropped.
+#[cfg(unix)]
+#[must_use]
+pub fn decode_input(bytes: &[u8]) -> Vec<Event> {
+    let mut parser = unix_parse::Parser::default();
+    parser.advance(bytes, false, true);
+    std::iter::from_fn(|| parser.next())
+        .filter_map(|event| match event {
+            reader::InternalEvent::Event(event) => Some(event),
+            _ => None,
+        })
+        .collect()
+}
+
 /// A terminal input event.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Event {

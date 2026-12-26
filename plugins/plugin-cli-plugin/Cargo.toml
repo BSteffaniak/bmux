@@ -13,6 +13,7 @@ version     = { workspace = true }
 [dependencies]
 bmux_cli_args = { workspace = true }
 bmux_config = { workspace = true }
+bmux_diagnostic_log = { workspace = true }
 bmux_error = { workspace = true }
 bmux_plugin = { workspace = true }
 bmux_plugin_schema = { workspace = true }
@@ -37,5 +38,6 @@ fail-on-warnings = [
     "bmux_plugin_sdk/fail-on-warnings",
     "bmux_cli_args/fail-on-warnings",
     "bmux_config/fail-on-warnings",
+    "bmux_diagnostic_log/fail-on-warnings",
     "bmux_error/fail-on-warnings",
 ]

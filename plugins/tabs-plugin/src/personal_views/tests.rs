@@ -1094,6 +1094,66 @@ async fn confirmed_deletion_prunes_every_owner_idempotently() {
     assert_eq!(f.members(a, va.view_id, WS), vec![order[0], order[2]]);
 }
 
+/// A moved tab joins the views that arrange its new workspace, unless its
+/// owner took it out of their view.
+#[switchy_async::test]
+async fn a_moved_tab_joins_the_views_that_arrange_its_new_workspace() {
+    let other = id(0x6_0000);
+    let (here, there) = (tabs(0..2), tabs(2..4));
+    let mut catalog = FakeCatalog::with_workspace(WS, &here);
+    catalog.set_workspace(other, &there);
+    let f = Fixture::new(catalog);
+    let moved = there[0];
+    let label = |owner, view: &PersonalAck, context, label: &str| {
+        let member_id = f.member_id(owner, view.view_id, context);
+        let command = Command::SetLabel {
+            view_id: view.view_id,
+            expected_revision: view.revision,
+            member_id,
+            label: Some(label.into()),
+        };
+        f.apply(owner, &command).unwrap()
+    };
+    // Shows both workspaces, and calls the tab something else.
+    let shows = owner(1);
+    let shown = f.initialize(shows, &f.ensure_default(shows), WS);
+    let shown = f.initialize(shows, &shown, other);
+    let shown = label(shows, &shown, moved, "mine");
+    // Took the tab out.
+    let removed = owner(2);
+    let without = f.initialize(removed, &f.ensure_default(removed), WS);
+    let without = f.initialize(removed, &without, other);
+    let command = Command::RemoveTab {
+        view_id: without.view_id,
+        expected_revision: without.revision,
+        member_id: f.member_id(removed, without.view_id, moved),
+    };
+    let without = f.apply(removed, &command).unwrap();
+    // Never looked at the workspace it comes from, or at the one it goes to.
+    let new = owner(3);
+    let news = f.initialize(new, &f.ensure_default(new), WS);
+    let elsewhere = owner(4);
+    let elsewheres = f.initialize(elsewhere, &f.ensure_default(elsewhere), other);
+
+    let states = Arc::new(TabsHost::default());
+    let join = async || join_moved_tab(&f.host, states.clone(), moved, other, WS).await;
+    assert_eq!(join().await, Ok(2));
+    let with_it = [here[0], here[1], moved];
+    assert_eq!(f.members(shows, shown.view_id, WS), with_it);
+    assert_eq!(f.members(new, news.view_id, WS), with_it);
+    assert_eq!(f.members(removed, without.view_id, WS), here);
+    assert_eq!(f.members(elsewhere, elsewheres.view_id, WS), []);
+    let view = f.view(shows, shown.view_id);
+    let arrangement = view
+        .workspaces
+        .iter()
+        .find(|entry| entry.workspace_id == WS);
+    let member = arrangement.unwrap().members.last().unwrap();
+    assert_eq!(member.label.as_deref(), Some("mine"));
+    // A retry finds it there.
+    assert_eq!(join().await, Ok(0));
+}
+
 #[switchy_async::test]
 async fn an_index_entry_without_a_document_reads_as_an_owner_with_no_views() {
     let f = Fixture::new(FakeCatalog::with_workspace(WS, &tabs(0..2)));
@@ -1381,6 +1441,7 @@ async fn a_failed_view_update_never_fails_the_created_tab_and_a_retry_does_not_d
         &crate::cwd::DirectoryPolicy::RuntimeDefault,
         None,
         None,
+        None,
     )
     .await
     .unwrap();
@@ -1427,6 +1488,7 @@ async fn a_failed_view_update_never_fails_the_created_tab_and_a_retry_does_not_d
         &crate::cwd::DirectoryPolicy::RuntimeDefault,
         None,
         None,
+        None,
     )
     .await
     .unwrap();
@@ -1445,6 +1507,7 @@ async fn a_failed_view_update_never_fails_the_created_tab_and_a_retry_does_not_d
         &runtime,
         None,
         &crate::cwd::DirectoryPolicy::RuntimeDefault,
+        None,
         None,
         None,
     )

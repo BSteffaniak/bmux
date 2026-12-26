@@ -47,6 +47,7 @@ Commands:
   cluster-workspace-create         Create a workspace whose first pane runs on a cluster worker
   cluster-workspace-list           List the cluster's workspaces
   cluster-workspace-attach         Attach to a cluster workspace
+  cluster-workspace-remove         Remove a workspace whose launch is queued or failed
   cluster-leave                    Leave the current cluster
   cluster-members                  List durable public cluster membership
   cluster-up                       Start or attach a cluster session
@@ -122,8 +123,8 @@ Commands:
   focus-floating-pane              Focus a floating pane by pane id
   raise-floating-pane              Raise a floating pane above its peers
   lower-floating-pane              Lower a floating pane below its peers
-  focus-next-floating-pane         Focus the next visible floating pane
   connect                          Attach to a saved host, or pair this device with a host
+  focus-next-floating-pane         Focus the next visible floating pane
   raise-active-floating-pane       Raise the active floating pane
   lower-active-floating-pane       Lower the active floating pane
   close-active-floating-pane       Close the active floating pane
@@ -198,6 +199,7 @@ Commands:
   cluster-workspace-create         Create a workspace whose first pane runs on a cluster worker
   cluster-workspace-list           List the cluster's workspaces
   cluster-workspace-attach         Attach to a cluster workspace
+  cluster-workspace-remove         Remove a workspace whose launch is queued or failed
   cluster-leave                    Leave the current cluster
   cluster-members                  List durable public cluster membership
   cluster-up                       Start or attach a cluster session
@@ -273,8 +275,8 @@ Commands:
   focus-floating-pane              Focus a floating pane by pane id
   raise-floating-pane              Raise a floating pane above its peers
   lower-floating-pane              Lower a floating pane below its peers
-  focus-next-floating-pane         Focus the next visible floating pane
   connect                          Attach to a saved host, or pair this device with a host
+  focus-next-floating-pane         Focus the next visible floating pane
   raise-active-floating-pane       Raise the active floating pane
   lower-active-floating-pane       Lower the active floating pane
   close-active-floating-pane       Close the active floating pane
@@ -349,6 +351,7 @@ Commands:
   cluster-workspace-create         Create a workspace whose first pane runs on a cluster worker
   cluster-workspace-list           List the cluster's workspaces
   cluster-workspace-attach         Attach to a cluster workspace
+  cluster-workspace-remove         Remove a workspace whose launch is queued or failed
   cluster-leave                    Leave the current cluster
   cluster-members                  List durable public cluster membership
   cluster-up                       Start or attach a cluster session
@@ -424,8 +427,8 @@ Commands:
   focus-floating-pane              Focus a floating pane by pane id
   raise-floating-pane              Raise a floating pane above its peers
   lower-floating-pane              Lower a floating pane below its peers
-  focus-next-floating-pane         Focus the next visible floating pane
   connect                          Attach to a saved host, or pair this device with a host
+  focus-next-floating-pane         Focus the next visible floating pane
   raise-active-floating-pane       Raise the active floating pane
   lower-active-floating-pane       Lower the active floating pane
   close-active-floating-pane       Close the active floating pane
@@ -4419,6 +4422,7 @@ Commands:
   show      Print the effective configuration
   get       Get a configuration value by dotted key path
   set       Set a configuration value in the config file
+  unset     Remove a configuration value from the config file, so that its default applies
   profiles  Manage composition profiles
   scope     Inspect scoped configuration resolution
   help      Print this message or the help of the given subcommand(s)
@@ -4441,6 +4445,7 @@ Commands:
   show      Print the effective configuration
   get       Get a configuration value by dotted key path
   set       Set a configuration value in the config file
+  unset     Remove a configuration value from the config file, so that its default applies
   profiles  Manage composition profiles
   scope     Inspect scoped configuration resolution
   help      Print this message or the help of the given subcommand(s)
@@ -4463,6 +4468,7 @@ Commands:
   show      Print the effective configuration
   get       Get a configuration value by dotted key path
   set       Set a configuration value in the config file
+  unset     Remove a configuration value from the config file, so that its default applies
   profiles  Manage composition profiles
   scope     Inspect scoped configuration resolution
   help      Print this message or the help of the given subcommand(s)
@@ -4617,7 +4623,7 @@ Usage: bmux config set [OPTIONS] <KEY> <VALUE>
 
 Arguments:
   <KEY>    Dotted key path (e.g. plugins.settings.bmux.tab_bar.height, behavior.mouse.enabled)
-  <VALUE>  Value to set (booleans, integers, and strings are auto-detected)
+  <VALUE>  Value to set, as TOML (true, 5, '["a", "b"]'); anything else is a string
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
@@ -4634,7 +4640,7 @@ Usage: bmux config set [OPTIONS] <KEY> <VALUE>
 
 Arguments:
   <KEY>    Dotted key path (e.g. plugins.settings.bmux.tab_bar.height, behavior.mouse.enabled)
-  <VALUE>  Value to set (booleans, integers, and strings are auto-detected)
+  <VALUE>  Value to set, as TOML (true, 5, '["a", "b"]'); anything else is a string
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
@@ -4651,7 +4657,55 @@ Usage: bmux config set [OPTIONS] <KEY> <VALUE>
 
 Arguments:
   <KEY>    Dotted key path (e.g. plugins.settings.bmux.tab_bar.height, behavior.mouse.enabled)
-  <VALUE>  Value to set (booleans, integers, and strings are auto-detected)
+  <VALUE>  Value to set, as TOML (true, 5, '["a", "b"]'); anything else is a string
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux config unset --help
+exit 0 stdout
+Remove a configuration value from the config file, so that its default applies
+
+Usage: bmux config unset [OPTIONS] <KEY>
+
+Arguments:
+  <KEY>  Dotted key path (e.g. plugins.settings.bmux.tab_bar.height, behavior.mouse.enabled)
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux config unset -h
+exit 0 stdout
+Remove a configuration value from the config file, so that its default applies
+
+Usage: bmux config unset [OPTIONS] <KEY>
+
+Arguments:
+  <KEY>  Dotted key path (e.g. plugins.settings.bmux.tab_bar.height, behavior.mouse.enabled)
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux help config unset
+exit 0 stdout
+Remove a configuration value from the config file, so that its default applies
+
+Usage: bmux config unset [OPTIONS] <KEY>
+
+Arguments:
+  <KEY>  Dotted key path (e.g. plugins.settings.bmux.tab_bar.height, behavior.mouse.enabled)
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
@@ -9776,6 +9830,7 @@ Commands:
   create  Create a workspace whose first pane runs on a cluster worker
   list    List the cluster's workspaces
   attach  Attach to a cluster workspace
+  remove  Remove a workspace whose launch is queued or failed
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
@@ -9792,6 +9847,7 @@ Commands:
   create  Create a workspace whose first pane runs on a cluster worker
   list    List the cluster's workspaces
   attach  Attach to a cluster workspace
+  remove  Remove a workspace whose launch is queued or failed
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
@@ -9808,6 +9864,7 @@ Commands:
   create  Create a workspace whose first pane runs on a cluster worker
   list    List the cluster's workspaces
   attach  Attach to a cluster workspace
+  remove  Remove a workspace whose launch is queued or failed
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
@@ -9952,6 +10009,54 @@ exit 0 stdout
 Attach to a cluster workspace
 
 Usage: bmux cluster workspace attach [OPTIONS] <NAME>
+
+Arguments:
+  <NAME>  
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux cluster workspace remove --help
+exit 0 stdout
+Remove a workspace whose launch is queued or failed
+
+Usage: bmux cluster workspace remove [OPTIONS] <NAME>
+
+Arguments:
+  <NAME>  
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux cluster workspace remove -h
+exit 0 stdout
+Remove a workspace whose launch is queued or failed
+
+Usage: bmux cluster workspace remove [OPTIONS] <NAME>
+
+Arguments:
+  <NAME>  
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux help cluster workspace remove
+exit 0 stdout
+Remove a workspace whose launch is queued or failed
+
+Usage: bmux cluster workspace remove [OPTIONS] <NAME>
 
 Arguments:
   <NAME>  
@@ -11750,6 +11855,54 @@ exit 0 stdout
 Attach to a cluster workspace
 
 Usage: bmux cluster-workspace-attach [OPTIONS] <NAME>
+
+Arguments:
+  <NAME>  
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux cluster-workspace-remove --help
+exit 0 stdout
+Remove a workspace whose launch is queued or failed
+
+Usage: bmux cluster-workspace-remove [OPTIONS] <NAME>
+
+Arguments:
+  <NAME>  
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux cluster-workspace-remove -h
+exit 0 stdout
+Remove a workspace whose launch is queued or failed
+
+Usage: bmux cluster-workspace-remove [OPTIONS] <NAME>
+
+Arguments:
+  <NAME>  
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux help cluster-workspace-remove
+exit 0 stdout
+Remove a workspace whose launch is queued or failed
+
+Usage: bmux cluster-workspace-remove [OPTIONS] <NAME>
 
 Arguments:
   <NAME>  
@@ -21614,45 +21767,6 @@ Options:
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
 
-$ bmux focus-next-floating-pane --help
-exit 0 stdout
-Focus the next visible floating pane
-
-Usage: bmux focus-next-floating-pane [OPTIONS]
-
-Options:
-      --config <PATH>               Merge an additional config file (highest precedence layer)
-      --target <connection_target>  Execute command against a configured target (local or remote)
-      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
-      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
-  -h, --help                        Print help
-
-$ bmux focus-next-floating-pane -h
-exit 0 stdout
-Focus the next visible floating pane
-
-Usage: bmux focus-next-floating-pane [OPTIONS]
-
-Options:
-      --config <PATH>               Merge an additional config file (highest precedence layer)
-      --target <connection_target>  Execute command against a configured target (local or remote)
-      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
-      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
-  -h, --help                        Print help
-
-$ bmux help focus-next-floating-pane
-exit 0 stdout
-Focus the next visible floating pane
-
-Usage: bmux focus-next-floating-pane [OPTIONS]
-
-Options:
-      --config <PATH>               Merge an additional config file (highest precedence layer)
-      --target <connection_target>  Execute command against a configured target (local or remote)
-      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
-      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
-  -h, --help                        Print help
-
 $ bmux connect --help
 exit 0 stdout
 Attach to a saved host, or pair this device with a host
@@ -21713,6 +21827,45 @@ Options:
       --device-name <NAME>          Name this device shows to the host owner (with --pair)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --json                        Pair for a program: read the link from standard input, print JSON lines, do not attach
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux focus-next-floating-pane --help
+exit 0 stdout
+Focus the next visible floating pane
+
+Usage: bmux focus-next-floating-pane [OPTIONS]
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux focus-next-floating-pane -h
+exit 0 stdout
+Focus the next visible floating pane
+
+Usage: bmux focus-next-floating-pane [OPTIONS]
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux help focus-next-floating-pane
+exit 0 stdout
+Focus the next visible floating pane
+
+Usage: bmux focus-next-floating-pane [OPTIONS]
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
 

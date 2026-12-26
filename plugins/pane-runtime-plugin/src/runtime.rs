@@ -71,6 +71,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::{Read, Write};
 use std::path::Path;
 use std::time::Duration;
+use std::time::SystemTime; // simulation-safe: the type only; its values are switchy_time's
 use switchy_async::sync::watch;
 use switchy_async::sync::{mpsc, oneshot};
 use switchy_log::{debug, trace, warn};
@@ -184,6 +185,9 @@ type SnapshotFreeze = Box<
         + Sync,
 >;
 
+/// How an activation keeps what its panes ran when a stop was asked for.
+type KeepCommands = Box<dyn Fn(SystemTime) + Send + Sync>;
+
 /// The runtime an activation runs, once it exists: the handles its handlers,
 /// commands and snapshots reach it through.
 #[derive(Clone, Default)]
@@ -262,6 +266,8 @@ pub(crate) struct PaneRuntimeHost {
     /// How this activation settles its panes before the final snapshot; set
     /// once the runtime it snapshots exists (see `serve_snapshots`).
     snapshot_freeze: Arc<std::sync::OnceLock<SnapshotFreeze>>,
+    /// Set with `snapshot_freeze`.
+    keep_commands: Arc<std::sync::OnceLock<KeepCommands>>,
     /// This activation's report of saved-state changes to the snapshot plugin.
     snapshot_changes: Arc<std::sync::OnceLock<bmux_plugin::coalesced_report::CoalescedReport>>,
 }
@@ -313,18 +319,25 @@ impl PaneRuntimeHost {
             resurrection: Arc::default(),
             shutdown_owners: Arc::default(),
             snapshot_freeze: Arc::default(),
+            keep_commands: Arc::default(),
             snapshot_changes: Arc::default(),
         }
     }
 
-    /// Serve the snapshot participant from now on: the runtime exists, and
-    /// `freeze` settles its panes before the final snapshot.
-    pub(crate) fn serve_snapshots<F>(&self, freeze: impl Fn() -> F + Send + Sync + 'static)
-    where
+    /// Serve the snapshot participant from now on: the runtime exists,
+    /// `freeze` settles its panes before the final snapshot, and
+    /// `keep_commands` keeps what they ran when a stop was asked for.
+    pub(crate) fn serve_snapshots<F>(
+        &self,
+        freeze: impl Fn() -> F + Send + Sync + 'static,
+        keep_commands: impl Fn(SystemTime) + Send + Sync + 'static,
+    ) where
         F: std::future::Future<Output = Result<()>> + Send + 'static,
     {
         let freeze: SnapshotFreeze = Box::new(move || Box::pin(freeze()));
-        if self.snapshot_freeze.set(freeze).is_err() {
+        if self.snapshot_freeze.set(freeze).is_err()
+            || self.keep_commands.set(Box::new(keep_commands)).is_err()
+        {
             warn!("pane runtime snapshot participant already served");
         }
     }
@@ -332,6 +345,14 @@ impl PaneRuntimeHost {
     /// Whether this activation serves the snapshot participant.
     pub(crate) fn serves_snapshots(&self) -> bool {
         self.snapshot_freeze.get().is_some()
+    }
+
+    /// A signal asked the server to stop at `at`.
+    pub(crate) fn stop_requested(&self, at: SystemTime) {
+        if let Some(keep) = self.keep_commands.get() {
+            keep(at);
+            self.mark_snapshot_dirty();
+        }
     }
 
     /// Settle the panes before the final snapshot.
@@ -2430,6 +2451,20 @@ fn encode_grid_window(
     Ok(encoded)
 }
 
+/// A program that ended this shortly before a signal asked the server to stop
+/// is taken to have got the same signal: the server hears of its own signal
+/// only once it is scheduled, and a service manager signals a group's
+/// processes one by one. A crash would have lost as much to the debounce.
+const ENDED_WITH_STOP: Duration = Duration::from_secs(1);
+
+/// The command a pane ran last, once it ended.
+#[derive(Debug, Clone)]
+struct EndedCommand {
+    command: String,
+    source: Option<PaneCommandSource>,
+    at: SystemTime,
+}
+
 #[derive(Debug, Clone)]
 struct PaneResurrectionRuntime {
     frozen: bool,
@@ -2445,6 +2480,7 @@ struct PaneResurrectionRuntime {
     execution_token: Option<String>,
     active_command: Option<String>,
     active_command_source: Option<PaneCommandSource>,
+    ended: Option<EndedCommand>,
     last_known_cwd: Option<String>,
 }
 
@@ -2465,6 +2501,7 @@ impl PaneResurrectionRuntime {
             execution_token: snapshot.execution_token.clone(),
             active_command: snapshot.active_command.clone(),
             active_command_source: snapshot.active_command_source,
+            ended: None,
             last_known_cwd: snapshot.last_known_cwd.clone(),
         }
     }
@@ -2501,9 +2538,55 @@ impl PaneResurrectionRuntime {
 
     fn forget_exited_command(&mut self) {
         if !self.frozen {
-            self.active_command = None;
-            self.active_command_source = None;
+            self.end_command();
         }
+    }
+
+    /// The pane's command ended.
+    fn end_command(&mut self) {
+        let source = self.active_command_source.take();
+        if let Some(command) = self.active_command.take() {
+            self.ended = Some(EndedCommand {
+                command,
+                source,
+                at: switchy_time::now(),
+            });
+        }
+    }
+
+    /// A signal asked the server to stop at `at`, and may have reached the
+    /// pane's program too: from here on the pane runs what it ran then.
+    fn keep_command(&mut self, at: SystemTime) {
+        if self.frozen {
+            return;
+        }
+        if self.active_command.is_none()
+            && let Some(ended) = self.ended.take()
+            && ended.at + ENDED_WITH_STOP >= at
+        {
+            self.active_command = Some(ended.command);
+            self.active_command_source = ended.source;
+        }
+        self.frozen = true;
+    }
+
+    /// Whether a snapshot saves what an inspection of the pane finds, rather
+    /// than what its shell reported.
+    fn is_inspected(&self) -> bool {
+        !self.frozen && self.active_command_source != Some(PaneCommandSource::Verbatim)
+    }
+
+    /// Whether a snapshot with this `inspection` would save something else
+    /// than what is known.
+    fn differs_from(&self, inspection: &ProcessInspectionResult) -> bool {
+        self.is_inspected()
+            && (inspection.command.as_ref().map_or_else(
+                || self.active_command_source == Some(PaneCommandSource::Inspection),
+                |command| self.active_command.as_ref() != Some(command),
+            ) || inspection
+                .cwd
+                .as_ref()
+                .is_some_and(|cwd| self.last_known_cwd.as_ref() != Some(cwd)))
     }
 
     fn to_snapshot(&self) -> PaneResurrectionSnapshot {
@@ -2545,8 +2628,7 @@ impl PaneResurrectionRuntime {
             self.active_command = Some(command);
             self.active_command_source = Some(PaneCommandSource::Inspection);
         } else if self.active_command_source == Some(PaneCommandSource::Inspection) {
-            self.active_command = None;
-            self.active_command_source = None;
+            self.end_command();
         }
         if let Some(cwd) = inspection.cwd {
             self.last_known_cwd = Some(cwd);
@@ -2574,8 +2656,7 @@ impl PaneResurrectionRuntime {
             }
             PaneShellMetadataEvent::Prompt { cwd } => {
                 self.last_known_cwd = Some(cwd);
-                self.active_command = None;
-                self.active_command_source = None;
+                self.end_command();
             }
             PaneShellMetadataEvent::NestedReplay | PaneShellMetadataEvent::AgentReport { .. } => {}
         }
@@ -2950,6 +3031,8 @@ struct FollowImages<'a, 'b> {
     reset: u64,
     /// The grid's viewport scroll revision already applied to image positions.
     scrolled: u64,
+    /// The rows of [`TerminalGrid::region_history_scroll`] already applied to image positions.
+    region_scrolled: u64,
     /// Whether any image is held, so operations must move it; with none, screen changes only
     /// flip registry state, caught up before the next image and at the end of the read.
     following: bool,
@@ -2967,6 +3050,7 @@ impl<'a, 'b> FollowImages<'a, 'b> {
             history_erase: grid.history_erase_revision(),
             reset: grid.reset_revision(),
             scrolled,
+            region_scrolled: grid.region_history_scroll().rows,
             following,
             error: None,
         }
@@ -2989,8 +3073,24 @@ impl<'a, 'b> FollowImages<'a, 'b> {
         let total = grid.viewport_scroll_revision();
         let rows = u16::try_from(total.wrapping_sub(std::mem::replace(&mut self.scrolled, total)))
             .unwrap_or(u16::MAX);
+        // One operation scrolls the whole screen or one region, never both.
+        let region = grid.region_history_scroll();
+        let region_rows = u16::try_from(
+            region
+                .rows
+                .wrapping_sub(std::mem::replace(&mut self.region_scrolled, region.rows)),
+        )
+        .unwrap_or(u16::MAX);
         if rows > 0 {
             registry.scroll_up(rows)?;
+        }
+        if region_rows > 0 {
+            registry.scroll_region_up(
+                u16::try_from(region.bottom).unwrap_or(u16::MAX),
+                region_rows,
+            )?;
+        }
+        if rows > 0 || region_rows > 0 {
             registry.evict_history(grid.max_scrollback_offset());
         }
         Ok(())
@@ -4030,6 +4130,49 @@ mod image_lifecycle_tests {
         );
         assert_eq!(follow(1), whole);
         assert_eq!(follow(7), whole);
+    }
+
+    /// Output above a fixed last row carries its images into history with their lines, while an
+    /// image on the fixed row stays, however the output is split into reads.
+    #[test]
+    fn images_follow_lines_a_scroll_region_moves_into_history() {
+        let image = b"\x1bPq\"1;1;1;6#1;2;100;0;0~\x1b\\";
+        let mut stream = b"\x1b[4;1H".to_vec();
+        stream.extend_from_slice(image);
+        stream.extend_from_slice(b"\x1b[1;3r\x1b[2;1H");
+        stream.extend_from_slice(image);
+        // To the region's last row, then two scrolls: one as the text wraps, one by SU.
+        stream.extend_from_slice(b"\r\n0123456789abc\x1b[S\x1b[r");
+        for chunk_size in [1, 7, stream.len()] {
+            let mut tracker = PaneCursorTracker::new(4, 10);
+            let mut protocol = TerminalProtocolEngine::new(ProtocolProfile::Bmux);
+            let mut registry = bmux_image::ImageRegistry::default();
+            let mut collector = image_collector();
+            for chunk in stream.chunks(chunk_size) {
+                follow_image_chunk(
+                    &mut tracker.reader,
+                    &mut tracker.terminal_grid,
+                    &mut protocol,
+                    &mut registry,
+                    &mut collector,
+                    chunk,
+                    &mut Vec::new(),
+                )
+                .unwrap();
+            }
+            assert_eq!(tracker.terminal_grid.grid().total_scrolled_rows(), 2);
+            let rows = |offset| {
+                registry
+                    .project_viewport(offset, 4)
+                    .unwrap()
+                    .iter()
+                    .map(|image| image.position.row)
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(rows(0), [3], "chunks of {chunk_size}");
+            // A row back, the fixed row is below the view and the scrolled image at its top.
+            assert_eq!(rows(1), [0], "chunks of {chunk_size}");
+        }
     }
 
     #[test]
@@ -8011,6 +8154,7 @@ impl SessionRuntimeManager {
         }
         runtime.attach_viewport = Some(viewport);
         resize_session_ptys(&self.padding_config, runtime);
+        self.host.mark_snapshot_dirty();
         Ok(viewport)
     }
 }
@@ -8340,6 +8484,7 @@ impl SessionRuntimeManager {
             self.register_pane_input(session_id, pane);
             pane.publication.decide(true);
         }
+        self.host.mark_snapshot_dirty();
         Ok(())
     }
 
@@ -9413,6 +9558,7 @@ impl SessionRuntimeManager {
                 // The leader leads its own session and therefore its own group.
                 *pgid = target_pid.and_then(|pid| i32::try_from(pid).ok());
             }
+            host.mark_snapshot_dirty();
             let mut child_killer = child.clone_killer();
             drop(pty_pair.slave);
 
@@ -10661,6 +10807,7 @@ impl SessionRuntimeManager {
             .publication
             .decide(true);
         self.apply_stored_attach_viewport(session_id);
+        self.host.mark_snapshot_dirty();
         Ok(pane_id)
     }
 
@@ -10768,6 +10915,7 @@ impl SessionRuntimeManager {
         session.focused_pane_id = pane_id;
         self.register_pane_input(session_id, &self.runtimes[&session_id].panes[&pane_id]);
         self.apply_stored_attach_viewport(session_id);
+        self.host.mark_snapshot_dirty();
         Ok(pane_id)
     }
 
@@ -10802,6 +10950,7 @@ impl SessionRuntimeManager {
             session.zoomed_pane_id = Some(pane_ids[next_index]);
             self.apply_stored_attach_viewport(session_id);
         }
+        self.host.mark_snapshot_dirty();
         Ok(self.runtimes[&session_id].focused_pane_id)
     }
 
@@ -10819,6 +10968,7 @@ impl SessionRuntimeManager {
             session.zoomed_pane_id = Some(pane_id);
             self.apply_stored_attach_viewport(session_id);
         }
+        self.host.mark_snapshot_dirty();
         Ok(pane_id)
     }
 
@@ -10830,7 +10980,10 @@ impl SessionRuntimeManager {
     ) -> Result<(Uuid, Option<RemovedRuntime>)> {
         let host = self.host.clone();
         let host = &host;
-        // Auto-unzoom on layout mutation.
+        // Auto-unzoom on layout mutation, even of a pane that then cannot be
+        // closed: so the mark comes first. A snapshot reads the panes under the
+        // manager's lock, held here until the change is whole.
+        host.mark_snapshot_dirty();
         if let Some(session) = self.runtimes.get_mut(&session_id) {
             session.zoomed_pane_id = None;
         }
@@ -11025,6 +11178,7 @@ impl SessionRuntimeManager {
             &self.runtimes[&session_id].panes[&restarted_pane_id],
         );
         self.apply_stored_attach_viewport(session_id);
+        self.host.mark_snapshot_dirty();
         Ok(restarted_pane_id)
     }
 
@@ -11039,7 +11193,9 @@ impl SessionRuntimeManager {
             .runtimes
             .get_mut(&session_id)
             .ok_or_else(|| bmux_error::err!("runtime not found for session {}", session_id.0))?;
-        // Auto-unzoom on layout mutation.
+        // Auto-unzoom on layout mutation, even for a pane that is not there: so
+        // the mark comes first (as in `close_pane`).
+        self.host.mark_snapshot_dirty();
         session.zoomed_pane_id = None;
         let pane_id =
             resolve_pane_id_from_selector(session, &target.unwrap_or(PaneSelector::Active))
@@ -11166,6 +11322,7 @@ impl SessionRuntimeManager {
         session.focused_pane_id = pane_id;
         self.register_pane_input(session_id, &self.runtimes[&session_id].panes[&pane_id]);
         self.apply_stored_attach_viewport(session_id);
+        self.host.mark_snapshot_dirty();
         Ok(floating_summary(surface))
     }
 
@@ -11226,6 +11383,7 @@ impl SessionRuntimeManager {
         update(surface, min_z, max_z);
         let summary = floating_summary(*surface);
         self.apply_stored_attach_viewport(owner_session_id);
+        self.host.mark_snapshot_dirty();
         Ok(summary)
     }
 
@@ -11274,6 +11432,8 @@ impl SessionRuntimeManager {
                 session.focused_pane_id = pane_id;
             }
         }
+        // The cursor's owners changed even when no surface shows the pane.
+        self.host.mark_snapshot_dirty();
         let surface = found.ok_or_else(|| bmux_error::err!("floating pane not found"))?;
         if let Some(owner_session_id) = owner_session_id {
             self.apply_stored_attach_viewport(owner_session_id);
@@ -11983,6 +12143,7 @@ impl SessionRuntimeManager {
             .remove(&session_id)
             .ok_or_else(|| bmux_error::err!("runtime not found for session {}", session_id.0))?;
         self.unregister_session_inputs(session_id, runtime.panes.keys().copied());
+        self.host.mark_snapshot_dirty();
 
         Ok(RemovedRuntime {
             session_id,
@@ -11993,6 +12154,7 @@ impl SessionRuntimeManager {
     fn remove_all_runtimes(&mut self) -> Vec<RemovedRuntime> {
         self.padding_previews.clear();
         let runtimes = std::mem::take(&mut self.runtimes);
+        self.host.mark_snapshot_dirty();
         if let Ok(mut index) = self.pane_input_index.write() {
             index.clear();
         }
@@ -12235,6 +12397,9 @@ impl SessionRuntimeManager {
         }
         runtime.attach_viewport = Some(sizing.viewport);
         resize_session_ptys(&self.padding_config, runtime);
+        if changed {
+            self.host.mark_snapshot_dirty();
+        }
         if let Some(revision) = self.bump_attach_view_revision(session_id) {
             self.pending_layout_revisions.insert(session_id, revision);
         }
@@ -14790,7 +14955,7 @@ impl bmux_pane_runtime_state::SessionRuntimeManagerApi for ServerSessionRuntimeA
 
         // One observation budget for the whole session, not one unbounded
         // process-table scan per pane. Missing observations preserve metadata.
-        let inspection_deadline = Instant::now() + Duration::from_millis(250);
+        let inspection_deadline = Instant::now() + INSPECTION_LIMIT;
         let mut panes = Vec::with_capacity(parts.panes.len());
         let mut nonresumable_pane_ids = BTreeSet::new();
         for pane in parts.panes {
@@ -14804,9 +14969,8 @@ impl bmux_pane_runtime_state::SessionRuntimeManagerApi for ServerSessionRuntimeA
                     .resurrection_state
                     .lock()
                     .map_err(|_| bmux_error::err!("resurrection state lock poisoned"))?;
-                (!state.frozen
+                (state.is_inspected()
                     && !pane.exited.load(Ordering::SeqCst)
-                    && state.active_command_source != Some(PaneCommandSource::Verbatim)
                     && pane.meta.launch.is_none())
                 .then(|| state.inspection_version())
             };
@@ -15353,6 +15517,17 @@ enum DirectoryProbes {}
 fn directory_probes() -> Arc<AtomicUsize> {
     crate::run_shared::run_shared::<DirectoryProbes, _>(|| AtomicUsize::new(0))
 }
+/// Those of the foreground observer, which asks again and again: apart, so
+/// that stalled ones leave the others for saves and new panes.
+enum ForegroundProbes {}
+
+fn foreground_probes() -> Arc<AtomicUsize> {
+    crate::run_shared::run_shared::<ForegroundProbes, _>(|| AtomicUsize::new(0))
+}
+
+/// How long looking at what panes run may take, for a save or the observer.
+const INSPECTION_LIMIT: Duration = Duration::from_millis(250);
+
 const MAX_DIRECTORY_PROBES: usize = 4;
 
 fn bounded_directory_probe<
@@ -15607,6 +15782,70 @@ struct ForegroundTarget {
     execution: Arc<execution::ExecutionCapture>,
     own_group: Arc<switchy_thread::sync::Mutex<Option<i32>>>,
     launched: bool,
+    process_id: Arc<switchy_thread::sync::Mutex<Option<u32>>>,
+    shell: String,
+    resurrection_state: Arc<switchy_thread::sync::Mutex<PaneResurrectionRuntime>>,
+}
+
+/// Whether a snapshot would now save another command or directory of one of
+/// `targets` than it last did. Only of panes whose shell does not report them.
+/// The machine's processes are read once for all, and only if there is such a pane.
+async fn saves_something_else(targets: &[&ForegroundTarget]) -> bool {
+    let unreported = targets
+        .iter()
+        .filter(|target| {
+            !target.launched
+                && target
+                    .resurrection_state
+                    .lock()
+                    .is_ok_and(|state| state.is_inspected() && state.observed_cwd.is_none())
+        })
+        .filter_map(|target| {
+            let group = (*target.own_group.lock().ok()?)?;
+            let process_id = target.process_id.lock().ok().and_then(|id| *id);
+            Some((
+                group,
+                process_id,
+                target.shell.clone(),
+                Arc::clone(&target.resurrection_state),
+            ))
+        })
+        .collect::<Vec<_>>();
+    if unreported.is_empty() {
+        return false;
+    }
+    bmux_plugin_sdk::rt::spawn_blocking(move || {
+        let groups = crate::platform::ProcessGroups::read();
+        unreported
+            .into_iter()
+            .any(|(group, process_id, shell, resurrection_state)| {
+                groups
+                    .members(group)
+                    .ok()
+                    .and_then(|entries| {
+                        // Bounded: a directory on a stalled filesystem must not hold up the
+                        // other panes, whose foregrounds the same task follows.
+                        bounded_directory_probe(foreground_probes(), INSPECTION_LIMIT, move || {
+                            inspect_process_group_entries_with_resolver(
+                                &entries,
+                                group,
+                                process_id,
+                                &shell,
+                                resolve_process_working_directory,
+                            )
+                        })
+                        .ok()
+                        .flatten()
+                    })
+                    .is_some_and(|inspection| {
+                        resurrection_state
+                            .lock()
+                            .is_ok_and(|state| state.differs_from(&inspection))
+                    })
+            })
+    })
+    .await
+    .unwrap_or(false)
 }
 
 /// Every running pane, as the foreground observer looks at it.
@@ -15628,6 +15867,9 @@ fn foreground_targets(manager: &SessionRuntimeManager) -> Vec<ForegroundTarget> 
             execution: Arc::clone(&pane.execution),
             own_group: Arc::clone(&pane.process_group_id),
             launched: pane.meta.launch.is_some(),
+            process_id: Arc::clone(&pane.process_id),
+            shell: pane.meta.shell.clone(),
+            resurrection_state: Arc::clone(&pane.resurrection_state),
         })
         .collect()
 }
@@ -15679,6 +15921,16 @@ async fn observe_foregrounds(manager: switchy_thread::sync::Weak<Mutex<SessionRu
                 });
             },
         );
+        if refresh {
+            // Every pane's mark is taken, whichever of them has something to save.
+            let active = targets
+                .iter()
+                .filter(|target| target.foreground.take_active())
+                .collect::<Vec<_>>();
+            if saves_something_else(&active).await {
+                host.mark_snapshot_dirty();
+            }
+        }
         bmux_plugin_sdk::rt::time::sleep(MIN_INTERVAL).await;
     }
 }
@@ -16243,33 +16495,44 @@ pub(crate) fn activate_pane_runtime(
         process_pane_exit_events(exit_manager, pane_exit_rx, shutdown_rx).await;
     });
 
-    host.serve_snapshots(move || {
-        let states = manager
-            .lock()
-            .map_err(|_| bmux_error::err!("runtime lock poisoned"))
-            .map(|manager| {
-                manager
-                    .runtimes
-                    .values()
-                    .flat_map(|runtime| {
-                        runtime
-                            .panes
-                            .values()
-                            .map(|pane| Arc::clone(&pane.resurrection_state))
-                    })
-                    .collect::<Vec<_>>()
-            });
-        async move {
-            for state in states? {
-                // A linked pane's task commits boundaries and publishes
-                // identities in order with this freeze. Closing drains
-                // descriptor writers as well.
-                resurrection_link::freeze(&state).await?;
+    let stopping = Arc::clone(&manager);
+    host.serve_snapshots(
+        move || {
+            let states = resurrection_states(&manager);
+            async move {
+                for state in states? {
+                    // A linked pane's task commits boundaries and publishes
+                    // identities in order with this freeze. Closing drains
+                    // descriptor writers as well.
+                    resurrection_link::freeze(&state).await?;
+                }
+                Ok(())
             }
-            Ok(())
-        }
-    });
+        },
+        move |at| {
+            for state in resurrection_states(&stopping).unwrap_or_default() {
+                if let Ok(mut state) = state.lock() {
+                    state.keep_command(at);
+                }
+            }
+        },
+    );
     Ok(())
+}
+
+/// The resurrection state of every pane.
+fn resurrection_states(
+    manager: &Mutex<SessionRuntimeManager>,
+) -> Result<Vec<Arc<switchy_thread::sync::Mutex<PaneResurrectionRuntime>>>> {
+    let manager = manager
+        .lock()
+        .map_err(|_| bmux_error::err!("runtime lock poisoned"))?;
+    Ok(manager
+        .runtimes
+        .values()
+        .flat_map(|runtime| runtime.panes.values())
+        .map(|pane| Arc::clone(&pane.resurrection_state))
+        .collect())
 }
 
 #[cfg(test)]
@@ -16662,7 +16925,7 @@ mod tests {
                 execution.terminal_session_ended.load(Ordering::SeqCst),
                 execution.terminal_owner_retired.load(Ordering::SeqCst),
                 execution.cleanup_failed.load(Ordering::SeqCst),
-                execution.durable_capture_complete());
+                execution.capture_state().complete);
         });
         assert_eq!(execution.outcome.lock().unwrap().0, Some(0));
         assert!(!execution.cleanup_failed.load(Ordering::SeqCst));
@@ -20231,6 +20494,88 @@ exit 7"#
         .await
         .unwrap();
         assert!(state.lock().unwrap().frozen);
+    }
+
+    /// The signal that stops the server may end a pane's program first, or be
+    /// heard of only after the program's end was.
+    #[test]
+    fn a_command_that_ended_with_the_stop_is_kept() {
+        type End = fn(&mut PaneResurrectionRuntime);
+        fn ran(source: PaneCommandSource) -> PaneResurrectionRuntime {
+            PaneResurrectionRuntime {
+                active_command: Some("editor".into()),
+                active_command_source: Some(source),
+                ..PaneResurrectionRuntime::default()
+            }
+        }
+        let prompt = || PaneShellMetadataEvent::Prompt { cwd: "/".into() };
+        let ends: [(PaneCommandSource, End); 3] = [
+            (PaneCommandSource::Verbatim, |state| {
+                state.apply_event(PaneShellMetadataEvent::Prompt { cwd: "/".into() });
+            }),
+            (
+                PaneCommandSource::Verbatim,
+                PaneResurrectionRuntime::leader_exited,
+            ),
+            (PaneCommandSource::Inspection, |state| {
+                let version = state.inspection_version();
+                state.apply_inspection(
+                    &version,
+                    Some(ProcessInspectionResult {
+                        command: None,
+                        cwd: Some("/".into()),
+                    }),
+                );
+            }),
+        ];
+        for (source, end) in ends {
+            let now = switchy_time::now();
+            for (stop, kept) in [
+                (now, true),
+                (now + ENDED_WITH_STOP / 2, true),
+                (now + Duration::from_hours(1), false),
+            ] {
+                let mut state = ran(source);
+                end(&mut state);
+                assert_eq!(state.active_command, None);
+                state.apply_event(prompt());
+                state.keep_command(stop);
+                assert_eq!(state.active_command.is_some(), kept);
+                assert_eq!(state.active_command_source, kept.then_some(source));
+            }
+            // Heard of in time: the end changes nothing.
+            let mut state = ran(source);
+            state.keep_command(now);
+            end(&mut state);
+            assert_eq!(state.active_command.as_deref(), Some("editor"));
+        }
+    }
+
+    /// Only what a snapshot would save counts as a change of it.
+    #[test]
+    fn an_inspection_differs_when_a_snapshot_would_save_it() {
+        let found = |command: Option<&str>, cwd: &str| ProcessInspectionResult {
+            command: command.map(str::to_owned),
+            cwd: Some(cwd.to_owned()),
+        };
+        let mut state = PaneResurrectionRuntime {
+            last_known_cwd: Some("/work".into()),
+            ..PaneResurrectionRuntime::default()
+        };
+        assert!(!state.differs_from(&found(None, "/work")));
+        assert!(state.differs_from(&found(None, "/other")));
+        assert!(state.differs_from(&found(Some("make"), "/work")));
+        state.apply_inspection(
+            &state.inspection_version(),
+            Some(found(Some("make"), "/work")),
+        );
+        assert!(!state.differs_from(&found(Some("make"), "/work")));
+        assert!(state.differs_from(&found(None, "/work")));
+        state.apply_event(PaneShellMetadataEvent::CommandStart {
+            command: "make all".into(),
+            cwd: "/work".into(),
+        });
+        assert!(!state.differs_from(&found(Some("cc -c a.c"), "/other")));
     }
 
     #[test]

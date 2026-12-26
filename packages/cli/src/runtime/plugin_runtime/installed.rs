@@ -103,7 +103,7 @@ fn add(
                 .map_err(bmux_error::Error::from)
                 .and_then(|()| check(config, &with));
             match result {
-                Ok(()) => {
+                Ok(_) => {
                     *registry = with;
                     problems.remove(id);
                     added.push(id.clone());
@@ -122,16 +122,25 @@ fn add(
 
 /// Whether the enabled plugins of `registry` work together: what would stop
 /// every bmux process if it failed there.
-fn check(config: &BmuxConfig, registry: &PluginRegistry) -> Result<()> {
+///
+/// Returns the commands they have together.
+pub(in crate::runtime) fn check(
+    config: &BmuxConfig,
+    registry: &PluginRegistry,
+) -> Result<PluginCommandRegistry> {
     let enabled = effective_enabled_plugins(config, registry);
     registry.activation_order_for(&enabled)?;
     available_capability_providers(config, registry)?;
     available_service_descriptors(config, registry)?;
     let mut commands = config.clone();
     commands.plugins.enabled = enabled;
-    PluginCommandRegistry::build(&commands, registry)
-        .context("its commands collide with another plugin's")?;
-    Ok(())
+    PluginCommandRegistry::build(&commands, registry).context("the commands of two plugins collide")
+}
+
+/// Whether bmux can start with `config` and the plugins of `registry`: [`check`], and their
+/// commands next to bmux's own.
+pub(in crate::runtime) fn can_start(config: &BmuxConfig, registry: &PluginRegistry) -> Result<()> {
+    crate::runtime::cli_parse::command_tree(&check(config, registry)?).map(|_| ())
 }
 
 /// Whether `plugin` has a part that a server runs.

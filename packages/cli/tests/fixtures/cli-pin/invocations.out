@@ -740,6 +740,24 @@ Cli {
     log_level: None,
 }
 
+$ bmux config unset behavior.pane_term
+builtin verbose=false
+Cli {
+    config: None,
+    target: None,
+    runtime: None,
+    core_builtins_only: false,
+    command: Some(
+        Config {
+            command: Unset {
+                key: "behavior.pane_term",
+            },
+        },
+    ),
+    verbose: false,
+    log_level: None,
+}
+
 $ bmux config profiles list
 builtin verbose=false
 Cli {
@@ -1395,6 +1413,7 @@ Commands:
   cluster-workspace-create         Create a workspace whose first pane runs on a cluster worker
   cluster-workspace-list           List the cluster's workspaces
   cluster-workspace-attach         Attach to a cluster workspace
+  cluster-workspace-remove         Remove a workspace whose launch is queued or failed
   cluster-leave                    Leave the current cluster
   cluster-members                  List durable public cluster membership
   cluster-up                       Start or attach a cluster session
@@ -1470,8 +1489,8 @@ Commands:
   focus-floating-pane              Focus a floating pane by pane id
   raise-floating-pane              Raise a floating pane above its peers
   lower-floating-pane              Lower a floating pane below its peers
-  focus-next-floating-pane         Focus the next visible floating pane
   connect                          Attach to a saved host, or pair this device with a host
+  focus-next-floating-pane         Focus the next visible floating pane
   raise-active-floating-pane       Raise the active floating pane
   lower-active-floating-pane       Lower the active floating pane
   close-active-floating-pane       Close the active floating pane
@@ -1634,6 +1653,7 @@ Commands:
   cluster-workspace-create         Create a workspace whose first pane runs on a cluster worker
   cluster-workspace-list           List the cluster's workspaces
   cluster-workspace-attach         Attach to a cluster workspace
+  cluster-workspace-remove         Remove a workspace whose launch is queued or failed
   cluster-leave                    Leave the current cluster
   cluster-members                  List durable public cluster membership
   cluster-up                       Start or attach a cluster session
@@ -1709,8 +1729,8 @@ Commands:
   focus-floating-pane              Focus a floating pane by pane id
   raise-floating-pane              Raise a floating pane above its peers
   lower-floating-pane              Lower a floating pane below its peers
-  focus-next-floating-pane         Focus the next visible floating pane
   connect                          Attach to a saved host, or pair this device with a host
+  focus-next-floating-pane         Focus the next visible floating pane
   raise-active-floating-pane       Raise the active floating pane
   lower-active-floating-pane       Lower the active floating pane
   close-active-floating-pane       Close the active floating pane
@@ -1978,6 +1998,7 @@ Commands:
   show      Print the effective configuration
   get       Get a configuration value by dotted key path
   set       Set a configuration value in the config file
+  unset     Remove a configuration value from the config file, so that its default applies
   profiles  Manage composition profiles
   scope     Inspect scoped configuration resolution
   help      Print this message or the help of the given subcommand(s)
@@ -2199,6 +2220,15 @@ error: the following required arguments were not provided:
   <VALUE>
 
 Usage: bmux config set <KEY> <VALUE>
+
+For more information, try '--help'.
+
+$ bmux config unset
+exit 2 stderr
+error: the following required arguments were not provided:
+  <KEY>
+
+Usage: bmux config unset <KEY>
 
 For more information, try '--help'.
 

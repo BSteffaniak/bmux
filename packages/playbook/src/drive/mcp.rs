@@ -217,6 +217,7 @@ fn tool_words(name: &str, args: &Value) -> Result<Vec<String>> {
             flag(&mut words, "name", "--name");
             flag(&mut words, "size", "--size");
             flag(&mut words, "cwd", "--cwd");
+            flag(&mut words, "capture_limit", "--capture-limit");
             flag(&mut words, "timeout_secs", "--timeout");
             if let Some(env) = args.get("env").and_then(Value::as_object) {
                 for (key, value) in env {
@@ -321,6 +322,7 @@ fn tools() -> Value {
                     "size": { "type": "string", "description": "COLSxROWS, default 80x24" },
                     "cwd": { "type": "string", "description": "Working directory (default: the server's current directory)" },
                     "env": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Extra environment variables" },
+                    "capture_limit": { "type": "string", "description": "Output kept for lint, e.g. 16MiB (default 64MiB); past it the oldest is dropped and the program goes on" },
                     "timeout_secs": { "type": "number", "description": "Seconds to wait for the first screen (default 15)" },
                 },
                 "required": ["command"],

@@ -145,6 +145,13 @@ impl Error {
         self.span.clone()
     }
 
+    /// The one-based line of the offending text, when known.
+    #[must_use]
+    pub fn line(&self) -> Option<usize> {
+        let (input, span) = (self.input.as_ref()?, self.span.as_ref()?);
+        Some(line_and_column(input.as_bytes(), span.start).0 + 1)
+    }
+
     pub(crate) fn add_key(&mut self, key: String) {
         self.keys.insert(0, key);
     }
@@ -194,7 +201,7 @@ impl std::error::Error for Error {}
 
 /// Zero-based line and column (in characters) of byte `index`; an index past the end
 /// continues counting columns on the last line.
-fn line_and_column(input: &[u8], index: usize) -> (usize, usize) {
+pub(crate) fn line_and_column(input: &[u8], index: usize) -> (usize, usize) {
     if input.is_empty() {
         return (0, index);
     }

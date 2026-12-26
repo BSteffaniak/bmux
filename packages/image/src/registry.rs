@@ -670,7 +670,19 @@ impl ImageRegistry {
     /// Advance retained anchors and rebuild the live crop from original pixels.
     /// Fully offscreen originals remain available for history projection.
     pub fn scroll_up(&mut self, lines: u16) -> std::io::Result<()> {
-        if lines == 0 {
+        self.scroll_anchors_up(i64::MAX, lines)
+    }
+
+    /// [`Self::scroll_up`] for a scroll of the rows down to `bottom` only, whose top rows went
+    /// into history. An image moves with the row its top is on: one starting below `bottom`
+    /// stays, one already in history moves on with it.
+    pub fn scroll_region_up(&mut self, bottom: u16, lines: u16) -> std::io::Result<()> {
+        self.scroll_anchors_up(i64::from(bottom), lines)
+    }
+
+    /// Move the images anchored at row `last` or above up by `lines`.
+    fn scroll_anchors_up(&mut self, last: i64, lines: u16) -> std::io::Result<()> {
+        if lines == 0 || !self.history.values().any(|(_, row)| *row <= last) {
             return Ok(());
         }
         let original_rows = self
@@ -679,7 +691,9 @@ impl ImageRegistry {
             .map(|(&id, (_, row))| (id, *row))
             .collect::<std::collections::BTreeMap<_, _>>();
         for (_, row) in self.history.values_mut() {
-            *row = row.saturating_sub(i64::from(lines));
+            if *row <= last {
+                *row = row.saturating_sub(i64::from(lines));
+            }
         }
         let projected = match self.project_viewport(0, self.viewport_height) {
             Ok(projected) => projected,
@@ -2513,6 +2527,40 @@ mod tests {
         // Second image (row 5) -> row 2.
         assert_eq!(reg.images().len(), 1);
         assert_eq!(reg.images()[0].position.row, 2);
+    }
+
+    /// A region scroll moves the images on its rows and in history, not those below it.
+    #[test]
+    fn scroll_region_up_leaves_images_below_the_region() {
+        let mut reg = ImageRegistry::new(10, 0).with_viewport_height(6);
+        for row in [1, 4, 5] {
+            reg.add_image(
+                ImageProtocol::Sixel,
+                ImagePayload::default(),
+                ImagePosition { row, col: 0 },
+                ImageCellSize { rows: 1, cols: 5 },
+                ImagePixelSize {
+                    width: 40,
+                    height: 16,
+                },
+            );
+        }
+        let anchors = |reg: &ImageRegistry| {
+            reg.history
+                .values()
+                .map(|(_, row)| *row)
+                .collect::<Vec<_>>()
+        };
+        reg.scroll_region_up(4, 2).unwrap();
+        assert_eq!(anchors(&reg), [-1, 2, 5]);
+        reg.scroll_region_up(4, 1).unwrap();
+        assert_eq!(anchors(&reg), [-2, 1, 5]);
+        let visible: Vec<_> = reg
+            .images()
+            .iter()
+            .map(|image| image.position.row)
+            .collect();
+        assert_eq!(visible, [1, 5]);
     }
 
     #[test]

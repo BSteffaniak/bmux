@@ -28,6 +28,7 @@ pub mod consensus_wire;
 pub mod control_codec;
 pub mod control_state;
 mod control_watch;
+mod dedup_pruning;
 pub(crate) mod durable_storage;
 pub(crate) mod endpoint;
 pub(crate) mod events;
@@ -45,6 +46,7 @@ pub mod principal_bootstrap;
 mod providers;
 mod storage;
 pub mod transfer_staging;
+pub mod worker_leases;
 pub mod worker_pane_runtime;
 pub mod worker_reconciler;
 pub mod worker_runtime;
@@ -58,7 +60,7 @@ pub(crate) use events::*;
 pub(crate) use membership::*;
 pub(crate) use onboarding::{
     run_cluster_create, run_cluster_invite, run_cluster_workspace_attach,
-    run_cluster_workspace_create, run_cluster_workspace_list,
+    run_cluster_workspace_create, run_cluster_workspace_list, run_cluster_workspace_remove,
 };
 pub(crate) use pane::*;
 pub(crate) use storage::*;
@@ -365,6 +367,7 @@ async fn ensure_persistent_consensus_runtime(
     bmux_plugin_sdk::rt::spawn(async move {
         reconcile_member_trust(trust_caller, trust_node, local_node_id).await;
     });
+    bmux_plugin_sdk::rt::spawn(dedup_pruning::run(node.clone()));
     let reconciler_nodes = nodes.clone();
     bmux_plugin_sdk::rt::spawn(async move {
         worker_reconciler::run(caller, identity, reconciler_nodes).await;
@@ -491,6 +494,7 @@ cluster_commands!(
     cluster_workspace_create,
     cluster_workspace_list,
     cluster_workspace_attach,
+    cluster_workspace_remove,
     cluster_leave,
     cluster_members,
     cluster_status,
@@ -600,7 +604,7 @@ impl Plugin for ClusterPlugin {
             .provide_with_service_context::<dyn bmux_cluster_plugin_api::cluster_control_state_v2::v2::ClusterControlState>()
             .provide_with_service_context::<dyn bmux_cluster_plugin_api::cluster_attach_command::v1::ClusterAttachCommand>()
             .provide_with_service_context::<dyn bmux_cluster_plugin_api::cluster_attach_state::v2::ClusterAttachState>()
-            .provide_with_service_context::<dyn bmux_cluster_plugin_api::cluster_worker_command::v2::ClusterWorkerCommand>()
+            .provide_with_service_context::<dyn bmux_cluster_plugin_api::cluster_worker_command::v3::ClusterWorkerCommand>()
             .provide_with_service_context::<dyn bmux_cluster_plugin_api::cluster_worker_state::v2::ClusterWorkerState>()
             .provide_with_service_context::<dyn bmux_cluster_plugin_api::cluster_control_watch::v1::ClusterControlWatch>()
             .provide_with_service_context::<dyn bmux_cluster_plugin_api::cluster_worker_stream::v1::ClusterWorkerStream>()
@@ -610,9 +614,12 @@ impl Plugin for ClusterPlugin {
             .provide_with_service_context::<dyn bmux_cluster_plugin_api::cluster_consensus_snapshot::v1::ClusterConsensusSnapshot>()
             .provide_with_service_context::<dyn bmux_cluster_plugin_api::cluster_peer_auth::v1::ClusterPeerAuth>()
             .provide_with_service_context::<dyn bmux_cluster_plugin_api::cluster_peer_read::v1::ClusterPeerRead>()
+            .provide_with_service_context::<dyn bmux_cluster_plugin_api::cluster_peer_observe::v1::ClusterPeerObserve>()
             .provide_with_service_context::<dyn bmux_cluster_plugin_api::cluster_peer_mutate::v1::ClusterPeerMutate>()
+            .provide_with_service_context::<dyn bmux_cluster_plugin_api::cluster_peer_lease::v1::ClusterPeerLease>()
             .provide_with_service_context::<dyn bmux_cluster_plugin_api::cluster_peer_voter_change::v1::ClusterPeerVoterChange>()
-            .provide_with_service_context::<dyn bmux_cluster_plugin_api::cluster_workspace_command::v1::ClusterWorkspaceCommand>()
+            .provide_with_service_context::<dyn bmux_cluster_plugin_api::cluster_workspace_command_v1::v1::ClusterWorkspaceCommand>()
+            .provide_with_service_context::<dyn bmux_cluster_plugin_api::cluster_workspace_command_v2::v2::ClusterWorkspaceCommand>()
             .provide_with_service_context::<dyn bmux_cluster_plugin_api::cluster_workspace_state::v1::ClusterWorkspaceState>()
             .provide_with_service_context::<dyn bmux_cluster_plugin_api::cluster_connection_events::v1::ClusterConnectionEvents>();
     }
@@ -764,6 +771,7 @@ impl ClusterPlugin {
             "cluster-workspace-create" => run_cluster_workspace_create(context).await.map_err(PluginCommandError::from),
             "cluster-workspace-list" => run_cluster_workspace_list(context).await.map_err(PluginCommandError::from),
             "cluster-workspace-attach" => run_cluster_workspace_attach(context).await.map_err(PluginCommandError::from),
+            "cluster-workspace-remove" => run_cluster_workspace_remove(context).await.map_err(PluginCommandError::from),
             "cluster-leave" => run_cluster_leave(context).await.map_err(PluginCommandError::from),
             "cluster-members" => run_cluster_members(context).await.map_err(PluginCommandError::from),
             "cluster-hosts" => run_cluster_hosts(context).await.map_err(PluginCommandError::from),
@@ -3268,7 +3276,7 @@ mod tests {
     #[test]
     fn remote_protocols_are_exact_proof_protocols_with_remote_classes() {
         let operations = admission::remote_protocol_operations();
-        assert_eq!(operations.len(), 22);
+        assert_eq!(operations.len(), 25);
         let declarations = plugin_definition().declarations().unwrap().services;
         for (kind, capability, interface, operation) in operations {
             assert!(admission::remote_protocol(

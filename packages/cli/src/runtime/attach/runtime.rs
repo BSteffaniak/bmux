@@ -3124,6 +3124,19 @@ impl DisplayCaptureFanout {
         }
     }
 
+    /// Have what was drawn so far written to disk, for a cut that waits for it.
+    fn sync(&mut self) {
+        let mut failed = Vec::new();
+        for (id, writer) in &self.writers {
+            if writer.request_sync().is_err() {
+                failed.push(*id);
+            }
+        }
+        for id in failed {
+            self.close_recording(id);
+        }
+    }
+
     fn close_all(&mut self) {
         let ids: Vec<Uuid> = self.writers.keys().copied().collect();
         for id in ids {
@@ -5591,7 +5604,7 @@ pub async fn run_session_attach_with_client_options(
         None => (kernel_client_factory, reconnect),
     };
     let provider = super::provider::resolve(target)?;
-    let reopen = provider.reopener();
+    let reopen = provider.reopener(reconnect.as_ref());
     let session = provider
         .open(
             None,
@@ -5611,7 +5624,7 @@ pub async fn run_session_attach_with_client_options(
         config,
         command_state,
         reconnect,
-        Some(reopen),
+        reopen,
         frontend,
         read_only,
     ))
@@ -5960,6 +5973,12 @@ enum NativeSessionEnd {
     },
 }
 
+/// What a view reopened after a lost connection takes over from the last one.
+struct NativeViewContinuation {
+    /// The pane or surface typed input went to.
+    focused: Option<Uuid>,
+}
+
 /// The terminal of a native provider attachment while it reopens: keys
 /// answer the banner, painted on the top row over the last scene.
 struct NativeReconnectHost<'a, T: AttachTerminal>(&'a mut T);
@@ -6017,6 +6036,7 @@ async fn run_native_attach_session_inner<T: AttachTerminal>(
     let mut input_processor =
         InputProcessor::new(attach_keymap_from_config(&native_config), keyboard_enhanced);
     let reconnect_seed = super::reconnect::jitter_seed();
+    let mut continued = None;
 
     let outcome = loop {
         let ended = run_native_provider_session(
@@ -6025,6 +6045,7 @@ async fn run_native_attach_session_inner<T: AttachTerminal>(
             terminal,
             &mut input_processor,
             keyboard_enhanced,
+            &mut continued,
         )
         .await?;
         let (resume, retry_after, otherwise) = match ended {
@@ -6048,11 +6069,11 @@ async fn run_native_attach_session_inner<T: AttachTerminal>(
             &policy,
             false,
             reconnect_seed,
-            |_| {
-                let open = reopen.open(resume.clone());
+            |attempt| {
+                let open = reopen.open(attempt, resume.clone());
                 async move {
                     use super::reconnect::ReattachFailure;
-                    let mut session = open.await.map_err(ReattachFailure::Retry)?;
+                    let mut session = open.await.map_err(ReattachFailure::of_reopen)?;
                     let snapshot = session.initial_snapshot().await.map_err(|error| {
                         ReattachFailure::Retry(bmux_error::err!(
                             "attach provider snapshot failed: {error}"
@@ -6090,7 +6111,9 @@ async fn run_native_attach_session_inner<T: AttachTerminal>(
 }
 
 /// Run one native provider session from its initial `snapshot` until it
-/// stops.
+/// stops, leaving in `continued` what the next one goes on from.
+///
+/// One that continues another puts the focus back.
 #[allow(clippy::too_many_lines)] // Native provider loop keeps continuity, scene, input, and detach state synchronized.
 async fn run_native_provider_session<T: AttachTerminal>(
     session: &mut dyn AttachSession,
@@ -6098,6 +6121,7 @@ async fn run_native_provider_session<T: AttachTerminal>(
     terminal: &mut T,
     input_processor: &mut InputProcessor,
     keyboard_enhanced: bool,
+    continued: &mut Option<NativeViewContinuation>,
 ) -> Result<NativeSessionEnd> {
     let mut continuity = AttachContinuityValidator::default();
     let mut controls = AttachControlValidator::default();
@@ -6126,11 +6150,43 @@ async fn run_native_provider_session<T: AttachTerminal>(
     controls
         .validate_viewport(&viewport)
         .map_err(|error| bmux_error::err!("invalid initial viewport: {error}"))?;
-    let ack = session
+    let sized = session
         .update_viewport(viewport)
         .await
-        .map_err(|error| bmux_error::err!("attach provider viewport failed: {error}"))?;
-    ensure_provider_ack("viewport", &ack)?;
+        .map_err(bmux_error::Error::from)
+        .and_then(|ack| ensure_provider_ack("viewport", &ack));
+    // Like any later one, a failed first viewport loses only itself: when the
+    // connection is lost, the event stream says so and the view reopens.
+    if let Err(error) = sized
+        && let Some(exit_reason) = native_provider_request_failure(&error)
+    {
+        return Ok(NativeSessionEnd::Finished(AttachRunOutcome {
+            status_code: attach_exit_status_code(exit_reason),
+            exit_reason,
+            resume: None,
+            attached_session_id: None,
+        }));
+    }
+
+    // Keys typed next must reach the pane they went to before the connection
+    // was lost, not the one a new view focuses first.
+    if let Some(pane_id) = continued.take().and_then(|view| view.focused)
+        && scene_focused_pane(&scene) != Some(pane_id)
+        && scene
+            .surfaces
+            .iter()
+            .any(|surface| surface.id == pane_id && surface.accepts_input)
+    {
+        command_sequence = command_sequence.saturating_add(1);
+        let focus = bmux_client::AttachProviderAction {
+            command_id: format!("provider-action:{command_sequence}:restore-focus"),
+            action: "focus".to_string(),
+            arguments: vec![pane_id.to_string()],
+        };
+        if let Err(error) = execute_native_provider_action(session, &mut controls, focus).await {
+            warn!(error = %format!("{error:#}"), "attach provider focus was not restored");
+        }
+    }
 
     let mut resize_pacer = AttachResizePacer::new(ATTACH_RESIZE_BURST_CADENCE);
     let mut deferred_event: Option<Event> = None;
@@ -6346,6 +6402,9 @@ async fn run_native_provider_session<T: AttachTerminal>(
         }
     };
     let _ = controls.detach();
+    *continued = Some(NativeViewContinuation {
+        focused: scene_focused_pane(&scene),
+    });
     Ok(ended)
 }
 
@@ -6523,15 +6582,20 @@ fn focused_provider_stream_for_scene(
     scene: &bmux_attach_layout_protocol::AttachScene,
     streams: &[AttachStreamCursor],
 ) -> Option<AttachStreamCursor> {
-    let surface_id = match scene.focus {
-        bmux_attach_layout_protocol::AttachFocusTarget::Pane { pane_id } => pane_id,
-        bmux_attach_layout_protocol::AttachFocusTarget::Surface { surface_id } => surface_id,
-        bmux_attach_layout_protocol::AttachFocusTarget::None => return None,
-    };
+    let surface_id = scene_focused_pane(scene)?;
     streams
         .iter()
         .find(|cursor| cursor.surface_id == surface_id)
         .cloned()
+}
+
+/// The pane or surface `scene` sends typed input to.
+const fn scene_focused_pane(scene: &bmux_attach_layout_protocol::AttachScene) -> Option<Uuid> {
+    match scene.focus {
+        bmux_attach_layout_protocol::AttachFocusTarget::Pane { pane_id } => Some(pane_id),
+        bmux_attach_layout_protocol::AttachFocusTarget::Surface { surface_id } => Some(surface_id),
+        bmux_attach_layout_protocol::AttachFocusTarget::None => None,
+    }
 }
 
 async fn apply_native_provider_resize(
@@ -11062,6 +11126,7 @@ async fn handle_attach_stream_server_event(
                 Ok(bmux_recording_plugin_api::recording_events::RecordingEvent::CutStarted {
                     ..
                 }) => {
+                    display_capture.sync();
                     view_state.set_transient_status(
                         "recording cut started".to_string(),
                         Instant::now(),
@@ -11135,6 +11200,32 @@ async fn handle_attach_stream_server_event(
                         kind = %kind,
                         error = %error,
                         "decoding forwarded recording event payload",
+                    );
+                }
+            }
+        } else if kind.as_str()
+            == bmux_recording_plugin_api::recording_failure_events_v1::EVENT_KIND.as_str()
+        {
+            use bmux_recording_plugin_api::recording_failure_events_v1::FailureEvent;
+            match serde_json::from_slice::<FailureEvent>(payload) {
+                Ok(FailureEvent::Failed { failure }) => {
+                    display_capture.close_recording(failure.recording_id);
+                    let what = if failure.rolling {
+                        "rolling recording"
+                    } else {
+                        "recording"
+                    };
+                    view_state.set_transient_status(
+                        format!("{what} failed: {}", failure.reason),
+                        Instant::now(),
+                        super::ipc_policy::ATTACH_FAILURE_STATUS_TTL,
+                    );
+                }
+                Err(error) => {
+                    switchy_log::warn!(
+                        kind = %kind,
+                        error = %error,
+                        "decoding forwarded recording failure payload",
                     );
                 }
             }
@@ -14510,25 +14601,14 @@ fn apply_attach_profile_switch_with_path(
         attach_config_loader().is_none(),
         "this application pins configuration authority; select a profile in its source configuration and restart explicitly"
     );
-    let previous_config_source = if config_path.exists() {
-        Some(
-            std::fs::read_to_string(config_path)
-                .with_context(|| format!("failed reading {}", config_path.display()))?,
-        )
-    } else {
-        None
-    };
-
     let previous_keymap = attach_input_processor.keymap().clone();
     let previous_mouse_config = view_state.mouse.config.clone();
     let previous_clipboard_remote_sync = view_state.clipboard_remote_sync.clone();
     let previous_scrollback_config = view_state.scrollback_config.clone();
 
-    if let Err(error) =
+    let (previous_source, switched_source) =
         super::super::run_config_profiles_set_active_at_path(profile_id, config_path)
-    {
-        return Err(error.context("failed updating composition.active_profile"));
-    }
+            .context("failed updating composition.active_profile")?;
 
     let result = (|| -> Result<()> {
         let (resolved_config, selected_profile) =
@@ -14567,14 +14647,14 @@ fn apply_attach_profile_switch_with_path(
     })();
 
     if let Err(error) = result {
-        match previous_config_source {
-            Some(source) => {
-                let _ = std::fs::write(config_path, source);
-            }
-            None => {
-                let _ = std::fs::remove_file(config_path);
-            }
-        }
+        // Unless somebody else changed the file since.
+        let _ = bmux_config::update_file::<std::io::Error>(config_path, |source| {
+            Ok(if source == switched_source {
+                previous_source.clone()
+            } else {
+                source.to_owned()
+            })
+        });
         attach_input_processor.replace_keymap(previous_keymap);
         attach_input_processor.set_scroll_mode(view_state.scrollback_active());
         view_state.mouse.config = previous_mouse_config;
@@ -18025,9 +18105,13 @@ fn publish_scrollback_window(
         .get(&pane_id)
         .filter(|buffer| buffer.scrollback_window.is_none())
         .map(|buffer| buffer.scrollback_viewport_base(view_state.scrollback_for(pane_id).as_ref()));
+    // The same rows in the window's numbering. The view may have been scrolled before this first
+    // window arrived, so the window's own top is not where the local rows began.
     let next_base = bmux_attach_pipeline::ScrollbackViewportBase::from_scrolled_rows(
         window.total_scrolled_rows,
-        window.scrollback_offset,
+        view_state
+            .scrollback_for(pane_id)
+            .map_or(window.scrollback_offset, |view| view.offset),
     );
     let remapped_view = view_state.scrollback_for(pane_id).map(|mut view| {
         if let Some(previous) = view_state
@@ -34819,8 +34903,10 @@ mod tests {
             total_scrolled_rows: 100,
             rows: Vec::new(),
         };
+        // The window begins above the view, which is still at the bottom.
+        assert_eq!(state.scrollback_for(pane).unwrap().offset, 0);
         publish_scrollback_window(&mut state, pane, window());
-        let expected = bmux_attach_pipeline::ScrollbackViewportBase::from_scrolled_rows(100, 3)
+        let expected = bmux_attach_pipeline::ScrollbackViewportBase::from_scrolled_rows(100, 0)
             .line_for_viewport_row(1);
         assert_eq!(
             state.scrollback_for(pane).unwrap().selection_anchor,

@@ -2,14 +2,16 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use bmux_error::{Context, Result, bail};
+use bmux_toml::{Table, Value};
 use serde::Deserialize;
 
-use super::parse_dsl::decode_c_escapes;
+use super::parse_dsl::{check_screen_assertion, decode_c_escapes};
 use super::types::{
     Action, Playbook, PlaybookConfig, PlaybookRenderRowRef, PlaybookRenderRowSegmentRef,
     PlaybookRenderTraceOp, PluginConfig, RenderAssertion, ServiceKind, SplitDirection, Step,
     Viewport,
 };
+use crate::program::step::{DATA_PREFIX, ProgramStep};
 
 /// Parse a playbook from a TOML string.
 ///
@@ -20,6 +22,7 @@ use super::types::{
 /// Returns an error if the TOML input is malformed or contains invalid fields.
 pub fn parse_toml(input: &str) -> Result<(Playbook, Vec<(usize, String)>)> {
     let raw: RawPlaybook = bmux_toml::from_str(input).context("invalid playbook TOML")?;
+    let tables = program_tables(input, raw.step.as_deref().unwrap_or_default())?;
     let includes: Vec<(usize, String)> = raw
         .playbook
         .as_ref()
@@ -33,11 +36,15 @@ pub fn parse_toml(input: &str) -> Result<(Playbook, Vec<(usize, String)>)> {
         .step
         .unwrap_or_default()
         .into_iter()
+        .zip(tables)
         .enumerate()
-        .map(|(i, raw_step)| {
+        .map(|(i, (raw_step, program))| {
             let coe = raw_step.continue_on_error.unwrap_or(false);
-            let action =
-                parse_step_action(raw_step).with_context(|| format!("step {}: invalid", i + 1))?;
+            let action = match program {
+                Some(table) => parse_program_step(&raw_step.action, table),
+                None => parse_step_action(raw_step),
+            };
+            let action = action.with_context(|| format!("step {}: invalid", i + 1))?;
             Ok(Step {
                 index: i,
                 action,
@@ -174,15 +181,25 @@ fn parse_step_action(step: RawStep) -> Result<Action> {
             Ok(Action::Snapshot { id })
         }
         "assert-screen" => {
-            if step.contains.is_none() && step.not_contains.is_none() && step.matches.is_none() {
-                bail!("assert-screen requires at least one of: contains, not_contains, matches");
-            }
+            let scrollback = step.scrollback.unwrap_or(false);
+            check_screen_assertion(
+                [
+                    &step.contains,
+                    &step.not_contains,
+                    &step.matches,
+                    &step.equals,
+                    &step.resource,
+                ],
+                scrollback,
+            )?;
             Ok(Action::AssertScreen {
                 pane: step.pane,
                 contains: step.contains,
                 not_contains: step.not_contains,
                 matches: step.matches,
-                scrollback: step.scrollback.unwrap_or(false),
+                equals: step.equals,
+                resource: step.resource,
+                scrollback,
             })
         }
         "assert-layout" => {
@@ -491,6 +508,59 @@ struct RawStep {
     expected_emitted_rows: Option<Vec<String>>,
     expected_emitted_row_segments: Option<Vec<String>>,
     expected_trace_ops: Option<Vec<String>>,
+    equals: Option<String>,
+    resource: Option<String>,
+}
+
+/// The steps as they are written, to find what [`RawStep`] knows nothing of.
+#[derive(Deserialize)]
+struct StepTables {
+    #[serde(default)]
+    step: Vec<Table>,
+}
+
+/// The table of every step that concerns a program.
+fn program_tables(input: &str, steps: &[RawStep]) -> Result<Vec<Option<Table>>> {
+    if !steps.iter().any(|step| ProgramStep::handles(&step.action)) {
+        return Ok(steps.iter().map(|_| None).collect());
+    }
+    let tables: StepTables = bmux_toml::from_str(input).context("invalid playbook TOML")?;
+    Ok(steps
+        .iter()
+        .zip(tables.step)
+        .map(|(step, table)| ProgramStep::handles(&step.action).then_some(table))
+        .collect())
+}
+
+/// Read a program step from every field it has, as the arguments the other
+/// format gives it, so that a misspelled one is refused there too.
+fn parse_program_step(action: &str, table: Table) -> Result<Action> {
+    let mut args = BTreeMap::new();
+    for (key, value) in table {
+        match (key.as_str(), value) {
+            ("action" | "continue_on_error", _) => {}
+            ("data", Value::Table(data)) => {
+                for (name, value) in data {
+                    let value = plain_text(&name, value)?;
+                    args.insert(format!("{DATA_PREFIX}{name}"), value);
+                }
+            }
+            (_, value) => {
+                let value = plain_text(&key, value)?;
+                args.insert(key, value);
+            }
+        }
+    }
+    Ok(Action::Program(ProgramStep::parse(action, args)?))
+}
+
+fn plain_text(key: &str, value: Value) -> Result<String> {
+    Ok(match value {
+        Value::String(text) => text,
+        Value::Integer(number) => number.to_string(),
+        Value::Boolean(flag) => flag.to_string(),
+        _ => bail!("'{key}' must be a text, a whole number, true or false"),
+    })
 }
 
 #[cfg(test)]
@@ -645,6 +715,40 @@ ms = 100
         assert_eq!(playbook.config.viewport.rows, 24);
         assert_eq!(playbook.config.timeout, Duration::from_secs(30));
         assert!(!playbook.config.record);
+    }
+
+    #[test]
+    fn a_program_step_refuses_what_it_does_not_know() {
+        let refused = |step: &str| {
+            let error = parse_toml(&format!(
+                "[[step]]\naction = 'new-session'\n[[step]]\n{step}"
+            ));
+            format!("{:#}", error.expect_err(step))
+        };
+        // Misspelled, of another step, and of the wrong kind.
+        for (step, named) in [
+            ("action = 'start-program'\nname = 'log'\nsede = 7", "sede"),
+            ("action = 'start-program'\nname = 'log'\ncols = 7", "cols"),
+            ("action = 'start-program'\nseed = [1]", "seed"),
+            ("action = 'program-data'\ndata = 'x'", "data"),
+        ] {
+            let error = refused(step);
+            assert!(error.contains(named) && error.contains("step 2"), "{error}");
+        }
+        let (playbook, _) = parse_toml(
+            "[[step]]\naction = 'start-program'\nname = 'log'\nseed = 7\n\
+             continue_on_error = true\ndata = { count = 3, line = 'x' }",
+        )
+        .unwrap();
+        assert!(playbook.steps[0].continue_on_error);
+        assert_eq!(
+            playbook.steps[0].action.to_dsl(),
+            crate::parse_dsl::parse_action_line(
+                "start-program name=log seed=7 data.count=3 data.line=x"
+            )
+            .unwrap()
+            .to_dsl()
+        );
     }
 
     #[test]

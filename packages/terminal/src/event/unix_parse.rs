@@ -99,7 +99,9 @@ pub fn parse(buffer: &[u8], more: bool, raw_mode: bool) -> Parsed {
         b'\t' => plain(KeyCode::Tab),
         0x7f => plain(KeyCode::Backspace),
         0x01..=0x1a => ctrl(char::from(first - 0x01 + b'a')),
-        0x1c..=0x1f => ctrl(char::from(first - 0x1c + b'4')),
+        // Ctrl with `\`, `]`, `^` and `_`. Ctrl+4 to Ctrl+7 send the same bytes, but the
+        // punctuation names the keys programs and bindings mean.
+        0x1c..=0x1f => ctrl(char::from(first - 0x1c + b'\\')),
         0x00 => ctrl(' '),
         _ => match parse_utf8_char(buffer) {
             Ok(Some(character)) => {
@@ -204,6 +206,7 @@ fn parse_csi(buffer: &[u8], raw_mode: bool) -> Parsed {
                 b'M' => parse_rxvt_mouse(buffer),
                 b'~' => parse_tilde_key(buffer),
                 b'u' => parse_csi_u(buffer, raw_mode),
+                b'R' if is_modified_f3(buffer) => parse_modified_key(buffer),
                 b'R' => parse_cursor_position(buffer),
                 _ => parse_modified_key(buffer),
             }
@@ -502,6 +505,16 @@ fn parse_tilde_key(buffer: &[u8]) -> Parsed {
     ))
 }
 
+/// Whether `CSI 1 ; N R` is F3 with modifiers rather than a cursor position report: legacy
+/// terminals send both. bmux never asks a host for the cursor's position, so a report that
+/// could be a key (row 1, a column from 2 to 16) is one.
+fn is_modified_f3(buffer: &[u8]) -> bool {
+    parameters(buffer)
+        .and_then(|text| text.strip_prefix("1;"))
+        .and_then(|mask| mask.parse::<u8>().ok())
+        .is_some_and(|mask| (2..=16).contains(&mask))
+}
+
 /// `CSI row ; column R`; reported positions are zero-based.
 fn parse_cursor_position(buffer: &[u8]) -> Parsed {
     let Some(text) = parameters(buffer) else {
@@ -744,11 +757,19 @@ mod tests {
         );
         assert_eq!(
             one_key(b"\x1c"),
-            k(KeyCode::Char('4'), KeyModifiers::CONTROL)
+            k(KeyCode::Char('\\'), KeyModifiers::CONTROL)
+        );
+        assert_eq!(
+            one_key(b"\x1d"),
+            k(KeyCode::Char(']'), KeyModifiers::CONTROL)
+        );
+        assert_eq!(
+            one_key(b"\x1e"),
+            k(KeyCode::Char('^'), KeyModifiers::CONTROL)
         );
         assert_eq!(
             one_key(b"\x1f"),
-            k(KeyCode::Char('7'), KeyModifiers::CONTROL)
+            k(KeyCode::Char('_'), KeyModifiers::CONTROL)
         );
         // Line feed is Ctrl+J in raw mode and Enter otherwise.
         assert_eq!(one_key(b"\n"), k(KeyCode::Char('j'), KeyModifiers::CONTROL));
@@ -1052,6 +1073,34 @@ mod tests {
                 InternalEvent::PrimaryDeviceAttributes,
                 InternalEvent::CursorPosition(9, 4),
             ]
+        );
+    }
+
+    /// `CSI 1 ; N R` is F3 for every modifier parameter xterm sends, and a report otherwise.
+    #[test]
+    fn modified_f3_is_told_from_a_cursor_position_report() {
+        for (mask, modifiers) in [
+            (2, KeyModifiers::SHIFT),
+            (3, KeyModifiers::ALT),
+            (5, KeyModifiers::CONTROL),
+            (9, KeyModifiers::SUPER),
+            (
+                16,
+                KeyModifiers::SHIFT
+                    | KeyModifiers::ALT
+                    | KeyModifiers::CONTROL
+                    | KeyModifiers::SUPER,
+            ),
+        ] {
+            assert_eq!(
+                one_key(format!("\x1b[1;{mask}R").as_bytes()),
+                k(KeyCode::F(3), modifiers)
+            );
+        }
+        assert_eq!(
+            decode_all(b"\x1b[1;1R\x1b[1;17R\x1b[2;5R", true),
+            [(0, 0), (16, 0), (4, 1)]
+                .map(|(column, row)| InternalEvent::CursorPosition(column, row))
         );
     }
 

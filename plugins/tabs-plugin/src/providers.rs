@@ -16,14 +16,14 @@ use super::{
     launch_pane, list_catalog_with_states, list_floating_panes, list_panes, list_tabs_with_states,
     move_active_floating_pane, move_floating_pane, move_tab, mutate_active_floating_pane,
     mutate_floating_pane, parse_selector, personal_views, place_tab, rename_tab, rename_tab_by_id,
-    resize_active_floating_pane, resize_floating_pane, resize_pane, restart_pane,
-    set_floating_pane_layer, set_floating_pane_z, split_pane, switch_tab, tab_states, zoom_pane,
-    zoomed_pane_id_for_session,
+    resize_active_floating_pane, resize_floating_pane, resize_pane, restart_pane, session_scope,
+    set_floating_pane_layer, set_floating_pane_z, split_pane, switch_tab, switch_tab_in,
+    tab_states, zoom_pane, zoomed_pane_id_for_session,
 };
 use crate::declaration::provides::{
     tabs_catalog_v1, tabs_commands, tabs_personal_actions, tabs_personal_attachment,
     tabs_personal_commands, tabs_personal_labels, tabs_personal_views, tabs_placement_v1,
-    tabs_state,
+    tabs_session_commands, tabs_state,
 };
 use bmux_plugin_sdk::PluginHostServices;
 use bmux_plugin_sdk::author::{self, Call};
@@ -71,7 +71,10 @@ impl tabs_placement_v1::v1::TabsPlacementV1 for TabsPlugin {
         workspace_id: Uuid,
     ) -> author::Result<Result<(), String>> {
         let host = host(cx, "place-tab")?;
-        Ok(place_tab(&host, &self.runtime_state, context_id, workspace_id).await)
+        let placed = place_tab(&host, &self.runtime_state, context_id, workspace_id).await;
+        // Attachments may show the tab in another workspace now.
+        self.attachments.schedule();
+        Ok(placed)
     }
 }
 
@@ -127,9 +130,9 @@ impl tabs_state::v1::TabsState for TabsPlugin {
         session: Option<Uuid>,
     ) -> author::Result<Vec<FloatingPaneState>> {
         let host = host(cx, "list-floating-panes")?;
-        let Ok(panes) = list_floating_panes(&host, session).await else {
-            return Ok(Vec::new());
-        };
+        let panes = list_floating_panes(&host, session)
+            .await
+            .map_err(author::Error::failed)?;
         Ok(panes
             .into_iter()
             .map(|(session_id, pane)| FloatingPaneState {
@@ -153,10 +156,18 @@ impl tabs_state::v1::TabsState for TabsPlugin {
 
     async fn list_tabs(&self, cx: &Call, session: Option<String>) -> author::Result<Vec<TabEntry>> {
         let host = host(cx, "list-tabs")?;
+        let session = match session {
+            Some(session) => Some(
+                session_scope::named(&host, &session)
+                    .await
+                    .map_err(author::Error::failed)?,
+            ),
+            None => None,
+        };
         list_tabs_with_states(
             &host,
             Some(&tab_states(&self.runtime_state)),
-            session.as_deref(),
+            session,
             ActiveMarking::Caller,
         )
         .await
@@ -589,6 +600,7 @@ impl tabs_commands::v1::TabsCommands for TabsPlugin {
             name,
             self.settings().as_ref(),
             bound,
+            None,
         )
         .await
         .map_err(tab_failed))
@@ -621,7 +633,7 @@ impl tabs_commands::v1::TabsCommands for TabsPlugin {
 
     async fn kill_all_tabs(&self, cx: &Call, force_local: bool) -> TabResult {
         let host = host(cx, "kill-all-tabs")?;
-        Ok(kill_all_tabs(&host, &self.runtime_state, force_local)
+        Ok(kill_all_tabs(&host, &self.runtime_state, None, force_local)
             .await
             .map_err(tab_failed))
     }
@@ -650,6 +662,63 @@ impl tabs_commands::v1::TabsCommands for TabsPlugin {
                 .await
                 .map_err(tab_failed),
         )
+    }
+}
+
+/// The tab commands within one session. Each resolves the session first, so an
+/// unknown or ambiguous one changes nothing.
+impl tabs_session_commands::v1::TabsSessionCommands for TabsPlugin {
+    async fn new_tab(&self, cx: &Call, session: Selector, name: Option<String>) -> TabResult {
+        let host = host(cx, "new-tab")?;
+        let bound = self.attachments.bound_view(cx.caller_client_id());
+        let settings = self.settings();
+        let created = async {
+            let session = session_scope::resolve(&host, &session).await?;
+            create_tab_with_settings(
+                &host,
+                &self.runtime_state,
+                name,
+                settings.as_ref(),
+                bound,
+                Some(session),
+            )
+            .await
+        };
+        Ok(created.await.map_err(tab_failed))
+    }
+
+    async fn kill_tab(
+        &self,
+        cx: &Call,
+        session: Selector,
+        target: String,
+        force_local: bool,
+    ) -> TabResult {
+        let host = host(cx, "kill-tab")?;
+        let killed = async {
+            let session = session_scope::resolve(&host, &session).await?;
+            let tab = session_scope::target(&host, Some(session), &target).await?;
+            kill_tab(&host, &self.runtime_state, tab, force_local).await
+        };
+        Ok(killed.await.map_err(tab_failed))
+    }
+
+    async fn kill_all_tabs(&self, cx: &Call, session: Selector, force_local: bool) -> TabResult {
+        let host = host(cx, "kill-all-tabs")?;
+        let killed = async {
+            let session = session_scope::resolve(&host, &session).await?;
+            kill_all_tabs(&host, &self.runtime_state, Some(session), force_local).await
+        };
+        Ok(killed.await.map_err(tab_failed))
+    }
+
+    async fn switch_tab(&self, cx: &Call, session: Selector, target: String) -> TabResult {
+        let host = host(cx, "switch-tab")?;
+        let switched = async {
+            let session = session_scope::resolve(&host, &session).await?;
+            switch_tab_in(&host, &self.runtime_state, Some(session), &target).await
+        };
+        Ok(switched.await.map_err(tab_failed))
     }
 }
 

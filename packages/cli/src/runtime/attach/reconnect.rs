@@ -88,16 +88,17 @@ pub type AttachConnectFuture =
 type AttachConnector = Arc<dyn Fn(AttachReconnectAttempt) -> AttachConnectFuture + Send + Sync>;
 
 /// When reconnect attempts run. They never run out: reconnecting ends only
-/// when the attachment is back, its session is gone, or the user leaves.
+/// when the attachment is back, it cannot come back, or the user leaves.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ReconnectPolicy {
     pub backoff: ReconnectBackoff,
     /// The other side asked to wait this long before the first attempt
     /// (instead of the first backoff).
     pub first_delay: Option<Duration>,
-    /// How many attempts in a row must find the session gone before the
-    /// attachment ends: a server that has just come back may answer before
-    /// it has restored its sessions, so one answer is not proof.
+    /// How many attempts in a row must find the attachment over (its session
+    /// gone, or no attempt able to succeed) before it ends: a server that has
+    /// just come back may answer before it has restored its sessions, so one
+    /// answer is not proof.
     pub gone_confirmations: u32,
 }
 
@@ -158,8 +159,11 @@ impl AttachReconnect {
 
 pub type ProviderReopenFuture =
     Pin<Box<dyn Future<Output = bmux_error::Result<Box<dyn bmux_client::AttachSession>>> + Send>>;
-type ProviderReopener =
-    Arc<dyn Fn(Option<bmux_client::AttachResumeState>) -> ProviderReopenFuture + Send + Sync>;
+type ProviderReopener = Arc<
+    dyn Fn(AttachReconnectAttempt, Option<bmux_client::AttachResumeState>) -> ProviderReopenFuture
+        + Send
+        + Sync,
+>;
 
 /// How a native provider attachment reopens its provider after the
 /// connection to it is lost: from the view it validated so far, when it can
@@ -173,13 +177,16 @@ pub struct ProviderReopen {
 impl ProviderReopen {
     pub fn new<F, Fut>(open: F) -> Self
     where
-        F: Fn(Option<bmux_client::AttachResumeState>) -> Fut + Send + Sync + 'static,
+        F: Fn(AttachReconnectAttempt, Option<bmux_client::AttachResumeState>) -> Fut
+            + Send
+            + Sync
+            + 'static,
         Fut: Future<Output = bmux_error::Result<Box<dyn bmux_client::AttachSession>>>
             + Send
             + 'static,
     {
         Self {
-            open: Arc::new(move |resume| Box::pin(open(resume))),
+            open: Arc::new(move |attempt, resume| Box::pin(open(attempt, resume))),
             policy: ReconnectPolicy::UNTIL_QUIT,
         }
     }
@@ -196,9 +203,14 @@ impl ProviderReopen {
         &self.policy
     }
 
-    /// Reopen the provider, resuming from `resume` when it is `Some`.
-    pub fn open(&self, resume: Option<bmux_client::AttachResumeState>) -> ProviderReopenFuture {
-        (self.open)(resume)
+    /// Reopen the provider for `attempt`, resuming from `resume` when it is
+    /// `Some`.
+    pub fn open(
+        &self,
+        attempt: AttachReconnectAttempt,
+        resume: Option<bmux_client::AttachResumeState>,
+    ) -> ProviderReopenFuture {
+        (self.open)(attempt, resume)
     }
 }
 
@@ -217,6 +229,33 @@ pub enum ReattachFailure {
     /// The server is back, but the attached session (or followed client) is
     /// not.
     Gone,
+    /// No later attempt can succeed; the attachment ends with this error.
+    /// Confirmed like [`Self::Gone`].
+    Ended(bmux_error::Error),
+}
+
+impl ReattachFailure {
+    /// A failed provider reopen: over when the provider says the target
+    /// cannot be opened again, or when this build and the server speak no
+    /// common protocol; otherwise tried again.
+    pub fn of_reopen(error: bmux_error::Error) -> Self {
+        let target_lost = error
+            .downcast_ref::<bmux_client::AttachProviderError>()
+            .is_some_and(|error| !error.may_recover());
+        let incompatible = error
+            .downcast_ref::<crate::connection::ReadableClientError>()
+            .is_some_and(|error| {
+                matches!(
+                    error.client_error(),
+                    bmux_client::ClientError::ProtocolIncompatible { .. }
+                )
+            });
+        if target_lost || incompatible {
+            Self::Ended(error)
+        } else {
+            Self::Retry(error)
+        }
+    }
 }
 
 /// Terminal input while reconnecting.
@@ -283,13 +322,14 @@ fn next_countdown_change(now: Instant, due: Instant) -> Instant {
 
 /// Reconnect a lost attachment in place: wait out the backoff, then run
 /// `attempt_once` (connect and re-admit the attachment), until that
-/// succeeds, the session is gone, or the user leaves: never because attempts
-/// keep failing.
+/// succeeds, the session is gone, no attempt can succeed any more, or the
+/// user leaves: never just because attempts keep failing.
 /// The banner says which attempt is next and when; keys it does not answer
 /// are dropped.
 ///
 /// # Errors
-/// Returns a terminal failure (showing the banner, reading input).
+/// Returns a terminal failure (showing the banner, reading input), or the
+/// failure that ended the attachment ([`ReattachFailure::Ended`]).
 pub async fn reconnect_in_place<H, T, A, Fut>(
     host: &mut H,
     policy: &ReconnectPolicy,
@@ -304,7 +344,7 @@ where
 {
     let lost_at = Instant::now();
     let mut attempt = 0_u32;
-    // Attempts in a row that found the session gone.
+    // Attempts in a row that found the attachment over.
     let mut gone_answers = 0_u32;
     // The last attempt reached a host that refuses this device.
     let mut refused = false;
@@ -378,6 +418,18 @@ where
                 switchy_log::info!(attempt, gone_answers, "attach.reconnect.session_gone");
                 host.show(&ConnectionBanner::Gone)?;
                 return Ok(ReconnectEnd::Exit(AttachExitReason::SessionGone));
+            }
+            Err(ReattachFailure::Ended(error)) => {
+                gone_answers = gone_answers.saturating_add(1);
+                switchy_log::warn!(
+                    attempt,
+                    gone_answers,
+                    error = %format!("{error:#}"),
+                    "attach.reconnect.cannot_reattach"
+                );
+                if gone_answers >= policy.gone_confirmations {
+                    return Err(error.context("connection lost, and the attachment cannot resume"));
+                }
             }
             Err(ReattachFailure::Retry(error)) => {
                 gone_answers = 0;

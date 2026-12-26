@@ -134,35 +134,54 @@ impl ResolvedProviderAttach {
 
     /// Reopens this target's provider after its connection is lost (native
     /// provider sessions only; a server attachment reconnects instead).
+    ///
+    /// A provider that goes through the selected server is reopened on a new
+    /// connection made by `reconnect`, the way the attachment reached that
+    /// server first. Without one that server cannot be reached again: `None`.
     #[must_use]
-    pub fn reopener(&self) -> super::reconnect::ProviderReopen {
+    pub fn reopener(
+        &self,
+        reconnect: Option<&super::reconnect::AttachReconnect>,
+    ) -> Option<super::reconnect::ProviderReopen> {
         let provider = Arc::clone(&self.provider);
         let resolved = Arc::clone(&self.resolved);
-        super::reconnect::ProviderReopen::new(move |resume| {
-            let provider = Arc::clone(&provider);
-            let resolved = Arc::clone(&resolved);
-            async move {
-                let session = provider
-                    .open(
-                        resolved,
-                        resume,
-                        bmux_client::AttachProviderOpenContext {
-                            fallback_client: None,
-                            endpoint_connector: Some(Arc::new(
-                                crate::connection::CliAttachEndpointConnector,
-                            )),
-                            viewport: bmux_terminal::terminal::size().ok(),
-                        },
-                    )
-                    .await?;
-                match session.backend {
-                    bmux_client::AttachProviderBackend::Session(session) => Ok(session),
-                    bmux_client::AttachProviderBackend::Legacy(_) => {
-                        bmux_error::bail!("attach provider reopened as a server attachment")
+        let server = if self.requires_fallback_client() {
+            Some(reconnect?.clone())
+        } else {
+            None
+        };
+        Some(super::reconnect::ProviderReopen::new(
+            move |attempt, resume| {
+                let provider = Arc::clone(&provider);
+                let resolved = Arc::clone(&resolved);
+                let server = server.clone();
+                async move {
+                    let fallback_client = match server {
+                        Some(server) => Some(server.connect(attempt).await?.client),
+                        None => None,
+                    };
+                    let session = provider
+                        .open(
+                            resolved,
+                            resume,
+                            bmux_client::AttachProviderOpenContext {
+                                fallback_client,
+                                endpoint_connector: Some(Arc::new(
+                                    crate::connection::CliAttachEndpointConnector,
+                                )),
+                                viewport: bmux_terminal::terminal::size().ok(),
+                            },
+                        )
+                        .await?;
+                    match session.backend {
+                        bmux_client::AttachProviderBackend::Session(session) => Ok(session),
+                        bmux_client::AttachProviderBackend::Legacy(_) => {
+                            bmux_error::bail!("attach provider reopened as a server attachment")
+                        }
                     }
                 }
-            }
-        })
+            },
+        ))
     }
 
     pub async fn open(
@@ -845,7 +864,9 @@ mod tests {
             root.path().join("data"),
             root.path().join("state"),
         );
-        let server = Arc::new(bmux_server::BmuxServer::from_config_paths(&paths));
+        let server = Arc::new(
+            bmux_server::BmuxServer::from_config_paths(&paths).expect("valid configuration"),
+        );
         let running = Arc::clone(&server);
         let task = switchy_async::task::spawn(async move { running.run().await });
         // A socket path can exist between bind and listen. Readiness is a
@@ -919,6 +940,54 @@ mod tests {
         }
     }
 
+    /// A provider that goes through the selected server: records which connector target its
+    /// server was reached through, and opens nothing.
+    #[derive(Debug, Default)]
+    struct SelectedServerProvider {
+        reached: Arc<Mutex<Vec<Option<String>>>>,
+    }
+
+    impl AttachProvider for SelectedServerProvider {
+        fn id(&self) -> &'static str {
+            "test.selected-server"
+        }
+
+        fn supports(&self, _target: &AttachTarget) -> bool {
+            true
+        }
+
+        fn requires_fallback_client(&self) -> bool {
+            true
+        }
+
+        fn resolve(
+            &self,
+            _target: &AttachTarget,
+        ) -> std::result::Result<Arc<dyn ResolvedAttachTarget>, AttachProviderError> {
+            Ok(Arc::new(PaneRuntimeAttachTarget { target: None }))
+        }
+
+        fn open(
+            &self,
+            _resolved: Arc<dyn ResolvedAttachTarget>,
+            _resume: Option<AttachResumeState>,
+            context: bmux_client::AttachProviderOpenContext,
+        ) -> AttachProviderFuture<'_, AttachProviderSession> {
+            let client = context.fallback_client.expect("the selected server");
+            self.reached.lock().unwrap().push(
+                client
+                    .transport_origin()
+                    .map(|origin| origin.target().to_owned()),
+            );
+            Box::pin(async {
+                Err(AttachProviderError::OpenFailed {
+                    provider_id: "test.selected-server".to_string(),
+                    reason: "opens nothing".to_string(),
+                })
+            })
+        }
+    }
+
     #[switchy_async::test(flavor = "multi_thread")]
     async fn connector_clients_open_the_normal_attach_backend_and_reconnect_through_the_connector()
     {
@@ -929,7 +998,9 @@ mod tests {
             root.path().join("data"),
             root.path().join("state"),
         );
-        let server = Arc::new(bmux_server::BmuxServer::from_config_paths(&paths));
+        let server = Arc::new(
+            bmux_server::BmuxServer::from_config_paths(&paths).expect("valid configuration"),
+        );
         let running = Arc::clone(&server);
         let task = switchy_async::task::spawn(async move { running.run().await });
         let connects = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -1000,6 +1071,26 @@ mod tests {
             connects.load(std::sync::atomic::Ordering::SeqCst),
             before + 1
         );
+
+        // So does a provider that goes through the selected server, which cannot be reopened
+        // without a way to reach that server again.
+        let provider = SelectedServerProvider::default();
+        let reached = Arc::clone(&provider.reached);
+        let attach = ResolvedProviderAttach {
+            resolved: provider.resolve(&AttachTarget::parse("any")).unwrap(),
+            provider: Arc::new(provider),
+        };
+        assert!(attach.reopener(None).is_none());
+        let reconnect = super::super::runtime::connector_attach_reconnect(&origin, None);
+        let reopen = attach.reopener(Some(&reconnect)).expect("reopens");
+        let attempt = super::super::reconnect::AttachReconnectAttempt {
+            number: 1,
+            outage: std::time::Duration::ZERO,
+            backoff: std::time::Duration::ZERO,
+            server_stopped: false,
+        };
+        assert!(reopen.open(attempt, None).await.is_err());
+        assert_eq!(*reached.lock().unwrap(), [Some("loopback".to_string())]);
 
         drop((streaming, kernel_client));
         server.request_shutdown();

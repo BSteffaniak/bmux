@@ -201,7 +201,24 @@ fn slot_mut<T>(
         .map_err(|_| bmux_plugin_sdk::PluginCommandError::failed("plugin state lock poisoned"))
 }
 
+/// The host event that tells of a signal asking the server to stop.
+const STOP_REQUESTED: &str = "bmux.core/server_stop_requested";
+
 impl PaneRuntimePlugin {
+    /// Host events: a signal that stops the server may have ended the panes'
+    /// programs as well, which are saved as running all the same.
+    fn host_event(&self, event: &bmux_plugin_sdk::PluginEvent) {
+        if event.kind.as_str() == STOP_REQUESTED
+            && let Some(at) = event
+                .payload
+                .get("requested_at_epoch_ms")
+                .and_then(serde_json::Value::as_u64)
+        {
+            self.host()
+                .stop_requested(std::time::UNIX_EPOCH + std::time::Duration::from_millis(at));
+        }
+    }
+
     fn frontend_only(&self) -> bool {
         self.is_frontend
             .load(switchy_thread::sync::atomic::Ordering::Acquire)
@@ -289,6 +306,7 @@ impl Plugin for PaneRuntimePlugin {
             .provide_with_service_context::<dyn bmux_pane_runtime_plugin_api::pane_runtime_live_presentation_v1::v1::PaneRuntimeLivePresentationV1>()
             .provide_with_service_context::<dyn bmux_pane_runtime_plugin_api::pane_runtime_presentation_wait_v1::v1::PaneRuntimePresentationWaitV1>()
             .provide_with_service_context::<dyn bmux_pane_runtime_plugin_api::pane_runtime_presentation_v1::v1::PaneRuntimePresentationV1>()
+            .provide_with_service_context::<dyn bmux_pane_runtime_plugin_api::pane_runtime_capture_v1::v1::PaneRuntimeCaptureV1>()
             .provide_with_service_context::<dyn bmux_pane_runtime_plugin_api::pane_runtime_output_filters_v1::v1::PaneRuntimeOutputFiltersV1>()
             .provide_with_service_context::<dyn bmux_pane_runtime_plugin_api::pane_runtime_view_size_v1::v1::PaneRuntimeViewSizeV1>()
             .provide_with_service_context::<dyn bmux_pane_runtime_plugin_api::pane_runtime_shared_input_v1::v1::PaneRuntimeSharedInputV1>()
@@ -300,6 +318,10 @@ impl Plugin for PaneRuntimePlugin {
             .provide_with_service_context::<dyn bmux_pane_runtime_plugin_api::attach_paced_frames_v1::v1::AttachPacedFramesV1>()
             .provide_with_service_context::<dyn bmux_pane_runtime_plugin_api::attach_capture_slices_v1::v1::AttachCaptureSlicesV1>()
             .provide_with_service_context::<dyn bmux_pane_runtime_plugin_api::attach_image_contents_v1::v1::AttachImageContentsV1>()
+            .on_event(|plugin: &Self, event: bmux_plugin_sdk::PluginEvent| {
+                plugin.host_event(&event);
+                std::future::ready(Ok(()))
+            })
             // The snapshot plugin saves and restores the pane runtime through
             // its participant point.
             .extend::<participant::Point>()

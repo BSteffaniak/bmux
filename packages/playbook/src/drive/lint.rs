@@ -13,7 +13,7 @@ use std::fmt::Write as _;
 use bmux_terminal_grid::{
     GridLimits, SequenceHeader, SequenceObserver, TerminalGrid, TerminalGridStream,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::session::CaptureEvent;
 
@@ -56,7 +56,7 @@ impl Finding {
 }
 
 /// Counts over the whole output.
-#[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct OutputStats {
     pub bytes: u64,
     pub writes: u64,
@@ -75,7 +75,7 @@ pub struct LintReport {
     pub stats: OutputStats,
     /// Terminal queries the program sent, by name, with counts.
     pub queries: BTreeMap<String, u64>,
-    /// The capture was too large to read whole; findings cover its start.
+    /// Output was dropped before it was checked: the findings may lack some.
     pub truncated: bool,
 }
 
@@ -104,39 +104,150 @@ impl LintReport {
             let _ = writeln!(out, "terminal queries sent: {}", queries.join(", "));
         }
         if self.truncated {
-            out.push_str("(output too large to read whole: only its start was checked)\n");
+            out.push_str(
+                "(the output capture dropped output before it was checked, so problems in it are \
+                 not listed)\n",
+            );
         }
         out
     }
 }
 
-/// Lint a program's whole ordered capture. `exited` decides whether modes
-/// still on are problems (the terminal is handed back) or just state.
-pub fn lint(
-    events: &[CaptureEvent],
+/// How much of an unfinished sequence is kept: what it is, not all of a long payload.
+const PENDING_BYTES: usize = 4096;
+
+/// The state of the lint of a program's output so far. It is kept between commands, so each
+/// one checks only what the program wrote since the last.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Linter {
     cols: u16,
     rows: u16,
-    exited: bool,
-    truncated: bool,
-) -> LintReport {
-    let mut stream = TerminalGridStream::new(cols.max(1), rows.max(1), GridLimits::default())
+    /// Start of a sequence or character whose rest the program has not written yet, as
+    /// written: at most [`PENDING_BYTES`], and the escape that may end it.
+    pending: Vec<u8>,
+    observer: Observer,
+    utf8: Utf8Check,
+    stats: OutputStats,
+    /// Output was dropped before it was checked.
+    gap: bool,
+}
+
+impl Linter {
+    /// A linter of a terminal that starts at this size.
+    pub fn new(cols: u16, rows: u16) -> Self {
+        Self {
+            cols: cols.max(1),
+            rows: rows.max(1),
+            ..Self::default()
+        }
+    }
+
+    /// The program's output goes on after some that was dropped, on a terminal of this size.
+    /// Modes stay as last seen: programs set them once and put them back at the end. Colors and
+    /// synchronized updates come and go, so their end may be in what was dropped.
+    pub fn skip_dropped(&mut self, cols: u16, rows: u16) {
+        self.gap = true;
+        self.cols = cols.max(1);
+        self.rows = rows.max(1);
+        self.pending.clear();
+        self.utf8.resume();
+        self.observer.sync_open = false;
+        self.observer.sgr_active = false;
+    }
+
+    /// Check the program's next output.
+    pub fn feed(&mut self, events: &[CaptureEvent]) {
+        // Only the parser's state and the height matter to the checks, not the content.
+        let mut stream = TerminalGridStream::new(
+            self.cols.max(1),
+            self.rows.max(1),
+            GridLimits { scrollback_rows: 0 },
+        )
         .expect("drive lint dimensions are valid");
-    let mut observer = Observer::default();
-    let mut utf8 = Utf8Check::default();
-    let mut stats = OutputStats::default();
-    for event in events {
-        match event {
-            CaptureEvent::Output { data, .. } => {
-                stats.bytes += data.len() as u64;
-                stats.writes += 1;
-                utf8.feed(data, stats.bytes - data.len() as u64);
-                stream.process_observed(data, &mut observer);
-            }
-            CaptureEvent::Resize { cols, rows } => {
-                let _ = stream.resize((*cols).max(1), (*rows).max(1));
+        // Observed, so the stream collects the start of a sequence for the rest of it; an
+        // unfinished sequence tells the observer nothing yet.
+        stream.process_observed(&self.pending, &mut Observer::default());
+        for event in events {
+            match event {
+                CaptureEvent::Output { data, .. } => {
+                    self.utf8.feed(data, self.stats.bytes);
+                    self.stats.bytes += data.len() as u64;
+                    self.stats.writes += 1;
+                    self.process(&mut stream, data);
+                }
+                CaptureEvent::Resize { cols, rows } => {
+                    self.cols = (*cols).max(1);
+                    self.rows = (*rows).max(1);
+                    let _ = stream.resize(self.cols, self.rows);
+                }
             }
         }
     }
+
+    /// Process output, keeping what it leaves unfinished. (The parser's own prefix restores a
+    /// screen: it leaves out what an ignored sequence was.)
+    fn process(&mut self, stream: &mut TerminalGridStream, data: &[u8]) {
+        let mut rest = data;
+        while !rest.is_empty() {
+            // Sequences start at an escape.
+            let next = rest[1..]
+                .iter()
+                .position(|byte| *byte == 0x1b)
+                .map_or(rest.len(), |at| at + 1);
+            let (part, after) = rest.split_at(next);
+            let continues = !stream.between_sequences();
+            stream.process_observed(part, &mut self.observer);
+            if stream.between_sequences() {
+                self.pending.clear();
+            } else {
+                if !continues {
+                    self.pending.clear();
+                }
+                self.keep_pending(part);
+            }
+            rest = after;
+        }
+    }
+
+    fn keep_pending(&mut self, part: &[u8]) {
+        if part[0] != 0x1b && self.pending.first() != Some(&0x1b) {
+            // Text that ends inside a character: only that character matters.
+            self.pending.extend_from_slice(part);
+            let start = self.pending.len().saturating_sub(3);
+            self.pending.drain(..start);
+            let lead = self.pending.iter().rposition(|byte| *byte >= 0xc0);
+            self.pending.drain(..lead.unwrap_or_default());
+            return;
+        }
+        if self.pending.first() != Some(&0x1b) {
+            // An escape ends the character it interrupts.
+            self.pending.clear();
+        }
+        // An escape past the limit was kept only as the possible end.
+        self.pending.truncate(PENDING_BYTES);
+        let room = PENDING_BYTES - self.pending.len();
+        self.pending
+            .extend_from_slice(&part[..part.len().min(room)]);
+        if part.len() > room && part.ends_with(b"\x1b") {
+            self.pending.push(0x1b);
+        }
+    }
+
+    /// What was found so far. `exited` decides whether modes still on are problems (the
+    /// terminal is handed back) or just state.
+    pub fn report(&self, exited: bool) -> LintReport {
+        report(self, exited)
+    }
+}
+
+fn report(linter: &Linter, exited: bool) -> LintReport {
+    let Linter {
+        observer,
+        utf8,
+        stats,
+        ..
+    } = linter;
+    let mut stats = stats.clone();
     stats.full_clears = observer.full_clears;
     stats.synchronized_frames = observer.sync_frames;
     stats.bells = observer.bells;
@@ -196,13 +307,13 @@ pub fn lint(
     LintReport {
         findings,
         stats,
-        queries: observer.queries,
-        truncated,
+        queries: observer.queries.clone(),
+        truncated: linter.gap,
     }
 }
 
 /// Modes and state a program can leave behind.
-#[derive(Default)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[allow(clippy::struct_excessive_bools)] // Independent terminal modes.
 struct Observer {
     private_modes: BTreeMap<u16, bool>,
@@ -411,15 +522,31 @@ impl SequenceObserver for Observer {
 }
 
 /// Invalid UTF-8 in output, which terminals show as replacement characters.
-#[derive(Default)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct Utf8Check {
     pending: Vec<u8>,
+    /// The next output may begin inside a character whose start was dropped.
+    resuming: bool,
     invalid: u64,
     first: Option<(u64, Vec<u8>)>,
 }
 
 impl Utf8Check {
-    fn feed(&mut self, data: &[u8], offset: u64) {
+    fn resume(&mut self) {
+        self.pending.clear();
+        self.resuming = true;
+    }
+
+    fn feed(&mut self, mut data: &[u8], mut offset: u64) {
+        if std::mem::take(&mut self.resuming) {
+            let cut = data
+                .iter()
+                .take(3)
+                .take_while(|byte| **byte & 0xc0 == 0x80)
+                .count();
+            data = &data[cut..];
+            offset += cut as u64;
+        }
         let start = offset - self.pending.len() as u64;
         let mut bytes = std::mem::take(&mut self.pending);
         bytes.extend_from_slice(data);
@@ -477,16 +604,21 @@ impl Utf8Check {
 mod tests {
     use super::*;
 
+    fn output(bytes: &[u8]) -> CaptureEvent {
+        CaptureEvent::Output {
+            data: bytes.to_vec(),
+        }
+    }
+
     fn run(bytes: &[u8], exited: bool) -> LintReport {
-        lint(
-            &[CaptureEvent::Output {
-                data: bytes.to_vec(),
-            }],
-            80,
-            24,
-            exited,
-            false,
-        )
+        let mut linter = Linter::new(80, 24);
+        linter.feed(&[output(bytes)]);
+        linter.report(exited)
+    }
+
+    /// The linter as the next command reads it back.
+    fn stored(linter: &Linter) -> Linter {
+        serde_json::from_slice(&serde_json::to_vec(linter).unwrap()).unwrap()
     }
 
     fn ids(report: &LintReport) -> Vec<&str> {
@@ -555,20 +687,93 @@ mod tests {
     #[test]
     fn utf8_split_across_writes_is_valid() {
         let text = "é".as_bytes();
-        let report = lint(
-            &[
-                CaptureEvent::Output {
-                    data: text[..1].to_vec(),
-                },
-                CaptureEvent::Output {
-                    data: text[1..].to_vec(),
-                },
-            ],
-            80,
-            24,
-            false,
-            false,
-        );
+        let mut linter = Linter::new(80, 24);
+        linter.feed(&[output(&text[..1]), output(&text[1..])]);
+        let report = linter.report(false);
         assert!(report.findings.is_empty(), "{:?}", report.findings);
+    }
+
+    #[test]
+    fn a_lint_continued_at_any_byte_finds_what_a_whole_one_does() {
+        let bytes = "\x1b[?1049h\x1b[?2026h\x1b[2Jé\x1b[?2026l\x1b]0;title\x07\x1b]11;?\x1b\\\x1b[2;10r\x1bP+q544e\x1b\\\x1b[31m\x07\u{20ac}"
+            .as_bytes();
+        let whole = run(bytes, true);
+        assert_eq!(whole.queries.len(), 2, "{:?}", whole.queries);
+        for cut in 0..=bytes.len() {
+            let mut linter = Linter::new(80, 24);
+            linter.feed(&[output(&bytes[..cut])]);
+            let mut linter = stored(&linter);
+            linter.feed(&[output(&bytes[cut..])]);
+            let continued = linter.report(true);
+            assert_eq!(continued.findings, whole.findings, "cut at {cut}");
+            assert_eq!(continued.queries, whole.queries, "cut at {cut}");
+            let stats = OutputStats {
+                writes: whole.stats.writes,
+                ..continued.stats
+            };
+            assert_eq!(stats, whole.stats, "cut at {cut}");
+        }
+    }
+
+    #[test]
+    fn an_escape_that_interrupts_a_character_survives_the_command() {
+        let mut linter = Linter::new(80, 24);
+        linter.feed(&[output(b"\xe2\x82"), output(b"\x1b[?10"), output(b"49")]);
+        let mut linter = stored(&linter);
+        linter.feed(&[output(b"h")]);
+        assert_eq!(
+            ids(&linter.report(true)),
+            vec!["left-on:alternate screen", "invalid-utf8"]
+        );
+    }
+
+    #[test]
+    fn a_long_payload_split_anywhere_still_ends() {
+        let mut bytes = b"\x1b]52;c;".to_vec();
+        bytes.extend([b'A'; 3 * PENDING_BYTES]);
+        bytes.extend(b"\x1b\\\x1b]0;title\x1b\\");
+        let end = bytes.len();
+        for cut in [PENDING_BYTES, end - 13, end - 12, end - 11, end - 10] {
+            let mut linter = Linter::new(80, 24);
+            // As the reader feeds them: a sequence may span many parts.
+            for part in bytes[..cut].chunks(1000) {
+                linter.feed(&[output(part)]);
+                assert!(linter.pending.len() <= PENDING_BYTES + 1);
+            }
+            let mut linter = stored(&linter);
+            linter.feed(&[output(&bytes[cut..])]);
+            let stats = linter.report(true).stats;
+            assert_eq!(
+                (stats.clipboard_writes, stats.titles),
+                (1, 1),
+                "cut at {cut}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_continued_lint_keeps_the_size_the_terminal_took() {
+        let mut linter = Linter::new(80, 24);
+        linter.feed(&[CaptureEvent::Resize { cols: 80, rows: 10 }]);
+        let mut linter = stored(&linter);
+        linter.feed(&[output(b"\x1b[1;10r")]);
+        assert!(linter.report(true).findings.is_empty());
+    }
+
+    #[test]
+    fn a_gap_is_told_and_what_follows_is_checked() {
+        let mut linter = Linter::new(80, 24);
+        linter.feed(&[output(b"\x1b[?1049h\x1b[?2026h\x1b[31m\xe2\x82")]);
+        linter.skip_dropped(80, 24);
+        // The rest of a character whose start was dropped is no problem.
+        linter.feed(&[output(b"\x82\xacok")]);
+        let report = linter.report(false);
+        assert!(report.truncated && report.render().contains("dropped output"));
+        assert!(report.findings.is_empty(), "{:?}", report.findings);
+        linter.feed(&[output(b"\xff later")]);
+        assert_eq!(
+            ids(&linter.report(true)),
+            vec!["left-on:alternate screen", "invalid-utf8"]
+        );
     }
 }

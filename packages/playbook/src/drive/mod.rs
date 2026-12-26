@@ -10,10 +10,10 @@
 //! replayable script that can be rerun at several sizes.
 
 pub mod cli;
-mod keys;
+pub(crate) mod keys;
 mod lint;
 pub mod mcp;
-mod observe;
+pub(crate) mod observe;
 mod png;
 mod script;
 mod session;
@@ -27,6 +27,7 @@ use std::time::{Duration, Instant};
 use bmux_error::{Context as _, Result, bail};
 use serde::Serialize;
 
+use lint::Linter;
 pub use lint::{Finding, LintReport, Severity};
 pub use observe::{Observation, ScreenDetail};
 pub use settle::Settled;
@@ -171,6 +172,8 @@ pub struct ActionOutput {
     pub writes: u64,
     pub full_clears: u64,
     pub synchronized_frames: u64,
+    /// Bytes of the output capture read for this report.
+    pub capture_bytes_read: u64,
 }
 
 impl ActionOutput {
@@ -192,17 +195,15 @@ impl ActionOutput {
         text
     }
 
-    fn from_events(events: &[session::CaptureEvent]) -> Self {
-        let mut output = Self::default();
+    fn add(&mut self, events: &[session::CaptureEvent]) {
         for event in events {
             if let session::CaptureEvent::Output { data, .. } = event {
-                output.bytes += data.len() as u64;
-                output.writes += 1;
-                output.full_clears += count(data, b"\x1b[2J") + count(data, b"\x1b[3J");
-                output.synchronized_frames += count(data, b"\x1b[?2026l");
+                self.bytes += data.len() as u64;
+                self.writes += 1;
+                self.full_clears += count(data, b"\x1b[2J") + count(data, b"\x1b[3J");
+                self.synchronized_frames += count(data, b"\x1b[?2026l");
             }
         }
-        output
     }
 }
 
@@ -236,6 +237,8 @@ pub struct StartOptions {
     pub quiet: Duration,
     /// End the session when this process exits.
     pub owner_pid: Option<u32>,
+    /// Output bytes the session's capture keeps; `None` for the configured limit.
+    pub capture_limit: Option<u64>,
 }
 
 /// Input an agent sends.
@@ -324,7 +327,13 @@ impl Driver {
         };
         let resolved = session::resolve_program(program, &cwd)?;
         let dir = session::session_dir(&name);
-        if let Err(error) = session::start_server(&dir, &self.bmux, options.owner_pid).await {
+        let capture_limit = match options.capture_limit {
+            Some(limit) => Some(limit),
+            None => session::configured_capture_limit()?,
+        };
+        if let Err(error) =
+            session::start_server(&dir, &self.bmux, options.owner_pid, capture_limit).await
+        {
             let _ = std::fs::remove_dir_all(&dir);
             return Err(error);
         }
@@ -358,6 +367,9 @@ impl Driver {
                 last_rows: Vec::new(),
                 last_row_styles: Vec::new(),
                 capture_offset: 0,
+                lint: None,
+                warned_nearly_full: false,
+                warned_dropped: false,
                 reported_findings: Vec::new(),
             };
             session::write_record(&dir, &record)?;
@@ -644,53 +656,25 @@ impl Driver {
         let (dir, record) = session::resolve_session(name)?;
         let _lock = session::lock_session(&dir)?;
         let mut client = session::connect(&dir).await?;
-        let (events, _, truncated) = session::capture_from(&mut client, &record, 0).await?;
-        let (cols, rows) = start_size(&record);
-        let mut stream = bmux_terminal_grid::TerminalGridStream::new(
-            cols,
-            rows,
-            bmux_terminal_grid::GridLimits {
-                scrollback_rows: 100_000,
-            },
-        )
-        .context("invalid session size")?;
-        for event in &events {
-            match event {
-                session::CaptureEvent::Output { data } => stream.process(data),
-                session::CaptureEvent::Resize { cols, rows } => {
-                    let _ = stream.resize(*cols, *rows);
-                }
-            }
-        }
-        let grid = stream.grid();
-        let alternate = grid.mode() == bmux_terminal_grid::GridMode::Alternate;
-        let text = if alternate {
-            let width = grid.width();
-            grid.main_content_rows()
-                .iter()
-                .map(|row| {
-                    bmux_terminal_grid::row_text(row, width)
-                        .trim_end()
-                        .to_owned()
-                })
-                .collect::<Vec<_>>()
-                .join("\n")
-        } else {
-            bmux_terminal_grid::content_text(grid)
-        };
-        let all: Vec<String> = text.lines().map(str::to_owned).collect();
-        let total = all.len();
+        let history = session::history(&mut client, &record, lines).await?;
         let mut report = Report::new(&record.name, format!("look --history {lines}"));
-        report.history = Some(History {
-            lines: all[total.saturating_sub(lines)..].to_vec(),
-            total,
-            alternate_screen: alternate,
-        });
-        if truncated {
+        let shown = history.lines.len();
+        let total = usize::try_from(history.total).unwrap_or(usize::MAX);
+        if shown < lines && shown < total {
             report
                 .notes
-                .push("the output is too large to replay whole; history covers its start".into());
+                .push(format!("only the last {shown} lines fit in one report"));
         }
+        if shown == total && history.truncated {
+            report
+                .notes
+                .push("older lines left the terminal's scrollback".into());
+        }
+        report.history = Some(History {
+            lines: history.lines,
+            total,
+            alternate_screen: history.alternate_screen,
+        });
         Ok(report)
     }
 
@@ -903,7 +887,9 @@ impl Driver {
         let status = session::status(&mut client, &record).await?;
         let running = settle::is_running(&status);
         let mut report = Report::new(&record.name, "lint");
-        report.lint = Some(self.lint_report(&mut client, &record, !running).await?);
+        let news = self.read_news(&mut client, &record).await?;
+        report.notes.extend(news.capture_note());
+        report.lint = Some(news.linter.report(!running));
         if running {
             report.notes.push(
                 "the program is still running: modes it has on are reported when it exits \
@@ -914,15 +900,35 @@ impl Driver {
         Ok(report)
     }
 
-    async fn lint_report(
-        &self,
-        client: &mut Connection,
-        record: &SessionRecord,
-        exited: bool,
-    ) -> Result<LintReport> {
-        let (events, _, truncated) = session::capture_from(client, record, 0).await?;
-        let (cols, rows) = start_size(record);
-        Ok(lint::lint(&events, cols, rows, exited, truncated))
+    /// Read and lint what the program wrote since the last command that reported it.
+    async fn read_news(&self, client: &mut Connection, record: &SessionRecord) -> Result<News> {
+        // A record without a linter starts over: its offset is of no use then.
+        let (mut linter, start) = record.lint.clone().map_or_else(
+            || {
+                let (cols, rows) = start_size(record);
+                (Linter::new(cols, rows), 0)
+            },
+            |linter| (linter, record.capture_offset),
+        );
+        let mut reader = session::CaptureReader::new(start);
+        let mut output = ActionOutput::default();
+        let mut missed = false;
+        while let Some((gap, events)) = reader.next(client, record).await? {
+            if gap {
+                missed = true;
+                linter.skip_dropped(record.cols, record.rows);
+            }
+            output.add(&events);
+            linter.feed(&events);
+        }
+        output.capture_bytes_read = reader.read;
+        Ok(News {
+            linter,
+            output,
+            missed,
+            offset: reader.offset(),
+            extent: reader.extent,
+        })
     }
 
     pub async fn stop(&self, name: Option<&str>, grace: Duration) -> Result<Report> {
@@ -948,7 +954,9 @@ impl Driver {
             if let Ok(screen) = self.observe(&mut client, &record).await {
                 report.screen = Some(screen);
             }
-            report.lint = Some(self.lint_report(&mut client, &record, true).await?);
+            let news = self.read_news(&mut client, &record).await?;
+            report.notes.extend(news.capture_note());
+            report.lint = Some(news.linter.report(true));
             report.script = Some(script::read(&dir)?);
             Ok::<_, bmux_error::Error>(())
         }
@@ -1132,23 +1140,84 @@ impl Driver {
             }
             Err(error) => report.notes.push(format!("screen unavailable: {error:#}")),
         }
-        if let Ok((events, offset, _)) =
-            session::capture_from(client, record, record.capture_offset).await
-        {
-            report.output = Some(ActionOutput::from_events(&events));
-            record.capture_offset = offset;
-        }
-        if let Ok(lint) = self.lint_report(client, record, exited).await {
-            for finding in lint.findings {
-                if finding.severity != Severity::Info
-                    && !record.reported_findings.contains(&finding.id)
-                {
-                    record.reported_findings.push(finding.id.clone());
-                    report.new_findings.push(finding);
-                }
+        match self.read_news(client, record).await {
+            Ok(news) => {
+                self.report_news(record, report, news, exited);
             }
+            Err(error) => report.notes.push(format!("{error:#}")),
         }
         session::write_record(dir, record)
+    }
+
+    /// Report the program's new output and what the lint newly found in it, once.
+    fn report_news(
+        &self,
+        record: &mut SessionRecord,
+        report: &mut Report,
+        news: News,
+        exited: bool,
+    ) {
+        if let Some(extent) = &news.extent {
+            let dropped = extent.dropped_bytes > 0;
+            if (dropped && !record.warned_dropped)
+                || (extent.nearly_full && !record.warned_nearly_full)
+            {
+                report.notes.extend(news.capture_note());
+            }
+            record.warned_dropped |= dropped;
+            record.warned_nearly_full |= extent.nearly_full;
+        }
+        if news.missed {
+            report.notes.push(
+                "part of this output was dropped before it was read: it is neither counted nor \
+                 checked"
+                    .into(),
+            );
+        }
+        for finding in news.linter.report(exited).findings {
+            if finding.severity != Severity::Info && !record.reported_findings.contains(&finding.id)
+            {
+                record.reported_findings.push(finding.id.clone());
+                report.new_findings.push(finding);
+            }
+        }
+        report.output = Some(news.output);
+        record.capture_offset = news.offset;
+        record.lint = Some(news.linter);
+    }
+}
+
+/// What the program wrote since the last command that reported it.
+struct News {
+    linter: Linter,
+    output: ActionOutput,
+    /// The capture dropped some of it before it was read.
+    missed: bool,
+    /// The capture offset after it.
+    offset: u64,
+    /// What the capture holds, when any of it was read.
+    extent: Option<session::CaptureExtent>,
+}
+
+impl News {
+    /// What an agent should know of a capture near or past its limit.
+    fn capture_note(&self) -> Option<String> {
+        let extent = self.extent.as_ref()?;
+        let limit = human_bytes(extent.limit_bytes);
+        if extent.dropped_bytes > 0 {
+            Some(format!(
+                "the output capture passed its limit of {limit} and dropped its oldest {}; the \
+                 program goes on, and new output is still checked",
+                human_bytes(extent.dropped_bytes)
+            ))
+        } else if extent.nearly_full {
+            Some(format!(
+                "the output capture is past three quarters of its limit of {limit}; past it, the \
+                 oldest output is dropped (`start --capture-limit` sets it)"
+            ))
+        } else {
+            None
+        }
     }
 }
 

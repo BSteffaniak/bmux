@@ -7,6 +7,7 @@
 //! stay running between an agent's tool calls.
 
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command as ProcessCommand, Stdio};
 use std::time::{Duration, Instant};
@@ -15,14 +16,17 @@ use bmux_client::BmuxClient;
 use bmux_config::{BmuxConfig, ConfigPaths};
 use bmux_error::{Context as _, Result, bail};
 use bmux_pane_runtime_plugin_api::{
-    pane_runtime_environment_v1 as environment, pane_runtime_execution_v4 as execution,
-    pane_runtime_presentation_v1 as presentation, pane_runtime_state as pane_state,
+    pane_runtime_capture_v1 as capture, pane_runtime_environment_v1 as environment,
+    pane_runtime_execution_v4 as execution, pane_runtime_presentation_v1 as presentation,
+    pane_runtime_state as pane_state,
 };
 use serde::{Deserialize, Serialize};
 use switchy_uuid::Uuid;
 
 use crate::sandbox;
+
 use crate::types::{PluginConfig, SandboxEnvMode};
+pub use bmux_pane_runtime_plugin_api::pane_runtime_capture_v1::CaptureExtent;
 
 const STATE_VERSION: u32 = 1;
 /// JSON terminal-grid snapshots, with pointer-shape state.
@@ -30,8 +34,8 @@ const GRID_FORMAT_VERSION: u32 = 1;
 const SERVER_STARTUP_TIMEOUT: Duration = crate::sandbox::SANDBOX_STARTUP_BOUND;
 /// Largest ordered-capture read per request (the pane runtime's limit).
 const CAPTURE_READ_BYTES: u32 = 262_144;
-/// Most capture bytes any one command reads (lint rescans from the start).
-const CAPTURE_TOTAL_BYTES: usize = 64 * 1024 * 1024;
+/// Scrollback of a session's terminal, for `look --history`.
+const SCROLLBACK_LINES: usize = 100_000;
 
 /// What `session.json` records about one drive session.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -61,6 +65,14 @@ pub struct SessionRecord {
     /// Ordered-capture offset reached by the last command.
     #[serde(default)]
     pub capture_offset: u64,
+    /// The linter as of that offset, so each command lints only new output.
+    #[serde(default)]
+    pub lint: Option<super::lint::Linter>,
+    /// Whether the reports said that the capture nears its limit, and that it dropped output.
+    #[serde(default)]
+    pub warned_nearly_full: bool,
+    #[serde(default)]
+    pub warned_dropped: bool,
     /// Protocol findings already reported, so each command reports only new ones.
     #[serde(default)]
     pub reported_findings: Vec<String>,
@@ -354,9 +366,27 @@ pub struct LaunchOptions {
     pub rows: u16,
 }
 
-/// Create the session directory and its private daemon server, which ends when
-/// process `owner` does, if one is given.
-pub async fn start_server(dir: &Path, bmux: &Path, owner: Option<u32>) -> Result<()> {
+/// How much output the user's configuration lets a capture keep, if it says.
+pub fn configured_capture_limit() -> Result<Option<u64>> {
+    Ok(BmuxConfig::load()?
+        .plugins
+        .settings
+        .get("bmux.pane_runtime")
+        .and_then(|settings| settings.get("execution"))
+        .and_then(|execution| execution.get("capture_limit_bytes"))
+        .and_then(bmux_toml::Value::as_integer)
+        .and_then(|bytes| u64::try_from(bytes).ok()))
+}
+
+/// Create the session directory and its private daemon server, which ends when process
+/// `owner` does, if one is given. Its capture of the program's output keeps `capture_limit`
+/// bytes (the pane runtime's default when `None`).
+pub async fn start_server(
+    dir: &Path,
+    bmux: &Path,
+    owner: Option<u32>,
+    capture_limit: Option<u64>,
+) -> Result<()> {
     private_drive_home()?;
     sandbox::create_private_directory(dir)
         .with_context(|| format!("drive session directory {} already exists", dir.display()))?;
@@ -389,6 +419,16 @@ pub async fn start_server(dir: &Path, bmux: &Path, owner: Option<u32>) -> Result
     // keeps a copy of the bmux executable for each server).
     let mut config = std::fs::read_to_string(paths.config_file())?;
     config.push_str("\n[behavior]\npane_shell_integration = false\n");
+    write!(
+        config,
+        "\n[general]\nscrollback_limit = {SCROLLBACK_LINES}\n"
+    )?;
+    if let Some(limit) = capture_limit {
+        write!(
+            config,
+            "\n[plugins.settings.\"bmux.pane_runtime\".execution]\ncapture_limit_bytes = {limit}\n"
+        )?;
+    }
     std::fs::write(paths.config_file(), config)?;
     let logs = root.join("logs");
     std::fs::create_dir_all(&logs)?;
@@ -672,40 +712,91 @@ pub enum CaptureEvent {
     Resize { cols: u16, rows: u16 },
 }
 
-/// Ordered capture events from `offset` (a frame boundary), the offset after
-/// the last whole frame read, and whether the read stopped at the size bound.
-pub async fn capture_from(
-    connection: &mut Connection,
-    record: &SessionRecord,
-    start: u64,
-) -> Result<(Vec<CaptureEvent>, u64, bool)> {
-    let mut offset = start;
-    let mut bytes = Vec::new();
-    let mut truncated = false;
-    loop {
-        let batch = presentation::client::capture_events(
+/// The capture's events since an offset, read a part at a time: memory holds one part, not
+/// everything a busy program wrote.
+pub struct CaptureReader {
+    /// The offset of the next event.
+    offset: u64,
+    /// Where this read ends: the capture's end when it began, so a program that never stops
+    /// writing does not keep it going.
+    end: Option<u64>,
+    /// The start of an event whose rest the next part holds.
+    partial: Vec<u8>,
+    /// Bytes read.
+    pub read: u64,
+    /// What the capture held at the last part.
+    pub extent: Option<capture::CaptureExtent>,
+}
+
+impl CaptureReader {
+    pub const fn new(offset: u64) -> Self {
+        Self {
+            offset,
+            end: None,
+            partial: Vec::new(),
+            read: 0,
+            extent: None,
+        }
+    }
+
+    /// The offset after the last whole event read.
+    pub const fn offset(&self) -> u64 {
+        self.offset
+    }
+
+    /// The next events, with whether the capture dropped output before them; `None` at the end.
+    pub async fn next(
+        &mut self,
+        connection: &mut Connection,
+        record: &SessionRecord,
+    ) -> Result<Option<(bool, Vec<CaptureEvent>)>> {
+        let at = self.offset + self.partial.len() as u64;
+        if self.end.is_some_and(|end| at >= end) {
+            return Ok(None);
+        }
+        let part = capture::client::events(
             connection.client(),
             record.execution(),
-            presentation::TerminalCaptureFormat::OrderedEventsV1,
-            offset,
+            at,
             CAPTURE_READ_BYTES,
         )
         .await
         .map_err(|error| bmux_error::err!("output capture unavailable: {error}"))?
         .map_err(|error| bmux_error::err!("output capture unavailable: {error:?}"))?;
-        let done = batch.data.is_empty() || batch.eof;
-        offset = batch.continuation;
-        bytes.extend_from_slice(&batch.data);
-        if done {
-            break;
+        self.end.get_or_insert(part.extent.end_offset);
+        let gap = part.offset > at;
+        if gap {
+            // Whole events were dropped, the one read in part with them.
+            self.partial.clear();
+            self.offset = part.offset;
         }
-        if bytes.len() >= CAPTURE_TOTAL_BYTES {
-            truncated = true;
-            break;
+        self.read += part.data.len() as u64;
+        self.extent = Some(part.extent);
+        if part.data.is_empty() {
+            return Ok(None);
         }
+        self.partial.extend_from_slice(&part.data);
+        let (events, consumed) = decode_capture(&self.partial)?;
+        self.partial.drain(..consumed);
+        self.offset += consumed as u64;
+        Ok(Some((gap, events)))
     }
-    let (events, consumed) = decode_capture(&bytes)?;
-    Ok((events, start + consumed as u64, truncated))
+}
+
+/// The last `lines` lines of the program's main screen, its scrollback included.
+pub async fn history(
+    connection: &mut Connection,
+    record: &SessionRecord,
+    lines: usize,
+) -> Result<capture::CaptureHistory> {
+    capture::client::history(
+        connection.client(),
+        record.execution(),
+        u32::try_from(lines).unwrap_or(u32::MAX),
+    )
+    .await
+    .map_err(|error| bmux_error::err!("output history unavailable: {error}"))?
+    .map_err(|error| bmux_error::err!("output history unavailable: {error:?}"))
 }
 
 /// Decode whole frames; a frame cut off at the end is left for the next read.

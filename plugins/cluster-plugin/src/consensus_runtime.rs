@@ -30,7 +30,6 @@ use bmux_cluster_plugin_api::cluster_types::{
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
@@ -397,6 +396,10 @@ impl AppliedCache {
             .clone()
     }
 
+    fn with<T>(&self, read: impl FnOnce(&AppliedView) -> T) -> T {
+        read(&self.view.read().unwrap_or_else(PoisonError::into_inner))
+    }
+
     fn publish(&self, view: AppliedView) {
         let revision = view.state.revision;
         *self.view.write().unwrap_or_else(PoisonError::into_inner) = view;
@@ -582,8 +585,8 @@ struct Inner {
     membership_submission: tokio::sync::Mutex<()>,
     node_id: NodeId,
     cluster_id: String,
-    /// The last worker lease sequence this node issued.
-    lease_sequence: AtomicU64,
+    /// The order of the worker leases this node issued.
+    leases: std::sync::Mutex<crate::worker_leases::LeaseLedger>,
 }
 
 /// One running owned-consensus node.
@@ -727,7 +730,7 @@ impl ConsensusNode {
                 membership_submission: tokio::sync::Mutex::new(()),
                 node_id,
                 cluster_id: cluster_id.to_string(),
-                lease_sequence: AtomicU64::new(0),
+                leases: std::sync::Mutex::default(),
             }),
         })
     }
@@ -965,20 +968,70 @@ impl ConsensusNode {
         self.status().leader == Some(self.inner.node_id)
     }
 
-    /// The control term and a lease sequence above every one this node issued
-    /// before, for a worker lease. A worker keeps the highest (term, sequence)
-    /// it accepted per execution and rejects older authority, so leases this
-    /// node issues within a term must be strictly ordered. A node leads again
-    /// only in a new term, so the count need not survive a restart.
+    fn leases(&self) -> std::sync::MutexGuard<'_, crate::worker_leases::LeaseLedger> {
+        self.inner
+            .leases
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The control term and a lease sequence above every one this node issued before, for an
+    /// observe lease. Observing is not ordered with mutations.
     #[must_use]
     pub fn next_lease(&self) -> (u64, u64) {
-        let term = self.current_term();
-        let sequence = self
-            .inner
-            .lease_sequence
-            .fetch_add(1, Ordering::Relaxed)
-            .saturating_add(1);
-        (term, sequence)
+        (self.current_term(), self.leases().next())
+    }
+
+    /// The control term and sequence of a lifecycle lease of `execution`, which this node issues
+    /// as leader. A worker keeps the highest (term, sequence) it accepted per execution and
+    /// rejects older authority. A node leads again only in a new term, so the count need not
+    /// survive a restart.
+    #[must_use]
+    pub fn next_lifecycle_lease(
+        &self,
+        execution: &bmux_cluster_plugin_api::cluster_types::ExecutionId,
+    ) -> (u64, u64) {
+        (self.current_term(), self.leases().next_lifecycle(execution))
+    }
+
+    /// Issues an interactive worker lease to `requester` as the leader (ADR-0002), after a
+    /// quorum confirmed this node still leads.
+    ///
+    /// # Errors
+    /// Returns leader, quorum or runtime errors, and why the lease is refused.
+    pub async fn issue_worker_lease(
+        &self,
+        identity: &crate::membership::NodeIdentity,
+        requester: &str,
+        request: &bmux_cluster_plugin_api::cluster_types::WorkerLeaseRequest,
+    ) -> Result<bmux_cluster_plugin_api::cluster_types::WorkerLeaseGrant, ControlServiceError> {
+        loop {
+            let before = self.status();
+            let view = self.read_linearizable_view().await?;
+            let now = self.status();
+            if now.leader != Some(self.inner.node_id) {
+                return Err(control_read_error(ConsensusReadError::NotLeader(
+                    self.not_leader(now.leader),
+                )));
+            }
+            // The lease is of the term its state was confirmed in.
+            if now.term != before.term {
+                continue;
+            }
+            let (authority, worker) = self.leases().issue(
+                identity,
+                now.term.0,
+                &view,
+                requester,
+                request,
+                crate::now_unix_ms(),
+            )?;
+            return Ok(bmux_cluster_plugin_api::cluster_types::WorkerLeaseGrant {
+                authority,
+                worker,
+                control_revision: view.revision,
+            });
+        }
     }
 
     fn applied_membership(&self) -> Option<StoredMembership> {
@@ -1406,9 +1459,18 @@ impl ConsensusNode {
     /// Returns structured leader, quorum, rejection, runtime, or internal errors.
     pub async fn mutate(
         &self,
-        command: bmux_cluster_plugin_api::cluster_types::ControlCommand,
+        mut command: bmux_cluster_plugin_api::cluster_types::ControlCommand,
     ) -> Result<ControlResponse, ControlServiceError> {
         let _submission = self.inner.membership_submission.lock().await;
+        // The leader dates commands (ADR-0011): retention counts from this, and must not
+        // depend on the clock of whoever asked. A retry still finds its first outcome. A
+        // membership record carries the date its credential is checked at.
+        if !matches!(
+            command.request,
+            bmux_cluster_plugin_api::cluster_types::ControlCommandRequest::UpsertMember { .. }
+        ) {
+            command.issued_at_unix_ms = crate::now_unix_ms();
+        }
         self.mutate_locked(command).await
     }
 
@@ -1698,6 +1760,12 @@ impl ConsensusNode {
     #[must_use]
     pub fn persisted_control_state(&self) -> ControlState {
         self.inner.applied.get().state
+    }
+
+    /// Reads the durably applied state in place, without a quorum confirmation. It is locked
+    /// meanwhile: `read` must be brief.
+    pub fn with_applied<T>(&self, read: impl FnOnce(&ControlState) -> T) -> T {
+        self.inner.applied.with(|view| read(&view.state))
     }
 
     /// The control revision applied now.

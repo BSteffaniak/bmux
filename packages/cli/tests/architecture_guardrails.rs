@@ -51,6 +51,7 @@ fn assert_no_domain_markers(source: &str, context: &str) {
         // windows plugin references these.
         "tabs-state",
         "tabs-commands",
+        "tabs-session-commands",
         "tabs-events",
         "Request::NewWindow",
         "Request::ListWindows",
@@ -4407,6 +4408,33 @@ fn legacy_form_counter_matches_whole_tokens_only() {
         ),
         1
     );
+}
+
+// ── Participants may report their changes ───────────────────────────
+//
+// A plugin's report of changed state is refused, silently, unless it requires
+// the capability: its state would then be saved only when another's changes.
+
+#[test]
+fn every_snapshot_participant_may_report_its_changes() {
+    let plugins = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins");
+    let mut participants = 0;
+    for plugin in std::fs::read_dir(plugins).expect("list plugins") {
+        let schemas = plugin.expect("a plugin").path().join("bpdl");
+        for schema in std::fs::read_dir(schemas).into_iter().flatten() {
+            let path = schema.expect("a schema").path();
+            let source = std::fs::read_to_string(&path).expect("read schema");
+            if source.contains("\ncontribute snapshot.participant@") {
+                participants += 1;
+                assert!(
+                    source.contains("require optional capability bmux.snapshot.changes.v1;"),
+                    "{} saves state and may not report its changes",
+                    path.display()
+                );
+            }
+        }
+    }
+    assert!(participants >= 6, "found only {participants} participants");
 }
 
 // ── No process-global prompt or action host ─────────────────────────

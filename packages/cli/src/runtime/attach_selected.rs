@@ -101,6 +101,9 @@ pub(super) async fn run_attach(
         } else {
             target
         };
+        // The target may name this machine's server, whose client carries no
+        // connector to reconnect through.
+        let reconnect = super::bootstrap::explicit_attach_reconnect(&client);
         return Box::pin(
             super::attach::runtime::run_session_attach_with_client_options(
                 client,
@@ -110,6 +113,7 @@ pub(super) async fn run_attach(
                 super::attach::runtime::ClientAttachOptions {
                     config: Some(config.clone()),
                     command_state: Some(state.clone()),
+                    reconnect: Some(reconnect),
                     ..super::attach::runtime::ClientAttachOptions::default()
                 },
             ),
@@ -122,7 +126,9 @@ pub(super) async fn run_attach(
     } else {
         None
     };
-    let reopen = provider.reopener();
+    // Reconnects to the same runtime; never starts a server.
+    let reconnect = local_attach_reconnect(config.clone(), paths.clone());
+    let reopen = provider.reopener(Some(&reconnect));
     let session = provider
         .open(
             None,
@@ -146,9 +152,8 @@ pub(super) async fn run_attach(
             // Caller-process plugin commands run with this selected runtime
             // (and its owner), carried explicitly into the attachment.
             Some(state.clone()),
-            // Reconnects to the same runtime; never starts a server.
-            Some(local_attach_reconnect(config.clone(), paths.clone())),
-            Some(reopen),
+            Some(reconnect),
+            reopen,
         ),
     )
     .await

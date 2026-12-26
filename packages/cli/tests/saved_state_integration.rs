@@ -1,0 +1,487 @@
+//! What a real server has saved when it goes away without `bmux server stop`:
+//! after a crash, every change that the debounce window has passed for; after a
+//! signal, everything.
+#![cfg(unix)]
+
+#[allow(dead_code)] // Shared process/path fixture supports other integration targets too.
+mod support;
+
+use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+use std::os::unix::process::CommandExt as _;
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use bmux_client::BmuxClient;
+use bmux_pane_runtime_plugin_api::attach_runtime_commands::{
+    SessionSelector, client as attach_commands,
+};
+use bmux_pane_runtime_plugin_api::{
+    pane_runtime_commands::client as panes, pane_runtime_state::client as pane_state,
+};
+use bmux_snapshot_plugin_api::SNAPSHOT_FILE_NAME;
+use bmux_snapshot_plugin_api::envelope::CombinedSnapshotEnvelope;
+use serde_json::Value;
+use switchy_uuid::Uuid;
+
+const CONTEXTS: &str = "bmux.contexts/context-state";
+const PANES: &str = "bmux.pane_runtime/pane-runtime";
+
+/// A server whose panes run a shell that writes nothing and starts nothing, so
+/// only what a test does changes the state. `settings` are the snapshot
+/// plugin's.
+fn server(label: &str, settings: &str) -> support::ServerEnv {
+    server_with_script(
+        label,
+        settings,
+        "stty -echo\nwhile IFS= read -r line; do [ \"$line\" = quit ] && exit 0; done\n",
+    )
+}
+
+/// A server whose panes run `script` as their shell, which reports nothing of
+/// what it does.
+fn server_with_script(label: &str, settings: &str, script: &str) -> support::ServerEnv {
+    let env = support::ServerEnv::new(label);
+    let shell = env.root().join("scripted-shell");
+    std::fs::write(&shell, format!("#!/bin/sh\n{script}")).expect("write the shell");
+    std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o700))
+        .expect("make the shell executable");
+    configure(&env, &shell, false, settings);
+    env
+}
+
+/// A server whose panes run Bash, which reports its commands and directory.
+fn server_with_bash(label: &str, settings: &str) -> support::ServerEnv {
+    let mut env = support::ServerEnv::new(label);
+    env.isolate_shell_config();
+    configure(&env, Path::new("/bin/bash"), true, settings);
+    env
+}
+
+fn configure(env: &support::ServerEnv, shell: &Path, integration: bool, settings: &str) {
+    env.write_config(&format!(
+        "[general]\ndefault_shell = {:?}\n[behavior]\nrestore_last_layout = true\npane_shell_integration = {integration}\n[plugins.settings.\"bmux.snapshot\"]\n{settings}\n",
+        shell.display().to_string(),
+    ));
+}
+
+/// Attach `client` to `session`, so that it may type into its panes.
+async fn attach(client: &mut BmuxClient, session: Uuid) {
+    let selector = SessionSelector {
+        id: Some(session),
+        name: None,
+    };
+    let grant = attach_commands::attach_session(client, selector, true)
+        .await
+        .expect("attach request")
+        .expect("attach the session");
+    attach_commands::attach_open(client, session, grant.token)
+        .await
+        .expect("open request")
+        .expect("open the attach stream");
+}
+
+async fn type_line(client: &mut BmuxClient, session: Uuid, pane: Uuid, line: &str) {
+    panes::pane_direct_input(client, session, pane, format!("{line}\n").into_bytes())
+        .await
+        .expect("input request")
+        .expect("type into the pane");
+}
+
+async fn connect(env: &support::ServerEnv) -> BmuxClient {
+    let endpoint = bmux_ipc::IpcEndpoint::UnixSocket(env.runtime_dir.join("server.sock"));
+    BmuxClient::connect(&endpoint, support::HANG_GUARD, "saved-state-test")
+        .await
+        .expect("connect to the isolated server")
+}
+
+/// Create a tab, and return the id of its session and its own.
+async fn create_tab(client: &mut BmuxClient) -> (Uuid, Uuid) {
+    let tab = bmux_tabs_plugin_api::tabs_commands::client::new_tab(client, Some("made".to_owned()))
+        .await
+        .expect("new tab request")
+        .expect("make a tab")
+        .id
+        .expect("a new tab has an id");
+    let sessions = bmux_sessions_plugin_api::sessions_state::client::list_sessions(client)
+        .await
+        .expect("list sessions");
+    let [session] = sessions.as_slice() else {
+        panic!("the tab's session is the only one: {sessions:?}");
+    };
+    (session.id, Uuid::parse_str(&tab).expect("a tab id"))
+}
+
+async fn rename(client: &mut BmuxClient, tab: Uuid, name: &str) {
+    bmux_tabs_plugin_api::tabs_commands::client::rename_tab_by_id(client, tab, name.to_owned())
+        .await
+        .expect("rename request")
+        .expect("rename the tab");
+}
+
+async fn context_names(client: &mut BmuxClient) -> Vec<String> {
+    bmux_contexts_plugin_api::contexts_state::client::list_contexts(client)
+        .await
+        .expect("list contexts")
+        .into_iter()
+        .filter_map(|context| context.name)
+        .collect()
+}
+
+async fn pane_ids(client: &mut BmuxClient, session: Uuid) -> Vec<Uuid> {
+    pane_state::list_panes(client, Some(session))
+        .await
+        .expect("list request")
+        .expect("list panes")
+        .panes
+        .into_iter()
+        .map(|pane| pane.id)
+        .collect()
+}
+
+fn snapshot_file(env: &support::ServerEnv) -> std::path::PathBuf {
+    env.data_dir.join("runtime").join(SNAPSHOT_FILE_NAME)
+}
+
+/// The section `id` of the saved file, if there is a whole one.
+fn saved(env: &support::ServerEnv, id: &str) -> Option<Value> {
+    let envelope: CombinedSnapshotEnvelope =
+        serde_json::from_slice(&std::fs::read(snapshot_file(env)).ok()?).ok()?;
+    let section = envelope.sections.iter().find(|section| section.id == id)?;
+    serde_json::from_slice(&section.bytes).ok()
+}
+
+/// Wait until the server has by itself saved a section `id` that `holds`.
+async fn wait_saved(
+    env: &support::ServerEnv,
+    what: &str,
+    id: &str,
+    holds: impl Fn(&Value) -> bool,
+) -> Value {
+    let deadline = Instant::now() + support::HANG_GUARD;
+    loop {
+        let section = saved(env, id);
+        if let Some(section) = section.as_ref().filter(|section| holds(section)) {
+            return section.clone();
+        }
+        assert!(
+            Instant::now() < deadline,
+            "{what} was never saved; last saved: {section:#?}\n{}",
+            env.server_output_and_logs()
+        );
+        switchy_async::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// The only session's first pane.
+fn first_pane(section: &Value) -> &Value {
+    &section["sessions"][0]["panes"][0]
+}
+
+/// The saved layout of the only session.
+fn layout(section: &Value) -> &Value {
+    &section["sessions"][0]["layout_root"]
+}
+
+fn saved_panes(section: &Value) -> usize {
+    section["sessions"][0]["panes"]
+        .as_array()
+        .map_or(0, Vec::len)
+}
+
+/// Each change alone gets saved, and a server killed after the last finds all
+/// of them.
+#[switchy_async::test]
+async fn a_killed_server_finds_each_change_the_debounce_saved() {
+    let mut env = server("saved-crash", "debounce-ms = 200");
+    env.start();
+    let mut client = connect(&env).await;
+    let (session, tab) = create_tab(&mut client).await;
+    let first = pane_ids(&mut client, session).await[0];
+    wait_saved(&env, "the session", PANES, |section| {
+        saved_panes(section) == 1
+    })
+    .await;
+
+    rename(&mut client, tab, "renamed").await;
+    wait_saved(&env, "the rename", CONTEXTS, |section| {
+        section.to_string().contains("\"renamed\"")
+    })
+    .await;
+
+    let mut split = Vec::new();
+    for _ in 0..2 {
+        let pane = panes::split_pane(&mut client, session, Some(first), "vertical".to_owned(), 50)
+            .await
+            .expect("split request")
+            .expect("split the pane")
+            .pane_id;
+        split.push(pane);
+    }
+    let before = wait_saved(&env, "the splits", PANES, |section| {
+        saved_panes(section) == 3
+    })
+    .await;
+
+    panes::resize_pane(&mut client, session, Some(first), "right".to_owned(), 5)
+        .await
+        .expect("resize request")
+        .expect("resize the pane");
+    wait_saved(&env, "the resize", PANES, |section| {
+        layout(section) != layout(&before)
+    })
+    .await;
+
+    panes::close_pane(&mut client, session, Some(split[0]))
+        .await
+        .expect("close request")
+        .expect("close the pane");
+    let last = wait_saved(&env, "the close", PANES, |section| {
+        saved_panes(section) == 2
+    })
+    .await;
+
+    drop(client);
+    env.kill();
+    env.start();
+
+    let mut client = connect(&env).await;
+    assert_eq!(context_names(&mut client).await, ["renamed"]);
+    let mut kept = pane_ids(&mut client, session).await;
+    kept.sort();
+    let mut expected = vec![first, split[1]];
+    expected.sort();
+    assert_eq!(kept, expected, "the split and the close are restored");
+    support::assert_success(&env.run(&["server", "save"]), "save the restored state");
+    let restored = saved(&env, PANES).expect("the restored state is saved");
+    assert_eq!(
+        layout(&restored),
+        layout(&last),
+        "the resized layout is restored"
+    );
+    drop(client);
+    env.finish();
+}
+
+/// A signal right after a rename: the debounce, a minute here, has saved
+/// nothing, so only the shutdown's final save can hold it.
+async fn signals_save(label: &str, before: &[i32], last: i32) {
+    let mut env = server(label, "debounce-ms = 60000");
+    env.start();
+    let mut client = connect(&env).await;
+    let (_, tab) = create_tab(&mut client).await;
+    rename(&mut client, tab, "renamed").await;
+    for &kind in before {
+        signal(env.server_pid().expect("a started server"), kind);
+    }
+    let status = env.end_with(last);
+    assert!(
+        status.success(),
+        "the server stops as when asked to, not by the signal: {status}\n{}",
+        env.server_output_and_logs()
+    );
+    drop(client);
+
+    env.start();
+    let mut client = connect(&env).await;
+    assert_eq!(context_names(&mut client).await, ["renamed"]);
+    drop(client);
+    env.finish();
+}
+
+#[switchy_async::test]
+async fn sigterm_right_after_a_rename_saves_it() {
+    signals_save("saved-sigterm", &[], libc::SIGTERM).await;
+}
+
+#[switchy_async::test]
+async fn sigint_right_after_a_rename_saves_it() {
+    signals_save("saved-sigint", &[], libc::SIGINT).await;
+}
+
+/// What a login session's end sends: the hangup does not end the server while
+/// it saves.
+#[switchy_async::test]
+async fn sigterm_followed_by_sighup_saves_a_rename() {
+    signals_save("saved-sighup", &[libc::SIGTERM], libc::SIGHUP).await;
+}
+
+/// A server that a script started in the background was told to ignore
+/// `SIGINT`: it is not what stops it.
+#[switchy_async::test]
+async fn an_ignored_sigint_does_not_stop_the_server() {
+    let mut env = server("saved-no-sigint", "debounce-ms = 60000");
+    env.start_with(|command| {
+        // SAFETY: `signal` is async-signal-safe.
+        unsafe {
+            command.pre_exec(|| {
+                libc::signal(libc::SIGINT, libc::SIG_IGN);
+                Ok(())
+            });
+        }
+    });
+    signal(env.server_pid().expect("a started server"), libc::SIGINT);
+    // Were this the second signal, it would end the server at once.
+    let status = env.end_with(libc::SIGTERM);
+    assert!(
+        status.success(),
+        "SIGINT was heard: {status}\n{}",
+        env.server_output_and_logs()
+    );
+    env.start();
+    env.finish();
+}
+
+fn signal(pid: u32, signal: i32) {
+    let pid = i32::try_from(pid).expect("a process id");
+    // SAFETY: a process this test started, which has not ended.
+    assert_eq!(unsafe { libc::kill(pid, signal) }, 0, "signal {pid}");
+}
+
+/// A logout signals the server and what its panes run together. The program
+/// ends and its shell prompts before the server saves for the last time; it is
+/// restored all the same.
+#[switchy_async::test]
+async fn a_program_that_the_servers_signal_ended_too_is_restored() {
+    let mut env = server_with_bash("saved-logout", "debounce-ms = 200");
+    env.start();
+    let mut client = connect(&env).await;
+    let (session, _) = create_tab(&mut client).await;
+    attach(&mut client, session).await;
+    let pane = pane_ids(&mut client, session).await[0];
+    wait_saved(&env, "the first prompt", PANES, |section| {
+        first_pane(section)["last_known_cwd"].is_string()
+    })
+    .await;
+
+    let started = env.root().join("started");
+    let line = format!(
+        "sh -c 'echo $$ > {0}.new && mv {0}.new {0} && exec sleep 4321'",
+        started.display()
+    );
+    let program = || async {
+        let deadline = Instant::now() + support::HANG_GUARD;
+        loop {
+            if let Ok(pid) = std::fs::read_to_string(&started) {
+                std::fs::remove_file(&started).expect("take the program's note");
+                return pid.trim().parse::<u32>().expect("a process id");
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the program did not start\n{}",
+                env.server_output_and_logs()
+            );
+            switchy_async::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    type_line(&mut client, session, pane, &line).await;
+    let pid = program().await;
+    let runs = |section: &Value| first_pane(section)["active_command"] == line.as_str();
+    wait_saved(&env, "the command", PANES, runs).await;
+    drop(client);
+
+    signal(pid, libc::SIGTERM);
+    let status = env.end_with(libc::SIGTERM);
+    assert!(
+        status.success(),
+        "{status}\n{}",
+        env.server_output_and_logs()
+    );
+    let last = saved(&env, PANES).expect("a final snapshot");
+    assert!(runs(&last), "the final snapshot lost the command: {last:#}");
+
+    env.start();
+    let deadline = Instant::now() + support::HANG_GUARD;
+    while !started.exists() {
+        assert!(
+            Instant::now() < deadline,
+            "the program was not started again\n{}",
+            env.server_output_and_logs()
+        );
+        switchy_async::time::sleep(Duration::from_millis(20)).await;
+    }
+    env.finish();
+}
+
+/// A shell that reports nothing is looked at: its directory, and the program
+/// it runs.
+#[switchy_async::test]
+async fn what_a_silent_shell_does_is_saved() {
+    let mut env = server_with_script(
+        "saved-silent",
+        "debounce-ms = 200",
+        "while IFS= read -r line; do eval \"$line\"; echo done; done\n",
+    );
+    let directory = env.root().join("visited");
+    std::fs::create_dir(&directory).expect("make a directory");
+    let directory = directory.canonicalize().expect("its real path");
+    env.start();
+    let mut client = connect(&env).await;
+    let (session, _) = create_tab(&mut client).await;
+    attach(&mut client, session).await;
+    let pane = pane_ids(&mut client, session).await[0];
+    wait_saved(&env, "the session", PANES, |section| {
+        saved_panes(section) == 1
+    })
+    .await;
+
+    type_line(
+        &mut client,
+        session,
+        pane,
+        &format!("cd '{}'", directory.display()),
+    )
+    .await;
+    wait_saved(&env, "the directory", PANES, |section| {
+        first_pane(section)["last_known_cwd"] == directory.display().to_string().as_str()
+    })
+    .await;
+    type_line(&mut client, session, pane, "sleep 4321").await;
+    wait_saved(&env, "the program", PANES, |section| {
+        first_pane(section)["active_command"] == "sleep 4321"
+    })
+    .await;
+    drop(client);
+    env.finish();
+}
+
+/// What a command starts one after the other, as a build does, is not saved,
+/// so it causes no save.
+#[switchy_async::test]
+async fn a_command_that_keeps_starting_programs_is_saved_once() {
+    /// Longer than the pane's foreground is looked at and a change settles.
+    const QUIET: Duration = Duration::from_secs(3);
+    const LINE: &str = "while :; do sleep 0.31; sleep 0.32; done";
+    let mut env = server_with_bash("saved-build", "debounce-ms = 100");
+    env.start();
+    let mut client = connect(&env).await;
+    let (session, _) = create_tab(&mut client).await;
+    attach(&mut client, session).await;
+    let pane = pane_ids(&mut client, session).await[0];
+    wait_saved(&env, "the first prompt", PANES, |section| {
+        first_pane(section)["last_known_cwd"].is_string()
+    })
+    .await;
+    type_line(&mut client, session, pane, LINE).await;
+    wait_saved(&env, "the command", PANES, |section| {
+        first_pane(section)["active_command"] == LINE
+    })
+    .await;
+
+    // Each save replaces the file.
+    let file = || {
+        let file = std::fs::metadata(snapshot_file(&env)).expect("a saved file");
+        (file.ino(), file.mtime(), file.mtime_nsec())
+    };
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let (mut last, mut since) = (file(), Instant::now());
+    while since.elapsed() < QUIET {
+        assert!(Instant::now() < deadline, "saves go on while it runs");
+        switchy_async::time::sleep(Duration::from_millis(50)).await;
+        let now = file();
+        if now != last {
+            (last, since) = (now, Instant::now());
+        }
+    }
+    drop(client);
+    env.finish();
+}

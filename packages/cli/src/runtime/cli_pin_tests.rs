@@ -13,7 +13,10 @@ use std::path::PathBuf;
 use bmux_config::{BmuxConfig, ConfigLoadOverrides};
 use bmux_plugin::PluginRegistry;
 
+use bmux_keybind::{RuntimeAction, parse_action};
+
 use super::cli_parse::{ParsedRuntimeCli, parse_runtime_cli_with_registry};
+use super::plugin_commands::PluginCommandRegistry;
 use super::plugin_runtime::bundled_command_inputs;
 
 fn fixture_path(name: &str) -> PathBuf {
@@ -225,4 +228,55 @@ fn invocation_corpus_matches_fixture() {
         harness.record(&mut out, &split_corpus_line(line));
     }
     compare_with_fixture("invocations.out", &out);
+}
+
+/// Key bindings are held to their command's declaration when they run, so one
+/// that bmux ships must pass it.
+#[test]
+fn shipped_key_bindings_pass_their_commands_declarations() {
+    let harness = Harness::new();
+    let mut actions = Vec::new();
+    let defaults = &harness.config.keybindings;
+    actions.extend([&defaults.runtime, &defaults.global, &defaults.scroll].map(Clone::clone));
+    actions.extend(defaults.modes.values().map(|mode| mode.bindings.clone()));
+    for plugin in harness.registry.iter() {
+        let own = &plugin.manifest.keybindings;
+        actions.extend([&own.runtime, &own.global, &own.scroll].map(Clone::clone));
+    }
+    let mut actions: BTreeSet<String> = actions
+        .into_iter()
+        .flat_map(std::collections::BTreeMap::into_values)
+        .collect();
+    let profiles = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../config/profiles");
+    for profile in std::fs::read_dir(profiles).unwrap() {
+        let text = std::fs::read_to_string(profile.unwrap().path()).unwrap();
+        let bound = text.lines().filter_map(|line| line.split_once("= \""));
+        actions.extend(bound.filter_map(|(_, action)| Some(action.rsplit_once('"')?.0.into())));
+    }
+
+    let mut checked = 0;
+    for action in &actions {
+        let Ok(RuntimeAction::PluginCommand {
+            plugin_id,
+            command_name,
+            args,
+        }) = parse_action(action)
+        else {
+            continue;
+        };
+        // A plugin this build does not bundle.
+        let Some(plugin) = harness.registry.get(&plugin_id) else {
+            continue;
+        };
+        let command = plugin
+            .declaration
+            .commands
+            .iter()
+            .find(|command| command.name == command_name)
+            .unwrap_or_else(|| panic!("{action}: no such command"));
+        PluginCommandRegistry::accept_arguments(command, &args)
+            .unwrap_or_else(|error| panic!("{action}: {error:#}"));
+        checked += 1;
+    }
+    assert!(checked > 20, "only {checked} of {actions:?}");
 }

@@ -249,6 +249,9 @@ impl BmuxSnapshotOrchestrator {
                 "snapshot writes are blocked until startup restore completes successfully".into(),
             ));
         }
+        // Before collecting: a change made from here on is marked anew, as this
+        // save may miss it. Returning early puts the marks back.
+        let collecting = self.dirty_flag.take();
         let sections = self.collect_sections().await?;
         let envelope = CombinedSnapshotEnvelope::build(sections)?;
         let catalog = self.managed_catalog.clone();
@@ -265,7 +268,7 @@ impl BmuxSnapshotOrchestrator {
         if let Ok(mut status) = self.status.lock() {
             status.last_write_epoch_ms = Some(epoch_millis_now());
         }
-        self.dirty_flag.clear();
+        collecting.done();
         Ok(Some(path))
     }
 
@@ -288,6 +291,19 @@ impl BmuxSnapshotOrchestrator {
         status.restore_started = true;
         status.writes_allowed = false;
         Ok(())
+    }
+
+    /// Refuse saves until [`Self::record_restore_result`] records a success, and
+    /// say so in the status: a restore that is abandoned records no result.
+    fn block_writes(&self) -> SnapshotOrchestratorResult<()> {
+        self.status
+            .lock()
+            .map(|mut status| {
+                status.writes_allowed = false;
+                status.last_restore_error =
+                    Some("a restore did not finish; nothing is saved until one succeeds".into());
+            })
+            .map_err(|_| SnapshotOrchestratorError::Other("snapshot status lock poisoned".into()))
     }
 
     fn record_restore_result(&self, summary: RestoreSummary) -> SnapshotOrchestratorResult<()> {
@@ -584,12 +600,30 @@ impl BmuxSnapshotOrchestrator {
 
     /// Apply the saved snapshot as a replace of each participant's state.
     ///
+    /// No save runs meanwhile: it would replace the file with a state that is
+    /// partly the restored one. None runs after a restore that failed or was
+    /// abandoned either.
+    ///
     /// # Errors
-    /// As [`Self::restore_if_present`]; persistence disabled is an error.
+    /// As [`Self::restore_if_present`]; persistence disabled is an error, and
+    /// so is a final save that was already made.
     pub async fn restore_apply(&self) -> SnapshotOrchestratorResult<RestoreSummary> {
         if self.path.is_none() {
             return Err(SnapshotOrchestratorError::Disabled);
         }
+        let finalized = self.finalized.lock().await;
+        if *finalized {
+            return Err(SnapshotOrchestratorError::Other(
+                "the final snapshot is saved; nothing is restored any more".into(),
+            ));
+        }
+        let restored = self.restore_locked().await;
+        drop(finalized);
+        restored
+    }
+
+    // Caller holds the lifecycle lock until every participant has restored.
+    async fn restore_locked(&self) -> SnapshotOrchestratorResult<RestoreSummary> {
         // Restoration replaces each participant's state rather than merging it.
         let envelope = match self.read_envelope().await {
             Ok(Some(envelope)) => envelope,
@@ -599,6 +633,7 @@ impl BmuxSnapshotOrchestrator {
                 return Err(error);
             }
         };
+        self.block_writes()?;
         let summary = match self.apply_envelope(envelope).await {
             Ok(summary) => summary,
             Err(error) => {
@@ -1258,6 +1293,155 @@ mod tests {
         assert!(!dirty.is_dirty());
     }
 
+    /// A change made while a slow save collects what it was before is saved by
+    /// the debounce loop next, with nobody marking anything again.
+    #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_change_during_a_slow_save_is_saved_by_a_second_one() {
+        struct Slow {
+            value: std::sync::atomic::AtomicU8,
+            entered: std::sync::mpsc::Sender<()>,
+            release: Mutex<std::sync::mpsc::Receiver<()>>,
+        }
+        impl StatefulPlugin for Slow {
+            fn id(&self) -> PluginEventKind {
+                TEST_ID
+            }
+            fn snapshot(&self) -> StatefulPluginResult<StatefulPluginSnapshot> {
+                let value = self.value.load(std::sync::atomic::Ordering::SeqCst);
+                self.entered.send(()).unwrap();
+                self.release.lock().unwrap().recv().unwrap();
+                Ok(StatefulPluginSnapshot::new(TEST_ID, 1, vec![value]))
+            }
+        }
+        let tmp = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let path = tmp.path().join(DEFAULT_SNAPSHOT_FILENAME);
+        let (entered_tx, mut entered_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let slow = Arc::new(Slow {
+            value: 1.into(),
+            entered: entered_tx,
+            release: Mutex::new(release_rx),
+        });
+        let mut registry = StatefulPluginRegistry::new();
+        registry.push(StatefulPluginHandle::from_arc(slow.clone()));
+        let dirty = Arc::new(SnapshotDirtyFlag::new());
+        let orchestrator = Arc::new(
+            orchestrator_over(
+                Some(path.clone()),
+                Arc::clone(&dirty),
+                Arc::new(RwLock::new(registry)),
+            )
+            .with_debounce_ms(Some(1)),
+        );
+        orchestrator.restore_if_present().await.unwrap();
+        crate::start_debounce(&orchestrator).unwrap();
+
+        dirty.mark_dirty();
+        for expected in [1, 2] {
+            entered_rx = switchy_async::task::spawn_blocking(move || {
+                entered_rx
+                    .recv_timeout(bmux_test_support::wait::HANG_GUARD)
+                    .expect("a save collects");
+                entered_rx
+            })
+            .await
+            .unwrap();
+            if expected == 1 {
+                // The save read 1 already.
+                slow.value.store(2, std::sync::atomic::Ordering::SeqCst);
+                dirty.mark_dirty();
+            }
+            release_tx.send(()).unwrap();
+        }
+        orchestrator.stop_debounce().await.unwrap();
+        let saved: bmux_snapshot_plugin_api::envelope::CombinedSnapshotEnvelope =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved.sections[0].bytes, [2]);
+        assert!(!dirty.is_dirty());
+    }
+
+    /// What a restore has changed so far is never saved over the file it
+    /// restores from, nor is what a failed one has.
+    #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_save_waits_for_a_restore_and_none_follows_one_that_failed() {
+        struct Restoring {
+            entered: std::sync::mpsc::Sender<()>,
+            release: Mutex<std::sync::mpsc::Receiver<bool>>,
+        }
+        impl StatefulPlugin for Restoring {
+            fn id(&self) -> PluginEventKind {
+                TEST_ID
+            }
+            fn snapshot(&self) -> StatefulPluginResult<StatefulPluginSnapshot> {
+                Ok(StatefulPluginSnapshot::new(TEST_ID, 1, vec![7]))
+            }
+            fn restore_snapshot(&self, _: StatefulPluginSnapshot) -> StatefulPluginResult<()> {
+                self.entered.send(()).unwrap();
+                if self.release.lock().unwrap().recv().unwrap() {
+                    return Ok(());
+                }
+                Err(StatefulPluginError::RestoreFailed {
+                    plugin: TEST_ID.to_string(),
+                    details: "simulated restore failure".into(),
+                })
+            }
+        }
+        for succeeds in [true, false] {
+            let tmp = switchy_fs::standard::temp_dir::tempdir().unwrap();
+            let path = tmp.path().join(DEFAULT_SNAPSHOT_FILENAME);
+            let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+            let (release_tx, release_rx) = std::sync::mpsc::channel();
+            let mut registry = StatefulPluginRegistry::new();
+            registry.push(StatefulPluginHandle::new(Restoring {
+                entered: entered_tx,
+                release: Mutex::new(release_rx),
+            }));
+            let orchestrator = Arc::new(orchestrator_over(
+                Some(path.clone()),
+                Arc::new(SnapshotDirtyFlag::new()),
+                Arc::new(RwLock::new(registry)),
+            ));
+            orchestrator.restore_if_present().await.unwrap();
+            orchestrator.save_now().await.unwrap();
+            let source = std::fs::read(&path).unwrap();
+
+            let restoring = Arc::clone(&orchestrator);
+            let restore =
+                switchy_async::task::spawn(async move { restoring.restore_apply().await });
+            switchy_async::task::spawn_blocking(move || {
+                entered_rx.recv_timeout(bmux_test_support::wait::HANG_GUARD)
+            })
+            .await
+            .unwrap()
+            .unwrap();
+            assert!(
+                orchestrator.finalized.try_lock().is_err(),
+                "a save waits for the restore"
+            );
+            assert!(
+                !orchestrator.writes_allowed().unwrap(),
+                "an abandoned restore leaves saves refused"
+            );
+            assert!(
+                orchestrator.status().last_restore_error.is_some(),
+                "the status says why nothing is saved"
+            );
+            release_tx.send(succeeds).unwrap();
+            assert_eq!(restore.await.unwrap().is_ok(), succeeds);
+            assert_eq!(orchestrator.status().last_restore_error.is_none(), succeeds);
+            assert_eq!(orchestrator.save_now().await.is_ok(), succeeds);
+            if !succeeds {
+                assert_eq!(std::fs::read(&path).unwrap(), source);
+            }
+
+            orchestrator.finalize().await.ok();
+            assert!(
+                orchestrator.restore_apply().await.is_err(),
+                "nothing is restored after the final save"
+            );
+        }
+    }
+
     #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
     async fn failed_participant_snapshot_does_not_replace_existing_file() {
         struct FailingSnapshotter;
@@ -1287,9 +1471,14 @@ mod tests {
             Arc::new(RwLock::new(registry)),
         );
         orchestrator.status.lock().unwrap().writes_allowed = true;
+        orchestrator.dirty_flag().mark_dirty();
 
         assert!(orchestrator.save_now().await.is_err());
         assert_eq!(std::fs::read(path).unwrap(), original);
+        assert!(
+            orchestrator.dirty_flag().is_dirty(),
+            "the changes are still to be saved"
+        );
     }
 
     /// The orchestrator must tolerate snapshot envelopes that

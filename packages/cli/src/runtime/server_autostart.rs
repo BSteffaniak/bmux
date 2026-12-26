@@ -623,7 +623,7 @@ fn render_launchd_plist(spec: &ServiceSpec) -> String {
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
 <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
 <!-- {} -->\n\
-<plist version=\"1.0\">\n<dict>\n  <key>Label</key>\n  <string>{}</string>\n  <key>ProgramArguments</key>\n  <array>\n{}  </array>\n  <key>RunAtLoad</key>\n  <true/>\n  <key>KeepAlive</key>\n  <dict>\n    <key>Crashed</key>\n    <true/>\n    <key>SuccessfulExit</key>\n    <false/>\n  </dict>\n  <key>ProcessType</key>\n  <string>Background</string>\n  <key>WorkingDirectory</key>\n  <string>{}</string>\n  <key>StandardOutPath</key>\n  <string>{}</string>\n  <key>StandardErrorPath</key>\n  <string>{}</string>\n</dict>\n</plist>\n",
+<plist version=\"1.0\">\n<dict>\n  <key>Label</key>\n  <string>{}</string>\n  <key>ProgramArguments</key>\n  <array>\n{}  </array>\n  <key>RunAtLoad</key>\n  <true/>\n  <key>KeepAlive</key>\n  <dict>\n    <key>Crashed</key>\n    <true/>\n    <key>SuccessfulExit</key>\n    <false/>\n  </dict>\n  <key>ProcessType</key>\n  <string>Background</string>\n  <key>ExitTimeOut</key>\n  <integer>{SERVICE_STOP_SECS}</integer>\n  <key>WorkingDirectory</key>\n  <string>{}</string>\n  <key>StandardOutPath</key>\n  <string>{}</string>\n  <key>StandardErrorPath</key>\n  <string>{}</string>\n</dict>\n</plist>\n",
         escape_xml(&ownership_marker(spec)),
         escape_xml(&spec.service_id),
         arguments,
@@ -643,6 +643,12 @@ fn launchd_log_path(spec: &ServiceSpec, stream: &str) -> PathBuf {
         .join(format!("autostart-{}-{stream}.log", spec.runtime))
 }
 
+/// How long a service manager waits for the server to stop before it kills it:
+/// longer than the server itself waits (`shutdown_signals`).
+const SERVICE_STOP_SECS: u32 = 75;
+
+/// `KillMode=mixed` asks only the server to stop, so that its final snapshot
+/// still finds the programs its panes run.
 fn render_systemd_unit(spec: &ServiceSpec) -> String {
     let executable = systemd_quote(&spec.executable.to_string_lossy());
     let arguments = spec
@@ -654,7 +660,7 @@ fn render_systemd_unit(spec: &ServiceSpec) -> String {
     format!(
         "# {}\n\
 [Unit]\nDescription=bmux server ({})\nAfter=graphical-session.target\nPartOf=graphical-session.target\n\n\
-[Service]\nType=simple\nExecStart={executable} {arguments}\nRestart=on-failure\nRestartSec=1s\n\n\
+[Service]\nType=simple\nExecStart={executable} {arguments}\nRestart=on-failure\nRestartSec=1s\nKillMode=mixed\nTimeoutStopSec={SERVICE_STOP_SECS}s\n\n\
 [Install]\nWantedBy=default.target\n",
         ownership_marker(spec),
         spec.runtime
