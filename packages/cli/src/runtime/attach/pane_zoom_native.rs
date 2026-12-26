@@ -1389,6 +1389,7 @@ mod history_tests {
         content.prepare(4, budget).unwrap();
         let rows = content.tail(4, 65536).unwrap();
         let window = PaneScrollbackWindow {
+            screen_rows: 0,
             images: vec![],
             projection_width: 4,
             row_anchors: rows
@@ -1477,6 +1478,7 @@ mod history_tests {
             top.source,
             top.pin,
             PaneScrollbackWindow {
+                screen_rows: 0,
                 images: vec![],
                 projection_width: top.content.width(),
                 row_anchors: top

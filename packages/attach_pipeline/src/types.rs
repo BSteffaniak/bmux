@@ -435,6 +435,9 @@ pub struct PaneScrollbackWindow {
     pub scrollback_offset: usize,
     pub max_scrollback_offset: usize,
     pub total_scrolled_rows: u64,
+    /// The height of the live screen `total_scrolled_rows` and `scrollback_offset` count from:
+    /// at another height the same numbers name other rows. Zero for captures, which never change.
+    pub screen_rows: usize,
     pub rows: Vec<PhysicalRow>,
 }
 
@@ -851,6 +854,7 @@ mod tests {
         use bmux_terminal_grid::{GridLimits, TerminalGridStream};
         let capture_id = Uuid::new_v4();
         let window = |width: usize| PaneScrollbackWindow {
+            screen_rows: 0,
             images: Vec::new(),
             projection_width: width,
             row_anchors: (0..6 / width)
@@ -938,6 +942,7 @@ mod tests {
         captured.process(b"captured");
         let rows = captured.grid().viewport_rows();
         buffer.scrollback_window = Some(PaneScrollbackWindow {
+            screen_rows: 0,
             images: Vec::new(),
             projection_width: 80,
             row_anchors: Vec::new(),

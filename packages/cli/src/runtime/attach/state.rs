@@ -1327,6 +1327,11 @@ pub struct AttachViewState {
     pub(super) history_prefetch: std::collections::VecDeque<super::scrollback_fetch::Request>,
     pub(super) scrollback_fetch: Option<super::scrollback_fetch::Fetch>,
     pub(super) scrollback_cache: super::scrollback_cache::ScrollbackCache,
+    /// A selection being copied from the history.
+    /// No two of them have a destination in common: the newest copy takes it from the others.
+    pub(super) history_copies: Vec<super::history_copy::HistoryCopy>,
+    /// A copy asked for before the view got to where it was scrolled.
+    pub(super) deferred_copy: Option<DeferredCopy>,
     /// Set when leaving frozen scrollback so the next post-event pass drains
     /// output from the preserved per-client server cursor even if the pane has
     /// gone quiet and no fresh output event arrives.
@@ -1540,6 +1545,8 @@ pub struct AttachMouseState {
     pub resize_drag: Option<AttachMouseResizeDrag>,
     pub floating_drag: Option<AttachMouseFloatingDrag>,
     pub selection_drag: Option<AttachMouseSelectionDrag>,
+    /// The left button's gesture ended before its release: what is left of it is nobody's.
+    pub left_gesture_ended: bool,
     pub input_capture: Option<AttachInputHookCapture>,
     pub input_hook_last_dispatched_at: BTreeMap<String, Instant>,
     /// Buttons whose press a pane's program was sent, until their release is.
@@ -1618,10 +1625,37 @@ impl AttachMouseState {
         // double-click detection, not an in-flight gesture. Clearing it here
         // would break double-click, because arming a drag on the first press
         // routes through this function.
-        self.resize_drag = None;
-        self.floating_drag = None;
-        self.selection_drag = None;
+        if self.resize_drag.take().is_some() | self.floating_drag.take().is_some() {
+            self.left_gesture_ended = true;
+        }
+        self.end_selection_drag();
         debug_assert!(self.has_single_pointer_owner());
+    }
+
+    /// End a selection drag whose button may still be down. Its selection stays as it is.
+    pub(crate) const fn end_selection_drag(&mut self) {
+        if self.selection_drag.take().is_some() {
+            self.left_gesture_ended = true;
+        }
+    }
+
+    /// Whether `kind` is what is left of a gesture that ended before its release. It must not
+    /// reach what is under the pointer, where no button went down.
+    pub(crate) fn is_left_of_ended_gesture(
+        &mut self,
+        kind: bmux_terminal::event::MouseEventKind,
+    ) -> bool {
+        use bmux_terminal::event::{MouseButton, MouseEventKind};
+        match kind {
+            MouseEventKind::Drag(MouseButton::Left) => self.left_gesture_ended,
+            MouseEventKind::Up(MouseButton::Left) => std::mem::take(&mut self.left_gesture_ended),
+            // The button is up, or was until now.
+            MouseEventKind::Moved | MouseEventKind::Down(MouseButton::Left) => {
+                self.left_gesture_ended = false;
+                false
+            }
+            _ => false,
+        }
     }
 
     pub(crate) fn clear_mutation_pointer_gestures(&mut self) {
@@ -1632,6 +1666,8 @@ impl AttachMouseState {
 
     pub(crate) fn prepare_pointer_owner_acquisition(&mut self) {
         self.clear_pointer_gestures();
+        // A new gesture begins.
+        self.left_gesture_ended = false;
         debug_assert!(self.pointer_owner().is_none());
     }
 
@@ -1738,6 +1774,14 @@ pub struct AttachMouseSelectionDrag {
     pub pane_id: Uuid,
     pub anchor: AttachScrollbackPosition,
     pub active: bool,
+}
+
+/// A copy of `pane`'s selection that waits for the view to be scrolled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DeferredCopy {
+    pub pane: Uuid,
+    pub(super) destination: super::history_copy::Destination,
+    pub exit: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2018,6 +2062,8 @@ impl AttachViewState {
             history_prefetch: std::collections::VecDeque::new(),
             scrollback_fetch: None,
             scrollback_cache: super::scrollback_cache::ScrollbackCache::default(),
+            history_copies: Vec::new(),
+            deferred_copy: None,
             scrollback_replay_pending: false,
             left_scrollback_pins: Vec::new(),
             prompt: AttachPromptState::default(),
@@ -2449,7 +2495,16 @@ impl AttachViewState {
                     .and_modify(|(_, latest)| *latest = now)
                     .or_insert((now, now));
             }
-            self.pending_scroll.insert(pane, offset);
+            if self
+                .scrollback_for(pane)
+                .is_some_and(|view| view.offset == offset)
+            {
+                // Already there: nothing will be read that would settle this. A read under way
+                // for another offset no longer matches the view, and is dropped when it ends.
+                self.pending_scroll.remove(&pane);
+            } else {
+                self.pending_scroll.insert(pane, offset);
+            }
         }
     }
 
@@ -2719,6 +2774,7 @@ mod tests {
             .entry(pane)
             .or_default()
             .scrollback_window = Some(bmux_attach_pipeline::PaneScrollbackWindow {
+            screen_rows: 0,
             images: historical,
             projection_width: 80,
             row_anchors: Vec::new(),

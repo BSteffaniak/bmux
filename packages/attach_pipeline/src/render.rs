@@ -8604,6 +8604,7 @@ mod tests {
             // Give each pane a frozen window so the only difference between the
             // two panes is whether it has a scrollback *view*.
             buffer.scrollback_window = Some(crate::types::PaneScrollbackWindow {
+                screen_rows: 0,
                 images: Vec::new(),
                 projection_width: 0,
                 row_anchors: Vec::new(),

@@ -1009,6 +1009,53 @@ async fn after_a_lost_release_a_selection_is_the_other_panes() {
     assert_only_the_right_button_is_held(&view);
 }
 
+/// A resize or the loss of the focus ends a selection drag in a terminal, where nothing else
+/// tells that the button is still down: the pane beside it, whose program listens to the mouse,
+/// hears of no drag and no release without a press, and does not take the focus.
+#[switchy_async::test]
+async fn what_is_left_of_an_ended_selection_drag_is_nobodys() {
+    for resized in [true, false] {
+        let mut view = lost_release();
+        view.mouse.pane_presses.clear();
+        let left = view.focused_pane_id().unwrap();
+        let mut client = disconnected_focus_test_client().await;
+        let drag = MouseEventKind::Drag(MouseButton::Left);
+        let up = MouseEventKind::Up(MouseButton::Left);
+        let down = MouseEventKind::Down(MouseButton::Left);
+        left_button(&mut client, &mut view, down, (2, 1)).await;
+        left_button(&mut client, &mut view, drag, (4, 2)).await;
+        if resized {
+            for rows in [4, 14] {
+                let mut window = super::selection_copy_tests::window(0, None);
+                window.screen_rows = rows;
+                publish_scrollback_window(&mut view, left, window);
+            }
+        } else {
+            view.mouse.clear_pointer_gestures();
+        }
+        assert_eq!(view.mouse.selection_drag, None);
+
+        // Fails if the event is sent: the test's client has no server.
+        let mut over_the_right_pane = async |view: &mut AttachViewState, kind| {
+            let event = MouseEvent {
+                kind,
+                column: 13,
+                row: 2,
+                modifiers: KeyModifiers::NONE,
+            };
+            let geometry = TerminalGeometry { cols: 80, rows: 24 };
+            handle_attach_mouse_event_at(&mut client, event, view, None, Instant::now(), geometry)
+                .await
+        };
+        for kind in [drag, up] {
+            let left_alone = over_the_right_pane(&mut view, kind).await;
+            left_alone.unwrap_or_else(|error| panic!("{kind:?} was sent: {error}"));
+        }
+        // The next press is the right pane's.
+        assert!(over_the_right_pane(&mut view, down).await.is_err());
+    }
+}
+
 #[test]
 fn a_press_that_closed_what_it_was_on_goes_no_further() {
     let (mut view, _handle, host, layout) = fixture();

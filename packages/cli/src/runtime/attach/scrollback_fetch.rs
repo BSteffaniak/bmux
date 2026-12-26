@@ -335,16 +335,33 @@ async fn fetch_live(
     client: &mut impl bmux_plugin_sdk::TypedDispatchClient,
     request: Request,
 ) -> Result<PaneScrollbackWindow, FetchError> {
+    live_window(client, request.session, request.live_window_request())
+        .await
+        .map(|live| live.window)
+}
+
+/// Rows of a pane's live history, and the screen they belong to.
+pub(super) struct LiveWindow {
+    pub window: PaneScrollbackWindow,
+    /// The pane shows its alternate screen, which has no history.
+    pub alternate: bool,
+}
+
+pub(super) async fn live_window(
+    client: &mut impl bmux_plugin_sdk::TypedDispatchClient,
+    session: Uuid,
+    request: crate::pane_runtime_client::PaneGridWindowRequest,
+) -> Result<LiveWindow, FetchError> {
     let windows = crate::pane_runtime_client::attach_pane_grid_window_state_streaming(
         client,
-        request.session,
-        vec![request.live_window_request()],
+        session,
+        vec![request],
     )
     .await
     .map_err(|error| error.to_string())?;
     let window = windows
         .into_iter()
-        .find(|window| window.pane_id == request.pane)
+        .find(|window| window.pane_id == request.pane_id)
         .ok_or("history window missing")?;
     let decoded: bmux_terminal_grid::GridSnapshot =
         serde_json::from_slice(&window.encoded).map_err(|error| error.to_string())?;
@@ -353,15 +370,19 @@ async fn fetch_live(
         bmux_terminal_grid::GridLimits::default(),
     )
     .map_err(|error| error.to_string())?;
-    Ok(PaneScrollbackWindow {
-        images: Vec::new(),
-        projection_width: usize::from(decoded.width),
-        row_anchors: Vec::new(),
-        palette: grid.palette().clone(),
-        scrollback_offset: window.scrollback_offset,
-        max_scrollback_offset: window.max_scrollback_offset,
-        total_scrolled_rows: window.total_scrolled_rows,
-        rows: grid.display_rows(0, decoded.rows.len()),
+    Ok(LiveWindow {
+        window: PaneScrollbackWindow {
+            screen_rows: usize::from(decoded.height),
+            images: Vec::new(),
+            projection_width: usize::from(decoded.width),
+            row_anchors: Vec::new(),
+            palette: grid.palette().clone(),
+            scrollback_offset: window.scrollback_offset,
+            max_scrollback_offset: window.max_scrollback_offset,
+            total_scrolled_rows: window.total_scrolled_rows,
+            rows: grid.display_rows(0, decoded.rows.len()),
+        },
+        alternate: decoded.mode != "main",
     })
 }
 
@@ -438,6 +459,7 @@ mod tests {
             delta: 0,
         };
         let window = PaneScrollbackWindow {
+            screen_rows: 0,
             images: Vec::new(),
             projection_width: 80,
             row_anchors: vec![CapturedHistoryAnchor {

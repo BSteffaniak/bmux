@@ -106,7 +106,8 @@ pub(super) struct PasteTarget {
 }
 
 struct PendingPaste {
-    answer: ClipboardAnswer,
+    /// None until the text is asked for: a copy made before the paste is still being read.
+    answer: Option<ClipboardAnswer>,
     kind: PasteKind,
     target: PasteTarget,
 }
@@ -145,9 +146,10 @@ impl ClipboardWork {
         self.copies.push_back(PendingCopy { answer, primary });
     }
 
+    /// Wait for a paste's text; without an `answer` it is still to be asked for.
     pub(super) fn pasting(
         &mut self,
-        answer: ClipboardAnswer,
+        answer: Option<ClipboardAnswer>,
         kind: PasteKind,
         target: PasteTarget,
     ) {
@@ -156,6 +158,19 @@ impl ClipboardWork {
             kind,
             target,
         });
+    }
+
+    /// The paste whose text is still to be asked for.
+    pub(super) fn paste_to_ask(&self) -> Option<&PasteKind> {
+        let paste = self.paste.as_ref()?;
+        paste.answer.is_none().then_some(&paste.kind)
+    }
+
+    /// Its text was asked for, or cannot be: then the paste fails.
+    pub(super) fn asked_paste(&mut self, answer: Option<ClipboardAnswer>) {
+        if let Some(paste) = self.paste.as_mut() {
+            paste.answer = Some(answer.unwrap_or_else(|| oneshot::channel().1));
+        }
     }
 
     /// The next finished request; pending while none is waited for.
@@ -175,7 +190,8 @@ impl ClipboardWork {
                 });
             }
             if let Some(paste) = self.paste.as_mut()
-                && let Poll::Ready(answer) = std::pin::Pin::new(&mut paste.answer).poll(context)
+                && let Some(answer) = paste.answer.as_mut()
+                && let Poll::Ready(answer) = std::pin::Pin::new(answer).poll(context)
                 && let Some(PendingPaste { kind, target, .. }) = self.paste.take()
             {
                 return Poll::Ready(ClipboardDone::Paste {

@@ -190,6 +190,7 @@ impl PaneZoomHistoryProjection {
             source,
             pin,
             bmux_attach_pipeline::PaneScrollbackWindow {
+                screen_rows: window.screen_rows,
                 images: window.images.clone(),
                 projection_width: window.projection_width,
                 row_anchors: window.row_anchors.clone(),
@@ -1200,6 +1201,7 @@ mod tests {
             created_epoch_secs: 0,
         };
         let window = bmux_attach_pipeline::PaneScrollbackWindow {
+            screen_rows: 0,
             images: Vec::new(),
             projection_width: 8,
             row_anchors: capture
