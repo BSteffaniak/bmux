@@ -156,6 +156,7 @@ const SERVER_STATUS_TIMEOUT: Duration = Duration::from_secs(1);
 const ATTACH_SCROLLBACK_UNAVAILABLE_STATUS: &str = "scrollback unavailable for focused pane";
 const ATTACH_SELECTION_STARTED_STATUS: &str = "selection started";
 const ATTACH_SELECTION_CLEARED_STATUS: &str = "selection cleared";
+const ATTACH_SELECTION_COPYING_STATUS: &str = "copying selection";
 const ATTACH_SELECTION_COPIED_STATUS: &str = "selection copied";
 const ATTACH_SELECTION_EMPTY_STATUS: &str = "no selection";
 const ATTACH_TRANSIENT_STATUS_TTL: Duration = Duration::from_millis(1800);

@@ -554,7 +554,7 @@ fn attach_loop_routes_server_requests_through_the_failure_policy() {
 // ── Steps against a scripted server ─────────────────────────────────────
 
 /// What the scripted server does with one request.
-enum Reply {
+pub(super) enum Reply {
     /// Answer a typed service call with this encoded result.
     Service(Vec<u8>),
     /// Answer with a server error.
@@ -571,7 +571,7 @@ fn service<T: serde::Serialize>(value: &T) -> Reply {
 
 /// A client whose server answers the handshake, then each request with the
 /// next scripted reply; it records the operation of every service request.
-async fn scripted_client(
+pub(super) async fn scripted_client(
     replies: Vec<Reply>,
     timeout: Duration,
 ) -> (StreamingBmuxClient, Arc<Mutex<Vec<String>>>) {
@@ -2686,6 +2686,7 @@ async fn a_status_set_again_with_nothing_to_draw_still_expires() {
 
 fn history_window(width: usize, rows: usize, offset: usize) -> PaneScrollbackWindow {
     PaneScrollbackWindow {
+        screen_rows: 0,
         images: Vec::new(),
         projection_width: width,
         row_anchors: Vec::new(),

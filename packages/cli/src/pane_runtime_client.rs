@@ -669,7 +669,7 @@ async fn fetch_captured_history_line(
 }
 
 #[cfg(test)]
-mod history_tests {
+pub mod history_tests {
     use switchy_uuid::Uuid;
 
     #[test]
@@ -2559,11 +2559,11 @@ mod history_tests {
 
     /// Serves capture slices from a real terminal grid, encoded the way the
     /// pane runtime encodes them, and counts the requests it answers.
-    struct GridHistoryClient {
-        grid: bmux_terminal_grid::TerminalGrid,
+    pub struct GridHistoryClient {
+        pub grid: bmux_terminal_grid::TerminalGrid,
         /// Whether it answers bulk reads, as current servers do.
-        bulk: bool,
-        requests: usize,
+        pub bulk: bool,
+        pub requests: usize,
     }
 
     /// The cells a slice sends with their widths, as the pane runtime sends
@@ -2577,7 +2577,7 @@ mod history_tests {
     impl GridHistoryClient {
         /// A `width` x `height` pane that printed `lines` numbered lines; every
         /// seventh is long enough to soft-wrap over several rows.
-        fn filled(width: u16, height: u16, lines: usize) -> Self {
+        pub fn filled(width: u16, height: u16, lines: usize) -> Self {
             let mut grid = bmux_terminal_grid::TerminalGrid::new(
                 width,
                 height,
@@ -2610,7 +2610,7 @@ mod history_tests {
             }
         }
 
-        fn pin(&self) -> bmux_attach_pipeline::ScrollbackPin {
+        pub fn pin(&self) -> bmux_attach_pipeline::ScrollbackPin {
             bmux_attach_pipeline::ScrollbackPin {
                 capture: Some(bmux_attach_pipeline::ScrollbackCapture {
                     identity: Uuid::new_v4(),
@@ -3690,6 +3690,7 @@ impl CapturedHistoryCache {
             .collect::<Option<Vec<_>>>()?;
         let images = self.cached_images(width, &anchors)?;
         Some(bmux_attach_pipeline::PaneScrollbackWindow {
+            screen_rows: 0,
             images,
             projection_width: width,
             row_anchors: anchors,
@@ -4360,6 +4361,7 @@ async fn captured_window(
     anchors.reverse();
     Ok(CapturedWindowOutcome::Window(Box::new(
         bmux_attach_pipeline::PaneScrollbackWindow {
+            screen_rows: 0,
             images: Vec::new(),
             projection_width: width,
             row_anchors: anchors,
@@ -4491,6 +4493,7 @@ pub async fn captured_tail_window(
         return Ok(None);
     }
     Ok(Some(bmux_attach_pipeline::PaneScrollbackWindow {
+        screen_rows: 0,
         images: Vec::new(),
         projection_width: width,
         row_anchors: Vec::new(),
