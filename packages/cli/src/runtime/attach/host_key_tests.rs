@@ -506,6 +506,23 @@ const KITTY_HOST_KEYS: &[(&str, &str, &str, &str)] = &[
     // Escape and Backspace.
     ("ctrl+[", "\x1b[91;5u", "\x1b", "\x1b[91;5u"),
     ("shift+backspace", "\x1b[127;2u", "\x7f", "\x1b[127;2u"),
+    // Letters of another alphabet, in the place of a US key: a Cyrillic layout's Ctrl+С and
+    // Ctrl+Х (Escape).
+    ("ctrl+с", "\x1b[1089::99;5u", "\x03", "\x1b[1089;5u"),
+    ("ctrl+shift+с", "\x1b[1089:1057:99;6u", "\x03", "\x1b[1089;6u"),
+    ("ctrl+alt+с", "\x1b[1089::99;7u", "\x1b\x03", "\x1b[1089;7u"),
+    ("ctrl+х", "\x1b[1093::91;5u", "\x1b", "\x1b[1093;5u"),
+    ("alt+с", "\x1b[1089::99;3u", "\x1bс", "\x1b[1089;3u"),
+    // Latin letters and symbols are their own layout's: a German Ctrl+Ü in the place of `[`,
+    // Ctrl+Ö and Alt+ß, a French Alt+é and Ctrl+ç in the places of digits, Ctrl+² beside them.
+    ("ctrl+ü", "\x1b[252::91;5u", "ü", "\x1b[252;5u"),
+    ("ctrl+ö", "\x1b[246::59;5u", "ö", "\x1b[246;5u"),
+    ("alt+ß", "\x1b[223::45;3u", "\x1bß", "\x1b[223;3u"),
+    ("alt+é", "\x1b[233::50;3u", "\x1bé", "\x1b[233;3u"),
+    ("ctrl+ç", "\x1b[231::57;5u", "ç", "\x1b[231;5u"),
+    ("ctrl+²", "\x1b[178::96;5u", "²", "\x1b[178;5u"),
+    // Dvorak's `j`, in the place of `c`, is `j`.
+    ("ctrl+j", "\x1b[106::99;5u", "\n", "\x1b[106;5u"),
 ];
 
 /// A legacy host's Ctrl+^ and Ctrl+_, which do not say which keys typed them.
@@ -555,5 +572,68 @@ fn host_bytes_reach_the_program_in_the_encoding_it_expects() {
                 );
             }
         }
+    });
+}
+
+/// A French or German key goes to the program with bmux's own bindings, though a US key in its
+/// place has one: Alt+2, 7, 9 and 0 select tabs, and Alt+- shrinks the pane.
+#[test]
+fn a_binding_does_not_take_a_latin_layouts_key_by_its_place() {
+    let keymap = || {
+        let config = BmuxConfig::default();
+        let bindings = config.keybindings.clone();
+        attach_keymap_from_bindings(
+            &config,
+            &(bindings.runtime, bindings.global, bindings.scroll),
+        )
+    };
+    Host::each(|host| {
+        for (key, unicode, place) in [
+            ("é", 233, '2'),
+            ("è", 232, '7'),
+            ("ç", 231, '9'),
+            ("à", 224, '0'),
+            ("ß", 223, '-'),
+        ] {
+            let mut processor = processor(keymap(), true, 0);
+            let base = u32::from(place);
+            let sent = format!("\x1b[{unicode}::{base};3u");
+            assert_eq!(
+                pane_bytes(host, &mut processor, &sent),
+                format!("\x1b{key}"),
+                "through {}",
+                host.name()
+            );
+            // The US key itself is bound.
+            let us = actions(host, &mut processor, &format!("\x1b[{base};3u"));
+            assert!(!matches!(us[..], [AttachEventAction::Send(_)]), "{place}");
+        }
+    });
+}
+
+/// A letter of another alphabet fires the binding of the US key in its place, in a chord too; a
+/// key of a layout that types Latin letters does not.
+#[test]
+fn a_binding_takes_a_key_of_another_alphabet_by_its_place() {
+    let help = |actions: &[AttachEventAction]| {
+        matches!(actions, [AttachEventAction::Ui(RuntimeAction::ShowHelp)])
+    };
+    let detach = |actions: &[AttachEventAction]| matches!(actions, [AttachEventAction::Detach]);
+    Host::each(|host| {
+        let through = host.name();
+        let mut one = processor(keymap(&[("ctrl+c", "show_help")]), true, 0);
+        assert!(
+            help(&actions(host, &mut one, "\x1b[1089::99;5u")),
+            "{through}"
+        );
+        // Dvorak's Ctrl+J.
+        assert_eq!(pane_bytes(host, &mut one, "\x1b[106::99;5u"), "\n");
+        // Ctrl+Ф is the prefix's Ctrl+A.
+        assert!(actions(host, &mut one, "\x1b[1092::97;5u").is_empty());
+        assert!(detach(&actions(host, &mut one, "d")), "{through}");
+        // Shift counts.
+        let mut shifted = processor(keymap(&[("ctrl+shift+c", "show_help")]), true, 0);
+        assert!(help(&actions(host, &mut shifted, "\x1b[1089:1057:99;6u")));
+        assert_eq!(pane_bytes(host, &mut shifted, "\x1b[1089::99;5u"), "\x03");
     });
 }

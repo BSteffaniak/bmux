@@ -179,7 +179,7 @@ fn key_of(table: &[(u8, KeyCode)], code: u8) -> Option<KeyCode> {
 
 /// The control code Ctrl makes of `c`, as xterm sends it (X's own translation of the keys, and
 /// `Ctrl+?`, which xterm adds). `None` for a character Ctrl does not change.
-const fn control_code(c: char) -> Option<u8> {
+pub(crate) const fn control_code(c: char) -> Option<u8> {
     Some(match c {
         'a'..='z' | 'A'..='Z' => c as u8 & 0x1f,
         ' ' | '@' | '`' | '2' => 0x00,

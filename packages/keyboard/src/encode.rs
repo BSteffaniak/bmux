@@ -6,9 +6,7 @@
 #[cfg(feature = "csi-u")]
 use crate::csi_u;
 use crate::legacy;
-#[cfg(feature = "csi-u")]
-use crate::types::KeyCode;
-use crate::types::{KeyEventKind, KeyStroke};
+use crate::types::{KeyCode, KeyEventKind, KeyStroke, Modifiers};
 
 /// Progressive enhancement flags a program pushes (`CSI > flags u`), as the kitty keyboard
 /// protocol numbers them.
@@ -41,6 +39,74 @@ pub struct KeyAlternates {
     pub base_layout: Option<char>,
     /// Whether Shift was held: a [`KeyStroke`] of a symbol does not say (`_` has no Shift).
     pub shift: bool,
+}
+
+impl KeyAlternates {
+    /// `stroke` on a US keyboard, for a key that types a letter of another alphabet than Latin:
+    /// Ctrl+`c` for Ctrl+`с` on a Cyrillic layout. `None` for other keys, where the layout's own
+    /// character is what is meant (`j` on Dvorak is in the place of `c`, `é` on AZERTY in that
+    /// of `2`), and for a US symbol with Shift, which is not known.
+    #[must_use]
+    pub fn us_stroke(self, stroke: KeyStroke) -> Option<KeyStroke> {
+        let (KeyCode::Char(typed), Some(base)) = (stroke.key, self.base_layout) else {
+            return None;
+        };
+        let mut modifiers = stroke.modifiers;
+        modifiers.shift |= self.shift;
+        if !is_non_latin_letter(typed)
+            || !base.is_ascii_graphic()
+            || modifiers.shift && !base.is_ascii_alphabetic()
+        {
+            return None;
+        }
+        Some(KeyStroke::with_modifiers(KeyCode::Char(base), modifiers))
+    }
+
+    /// What `stroke` is to a program that reads legacy bytes. Those have a control code only for
+    /// ASCII characters, so Ctrl with a letter of another alphabet is that of the US key in its
+    /// place, as kitty sends it.
+    fn legacy_stroke(self, stroke: KeyStroke) -> KeyStroke {
+        let Modifiers {
+            ctrl,
+            super_key,
+            hyper,
+            meta,
+            ..
+        } = stroke.modifiers;
+        self.us_stroke(stroke)
+            .filter(|_| ctrl && !(super_key || hyper || meta))
+            .filter(|us| matches!(us.key, KeyCode::Char(ch) if legacy::control_code(ch).is_some()))
+            .unwrap_or(stroke)
+    }
+}
+
+/// Whether `ch` is a letter of another alphabet than Latin: neither a Latin letter, with an
+/// accent (`é`) or without (`ß`), nor a symbol. The signs of Indic and Southeast Asian scripts,
+/// such as a Thai tone mark, have keys of their own among the letters and count as such.
+fn is_non_latin_letter(ch: char) -> bool {
+    let sign = matches!(
+        ch,
+        '\u{900}'..='\u{eff}' // Devanagari to Lao
+            | '\u{1000}'..='\u{109f}' // Myanmar
+            | '\u{1780}'..='\u{17ff}' // Khmer
+    ) && !ch.is_numeric();
+    (ch.is_alphabetic() || sign)
+        && !matches!(
+            ch,
+            '\0'..='\u{2ff}' // Latin with its supplements and extensions, and phonetic letters
+                | '\u{1d00}'..='\u{1dbf}' // phonetic extensions
+                | '\u{1e00}'..='\u{1eff}' // Latin extended additional (Vietnamese)
+                | '\u{2000}'..='\u{2bff}' // letterlike symbols, Roman numerals, circled letters
+                | '\u{2c60}'..='\u{2c7f}' // Latin extended C
+                | '\u{a720}'..='\u{a7ff}' // Latin extended D
+                | '\u{ab30}'..='\u{ab6f}' // Latin extended E
+                | '\u{fb00}'..='\u{fb06}' // Latin ligatures
+                | '\u{ff21}'..='\u{ff5a}' // fullwidth Latin
+                | '\u{10780}'..='\u{107bf}' // Latin extended F
+                | '\u{1d400}'..='\u{1d7ff}' // mathematical letters
+                | '\u{1df00}'..='\u{1dfff}' // Latin extended G
+                | '\u{1f100}'..='\u{1f1ff}' // enclosed letters
+        )
 }
 
 /// Encode a key stroke to raw bytes for writing to a PTY.
@@ -79,9 +145,10 @@ pub fn encode_key_with_modes(
 ///
 /// A program that pushed kitty keyboard flags (`keyboard_flags`, the progressive enhancement
 /// flags of `CSI > flags u`; see [`flags`]) gets the encoding it asked for
-/// ([`csi_u::encode_progressive_key`]), `alternates` included. Any other (`keyboard_flags` 0) gets exactly what
-/// [`encode_key_with_modes`] gives a press for presses and repeats, and nothing for releases:
-/// legacy terminals report no releases.
+/// ([`csi_u::encode_progressive_key`]), `alternates` included. Any other (`keyboard_flags` 0) gets
+/// what [`encode_key_with_modes`] gives a press for presses and repeats, and nothing for releases:
+/// legacy terminals report no releases. Of `alternates`, only the base layout matters to it:
+/// Ctrl with a letter of another alphabet is the control code of the US key in its place.
 #[must_use]
 pub fn encode_key_event(
     stroke: &KeyStroke,
@@ -102,11 +169,11 @@ pub fn encode_key_event(
         );
     }
     #[cfg(not(feature = "csi-u"))]
-    let _ = (keyboard_flags, alternates);
+    let _ = keyboard_flags;
     if kind == KeyEventKind::Release {
         return None;
     }
-    encode_key_with_modes(stroke, enhanced, modes)
+    encode_key_with_modes(&alternates.legacy_stroke(*stroke), enhanced, modes)
 }
 
 /// Determine whether a key stroke requires enhanced (CSI u) encoding.
@@ -153,6 +220,30 @@ const fn needs_enhanced_encoding(stroke: &KeyStroke) -> bool {
 mod tests {
     use super::*;
     use crate::types::{KeyCode, KeyStroke, Modifiers};
+
+    /// Only a letter of another alphabet is known by the US key in its place.
+    #[test]
+    fn only_letters_of_other_alphabets_have_a_us_stroke() {
+        let us = |typed| {
+            KeyAlternates {
+                base_layout: Some('c'),
+                ..KeyAlternates::default()
+            }
+            .us_stroke(KeyStroke::with_modifiers(
+                KeyCode::Char(typed),
+                Modifiers::NONE,
+            ))
+            .is_some()
+        };
+        // With the tone marks of Thai and the virama of Hindi.
+        for letter in "сіґψשشქաก\u{e48}\u{e49}\u{94d}".chars() {
+            assert!(us(letter), "{letter}");
+        }
+        for other in "cj2-éèçàùßüöñåøœłığơửªµ²§°£€№ⅷ¿×๑१".chars()
+        {
+            assert!(!us(other), "{other}");
+        }
+    }
 
     /// Shift+Backspace, Ctrl+Space and Shift+Space have legacy bytes, so a program that did not
     /// ask for kitty keys gets those, as xterm sends them, from any host.

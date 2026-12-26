@@ -82,6 +82,8 @@ pub struct DecodedStroke {
     stroke: KeyStroke,
     /// What the key types without modifiers, where the host reports it.
     unshifted: Option<char>,
+    /// The key's stroke on a US keyboard, where it types a letter of another alphabet than Latin.
+    us_stroke: Option<KeyStroke>,
     raw: Vec<u8>,
     /// What the key's release sends to a pane that asked for releases, where only the event
     /// knows it (a keypad key, a key with alternates).
@@ -89,6 +91,11 @@ pub struct DecodedStroke {
 }
 
 impl DecodedStroke {
+    /// The stroke a binding names the key by. Bindings name ASCII keys only.
+    fn bound_as(&self) -> KeyStroke {
+        self.us_stroke.unwrap_or(self.stroke)
+    }
+
     const fn names(&self) -> KeyNames {
         KeyNames {
             typed: self.stroke.key,
@@ -1004,7 +1011,11 @@ impl InputProcessor {
 
     fn resolve_pending(&mut self, actions: &mut Vec<RuntimeAction>, force_timeout: bool) {
         while let Some(pending) = &self.pending {
-            let strokes: Vec<KeyStroke> = pending.decoded.iter().map(|item| item.stroke).collect();
+            let strokes: Vec<KeyStroke> = pending
+                .decoded
+                .iter()
+                .map(DecodedStroke::bound_as)
+                .collect();
 
             if self.scroll_mode {
                 let exact_scroll = self.keymap.exact_scroll_action(&strokes);
@@ -1096,16 +1107,16 @@ impl InputProcessor {
         max_len: usize,
     ) -> Option<(usize, RuntimeAction)> {
         let pending = self.pending.as_ref()?;
+        let strokes: Vec<KeyStroke> = pending
+            .decoded
+            .iter()
+            .map(DecodedStroke::bound_as)
+            .collect();
         for len in (1..=max_len).rev() {
-            let strokes: Vec<KeyStroke> = pending
-                .decoded
-                .iter()
-                .take(len)
-                .map(|item| item.stroke)
-                .collect();
+            let strokes = &strokes[..len];
             let action = active_mode.map_or_else(
-                || self.keymap.exact_action(&strokes),
-                |mode_id| self.keymap.exact_action_for_mode(mode_id, &strokes),
+                || self.keymap.exact_action(strokes),
+                |mode_id| self.keymap.exact_action_for_mode(mode_id, strokes),
             );
             if let Some(action) = action {
                 return Some((len, action));
