@@ -56,12 +56,7 @@ async fn observer_child_exit_is_reported_without_waiting_for_socket_timeout() {
     let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
     let executable = root.path().join("observer-fixture");
     let bytes = b"#!/bin/sh\nif [ \"$1\" = --version ]; then echo fixture; exit 0; fi\nexit 7\n";
-    std::fs::write(&executable, bytes).unwrap();
-    std::fs::set_permissions(&executable, {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::Permissions::from_mode(0o700)
-    })
-    .unwrap();
+    write_executable(&executable, bytes);
     let sha256 = switchy_digest::sha256_hex(bytes);
     let long_runtime = root.path().join("runtime".repeat(30));
     let selection = RuntimeSelection {
@@ -96,16 +91,26 @@ async fn observer_child_exit_is_reported_without_waiting_for_socket_timeout() {
     assert_eq!(result, Err("observer_exited"));
 }
 
+/// Writes the script `path` in another process. A file this one had open for writing could
+/// not be run while a child that another test is starting still has a copy of the open file.
+#[cfg(unix)]
+fn write_executable(path: &std::path::Path, script: &[u8]) {
+    use std::io::Write as _;
+    let mut writer = std::process::Command::new("/bin/sh")
+        .args(["-c", "umask 077 && cat > \"$0\" && chmod 700 \"$0\""])
+        .arg(path)
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    writer.stdin.take().unwrap().write_all(script).unwrap();
+    assert!(writer.wait().unwrap().success());
+}
+
 /// A selection of `script`, digest and version matching.
 #[cfg(unix)]
 fn scripted_runtime(root: &std::path::Path, script: &[u8]) -> RuntimeSelection {
     let executable = root.join("runtime-fixture");
-    std::fs::write(&executable, script).unwrap();
-    std::fs::set_permissions(&executable, {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::Permissions::from_mode(0o700)
-    })
-    .unwrap();
+    write_executable(&executable, script);
     RuntimeSelection {
         executable,
         sha256: switchy_digest::sha256_hex(script),
