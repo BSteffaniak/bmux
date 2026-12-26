@@ -24,6 +24,7 @@ mod schedule;
 mod system;
 mod timers;
 mod typescript;
+mod works;
 
 pub use access::{Access, Permissions, Place};
 pub use bmux_js_resolve::FileKind;

@@ -126,12 +126,7 @@ impl System for NativeSystem {
     }
 
     fn canonicalize(&self, path: &Path) -> io::Result<PathBuf> {
-        let path = std::fs::canonicalize(path)?;
-        #[cfg(windows)]
-        if let Some(path) = path.to_str().and_then(as_usual) {
-            return Ok(path.into());
-        }
-        Ok(path)
+        real_path(path)
     }
 
     fn link(&self, path: &Path) -> Option<PathBuf> {
@@ -168,6 +163,16 @@ impl System for NativeSystem {
         let (_, zone) = path.split_once("/zoneinfo/")?;
         Some(zone.to_string())
     }
+}
+
+/// [`System::canonicalize`] of the process's own system, from any thread.
+pub fn real_path(path: &Path) -> io::Result<PathBuf> {
+    let path = std::fs::canonicalize(path)?;
+    #[cfg(windows)]
+    if let Some(path) = path.to_str().and_then(as_usual) {
+        return Ok(path.into());
+    }
+    Ok(path)
 }
 
 /// The verbatim path of Windows (`\\?\C:\...`, `\\?\UNC\server\...`), which is what that calls the

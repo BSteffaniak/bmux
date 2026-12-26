@@ -113,8 +113,11 @@
     return error;
   }
 
+  // Where functions have the names of their callback's values, for `util.promisify`.
+  const promisedNames = Symbol("customPromisifyArgs");
+
   return {
-    fail, described, invalidType, invalidValue, outOfRange, aborted,
+    promisedNames, fail, described, invalidType, invalidValue, outOfRange, aborted,
     wantString: checked("string"), wantFunction: checked("function"), wantBoolean: checked("boolean"),
     wantInteger, wantNumber, wantObject, wantOneOf, wantSignal,
   };

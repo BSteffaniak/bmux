@@ -1,9 +1,13 @@
 //! The functions of the host under Node's `fs`.
 //!
+//! Each is there twice: to be done at once, and in the object `later` with a function in front of
+//! its arguments that is told the result, `(error, value)`, from the event loop. Arguments are
+//! read and permissions are checked before either starts.
+//!
 //! They return the negative number of the system's error (`errno`) when something fails, for
 //! which `fs.js` makes the exception. What a restricted run may not do throws here.
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::io;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -17,25 +21,22 @@ use bmux_js::{Gc, JsResult, Runtime, Value};
 use super::text;
 use crate::host::State;
 use crate::machine::Failure;
-use crate::machine::files::{Change, Copy, Flags, Stat, Subject, error_number};
+use crate::machine::files::{Change, Copy, Flags, SmallFile, Stat, Subject, error_number};
+use crate::machine::tasks::Task;
 use crate::modules::denied;
 
-/// What `f` makes of what was done, or the number of the error.
-fn done<T, E: Into<Failure>>(
+/// What `finish` makes of what was done, or the number of the error.
+fn done<T>(
     rt: &mut Runtime,
-    result: Result<T, E>,
-    f: impl FnOnce(&mut Runtime, T) -> JsResult<Value>,
+    state: &State,
+    result: Result<T, Failure>,
+    finish: impl FnOnce(&mut Runtime, &State, T) -> JsResult<Value>,
 ) -> JsResult<Value> {
-    match result.map_err(Into::into) {
-        Ok(value) => f(rt, value),
+    match result {
+        Ok(value) => finish(rt, state, value),
         Err(Failure::Denied(why)) => Err(denied(rt, &why)),
         Err(Failure::System(error)) => Ok(Value::Number(error_number(&error).into())),
     }
-}
-
-/// [`done`] for what has no result.
-fn act<E: Into<Failure>>(rt: &mut Runtime, result: Result<(), E>) -> JsResult<Value> {
-    done(rt, result, |_, ()| Ok(Value::Undefined))
 }
 
 fn given(args: &[Value], at: usize) -> Value {
@@ -125,20 +126,37 @@ fn numbers(rt: &mut Runtime, all: impl IntoIterator<Item = i128>, exact: bool) -
 }
 
 fn stat(rt: &mut Runtime, stat: &Stat, exact: bool) -> Value {
-    let times = stat.times.iter().flat_map(|&(s, n)| [s.into(), n.into()]);
-    let numbers_ = stat.numbers.iter().map(|&n| i128::from(n));
-    numbers(rt, numbers_.chain(times), exact)
+    let first = stat.numbers.iter().map(|&n| i128::from(n));
+    if exact {
+        let times = stat.times.iter().flat_map(|&(s, n)| [s.into(), n.into()]);
+        return numbers(rt, first.chain(times), true);
+    }
+    #[allow(clippy::cast_precision_loss)] // As in Node.
+    let list = {
+        let times = stat.times.iter();
+        // Milliseconds. (In two steps, the last digits are Node's.)
+        #[allow(clippy::suboptimal_flops)]
+        let times = times.map(|&(s, n)| s as f64 * 1000.0 + f64::from(n) / 1e6);
+        let all = first.map(|n| n as f64).chain(times);
+        all.map(Value::Number).collect()
+    };
+    Value::Object(rt.new_array(list))
 }
+
+/// A task, or why there is none.
+type Checked<T> = Result<Task<T>, Failure>;
 
 /// Defines functions that take the state.
 struct Define<'a> {
     rt: &'a mut Runtime,
     state: &'a Rc<State>,
     object: Gc,
+    later: Gc,
 }
 
 impl Define<'_> {
-    fn add(
+    /// Defines a function that is done at once.
+    fn now(
         &mut self,
         name: &str,
         function: impl Fn(&mut Runtime, &State, &[Value]) -> JsResult<Value> + 'static,
@@ -149,17 +167,77 @@ impl Define<'_> {
                 function(rt, &state, args)
             });
     }
+
+    /// Defines the `later` form of a function: `prepare` checks everything and gives the task,
+    /// and what makes a value of its result.
+    fn later<T: Send + 'static, F>(
+        &mut self,
+        name: &str,
+        prepare: impl Fn(&mut Runtime, &State, &[Value]) -> JsResult<(Checked<T>, F)> + 'static,
+    ) where
+        F: FnOnce(&mut Runtime, &State, T) -> JsResult<Value> + 'static,
+    {
+        let state = Rc::clone(self.state);
+        self.rt
+            .define_function(self.later, name, 0, move |rt, _, args| {
+                let tell = rt.root_table().root(given(args, 0));
+                let args = args.get(1..).unwrap_or_default();
+                let (task, finish) = prepare(rt, &state, args)?;
+                state.works.start(tell, task, |rt, state, result| {
+                    done(rt, state, result, finish)
+                });
+                Ok(Value::Undefined)
+            });
+    }
+
+    /// Defines both.
+    fn add<T: Send + 'static, F>(
+        &mut self,
+        name: &str,
+        prepare: impl Fn(&mut Runtime, &State, &[Value]) -> JsResult<(Checked<T>, F)> + 'static,
+    ) where
+        F: FnOnce(&mut Runtime, &State, T) -> JsResult<Value> + 'static,
+    {
+        let prepare = Rc::new(prepare);
+        let same = Rc::clone(&prepare);
+        self.now(name, move |rt, state, args| {
+            let (task, finish) = same(rt, state, args)?;
+            let result = task.and_then(|task| Ok(task.now()?));
+            done(rt, state, result, finish)
+        });
+        self.later(name, move |rt, state, args| prepare(rt, state, args));
+    }
+}
+
+/// A task and what makes a value of its result, for [`Define::add`].
+#[allow(clippy::unnecessary_wraps)] // What `prepare` returns.
+fn then<T, E: Into<Failure>, F>(task: Result<Task<T>, E>, finish: F) -> JsResult<(Checked<T>, F)>
+where
+    F: FnOnce(&mut Runtime, &State, T) -> JsResult<Value> + 'static,
+{
+    Ok((task.map_err(Into::into), finish))
+}
+
+/// For what has no result.
+#[allow(clippy::unnecessary_wraps)] // As what has one.
+const fn nothing(_rt: &mut Runtime, _state: &State, (): ()) -> JsResult<Value> {
+    Ok(Value::Undefined)
 }
 
 /// The object with the functions.
 pub fn functions(rt: &mut Runtime, state: &Rc<State>) -> Value {
     let object = rt.new_object();
     let object = rt.root_table().root(Value::Object(object));
+    let later = rt.new_object();
     if let Value::Object(gc) = object.value() {
+        let key = rt.key("later");
+        // A plain new property of a plain object: it cannot fail.
+        let _ = rt.create_data_property(gc, key, Value::Object(later));
         let mut define = Define {
             rt,
             state,
             object: gc,
+            later,
         };
         define_looking(&mut define);
         define_changing(&mut define);
@@ -173,54 +251,55 @@ fn define_looking(define: &mut Define<'_>) {
     // `(path, itself, exact)`
     define.add("stat", |rt, state, args| {
         let path = path(rt, state, args, 0)?;
-        let found = state.machine.stat(&path, flag(args, 1));
-        done(rt, found, |rt, found| Ok(stat(rt, &found, flag(args, 2))))
-    });
-    // `(path)`: whether that is a directory, if one may know.
-    define.add("isDirectory", |rt, state, args| {
-        let path = path(rt, state, args, 0)?;
-        let found = state.machine.stat(&path, false);
-        let kind = found.map(|found| found.numbers[1] & 0o170_000);
-        Ok(Value::Bool(kind.is_ok_and(|kind| kind == 0o040_000)))
+        let exact = flag(args, 2);
+        then(
+            state.machine.stat(&path, flag(args, 1)),
+            move |rt, _, found| Ok(stat(rt, &found, exact)),
+        )
     });
     // `(path, mode)`
     define.add("access", |rt, state, args| {
         let path = path(rt, state, args, 0)?;
         let mode = bits(rt, args, 1)?;
-        act(rt, state.machine.access(&path, mode))
+        then(state.machine.access(&path, mode), nothing)
     });
     // `(path)`: names and types in turn.
     define.add("list", |rt, state, args| {
         let path = path(rt, state, args, 0)?;
-        done(rt, state.machine.list(&path), |rt, found| {
-            let roots = rt.root_table();
-            let mut all = Vec::with_capacity(found.len() * 2);
-            for (file, kind) in found {
-                let file = name(rt, &file)?;
-                all.push(roots.root(file));
-                all.push(roots.root(Value::from(u32::from(kind))));
-            }
-            let all = all.iter().map(Rooted::value).collect();
-            Ok(Value::Object(rt.new_array(all)))
-        })
+        then(state.machine.list(&path), |rt, _, found| names(rt, found))
     });
     define.add("readLink", |rt, state, args| {
         let path = path(rt, state, args, 0)?;
-        let found = state.machine.read_link(&path);
-        done(rt, found, |rt, found| name(rt, &found))
+        then(state.machine.read_link(&path), |rt, _, found| {
+            name(rt, &found)
+        })
     });
     define.add("realPath", |rt, state, args| {
         let path = path(rt, state, args, 0)?;
-        let found = state.machine.canonicalize(&path);
-        done(rt, found, |rt, found| name(rt, found.as_os_str()))
+        then(state.machine.real_path(&path), |rt, _, found| {
+            name(rt, found.as_os_str())
+        })
     });
     // `(path, exact)`
     define.add("space", |rt, state, args| {
         let path = path(rt, state, args, 0)?;
-        done(rt, state.machine.space(&path), |rt, found| {
-            Ok(numbers(rt, found.map(i128::from), flag(args, 1)))
+        let exact = flag(args, 1);
+        then(state.machine.space(&path), move |rt, _, found| {
+            Ok(numbers(rt, found.map(i128::from), exact))
         })
     });
+}
+
+fn names(rt: &mut Runtime, found: Vec<(OsString, u8)>) -> JsResult<Value> {
+    let roots = rt.root_table();
+    let mut all = Vec::with_capacity(found.len() * 2);
+    for (file, kind) in found {
+        let file = name(rt, &file)?;
+        all.push(roots.root(file));
+        all.push(roots.root(Value::from(u32::from(kind))));
+    }
+    let all = all.iter().map(Rooted::value).collect();
+    Ok(Value::Object(rt.new_array(all)))
 }
 
 /// What changes things by their paths.
@@ -229,15 +308,15 @@ fn define_changing(define: &mut Define<'_>) {
     define.add("makeDirectory", |rt, state, args| {
         let path = path(rt, state, args, 0)?;
         let mode = bits(rt, args, 1)?;
-        act(rt, state.machine.make_directory(&path, mode))
+        then(state.machine.make_directory(&path, mode), nothing)
     });
     // `(path, mode)`: the first directory it made, as it was named.
     define.add("makeDirectories", |rt, state, args| {
         let named = plain_path(rt, args, 0)?;
         let path = path(rt, state, args, 0)?;
         let mode = bits(rt, args, 1)?;
-        let result = state.machine.make_directories(&path, mode);
-        done(rt, result, |rt, first| {
+        let task = state.machine.make_directories(&path, mode);
+        then(task, move |rt, _, first| {
             let first = first.and_then(|above| named.ancestors().nth(above));
             first.map_or(Ok(Value::Undefined), |first| {
                 name(rt, first.components().as_path().as_os_str())
@@ -246,29 +325,29 @@ fn define_changing(define: &mut Define<'_>) {
     });
     define.add("removeDirectory", |rt, state, args| {
         let path = path(rt, state, args, 0)?;
-        act(rt, state.machine.remove_directory(&path))
+        then(state.machine.remove_directory(&path), nothing)
     });
     define.add("removeFile", |rt, state, args| {
         let path = path(rt, state, args, 0)?;
-        act(rt, state.machine.remove_file(&path))
+        then(state.machine.remove_file(&path), nothing)
     });
     define.add("removeAll", |rt, state, args| {
         let path = path(rt, state, args, 0)?;
-        act(rt, state.machine.remove_all(&path))
+        then(state.machine.remove_all(&path), nothing)
     });
     define.add("rename", |rt, state, args| {
         let (from, to) = (path(rt, state, args, 0)?, path(rt, state, args, 1)?);
-        act(rt, state.machine.rename(&from, &to))
+        then(state.machine.rename(&from, &to), nothing)
     });
     define.add("link", |rt, state, args| {
         let (from, to) = (path(rt, state, args, 0)?, path(rt, state, args, 1)?);
-        act(rt, state.machine.hard_link(&from, &to))
+        then(state.machine.hard_link(&from, &to), nothing)
     });
     // `(target, path, directory)`
     define.add("symbolicLink", |rt, state, args| {
         let (target, path) = (plain_path(rt, args, 0)?, path(rt, state, args, 1)?);
         let made = state.machine.symbolic_link(&target, &path, flag(args, 2));
-        act(rt, made)
+        then(made, nothing)
     });
     // `(from, to, exclusive, shared)`
     define.add("copy", |rt, state, args| {
@@ -277,28 +356,28 @@ fn define_changing(define: &mut Define<'_>) {
             exclusive: flag(args, 2),
             shared: flag(args, 3),
         };
-        act(rt, state.machine.copy(&from, &to, how))
+        then(state.machine.copy(&from, &to, how), nothing)
     });
     // `(path or number, itself, ...)`: what `chmod`, `chown` and `utimes` do.
     define.add("setRights", |rt, state, args| {
         let change = Change::Rights(bits(rt, args, 2)?);
-        apply(rt, state, args, change)
+        then(apply(rt, state, args, change)?, nothing)
     });
     define.add("setOwner", |rt, state, args| {
         let change = Change::Owner(owner(rt, args, 2)?, owner(rt, args, 3)?);
-        apply(rt, state, args, change)
+        then(apply(rt, state, args, change)?, nothing)
     });
     define.add("setTimes", |rt, state, args| {
         let accessed = rt.to_number(&given(args, 2))?;
         let change = Change::Times(accessed, rt.to_number(&given(args, 3))?);
-        apply(rt, state, args, change)
+        then(apply(rt, state, args, change)?, nothing)
     });
 }
 
-fn apply(rt: &mut Runtime, state: &State, args: &[Value], change: Change) -> JsResult<Value> {
+fn apply(rt: &mut Runtime, state: &State, args: &[Value], change: Change) -> JsResult<Checked<()>> {
     if matches!(args.first(), Some(Value::Number(_))) {
         let number = small(rt, args, 0)?;
-        return act(rt, state.machine.change(Subject::Open(number), change));
+        return Ok(state.machine.change(Subject::Open(number), change));
     }
     let path = path(rt, state, args, 0)?;
     let subject = if flag(args, 1) {
@@ -306,7 +385,7 @@ fn apply(rt: &mut Runtime, state: &State, args: &[Value], change: Change) -> JsR
     } else {
         Subject::Path(&path)
     };
-    act(rt, state.machine.change(subject, change))
+    Ok(state.machine.change(subject, change))
 }
 
 /// What concerns open files.
@@ -316,21 +395,69 @@ fn define_open(define: &mut Define<'_>) {
         let path = path(rt, state, args, 0)?;
         let flags = Flags(small(rt, args, 1)?);
         let mode = bits(rt, args, 2)?;
-        let opened = state.machine.open(&path, flags, mode);
-        done(rt, opened, |_, number| Ok(Value::Number(number.into())))
+        then(state.machine.open(&path, flags, mode), |_, state, open| {
+            Ok(Value::Number(state.machine.keep(open).into()))
+        })
+    });
+    // `(path, flags, into)`: reads a small file at once, and gives how many bytes it has; for any
+    // other, an array with the number of the file, which is open.
+    define.now("readSmall", |rt, state, args| {
+        let path = path(rt, state, args, 0)?;
+        let flags = Flags(small(rt, args, 1)?);
+        let into = given(args, 2);
+        let into = rt.bytes_of_mut(&into).unwrap_or_default();
+        let found = state.machine.read_small(&path, flags, into);
+        done(rt, state, found, |rt, _, found| {
+            Ok(match found {
+                SmallFile::Read(count) => size_value(count),
+                SmallFile::Open(number) => Value::Object(rt.new_array(vec![number.into()])),
+            })
+        })
     });
     define.add("close", |rt, state, args| {
         let number = small(rt, args, 0)?;
-        act(rt, state.machine.close(number))
+        then(state.machine.close(number), nothing)
     });
     // `(number, exact)`
     define.add("openStat", |rt, state, args| {
         let number = small(rt, args, 0)?;
-        let found = state.machine.stat_open(number);
-        done(rt, found, |rt, found| Ok(stat(rt, &found, flag(args, 1))))
+        let exact = flag(args, 1);
+        then(state.machine.stat_open(number), move |rt, _, found| {
+            Ok(stat(rt, &found, exact))
+        })
     });
+    // `(number, dataOnly)`
+    define.add("sync", |rt, state, args| {
+        let number = small(rt, args, 0)?;
+        let task = state.machine.sync_open(number, flag(args, 1));
+        then(task, nothing)
+    });
+    // `(number, length)`
+    define.add("cut", |rt, state, args| {
+        let number = small(rt, args, 0)?;
+        let length = u64::try_from(integer(rt, args, 1)?).unwrap_or(0);
+        let task = state.machine.cut_open(number, length);
+        then(task, nothing)
+    });
+    define_reading(define);
+    // `(milliseconds)`: waits so long.
+    define.now("pause", |rt, state, args| {
+        let time = u64::try_from(integer(rt, args, 0)?).unwrap_or(0);
+        let mut left = Duration::from_millis(time);
+        while !left.is_zero() {
+            stop_if_asked(rt, state)?;
+            let part = left.min(Duration::from_millis(50));
+            state.machine.sleep(part);
+            left -= part;
+        }
+        Ok(Value::Undefined)
+    });
+}
+
+/// Reading and writing: at once without a copy of the bytes, later with one.
+fn define_reading(define: &mut Define<'_>) {
     // `(number, bytes, offset, length, position)`: how many bytes it read, 0 at the end.
-    define.add("read", |rt, state, args| {
+    define.now("read", |rt, state, args| {
         let number = small(rt, args, 0)?;
         let place = position(rt, args, 4)?;
         let into = given(args, 1);
@@ -341,10 +468,30 @@ fn define_open(define: &mut Define<'_>) {
             let into = into.unwrap_or_default();
             state.machine.read_open(number, into, place)
         });
-        done(rt, read, |_, count| Ok(size_value(count)))
+        let read = read.map_err(Into::into);
+        done(rt, state, read, |_, _, count| Ok(size_value(count)))
+    });
+    define.later("read", |rt, state, args| {
+        let number = small(rt, args, 0)?;
+        let place = position(rt, args, 4)?;
+        let into = rt.root_table().root(given(args, 1));
+        let size = rt.bytes_of(&into.value()).map_or(0, <[u8]>::len);
+        let range = range(rt, args, size)?;
+        let task = state.machine.read_open_later(number, range.len(), place);
+        let finish = move |rt: &mut Runtime, _: &State, bytes: Vec<u8>| {
+            // Its buffer may have been given away or cut meanwhile.
+            let into = into.value();
+            let into = rt.bytes_of_mut(&into);
+            let into = into.and_then(|all| all.get_mut(range.start..range.start + bytes.len()));
+            if let Some(into) = into {
+                into.copy_from_slice(&bytes);
+            }
+            Ok(size_value(bytes.len()))
+        };
+        then(task, finish)
     });
     // `(number, bytes, offset, length, position)`: how many bytes it wrote.
-    define.add("write", |rt, state, args| {
+    define.now("write", |rt, state, args| {
         let number = small(rt, args, 0)?;
         let place = position(rt, args, 4)?;
         let from = given(args, 1);
@@ -353,30 +500,19 @@ fn define_open(define: &mut Define<'_>) {
         let bytes = rt.bytes_of(&from).and_then(|all| all.get(range));
         let bytes = bytes.unwrap_or_default();
         let written = state.machine.write_open(number, bytes, place);
-        done(rt, written, |_, count| Ok(size_value(count)))
+        let written = written.map_err(Into::into);
+        done(rt, state, written, |_, _, count| Ok(size_value(count)))
     });
-    // `(number, dataOnly)`
-    define.add("sync", |rt, state, args| {
+    define.later("write", |rt, state, args| {
         let number = small(rt, args, 0)?;
-        act(rt, state.machine.sync_open(number, flag(args, 1)))
-    });
-    // `(number, length)`
-    define.add("cut", |rt, state, args| {
-        let number = small(rt, args, 0)?;
-        let length = u64::try_from(integer(rt, args, 1)?).unwrap_or(0);
-        act(rt, state.machine.cut_open(number, length))
-    });
-    // `(milliseconds)`: waits so long.
-    define.add("pause", |rt, state, args| {
-        let time = u64::try_from(integer(rt, args, 0)?).unwrap_or(0);
-        let mut left = Duration::from_millis(time);
-        while !left.is_zero() {
-            stop_if_asked(rt, state)?;
-            let part = left.min(Duration::from_millis(50));
-            state.machine.sleep(part);
-            left -= part;
-        }
-        Ok(Value::Undefined)
+        let place = position(rt, args, 4)?;
+        let from = given(args, 1);
+        let size = rt.bytes_of(&from).map_or(0, <[u8]>::len);
+        let range = range(rt, args, size)?;
+        let bytes = rt.bytes_of(&from).and_then(|all| all.get(range));
+        let bytes = bytes.unwrap_or_default().to_vec();
+        let task = state.machine.write_open_later(number, bytes, place);
+        then(task, |_, _, count| Ok(size_value(count)))
     });
 }
 

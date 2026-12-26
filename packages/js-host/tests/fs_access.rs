@@ -215,3 +215,61 @@ fn removing_a_tree_leaves_what_links_lead_to() {
         "file,main.js,to-file,to-new\n"
     );
 }
+
+/// The forms with callbacks and promises say the same, never by throwing.
+#[test]
+fn later_forms_need_the_same() {
+    let tree = Tree::new("later");
+    let out = tree.tries(
+        "const say = (name) => (e) => console.log(name, e ? `${e.code} ${e.permission?.slice(10)}` : 'ok');
+         const p = fs.promises;
+         (async () => {
+             for (const [name, ...args] of [['stat', out + 'file'], ['readFile', 'to-file'], ['lstat', 'to-file'], ['writeFile', 'to-new', 'x'],
+                 ['unlink', out + 'to-mine'], ['rm', out + 'dir', { recursive: true }], ['copyFile', 'to-file', 'copy'], ['link', out + 'file', 'hard'],
+                 ['symlink', out + 'file', 'soft'], ['readFile', 'soft'], ['mkdir', 'to-dir/new'], ['truncate', 'to-file'], ['chmod', 'to-file', 0o600]]) {
+                 await new Promise((next) => fs[name](...args, (e) => { say(name)(e); next(); }));
+                 await p[name](...args).then(() => say(name)(), say(name));
+             }
+             fs.exists(out + 'file', (is) => console.log(is));
+         })();",
+        &["p"],
+        &["p"],
+    );
+    assert_eq!(
+        out,
+        "stat ERR_ACCESS_DENIED Read\nstat ERR_ACCESS_DENIED Read\n\
+         readFile ERR_ACCESS_DENIED Read\nreadFile ERR_ACCESS_DENIED Read\n\
+         lstat ok\nlstat ok\n\
+         writeFile ERR_ACCESS_DENIED Write\nwriteFile ERR_ACCESS_DENIED Write\n\
+         unlink ERR_ACCESS_DENIED Write\nunlink ERR_ACCESS_DENIED Write\n\
+         rm ERR_ACCESS_DENIED Read\nrm ERR_ACCESS_DENIED Read\n\
+         copyFile ERR_ACCESS_DENIED Read\ncopyFile ERR_ACCESS_DENIED Read\n\
+         link ERR_ACCESS_DENIED Read\nlink ERR_ACCESS_DENIED Read\n\
+         symlink ok\nsymlink EEXIST undefined\n\
+         readFile ERR_ACCESS_DENIED Read\nreadFile ERR_ACCESS_DENIED Read\n\
+         mkdir ERR_ACCESS_DENIED Write\nmkdir ERR_ACCESS_DENIED Write\n\
+         truncate ERR_ACCESS_DENIED Read\ntruncate ERR_ACCESS_DENIED Read\n\
+         chmod ERR_ACCESS_DENIED Write\nchmod ERR_ACCESS_DENIED Write\nfalse\n"
+    );
+}
+
+/// A script cannot change what a path leads to between the check and the act.
+#[test]
+fn links_made_after_the_check_change_nothing() {
+    let tree = Tree::new("swap");
+    let out = tree.tries(
+        "let done = 0, seen = new Set();
+         const next = () => { if (++done === 200) console.log([...seen].sort().join()); };
+         for (let i = 0; i < 100; i++) {
+             fs.mkdirSync('d'); fs.writeFileSync('d/file', 'mine');
+             fs.readFile('d/file', 'utf8', (e, text) => { seen.add(e?.code ?? text); next(); });
+             fs.writeFile('d/file', 'mine', (e) => { seen.add(e?.code ?? 'written'); next(); });
+             fs.renameSync('d', 'old'); fs.symlinkSync('../out', 'd');
+             fs.unlinkSync('d'); fs.rmSync('old', { recursive: true });
+         }",
+        &["p"],
+        &["p"],
+    );
+    assert!(!out.contains("theirs"), "{out}");
+    assert!(out.contains("written"), "{out}");
+}

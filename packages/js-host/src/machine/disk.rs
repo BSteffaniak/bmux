@@ -16,6 +16,14 @@ pub struct Stat {
     pub times: [(i64, u32); 4],
 }
 
+impl Stat {
+    /// The size of a plain file; `None` for anything else.
+    pub fn size_of_file(&self) -> Option<u64> {
+        let [_, mode, .., size, _] = self.numbers;
+        (mode & 0o170_000 == 0o100_000).then_some(size)
+    }
+}
+
 /// `type`, `bsize`, `blocks`, `bfree`, `bavail`, `files` and `ffree` of a file system.
 pub type Space = [u64; 7];
 
@@ -180,7 +188,45 @@ fn again<T>(mut act: impl FnMut() -> io::Result<T>) -> io::Result<T> {
     }
 }
 
-/// Reading at a place moves the file there on Windows, unlike elsewhere.
+/// Lets one thread at a time read or write a file where that needs more than one step.
+#[cfg(unix)]
+pub struct Turn;
+
+#[cfg(unix)]
+impl Turn {
+    pub const fn new(_file: &File) -> Self {
+        Self
+    }
+
+    #[allow(clippy::unused_self)] // As on Windows.
+    pub const fn take(&self) -> Option<()> {
+        None
+    }
+}
+
+/// `None` for what has no places, such as a pipe: there one thread may wait to read while another
+/// writes.
+#[cfg(not(unix))]
+pub struct Turn(Option<std::sync::Mutex<()>>);
+
+#[cfg(not(unix))]
+impl Turn {
+    pub fn new(file: &File) -> Self {
+        let has_places = file.metadata().is_ok_and(|data| data.is_file());
+        Self(has_places.then(Default::default))
+    }
+
+    pub fn take(&self) -> Option<std::sync::MutexGuard<'_, ()>> {
+        let turn = self.0.as_ref()?;
+        Some(
+            turn.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        )
+    }
+}
+
+/// Reading at a place moves the file there on Windows, unlike elsewhere. Only for who has the
+/// [`Turn`].
 #[cfg(not(unix))]
 fn keeping_place<T>(mut file: &File, act: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
     use std::io::{Seek as _, SeekFrom};
@@ -394,6 +440,14 @@ pub fn remove_directory(path: &Path) -> io::Result<()> {
 }
 
 pub fn remove_file(path: &Path) -> io::Result<()> {
+    // On Windows, a link to a directory is one to the system too, and removing it leaves alone what
+    // it leads to.
+    #[cfg(not(unix))]
+    if std::fs::symlink_metadata(path)
+        .is_ok_and(|data| std::os::windows::fs::FileTypeExt::is_symlink_dir(&data.file_type()))
+    {
+        return std::fs::remove_dir(path);
+    }
     let result = std::fs::remove_file(path);
     // On macOS it is EPERM, as POSIX has it.
     #[cfg(unix)]
@@ -414,7 +468,7 @@ pub fn remove_all(path: &Path) -> io::Result<()> {
     if std::fs::symlink_metadata(path)?.is_dir() {
         std::fs::remove_dir_all(path)
     } else {
-        std::fs::remove_file(path)
+        remove_file(path)
     }
 }
 
@@ -615,12 +669,27 @@ pub fn set_times(on: &On<'_>, accessed: f64, modified: f64) -> io::Result<()> {
         .set_accessed(time(accessed)?)
         .set_modified(time(modified)?);
     match on {
-        On::Path(path) | On::Link(path) => {
-            let file = OpenOptions::new().write(true).open(path)?;
-            file.set_times(times)
-        }
+        On::Path(path) => to_set_times(path, 0)?.set_times(times),
+        On::Link(path) => to_set_times(path, OPEN_REPARSE_POINT)?.set_times(times),
         On::File(file) => file.set_times(times),
     }
+}
+
+/// `FILE_FLAG_OPEN_REPARSE_POINT`: a link itself, not what it leads to.
+#[cfg(not(unix))]
+const OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+
+/// Opens a file or directory only to set its times.
+#[cfg(not(unix))]
+fn to_set_times(path: &Path, flags: u32) -> io::Result<File> {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    const WRITE_ATTRIBUTES: u32 = 0x100;
+    // `FILE_FLAG_BACKUP_SEMANTICS`, without which no directory is opened.
+    const DIRECTORIES_TOO: u32 = 0x0200_0000;
+    OpenOptions::new()
+        .access_mode(WRITE_ATTRIBUTES)
+        .custom_flags(DIRECTORIES_TOO | flags)
+        .open(path)
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]

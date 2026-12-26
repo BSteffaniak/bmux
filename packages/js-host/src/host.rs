@@ -27,6 +27,7 @@ use crate::schedule::Shapes;
 use crate::system::{Stream, System};
 use crate::timers::{Callback, Timer, Timers, delay};
 use crate::typescript::{self, Code};
+use crate::works::Works;
 
 const PRELUDE: &str = include_str!("prelude.js");
 /// The name of the prelude in stack traces.
@@ -38,6 +39,8 @@ pub const SCRIPT_STACK_BYTES: usize = 64 << 20;
 const MAX_CALL_DEPTH: usize = 10_000;
 /// What reporting an error may take: it can run script (an error's `stack` getter).
 const REPORT_TIME: Duration = Duration::from_secs(1);
+/// How often waiting for work on other threads looks for an interrupt.
+const WORK_INTERVAL: Duration = Duration::from_millis(20);
 
 /// Runs `f` on a thread with the native stack scripts may use, and tells the engine so.
 ///
@@ -154,6 +157,8 @@ pub struct State {
     pub shown_as: RefCell<InspectOptions>,
     /// The functions of `builtins/process.js` that hear of errors and the end, once it ran.
     pub hooks: RefCell<Option<Rooted>>,
+    /// What runs on other threads.
+    pub works: Works,
     /// Node's modules that a script used.
     pub builtins: RefCell<Builtins>,
     /// This.
@@ -338,6 +343,7 @@ impl Host {
             listeners_of: RefCell::default(),
             shown_as: RefCell::default(),
             hooks: RefCell::default(),
+            works: Works::default(),
             builtins: RefCell::default(),
             resolver: Resolver::new(ModuleFiles::new(Rc::clone(&machine))),
             machine,
@@ -890,6 +896,23 @@ impl Host {
             self.state.timers.borrow_mut().finish(go_on);
             result?;
         }
+        self.finish_works()
+    }
+
+    /// Calls the functions that wait for work that is done, and the immediates set before them:
+    /// the rest of a round.
+    fn finish_works(&mut self) -> Result<(), Stop> {
+        let count = self.state.works.count_done();
+        if count > 0 {
+            let now = self.state.machine.elapsed();
+            self.state.timers.borrow_mut().begin_round(now);
+        }
+        for _ in 0..count {
+            match self.guarded(|rt, state| Ok(state.finish_work(rt)?)) {
+                Ok(()) | Err(Stop::Handled) => self.checkpoint()?,
+                Err(stop) => return Err(stop),
+            }
+        }
         if !self.state.timers.borrow().has_immediates() {
             return Ok(());
         }
@@ -921,7 +944,8 @@ impl Host {
             }
             self.checkpoint()?;
             let timers = self.state.timers.borrow();
-            if timers.next_due().is_none() && !timers.has_immediates() {
+            let none = timers.next_due().is_none() && !timers.has_immediates();
+            if none && self.state.works.waiting() == 0 {
                 break;
             }
         }
@@ -943,21 +967,42 @@ impl Host {
             if self.state.timers.borrow().has_immediates() {
                 continue;
             }
-            let Some(due) = self.state.timers.borrow().next_due() else {
-                return Ok(());
+            let working = self.state.works.waiting() > 0;
+            let due = {
+                let timers = self.state.timers.borrow();
+                if working {
+                    timers.next_any()
+                } else {
+                    timers.next_due()
+                }
             };
-            self.wait(due.saturating_sub(self.state.machine.elapsed()))?;
+            let time = due.map(|due| due.saturating_sub(self.state.machine.elapsed()));
+            match time {
+                None if !working => return Ok(()),
+                // It ends when something is done.
+                time => self.wait(time.unwrap_or(Duration::MAX))?,
+            }
+            // Before the timers that became due meanwhile, as in Node.
+            if self.state.works.count_done() > 0 {
+                self.finish_works()?;
+            }
         }
     }
 
-    /// Until the next immediate or timer is due; `None` when there is none.
+    /// Until there is something to do: at once, a timer that is due, or work that may be done;
+    /// `None` when there is nothing.
     pub(crate) fn next_round(&self) -> Option<Duration> {
-        let due = self.state.timers.borrow().next_any()?;
-        Some(due.saturating_sub(self.state.machine.elapsed()))
+        let due = self.state.timers.borrow().next_any();
+        let time = due.map(|due| due.saturating_sub(self.state.machine.elapsed()));
+        let work = (self.state.works.waiting() > 0).then_some(WORK_INTERVAL);
+        time.into_iter().chain(work).min()
     }
 
-    /// Waits, but not past the end of the run.
+    /// Waits, but not past the end of the run, nor after work is done.
     pub(crate) fn wait(&self, duration: Duration) -> Result<(), Stop> {
+        if self.state.works.waiting() > 0 {
+            return self.wait_for_work(duration);
+        }
         let left = self
             .deadline
             .map(|d| d.saturating_duration_since(Instant::now()));
@@ -973,13 +1018,50 @@ impl Host {
         }
     }
 
+    fn wait_for_work(&self, duration: Duration) -> Result<(), Stop> {
+        let now = Instant::now();
+        let start = self.state.machine.elapsed();
+        let interrupt = self.rt.interrupt_handle();
+        loop {
+            let left = duration.saturating_sub(now.elapsed());
+            if self.state.works.wait(left.min(WORK_INTERVAL)) {
+                return Ok(());
+            }
+            if interrupt.swap(false, Ordering::Relaxed) {
+                return Err(Stop::Interrupted);
+            }
+            if self.deadline.is_some_and(|at| Instant::now() >= at) {
+                return Err(self.run_time_over());
+            }
+            if left.is_zero() {
+                // The clock of the machine may be another.
+                let passed = self.state.machine.elapsed().saturating_sub(start);
+                self.state.machine.sleep(duration.saturating_sub(passed));
+                return Ok(());
+            }
+        }
+    }
+
     /// Ends the program: reports what stopped it on standard error and returns its exit code.
+    ///
+    /// Work with files that runs then may still finish, for a moment. What only waits for a
+    /// thread is done too, as in Node, unless a limit or a person ended the program.
     ///
     /// The code is `process.exitCode` (0 by default) at the end of the event loop, what
     /// `process.exit` was called with, 1 for uncaught errors, unhandled rejections and the
     /// memory bound, 13 for a main module that waits for nothing (as Node), and 124 for a time
     /// limit (as `timeout`).
     pub fn finish(&mut self, result: Result<(), Stop>) -> u8 {
+        let ended = matches!(
+            result,
+            Err(Stop::Time(_) | Stop::Memory(_) | Stop::Interrupted)
+        );
+        let code = self.last_words(result);
+        self.state.works.end(&self.state, !ended);
+        code
+    }
+
+    fn last_words(&mut self, result: Result<(), Stop>) -> u8 {
         let (code, report) = match result {
             Ok(()) | Err(Stop::Handled) => {
                 let process = self.process.clone();

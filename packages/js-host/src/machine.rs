@@ -7,6 +7,7 @@
 mod disk;
 pub mod files;
 mod os;
+pub mod tasks;
 
 use std::cell::OnceCell;
 use std::ffi::OsStr;
@@ -18,9 +19,10 @@ use std::time::Duration;
 use bmux_js_resolve::FileKind;
 
 use files::OpenFiles;
+use tasks::Task;
 
 use crate::access::{Access, Denied, Need, Permissions, Place};
-use crate::system::{Stream, System, is_plain_name};
+use crate::system::{Stream, System, is_plain_name, real_path};
 
 // Facts that every script may know.
 pub use os::{
@@ -244,6 +246,12 @@ impl Machine {
     pub fn canonicalize(&self, path: &Path) -> Result<PathBuf, Failure> {
         let path = self.reach(Need::Read, path)?;
         Ok(self.system.canonicalize(&path)?)
+    }
+
+    /// [`Self::canonicalize`] as a task. Needs [`Need::Read`], for where it leads.
+    pub fn real_path(&self, path: &Path) -> Result<Task<PathBuf>, Failure> {
+        let path = self.reach(Need::Read, path)?;
+        Ok(self.on_path(move || real_path(&path)))
     }
 
     /// Sends a signal, or asks whether that would be possible if it is 0. The inner error is the

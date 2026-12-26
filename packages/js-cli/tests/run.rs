@@ -277,3 +277,51 @@ fn short_writes_are_continued_or_told() {
     let out = String::from_utf8_lossy(&output.stdout);
     assert_eq!(out, "true true\nEFBIG write true\n", "{output:?}");
 }
+
+/// Work with files does not hold up timers, nor the end of the program.
+#[test]
+#[cfg(unix)]
+fn waiting_for_input_leaves_the_rest_running() {
+    let with_open_input = |options: &[&str], code: &str| {
+        let mut child = program(&[options, &["-e", code]].concat())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        // Keeps it open.
+        let _input = child.stdin.take();
+        let output = child.wait_with_output().unwrap();
+        let out = String::from_utf8(output.stdout).unwrap();
+        (output.status.code(), out)
+    };
+    let read = "const fs = require('fs'); fs.read(0, Buffer.alloc(1), () => console.log('read'));";
+    let ends = format!("{read} setTimeout(() => {{ console.log('timer'); process.exit(3) }}, 5)");
+    for options in [&[][..], &["--permission"]] {
+        assert_eq!(
+            with_open_input(options, &ends),
+            (Some(3), "timer\n".to_string())
+        );
+    }
+    let (code, out) = with_open_input(&["--time-limit", "0.3"], read);
+    assert_eq!((code, out.as_str()), (Some(124), ""));
+}
+
+/// What was started before `process.exit` is still done, as in Node.
+#[test]
+fn work_that_was_started_is_done_at_the_end() {
+    let name = format!("bmux-js-end-{}", std::process::id());
+    let directory = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    std::fs::create_dir_all(&directory).unwrap();
+    let code = "const fs = require('fs'), [d] = process.argv.slice(1);
+        for (let i = 0; i < 50; i++) fs.mkdir(d + '/' + i, () => console.log('not told'));
+        process.exit()";
+    let output = program(&["-e", code]).arg(&directory).output().unwrap();
+    let count = std::fs::read_dir(&directory).unwrap().count();
+    std::fs::remove_dir_all(&directory).unwrap();
+    assert!(
+        output.status.success() && output.stdout.is_empty(),
+        "{output:?}"
+    );
+    assert_eq!(count, 50);
+}

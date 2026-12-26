@@ -36,6 +36,7 @@ const SOURCES: &[(&str, &str)] = &[
     ),
     ("events", include_str!("events.js")),
     ("fs", include_str!("fs.js")),
+    ("fs/promises", include_str!("fs-promises.js")),
     (
         "internal/assertion-error",
         include_str!("internal/assertion-error.js"),
@@ -47,6 +48,7 @@ const SOURCES: &[(&str, &str)] = &[
     ("internal/compare", include_str!("internal/compare.js")),
     ("internal/deprecate", include_str!("internal/deprecate.js")),
     ("internal/errors", include_str!("internal/errors.js")),
+    ("internal/files", include_str!("internal/files.js")),
     ("internal/inspect", include_str!("internal/inspect.js")),
     (
         "internal/parse-args",

@@ -41,7 +41,12 @@ fn check(file: &Path) -> Result<(), String> {
 /// Whether `script` prints what differs between systems, and this is not one like the recorded.
 fn is_of_other_systems(script: &Path) -> bool {
     // Links, rights, users, null devices and what comes with them.
-    let of_unix = ["node-fs.js", "node-os.js", "node-process.js"];
+    let of_unix = [
+        "node-fs.js",
+        "node-fs-later.js",
+        "node-os.js",
+        "node-process.js",
+    ];
     // The numbers and names of errors and signals.
     let of_linux = ["node-util-system.js"];
     let is_one = |names: &[&str]| names.iter().any(|name| script.ends_with(name));

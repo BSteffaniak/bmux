@@ -41,8 +41,8 @@ whole run, and time for one turn. Every host needs a thread with
 
 - Some of Node's own modules (see below).
 
-Not there: `fetch`, and of `fs` what does not end in `Sync`. `using`
-declarations cannot be parsed, but `Symbol.dispose` and
+Not there: `fetch`, and of `fs` streams, `watch`, `cp`, `glob` and `opendir`.
+`using` declarations cannot be parsed, but `Symbol.dispose` and
 `Symbol.asyncDispose` exist.
 
 A file is an ES module when it ends in `.mjs` or `.mts` or the `package.json` of
@@ -124,8 +124,26 @@ What else differs from Node:
 
 **`fs`**
 
-- Only the functions that end in `Sync` are there yet, without `cpSync`,
-  `globSync`, `opendirSync` and `mkdtempDisposableSync`.
+- Not there yet: `createReadStream`, `createWriteStream`, `watch`, `watchFile`,
+  `cp`, `glob`, `opendir`, `mkdtempDisposable` and `openAsBlob` in any form, nor
+  `createReadStream`, `createWriteStream`, `readLines` and `readableWebStream` of
+  `FileHandle`.
+- Functions with callbacks and promises work on up to four other threads, as in
+  Node, so slow disks and pipes do not hold up timers. In a restricted run, what
+  names a path is done at once instead, and only its callback comes later:
+  otherwise a script could make a link of a directory after the path was checked.
+- Writing to standard output or error with `fs.write` is done at once, in line
+  with `console`.
+- At the end of the program (also `process.exit`), work that was started may go on
+  for half a second; Node waits until it is done. After a limit or Ctrl-C, only
+  what already runs may.
+- `stat` with `throwIfNoEntry: false` calls back with `null` alone, not also with
+  `undefined`. `rm` without a callback throws at once. `readv` and `writev` read
+  and write the buffers one after the other, not in one step.
+- `mkdtemp` with a callback or promise names `XXXXXX` in its errors, as
+  `mkdtempSync` does.
+- Errors of promises have no lines `at async` in their `stack`, and
+  `util.inspect` shows less of a `FileHandle`.
 - Errors of `rmSync` look like the others (`EACCES: permission denied, rm 'a'`,
   `errno` -13); Node's have a form of their own.
 - `readdirSync` can give names below as `Buffer`s; Node throws a `TypeError`.
@@ -133,7 +151,9 @@ What else differs from Node:
 - A file number is only one that this program opened, or 0 to 2: those it was
   started with besides are `EBADF`. Closing 0 to 2 only ends their use by `fs`.
 - Reading a pipe or terminal that has nothing yet waits, but Ctrl-C and the time
-  limits end it. Opening a named pipe can wait without that.
+  limits end it. Opening a named pipe that no other program opened waits in the
+  system, where neither ends it; the functions with callbacks at least do not hold
+  up the rest.
 - `COPYFILE_FICLONE_FORCE` works only on Linux, and `lchmodSync` nowhere.
 - On Windows, `dev` and `ino` of `Stats` are 0, `statfsSync` is not there, and a
   junction is made as a link to a directory.

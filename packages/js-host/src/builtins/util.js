@@ -2,7 +2,7 @@
 // files of their own, read when a script first uses them.
 (function (natives, require, process) {
   "use strict";
-  const { fail, invalidType, outOfRange, wantFunction, wantOneOf, wantString } = require("internal/errors");
+  const { promisedNames, fail, invalidType, outOfRange, wantFunction, wantOneOf, wantString } = require("internal/errors");
   const { inspect } = require("internal/inspect");
   const { defineProperty, getOwnPropertyDescriptors, defineProperties, getPrototypeOf, setPrototypeOf } = Object;
 
@@ -43,7 +43,7 @@
     return defineProperties(promised, getOwnPropertyDescriptors(original));
   }
   promisify.custom = kPromisify;
-  defineProperty(promisify, "names", { value: Symbol("customPromisifyArgs") });
+  defineProperty(promisify, "names", { value: promisedNames });
 
   function callbackify(original) {
     wantFunction(original, "original");

@@ -13,6 +13,8 @@ use bmux_js_resolve::FileKind;
 use super::files::{Change, Copy, Flags, Subject};
 use super::{Failure, Machine};
 use crate::access::{Access, Denied, Need, Permissions, Place};
+#[cfg(windows)]
+use crate::system::NativeSystem;
 use crate::system::{Stream, System};
 
 /// A system that has some files and links, and notes what is read.
@@ -139,11 +141,16 @@ fn files_refused(machine: &Machine) -> Vec<(&'static str, Denied)> {
     let change = |subject, change| why(machine.change(subject, change));
     vec![
         ("open", why(machine.open(none, Flags(0), 0))),
+        (
+            "read_small",
+            why(machine.read_small(none, Flags(0), &mut [])),
+        ),
         ("stat", why(machine.stat(none, false))),
         ("stat", why(machine.stat(none, true))),
         ("access", why(machine.access(none, 0))),
         ("list", why(machine.list(none))),
         ("read_link", why(machine.read_link(none))),
+        ("real_path", why(machine.real_path(none))),
         ("space", why(machine.space(none))),
         ("make_directory", why(machine.make_directory(none, 0))),
         ("make_directories", why(machine.make_directories(none, 0))),
@@ -237,9 +244,11 @@ fn every_method_that_needs_a_permission_refuses_without() {
             "close",
             "cut_open",
             "elapsed",
+            "end_waiting",
             "is_in_project",
             "is_own_manifest",
             "is_restricted",
+            "keep",
             "may_wait",
             "new",
             "own_manifest",
@@ -248,6 +257,7 @@ fn every_method_that_needs_a_permission_refuses_without() {
             "program_file",
             "random_seed",
             "read_open",
+            "read_open_later",
             "sleep",
             "stat_open",
             "sync_open",
@@ -257,6 +267,7 @@ fn every_method_that_needs_a_permission_refuses_without() {
             "wall_ms",
             "write",
             "write_open",
+            "write_open_later",
         ]
     );
 }
@@ -390,40 +401,65 @@ fn paths_count_where_links_lead() {
     assert!(!machine.permits(Need::Read, Some(Path::new("/in/a"))));
 }
 
-/// The many ways to write a path of Windows, on its real files.
-#[test]
+/// Real files of Windows: `in\a.txt` and `out\secret.txt`, and some directories.
 #[cfg(windows)]
-fn no_spelling_of_a_path_gets_out_on_windows() {
-    use crate::system::NativeSystem;
-    use std::os::windows::fs::{symlink_dir, symlink_file};
+struct Tree(PathBuf);
 
-    let root = bmux_test_tmp::root().join(format!("bmux-js-host-spelling-{}", std::process::id()));
-    for directory in ["in/deep/er", "out/one/two"] {
-        std::fs::create_dir_all(root.join(directory)).unwrap();
+#[cfg(windows)]
+impl Tree {
+    fn new(name: &str) -> Self {
+        let name = format!("bmux-js-host-{name}-{}", std::process::id());
+        let root = bmux_test_tmp::root().join(name);
+        for directory in ["in/deep/er", "out/one/two"] {
+            std::fs::create_dir_all(root.join(directory)).unwrap();
+        }
+        std::fs::write(root.join("in/a.txt"), "inside").unwrap();
+        std::fs::write(root.join("out/secret.txt"), "outside").unwrap();
+        Self(NativeSystem::new().canonicalize(&root).unwrap())
     }
-    std::fs::write(root.join("in/a.txt"), "inside").unwrap();
-    std::fs::write(root.join("out/secret.txt"), "outside").unwrap();
-    let root = NativeSystem::new().canonicalize(&root).unwrap();
-    let base = root.to_str().unwrap().to_string();
-    let (drive, rest) = base.split_at(2);
-    assert!(drive.ends_with(':'), "{base}");
 
-    let restricted = |place: &str| {
-        let place = Place::Under(root.join(place));
+    fn base(&self) -> &str {
+        self.0.to_str().unwrap()
+    }
+
+    /// For a script that may read and write in `place` only.
+    fn restricted(&self, place: &str) -> Machine {
+        let place = Place::Under(self.0.join(place));
         let access = Access::Restricted(Permissions {
             read: vec![place.clone()],
             write: vec![place],
             ..Permissions::default()
         });
-        Machine::new(Rc::new(NativeSystem::new()), &access, &root)
-    };
-    let machine = restricted("in");
-    let read = |machine: &Machine, path: &str| match machine.read(Path::new(path)) {
+        Machine::new(Rc::new(NativeSystem::new()), &access, &self.0)
+    }
+}
+
+#[cfg(windows)]
+impl Drop for Tree {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// The text of a file, or why there is none.
+#[cfg(windows)]
+fn read(machine: &Machine, path: &str) -> String {
+    match machine.read(Path::new(path)) {
         Ok(text) => text,
         Err(Failure::Denied(_)) => "denied".to_string(),
         Err(Failure::System(_)) => "missing".to_string(),
-    };
+    }
+}
 
+/// The many ways to write a path of Windows, on its real files.
+#[test]
+#[cfg(windows)]
+fn no_spelling_of_a_path_gets_out_on_windows() {
+    let tree = Tree::new("spelling");
+    let (root, base) = (&tree.0, tree.base());
+    let (drive, rest) = base.split_at(2);
+    assert!(drive.ends_with(':'), "{base}");
+    let machine = tree.restricted("in");
     for path in [
         format!(r"{base}\in\a.txt"),
         format!(r"{base}\in/deep\../a.txt"),
@@ -476,34 +512,64 @@ fn no_spelling_of_a_path_gets_out_on_windows() {
     let secret = std::fs::read_to_string(root.join("out/secret.txt"));
     assert_eq!(secret.unwrap(), "outside");
 
-    // All links stay in this test's directory. Not everyone may make them.
-    if symlink_file(r"..\out\secret.txt", root.join("in/link")).is_ok() {
-        symlink_dir(root.join("out"), root.join("in/up")).unwrap();
-        symlink_file(r"..\out\new", root.join("in/new")).unwrap();
-        symlink_file(format!(r"{rest}\out\new"), root.join("in/rooted")).unwrap();
-        // By name, `deep\er\far\..\..\new` is in `in`; the link itself is in `out\one\two`.
-        symlink_dir(root.join("out/one/two"), root.join("in/deep/er/far")).unwrap();
-        symlink_file(r"..\..\new", root.join("out/one/two/hop")).unwrap();
-        symlink_file(r"..\in\a.txt", root.join("out/back")).unwrap();
-        for path in [
-            r"in\link",
-            r"in\up\secret.txt",
-            r"in\new",
-            r"in\rooted",
-            r"in\deep\er\far\hop",
-        ] {
-            let path = format!(r"{base}\{path}");
-            assert_eq!(read(&machine, &path), "denied", "{path}");
-            let path = format!(r"\\?\{path}");
-            assert_eq!(read(&machine, &path), "denied", "{path}");
-        }
-        assert_eq!(read(&machine, &format!(r"{base}\out\back")), "inside");
-    }
-
     // The rest of a drive is open if all of it is.
-    let whole = restricted(&format!(r"{drive}\"));
+    let whole = tree.restricted(&format!(r"{drive}\"));
     assert_eq!(read(&whole, &format!(r"{base}\out\secret.txt")), "outside");
-    std::fs::remove_dir_all(&root).unwrap();
+}
+
+/// All links stay in the directory of this test.
+#[test]
+#[cfg(windows)]
+fn links_do_not_get_out_on_windows() {
+    use std::os::windows::fs::{symlink_dir, symlink_file};
+
+    let tree = Tree::new("links");
+    let (root, base) = (&tree.0, tree.base());
+    let (_, rest) = base.split_at(2);
+    let machine = tree.restricted("in");
+    if symlink_file(r"..\out\secret.txt", root.join("in/link")).is_err() {
+        // Not everyone may make them.
+        return;
+    }
+    symlink_dir(root.join("out"), root.join("in/up")).unwrap();
+    symlink_file(r"..\out\new", root.join("in/new")).unwrap();
+    symlink_file(format!(r"{rest}\out\new"), root.join("in/rooted")).unwrap();
+    // By name, `deep\er\far\..\..\new` is in `in`; the link itself is in `out\one\two`.
+    symlink_dir(root.join("out/one/two"), root.join("in/deep/er/far")).unwrap();
+    symlink_file(r"..\..\new", root.join("out/one/two/hop")).unwrap();
+    symlink_file(r"..\in\a.txt", root.join("out/back")).unwrap();
+    for path in [
+        r"in\link",
+        r"in\up\secret.txt",
+        r"in\new",
+        r"in\rooted",
+        r"in\deep\er\far\hop",
+    ] {
+        let path = format!(r"{base}\{path}");
+        assert_eq!(read(&machine, &path), "denied", "{path}");
+        let path = format!(r"\\?\{path}");
+        assert_eq!(read(&machine, &path), "denied", "{path}");
+    }
+    assert_eq!(read(&machine, &format!(r"{base}\out\back")), "inside");
+
+    // What acts on a link itself does not act on what it leads to.
+    let secret = root.join("out/secret.txt");
+    let modified = || std::fs::metadata(&secret).unwrap().modified().unwrap();
+    let before = modified();
+    let link = root.join("in/link");
+    let times = machine.change(Subject::Link(&link), Change::Times(1.0, 1.0));
+    times.unwrap().now().unwrap();
+    assert_eq!(modified(), before);
+    // `O_WRONLY | O_CREAT | O_EXCL`
+    let new = machine.open(&root.join("in/new"), Flags(1 | 256 | 1024), 0);
+    assert!(new.unwrap().now().is_err());
+    assert!(!root.join("out/new").exists());
+    let up = machine.remove_file(&root.join("in/up"));
+    up.unwrap().now().unwrap();
+    let deep = machine.remove_all(&root.join("in/deep"));
+    deep.unwrap().now().unwrap();
+    assert!(!root.join("in/up").exists() && !root.join("in/deep").exists());
+    assert!(root.join("out/one/two").exists() && secret.exists());
 }
 
 #[test]

@@ -41,6 +41,72 @@ fn constants_have_the_methods_of_objects() {
     assert_eq!((run.out.as_str(), run.err.as_str()), ("true\n", ""));
 }
 
+/// A `FileHandle` that nothing holds is closed, with Node's warnings.
+#[test]
+fn lost_file_handles_are_closed() {
+    let run = run(r#"
+        const { open } = require("fs/promises"), fs = require("fs");
+        const directory = fs.mkdtempSync(require("path").join(require("os").tmpdir(), "bmux-js-lost-"));
+        const file = require("path").join(directory, "file");
+        fs.writeFileSync(file, "");
+        const warnings = [];
+        process.on("warning", (w) => warnings.push(`${w.name} ${w.code} ${w.message.replace(/\d+/, "N").slice(0, 45)}`));
+        let numbers = [];
+        async function lose() {
+            for (let i = 0; i < 3; i++) numbers.push((await open(file)).fd);
+        }
+        async function main() {
+            await lose();
+            const kept = await open(file);
+            for (let i = 0; i < 400 && warnings.length < 4; i++) {
+                for (let j = 0; j < 100; j++) new Array(10000).fill(j);
+                await new Promise((resolve) => setImmediate(resolve));
+            }
+            console.log(warnings.sort().join("\n"));
+            const isOpen = (fd) => { try { fs.fstatSync(fd); return true; } catch { return false; } };
+            console.log(numbers.map(isOpen).join(), isOpen(kept.fd));
+            await kept.close();
+            fs.rmSync(directory, { recursive: true });
+        }
+        main();
+    "#);
+    assert_eq!(
+        run.out,
+        "DeprecationWarning DEP0137 Closing a FileHandle object on garbage collec\n\
+         Warning undefined Closing file descriptor N on garbage collecti\n\
+         Warning undefined Closing file descriptor N on garbage collecti\n\
+         Warning undefined Closing file descriptor N on garbage collecti\n\
+         false,false,false true\n",
+        "{}",
+        run.err
+    );
+}
+
+/// Reading where a file stands and at positions, by several threads at a time.
+#[test]
+fn positions_do_not_disturb_each_other() {
+    let run = run(r#"
+        const { open, mkdtemp, rm, writeFile } = require("fs/promises"), path = require("path");
+        async function main() {
+            const directory = await mkdtemp(path.join(require("os").tmpdir(), "bmux-js-places-"));
+            const name = path.join(directory, "file");
+            await writeFile(name, Uint8Array.from({ length: 4096 }, (_, i) => i / 16));
+            const seen = new Array(256).fill(0);
+            const file = await open(name);
+            const all = [];
+            for (let i = 0; i < 256; i++) {
+                all.push(file.read(Buffer.alloc(1), 0, 1, i * 16).then(({ buffer }) => buffer[0] === i));
+                all.push(file.read(Buffer.alloc(16), 0, 16).then(({ buffer }) => { seen[buffer[0]]++; return true; }));
+            }
+            console.log((await Promise.all(all)).every(Boolean), seen.every((n) => n === 1));
+            await file.close();
+            await rm(directory, { recursive: true });
+        }
+        main();
+    "#);
+    assert_eq!((run.out.as_str(), run.err.as_str()), ("true true\n", ""));
+}
+
 /// What works alike on every system.
 #[test]
 fn files_are_written_and_read() {
@@ -64,14 +130,14 @@ fn files_are_written_and_read() {
             try { act(); } catch (error) { console.log(error.code, error.syscall); }
         fs.rmSync(root, { recursive: true });
         console.log(fs.existsSync(root));
-        try { fs.readFile("x", () => {}); } catch (error) { console.log(error.message); }
+        try { fs.watch("x", () => {}); } catch (error) { console.log(error.message); }
     "#);
     assert_eq!(
         (run.out.as_str(), run.err.as_str()),
         (
             "ONE more [ 'b', 'three' ]\n8 true false\n4 more 3  more\n\
              ENOENT open\nEBADF close\nEEXIST mkdir\nENOTEMPTY rmdir\nfalse\n\
-             Node's fs.readFile() is not available in bmux js\n",
+             Node's fs.watch() is not available in bmux js\n",
             ""
         )
     );
