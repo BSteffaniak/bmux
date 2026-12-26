@@ -57,12 +57,18 @@ const REMOTE_PROTOCOLS: &[(&str, &str, &[&str])] = &[
         "cluster-consensus-snapshot/v1",
         &["install"],
     ),
-    // Worker lifecycle and input from the ingress: each carries a WorkerAuthority
-    // lease the ingress signed, which the worker verifies.
+    // An interactive lease a member asks the leader for, signed by that member.
+    (
+        "bmux.server_clusters.auth",
+        "cluster-peer-lease/v1",
+        &["issue"],
+    ),
+    // Worker lifecycle and input: each carries a WorkerAuthority lease the leader
+    // signed, which the worker verifies.
     (
         "bmux.server_clusters.write",
-        "cluster-worker-command/v2",
-        &["launch", "input", "resize"],
+        "cluster-worker-command/v3",
+        &["accept-lease", "launch", "input", "resize"],
     ),
 ];
 

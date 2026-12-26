@@ -607,21 +607,22 @@ fn election_jitter_is_seeded_per_instance() {
 /// registers them, over an in-memory endpoint network.
 ///
 /// [`ConsensusRpcHandle`]: crate::consensus_network::ConsensusRpcHandle
-struct EndpointCluster {
-    network: Arc<crate::consensus_wire::tests::Network>,
-    callers: Vec<Arc<crate::consensus_wire::tests::TestCaller>>,
-    identities: Vec<crate::membership::NodeIdentity>,
-    registries: Vec<crate::consensus_network::ConsensusNodeRegistry>,
+pub struct EndpointCluster {
+    pub network: Arc<crate::consensus_wire::tests::Network>,
+    pub callers: Vec<Arc<crate::consensus_wire::tests::TestCaller>>,
+    pub identities: Vec<crate::membership::NodeIdentity>,
+    pub registries: Vec<crate::consensus_network::ConsensusNodeRegistry>,
     roots: Vec<PathBuf>,
-    cluster: String,
-    nodes: Vec<Option<ConsensusNode>>,
+    pub cluster: String,
+    pub nodes: Vec<Option<ConsensusNode>>,
+    pub members: Vec<bmux_cluster_plugin_api::cluster_types::ClusterMember>,
     _root: TempDir,
 }
 
 impl EndpointCluster {
     /// Every node is enrolled with every member's credential and the
     /// protocol this build negotiates, but only the first founds the store.
-    fn new(count: usize) -> Self {
+    pub fn new(count: usize) -> Self {
         use crate::consensus_network::{ConsensusNodeRegistry, ConsensusRpcHandle};
         use crate::consensus_wire::tests::{Network, TestCaller};
         use bmux_cluster_plugin_api::cluster_types::{
@@ -718,19 +719,20 @@ impl EndpointCluster {
             roots,
             cluster: cluster.to_string(),
             nodes: (0..count).map(|_| None).collect(),
+            members,
             _root: root,
         }
     }
 
-    fn id(&self, index: usize) -> NodeId {
+    pub fn id(&self, index: usize) -> NodeId {
         *self.identities[index].node_id()
     }
 
-    fn node(&self, index: usize) -> &ConsensusNode {
+    pub fn node(&self, index: usize) -> &ConsensusNode {
         self.nodes[index].as_ref().unwrap()
     }
 
-    async fn start(&mut self, index: usize) {
+    pub async fn start(&mut self, index: usize) {
         let provisioning = if index == 0 {
             Provisioning::Founder {
                 endpoint: self.callers[0].endpoint.clone(),
@@ -758,7 +760,7 @@ impl EndpointCluster {
         self.nodes[index] = Some(node);
     }
 
-    async fn stop(&mut self, index: usize) {
+    pub async fn stop(&mut self, index: usize) {
         let node = self.nodes[index].take().unwrap();
         self.registries[index].remove(self.id(index)).unwrap();
         node.shutdown().await.unwrap();
@@ -767,7 +769,7 @@ impl EndpointCluster {
     /// Runs `write` on whichever running node leads, again when that node lost its leadership
     /// first: on a busy machine heartbeats can miss the election deadline, which is real time.
     /// Only for writes that may be repeated (a command by its id, the same voter set).
-    async fn on_leader<T, E, F>(
+    pub async fn on_leader<T, E, F>(
         &self,
         write: impl Fn(ConsensusNode) -> F + Send + Sync,
         lost_leader: impl Fn(&E) -> bool + Send + Sync,
@@ -808,7 +810,7 @@ impl EndpointCluster {
         .await;
     }
 
-    async fn change_voters(&self, voters: BTreeMap<NodeId, String>) {
+    pub async fn change_voters(&self, voters: BTreeMap<NodeId, String>) {
         self.on_leader(
             |node| {
                 let voters = voters.clone();

@@ -9,11 +9,21 @@ use bmux_cluster_plugin_api::cluster_types::{
     WorkerExecutionState, WorkerLaunchResult, WorkerOperationClass, WorkerQueryResult,
     WorkerRegistryStats, WorkerServiceError,
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Mutex;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 pub const MAX_CONTROL_LEASE_DURATION_MS: u64 = 5_000;
+/// How long the outcome of an input or resize is kept to answer its retries. The attach client
+/// sends a command at most seven times over seconds, and gives each up at the transport's 30 s.
+const INTERACTIVE_OUTCOME_RETENTION_MS: u64 = 5 * 60 * 1_000;
+/// How many of those are kept: about 430 a second for the whole retention, on this worker.
+const INTERACTIVE_OUTCOME_CAPACITY: usize = 131_072;
+/// Lifecycle outcomes are kept for ADR-0003's 24 hours; there are few.
+const LIFECYCLE_OUTCOME_RETENTION_MS: u64 = 24 * 60 * 60 * 1_000;
+const LIFECYCLE_OUTCOME_CAPACITY: usize = 16_384;
+/// How long a lease's first check waits for this node to learn who leads the lease's term.
+const LEADER_OF_TERM_WAIT: Duration = Duration::from_secs(2);
 /// How long after its issue time (beyond its duration) an observe lease is still accepted, for
 /// clock differences between the issuing node and this one.
 const OBSERVE_CLOCK_SKEW_MS: u64 = 30_000;
@@ -139,9 +149,54 @@ pub struct WorkerRegistry<R, V> {
 struct WorkerRegistryInner {
     executions: BTreeMap<switchy_uuid::Uuid, WorkerRegistryEntry>,
     fence: WorkerFenceState,
-    command_outcomes: WorkerCommandDedup<RegistryOutcome>,
+    interactive_outcomes: WorkerCommandDedup<RegistryOutcome>,
+    lifecycle_outcomes: WorkerCommandDedup<RegistryOutcome>,
     /// Mutations whose effect is being applied, outside the lock.
     applying: BTreeSet<switchy_uuid::Uuid>,
+}
+
+impl WorkerRegistryInner {
+    /// The outcome already recorded for `command_id`, whichever class it was.
+    fn existing_outcome(
+        &self,
+        command_id: &CommandId,
+        fingerprint: &[u8],
+    ) -> Result<Option<RegistryOutcome>, WorkerServiceError> {
+        let interactive = self.interactive_outcomes.get(command_id, fingerprint)?;
+        if interactive.is_some() {
+            return Ok(interactive);
+        }
+        self.lifecycle_outcomes.get(command_id, fingerprint)
+    }
+
+    const fn outcomes(
+        &mut self,
+        class: WorkerOperationClass,
+    ) -> &mut WorkerCommandDedup<RegistryOutcome> {
+        match class {
+            WorkerOperationClass::Lifecycle => &mut self.lifecycle_outcomes,
+            WorkerOperationClass::Interactive | WorkerOperationClass::Observe => {
+                &mut self.interactive_outcomes
+            }
+        }
+    }
+
+    /// Refuses a new command whose outcome could not be kept: applying it would make its
+    /// retry apply it again.
+    fn ensure_outcome_room(
+        &mut self,
+        class: WorkerOperationClass,
+        now_ms: u64,
+    ) -> Result<(), WorkerServiceError> {
+        let applying = self.applying.len();
+        if self.outcomes(class).has_room(applying, now_ms) {
+            Ok(())
+        } else {
+            Err(WorkerServiceError::Unavailable {
+                reason: "too many recent commands to answer their retries; try again".to_string(),
+            })
+        }
+    }
 }
 
 struct WorkerRegistryEntry {
@@ -168,7 +223,14 @@ where
             inner: Mutex::new(WorkerRegistryInner {
                 executions: BTreeMap::new(),
                 fence: WorkerFenceState::default(),
-                command_outcomes: WorkerCommandDedup::default(),
+                interactive_outcomes: WorkerCommandDedup::new(
+                    INTERACTIVE_OUTCOME_RETENTION_MS,
+                    INTERACTIVE_OUTCOME_CAPACITY,
+                ),
+                lifecycle_outcomes: WorkerCommandDedup::new(
+                    LIFECYCLE_OUTCOME_RETENTION_MS,
+                    LIFECYCLE_OUTCOME_CAPACITY,
+                ),
                 applying: BTreeSet::new(),
             }),
         }
@@ -192,9 +254,7 @@ where
         // registry held; what the registry decides is checked again after.
         {
             let inner = self.lock()?;
-            if let Some(outcome) =
-                existing_outcome(&inner.command_outcomes, command_id, &fingerprint)?
-            {
+            if let Some(outcome) = inner.existing_outcome(command_id, &fingerprint)? {
                 return outcome_execution(outcome);
             }
             if let Some(existing) = inner.executions.get(&authority.execution_id.value) {
@@ -208,9 +268,7 @@ where
         let verified = verify_lease(&authority, &self.verifier).await?;
         {
             let mut inner = self.lock()?;
-            if let Some(outcome) =
-                existing_outcome(&inner.command_outcomes, command_id, &fingerprint)?
-            {
+            if let Some(outcome) = inner.existing_outcome(command_id, &fingerprint)? {
                 return outcome_execution(outcome);
             }
             if let Some(existing) = inner.executions.get(&authority.execution_id.value) {
@@ -228,6 +286,7 @@ where
                 monotonic_now_ms,
                 &verified,
             )?;
+            inner.ensure_outcome_room(WorkerOperationClass::Lifecycle, monotonic_now_ms)?;
         }
         let (session_id, pane_id) = self.runtime.launch(&authority, spec).await?;
         let execution = worker_execution(authority, session_id, pane_id);
@@ -245,12 +304,11 @@ where
                 },
             );
         }
-        record_outcome(
-            &mut inner.command_outcomes,
-            command_id,
-            fingerprint,
-            RegistryOutcome::Execution(Box::new(execution.clone())),
-        )?;
+        inner
+            .lifecycle_outcomes
+            .resolve(command_id, fingerprint, monotonic_now_ms, || {
+                RegistryOutcome::Execution(Box::new(execution.clone()))
+            })?;
         drop(inner);
         Ok(execution)
     }
@@ -272,9 +330,7 @@ where
         // registry held; what the registry decides is checked again after.
         {
             let inner = self.lock()?;
-            if let Some(outcome) =
-                existing_outcome(&inner.command_outcomes, command_id, &fingerprint)?
-            {
+            if let Some(outcome) = inner.existing_outcome(command_id, &fingerprint)? {
                 return outcome_execution(outcome);
             }
             ensure_new_execution(&inner.executions, &authority)?;
@@ -282,9 +338,7 @@ where
         let verified = verify_lease(&authority, &self.verifier).await?;
         {
             let mut inner = self.lock()?;
-            if let Some(outcome) =
-                existing_outcome(&inner.command_outcomes, command_id, &fingerprint)?
-            {
+            if let Some(outcome) = inner.existing_outcome(command_id, &fingerprint)? {
                 return outcome_execution(outcome);
             }
             ensure_new_execution(&inner.executions, &authority)?;
@@ -296,6 +350,7 @@ where
                 monotonic_now_ms,
                 &verified,
             )?;
+            inner.ensure_outcome_room(WorkerOperationClass::Lifecycle, monotonic_now_ms)?;
         }
         let (session_id, pane_id) = self.runtime.adopt(&authority, spec).await?;
         let execution = worker_execution(authority, session_id, pane_id);
@@ -307,12 +362,11 @@ where
                 execution: execution.clone(),
             },
         );
-        record_outcome(
-            &mut inner.command_outcomes,
-            command_id,
-            fingerprint,
-            RegistryOutcome::Execution(Box::new(execution.clone())),
-        )?;
+        inner
+            .lifecycle_outcomes
+            .resolve(command_id, fingerprint, monotonic_now_ms, || {
+                RegistryOutcome::Execution(Box::new(execution.clone()))
+            })?;
         drop(inner);
         Ok(execution)
     }
@@ -367,7 +421,14 @@ where
             command_id,
             authority,
             WorkerOperationClass::Interactive,
-            &(authority, cols, rows),
+            // The lease is left out, as for input.
+            &(
+                &authority.execution_id,
+                authority.generation,
+                &authority.principal_id,
+                cols,
+                rows,
+            ),
             monotonic_now_ms,
             |execution| {
                 self.runtime.resize(
@@ -612,13 +673,11 @@ where
         F: std::future::Future<Output = Result<(), WorkerServiceError>> + Send,
     {
         let fingerprint = fingerprint(request)?;
-        // The lease is verified (its issuer read from consensus) without the
-        // registry held; what the registry decides is checked again after.
-        {
+        // The lease is verified without the registry held; what the registry decides is
+        // checked again after.
+        let accepted = {
             let inner = self.lock()?;
-            if let Some(outcome) =
-                existing_outcome(&inner.command_outcomes, command_id, &fingerprint)?
-            {
+            if let Some(outcome) = inner.existing_outcome(command_id, &fingerprint)? {
                 return outcome_mutation(outcome);
             }
             // A retry that arrives while the first attempt is still being applied waits for its
@@ -628,13 +687,17 @@ where
                     reason: "the command is still being applied".to_string(),
                 });
             }
-        }
-        let verified = verify_lease(authority, &self.verifier).await?;
+            execution_entry(
+                &inner.executions,
+                &authority.execution_id,
+                authority.generation,
+            )?;
+            inner.fence.accepted_revision(authority, monotonic_now_ms)?
+        };
+        let verified = self.verified_lease(authority, accepted).await?;
         let execution = {
             let mut inner = self.lock()?;
-            if let Some(outcome) =
-                existing_outcome(&inner.command_outcomes, command_id, &fingerprint)?
-            {
+            if let Some(outcome) = inner.existing_outcome(command_id, &fingerprint)? {
                 return outcome_mutation(outcome);
             }
             // A retry that arrives while the first attempt is still being applied waits for its
@@ -659,6 +722,7 @@ where
                 monotonic_now_ms,
                 &verified,
             )?;
+            inner.ensure_outcome_room(class, monotonic_now_ms)?;
             let execution = execution_entry(
                 &inner.executions,
                 &authority.execution_id,
@@ -678,16 +742,77 @@ where
             generation: authority.generation,
             applied: true,
         };
-        {
-            record_outcome(
-                &mut inner.command_outcomes,
-                command_id,
-                fingerprint,
-                RegistryOutcome::Mutation(ack.clone()),
-            )?;
-        }
+        inner
+            .outcomes(class)
+            .resolve(command_id, fingerprint, monotonic_now_ms, || {
+                RegistryOutcome::Mutation(ack.clone())
+            })?;
         drop(inner);
         Ok(ack)
+    }
+
+    /// Verifies an interactive lease and accepts it ahead of the commands it authorizes.
+    /// Returns how many milliseconds it stays accepted.
+    ///
+    /// # Errors
+    ///
+    /// Returns fencing, verification, or registry lock failures.
+    pub async fn accept_lease(
+        &self,
+        authority: &WorkerAuthority,
+        monotonic_now_ms: u64,
+    ) -> Result<u64, WorkerServiceError> {
+        let accepted = {
+            let inner = self.lock()?;
+            execution_entry(
+                &inner.executions,
+                &authority.execution_id,
+                authority.generation,
+            )?;
+            inner.fence.accepted_revision(authority, monotonic_now_ms)?
+        };
+        let verified = self.verified_lease(authority, accepted).await?;
+        let mut inner = self.lock()?;
+        let expected = {
+            let entry = execution_entry(
+                &inner.executions,
+                &authority.execution_id,
+                authority.generation,
+            )?;
+            expected_authority(&self.local_node_id, &entry.execution.authority)
+        };
+        let remaining = inner.fence.validate_mutation(
+            &expected,
+            authority,
+            WorkerOperationClass::Interactive,
+            monotonic_now_ms,
+            &verified,
+        )?;
+        drop(inner);
+        Ok(remaining)
+    }
+
+    /// Proof that `authority` holds: verified against consensus, or, for a lease already
+    /// accepted (at control revision `accepted`), still consistent with what this node has
+    /// applied since. A lease that no longer is stops being accepted.
+    async fn verified_lease(
+        &self,
+        authority: &WorkerAuthority,
+        accepted: Option<u64>,
+    ) -> Result<VerifiedLease, WorkerServiceError> {
+        let Some(revision) = accepted else {
+            return verify_lease(authority, &self.verifier).await;
+        };
+        match self.verifier.recheck(authority, revision) {
+            Ok(revision) => Ok(VerifiedLease {
+                revision,
+                elapsed_ms: 0,
+            }),
+            Err(error) => {
+                self.lock()?.fence.revoke(authority);
+                Err(error)
+            }
+        }
     }
 
     fn lock(&self) -> Result<std::sync::MutexGuard<'_, WorkerRegistryInner>, WorkerServiceError> {
@@ -776,34 +901,6 @@ fn fingerprint(value: &impl serde::Serialize) -> Result<Vec<u8>, WorkerServiceEr
     Ok(switchy_digest::sha256(encoded).to_vec())
 }
 
-fn existing_outcome<T: Clone>(
-    dedup: &WorkerCommandDedup<T>,
-    command_id: &CommandId,
-    fingerprint: &[u8],
-) -> Result<Option<T>, WorkerServiceError> {
-    dedup
-        .outcomes
-        .get(&command_id.value)
-        .map_or(Ok(None), |(known, outcome)| {
-            if known == fingerprint {
-                Ok(Some(outcome.clone()))
-            } else {
-                Err(WorkerServiceError::CommandConflict)
-            }
-        })
-}
-
-fn record_outcome<T: Clone>(
-    dedup: &mut WorkerCommandDedup<T>,
-    command_id: &CommandId,
-    fingerprint: Vec<u8>,
-    outcome: T,
-) -> Result<(), WorkerServiceError> {
-    dedup
-        .resolve(command_id, fingerprint, || outcome)
-        .map(|_| ())
-}
-
 fn outcome_execution(outcome: RegistryOutcome) -> Result<WorkerExecution, WorkerServiceError> {
     match outcome {
         RegistryOutcome::Execution(execution) => Ok(*execution),
@@ -853,35 +950,150 @@ impl<C> WorkerLeaseVerifier for NodeSignatureLeaseVerifier<C>
 where
     C: crate::ClusterRuntimeOps + bmux_plugin::ServiceCaller + Send + Sync + 'static,
 {
-    async fn verify(&self, authority: &WorkerAuthority, payload: &[u8]) -> Result<(), String> {
-        let control = crate::consensus_network::ControlServiceHandle::new(
-            self.caller.clone(),
-            self.local_node_id,
-            self.nodes.clone(),
-        );
-        let members = control
-            .read_linearizable_or_forward()
-            .await
-            .map_err(|error| {
-                format!("authoritative worker lease membership read failed: {error:?}")
-            })?;
-        let issuer = members
-            .members
-            .iter()
-            .find(|member| member.node_id == authority.issuer_node_id)
-            .ok_or_else(|| "worker lease issuer is not a cluster member".to_string())?;
-        if issuer.state != bmux_cluster_plugin_api::cluster_types::ClusterMemberState::Active
-            || issuer.capabilities.consensus_role
-                != bmux_cluster_plugin_api::cluster_types::ClusterConsensusRole::Voter
-        {
-            return Err("worker lease issuer is not an active voter".to_string());
-        }
+    async fn verify(
+        &self,
+        authority: &WorkerAuthority,
+        payload: &[u8],
+    ) -> Result<u64, WorkerServiceError> {
+        // A node id is its public key, so a forged lease costs no consensus read.
         crate::membership::verify_node_signature(
             &authority.issuer_node_id,
             payload,
             &authority.lease_signature,
         )
+        .map_err(|reason| WorkerServiceError::InvalidRequest {
+            reason: format!("lease signature is invalid: {reason}"),
+        })?;
+        let control = crate::consensus_network::ControlServiceHandle::new(
+            self.caller.clone(),
+            self.local_node_id,
+            self.nodes.clone(),
+        );
+        let view = control
+            .read_linearizable_or_forward()
+            .await
+            .map_err(|error| WorkerServiceError::Unavailable {
+                reason: format!("authoritative worker lease membership read failed: {error:?}"),
+            })?;
+        require_active_voter(
+            view.members
+                .iter()
+                .find(|member| member.node_id == authority.issuer_node_id),
+        )?;
+        if authority.operation_class == WorkerOperationClass::Interactive {
+            require_assigned(
+                view.panes
+                    .iter()
+                    .find(|pane| pane.pane_id == authority.pane_id),
+                authority,
+            )?;
+            self.require_leader_of_term(authority).await?;
+        }
+        Ok(view.revision)
     }
+
+    fn recheck(
+        &self,
+        authority: &WorkerAuthority,
+        revision: u64,
+    ) -> Result<u64, WorkerServiceError> {
+        let node = self.nodes.get(self.local_node_id).map_err(|reason| {
+            WorkerServiceError::Unavailable {
+                reason: format!("worker lease check failed: {reason}"),
+            }
+        })?;
+        // This node may not have applied yet what the lease was verified against.
+        if node.control_revision() <= revision {
+            return Ok(revision);
+        }
+        node.with_applied(|state| {
+            if state.revision <= revision {
+                return Ok(revision);
+            }
+            require_active_voter(state.members.get(&authority.issuer_node_id))?;
+            require_assigned(state.panes.get(&authority.pane_id.value), authority)?;
+            Ok(state.revision)
+        })
+    }
+}
+
+impl<C: Send + Sync> NodeSignatureLeaseVerifier<C> {
+    /// Interactive leases come from the leader of their term only (ADR-0002): one issuer a
+    /// term is what gives them one order.
+    async fn require_leader_of_term(
+        &self,
+        authority: &WorkerAuthority,
+    ) -> Result<(), WorkerServiceError> {
+        let unavailable = |reason: &str| WorkerServiceError::Unavailable {
+            reason: format!("worker lease check failed: {reason}"),
+        };
+        let node = self
+            .nodes
+            .get(self.local_node_id)
+            .map_err(|reason| unavailable(&reason))?;
+        let mut status = node.status_watch();
+        // A new leader's first message can still be on its way here.
+        let known = status.wait_for(|now| {
+            now.term.0 > authority.control_term
+                || (now.term.0 == authority.control_term && now.leader.is_some())
+        });
+        let now = bmux_plugin_sdk::rt::time::timeout(LEADER_OF_TERM_WAIT, known)
+            .await
+            .map_err(|_| unavailable("this worker does not know the lease's term yet"))?
+            .map_err(|_| unavailable("the consensus node stopped"))?
+            .clone();
+        if now.term.0 > authority.control_term {
+            return Err(WorkerServiceError::StaleTerm {
+                expected_minimum: now.term.0,
+                received: authority.control_term,
+            });
+        }
+        if now.leader.map(|leader| leader.to_string()).as_ref() != Some(&authority.issuer_node_id) {
+            return Err(WorkerServiceError::AuthorityMismatch);
+        }
+        Ok(())
+    }
+}
+
+/// A lease whose issuer is not an active voter (any longer) is no authority; the ingress asks
+/// the current leader for another.
+fn require_active_voter(
+    issuer: Option<&bmux_cluster_plugin_api::cluster_types::ClusterMember>,
+) -> Result<(), WorkerServiceError> {
+    let active = issuer.is_some_and(|issuer| {
+        issuer.state == bmux_cluster_plugin_api::cluster_types::ClusterMemberState::Active
+            && issuer.capabilities.consensus_role
+                == bmux_cluster_plugin_api::cluster_types::ClusterConsensusRole::Voter
+    });
+    if active {
+        Ok(())
+    } else {
+        Err(WorkerServiceError::AuthorityMismatch)
+    }
+}
+
+/// The committed assignment of the lease's pane is still the lease's execution generation.
+fn require_assigned(
+    pane: Option<&bmux_cluster_plugin_api::cluster_types::LogicalPaneRecord>,
+    authority: &WorkerAuthority,
+) -> Result<(), WorkerServiceError> {
+    let assignment = pane
+        .filter(|pane| pane.workspace_id == authority.workspace_id)
+        .and_then(|pane| pane.execution.as_ref())
+        .ok_or_else(|| WorkerServiceError::NotFound {
+            execution_id: authority.execution_id.clone(),
+        })?;
+    if assignment.generation != authority.generation {
+        return Err(WorkerServiceError::StaleGeneration {
+            expected: assignment.generation,
+            received: authority.generation,
+        });
+    }
+    let (execution_id, worker) = (&authority.execution_id, &authority.audience_node_id);
+    if assignment.execution_id != *execution_id || assignment.node_id != *worker {
+        return Err(WorkerServiceError::AuthorityMismatch);
+    }
+    Ok(())
 }
 
 /// Generated worker-service provider around one private execution registry.
@@ -1049,6 +1261,19 @@ where
     V: WorkerLeaseVerifier + 'static,
     C: crate::ClusterRuntimeOps + Send + Sync + 'static,
 {
+    fn accept_lease<'a>(
+        &'a self,
+        authority: WorkerAuthority,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<u64, WorkerServiceError>> + Send + 'a>,
+    > {
+        Box::pin(async move {
+            self.registry
+                .accept_lease(&authority, self.monotonic_now_ms())
+                .await
+        })
+    }
+
     fn launch<'a>(
         &'a self,
         command_id: CommandId,
@@ -1251,29 +1476,50 @@ where
 }
 
 pub trait WorkerLeaseVerifier: Send + Sync {
-    /// Verifies the signature over the canonical authority fields excluding
-    /// `lease_signature`.
+    /// Verifies a lease this worker has not accepted yet: the signature over the canonical
+    /// authority fields excluding `lease_signature`, its signer's authority, and for an
+    /// interactive lease the assignment it names. Returns the control revision it holds at.
     ///
     /// # Errors
     ///
-    /// Returns a reason when the signature or signer is invalid.
+    /// Returns why the lease is refused, or that it could not be verified now.
     fn verify(
         &self,
         authority: &WorkerAuthority,
         signed_payload: &[u8],
-    ) -> impl std::future::Future<Output = Result<(), String>> + Send;
+    ) -> impl std::future::Future<Output = Result<u64, WorkerServiceError>> + Send;
+
+    /// Checks a lease verified at control `revision` against the control state this node has
+    /// applied since, without a consensus read, and returns the revision it holds at now.
+    ///
+    /// # Errors
+    ///
+    /// Returns why the lease no longer holds.
+    fn recheck(
+        &self,
+        authority: &WorkerAuthority,
+        revision: u64,
+    ) -> Result<u64, WorkerServiceError>;
 }
 
 /// Proof that a lease's duration is admissible and its signature verified
 /// ([`verify_lease`]): checked before the registry is locked, since the
 /// issuer's membership is read from consensus.
-pub struct VerifiedLease(());
+pub struct VerifiedLease {
+    /// The control revision the lease was found to hold at.
+    revision: u64,
+    /// How long verifying took: it counts against the lease.
+    elapsed_ms: u64,
+}
 
 impl VerifiedLease {
     /// A lease whose signature the test accepts.
     #[cfg(test)]
     pub(crate) const fn assumed() -> Self {
-        Self(())
+        Self {
+            revision: 0,
+            elapsed_ms: 0,
+        }
     }
 }
 
@@ -1281,21 +1527,20 @@ impl VerifiedLease {
 ///
 /// # Errors
 ///
-/// Returns a generated worker service error for an inadmissible duration or
-/// an invalid signature or signer.
+/// Returns a generated worker service error for an inadmissible duration, an
+/// invalid signature or signer, or a failed consensus read.
 pub async fn verify_lease(
     authority: &WorkerAuthority,
     verifier: &impl WorkerLeaseVerifier,
 ) -> Result<VerifiedLease, WorkerServiceError> {
     validate_lease_duration(authority)?;
     let signed = canonical_unsigned_authority(authority)?;
-    verifier
-        .verify(authority, &signed)
-        .await
-        .map_err(|reason| WorkerServiceError::InvalidRequest {
-            reason: format!("lease signature is invalid: {reason}"),
-        })?;
-    Ok(VerifiedLease(()))
+    let started = Instant::now();
+    let revision = verifier.verify(authority, &signed).await?;
+    Ok(VerifiedLease {
+        revision,
+        elapsed_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+    })
 }
 
 fn validate_lease_duration(authority: &WorkerAuthority) -> Result<(), WorkerServiceError> {
@@ -1309,13 +1554,50 @@ fn validate_lease_duration(authority: &WorkerAuthority) -> Result<(), WorkerServ
     Ok(())
 }
 
+/// What was accepted for one execution at its highest term and sequence.
+///
+/// The leader gives leases of several holders (members typing into one pane) the same sequence
+/// while nothing has to be fenced off, so none of them is older authority than another; it
+/// advances the sequence when something has to be (see `worker_leases::LeaseLedger`).
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct AcceptedLease {
+struct AcceptedAuthority {
     term: u64,
     sequence: u64,
-    lease_id: switchy_uuid::Uuid,
-    accepted_monotonic_ms: u64,
-    duration_ms: u64,
+    leases: BTreeMap<switchy_uuid::Uuid, AcceptedLease>,
+    /// The latest issue time among leases of this sequence no longer kept. The leader's issue
+    /// times only grow within a term, so a lease not kept and no newer than this may be a
+    /// replay of an expired one.
+    forgotten_issued_at_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct AcceptedLease {
+    authority: WorkerAuthority,
+    expires_monotonic_ms: u64,
+    /// The control revision the lease last held at.
+    revision: u64,
+}
+
+impl AcceptedAuthority {
+    const fn new((term, sequence): (u64, u64)) -> Self {
+        Self {
+            term,
+            sequence,
+            leases: BTreeMap::new(),
+            forgotten_issued_at_ms: None,
+        }
+    }
+
+    fn forget(&mut self, forget: impl Fn(&AcceptedLease) -> bool) {
+        let forgotten = &mut self.forgotten_issued_at_ms;
+        self.leases.retain(|_, lease| {
+            let drop = forget(lease);
+            if drop {
+                *forgotten = (*forgotten).max(Some(lease.authority.lease_issued_at_unix_ms));
+            }
+            !drop
+        });
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1330,7 +1612,7 @@ pub struct WorkerExecutionAuthority {
 
 #[derive(Debug, Clone, Default)]
 pub struct WorkerFenceState {
-    accepted: BTreeMap<switchy_uuid::Uuid, AcceptedLease>,
+    accepted: BTreeMap<switchy_uuid::Uuid, AcceptedAuthority>,
 }
 
 impl WorkerFenceState {
@@ -1339,7 +1621,9 @@ impl WorkerFenceState {
     ///
     /// `monotonic_now_ms` must come from a process-local monotonic clock. A new
     /// process starts with an empty `WorkerFenceState`, invalidating old cached
-    /// lease acceptance as required by the lease model.
+    /// lease acceptance as required by the lease model. A lease expires its duration after
+    /// it is first received here, however long verifying it took. Returns how many
+    /// milliseconds it has left.
     ///
     /// # Errors
     ///
@@ -1351,52 +1635,106 @@ impl WorkerFenceState {
         authority: &WorkerAuthority,
         required_class: WorkerOperationClass,
         monotonic_now_ms: u64,
-        _verified: &VerifiedLease,
-    ) -> Result<(), WorkerServiceError> {
+        verified: &VerifiedLease,
+    ) -> Result<u64, WorkerServiceError> {
         validate_scope(expected, authority, required_class)?;
         validate_lease_duration(authority)?;
-
-        if let Some(previous) = self.accepted.get(&authority.execution_id.value) {
-            if authority.control_term < previous.term {
+        let now_ms = monotonic_now_ms.saturating_add(verified.elapsed_ms);
+        let rank = (authority.control_term, authority.lease_sequence);
+        if let Some(accepted) = self.accepted.get_mut(&authority.execution_id.value) {
+            if rank < (accepted.term, accepted.sequence) {
                 return Err(WorkerServiceError::StaleTerm {
-                    expected_minimum: previous.term,
+                    expected_minimum: accepted.term,
                     received: authority.control_term,
                 });
             }
-            if authority.control_term == previous.term {
-                if authority.lease_sequence < previous.sequence {
-                    return Err(WorkerServiceError::StaleTerm {
-                        expected_minimum: previous.term,
-                        received: authority.control_term,
-                    });
+            if rank == (accepted.term, accepted.sequence) {
+                if let Some(lease) = accepted.leases.get_mut(&authority.lease_id) {
+                    let remaining = accepted_remaining(lease, authority, now_ms)?;
+                    lease.revision = lease.revision.max(verified.revision);
+                    return Ok(remaining);
                 }
-                if authority.lease_sequence == previous.sequence {
-                    if authority.lease_id != previous.lease_id {
-                        return Err(WorkerServiceError::AuthorityMismatch);
-                    }
-                    if monotonic_now_ms
-                        >= previous
-                            .accepted_monotonic_ms
-                            .saturating_add(previous.duration_ms)
-                    {
-                        return Err(WorkerServiceError::LeaseExpired);
-                    }
-                    return Ok(());
+                // Only interactive leases share a sequence.
+                let interactive = WorkerOperationClass::Interactive;
+                if authority.operation_class != interactive
+                    || accepted
+                        .leases
+                        .values()
+                        .any(|lease| lease.authority.operation_class != interactive)
+                {
+                    return Err(WorkerServiceError::AuthorityMismatch);
+                }
+                accepted.forget(|lease| lease.expires_monotonic_ms <= now_ms);
+                if accepted.forgotten_issued_at_ms >= Some(authority.lease_issued_at_unix_ms) {
+                    return Err(WorkerServiceError::LeaseExpired);
                 }
             }
         }
-
-        self.accepted.insert(
-            authority.execution_id.value,
+        let expires_monotonic_ms = monotonic_now_ms.saturating_add(authority.lease_duration_ms);
+        let remaining = expires_monotonic_ms.saturating_sub(now_ms);
+        if remaining == 0 {
+            return Err(WorkerServiceError::LeaseExpired);
+        }
+        let accepted = self
+            .accepted
+            .entry(authority.execution_id.value)
+            .or_insert_with(|| AcceptedAuthority::new(rank));
+        if rank != (accepted.term, accepted.sequence) {
+            // Newer authority fences off every lease before it.
+            *accepted = AcceptedAuthority::new(rank);
+        }
+        accepted.leases.insert(
+            authority.lease_id,
             AcceptedLease {
-                term: authority.control_term,
-                sequence: authority.lease_sequence,
-                lease_id: authority.lease_id,
-                accepted_monotonic_ms: monotonic_now_ms,
-                duration_ms: authority.lease_duration_ms,
+                authority: authority.clone(),
+                expires_monotonic_ms,
+                revision: verified.revision,
             },
         );
-        Ok(())
+        Ok(remaining)
+    }
+
+    /// The control revision an accepted lease last held at, or `None` for one not accepted
+    /// here (or no longer), which has to be verified.
+    ///
+    /// # Errors
+    ///
+    /// Returns expiry, or a mismatch with what was accepted under the lease's id.
+    pub fn accepted_revision(
+        &self,
+        authority: &WorkerAuthority,
+        monotonic_now_ms: u64,
+    ) -> Result<Option<u64>, WorkerServiceError> {
+        self.accepted
+            .get(&authority.execution_id.value)
+            .and_then(|accepted| accepted.leases.get(&authority.lease_id))
+            .map(|lease| {
+                accepted_remaining(lease, authority, monotonic_now_ms).map(|_| lease.revision)
+            })
+            .transpose()
+    }
+
+    /// Stops accepting a lease, for good.
+    pub fn revoke(&mut self, authority: &WorkerAuthority) {
+        if let Some(accepted) = self.accepted.get_mut(&authority.execution_id.value) {
+            accepted.forget(|lease| lease.authority.lease_id == authority.lease_id);
+        }
+    }
+}
+
+/// How long the accepted `lease` has left at `now_ms`, when `authority` is that very lease.
+fn accepted_remaining(
+    lease: &AcceptedLease,
+    authority: &WorkerAuthority,
+    now_ms: u64,
+) -> Result<u64, WorkerServiceError> {
+    // Its signature was verified for these exact fields only.
+    if lease.authority != *authority {
+        return Err(WorkerServiceError::AuthorityMismatch);
+    }
+    match lease.expires_monotonic_ms.saturating_sub(now_ms) {
+        0 => Err(WorkerServiceError::LeaseExpired),
+        remaining => Ok(remaining),
     }
 }
 
@@ -1524,20 +1862,59 @@ pub(crate) fn canonical_unsigned_authority(
     })
 }
 
+/// Recent command outcomes, for answering retries.
+///
+/// Each is kept for `retention_ms`, and at most `capacity` of them. One within its retention is never dropped to make room for another; the
+/// new command is refused instead ([`Self::has_room`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkerCommandDedup<T> {
     outcomes: BTreeMap<switchy_uuid::Uuid, (Vec<u8>, T)>,
-}
-
-impl<T> Default for WorkerCommandDedup<T> {
-    fn default() -> Self {
-        Self {
-            outcomes: BTreeMap::new(),
-        }
-    }
+    /// When each outcome was recorded, oldest first.
+    recorded: VecDeque<(u64, switchy_uuid::Uuid)>,
+    retention_ms: u64,
+    capacity: usize,
 }
 
 impl<T: Clone> WorkerCommandDedup<T> {
+    #[must_use]
+    pub const fn new(retention_ms: u64, capacity: usize) -> Self {
+        Self {
+            outcomes: BTreeMap::new(),
+            recorded: VecDeque::new(),
+            retention_ms,
+            capacity,
+        }
+    }
+
+    /// The outcome recorded for `command_id`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `command-conflict` when the id was used for another request.
+    pub fn get(
+        &self,
+        command_id: &CommandId,
+        fingerprint: &[u8],
+    ) -> Result<Option<T>, WorkerServiceError> {
+        match self.outcomes.get(&command_id.value) {
+            None => Ok(None),
+            Some((known, outcome)) if known == fingerprint => Ok(Some(outcome.clone())),
+            Some(_) => Err(WorkerServiceError::CommandConflict),
+        }
+    }
+
+    /// Drops outcomes past their retention, and returns whether `pending` more commands and
+    /// one new one fit.
+    pub fn has_room(&mut self, pending: usize, now_ms: u64) -> bool {
+        while let Some((recorded_ms, id)) = self.recorded.front()
+            && recorded_ms.saturating_add(self.retention_ms) <= now_ms
+        {
+            self.outcomes.remove(id);
+            self.recorded.pop_front();
+        }
+        self.outcomes.len().saturating_add(pending) < self.capacity
+    }
+
     /// Returns an existing idempotent outcome or records the newly computed
     /// one. Reusing a command ID with another fingerprint fails closed.
     ///
@@ -1548,18 +1925,21 @@ impl<T: Clone> WorkerCommandDedup<T> {
         &mut self,
         command_id: &CommandId,
         fingerprint: Vec<u8>,
+        now_ms: u64,
         compute: impl FnOnce() -> T,
     ) -> Result<T, WorkerServiceError> {
-        if let Some((existing, outcome)) = self.outcomes.get(&command_id.value) {
-            return if existing == &fingerprint {
-                Ok(outcome.clone())
-            } else {
-                Err(WorkerServiceError::CommandConflict)
-            };
+        if let Some(outcome) = self.get(command_id, &fingerprint)? {
+            return Ok(outcome);
         }
         let outcome = compute();
         self.outcomes
             .insert(command_id.value, (fingerprint, outcome.clone()));
+        // Commands finish out of order: keep the order `has_room` relies on.
+        let now_ms = self
+            .recorded
+            .back()
+            .map_or(now_ms, |(latest, _)| now_ms.max(*latest));
+        self.recorded.push_back((now_ms, command_id.value));
         Ok(outcome)
     }
 }
@@ -1700,12 +2080,17 @@ mod tests {
 
     #[allow(clippy::unused_async_trait_impl)]
     impl WorkerLeaseVerifier for AcceptSignature {
-        async fn verify(&self, _authority: &WorkerAuthority, signed: &[u8]) -> Result<(), String> {
-            if signed.is_empty() {
-                Err("empty signed payload".to_string())
-            } else {
-                Ok(())
-            }
+        async fn verify(
+            &self,
+            _authority: &WorkerAuthority,
+            signed: &[u8],
+        ) -> Result<u64, WorkerServiceError> {
+            assert!(!signed.is_empty(), "the signed payload is never empty");
+            Ok(0)
+        }
+
+        fn recheck(&self, _: &WorkerAuthority, revision: u64) -> Result<u64, WorkerServiceError> {
+            Ok(revision)
         }
     }
 
@@ -1808,8 +2193,9 @@ mod tests {
             ),
             Err(WorkerServiceError::StaleTerm { .. })
         ));
+        // The same lease with other content was not what the signature was verified for.
         let mut conflicting = authority(2, 3);
-        conflicting.lease_id = switchy_uuid::Uuid::from_u128(999);
+        conflicting.principal_id = "principal:other".to_string();
         assert_eq!(
             state.validate_mutation(
                 &expected,
@@ -1830,6 +2216,48 @@ mod tests {
             ),
             Err(WorkerServiceError::LeaseExpired)
         );
+    }
+
+    /// Holders of one sequence are accepted side by side, a replayed or lifecycle lease at it is
+    /// not, and the next sequence ends them all.
+    #[test]
+    fn leases_of_one_sequence_are_shared_until_the_sequence_advances() {
+        let expected = expected();
+        let interactive = WorkerOperationClass::Interactive;
+        let mut state = WorkerFenceState::default();
+        let mut accept = |lease: &WorkerAuthority, class, now| {
+            state.validate_mutation(&expected, lease, class, now, &VerifiedLease::assumed())
+        };
+        let lease = |id: u128, sequence, issued_at| {
+            let mut lease = authority(2, sequence);
+            lease.lease_id = switchy_uuid::Uuid::from_u128(id);
+            lease.lease_issued_at_unix_ms = issued_at;
+            lease
+        };
+        let (one, other) = (lease(1, 3, 10), lease(2, 3, 11));
+        assert_eq!(accept(&one, interactive, 0), Ok(5_000));
+        assert_eq!(accept(&other, interactive, 1_000), Ok(5_000));
+        assert_eq!(accept(&one, interactive, 1_001), Ok(3_999));
+        assert_eq!(accept(&other, interactive, 1_002), Ok(4_998));
+        let mut lifecycle = lease(3, 3, 12);
+        lifecycle.operation_class = WorkerOperationClass::Lifecycle;
+        assert_eq!(
+            accept(&lifecycle, WorkerOperationClass::Lifecycle, 1_003),
+            Err(WorkerServiceError::AuthorityMismatch)
+        );
+        // Accepting a renewal forgets the expired lease; its replay is refused.
+        assert_eq!(accept(&lease(4, 3, 13), interactive, 5_500), Ok(5_000));
+        assert_eq!(
+            accept(&one, interactive, 5_501),
+            Err(WorkerServiceError::LeaseExpired)
+        );
+        assert_eq!(accept(&lease(5, 4, 14), interactive, 5_502), Ok(5_000));
+        for fenced in [&other, &lease(4, 3, 13)] {
+            assert!(matches!(
+                accept(fenced, interactive, 5_503),
+                Err(WorkerServiceError::StaleTerm { .. })
+            ));
+        }
     }
 
     #[test]
@@ -2216,12 +2644,102 @@ mod tests {
         let id = CommandId {
             value: switchy_uuid::Uuid::from_u128(1),
         };
-        let mut dedup = WorkerCommandDedup::default();
-        assert_eq!(dedup.resolve(&id, vec![1], || 7).unwrap(), 7);
-        assert_eq!(dedup.resolve(&id, vec![1], || 8).unwrap(), 7);
+        let mut dedup = WorkerCommandDedup::new(100, 2);
+        assert_eq!(dedup.resolve(&id, vec![1], 0, || 7).unwrap(), 7);
+        assert_eq!(dedup.resolve(&id, vec![1], 1, || 8).unwrap(), 7);
         assert_eq!(
-            dedup.resolve(&id, vec![2], || 9),
+            dedup.resolve(&id, vec![2], 1, || 9),
             Err(WorkerServiceError::CommandConflict)
         );
+    }
+
+    /// Room is made only by outcomes past their retention, and commands under way count.
+    #[test]
+    fn worker_command_dedup_is_bounded_and_keeps_what_is_within_retention() {
+        let id = |value| CommandId {
+            value: switchy_uuid::Uuid::from_u128(value),
+        };
+        let mut dedup = WorkerCommandDedup::new(100, 2);
+        assert!(!dedup.has_room(2, 0));
+        dedup.resolve(&id(1), vec![1], 0, || 1).unwrap();
+        dedup.resolve(&id(2), vec![1], 50, || 2).unwrap();
+        assert!(!dedup.has_room(0, 99));
+        assert_eq!(dedup.get(&id(1), &[1]).unwrap(), Some(1));
+        assert!(dedup.has_room(0, 100));
+        assert_eq!(dedup.get(&id(1), &[1]).unwrap(), None);
+        assert_eq!(dedup.get(&id(2), &[1]).unwrap(), Some(2));
+    }
+
+    /// Hours of typing: memory follows the retention window, not how much was typed, and a
+    /// retry within the window is still applied once.
+    #[switchy_async::test]
+    async fn registry_memory_stays_bounded_over_a_long_input_run() {
+        const KEYS: u64 = 200_000;
+        const KEY_INTERVAL_MS: u64 = 50;
+        let registry =
+            WorkerRegistry::new("node:local", FakePaneRuntime::default(), AcceptSignature);
+        launch_for_input(&registry).await;
+        let mut lease = authority(1, 2);
+        let mut now = 0;
+        for key in 0..KEYS {
+            now = 10 + key * KEY_INTERVAL_MS;
+            if key % 30 == 0 {
+                lease.lease_id = switchy_uuid::Uuid::from_u128(u128::from(key) + 1);
+                lease.lease_issued_at_unix_ms = key + 1;
+                registry.accept_lease(&lease, now).await.unwrap();
+            }
+            let command = CommandId {
+                value: switchy_uuid::Uuid::from_u128(1_000 + u128::from(key)),
+            };
+            registry.input(&command, &lease, b"k", now).await.unwrap();
+        }
+        let applied = registry.runtime.calls.lock().unwrap().len();
+        for key in [KEYS - 1, KEYS - 5_000] {
+            let command = CommandId {
+                value: switchy_uuid::Uuid::from_u128(1_000 + u128::from(key)),
+            };
+            registry.input(&command, &lease, b"k", now).await.unwrap();
+        }
+        assert_eq!(registry.runtime.calls.lock().unwrap().len(), applied);
+        let inner = registry.lock().unwrap();
+        let window = usize::try_from(INTERACTIVE_OUTCOME_RETENTION_MS / KEY_INTERVAL_MS).unwrap();
+        assert!(inner.interactive_outcomes.outcomes.len() <= window + 1);
+        assert_eq!(
+            inner.interactive_outcomes.recorded.len(),
+            inner.interactive_outcomes.outcomes.len()
+        );
+        assert!(inner.applying.is_empty());
+        let leases: usize = inner
+            .fence
+            .accepted
+            .values()
+            .map(|accepted| accepted.leases.len())
+            .sum();
+        assert!(leases <= 5, "{leases} leases kept");
+        drop(inner);
+    }
+
+    /// Launches the execution of [`expected`] with a lifecycle lease at (1, 1).
+    async fn launch_for_input(registry: &WorkerRegistry<FakePaneRuntime, AcceptSignature>) {
+        let mut lifecycle = authority(1, 1);
+        lifecycle.operation_class = WorkerOperationClass::Lifecycle;
+        registry
+            .launch(
+                &CommandId {
+                    value: switchy_uuid::Uuid::from_u128(51),
+                },
+                lifecycle,
+                &WorkerLaunchSpec {
+                    program: Some("sh".to_string()),
+                    args: Vec::new(),
+                    cwd: None,
+                    env: Vec::new(),
+                    cols: 80,
+                    rows: 24,
+                },
+                0,
+            )
+            .await
+            .unwrap();
     }
 }
