@@ -51,6 +51,10 @@ systemd.user.services.bmux-server = {
     ExecStart = "${pkgs.bmux}/bin/bmux server start";
     Restart = "on-failure";
     RestartSec = 1;
+    # Stopping saves the final state: signal the server alone, not the programs
+    # in its panes, and wait longer than it takes at most.
+    KillMode = "mixed";
+    TimeoutStopSec = 75;
   };
   Install.WantedBy = [ "default.target" ];
 };
@@ -69,6 +73,8 @@ launchd.agents.bmux-server = {
       SuccessfulExit = false;
     };
     ProcessType = "Background";
+    # Longer than stopping, which saves the final state, takes at most.
+    ExitTimeOut = 75;
   };
 };
 ```
