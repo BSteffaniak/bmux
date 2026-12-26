@@ -40,7 +40,7 @@ fn damage(snapshot: &std::path::Path, name: &str) {
     );
     let saved: serde_json::Value =
         serde_json::from_slice(&envelope.sections[sessions].bytes).unwrap();
-    let id = saved["sessions"]
+    let id = saved
         .as_array()
         .unwrap()
         .iter()
@@ -69,6 +69,11 @@ fn whoever_attaches_reads_which_session_was_not_restored() {
     for name in ["alpha", "bravo", "charlie"] {
         support::assert_success(&server.run(&["session", "new", name]), "create session");
     }
+    // A tab in the default view, so that attaching shows something.
+    support::assert_success(
+        &server.run(&["new-tab", "--session", "charlie", "--name", "lifeboat"]),
+        "create tab",
+    );
     support::assert_success(&server.run(&["server", "save"]), "save the sessions");
     server.kill();
     let runtime = server.data_dir.join("runtime");
@@ -86,11 +91,17 @@ fn whoever_attaches_reads_which_session_was_not_restored() {
         &[
             "wait",
             "--text",
-            "Not all of your saved sessions were restored",
+            "Some sessions were not restored",
             "--timeout",
             "60",
         ],
         "the notice",
+    );
+    drive.ok(&["expect", "--text", "session 'bravo'"], "which session");
+    let status = text(&server.run(&["server", "status"]));
+    assert!(
+        status.contains("session 'bravo'") && status.contains(".unrestored-"),
+        "{status}"
     );
 
     // Saving went on, and what was left out is beside the snapshot.
@@ -103,10 +114,11 @@ fn whoever_attaches_reads_which_session_was_not_restored() {
     assert_eq!(copies, 1);
 
     // A restore over running sessions is refused, and they go on.
+    let listed = server.run(&["session", "list"]).stdout;
     let refused = server.run(&["server", "restore", "--yes"]);
     assert!(!refused.status.success(), "{}", text(&refused));
     support::assert_success(&server.run(&["server", "save"]), "save after the refusal");
-    assert_eq!(text(&server.run(&["session", "list"])), listed);
+    assert_eq!(server.run(&["session", "list"]).stdout, listed);
 
     drop(drive);
     server.finish();
