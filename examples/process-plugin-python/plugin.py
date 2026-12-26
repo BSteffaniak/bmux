@@ -169,6 +169,19 @@ def encode_lifecycle_success_response(invocation_id: str) -> bytes:
     )
 
 
+def encode_event_response(invocation_id: str) -> bytes:
+    # ProcessInvocationResponse::Event { protocol_version, invocation_id,
+    #   status: None }.
+    return struct_variant(
+        "Event",
+        [
+            ("protocol_version", u16(PROTOCOL_VERSION)),
+            ("invocation_id", string(invocation_id)),
+            ("status", bytes([NONE])),
+        ],
+    )
+
+
 def read_raw_str(payload: bytes, offset: int) -> tuple[str, int]:
     length, start = decode_u32_leb128(payload, offset)
     if start + length > len(payload):
@@ -210,6 +223,9 @@ def handle_request(payload: bytes) -> list[bytes]:
             encode_publish(PRESENTATION_KIND, True, PRESENTATION.encode("utf-8")),
             encode_lifecycle_success_response(invocation_id),
         ]
+    if variant == "Event":
+        # The host's events; this example has no use for them.
+        return [encode_event_response(invocation_id)]
 
     return [
         encode_error_response(invocation_id, "unsupported request kind in python example", 2)
