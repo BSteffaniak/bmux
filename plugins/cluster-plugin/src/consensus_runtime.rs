@@ -322,10 +322,9 @@ fn open_or_initialize(
     let parent = path
         .parent()
         .ok_or_else(|| io::Error::other("owned store path has no parent"))?;
-    switchy_fs::sync::create_dir_all(parent)?;
-    if let Some(grandparent) = parent.parent() {
-        switchy_fs::sync::sync_directory(grandparent)?;
-    }
+    // Every directory above it too: a power cut that loses one of them loses the store, and
+    // a founder would then found the cluster again, without what it had acknowledged.
+    bmux_plugin::filesystem::create_dir_all_durable(parent)?;
     match provisioning {
         Provisioning::Founder { endpoint } => {
             let membership =
