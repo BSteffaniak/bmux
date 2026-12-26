@@ -2503,6 +2503,9 @@ pub struct BehaviorConfig {
     pub confirm_quit_destroy: bool,
     /// Terminal type exposed to pane processes via the TERM environment
     /// variable. Common values: bmux-256color, xterm-256color, screen-256color.
+    ///
+    /// Panes are also told of 24-bit color (`COLORTERM=truecolor`), except where this names a
+    /// terminal known to lack it: `dumb`, `ansi`, `linux` or a `vt` model such as `vt100`.
     pub pane_term: String,
     /// Enable per-shell runtime integration hooks that emit verbatim pane
     /// command and prompt metadata for resurrection.

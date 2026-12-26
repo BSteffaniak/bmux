@@ -4830,6 +4830,13 @@ fn configure_pane_terminal_env(
     command.env("TERM_PROGRAM", "bmux");
     command.env("TERM_PROGRAM_VERSION", env!("CARGO_PKG_VERSION"));
     command.env("BMUX_PANE", "1");
+    // A pane keeps 24-bit colors whatever TERM says, but one told to be a terminal without them
+    // was given that TERM to be treated as such.
+    if lacks_24_bit_color(pane_term) {
+        command.env_remove("COLORTERM");
+    } else {
+        command.env("COLORTERM", "truecolor");
+    }
 
     // Physical-host identity must not leak through the emulated pane boundary.
     command.env_remove("LC_TERMINAL");
@@ -4842,6 +4849,18 @@ fn configure_pane_terminal_env(
     } else {
         command.env_remove("BMUX_IMAGE_PROTOCOL");
     }
+}
+
+/// Whether `term` names a terminal known to have no 24-bit color, or a variant of one
+/// (`vt100-w`, `linux-16color`).
+fn lacks_24_bit_color(term: &str) -> bool {
+    let term = term.trim().to_ascii_lowercase();
+    let name = term.split(['-', '+']).next().unwrap_or_default();
+    // DEC's terminals are numbered; `vte` is a modern one.
+    let dec = name
+        .strip_prefix("vt")
+        .is_some_and(|model| model.starts_with(|digit: char| digit.is_ascii_digit()));
+    dec || matches!(name, "dumb" | "ansi" | "linux")
 }
 
 fn clear_managed_launch_env(command: &mut SpawnCommand) {
@@ -17075,6 +17094,94 @@ mod tests {
         assert!(grid.grid().history_truncated());
     }
 
+    /// A reply to a pane's query is input to that pane's program and to no other's, and both
+    /// panes are told of 24-bit color.
+    #[cfg(unix)]
+    #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_query_is_answered_to_the_pane_that_asked_alone() {
+        let host = crate::runtime::PaneRuntimeHost::detached();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let asked = root.path().join("asked");
+        let (exit_tx, _exit_rx) = mpsc::unbounded_channel();
+        let mut manager = SessionRuntimeManager::new(
+            host.clone(),
+            "/bin/sh".into(),
+            "xterm-256color".into(),
+            protocol_profile_for_term("xterm-256color"),
+            true,
+            None,
+            PanePaddingConfig::default(),
+            exit_tx,
+        );
+        let version = concat!("P>|bmux(", env!("CARGO_PKG_VERSION"), ")");
+        // Two escapes, and the terminator's backslash.
+        let reply = version.len() + 3;
+        // Waits for the other to have its answer, then reads whatever input came meanwhile.
+        let other = format!(
+            "stty raw -echo min 0 time 1; printf 'ready '; \
+             while [ ! -e '{}' ]; do sleep 0.05; done; \
+             printf '%s[%s]' \"$COLORTERM\" \"$(dd bs=64 count=1 2>/dev/null | tr -d '\\033')\"",
+            asked.display()
+        );
+        let asking = format!(
+            "stty raw -echo; printf '\\033[>q'; \
+             printf '%s[%s]' \"$COLORTERM\" \"$(head -c {reply} | tr -d '\\033\\\\')\""
+        );
+        let mut panes = Vec::new();
+        for script in [other, asking] {
+            let session_id = SessionId(crate::ids::new_uuid());
+            let mut prepared = manager
+                .prepare_fresh_program_runtime(
+                    session_id,
+                    None,
+                    Some(PaneLaunchSpec {
+                        program: "/bin/sh".into(),
+                        args: vec!["-c".into(), script],
+                        cwd: None,
+                        env: BTreeMap::new(),
+                    }),
+                    (5, 70),
+                )
+                .unwrap();
+            prepared.wait_until_ready().await.unwrap();
+            manager
+                .commit_fresh_runtime(session_id, &mut prepared)
+                .unwrap();
+            let pane = manager.runtimes[&session_id].panes.values().next().unwrap();
+            let execution = Arc::clone(&pane.execution);
+            let grid = Arc::clone(&pane.terminal_grid);
+            panes.push((ExecutionTestCleanup(execution), grid));
+            let (_, grid) = panes.last().unwrap();
+            // Each is running before the next starts; the last one, until it has its answer.
+            let shown = if panes.len() == 1 { "ready" } else { "]" };
+            wait_for_screen(grid, shown).await;
+        }
+        assert_eq!(screen(&panes[1].1), format!("truecolor[{version}]"));
+        std::fs::write(&asked, "").unwrap();
+        wait_for_screen(&panes[0].1, "]").await;
+        assert_eq!(screen(&panes[0].1), "ready truecolor[]");
+    }
+
+    /// The text a pane's grid shows.
+    #[cfg(unix)]
+    fn screen(grid: &Mutex<TerminalGridStream>) -> String {
+        let grid = grid.lock().unwrap();
+        bmux_terminal_grid::visible_text_trimmed(grid.grid(), 0, 5)
+            .trim()
+            .to_owned()
+    }
+
+    #[cfg(unix)]
+    async fn wait_for_screen(grid: &Mutex<TerminalGridStream>, text: &str) {
+        bmux_plugin_sdk::rt::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
+            while !screen(grid).contains(text) {
+                bmux_plugin_sdk::rt::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("{text:?} never showed: {:?}", screen(grid)));
+    }
+
     /// A job the pane's shell runs in its own group is retained as the pane's
     /// foreground while it runs, and the pane is back at its shell soon after
     /// the job ends, though neither prints anything.
@@ -18006,6 +18113,36 @@ exit 7"#
         );
         assert_eq!(command.get_env("LC_TERMINAL"), None);
         assert_eq!(command.get_env("KITTY_WINDOW_ID"), None);
+    }
+
+    #[test]
+    fn pane_terminal_environment_tells_of_24_bit_color_where_it_is_true() {
+        for (term, color) in [
+            ("bmux-256color", Some("truecolor")),
+            ("xterm-256color", Some("truecolor")),
+            ("screen-256color", Some("truecolor")),
+            // Not bmux's own, and as capable.
+            ("xterm-kitty", Some("truecolor")),
+            ("alacritty", Some("truecolor")),
+            ("foot", Some("truecolor")),
+            ("vte-256color", Some("truecolor")),
+            // Without it: the outer terminal's claim must not leak in either.
+            ("dumb", None),
+            ("vt100", None),
+            ("VT220-w", None),
+            ("linux", None),
+            ("linux-16color", None),
+            ("ansi", None),
+        ] {
+            let mut command = SpawnCommand::new("sh");
+            command.env("COLORTERM", "24bit");
+            configure_pane_terminal_env(&mut command, term, None);
+            assert_eq!(
+                command.get_env("COLORTERM"),
+                color.map(std::ffi::OsStr::new),
+                "{term}"
+            );
+        }
     }
 
     #[test]

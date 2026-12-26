@@ -52,6 +52,7 @@ pub(super) fn terminal_environment(
 ) -> Vec<EnvironmentEntry> {
     const OWNED: &[&str] = &[
         "TERM",
+        "COLORTERM",
         "TERM_PROGRAM",
         "TERM_PROGRAM_VERSION",
         "BMUX_PANE",
@@ -119,6 +120,27 @@ mod tests {
             );
         }
         assert!(validate(&overlaid).is_ok());
+    }
+
+    /// The pane decides whether there is 24-bit color, not the terminal the caller runs in.
+    #[test]
+    fn color_support_is_the_panes_whatever_the_caller_has() {
+        let color_term = |pane_term: &str, caller: Vec<EnvironmentEntry>| {
+            let mut command = bmux_pty::SpawnCommand::new("fixture");
+            super::super::configure_pane_terminal_env(&mut command, pane_term, None);
+            let overlaid = terminal_environment(caller, &command);
+            assert!(validate(&overlaid).is_ok());
+            let key = entry("COLORTERM", "").key;
+            overlaid
+                .into_iter()
+                .find(|entry| entry.key == key)
+                .map(|entry| entry.value)
+        };
+        let truecolor = Some(entry("COLORTERM", "truecolor").value);
+        for caller in [vec![], vec![entry("COLORTERM", "24bit")]] {
+            assert_eq!(color_term("bmux-256color", caller.clone()), truecolor);
+            assert_eq!(color_term("dumb", caller), None);
+        }
     }
 
     #[cfg(windows)]
