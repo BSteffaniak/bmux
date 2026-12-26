@@ -19,6 +19,7 @@ driver directories or named by LAVAPIPE_ICD (its ICD file).
 import argparse
 from array import array
 from collections import Counter
+import contextlib
 import ctypes
 import json
 import operator
@@ -127,6 +128,9 @@ class Image:
         )
         return near / len(self.pixels)
 
+    def count(self, colour):
+        return sum(pixel & 0xFFFFFF == colour for pixel in self.pixels)
+
     def save(self, path):
         data = self.pixels.tobytes()
         rgb = bytearray(self.width * self.height * 3)
@@ -221,10 +225,37 @@ class LinuxDesktop:
     def resize(self, width, height):
         self.xdotool("windowsize", self.window, width, height)
 
-    def close_window(self):
-        """WM_DELETE_WINDOW, which a window manager sends for its close button."""
+    @staticmethod
+    def x11():
         x11 = ctypes.CDLL("libX11.so.6")
         x11.XOpenDisplay.restype = ctypes.c_void_p
+        return x11
+
+    def cover(self, colour):
+        """Shows a window of `colour` over the middle of bterm's; returns what removes it."""
+        x11 = self.x11()
+        x11.XDefaultRootWindow.restype = x11.XCreateSimpleWindow.restype = ctypes.c_ulong
+        x11.XDefaultRootWindow.argtypes = [ctypes.c_void_p]
+        x11.XCreateSimpleWindow.argtypes = (
+            [ctypes.c_void_p, ctypes.c_ulong] + [ctypes.c_int] * 2 + [ctypes.c_uint] * 3
+            + [ctypes.c_ulong] * 2
+        )
+        x11.XMapRaised.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+        x11.XSync.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        x11.XCloseDisplay.argtypes = [ctypes.c_void_p]
+        display = x11.XOpenDisplay(self.display.encode())
+        left, top, width, height = self.rectangle()
+        window = x11.XCreateSimpleWindow(
+            display, x11.XDefaultRootWindow(display), left + width // 4, top + height // 4,
+            width // 2, height // 2, 0, 0, colour,
+        )
+        x11.XMapRaised(display, window)
+        x11.XSync(display, 0)
+        return lambda: x11.XCloseDisplay(display)  # which destroys its windows
+
+    def close_window(self):
+        """WM_DELETE_WINDOW, which a window manager sends for its close button."""
+        x11 = self.x11()
         x11.XInternAtom.restype = ctypes.c_ulong
         x11.XInternAtom.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int]
         x11.XSendEvent.argtypes = [
@@ -597,6 +628,51 @@ class Smoke:
         share = self.picture("2-typed").magenta()
         return f"the shell has {self.size[0]} rows, {self.size[1]} columns; output on {share:.0%} of the window"
 
+    @contextlib.contextmanager
+    def drawing(self, setup, words):
+        """Meanwhile, the shell writes `words` (printf's) over and over, after `setup`."""
+        end = self.root / secrets.token_hex(4)
+        self.desktop.type_line(
+            f"printf '{setup}'; until [ -e {end} ]; do printf {words}; sleep 0.01; done; "
+            f"printf '\\033[2 q\\033]112\\007'; rm {end}"
+        )
+        try:
+            yield
+        finally:
+            end.touch()
+        wait("the end of the drawing", lambda: self.running() and not end.exists(), 20)
+
+    def blinking(self):
+        """The cursor blinks while output elsewhere, which leaves it alone, keeps coming."""
+        colour, shown = 0x12FE9A, []  # which nothing else has
+
+        def blinked():
+            self.running()
+            now = self.desktop.capture().count(colour) > 20
+            if not shown or shown[-1] != now:
+                shown.append(now)
+            return len(shown) >= 6
+
+        # Each change of the top line arrives whole, with the cursor back in its place.
+        top_line = "'\\033[?2026h\\0337\\033[1;1H%s\\0338\\033[?2026l' $(date +%N)"
+        with self.drawing("\\033]12;#12fe9a\\007\\033[1 q", top_line):
+            wait("a cursor that blinks beside changing output", blinked, 20, interval=0.05)
+        return "shown and hidden 3 times"
+
+    def exposing(self):
+        """What another window covered is drawn again, also when the frame that waits at that
+        moment changes nothing: one in about 15 does here, so it takes some rounds."""
+        blue, rounds = 0x0000FF, 80
+        with self.drawing("\\033[2 q", "'\\033[?25l\\033[?25h'"):
+            for _ in range(rounds):
+                uncover = self.desktop.cover(blue)
+                wait("the covering window",
+                     lambda: self.desktop.capture().count(blue) > 1000, 10, interval=0.01)
+                uncover()
+                wait("bterm where a window covered it",
+                     lambda: self.running() and not self.desktop.capture().count(blue), 10, interval=0.02)
+        return f"{rounds} times"
+
     def resizing(self):
         width, height = self.desktop.rectangle()[2:]
         self.desktop.resize(width * 2 // 3, height * 2 // 3)
@@ -656,6 +732,9 @@ class Smoke:
             ("the window opens and draws", self.opens),
             ("the bmux server runs a shell", self.shell_starts),
             ("a typed command runs and its output is drawn", self.typing),
+            *([("the cursor blinks beside changing output", self.blinking),
+               ("a part that was covered is drawn again", self.exposing)]
+              if kind is LinuxDesktop else []),
             ("a smaller window resizes the shell", self.resizing),
             ("closing the window and stopping the server leave nothing", self.closing),
             ("no log has a panic", self.no_panics),
