@@ -17,34 +17,23 @@
 
 #![allow(clippy::module_name_repetitions)]
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use bmux_client_state::FollowStateSnapshot;
 use bmux_config::ConfigPaths;
-use bmux_context_state::ContextStateSnapshot;
-use bmux_session_models::{Session, SessionId, SessionSelector};
+use bmux_session_models::{Session, SessionSelector};
 use bmux_session_state::SessionManagerSnapshot;
-use serde::Deserialize;
 use switchy_uuid::Uuid;
 
-use crate::envelope::{CombinedSnapshotEnvelope, SectionV1};
+use crate::envelope::CombinedSnapshotEnvelope;
+use crate::session_sections::{
+    PANE_RUNTIME_SECTION_ID, SESSIONS_SECTION_ID, decode_section, remove_sessions,
+};
 
 const OFFLINE_SNAPSHOT_LOCK_RETRY_INTERVAL: Duration = Duration::from_millis(50);
 const OFFLINE_SNAPSHOT_LOCK_TIMEOUT: Duration = Duration::from_secs(3);
-
-/// Section id for the sessions plugin's snapshot payload. Must match
-/// `plugins/sessions-plugin`'s `SESSIONS_STATEFUL_ID`.
-const SESSIONS_SECTION_ID: &str = "bmux.sessions/session-manager";
-/// Section id for the contexts plugin's snapshot payload.
-const CONTEXTS_SECTION_ID: &str = "bmux.contexts/context-state";
-/// Section id for the clients plugin's snapshot payload.
-const CLIENTS_SECTION_ID: &str = "bmux.clients/follow-state";
-/// Section id for the pane-runtime plugin's snapshot payload. Matches
-/// `plugins/pane-runtime-plugin/src/snapshot.rs`.
-const PANE_RUNTIME_SECTION_ID: &str = "bmux.pane_runtime/pane-runtime";
 
 /// The snapshot plugin's file name.
 const DEFAULT_SNAPSHOT_FILENAME: &str = crate::SNAPSHOT_FILE_NAME;
@@ -126,8 +115,8 @@ pub fn offline_kill_sessions(
     };
 
     // Decode the sessions section so we can resolve the selector.
-    let Some(mut sessions_snapshot) =
-        decode_section::<SessionManagerSnapshot>(&envelope, SESSIONS_SECTION_ID)?
+    let Some(sessions_snapshot) =
+        decode_section::<SessionManagerSnapshot>(&envelope.sections, SESSIONS_SECTION_ID)?
     else {
         // No sessions section → nothing to kill.
         return Ok(OfflineSessionKillReport {
@@ -166,34 +155,12 @@ pub fn offline_kill_sessions(
     // means this plugin-api crate does not have to duplicate the full
     // pane-runtime schema that lives in `plugins/pane-runtime-plugin`.
     if let Some(pane_runtime_value) =
-        get_section_json::<serde_json::Value>(&envelope, PANE_RUNTIME_SECTION_ID)?
+        decode_section::<serde_json::Value>(&envelope.sections, PANE_RUNTIME_SECTION_ID)?
     {
         terminate_process_groups_for_removed_sessions(&pane_runtime_value, &removed_set);
     }
 
-    // Prune sessions section.
-    sessions_snapshot
-        .0
-        .retain(|session| !removed_set.contains(&session.id.0));
-    let sessions_version = section_version(&envelope, SESSIONS_SECTION_ID).unwrap_or(1);
-    replace_section(
-        &mut envelope,
-        SESSIONS_SECTION_ID,
-        &sessions_snapshot,
-        sessions_version,
-    )?;
-
-    // Drop pane-runtime entries for removed sessions.
-    prune_pane_runtime_for_removed_sessions(&mut envelope, &removed_set)?;
-
-    // Mutate contexts section — drop bindings pointing at removed
-    // sessions, drop orphan contexts, clear selections, prune MRU.
-    let removed_context_ids = prune_contexts_for_removed_sessions(&mut envelope, &removed_set)?;
-
-    // Mutate follow-state section — clear selected_session /
-    // selected_context entries that point at removed sessions or
-    // contexts.
-    prune_follow_state_for_removed(&mut envelope, &removed_set, &removed_context_ids)?;
+    let removed_context_ids = remove_sessions(&mut envelope.sections, &removed_set)?;
 
     // Rebuild envelope checksum with the mutated sections, then write
     // atomically.
@@ -346,56 +313,6 @@ fn acquire_offline_snapshot_lock(
     }
 }
 
-// ── Section decode / encode helpers ─────────────────────────────────
-
-fn decode_section<T: for<'de> Deserialize<'de>>(
-    envelope: &CombinedSnapshotEnvelope,
-    id: &str,
-) -> bmux_error::Result<Option<T>> {
-    let Some(section) = envelope.sections.iter().find(|s| s.id == id) else {
-        return Ok(None);
-    };
-    let decoded: T = serde_json::from_slice(&section.bytes)
-        .map_err(|e| bmux_error::err!("decoding section '{id}': {e}"))?;
-    Ok(Some(decoded))
-}
-
-fn get_section_json<T: for<'de> Deserialize<'de>>(
-    envelope: &CombinedSnapshotEnvelope,
-    id: &str,
-) -> bmux_error::Result<Option<T>> {
-    decode_section(envelope, id)
-}
-
-fn section_version(envelope: &CombinedSnapshotEnvelope, id: &str) -> Option<u32> {
-    envelope
-        .sections
-        .iter()
-        .find(|s| s.id == id)
-        .map(|s| s.version)
-}
-
-fn replace_section<T: serde::Serialize>(
-    envelope: &mut CombinedSnapshotEnvelope,
-    id: &str,
-    payload: &T,
-    version: u32,
-) -> bmux_error::Result<()> {
-    let bytes = serde_json::to_vec(payload)
-        .map_err(|e| bmux_error::err!("encoding section '{id}': {e}"))?;
-    if let Some(section) = envelope.sections.iter_mut().find(|s| s.id == id) {
-        section.bytes = bytes;
-        section.version = version;
-    } else {
-        envelope.sections.push(SectionV1 {
-            id: id.to_string(),
-            version,
-            bytes,
-        });
-    }
-    Ok(())
-}
-
 // ── Selector resolution ─────────────────────────────────────────────
 
 fn resolve_session_selector(sessions: &[Session], selector: &SessionSelector) -> Option<Uuid> {
@@ -501,117 +418,6 @@ fn terminate_process_groups_for_removed_sessions(
     }
 }
 
-fn prune_pane_runtime_for_removed_sessions(
-    envelope: &mut CombinedSnapshotEnvelope,
-    removed_sessions: &BTreeSet<Uuid>,
-) -> bmux_error::Result<()> {
-    let Some(section) = envelope
-        .sections
-        .iter_mut()
-        .find(|s| s.id == PANE_RUNTIME_SECTION_ID)
-    else {
-        return Ok(());
-    };
-    let mut value: serde_json::Value = serde_json::from_slice(&section.bytes)
-        .map_err(|e| bmux_error::err!("decoding pane-runtime section: {e}"))?;
-    if let Some(sessions_array) = value.get_mut("sessions").and_then(|v| v.as_array_mut()) {
-        sessions_array.retain(|session_value| {
-            let Some(session_id) = session_value
-                .get("session_id")
-                .and_then(serde_json::Value::as_str)
-                .and_then(|s| Uuid::parse_str(s).ok())
-            else {
-                return true; // keep anything we can't parse
-            };
-            !removed_sessions.contains(&session_id)
-        });
-    }
-    section.bytes = serde_json::to_vec(&value)
-        .map_err(|e| bmux_error::err!("re-encoding pane-runtime section: {e}"))?;
-    Ok(())
-}
-
-// ── Contexts section mutation ───────────────────────────────────────
-
-fn prune_contexts_for_removed_sessions(
-    envelope: &mut CombinedSnapshotEnvelope,
-    removed_sessions: &BTreeSet<Uuid>,
-) -> bmux_error::Result<Vec<Uuid>> {
-    let Some(mut contexts) = decode_section::<ContextStateSnapshot>(envelope, CONTEXTS_SECTION_ID)?
-    else {
-        return Ok(Vec::new());
-    };
-
-    let removed_contexts: Vec<Uuid> = contexts
-        .session_by_context
-        .iter()
-        .filter_map(|(context_id, session_id)| {
-            removed_sessions
-                .contains(&session_id.0)
-                .then_some(*context_id)
-        })
-        .collect();
-    let removed_context_set: BTreeSet<Uuid> = removed_contexts.iter().copied().collect();
-
-    contexts
-        .session_by_context
-        .retain(|context_id, _| !removed_context_set.contains(context_id));
-    contexts
-        .contexts
-        .retain(|context_id, _| !removed_context_set.contains(context_id));
-    contexts
-        .mru_contexts
-        .retain(|context_id| !removed_context_set.contains(context_id));
-
-    let mut new_selected: BTreeMap<_, _> = BTreeMap::new();
-    for (client_id, context_id) in &contexts.selected_by_client {
-        if !removed_context_set.contains(context_id) {
-            new_selected.insert(*client_id, *context_id);
-        }
-    }
-    contexts.selected_by_client = new_selected;
-
-    let contexts_version = section_version(envelope, CONTEXTS_SECTION_ID).unwrap_or(1);
-    replace_section(envelope, CONTEXTS_SECTION_ID, &contexts, contexts_version)?;
-
-    Ok(removed_contexts)
-}
-
-// ── Follow-state section mutation ───────────────────────────────────
-
-fn prune_follow_state_for_removed(
-    envelope: &mut CombinedSnapshotEnvelope,
-    removed_sessions: &BTreeSet<Uuid>,
-    removed_contexts: &[Uuid],
-) -> bmux_error::Result<()> {
-    let Some(mut follow) = decode_section::<FollowStateSnapshot>(envelope, CLIENTS_SECTION_ID)?
-    else {
-        return Ok(());
-    };
-
-    let removed_context_set: BTreeSet<Uuid> = removed_contexts.iter().copied().collect();
-
-    for selected_session in follow.selected_sessions.values_mut() {
-        if let Some(SessionId(session_id)) = *selected_session
-            && removed_sessions.contains(&session_id)
-        {
-            *selected_session = None;
-        }
-    }
-    for selected_context in follow.selected_contexts.values_mut() {
-        if let Some(context_id) = *selected_context
-            && removed_context_set.contains(&context_id)
-        {
-            *selected_context = None;
-        }
-    }
-
-    let follow_version = section_version(envelope, CLIENTS_SECTION_ID).unwrap_or(1);
-    replace_section(envelope, CLIENTS_SECTION_ID, &follow, follow_version)?;
-
-    Ok(())
-}
-
 // ── Process-group termination (relocated from server) ───────────────
 
 #[cfg(unix)]
@@ -690,8 +496,12 @@ fn terminate_process_group(_process_group_id: i32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::envelope::SectionV1;
+    use crate::session_sections::{CLIENTS_SECTION_ID, CONTEXTS_SECTION_ID};
+    use bmux_client_state::FollowStateSnapshot;
+    use bmux_context_state::ContextStateSnapshot;
     use bmux_session_models::{ClientId, Session, SessionId};
-    use std::collections::{BTreeSet, VecDeque};
+    use std::collections::{BTreeMap, BTreeSet, VecDeque};
     use switchy_fs::standard::temp_dir::tempdir;
 
     fn make_envelope(sessions: &[Session], bindings: &[(Uuid, Uuid)]) -> CombinedSnapshotEnvelope {
@@ -798,37 +608,30 @@ mod tests {
         let mut removed = BTreeSet::new();
         removed.insert(session_id);
 
-        // Prune sessions section.
-        let mut sessions_snap: SessionManagerSnapshot =
-            decode_section(&decoded, SESSIONS_SECTION_ID)
-                .unwrap()
-                .unwrap();
-        sessions_snap.0.retain(|s| !removed.contains(&s.id.0));
-        replace_section(&mut decoded, SESSIONS_SECTION_ID, &sessions_snap, 1).unwrap();
-
-        prune_pane_runtime_for_removed_sessions(&mut decoded, &removed).unwrap();
-        let removed_contexts = prune_contexts_for_removed_sessions(&mut decoded, &removed).unwrap();
+        let removed_contexts = remove_sessions(&mut decoded.sections, &removed).unwrap();
         assert_eq!(removed_contexts, vec![context_id]);
-        prune_follow_state_for_removed(&mut decoded, &removed, &removed_contexts).unwrap();
 
         // Sessions section is empty now.
-        let sessions_after: SessionManagerSnapshot = decode_section(&decoded, SESSIONS_SECTION_ID)
-            .unwrap()
-            .unwrap();
+        let sessions_after: SessionManagerSnapshot =
+            decode_section(&decoded.sections, SESSIONS_SECTION_ID)
+                .unwrap()
+                .unwrap();
         assert!(sessions_after.0.is_empty());
 
         // Contexts section has no entries.
-        let contexts_after: ContextStateSnapshot = decode_section(&decoded, CONTEXTS_SECTION_ID)
-            .unwrap()
-            .unwrap();
+        let contexts_after: ContextStateSnapshot =
+            decode_section(&decoded.sections, CONTEXTS_SECTION_ID)
+                .unwrap()
+                .unwrap();
         assert!(contexts_after.contexts.is_empty());
         assert!(contexts_after.session_by_context.is_empty());
 
         // Follow-state selected_sessions entries that referred to the
         // killed session are now None.
-        let follow_after: FollowStateSnapshot = decode_section(&decoded, CLIENTS_SECTION_ID)
-            .unwrap()
-            .unwrap();
+        let follow_after: FollowStateSnapshot =
+            decode_section(&decoded.sections, CLIENTS_SECTION_ID)
+                .unwrap()
+                .unwrap();
         assert!(
             follow_after
                 .selected_sessions
