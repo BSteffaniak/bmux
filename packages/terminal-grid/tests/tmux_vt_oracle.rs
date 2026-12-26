@@ -4,7 +4,7 @@
 //! Every scenario in `tools/oracle-vectors/screen.toml` is printed into a
 //! detached tmux pane and fed to a `TerminalGridStream`. The oracle compares
 //! the visible text (`capture-pane -p`), wrapped lines joined
-//! (`capture-pane -J`), every cell's text and attributes (`capture-pane -e -N`,
+//! (`capture-pane -J`), the scrollback of scenarios that ask for it, every cell's text and attributes (`capture-pane -e -N`,
 //! decoded by a fresh grid), and the cursor, alternate screen and modes tmux
 //! reports through format variables.
 //!
@@ -15,7 +15,8 @@
 #![cfg(unix)]
 
 use bmux_terminal_grid::{
-    GridLimits, GridSnapshot, MouseProtocolMode, Style, TerminalGridStream, row_text, visible_text,
+    GridLimits, GridSnapshot, MouseProtocolMode, PhysicalRow, Style, TerminalGridStream, row_text,
+    visible_text,
 };
 use bmux_test_support::oracle::{Backend, Scenario, Size, Verdicts, load_scenarios};
 use std::fmt::Write as _;
@@ -161,6 +162,8 @@ struct Screen {
     joined: Vec<String>,
     cells: Vec<Vec<(String, Style)>>,
     state: Vec<String>,
+    /// The scrollback and the screen, wrapped lines joined, for scenarios that compare it.
+    history: Option<Vec<String>>,
 }
 
 fn cells_of(stream: &TerminalGridStream) -> Vec<Vec<(String, Style)>> {
@@ -187,6 +190,20 @@ fn cells_of(stream: &TerminalGridStream) -> Vec<Vec<(String, Style)>> {
         .collect()
 }
 
+/// The text of `rows`, soft-wrapped rows joined.
+fn joined_lines(rows: &[PhysicalRow], width: usize) -> Vec<String> {
+    let mut joined = Vec::new();
+    let mut line = String::new();
+    for row in rows {
+        line.push_str(&row_text(row, width));
+        if !row.wrapped() {
+            joined.push(std::mem::take(&mut line));
+        }
+    }
+    joined.push(line);
+    trimmed_lines(joined.iter().map(String::as_str))
+}
+
 fn bmux_screen(scenario: &Scenario) -> Screen {
     let mut stream = TerminalGridStream::new(scenario.cols, scenario.rows, GridLimits::default())
         .expect("valid scenario dimensions");
@@ -199,20 +216,14 @@ fn bmux_screen(scenario: &Scenario) -> Screen {
     stream.process(&scenario.tail.0);
 
     let grid = stream.grid();
-    let width = grid.width();
-    let mut joined = Vec::new();
-    let mut line = String::new();
-    for row in grid.viewport_rows() {
-        line.push_str(&row_text(&row, width));
-        if !row.wrapped() {
-            joined.push(std::mem::take(&mut line));
-        }
-    }
-    joined.push(line);
+    let history = scenario
+        .history
+        .then(|| joined_lines(&grid.all_main_rows_slow(), grid.width()));
     let snapshot = stream.snapshot(0, grid.height());
     Screen {
         text: trimmed_lines(visible_text(grid, 0, grid.height()).lines()),
-        joined: trimmed_lines(joined.iter().map(String::as_str)),
+        joined: joined_lines(&grid.viewport_rows(), grid.width()),
+        history,
         cells: cells_of(&stream),
         state: STATE_FIELDS
             .iter()
@@ -297,6 +308,9 @@ fn tmux_screen(server: &TmuxServer, scenario: &Scenario) -> Screen {
     let text = capture(&[]);
     let joined = capture(&["-J"]);
     let styled = capture(&["-e", "-N"]);
+    let history = scenario
+        .history
+        .then(|| trimmed_lines(capture(&["-J", "-S", "-"]).lines()));
     let format = STATE_FIELDS
         .iter()
         .map(|(name, _)| format!("#{{{name}}}"))
@@ -309,6 +323,7 @@ fn tmux_screen(server: &TmuxServer, scenario: &Scenario) -> Screen {
         text: trimmed_lines(text.lines()),
         joined: trimmed_lines(joined.lines()),
         cells: decode_styled(size, &styled),
+        history,
         state: state.split_whitespace().map(str::to_owned).collect(),
     }
 }
@@ -323,6 +338,13 @@ fn describe(bmux: &Screen, tmux: &Screen) -> Option<String> {
             out,
             "joined lines: bmux={:?} tmux={:?}",
             bmux.joined, tmux.joined
+        );
+    }
+    if bmux.history != tmux.history {
+        let _ = writeln!(
+            out,
+            "history: bmux={:?} tmux={:?}",
+            bmux.history, tmux.history
         );
     }
     for (row, (ours, theirs)) in bmux.cells.iter().zip(&tmux.cells).enumerate() {

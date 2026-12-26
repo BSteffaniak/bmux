@@ -2951,6 +2951,8 @@ struct FollowImages<'a, 'b> {
     reset: u64,
     /// The grid's viewport scroll revision already applied to image positions.
     scrolled: u64,
+    /// The rows of [`TerminalGrid::region_history_scroll`] already applied to image positions.
+    region_scrolled: u64,
     /// Whether any image is held, so operations must move it; with none, screen changes only
     /// flip registry state, caught up before the next image and at the end of the read.
     following: bool,
@@ -2968,6 +2970,7 @@ impl<'a, 'b> FollowImages<'a, 'b> {
             history_erase: grid.history_erase_revision(),
             reset: grid.reset_revision(),
             scrolled,
+            region_scrolled: grid.region_history_scroll().rows,
             following,
             error: None,
         }
@@ -2990,8 +2993,24 @@ impl<'a, 'b> FollowImages<'a, 'b> {
         let total = grid.viewport_scroll_revision();
         let rows = u16::try_from(total.wrapping_sub(std::mem::replace(&mut self.scrolled, total)))
             .unwrap_or(u16::MAX);
+        // One operation scrolls the whole screen or one region, never both.
+        let region = grid.region_history_scroll();
+        let region_rows = u16::try_from(
+            region
+                .rows
+                .wrapping_sub(std::mem::replace(&mut self.region_scrolled, region.rows)),
+        )
+        .unwrap_or(u16::MAX);
         if rows > 0 {
             registry.scroll_up(rows)?;
+        }
+        if region_rows > 0 {
+            registry.scroll_region_up(
+                u16::try_from(region.bottom).unwrap_or(u16::MAX),
+                region_rows,
+            )?;
+        }
+        if rows > 0 || region_rows > 0 {
             registry.evict_history(grid.max_scrollback_offset());
         }
         Ok(())
@@ -4031,6 +4050,49 @@ mod image_lifecycle_tests {
         );
         assert_eq!(follow(1), whole);
         assert_eq!(follow(7), whole);
+    }
+
+    /// Output above a fixed last row carries its images into history with their lines, while an
+    /// image on the fixed row stays, however the output is split into reads.
+    #[test]
+    fn images_follow_lines_a_scroll_region_moves_into_history() {
+        let image = b"\x1bPq\"1;1;1;6#1;2;100;0;0~\x1b\\";
+        let mut stream = b"\x1b[4;1H".to_vec();
+        stream.extend_from_slice(image);
+        stream.extend_from_slice(b"\x1b[1;3r\x1b[2;1H");
+        stream.extend_from_slice(image);
+        // To the region's last row, then two scrolls: one as the text wraps, one by SU.
+        stream.extend_from_slice(b"\r\n0123456789abc\x1b[S\x1b[r");
+        for chunk_size in [1, 7, stream.len()] {
+            let mut tracker = PaneCursorTracker::new(4, 10);
+            let mut protocol = TerminalProtocolEngine::new(ProtocolProfile::Bmux);
+            let mut registry = bmux_image::ImageRegistry::default();
+            let mut collector = image_collector();
+            for chunk in stream.chunks(chunk_size) {
+                follow_image_chunk(
+                    &mut tracker.reader,
+                    &mut tracker.terminal_grid,
+                    &mut protocol,
+                    &mut registry,
+                    &mut collector,
+                    chunk,
+                    &mut Vec::new(),
+                )
+                .unwrap();
+            }
+            assert_eq!(tracker.terminal_grid.grid().total_scrolled_rows(), 2);
+            let rows = |offset| {
+                registry
+                    .project_viewport(offset, 4)
+                    .unwrap()
+                    .iter()
+                    .map(|image| image.position.row)
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(rows(0), [3], "chunks of {chunk_size}");
+            // A row back, the fixed row is below the view and the scrolled image at its top.
+            assert_eq!(rows(1), [0], "chunks of {chunk_size}");
+        }
     }
 
     #[test]
