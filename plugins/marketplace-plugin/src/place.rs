@@ -1,6 +1,7 @@
 //! The plugins a person's command or screen works on: those of the server it
 //! is connected to or, without one, those of this machine.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -147,6 +148,17 @@ impl Place {
 
     pub async fn installed(&self) -> Result<Vec<InstalledPlugin>> {
         ask!(self, state.installed(), installed())
+    }
+
+    /// The plugins that run since `results`, but with a problem, and which.
+    pub async fn troubled(&self, results: &[PluginResult]) -> BTreeMap<String, String> {
+        match self.installed().await {
+            Ok(installed) => crate::show::troubled(results, installed),
+            Err(error) => {
+                switchy_log::warn!(error = %describe(&error), "plugins' problems are unknown");
+                BTreeMap::new()
+            }
+        }
     }
 
     pub async fn probe(&self, location: &str) -> Result<RepositoryOffer> {
