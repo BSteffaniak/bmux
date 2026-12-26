@@ -53,6 +53,17 @@ while a stack is non-empty: every other frame stays version 2, which replicas
 from before the keyboard protocol still apply, and a version 2 frame clears a
 replica's stacks. Attach clients encode keys from the replica's flags.
 
+## Saved cursors
+
+Each screen has a saved cursor of its own (DECSC, `CSI s`, mode 1048), with the
+style, character sets, origin mode, autowrap and pending wrap DECRC restores.
+Mode 1049 saves and restores the main screen's, so what a program saves on the
+alternate screen does not move the shell. DECSTR clears the active screen's, RIS
+both. Snapshots carry the alternate screen's as
+`GridSnapshot.saved_alternate_cursor`, absent while it saved none. Frames carry
+it in a trailing section with frame version 5, written only while it differs
+from power-on: other frames keep the versions older replicas apply.
+
 ## Embedding a transcript
 
 Keep the `TerminalGridStream` at the execution dimensions. Feed recorded output

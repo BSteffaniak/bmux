@@ -1,4 +1,6 @@
-use crate::model::{Cursor, GridMode, PhysicalRow, ProtocolState, TerminalGrid};
+use crate::model::{
+    Cursor, GridMode, PhysicalRow, ProtocolState, SavedCursor, SavedCursors, TerminalGrid,
+};
 use crate::style::{Hyperlink, Style, StyleId};
 use serde::{Deserialize, Serialize};
 
@@ -28,7 +30,8 @@ pub struct ScrollRegionSnapshot {
     pub bottom: u16,
 }
 
-/// Versioned execution state. Missing legacy state uses documented power-on defaults.
+/// Versioned execution state. Missing legacy state uses documented power-on defaults. The
+/// `saved_*` fields go with the main screen's saved cursor ([`GridSnapshot::saved_cursor`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 // These independently saved DEC/ANSI flags are not mutually exclusive states.
@@ -45,21 +48,24 @@ pub struct TerminalStateSnapshot {
 }
 
 impl TerminalStateSnapshot {
-    pub(crate) fn clone_without_tabs(&self) -> Self {
+    pub(crate) const VERSION: u8 = 1;
+
+    fn without_tabs(grid: &TerminalGrid) -> Self {
+        let saved = &grid.saved_cursors.main;
         Self {
-            version: self.version,
-            origin_mode: self.origin_mode,
-            insert_mode: self.insert_mode,
-            saved_style: self.saved_style,
-            saved_origin_mode: self.saved_origin_mode,
-            saved_autowrap: self.saved_autowrap,
+            version: Self::VERSION,
+            origin_mode: grid.terminal_state.origin_mode,
+            insert_mode: grid.terminal_state.insert_mode,
+            saved_style: saved.style,
+            saved_origin_mode: saved.origin_mode,
+            saved_autowrap: saved.autowrap,
             tab_stops: None,
         }
     }
 
     pub(crate) fn validate(&self, width: u16) -> Result<(), &'static str> {
         let state = self;
-        if state.version != 1 {
+        if state.version != Self::VERSION {
             return Err("unsupported terminal state version");
         }
         if let Some(stops) = &state.tab_stops
@@ -75,7 +81,7 @@ impl TerminalStateSnapshot {
 impl Default for TerminalStateSnapshot {
     fn default() -> Self {
         Self {
-            version: 1,
+            version: Self::VERSION,
             origin_mode: false,
             insert_mode: false,
             saved_style: Style::default(),
@@ -83,6 +89,91 @@ impl Default for TerminalStateSnapshot {
             saved_autowrap: true,
             tab_stops: None,
         }
+    }
+}
+
+/// The cursor saved on the alternate screen, with what DECRC restores with it. The main
+/// screen's is in fields of [`GridSnapshot`] older than one for each screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+// These independently saved DEC/ANSI flags are not mutually exclusive states.
+#[allow(clippy::struct_excessive_bools)]
+pub struct SavedCursorSnapshot {
+    pub row: u16,
+    pub col: u16,
+    /// Whether mode 1048 is reported set.
+    pub saved: bool,
+    pub pending_wrap: bool,
+    pub characters: crate::CharacterState,
+    pub style: Style,
+    pub origin_mode: bool,
+    pub autowrap: bool,
+}
+
+impl Default for SavedCursorSnapshot {
+    fn default() -> Self {
+        Self::from_saved(&SavedCursor::default())
+    }
+}
+
+impl SavedCursorSnapshot {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    pub(crate) fn from_saved(saved: &SavedCursor) -> Self {
+        let CursorSnapshot { row, col, .. } = cursor_snapshot(saved.position());
+        Self {
+            row,
+            col,
+            saved: saved.saved,
+            pending_wrap: saved.pending_wrap,
+            characters: saved.characters,
+            style: saved.style,
+            origin_mode: saved.origin_mode,
+            autowrap: saved.autowrap,
+        }
+    }
+
+    pub(crate) fn to_saved(self) -> SavedCursor {
+        SavedCursor {
+            saved: self.saved,
+            row: usize::from(self.row),
+            col: usize::from(self.col),
+            pending_wrap: self.pending_wrap,
+            characters: self.characters,
+            style: self.style,
+            origin_mode: self.origin_mode,
+            autowrap: self.autowrap,
+        }
+    }
+}
+
+/// The main screen's saved cursor as snapshots and frames spell it: its position, whose
+/// `visible` says whether mode 1048 is reported set (DECSC saves no visibility).
+pub(crate) fn main_saved_position(saved: &SavedCursor) -> CursorSnapshot {
+    CursorSnapshot {
+        visible: saved.saved,
+        ..cursor_snapshot(saved.position())
+    }
+}
+
+/// The main screen's saved cursor from how snapshots and frames spell it.
+pub(crate) fn main_saved_cursor(
+    position: CursorSnapshot,
+    pending_wrap: bool,
+    characters: crate::CharacterState,
+    state: &TerminalStateSnapshot,
+) -> SavedCursor {
+    SavedCursor {
+        saved: position.visible,
+        row: usize::from(position.row),
+        col: usize::from(position.col),
+        pending_wrap,
+        characters,
+        style: state.saved_style,
+        origin_mode: state.saved_origin_mode,
+        autowrap: state.saved_autowrap,
     }
 }
 
@@ -116,6 +207,9 @@ pub struct GridSnapshot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub open_history_blanks: Option<u32>,
     pub cursor: CursorSnapshot,
+    /// The main screen's saved cursor, its `visible` telling whether mode 1048 is reported
+    /// set. Snapshots taken before each screen had its own hold the one both shared, which
+    /// leaving the alternate screen restored.
     #[serde(default)]
     pub saved_cursor: CursorSnapshot,
     #[serde(default)]
@@ -124,6 +218,10 @@ pub struct GridSnapshot {
     pub characters: crate::CharacterState,
     #[serde(default)]
     pub saved_characters: crate::CharacterState,
+    /// The alternate screen's saved cursor. Absent while it saved none, and in snapshots taken
+    /// before each screen had its own.
+    #[serde(default, skip_serializing_if = "SavedCursorSnapshot::is_default")]
+    pub saved_alternate_cursor: SavedCursorSnapshot,
     #[serde(default)]
     pub current_style: Style,
     #[serde(default = "default_autowrap")]
@@ -212,6 +310,19 @@ impl GridSnapshot {
         }
     }
 
+    /// Both screens' saved cursors.
+    pub(crate) fn saved_cursors(&self) -> SavedCursors {
+        SavedCursors {
+            main: main_saved_cursor(
+                self.saved_cursor,
+                self.saved_pending_wrap,
+                self.saved_characters,
+                &self.terminal_state,
+            ),
+            alternate: self.saved_alternate_cursor.to_saved(),
+        }
+    }
+
     pub(crate) fn validate_terminal_state(&self) -> Result<(), &'static str> {
         self.terminal_state.validate(self.width)?;
         if self
@@ -293,10 +404,8 @@ impl GridSnapshot {
         } else {
             None
         };
-        let mut terminal_state = TerminalStateSnapshot {
-            tab_stops: None,
-            ..grid.terminal_state.clone_without_tabs()
-        };
+        let saved = &grid.saved_cursors;
+        let mut terminal_state = TerminalStateSnapshot::without_tabs(grid);
         if let Some(stops) = &grid.terminal_state.tab_stops {
             let mut copy = Vec::new();
             reserve_snapshot_vec(&mut copy, stops.len(), &mut remaining)?;
@@ -328,10 +437,11 @@ impl GridSnapshot {
             total_scrolled_rows: Some(grid.total_scrolled_rows()),
             open_history_blanks: Some(grid.open_history_blanks()),
             cursor: cursor_snapshot(grid.cursor()),
-            saved_cursor: cursor_snapshot(grid.saved_cursor()),
-            saved_pending_wrap: grid.saved_pending_wrap(),
+            saved_cursor: main_saved_position(&saved.main),
+            saved_pending_wrap: saved.main.pending_wrap,
             characters: grid.characters,
-            saved_characters: grid.saved_characters,
+            saved_characters: saved.main.characters,
+            saved_alternate_cursor: SavedCursorSnapshot::from_saved(&saved.alternate),
             current_style: grid.current_style(),
             autowrap: grid.autowrap(),
             pending_wrap: grid.pending_wrap(),

@@ -1,8 +1,10 @@
 use crate::reflow::{NarrowWide, project_logical_line, projected_logical_line_row_count};
 mod content;
 mod frame;
+mod saved_cursor;
+pub(crate) use saved_cursor::{SavedCursor, SavedCursors};
 
-use crate::snapshot::{GridSnapshot, RowSnapshot, TerminalStateSnapshot};
+use crate::snapshot::{GridSnapshot, RowSnapshot};
 use crate::style::{Color, Hyperlink, LinkId, Style, StyleId, StylePalette, UnderlineStyle};
 pub use content::{
     ContentAnchor, ContentBudget, ContentCursor, ContentPosition, ContentProjection,
@@ -1118,6 +1120,25 @@ struct SynchronizedUpdates {
     committed: Option<Box<CommittedSyncGrid>>,
 }
 
+/// The DEC and ANSI modes and tab stops the grid follows, beside those with fields of their own.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct TerminalState {
+    pub(crate) origin_mode: bool,
+    pub(crate) insert_mode: bool,
+    /// `None` is the power-on eight-column pattern; `Some([])` means all cleared.
+    pub(crate) tab_stops: Option<Vec<u16>>,
+}
+
+impl TerminalState {
+    fn from_snapshot(snapshot: crate::TerminalStateSnapshot) -> Self {
+        Self {
+            origin_mode: snapshot.origin_mode,
+            insert_mode: snapshot.insert_mode,
+            tab_stops: snapshot.tab_stops,
+        }
+    }
+}
+
 /// Structured terminal state with bounded main-screen scrollback and isolated
 /// alternate-screen viewport.
 #[derive(Debug, Clone)]
@@ -1149,14 +1170,12 @@ pub struct TerminalGrid {
     alt_rows: Vec<PhysicalRow>,
     mode: GridMode,
     cursor: Cursor,
-    saved_cursor: Cursor,
-    saved_pending_wrap: bool,
+    pub(crate) saved_cursors: SavedCursors,
     pub(crate) characters: crate::CharacterState,
-    pub(crate) saved_characters: crate::CharacterState,
     current_style: Style,
     /// The OSC 8 hyperlink open, which `current_style.link` names.
     open_link: Option<Hyperlink>,
-    pub(crate) terminal_state: TerminalStateSnapshot,
+    pub(crate) terminal_state: TerminalState,
     palette: StylePalette,
     /// Palette length threshold at which automatic compaction next runs.
     palette_compact_after: usize,
@@ -1601,11 +1620,9 @@ impl TerminalGrid {
                 col: 0,
                 visible: true,
             },
-            saved_cursor: Cursor::default(),
-            saved_pending_wrap: false,
+            saved_cursors: SavedCursors::default(),
             characters: crate::CharacterState::default(),
-            saved_characters: crate::CharacterState::default(),
-            terminal_state: TerminalStateSnapshot::default(),
+            terminal_state: TerminalState::default(),
             current_style: Style::default(),
             open_link: None,
             palette: StylePalette::default(),
@@ -1709,11 +1726,9 @@ impl TerminalGrid {
                 col: usize::from(snapshot.cursor.col),
                 visible: snapshot.cursor.visible,
             },
-            saved_cursor: Cursor::default(),
-            saved_pending_wrap: snapshot.saved_pending_wrap,
+            saved_cursors: snapshot.saved_cursors(),
             characters: snapshot.characters,
-            saved_characters: snapshot.saved_characters,
-            terminal_state: snapshot.terminal_state.clone(),
+            terminal_state: TerminalState::from_snapshot(snapshot.terminal_state.clone()),
             current_style: snapshot.current_style,
             open_link: snapshot.open_link.clone(),
             palette_compact_after: next_palette_compact_after(palette.len()),
@@ -1739,24 +1754,19 @@ impl TerminalGrid {
             program_colors: snapshot.program_colors.clone().received(),
             damage: frame::Damage::default(),
         };
-        grid.restore_snapshot_saved_state(snapshot);
+        grid.restore_retained_alternate(snapshot);
         grid.clamp_cursor();
         grid.evict_excess_history();
         Ok(grid)
     }
 
-    fn restore_snapshot_saved_state(&mut self, snapshot: &GridSnapshot) {
+    fn restore_retained_alternate(&mut self, snapshot: &GridSnapshot) {
         if let Some(rows) = &snapshot.retained_alt_rows {
             self.alt_rows = rows
                 .iter()
                 .map(|row| row_from_snapshot(row, self.width))
                 .collect();
         }
-        self.saved_cursor = Cursor {
-            row: usize::from(snapshot.saved_cursor.row),
-            col: usize::from(snapshot.saved_cursor.col),
-            visible: snapshot.saved_cursor.visible,
-        };
     }
 
     #[must_use]
@@ -1868,18 +1878,27 @@ impl TerminalGrid {
         let same_width = self.width == width;
         let widened = width > self.width;
         let pending_wrap = self.pending_wrap;
-        let main_cursor = match self.mode {
-            GridMode::Main => self.cursor,
-            GridMode::Alternate => self.saved_cursor,
-        };
+        let main_cursor = self.main_cursor();
         let (resized_main_cursor, row_shift) =
             self.resize_main_viewport(width, height, main_cursor);
-        match self.mode {
-            GridMode::Main => self.cursor = resized_main_cursor,
-            GridMode::Alternate => {
-                self.saved_cursor = resized_main_cursor;
-                self.saved_pending_wrap = false;
+        let saved = self.saved_cursors;
+        // While the alternate screen shows, the main screen's saved cursor is the cursor leaving
+        // it restores, and stays on its text.
+        let saved_main = match self.mode {
+            GridMode::Main => {
+                self.cursor = resized_main_cursor;
+                saved.main.position()
             }
+            GridMode::Alternate => resized_main_cursor,
+        };
+        for (cursor, position) in [
+            (&mut self.saved_cursors.main, saved_main),
+            (
+                &mut self.saved_cursors.alternate,
+                saved.alternate.position(),
+            ),
+        ] {
+            cursor.resize(position, self.width, width, height);
         }
         if self.width != width {
             self.main_history_projected_rows.take();
@@ -1899,7 +1918,6 @@ impl TerminalGrid {
             row.set_wrapped(false);
         }
         self.cursor = clamp_cursor_to_dimensions(self.cursor, width, height);
-        self.saved_cursor = clamp_cursor_to_dimensions(self.saved_cursor, width, height);
         // A pending wrap keeps the cursor on the character it logically follows. Once widening
         // gives that position a column, the cursor moves onto it, so the next character lands
         // after that one instead of overwriting it.
@@ -1993,30 +2011,56 @@ impl TerminalGrid {
         self.bump_revision();
     }
 
+    /// The main screen's cursor: while the alternate screen shows, the one mode 1049 saved.
+    const fn main_cursor(&self) -> Cursor {
+        match self.mode {
+            GridMode::Main => self.cursor,
+            GridMode::Alternate => self.saved_cursors.main.position(),
+        }
+    }
+
+    /// DECSC: save the cursor for the active screen.
     pub(crate) fn save_cursor(&mut self) {
-        self.saved_cursor = self.cursor;
-        self.saved_characters = self.characters;
-        self.terminal_state.saved_style = self.current_style;
-        self.terminal_state.saved_origin_mode = self.terminal_state.origin_mode;
-        self.terminal_state.saved_autowrap = self.autowrap;
-        self.saved_pending_wrap = self.pending_wrap;
+        *self.saved_cursors.of_mut(self.mode) = SavedCursor {
+            saved: true,
+            row: self.cursor.row,
+            col: self.cursor.col,
+            pending_wrap: self.pending_wrap,
+            characters: self.characters,
+            style: self.current_style,
+            origin_mode: self.terminal_state.origin_mode,
+            autowrap: self.autowrap,
+        };
         self.bump_revision();
     }
 
+    /// DECRC: restore the cursor the active screen saved, which stays saved.
     pub(crate) fn restore_cursor(&mut self) {
+        let saved = *self.saved_cursors.of(self.mode);
         // DECSC does not save DECTCEM, so restoring keeps the cursor's
         // current visibility (as xterm does), even with nothing saved.
         self.cursor = Cursor {
             visible: self.cursor.visible,
-            ..self.saved_cursor
+            ..saved.position()
         };
-        self.characters = self.saved_characters;
-        self.current_style = self.terminal_state.saved_style;
-        self.terminal_state.origin_mode = self.terminal_state.saved_origin_mode;
-        self.autowrap = self.terminal_state.saved_autowrap;
-        self.pending_wrap = self.saved_pending_wrap;
+        self.characters = saved.characters;
+        self.current_style = saved.style;
+        self.terminal_state.origin_mode = saved.origin_mode;
+        self.autowrap = saved.autowrap;
+        self.pending_wrap = saved.pending_wrap;
         self.clamp_cursor();
         self.bump_revision();
+    }
+
+    /// Mode 1048: save the cursor as DECSC does, or restore it as DECRC does. The mode reads
+    /// back as last set; DECRC still finds the cursor a reset restored.
+    pub(crate) fn set_cursor_saved(&mut self, saved: bool) {
+        if saved {
+            self.save_cursor();
+        } else {
+            self.restore_cursor();
+            self.saved_cursors.of_mut(self.mode).saved = false;
+        }
     }
 
     pub(crate) fn set_autowrap(&mut self, enabled: bool) {
@@ -2173,17 +2217,18 @@ impl TerminalGrid {
     /// modes and bracketed paste return to their defaults. Pointer shapes and kitty keyboard
     /// flags (which only a full reset or the program's own pops clear) are kept.
     /// DECSTR (`CSI ! p`), as xterm does it: input modes, DEC modes, margins, rendition,
-    /// character sets and the saved cursor return to their power-on defaults; the screen, the
-    /// cursor's position, tab stops and the pointer shape stay.
+    /// character sets and the active screen's saved cursor return to their power-on defaults;
+    /// the screen, the cursor's position, tab stops and the pointer shape stay, and so does the
+    /// main cursor a program on the alternate screen returns to.
     pub(crate) fn soft_reset(&mut self) {
         self.protocol = ProtocolState {
             pointer_shapes: self.protocol.pointer_shapes,
             keyboard_modes: self.protocol.keyboard_modes,
             ..ProtocolState::default()
         };
-        self.terminal_state = TerminalStateSnapshot {
+        self.terminal_state = TerminalState {
             tab_stops: self.terminal_state.tab_stops.take(),
-            ..TerminalStateSnapshot::default()
+            ..TerminalState::default()
         };
         self.cursor.visible = true;
         self.autowrap = true;
@@ -2191,9 +2236,7 @@ impl TerminalGrid {
         self.current_style = Style::default();
         self.open_link = None;
         self.characters = crate::CharacterState::default();
-        self.saved_cursor = Cursor::default();
-        self.saved_characters = crate::CharacterState::default();
-        self.saved_pending_wrap = false;
+        *self.saved_cursors.of_mut(self.mode) = SavedCursor::default();
         self.bump_revision();
     }
 
@@ -2809,16 +2852,6 @@ impl TerminalGrid {
     #[must_use]
     pub(crate) const fn current_style(&self) -> Style {
         self.current_style
-    }
-
-    #[must_use]
-    pub(crate) const fn saved_cursor(&self) -> Cursor {
-        self.saved_cursor
-    }
-
-    #[must_use]
-    pub(crate) const fn saved_pending_wrap(&self) -> bool {
-        self.saved_pending_wrap
     }
 
     #[must_use]
@@ -4391,10 +4424,7 @@ impl TerminalGrid {
         let mut capture = self
             .try_clone_charged(budget)
             .ok_or(HistorySliceError::BudgetExhausted)?;
-        let main_cursor = match self.mode {
-            GridMode::Main => self.cursor,
-            GridMode::Alternate => self.saved_cursor,
-        };
+        let main_cursor = self.main_cursor();
         let mut source = std::mem::take(&mut capture.main_rows)
             .into_iter()
             .collect::<Vec<_>>();
@@ -4504,11 +4534,7 @@ impl TerminalGrid {
         let mut capture = self
             .try_clone_charged(budget)
             .ok_or(HistorySliceError::BudgetExhausted)?;
-        let cursor = if self.mode == GridMode::Main {
-            self.cursor
-        } else {
-            self.saved_cursor
-        };
+        let cursor = self.main_cursor();
         let mut source = std::mem::take(&mut capture.main_rows)
             .into_iter()
             .collect::<Vec<_>>();
@@ -4985,7 +5011,10 @@ impl TerminalGrid {
         let mut styles = Vec::new();
         styles.try_reserve_exact(self.palette.styles().len()).ok()?;
         styles.extend_from_slice(self.palette.styles());
-        let mut terminal_state = self.terminal_state.clone_without_tabs();
+        let mut terminal_state = TerminalState {
+            tab_stops: None,
+            ..self.terminal_state
+        };
         if let Some(stops) = &self.terminal_state.tab_stops {
             let mut copy = Vec::new();
             copy.try_reserve_exact(stops.len()).ok()?;
@@ -5010,10 +5039,8 @@ impl TerminalGrid {
             alt_rows,
             mode: self.mode,
             cursor: self.cursor,
-            saved_cursor: self.saved_cursor,
-            saved_pending_wrap: self.saved_pending_wrap,
+            saved_cursors: self.saved_cursors,
             characters: self.characters,
-            saved_characters: self.saved_characters,
             terminal_state,
             current_style: self.current_style,
             open_link: self.open_link.clone(),
