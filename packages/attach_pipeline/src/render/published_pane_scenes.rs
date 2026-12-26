@@ -15,8 +15,8 @@ use std::sync::{Arc, RwLock};
 use bmux_plugin::surface::{PluginSurface, PluginSurfaceRegistry, PluginSurfaceTarget};
 use bmux_plugin::{
     AttachRenderExtension, ContentEmbed, ExtensionRect, RenderExtensionContext,
-    RenderExtensionLayer, RenderLayerItem, RenderLayerScene, RenderOp, RenderSceneItem,
-    RenderSceneItemKey, RenderSurfaceRole,
+    RenderExtensionLayer, RenderLayerItem, RenderLayerScene, RenderLinks, RenderOp,
+    RenderSceneItem, RenderSceneItemKey, RenderSurfaceRole,
 };
 use bmux_presentation_scene::scene::{CellBlock, PaneDepth, SceneCell, SceneSymbol};
 use switchy_uuid::Uuid;
@@ -225,12 +225,22 @@ impl AttachRenderExtension for PublishedPaneScenes {
             return Some(cached.scene.clone());
         }
         let mut builder = RenderLayerScene::builder().revision(revision);
+        let mut links = RenderLinks::new();
         for surface in &surfaces {
+            // A key two producers' links share stays the first's: the other shows unlinked.
+            let refused = links.join(&surface.links);
+            let translate = |op: &RenderOp| {
+                let mut op = translate_op(op, surface_rect.x, surface_rect.y);
+                if !refused.is_empty() {
+                    op.unlink(|key| refused.contains(&key));
+                }
+                op
+            };
             let prefix = format!("{}/{}", surface.id.owner_plugin_id, surface.id.local_id);
             let z = i16::try_from(surface.z.clamp(i32::from(i16::MIN), i32::from(i16::MAX)))
                 .unwrap_or_default();
             for (index, op) in surface.ops.iter().enumerate() {
-                let op = translate_op(op, surface_rect.x, surface_rect.y);
+                let op = translate(op);
                 if let Some(item) = clip_item(
                     RenderSceneItem::op(
                         RenderSceneItemKey::new(format!("{prefix}/op/{index}")),
@@ -247,9 +257,7 @@ impl AttachRenderExtension for PublishedPaneScenes {
                     key: RenderSceneItemKey::new(format!("{prefix}/{}", item.key.0)),
                     z: item.z,
                     item: match &item.item {
-                        RenderLayerItem::Op(op) => {
-                            RenderLayerItem::Op(translate_op(op, surface_rect.x, surface_rect.y))
-                        }
+                        RenderLayerItem::Op(op) => RenderLayerItem::Op(translate(op)),
                         RenderLayerItem::Graphic(graphic) => {
                             let mut graphic = graphic.clone();
                             graphic.cell_rect =
@@ -276,7 +284,7 @@ impl AttachRenderExtension for PublishedPaneScenes {
                 }
             }
         }
-        let scene = Arc::new(builder.build());
+        let scene = Arc::new(builder.links(links).build());
         if let Ok(mut cache) = self.scene_cache.write() {
             cache.insert(
                 layer_key,
@@ -545,5 +553,81 @@ mod tests {
         publish(&registry, 2, pane, "abce");
         scenes.refresh_state();
         assert_ne!(scenes.render_layer_revision(pane, after), Some(first));
+    }
+
+    /// Every producer's links come with the pane's scene; of two links with one key, the
+    /// second's cells show none rather than the first's target.
+    #[test]
+    fn producers_links_are_joined_and_never_show_each_others() {
+        let (first, second) = colliding();
+        let registry = Arc::new(PluginSurfaceRegistry::new(8));
+        let scenes = PublishedPaneScenes::new(registry.clone());
+        let pane = Uuid::from_u128(7);
+        for (owner, id, uri) in [
+            ("test.a", 1, first.as_str()),
+            ("test.b", 2, second.as_str()),
+            ("test.c", 3, "https://example.com/c"),
+        ] {
+            let mut links = RenderLinks::new();
+            let style = RenderStyle::new().linked(links.insert(uri, None));
+            let surface = PluginSurface::pane(
+                PluginSurfaceId::new(owner, "badge", Uuid::from_u128(id)),
+                1,
+                pane,
+                PaneDepth::OverContent,
+                vec![RenderSceneItem::op(
+                    RenderSceneItemKey::new("text"),
+                    0,
+                    RenderOp::text_run(0, 0, owner, style),
+                )],
+            )
+            .links(links);
+            registry
+                .publish(
+                    owner,
+                    PluginSurfaceSnapshot {
+                        revision: 1,
+                        surfaces: vec![surface],
+                    },
+                )
+                .unwrap();
+        }
+        scenes.refresh_state();
+        let scene = scenes
+            .render_layer_scene_with_context(
+                pane,
+                &ExtensionRect::new(0, 0, 20, 5),
+                RenderExtensionLayer::AfterPaneContent,
+                &context(Vec::new()),
+            )
+            .unwrap();
+        assert_eq!(scene.links.len(), 2);
+        let mut shown = BTreeMap::new();
+        for item in &scene.items {
+            let Some(RenderOp::TextRun { text, style, .. }) = item.item.as_op() else {
+                panic!("text only: {item:?}");
+            };
+            let link = style.link.and_then(|key| scene.links.get(key));
+            shown.insert(text.as_str(), link.map(bmux_plugin::RenderLink::uri));
+        }
+        // Which of the two is painted first is the registry's order.
+        let pair = (shown["test.a"], shown["test.b"]);
+        assert!(
+            pair == (Some(first.as_str()), None) || pair == (None, Some(second.as_str())),
+            "{pair:?}"
+        );
+        assert_eq!(shown["test.c"], Some("https://example.com/c"));
+    }
+
+    /// Two different URIs with one key.
+    fn colliding() -> (String, String) {
+        let mut seen = BTreeMap::new();
+        for index in 0..u32::MAX {
+            let uri = format!("https://a/{index}");
+            if let Some(other) = seen.insert(bmux_plugin::RenderLinkKey::of(&uri, None), index) {
+                return (format!("https://a/{other}"), uri);
+            }
+        }
+        unreachable!("32-bit keys collide long before");
     }
 }

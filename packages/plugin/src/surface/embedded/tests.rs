@@ -603,3 +603,39 @@ fn an_opaque_picture_is_published_in_a_form_older_hosts_read() {
     assert!(sent.contains(r#""format":"Rgba8""#));
     assert!(serde_json::from_str::<EmbeddedSurfaceRequest>(&sent).is_ok());
 }
+
+/// Links and styled underlines replay as painted, also after the wire; a link another process
+/// forged replays as plain text.
+#[test]
+fn links_and_underlines_replay_and_forged_links_do_not() {
+    let (_, surface) = captured(4, 2, 1, |cx| {
+        let link = cx.link("https://example.com/docs", Some("d"));
+        let mut style = Style::new();
+        style.modifiers = style
+            .modifiers
+            .with_underline(Some(bmux_tui::style::UnderlineKind::Curly));
+        style.underline_color = Some(Color::Red);
+        style.link = link;
+        cx.set_cell(3, 0, "a", style);
+        cx.set_cell(0, 1, "b", style);
+    });
+    let honest = serde_json::to_value(&surface).unwrap();
+    let mut forged = honest.clone();
+    forged["surface"]["links"][0]["uri"] = "https://a.example/\u{1b}\\".into();
+    for (wire, uri) in [(honest, Some("https://example.com/docs")), (forged, None)] {
+        let host = host("owner");
+        let resource = publish(&host, 1, 1, serde_json::from_value(wire).unwrap());
+        let replay = host.prepare(resource, 1).unwrap();
+        let area = Rect::new(0, 0, 4, 2);
+        let shown = replay_at(&replay, area, 0, 0, LocalRect::terminal(area), Color::Blue);
+        for point in [Point::new(3, 0), Point::new(0, 1)] {
+            let style = shown.buffer().get(point).unwrap().style;
+            assert_eq!(
+                style.modifiers.underline_kind(),
+                Some(bmux_tui::style::UnderlineKind::Curly)
+            );
+            assert_eq!(style.underline_color, Some(Color::Red));
+            assert_eq!(shown.link_at(point).map(|link| link.uri.as_str()), uri);
+        }
+    }
+}

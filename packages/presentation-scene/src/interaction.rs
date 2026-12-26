@@ -6,7 +6,7 @@
 //! round trip or a new publication.
 
 use crate::paint::{
-    ExtensionRect, RenderColor, RenderOp, RenderStyle, RenderTextSpan,
+    ExtensionRect, RenderColor, RenderOp, RenderStyle, RenderTextSpan, RenderUnderline,
     clip_render_text_run_to_rect, render_text_width_u16,
 };
 
@@ -24,6 +24,13 @@ pub struct RenderStylePatch {
     pub reverse: Option<bool>,
     pub dim: Option<bool>,
     pub strikethrough: Option<bool>,
+    /// With `underline`: how it is drawn. A patch that sets `underline` sets the whole
+    /// underline, so `None` here is then a single line.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub underline_style: Option<RenderUnderline>,
+    /// With `underline`: its color. `None` is then the foreground's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub underline_color: Option<RenderColor>,
 }
 
 impl RenderStylePatch {
@@ -45,6 +52,8 @@ impl RenderStylePatch {
             reverse: Some(style.reverse),
             dim: Some(style.dim),
             strikethrough: Some(style.strikethrough),
+            underline_style: style.underline_style,
+            underline_color: style.underline_color,
         }
     }
 
@@ -62,7 +71,11 @@ impl RenderStylePatch {
         }
         let flag = |patch: Option<bool>, current: bool| patch.unwrap_or(current);
         style.bold = flag(self.bold, style.bold);
-        style.underline = flag(self.underline, style.underline);
+        if let Some(underline) = self.underline {
+            style.underline = underline;
+            style.underline_style = self.underline_style;
+            style.underline_color = self.underline_color;
+        }
         style.italic = flag(self.italic, style.italic);
         style.reverse = flag(self.reverse, style.reverse);
         style.dim = flag(self.dim, style.dim);
@@ -99,11 +112,15 @@ impl StateStyle {
     }
 }
 
-/// The style `style` takes under `rules`: the first rule that matches it.
+/// The style `style` takes under `rules`: the first rule that matches it, whatever it links to
+/// (a restyled link stays the link it is).
 fn restyle(rules: &[StateStyle], style: RenderStyle) -> Option<RenderStyle> {
     rules
         .iter()
-        .find(|rule| rule.only.is_none_or(|only| only == style))
+        .find(|rule| {
+            rule.only
+                .is_none_or(|only| only.linked(None) == style.linked(None))
+        })
         .map(|rule| rule.patch.apply(style))
 }
 

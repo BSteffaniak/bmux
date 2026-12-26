@@ -197,6 +197,15 @@ pub enum RenderNamedColor {
     BrightWhite,
 }
 
+/// How an underline is drawn, where the terminal can: a plain one anywhere else.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum RenderUnderline {
+    Double,
+    Curly,
+    Dotted,
+    Dashed,
+}
+
 #[allow(clippy::struct_excessive_bools)] // Terminal SGR flags are independent style attributes.
 #[derive(
     Debug, Clone, Copy, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
@@ -215,6 +224,18 @@ pub struct RenderStyle {
     /// Concealed text (SGR 8): the cell keeps its symbol for selection and copying, but
     /// the terminal does not show it.
     pub hidden: bool,
+    // The fields below are left out of the wire while unset, and readers that predate them
+    // skip them: they show the plain underline `underline` asks for, and no link.
+    /// How `underline` is drawn; `None` is a single line. It shows only with `underline`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub underline_style: Option<RenderUnderline>,
+    /// The underline's own color; `None` underlines in the foreground's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub underline_color: Option<RenderColor>,
+    /// The link the cells belong to, in the [`RenderLinks`](crate::link::RenderLinks) sent
+    /// with the painting.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub link: Option<crate::link::RenderLinkKey>,
 }
 
 impl RenderStyle {
@@ -231,6 +252,9 @@ impl RenderStyle {
             blink: false,
             strikethrough: false,
             hidden: false,
+            underline_style: None,
+            underline_color: None,
+            link: None,
         }
     }
 
@@ -281,6 +305,9 @@ impl RenderStyle {
     pub fn for_capabilities(mut self, capabilities: TerminalRenderCapabilities) -> Self {
         self.fg = self.fg.map(|color| color.for_capabilities(capabilities));
         self.bg = self.bg.map(|color| color.for_capabilities(capabilities));
+        self.underline_color = self
+            .underline_color
+            .map(|color| color.for_capabilities(capabilities));
         self
     }
 
@@ -293,6 +320,30 @@ impl RenderStyle {
     #[must_use]
     pub const fn underline(mut self) -> Self {
         self.underline = true;
+        self
+    }
+
+    /// Underline as `style` says.
+    #[must_use]
+    pub const fn underline_styled(mut self, style: RenderUnderline) -> Self {
+        self.underline = true;
+        self.underline_style = Some(style);
+        self
+    }
+
+    /// Underline in `color`.
+    #[must_use]
+    pub const fn underline_colored(mut self, color: RenderColor) -> Self {
+        self.underline = true;
+        self.underline_color = Some(color);
+        self
+    }
+
+    /// Link the cells to the link `link` names in the painting's table (a key
+    /// [`RenderLinks::insert`](crate::link::RenderLinks::insert) returned), or to none.
+    #[must_use]
+    pub const fn linked(mut self, link: Option<crate::link::RenderLinkKey>) -> Self {
+        self.link = link;
         self
     }
 
@@ -1050,12 +1101,19 @@ pub struct RenderLayerScene {
     pub revision: Option<u64>,
     /// Full current item set for this extension layer.
     pub items: Vec<RenderSceneItem>,
+    /// The links the items' styles name.
+    #[serde(default, skip_serializing_if = "crate::link::RenderLinks::is_empty")]
+    pub links: crate::link::RenderLinks,
 }
 
 impl RenderLayerScene {
     #[must_use]
     pub const fn new(revision: Option<u64>, items: Vec<RenderSceneItem>) -> Self {
-        Self { revision, items }
+        Self {
+            revision,
+            items,
+            links: crate::link::RenderLinks::new(),
+        }
     }
 
     #[must_use]
@@ -1073,6 +1131,7 @@ impl RenderLayerScene {
 pub struct RenderLayerSceneBuilder {
     revision: Option<u64>,
     items: Vec<RenderSceneItem>,
+    links: crate::link::RenderLinks,
 }
 
 impl RenderLayerSceneBuilder {
@@ -1081,7 +1140,15 @@ impl RenderLayerSceneBuilder {
         Self {
             revision: None,
             items: Vec::new(),
+            links: crate::link::RenderLinks::new(),
         }
+    }
+
+    /// The links the items' styles name.
+    #[must_use]
+    pub fn links(mut self, links: crate::link::RenderLinks) -> Self {
+        self.links = links;
+        self
     }
 
     #[must_use]
@@ -1173,6 +1240,9 @@ impl RenderLayerSceneBuilder {
 
     #[must_use]
     pub fn build(self) -> RenderLayerScene {
-        RenderLayerScene::new(self.revision, self.items)
+        RenderLayerScene {
+            links: self.links,
+            ..RenderLayerScene::new(self.revision, self.items)
+        }
     }
 }

@@ -659,6 +659,7 @@ fn publish_row(view: &mut AttachViewState, revision: u64, label: &str) {
             PluginSurfaceSnapshot {
                 revision,
                 surfaces: vec![PluginSurface {
+                    links: bmux_plugin::RenderLinks::new(),
                     text_cursor: None,
                     items: Vec::new(),
                     id: PluginSurfaceId::new(owner, "list", Uuid::from_u128(0x11)),

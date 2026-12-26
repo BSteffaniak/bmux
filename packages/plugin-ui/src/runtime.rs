@@ -1089,6 +1089,7 @@ fn whole_surface(owner: &str, id: &str, surface: &Published) -> PluginSurface {
             .collect(),
         metadata: surface.metadata.clone(),
         text_cursor: surface.text_cursor,
+        links: bmux_plugin::RenderLinks::new(),
     }
 }
 

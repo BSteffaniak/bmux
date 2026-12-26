@@ -1825,6 +1825,7 @@ pub fn render_style_from_scene(style: &SceneStyle) -> RenderStyle {
         blink: style.blink,
         strikethrough: style.strikethrough,
         hidden: false,
+        ..RenderStyle::new()
     }
 }
 

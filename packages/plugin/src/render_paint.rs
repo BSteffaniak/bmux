@@ -6,17 +6,25 @@
 //! semantics: a text run replaces the cells it covers with exactly its style, and
 //! colors it leaves unset are the terminal's defaults.
 
+use std::borrow::Cow;
+use std::collections::BTreeSet;
+
 use crate::{
-    BorderGlyphs, ExtensionRect, RenderCell, RenderColor, RenderDamage, RenderNamedColor, RenderOp,
-    RenderStyle, RenderTextSpan, clip_render_text_run_to_rect, render_text_width_u16,
+    BorderGlyphs, ExtensionRect, RenderCell, RenderColor, RenderDamage, RenderLinkKey, RenderLinks,
+    RenderNamedColor, RenderOp, RenderStyle, RenderTextSpan, RenderUnderline,
+    clip_render_text_run_to_rect, render_text_width_u16,
 };
 use bmux_presentation_scene::scene::CellBlock;
 use bmux_tui::geometry::Rect;
+use bmux_tui::link::LinkKey;
 use bmux_tui::paint::{LocalRect, PaintCx, SizedCell};
-use bmux_tui::style::{Color, Modifier, Style};
+use bmux_tui::style::{Color, Modifier, Style, UnderlineKind};
 use bmux_tui::text::{Line, Span};
 
 /// Preserve all declarative terminal style attributes without terminal encoding.
+///
+/// A link shows only once the painting's links are registered with the frame
+/// ([`register_links`]).
 #[must_use]
 pub fn tui_style(value: RenderStyle) -> Style {
     let mut result = Style::new();
@@ -40,7 +48,71 @@ pub fn tui_style(value: RenderStyle) -> Style {
             result = result.add_modifier(flag);
         }
     }
+    if value.underline {
+        if let Some(style) = value.underline_style {
+            result.modifiers = result.modifiers.with_underline(Some(underline_kind(style)));
+        }
+        result.underline_color = value.underline_color.map(tui_color);
+    }
+    result.link = value.link.map(|link| LinkKey::from_number(link.get()));
     result
+}
+
+/// The `bmux_tui` underline for a declarative one.
+#[must_use]
+pub const fn underline_kind(value: RenderUnderline) -> UnderlineKind {
+    match value {
+        RenderUnderline::Double => UnderlineKind::Double,
+        RenderUnderline::Curly => UnderlineKind::Curly,
+        RenderUnderline::Dotted => UnderlineKind::Dotted,
+        RenderUnderline::Dashed => UnderlineKind::Dashed,
+    }
+}
+
+/// Register those of a painting's `links` with the frame that `ops` name where they touch both
+/// `bounds` and `damage`, which the caller is about to paint them clipped to.
+///
+/// Returns the keys that name no link of the painting, or already name another link in the
+/// frame: painting that names those must be unlinked ([`RenderOp::unlink`]), or it would show
+/// that other link.
+#[must_use]
+pub fn register_links<'a>(
+    cx: &mut PaintCx<'_, '_>,
+    links: &RenderLinks,
+    ops: impl IntoIterator<Item = &'a RenderOp>,
+    bounds: ExtensionRect,
+    damage: &RenderDamage,
+) -> Vec<RenderLinkKey> {
+    let mut named = BTreeSet::new();
+    for op in ops {
+        let mut linked = false;
+        op.each_style(|style| linked |= style.link.is_some());
+        if linked
+            && render_op_bounds(op).intersects(bounds)
+            && render_op_intersects_damage(op, damage)
+        {
+            op.each_style(|style| named.extend(style.link));
+        }
+    }
+    named.retain(|key| {
+        links
+            .get(*key)
+            .is_none_or(|link| cx.link(link.uri(), link.id()).is_none())
+    });
+    named.into_iter().collect()
+}
+
+/// `ops`, without the links in `refused` ([`register_links`]).
+#[must_use]
+pub fn unlinked<'a>(ops: &'a [RenderOp], refused: &[RenderLinkKey]) -> Cow<'a, [RenderOp]> {
+    if refused.is_empty() {
+        return Cow::Borrowed(ops);
+    }
+    let mut ops = ops.to_vec();
+    for op in &mut ops {
+        op.unlink(|key| refused.contains(&key));
+    }
+    Cow::Owned(ops)
 }
 
 /// The `bmux_tui` color for a declarative render color.
@@ -545,4 +617,47 @@ fn paint_cell_block(
         }
     }
     wrote
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bmux_tui::damage::Damage;
+    use bmux_tui::presentation::PresentationState;
+
+    /// A frame registers only the links that what is painted names, and refuses a key the
+    /// painting's own table lacks.
+    #[test]
+    fn only_links_painted_are_registered() {
+        let mut links = RenderLinks::new();
+        let mut row = |y, uri| {
+            let style = RenderStyle::new().linked(links.insert(uri, None));
+            RenderOp::text_run(0, y, "a", style)
+        };
+        let ops = [
+            row(0, "https://painted"),
+            row(1, "https://undamaged"),
+            row(5, "https://clipped"),
+            RenderOp::text_run(
+                1,
+                0,
+                "a",
+                RenderStyle::new().linked(Some(RenderLinkKey::of("https://missing", None))),
+            ),
+        ];
+        let bounds = ExtensionRect::new(0, 0, 4, 2);
+        let damage = RenderDamage::Regions(vec![
+            ExtensionRect::new(0, 0, 4, 1),
+            ExtensionRect::new(0, 5, 4, 1),
+        ]);
+        let mut refused = Vec::new();
+        let shown = PresentationState::new(Rect::new(0, 0, 4, 2))
+            .prepare(Damage::Full, |cx| {
+                refused = register_links(cx, &links, &ops, bounds, &damage);
+            })
+            .unwrap();
+        assert_eq!(refused, [RenderLinkKey::of("https://missing", None)]);
+        let registered = shown.links().iter().map(|(_, link)| link.uri.as_str());
+        assert_eq!(registered.collect::<Vec<_>>(), ["https://painted"]);
+    }
 }

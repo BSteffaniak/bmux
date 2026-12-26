@@ -6,7 +6,7 @@
 //! no producer parses theme colors. Token names are part of the versioned
 //! presentation contract: new tokens are added, never renamed.
 
-use crate::paint::{RenderColor, RenderNamedColor, RenderOp, RenderStyle, RenderTextSpan};
+use crate::paint::{RenderColor, RenderNamedColor, RenderOp, RenderStyle};
 
 /// A color's role in the theme.
 #[derive(
@@ -145,6 +145,9 @@ impl ThemeColors {
         if let Some(bg) = style.bg {
             style.bg = Some(self.color(bg));
         }
+        if let Some(underline) = style.underline_color {
+            style.underline_color = Some(self.color(underline));
+        }
         style
     }
 
@@ -158,49 +161,19 @@ impl ThemeColors {
 
     /// Resolve every token in `op`, in place.
     pub fn resolve(&self, op: &mut RenderOp) {
-        match op {
-            RenderOp::TextRun { style, .. }
-            | RenderOp::ClearRect { style, .. }
-            | RenderOp::EraseRowSegment { style, .. }
-            | RenderOp::FillRect { style, .. }
-            | RenderOp::Border { style, .. } => *style = self.style(*style),
-            RenderOp::StyledText { spans, .. } => {
-                for RenderTextSpan { style, .. } in spans {
-                    *style = self.style(*style);
-                }
-            }
-            RenderOp::CellGrid { rows, .. } => {
-                for cell in rows.iter_mut().flatten() {
-                    cell.style = self.style(cell.style);
-                }
-            }
-            RenderOp::Cells(block) => {
-                for cell in &mut block.cells {
-                    cell.style = self.style(cell.style);
-                }
-            }
-        }
+        op.each_style_mut(|style| *style = self.style(*style));
     }
 
     /// Whether `op` paints with any token.
     #[must_use]
     pub fn uses_tokens(op: &RenderOp) -> bool {
-        let tokenized = |style: &RenderStyle| {
-            matches!(style.fg, Some(RenderColor::Token(_)))
-                || matches!(style.bg, Some(RenderColor::Token(_)))
-        };
-        match op {
-            RenderOp::TextRun { style, .. }
-            | RenderOp::ClearRect { style, .. }
-            | RenderOp::EraseRowSegment { style, .. }
-            | RenderOp::FillRect { style, .. }
-            | RenderOp::Border { style, .. } => tokenized(style),
-            RenderOp::StyledText { spans, .. } => spans.iter().any(|span| tokenized(&span.style)),
-            RenderOp::CellGrid { rows, .. } => {
-                rows.iter().flatten().any(|cell| tokenized(&cell.style))
-            }
-            RenderOp::Cells(block) => block.cells.iter().any(|cell| tokenized(&cell.style)),
-        }
+        let mut tokens = false;
+        op.each_style(|style| {
+            tokens |= [style.fg, style.bg, style.underline_color]
+                .iter()
+                .any(|color| matches!(color, Some(RenderColor::Token(_))));
+        });
+        tokens
     }
 }
 

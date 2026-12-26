@@ -122,6 +122,8 @@ pub struct RetainedSurface {
     pub pictures: Vec<RetainedPicture>,
     /// The terminal cursor's absolute cell while this surface has keyboard focus.
     pub text_cursor: Option<(u16, u16)>,
+    /// The links the payload's styles name.
+    pub links: bmux_plugin::RenderLinks,
 }
 
 /// A picture draw of a retained surface, staged after the first `after_ops` of its render ops
@@ -185,6 +187,7 @@ impl RetainedSurface {
             payload,
             pictures: Vec::new(),
             text_cursor: None,
+            links: bmux_plugin::RenderLinks::new(),
         }
     }
 
@@ -605,6 +608,7 @@ pub fn lower_plugin_surface(
     };
     let mut retained = builder.build();
     retained.pictures = pictures;
+    retained.links.clone_from(&surface.links);
     retained.owner = Some(surface.id.clone());
     retained.accepts_input = surface.accepts_input;
     retained.metadata.clone_from(&surface.metadata);
@@ -707,6 +711,7 @@ fn interaction_overlays(
                 patch: bmux_presentation_scene::RenderStylePatch {
                     fg: rule.patch.fg.map(|color| theme.color(color)),
                     bg: rule.patch.bg.map(|color| theme.color(color)),
+                    underline_color: rule.patch.underline_color.map(|color| theme.color(color)),
                     ..rule.patch
                 },
             })
@@ -3119,6 +3124,7 @@ mod tests {
         let allocations = BTreeMap::from([(layout_id.clone(), layout_rect)]);
         let surfaces = [
             PluginSurface {
+                links: bmux_plugin::RenderLinks::new(),
                 text_cursor: None,
                 items: Vec::new(),
                 id: PluginSurfaceId::new(owner, "layout", Uuid::from_u128(501)),
@@ -3136,6 +3142,7 @@ mod tests {
                 ops: vec![RenderOp::text_run(0, 0, "layout", RenderStyle::new())],
             },
             PluginSurface {
+                links: bmux_plugin::RenderLinks::new(),
                 text_cursor: None,
                 items: Vec::new(),
                 id: PluginSurfaceId::new(owner, "overlay", Uuid::from_u128(502)),
@@ -3282,6 +3289,7 @@ mod tests {
         let owner = "example.cursor";
         let mut compositor = RetainedCompositor::new();
         let surface = PluginSurface {
+            links: bmux_plugin::RenderLinks::new(),
             text_cursor: None,
             items: Vec::new(),
             id: PluginSurfaceId::new(owner, "surface", Uuid::from_u128(618)),
@@ -3353,6 +3361,7 @@ mod tests {
         let owner = "example.queue";
         let mut compositor = RetainedCompositor::new();
         let surface = PluginSurface {
+            links: bmux_plugin::RenderLinks::new(),
             text_cursor: None,
             items: Vec::new(),
             id: PluginSurfaceId::new(owner, "surface", Uuid::from_u128(617)),
@@ -3451,6 +3460,7 @@ mod tests {
         let owner = "example.focus";
         let mut compositor = RetainedCompositor::new();
         let surface = PluginSurface {
+            links: bmux_plugin::RenderLinks::new(),
             text_cursor: None,
             items: Vec::new(),
             id: PluginSurfaceId::new(owner, "surface", Uuid::from_u128(615)),
@@ -4217,6 +4227,7 @@ mod tests {
     fn plugin_surface_lowering_clips_and_gates_local_input_regions() {
         let owner = "example.presentation";
         let surface = PluginSurface {
+            links: bmux_plugin::RenderLinks::new(),
             text_cursor: None,
             items: Vec::new(),
             id: PluginSurfaceId::new(owner, "interactive", Uuid::from_u128(506)),
@@ -4297,6 +4308,7 @@ mod tests {
         let owner = "example.presentation";
         let surfaces = [
             PluginSurface {
+                links: bmux_plugin::RenderLinks::new(),
                 text_cursor: None,
                 items: Vec::new(),
                 id: PluginSurfaceId::new(owner, "hidden", Uuid::from_u128(503)),
@@ -4314,6 +4326,7 @@ mod tests {
                 ops: Vec::new(),
             },
             PluginSurface {
+                links: bmux_plugin::RenderLinks::new(),
                 text_cursor: None,
                 items: Vec::new(),
                 id: PluginSurfaceId::new(owner, "missing", Uuid::from_u128(504)),
@@ -4333,6 +4346,7 @@ mod tests {
                 ops: Vec::new(),
             },
             PluginSurface {
+                links: bmux_plugin::RenderLinks::new(),
                 text_cursor: None,
                 items: Vec::new(),
                 id: PluginSurfaceId::new(owner, "empty", Uuid::from_u128(505)),
@@ -4517,6 +4531,7 @@ mod tests {
             ),
         ];
         let surface = PluginSurface {
+            links: bmux_plugin::RenderLinks::new(),
             text_cursor: None,
             items: Vec::new(),
             id: surface_id,
@@ -4697,6 +4712,46 @@ mod tests {
         );
 
         assert_eq!(damage.rects(), &[DamageRect::new(2, 4, 6, 1)]);
+    }
+
+    #[test]
+    fn a_changed_link_damages_only_the_cells_it_links() {
+        let viewport = DamageRect::new(0, 0, 80, 24);
+        let show = |compositor: &mut RetainedCompositor, uri: &str| {
+            let mut links = bmux_plugin::RenderLinks::new();
+            let style = RenderStyle::new().linked(links.insert(uri, None));
+            let surface = PluginSurface {
+                target: bmux_plugin::surface::PluginSurfaceTarget::Explicit(ExtensionRect::new(
+                    0, 0, 40, 10,
+                )),
+                ..PluginSurface::layout(
+                    PluginSurfaceId::new("test.links", "main", Uuid::from_u128(701)),
+                    1,
+                    bmux_plugin::layout::PluginLayoutId::new("", ""),
+                    vec![
+                        RenderOp::text_run(2, 2, "stable", RenderStyle::new()),
+                        RenderOp::text_run(2, 4, "docs", style),
+                    ],
+                )
+            }
+            .links(links);
+            let retained = super::retained_surfaces_from_plugin_surfaces(
+                &[surface],
+                &BTreeMap::new(),
+                viewport,
+            );
+            compositor.replace_surfaces(retained, viewport, DamageCoalescingPolicy::default())
+        };
+        let mut compositor = RetainedCompositor::new();
+        show(&mut compositor, "https://example.com/a");
+        assert_eq!(
+            show(&mut compositor, "https://example.com/a"),
+            RetainedDamage::None
+        );
+        assert_eq!(
+            show(&mut compositor, "https://example.com/b").rects(),
+            &[DamageRect::new(2, 4, 4, 1)]
+        );
     }
 
     #[test]

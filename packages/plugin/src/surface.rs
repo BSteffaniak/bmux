@@ -40,7 +40,7 @@
 //! unchanged rows are not damaged.
 
 use crate::layout::PluginLayoutId;
-use crate::{ExtensionRect, RenderOp};
+use crate::{ExtensionRect, RenderLinkKey, RenderLinks, RenderOp};
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 use switchy_thread::sync::atomic::{AtomicU64, Ordering};
@@ -284,6 +284,9 @@ pub struct PluginSurface {
     /// surface's regions has keyboard focus: a real cursor for text input.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text_cursor: Option<PluginSurfaceTextCursor>,
+    /// The links the ops' and items' styles name. The host keeps those they name.
+    #[serde(default, skip_serializing_if = "RenderLinks::is_empty")]
+    pub links: RenderLinks,
 }
 
 /// A surface's terminal cursor, in surface-local cells.
@@ -313,6 +316,7 @@ impl PluginSurface {
     ) -> Self {
         Self {
             text_cursor: None,
+            links: RenderLinks::new(),
             id,
             revision,
             target: PluginSurfaceTarget::Layout(layout_id),
@@ -344,6 +348,43 @@ impl PluginSurface {
             items,
             ..Self::layout(id, revision, PluginLayoutId::new("", ""), Vec::new())
         }
+    }
+
+    /// The links the surface's ops and items name.
+    #[must_use]
+    pub fn links(mut self, links: RenderLinks) -> Self {
+        self.links = links;
+        self
+    }
+
+    /// Every operation the surface paints: its plain ops and its op items.
+    fn painting(&self) -> impl Iterator<Item = &RenderOp> {
+        self.ops
+            .iter()
+            .chain(self.items.iter().filter_map(|item| item.item.as_op()))
+    }
+
+    /// Unlink what the surface paints as part of the `refused` links.
+    fn unlink(&mut self, refused: &[RenderLinkKey]) {
+        for op in self.painting_mut() {
+            op.unlink(|key| refused.contains(&key));
+        }
+    }
+
+    fn painting_mut(&mut self) -> impl Iterator<Item = &mut RenderOp> {
+        self.ops.iter_mut().chain(
+            self.items
+                .iter_mut()
+                .filter_map(|item| item.item.as_op_mut()),
+        )
+    }
+
+    /// Leave no style naming a link the surface does not carry, and no link no style names.
+    pub(crate) fn settle_links(&mut self) {
+        let mut links = std::mem::take(&mut self.links);
+        links.unlink_missing(self.painting_mut());
+        links.retain_named(self.painting());
+        self.links = links;
     }
 
     #[must_use]
@@ -819,6 +860,10 @@ pub struct PluginSurfacePatch {
     /// Replace the text cursor (`Some(None)` hides it).
     #[serde(default)]
     pub text_cursor: Option<Option<PluginSurfaceTextCursor>>,
+    /// Links to add, for styles in the patch the surface does not carry yet. Those no style
+    /// names once it is applied are dropped, so one that comes back is sent again.
+    #[serde(default, skip_serializing_if = "RenderLinks::is_empty")]
+    pub links: RenderLinks,
 }
 
 /// A keyed item added, replaced or removed by a patch.
@@ -849,6 +894,16 @@ impl PluginSurfacePatch {
                     surface.items.retain(|current| current.key != key);
                 }
             }
+        }
+        if !self.links.is_empty() {
+            // Room for the new ones: what the patch no longer names goes first.
+            let mut links = std::mem::take(&mut surface.links);
+            links.retain_named(surface.painting());
+            let refused = links.join(&self.links);
+            if !refused.is_empty() {
+                surface.unlink(&refused);
+            }
+            surface.links = links;
         }
         if let Some(regions) = self.interactive_regions {
             surface.accepts_input = surface.accepts_input || !regions.is_empty();
@@ -1377,8 +1432,12 @@ impl PluginSurfaceRegistry {
     pub fn publish(
         &self,
         owner_plugin_id: &str,
-        snapshot: PluginSurfaceSnapshot,
+        mut snapshot: PluginSurfaceSnapshot,
     ) -> Result<PluginSurfacePublishOutcome, PluginSurfacePublishError> {
+        snapshot
+            .surfaces
+            .iter_mut()
+            .for_each(PluginSurface::settle_links);
         let bytes = self.validate(owner_plugin_id, &snapshot)?;
         let mut state = self
             .state
@@ -1418,6 +1477,10 @@ impl PluginSurfaceRegistry {
         owner_plugin_id: &str,
         mut snapshot: PluginSurfaceSnapshot,
     ) -> Result<PluginSurfacePublished, PluginSurfacePublishRejected> {
+        snapshot
+            .surfaces
+            .iter_mut()
+            .for_each(PluginSurface::settle_links);
         // Admit the producer's original revision and source ranges before rebasing
         // freshness. Advancing cannot turn invalid source metadata into valid input,
         // and rebasing moves every revision together, so the rebased snapshot is
@@ -1568,6 +1631,11 @@ impl PluginSurfaceRegistry {
                 count: next.surfaces.len(),
                 maximum: self.maximum_surfaces_per_owner,
             });
+        }
+        for surface in &mut next.surfaces {
+            if changed.contains(&surface.id.local_id) {
+                switchy_thread::sync::Arc::make_mut(surface).settle_links();
+            }
         }
         let mut ids = BTreeSet::new();
         let mut retained_ids = BTreeSet::new();
@@ -1858,7 +1926,8 @@ fn surface_retained_bytes(
             maximum: maximum_retained_items_per_surface,
         });
     }
-    let mut bytes = std::mem::size_of::<PluginSurface>();
+    let mut bytes =
+        std::mem::size_of::<PluginSurface>().saturating_add(surface.links.retained_bytes());
     for op in &surface.ops {
         bytes = bytes.saturating_add(cell_block_bytes(surface, op)?);
         let text_bytes = render_op_text_bytes(op);
@@ -2734,6 +2803,7 @@ mod tests {
 
     fn surface(owner: &str, local: &str, retained_id: Uuid) -> PluginSurface {
         PluginSurface {
+            links: crate::RenderLinks::new(),
             text_cursor: None,
             items: Vec::new(),
             id: PluginSurfaceId::new(owner, local, retained_id),
