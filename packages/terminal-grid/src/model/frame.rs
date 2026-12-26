@@ -22,10 +22,13 @@
 //! small and rare, are `bmux_codec` positional blobs.
 
 use super::{
-    Cell, CellText, Cursor, GridMode, LogicalLine, PhysicalRow, TerminalGrid, ViewportScroll,
-    pending_cells_bytes,
+    Cell, CellText, Cursor, GridMode, LogicalLine, PhysicalRow, SavedCursor, TerminalGrid,
+    TerminalState, ViewportScroll, pending_cells_bytes,
 };
-use crate::snapshot::{CursorSnapshot, ScrollRegionSnapshot, TerminalStateSnapshot};
+use crate::snapshot::{
+    CursorSnapshot, SavedCursorSnapshot, ScrollRegionSnapshot, TerminalStateSnapshot,
+    main_saved_cursor, main_saved_position,
+};
 use crate::style::{Hyperlink, LinkId, Style, StyleId, StylePalette};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
@@ -45,6 +48,10 @@ const FRAME_VERSION_KEYBOARD_MODES: u8 = 3;
 /// a program set any of it, with the keyboard flag stacks before it (empty or not), so other
 /// frames keep the versions replicas that predate it apply. All are accepted.
 const FRAME_VERSION_APPEARANCE: u8 = 4;
+/// Version 4 followed by the alternate screen's saved cursor (the state has the main screen's).
+/// Written only while that is not as at power-on, with the sections before it (empty or not), so
+/// other frames keep the versions replicas that predate it apply. All are accepted.
+const FRAME_VERSION_SAVED_CURSORS: u8 = 5;
 
 const FLAG_RESET: u8 = 1;
 const FLAG_HISTORY_CLEARED: u8 = 2;
@@ -162,6 +169,7 @@ struct FrameWrap {
 
 /// The grid's terminal state, sent whole in every frame (it is small), written from a borrowed
 /// view of the grid and read back owned: both serialize the same fields in the same order.
+/// What is `saved` is the main screen's.
 #[derive(Serialize)]
 struct FrameStateRef<'a> {
     alternate: bool,
@@ -171,11 +179,25 @@ struct FrameStateRef<'a> {
     characters: crate::CharacterState,
     saved_characters: crate::CharacterState,
     current_style: Style,
-    terminal_state: &'a TerminalStateSnapshot,
+    terminal_state: TerminalStateRef<'a>,
     scroll_region: Option<ScrollRegionSnapshot>,
     protocol: &'a crate::ProtocolState,
     total_scrolled_rows: u64,
     history_truncated: bool,
+}
+
+/// A [`TerminalStateSnapshot`] written from the grid, its tab stops borrowed.
+#[derive(Serialize)]
+// These independently saved DEC/ANSI flags are not mutually exclusive states.
+#[allow(clippy::struct_excessive_bools)]
+struct TerminalStateRef<'a> {
+    version: u8,
+    origin_mode: bool,
+    insert_mode: bool,
+    saved_style: Style,
+    saved_origin_mode: bool,
+    saved_autowrap: bool,
+    tab_stops: &'a Option<Vec<u16>>,
 }
 
 #[derive(Deserialize)]
@@ -544,8 +566,10 @@ impl TerminalGrid {
     }
 
     /// The frame encoding for this grid's state: the oldest that carries it.
-    const fn frame_version(&self) -> u8 {
-        if !self.cursor_appearance.is_default() || self.program_colors.is_some() {
+    fn frame_version(&self) -> u8 {
+        if self.saved_cursors.alternate != SavedCursor::default() {
+            FRAME_VERSION_SAVED_CURSORS
+        } else if !self.cursor_appearance.is_default() || self.program_colors.is_some() {
             FRAME_VERSION_APPEARANCE
         } else if self.protocol.keyboard_modes.is_empty() {
             FRAME_VERSION
@@ -555,7 +579,7 @@ impl TerminalGrid {
     }
 
     /// The protocol state's own sections `version` carries: the keyboard flag stacks, then the
-    /// cursor's appearance and the program's colors.
+    /// cursor's appearance and the program's colors, then the alternate screen's saved cursor.
     fn put_protocol_sections(&self, version: u8, out: &mut Vec<u8>) {
         if version >= FRAME_VERSION_KEYBOARD_MODES {
             put_blob(out, &self.protocol.keyboard_modes);
@@ -567,6 +591,12 @@ impl TerminalGrid {
                 None => put_blob(out, &crate::ProgramColors::default()),
             }
         }
+        if version >= FRAME_VERSION_SAVED_CURSORS {
+            put_blob(
+                out,
+                &SavedCursorSnapshot::from_saved(&self.saved_cursors.alternate),
+            );
+        }
     }
 
     fn frame_state(&self) -> FrameStateRef<'_> {
@@ -575,19 +605,28 @@ impl TerminalGrid {
             col: u16::try_from(cursor.col).unwrap_or(u16::MAX),
             visible: cursor.visible,
         };
+        let saved = &self.saved_cursors.main;
         FrameStateRef {
             alternate: self.mode == GridMode::Alternate,
             cursor: cursor(self.cursor),
-            saved_cursor: cursor(self.saved_cursor),
+            saved_cursor: main_saved_position(saved),
             wrap: FrameWrap {
                 autowrap: self.autowrap,
                 pending: self.pending_wrap,
-                saved_pending: self.saved_pending_wrap,
+                saved_pending: saved.pending_wrap,
             },
             characters: self.characters,
-            saved_characters: self.saved_characters,
+            saved_characters: saved.characters,
             current_style: self.current_style,
-            terminal_state: &self.terminal_state,
+            terminal_state: TerminalStateRef {
+                version: TerminalStateSnapshot::VERSION,
+                origin_mode: self.terminal_state.origin_mode,
+                insert_mode: self.terminal_state.insert_mode,
+                saved_style: saved.style,
+                saved_origin_mode: saved.origin_mode,
+                saved_autowrap: saved.autowrap,
+                tab_stops: &self.terminal_state.tab_stops,
+            },
             scroll_region: self
                 .scroll_region
                 .map(|(top, bottom)| ScrollRegionSnapshot {
@@ -614,7 +653,10 @@ impl TerminalGrid {
         let version = input.byte()?;
         if !matches!(
             version,
-            FRAME_VERSION | FRAME_VERSION_KEYBOARD_MODES | FRAME_VERSION_APPEARANCE
+            FRAME_VERSION
+                | FRAME_VERSION_KEYBOARD_MODES
+                | FRAME_VERSION_APPEARANCE
+                | FRAME_VERSION_SAVED_CURSORS
         ) {
             return Err(FrameApplyError::Malformed("unknown frame version"));
         }
@@ -688,7 +730,24 @@ impl TerminalGrid {
         }
         self.apply_history(&mut input, flags, base, next, palette, reset)?;
         let state: FrameState = input.blob()?;
-        self.apply_state(&state)?;
+        self.apply_state(state)?;
+        self.apply_protocol_sections(version, &mut input)?;
+        if !input.is_empty() {
+            return Err(FrameApplyError::Malformed("trailing bytes"));
+        }
+        self.revision = revision;
+        self.content_revision = content_revision;
+        *cursor = next;
+        Ok(FrameApplied { reset })
+    }
+
+    /// Read the sections [`Self::put_protocol_sections`] writes for `version`; what an older one
+    /// lacks is as at power-on.
+    fn apply_protocol_sections(
+        &mut self,
+        version: u8,
+        input: &mut Reader<'_>,
+    ) -> Result<(), FrameApplyError> {
         self.protocol.keyboard_modes = if version >= FRAME_VERSION_KEYBOARD_MODES {
             input.blob()?
         } else {
@@ -701,13 +760,12 @@ impl TerminalGrid {
         };
         self.cursor_appearance = cursor_appearance;
         self.install_colors(colors);
-        if !input.is_empty() {
-            return Err(FrameApplyError::Malformed("trailing bytes"));
-        }
-        self.revision = revision;
-        self.content_revision = content_revision;
-        *cursor = next;
-        Ok(FrameApplied { reset })
+        self.saved_cursors.alternate = if version >= FRAME_VERSION_SAVED_CURSORS {
+            input.blob::<SavedCursorSnapshot>()?.to_saved()
+        } else {
+            SavedCursor::default()
+        };
+        Ok(())
     }
 
     fn apply_move(&mut self, movement: FrameMove) -> Result<(), FrameApplyError> {
@@ -809,12 +867,7 @@ impl TerminalGrid {
         Ok(())
     }
 
-    fn apply_state(&mut self, state: &FrameState) -> Result<(), FrameApplyError> {
-        let cursor = |cursor: CursorSnapshot| Cursor {
-            row: usize::from(cursor.row),
-            col: usize::from(cursor.col),
-            visible: cursor.visible,
-        };
+    fn apply_state(&mut self, state: FrameState) -> Result<(), FrameApplyError> {
         if usize::from(state.cursor.row) >= self.height
             || usize::from(state.cursor.col) >= self.width
         {
@@ -830,15 +883,22 @@ impl TerminalGrid {
             self.viewport_scroll = ViewportScroll::Unknown;
             self.mode = mode;
         }
-        self.cursor = cursor(state.cursor);
-        self.saved_cursor = cursor(state.saved_cursor);
+        self.cursor = Cursor {
+            row: usize::from(state.cursor.row),
+            col: usize::from(state.cursor.col),
+            visible: state.cursor.visible,
+        };
+        self.saved_cursors.main = main_saved_cursor(
+            state.saved_cursor,
+            state.wrap.saved_pending,
+            state.saved_characters,
+            &state.terminal_state,
+        );
         self.autowrap = state.wrap.autowrap;
         self.pending_wrap = state.wrap.pending;
-        self.saved_pending_wrap = state.wrap.saved_pending;
         self.characters = state.characters;
-        self.saved_characters = state.saved_characters;
         self.current_style = state.current_style;
-        self.terminal_state.clone_from(&state.terminal_state);
+        self.terminal_state = TerminalState::from_snapshot(state.terminal_state);
         self.scroll_region = state
             .scroll_region
             .map(|region| (usize::from(region.top), usize::from(region.bottom)));

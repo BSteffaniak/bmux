@@ -369,7 +369,7 @@ mod tests {
             for shared in [shared, view] {
                 let args = [shared.clone(), four.clone()];
                 assert_eq!(told(rt, &natives, "equal", &args), "true");
-                let fill = [shared.clone(), zero.clone(), some.clone()];
+                let fill = [shared, zero.clone(), some.clone()];
                 // Four zeros by chance, twice: once in 2 ** 64 runs.
                 let filled = (0..2).any(|_| {
                     assert_eq!(told(rt, &natives, "random", &fill), "undefined");

@@ -3535,8 +3535,8 @@ impl<F: ReaderFilters, I: ReaderImages> SequenceObserver for ReaderObserver<'_, 
         let Some(values) = sequence.values() else {
             return;
         };
-        let cursor = grid_cursor_position(grid);
         if sequence.action() == 'n' && *values == [6] {
+            let cursor = grid_cursor_position(grid);
             trace!(
                 tracked_row = cursor.0.saturating_add(1),
                 tracked_col = cursor.1.saturating_add(1),
@@ -3550,10 +3550,7 @@ impl<F: ReaderFilters, I: ReaderImages> SequenceObserver for ReaderObserver<'_, 
             &values,
             sequence.intermediates(),
             sequence.action(),
-            cursor,
-            grid.protocol_state().bracketed_paste,
-            grid.synchronized_update(),
-            grid.keyboard_flags(),
+            grid,
             self.replies,
         );
     }
@@ -3597,12 +3594,8 @@ impl<F: ReaderFilters, I: ReaderImages> SequenceObserver for ReaderObserver<'_, 
     }
 
     fn dcs(&mut self, grid: &TerminalGrid, intermediates: &[u8], _action: char, data: &[u8]) {
-        self.engine.answer_dcs(
-            intermediates,
-            data,
-            grid.cursor_appearance().shape,
-            self.replies,
-        );
+        self.engine
+            .answer_dcs(intermediates, data, grid, self.replies);
     }
 
     fn pointer_query(
@@ -4694,6 +4687,13 @@ fn configure_pane_terminal_env(
     command.env("TERM_PROGRAM", "bmux");
     command.env("TERM_PROGRAM_VERSION", env!("CARGO_PKG_VERSION"));
     command.env("BMUX_PANE", "1");
+    // A pane keeps 24-bit colors whatever TERM says, but one whose TERM bmux does not know was
+    // given it to be treated as that terminal, which may have none.
+    if protocol_profile_for_term(pane_term) == ProtocolProfile::Conservative {
+        command.env_remove("COLORTERM");
+    } else {
+        command.env("COLORTERM", "truecolor");
+    }
 
     // Physical-host identity must not leak through the emulated pane boundary.
     command.env_remove("LC_TERMINAL");
@@ -16740,6 +16740,94 @@ mod tests {
         assert!(grid.grid().history_truncated());
     }
 
+    /// A reply to a pane's query is input to that pane's program and to no other's, and both
+    /// panes are told of 24-bit color.
+    #[cfg(unix)]
+    #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_query_is_answered_to_the_pane_that_asked_alone() {
+        let host = crate::runtime::PaneRuntimeHost::detached();
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let asked = root.path().join("asked");
+        let (exit_tx, _exit_rx) = mpsc::unbounded_channel();
+        let mut manager = SessionRuntimeManager::new(
+            host.clone(),
+            "/bin/sh".into(),
+            "xterm-256color".into(),
+            protocol_profile_for_term("xterm-256color"),
+            true,
+            None,
+            PanePaddingConfig::default(),
+            exit_tx,
+        );
+        let version = concat!("P>|bmux(", env!("CARGO_PKG_VERSION"), ")");
+        // Two escapes, and the terminator's backslash.
+        let reply = version.len() + 3;
+        // Waits for the other to have its answer, then reads whatever input came meanwhile.
+        let other = format!(
+            "stty raw -echo min 0 time 1; printf 'ready '; \
+             while [ ! -e '{}' ]; do sleep 0.05; done; \
+             printf '%s[%s]' \"$COLORTERM\" \"$(dd bs=64 count=1 2>/dev/null | tr -d '\\033')\"",
+            asked.display()
+        );
+        let asking = format!(
+            "stty raw -echo; printf '\\033[>q'; \
+             printf '%s[%s]' \"$COLORTERM\" \"$(head -c {reply} | tr -d '\\033\\\\')\""
+        );
+        let mut panes = Vec::new();
+        for script in [other, asking] {
+            let session_id = SessionId(crate::ids::new_uuid());
+            let mut prepared = manager
+                .prepare_fresh_program_runtime(
+                    session_id,
+                    None,
+                    Some(PaneLaunchSpec {
+                        program: "/bin/sh".into(),
+                        args: vec!["-c".into(), script],
+                        cwd: None,
+                        env: BTreeMap::new(),
+                    }),
+                    (5, 70),
+                )
+                .unwrap();
+            prepared.wait_until_ready().await.unwrap();
+            manager
+                .commit_fresh_runtime(session_id, &mut prepared)
+                .unwrap();
+            let pane = manager.runtimes[&session_id].panes.values().next().unwrap();
+            let execution = Arc::clone(&pane.execution);
+            let grid = Arc::clone(&pane.terminal_grid);
+            panes.push((ExecutionTestCleanup(execution), grid));
+            let (_, grid) = panes.last().unwrap();
+            // Each is running before the next starts; the last one, until it has its answer.
+            let shown = if panes.len() == 1 { "ready" } else { "]" };
+            wait_for_screen(grid, shown).await;
+        }
+        assert_eq!(screen(&panes[1].1), format!("truecolor[{version}]"));
+        std::fs::write(&asked, "").unwrap();
+        wait_for_screen(&panes[0].1, "]").await;
+        assert_eq!(screen(&panes[0].1), "ready truecolor[]");
+    }
+
+    /// The text a pane's grid shows.
+    #[cfg(unix)]
+    fn screen(grid: &Mutex<TerminalGridStream>) -> String {
+        let grid = grid.lock().unwrap();
+        bmux_terminal_grid::visible_text_trimmed(grid.grid(), 0, 5)
+            .trim()
+            .to_owned()
+    }
+
+    #[cfg(unix)]
+    async fn wait_for_screen(grid: &Mutex<TerminalGridStream>, text: &str) {
+        bmux_plugin_sdk::rt::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
+            while !screen(grid).contains(text) {
+                bmux_plugin_sdk::rt::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("{text:?} never showed: {:?}", screen(grid)));
+    }
+
     /// A job the pane's shell runs in its own group is retained as the pane's
     /// foreground while it runs, and the pane is back at its shell soon after
     /// the job ends, though neither prints anything.
@@ -17517,6 +17605,27 @@ exit 7"#
         );
         assert_eq!(command.get_env("LC_TERMINAL"), None);
         assert_eq!(command.get_env("KITTY_WINDOW_ID"), None);
+    }
+
+    #[test]
+    fn pane_terminal_environment_tells_of_24_bit_color_where_it_is_true() {
+        for (term, color) in [
+            ("bmux-256color", Some("truecolor")),
+            ("xterm-256color", Some("truecolor")),
+            ("screen-256color", Some("truecolor")),
+            // Not one of bmux's: the outer terminal's claim must not leak in either.
+            ("dumb", None),
+            ("vt100", None),
+        ] {
+            let mut command = SpawnCommand::new("sh");
+            command.env("COLORTERM", "24bit");
+            configure_pane_terminal_env(&mut command, term, None);
+            assert_eq!(
+                command.get_env("COLORTERM"),
+                color.map(std::ffi::OsStr::new),
+                "{term}"
+            );
+        }
     }
 
     #[test]
@@ -25270,6 +25379,41 @@ exit 7"#
     /// A pane's program pushes, pops and sets kitty keyboard flags on its grid, per screen,
     /// and its query is answered with the active screen's flags.
     #[cfg(feature = "kitty-keyboard")]
+    /// Modes, settings and the version are answered from the grid at the byte each query ends
+    /// at, in order, however the output is split into reads.
+    #[test]
+    fn protocol_reply_answers_mode_and_setting_queries_where_they_arrive() {
+        let output = b"\x1b[?25$p\x1b[?25l\x1b[?25$p\x1b[?25h\x1b[?25$p\
+            \x1b[?1003;1006h\x1b[?1000;1003;1006;1049$p\x1b[?1049h\x1b[?1049$p\x1b[4h\x1b[4$p\
+            \x1bP$qm\x1b\\\x1b[1;38;2;1;2;3m\x1bP$qm\x1b\\\x1b[m\x1bP$qr\x1b\\\x1b[2;9r\x1bP$qr\x1b\\\
+            \x1b[>q\x1bP+q5463\x1b\\";
+        let expected = format!(
+            "\x1b[?25;1$y\x1b[?25;2$y\x1b[?25;1$y\
+             \x1b[?1000;2$y\x1b[?1003;1$y\x1b[?1006;1$y\x1b[?1049;2$y\x1b[?1049;1$y\x1b[4;1$y\
+             \x1bP1$r0m\x1b\\\x1bP1$r0;1;38:2::1:2:3m\x1b\\\x1bP1$r1;24r\x1b\\\x1bP1$r2;9r\x1b\\\
+             \x1bP>|bmux({})\x1b\\\x1bP1+r5463\x1b\\",
+            env!("CARGO_PKG_VERSION")
+        );
+        for size in [1, 7, output.len()] {
+            let mut engine = TerminalProtocolEngine::new(ProtocolProfile::Bmux);
+            let mut tracker = PaneCursorTracker::new(24, 80);
+            let mut replies = Vec::new();
+            for chunk in output.chunks(size) {
+                replies.extend(protocol_reply_for_chunk(
+                    &mut engine,
+                    &mut tracker.reader,
+                    &mut tracker.terminal_grid,
+                    chunk,
+                ));
+            }
+            assert_eq!(
+                String::from_utf8_lossy(&replies),
+                expected,
+                "chunks of {size}"
+            );
+        }
+    }
+
     #[test]
     fn protocol_reply_answers_kitty_keyboard_queries_from_the_grid() {
         let mut engine = TerminalProtocolEngine::new(ProtocolProfile::Bmux);
