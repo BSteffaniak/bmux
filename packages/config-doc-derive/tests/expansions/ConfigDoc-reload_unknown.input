@@ -1,0 +1,5 @@
+#[config_doc(reload = "soon")]
+pub struct SoonConfig {
+    /// Plain.
+    pub flag: bool,
+}

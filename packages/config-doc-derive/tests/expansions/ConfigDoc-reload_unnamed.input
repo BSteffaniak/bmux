@@ -1,0 +1,7 @@
+pub struct PartConfig {
+    /// Named.
+    #[config_doc(reload = "live")]
+    pub named: bool,
+    /// Not named.
+    pub unnamed: bool,
+}

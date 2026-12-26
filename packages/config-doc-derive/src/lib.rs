@@ -14,10 +14,12 @@
 extern crate proc_macro;
 
 use switchy_macro_toolkit::item::{
-    Attribute, Data, DeriveInput, Fields, Meta, NestedMeta, Visibility, type_ident,
+    Attribute, Data, DeriveInput, Field, Fields, Meta, NestedMeta, Visibility, type_ident,
     type_path_last_segment,
 };
-use switchy_macro_toolkit::{Error, Result, Span, TokenStream, TokenTree, separated, tokens};
+use switchy_macro_toolkit::{
+    Error, Ident, Result, Span, TokenStream, TokenTree, separated, tokens,
+};
 
 #[derive(Default)]
 struct NestedDocConfig {
@@ -129,6 +131,43 @@ fn extract_config_doc_values(attrs: &[Attribute<'_>]) -> Option<Vec<String>> {
         let values: Vec<String> = literals.into_iter().flatten().collect();
         (!values.is_empty()).then_some(values)
     })
+}
+
+/// When a changed setting takes effect, from `#[config_doc(reload = "live" | "restart")]`.
+#[derive(Clone, Copy)]
+enum Reload {
+    Live,
+    Restart,
+}
+
+impl Reload {
+    /// The class that `attrs` name, if they do.
+    fn extract(attrs: &[Attribute<'_>]) -> Result<Option<Self>> {
+        const MESSAGE: &str = "config_doc reload must be \"live\" or \"restart\"";
+        let Some(entry) = entries(attrs, "config_doc").find(|entry| entry.is("reload")) else {
+            return Ok(None);
+        };
+        match string_value(&entry, MESSAGE)?.as_str() {
+            "live" => Ok(Some(Self::Live)),
+            "restart" => Ok(Some(Self::Restart)),
+            _ => Err(Error::spanned(entry.tokens, MESSAGE)),
+        }
+    }
+
+    /// What the generated reference says after the field's description.
+    const fn sentence(self) -> &'static str {
+        match self {
+            Self::Live => "Changes apply live.",
+            Self::Restart => "Changes need a restart.",
+        }
+    }
+
+    fn variant(self) -> TokenStream {
+        match self {
+            Self::Live => tokens!("bmux_config_doc::ReloadClass::Live"),
+            Self::Restart => tokens!("bmux_config_doc::ReloadClass::Restart"),
+        }
+    }
 }
 
 /// The string literal of `entry = "..."`, or an error at its value.
@@ -382,6 +421,13 @@ fn expand_config_doc_enum(input: &DeriveInput<'_>) -> Result<TokenStream> {
 /// - `#[config_doc(nested)]` for inline nested schema expansion.
 /// - `#[config_doc(nested, map_key = "<name>")]` for map value schema expansion.
 /// - `#[config_doc(nested, list_index = "<index>")]` for list item schema expansion.
+/// - `#[config_doc(reload = "live")]` or `"restart"` for when a changed value takes effect. On the
+///   struct it is the default of its fields.
+///
+/// A struct that names a reload class anywhere also gets a `ReloadSchema` impl, its reference
+/// says for each field when a change takes effect, and every field must have a class: its own,
+/// the struct's, or, for an inline nested struct, those of the nested fields. Maps and lists
+/// have one class as a whole.
 ///
 /// **All public fields must have doc comments.** A compile error is emitted
 /// for any undocumented field.
@@ -480,10 +526,7 @@ fn field_nested(nested: NestedDocConfig, ty: &[TokenTree]) -> Result<TokenStream
 }
 
 /// The `default_values()` statement serializing one field's default.
-fn default_value_entry(
-    field_name: &str,
-    field_ident: &switchy_macro_toolkit::Ident,
-) -> TokenStream {
+fn default_value_entry(field_name: &str, field_ident: &Ident) -> TokenStream {
     tokens!(
         r#"m.insert(
             #field_name.to_string(),
@@ -506,6 +549,87 @@ fn default_value_entry(
     )
 }
 
+/// The `reload_classes()` statement of one field. A class of the field's own also goes into its
+/// description, `doc`.
+fn field_reload_classes(
+    name: &Ident,
+    field: &Field<'_>,
+    is_inline: bool,
+    own: Option<Reload>,
+    default: Option<Reload>,
+    doc: &mut String,
+) -> Result<TokenStream> {
+    let Some(ident) = field.ident else {
+        return Ok(TokenStream::new());
+    };
+    let field_name = ident.name.clone();
+    if is_inline {
+        if own.is_some() {
+            return Err(Error::new(
+                ident.span,
+                format!(
+                    "ConfigDoc: `{field_name}` in `{name}` is a nested struct, whose own fields \
+                     say when a change takes effect"
+                ),
+            ));
+        }
+        let nested_ty = option_inner_type(field.ty).unwrap_or(field.ty);
+        return Ok(tokens!(
+            "classes.extend(
+                <#nested_ty as bmux_config_doc::ReloadSchema>::reload_classes()
+                    .into_iter()
+                    .map(|(mut path, class)| {
+                        path.insert(0, #field_name);
+                        (path, class)
+                    }),
+            );",
+            nested_ty,
+            field_name,
+        ));
+    }
+    let Some(class) = own.or(default) else {
+        return Err(Error::new(
+            ident.span,
+            format!(
+                "ConfigDoc: field `{field_name}` in `{name}` does not say when a change takes \
+                 effect. Add #[config_doc(reload = \"live\")] or \"restart\"."
+            ),
+        ));
+    };
+    if !doc.ends_with(['.', '!', '?']) {
+        doc.push('.');
+    }
+    doc.push(' ');
+    doc.push_str(class.sentence());
+    let class = class.variant();
+    Ok(tokens!(
+        "classes.push((::std::vec![#field_name], #class));",
+        field_name,
+        class,
+    ))
+}
+
+fn reload_schema(name: &Ident, reload_entries: &TokenStream) -> TokenStream {
+    tokens!(
+        "impl bmux_config_doc::ReloadSchema for #name {
+            fn reload_classes() -> ::std::vec::Vec<(
+                ::std::vec::Vec<&'static str>,
+                bmux_config_doc::ReloadClass,
+            )> {
+                let mut classes = ::std::vec::Vec::new();
+                #reload_entries
+                classes
+            }
+        }",
+        name,
+        reload_entries,
+    )
+}
+
+#[allow(
+    clippy::too_many_lines,
+    reason = "one pass over the fields, filling the parts of one expansion"
+)]
 fn expand_config_doc(input: &DeriveInput<'_>) -> Result<TokenStream> {
     let name = input.ident;
 
@@ -531,10 +655,18 @@ fn expand_config_doc(input: &DeriveInput<'_>) -> Result<TokenStream> {
         ));
     };
 
+    let struct_reload = Reload::extract(&input.attrs)?;
+    let mut reloads = Vec::new();
+    for field in fields {
+        reloads.push(Reload::extract(&field.attrs)?);
+    }
+    let has_reload = struct_reload.is_some() || reloads.iter().any(Option::is_some);
+
+    let mut reload_entries = TokenStream::new();
     let mut field_doc_entries = Vec::new();
     let mut default_value_entries = TokenStream::new();
 
-    for field in fields {
+    for (field, own_reload) in fields.iter().zip(reloads) {
         let Some(field_ident) = field.ident else {
             continue;
         };
@@ -545,7 +677,7 @@ fn expand_config_doc(input: &DeriveInput<'_>) -> Result<TokenStream> {
         }
 
         let field_name = field_ident.name.clone();
-        let doc_comment = extract_doc_comment(&field.attrs);
+        let mut doc_comment = extract_doc_comment(&field.attrs);
 
         // Compile error for missing doc comments
         if doc_comment.is_empty() {
@@ -565,7 +697,21 @@ fn expand_config_doc(input: &DeriveInput<'_>) -> Result<TokenStream> {
         } else {
             field_enum_values(&field.attrs, field.ty)
         };
+        let is_inline = nested.enabled
+            && map_value_type(field.ty).is_none()
+            && vec_item_type(field.ty).is_none();
         let nested_expr = field_nested(nested, field.ty)?;
+
+        if has_reload {
+            reload_entries.extend(field_reload_classes(
+                name,
+                field,
+                is_inline,
+                own_reload,
+                struct_reload,
+                &mut doc_comment,
+            )?);
+        }
 
         field_doc_entries.push(tokens!(
             "bmux_config_doc::FieldDoc {
@@ -586,7 +732,7 @@ fn expand_config_doc(input: &DeriveInput<'_>) -> Result<TokenStream> {
     }
 
     let field_doc_entries = separated(&field_doc_entries, ',');
-    Ok(tokens!(
+    let mut expansion = tokens!(
         "impl bmux_config_doc::ConfigDocSchema for #name {
             fn section_name() -> &'static str {
                 #section
@@ -612,7 +758,11 @@ fn expand_config_doc(input: &DeriveInput<'_>) -> Result<TokenStream> {
         struct_doc,
         field_doc_entries,
         default_value_entries,
-    ))
+    );
+    if has_reload {
+        expansion.extend(reload_schema(name, &reload_entries));
+    }
+    Ok(expansion)
 }
 
 /// Every `ConfigDoc`/`ConfigDocEnum` form must expand to the tokens recorded in
