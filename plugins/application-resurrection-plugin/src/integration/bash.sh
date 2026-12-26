@@ -9,8 +9,11 @@ if [[ $- == *i* && -n ${APPLICATION_RESURRECTION_HOST:-} && -n ${BMUX_SHELL_CALL
       export XDG_DATA_DIRS="${BMUX_NESTED_SHARE}:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
     fi
   }
+  # A program that outlives its bmux server (tmux, an editor) starts shells whose
+  # callback may be gone, or go while they run. They say nothing.
   __bmux_nested_precmd() {
     __bmux_nested_share
+    [[ -x $BMUX_SHELL_CALLBACK ]] || return 0
     local cwd
     cwd=$("$BMUX_SHELL_CALLBACK" __shell-invocation location "$__BMUX_NESTED_EXECUTABLE" "$$" '' "$PWD") || return
     if [[ -n $cwd ]]; then builtin cd -- "$cwd" || return; fi
@@ -20,6 +23,7 @@ if [[ $- == *i* && -n ${APPLICATION_RESURRECTION_HOST:-} && -n ${BMUX_SHELL_CALL
   __bmux_nested_preexec() {
     [[ ${__BMUX_NESTED_READY:-0} == 1 ]] || return
     __BMUX_NESTED_READY=0
+    [[ -x $BMUX_SHELL_CALLBACK ]] || return 0
     local cmd=${1:-}
     if [[ -z $cmd ]]; then
       cmd=$(HISTTIMEFORMAT= builtin history 1)

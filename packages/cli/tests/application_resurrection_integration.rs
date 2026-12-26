@@ -266,6 +266,184 @@ async fn nested_shell_survives_repeated_sigkill() {
     nested_round_trip(true, &bash_path(), true, 1, 2, &["nu"]).await;
 }
 
+/// Starts `shell` as a program that outlived its pane does (a tmux server, an editor): on a
+/// terminal of its own, with the pane's environment `environment`. Types `exit 7` and returns
+/// everything it wrote and its exit code.
+#[cfg(unix)]
+fn shell_of_a_daemon(shell: &str, environment: &[String]) -> (String, Option<i32>) {
+    use bmux_pty::{PtyCommand, PtyEvent, PtySize};
+    let mut process = PtyCommand::new("env")
+        .arg("-i")
+        .args(environment)
+        .args([shell_path(shell).as_str(), "-i"])
+        .current_dir("/")
+        .spawn(PtySize {
+            rows: 30,
+            cols: 200,
+        })
+        .unwrap();
+    let writer = process.writer().unwrap();
+    let mut output = Vec::new();
+    let deadline = Instant::now() + HANG_GUARD;
+    let mut typed = None::<Instant>;
+    loop {
+        match process.next_event_timeout(Duration::from_millis(100)) {
+            Some(PtyEvent::Exited(exit)) => {
+                return (String::from_utf8_lossy(&output).into_owned(), exit.code());
+            }
+            Some(PtyEvent::Output(bytes) | PtyEvent::Stdout(bytes)) => {
+                // Fish and Nushell wait for a terminal to answer these.
+                let asks = |query: &[u8]| bytes.windows(query.len()).any(|part| part == query);
+                if asks(b"\x1b[c") || asks(b"\x1b[0c") {
+                    let _ = writer.write(b"\x1b[?62;22c".to_vec());
+                }
+                if asks(b"\x1b[6n") {
+                    let _ = writer.write(b"\x1b[1;1R".to_vec());
+                }
+                output.extend_from_slice(&bytes);
+            }
+            // Quiet: at its prompt. A shell still starting may drop what is typed, so it is
+            // typed again after a while.
+            None if !output.is_empty()
+                && typed.is_none_or(|typed| typed.elapsed() > Duration::from_secs(10)) =>
+            {
+                let _ = writer.write(b"exit 7\r".to_vec());
+                typed = Some(Instant::now());
+            }
+            None => {}
+        }
+        assert!(
+            Instant::now() < deadline,
+            "{shell} never exited: {}",
+            String::from_utf8_lossy(&output)
+        );
+    }
+}
+
+/// A program started from a pane can open new shells long after the pane's server ended, and
+/// after its callback image was removed. They work, and show no error.
+#[cfg(unix)]
+#[switchy_async::test]
+async fn shells_of_a_program_that_outlived_its_server_print_no_error() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let mut server = support::ServerEnv::new("application-resurrection");
+    server.isolate_shell_config();
+    server.share_shell_callback_images();
+    let home = server.root().join("home");
+    // The startup integration the README gives for Bash. The pane's Zsh passes its own
+    // generated startup directory on.
+    std::fs::write(
+        home.join(".bashrc"),
+        r#"if [[ -x ${BMUX_SHELL_CALLBACK:-} && -n ${BMUX_ROOT_SHELL_PID:-} && $BMUX_ROOT_SHELL_PID != $$ ]]; then
+  eval "$("$BMUX_SHELL_CALLBACK" __shell-integration bash)"
+fi
+"#,
+    )
+    .unwrap();
+    let saved = server.root().join("environment");
+    let partial = server.root().join("environment.partial");
+    std::fs::write(
+        home.join(".zshrc"),
+        format!(
+            "[[ -e '{0}' ]] || __fixture_save() {{ env -0 > '{1}' && mv '{1}' '{0}'; }}\n\
+             (( $+functions[__fixture_save] )) && precmd_functions+=(__fixture_save)\n",
+            saved.display(),
+            partial.display()
+        ),
+    )
+    .unwrap();
+    server.write_config(&format!(
+        "[general]\ndefault_shell = '{}'\n",
+        shell_path("zsh")
+    ));
+    server.start();
+    let endpoint = bmux_ipc::IpcEndpoint::UnixSocket(server.runtime_dir.join("server.sock"));
+    let mut connection =
+        bmux_client::BmuxClient::connect(&endpoint, HANG_GUARD, "outlived-server-test")
+            .await
+            .unwrap();
+    client::new_session_with_runtime(&mut connection, Some("outlived".into()))
+        .await
+        .unwrap()
+        .unwrap();
+    let deadline = Instant::now() + HANG_GUARD;
+    while !saved.exists() {
+        assert!(
+            Instant::now() < deadline,
+            "the pane's shell showed no prompt: {}",
+            server.server_output()
+        );
+        switchy_async::time::sleep(Duration::from_millis(50)).await;
+    }
+    drop(connection);
+    server.stop();
+
+    let environment = std::fs::read(&saved).unwrap();
+    let mut environment: Vec<String> = environment
+        .split(|byte| *byte == 0)
+        .map(|entry| String::from_utf8_lossy(entry).into_owned())
+        .filter(|entry| entry.contains('='))
+        .collect();
+    let name = "BMUX_SHELL_CALLBACK=";
+    let entry = environment
+        .iter_mut()
+        .find(|entry| entry.starts_with(name))
+        .expect("the pane's callback");
+    let image = entry[name.len()..].to_owned();
+    // The image itself behind a script that records its calls.
+    let callback = server.root().join("callback");
+    let calls = server.root().join("calls");
+    std::fs::write(
+        &callback,
+        format!(
+            "#!/bin/sh\necho \"$1 $2\" >> '{}'\nexec '{image}' \"$@\"\n",
+            calls.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&callback, std::fs::Permissions::from_mode(0o700)).unwrap();
+    *entry = format!("{name}{}", callback.display());
+
+    for image_exists in [true, false] {
+        if !image_exists {
+            std::fs::remove_file(&callback).unwrap();
+        }
+        for shell in ["bash", "zsh", "fish", "nu"] {
+            let _ = std::fs::remove_file(&calls);
+            let (output, code) = shell_of_a_daemon(shell, &environment);
+            let shown = output.to_lowercase();
+            for complaint in [
+                "error",
+                "no such file",
+                "not found",
+                "denied",
+                "refused",
+                "rejected",
+                "unavailable",
+                "callback",
+            ] {
+                assert!(
+                    !shown.contains(complaint),
+                    "{shell}, image exists: {image_exists}: {output}"
+                );
+            }
+            assert_eq!(
+                code,
+                Some(7),
+                "{shell}, image exists: {image_exists}: {output}"
+            );
+            let calls = std::fs::read_to_string(&calls).unwrap_or_default();
+            assert_eq!(
+                calls.contains("__shell-invocation location"),
+                image_exists,
+                "{shell} hooks: {calls:?}; {output}"
+            );
+        }
+    }
+    server.start();
+    server.finish();
+}
+
 async fn nested_round_trip(
     shell: bool,
     shell_program: &str,
@@ -296,7 +474,7 @@ async fn nested_round_trip(
             r#"export XDG_DATA_DIRS=/usr/local/share:/usr/share
 __fixture_ready() {{ printf '%s\n' "$$" >> '{0}'; }}
 PROMPT_COMMAND=(__fixture_ready)
-if [[ -n ${{BMUX_ROOT_SHELL_PID:-}} && $BMUX_ROOT_SHELL_PID != $$ && -n ${{BMUX_SHELL_CALLBACK:-}} ]]; then
+if [[ -n ${{BMUX_ROOT_SHELL_PID:-}} && $BMUX_ROOT_SHELL_PID != $$ && -x ${{BMUX_SHELL_CALLBACK:-}} ]]; then
   eval "$("$BMUX_SHELL_CALLBACK" __shell-integration bash)"
 fi
 "#,
@@ -317,7 +495,7 @@ fi
     std::fs::write(
         server.root().join("home/.zshrc"),
         format!(
-            r#"if [[ -n ${{BMUX_SHELL_CALLBACK:-}} ]]; then
+            r#"if [[ -x ${{BMUX_SHELL_CALLBACK:-}} ]]; then
   eval "$("$BMUX_SHELL_CALLBACK" __shell-integration zsh)"
 fi
 __fixture_ready() {{ print -r -- "$$" >> '{}' }}

@@ -8,14 +8,18 @@ if [[ -o interactive && -n ${APPLICATION_RESURRECTION_HOST:-} && -n ${BMUX_SHELL
       export XDG_DATA_DIRS="${BMUX_NESTED_SHARE}:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
     fi
   }
+  # A program that outlives its bmux server (tmux, an editor) starts shells whose
+  # callback may be gone, or go while they run. They say nothing.
   __bmux_nested_precmd() {
     __bmux_nested_share
+    [[ -x $BMUX_SHELL_CALLBACK ]] || return 0
     local cwd
     cwd=$("$BMUX_SHELL_CALLBACK" __shell-invocation location "$__BMUX_NESTED_EXECUTABLE" "$$" '' "$PWD") || return
     if [[ -n $cwd ]]; then builtin cd -- "$cwd" || return; fi
     "$BMUX_SHELL_CALLBACK" __shell-invocation prompt "$__BMUX_NESTED_EXECUTABLE" "$$" '' "$PWD"
   }
   __bmux_nested_preexec() {
+    [[ -x $BMUX_SHELL_CALLBACK ]] || return 0
     "$BMUX_SHELL_CALLBACK" __shell-invocation start "$__BMUX_NESTED_EXECUTABLE" "$$" "$1" "$PWD"
   }
   autoload -Uz add-zsh-hook

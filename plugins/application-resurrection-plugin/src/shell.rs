@@ -39,9 +39,14 @@ pub fn try_run() -> Result<Option<u8>, String> {
     let path = endpoint
         .strip_prefix("v1:")
         .ok_or("unsupported application host")?;
-    let mut stream = bmux_socket_path::address(std::path::Path::new(path))
-        .and_then(UnixStream::connect)
-        .map_err(|error| error.to_string())?;
+    let mut stream =
+        match bmux_socket_path::address(std::path::Path::new(path)).and_then(UnixStream::connect) {
+            Ok(stream) => stream,
+            // The shell outlived its pane or server, as under a tmux started from the pane.
+            // Its prompts have nobody to report to, and no error to show.
+            Err(error) if host_ended(&error) => return Ok(Some(1)),
+            Err(error) => return Err(error.to_string()),
+        };
     // The host answers once the boundary's metadata has arrived on its other
     // paths, which a loaded host can delay many seconds. Wait for that answer:
     // giving up early drops the boundary (and a nested replay with it). Only a
@@ -91,6 +96,15 @@ pub fn try_run() -> Result<Option<u8>, String> {
     Ok(Some(0))
 }
 
+/// Whether connecting failed because no host listens there any more: its socket is gone, or
+/// left behind by a host that was killed.
+fn host_ended(error: &std::io::Error) -> bool {
+    matches!(
+        error.kind(),
+        std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
+    )
+}
+
 fn validate_response(value: &serde_json::Value) -> Result<(), String> {
     if value["protocol"] != PROTOCOL {
         return Err("invalid shell callback response protocol".into());
@@ -135,6 +149,23 @@ mod tests {
         assert!(validate_response(&serde_json::json!({"protocol": "other", "ok": true})).is_err());
     }
 
+    fn executable(path: &std::path::Path, script: &str) -> String {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::write(path, format!("#!/bin/sh\n{script}\n")).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        path.to_str().unwrap().to_owned()
+    }
+
+    #[test]
+    fn a_host_that_ended_is_told_from_one_that_fails() {
+        let directory = bmux_test_tmp::scratch_dir("bmux-ended-host");
+        let socket = directory.join("s");
+        assert!(host_ended(&UnixStream::connect(&socket).unwrap_err()));
+        drop(std::os::unix::net::UnixListener::bind(&socket).unwrap());
+        assert!(host_ended(&UnixStream::connect(&socket).unwrap_err()));
+        assert!(!host_ended(&std::io::ErrorKind::PermissionDenied.into()));
+    }
+
     /// A nested Bash calls back at its prompt whatever its version, also when its
     /// startup files set `PROMPT_COMMAND` first. Before 5.1 only the first element
     /// of an array runs, so a hook added as a second one never did.
@@ -159,18 +190,22 @@ mod tests {
                 .unwrap()
                 .replace("$- == *i* && ", "")
                 .replace("BASH_VERSINFO", "TEST_VERSINFO");
+            let directory = bmux_test_tmp::scratch_dir("bmux-nested-bash");
+            let callback = executable(
+                &directory.join("callback"),
+                "[ \"$2\" = location ] || printf '%s\\n' \"$2\" >&2",
+            );
             let script = format!(
-                r#"TEST_VERSINFO=({version})
+                r"TEST_VERSINFO=({version})
 user_prompt() {{ printf 'user\n' >&2; }}
-callback() {{ [[ $2 == location ]] || printf '%s\n' "$2" >&2; }}
-APPLICATION_RESURRECTION_HOST=v1:test BMUX_SHELL_CALLBACK=callback
+APPLICATION_RESURRECTION_HOST=v1:test BMUX_SHELL_CALLBACK='{callback}'
 {startup}
 {integration}
 trap - DEBUG
 {prompt}
 export -p | grep -q ' PROMPT_COMMAND=' && printf 'exported\n' >&2
 :
-"#
+"
             );
             let output = std::process::Command::new("bash")
                 .args(["--noprofile", "--norc", "-c", &script])

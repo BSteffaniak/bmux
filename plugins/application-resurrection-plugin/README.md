@@ -100,7 +100,7 @@ Bash does not have an inherited vendor autoload facility. To support ordinary
 nested `bash` launches, add this to the end of `.bashrc`:
 
 ```bash
-if [[ -n ${BMUX_SHELL_CALLBACK:-} && -n ${BMUX_ROOT_SHELL_PID:-} && $BMUX_ROOT_SHELL_PID != $$ ]]; then
+if [[ -x ${BMUX_SHELL_CALLBACK:-} && -n ${BMUX_ROOT_SHELL_PID:-} && $BMUX_ROOT_SHELL_PID != $$ ]]; then
   eval "$("$BMUX_SHELL_CALLBACK" __shell-integration bash)"
 fi
 ```
@@ -108,10 +108,15 @@ fi
 For nested Zsh, add to `.zshrc`:
 
 ```zsh
-if [[ -n ${BMUX_SHELL_CALLBACK:-} ]]; then
+if [[ -x ${BMUX_SHELL_CALLBACK:-} ]]; then
   eval "$("$BMUX_SHELL_CALLBACK" __shell-integration zsh)"
 fi
 ```
+
+`-x` matters: the callback is a copy of the server's executable, which bmux removes some
+time after the server has ended (see "Shell callback images" in
+`plugins/pane-runtime-plugin/README.md`). A tmux server or an editor started from a pane may
+still start shells then. They run without the hooks and print nothing.
 
 BMUX does not edit user startup files. Its generated Zsh startup directory also
 handles nested Zsh when that directory is inherited. Shells started without user

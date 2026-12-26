@@ -5028,7 +5028,10 @@ if [[ -n "${BMUX_NESTED_SHARE:-}" && ":${XDG_DATA_DIRS:-}:" != *":${BMUX_NESTED_
 fi
 
 if [[ -n "${BMUX_ROOT_SHELL_PID:-}" && "$BMUX_ROOT_SHELL_PID" != "$$" && -n "${BMUX_SHELL_CALLBACK:-}" ]]; then
-  eval "$("$BMUX_SHELL_CALLBACK" __shell-integration bash)"
+  # Gone once its server is, for shells a tmux or an editor starts later.
+  if [[ -x "$BMUX_SHELL_CALLBACK" ]]; then
+    eval "$("$BMUX_SHELL_CALLBACK" __shell-integration bash)"
+  fi
   return
 fi
 export BMUX_ROOT_SHELL_PID=$$
@@ -5138,7 +5141,10 @@ if [[ -n "${BMUX_NESTED_SHARE:-}" && ":${XDG_DATA_DIRS:-}:" != *":${BMUX_NESTED_
 fi
 
 if [[ -n "${BMUX_ROOT_SHELL_PID:-}" && "$BMUX_ROOT_SHELL_PID" != "$$" && -n "${BMUX_SHELL_CALLBACK:-}" ]]; then
-  eval "$("$BMUX_SHELL_CALLBACK" __shell-integration zsh)"
+  # Gone once its server is, for shells a tmux or an editor starts later.
+  if [[ -x "$BMUX_SHELL_CALLBACK" ]]; then
+    eval "$("$BMUX_SHELL_CALLBACK" __shell-integration zsh)"
+  fi
   return
 fi
 export BMUX_ROOT_SHELL_PID=$$
@@ -5296,13 +5302,17 @@ const fn shell_integration_nested_nu_job_callback() -> &'static str {
 # hands a foreground command's terminal back only some time after it reports the
 # command's exit; a command started in between never gets the terminal at all,
 # and that can be the next callback, or the user's own command.
+#
+# A program that outlives its bmux server (tmux, an editor) starts shells whose
+# callback is gone, or finds its server gone and then fails without a message.
+# Neither is an error to show at a prompt.
 def __bmux_nested_callback [operation: string, text: string, cwd: string] {
   let shell = $nu.current-exe
   let shell_pid = ($nu.pid | into string)
   let job = (job spawn {
     let answer = (try {
       ^$env.BMUX_SHELL_CALLBACK __shell-invocation $operation $shell $shell_pid $text $cwd | complete
-    } catch {|error| { exit_code: 1, stdout: '', stderr: $error.msg } })
+    } catch { { exit_code: 1, stdout: '', stderr: '' } })
     $answer | job send 0 --tag (job id)
   })
   # An interrupted hook ends its callback too, before the next one can start.
@@ -5312,7 +5322,7 @@ def __bmux_nested_callback [operation: string, text: string, cwd: string] {
   })
   # A job still listed would make `exit` warn about it.
   while ($job in (job list | get id)) { sleep 1ms }
-  if $answer.exit_code != 0 {
+  if $answer.exit_code != 0 and ($answer.stderr | is-not-empty) {
     error make --unspanned { msg: ($answer.stderr | str trim) }
   }
   $answer.stdout
@@ -5324,9 +5334,16 @@ def __bmux_nested_callback [operation: string, text: string, cwd: string] {
 /// a command started right after it may rarely not get the terminal.
 #[allow(clippy::literal_string_with_formatting_args)]
 const fn shell_integration_nested_nu_foreground_callback() -> &'static str {
-    r"# Report a lifecycle boundary and return the host's answer.
+    r"# Report a lifecycle boundary and return the host's answer. As in the other
+# file, a callback that is gone or fails without a message is no error.
 def __bmux_nested_callback [operation: string, text: string, cwd: string] {
-  ^$env.BMUX_SHELL_CALLBACK __shell-invocation $operation $nu.current-exe ($nu.pid | into string) $text $cwd
+  let answer = (try {
+    ^$env.BMUX_SHELL_CALLBACK __shell-invocation $operation $nu.current-exe ($nu.pid | into string) $text $cwd | complete
+  } catch { { exit_code: 1, stdout: '', stderr: '' } })
+  if $answer.exit_code != 0 and ($answer.stderr | str length) > 0 {
+    error make --unspanned { msg: ($answer.stderr | str trim) }
+  }
+  $answer.stdout
 }
 "
 }
@@ -9202,7 +9219,7 @@ impl SessionRuntimeManager {
                 let fish_config = share.join("fish/vendor_conf.d/bmux.fish");
                 if let Err(error) = write_shell_integration_file(
                     &fish_config,
-                    "if status is-interactive; and set -q BMUX_SHELL_CALLBACK; and set -q APPLICATION_RESURRECTION_HOST\n  $BMUX_SHELL_CALLBACK __shell-integration fish | source\nend\n",
+                    "if status is-interactive; and set -q BMUX_SHELL_CALLBACK; and set -q APPLICATION_RESURRECTION_HOST; and test -x \"$BMUX_SHELL_CALLBACK\"\n  $BMUX_SHELL_CALLBACK __shell-integration fish | source\nend\n",
                 ) {
                     warn!(%error, "nested Fish integration unavailable");
                 }
