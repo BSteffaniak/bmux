@@ -164,10 +164,6 @@ bmux_terminal = { workspace = true }
 bmux_toml = { workspace = true }
 bmux_unicode_segmentation = { workspace = true }
 moosicbox_log_runtime = { workspace = true, features = ["switchy-log"] }
-moosicbox_log_watch = { workspace = true, features = [
-    "tui",
-    "persistence-json",
-] }
 serde = { workspace = true, features = ["derive", "std"] }
 serde_json = { workspace = true }
 switchy = { workspace = true, features = ["fs-native-directories"] }

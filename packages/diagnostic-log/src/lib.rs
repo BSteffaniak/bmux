@@ -3,21 +3,26 @@
 #![allow(clippy::multiple_crate_versions)]
 
 //! Domain-agnostic diagnostic log writers: segmented files, a size-limited log
-//! that processes share, and writes on a thread of their own.
+//! that processes share, and writes on a thread of their own. Old logs are
+//! pruned while the process runs, but never those of another process that still
+//! runs.
 
 mod background;
+mod prune;
 mod shared;
+#[cfg(test)]
+mod tests;
 
 pub use background::{BackgroundGuard, BackgroundWriter, QueueLimit};
-pub use shared::{SegmentLimit, SharedLog};
+pub use shared::{SegmentLimit, SharedLog, newest_segment};
 
 use serde::{Deserialize, Serialize};
-use std::collections::VecDeque;
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const MANIFEST_FILE_NAME: &str = "manifest.json";
 const LATEST_LINK_NAME: &str = "latest";
@@ -29,7 +34,8 @@ const FORMAT_VERSION: u32 = 1;
 pub enum DiagnosticLogMode {
     /// Write rotated segments under a per-process run directory.
     Segmented,
-    /// Write all output into one append-only file.
+    /// Append all output to one [`SharedLog`], `{file_prefix}.log`. Each write
+    /// must pass whole lines, and at most a segment of them.
     Unified,
     /// Disable this log sink.
     Off,
@@ -45,18 +51,44 @@ pub struct DiagnosticLogConfig {
     pub kind: String,
     /// Filename prefix for segment/unified files.
     pub file_prefix: String,
-    /// Stable identifier for this run.
+    /// Identifier of this run, never used by another one.
     pub run_id: String,
     /// Logging mode.
     pub mode: DiagnosticLogMode,
-    /// Segment rotation size in MiB. `0` disables size rotation.
-    pub segment_mb: usize,
-    /// Completed run/file retention in days. `0` keeps indefinitely.
+    /// Size at which a file is rotated. `0` rotates it only if
+    /// `max_total_bytes` asks for it; see [`Self::segment_limit`].
+    pub segment_bytes: u64,
+    /// How many days after its last write a rotated file, or the run of a
+    /// process that ended, is kept. `0` keeps them indefinitely.
     pub retention_days: u64,
-    /// Maximum total bytes under this scope. `0` disables size pruning.
-    pub max_total_mb: usize,
+    /// Maximum total size of the logs under this scope, the live ones
+    /// included. `0` disables size pruning.
+    pub max_total_bytes: u64,
+    /// How often to prune, besides at the start and after each rotation. Zero
+    /// disables it.
+    pub prune_interval: Duration,
     /// Optional process/domain subject identifier to write into the manifest.
     pub subject_id: Option<String>,
+}
+
+impl DiagnosticLogConfig {
+    /// How long a segment gets, and how many of that length fit the total.
+    ///
+    /// Of a bounded total a segment takes half at most. Else a full one would
+    /// have to go as soon as the next begins, and all of the log with it.
+    #[must_use]
+    pub fn segment_limit(&self) -> SegmentLimit {
+        let unlimited = |limit| if limit == 0 { u64::MAX } else { limit };
+        let total = unlimited(self.max_total_bytes);
+        let mut bytes = unlimited(self.segment_bytes);
+        if self.max_total_bytes > 0 {
+            bytes = bytes.min(total / 2).max(1);
+        }
+        SegmentLimit {
+            bytes,
+            segments: usize::try_from(total / bytes).unwrap_or(usize::MAX),
+        }
+    }
 }
 
 /// On-disk manifest for segmented diagnostic logs.
@@ -69,7 +101,9 @@ pub struct DiagnosticLogManifest {
     pub subject_id: Option<String>,
     pub started_epoch_ms: u64,
     pub ended_epoch_ms: Option<u64>,
+    /// The segments that were not pruned.
     pub segments: Vec<String>,
+    /// Bytes ever written, those of pruned segments included.
     pub total_segment_bytes: u64,
     pub dropped_events: u64,
 }
@@ -80,22 +114,40 @@ pub struct DiagnosticLogWriter {
     inner: Arc<Mutex<DiagnosticLogState>>,
 }
 
-/// Lightweight control handle for updating metadata without owning finalization.
+/// Lightweight control handle for updating metadata without owning
+/// finalization. It never waits for the disk.
 #[derive(Clone, Debug)]
 pub struct DiagnosticLogControl {
-    inner: Arc<Mutex<DiagnosticLogState>>,
+    shared: Arc<Shared>,
 }
 
 /// Handle that finalizes the manifest when dropped.
 #[derive(Debug)]
 pub struct DiagnosticLogHandle {
     inner: Arc<Mutex<DiagnosticLogState>>,
+    shared: Arc<Shared>,
+}
+
+/// What is reached without [`DiagnosticLogState`]'s lock, which is held while
+/// the disk is written to. The locks in here never are.
+#[derive(Debug)]
+struct Shared {
+    active_path: Option<PathBuf>,
+    subject_id: Mutex<Option<String>>,
+    /// To the upkeep thread, until the log is finished.
+    upkeep: Mutex<Option<Sender<Upkeep>>>,
+}
+
+/// Work for the upkeep thread, so that nobody who logs waits for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Upkeep {
+    Prune,
+    WriteManifest,
 }
 
 #[derive(Debug)]
 struct DiagnosticLogState {
-    mode: DiagnosticLogMode,
-    root_dir: PathBuf,
+    shared: Arc<Shared>,
     run_dir: Option<PathBuf>,
     manifest_path: Option<PathBuf>,
     file_prefix: String,
@@ -103,7 +155,14 @@ struct DiagnosticLogState {
     segment_index: usize,
     segment_bytes: u64,
     manifest: Option<DiagnosticLogManifest>,
+    /// The manifest is final: the process may end during a later write of it.
+    finished: bool,
     writer: Option<BufWriter<File>>,
+    /// The log of [`DiagnosticLogMode::Unified`].
+    unified: Option<SharedLog>,
+    /// Marks the run as a live process's while it is open.
+    #[allow(dead_code, reason = "held for its lock")]
+    run_lock: Option<File>,
 }
 
 /// Errors from diagnostic log setup.
@@ -122,7 +181,8 @@ pub enum DiagnosticLogError {
 }
 
 impl DiagnosticLogWriter {
-    /// Create a writer and lifecycle handle for the configured sink.
+    /// Create a writer and lifecycle handle for the configured sink. Old logs
+    /// are pruned by a thread of its own, until the handle is dropped.
     ///
     /// # Errors
     ///
@@ -130,33 +190,120 @@ impl DiagnosticLogWriter {
     pub fn start(
         config: DiagnosticLogConfig,
     ) -> Result<(Self, DiagnosticLogHandle), DiagnosticLogError> {
-        let state = match config.mode {
-            DiagnosticLogMode::Off => DiagnosticLogState::off(config),
-            DiagnosticLogMode::Unified => DiagnosticLogState::start_unified(config)?,
-            DiagnosticLogMode::Segmented => DiagnosticLogState::start_segmented(config)?,
+        let limits = prune::Limits {
+            retention: (config.retention_days > 0)
+                .then(|| Duration::from_secs(config.retention_days.saturating_mul(24 * 60 * 60))),
+            max_total_bytes: config.max_total_bytes,
         };
+        let interval = config.prune_interval;
+        let (state, scope) = match config.mode {
+            DiagnosticLogMode::Off => (DiagnosticLogState::new(None, &config), None),
+            DiagnosticLogMode::Unified => {
+                let scope = prune::Scope::File {
+                    first: unified_path(&config),
+                };
+                (DiagnosticLogState::start_unified(&config)?, Some(scope))
+            }
+            DiagnosticLogMode::Segmented => {
+                let runs_dir = config.root_dir.join("runs");
+                let scope = prune::Scope::Runs {
+                    own: runs_dir.join(&config.run_id),
+                    runs_dir,
+                    prefix: config.file_prefix.clone(),
+                };
+                (DiagnosticLogState::start_segmented(config)?, Some(scope))
+            }
+        };
+        let shared = Arc::clone(&state.shared);
         let inner = Arc::new(Mutex::new(state));
+        if let Some(scope) = scope {
+            let (sender, tasks) = mpsc::channel();
+            let state = Arc::downgrade(&inner);
+            // Never joined: the disk may hang. Without it the log still works.
+            let started = std::thread::Builder::new()
+                .name("bmux-log-upkeep".to_owned())
+                .spawn(move || run_upkeep(&state, &tasks, &scope, limits, interval));
+            if started.is_ok() {
+                *lock(&shared.upkeep) = Some(sender);
+            }
+        }
         Ok((
             Self {
                 inner: Arc::clone(&inner),
             },
-            DiagnosticLogHandle { inner },
+            DiagnosticLogHandle { inner, shared },
         ))
+    }
+}
+
+impl Shared {
+    fn request(&self, task: Upkeep) {
+        if let Some(upkeep) = lock(&self.upkeep).as_ref() {
+            let _ = upkeep.send(task);
+        }
+    }
+}
+
+/// Nothing panics halfway through a change under one of these locks.
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Prunes and writes metadata until the log is finished.
+fn run_upkeep(
+    state: &Weak<Mutex<DiagnosticLogState>>,
+    tasks: &Receiver<Upkeep>,
+    scope: &prune::Scope,
+    limits: prune::Limits,
+    interval: Duration,
+) {
+    let mut requested = vec![Upkeep::Prune];
+    let mut pruned_at = Instant::now();
+    loop {
+        if requested.contains(&Upkeep::WriteManifest)
+            && let Some(state) = state.upgrade()
+        {
+            let _ = lock(&state).write_manifest();
+        }
+        if requested.contains(&Upkeep::Prune) {
+            let deleted = prune::prune(scope, limits, || {
+                let state = state.upgrade()?;
+                lock(&state).active_segment()
+            });
+            if !deleted.is_empty()
+                && let Some(state) = state.upgrade()
+            {
+                lock(&state).forget_segments(&deleted);
+            }
+            pruned_at = Instant::now();
+        }
+        let next = if interval.is_zero() {
+            tasks.recv().map_err(|_| RecvTimeoutError::Disconnected)
+        } else {
+            tasks.recv_timeout(interval.saturating_sub(pruned_at.elapsed()))
+        };
+        requested = match next {
+            Ok(task) => vec![task],
+            Err(RecvTimeoutError::Timeout) => vec![Upkeep::Prune],
+            Err(RecvTimeoutError::Disconnected) => return,
+        };
+        // One pass serves all who asked meanwhile.
+        requested.extend(tasks.try_iter());
     }
 }
 
 impl DiagnosticLogControl {
     /// Update the manifest subject identifier.
     pub fn set_subject_id(&self, subject_id: impl Into<String>) {
-        if let Ok(mut guard) = self.inner.lock() {
-            guard.set_subject_id(Some(subject_id.into()));
-        }
+        *lock(&self.shared.subject_id) = Some(subject_id.into());
+        self.shared.request(Upkeep::WriteManifest);
     }
 
-    /// Return the active log path for this handle.
+    /// Return the active log path for this handle: the run directory of a
+    /// segmented log, the first segment's path of a unified one.
     #[must_use]
     pub fn active_path(&self) -> Option<PathBuf> {
-        self.inner.lock().ok().and_then(|guard| guard.active_path())
+        self.shared.active_path.clone()
     }
 }
 
@@ -165,7 +312,7 @@ impl DiagnosticLogHandle {
     #[must_use]
     pub fn control(&self) -> DiagnosticLogControl {
         DiagnosticLogControl {
-            inner: Arc::clone(&self.inner),
+            shared: Arc::clone(&self.shared),
         }
     }
 
@@ -183,6 +330,8 @@ impl DiagnosticLogHandle {
 
 impl Drop for DiagnosticLogHandle {
     fn drop(&mut self) {
+        // Ends the upkeep thread.
+        *lock(&self.shared.upkeep) = None;
         if let Ok(mut guard) = self.inner.lock() {
             guard.finish();
         }
@@ -208,72 +357,62 @@ impl Write for DiagnosticLogWriter {
 }
 
 impl DiagnosticLogState {
-    fn off(config: DiagnosticLogConfig) -> Self {
+    fn new(active_path: Option<PathBuf>, config: &DiagnosticLogConfig) -> Self {
         Self {
-            mode: DiagnosticLogMode::Off,
-            root_dir: config.root_dir,
+            shared: Arc::new(Shared {
+                active_path,
+                subject_id: Mutex::new(config.subject_id.clone()),
+                upkeep: Mutex::default(),
+            }),
             run_dir: None,
             manifest_path: None,
-            file_prefix: config.file_prefix,
-            segment_limit_bytes: mb_to_bytes(config.segment_mb),
+            file_prefix: config.file_prefix.clone(),
+            segment_limit_bytes: config.segment_limit().bytes,
             segment_index: 0,
             segment_bytes: 0,
             manifest: None,
+            finished: false,
             writer: None,
+            unified: None,
+            run_lock: None,
         }
     }
 
-    fn start_unified(config: DiagnosticLogConfig) -> Result<Self, DiagnosticLogError> {
+    fn start_unified(config: &DiagnosticLogConfig) -> Result<Self, DiagnosticLogError> {
         create_dir_all(&config.root_dir)?;
-        let file_path = config.root_dir.join(format!("{}.log", config.file_prefix));
-        let writer = open_append(&file_path)?;
-        Ok(Self {
-            mode: DiagnosticLogMode::Unified,
-            root_dir: config.root_dir,
-            run_dir: None,
-            manifest_path: None,
-            file_prefix: config.file_prefix,
-            segment_limit_bytes: mb_to_bytes(config.segment_mb),
-            segment_index: 0,
-            segment_bytes: file_path.metadata().map_or(0, |metadata| metadata.len()),
-            manifest: None,
-            writer: Some(writer),
-        })
+        let path = unified_path(config);
+        let mut state = Self::new(Some(path.clone()), config);
+        // The log enforces its size itself, with every write. Only its age is
+        // left to the upkeep thread.
+        state.unified = Some(SharedLog::new(path, config.segment_limit()));
+        Ok(state)
     }
 
     fn start_segmented(config: DiagnosticLogConfig) -> Result<Self, DiagnosticLogError> {
-        let run_parent_dir = config.root_dir.join("runs");
-        let run_dir = run_parent_dir.join(&config.run_id);
+        let run_dir = config.root_dir.join("runs").join(&config.run_id);
         create_dir_all(&run_dir)?;
-        let manifest_path = run_dir.join(MANIFEST_FILE_NAME);
-        let mut state = Self {
-            mode: DiagnosticLogMode::Segmented,
-            root_dir: config.root_dir.clone(),
-            run_dir: Some(run_dir.clone()),
-            manifest_path: Some(manifest_path),
-            file_prefix: config.file_prefix,
-            segment_limit_bytes: mb_to_bytes(config.segment_mb),
-            segment_index: 0,
-            segment_bytes: 0,
-            manifest: Some(DiagnosticLogManifest {
-                format_version: FORMAT_VERSION,
-                kind: config.kind,
-                run_id: config.run_id,
-                pid: std::process::id(),
-                subject_id: config.subject_id,
-                started_epoch_ms: now_epoch_ms(),
-                ended_epoch_ms: None,
-                segments: Vec::new(),
-                total_segment_bytes: 0,
-                dropped_events: 0,
-            }),
-            writer: None,
-        };
+        let mut state = Self::new(Some(run_dir.clone()), &config);
+        // Before the manifest is written: a run that has one but is not locked
+        // counts as dead.
+        state.run_lock = prune::lock_run(&run_dir);
+        state.manifest_path = Some(run_dir.join(MANIFEST_FILE_NAME));
+        state.run_dir = Some(run_dir.clone());
+        state.manifest = Some(DiagnosticLogManifest {
+            format_version: FORMAT_VERSION,
+            kind: config.kind,
+            run_id: config.run_id,
+            pid: std::process::id(),
+            subject_id: config.subject_id,
+            started_epoch_ms: now_epoch_ms(),
+            ended_epoch_ms: None,
+            segments: Vec::new(),
+            total_segment_bytes: 0,
+            dropped_events: 0,
+        });
         state.open_next_segment()?;
         state.write_start_marker()?;
         state.write_manifest()?;
         replace_latest_link(&config.root_dir.join(LATEST_LINK_NAME), &run_dir);
-        state.prune(config.retention_days, config.max_total_mb);
         Ok(state)
     }
 
@@ -291,34 +430,23 @@ impl DiagnosticLogState {
     }
 
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        match self.mode {
-            DiagnosticLogMode::Off => Ok(buf.len()),
-            DiagnosticLogMode::Unified => {
-                if let Some(writer) = self.writer.as_mut() {
-                    writer.write_all(buf)?;
-                    self.segment_bytes = self
-                        .segment_bytes
-                        .saturating_add(u64::try_from(buf.len()).unwrap_or(u64::MAX));
-                }
-                Ok(buf.len())
-            }
-            DiagnosticLogMode::Segmented => {
-                if self.should_rotate(buf.len()) {
-                    self.open_next_segment()
-                        .map_err(|error| io::Error::other(error.to_string()))?;
-                }
-                if let Some(writer) = self.writer.as_mut() {
-                    writer.write_all(buf)?;
-                    let written = u64::try_from(buf.len()).unwrap_or(u64::MAX);
-                    self.segment_bytes = self.segment_bytes.saturating_add(written);
-                    if let Some(manifest) = self.manifest.as_mut() {
-                        manifest.total_segment_bytes =
-                            manifest.total_segment_bytes.saturating_add(written);
-                    }
-                }
-                Ok(buf.len())
+        if let Some(unified) = &mut self.unified {
+            return unified.write(buf);
+        }
+        if self.should_rotate(buf.len()) {
+            self.open_next_segment()
+                .map_err(|error| io::Error::other(error.to_string()))?;
+            self.shared.request(Upkeep::Prune);
+        }
+        if let Some(writer) = self.writer.as_mut() {
+            writer.write_all(buf)?;
+            let written = u64::try_from(buf.len()).unwrap_or(u64::MAX);
+            self.segment_bytes = self.segment_bytes.saturating_add(written);
+            if let Some(manifest) = self.manifest.as_mut() {
+                manifest.total_segment_bytes = manifest.total_segment_bytes.saturating_add(written);
             }
         }
+        Ok(buf.len())
     }
 
     fn flush(&mut self) -> io::Result<()> {
@@ -329,8 +457,7 @@ impl DiagnosticLogState {
     }
 
     fn should_rotate(&self, incoming_len: usize) -> bool {
-        self.segment_limit_bytes > 0
-            && exceeds(self.segment_limit_bytes, self.segment_bytes, incoming_len)
+        exceeds(self.segment_limit_bytes, self.segment_bytes, incoming_len)
     }
 
     fn open_next_segment(&mut self) -> Result<(), DiagnosticLogError> {
@@ -340,6 +467,8 @@ impl DiagnosticLogState {
         let Some(run_dir) = self.run_dir.as_ref() else {
             return Ok(());
         };
+        // It is there, unless somebody deleted the logs.
+        create_dir_all(run_dir)?;
         let file_name = format!("{}_{:06}.log", self.file_prefix, self.segment_index);
         self.segment_index = self.segment_index.saturating_add(1);
         let file_path = run_dir.join(&file_name);
@@ -353,9 +482,16 @@ impl DiagnosticLogState {
         Ok(())
     }
 
-    fn set_subject_id(&mut self, subject_id: Option<String>) {
-        if let Some(manifest) = self.manifest.as_mut() {
-            manifest.subject_id = subject_id;
+    /// The name of the segment that is written to.
+    fn active_segment(&self) -> Option<String> {
+        self.manifest.as_ref()?.segments.last().cloned()
+    }
+
+    fn forget_segments(&mut self, deleted: &[PathBuf]) {
+        if let (Some(manifest), Some(run_dir)) = (self.manifest.as_mut(), self.run_dir.as_ref()) {
+            manifest
+                .segments
+                .retain(|segment| !deleted.contains(&run_dir.join(segment)));
             let _ = self.write_manifest();
         }
     }
@@ -367,26 +503,22 @@ impl DiagnosticLogState {
         if let Some(manifest) = self.manifest.as_mut() {
             manifest.ended_epoch_ms = Some(now_epoch_ms());
             let _ = self.write_manifest();
+            self.finished = true;
         }
     }
 
-    fn active_path(&self) -> Option<PathBuf> {
-        match self.mode {
-            DiagnosticLogMode::Off => None,
-            DiagnosticLogMode::Unified => {
-                Some(self.root_dir.join(format!("{}.log", self.file_prefix)))
-            }
-            DiagnosticLogMode::Segmented => self.run_dir.clone(),
+    fn write_manifest(&mut self) -> Result<(), DiagnosticLogError> {
+        if self.finished {
+            return Ok(());
         }
-    }
-
-    fn write_manifest(&self) -> Result<(), DiagnosticLogError> {
-        let Some(manifest_path) = self.manifest_path.as_ref() else {
+        let (Some(manifest_path), Some(manifest)) =
+            (self.manifest_path.as_ref(), self.manifest.as_mut())
+        else {
             return Ok(());
         };
-        let Some(manifest) = self.manifest.as_ref() else {
-            return Ok(());
-        };
+        manifest
+            .subject_id
+            .clone_from(&lock(&self.shared.subject_id));
         let bytes =
             serde_json::to_vec_pretty(manifest).map_err(DiagnosticLogError::SerializeManifest)?;
         std::fs::write(manifest_path, bytes).map_err(|source| DiagnosticLogError::WriteManifest {
@@ -394,91 +526,10 @@ impl DiagnosticLogState {
             source,
         })
     }
-
-    fn prune(&self, retention_days: u64, max_total_mb: usize) {
-        if retention_days == 0 && max_total_mb == 0 {
-            return;
-        }
-        let runs_dir = self.root_dir.join("runs");
-        let active_run_dir = self.run_dir.as_ref();
-        let mut candidates = collect_run_candidates(&runs_dir, active_run_dir);
-        let now_ms = now_epoch_ms();
-        if retention_days > 0 {
-            let retention_ms = retention_days.saturating_mul(24 * 60 * 60 * 1000);
-            for candidate in &candidates {
-                if now_ms.saturating_sub(candidate.modified_epoch_ms) > retention_ms {
-                    let _ = std::fs::remove_dir_all(&candidate.path);
-                }
-            }
-            candidates.retain(|candidate| candidate.path.exists());
-        }
-        let max_total_bytes = mb_to_bytes(max_total_mb);
-        if max_total_bytes == 0 {
-            return;
-        }
-        let mut total = candidates
-            .iter()
-            .fold(0_u64, |acc, candidate| acc.saturating_add(candidate.bytes));
-        while total > max_total_bytes {
-            let Some(candidate) = candidates.pop_front() else {
-                break;
-            };
-            total = total.saturating_sub(candidate.bytes);
-            let _ = std::fs::remove_dir_all(candidate.path);
-        }
-    }
 }
 
-#[derive(Debug)]
-struct PruneCandidate {
-    path: PathBuf,
-    modified_epoch_ms: u64,
-    bytes: u64,
-}
-
-fn collect_run_candidates(
-    runs_dir: &Path,
-    active_run_dir: Option<&PathBuf>,
-) -> VecDeque<PruneCandidate> {
-    let Ok(entries) = std::fs::read_dir(runs_dir) else {
-        return VecDeque::new();
-    };
-    let mut candidates = entries
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .filter(|path| path.is_dir())
-        .filter(|path| active_run_dir != Some(path))
-        .filter_map(|path| {
-            let metadata = std::fs::metadata(&path).ok()?;
-            let modified_epoch_ms = metadata
-                .modified()
-                .ok()
-                .and_then(system_time_epoch_ms)
-                .unwrap_or(0);
-            Some(PruneCandidate {
-                bytes: dir_size(&path),
-                path,
-                modified_epoch_ms,
-            })
-        })
-        .collect::<Vec<_>>();
-    candidates.sort_by_key(|candidate| candidate.modified_epoch_ms);
-    candidates.into()
-}
-
-fn dir_size(path: &Path) -> u64 {
-    let Ok(entries) = std::fs::read_dir(path) else {
-        return 0;
-    };
-    entries.filter_map(Result::ok).fold(0_u64, |acc, entry| {
-        let path = entry.path();
-        let bytes = if path.is_dir() {
-            dir_size(&path)
-        } else {
-            entry.metadata().map_or(0, |metadata| metadata.len())
-        };
-        acc.saturating_add(bytes)
-    })
+fn unified_path(config: &DiagnosticLogConfig) -> PathBuf {
+    config.root_dir.join(format!("{}.log", config.file_prefix))
 }
 
 fn open_append(path: &Path) -> Result<BufWriter<File>, DiagnosticLogError> {
@@ -506,12 +557,6 @@ fn exceeds(limit: u64, bytes: u64, incoming: usize) -> bool {
     bytes > 0 && bytes.saturating_add(u64::try_from(incoming).unwrap_or(u64::MAX)) > limit
 }
 
-fn mb_to_bytes(mb: usize) -> u64 {
-    u64::try_from(mb)
-        .unwrap_or(u64::MAX)
-        .saturating_mul(1024 * 1024)
-}
-
 fn now_epoch_ms() -> u64 {
     system_time_epoch_ms(SystemTime::now()).unwrap_or(0)
 }
@@ -521,113 +566,40 @@ fn system_time_epoch_ms(time: SystemTime) -> Option<u64> {
     u64::try_from(duration.as_millis()).ok()
 }
 
-#[cfg(unix)]
+/// Point the link to `target_path`. It is made under another name and renamed,
+/// so that who follows it never finds it missing.
 fn replace_latest_link(link_path: &Path, target_path: &Path) {
-    let _ = std::fs::remove_file(link_path);
-    let _ = std::os::unix::fs::symlink(target_path, link_path);
+    let mut name = std::ffi::OsString::from(".");
+    name.push(link_path.file_name().unwrap_or_default());
+    name.push(format!(".{}", std::process::id()));
+    let new_path = link_path.with_file_name(name);
+    let _ = remove_link(&new_path);
+    if make_link(target_path, &new_path).is_err() || std::fs::rename(&new_path, link_path).is_ok() {
+        return;
+    }
+    // Windows may refuse to rename over a link to a directory.
+    let _ = remove_link(link_path);
+    if std::fs::rename(&new_path, link_path).is_err() {
+        let _ = remove_link(&new_path);
+    }
+}
+
+#[cfg(unix)]
+fn make_link(target_path: &Path, link_path: &Path) -> io::Result<()> {
+    std::os::unix::fs::symlink(target_path, link_path)
 }
 
 #[cfg(windows)]
-fn replace_latest_link(link_path: &Path, target_path: &Path) {
-    let _ = std::fs::remove_dir(link_path);
-    let _ = std::os::windows::fs::symlink_dir(target_path, link_path);
+fn make_link(target_path: &Path, link_path: &Path) -> io::Result<()> {
+    std::os::windows::fs::symlink_dir(target_path, link_path)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+#[cfg(unix)]
+fn remove_link(link_path: &Path) -> io::Result<()> {
+    std::fs::remove_file(link_path)
+}
 
-    fn test_config(root_dir: PathBuf) -> DiagnosticLogConfig {
-        DiagnosticLogConfig {
-            root_dir,
-            kind: "test".to_owned(),
-            file_prefix: "test".to_owned(),
-            run_id: "run-1".to_owned(),
-            mode: DiagnosticLogMode::Segmented,
-            segment_mb: 1,
-            retention_days: 0,
-            max_total_mb: 0,
-            subject_id: None,
-        }
-    }
-
-    #[test]
-    fn writes_segment_manifest() {
-        let temp = switchy_fs::standard::temp_dir::tempdir().expect("tempdir");
-        let (mut writer, handle) =
-            DiagnosticLogWriter::start(test_config(temp.path().to_path_buf()))
-                .expect("start writer");
-        writer.write_all(b"hello\n").expect("write log");
-        writer.flush().expect("flush log");
-        drop(handle);
-
-        let run_dir = temp.path().join("runs/run-1");
-        assert!(run_dir.join("test_000000.log").exists());
-        let manifest: DiagnosticLogManifest = serde_json::from_slice(
-            &std::fs::read(run_dir.join(MANIFEST_FILE_NAME)).expect("read manifest"),
-        )
-        .expect("parse manifest");
-        assert_eq!(manifest.segments, vec!["test_000000.log"]);
-        assert!(manifest.ended_epoch_ms.is_some());
-        let log = std::fs::read_to_string(run_dir.join("test_000000.log")).expect("read log");
-        assert!(log.contains("diagnostic_log.started kind=test run_id=run-1"));
-        assert!(log.contains("hello\n"));
-    }
-
-    #[test]
-    fn control_handle_updates_manifest_subject() {
-        let temp = switchy_fs::standard::temp_dir::tempdir().expect("tempdir");
-        let (_writer, handle) = DiagnosticLogWriter::start(test_config(temp.path().to_path_buf()))
-            .expect("start writer");
-        let control = handle.control();
-        control.set_subject_id("subject-1");
-        drop(handle);
-
-        let manifest: DiagnosticLogManifest = serde_json::from_slice(
-            &std::fs::read(temp.path().join("runs/run-1").join(MANIFEST_FILE_NAME))
-                .expect("read manifest"),
-        )
-        .expect("parse manifest");
-        assert_eq!(manifest.subject_id.as_deref(), Some("subject-1"));
-        assert!(manifest.ended_epoch_ms.is_some());
-    }
-
-    #[test]
-    fn non_blocking_guard_flushes_before_manifest_finalization() {
-        let temp = switchy_fs::standard::temp_dir::tempdir().expect("tempdir");
-        let (writer, handle) = DiagnosticLogWriter::start(test_config(temp.path().to_path_buf()))
-            .expect("start writer");
-        let (mut non_blocking_writer, guard) = moosicbox_log_runtime::writer::non_blocking(writer);
-        non_blocking_writer
-            .write_all(b"queued\n")
-            .expect("queue log");
-        drop(non_blocking_writer);
-        drop(guard);
-        drop(handle);
-
-        let log = std::fs::read_to_string(temp.path().join("runs/run-1/test_000000.log"))
-            .expect("read log");
-        assert!(log.contains("queued\n"));
-        let manifest: DiagnosticLogManifest = serde_json::from_slice(
-            &std::fs::read(temp.path().join("runs/run-1").join(MANIFEST_FILE_NAME))
-                .expect("read manifest"),
-        )
-        .expect("parse manifest");
-        assert!(manifest.ended_epoch_ms.is_some());
-        assert!(manifest.total_segment_bytes > 0);
-    }
-
-    #[test]
-    fn unified_mode_writes_single_file() {
-        let temp = switchy_fs::standard::temp_dir::tempdir().expect("tempdir");
-        let mut config = test_config(temp.path().to_path_buf());
-        config.mode = DiagnosticLogMode::Unified;
-        let (mut writer, _handle) = DiagnosticLogWriter::start(config).expect("start writer");
-        writer.write_all(b"hello\n").expect("write log");
-        writer.flush().expect("flush log");
-        assert_eq!(
-            std::fs::read_to_string(temp.path().join("test.log")).expect("read log"),
-            "hello\n"
-        );
-    }
+#[cfg(windows)]
+fn remove_link(link_path: &Path) -> io::Result<()> {
+    std::fs::remove_dir(link_path)
 }

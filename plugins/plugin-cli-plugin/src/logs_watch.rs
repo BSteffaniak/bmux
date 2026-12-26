@@ -14,7 +14,9 @@ pub use moosicbox_log_watch::{
     watch_filter_state_to_rule as logs_watch_filter_state_to_rule,
 };
 
-const BMUX_LOG_FILE_PREFIX: &str = "bmux.log";
+/// What the names of the segments begin with: `bmux.log`, `bmux.1.log` and so
+/// on. The one written to last is the one to watch.
+const BMUX_LOG_FILE_PREFIX: &str = "bmux.";
 const BMUX_WATCH_TITLE: &str = "bmux logs watch";
 
 /// The log watcher reports boxable errors; keep their whole chain.
@@ -180,7 +182,7 @@ fn active_log_file_path_at(paths: &ConfigPaths) -> PathBuf {
     if segmented.exists() {
         return segmented;
     }
-    moosicbox_log_watch::active_log_file_path(&paths.logs_dir(), BMUX_LOG_FILE_PREFIX)
+    bmux_diagnostic_log::newest_segment(&paths.logs_dir().join("bmux.log"))
 }
 
 fn active_log_watch_dir() -> PathBuf {

@@ -1829,11 +1829,15 @@ pub enum ClientDiagnosticLevel {
 #[config_doc(section = "logs")]
 #[serde(default)]
 pub struct LogsConfig {
-    /// Default completed-log retention for sinks that do not override it.
-    pub retention_days: u64,
-    /// Default maximum total disk usage in MiB for sinks that do not override it.
-    pub max_total_mb: usize,
-    /// Background prune cadence in seconds for long-running processes.
+    /// Days to keep completed logs whose own section does not say. Unset: 14, and
+    /// 7 for clients. 0 keeps them.
+    pub retention_days: Option<u64>,
+    /// Maximum disk usage in MiB of each kind of log (server, clients, other
+    /// commands) whose own section does not say. Unset: 512 for the server, 256
+    /// for clients, 64 for other commands. 0 sets no limit.
+    pub max_total_mb: Option<usize>,
+    /// Seconds between prunings in long-running processes, which also prune at
+    /// their start and when a log file is full. 0 disables these.
     pub prune_interval_secs: u64,
     /// Server process diagnostic log settings.
     #[config_doc(nested)]
@@ -1846,11 +1850,56 @@ pub struct LogsConfig {
 impl Default for LogsConfig {
     fn default() -> Self {
         Self {
-            retention_days: 14,
-            max_total_mb: 1024,
+            retention_days: None,
+            max_total_mb: None,
             prune_interval_secs: 3600,
             server: ServerLogConfig::default(),
             client: ClientLogConfig::default(),
+        }
+    }
+}
+
+/// How much of one kind of log is kept. In each, 0 sets no limit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LogLimits {
+    /// The size in MiB at which a file is rotated.
+    pub segment_mb: usize,
+    /// Days to keep completed logs.
+    pub retention_days: u64,
+    /// The size in MiB of all files together.
+    pub max_total_mb: usize,
+}
+
+impl LogsConfig {
+    /// The limits of the server's logs.
+    #[must_use]
+    pub fn server_limits(&self) -> LogLimits {
+        let server = &self.server;
+        LogLimits {
+            segment_mb: server.segment_mb,
+            retention_days: server.retention_days.or(self.retention_days).unwrap_or(14),
+            max_total_mb: server.max_total_mb.or(self.max_total_mb).unwrap_or(512),
+        }
+    }
+
+    /// The limits of the logs of attached clients.
+    #[must_use]
+    pub fn client_limits(&self) -> LogLimits {
+        let client = &self.client;
+        LogLimits {
+            segment_mb: client.segment_mb,
+            retention_days: client.retention_days.or(self.retention_days).unwrap_or(7),
+            max_total_mb: client.max_total_mb.or(self.max_total_mb).unwrap_or(256),
+        }
+    }
+
+    /// The limits of the log that all other commands share.
+    #[must_use]
+    pub fn command_limits(&self) -> LogLimits {
+        LogLimits {
+            segment_mb: 8,
+            retention_days: self.retention_days.unwrap_or(14),
+            max_total_mb: self.max_total_mb.unwrap_or(64),
         }
     }
 }
@@ -1864,10 +1913,10 @@ pub struct ServerLogConfig {
     pub mode: DiagnosticLogModeConfig,
     /// Segment rotation size in MiB.
     pub segment_mb: usize,
-    /// Completed-run retention in days.
-    pub retention_days: u64,
-    /// Maximum total disk usage in MiB.
-    pub max_total_mb: usize,
+    /// Days to keep completed logs. Unset: as `logs.retention_days` says.
+    pub retention_days: Option<u64>,
+    /// Maximum disk usage in MiB. Unset: as `logs.max_total_mb` says.
+    pub max_total_mb: Option<usize>,
 }
 
 impl Default for ServerLogConfig {
@@ -1875,8 +1924,8 @@ impl Default for ServerLogConfig {
         Self {
             mode: DiagnosticLogModeConfig::Segmented,
             segment_mb: 16,
-            retention_days: 14,
-            max_total_mb: 512,
+            retention_days: None,
+            max_total_mb: None,
         }
     }
 }
@@ -1892,10 +1941,10 @@ pub struct ClientLogConfig {
     pub diagnostic_level: ClientDiagnosticLevel,
     /// Segment rotation size in MiB.
     pub segment_mb: usize,
-    /// Completed-run retention in days.
-    pub retention_days: u64,
-    /// Maximum total disk usage in MiB.
-    pub max_total_mb: usize,
+    /// Days to keep completed logs. Unset: as `logs.retention_days` says.
+    pub retention_days: Option<u64>,
+    /// Maximum disk usage in MiB. Unset: as `logs.max_total_mb` says.
+    pub max_total_mb: Option<usize>,
     /// Slow frame warning threshold in milliseconds.
     pub slow_frame_ms: u64,
     /// Slow terminal write warning threshold in milliseconds.
@@ -1910,8 +1959,8 @@ impl Default for ClientLogConfig {
             mode: DiagnosticLogModeConfig::Segmented,
             diagnostic_level: ClientDiagnosticLevel::Basic,
             segment_mb: 8,
-            retention_days: 7,
-            max_total_mb: 256,
+            retention_days: None,
+            max_total_mb: None,
             slow_frame_ms: 50,
             slow_terminal_write_ms: 25,
             metrics_window_ms: 1000,
@@ -5903,6 +5952,35 @@ timeout_profile = "missing"
         assert_eq!(
             config.behavior.scrollback.pane_rules,
             [] as [crate::ScrollbackPaneRule; 0]
+        );
+    }
+
+    #[test]
+    fn log_limits_fall_back_to_the_common_ones_and_then_to_their_defaults() {
+        let limits = |toml: &str| {
+            let path = temp_config_path();
+            std::fs::write(&path, toml).expect("write logs config");
+            let logs = BmuxConfig::load_from_path(&path)
+                .expect("load logs config")
+                .logs;
+            std::fs::remove_dir_all(path.parent().expect("temp config parent")).ok();
+            [
+                logs.server_limits(),
+                logs.client_limits(),
+                logs.command_limits(),
+            ]
+            .map(|limits| (limits.retention_days, limits.max_total_mb))
+        };
+        assert_eq!(limits(""), [(14, 512), (7, 256), (14, 64)]);
+        assert_eq!(
+            limits("[logs]\nretention_days = 3\nmax_total_mb = 100\n"),
+            [(3, 100); 3]
+        );
+        assert_eq!(
+            limits(
+                "[logs]\nretention_days = 3\nmax_total_mb = 100\n[logs.server]\nretention_days = 0\n[logs.client]\nmax_total_mb = 9\n"
+            ),
+            [(0, 100), (3, 9), (3, 100)]
         );
     }
 
