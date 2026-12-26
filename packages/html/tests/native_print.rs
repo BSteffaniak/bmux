@@ -673,3 +673,42 @@ fn text_running_down_shows_every_glyph_once() {
     let body = "<body style='margin:0'><img width=9 height=280 style='vertical-align:-20px'>line";
     assert_eq!(sheets("20px", body).concat().matches("line").count(), 1);
 }
+
+/// Boxes with so many parts that each page looks only at those near it show every part once,
+/// in whatever order they are.
+#[test]
+fn long_content_taller_than_a_page_shows_every_part_once() {
+    const COUNT: usize = 1500;
+    let words = |shown: &str| {
+        let mut shown: Vec<usize> = shown
+            .split('w')
+            .filter_map(|word| word.trim().parse().ok())
+            .collect();
+        shown.sort_unstable();
+        shown
+    };
+    let want: Vec<usize> = (0..COUNT).collect();
+    let lines: String = (0..COUNT).map(|n| format!("w{n}<br>")).collect();
+    let placed = |place: fn(usize) -> usize| {
+        let place = |n| {
+            format!(
+                "<b style='position:absolute;top:{}px'>w{n}</b>",
+                place(n) * 16
+            )
+        };
+        (0..COUNT).map(place).collect::<String>()
+    };
+    let height = COUNT * 16;
+    for inside in [lines, placed(|n| COUNT - 1 - n), placed(|n| n * 7 % COUNT)] {
+        let body = format!(
+            "<body style='margin:0'><div style='overflow:hidden;position:relative;height:{height}px'>{inside}</div>"
+        );
+        assert_eq!(words(&sheets("20px", &body).concat()), want);
+    }
+    let body = format!(
+        "<body style='margin:0'><div style='writing-mode:vertical-rl;height:{height}px'>{}</div>",
+        "abc".repeat(COUNT / 3)
+    );
+    let shown = sheets("20px", &body).concat();
+    assert_eq!(shown.chars().filter(|c| *c == 'b').count(), COUNT / 3);
+}

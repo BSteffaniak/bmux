@@ -774,7 +774,14 @@ impl LayoutTree {
                 };
                 let spec = spec(&request);
                 let sheet = Fragment::new(FragmentKind::Box, logical(spec.area()));
-                pages.push(page_of(&request, spec, &sheet, mode, &Cut::default()));
+                pages.push(page_of(
+                    &request,
+                    spec,
+                    &sheet,
+                    mode,
+                    &Cut::default(),
+                    &hang.reaches,
+                ));
                 continue;
             }
             let request = PageRequest {
@@ -889,7 +896,7 @@ impl LayoutTree {
                     }
                     let sheet = hang.sheet(&flow, page_area);
                     let cut = hang.pass(&sheet, &flow, &info, paper);
-                    pages.push(page_of(&request, on, &sheet, mode, &cut));
+                    pages.push(page_of(&request, on, &sheet, mode, &cut, &hang.reaches));
                     budget = info.plans.budget();
                     continue;
                 }
@@ -955,7 +962,7 @@ impl LayoutTree {
             let tail = below.map_or(f32::INFINITY, |next| hang.room + lead + next.y - from);
             hang.room = tail;
             let cut = hang.pass(&sheet, &flow, &info, paper);
-            pages.push(page_of(&request, on, &sheet, mode, &cut));
+            pages.push(page_of(&request, on, &sheet, mode, &cut, &hang.reaches));
             self.stats.columns.add(info.plans.work());
             budget = info.plans.budget();
             // The pages it takes alone.
@@ -974,7 +981,7 @@ impl LayoutTree {
                 }
                 let sheet = hang.sheet(&flow, area);
                 let cut = hang.pass(&sheet, &flow, &info, paper);
-                pages.push(page_of(&request, on, &sheet, mode, &cut));
+                pages.push(page_of(&request, on, &sheet, mode, &cut, &hang.reaches));
             }
             if hang.over.is_empty() {
                 hang.room = 0.0;
@@ -1371,6 +1378,8 @@ struct Hang {
     room: f32,
     /// Whether the page before had less room than [`Self::LEAST`].
     tight: bool,
+    /// Where its long parts are.
+    reaches: fragmentation::Reaches,
 }
 
 impl Hang {
@@ -1398,12 +1407,13 @@ impl Hang {
         };
         let children = &sheet.children[..sheet.children.len() - flow.fixed.len()];
         let height = sheet.size.height;
-        let Self { room, tight, .. } = std::mem::take(self);
-        self.tight = height < Self::LEAST;
+        let room = std::mem::take(&mut self.room);
+        let tight = std::mem::replace(&mut self.tight, height < Self::LEAST);
+        self.over.clear();
         if self.tight && (tight || of.before == 0 || height < Self::LEAST / 4.0) {
             return of;
         }
-        let cut = fragmentation::above_lines(children, height);
+        let cut = fragmentation::above_lines(children, height, &self.reaches);
         self.over = fragmentation::overhang(children, info, cut);
         self.room = (room - cut).max(0.0);
         let reach = self.bottom();
@@ -1412,10 +1422,11 @@ impl Hang {
         // the pages it takes come to their end. (A number so large that taking a page off
         // changes nothing ends here too.)
         let left = self.bottom() < reach;
-        let mark = fragmentation::next_mark(&self.over, info, 0.0, height, across);
+        let mark = fragmentation::next_mark(&self.over, info, 0.0, height, across, &self.reaches);
         let Some(mark) = mark.filter(|_| left) else {
             // Only empty room goes on: it takes no pages, and what follows starts the next.
             self.over.clear();
+            self.reaches.clear();
             self.room = 0.0;
             return of;
         };
@@ -1445,7 +1456,7 @@ impl Hang {
         height: f32,
         across: (f32, f32),
     ) -> bool {
-        match fragmentation::next_mark(&self.over, info, 0.0, height, across) {
+        match fragmentation::next_mark(&self.over, info, 0.0, height, across, &self.reaches) {
             Some(mark) if mark < height => return false,
             Some(_) => self.move_up(height),
             None => self.over.clear(),
@@ -1477,6 +1488,7 @@ fn page_of(
     sheet: &Fragment,
     mode: bmux_css::properties::keywords::WritingMode,
     cut: &Cut,
+    reaches: &fragmentation::Reaches,
 ) -> Page {
     let mut page = Fragment::new(FragmentKind::Box, spec.size);
     let area = Point::new(spec.margins.left, spec.margins.top);
@@ -1503,7 +1515,7 @@ fn page_of(
                 end: to,
                 page: height,
             };
-            sheet.children = fragmentation::within(part, shown);
+            sheet.children = fragmentation::within(part, shown, reaches);
             sheet.compute_overflow();
             let shown = Rect::new(-far, from, far.mul_add(2.0, sheet.size.width), to - from);
             let page_box = Rect::from_origin_size(Point::ZERO, spec.size);

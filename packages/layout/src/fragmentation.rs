@@ -2911,6 +2911,100 @@ pub fn cut(
         .collect()
 }
 
+/// What is known about the long parts of content that goes on over many pages, so that each
+/// page looks at what is near it only.
+///
+/// It keeps the fragments it knows, which are known by their addresses, alive.
+#[derive(Debug, Default)]
+pub struct Reaches {
+    lists: RefCell<Known<Rc<Reached>>>,
+    glyphs: RefCell<Known<Glyphs>>,
+}
+
+/// By the address of a fragment: the fragment, and what is known about it.
+type Known<T> = BTreeMap<usize, (Arc<Fragment>, T)>;
+
+/// The glyphs of text going down the page ([`glyphs_down`]).
+type Glyphs = Option<Rc<(Vec<usize>, f32)>>;
+
+/// How far the children of a fragment reach.
+#[derive(Debug)]
+struct Reached {
+    /// Per child, how far down it and those before it reach at most.
+    bottoms: Vec<f32>,
+    /// Per child, how far up it and those after it reach at most.
+    tops: Vec<f32>,
+}
+
+impl Reached {
+    fn new(children: &[Child]) -> Self {
+        let reaches = |child: &Child| reach(&child.fragment, child.offset.y);
+        let bottoms = children.iter().scan(f32::NEG_INFINITY, |most, child| {
+            *most = most.max(reaches(child).1);
+            Some(*most)
+        });
+        let tops = children.iter().rev().scan(f32::INFINITY, |least, child| {
+            *least = least.min(reaches(child).0);
+            Some(*least)
+        });
+        let mut tops: Vec<f32> = tops.collect();
+        tops.reverse();
+        Self {
+            bottoms: bottoms.collect(),
+            tops,
+        }
+    }
+}
+
+impl Reaches {
+    /// How many children or glyphs are looked at without knowing where they are: more than
+    /// a page holds of ordinary content.
+    const LONG: usize = 1024;
+
+    /// Forgets all.
+    pub fn clear(&mut self) {
+        self.lists.get_mut().clear();
+        self.glyphs.get_mut().clear();
+    }
+
+    fn of(&self, f: &Arc<Fragment>) -> Option<Rc<Reached>> {
+        if f.children.len() < Self::LONG {
+            return None;
+        }
+        let mut lists = self.lists.borrow_mut();
+        let (_, reached) = lists
+            .entry(Arc::as_ptr(f).addr())
+            .or_insert_with(|| (Arc::clone(f), Rc::new(Reached::new(&f.children))));
+        Some(Rc::clone(reached))
+    }
+
+    /// The children of `f` that may reach into `from..to` (offsets from it), in order.
+    fn near<'f>(&self, f: &'f Arc<Fragment>, from: f32, to: f32) -> &'f [Child] {
+        let Some(reached) = self.of(f) else {
+            return &f.children;
+        };
+        // (Rounding far down the content is well below a pixel.)
+        let start = reached.bottoms.partition_point(|&it| it < from - 1.0);
+        let end = reached.tops.partition_point(|&it| it <= to + 1.0);
+        &f.children[start..end.max(start)]
+    }
+
+    /// [`glyphs_down`].
+    fn glyphs(&self, f: &Arc<Fragment>) -> Glyphs {
+        let FragmentKind::Text(text) = &f.kind else {
+            return None;
+        };
+        if !text.vertical || text.as_str().len() < Self::LONG {
+            return glyphs_down(f).map(Rc::new);
+        }
+        let mut glyphs = self.glyphs.borrow_mut();
+        let (_, glyphs) = glyphs
+            .entry(Arc::as_ptr(f).addr())
+            .or_insert_with(|| (Arc::clone(f), glyphs_down(f).map(Rc::new)));
+        glyphs.clone()
+    }
+}
+
 /// What of `children` goes on past the fragmentainer's end at `limit` because it may not break.
 ///
 /// Images, scroll containers and lines reaching below it, in the boxes around them. Empty
@@ -3035,8 +3129,8 @@ const fn glyphs_above(y: f32, height: f32, count: usize) -> usize {
 }
 
 /// The part of a run of text going down the page that `shown` holds.
-fn glyphs_within(child: &Child, shown: Shown) -> Option<Child> {
-    let (starts, height) = glyphs_down(&child.fragment)?;
+fn glyphs_within(child: &Child, glyphs: &(Vec<usize>, f32), shown: Shown) -> Option<Child> {
+    let (starts, height) = (&glyphs.0, glyphs.1);
     let top = child.offset.y;
     let first = glyphs_above(shown.from - top, height, starts.len());
     let last = glyphs_above(shown.end - top, height, starts.len());
@@ -3093,10 +3187,11 @@ pub fn next_mark(
     from: f32,
     page: f32,
     across: (f32, f32),
+    reaches: &Reaches,
 ) -> Option<f32> {
     fn visit(
         child: &Child,
-        info: &dyn BreakInfo,
+        (info, reaches): (&dyn BreakInfo, &Reaches),
         shown: Shown,
         across: (f32, f32),
         first: &mut Option<f32>,
@@ -3120,7 +3215,8 @@ pub fn next_mark(
             if !marks.text || text.as_str().trim().is_empty() {
                 return;
             }
-            if let Some((starts, height)) = glyphs_down(f) {
+            if let Some(glyphs) = reaches.glyphs(f) {
+                let (starts, height) = (&glyphs.0, glyphs.1);
                 let above = glyphs_above(from - top, height, starts.len());
                 if above < starts.len() {
                     #[allow(clippy::cast_precision_loss)]
@@ -3152,9 +3248,24 @@ pub fn next_mark(
             see(top + rule.y, top + rule.bottom());
         }
         let mut inside = None;
-        for inner in &f.children {
-            let across = (across.0 - left, across.1 - left);
-            visit(inner, info, shown.moved(top), across, &mut inside);
+        let across = (across.0 - left, across.1 - left);
+        let near = reaches.near(f, from - top, f32::INFINITY);
+        let tops = reaches.of(f);
+        let skipped = f.children.len() - near.len();
+        for (at, inner) in near.iter().enumerate() {
+            // (None of the rest starts higher.)
+            if let (Some(first), Some(reached)) = (inside, &tops)
+                && reached.tops[skipped + at] >= first
+            {
+                break;
+            }
+            visit(
+                inner,
+                (info, reaches),
+                shown.moved(top),
+                across,
+                &mut inside,
+            );
         }
         // (What a scroll container hides below its end is not seen.)
         if let Some(at) = inside.map(|at| at + top)
@@ -3170,7 +3281,7 @@ pub fn next_mark(
     };
     let mut first = None;
     for child in children {
-        visit(child, info, shown, across, &mut first);
+        visit(child, (info, reaches), shown, across, &mut first);
     }
     first
 }
@@ -3194,16 +3305,17 @@ fn is_text_line(f: &Fragment) -> bool {
 /// Above the line of text, or the glyph of text running down the page, that is there: above the first of them there, or `limit` when that
 /// would leave less than a quarter of the room.
 #[must_use]
-pub fn above_lines(children: &[Child], limit: f32) -> f32 {
+pub fn above_lines(children: &[Child], limit: f32, reaches: &Reaches) -> f32 {
     /// The top of the highest line or glyph across `y`, or `y`.
-    fn visit(child: &Child, y: f32) -> f32 {
+    fn visit(child: &Child, y: f32, reaches: &Reaches) -> f32 {
         let (f, top) = (&child.fragment, child.offset.y);
         let (reach_top, reach_bottom) = reach(f, top);
         if reach_top >= y - EPSILON || reach_bottom <= y + EPSILON {
             return y;
         }
         let across = top < y - EPSILON && top + f.size.height > y + EPSILON;
-        if let Some((_, height)) = glyphs_down(f) {
+        if let Some(glyphs) = reaches.glyphs(f) {
+            let height = glyphs.1;
             let glyph = ((y - top + EPSILON) / height).floor().mul_add(height, top);
             return if across && glyph < y - EPSILON {
                 glyph
@@ -3214,14 +3326,15 @@ pub fn above_lines(children: &[Child], limit: f32) -> f32 {
         if is_text_line(f) || matches!(f.kind, FragmentKind::Text(_)) {
             return if across { top } else { y };
         }
-        let inside = f.children.iter().map(|inner| visit(inner, y - top) + top);
-        inside.fold(y, f32::min)
+        let near = reaches.near(f, y - top, y - top).iter();
+        near.map(|inner| visit(inner, y - top, reaches) + top)
+            .fold(y, f32::min)
     }
     let mut at = limit;
     for _ in 0..32 {
         let above = children
             .iter()
-            .map(|child| visit(child, at))
+            .map(|child| visit(child, at, reaches))
             .fold(at, f32::min);
         if above >= at - EPSILON {
             return at;
@@ -3237,13 +3350,13 @@ pub fn above_lines(children: &[Child], limit: f32) -> f32 {
 /// `children` without what lies wholly outside `shown` ([`overhang`] shows the same
 /// fragments on several pages), every piece of text on one page only.
 #[must_use]
-pub fn within(children: &[Child], shown: Shown) -> Vec<Child> {
-    fn visit(child: &Child, shown: Shown) -> Option<Child> {
+pub fn within(children: &[Child], shown: Shown, reaches: &Reaches) -> Vec<Child> {
+    fn visit(child: &Child, shown: Shown, reaches: &Reaches) -> Option<Child> {
         let (f, top) = (&child.fragment, child.offset.y);
         let bottom = top + f.size.height;
         if matches!(f.kind, FragmentKind::Text(_)) {
-            if glyphs_down(f).is_some() {
-                return glyphs_within(child, shown);
+            if let Some(glyphs) = reaches.glyphs(f) {
+                return glyphs_within(child, &glyphs, shown);
             }
             return shown.has_text(top, bottom).then(|| Child {
                 offset: Point::new(child.offset.x, shown.text_top(top, f.size.height)),
@@ -3260,8 +3373,9 @@ pub fn within(children: &[Child], shown: Shown) -> Vec<Child> {
             return Some(child.clone());
         }
         let mut around = f.childless();
-        around.children = (f.children.iter())
-            .filter_map(|inner| visit(inner, shown.moved(top)))
+        let shown = shown.moved(top);
+        around.children = (reaches.near(f, shown.from, shown.end).iter())
+            .filter_map(|inner| visit(inner, shown, reaches))
             .collect();
         around.compute_overflow();
         Some(Child {
@@ -3271,7 +3385,7 @@ pub fn within(children: &[Child], shown: Shown) -> Vec<Child> {
     }
     children
         .iter()
-        .filter_map(|child| visit(child, shown))
+        .filter_map(|child| visit(child, shown, reaches))
         .collect()
 }
 
