@@ -110,16 +110,24 @@ fn encode_input(event: Event, modes: InputModes) -> Result<Option<Vec<u8>>> {
                     ),
                 );
             }
-            let stroke = bmux_terminal::keyboard::key_event_to_stroke(&key)
-                .context("unsupported interactive key; input suspended")?;
-            encode_key_with_modes(
-                &stroke,
-                false,
-                KeyEncodingModes {
-                    application_cursor: modes.application_cursor,
-                    application_keypad: modes.application_keypad,
-                },
-            )
+            let encoding = KeyEncodingModes {
+                application_cursor: modes.application_cursor,
+                application_keypad: modes.application_keypad,
+            };
+            if let Some(keypad) = bmux_terminal::keyboard::keypad_key(&key) {
+                bmux_keyboard::functional::encode_keypad(
+                    keypad,
+                    bmux_terminal::keyboard::key_modifiers_to_modifiers(key.modifiers),
+                    bmux_keyboard::KeyEventKind::Press,
+                    false,
+                    encoding,
+                    0,
+                )
+            } else {
+                let stroke = bmux_terminal::keyboard::key_event_to_stroke(&key)
+                    .context("unsupported interactive key; input suspended")?;
+                encode_key_with_modes(&stroke, false, encoding)
+            }
             .context("interactive key cannot be encoded; input suspended")?
         }
         Event::Paste(text) => {
@@ -1650,6 +1658,17 @@ mod tests {
         assert_eq!(
             encode_input(key(KeyCode::Up, KeyModifiers::NONE), modes).unwrap(),
             Some(b"\x1bOA".to_vec())
+        );
+        // Ctrl makes control codes of the main block's digits, not of the keypad's.
+        let mut eight = KeyEvent::new(KeyCode::Char('8'), KeyModifiers::CONTROL);
+        assert_eq!(
+            encode_input(Event::Key(eight), InputModes::default()).unwrap(),
+            Some(vec![0x7f])
+        );
+        eight.state = bmux_terminal::event::KeyEventState::KEYPAD;
+        assert_eq!(
+            encode_input(Event::Key(eight), InputModes::default()).unwrap(),
+            Some(b"8".to_vec())
         );
     }
 

@@ -1,8 +1,9 @@
 //! Conversion between terminal key events and canonical bmux key strokes.
 
+use bmux_keyboard::functional::KeypadKey;
 use bmux_keyboard::{KeyCode as StrokeKey, KeyStroke, Modifiers};
 
-use crate::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use crate::event::{KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers};
 
 /// The canonical [`KeyStroke`] for a key event.
 ///
@@ -51,14 +52,48 @@ pub const fn key_event_to_stroke(key: &KeyEvent) -> Option<KeyStroke> {
     Some(KeyStroke::with_modifiers(
         code,
         Modifiers {
-            ctrl: modifiers.contains(KeyModifiers::CONTROL),
-            alt: modifiers.contains(KeyModifiers::ALT),
             shift,
-            super_key: modifiers.contains(KeyModifiers::SUPER),
-            hyper: modifiers.contains(KeyModifiers::HYPER),
-            meta: modifiers.contains(KeyModifiers::META),
+            ..key_modifiers_to_modifiers(modifiers)
         },
     ))
+}
+
+/// The canonical modifiers for terminal modifiers.
+#[must_use]
+pub const fn key_modifiers_to_modifiers(modifiers: KeyModifiers) -> Modifiers {
+    Modifiers {
+        ctrl: modifiers.contains(KeyModifiers::CONTROL),
+        alt: modifiers.contains(KeyModifiers::ALT),
+        shift: modifiers.contains(KeyModifiers::SHIFT),
+        super_key: modifiers.contains(KeyModifiers::SUPER),
+        hyper: modifiers.contains(KeyModifiers::HYPER),
+        meta: modifiers.contains(KeyModifiers::META),
+    }
+}
+
+/// The keypad key of an event the terminal says came from the keypad, which encodes
+/// differently from the main block's keys ([`bmux_keyboard::functional::encode_keypad`]).
+#[must_use]
+pub const fn keypad_key(key: &KeyEvent) -> Option<KeypadKey> {
+    if !key.state.contains(KeyEventState::KEYPAD) {
+        return None;
+    }
+    Some(match key.code {
+        KeyCode::Char(character) => return KeypadKey::from_char(character),
+        KeyCode::Enter => KeypadKey::Enter,
+        KeyCode::Left => KeypadKey::Left,
+        KeyCode::Right => KeypadKey::Right,
+        KeyCode::Up => KeypadKey::Up,
+        KeyCode::Down => KeypadKey::Down,
+        KeyCode::PageUp => KeypadKey::PageUp,
+        KeyCode::PageDown => KeypadKey::PageDown,
+        KeyCode::Home => KeypadKey::Home,
+        KeyCode::End => KeypadKey::End,
+        KeyCode::Insert => KeypadKey::Insert,
+        KeyCode::Delete => KeypadKey::Delete,
+        KeyCode::KeypadBegin => KeypadKey::Begin,
+        _ => return None,
+    })
 }
 
 /// Whether a key event is a release, which carries no typing action.

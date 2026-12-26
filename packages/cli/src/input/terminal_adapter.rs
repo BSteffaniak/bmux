@@ -7,7 +7,7 @@
 use bmux_keyboard::KeyEventKind as StrokeEventKind;
 use bmux_keyboard::encode::{KeyEncodingModes, encode_key_event};
 use bmux_terminal::event::{Event, KeyEvent as TermKeyEvent, KeyEventKind};
-use bmux_terminal::keyboard::key_event_to_stroke;
+use bmux_terminal::keyboard::{key_event_to_stroke, key_modifiers_to_modifiers, keypad_key};
 
 use super::{DecodedStroke, InputEvent};
 
@@ -93,15 +93,15 @@ fn functional_key_bytes(
     keyboard_flags: u8,
 ) -> Option<Vec<u8>> {
     use bmux_keyboard::functional::{
-        KeypadKey, MediaKey, ModifierKey, encode_keypad, encode_media, encode_modifier,
+        MediaKey, ModifierKey, encode_keypad, encode_media, encode_modifier,
     };
-    use bmux_terminal::event::{KeyCode, KeyEventState, MediaKeyCode, ModifierKeyCode};
+    use bmux_terminal::event::{KeyCode, MediaKeyCode, ModifierKeyCode};
     let kind = match key.kind {
         KeyEventKind::Press => StrokeEventKind::Press,
         KeyEventKind::Repeat => StrokeEventKind::Repeat,
         KeyEventKind::Release => StrokeEventKind::Release,
     };
-    let modifiers = stroke_modifiers(key.modifiers);
+    let modifiers = key_modifiers_to_modifiers(key.modifiers);
     match key.code {
         KeyCode::Media(media) => {
             let media = match media {
@@ -144,43 +144,10 @@ fn functional_key_bytes(
         }
         _ => {}
     }
-    if !key.state.contains(KeyEventState::KEYPAD) {
-        return None;
-    }
-    let keypad = match key.code {
-        KeyCode::Char(character) => KeypadKey::from_char(character)?,
-        KeyCode::Enter => KeypadKey::Enter,
-        KeyCode::Left => KeypadKey::Left,
-        KeyCode::Right => KeypadKey::Right,
-        KeyCode::Up => KeypadKey::Up,
-        KeyCode::Down => KeypadKey::Down,
-        KeyCode::PageUp => KeypadKey::PageUp,
-        KeyCode::PageDown => KeypadKey::PageDown,
-        KeyCode::Home => KeypadKey::Home,
-        KeyCode::End => KeypadKey::End,
-        KeyCode::Insert => KeypadKey::Insert,
-        KeyCode::Delete => KeypadKey::Delete,
-        KeyCode::KeypadBegin => KeypadKey::Begin,
-        _ => return None,
-    };
+    let keypad = keypad_key(key)?;
     Some(
         encode_keypad(keypad, modifiers, kind, enhanced, modes, keyboard_flags).unwrap_or_default(),
     )
-}
-
-/// `modifiers` as the keyboard encoder names them.
-const fn stroke_modifiers(
-    modifiers: bmux_terminal::event::KeyModifiers,
-) -> bmux_keyboard::Modifiers {
-    use bmux_terminal::event::KeyModifiers;
-    bmux_keyboard::Modifiers {
-        ctrl: modifiers.contains(KeyModifiers::CONTROL),
-        alt: modifiers.contains(KeyModifiers::ALT),
-        shift: modifiers.contains(KeyModifiers::SHIFT),
-        super_key: modifiers.contains(KeyModifiers::SUPER),
-        hyper: modifiers.contains(KeyModifiers::HYPER),
-        meta: modifiers.contains(KeyModifiers::META),
-    }
 }
 
 /// Encode a terminal `KeyEvent` to raw bytes for PTY forwarding.
