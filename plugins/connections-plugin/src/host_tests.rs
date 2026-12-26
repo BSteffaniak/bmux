@@ -774,7 +774,8 @@ async fn an_unpaired_device_is_refused_on_session_v2() {
 
 /// A peer that completes the `bmux/session/2` handshake and then sends no
 /// delegation is dropped within the delegation deadline, freeing its handshake
-/// slot.
+/// slot. It may be a paired device on a slow path, so it is told to try again,
+/// not that it is not paired.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_silent_session_v2_peer_is_dropped_within_the_delegation_deadline() {
     host_scope(async move {
@@ -814,7 +815,7 @@ async fn a_silent_session_v2_peer_is_dropped_within_the_delegation_deadline() {
         );
         assert_eq!(
             closed.application_code(),
-            Some(u64::from(crate::transport::close::NOT_PAIRED)),
+            Some(u64::from(crate::transport::close::LATE)),
             "expected the host to close the connection, got {closed:?}"
         );
         peer.close().await;

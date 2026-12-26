@@ -171,28 +171,82 @@ pub const fn admission_timeout() -> Duration {
     ADMISSION_TIMEOUT
 }
 
+/// Why no device could be read from a connection ([`receive`]).
+#[derive(Debug)]
+pub enum NotReceived {
+    /// No delegation arrived whole in time: the peer may well be a paired
+    /// device on a slow or lossy path, so it is told to try again
+    /// ([`close::LATE`](super::close::LATE)), never that it is not paired.
+    Late(bmux_error::Error),
+    /// What arrived is malformed or forged.
+    Invalid(bmux_error::Error),
+}
+
+impl NotReceived {
+    /// How to close the connection: the code and reason.
+    #[must_use]
+    pub const fn close(&self) -> (u32, &'static [u8]) {
+        match self {
+            Self::Late(_) => (super::close::LATE, b"no session delegation in time"),
+            Self::Invalid(_) => (super::close::NOT_PAIRED, b"invalid session delegation"),
+        }
+    }
+}
+
+impl std::fmt::Display for NotReceived {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Late(error) => write!(f, "no session delegation in time: {error:#}"),
+            Self::Invalid(error) => write!(f, "{error:#}"),
+        }
+    }
+}
+
+impl std::error::Error for NotReceived {}
+
 /// The host's half: the device `connection` (accepted as `host`) speaks for,
 /// plus the stream to answer it on once admitted.
 ///
 /// # Errors
-/// Fails on a missing, malformed, or forged delegation.
+/// Fails on a delegation that does not arrive in time, or is malformed or
+/// forged.
 pub async fn receive(
     connection: &quic::Connection,
     host: &quic::PublicKey,
-) -> Result<(quic::PublicKey, quic::SendStream)> {
+) -> std::result::Result<(quic::PublicKey, quic::SendStream), NotReceived> {
     let exchange = async {
-        let (send, mut recv) = connection.accept_bi().await?;
+        let (send, mut recv) = connection
+            .accept_bi()
+            .await
+            .map_err(|error| NotReceived::Late(error.into()))?;
         let mut bytes = [0; LENGTH];
-        recv.read_exact(&mut bytes).await?;
+        recv.read_exact(&mut bytes)
+            .await
+            .map_err(|error| NotReceived::Late(error.into()))?;
         // Nothing may follow; reading the end closes this half of the stream.
-        let rest = recv.read_to_end(0).await?;
-        ensure!(rest.is_empty(), "malformed session delegation");
-        let device = Delegation::decode(&bytes)?.verify(host, &connection.remote_id())?;
+        match recv.read_to_end(0).await {
+            Ok(rest) if rest.is_empty() => {}
+            Err(error) if connection.close_reason().is_some() => {
+                return Err(NotReceived::Late(error.into()));
+            }
+            _ => {
+                return Err(NotReceived::Invalid(bmux_error::err!(
+                    "malformed session delegation"
+                )));
+            }
+        }
+        let device = Delegation::decode(&bytes)
+            .and_then(|delegation| delegation.verify(host, &connection.remote_id()))
+            .map_err(NotReceived::Invalid)?;
         Ok((device, send))
     };
     rt::time::timeout(RECEIVE_TIMEOUT, exchange)
         .await
-        .context("session delegation timed out")?
+        .unwrap_or_else(|_| {
+            Err(NotReceived::Late(bmux_error::err!(
+                "session delegation timed out"
+            )))
+        })
 }
 
 /// Tell an admitted device so (the stream from [`receive`]).

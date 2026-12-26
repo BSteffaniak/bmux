@@ -37,6 +37,9 @@ pub mod close {
     pub const NOT_PAIRED: u32 = 401;
     /// The device was revoked while connected.
     pub const REVOKED: u32 = 403;
+    /// The device did not say who it is in time; try again. Devices from
+    /// before this code take it for a connection that failed, and do.
+    pub const LATE: u32 = 408;
     /// No pairing session is open.
     pub const NO_PAIRING: u32 = 404;
     /// The host is at a connection or stream limit; try again later.

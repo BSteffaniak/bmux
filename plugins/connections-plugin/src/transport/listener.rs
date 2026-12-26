@@ -899,7 +899,7 @@ async fn vouched(
     match received {
         Ok(admission) => Some(admission),
         Err(error) => {
-            let error = format!("{error:#}");
+            let (code, reason) = error.close();
             match kind {
                 Vouched::Session => {
                     switchy_log::debug!(%error, "connections.session.delegation_refused");
@@ -909,7 +909,7 @@ async fn vouched(
                 }
                 Vouched::Link => switchy_log::debug!(%error, "connections.link.delegation_refused"),
             }
-            connection.close(close::NOT_PAIRED, b"invalid session delegation");
+            connection.close(code, reason);
             None
         }
     }
