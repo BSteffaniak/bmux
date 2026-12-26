@@ -37,6 +37,9 @@ const FOCUS_REPORTS_ON: &[u8] = b"\x1b[?1004h";
 const FOCUS_REPORTS_OFF: &[u8] = b"\x1b[?1004l";
 
 /// What reaches the program besides timers and resizes.
+// Only Unix has the raw packets that send events and keys; elsewhere `TerminalInput` hands events
+// to the runtime itself.
+#[cfg_attr(not(unix), allow(dead_code))]
 #[derive(Debug)]
 pub enum Message {
     /// The input reader failed.
@@ -225,7 +228,7 @@ async fn forward(handle: RuntimeHandle<Message>) {
 #[allow(clippy::future_not_send)] // Runs on the runtime's one thread.
 async fn forward(handle: RuntimeHandle<Message>) {
     let _input = bmux_tui_runtime::TerminalInput::start::<App>(handle, Message::InputFailed);
-    std::future::pending().await
+    std::future::pending::<()>().await;
 }
 
 // The runtime runs on one thread: nothing here crosses threads.
