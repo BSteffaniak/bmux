@@ -105,6 +105,24 @@ impl<C> WireTransport<C> {
     }
 }
 
+/// What a peer answered, or nothing and the reason in the log: the engine asks again.
+fn answered(to: NodeId, answer: Result<Message, String>) -> Option<Message> {
+    answer
+        .inspect_err(|error| switchy_log::debug!(%to, %error, "consensus request not answered"))
+        .ok()
+}
+
+/// The answer to a request, whichever layer failed it.
+async fn within_timeout<T, A: std::fmt::Display, B: std::fmt::Debug>(
+    request: impl Future<Output = Result<Result<T, B>, A>>,
+) -> Result<T, String> {
+    bmux_plugin_sdk::rt::time::timeout(RPC_TIMEOUT, request)
+        .await
+        .map_err(|_| "timed out".to_string())?
+        .map_err(|error| error.to_string())?
+        .map_err(|error| format!("refused: {error:?}"))
+}
+
 #[derive(Clone)]
 struct Route {
     cluster: String,
@@ -114,23 +132,27 @@ struct Route {
 
 impl<C> WireTransport<C> {
     /// Route to a peer that negotiated the contract `supports` checks.
-    fn route(&self, to: NodeId, supports: fn(&ClusterMember) -> bool) -> Option<Route> {
+    fn route(&self, to: NodeId, supports: fn(&ClusterMember) -> bool) -> Result<Route, String> {
         let (cluster, members) = self.members.snapshot();
-        let peer = members
-            .iter()
-            .find(|member| member.node_id == to.to_string())?;
+        let member = |node_id: NodeId| {
+            let node_id = node_id.to_string();
+            members
+                .iter()
+                .find(|member| member.node_id == node_id)
+                .ok_or_else(|| format!("{node_id} is not a known member"))
+        };
+        let peer = member(to)?;
         if !supports(peer) {
-            return None;
+            return Err("the peer does not support the request".to_string());
         }
-        let local = members
-            .iter()
-            .find(|member| member.node_id == self.local.to_string())?;
-        Some(Route {
+        let local = member(self.local)?;
+        Ok(Route {
             cluster,
             endpoint: peer
                 .endpoint
                 .clone()
-                .filter(|endpoint| !endpoint.is_empty())?,
+                .filter(|endpoint| !endpoint.is_empty())
+                .ok_or("the peer has no endpoint")?,
             credential_serial: local.credential_serial.clone(),
         })
     }
@@ -145,7 +167,7 @@ where
         let local = self.local;
         let incarnation = self.incarnation;
         let route = self.route(to, crate::consensus_network::supports_owned_append_v2);
-        Box::pin(async move {
+        let request = async move {
             let prepared = prepare(caller.as_ref(), local, to, route?).await?;
             match message {
                 Message::Vote { term, last_log } => {
@@ -181,16 +203,17 @@ where
                                     .map(|canonical| AppendEntry::Inline { canonical })
                             })
                             .collect::<Result<Vec<_>, _>>()
-                            .ok()?,
+                            .map_err(|error| format!("encoding entries: {error}"))?,
                         leader_commit: leader_commit.map(wire),
                         proof: prepared.proof.clone(),
                     };
                     append_call(caller.as_ref(), prepared, to, seq, request).await
                 }
                 // Replies are returned to callers, never sent as requests.
-                _ => None,
+                _ => Err("not a request".to_string()),
             }
-        })
+        };
+        Box::pin(async move { answered(to, request.await) })
     }
 
     fn send_snapshot(&self, to: NodeId, term: Term, seq: u64, snapshot: SnapshotObject) -> Reply {
@@ -205,9 +228,9 @@ where
             to,
             crate::consensus_network::supports_owned_snapshot_install,
         );
-        Box::pin(
-            async move { snapshot::send(caller.as_ref(), link, route?, term, seq, snapshot).await },
-        )
+        Box::pin(async move {
+            snapshot::send(caller.as_ref(), link, route.ok()?, term, seq, snapshot).await
+        })
     }
 }
 
@@ -219,11 +242,11 @@ struct Prepared {
     proof: TransferProof,
 }
 
-async fn prepare<C>(caller: &C, local: NodeId, to: NodeId, route: Route) -> Option<Prepared>
+async fn prepare<C>(caller: &C, local: NodeId, to: NodeId, route: Route) -> Result<Prepared, String>
 where
     C: crate::ClusterRuntimeOps + bmux_plugin::ServiceCaller + Sync,
 {
-    let identity = crate::load_or_create_node_identity(caller).ok()?;
+    let identity = crate::load_or_create_node_identity(caller)?;
     let peer = bmux_plugin_sdk::rt::time::timeout(
         RPC_TIMEOUT,
         crate::endpoint::peer_authentication_proof_via(
@@ -238,9 +261,9 @@ where
         ),
     )
     .await
-    .ok()?
-    .ok()?;
-    Some(Prepared {
+    .map_err(|_| "proving this node timed out".to_string())?
+    .map_err(|error| format!("proving this node: {error}"))?;
+    Ok(Prepared {
         identity,
         cluster: route.cluster,
         endpoint: route.endpoint,
@@ -260,7 +283,7 @@ async fn vote_call<C>(
     incarnation: u64,
     term: Term,
     last_log: Option<LogIdentity>,
-) -> Option<Message>
+) -> Result<Message, String>
 where
     C: bmux_plugin::ServiceCaller + Sync,
 {
@@ -274,24 +297,23 @@ where
         last_log: last_log.map(wire),
         proof: prepared.proof,
     };
-    request.proof.signature = prepared
-        .identity
-        .sign(&crate::consensus_network::owned_vote_signing_payload(&request).ok()?);
+    request.proof.signature =
+        prepared
+            .identity
+            .sign(&crate::consensus_network::owned_vote_signing_payload(
+                &request,
+            )?);
     let mut remote = crate::endpoint::EndpointDispatchClient::for_consensus_rpc(
         caller,
         prepared.endpoint,
         RPC_TIMEOUT,
     );
-    let response = bmux_plugin_sdk::rt::time::timeout(
-        RPC_TIMEOUT,
+    let response = within_timeout(
         bmux_cluster_plugin_api::cluster_consensus_rpc::client::vote(&mut remote, request.clone()),
     )
-    .await
-    .ok()?
-    .ok()?
-    .ok()?;
-    verify_vote_response(&request, &response, to)?;
-    Some(Message::VoteReply {
+    .await?;
+    verify_vote_response(&request, &response, to).ok_or("the vote is not the peer's")?;
+    Ok(Message::VoteReply {
         term: Term(response.term),
         granted: response.granted,
     })
@@ -303,48 +325,49 @@ async fn append_call<C>(
     to: NodeId,
     seq: u64,
     mut request: AppendRequest,
-) -> Option<Message>
+) -> Result<Message, String>
 where
     C: bmux_plugin::ServiceCaller + Sync,
 {
-    request.proof.signature = prepared
-        .identity
-        .sign(&crate::consensus_network::owned_append_v2_signing_payload(&request).ok()?);
+    request.proof.signature =
+        prepared
+            .identity
+            .sign(&crate::consensus_network::owned_append_v2_signing_payload(
+                &request,
+            )?);
     let mut remote = crate::endpoint::EndpointDispatchClient::for_consensus_rpc(
         caller,
         prepared.endpoint,
         RPC_TIMEOUT,
     );
-    let response = bmux_plugin_sdk::rt::time::timeout(
-        RPC_TIMEOUT,
+    let response = within_timeout(
         bmux_cluster_plugin_api::cluster_consensus_rpc_v2::client::append(
             &mut remote,
             request.clone(),
         ),
     )
-    .await
-    .ok()?
-    .ok()?
-    .ok()?;
-    crate::consensus_network::verify_owned_append_v2_response(&request, &response).ok()?;
+    .await?;
+    crate::consensus_network::verify_owned_append_v2_response(&request, &response)?;
     if response.source.as_slice() != to.as_bytes() {
-        return None;
+        return Err("another node answered".to_string());
     }
     let outcome = match response.outcome {
         // The signed reply carries the higher term the engine steps down to.
         AppendOutcomeV2::StaleTerm => AppendReplyOutcome::Conflict { next: LogIndex(0) },
         AppendOutcomeV2::Accepted { value } => match value {
             AppendOutcome::Durable { matched } => AppendReplyOutcome::Matched(match matched {
-                Some(identity) => Some(from_wire(&identity)?),
+                Some(identity) => Some(from_wire(&identity).ok_or("malformed answer")?),
                 None => None,
             }),
             AppendOutcome::Conflict { next_index } => AppendReplyOutcome::Conflict {
                 next: LogIndex(next_index),
             },
-            AppendOutcome::MissingTransfer { .. } => return None,
+            AppendOutcome::MissingTransfer { .. } => {
+                return Err("the peer misses a transfer".to_string());
+            }
         },
     };
-    Some(Message::AppendReply {
+    Ok(Message::AppendReply {
         term: Term(response.term),
         seq,
         outcome,

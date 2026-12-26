@@ -419,7 +419,9 @@ where
         endpoint,
         proof,
         ..
-    } = prepare(caller, link.local, link.to, route.clone()).await?;
+    } = prepare(caller, link.local, link.to, route.clone())
+        .await
+        .ok()?;
     let mut request = ChunkRequest {
         header: header.clone(),
         offset,
@@ -550,7 +552,9 @@ where
         endpoint,
         proof,
         ..
-    } = prepare(caller, link.local, link.to, route.clone()).await?;
+    } = prepare(caller, link.local, link.to, route.clone())
+        .await
+        .ok()?;
     let mut request = InstallRequest {
         request_id: request_id(link.incarnation, seq),
         reference,
