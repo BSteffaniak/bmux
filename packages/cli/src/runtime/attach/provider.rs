@@ -845,7 +845,9 @@ mod tests {
             root.path().join("data"),
             root.path().join("state"),
         );
-        let server = Arc::new(bmux_server::BmuxServer::from_config_paths(&paths));
+        let server = Arc::new(
+            bmux_server::BmuxServer::from_config_paths(&paths).expect("valid configuration"),
+        );
         let running = Arc::clone(&server);
         let task = switchy_async::task::spawn(async move { running.run().await });
         // A socket path can exist between bind and listen. Readiness is a
@@ -929,7 +931,9 @@ mod tests {
             root.path().join("data"),
             root.path().join("state"),
         );
-        let server = Arc::new(bmux_server::BmuxServer::from_config_paths(&paths));
+        let server = Arc::new(
+            bmux_server::BmuxServer::from_config_paths(&paths).expect("valid configuration"),
+        );
         let running = Arc::clone(&server);
         let task = switchy_async::task::spawn(async move { running.run().await });
         let connects = Arc::new(std::sync::atomic::AtomicUsize::new(0));

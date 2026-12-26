@@ -684,7 +684,7 @@ async fn run_server_start_inner(
         effective_rolling_settings.window_secs,
         &effective_rolling_settings.event_kinds,
         pane_shell_integration_override,
-    );
+    )?;
     // The recording plugin's configuration (paths, rolling defaults,
     // auto-start, startup recording) and the producers' sink, offered as
     // host ports: the recording plugin alone is offered the bridge, a bundled

@@ -1,8 +1,9 @@
-use bmux_config::{BmuxConfig, ConfigPaths};
+use bmux_config::{BmuxConfig, ConfigPaths, ConfigProblem, ConfigProblemKind, check_config_files};
 use bmux_error::{Context, Result};
 use bmux_plugin::PluginRegistry;
 use std::path::PathBuf;
 
+use super::slot::{ActiveConfig, active_config};
 use super::{
     ConnectionContext, check_terminfo_available, current_cli_build_id, effective_enabled_plugins,
     fetch_server_status, plugin_host_metadata, read_server_runtime_metadata, resolve_pane_term,
@@ -10,10 +11,10 @@ use super::{
 };
 
 pub(super) async fn run_doctor(as_json: bool) -> Result<u8> {
-    let paths = ConfigPaths::default();
+    let active = active_config();
 
     let has_warnings = if as_json {
-        let report = build_doctor_report(&paths).await;
+        let report = build_doctor_report(&active).await;
         let w = report.has_warnings;
         println!(
             "{}",
@@ -22,7 +23,7 @@ pub(super) async fn run_doctor(as_json: bool) -> Result<u8> {
         );
         w
     } else {
-        run_doctor_text(&paths).await?
+        run_doctor_text(&active).await?
     };
 
     Ok(u8::from(has_warnings))
@@ -31,7 +32,8 @@ pub(super) async fn run_doctor(as_json: bool) -> Result<u8> {
 // ── text output ─────────────────────────────────────────────────────────
 
 #[allow(clippy::too_many_lines)]
-async fn run_doctor_text(paths: &ConfigPaths) -> Result<bool> {
+async fn run_doctor_text(active: &ActiveConfig) -> Result<bool> {
+    let paths = &active.paths;
     let mut warnings = false;
 
     // 0. This build: version and release build flavour (`bmux-flavour`).
@@ -46,28 +48,37 @@ async fn run_doctor_text(paths: &ConfigPaths) -> Result<bool> {
 
     // 1. Config file
     let config_path = paths.config_file();
-    let config = if config_path.exists() {
-        match BmuxConfig::load() {
-            Ok(config) => {
-                print_ok("config", &format!("{}", config_path.display()));
-                Some(config)
-            }
-            Err(e) => {
-                print_warn(
-                    "config",
-                    &format!("{} (parse error: {e})", config_path.display()),
-                );
-                warnings = true;
-                None
-            }
-        }
+    let (config, load_error) = match active.load() {
+        Ok(config) => (Some(config), None),
+        Err(error) => (None, Some(error)),
+    };
+    let problems = config_problems(config.as_ref(), active);
+    if let Some(error) = &load_error {
+        print_warn(
+            "config",
+            &format!(
+                "{} (cannot be used: {})",
+                config_path.display(),
+                error
+                    .to_string()
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            ),
+        );
+        warnings = true;
+    } else if config_path.exists() {
+        print_ok("config", &format!("{}", config_path.display()));
     } else {
         print_info(
             "config",
             &format!("{} (does not exist)", config_path.display()),
         );
-        Some(BmuxConfig::default())
-    };
+    }
+    for (path, problem) in &problems {
+        print_warn("config", &located(path, problem));
+        warnings = true;
+    }
 
     // 2. Config paths
     let dir_checks = [
@@ -94,7 +105,12 @@ async fn run_doctor_text(paths: &ConfigPaths) -> Result<bool> {
     }
 
     // 3. Server status
-    match fetch_server_status(ConnectionContext::default()).await {
+    let status = if config.is_some() {
+        fetch_server_status(ConnectionContext::default()).await
+    } else {
+        Ok(None)
+    };
+    match status {
         Ok(Some(status)) if status.running => {
             let meta = read_server_runtime_metadata();
             let version_str = meta
@@ -124,6 +140,9 @@ async fn run_doctor_text(paths: &ConfigPaths) -> Result<bool> {
                 );
                 warnings = true;
             }
+        }
+        _ if config.is_none() => {
+            print_info("server", "not checked: connecting needs a valid config");
         }
         _ => {
             print_info("server", "not running");
@@ -206,6 +225,73 @@ async fn run_doctor_text(paths: &ConfigPaths) -> Result<bool> {
     Ok(warnings)
 }
 
+/// What is wrong with the configuration files, and with the plugin ids in the loaded
+/// `config`: `[plugins.settings.bmux.tab_bar]` sets something for no plugin.
+fn config_problems(
+    config: Option<&BmuxConfig>,
+    active: &ActiveConfig,
+) -> Vec<(PathBuf, ConfigProblem)> {
+    let paths = &active.paths;
+    let mut problems: Vec<_> = check_config_files(paths, &active.overrides)
+        .into_iter()
+        .flat_map(|(path, problems)| {
+            problems
+                .into_iter()
+                .map(move |problem| (path.clone(), problem))
+        })
+        .collect();
+    let Some(config) = config else {
+        return problems;
+    };
+    let Ok(registry) = scan_available_plugins(config, paths) else {
+        return problems;
+    };
+    let file = paths.config_file();
+    let text = std::fs::read_to_string(&file).unwrap_or_default();
+    for (id, settings) in &config.plugins.settings {
+        if registry.get(id).is_some() {
+            continue;
+        }
+        let key = ["plugins", "settings", id.as_str()];
+        // Only what this file says; another layer's would have no line here.
+        let line = bmux_toml::line_of(&text, &key).filter(|_| {
+            bmux_toml::from_str::<bmux_toml::Value>(&text).is_ok_and(|value| {
+                key.iter()
+                    .try_fold(&value, |value, key| value.get(*key))
+                    .is_some()
+            })
+        });
+        if line.is_none() {
+            continue;
+        }
+        let split = settings.as_table().and_then(|table| {
+            table
+                .keys()
+                .map(|key| format!("{id}.{key}"))
+                .find(|id| registry.get(id).is_some())
+        });
+        let message = split.map_or_else(
+            || "no installed plugin has this id".to_string(),
+            |id| format!("no installed plugin has this id; did you mean \"{id}\", in quotes?"),
+        );
+        problems.push((
+            file.clone(),
+            ConfigProblem {
+                kind: ConfigProblemKind::UnknownKey,
+                path: key.map(str::to_owned).to_vec(),
+                line,
+                message,
+                elsewhere: false,
+            },
+        ));
+    }
+    problems
+}
+
+fn located(path: &std::path::Path, problem: &ConfigProblem) -> String {
+    format!("{}: {problem}", path.display())
+}
+
 // ── JSON output ─────────────────────────────────────────────────────────
 
 struct DoctorReport {
@@ -240,6 +326,7 @@ struct DoctorConfigCheck {
     exists: bool,
     valid: bool,
     error: Option<String>,
+    problems: Vec<(PathBuf, ConfigProblem)>,
 }
 
 impl DoctorConfigCheck {
@@ -248,6 +335,24 @@ impl DoctorConfigCheck {
             "path": self.path,
             "exists": self.exists,
             "valid": self.valid,
+            "problems": self
+                .problems
+                .iter()
+                .map(|(path, problem)| {
+                    serde_json::json!({
+                        "file": path,
+                        "line": problem.line,
+                        "key": bmux_config::quoted_key(&problem.path),
+                        "kind": match problem.kind {
+                            ConfigProblemKind::Syntax => "syntax",
+                            ConfigProblemKind::UnknownKey => "unknown_key",
+                            ConfigProblemKind::Invalid => "invalid",
+                        },
+                        "message": problem.message,
+                        "elsewhere": problem.elsewhere,
+                    })
+                })
+                .collect::<Vec<_>>(),
         });
         if let Some(e) = &self.error {
             obj["error"] = serde_json::Value::String(e.clone());
@@ -277,6 +382,7 @@ impl DoctorPathsCheck {
 }
 
 struct DoctorServerCheck {
+    checked: bool,
     running: bool,
     pid: Option<u32>,
     version: Option<String>,
@@ -286,6 +392,7 @@ struct DoctorServerCheck {
 impl DoctorServerCheck {
     fn to_json(&self) -> serde_json::Value {
         serde_json::json!({
+            "checked": self.checked,
             "running": self.running,
             "pid": self.pid,
             "version": self.version,
@@ -331,7 +438,7 @@ fn inspect_plugin_activation(
     paths: &ConfigPaths,
 ) -> Result<(Vec<String>, Vec<String>)> {
     let registry = scan_available_plugins(config, paths)?;
-    super::plugin_kernel::available_capability_providers(config, &registry)?;
+    super::plugin_runtime::installed::can_start(config, &registry)?;
     let enabled = effective_enabled_plugins(config, &registry);
     let host = plugin_host_metadata();
     let incompatible = enabled
@@ -364,23 +471,19 @@ impl DoctorPluginsCheck {
 }
 
 #[allow(clippy::too_many_lines)]
-async fn build_doctor_report(paths: &ConfigPaths) -> DoctorReport {
+async fn build_doctor_report(active: &ActiveConfig) -> DoctorReport {
+    let paths = &active.paths;
     let mut has_warnings = false;
 
     // Config
     let config_path = paths.config_file();
     let config_exists = config_path.exists();
-    let (config, config_valid, config_error) = if config_exists {
-        match BmuxConfig::load() {
-            Ok(c) => (Some(c), true, None),
-            Err(e) => {
-                has_warnings = true;
-                (None, false, Some(e.to_string()))
-            }
-        }
-    } else {
-        (Some(BmuxConfig::default()), true, None)
+    let (config, config_error) = match active.load() {
+        Ok(config) => (Some(config), None),
+        Err(error) => (None, Some(error.to_string())),
     };
+    let config_problems = config_problems(config.as_ref(), active);
+    has_warnings |= config_error.is_some() || !config_problems.is_empty();
 
     // Paths
     let dir_entries = vec![
@@ -404,34 +507,38 @@ async fn build_doctor_report(paths: &ConfigPaths) -> DoctorReport {
         has_warnings = true;
     }
 
-    // Server
-    let (server_running, server_pid, server_version, stale_build) =
-        match fetch_server_status(ConnectionContext::default()).await {
-            Ok(Some(status)) if status.running => {
-                let meta = read_server_runtime_metadata();
-                let pid = meta.as_ref().ok().and_then(|m| m.as_ref()).map(|m| m.pid);
-                let version = meta
-                    .as_ref()
-                    .ok()
-                    .and_then(|m| m.as_ref())
-                    .map(|m| m.version.clone());
-                let stale = meta
-                    .as_ref()
-                    .ok()
-                    .and_then(|m| m.as_ref())
-                    .and_then(|m| {
-                        current_cli_build_id()
-                            .ok()
-                            .map(|cli_id| m.build_id != cli_id)
-                    })
-                    .unwrap_or(false);
-                if stale {
-                    has_warnings = true;
-                }
-                (true, pid, version, stale)
+    // Server; connecting needs a valid configuration.
+    let status = if config.is_some() {
+        fetch_server_status(ConnectionContext::default()).await
+    } else {
+        Ok(None)
+    };
+    let (server_running, server_pid, server_version, stale_build) = match status {
+        Ok(Some(status)) if status.running => {
+            let meta = read_server_runtime_metadata();
+            let pid = meta.as_ref().ok().and_then(|m| m.as_ref()).map(|m| m.pid);
+            let version = meta
+                .as_ref()
+                .ok()
+                .and_then(|m| m.as_ref())
+                .map(|m| m.version.clone());
+            let stale = meta
+                .as_ref()
+                .ok()
+                .and_then(|m| m.as_ref())
+                .and_then(|m| {
+                    current_cli_build_id()
+                        .ok()
+                        .map(|cli_id| m.build_id != cli_id)
+                })
+                .unwrap_or(false);
+            if stale {
+                has_warnings = true;
             }
-            _ => (false, None, None, false),
-        };
+            (true, pid, version, stale)
+        }
+        _ => (false, None, None, false),
+    };
 
     // Terminfo
     let terminfo_installed = check_terminfo_available("bmux-256color");
@@ -472,11 +579,13 @@ async fn build_doctor_report(paths: &ConfigPaths) -> DoctorReport {
         config: DoctorConfigCheck {
             path: config_path,
             exists: config_exists,
-            valid: config_valid,
+            valid: config.is_some(),
             error: config_error,
+            problems: config_problems,
         },
         paths: DoctorPathsCheck { dirs },
         server: DoctorServerCheck {
+            checked: config.is_some(),
             running: server_running,
             pid: server_pid,
             version: server_version,
