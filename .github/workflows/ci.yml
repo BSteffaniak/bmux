@@ -98,7 +98,9 @@ jobs:
           transform-name-regex: "^bmux_"
           git-strategy: workflow-history
           jq-filter: |
-            map(.toolchains |= (. // "" | split("\n") | map(select(. != "" and . != "taplo" and . != "taplo-cli" and . != "cargo-machete" and . != "machete")) | join("\n")))
+            # Runs for named packages get absolute paths, which only this machine has.
+            map(.path |= ltrimstr(env.GITHUB_WORKSPACE + "/"))
+            | map(.toolchains |= (. // "" | split("\n") | map(select(. != "" and . != "taplo" and . != "taplo-cli" and . != "cargo-machete" and . != "machete")) | join("\n")))
             | (group_by(.name) | map({key: .[0].name, value: ([.[].os] | unique | length > 1)}) | from_entries) as $multiOs
             | (group_by([.name, .os]) | map({key: "\(.[0].name)|\(.[0].os)", value: length}) | from_entries) as $osCounts
             | to_entries
