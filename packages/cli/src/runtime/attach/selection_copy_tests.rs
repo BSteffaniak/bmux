@@ -1,8 +1,9 @@
-//! Copying selections that reach beyond the screen: what the attach view does around the
-//! read, which `history_copy` tests itself.
+//! Copying selections that reach beyond the screen, and dragging them past its edges: what the
+//! attach view does around the read, which `history_copy` tests itself.
 use super::super::history_copy::Copied;
 use super::attach_failure_tests::{Reply, scripted_client};
-use super::tests::attach_view_state_with_scrollback_fixture;
+use super::native_input_tests::left_button;
+use super::tests::{attach_view_state_with_scrollback_fixture, disconnected_focus_test_client};
 use super::*;
 use bmux_attach_pipeline::{CapturedHistoryAnchor, ScrollbackCapture};
 
@@ -632,6 +633,7 @@ async fn a_long_selection_reaches_a_slow_host_clipboard_without_waiting() {
             pane_id: pane,
             anchor: AttachScrollbackPosition { line: 0, col: 0 },
             active: true,
+            scroll: None,
         });
         assert!(finish_attach_mouse_selection_drag_at(
             &mut state,
@@ -674,4 +676,256 @@ async fn a_long_selection_reaches_a_slow_host_clipboard_without_waiting() {
             NativeClipboardRequest::WriteText(text),
         ] if primary == "all of it" && text == "all of it"
     ));
+}
+
+fn mouse(kind: MouseEventKind, row: u16) -> MouseEvent {
+    MouseEvent {
+        kind,
+        column: 3,
+        row,
+        modifiers: KeyModifiers::empty(),
+    }
+}
+
+/// The fixture's pane has its content in the terminal rows 1 to 4.
+#[switchy_async::test]
+async fn dragging_past_an_edge_scrolls_at_a_bounded_speed() {
+    let (mut state, pane, _requests) = selected_view(false);
+    let start = Instant::now();
+    assert!(maybe_begin_attach_mouse_selection_drag(
+        &mut state,
+        Some(pane),
+        mouse(MouseEventKind::Down(MouseButton::Left), 3),
+    ));
+    let drag = MouseEventKind::Drag(MouseButton::Left);
+    assert!(handle_attach_mouse_selection_drag_at(
+        &mut state,
+        mouse(drag, 2),
+        start
+    ));
+    assert_eq!(state.mouse.selection_drag.unwrap().scroll, None);
+    // The pane's third row, 500 rows up.
+    let anchor = AttachScrollbackPosition { line: 502, col: 2 };
+    let selected = |state: &AttachViewState| attach_selection_bounds(state).unwrap();
+
+    // However often the pointer moves out there, only time scrolls.
+    let far = mouse(MouseEventKind::Drag(MouseButton::Left), 60);
+    let mut offset = 500;
+    for step in 1..=5_u32 {
+        for _ in 0..20 {
+            assert!(handle_attach_mouse_selection_drag_at(
+                &mut state, far, start
+            ));
+            let early =
+                start + (SELECTION_SCROLL_INTERVAL * step).saturating_sub(Duration::from_millis(1));
+            assert!(!scroll_attach_selection_drag(&mut state, early));
+        }
+        let now = start + SELECTION_SCROLL_INTERVAL * step;
+        assert!(scroll_attach_selection_drag(&mut state, now));
+        offset -= 8;
+        assert_eq!(state.requested_scroll_offset(pane), Some(offset));
+        // While its rows are on their way, it does not scroll further.
+        assert!(!scroll_attach_selection_drag(
+            &mut state,
+            now + SELECTION_SCROLL_INTERVAL
+        ));
+        state
+            .mouse
+            .selection_drag
+            .as_mut()
+            .unwrap()
+            .scroll
+            .as_mut()
+            .unwrap()
+            .due = now + SELECTION_SCROLL_INTERVAL;
+        publish_scrollback_window(&mut state, pane, window(offset, None));
+        let end = AttachScrollbackPosition {
+            line: 1000 - offset as u64 + 3,
+            col: 2,
+        };
+        assert_eq!(selected(&state), (anchor, end));
+    }
+
+    // Past the other edge, one row out: one row a step.
+    assert!(handle_attach_mouse_selection_drag_at(
+        &mut state,
+        mouse(drag, 0),
+        start
+    ));
+    assert!(scroll_attach_selection_drag(
+        &mut state,
+        start + SELECTION_SCROLL_INTERVAL * 9
+    ));
+    assert_eq!(state.requested_scroll_offset(pane), Some(offset + 1));
+
+    // Released, it stays as it is shown, and stops scrolling.
+    let shown = selected(&state);
+    let up = mouse(MouseEventKind::Up(MouseButton::Left), 0);
+    assert!(handle_attach_mouse_selection_drag_at(&mut state, up, start));
+    assert_eq!(state.requested_scroll_offset(pane), Some(offset));
+    assert_eq!(selected(&state), shown);
+    assert!(!scroll_attach_selection_drag(
+        &mut state,
+        start + SELECTION_SCROLL_INTERVAL * 20
+    ));
+}
+
+/// A selection dragged past the top edge, `offset` rows up, and when its next step is due.
+fn dragged_past_the_top(
+    offset: usize,
+) -> (
+    AttachViewState,
+    Uuid,
+    Instant,
+    switchy_async::sync::mpsc::BoundedReceiver<bmux_plugin::AsyncServiceRequest>,
+) {
+    let (mut state, pane, requests) = selected_view(false);
+    clear_attach_selection_at(&mut state, false, Instant::now());
+    state.request_scroll_offset(pane, offset);
+    publish_scrollback_window(&mut state, pane, window(offset, None));
+    let start = Instant::now();
+    for (kind, row) in [
+        (MouseEventKind::Down(MouseButton::Left), 3),
+        (MouseEventKind::Drag(MouseButton::Left), 0),
+    ] {
+        if matches!(kind, MouseEventKind::Down(_)) {
+            assert!(maybe_begin_attach_mouse_selection_drag(
+                &mut state,
+                Some(pane),
+                mouse(kind, row)
+            ));
+        } else {
+            assert!(handle_attach_mouse_selection_drag_at(
+                &mut state,
+                mouse(kind, row),
+                start
+            ));
+        }
+    }
+    assert!(state.mouse.selection_drag.unwrap().scroll.is_some());
+    (state, pane, start + SELECTION_SCROLL_INTERVAL, requests)
+}
+
+#[switchy_async::test]
+async fn edge_scrolling_ends_with_the_selection_or_its_view() {
+    for leave_view in [false, true] {
+        let (mut state, pane, due, _requests) = dragged_past_the_top(500);
+        if leave_view {
+            state.exit_scrollback_for(pane);
+        } else {
+            handle_attach_ui_action_at(&RuntimeAction::ExitScrollMode, &mut state, due);
+        }
+        assert!(!scroll_attach_selection_drag(&mut state, due));
+        assert_eq!(state.mouse.selection_drag.unwrap().scroll, None);
+        let offset = state.requested_scroll_offset(pane);
+        assert_eq!(offset, (!leave_view).then_some(500));
+    }
+}
+
+#[test]
+fn a_press_before_a_resize_starts_no_selection_after_it() {
+    let (mut state, pane, _requests) = selected_view(false);
+    clear_attach_selection_at(&mut state, false, Instant::now());
+    let press = mouse(MouseEventKind::Down(MouseButton::Left), 3);
+    assert!(maybe_begin_attach_mouse_selection_drag(
+        &mut state,
+        Some(pane),
+        press
+    ));
+    let mut resized = window(500, None);
+    resized.screen_rows = 14;
+    publish_scrollback_window(&mut state, pane, resized);
+    assert_eq!(state.mouse.selection_drag, None);
+}
+
+#[switchy_async::test]
+async fn edge_scrolling_draws_nothing_at_the_oldest_row() {
+    let (mut state, pane, due, _requests) = dragged_past_the_top(999);
+    assert!(scroll_attach_selection_drag(&mut state, due));
+    publish_scrollback_window(&mut state, pane, window(1000, None));
+    state.dirty = AttachDirtyFlags::default();
+    assert!(!scroll_attach_selection_drag(
+        &mut state,
+        due + SELECTION_SCROLL_INTERVAL
+    ));
+    assert!(state.dirty.pane_dirty_ids.is_empty());
+}
+
+/// A prompt opens over a drag past the edge, and the release goes to the prompt. The pane stands
+/// still, and nothing is copied: not then, and not by the next click.
+#[switchy_async::test]
+async fn a_prompt_ends_the_drag_it_covers() {
+    for passed in [true, false] {
+        let held = with_host(async |_| {
+            let (mut state, _, due, _requests) = dragged_past_the_top(500);
+            state.mouse.config.selection_release = bmux_config::MouseSelectionReleaseBehavior::Copy;
+            let mut client = disconnected_focus_test_client().await;
+            assert_eq!(next_selection_scroll(&state), Some(due));
+            state.prompt.enqueue_internal(
+                PromptRequest::confirm("Quit?"),
+                AttachInternalPromptAction::QuitSession,
+            );
+            // The loop's own pass, or the release comes in before it.
+            if passed {
+                end_covered_selection_drag(&mut state);
+                assert_eq!(next_selection_scroll(&state), None);
+                assert!(!scroll_attach_selection_drag(&mut state, due));
+            }
+            let up = MouseEventKind::Up(MouseButton::Left);
+            left_button(&mut client, &mut state, up, (3, 0)).await;
+            state.prompt.release_all();
+            assert_eq!(state.mouse.selection_drag, None);
+            let down = MouseEventKind::Down(MouseButton::Left);
+            left_button(&mut client, &mut state, down, (3, 2)).await;
+            left_button(&mut client, &mut state, up, (3, 2)).await;
+            assert!(state.history_copies.is_empty());
+            assert_eq!(state.deferred_copy, None);
+        })
+        .await;
+        assert_eq!(held, Held::default());
+    }
+}
+
+/// The button went up where the terminal did not see it: the pointer that comes back without a
+/// button, or the next press, ends the drag, and copies nothing.
+#[switchy_async::test]
+async fn a_lost_release_ends_edge_scrolling() {
+    let down = MouseEventKind::Down(MouseButton::Left);
+    for back in [MouseEventKind::Moved, down] {
+        let held = with_host(async |_| {
+            let (mut state, pane, _, _requests) = dragged_past_the_top(500);
+            state.mouse.config.selection_release = bmux_config::MouseSelectionReleaseBehavior::Copy;
+            let mut client = disconnected_focus_test_client().await;
+            left_button(&mut client, &mut state, back, (3, 2)).await;
+            assert_eq!(next_selection_scroll(&state), None);
+            if back == down {
+                // A press of its own.
+                let drag = state.mouse.selection_drag.unwrap();
+                assert!(!drag.active);
+                let to = MouseEventKind::Drag(MouseButton::Left);
+                left_button(&mut client, &mut state, to, (4, 3)).await;
+                assert!(state.mouse.selection_drag.unwrap().active);
+            } else {
+                assert_eq!(state.mouse.selection_drag, None);
+                assert!(state.selection_active_for(pane), "it stays selected");
+            }
+            assert!(state.history_copies.is_empty());
+            assert_eq!(state.deferred_copy, None);
+        })
+        .await;
+        assert_eq!(held, Held::default());
+    }
+}
+
+/// The release is held back behind a paste, so nothing scrolls until its text is there.
+#[switchy_async::test]
+async fn edge_scrolling_pauses_during_a_paste() {
+    with_host(async |_| {
+        let (mut state, _, due, _requests) = dragged_past_the_top(500);
+        assert!(ask_native_paste(&mut state, PasteKind::Clipboard));
+        assert_eq!(next_selection_scroll(&state), None);
+        let _ = state.clipboard_work.done().await;
+        assert_eq!(next_selection_scroll(&state), Some(due));
+    })
+    .await;
 }

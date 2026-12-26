@@ -223,6 +223,11 @@ impl ClipboardWork {
         None
     }
 
+    /// Whether input waits behind a paste.
+    pub(super) const fn holds_input(&self) -> bool {
+        self.paste.is_some()
+    }
+
     /// Whether so much input is held that the paste has to be given up.
     pub(super) fn overfull(&self) -> bool {
         self.held.len() > HELD_INPUT

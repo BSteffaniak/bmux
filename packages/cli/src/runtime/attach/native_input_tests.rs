@@ -938,7 +938,7 @@ fn lost_release() -> AttachViewState {
 
 /// The left button's event through the whole reducer. Fails if a pane was sent it: the test's
 /// client has no server.
-async fn left_button(
+pub(super) async fn left_button(
     client: &mut StreamingBmuxClient,
     view: &mut AttachViewState,
     kind: MouseEventKind,
@@ -1087,6 +1087,43 @@ fn a_press_that_closed_what_it_was_on_goes_no_further() {
         button(pane, KeyPhase::Release, (3, 1)),
     ] {
         assert!(admitted(&event, &mut view, &host));
+    }
+}
+
+/// Dragged off its pane, a selection still gets the drag and scrolls the pane; once it has
+/// ended, the rest of the gesture is nobody's.
+#[test]
+fn a_drag_past_an_edge_counts_only_while_its_selection_goes_on() {
+    for ended in [false, true] {
+        let (mut view, _handle, host, _layout) = fixture();
+        let shown = identity(&view);
+        let pane = focused_attach_pane_id(&view).unwrap();
+        let event = |kind, row| MouseEvent {
+            kind,
+            column: 3,
+            row,
+            modifiers: KeyModifiers::NONE,
+        };
+        let press = button(shown, KeyPhase::Press, (3, 2));
+        assert!(admitted(&press, &mut view, &host));
+        assert!(maybe_begin_attach_mouse_selection_drag(
+            &mut view,
+            Some(pane),
+            event(MouseEventKind::Down(MouseButton::Left), 2),
+        ));
+        assert!(admitted(&drag(shown, (3, 10)), &mut view, &host));
+        assert!(handle_attach_mouse_selection_drag_at(
+            &mut view,
+            event(MouseEventKind::Drag(MouseButton::Left), 10),
+            Instant::now(),
+        ));
+        assert!(view.mouse.selection_drag.unwrap().scroll.is_some());
+        if ended {
+            view.mouse.clear_pointer_gestures();
+        }
+        assert_eq!(admitted(&drag(shown, (3, 11)), &mut view, &host), !ended);
+        let release = button(shown, KeyPhase::Release, (3, 11));
+        assert_eq!(admitted(&release, &mut view, &host), !ended);
     }
 }
 
