@@ -91,6 +91,119 @@ fn sandbox_command_for_root(root: &Path) -> Command {
     command
 }
 
+/// Starts a sandbox with a background server and returns what the command, whose
+/// process has ended, reported.
+fn start_sandbox_server(root: &Path) -> std::process::Output {
+    sandbox_command_for_root(root)
+        .args([
+            "sandbox",
+            "dev",
+            "--inherit-config",
+            "--json",
+            "--",
+            "server",
+            "start",
+            "--daemon",
+        ])
+        .output()
+        .unwrap()
+}
+
+/// Starts processes in a job of this test's own, that ends whatever is left in it
+/// when its launcher ends. Test runners hold their tests in a job that forbids
+/// breakaway; only the innermost job decides, so this one can allow or forbid it.
+#[cfg(windows)]
+mod launcher_job {
+    use super::{Path, PathBuf, start_sandbox_server};
+    use std::os::windows::process::ExitStatusExt as _;
+    use std::process::{Command, ExitStatus, Output};
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_BREAKAWAY_OK,
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        JobObjectExtendedLimitInformation, SetInformationJobObject,
+    };
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+
+    const ROOT: &str = "BMUX_TEST_LAUNCHER_ROOT";
+    const BREAKAWAY: &str = "BMUX_TEST_LAUNCHER_BREAKAWAY";
+
+    /// As [`start_sandbox_server`], from a launcher in a job of its own.
+    pub fn start(root: &Path, breakaway: bool) -> Output {
+        let launcher = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "launcher_job::launcher", "--nocapture"])
+            .env(ROOT, root)
+            .env(BREAKAWAY, if breakaway { "1" } else { "0" })
+            .output()
+            .unwrap();
+        assert!(launcher.status.success(), "{launcher:?}");
+        let read = |name: &str| std::fs::read(root.join(name)).unwrap();
+        let code = String::from_utf8(read("launch.code")).unwrap();
+        Output {
+            status: ExitStatus::from_raw(code.parse().unwrap()),
+            stdout: read("launch.stdout"),
+            stderr: read("launch.stderr"),
+        }
+    }
+
+    /// The launcher's own process; does nothing in an ordinary test run.
+    #[test]
+    fn launcher() {
+        let Some(root) = std::env::var_os(ROOT).map(PathBuf::from) else {
+            return;
+        };
+        enter_job(std::env::var(BREAKAWAY).unwrap() == "1");
+        let output = start_sandbox_server(&root);
+        let code = output.status.code().unwrap();
+        std::fs::write(root.join("launch.code"), code.to_string()).unwrap();
+        std::fs::write(root.join("launch.stdout"), output.stdout).unwrap();
+        std::fs::write(root.join("launch.stderr"), output.stderr).unwrap();
+    }
+
+    fn enter_job(breakaway: bool) {
+        // SAFETY: null attributes and name ask for an anonymous job with defaults.
+        let job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+        assert!(!job.is_null(), "{}", std::io::Error::last_os_error());
+        // SAFETY: an all-zero value sets no limits.
+        let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+            | if breakaway {
+                JOB_OBJECT_LIMIT_BREAKAWAY_OK
+            } else {
+                0
+            };
+        // SAFETY: `limits` is a valid value of the size and class given. The job handle
+        // stays open until this process ends, which closes the job.
+        let entered = unsafe {
+            SetInformationJobObject(
+                job,
+                JobObjectExtendedLimitInformation,
+                (&raw const limits).cast(),
+                u32::try_from(size_of_val(&limits)).unwrap(),
+            ) != 0
+                && AssignProcessToJobObject(job, GetCurrentProcess()) != 0
+        };
+        assert!(entered, "{}", std::io::Error::last_os_error());
+    }
+}
+
+/// A launcher whose job forbids breakaway gets a clear refusal, not a server that
+/// ends with it.
+#[cfg(windows)]
+#[test]
+#[serial]
+fn background_server_is_refused_where_it_could_not_outlive_its_launcher() {
+    let sandbox = CommandSandbox::new("refused-lifecycle");
+    sandbox.write_config("");
+    let output = launcher_job::start(sandbox.root.path(), false);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("does not let background programs outlive it")
+            && stderr.contains("`bmux server start`"),
+        "{stderr}"
+    );
+}
+
 fn parse_json_stdout(output: &std::process::Output) -> serde_json::Value {
     let stdout = String::from_utf8_lossy(&output.stdout);
     let start = stdout
@@ -259,20 +372,10 @@ fn inherited_sandbox_server_survives_launcher_and_stops_independently() {
         "[plugins.settings.\"bmux.connections\".remote]\nallow_full_runtime_ingress = true\nauto_start = true\nbind_addr = '{}'\n",
         occupied.local_addr().unwrap()
     ));
-    let output = sandbox
-        .command()
-        .args([
-            "sandbox",
-            "dev",
-            "--inherit-config",
-            "--json",
-            "--",
-            "server",
-            "start",
-            "--daemon",
-        ])
-        .output()
-        .unwrap();
+    #[cfg(not(windows))]
+    let output = start_sandbox_server(sandbox.root.path());
+    #[cfg(windows)]
+    let output = launcher_job::start(sandbox.root.path(), true);
     assert!(
         output.status.success(),
         "{}",

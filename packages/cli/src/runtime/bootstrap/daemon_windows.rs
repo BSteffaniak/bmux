@@ -21,6 +21,10 @@ use std::ptr::{null, null_mut};
 use windows_sys::Win32::Foundation::{
     CloseHandle, DUPLICATE_SAME_ACCESS, DuplicateHandle, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
+use windows_sys::Win32::System::JobObjects::{
+    IsProcessInJob, JOB_OBJECT_LIMIT_BREAKAWAY_OK, JOBOBJECT_BASIC_LIMIT_INFORMATION,
+    JobObjectBasicLimitInformation, QueryInformationJobObject,
+};
 use windows_sys::Win32::System::Threading::{
     CREATE_BREAKAWAY_FROM_JOB, CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DETACHED_PROCESS,
     DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess,
@@ -71,7 +75,48 @@ impl DaemonChild {
 /// Start `command` detached: without a console, outside the caller's job, with
 /// null stdin and stdout, `stderr` as its standard error, and no other handle.
 pub(super) fn spawn(command: &Command, stderr: &File) -> io::Result<DaemonChild> {
-    spawn_with(command, stderr, CREATE_BREAKAWAY_FROM_JOB)
+    spawn_with(command, stderr, CREATE_BREAKAWAY_FROM_JOB).map_err(|error| {
+        if error.kind() == io::ErrorKind::PermissionDenied && caller_job_forbids_breakaway() {
+            io::Error::new(
+                error.kind(),
+                "the program that started bmux does not let background programs outlive it \
+                 (its job object forbids breakaway); start the server from an ordinary \
+                 terminal, or run it in the foreground with `bmux server start`",
+            )
+        } else {
+            error
+        }
+    })
+}
+
+/// Whether this process is in a job whose processes cannot start one outside it.
+/// Only the immediate job decides that, not the jobs it is nested in.
+fn caller_job_forbids_breakaway() -> bool {
+    let mut in_job = 0;
+    // SAFETY: the pseudo handle is valid, a null job means any job, and `in_job` is
+    // a valid output.
+    if unsafe { IsProcessInJob(GetCurrentProcess(), null_mut(), &raw mut in_job) } == 0
+        || in_job == 0
+    {
+        return false;
+    }
+    let Ok(size) = u32::try_from(size_of::<JOBOBJECT_BASIC_LIMIT_INFORMATION>()) else {
+        return false;
+    };
+    // SAFETY: an all-zero value is a valid output buffer.
+    let mut limits: JOBOBJECT_BASIC_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
+    // SAFETY: a null job means this process's immediate job, and `limits` holds
+    // `size` writable bytes of the type this class returns.
+    let queried = unsafe {
+        QueryInformationJobObject(
+            null_mut(),
+            JobObjectBasicLimitInformation,
+            (&raw mut limits).cast(),
+            size,
+            null_mut(),
+        )
+    };
+    queried != 0 && limits.LimitFlags & JOB_OBJECT_LIMIT_BREAKAWAY_OK == 0
 }
 
 /// As [`spawn`], but inside the caller's job. Test runners (cargo, nextest)
