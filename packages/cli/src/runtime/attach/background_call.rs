@@ -43,8 +43,12 @@ impl<T: Send + 'static> BackgroundCall<T> {
     ) where
         F: Future<Output = T> + Send + 'static,
     {
+        self.run(call(services.clone()));
+    }
+
+    /// Run `call` as the call in flight, replacing any other (whose result is then dropped).
+    pub(super) fn run(&mut self, call: impl Future<Output = T> + Send + 'static) {
         let (sender, receiver) = oneshot::channel();
-        let call = call(services.clone());
         switchy_async::task::spawn(async move {
             let _ = sender.send(call.await);
         });

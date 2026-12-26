@@ -1336,6 +1336,8 @@ pub struct AttachViewState {
     pub clipboard_sync_state: ClipboardSyncState,
     /// In-flight background local clipboard read spawned off the hot input path.
     pub(super) pending_clipboard_read: Option<PendingClipboardRead>,
+    /// Large input on its way to panes, and what waits behind it.
+    pub(super) pane_transfers: super::pane_transfers::PaneTransfers,
     pub pane_mouse_protocol_hints: BTreeMap<Uuid, AttachMouseProtocolState>,
     pub pane_input_mode_hints: BTreeMap<Uuid, AttachInputModeState>,
     pub cached_layout_state: Option<AttachLayoutState>,
@@ -2001,6 +2003,7 @@ impl AttachViewState {
             clipboard_remote_sync: ClipboardRemoteSyncConfig::default(),
             clipboard_sync_state: ClipboardSyncState::default(),
             pending_clipboard_read: None,
+            pane_transfers: super::pane_transfers::PaneTransfers::default(),
             pane_mouse_protocol_hints: BTreeMap::new(),
             pane_input_mode_hints: BTreeMap::new(),
             cached_layout_state: None,

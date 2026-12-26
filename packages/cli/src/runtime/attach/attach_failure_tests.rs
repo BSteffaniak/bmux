@@ -1447,11 +1447,27 @@ impl FakeAttachServer {
             .collect()
     }
 
-    /// The input panes were sent, message by message.
+    /// The input panes were sent, message by message, whether or not it was taken.
     fn inputs(&self) -> Vec<(Uuid, Vec<u8>)> {
-        self.asked::<pane_commands::client::PaneDirectInputRequest>("pane-direct-input")
-            .into_iter()
-            .map(|request| (request.pane_id, request.data))
+        use bmux_pane_runtime_plugin_api::pane_runtime_partial_input_v1::client::WriteSomeRequest;
+        let operations = self.operations.lock().unwrap().clone();
+        let payloads = self.payloads.lock().unwrap();
+        operations
+            .iter()
+            .zip(payloads.iter())
+            .filter_map(|(operation, payload)| match operation.as_str() {
+                "pane-direct-input" => {
+                    let request: pane_commands::client::PaneDirectInputRequest =
+                        bmux_plugin_sdk::decode_service_message(payload).unwrap();
+                    Some((request.pane_id, request.data))
+                }
+                "write-some" if self.answers.lock().unwrap().contains_key("write-some") => {
+                    let request: WriteSomeRequest =
+                        bmux_plugin_sdk::decode_service_message(payload).unwrap();
+                    Some((request.pane_id, request.data))
+                }
+                _ => None,
+            })
             .collect()
     }
 
@@ -3156,6 +3172,7 @@ impl NativeAttachment {
     ) -> Self {
         let (client, server) = FakeAttachServer::connect(FakeSession::Present).await;
         server.answer("pane-direct-input", pane_takes_input());
+        server.answer("write-some", pane_takes(u32::MAX));
         let frames = Arc::new(Mutex::new(Vec::new()));
         let seen = Arc::clone(&frames);
         let (handle, mut host) = NativeAttachHost::channel(80, 24, 1, move |delivery| {
@@ -3330,5 +3347,275 @@ async fn focus_and_visibility_that_changed_while_reconnecting_reach_the_new_conn
     assert_eq!(focus, [false], "the window lost the keyboard");
     // A new connection counts a view as visible until it hears otherwise.
     assert_eq!(server.served("set-view-visible"), 0, "the view shows");
+    attachment.end().await;
+}
+
+// ── Large input on its way to a pane ────────────────────────────────────
+
+/// The answer to a part of large input: the pane took so many bytes of it.
+fn pane_takes(count: u32) -> FakeAnswer {
+    let taken = Ok::<_, pane_commands::PaneCommandError>(count);
+    FakeAnswer::Reply(bmux_plugin_sdk::encode_service_message(&taken).unwrap())
+}
+
+fn pane_refuses_input() -> FakeAnswer {
+    let refused = Err::<u32, _>(pane_commands::PaneCommandError::Failed {
+        reason: "the terminal is closed".to_owned(),
+    });
+    FakeAnswer::Reply(bmux_plugin_sdk::encode_service_message(&refused).unwrap())
+}
+
+/// A bracketed paste whose bytes tell their place.
+fn long_paste(length: usize) -> Vec<u8> {
+    let text = (0..length)
+        .map(|index| char::from(b'a' + u8::try_from((index / 7 + index / 1009) % 26).unwrap()))
+        .collect::<String>();
+    encode_bracketed_paste(&text, true)
+}
+
+async fn transfer_client() -> (
+    StreamingBmuxClient,
+    FakeAttachServer,
+    super::super::pane_transfers::PaneTransfers,
+) {
+    let (client, server) = FakeAttachServer::connect(FakeSession::Present).await;
+    (
+        StreamingBmuxClient::from_client(client).unwrap(),
+        server,
+        super::super::pane_transfers::PaneTransfers::default(),
+    )
+}
+
+/// To a server that takes input in part and to one that only takes whole messages.
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_long_paste_arrives_whole_and_before_later_keys() {
+    for operation in ["write-some", "pane-direct-input"] {
+        let (mut client, server, mut transfers) = transfer_client().await;
+        let partial = operation == "write-some";
+        if partial {
+            server.answer("write-some", pane_takes(u32::MAX));
+        }
+        server.answer("pane-direct-input", pane_takes_input());
+        let mut expected = long_paste(200 * 1024);
+        let parts = expected.len().div_ceil(super::super::pane_transfers::PART);
+        for bytes in [expected.clone(), b"l".to_vec(), b"s".to_vec()] {
+            transfers
+                .send(&mut client, FAKE_SESSION, FAKE_PANE, bytes)
+                .await
+                .unwrap()
+                .unwrap();
+        }
+        expected.extend(b"ls");
+        if !partial {
+            let absent = transfers.answered().await;
+            assert_eq!(transfers.proceed(&mut client, absent).await, None);
+        }
+        // One part at a time, and the keys behind them together.
+        for sent in 1..=parts + 1 {
+            eventually("a part", || server.served(operation) == sent).await;
+            let answer = transfers.answered().await;
+            assert_eq!(server.served(operation), sent);
+            assert_eq!(transfers.proceed(&mut client, answer).await, None);
+        }
+        let inputs = server.inputs();
+        assert!(
+            inputs
+                .iter()
+                .all(|(_, bytes)| bytes.len() <= super::super::pane_transfers::PART)
+        );
+        let arrived: Vec<u8> = inputs.into_iter().flat_map(|(_, bytes)| bytes).collect();
+        assert!(arrived == expected, "every byte once and in order");
+        // Nothing is left: a key goes straight to the pane again.
+        transfers
+            .send(&mut client, FAKE_SESSION, FAKE_PANE, b"x".to_vec())
+            .await
+            .unwrap()
+            .unwrap();
+        eventually("the next key", || {
+            server.inputs().last() == Some(&(FAKE_PANE, b"x".to_vec()))
+        })
+        .await;
+    }
+}
+
+/// A program that pauses, in the middle of a part too, gets the rest once it reads again.
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_paste_waits_while_its_program_does_not_read() {
+    let (mut client, server, mut transfers) = transfer_client().await;
+    // What the pane takes of each message; all of any further one.
+    let takes = [3000, 0, 0, 0, 0, 0, 1];
+    let mut expected = long_paste(20 * 1024);
+    server.answer("write-some", pane_takes(takes[0]));
+    for bytes in [expected.clone(), b"ls".to_vec()] {
+        transfers
+            .send(&mut client, FAKE_SESSION, FAKE_PANE, bytes)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+    expected.extend(b"ls");
+    let mut arrived = Vec::new();
+    let mut notices = Vec::new();
+    let mut answered = 0;
+    while arrived.len() < expected.len() {
+        let answer = switchy_async::time::timeout(Duration::from_secs(60), transfers.answered())
+            .await
+            .expect("an answer or the end of a pause");
+        let inputs = server.inputs();
+        if inputs.len() > answered {
+            let (_, bytes) = &inputs[answered];
+            let taken = takes
+                .get(answered)
+                .map_or(bytes.len(), |count| *count as usize);
+            arrived.extend_from_slice(&bytes[..taken]);
+            answered += 1;
+            let next = takes.get(answered).copied().unwrap_or(u32::MAX);
+            server.answer("write-some", pane_takes(next));
+        }
+        notices.extend(transfers.proceed(&mut client, answer).await);
+    }
+    assert!(arrived == expected, "every byte once and in order");
+    assert_eq!(
+        notices,
+        ["The pane is not reading: the rest of the input waits"]
+    );
+}
+
+/// A server that only takes whole messages cannot say that a program pauses, but delivers all
+/// of a message to one that does: input that fits one message is sent as one.
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_paste_that_fits_one_message_is_one_message_to_an_older_server() {
+    let (mut client, server, mut transfers) = transfer_client().await;
+    let (first, second) = (long_paste(30 * 1024), long_paste(40 * 1024));
+    for bytes in [first.clone(), b"l".to_vec()] {
+        transfers
+            .send(&mut client, FAKE_SESSION, FAKE_PANE, bytes)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+    let absent = transfers.answered().await;
+    assert_eq!(transfers.proceed(&mut client, absent).await, None);
+    // It is known now.
+    transfers
+        .send(&mut client, FAKE_SESSION, FAKE_PANE, second.clone())
+        .await
+        .unwrap()
+        .unwrap();
+    eventually("both pastes", || server.inputs().len() == 2).await;
+    let first = [first, b"l".to_vec()].concat();
+    assert_eq!(server.inputs(), [(FAKE_PANE, first), (FAKE_PANE, second)]);
+    assert_eq!(server.served("write-some"), 1);
+}
+
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pane_that_does_not_read_a_paste_holds_up_no_other_pane() {
+    let (mut client, server, mut transfers) = transfer_client().await;
+    server.answer("write-some", FakeAnswer::Silence);
+    for (pane, bytes) in [
+        (FAKE_PANE, long_paste(20 * 1024)),
+        (FAKE_PANE, b"y".to_vec()),
+        (SECOND_PANE, b"z".to_vec()),
+    ] {
+        transfers
+            .send(&mut client, FAKE_SESSION, pane, bytes)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+    eventually("the other pane's key", || {
+        server.inputs().contains(&(SECOND_PANE, b"z".to_vec()))
+    })
+    .await;
+    assert_eq!(
+        server.inputs().len(),
+        2,
+        "the paste's first part and that key"
+    );
+    assert_eq!(
+        transfers.connection_lost().as_deref(),
+        Some("Paste stopped: the connection was lost; what was typed after it was not sent")
+    );
+}
+
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refused_paste_is_told_and_leaves_no_half_typed_line() {
+    let (mut client, server, mut transfers) = transfer_client().await;
+    server.answer("write-some", pane_takes(u32::MAX));
+    let paste = long_paste(20 * 1024);
+    for bytes in [paste.clone(), b"rm x\r".to_vec()] {
+        transfers
+            .send(&mut client, FAKE_SESSION, FAKE_PANE, bytes)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+    let first = transfers.answered().await;
+    server.answer("write-some", pane_refuses_input());
+    assert_eq!(transfers.proceed(&mut client, first).await, None);
+    let second = transfers.answered().await;
+    server.answer("write-some", pane_takes(u32::MAX));
+    assert_eq!(
+        transfers.proceed(&mut client, second).await.as_deref(),
+        Some(
+            "Paste stopped: the terminal is closed; \
+             what was typed after it was not sent"
+        )
+    );
+    // The program was sent the start of the paste, so it gets its end, and nothing else.
+    let end = transfers.answered().await;
+    assert_eq!(transfers.proceed(&mut client, end).await, None);
+    let part = super::super::pane_transfers::PART;
+    let inputs: Vec<Vec<u8>> = server
+        .inputs()
+        .into_iter()
+        .map(|(_, bytes)| bytes)
+        .collect();
+    assert_eq!(
+        inputs,
+        [
+            paste[..part].to_vec(),
+            paste[part..2 * part].to_vec(),
+            b"\x1b[201~".to_vec()
+        ]
+    );
+}
+
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_long_clipboard_paste_reaches_the_pane_whole() {
+    let text = "bmux ".repeat(40 * 1024);
+    let pasted = text.clone();
+    let attachment = NativeAttachment::start(move |_| Ok(Some(pasted.clone()))).await;
+    attachment.send(NativeAttachEvent::PasteFromClipboard);
+    attachment.key("x");
+    let expected = format!("{text}x").into_bytes();
+    let arrived = || -> Vec<u8> {
+        let inputs = attachment.server.inputs();
+        inputs.into_iter().flat_map(|(_, bytes)| bytes).collect()
+    };
+    eventually("the paste and the key", || {
+        arrived().len() >= expected.len()
+    })
+    .await;
+    assert!(arrived() == expected, "every byte once and in order");
+    assert!(
+        attachment
+            .server
+            .inputs()
+            .iter()
+            .all(|(_, bytes)| bytes.len() <= super::super::pane_transfers::PART)
+    );
+    attachment.end().await;
+}
+
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refused_paste_is_shown() {
+    let attachment = NativeAttachment::start(move |_| Ok(Some("bmux ".repeat(40 * 1024)))).await;
+    attachment.server.answer("write-some", pane_refuses_input());
+    attachment.send(NativeAttachEvent::PasteFromClipboard);
+    eventually("the refusal", || {
+        attachment.shows().1.contains("Paste stopped")
+    })
+    .await;
     attachment.end().await;
 }

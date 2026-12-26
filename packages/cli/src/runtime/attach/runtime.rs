@@ -2631,7 +2631,7 @@ use crate::connection::CliAttachEndpointConnector;
 use crate::pane_runtime_client::attach_pane_frames_streaming;
 use crate::pane_runtime_client::{
     AttachGrantTarget, BmuxPaneRuntimeClientExt, GrantAndOpenError, PaneFrameResult,
-    StreamingAttachInputExt, attach_pane_frame_push_streaming, attach_pane_frames_streaming_cached,
+    attach_pane_frame_push_streaming, attach_pane_frames_streaming_cached,
     attach_pane_scrollback_pin_streaming, attach_pane_scrollback_unpin_streaming, grant_and_open,
     paced_frame_push_streaming, pane_scrollback_rule_metadata_streaming,
     pointer_grid_available_cached, reset_attach_pane_frames_streaming, send_paced_frames_applied,
@@ -2650,6 +2650,8 @@ const ATTACH_FRAME_MAX_HISTORY_LINES: usize = 0;
 /// bursts and multi-pane updates flowing without stalling on `applied` acknowledgements while
 /// still keeping server queues tightly bounded.
 const ATTACH_PACED_FRAME_WINDOW: u32 = 4;
+/// How long the status line says that a paste was not sent whole: the user has to act on it.
+const PASTE_STOPPED_STATUS_TTL: Duration = Duration::from_secs(8);
 /// Maximum elapsed window after a retarget hydration during which the retarget's own
 /// server-emitted `AttachViewChanged` event is absorbed without triggering a redundant
 /// layout and viewport-owner refetch.
@@ -8618,7 +8620,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                     let mut trailing_actions: Option<Vec<AttachEventAction>> = None;
                     let mut trailing_owned_action: Option<String> = None;
                     let start_mode_id = attach_input_processor.active_mode_id().map(str::to_owned);
-                    retarget_attach_key_input(&mut client, &view_state, &mut attach_input_processor)
+                    retarget_attach_key_input(&mut client, &mut view_state, &mut attach_input_processor)
                         .await;
                     let focused_input_mode = focused_attach_pane_input_mode(&view_state);
                     attach_input_processor.set_pane_input_mode(
@@ -8674,7 +8676,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                             Some(Ok(None)) => {
                                 if !coalesced_bytes.is_empty() {
                                     let _ = attach_try!('attach_loop, view_state, exit_reason, AttachOp::Input,
-                                        send_attach_bytes_to_focused(&mut client, &view_state, std::mem::take(&mut coalesced_bytes))
+                                        send_attach_bytes_to_focused(&mut client, &mut view_state, std::mem::take(&mut coalesced_bytes))
                                             .await
                                             .map_err(map_attach_client_error)
                                     );
@@ -8698,7 +8700,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                             view_state.clipboard_sync_state.activity_at = Some(batch_now);
                         }
                         if attach_try!('attach_loop, view_state, exit_reason, AttachOp::Input,
-                            send_attach_bytes_to_focused(&mut client, &view_state, coalesced_bytes)
+                            send_attach_bytes_to_focused(&mut client, &mut view_state, coalesced_bytes)
                                 .await
                                 .map_err(map_attach_client_error)
                         )
@@ -9086,6 +9088,17 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                     view_state.prompt.scoped_cancelled().await;
                 }
             } => {}
+
+            // A pane took (or refused) a part of large input: the next one goes out.
+            answer = view_state.pane_transfers.answered() => {
+                if let Some(notice) = view_state.pane_transfers.proceed(&mut client, answer).await {
+                    view_state.set_transient_status(
+                        notice,
+                        SystemAttachClock.now(),
+                        PASTE_STOPPED_STATUS_TTL,
+                    );
+                }
+            }
 
             clipboard_read = async {
                 match view_state.pending_clipboard_read.as_mut() {
@@ -9714,7 +9727,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
             .await;
             drop(current_pane_ids);
             // Focus moved away from keys held down in a pane: release them there now.
-            retarget_attach_key_input(&mut client, &view_state, &mut attach_input_processor)
+            retarget_attach_key_input(&mut client, &mut view_state, &mut attach_input_processor)
                 .await;
             // A view change may move who sizes the session (another
             // terminal took it, or gave it back). Read in the background:
@@ -10375,6 +10388,9 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
     }
     attach_plugins.reconnected();
     resume_view_after_reconnect(&mut view_state, reattached.info);
+    if let Some(notice) = view_state.pane_transfers.connection_lost() {
+        view_state.set_transient_status(notice, Instant::now(), PASTE_STOPPED_STATUS_TTL);
+    }
     release_buttons_after_outage(&mut client, &mut view_state, released).await;
     terminal.set_attached_session_id(view_state.attached_id);
     // What this attachment registered with the old connection: registered
@@ -19633,14 +19649,19 @@ const fn read_only_action_allowed(action: &AttachEventAction) -> bool {
 /// not keep them held; the newly focused pane never sees releases for presses it did not get.
 async fn retarget_attach_key_input(
     client: &mut StreamingBmuxClient,
-    view_state: &AttachViewState,
+    view_state: &mut AttachViewState,
     attach_input_processor: &mut InputProcessor,
 ) {
     if let Some((pane_id, releases)) =
         attach_input_processor.retarget(focused_attach_pane_id(view_state))
-        && let Err(error) = client
-            .send_one_way_pane_direct_input(view_state.attached_id, pane_id, releases)
-            .await
+        && let Err(error) = send_pane_input(
+            client,
+            view_state,
+            view_state.attached_id,
+            pane_id,
+            releases,
+        )
+        .await
     {
         // The pane may be gone; its program has no keys to release then.
         switchy_log::debug!(%pane_id, %error, "releasing held keys in the previously focused pane");
@@ -22559,9 +22580,14 @@ pub async fn maybe_forward_attach_mouse_event(
             cell: (local.column, local.row),
         });
     }
-    client
-        .send_one_way_pane_direct_input(view_state.attached_id, focus_target, bytes)
-        .await?;
+    send_pane_input(
+        client,
+        view_state,
+        view_state.attached_id,
+        focus_target,
+        bytes,
+    )
+    .await?;
     Ok(true)
 }
 
@@ -22629,9 +22655,7 @@ async fn continue_pane_press(
         && view_state.can_write
         && !view_state.input_suspended
     {
-        client
-            .send_one_way_pane_direct_input(press.session, press.pane, bytes)
-            .await?;
+        send_pane_input(client, view_state, press.session, press.pane, bytes).await?;
     }
     Ok(true)
 }
@@ -23485,9 +23509,28 @@ pub fn handle_attach_mouse_scrollback(
     handle_attach_mouse_scrollback_for(view_state, pane_id, kind)
 }
 
+/// Send `bytes` to a pane, in order with everything else sent to it (see `pane_transfers`).
+/// Every input an attachment sends to a pane goes through here.
+async fn send_pane_input(
+    client: &mut StreamingBmuxClient,
+    view_state: &mut AttachViewState,
+    session_id: Uuid,
+    pane_id: Uuid,
+    bytes: Vec<u8>,
+) -> std::result::Result<(), ClientError> {
+    if let Err(refusal) = view_state
+        .pane_transfers
+        .send(client, session_id, pane_id, bytes)
+        .await?
+    {
+        view_state.set_transient_status(refusal, Instant::now(), PASTE_STOPPED_STATUS_TTL);
+    }
+    Ok(())
+}
+
 async fn send_attach_bytes_to_focused(
     client: &mut StreamingBmuxClient,
-    view_state: &AttachViewState,
+    view_state: &mut AttachViewState,
     bytes: Vec<u8>,
 ) -> std::result::Result<(), ClientError> {
     if view_state.input_suspended {
@@ -23514,10 +23557,7 @@ async fn send_attach_bytes_to_focused(
         );
         return client.emit_on_plugin_bus(kind, payload).await.map(drop);
     }
-    client
-        .send_one_way_pane_direct_input(view_state.attached_id, pane_id, bytes)
-        .await?;
-    Ok(())
+    send_pane_input(client, view_state, view_state.attached_id, pane_id, bytes).await
 }
 
 fn attach_scene_pane_is_floating(view_state: &AttachViewState, pane_id: Uuid) -> bool {

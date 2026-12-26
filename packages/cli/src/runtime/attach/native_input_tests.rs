@@ -1267,7 +1267,7 @@ async fn a_suspended_attachment_sends_nothing_to_panes_until_retargeted() {
             .is_ok()
     );
     assert!(
-        send_attach_bytes_to_focused(&mut client, &view, b"queued".to_vec())
+        send_attach_bytes_to_focused(&mut client, &mut view, b"queued".to_vec())
             .await
             .is_ok()
     );
