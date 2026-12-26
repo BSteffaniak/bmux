@@ -117,7 +117,7 @@ pub struct ModuleInfo {
 }
 
 impl ModuleInfo {
-    /// What the module imports by name from its request \`index\`; \`None\` if that can be all.
+    /// What the module imports by name from its request `index`; `None` if that can be all.
     pub(crate) fn names_from(&self, index: usize) -> Option<Vec<Atom>> {
         if self.star_exports.contains(&index) {
             return None;

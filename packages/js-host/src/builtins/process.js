@@ -129,6 +129,13 @@
     for (const [name, value] of Object.entries(all)) process.env[name] ??= value;
   });
 
+  // It is made when a script asks for it, and reads when one listens.
+  if (!hasOwn(process, "stdin")) {
+    let stdin;
+    defineProperty(process, "stdin", { get() { return stdin ??= require("internal/standard").input(); }, enumerable: true, configurable: true });
+  }
+  add("openStdin", function openStdin() { return process.stdin.resume(); });
+
   // Only a restricted run has it.
   if (!natives.permits()) {
     const permission = {

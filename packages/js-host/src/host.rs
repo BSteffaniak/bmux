@@ -157,6 +157,8 @@ pub struct State {
     pub shown_as: RefCell<InspectOptions>,
     /// The functions of `builtins/process.js` that hear of errors and the end, once it ran.
     pub hooks: RefCell<Option<Rooted>>,
+    /// Standard output and error, once `process` is there.
+    pub outputs: RefCell<Vec<Rc<process::Output>>>,
     /// What runs on other threads.
     pub works: Works,
     /// Node's modules that a script used.
@@ -343,6 +345,7 @@ impl Host {
             listeners_of: RefCell::default(),
             shown_as: RefCell::default(),
             hooks: RefCell::default(),
+            outputs: RefCell::default(),
             works: Works::default(),
             builtins: RefCell::default(),
             resolver: Resolver::new(ModuleFiles::new(Rc::clone(&machine))),
@@ -526,7 +529,7 @@ impl Host {
         let value = self.rt.root_table().root(value);
         self.checkpoint()?;
         self.guarded(|rt, state| {
-            let mut text = console::format(rt, state, &[value.value()])?;
+            let mut text = console::format(rt, state, Stream::Out, &[value.value()])?;
             text.push('\n');
             state.write(Stream::Out, text.as_bytes())?;
             Ok(())
@@ -1057,6 +1060,7 @@ impl Host {
             Err(Stop::Time(_) | Stop::Memory(_) | Stop::Interrupted)
         );
         let code = self.last_words(result);
+        self.state.machine.restore_terminals();
         self.state.works.end(&self.rt, &self.state, !ended);
         code
     }
@@ -1169,14 +1173,19 @@ fn complete_later(rt: &mut Runtime, state: &Rc<State>, prelude: Option<&Rooted>,
     let Some(prelude) = prelude else {
         return;
     };
+    let own = state;
     let state = Rc::clone(state);
     let load = rt.create_function("", 0, move |rt, _, _| state.builtin(rt, "process"));
     let load = rt.root_table().root(load);
     let key = rt.key("later");
-    let ready = rt
-        .get_v(&prelude.value(), key)
-        .and_then(|later| rt.call(&later, &Value::Undefined, &[process.value(), load.value()]));
+    let Ok(later) = rt.get_v(&prelude.value(), key) else {
+        return;
+    };
+    let later = rt.root_table().root(later);
+    let args = [process.value(), load.value()];
+    let ready = rt.call(&later.value(), &Value::Undefined, &args);
     debug_assert!(matches!(ready, Ok(_) | Err(Throw::Terminate(_))));
+    process::complete_outputs(rt, own, &later);
 }
 
 /// Defines the global `Buffer`: it is made when a script first asks for it.

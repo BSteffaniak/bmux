@@ -604,7 +604,7 @@
       get: (_, key) => loaded()[key],
       set: (_, key, value) => { loaded()[key] = value; return true; },
       has: (_, key) => key in loaded(),
-      getPrototypeOf: () => Reflect.getPrototypeOf(Reflect.getPrototypeOf(loaded())),
+      getPrototypeOf: () => Reflect.getPrototypeOf(loaded()),
     }));
   };
 

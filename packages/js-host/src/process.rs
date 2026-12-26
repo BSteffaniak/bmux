@@ -1,12 +1,15 @@
 //! The global `process`: arguments, environment, exit code and output streams.
 
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use bmux_js::host::Rooted;
 use bmux_js::value::{Termination, Throw};
 use bmux_js::{Gc, JsResult, Runtime, Value};
 
+use crate::builtins::terminals::color_depth;
 use crate::host::{HostOptions, State};
+use crate::inspect::InspectOptions;
 use crate::system::Stream;
 
 /// `process.platform` as Node names it.
@@ -55,26 +58,136 @@ pub fn chosen_exit_code(rt: &mut Runtime, process: &Rooted) -> JsResult<u8> {
     Ok(exit_code(rt, &value)?.unwrap_or(0))
 }
 
-fn stream(rt: &mut Runtime, state: &Rc<State>, stream: Stream) -> Value {
-    let object = rt.new_object();
-    let state = Rc::clone(state);
-    rt.define_function(object, "write", 1, move |rt, _, args| {
-        let chunk = args.first().cloned().unwrap_or_default();
-        let bytes = match (&chunk, rt.view_bytes(&chunk)) {
-            (Value::String(text), _) => rt.string_text(*text).into_bytes(),
-            (_, Some(bytes)) => bytes,
-            _ => {
-                let error = rt.new_error(
-                    "TypeError",
-                    "The chunk to write must be a string or a view of bytes",
-                );
-                return Err(Throw::Value(error));
+/// Standard output or error, as scripts have it: an object that only can write, until a script asks
+/// for more. Then `builtins/internal/standard.js` makes it a stream.
+pub struct Output {
+    object: Rooted,
+    /// The functions of ours that are its `write`, unless a script put its own there: first the
+    /// one here, then that of streams.
+    writes: RefCell<Vec<Rooted>>,
+}
+
+impl Output {
+    /// The function a script put in place of ours.
+    fn replaced(&self, rt: &mut Runtime) -> JsResult<Option<Value>> {
+        let key = rt.key("write");
+        let write = rt.get_v(&self.object.value(), key)?;
+        let writes = self.writes.borrow();
+        let is_ours = writes.iter().any(|one| rt.same_value(&one.value(), &write));
+        Ok((!is_ours && rt.is_callable(&write)).then_some(write))
+    }
+}
+
+impl State {
+    /// Writes text of the console: through what a script put in place of
+    /// `process.stdout.write`, if it did.
+    pub fn print_through(&self, rt: &mut Runtime, stream: Stream, text: &str) -> JsResult<()> {
+        let output = self.outputs.borrow().get(stream as usize).cloned();
+        if let Some(output) = output
+            && let Some(write) = output.replaced(rt)?
+        {
+            let text = rt.string_value(text);
+            return match rt.call(&write, &output.object.value(), &[text]) {
+                // Nobody can handle it, but one that comes from printing in there must end.
+                Err(Throw::Value(error)) if rt.object_type(&error) != "RangeError" => Ok(()),
+                result => result.map(drop),
+            };
+        }
+        self.write(stream, text.as_bytes())
+    }
+
+    /// Makes an output a stream, once. Returns its `write` then.
+    fn complete_output(&self, rt: &mut Runtime, stream: Stream) -> JsResult<Value> {
+        let output = Rc::clone(&self.outputs.borrow()[stream as usize]);
+        if let Some(write) = output.writes.borrow().get(1) {
+            return Ok(write.value());
+        }
+        let complete = self.shared().builtin(rt, "internal/standard")?;
+        let key = rt.key("complete");
+        let complete = rt.get_v(&complete, key)?;
+        let write = output.writes.borrow()[0].value();
+        let number = Value::from(number_of(stream));
+        let args = [output.object.value(), number, write];
+        let write = rt.call(&complete, &Value::Undefined, &args)?;
+        let write = rt.root_table().root(write);
+        output.writes.borrow_mut().push(write.clone());
+        Ok(write.value())
+    }
+
+    /// How values are shown on an output: in colors on a terminal that has some.
+    pub fn shown_on(&self, rt: &mut Runtime, stream: Stream) -> JsResult<InspectOptions> {
+        let mut options = self.shown_as();
+        if !options.colors && self.machine.is_terminal(number_of(stream)) {
+            let process = rt.get_global("process")?;
+            let key = rt.key("env");
+            let environment = rt.get_v(&process, key)?;
+            if matches!(environment, Value::Object(_)) {
+                options.colors = color_depth(rt, &environment)? > 2;
             }
-        };
-        state.write(stream, &bytes)?;
-        Ok(Value::Bool(true))
+        }
+        Ok(options)
+    }
+}
+
+const fn number_of(stream: Stream) -> i32 {
+    match stream {
+        Stream::Out => 1,
+        Stream::Err => 2,
+    }
+}
+
+fn define_output(rt: &mut Runtime, state: &Rc<State>, stream: Stream) -> Rc<Output> {
+    let roots = rt.root_table();
+    let object = rt.new_object();
+    let rooted = roots.root(Value::Object(object));
+    let own = Rc::clone(state);
+    rt.define_function(object, "write", 1, move |rt, this, args| {
+        // Text or bytes and nothing else.
+        if let [chunk] = args
+            && own.write_chunk(rt, stream, chunk)?
+        {
+            return Ok(Value::Bool(true));
+        }
+        let _kept = rt.root_table().root(this.clone());
+        let write = own.complete_output(rt, stream)?;
+        let object = own.outputs.borrow()[stream as usize].object.value();
+        rt.call(&write, &object, args)
     });
-    Value::Object(object)
+    let key = rt.key("write");
+    // Plain properties of a plain object: that cannot fail.
+    let write = rt.get(object, key).unwrap_or_default();
+    let number = number_of(stream);
+    let is_terminal = state.machine.is_terminal(number);
+    let set = |rt: &mut Runtime, name: &str, value: Value| {
+        let key = rt.key(name);
+        let _ = rt.create_data_property(object, key, value);
+    };
+    set(rt, "fd", Value::from(number));
+    if is_terminal {
+        set(rt, "isTTY", Value::Bool(true));
+    } else {
+        // Asked for often, and nothing to make a stream for.
+        for name in ["isTTY", "columns", "rows"] {
+            set(rt, name, Value::Undefined);
+        }
+    }
+    Rc::new(Output {
+        object: rooted,
+        writes: RefCell::new(vec![roots.root(write)]),
+    })
+}
+
+/// Lets the outputs become streams when a script asks for what they do not have yet: `later` is
+/// that function of the prelude.
+pub fn complete_outputs(rt: &mut Runtime, state: &Rc<State>, later: &Rooted) {
+    for stream in [Stream::Out, Stream::Err] {
+        let own = Rc::clone(state);
+        let load = rt.create_function("", 0, move |rt, _, _| own.complete_output(rt, stream));
+        let load = rt.root_table().root(load);
+        let object = state.outputs.borrow()[stream as usize].object.value();
+        let ready = rt.call(&later.value(), &Value::Undefined, &[object, load.value()]);
+        debug_assert!(matches!(ready, Ok(_) | Err(Throw::Terminate(_))));
+    }
 }
 
 /// Defines the global `process`; returns the object.
@@ -104,8 +217,9 @@ pub fn install(rt: &mut Runtime, state: &Rc<State>, options: &HostOptions) -> Ro
     }
     set(rt, process, "pid", Value::from(std::process::id()));
     for (name, which) in [("stdout", Stream::Out), ("stderr", Stream::Err)] {
-        let value = stream(rt, state, which);
-        set(rt, process, name, value);
+        let output = define_output(rt, state, which);
+        set(rt, process, name, output.object.value());
+        state.outputs.borrow_mut().push(output);
     }
     let directory = Rc::clone(state);
     rt.define_function(process, "cwd", 0, move |rt, _, _| {

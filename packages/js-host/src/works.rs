@@ -4,6 +4,8 @@ use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, VecDeque};
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use bmux_js::host::Rooted;
@@ -29,6 +31,7 @@ type Make<T> = Box<dyn FnOnce(&Runtime) -> T>;
 pub struct Start<T> {
     weight: usize,
     may_wait: bool,
+    quit: Option<Arc<AtomicBool>>,
     task: Make<Task<T>>,
 }
 
@@ -42,8 +45,15 @@ impl<T: 'static> Start<T> {
         Self {
             weight,
             may_wait,
+            quit: None,
             task: Box::new(task),
         }
+    }
+
+    /// What ends early when `quit` is set, by [`Works::quit`].
+    pub fn until(mut self, quit: Arc<AtomicBool>) -> Self {
+        self.quit = Some(quit);
+        self
     }
 }
 
@@ -52,6 +62,7 @@ impl<T: Send + 'static> From<Task<T>> for Start<T> {
         Self {
             weight: 0,
             may_wait: false,
+            quit: None,
             task: Box::new(move |_| task),
         }
     }
@@ -66,6 +77,9 @@ struct Work {
     finish: Finish,
     weight: usize,
     may_wait: bool,
+    quit: Option<Arc<AtomicBool>>,
+    /// The program goes on for it.
+    keeps: bool,
 }
 
 /// Starts a task in the pool.
@@ -130,14 +144,14 @@ impl Works {
     /// Does what `start` makes, then calls `done` from the event loop: with an error, or with
     /// nothing and what `finish` makes of the result. That it is not permitted is told the same
     /// way. What holds bytes starts when there is room for it and for all such work before it;
-    /// the rest never waits for that.
+    /// the rest never waits for that. Returns its number.
     pub fn start<T: Send + 'static>(
         &self,
         rt: &Runtime,
         done: Rooted,
         start: Result<Start<T>, Failure>,
         finish: impl FnOnce(&mut Runtime, &State, Result<T, Failure>) -> JsResult<Value> + 'static,
-    ) {
+    ) -> u64 {
         let id = self.next.get();
         self.next.set(id + 1);
         let finish = move |rt: &mut Runtime, state: &State, outcome: Outcome| {
@@ -157,15 +171,20 @@ impl Works {
             finish,
             weight,
             may_wait,
+            quit: start.as_ref().ok().and_then(|start| start.quit.clone()),
+            keeps: true,
         };
         self.waiting.borrow_mut().insert(id, work);
         let start = match start {
             Ok(start) => start,
-            Err(failure) => return self.pool.done(id, Box::new(failure)),
+            Err(failure) => {
+                self.pool.done(id, Box::new(failure));
+                return id;
+            }
         };
         if weight == 0 {
             (start.task)(rt).later(&self.pool, id);
-            return;
+            return id;
         }
         let task = start.task;
         let room = self.room(may_wait);
@@ -174,6 +193,22 @@ impl Works {
             start: Box::new(move |rt, pool| task(rt).later(pool, id)),
         });
         self.start_delayed(rt, room);
+        id
+    }
+
+    /// Whether the program goes on for this work.
+    pub fn keep(&self, id: u64, keeps: bool) {
+        if let Some(work) = self.waiting.borrow_mut().get_mut(&id) {
+            work.keeps = keeps;
+        }
+    }
+
+    /// Lets work end early that can. Who started it still hears of its end.
+    pub fn quit(&self, id: u64) {
+        let waiting = self.waiting.borrow();
+        if let Some(quit) = waiting.get(&id).and_then(|work| work.quit.as_ref()) {
+            quit.store(true, Ordering::Relaxed);
+        }
     }
 
     const fn room(&self, may_wait: bool) -> &Room {
@@ -254,7 +289,8 @@ impl Works {
 
     /// Whether the program goes on for something.
     pub fn is_working(&self) -> bool {
-        !self.waiting.borrow().is_empty() || self.lasting.borrow().values().any(|one| one.keeps)
+        self.waiting.borrow().values().any(|one| one.keeps)
+            || self.lasting.borrow().values().any(|one| one.keeps)
     }
 
     /// Whether there can be something to finish or to tell.

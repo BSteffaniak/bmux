@@ -12,13 +12,14 @@
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
-use std::io;
+use std::io::{self, IsTerminal as _};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::disk::{self, Handle, On, Turn};
 use super::tasks::Task;
+use super::terminal::{self, Raw};
 use super::watch::{Watch, Watcher};
 use super::{Failure, Machine};
 use crate::access::{Denied, Need};
@@ -37,6 +38,8 @@ pub struct OpenFiles {
     closed: Cell<[bool; 3]>,
     /// The program ends: nobody waits for something to read any longer.
     ending: Arc<AtomicBool>,
+    /// The terminals that give each key at once.
+    raw: RefCell<Raw>,
 }
 
 /// An open file. It is closed when nothing uses it any longer.
@@ -57,6 +60,10 @@ impl OpenFile {
             file,
             unchangeable,
         }
+    }
+
+    pub(super) const fn file(&self) -> &Handle {
+        &self.file
     }
 
     fn read(&self, into: &mut [u8], position: Option<u64>) -> io::Result<usize> {
@@ -423,12 +430,14 @@ impl Machine {
     }
 
     /// [`Self::read_open`] of up to `length` bytes as a task, which also waits for them, and how
-    /// many bytes it can hold: 0 for what may wait. Needs nothing.
+    /// many bytes it can hold: 0 for what may wait. It ends early, and reads nothing, when `quit`
+    /// is set. Needs nothing.
     pub fn read_open_later(
         &self,
         number: i32,
         length: usize,
         position: Option<u64>,
+        quit: Arc<AtomicBool>,
     ) -> io::Result<(usize, Task<Vec<u8>>)> {
         let open = self.opened(number)?;
         let ending = Arc::clone(&self.open.ending);
@@ -441,7 +450,7 @@ impl Machine {
         };
         let task = Task::on_open(move || {
             while open.may_wait && !disk::wait(&open.file) {
-                if ending.load(Ordering::Relaxed) {
+                if ending.load(Ordering::Relaxed) || quit.load(Ordering::Relaxed) {
                     return Err(io::ErrorKind::Interrupted.into());
                 }
             }
@@ -452,6 +461,33 @@ impl Machine {
             Ok(bytes)
         });
         Ok((weight, task))
+    }
+
+    /// Whether an open file is a terminal. Needs nothing.
+    pub fn is_terminal(&self, number: i32) -> bool {
+        match number {
+            0..=2 => self.system.is_terminal(number),
+            _ => self
+                .opened(number)
+                .is_ok_and(|open| open.file.is_terminal()),
+        }
+    }
+
+    /// Columns and rows of a terminal. Needs nothing.
+    pub fn terminal_size(&self, number: i32) -> io::Result<(u16, u16)> {
+        terminal::size(self.opened(number)?.file())
+    }
+
+    /// Whether a terminal gives each key at once from now on. Needs nothing: it is a file that is
+    /// open.
+    pub fn set_raw(&self, number: i32, is_raw: bool) -> io::Result<()> {
+        let open = self.opened(number)?;
+        self.open.raw.borrow_mut().set(number, &open, is_raw)
+    }
+
+    /// Makes the terminals what they were before. Needs nothing.
+    pub fn restore_terminals(&self) {
+        drop(self.open.raw.take());
     }
 
     /// Lets the tasks end that wait for something to read. Needs nothing.

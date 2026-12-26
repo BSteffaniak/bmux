@@ -249,6 +249,7 @@ fn every_method_that_needs_a_permission_refuses_without() {
             "is_in_project",
             "is_own_manifest",
             "is_restricted",
+            "is_terminal",
             "is_written_at_once",
             "keep",
             "may_wait",
@@ -260,9 +261,12 @@ fn every_method_that_needs_a_permission_refuses_without() {
             "random_seed",
             "read_open",
             "read_open_later",
+            "restore_terminals",
+            "set_raw",
             "sleep",
             "stat_open",
             "sync_open",
+            "terminal_size",
             "time_zone",
             "unread_module",
             "wait_for",
@@ -285,7 +289,14 @@ fn only_the_machine_uses_the_crates_that_reach_the_system() {
                 look(&path, found);
             } else if path.extension().is_some_and(|end| end == "rs") {
                 let source = std::fs::read_to_string(&path).unwrap();
-                let crates = ["rustix", "sysinfo", "libc", "windows_sys", "notify"];
+                let crates = [
+                    "rustix",
+                    "sysinfo",
+                    "libc",
+                    "windows_sys",
+                    "notify",
+                    "bmux_terminal",
+                ];
                 if crates
                     .iter()
                     .any(|name| source.contains(&format!("{name}::")))
@@ -302,7 +313,7 @@ fn only_the_machine_uses_the_crates_that_reach_the_system() {
     );
     assert_eq!(
         found.into_iter().collect::<Vec<_>>(),
-        ["disk.rs", "os.rs", "watch.rs"]
+        ["disk.rs", "os.rs", "terminal.rs", "watch.rs"]
     );
 }
 

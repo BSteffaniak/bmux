@@ -37,6 +37,9 @@ switchy_async = { workspace = true, optional = true, features = [
     "tokio",
 ] }
 
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+rustix = { workspace = true, features = ["pty", "termios"] }
+
 [features]
 default = ["interrupt"]
 fail-on-warnings = [

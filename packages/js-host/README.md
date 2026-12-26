@@ -21,12 +21,13 @@ whole run, and time for one turn. Every host needs a thread with
 
 - `console`: `log`, `info`, `debug`, `warn`, `error`, `trace`, `assert`, `dir`,
   `dirxml`, `table`, `group`, `groupCollapsed`, `groupEnd`, `count`,
-  `countReset`, `time`, `timeLog`, `timeEnd`, with Node's `%` substitutions.
+  `countReset`, `time`, `timeLog`, `timeEnd`, `clear`, with Node's `%`
+  substitutions, and in colors on a terminal that has some.
 - `setTimeout`, `setInterval`, `setImmediate` and their `clear` functions (they
   return numbers), `queueMicrotask`, `performance.now()` and
   `performance.timeOrigin`.
 - `process`: `argv`, `env`, `exit()`, `exitCode`, `nextTick()`, `cwd()`,
-  `platform`, `arch`, `pid`, `stdout.write()`, `stderr.write()`.
+  `platform`, `arch`, `pid`, and the streams `stdin`, `stdout` and `stderr`.
 - `URL`, `URLSearchParams`, `TextEncoder`, `TextDecoder` (UTF-8 and UTF-16),
   `atob`, `btoa`, `structuredClone`, `DOMException`, `EventTarget`, `Event`,
   `AbortController`, `AbortSignal`, `global`.
@@ -74,12 +75,12 @@ A module that cannot be parsed is an error whose message says where.
 ## Node's modules
 
 There are `assert`, `buffer`, `constants`, `diagnostics_channel`, `events`,
-`fs`,
-`module`, `os`, `path`, `process`, `punycode`, `querystring`, `stream`,
+`fs`, `module`, `os`, `path`, `process`, `punycode`, `querystring`, `stream`,
 `stream/consumers`, `stream/promises`, `string_decoder`, `sys`, `timers`,
-`timers/promises`, `url` and `util`, with and without `node:`, for `require`,
-`import` and `process.getBuiltinModule`. Each is a file in `src/builtins/`,
-compiled when a script first asks for it, so scripts that use none pay for none.
+`timers/promises`, `tty`, `url` and `util`, with and without `node:`, for
+`require`, `import` and `process.getBuiltinModule`. Each is a file in
+`src/builtins/`, compiled when a script first asks for it, so scripts that use
+none pay for none.
 
 They follow Node 24.18.0, and `process.version` and `process.versions.node` say
 so: packages choose what they use by that number, and it is the version whose
@@ -121,6 +122,12 @@ What else differs from Node:
 - `Error.captureStackTrace(object)` writes the first line of `object.stack` at
   once; Node does when it is first read, with the `message` it has by then. An
   error's `stack` can only be set to a string.
+
+**`console`**
+
+- What a program puts in place of `process.stdout.write` or `stderr.write` gets
+  what is printed, but only one argument. `table` has no colors. What is printed
+  just after `stdout.end()` is not lost.
 
 **`fs`**
 
@@ -195,6 +202,12 @@ What else differs from Node:
   signals are kept but never called: a signal ends the program.
 - After `uncaughtException`, the ticks and microtasks that are left run before
   the next timer (in Node, some come after it).
+- `stdout` and `stderr` write at once, to pipes too, and end the program when
+  nobody reads `stdout` any longer, as `SIGPIPE` does others. Both get most
+  properties when a script first asks for one that is not there yet.
+- `stdin` is a `Readable` for files and pipes alike, not a `Socket`. While one
+  waits for input, the program can take 50 ms longer to end. On Windows, what is
+  typed after `pause()` or `unref()` can be lost.
 - `cpuUsage()` counts all time as `user`.
 - What differs in `permission` is [below](#access).
 
@@ -210,6 +223,18 @@ What else differs from Node:
 
 - Timers show themselves without the lists Node keeps them in, and setting one
   with a delay out of range does not warn.
+
+**`tty`**
+
+- There is no `net`, so `ReadStream` is a `Readable` and `WriteStream` a
+  `Writable`, neither a `Socket`.
+- `columns` and `rows` are the size at the moment they are read. `resize` comes up
+  to a quarter of a second late, as the size is looked at that often, and only
+  while somebody listens.
+- `getColorDepth` does not warn when `FORCE_COLOR` overrules `NO_COLOR`, and on
+  Windows takes every console for one of today's.
+- `setRawMode` ends with the program, but not when a signal ends that. On Windows,
+  keys that are no letters give nothing.
 
 **`url`**
 

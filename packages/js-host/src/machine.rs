@@ -8,6 +8,7 @@ mod disk;
 pub mod files;
 mod os;
 pub mod tasks;
+mod terminal;
 pub mod watch;
 
 use std::cell::OnceCell;

@@ -11,7 +11,8 @@ use std::ffi::{OsStr, OsString};
 use std::io;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::atomic::Ordering;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use bmux_js::host::Rooted;
@@ -199,10 +200,10 @@ impl Define<'_> {
                 let tell = rt.root_table().root(given(args, 0));
                 let args = args.get(1..).unwrap_or_default();
                 let (start, finish) = prepare(rt, &state, args)?;
-                state.works.start(rt, tell, start, |rt, state, result| {
+                let id = state.works.start(rt, tell, start, |rt, state, result| {
                     done(rt, state, result, finish)
                 });
-                Ok(Value::Undefined)
+                Ok(number_of(id))
             });
     }
 
@@ -266,9 +267,7 @@ fn define_watching(define: &mut Define<'_>) {
                 let all = all.iter().map(Rooted::value).collect();
                 Ok(Value::Object(rt.new_array(all)))
             });
-            // Far fewer than what a number can hold.
-            #[allow(clippy::cast_precision_loss)]
-            Ok(Value::Number(id as f64))
+            Ok(number_of(id))
         })
     });
     define.now("unwatch", |rt, state, args| {
@@ -281,6 +280,12 @@ fn define_watching(define: &mut Define<'_>) {
         state.works.keep_lasting(id, flag(args, 1));
         Ok(Value::Undefined)
     });
+}
+
+/// The number of some work, for scripts.
+#[allow(clippy::cast_precision_loss)] // Far fewer than what a number can hold.
+const fn number_of(id: u64) -> Value {
+    Value::Number(id as f64)
 }
 
 /// The object with the functions.
@@ -302,6 +307,7 @@ pub fn functions(rt: &mut Runtime, state: &Rc<State>) -> Value {
         define_changing(&mut define);
         define_open(&mut define);
         define_watching(&mut define);
+        define_works(&mut define);
     }
     object.value()
 }
@@ -514,6 +520,19 @@ fn define_open(define: &mut Define<'_>) {
     });
 }
 
+/// What goes on with work that was started, by its number.
+fn define_works(define: &mut Define<'_>) {
+    define.now("keepWork", |rt, state, args| {
+        let id = u64::from(bits(rt, args, 0)?);
+        state.works.keep(id, flag(args, 1));
+        Ok(Value::Undefined)
+    });
+    define.now("quitWork", |rt, state, args| {
+        state.works.quit(u64::from(bits(rt, args, 0)?));
+        Ok(Value::Undefined)
+    });
+}
+
 /// Reading and writing: at once without a copy of the bytes, later with one.
 fn define_reading(define: &mut Define<'_>) {
     // `(number, bytes, offset, length, position)`: how many bytes it read, 0 at the end.
@@ -537,8 +556,13 @@ fn define_reading(define: &mut Define<'_>) {
         let into = rt.root_table().root(given(args, 1));
         let size = rt.bytes_of(&into.value()).map_or(0, <[u8]>::len);
         let range = range(rt, args, size)?;
-        let start = state.machine.read_open_later(number, range.len(), place);
-        let start = start.map(|(weight, task)| Start::holding(weight, false, move |_| task));
+        let quit = Arc::<AtomicBool>::default();
+        let until = Arc::clone(&quit);
+        let start = state
+            .machine
+            .read_open_later(number, range.len(), place, until);
+        let start =
+            start.map(|(weight, task)| Start::holding(weight, false, move |_| task).until(quit));
         let finish = move |rt: &mut Runtime, _: &State, bytes: Vec<u8>| {
             // Its buffer may have been given away or cut meanwhile.
             let into = into.value();

@@ -2,7 +2,7 @@
 #![allow(clippy::disallowed_methods, clippy::disallowed_types)] // This is the way to it.
 
 use std::ffi::OsStr;
-use std::io::{self, Read, Write};
+use std::io::{self, IsTerminal as _, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -61,6 +61,11 @@ pub trait System {
 
     /// Waits for `duration`.
     fn sleep(&self, duration: Duration);
+
+    /// Whether standard input (0), output (1) or error (2) is a terminal.
+    fn is_terminal(&self, _number: i32) -> bool {
+        false
+    }
 
     /// Where `Math.random()` starts.
     fn random_seed(&self) -> u64;
@@ -145,6 +150,15 @@ impl System for NativeSystem {
 
     fn sleep(&self, duration: Duration) {
         std::thread::sleep(duration);
+    }
+
+    fn is_terminal(&self, number: i32) -> bool {
+        match number {
+            0 => io::stdin().is_terminal(),
+            1 => io::stdout().is_terminal(),
+            2 => io::stderr().is_terminal(),
+            _ => false,
+        }
     }
 
     fn random_seed(&self) -> u64 {

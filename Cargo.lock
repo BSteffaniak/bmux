@@ -6380,6 +6380,7 @@ dependencies = [
  "bmux_text_edit",
  "bmux_tui",
  "bmux_tui_components",
+ "rustix 1.1.6",
  "switchy_async",
 ]
 
@@ -6389,6 +6390,7 @@ version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_js",
  "bmux_js_resolve",
+ "bmux_terminal",
  "bmux_test_tmp",
  "bmux_ts",
  "memchr",

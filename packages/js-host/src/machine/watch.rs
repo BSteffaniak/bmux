@@ -329,7 +329,7 @@ mod backend {
 #[cfg(test)]
 mod tests {
     use super::{Change, Watcher};
-    use std::sync::mpsc::channel;
+    use std::sync::mpsc::{RecvTimeoutError, channel};
     use std::time::Duration;
 
     #[test]
@@ -353,8 +353,15 @@ mod tests {
             found.extend(watch.changes().take());
         }
         drop(watch);
+        // It may have told of the content of the last one, and then what told is gone.
+        let left = std::iter::from_fn(|| match told.recv_timeout(Duration::from_secs(20)) {
+            Ok(()) => Some(()),
+            Err(error) => {
+                assert_eq!(error, RecvTimeoutError::Disconnected);
+                None
+            }
+        });
+        assert!(left.count() <= 1);
         std::fs::remove_dir_all(&directory).unwrap();
-        // Nobody hears of that, and what told is gone.
-        assert!(told.recv_timeout(Duration::from_millis(100)).is_err());
     }
 }

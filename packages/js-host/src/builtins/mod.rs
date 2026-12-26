@@ -8,6 +8,7 @@
 mod buffer;
 mod files;
 mod natives;
+pub mod terminals;
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -47,6 +48,7 @@ const SOURCES: &[(&str, &str)] = &[
     ),
     ("internal/compare", include_str!("internal/compare.js")),
     ("internal/copy", include_str!("internal/copy.js")),
+    ("internal/cursor", include_str!("internal/cursor.js")),
     ("internal/deprecate", include_str!("internal/deprecate.js")),
     ("internal/directory", include_str!("internal/directory.js")),
     ("internal/errors", include_str!("internal/errors.js")),
@@ -65,8 +67,10 @@ const SOURCES: &[(&str, &str)] = &[
         "internal/stream-tools",
         include_str!("internal/stream-tools.js"),
     ),
+    ("internal/standard", include_str!("internal/standard.js")),
     ("internal/streams", include_str!("internal/streams.js")),
     ("internal/system", include_str!("internal/system.js")),
+    ("internal/terminal", include_str!("internal/terminal.js")),
     ("internal/timers", include_str!("internal/timers.js")),
     ("internal/watching", include_str!("internal/watching.js")),
     ("module", include_str!("module.js")),
@@ -81,6 +85,7 @@ const SOURCES: &[(&str, &str)] = &[
     ("string_decoder", include_str!("string_decoder.js")),
     ("timers", include_str!("timers.js")),
     ("timers/promises", include_str!("timers-promises.js")),
+    ("tty", include_str!("tty.js")),
     ("url", include_str!("url.js")),
     ("util", include_str!("util.js")),
     ("util/types", include_str!("util-types.js")),
@@ -138,6 +143,7 @@ pub fn costly(name: &str) -> &'static [&'static str] {
             "WriteStream",
             "promises",
         ],
+        "tty" => &["ReadStream", "WriteStream"],
         _ => &[],
     }
 }
@@ -237,6 +243,7 @@ impl State {
                 Ok(files::functions(rt, &state))
             });
             natives::define(rt, self, object);
+            terminals::define(rt, self, object);
             schedule::define(rt, self, object);
         }
         let listeners = self.listeners_of.borrow().as_ref().map(Rooted::value);

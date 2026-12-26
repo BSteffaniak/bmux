@@ -325,3 +325,170 @@ fn work_that_was_started_is_done_at_the_end() {
     );
     assert_eq!(count, 50);
 }
+
+/// What `code` prints after it called `ready()`, when `input` is written to it then. Its input ends
+/// there if it `reads` to the end; otherwise it stays open, and the program has to end by itself.
+fn with_input(code: &str, input: &[u8], reads: bool) -> (String, bool) {
+    use std::io::{BufRead as _, Read as _, Write as _};
+    let code = format!("const ready = () => console.log('ready'); {code}");
+    let mut child = program(&["-e", &code])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = std::io::BufReader::new(child.stdout.take().unwrap());
+    let mut text = String::new();
+    stdout.read_line(&mut text).unwrap();
+    let is_ready = text == "ready\n";
+    text.clear();
+    // It may have ended.
+    let _ = stdin.write_all(input);
+    let held = (!reads).then_some(stdin);
+    stdout.read_to_string(&mut text).unwrap();
+    let output = child.wait_with_output().unwrap();
+    drop(held);
+    assert_eq!(String::from_utf8(output.stderr).unwrap(), "");
+    (text, is_ready && output.status.success())
+}
+
+#[test]
+fn standard_input_is_a_stream() {
+    for (code, input, expected) in [
+        (
+            "let all = ''; process.stdin.setEncoding('utf8').on('data', (text) => { all += text; }).on('end', () => console.log(all, process.stdin.isTTY)); ready();",
+            "one\ntwo",
+            "one\ntwo undefined\n",
+        ),
+        (
+            "ready(); (async () => { let size = 0; for await (const part of process.stdin) size += part.length; console.log(size, process.stdin.destroyed); })()",
+            &"x".repeat(1 << 18),
+            "262144 true\n",
+        ),
+        (
+            "process.stdin.pause(); ready(); setTimeout(() => process.stdin.resume().on('data', (part) => console.log(String(part))), 100)",
+            "late",
+            "late\n",
+        ),
+        (
+            "ready(); process.stdin.pipe(process.stdout)",
+            "through",
+            "through",
+        ),
+    ] {
+        assert_eq!(
+            with_input(code, input.as_bytes(), true),
+            (expected.to_string(), true),
+            "{code}"
+        );
+    }
+}
+
+/// The other end stays open: only what the script does lets the program end.
+#[test]
+#[cfg(unix)]
+fn a_program_ends_when_nobody_listens_to_its_input() {
+    for (code, expected) in [
+        ("process.stdin; ready(); console.log('there')", "there\n"),
+        (
+            "process.stdin.on('data', (part) => { console.log(String(part)); process.stdin.unref(); }); ready();",
+            "a\n",
+        ),
+        (
+            "process.stdin.on('data', (part) => { console.log(String(part)); process.stdin.destroy(); }); ready();",
+            "a\n",
+        ),
+        (
+            "process.stdin.resume(); setTimeout(() => { process.stdin.pause(); ready(); }, 20)",
+            "",
+        ),
+        (
+            "process.stdin.resume(); setTimeout(() => { process.stdin.pause(); process.stdin.resume(); \
+             process.stdin.on('data', (part) => { console.log(String(part)); process.exit(); }); ready(); }, 10)",
+            "a\n",
+        ),
+        (
+            "ready(); (async () => { for await (const part of process.stdin) { console.log(String(part)); break; } })()",
+            "a\n",
+        ),
+    ] {
+        assert_eq!(
+            with_input(code, b"a", false),
+            (expected.to_string(), true),
+            "{code}"
+        );
+    }
+}
+
+/// A script whose input and output are a terminal of 80 by 24, in raw mode when it ends.
+#[test]
+#[cfg(target_os = "linux")]
+fn a_terminal_shows_colors_and_is_as_before() {
+    use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
+    use rustix::termios::{LocalModes, Winsize, tcgetattr, tcsetwinsize};
+    let screen = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).unwrap();
+    grantpt(&screen).unwrap();
+    unlockpt(&screen).unwrap();
+    let path = ptsname(&screen, Vec::new()).unwrap();
+    let size = Winsize {
+        ws_row: 24,
+        ws_col: 80,
+        ws_xpixel: 0,
+        ws_ypixel: 0,
+    };
+    tcsetwinsize(&screen, size).unwrap();
+    let mut other = std::fs::File::options();
+    let other = other.read(true).write(true);
+    let other = other.open(path.to_str().unwrap()).unwrap();
+    let code = "console.log({ a: 1 }, 'b'); console.log('%s', 'plain'); console.error([null]);
+        const { stdin, stdout, stderr } = process, tty = require('tty');
+        console.log(stdin.isTTY, stdin.setRawMode(true).isRaw, stdout.isTTY, stdout.columns, stdout.rows, stdout instanceof tty.WriteStream, stderr.hasColors());
+        stdin.resume(); setTimeout(() => process.exit(), 10);";
+    for (term, number, null) in [
+        ("xterm", "\x1b[33m1\x1b[39m", "\x1b[1mnull\x1b[22m"),
+        ("dumb", "1", "null"),
+    ] {
+        let mut command = program(&["-e", code]);
+        for name in [
+            "TMUX",
+            "CI",
+            "FORCE_COLOR",
+            "NO_COLOR",
+            "COLORTERM",
+            "TERM_PROGRAM",
+        ] {
+            command.env_remove(name);
+        }
+        let status = command
+            .env("TERM", term)
+            .stdin(other.try_clone().unwrap())
+            .stdout(other.try_clone().unwrap())
+            .stderr(other.try_clone().unwrap())
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let yes = |value: bool| {
+            if term == "dumb" {
+                value.to_string()
+            } else {
+                format!("\x1b[33m{value}\x1b[39m")
+            }
+        };
+        let of = |value: &str| number.replace('1', value);
+        let colored = term != "dumb";
+        let expected = format!(
+            "{{ a: {number} }} b\r\nplain\r\n[ {null} ]\r\n{on} {on} {on} {} {} {on} {}\r\n",
+            of("80"),
+            of("24"),
+            yes(colored),
+            on = yes(true),
+        );
+        let mut seen = vec![0; 4096];
+        let count = rustix::io::read(&screen, &mut seen).unwrap();
+        seen.truncate(count);
+        assert_eq!(String::from_utf8(seen).unwrap(), expected);
+        let modes = tcgetattr(&other).unwrap().local_modes;
+        assert!(modes.contains(LocalModes::ICANON | LocalModes::ECHO));
+    }
+}

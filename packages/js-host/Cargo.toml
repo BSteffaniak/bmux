@@ -24,8 +24,12 @@ rustix = { workspace = true, features = [
     "fs",
     "process",
     "system",
+    "termios",
     "time",
 ] }
+
+[target.'cfg(windows)'.dependencies]
+bmux_terminal = { workspace = true }
 
 # Elsewhere `rustix` has what hears of changes in files.
 [target.'cfg(not(any(target_os = "linux", target_os = "android")))'.dependencies]
@@ -34,11 +38,15 @@ notify = { workspace = true }
 [dev-dependencies]
 bmux_test_tmp = { workspace = true }
 
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+rustix = { workspace = true, features = ["pty"] }
+
 [features]
 default = ["time-zones"]
 fail-on-warnings = [
     "bmux_js/fail-on-warnings",
     "bmux_js_resolve/fail-on-warnings",
+    "bmux_terminal/fail-on-warnings",
     "bmux_ts/fail-on-warnings",
     "switchy_url/fail-on-warnings",
 ]

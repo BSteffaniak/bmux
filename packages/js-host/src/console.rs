@@ -23,14 +23,19 @@ pub struct Console {
     timers: BTreeMap<String, Duration>,
 }
 
-/// `args` as one line of output: `%` substitutions in a leading format string, strings as they
+/// `args` as one line of output on `stream`: `%` substitutions in a leading format string, strings as they
 /// are, and everything else inspected.
 ///
 /// # Errors
 ///
 /// * A conversion the format string asks for throws, or the script is being stopped.
-pub fn format(rt: &mut Runtime, state: &State, args: &[Value]) -> JsResult<String> {
-    format_with(rt, state, args, &state.shown_as())
+pub fn format(rt: &mut Runtime, state: &State, stream: Stream, args: &[Value]) -> JsResult<String> {
+    // Most is one text.
+    if let [Value::String(text)] = args {
+        return Ok(rt.string_text(*text));
+    }
+    let options = state.shown_on(rt, stream)?;
+    format_with(rt, state, args, &options)
 }
 
 /// [`format`] with other options for what is inspected.
@@ -240,7 +245,7 @@ fn duration_text(duration: Duration) -> String {
 
 impl State {
     /// Prints `text` and a line feed, inside the current groups.
-    fn print(&self, stream: Stream, text: &str) -> JsResult<()> {
+    fn print(&self, rt: &mut Runtime, stream: Stream, text: &str) -> JsResult<()> {
         let indentation = self.console.borrow().indentation;
         let mut line = String::with_capacity(text.len() + indentation + 1);
         if indentation == 0 {
@@ -251,17 +256,17 @@ impl State {
             line.push_str(&text.replace('\n', &format!("\n{spaces}")));
         }
         line.push('\n');
-        self.write(stream, line.as_bytes())
+        self.print_through(rt, stream, &line)
     }
 
     fn log(&self, rt: &mut Runtime, stream: Stream, args: &[Value]) -> JsResult<()> {
-        let text = format(rt, self, args)?;
-        self.print(stream, &text)
+        let text = format(rt, self, stream, args)?;
+        self.print(rt, stream, &text)
     }
 
     /// Warns about a use of the console that does nothing.
-    fn warn(&self, message: &str) -> JsResult<()> {
-        self.print(Stream::Err, &format!("Warning: {message}"))
+    fn warn(&self, rt: &mut Runtime, message: &str) -> JsResult<()> {
+        self.print(rt, Stream::Err, &format!("Warning: {message}"))
     }
 
     fn timer_line(
@@ -274,18 +279,21 @@ impl State {
         let label = label(rt, args)?;
         let start = self.console.borrow().timers.get(&label).copied();
         let Some(start) = start else {
-            return self.warn(&format!("No such label '{label}' for console.{method}()"));
+            return self.warn(
+                rt,
+                &format!("No such label '{label}' for console.{method}()"),
+            );
         };
         let took = self.machine.elapsed().saturating_sub(start);
         let mut text = format!("{label}: {}", duration_text(took));
         if let Some(rest) = args.get(1..).filter(|r| !r.is_empty() && !end) {
             text.push(' ');
-            text.push_str(&format(rt, self, rest)?);
+            text.push_str(&format(rt, self, Stream::Out, rest)?);
         }
         if end {
             self.console.borrow_mut().timers.remove(&label);
         }
-        self.print(Stream::Out, &text)
+        self.print(rt, Stream::Out, &text)
     }
 }
 
@@ -307,7 +315,7 @@ pub fn install(rt: &mut Runtime, state: &Rc<State>) {
         define(rt, name, |rt, state, args| state.log(rt, Stream::Err, args));
     }
     define(rt, "trace", |rt, state, args| {
-        let message = format(rt, state, args)?;
+        let message = format(rt, state, Stream::Err, args)?;
         let error = rt.new_error("Error", &message);
         let Value::Object(object) = error else {
             return Ok(());
@@ -318,7 +326,7 @@ pub fn install(rt: &mut Runtime, state: &Rc<State>) {
         let stack = rt.key("stack");
         let stack = rt.get(object, stack)?;
         let stack = rt.display_value(&stack);
-        state.print(Stream::Err, &stack)
+        state.print(rt, Stream::Err, &stack)
     });
     define(rt, "assert", |rt, state, args| {
         if args.first().is_some_and(|v| rt.truthy(v)) {
@@ -328,21 +336,24 @@ pub fn install(rt: &mut Runtime, state: &Rc<State>) {
         let text = match rest {
             [] => "Assertion failed".to_string(),
             [Value::String(_), ..] => {
-                format!("Assertion failed: {}", format(rt, state, rest)?)
+                format!(
+                    "Assertion failed: {}",
+                    format(rt, state, Stream::Err, rest)?
+                )
             }
-            _ => format!("Assertion failed {}", format(rt, state, rest)?),
+            _ => format!("Assertion failed {}", format(rt, state, Stream::Err, rest)?),
         };
-        state.print(Stream::Err, &text)
+        state.print(rt, Stream::Err, &text)
     });
     define(rt, "dir", |rt, state, args| {
-        let mut options = state.shown_as();
+        let mut options = state.shown_on(rt, Stream::Out)?;
         options.custom = false;
         if let Some(given @ Value::Object(_)) = args.get(1) {
             read_options(rt, given, &mut options)?;
         }
         let value = args.first().cloned().unwrap_or_default();
         let text = state.inspect(rt, &value, &options)?;
-        state.print(Stream::Out, &text)
+        state.print(rt, Stream::Out, &text)
     });
     define(rt, "count", |rt, state, args| {
         let label = label(rt, args)?;
@@ -352,7 +363,7 @@ pub fn install(rt: &mut Runtime, state: &Rc<State>) {
             *count += 1;
             *count
         };
-        state.print(Stream::Out, &format!("{label}: {count}"))
+        state.print(rt, Stream::Out, &format!("{label}: {count}"))
     });
     define(rt, "countReset", |rt, state, args| {
         let label = label(rt, args)?;
@@ -360,16 +371,17 @@ pub fn install(rt: &mut Runtime, state: &Rc<State>) {
         if known {
             return Ok(());
         }
-        state.warn(&format!("Count for '{label}' does not exist"))
+        state.warn(rt, &format!("Count for '{label}' does not exist"))
     });
     define(rt, "time", |rt, state, args| {
         let label = label(rt, args)?;
         let now = state.machine.elapsed();
         let known = state.console.borrow().timers.contains_key(&label);
         if known {
-            return state.warn(&format!(
-                "Label '{label}' already exists for console.time()"
-            ));
+            return state.warn(
+                rt,
+                &format!("Label '{label}' already exists for console.time()"),
+            );
         }
         state.console.borrow_mut().timers.insert(label, now);
         Ok(())
@@ -394,12 +406,26 @@ pub fn install(rt: &mut Runtime, state: &Rc<State>) {
         console.indentation = console.indentation.saturating_sub(2);
         Ok(())
     });
+    define(rt, "clear", |rt, state, _| {
+        let dumb = |rt: &mut Runtime| {
+            let term = rt.get_global("process")?;
+            let key = rt.key("env");
+            let env = rt.get_v(&term, key)?;
+            let key = rt.key("TERM");
+            let term = rt.get_v(&env, key)?;
+            Ok::<_, Throw>(rt.display_value(&term) == "dumb")
+        };
+        if state.machine.is_terminal(1) && !dumb(rt)? {
+            state.print_through(rt, Stream::Out, "\x1b[1;1H\x1b[0J")?;
+        }
+        Ok(())
+    });
     define(rt, "table", |rt, state, args| {
         let text = match table(rt, state, args)? {
             Some(text) => text,
-            None => format(rt, state, args.get(..1).unwrap_or_default())?,
+            None => format(rt, state, Stream::Out, args.get(..1).unwrap_or_default())?,
         };
-        state.print(Stream::Out, &text)
+        state.print(rt, Stream::Out, &text)
     });
     let console = Value::Object(console);
     let name = rt.string_value("console");

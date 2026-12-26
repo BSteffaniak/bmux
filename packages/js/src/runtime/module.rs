@@ -270,12 +270,12 @@ impl Runtime {
         Ok(idx)
     }
 
-    /// Loads the modules `name` imports; returns their indices.
     /// An atom as text, for the host.
     fn export_name(&self, name: Atom) -> String {
         self.atoms.string(name).map_or_default(ToString::to_string)
     }
 
+    /// Loads the modules `name` imports; returns their indices.
     fn load_requests(
         &mut self,
         module: usize,

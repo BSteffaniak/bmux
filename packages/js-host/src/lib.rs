@@ -11,6 +11,7 @@
 
 mod access;
 mod builtins;
+mod colors;
 mod commonjs;
 mod console;
 mod data;
