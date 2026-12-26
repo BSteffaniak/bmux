@@ -1,0 +1,98 @@
+function {
+  value: [Function: ErrorPrepareStackTrace],
+  writable: true,
+  enumerable: false,
+  configurable: true
+}
+## when it runs
+0
+1 true true 2 true true
+object 7 2
+true 3 []
+outer
+## call sites
+CallSite {} [object Object] [] {} CallSite
+getColumnNumber getEnclosingColumnNumber getEnclosingLineNumber getEvalOrigin getFileName getFunction getFunctionName getLineNumber getMethodName getPosition getPromiseIndex getScriptNameOrSourceURL getThis getTypeName isAsync isConstructor isEval isNative isPromiseAll isToplevel toString
+getColumnNumber 15
+getEnclosingColumnNumber 1
+getEnclosingLineNumber 1
+getEvalOrigin undefined
+getFileName node-call-sites.js
+getFunction [Function (anonymous)]
+getFunctionName null
+getLineNumber 11
+getMethodName null
+getPosition 537
+getPromiseIndex null
+getScriptNameOrSourceURL node-call-sites.js
+getThis an object
+getTypeName Object
+isAsync false
+isConstructor false
+isEval false
+isNative false
+isPromiseAll false
+isToplevel false
+toString Object.<anonymous> (node-call-sites.js:11:15)
+k.method     K | method | method | false | false | undefined | undefined | 3 | K.method (node-call-sites.js:42:21)
+k.q r        K | q r | q r | false | false | undefined | undefined | 3 | q r (node-call-sites.js:43:20)
+k.7          K | 7 | 7 | false | false | undefined | undefined | 3 | 7 (node-call-sites.js:44:16)
+k.field      K | field | field | false | false | undefined | undefined | 11 | K.field (node-call-sites.js:49:32)
+k.κ          K | κ | κ | false | false | undefined | undefined | 3 | K.κ (node-call-sites.js:51:16)
+static       K | still | still | false | false | undefined | undefined | 10 | K.still (node-call-sites.js:45:27)
+getter       K | get got | got | false | false | undefined | undefined | 3 | get got (node-call-sites.js:46:22)
+static getter K | get sgot | sgot | false | false | undefined | undefined | 10 | get sgot (node-call-sites.js:47:30)
+generator    K | gen | gen | false | false | undefined | undefined | 3 | K.gen (node-call-sites.js:50:19)
+new           | K |  | false | true | undefined | undefined | true | new K (node-call-sites.js:41:30)
+subclass     L | method | method | false | false | undefined | undefined | 3 | L.method (node-call-sites.js:42:21)
+super        L | method | method | false | false | undefined | undefined | 3 | L.method (node-call-sites.js:42:21)
+super new     | K |  | false | true | undefined | undefined | true | new K (node-call-sites.js:41:30)
+new L         | L |  | false | true | undefined | undefined | true | new L (node-call-sites.js:60:58)
+o.method     Object | method | method | false | false | object | function | 3 | Object.method (node-call-sites.js:66:21)
+o.fn         Object | fn | fn | false | false | object | function | 36 | Object.fn (node-call-sites.js:66:57)
+o.other      Object | named | other | false | false | object | function | 75 | Object.named [as other] (node-call-sites.js:66:101)
+o.d.e        Object | d.e | d.e | false | false | object | function | 119 | d.e (node-call-sites.js:66:140)
+o.comp1      Object | comp1 | comp1 | false | false | object | function | 75 | Object.comp1 (node-call-sites.js:67:99)
+o.above      Object | above | above | false | false | object | function | 123 | Object.above (node-call-sites.js:67:140)
+getter       Object | get got | got | false | false | object | function | 3 | get got (node-call-sites.js:67:22)
+setter       Object | set put | put | false | false | object | function | 33 | set put (node-call-sites.js:67:64)
+new F         | F |  | false | true | object | function | true | new F (node-call-sites.js:73:30)
+F.proto      F | named | proto | false | false | object | function | 21 | F.named [as proto] (node-call-sites.js:74:47)
+null          | named |  | true | false | object | function | 75 | named (node-call-sites.js:66:101)
+number       Number | named |  | false | false | object | function | 75 | Number.named (node-call-sites.js:66:101)
+string       String | named |  | false | false | object | function | 75 | String.named (node-call-sites.js:66:101)
+array        Array | named |  | false | false | object | function | 75 | Array.named (node-call-sites.js:66:101)
+function     function | named |  | false | false | function | function | 75 | function.named (node-call-sites.js:66:101)
+no proto     Object | named |  | false | false | object | function | 75 | Object.named (node-call-sites.js:66:101)
+tag          Tagged | named |  | false | false | object | function | 75 | Tagged.named (node-call-sites.js:66:101)
+own          Object | named |  | false | false | object | function | 75 | Object.named (node-call-sites.js:66:101)
+proxy        Proxy | named |  | false | false | object | function | 75 | Proxy.named (node-call-sites.js:66:101)
+map          Map | named |  | false | false | object | function | 75 | Map.named (node-call-sites.js:66:101)
+math         Math | named |  | false | false | object | function | 75 | Math.named (node-call-sites.js:66:101)
+global        | named |  | true | false | object | function | 75 | named (node-call-sites.js:66:101)
+created      F | named |  | false | false | object | function | 75 | F.named (node-call-sites.js:66:101)
+prototype    Object | named |  | false | false | object | function | 75 | Object.named (node-call-sites.js:66:101)
+strict 5     Number | method |  | false | false | undefined | undefined | 3 | Number.method (node-call-sites.js:42:21)
+bound        Object | named | other | false | false | object | function | 75 | Object.named [as other] (node-call-sites.js:66:101)
+alias        Object | method | alias | false | false | undefined | undefined | 3 | Object.method [as alias] (node-call-sites.js:42:21)
+two names    Object | named |  | false | false | object | function | 37 | Object.named (node-call-sites.js:83:63)
+anonymous     |  |  | true | false | object | function | 26 | node-call-sites.js:84:32
+strict        | strict |  | true | false | undefined | undefined | 23 | strict (node-call-sites.js:85:64)
+renamed       | changed |  | true | false | object | function | 35 | changed (node-call-sites.js:86:41)
+callback      | each |  | true | false | object | function | 32 | each (node-call-sites.js:87:57)
+true undefined inEval 1 29 string inEval (<anonymous>:1:29)
+## what it returns
+made
+inside
+undefined [Error: inspected]
+Error: u
+Error: nested
+2
+1
+0
+made for TypeError
+mine
+Error: late
+RangeError: through
+    at Object.<anonymous> (node-call-sites.js:112:19)
+Error: again

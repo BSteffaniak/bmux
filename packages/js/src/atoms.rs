@@ -630,6 +630,14 @@ impl Atoms {
         self.push_str(ConstStr::from_slice(units), hash, false)
     }
 
+    /// The atom of the ASCII name `name`, if anything has interned it.
+    pub(crate) fn known(&self, name: &str) -> Option<Atom> {
+        let units: Vec<u16> = name.bytes().map(u16::from).collect();
+        let hash = units_hash(&units);
+        self.in_base(&units, hash)
+            .or_else(|| self.own(&units, hash))
+    }
+
     /// Interns a compile-time string as a string atom, keeping `s` itself as the atom's
     /// string when the text is new (no copy).
     pub fn intern_const(&mut self, s: &ConstStr) -> Atom {

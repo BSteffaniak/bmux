@@ -27,8 +27,8 @@ use crate::atoms::names;
 use crate::bytecode::FunctionCode;
 use crate::heap::Heap;
 use crate::object::{ObjectKind, Slot};
-use crate::runtime::Runtime;
-use crate::shape::ACCESSOR;
+use crate::runtime::call_sites::CallSite;
+use crate::runtime::{Frame, Runtime};
 use crate::string::JsStr;
 use crate::value::{Gc, JsResult, PropertyKey, Value};
 
@@ -46,26 +46,92 @@ const CHECKPOINT_BYTES: usize = 4096;
 
 /// One captured frame.
 #[derive(Debug, Clone)]
-struct CapturedFrame {
-    code: Rc<FunctionCode>,
-    pc: u32,
-    construct: bool,
+pub struct CapturedFrame {
+    pub(crate) code: Rc<FunctionCode>,
+    pub(crate) pc: u32,
+    pub(crate) construct: bool,
 }
 
-/// An error object's stack trace: captured frames until first read, then the formatted text.
+impl CapturedFrame {
+    /// Its code came from `eval` or `new Function`.
+    pub(crate) fn is_eval(&self) -> bool {
+        &**self.code.script_name() == "eval"
+    }
+
+    /// The byte offset of the call in its source.
+    fn offset(&self) -> u32 {
+        self.code
+            .positions()
+            .and_then(|p| p.at(self.pc))
+            .unwrap_or(self.code.span.0)
+    }
+
+    /// The UTF-16 code units before the call in its source.
+    pub(crate) fn units_before(&self) -> u32 {
+        let before = self
+            .code
+            .source()
+            .and_then(|source| source.get(..self.offset() as usize));
+        before.map_or(0, |text| to_u32(text.encode_utf16().count()))
+    }
+}
+
+/// An error object's stack trace: captured frames until first read, then what `stack` is.
 #[derive(Debug, Clone)]
-pub struct ErrorStack {
-    frames: Box<[CapturedFrame]>,
-    text: Option<Rc<str>>,
+pub enum ErrorStack {
+    /// The calls.
+    Frames(Box<[CapturedFrame]>),
+    /// The calls of an error made while a script asked for them.
+    Sites(Box<[CallSite]>),
+    /// The formatted text.
+    Text(Rc<str>),
+    /// What the script's `Error.prepareStackTrace` made.
+    Made(Value),
 }
 
 impl ErrorStack {
     /// The `malloc` memory of it, its frames and its text.
     pub(crate) fn heap_bytes(&self) -> usize {
         size_of::<Self>()
-            + self.frames.len() * size_of::<CapturedFrame>()
-            + self.text.as_ref().map_or(0, |t| t.len())
+            + match self {
+                Self::Frames(frames) => size_of_val::<[_]>(frames),
+                Self::Sites(sites) => size_of_val::<[_]>(sites),
+                Self::Text(text) => text.len(),
+                Self::Made(_) => 0,
+            }
             + 2 * crate::heap::external::BLOCK
+    }
+
+    /// The values it keeps alive.
+    pub(crate) fn for_each_value(&self, mut each: impl FnMut(&Value)) {
+        match self {
+            Self::Sites(sites) => {
+                for site in sites {
+                    each(&site.this);
+                    if let Some(function) = site.function {
+                        each(&Value::Object(function));
+                    }
+                }
+            }
+            Self::Made(value) => each(value),
+            Self::Frames(_) | Self::Text(_) => {}
+        }
+    }
+
+    /// The frames, as call sites.
+    fn sites(self) -> Vec<CallSite> {
+        match self {
+            Self::Sites(sites) => sites.into_vec(),
+            Self::Frames(frames) => frames
+                .into_iter()
+                .map(|frame| CallSite {
+                    frame,
+                    this: Value::Undefined,
+                    function: None,
+                })
+                .collect(),
+            Self::Text(_) | Self::Made(_) => Vec::new(),
+        }
     }
 }
 
@@ -105,7 +171,7 @@ impl RejectionTracker {
 
 /// Line starts (and checkpoints within long lines) of one source text.
 #[derive(Debug)]
-pub(crate) struct SourceIndex {
+pub struct SourceIndex {
     source: std::sync::Arc<str>,
     /// (byte offset, zero-based line, zero-based UTF-16 column), ascending; every line start
     /// is one, so no line terminator lies between a mark and the next.
@@ -169,16 +235,8 @@ impl Runtime {
     /// `Error.stackTraceLimit` when it is a number (read without running getters); `None`
     /// (V8 then gives errors no stack) captures no frames, so `stack` is just the header, as
     /// the error stack accessor proposal requires a string.
-    fn stack_trace_limit(&self) -> Option<usize> {
-        let e = self.intrinsics.error;
-        let (_, p) = self
-            .heap
-            .obj(e)
-            .get_named(&self.shapes, names::STACK_TRACE_LIMIT)?;
-        if p.attrs & ACCESSOR != 0 {
-            return None;
-        }
-        let Slot::Data(v) = p.slot else {
+    fn stack_trace_limit(limit: Option<Slot>) -> Option<usize> {
+        let Slot::Data(v) = limit? else {
             return None;
         };
         let n = v.as_number()?;
@@ -195,13 +253,14 @@ impl Runtime {
     /// Leaves the functions of the script `name` out of the stack traces of errors created from
     /// now on: those of a host's own scripts say nothing to people.
     pub fn hide_in_stacks(&mut self, name: &str) {
-        self.hidden_scripts.insert(std::sync::Arc::from(name));
+        self.traces.hidden.insert(std::sync::Arc::from(name));
     }
 
     /// Captures the active frames for an error created now. With `skip_to`, frames above and
     /// including the topmost call of that function are left out (`Error.captureStackTrace`).
     pub(crate) fn capture_stack(&self, skip_to: Option<Gc>) -> ErrorStack {
-        let limit = self.stack_trace_limit().unwrap_or(0);
+        let (limit, prepare) = self.error_settings();
+        let limit = Self::stack_trace_limit(limit).unwrap_or(0);
         let top = skip_to.map_or(self.frames.len(), |f| {
             self.frames
                 .iter()
@@ -211,42 +270,76 @@ impl Runtime {
         let frames = self.frames[..top]
             .iter()
             .rev()
-            .filter(|fr| !self.hidden_scripts.contains(fr.code.script_name()))
-            .take(limit)
-            .map(|fr| CapturedFrame {
-                code: fr.code.clone(),
-                pc: to_u32(fr.pc.saturating_sub(1)),
-                construct: fr.construct,
-            })
-            .collect();
-        ErrorStack { frames, text: None }
+            .filter(|fr| !self.traces.hidden.contains(fr.code.script_name()))
+            .take(limit);
+        let captured = |fr: &Frame| CapturedFrame {
+            code: fr.code.clone(),
+            pc: to_u32(fr.pc.saturating_sub(1)),
+            construct: fr.construct,
+        };
+        if !self.wants_call_sites(prepare.as_ref()) {
+            return ErrorStack::Frames(frames.map(captured).collect());
+        }
+        let sites = frames.map(|fr| CallSite {
+            frame: captured(fr),
+            this: fr.this.get(),
+            function: fr.callee,
+        });
+        ErrorStack::Sites(sites.collect())
     }
 
-    /// The `stack` text of error object `o`, formatted on first read; `None` when it has no
-    /// captured stack.
+    /// The `stack` of error object `o`, made on first read; `None` when it has no captured
+    /// stack.
     ///
     /// # Errors
     ///
-    /// * Reading `name` or `message` for the header throws.
-    pub(crate) fn error_stack_text(&mut self, o: Gc) -> JsResult<Option<Rc<str>>> {
-        let frames = match &self.heap.obj(o).kind {
-            ObjectKind::Error(Some(s)) => match &s.text {
-                Some(t) => return Ok(Some(t.clone())),
-                None => s.frames.clone(),
+    /// * Reading `name` or `message` for the header throws, or `Error.prepareStackTrace` does.
+    pub(crate) fn error_stack(&mut self, o: Gc) -> JsResult<Option<Value>> {
+        let stack = match &self.heap.obj(o).kind {
+            ObjectKind::Error(Some(s)) => match &**s {
+                ErrorStack::Text(text) => {
+                    let text = text.clone();
+                    return Ok(Some(Value::String(JsStr::from_text(
+                        &*text,
+                        &mut self.heap,
+                    ))));
+                }
+                ErrorStack::Made(value) => return Ok(Some(value.clone())),
+                captured => captured.clone(),
             },
             _ => return Ok(None),
         };
-        let header = self.error_header(o)?;
-        let text: Rc<str> = Rc::from(self.format_stack(&header, &frames));
+        let value = self.stack_value(o, stack)?;
+        let known = match &value {
+            Value::String(text) => ErrorStack::Text(Rc::from(self.string_text(*text))),
+            value => ErrorStack::Made(value.clone()),
+        };
         if let ObjectKind::Error(Some(s)) = &mut self.heap.obj_mut(o).kind {
-            s.text = Some(text.clone());
-            s.frames = Box::default();
+            **s = known;
         }
-        Ok(Some(text))
+        Ok(Some(value))
+    }
+
+    /// What `stack` is for `o` with the captured `stack`.
+    fn stack_value(&mut self, o: Gc, stack: ErrorStack) -> JsResult<Value> {
+        if let Some(prepare) = self.prepare_stack_trace()? {
+            return self.prepared_stack(&prepare, o, stack.sites());
+        }
+        let mut text = self.error_header(o)?;
+        let mut add = |frame: &CapturedFrame| {
+            text.push_str("\n    at ");
+            self.format_frame(frame, &mut text);
+        };
+        match &stack {
+            ErrorStack::Frames(frames) => frames.iter().for_each(add),
+            ErrorStack::Sites(sites) => sites.iter().for_each(|site| add(&site.frame)),
+            ErrorStack::Text(_) | ErrorStack::Made(_) => {}
+        }
+        Ok(Value::String(JsStr::from_text(text, &mut self.heap)))
     }
 
     /// `Error.prototype.toString`'s result for the stack header.
-    fn error_header(&mut self, o: Gc) -> JsResult<String> {
+    pub(crate) fn error_header(&mut self, o: Gc) -> JsResult<String> {
         let name = self.get(o, names::NAME.into())?;
         let name = if name.is_undefined() {
             "Error".to_string()
@@ -266,51 +359,59 @@ impl Runtime {
         })
     }
 
-    fn format_stack(&mut self, header: &str, frames: &[CapturedFrame]) -> String {
-        let mut out = String::from(header);
-        for f in frames {
-            out.push_str("\n    at ");
-            let code = &f.code;
-            let eval = &**code.script_name() == "eval";
-            let file = if eval || code.script_name().is_empty() {
-                "<anonymous>"
-            } else {
-                code.script_name()
-            };
-            let mut name = code.name.to_rust_string();
-            if name.is_empty() && eval {
-                name = "eval".into();
-            }
-            let location = match self.code_position(code, f.pc) {
-                Some((line, col)) => format!("{file}:{line}:{col}"),
-                None => file.to_string(),
-            };
-            if f.construct {
-                if name.is_empty() {
-                    name = "<anonymous>".into();
-                }
-                out.push_str("new ");
-            }
-            if name.is_empty() {
-                out.push_str(&location);
-            } else {
-                out.push_str(&name);
-                out.push_str(" (");
-                out.push_str(&location);
-                out.push(')');
-            }
+    fn format_frame(&mut self, frame: &CapturedFrame, out: &mut String) {
+        let mut name = frame.code.name.to_rust_string();
+        if name.is_empty() && frame.is_eval() {
+            name = "eval".into();
         }
-        out
+        let place = self.frame_place(frame);
+        if frame.construct {
+            if name.is_empty() {
+                name = "<anonymous>".into();
+            }
+            out.push_str("new ");
+        }
+        if name.is_empty() {
+            out.push_str(&place);
+        } else {
+            out.push_str(&name);
+            out.push_str(" (");
+            out.push_str(&place);
+            out.push(')');
+        }
+    }
+
+    /// The file, line and column of the call.
+    pub(crate) fn frame_place(&mut self, frame: &CapturedFrame) -> String {
+        let code = &frame.code;
+        let file = if frame.is_eval() || code.script_name().is_empty() {
+            "<anonymous>"
+        } else {
+            code.script_name()
+        };
+        match self.code_position(code, frame.pc) {
+            Some((line, col)) => format!("{file}:{line}:{col}"),
+            None => file.to_string(),
+        }
     }
 
     /// The one-based (line, column) of instruction `pc` of `code`.
-    fn code_position(&mut self, code: &FunctionCode, pc: u32) -> Option<(u32, u32)> {
-        let source = code.source()?;
+    pub(crate) fn code_position(&mut self, code: &FunctionCode, pc: u32) -> Option<(u32, u32)> {
         let offset = code
             .positions()
             .and_then(|p| p.at(pc))
             .unwrap_or(code.span.0);
-        let cache = &mut self.source_index;
+        self.source_position(code, offset)
+    }
+
+    /// The one-based (line, column) where `code` starts.
+    pub(crate) fn function_position(&mut self, code: &FunctionCode) -> Option<(u32, u32)> {
+        self.source_position(code, code.span.0)
+    }
+
+    fn source_position(&mut self, code: &FunctionCode, offset: u32) -> Option<(u32, u32)> {
+        let source = code.source()?;
+        let cache = &mut self.traces.sources;
         let i = cache
             .iter()
             .position(|s| std::sync::Arc::ptr_eq(&s.source, source))
@@ -346,10 +447,9 @@ impl Runtime {
             *slot = Some(Box::new(stack));
             return Ok(());
         }
-        let header = self.error_header(o)?;
-        let text = self.format_stack(&header, &stack.frames);
+        let value = self.stack_value(o, stack)?;
         let desc = crate::runtime::ops::PropDesc {
-            value: Some(Value::String(JsStr::from_text(text, &mut self.heap))),
+            value: Some(value),
             writable: Some(true),
             enumerable: Some(false),
             configurable: Some(true),

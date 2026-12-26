@@ -111,6 +111,9 @@ output the tests hold them to. `process.versions.bmux` tells `bmux js` apart.
 - The messages of `assert` have no colors, not even on a terminal.
 - `assert.deepEqual([1], [null])` throws. Node takes `null` in an expected array
   for equal to anything there, a mistake that only the loose comparison has.
+- What the call sites of `Error.prepareStackTrace` do not tell is in the README
+  of `bmux_js`. Node's own frames and those of built-in functions are not among
+  them.
 - `Error.captureStackTrace(object)` writes the first line of `object.stack` at
   once; Node does when it is first read, with the `message` it has by then. An
   error's `stack` can only be set to a string.

@@ -215,9 +215,7 @@ fn stack_getter(rt: &mut Runtime, this: &Value, _: &[Value], _: Option<&Value>) 
     let Value::Object(o) = this else {
         return rt.type_error("Error.prototype.stack getter called on non-object");
     };
-    Ok(rt.error_stack_text(*o)?.map_or(Value::Undefined, |t| {
-        Value::String(JsStr::from_text(&*t, &mut rt.heap))
-    }))
+    Ok(rt.error_stack(*o)?.unwrap_or_default())
 }
 
 fn stack_setter(

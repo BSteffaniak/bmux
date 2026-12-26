@@ -1,6 +1,7 @@
 //! The runtime: heap, VM state, intrinsics and the embedding API.
 
 mod call;
+pub(crate) mod call_sites;
 pub(crate) mod code_paths;
 pub mod diagnostics;
 mod eval;
@@ -671,12 +672,9 @@ pub struct Runtime {
     pub(crate) random_state: u64,
     pub(crate) host_roots: Rc<crate::host::RootTable>,
     pub(crate) deadline: Rc<std::cell::Cell<Option<std::time::Instant>>>,
-    /// Line tables of recently symbolized sources (error stacks).
-    pub(crate) source_index: Vec<diagnostics::SourceIndex>,
-    /// The scripts [`Runtime::hide_in_stacks`] names.
-    pub(crate) hidden_scripts: std::collections::BTreeSet<std::sync::Arc<str>>,
     /// `HostPromiseRejectionTracker` records.
     pub(crate) rejections: diagnostics::RejectionTracker,
+    pub(crate) traces: call_sites::StackTraces,
 }
 
 /// A handle that keeps a value alive across calls (see [`Runtime::persist`]).
@@ -816,9 +814,8 @@ impl Runtime {
             random_state: RANDOM_STATE,
             host_roots: Rc::default(),
             deadline: Rc::default(),
-            source_index: Vec::new(),
-            hidden_scripts: std::collections::BTreeSet::new(),
             rejections: diagnostics::RejectionTracker::default(),
+            traces: call_sites::StackTraces::default(),
         }
     }
 
@@ -1849,6 +1846,9 @@ impl Runtime {
             }
         }
         self.rejections.mark(heap);
+        if let Some(prototype) = self.traces.prototype {
+            heap.mark(prototype);
+        }
         self.intrinsics.mark(heap);
         realm::mark_states(&self.realms, heap);
         self.modules.mark(heap);

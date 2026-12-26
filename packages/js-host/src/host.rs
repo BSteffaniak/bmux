@@ -365,6 +365,7 @@ impl Host {
         complete_later(&mut rt, &state, prelude.as_ref(), &process);
         define_buffer(&mut rt, &state);
         install_timers(&mut rt, &state);
+        rt.offer_prepare_stack_trace();
         rt.set_module_host(Box::new(Modules(Rc::clone(&state))));
         let meta = Rc::clone(&state);
         rt.set_import_meta_hook(Some(Rc::new(move |rt, object, name| {

@@ -251,6 +251,7 @@ fn external_size(o: &Object) -> usize {
         ObjectKind::Bound(b) => b.heap_bytes(),
         ObjectKind::RegExp(r) => r.heap_bytes(),
         ObjectKind::Error(Some(s)) => s.heap_bytes(),
+        ObjectKind::CallSite(_) => boxed::<crate::runtime::call_sites::CallSite>(),
         ObjectKind::FinalizationRegistry(r) => r.heap_bytes(),
         _ => 0,
     };
@@ -1499,7 +1500,15 @@ fn object_children(space: &Space, o: &Object, f: &mut impl Edge) -> usize {
         | ObjectKind::Number(_)
         | ObjectKind::Symbol(_)
         | ObjectKind::Date(_) => {}
-        ObjectKind::Error(Some(s)) => external += s.heap_bytes(),
+        ObjectKind::Error(Some(s)) => {
+            external += s.heap_bytes();
+            s.for_each_value(|value| visit_value(f, value));
+        }
+        ObjectKind::CallSite(site) => {
+            external += boxed::<crate::runtime::call_sites::CallSite>();
+            visit_value(f, &site.this);
+            visit_opt(f, site.function);
+        }
         ObjectKind::String(s) => f.edge(s.0),
         ObjectKind::BigInt(b) => f.edge(b.0),
         ObjectKind::StringIterator(it) => {

@@ -155,3 +155,21 @@ fn the_global_buffer_is_made_when_it_is_used() {
     );
     assert_eq!(run("Buffer = 1; console.log(Buffer);").out, "1\n");
 }
+
+#[test]
+fn a_failed_assertion_reads_little_of_a_long_line() {
+    // One line, as a bundle has them: an unanchored search over it would take minutes.
+    let long = "a".repeat(1 << 20);
+    let code = format!(
+        "const assert = require('assert'); const start = performance.now(); let text; \
+         /* {long} */ try {{ assert.ok(0) }} catch (error) {{ text = error.message }} \
+         /* {long} */ console.log(text, performance.now() - start < 2000); \
+         try {{ assert('{long}' === 1) }} catch (error) {{ console.log(error.message.length) }}"
+    );
+    let ended = run(&code);
+    assert_eq!(
+        ended.out, "The expression evaluated to a falsy value:\n\n  assert.ok(0)\n true\n10047\n",
+        "{}",
+        ended.err
+    );
+}

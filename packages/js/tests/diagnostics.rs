@@ -187,3 +187,58 @@ fn rejection_tracking() {
     assert!(matches!(r[0].reason, Value::Object(_)));
     assert!(matches!(r[0].promise, Value::Object(_)));
 }
+
+#[test]
+fn a_script_can_make_stacks_from_call_sites() {
+    let made = eval(
+        "Error.prepareStackTrace = (error, sites) => \
+           sites.map((s) => `${s} ${s.getLineNumber()} ${s.getTypeName()}`).join('; ');\n\
+         class Widget { make() { return new Error('x').stack; } }\n\
+         new Widget().make()",
+    );
+    assert_eq!(
+        made,
+        "Widget.make (https://example.com/app.js:2:32) 2 Widget; \
+         https://example.com/app.js:3:14 3 null"
+    );
+    // Without one there is nothing on `Error`, and a host's default one changes nothing.
+    assert_eq!(eval("'prepareStackTrace' in Error"), "false");
+    let source = "function f() { return new Error('x').stack; } f()";
+    let mut rt = Runtime::new(RuntimeOptions::default());
+    let plain = eval_in(&mut rt, source);
+    rt.offer_prepare_stack_trace();
+    assert_eq!(
+        eval_in(&mut rt, "typeof Error.prepareStackTrace"),
+        "function"
+    );
+    assert_eq!(eval_in(&mut rt, "f()"), plain.replace(":1:47", ":1:1"));
+}
+
+#[test]
+fn call_sites_and_what_was_made_of_them_stay_alive() {
+    let mut rt = Runtime::new(RuntimeOptions::default());
+    eval_in(
+        &mut rt,
+        "Error.prepareStackTrace = (error, sites) => ({ sites });\n\
+         var read = [], kept = [];\n\
+         for (let i = 0; i < 20; i++) {\n\
+           const error = (function () { return new Error('x'); }).call({ name: `n${i}` });\n\
+           (i % 2 ? read : kept).push(error); if (i % 2) error.stack;\n\
+         }",
+    );
+    rt.collect_garbage();
+    eval_in(
+        &mut rt,
+        "for (let i = 0; i < 5000; i++) ({ name: `other${i}` })",
+    );
+    rt.collect_garbage();
+    let names = eval_in(
+        &mut rt,
+        "[...read, ...kept].map((e) => e.stack.sites[0].getThis().name).join()",
+    );
+    let expected: Vec<String> = (0..10)
+        .map(|i| format!("n{}", 2 * i + 1))
+        .chain((0..10).map(|i| format!("n{}", 2 * i)))
+        .collect();
+    assert_eq!(names, expected.join(","));
+}

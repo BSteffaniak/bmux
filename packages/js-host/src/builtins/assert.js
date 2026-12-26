@@ -52,20 +52,30 @@
     } }[name];
   }
 
+  // How much of a line is looked at on each side of a call.
+  const MAX_BEFORE = 1000, MAX_AFTER = 10000;
+
   // What the call that led here looks like in its source, if it can be told.
   function callText(start) {
     const place = {};
-    const limit = Error.stackTraceLimit;
+    const { stackTraceLimit, prepareStackTrace } = Error;
     try {
       Error.stackTraceLimit = 1;
+      Error.prepareStackTrace = undefined;
       Error.captureStackTrace(place, start);
-    } finally { Error.stackTraceLimit = limit; }
+    } finally {
+      Error.stackTraceLimit = stackTraceLimit;
+      Error.prepareStackTrace = prepareStackTrace;
+    }
     const [, file, line, column] = /(?:\(|at )([^()\n]*):(\d+):(\d+)\)?$/.exec(place.stack) ?? [];
-    const code = file && natives.sourceLine(file, +line);
-    if (typeof code !== "string") return undefined;
+    const whole = file && natives.sourceLine(file, +line);
+    if (typeof whole !== "string") return undefined;
+    // Little of a line that may be a whole program.
+    const first = Math.max(0, column - 1 - MAX_BEFORE);
+    const code = whole.slice(first, column - 1 + MAX_AFTER);
     // From the names before the function's to the parenthesis that closes the call, or the end of
     // the line.
-    const at = column - 1;
+    const at = column - 1 - first;
     const names = /(?:[\w$]+\s*(?:\?\.|\.|\[)\s*['"]?)*$/.exec(code.slice(0, at))[0];
     const start0 = at - names.length;
     let depth = 0;

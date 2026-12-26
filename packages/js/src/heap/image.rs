@@ -280,6 +280,7 @@ fn data_fields(
             Ok(())
         }
         ObjectKind::Error(Some(_)) => Err(Declined::Cell("Error with a stack")),
+        ObjectKind::CallSite(_) => Err(Declined::Cell("call site")),
         ObjectKind::Generator(_) => Err(Declined::Cell("generator")),
         ObjectKind::Arguments { .. } => Err(Declined::Cell("arguments object")),
         ObjectKind::StringIterator(_)

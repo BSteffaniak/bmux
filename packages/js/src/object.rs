@@ -1218,6 +1218,8 @@ pub enum ObjectKind {
     Bound(crate::heap::CellBox<BoundFunction>),
     /// An Error instance, with its captured stack trace.
     Error(Option<Box<crate::runtime::diagnostics::ErrorStack>>),
+    /// A call, for `Error.prepareStackTrace`.
+    CallSite(Box<crate::runtime::call_sites::CallSite>),
     /// A Boolean wrapper.
     Boolean(bool),
     /// A Number wrapper.
