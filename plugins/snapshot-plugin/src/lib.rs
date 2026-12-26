@@ -626,13 +626,12 @@ fn start_debounce(
             if !orchestrator.writes_allowed().unwrap_or(false) {
                 continue;
             }
-            let dirty_flag = orchestrator.dirty_flag();
-            if !dirty_flag.take_dirty_after_debounce(std::time::Duration::from_millis(debounce_ms))
-            {
+            let window = std::time::Duration::from_millis(debounce_ms);
+            if !orchestrator.dirty_flag().is_due(window) {
                 continue;
             }
+            // The save takes the marks, and puts them back if it fails.
             if let Err(error) = orchestrator.save_now().await {
-                dirty_flag.mark_dirty();
                 warn!("snapshot debounce flush failed: {error}");
             }
         }
