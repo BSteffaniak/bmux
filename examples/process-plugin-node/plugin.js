@@ -108,6 +108,28 @@ function encodeCommandSuccessResponse(invocationId) {
   ]);
 }
 
+// The host counts a plugin that does not answer its activation with status 0 as
+// not active, and says in its log which events a plugin failed to handle.
+function encodeLifecycleSuccessResponse(invocationId) {
+  // ProcessInvocationResponse::Lifecycle { protocol_version, invocation_id,
+  //   status: 0 }
+  return structVariant("Lifecycle", [
+    ["protocol_version", u16(PROTOCOL_VERSION)],
+    ["invocation_id", string(invocationId)],
+    ["status", i32(0)],
+  ]);
+}
+
+function encodeEventResponse(invocationId) {
+  // ProcessInvocationResponse::Event { protocol_version, invocation_id,
+  //   status: None }
+  return structVariant("Event", [
+    ["protocol_version", u16(PROTOCOL_VERSION)],
+    ["invocation_id", string(invocationId)],
+    ["status", Buffer.from([NONE])],
+  ]);
+}
+
 function encodeErrorResponse(invocationId, details, statusCode) {
   // ProcessInvocationResponse::Error { protocol_version, invocation_id,
   //   details, status }
@@ -163,6 +185,12 @@ function handleRequest(decodedPayload) {
 
   if (header.variant === "Command") {
     return encodeCommandSuccessResponse(header.invocationId);
+  }
+  if (header.variant === "Lifecycle") {
+    return encodeLifecycleSuccessResponse(header.invocationId);
+  }
+  if (header.variant === "Event") {
+    return encodeEventResponse(header.invocationId);
   }
   return encodeErrorResponse(header.invocationId, "unsupported request kind in node example", 2);
 }

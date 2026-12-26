@@ -1,6 +1,9 @@
 #[path = "loader/scoped.rs"]
 pub mod scoped;
 
+#[path = "loader/process_worker.rs"]
+mod process_worker;
+
 #[path = "executable_identity.rs"]
 mod executable_identity;
 pub use executable_identity::{
@@ -24,26 +27,26 @@ use bmux_plugin_sdk::{
     CORE_CLI_COMMAND_RUN_PLUGIN_OPERATION_V1, CoreCliCommandRequest, CoreCliCommandResponse,
     HostConnectionInfo, HostKernelBridge, HostKernelBridgeRequest, HostKernelBridgeResponse,
     HostMetadata, HostScope, NativeCommandContext, NativeLifecycleContext, NativeServiceContext,
-    PROCESS_RUNTIME_ENV_PERSISTENT_WORKER, PROCESS_RUNTIME_ENV_PLUGIN_ID,
-    PROCESS_RUNTIME_ENV_PROTOCOL, PROCESS_RUNTIME_PROTOCOL_V1, PROCESS_RUNTIME_TRANSPORT_STDIO_V1,
-    PluginCliCommandRequest, PluginCliCommandResponse, PluginError, PluginEvent,
-    PluginInvocationId, ProcessInvocationRequest, ProcessInvocationResponse, RegisteredService,
-    Result, ServiceKind, ServiceRequest, ServiceResponse, decode_process_invocation_response,
-    decode_service_message, encode_host_kernel_bridge_cli_command_payload,
+    PROCESS_RUNTIME_ENV_PLUGIN_ID, PROCESS_RUNTIME_ENV_PROTOCOL, PROCESS_RUNTIME_PROTOCOL_V1,
+    PROCESS_RUNTIME_TRANSPORT_STDIO_V1, PluginCliCommandRequest, PluginCliCommandResponse,
+    PluginError, PluginEvent, PluginInvocationId, ProcessInvocationRequest,
+    ProcessInvocationResponse, RegisteredService, Result, ServiceKind, ServiceRequest,
+    ServiceResponse, decode_process_invocation_response, decode_service_message,
+    encode_host_kernel_bridge_cli_command_payload,
     encode_host_kernel_bridge_plugin_command_payload, encode_process_invocation_request,
     encode_service_message,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::io::{BufReader, Read, Write};
+use std::io::{Read, Write};
+#[cfg(unix)]
+use std::os::unix::process::ExitStatusExt;
+#[cfg(windows)]
+use std::os::windows::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 // simulation-safe: plugins that are programs of their own, which a run never loads
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::time::Duration;
-#[cfg(unix)]
-use std::{io::ErrorKind, os::unix::process::ExitStatusExt};
-#[cfg(windows)]
-use std::{io::ErrorKind, os::windows::process::ExitStatusExt};
 use switchy_log::{debug, warn};
 use switchy_thread::sync::{
     Arc, Mutex,
@@ -62,8 +65,8 @@ struct ProcessPluginRuntime {
     command: String,
     args: Vec<String>,
     current_dir: Option<PathBuf>,
-    persistent_worker: bool,
-    persistent: Arc<Mutex<Option<PersistentProcessWorker>>>,
+    /// The worker that serves every invocation, for a plugin that has one.
+    persistent: Option<Arc<process_worker::PersistentWorker>>,
     metrics: Arc<ProcessRuntimeMetrics>,
     publisher: Arc<ProcessPublisher>,
 }
@@ -199,53 +202,6 @@ impl ProcessRuntimeMetrics {
     }
 }
 
-#[derive(Debug)]
-struct PersistentProcessWorker {
-    child: Child,
-    stdin: ChildStdin,
-    /// The worker's response frames, in order. A thread reads its stdout all
-    /// the time: publications go to the bus as they arrive, even between
-    /// invocations (a long-running plugin publishes on its own), and
-    /// responses come here for the invocation waiting on them.
-    responses: switchy_thread::sync::mpsc::Receiver<std::io::Result<Vec<u8>>>,
-    stderr_capture: Arc<Mutex<Vec<u8>>>,
-}
-
-impl PersistentProcessWorker {
-    /// The next response frame, waiting at most `timeout`.
-    fn next_response(&self, timeout: Duration) -> std::io::Result<Vec<u8>> {
-        match self.responses.recv_timeout(timeout) {
-            Ok(frame) => frame,
-            Err(switchy_thread::sync::mpsc::RecvTimeoutError::Timeout) => {
-                Err(std::io::Error::new(ErrorKind::TimedOut, "read timeout"))
-            }
-            Err(switchy_thread::sync::mpsc::RecvTimeoutError::Disconnected) => Err(
-                std::io::Error::new(ErrorKind::UnexpectedEof, "unexpected EOF"),
-            ),
-        }
-    }
-
-    fn stderr_snapshot(&self) -> Vec<u8> {
-        self.stderr_capture
-            .lock()
-            .map_or_default(|buffer| buffer.clone())
-    }
-
-    fn terminate(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
-
-impl Drop for PersistentProcessWorker {
-    fn drop(&mut self) {
-        match self.child.try_wait() {
-            Ok(Some(_)) => {}
-            Ok(None) | Err(_) => self.terminate(),
-        }
-    }
-}
-
 impl ProcessPluginRuntime {
     fn invoke(
         &self,
@@ -254,16 +210,18 @@ impl ProcessPluginRuntime {
         request: &ProcessInvocationRequest,
     ) -> Result<(Option<ProcessInvocationResponse>, std::process::ExitStatus)> {
         let started = Instant::now();
-        let result = if self.persistent_worker {
-            self.invoke_persistent(plugin_id, request)
-        } else {
-            self.invoke_one_shot(plugin_id, argv, request)
-        };
+        let result = self.persistent.as_ref().map_or_else(
+            || self.invoke_one_shot(plugin_id, argv, request),
+            |worker| {
+                let response = worker.invoke(request)?;
+                Ok((response, success_exit_status()))
+            },
+        );
         let mut payload = PhasePayload::new("plugin.process.invoke")
             .field("plugin_id", plugin_id)
             .field(
                 "runtime",
-                if self.persistent_worker {
+                if self.persistent.is_some() {
                     "persistent"
                 } else {
                     "one_shot"
@@ -416,283 +374,6 @@ impl ProcessPluginRuntime {
         }
         Ok((response, status))
     }
-
-    // Keep retry/respawn state machine inline so persistent-worker recovery paths stay auditable.
-    #[allow(clippy::too_many_lines)]
-    fn invoke_persistent(
-        &self,
-        plugin_id: &str,
-        request: &ProcessInvocationRequest,
-    ) -> Result<(Option<ProcessInvocationResponse>, std::process::ExitStatus)> {
-        let frame = encode_process_invocation_request(request)?;
-        let timeout = process_plugin_timeout();
-        let mut recovered_once = false;
-
-        let mut guard = self
-            .persistent
-            .lock()
-            .map_err(|_| PluginError::ServiceProtocol {
-                details: "persistent worker mutex poisoned".to_string(),
-            })?;
-        'attempt: for attempt in 0..=1 {
-            if guard.is_none() {
-                *guard = Some(self.spawn_persistent_worker(plugin_id)?);
-            }
-
-            let worker = guard.as_mut().ok_or_else(|| PluginError::ServiceProtocol {
-                details: "persistent process worker unavailable".to_string(),
-            })?;
-
-            if worker
-                .child
-                .try_wait()
-                .map_err(|error| PluginError::ServiceProtocol {
-                    details: format!("failed polling persistent process worker: {error}"),
-                })?
-                .is_some()
-            {
-                if attempt == 0 {
-                    self.metrics
-                        .persistent_respawns
-                        .fetch_add(1, Ordering::Relaxed);
-                    warn!(
-                        plugin_id,
-                        command = self.command,
-                        metrics = ?self.metrics.snapshot(),
-                        "[bmux-runtime-fault-json]{{\"kind\":\"persistent-respawn\"}} [bmux-runtime-fault:persistent-respawn] persistent process worker exited; respawning"
-                    );
-                    Self::reset_persistent_worker(&mut guard, false);
-                    recovered_once = true;
-                    continue;
-                }
-
-                return Err(PluginError::ServiceProtocol {
-                    details: format!(
-                        "persistent process worker exited before handling request{}",
-                        summarize_stderr_suffix(&worker.stderr_snapshot())
-                    ),
-                });
-            }
-
-            if let Err(error) = worker
-                .stdin
-                .write_all(&frame)
-                .and_then(|()| worker.stdin.flush())
-            {
-                if attempt == 0 {
-                    self.metrics
-                        .persistent_retries
-                        .fetch_add(1, Ordering::Relaxed);
-                    warn!(
-                        plugin_id,
-                        command = self.command,
-                        error = %error,
-                        metrics = ?self.metrics.snapshot(),
-                        "[bmux-runtime-fault-json]{{\"kind\":\"persistent-retry\"}} [bmux-runtime-fault:persistent-retry] persistent process worker write failed; recycling worker"
-                    );
-                    Self::reset_persistent_worker(&mut guard, true);
-                    recovered_once = true;
-                    continue;
-                }
-
-                return Err(PluginError::ServiceProtocol {
-                    details: format!(
-                        "failed writing persistent process request frame: {error}{}",
-                        summarize_stderr_suffix(&worker.stderr_snapshot())
-                    ),
-                });
-            }
-
-            // Publications may precede the one final response.
-            let response = loop {
-                let response_bytes = match worker.next_response(timeout) {
-                    Ok(frame_bytes) => frame_bytes,
-                    Err(error) => {
-                        if attempt == 0 {
-                            self.metrics
-                                .persistent_retries
-                                .fetch_add(1, Ordering::Relaxed);
-                            if error.kind() == ErrorKind::TimedOut {
-                                self.metrics
-                                    .persistent_timeouts
-                                    .fetch_add(1, Ordering::Relaxed);
-                                warn!(
-                                    plugin_id,
-                                    command = self.command,
-                                    error = %error,
-                                    metrics = ?self.metrics.snapshot(),
-                                    "[bmux-runtime-fault-json]{{\"kind\":\"persistent-timeout\"}} [bmux-runtime-fault:persistent-timeout] persistent process worker read timed out; recycling worker"
-                                );
-                            } else {
-                                warn!(
-                                    plugin_id,
-                                    command = self.command,
-                                    error = %error,
-                                    metrics = ?self.metrics.snapshot(),
-                                    "[bmux-runtime-fault-json]{{\"kind\":\"persistent-retry\"}} [bmux-runtime-fault:persistent-retry] persistent process worker read failed; recycling worker"
-                                );
-                            }
-                            Self::reset_persistent_worker(&mut guard, true);
-                            recovered_once = true;
-                            continue 'attempt;
-                        }
-                        return Err(PluginError::ServiceProtocol {
-                            details: format!(
-                                "failed reading persistent process response frame: {error}{}",
-                                summarize_stderr_suffix(&worker.stderr_snapshot())
-                            ),
-                        });
-                    }
-                };
-
-                let decoded =
-                    decode_process_invocation_response(&response_bytes).map_err(|error| {
-                        PluginError::ServiceProtocol {
-                            details: format!(
-                                "failed decoding persistent process response frame: {error}{}",
-                                summarize_stderr_suffix(&worker.stderr_snapshot())
-                            ),
-                        }
-                    })?;
-                if let Some(decoded) = self.publisher.take(plugin_id, decoded) {
-                    break decoded;
-                }
-            };
-
-            let status = worker
-                .child
-                .try_wait()
-                .map_err(|error| PluginError::ServiceProtocol {
-                    details: format!("failed polling persistent process worker: {error}"),
-                })?
-                .unwrap_or_else(success_exit_status);
-            if recovered_once {
-                debug!(
-                    plugin_id,
-                    command = self.command,
-                    metrics = ?self.metrics.snapshot(),
-                    "persistent process worker request recovered after retry/respawn"
-                );
-            }
-            drop(guard);
-            return Ok((Some(response), status));
-        }
-
-        Err(PluginError::ServiceProtocol {
-            details: "persistent process worker unavailable".to_string(),
-        })
-    }
-
-    fn reset_persistent_worker(guard: &mut Option<PersistentProcessWorker>, terminate: bool) {
-        if let Some(mut stale_worker) = guard.take()
-            && terminate
-        {
-            stale_worker.terminate();
-        }
-    }
-
-    fn spawn_persistent_worker(&self, plugin_id: &str) -> Result<PersistentProcessWorker> {
-        let mut command = Command::new(&self.command);
-        if let Some(current_dir) = &self.current_dir {
-            command.current_dir(current_dir);
-        }
-        command.args(&self.args);
-        command.stdin(Stdio::piped());
-        command.stdout(Stdio::piped());
-        command.stderr(Stdio::piped());
-        command.env(
-            PROCESS_RUNTIME_ENV_PROTOCOL,
-            PROCESS_RUNTIME_TRANSPORT_STDIO_V1,
-        );
-        command.env(PROCESS_RUNTIME_ENV_PLUGIN_ID, plugin_id);
-        command.env(PROCESS_RUNTIME_ENV_PERSISTENT_WORKER, "1");
-
-        let mut child = command
-            .spawn()
-            .map_err(|error| PluginError::ProcessPluginSpawn {
-                plugin_id: plugin_id.to_string(),
-                command: self.command.clone(),
-                details: error.to_string(),
-            })?;
-
-        let stdin = child
-            .stdin
-            .take()
-            .ok_or_else(|| PluginError::ServiceProtocol {
-                details: "persistent process stdin pipe missing".to_string(),
-            })?;
-        let stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| PluginError::ServiceProtocol {
-                details: "persistent process stdout pipe missing".to_string(),
-            })?;
-        let stderr = child
-            .stderr
-            .take()
-            .ok_or_else(|| PluginError::ServiceProtocol {
-                details: "persistent process stderr pipe missing".to_string(),
-            })?;
-
-        let (responses_tx, responses) = switchy_thread::sync::mpsc::channel();
-        let publisher = Arc::clone(&self.publisher);
-        let reader_plugin_id = plugin_id.to_string();
-        let _stdout_thread = thread::spawn(move || {
-            let mut reader = BufReader::new(stdout);
-            loop {
-                let frame = read_framed_payload(&mut reader);
-                let failed = frame.is_err();
-                let frame = frame.map(|bytes| {
-                    // Publications are applied as they arrive; only responses
-                    // wait for an invocation.
-                    match decode_process_invocation_response(&bytes) {
-                        Ok(ProcessInvocationResponse::Publish {
-                            kind,
-                            state,
-                            payload,
-                            ..
-                        }) => {
-                            publisher.publish(&reader_plugin_id, &kind, state, &payload);
-                            None
-                        }
-                        _ => Some(bytes),
-                    }
-                });
-                match frame {
-                    Ok(None) => {}
-                    Ok(Some(bytes)) => {
-                        if responses_tx.send(Ok(bytes)).is_err() {
-                            return;
-                        }
-                    }
-                    Err(error) => {
-                        let _ = responses_tx.send(Err(error));
-                    }
-                }
-                if failed {
-                    return;
-                }
-            }
-        });
-        let stderr_capture = Arc::new(Mutex::new(Vec::new()));
-        let stderr_capture_clone = Arc::clone(&stderr_capture);
-        let _stderr_thread = thread::spawn(move || {
-            let mut reader = stderr;
-            let mut buffer = Vec::new();
-            if reader.read_to_end(&mut buffer).is_ok()
-                && let Ok(mut captured) = stderr_capture_clone.lock()
-            {
-                *captured = buffer;
-            }
-        });
-
-        Ok(PersistentProcessWorker {
-            child,
-            stdin,
-            responses,
-            stderr_capture,
-        })
-    }
 }
 
 const fn process_request_operation(request: &ProcessInvocationRequest) -> &'static str {
@@ -711,40 +392,6 @@ fn process_plugin_timeout() -> Duration {
         .filter(|value| *value > 0)
         .unwrap_or(PROCESS_PLUGIN_TIMEOUT_DEFAULT_MS);
     Duration::from_millis(timeout_ms)
-}
-
-/// The next frame on a worker's stdout (blocking: the worker's reader thread
-/// waits for it).
-fn read_framed_payload(reader: &mut BufReader<ChildStdout>) -> std::io::Result<Vec<u8>> {
-    let mut header = [0_u8; 12];
-    let mut read = 0_usize;
-    while read < header.len() {
-        match reader.read(&mut header[read..]) {
-            Ok(0) => {
-                return Err(std::io::Error::new(
-                    ErrorKind::UnexpectedEof,
-                    "unexpected EOF",
-                ));
-            }
-            Ok(n) => read += n,
-            Err(error) if error.kind() == ErrorKind::Interrupted => (),
-            Err(error) => return Err(error),
-        }
-    }
-
-    if &header[..8] != bmux_plugin_sdk::PROCESS_RUNTIME_MAGIC_V1 {
-        return Err(std::io::Error::new(
-            ErrorKind::InvalidData,
-            "invalid process frame magic",
-        ));
-    }
-    let payload_len = u32::from_be_bytes([header[8], header[9], header[10], header[11]]) as usize;
-    let mut payload = vec![0_u8; payload_len];
-    reader.read_exact(&mut payload)?;
-
-    let mut frame = header.to_vec();
-    frame.extend_from_slice(&payload);
-    Ok(frame)
 }
 
 #[cfg(unix)]
@@ -1811,10 +1458,16 @@ impl LoadedPlugin {
 
     /// # Errors
     ///
-    /// Returns an error when the lifecycle payload cannot be encoded or the
-    /// process invocation fails.
+    /// Returns an error when the lifecycle payload cannot be encoded, the
+    /// process invocation fails, or the plugin answers with another status
+    /// than 0: it is not active then.
     pub fn activate(&self, context: &NativeLifecycleContext) -> Result<i32> {
-        self.run_lifecycle(PROCESS_ACTIVATE_HOOK, context)
+        match self.run_lifecycle(PROCESS_ACTIVATE_HOOK, context)? {
+            0 => Ok(0),
+            status => Err(PluginError::ServiceProtocol {
+                details: format!("the plugin did not activate: status {status}"),
+            }),
+        }
     }
 
     /// # Errors
@@ -1868,9 +1521,10 @@ impl LoadedPlugin {
                 ..
             }) => {
                 Self::ensure_process_protocol_version("error", protocol_version)?;
-                status.map_or(Err(PluginError::ServiceProtocol { details }), |status| {
-                    Ok(Some(status))
-                })
+                match status {
+                    Some(0) => Ok(Some(0)),
+                    _ => Err(PluginError::ServiceProtocol { details }),
+                }
             }
             Some(other) => Err(Self::unexpected_process_response("event", &other)),
         }
@@ -1980,10 +1634,10 @@ impl LoadedPlugin {
                     ..
                 }) => {
                     Self::ensure_process_protocol_version("error", protocol_version)?;
-                    if let Some(status) = status {
-                        status
-                    } else {
-                        return Err(PluginError::ServiceProtocol { details });
+                    match status {
+                        // Why it did not activate says more than its status.
+                        Some(status) if status == 0 || hook != PROCESS_ACTIVATE_HOOK => status,
+                        _ => return Err(PluginError::ServiceProtocol { details }),
                     }
                 }
                 None => status.code().unwrap_or(0),
@@ -2259,23 +1913,38 @@ impl NativePluginLoader {
             persistent_worker,
         } = &registered_plugin.declaration.entrypoint
         {
+            let current_dir = registered_plugin
+                .manifest_path
+                .parent()
+                .filter(|path| !path.as_os_str().is_empty())
+                .map(Path::to_path_buf);
+            let metrics = Arc::new(ProcessRuntimeMetrics::default());
+            let publisher = Arc::new(ProcessPublisher::for_declaration(
+                &registered_plugin.declaration,
+            ));
+            let persistent = persistent_worker.then(|| {
+                Arc::new(process_worker::PersistentWorker::new(
+                    process_worker::Program {
+                        plugin_id: registered_plugin.declaration.id.as_str().to_string(),
+                        command: command.clone(),
+                        args: args.clone(),
+                        current_dir: current_dir.clone(),
+                    },
+                    process_worker::Limits::default(),
+                    Arc::clone(&publisher),
+                    Arc::clone(&metrics),
+                ))
+            });
             return Ok(LoadedPlugin {
                 registered: registered_plugin.clone(),
                 declaration: registered_plugin.declaration.clone(),
                 runtime: ProcessPluginRuntime {
                     command: command.clone(),
                     args: args.clone(),
-                    current_dir: registered_plugin
-                        .manifest_path
-                        .parent()
-                        .filter(|path| !path.as_os_str().is_empty())
-                        .map(Path::to_path_buf),
-                    persistent_worker: *persistent_worker,
-                    persistent: Arc::new(Mutex::new(None)),
-                    metrics: Arc::new(ProcessRuntimeMetrics::default()),
-                    publisher: Arc::new(ProcessPublisher::for_declaration(
-                        &registered_plugin.declaration,
-                    )),
+                    current_dir,
+                    persistent,
+                    metrics,
+                    publisher,
                 },
                 concurrency_gate: concurrency_gate_for(&registered_plugin.declaration),
             });
@@ -2345,74 +2014,6 @@ mod tests {
         )
         .expect("command response encodes")
     }
-
-    /// `bytes` as a `printf` format string of octal escapes.
-    #[cfg(unix)]
-    fn printf_octal(bytes: &[u8]) -> String {
-        use std::fmt::Write as _;
-        bytes.iter().fold(String::new(), |mut out, byte| {
-            let _ = write!(out, "\\{byte:03o}");
-            out
-        })
-    }
-
-    #[cfg(unix)]
-    fn persistent_worker_reuse_script() -> String {
-        format!(
-            "#!/bin/sh\nprintf '{}'\nsleep 0.05\nprintf '{}'\nsleep 60\n",
-            printf_octal(&command_frame(1)),
-            printf_octal(&command_frame(2))
-        )
-    }
-
-    // Consume one complete request before replying. An unsolicited response
-    // followed by immediate exit races the host's pre-request child-exit check
-    // and does not model a request/response worker.
-    #[cfg(unix)]
-    const PERSISTENT_WORKER_RESPAWN_SCRIPT: &str = r"
-import struct
-import sys
-
-
-def read_exact(length):
-    data = bytearray()
-    while len(data) < length:
-        part = sys.stdin.buffer.read(length - len(data))
-        if not part:
-            raise EOFError('incomplete process request frame')
-        data.extend(part)
-    return bytes(data)
-
-
-header = read_exact(12)
-if header[:8] != b'BMUXPRC1':
-    raise ValueError('invalid process request magic')
-length = struct.unpack('>I', header[8:])[0]
-if length > 16 * 1024 * 1024:
-    raise ValueError('process request exceeds fixture bound')
-read_exact(length)
-sys.stdout.buffer.write(bytes.fromhex('{response}'))
-sys.stdout.buffer.flush()
-";
-
-    #[cfg(unix)]
-    fn persistent_worker_respawn_script() -> String {
-        let hex = command_frame(1)
-            .iter()
-            .fold(String::new(), |mut out, byte| {
-                use std::fmt::Write as _;
-                let _ = write!(out, "{byte:02x}");
-                out
-            });
-        PERSISTENT_WORKER_RESPAWN_SCRIPT.replace("{response}", &hex)
-    }
-
-    #[cfg(unix)]
-    const PERSISTENT_WORKER_DROP_SCRIPT_TEMPLATE: &str = r#"#!/bin/sh
-printf '%s' "$$" > {pid_file:?}
-printf '{response}'
-sleep 60
-"#;
 
     #[allow(clippy::too_many_lines)]
     unsafe extern "C" fn test_host_kernel_bridge(
@@ -2540,8 +2141,7 @@ sleep 60
                 command: "unused-test-process".to_string(),
                 args: Vec::new(),
                 current_dir: None,
-                persistent_worker: false,
-                persistent: std::sync::Arc::new(std::sync::Mutex::new(None)),
+                persistent: None,
                 metrics: std::sync::Arc::new(super::ProcessRuntimeMetrics::default()),
                 publisher: std::sync::Arc::default(),
             },
@@ -2762,70 +2362,6 @@ minimum = "1.0"
     }
 
     #[cfg(unix)]
-    fn load_persistent_worker_plugin(
-        plugin_id: &str,
-        plugin_name: &str,
-        script_path: &std::path::Path,
-        entry_command: &str,
-    ) -> LoadedPlugin {
-        let manifest = PluginManifest::from_toml_str(&format!(
-            r#"
-id = "{}"
-name = "{}"
-version = "0.1.0"
-runtime = "process"
-entry = "{}"
-entry_args = ["{}"]
-process_persistent_worker = true
-
-[[commands]]
-name = "hello"
-summary = "hello"
-execution = "provider_exec"
-
-[plugin_api]
-minimum = "1.0"
-
-[native_abi]
-minimum = "1.0"
-"#,
-            plugin_id,
-            plugin_name,
-            entry_command,
-            script_path.display()
-        ))
-        .expect("manifest should parse");
-
-        let mut registry = PluginRegistry::new();
-        registry
-            .register_manifest(std::path::Path::new("plugin.toml"), manifest)
-            .expect("manifest should register");
-        let registered = registry
-            .get(plugin_id)
-            .expect("plugin should register")
-            .clone();
-
-        super::load_process_plugin(
-            &registered,
-            &HostMetadata {
-                product_name: "bmux".to_string(),
-                product_version: "0.1.0".to_string(),
-                plugin_api_version: ApiVersion::new(1, 0),
-                plugin_abi_version: ApiVersion::new(1, 0),
-            },
-            &BTreeMap::new(),
-        )
-        .expect("process runtime worker plugin should load")
-    }
-
-    #[cfg(unix)]
-    fn process_runtime_metrics_snapshot(
-        loaded: &LoadedPlugin,
-    ) -> super::ProcessRuntimeMetricsSnapshot {
-        loaded.runtime.metrics.snapshot()
-    }
-
-    #[cfg(unix)]
     #[test]
     fn process_runtime_plugin_loads_and_runs_command() {
         let manifest = PluginManifest::from_toml_str(
@@ -2879,34 +2415,46 @@ minimum = "1.0"
         assert_eq!(status, 0);
     }
 
-    /// A process plugin that writes `stdout` (publications, then a command
-    /// response) for every invocation, declaring one state event kind.
+    /// The worker of a persistent plugin, answering the requests it reads.
+    #[cfg(unix)]
+    const WORKER_FIXTURE: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/process_worker.py"
+    );
+
+    /// A process plugin that writes the publications in `before` and `after`
+    /// around its answer to every command, declaring one state event kind.
     #[cfg(unix)]
     fn load_publishing_plugin(
         root: &std::path::Path,
-        stdout: &[u8],
+        before: &[u8],
+        after: &[u8],
         persistent: bool,
     ) -> LoadedPlugin {
-        let output = root.join("out.bin");
-        std::fs::write(&output, stdout).expect("write plugin output");
-        let script = root.join("plugin.sh");
-        std::fs::write(
-            &script,
-            if persistent {
-                format!("#!/bin/sh\ncat '{}'\nsleep 60\n", output.display())
-            } else {
-                format!("#!/bin/sh\ncat > /dev/null\ncat '{}'\n", output.display())
-            },
-        )
-        .expect("write plugin script");
+        std::fs::write(root.join("before"), before).expect("write publications");
+        std::fs::write(root.join("after"), after).expect("write publications");
+        let (entry, args) = if persistent {
+            let root = root.display().to_string();
+            ("python3", vec![WORKER_FIXTURE.to_string(), root])
+        } else {
+            let answer = root.join("answer");
+            std::fs::write(&answer, command_frame(0)).expect("write plugin answer");
+            let script = root.join("plugin.sh");
+            let files = ["before", "answer", "after"]
+                .map(|name| format!("'{}'", root.join(name).display()))
+                .join(" ");
+            std::fs::write(&script, format!("cat > /dev/null\ncat {files}\n"))
+                .expect("write plugin script");
+            ("sh", vec![script.display().to_string()])
+        };
         let manifest = PluginManifest::from_toml_str(&format!(
             r#"
 id = "test.publisher"
 name = "Publisher"
 version = "0.1.0"
 runtime = "process"
-entry = "sh"
-entry_args = ["{}"]
+entry = "{entry}"
+entry_args = {args:?}
 process_persistent_worker = {persistent}
 
 [[commands]]
@@ -2924,8 +2472,7 @@ minimum = "1.0"
 
 [native_abi]
 minimum = "1.0"
-"#,
-            script.display()
+"#
         ))
         .expect("manifest should parse");
         let mut registry = PluginRegistry::new();
@@ -2964,7 +2511,6 @@ minimum = "1.0"
                 .unwrap(),
             );
         }
-        stdout.extend(command_frame(0));
         for persistent in [false, true] {
             let root = std::env::temp_dir().join(format!(
                 "bmux-process-publish-{}-{persistent}-{}",
@@ -2975,7 +2521,7 @@ minimum = "1.0"
                     .as_nanos()
             ));
             std::fs::create_dir_all(&root).unwrap();
-            let loaded = load_publishing_plugin(&root, &stdout, persistent);
+            let loaded = load_publishing_plugin(&root, &stdout, &[], persistent);
             let bus = std::sync::Arc::new(crate::EventBus::new());
             loaded.bind_event_bus(bus.clone());
             let status = loaded.run_command("hello", &[]).expect("command runs");
@@ -3005,15 +2551,12 @@ minimum = "1.0"
     async fn persistent_workers_publish_between_invocations() {
         use bmux_plugin_sdk::{ProcessInvocationResponse, encode_process_invocation_response};
         // The response first, then a publication nothing asked for.
-        let mut stdout = command_frame(0);
-        stdout.extend(
-            encode_process_invocation_response(&ProcessInvocationResponse::publish(
-                "test.publisher/presentation",
-                true,
-                br#"{"revision":2}"#.to_vec(),
-            ))
-            .unwrap(),
-        );
+        let after = encode_process_invocation_response(&ProcessInvocationResponse::publish(
+            "test.publisher/presentation",
+            true,
+            br#"{"revision":2}"#.to_vec(),
+        ))
+        .unwrap();
         let root = std::env::temp_dir().join(format!(
             "bmux-process-push-{}-{}",
             std::process::id(),
@@ -3023,7 +2566,7 @@ minimum = "1.0"
                 .as_nanos()
         ));
         std::fs::create_dir_all(&root).unwrap();
-        let loaded = load_publishing_plugin(&root, &stdout, true);
+        let loaded = load_publishing_plugin(&root, &[], &after, true);
         let bus = std::sync::Arc::new(crate::EventBus::new());
         loaded.bind_event_bus(bus.clone());
         assert_eq!(loaded.run_command("hello", &[]).expect("command runs"), 0);
@@ -3049,155 +2592,48 @@ minimum = "1.0"
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// One process serves every command, one that left is replaced, and the
+    /// last one ends with the plugin.
     #[cfg(unix)]
     #[test]
-    fn process_runtime_persistent_worker_reuses_single_process() {
-        let temp_root = std::env::temp_dir().join(format!(
-            "bmux-persistent-worker-test-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .expect("system time should be after epoch")
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&temp_root).expect("temp test root should be created");
-        let script_path = temp_root.join("worker.sh");
-        std::fs::write(&script_path, persistent_worker_reuse_script())
-            .expect("worker script should be written");
+    fn a_persistent_worker_lives_as_long_as_its_plugin() {
+        let root = std::env::temp_dir().join(format!("bmux-worker-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let loaded = load_publishing_plugin(&root, &[], &[], true);
+        let run = |arguments: &[&str]| {
+            let arguments: Vec<String> = arguments.iter().map(ToString::to_string).collect();
+            loaded.run_command("hello", &arguments).expect("answered")
+        };
+        let pids = || -> Vec<u32> {
+            std::fs::read_to_string(root.join("journal"))
+                .unwrap()
+                .lines()
+                .filter_map(|line| line.strip_prefix("start ")?.parse().ok())
+                .collect()
+        };
+        assert_eq!(run(&["answer", "1"]), 1);
+        assert_eq!(run(&["answer", "2"]), 2);
+        assert_eq!(pids().len(), 1);
 
-        let loaded = load_persistent_worker_plugin(
-            "process.worker.plugin",
-            "Process Worker Plugin",
-            &script_path,
-            "sh",
-        );
-
-        let args: Vec<String> = Vec::new();
-        let first = loaded
-            .run_command("hello", &args)
-            .expect("first worker command should run");
-        let second = loaded
-            .run_command("hello", &args)
-            .expect("second worker command should run");
-
-        assert_eq!(first, 1);
-        assert_eq!(second, 2);
-
-        let _ = std::fs::remove_file(&script_path);
-        let _ = std::fs::remove_dir_all(&temp_root);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn process_runtime_persistent_worker_respawns_after_worker_exit() {
-        let temp_root = std::env::temp_dir().join(format!(
-            "bmux-persistent-worker-respawn-test-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .expect("system time should be after epoch")
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&temp_root).expect("temp test root should be created");
-        let script_path = temp_root.join("worker_once.sh");
-        std::fs::write(&script_path, persistent_worker_respawn_script())
-            .expect("worker script should be written");
-
-        let loaded = load_persistent_worker_plugin(
-            "process.worker.respawn.plugin",
-            "Process Worker Respawn Plugin",
-            &script_path,
-            "python3",
-        );
-
-        let args: Vec<String> = Vec::new();
-        let first = loaded
-            .run_command("hello", &args)
-            .expect("first worker command should run");
+        assert_eq!(run(&["answer-and-leave"]), 0);
         // Observe this exact owned child, not a PID probe or a guessed delay.
-        // Keep a deadline so a broken fixture cannot hang the test indefinitely.
-        let runtime = &loaded.runtime;
-        {
-            let mut guard = runtime.persistent.lock().expect("worker lock");
-            let worker = guard.as_mut().expect("first worker retained");
-            let mut exited = None;
-            bmux_test_support::wait::until("the first worker to exit", || {
-                exited = worker.child.try_wait().expect("poll owned first worker");
-                exited.is_some()
-            });
-            let status = exited.expect("first worker exited");
-            assert!(status.success(), "first worker failed: {status}");
-            drop(guard);
-        }
-        let second = loaded
-            .run_command("hello", &args)
-            .expect("second worker command should run after respawn");
-
-        assert_eq!(first, 1);
-        assert_eq!(second, 1);
-        let metrics = process_runtime_metrics_snapshot(&loaded);
-        assert!(metrics.persistent_respawns >= 1);
-        assert!(metrics.persistent_respawns + metrics.persistent_retries >= 1);
-
-        let _ = std::fs::remove_file(&script_path);
-        let _ = std::fs::remove_dir_all(&temp_root);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn process_runtime_persistent_worker_drop_terminates_child_process() {
-        let temp_root = std::env::temp_dir().join(format!(
-            "bmux-persistent-worker-drop-test-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .expect("system time should be after epoch")
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&temp_root).expect("temp test root should be created");
-        let script_path = temp_root.join("worker_hang.sh");
-        let pid_path = temp_root.join("worker.pid");
-        let script_contents = PERSISTENT_WORKER_DROP_SCRIPT_TEMPLATE
-            .replace(
-                "{pid_file:?}",
-                &format!("{:?}", pid_path.display().to_string()),
-            )
-            .replace("{response}", &printf_octal(&command_frame(1)));
-        std::fs::write(&script_path, script_contents).expect("worker script should be written");
-
-        let loaded = load_persistent_worker_plugin(
-            "process.worker.drop.plugin",
-            "Process Worker Drop Plugin",
-            &script_path,
-            "sh",
-        );
-
-        let args: Vec<String> = Vec::new();
-        let first = loaded
-            .run_command("hello", &args)
-            .expect("first worker command should run");
-        assert_eq!(first, 1);
-
-        let mut worker_pid: Option<u32> = None;
-        bmux_test_support::wait::until("the worker to write its pid", || {
-            worker_pid = std::fs::read_to_string(&pid_path)
-                .ok()
-                .and_then(|pid_text| pid_text.trim().parse::<u32>().ok());
-            worker_pid.is_some()
+        let worker = loaded.runtime.persistent.as_ref().expect("a worker");
+        bmux_test_support::wait::until("the first worker to exit", || {
+            worker
+                .with_child(|child| child.try_wait().expect("poll owned worker").is_some())
+                .expect("first worker retained")
         });
-        let worker_pid = worker_pid.expect("worker pid should be written");
-        assert!(unix_process_exists(worker_pid));
+        assert_eq!(run(&["answer", "3"]), 3);
+        assert_eq!(pids().len(), 2);
+        assert_eq!(loaded.runtime.metrics.snapshot().persistent_respawns, 1);
 
+        let last = pids()[1];
+        assert!(unix_process_exists(last));
         drop(loaded);
-
-        bmux_test_support::wait::until(
-            "the persistent worker to terminate when the plugin runtime drops",
-            || !unix_process_exists(worker_pid),
-        );
-
-        let _ = std::fs::remove_file(&script_path);
-        let _ = std::fs::remove_file(&pid_path);
-        let _ = std::fs::remove_dir_all(&temp_root);
+        bmux_test_support::wait::until("the worker to end with its plugin", || {
+            !unix_process_exists(last)
+        });
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
