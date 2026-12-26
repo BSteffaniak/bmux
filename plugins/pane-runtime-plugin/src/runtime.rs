@@ -14856,7 +14856,7 @@ impl bmux_pane_runtime_state::SessionRuntimeManagerApi for ServerSessionRuntimeA
 
         // One observation budget for the whole session, not one unbounded
         // process-table scan per pane. Missing observations preserve metadata.
-        let inspection_deadline = Instant::now() + Duration::from_millis(250);
+        let inspection_deadline = Instant::now() + INSPECTION_LIMIT;
         let mut panes = Vec::with_capacity(parts.panes.len());
         let mut nonresumable_pane_ids = BTreeSet::new();
         for pane in parts.panes {
@@ -15418,6 +15418,17 @@ enum DirectoryProbes {}
 fn directory_probes() -> Arc<AtomicUsize> {
     crate::run_shared::run_shared::<DirectoryProbes, _>(|| AtomicUsize::new(0))
 }
+/// Those of the foreground observer, which asks again and again: apart, so
+/// that stalled ones leave the others for saves and new panes.
+enum ForegroundProbes {}
+
+fn foreground_probes() -> Arc<AtomicUsize> {
+    crate::run_shared::run_shared::<ForegroundProbes, _>(|| AtomicUsize::new(0))
+}
+
+/// How long looking at what panes run may take, for a save or the observer.
+const INSPECTION_LIMIT: Duration = Duration::from_millis(250);
+
 const MAX_DIRECTORY_PROBES: usize = 4;
 
 fn bounded_directory_probe<
@@ -15691,11 +15702,15 @@ impl ForegroundTarget {
         let group = self.own_group.lock().ok().and_then(|group| *group);
         let process_id = self.process_id.lock().ok().and_then(|id| *id);
         let shell = self.shell.clone();
+        // Bounded: a directory on a stalled filesystem must not hold up the
+        // other panes, whose foregrounds the same task follows.
         let inspected = bmux_plugin_sdk::rt::spawn_blocking(move || {
-            inspect_process_group_command_and_cwd(group, process_id, &shell)
+            bounded_directory_probe(foreground_probes(), INSPECTION_LIMIT, move || {
+                inspect_process_group_command_and_cwd(group, process_id, &shell)
+            })
         })
         .await;
-        let Ok(Some(inspection)) = inspected else {
+        let Ok(Ok(Some(inspection))) = inspected else {
             return false;
         };
         self.resurrection_state

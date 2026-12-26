@@ -6,11 +6,16 @@
 //! do. A second signal ends the process at once, and so does a shutdown that
 //! takes too long. A server started with `SIGINT` ignored goes on ignoring it.
 //!
+//! `SIGHUP`, unless ignored as `nohup` does, asks for the shutdown too. It never
+//! counts as the second signal, nor makes the next one that: it comes together
+//! with `SIGTERM` at a logout.
+//!
 //! The signals are waited for on a thread and a runtime of their own: neither
 //! a busy server nor its runtime's own shutdown keeps the second signal from
 //! ending the process.
 
 use std::future::poll_fn;
+use std::io::Write as _;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -21,6 +26,9 @@ enum Asks {
     Interrupt,
     /// `SIGTERM`, or any other console event.
     Terminate,
+    /// `SIGHUP`: the terminal or the login session went away.
+    #[cfg_attr(windows, allow(dead_code))] // Windows has no such signal.
+    Hangup,
 }
 
 /// Polls for the next delivery of one signal.
@@ -42,6 +50,9 @@ fn listen() -> std::io::Result<Vec<(Asks, Signal)>> {
         let mut signals = vec![polled!(Terminate, signal(SignalKind::terminate()))];
         if !ignored(libc::SIGINT)? {
             signals.push(polled!(Interrupt, signal(SignalKind::interrupt())));
+        }
+        if !ignored(libc::SIGHUP)? {
+            signals.push(polled!(Hangup, signal(SignalKind::hangup())));
         }
         Ok(signals)
     }
@@ -95,11 +106,12 @@ const fn exit_code(kind: Asks) -> i32 {
     match kind {
         Asks::Interrupt => 128 + 2,
         Asks::Terminate => 128 + 15,
+        Asks::Hangup => 128 + 1,
     }
 }
 
 /// Ask for a shutdown at the first signal, then wait for a reason to end the
-/// process anyway.
+/// process anyway: the second signal other than a hangup, or the time limit.
 async fn force_after(
     mut next: impl FnMut(&mut Context<'_>) -> Poll<Asks>,
     request_shutdown: impl FnOnce(Asks),
@@ -107,8 +119,21 @@ async fn force_after(
 ) -> Forced {
     let first = poll_fn(&mut next).await;
     request_shutdown(first);
+    let second = async {
+        let mut asked = first != Asks::Hangup;
+        loop {
+            let kind = poll_fn(&mut next).await;
+            if kind == Asks::Hangup {
+                continue;
+            }
+            if asked {
+                return kind;
+            }
+            asked = true;
+        }
+    };
     switchy_async::select! {
-        second = poll_fn(&mut next) => Forced::SecondSignal(second),
+        second = second => Forced::SecondSignal(second),
         () = switchy_async::time::sleep(limit) => Forced::TimedOut(first),
     }
 }
@@ -156,19 +181,21 @@ pub(super) fn watch(request_shutdown: impl FnOnce() + Send + 'static) -> std::io
             },
             limit(),
         ));
-        let kind = match forced {
-            Forced::SecondSignal(kind) => {
-                eprintln!("bmux: a second signal ends the server before its shutdown completed");
-                kind
-            }
-            Forced::TimedOut(kind) => {
-                eprintln!(
-                    "bmux: the server did not stop within {}s of a signal and ends now",
+        let (kind, why) = match forced {
+            Forced::SecondSignal(kind) => (
+                kind,
+                "a second signal ends the server before its shutdown completed".to_owned(),
+            ),
+            Forced::TimedOut(kind) => (
+                kind,
+                format!(
+                    "the server did not stop within {}s of a signal and ends now",
                     limit().as_secs()
-                );
-                kind
-            }
+                ),
+            ),
         };
+        // Not `eprintln`, which panics when the terminal is gone.
+        let _ = writeln!(std::io::stderr(), "bmux: {why}");
         std::process::exit(exit_code(kind));
     };
     std::thread::Builder::new()
@@ -204,6 +231,38 @@ mod tests {
             (Forced::SecondSignal(Asks::Interrupt), Some(Asks::Terminate))
         );
         assert_eq!(exit_code(Asks::Interrupt), 130);
+    }
+
+    #[switchy_async::test]
+    async fn a_hangup_asks_but_is_never_one_of_two_signals() {
+        use Asks::{Hangup, Interrupt, Terminate};
+        let long = Duration::from_hours(1);
+        let short = Duration::from_millis(1);
+        for (signals, limit, forced) in [
+            (
+                &[Hangup, Terminate, Hangup][..],
+                short,
+                Forced::TimedOut(Hangup),
+            ),
+            (
+                &[Terminate, Hangup, Hangup],
+                short,
+                Forced::TimedOut(Terminate),
+            ),
+            (
+                &[Terminate, Hangup, Interrupt],
+                long,
+                Forced::SecondSignal(Interrupt),
+            ),
+            (
+                &[Hangup, Terminate, Interrupt],
+                long,
+                Forced::SecondSignal(Interrupt),
+            ),
+        ] {
+            assert_eq!(run(signals, limit).await, (forced, Some(signals[0])));
+        }
+        assert_eq!(exit_code(Hangup), 129);
     }
 
     #[switchy_async::test]
