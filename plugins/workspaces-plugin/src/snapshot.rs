@@ -113,6 +113,7 @@ impl StatefulPlugin for Catalog {
         state.active_by_client.clear();
         state.previous_by_client.clear();
         state.selected_context_by_client_workspace.clear();
+        state.replacement = None;
         drop(state);
         Ok(())
     }
