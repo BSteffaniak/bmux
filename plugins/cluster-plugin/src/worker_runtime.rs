@@ -153,6 +153,25 @@ struct WorkerRegistryInner {
     lifecycle_outcomes: WorkerCommandDedup<RegistryOutcome>,
     /// Mutations whose effect is being applied, outside the lock.
     applying: BTreeSet<switchy_uuid::Uuid>,
+    /// Executions the local runtime is starting, outside the lock.
+    launching: BTreeSet<switchy_uuid::Uuid>,
+}
+
+/// Marks one execution as being started until dropped, also when the launch
+/// fails or its caller stops waiting for it.
+struct LaunchClaim<'a> {
+    inner: &'a Mutex<WorkerRegistryInner>,
+    execution_id: switchy_uuid::Uuid,
+}
+
+impl Drop for LaunchClaim<'_> {
+    fn drop(&mut self) {
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .launching
+            .remove(&self.execution_id);
+    }
 }
 
 impl WorkerRegistryInner {
@@ -188,8 +207,8 @@ impl WorkerRegistryInner {
         class: WorkerOperationClass,
         now_ms: u64,
     ) -> Result<(), WorkerServiceError> {
-        let applying = self.applying.len();
-        if self.outcomes(class).has_room(applying, now_ms) {
+        let pending = self.applying.len() + self.launching.len();
+        if self.outcomes(class).has_room(pending, now_ms) {
             Ok(())
         } else {
             Err(WorkerServiceError::Unavailable {
@@ -232,6 +251,7 @@ where
                     LIFECYCLE_OUTCOME_CAPACITY,
                 ),
                 applying: BTreeSet::new(),
+                launching: BTreeSet::new(),
             }),
         }
     }
@@ -266,7 +286,9 @@ where
             ensure_new_execution(&inner.executions, &authority)?;
         }
         let verified = verify_lease(&authority, &self.verifier).await?;
-        {
+        // Declared before the registry is locked again below, so it is dropped
+        // after that lock is released.
+        let _claim = {
             let mut inner = self.lock()?;
             if let Some(outcome) = inner.existing_outcome(command_id, &fingerprint)? {
                 return outcome_execution(outcome);
@@ -287,7 +309,20 @@ where
                 &verified,
             )?;
             inner.ensure_outcome_room(WorkerOperationClass::Lifecycle, monotonic_now_ms)?;
-        }
+            // A second launch (a retry, or the next leader's) that arrives
+            // while the first is being started must not start it again.
+            let execution_id = authority.execution_id.value;
+            if !inner.launching.insert(execution_id) {
+                return Err(WorkerServiceError::Unavailable {
+                    reason: "the execution is still being started".to_string(),
+                });
+            }
+            drop(inner);
+            LaunchClaim {
+                inner: &self.inner,
+                execution_id,
+            }
+        };
         let (session_id, pane_id) = self.runtime.launch(&authority, spec).await?;
         let execution = worker_execution(authority, session_id, pane_id);
         let mut inner = self.lock()?;
@@ -1055,9 +1090,16 @@ impl<C: Send + Sync> NodeSignatureLeaseVerifier<C> {
     }
 }
 
-/// A lease whose issuer is not an active voter (any longer) is no authority; the ingress asks
-/// the current leader for another.
-fn require_active_voter(
+/// Checks that a lease's `issuer` is an active voter.
+///
+/// One that is not says nothing about the command, which is to be sent again: a voter promoted
+/// moments ago can lead before its record commits, and after one that no longer is a voter its
+/// successor issues the next lease.
+///
+/// # Errors
+///
+/// Returns `unavailable` when it is not.
+pub fn require_active_voter(
     issuer: Option<&bmux_cluster_plugin_api::cluster_types::ClusterMember>,
 ) -> Result<(), WorkerServiceError> {
     let active = issuer.is_some_and(|issuer| {
@@ -1068,7 +1110,9 @@ fn require_active_voter(
     if active {
         Ok(())
     } else {
-        Err(WorkerServiceError::AuthorityMismatch)
+        Err(WorkerServiceError::Unavailable {
+            reason: "the issuer of the worker lease is not an active voter now".to_string(),
+        })
     }
 }
 
@@ -1958,6 +2002,8 @@ mod tests {
         calls: std::sync::Arc<StdMutex<Vec<String>>>,
         existing: std::sync::Arc<StdMutex<BTreeSet<(switchy_uuid::Uuid, switchy_uuid::Uuid)>>>,
         next: std::sync::Arc<StdMutex<u128>>,
+        /// Holds each launch until notified, when set.
+        launch_gate: Option<std::sync::Arc<tokio::sync::Notify>>,
     }
 
     impl FakePaneRuntime {
@@ -1983,6 +2029,9 @@ mod tests {
             _spec: &WorkerLaunchSpec,
         ) -> Result<(switchy_uuid::Uuid, switchy_uuid::Uuid), WorkerServiceError> {
             self.calls.lock().unwrap().push("launch".to_string());
+            if let Some(gate) = &self.launch_gate {
+                gate.notified().await;
+            }
             Ok(self.binding())
         }
 
@@ -2333,6 +2382,65 @@ mod tests {
         assert!(matches!(
             registry.get(&first.authority.execution_id).unwrap(),
             WorkerQueryResult::Found { .. }
+        ));
+    }
+
+    /// A launch retried under a fresh lease while the first is still being
+    /// started waits; one whose caller gave up can be started again.
+    #[switchy_async::test]
+    async fn registry_starts_an_execution_once_when_launches_overlap() {
+        let gate = std::sync::Arc::new(tokio::sync::Notify::new());
+        let registry = WorkerRegistry::new(
+            "node:local",
+            FakePaneRuntime {
+                launch_gate: Some(gate.clone()),
+                ..FakePaneRuntime::default()
+            },
+            AcceptSignature,
+        );
+        let lease = |sequence| {
+            let mut authority = authority(1, sequence);
+            authority.operation_class = WorkerOperationClass::Lifecycle;
+            authority
+        };
+        let command_id = CommandId {
+            value: switchy_uuid::Uuid::from_u128(50),
+        };
+        let spec = WorkerLaunchSpec {
+            program: None,
+            args: Vec::new(),
+            cwd: None,
+            env: Vec::new(),
+            cols: 80,
+            rows: 24,
+        };
+        let mut first = Box::pin(registry.launch(&command_id, lease(1), &spec, 10));
+        std::future::poll_fn(|context| {
+            assert!(first.as_mut().poll(context).is_pending());
+            std::task::Poll::Ready(())
+        })
+        .await;
+        assert!(matches!(
+            registry.launch(&command_id, lease(2), &spec, 11).await,
+            Err(WorkerServiceError::Unavailable { .. })
+        ));
+        assert_eq!(registry.runtime.calls.lock().unwrap().len(), 1);
+
+        drop(first);
+        gate.notify_one();
+        registry
+            .launch(&command_id, lease(3), &spec, 12)
+            .await
+            .unwrap();
+        assert_eq!(registry.runtime.calls.lock().unwrap().len(), 2);
+    }
+
+    /// Callers send a command again whose lease only cannot be confirmed now.
+    #[test]
+    fn an_issuer_that_is_no_voter_now_refuses_no_command_for_good() {
+        assert!(matches!(
+            require_active_voter(None),
+            Err(WorkerServiceError::Unavailable { .. })
         ));
     }
 
