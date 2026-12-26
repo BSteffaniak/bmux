@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use bmux_js::host::{Rooted, SettledState};
+use bmux_js::host::{HostProperty, Rooted, SettledState};
 use bmux_js::lexer::SyntaxError;
 use bmux_js::value::{Termination, Throw};
 use bmux_js::{Gc, JsError, JsResult, Runtime, RuntimeOptions, Value};
@@ -359,6 +359,7 @@ impl Host {
             define_next_tick(&mut rt, &state, process);
         }
         complete_later(&mut rt, &state, prelude.as_ref(), &process);
+        define_buffer(&mut rt, &state);
         install_timers(&mut rt, &state);
         rt.set_module_host(Box::new(Modules(Rc::clone(&state))));
         let meta = Rc::clone(&state);
@@ -1076,6 +1077,41 @@ fn complete_later(rt: &mut Runtime, state: &Rc<State>, prelude: Option<&Rooted>,
         .get_v(&prelude.value(), key)
         .and_then(|later| rt.call(&later, &Value::Undefined, &[process.value(), load.value()]));
     debug_assert!(matches!(ready, Ok(_) | Err(Throw::Terminate(_))));
+}
+
+/// Defines the global `Buffer`: it is made when a script first asks for it.
+fn define_buffer(rt: &mut Runtime, state: &Rc<State>) {
+    fn place(rt: &mut Runtime, value: Value) -> JsResult<()> {
+        let property = HostProperty {
+            value: Some(value),
+            writable: true,
+            configurable: true,
+            ..HostProperty::default()
+        };
+        let global = Value::Object(rt.global_object());
+        rt.define_host_property(&global, "Buffer", property)
+    }
+    let state = Rc::clone(state);
+    let get = rt.create_function("get Buffer", 0, move |rt, _, _| {
+        let module = state.builtin(rt, "buffer")?;
+        let key = rt.key("Buffer");
+        let class = rt.get_v(&module, key)?;
+        place(rt, class.clone())?;
+        Ok(class)
+    });
+    let set = rt.create_function("set Buffer", 1, |rt, _, args| {
+        place(rt, args.first().cloned().unwrap_or_default())?;
+        Ok(Value::Undefined)
+    });
+    let property = HostProperty {
+        get: Some(get),
+        set: Some(set),
+        configurable: true,
+        ..HostProperty::default()
+    };
+    let global = Value::Object(rt.global_object());
+    // A new property of a plain object: it cannot fail.
+    let _ = rt.define_host_property(&global, "Buffer", property);
 }
 
 /// Runs the prelude and keeps what the host needs of the built-ins. Returns its result.

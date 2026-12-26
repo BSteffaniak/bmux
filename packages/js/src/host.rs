@@ -365,7 +365,19 @@ impl Runtime {
     /// * The allocation exceeds the buffer limit.
     pub fn new_uint8_array(&mut self, bytes: &[u8]) -> JsResult<Value> {
         let proto = self.intrinsics.typed_arrays[TaKind::Uint8.index()].1;
-        let g = self.allocate_typed_array(TaKind::Uint8, proto, bytes.len() as u64)?;
+        self.new_uint8_array_with(&Value::Object(proto), bytes)
+    }
+
+    /// [`Self::new_uint8_array`] with another prototype, which the caller keeps rooted.
+    ///
+    /// # Errors
+    ///
+    /// * The allocation exceeds the buffer limit, or `proto` is no object.
+    pub fn new_uint8_array_with(&mut self, proto: &Value, bytes: &[u8]) -> JsResult<Value> {
+        let Value::Object(proto) = proto else {
+            return self.type_error("not an object");
+        };
+        let g = self.allocate_typed_array(TaKind::Uint8, *proto, bytes.len() as u64)?;
         if let Some(TypedArrayData { buffer, .. }) = self.typed_array(g)
             && let Some(b) = self.buffer_mut(buffer)
         {

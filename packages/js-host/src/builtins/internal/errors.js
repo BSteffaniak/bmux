@@ -62,7 +62,11 @@
     return fail(Class, "ERR_INVALID_ARG_VALUE", `The ${name.includes(".") ? "property" : "argument"} '${name}' ${reason}. Received ${shown}`);
   }
 
-  const separated = (digits) => digits.replace(/\B(?=(\d{3})+(?!\d))/g, "_");
+  function separated(digits) {
+    let end = digits.length, text = "";
+    for (const first = digits[0] === "-" ? 5 : 4; end >= first; end -= 3) text = `_${digits.slice(end - 3, end)}${text}`;
+    return `${digits.slice(0, end)}${text}`;
+  }
   function outOfRange(name, range, value) {
     let shown;
     if (Number.isInteger(value) && Math.abs(value) > 2 ** 32) shown = separated(String(value));

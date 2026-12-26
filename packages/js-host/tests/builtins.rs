@@ -110,3 +110,48 @@ fn every_module_has_the_names_of_nodes() {
     let allowed = |name: &str| name.starts_with("constants.");
     assert!(missing.iter().all(|name| allowed(name)), "{missing:?}");
 }
+
+#[test]
+fn buffers_stay_within_their_bounds() {
+    let sizes = run(r#"
+        const attempt = (f) => { try { console.log(f()); } catch (error) { console.log(error.code, error.message); } };
+        attempt(() => Buffer.alloc(-1));
+        attempt(() => Buffer.alloc(2 ** 31 + 1));
+        attempt(() => Buffer.alloc(2 ** 28).toString("hex"));
+        attempt(() => Buffer.alloc(8).toString("utf8", 2 ** 40, 2 ** 41).length);
+        attempt(() => Buffer.from("ab").buffer.byteLength);
+        const { buffer } = Buffer.from("abcd");
+        const view = Buffer.from(buffer);
+        structuredClone(buffer, { transfer: [buffer] });
+        attempt(() => [view.length, view.toString(), view.write("a"), view.indexOf("a"), view]);
+        attempt(() => view.readUInt8(0));
+    "#);
+    assert_eq!(
+        sizes.out,
+        "ERR_OUT_OF_RANGE The value of \"size\" is out of range. It must be >= 0 && <= 2147483648. Received -1\n\
+         ERR_OUT_OF_RANGE The value of \"size\" is out of range. It must be >= 0 && <= 2147483648. Received 2147483649\n\
+         ERR_STRING_TOO_LONG Cannot create a string longer than 0x1fffffe8 characters\n\
+         0\n\
+         2\n\
+         [ 0, '', 0, -1, <Buffer > ]\n\
+         ERR_BUFFER_OUT_OF_BOUNDS Attempt to access memory outside buffer bounds\n",
+        "{}",
+        sizes.err
+    );
+}
+
+#[test]
+fn the_global_buffer_is_made_when_it_is_used() {
+    let used = run(r#"
+        const { get, set, configurable, enumerable } = Object.getOwnPropertyDescriptor(globalThis, "Buffer");
+        console.log(typeof get, typeof set, configurable, enumerable);
+        console.log(Buffer === require("buffer").Buffer, Object.getOwnPropertyDescriptor(globalThis, "Buffer").writable);
+        Buffer = 1;
+        console.log(Buffer, typeof require("buffer").Buffer);
+    "#);
+    assert_eq!(
+        used.out,
+        "function function true false\ntrue true\n1 function\n"
+    );
+    assert_eq!(run("Buffer = 1; console.log(Buffer);").out, "1\n");
+}

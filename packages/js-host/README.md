@@ -72,8 +72,9 @@ A module that cannot be parsed is an error whose message says where.
 
 ## Node's modules
 
-There are `constants`, `events`, `module`, `os`, `path`, `process`,
-`punycode`, `querystring`, `sys`, `url` and `util`, with and without `node:`,
+There are `buffer`, `constants`, `events`, `module`, `os`, `path`, `process`,
+`punycode`, `querystring`, `string_decoder`, `sys`, `url` and `util`, with and
+without `node:`,
 for `require`, `import` and `process.getBuiltinModule`. Each is a file in
 `src/builtins/`, compiled when a script first asks for it, so scripts that use
 none pay for none.
@@ -100,6 +101,10 @@ output the tests hold them to. `process.versions.bmux` tells `bmux js` apart.
 - Compiled code is not kept (`module.enableCompileCache()` says it is disabled),
   and loader hooks (`module.register`) do not exist.
 - Colors of `util.inspect` do not follow changes of `util.inspect.styles`.
+- A `Buffer` has at most 2^31 bytes, as every buffer of the engine;
+  `buffer.constants.MAX_LENGTH` says so. Small ones do not share a pool:
+  `buffer.buffer` holds the bytes of that buffer alone. The global `Buffer` is
+  made when a script first asks for it. There is no `Blob` and no `File`.
 - `url.parse` does not refuse host names whose `xn--` labels are none.
 - What `util.parseEnv` reads after `NAME=` is empty, not the next line.
 

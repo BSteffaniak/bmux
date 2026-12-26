@@ -5,6 +5,7 @@
 //! pay for none. `names.txt` lists what Node's modules export. What ours lack of that throws
 //! when it is called, and says so.
 
+mod buffer;
 mod natives;
 
 use std::collections::BTreeMap;
@@ -24,6 +25,7 @@ use crate::modules::exception;
 
 /// The files of the modules, by name.
 const SOURCES: &[(&str, &str)] = &[
+    ("buffer", include_str!("buffer.js")),
     ("constants", include_str!("constants.js")),
     ("events", include_str!("events.js")),
     ("internal/compare", include_str!("internal/compare.js")),
@@ -40,6 +42,7 @@ const SOURCES: &[(&str, &str)] = &[
     ("process", include_str!("process.js")),
     ("punycode", include_str!("punycode.js")),
     ("querystring", include_str!("querystring.js")),
+    ("string_decoder", include_str!("string_decoder.js")),
     ("url", include_str!("url.js")),
     ("util", include_str!("util.js")),
     ("util/types", include_str!("util-types.js")),
@@ -165,6 +168,12 @@ impl State {
         let natives = rt.root_table().root(natives);
         define_inspect(rt, self, &natives);
         if let Value::Object(object) = natives.value() {
+            rt.define_function(object, "buffers", 1, |rt, _, args| {
+                Ok(buffer::functions(
+                    rt,
+                    &args.first().cloned().unwrap_or_default(),
+                ))
+            });
             natives::define(rt, self, object);
         }
         let listeners = self.listeners_of.borrow().as_ref().map(Rooted::value);

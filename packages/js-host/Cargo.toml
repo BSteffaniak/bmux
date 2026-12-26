@@ -14,6 +14,7 @@ version     = { workspace = true }
 bmux_js         = { workspace = true }
 bmux_js_resolve = { workspace = true }
 bmux_ts         = { workspace = true }
+memchr          = { workspace = true }
 switchy_url     = { workspace = true }
 sysinfo         = { workspace = true }
 

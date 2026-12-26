@@ -1,0 +1,506 @@
+## the class
+true true true Buffer 3 <Buffer 78> <Buffer 00 00>
+true false [object Uint8Array] object [ '0', '1', '2' ]
+<Buffer 62 63 64> <Buffer 62 63> [ 97, 98, 99 ] true
+{ value: 0, writable: true, enumerable: true, configurable: true } 65536 536870888
+<Buffer 01 02> true true
+## from text and back
+utf8 '' <Buffer > 0 ''
+utf8 'a' <Buffer 61> 1 'a'
+utf8 'abcd' <Buffer 61 62 63 64> 4 'abcd'
+utf8 'héllo € 😀!' <Buffer 68 c3 a9 6c 6c 6f 20 e2 82 ac 20 f0 9f 98 80 21> 16 'héllo € 😀!'
+utf8 '\ud800x' <Buffer ef bf bd 78> 4 '�x'
+utf8 '6a6B6' <Buffer 36 61 36 42 36> 5 '6a6B6'
+utf8 'zz' <Buffer 7a 7a> 2 'zz'
+utf8 'YWJj' <Buffer 59 57 4a 6a> 4 'YWJj'
+utf8 'YWI=' <Buffer 59 57 49 3d> 4 'YWI='
+utf8 'YQ==YQ==' <Buffer 59 51 3d 3d 59 51 3d 3d> 8 'YQ==YQ=='
+utf8 'Y W\nI-_+/' <Buffer 59 20 57 0a 49 2d 5f 2b 2f> 9 'Y W\nI-_+/'
+utf8 'Łİ' <Buffer c5 81 c4 b0> 4 'Łİ'
+UTF-8 '' <Buffer > 0 ''
+UTF-8 'a' <Buffer 61> 1 'a'
+UTF-8 'abcd' <Buffer 61 62 63 64> 4 'abcd'
+UTF-8 'héllo € 😀!' <Buffer 68 c3 a9 6c 6c 6f 20 e2 82 ac 20 f0 9f 98 80 21> 16 'héllo € 😀!'
+UTF-8 '\ud800x' <Buffer ef bf bd 78> 4 '�x'
+UTF-8 '6a6B6' <Buffer 36 61 36 42 36> 5 '6a6B6'
+UTF-8 'zz' <Buffer 7a 7a> 2 'zz'
+UTF-8 'YWJj' <Buffer 59 57 4a 6a> 4 'YWJj'
+UTF-8 'YWI=' <Buffer 59 57 49 3d> 4 'YWI='
+UTF-8 'YQ==YQ==' <Buffer 59 51 3d 3d 59 51 3d 3d> 8 'YQ==YQ=='
+UTF-8 'Y W\nI-_+/' <Buffer 59 20 57 0a 49 2d 5f 2b 2f> 9 'Y W\nI-_+/'
+UTF-8 'Łİ' <Buffer c5 81 c4 b0> 4 'Łİ'
+ucs2 '' <Buffer > 0 ''
+ucs2 'a' <Buffer 61 00> 2 'a'
+ucs2 'abcd' <Buffer 61 00 62 00 63 00 64 00> 8 'abcd'
+ucs2 'héllo € 😀!' <Buffer 68 00 e9 00 6c 00 6c 00 6f 00 20 00 ac 20 20 00 3d d8 00 de 21 00> 22 'héllo € 😀!'
+ucs2 '\ud800x' <Buffer 00 d8 78 00> 4 '\ud800x'
+ucs2 '6a6B6' <Buffer 36 00 61 00 36 00 42 00 36 00> 10 '6a6B6'
+ucs2 'zz' <Buffer 7a 00 7a 00> 4 'zz'
+ucs2 'YWJj' <Buffer 59 00 57 00 4a 00 6a 00> 8 'YWJj'
+ucs2 'YWI=' <Buffer 59 00 57 00 49 00 3d 00> 8 'YWI='
+ucs2 'YQ==YQ==' <Buffer 59 00 51 00 3d 00 3d 00 59 00 51 00 3d 00 3d 00> 16 'YQ==YQ=='
+ucs2 'Y W\nI-_+/' <Buffer 59 00 20 00 57 00 0a 00 49 00 2d 00 5f 00 2b 00 2f 00> 18 'Y W\nI-_+/'
+ucs2 'Łİ' <Buffer 41 01 30 01> 4 'Łİ'
+utf16le '' <Buffer > 0 ''
+utf16le 'a' <Buffer 61 00> 2 'a'
+utf16le 'abcd' <Buffer 61 00 62 00 63 00 64 00> 8 'abcd'
+utf16le 'héllo € 😀!' <Buffer 68 00 e9 00 6c 00 6c 00 6f 00 20 00 ac 20 20 00 3d d8 00 de 21 00> 22 'héllo € 😀!'
+utf16le '\ud800x' <Buffer 00 d8 78 00> 4 '\ud800x'
+utf16le '6a6B6' <Buffer 36 00 61 00 36 00 42 00 36 00> 10 '6a6B6'
+utf16le 'zz' <Buffer 7a 00 7a 00> 4 'zz'
+utf16le 'YWJj' <Buffer 59 00 57 00 4a 00 6a 00> 8 'YWJj'
+utf16le 'YWI=' <Buffer 59 00 57 00 49 00 3d 00> 8 'YWI='
+utf16le 'YQ==YQ==' <Buffer 59 00 51 00 3d 00 3d 00 59 00 51 00 3d 00 3d 00> 16 'YQ==YQ=='
+utf16le 'Y W\nI-_+/' <Buffer 59 00 20 00 57 00 0a 00 49 00 2d 00 5f 00 2b 00 2f 00> 18 'Y W\nI-_+/'
+utf16le 'Łİ' <Buffer 41 01 30 01> 4 'Łİ'
+latin1 '' <Buffer > 0 ''
+latin1 'a' <Buffer 61> 1 'a'
+latin1 'abcd' <Buffer 61 62 63 64> 4 'abcd'
+latin1 'héllo € 😀!' <Buffer 68 e9 6c 6c 6f 20 ac 20 3d 00 21> 11 'héllo ¬ =\x00!'
+latin1 '\ud800x' <Buffer 00 78> 2 '\x00x'
+latin1 '6a6B6' <Buffer 36 61 36 42 36> 5 '6a6B6'
+latin1 'zz' <Buffer 7a 7a> 2 'zz'
+latin1 'YWJj' <Buffer 59 57 4a 6a> 4 'YWJj'
+latin1 'YWI=' <Buffer 59 57 49 3d> 4 'YWI='
+latin1 'YQ==YQ==' <Buffer 59 51 3d 3d 59 51 3d 3d> 8 'YQ==YQ=='
+latin1 'Y W\nI-_+/' <Buffer 59 20 57 0a 49 2d 5f 2b 2f> 9 'Y W\nI-_+/'
+latin1 'Łİ' <Buffer 41 30> 2 'A0'
+binary '' <Buffer > 0 ''
+binary 'a' <Buffer 61> 1 'a'
+binary 'abcd' <Buffer 61 62 63 64> 4 'abcd'
+binary 'héllo € 😀!' <Buffer 68 e9 6c 6c 6f 20 ac 20 3d 00 21> 11 'héllo ¬ =\x00!'
+binary '\ud800x' <Buffer 00 78> 2 '\x00x'
+binary '6a6B6' <Buffer 36 61 36 42 36> 5 '6a6B6'
+binary 'zz' <Buffer 7a 7a> 2 'zz'
+binary 'YWJj' <Buffer 59 57 4a 6a> 4 'YWJj'
+binary 'YWI=' <Buffer 59 57 49 3d> 4 'YWI='
+binary 'YQ==YQ==' <Buffer 59 51 3d 3d 59 51 3d 3d> 8 'YQ==YQ=='
+binary 'Y W\nI-_+/' <Buffer 59 20 57 0a 49 2d 5f 2b 2f> 9 'Y W\nI-_+/'
+binary 'Łİ' <Buffer 41 30> 2 'A0'
+ascii '' <Buffer > 0 ''
+ascii 'a' <Buffer 61> 1 'a'
+ascii 'abcd' <Buffer 61 62 63 64> 4 'abcd'
+ascii 'héllo € 😀!' <Buffer 68 e9 6c 6c 6f 20 ac 20 3d 00 21> 11 'hillo , =\x00!'
+ascii '\ud800x' <Buffer 00 78> 2 '\x00x'
+ascii '6a6B6' <Buffer 36 61 36 42 36> 5 '6a6B6'
+ascii 'zz' <Buffer 7a 7a> 2 'zz'
+ascii 'YWJj' <Buffer 59 57 4a 6a> 4 'YWJj'
+ascii 'YWI=' <Buffer 59 57 49 3d> 4 'YWI='
+ascii 'YQ==YQ==' <Buffer 59 51 3d 3d 59 51 3d 3d> 8 'YQ==YQ=='
+ascii 'Y W\nI-_+/' <Buffer 59 20 57 0a 49 2d 5f 2b 2f> 9 'Y W\nI-_+/'
+ascii 'Łİ' <Buffer 41 30> 2 'A0'
+base64 '' <Buffer > 0 ''
+base64 'a' <Buffer > 0 ''
+base64 'abcd' <Buffer 69 b7 1d> 3 'abcd'
+base64 'héllo € 😀!' <Buffer 86 59 68> 8 'hllo'
+base64 '\ud800x' <Buffer > 1 ''
+base64 '6a6B6' <Buffer e9 ae 81> 3 '6a6B'
+base64 'zz' <Buffer cf> 1 'zw=='
+base64 'YWJj' <Buffer 61 62 63> 3 'YWJj'
+base64 'YWI=' <Buffer 61 62> 2 'YWI='
+base64 'YQ==YQ==' <Buffer 61> 4 'YQ=='
+base64 'Y W\nI-_+/' <Buffer 61 62 3e ff ef> 6 'YWI+/+8='
+base64 'Łİ' <Buffer 03> 1 'Aw=='
+base64url '' <Buffer > 0 ''
+base64url 'a' <Buffer > 0 ''
+base64url 'abcd' <Buffer 69 b7 1d> 3 'abcd'
+base64url 'héllo € 😀!' <Buffer 86 59 68> 8 'hllo'
+base64url '\ud800x' <Buffer > 1 ''
+base64url '6a6B6' <Buffer e9 ae 81> 3 '6a6B'
+base64url 'zz' <Buffer cf> 1 'zw'
+base64url 'YWJj' <Buffer 61 62 63> 3 'YWJj'
+base64url 'YWI=' <Buffer 61 62> 2 'YWI'
+base64url 'YQ==YQ==' <Buffer 61> 4 'YQ'
+base64url 'Y W\nI-_+/' <Buffer 61 62 3e ff ef> 6 'YWI-_-8'
+base64url 'Łİ' <Buffer 03> 1 'Aw'
+hex '' <Buffer > 0 ''
+hex 'a' <Buffer > 0 ''
+hex 'abcd' <Buffer ab cd> 2 'abcd'
+hex 'héllo € 😀!' <Buffer > 5 ''
+hex '\ud800x' <Buffer > 1 ''
+hex '6a6B6' <Buffer 6a 6b> 2 '6a6b'
+hex 'zz' <Buffer > 1 ''
+hex 'YWJj' <Buffer > 2 ''
+hex 'YWI=' <Buffer > 2 ''
+hex 'YQ==YQ==' <Buffer > 4 ''
+hex 'Y W\nI-_+/' <Buffer > 4 ''
+hex 'Łİ' <Buffer a0> 1 'a0'
+utf8 '\x00\x01\x02\x03\x04\x05\x06\x07\b\t\n' +
+  '\x0B\f\r\x0E\x0F\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\x1A\x1B\x1C\x1D\x1E\x1F !"#$%&\'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~\x7F��������������������������������������������������������������������������������������������������������������������������������'
+UTF-8 '\x00\x01\x02\x03\x04\x05\x06\x07\b\t\n' +
+  '\x0B\f\r\x0E\x0F\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\x1A\x1B\x1C\x1D\x1E\x1F !"#$%&\'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~\x7F��������������������������������������������������������������������������������������������������������������������������������'
+ucs2 'Ā̂Ԅ܆ईଊഌ༎ᄐጒᔔ᜖ᤘᬚᴜ἞℠⌢┤✦⤨⬪⴬⼮㄰㌲㔴㜶㤸㬺㴼㼾䅀䍂䕄䝆䥈䭊䵌低児卒啔坖奘孚嵜彞慠换敤杦楨歪浬潮煰獲畴睶祸筺絼罾膀莂薄螆覈變趌辎醐鎒閔鞖馘鮚鶜龞ꆠꎢꖤꞦꦨꮪ궬꾮놰뎲떴랶릸뮺붼뾾쇀쏂엄쟆질쯊췌쿎퇐폒헔ퟖ\ud9d8􆧜\udfde笠ﯺ﷼￾'
+utf16le 'Ā̂Ԅ܆ईଊഌ༎ᄐጒᔔ᜖ᤘᬚᴜ἞℠⌢┤✦⤨⬪⴬⼮㄰㌲㔴㜶㤸㬺㴼㼾䅀䍂䕄䝆䥈䭊䵌低児卒啔坖奘孚嵜彞慠换敤杦楨歪浬潮煰獲畴睶祸筺絼罾膀莂薄螆覈變趌辎醐鎒閔鞖馘鮚鶜龞ꆠꎢꖤꞦꦨꮪ궬꾮놰뎲떴랶릸뮺붼뾾쇀쏂엄쟆질쯊췌쿎퇐폒헔ퟖ\ud9d8􆧜\udfde笠ﯺ﷼￾'
+latin1 '\x00\x01\x02\x03\x04\x05\x06\x07\b\t\n' +
+  '\x0B\f\r\x0E\x0F\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\x1A\x1B\x1C\x1D\x1E\x1F !"#$%&\'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~\x7F\x80\x81\x82\x83\x84\x85\x86\x87\x88\x89\x8A\x8B\x8C\x8D\x8E\x8F\x90\x91\x92\x93\x94\x95\x96\x97\x98\x99\x9A\x9B\x9C\x9D\x9E\x9F ¡¢£¤¥¦§¨©ª«¬­®¯°±²³´µ¶·¸¹º»¼½¾¿ÀÁÂÃÄÅÆÇÈÉÊËÌÍÎÏÐÑÒÓÔÕÖ×ØÙÚÛÜÝÞßàáâãäåæçèéêëìíîïðñòóôõö÷øùúûüýþÿ'
+binary '\x00\x01\x02\x03\x04\x05\x06\x07\b\t\n' +
+  '\x0B\f\r\x0E\x0F\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\x1A\x1B\x1C\x1D\x1E\x1F !"#$%&\'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~\x7F\x80\x81\x82\x83\x84\x85\x86\x87\x88\x89\x8A\x8B\x8C\x8D\x8E\x8F\x90\x91\x92\x93\x94\x95\x96\x97\x98\x99\x9A\x9B\x9C\x9D\x9E\x9F ¡¢£¤¥¦§¨©ª«¬­®¯°±²³´µ¶·¸¹º»¼½¾¿ÀÁÂÃÄÅÆÇÈÉÊËÌÍÎÏÐÑÒÓÔÕÖ×ØÙÚÛÜÝÞßàáâãäåæçèéêëìíîïðñòóôõö÷øùúûüýþÿ'
+ascii '\x00\x01\x02\x03\x04\x05\x06\x07\b\t\n' +
+  '\x0B\f\r\x0E\x0F\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\x1A\x1B\x1C\x1D\x1E\x1F !"#$%&\'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~\x7F\x00\x01\x02\x03\x04\x05\x06\x07\b\t\n' +
+  '\x0B\f\r\x0E\x0F\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\x1A\x1B\x1C\x1D\x1E\x1F !"#$%&\'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~\x7F'
+base64 'AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0+P0BBQkNERUZHSElKS0xNTk9QUVJTVFVWV1hZWltcXV5fYGFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eHl6e3x9fn+AgYKDhIWGh4iJiouMjY6PkJGSk5SVlpeYmZqbnJ2en6ChoqOkpaanqKmqq6ytrq+wsbKztLW2t7i5uru8vb6/wMHCw8TFxsfIycrLzM3Oz9DR0tPU1dbX2Nna29zd3t/g4eLj5OXm5+jp6uvs7e7v8PHy8/T19vf4+fr7/P3+/w=='
+base64url 'AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0-P0BBQkNERUZHSElKS0xNTk9QUVJTVFVWV1hZWltcXV5fYGFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eHl6e3x9fn-AgYKDhIWGh4iJiouMjY6PkJGSk5SVlpeYmZqbnJ2en6ChoqOkpaanqKmqq6ytrq-wsbKztLW2t7i5uru8vb6_wMHCw8TFxsfIycrLzM3Oz9DR0tPU1dbX2Nna29zd3t_g4eLj5OXm5-jp6uvs7e7v8PHy8_T19vf4-fr7_P3-_w'
+hex '000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff'
+'�'
+'�'
+'���'
+'��'
+'a�b'
+## other sources
+raw [ <Buffer 03 04 05 06 07 08>, <Buffer 03 04 05>, <Buffer 02 03>, true ]
+raw offset RangeError ERR_BUFFER_OUT_OF_BOUNDS "offset" is outside of buffer bounds
+raw length RangeError ERR_BUFFER_OUT_OF_BOUNDS "length" is outside of buffer bounds
+lists [ <Buffer 01 02 00 ff 00>, <Buffer 05 00>, <Buffer >, <Buffer 01 2c> ]
+JSON <Buffer 61 62 63>
+objects [ <Buffer 61 62>, <Buffer 71>, <Buffer 7a 7a> ]
+bad TypeError ERR_INVALID_ARG_TYPE The first argument must be of type string or an instance of Buffer, ArrayBuffer, or Array or an Array-like Object. Received undefined
+bad TypeError ERR_INVALID_ARG_TYPE The first argument must be of type string or an instance of Buffer, ArrayBuffer, or Array or an Array-like Object. Received null
+bad TypeError ERR_INVALID_ARG_TYPE The first argument must be of type string or an instance of Buffer, ArrayBuffer, or Array or an Array-like Object. Received type number (1)
+bad TypeError ERR_INVALID_ARG_TYPE The first argument must be of type string or an instance of Buffer, ArrayBuffer, or Array or an Array-like Object. Received type boolean (true)
+bad TypeError ERR_INVALID_ARG_TYPE The first argument must be of type string or an instance of Buffer, ArrayBuffer, or Array or an Array-like Object. Received an instance of Object
+bad TypeError ERR_INVALID_ARG_TYPE The first argument must be of type string or an instance of Buffer, ArrayBuffer, or Array or an Array-like Object. Received an instance of Map
+bad TypeError ERR_INVALID_ARG_TYPE The first argument must be of type string or an instance of Buffer, ArrayBuffer, or Array or an Array-like Object. Received type symbol (Symbol(x))
+encoding TypeError ERR_UNKNOWN_ENCODING Unknown encoding: nope
+of [ <Buffer 01 2c>, <Buffer 02 00> ]
+copyBytesFrom TypeError ERR_INVALID_ARG_TYPE The "view" argument must be an instance of TypedArray. Received type number (1)
+alloc [
+  <Buffer 00 00 00>,
+  <Buffer 61 62 61 62 61>,
+  <Buffer 01 01 01>,
+  <Buffer 61 61 61>,
+  3,
+  1
+]
+size TypeError ERR_INVALID_ARG_TYPE The "size" argument must be of type number. Received type string ('1')
+no fill TypeError ERR_INVALID_ARG_VALUE The argument 'value' is invalid. Received 'zz'
+## numbers
+readBigInt64BE 180993379411625993n 9 <Buffer 00 02 83 04 85 06 87 08 09>
+readBigInt64BE RangeError ERR_OUT_OF_RANGE The value of "offset" is out of range. It must be >= 0 and <= 1. Received 9
+writeBigInt64BE RangeError ERR_OUT_OF_RANGE The value of "value" is out of range. It must be >= -(2n ** 63n) and < 2n ** 63n. Received 18_446_744_073_709_551_616n
+readBigInt64LE 650918608226255618n 9 <Buffer 00 02 83 04 85 06 87 08 09>
+readBigInt64LE RangeError ERR_OUT_OF_RANGE The value of "offset" is out of range. It must be >= 0 and <= 1. Received 9
+writeBigInt64LE RangeError ERR_OUT_OF_RANGE The value of "value" is out of range. It must be >= -(2n ** 63n) and < 2n ** 63n. Received 18_446_744_073_709_551_616n
+readBigUInt64BE 180993379411625993n 9 <Buffer 00 02 83 04 85 06 87 08 09>
+readBigUInt64BE RangeError ERR_OUT_OF_RANGE The value of "offset" is out of range. It must be >= 0 and <= 1. Received 9
+writeBigUInt64BE RangeError ERR_OUT_OF_RANGE The value of "value" is out of range. It must be >= 0n and < 2n ** 64n. Received 18_446_744_073_709_551_616n
+readBigUInt64LE 650918608226255618n 9 <Buffer 00 02 83 04 85 06 87 08 09>
+readBigUInt64LE RangeError ERR_OUT_OF_RANGE The value of "offset" is out of range. It must be >= 0 and <= 1. Received 9
+writeBigUInt64LE RangeError ERR_OUT_OF_RANGE The value of "value" is out of range. It must be >= 0n and < 2n ** 64n. Received 18_446_744_073_709_551_616n
+readBigUint64BE 180993379411625993n 9 <Buffer 00 02 83 04 85 06 87 08 09>
+readBigUint64BE RangeError ERR_OUT_OF_RANGE The value of "offset" is out of range. It must be >= 0 and <= 1. Received 9
+writeBigUint64BE RangeError ERR_OUT_OF_RANGE The value of "value" is out of range. It must be >= 0n and < 2n ** 64n. Received 18_446_744_073_709_551_616n
+readBigUint64LE 650918608226255618n 9 <Buffer 00 02 83 04 85 06 87 08 09>
+readBigUint64LE RangeError ERR_OUT_OF_RANGE The value of "offset" is out of range. It must be >= 0 and <= 1. Received 9
+writeBigUint64LE RangeError ERR_OUT_OF_RANGE The value of "value" is out of range. It must be >= 0n and < 2n ** 64n. Received 18_446_744_073_709_551_616n
+readDoubleBE 1.4539559191814965e-296 9 <Buffer 00 02 83 04 85 06 87 08 09>
+readDoubleBE RangeError ERR_OUT_OF_RANGE The value of "offset" is out of range. It must be >= 0 and <= 1. Received 9
+readDoubleLE 3.803348380648171e-265 9 <Buffer 00 02 83 04 85 06 87 08 09>
+readDoubleLE RangeError ERR_OUT_OF_RANGE The value of "offset" is out of range. It must be >= 0 and <= 1. Received 9
+readFloatBE 1.9251314078432116e-37 5 <Buffer 00 02 83 04 85 00 00 00 00>
+readFloatBE RangeError ERR_OUT_OF_RANGE The value of "offset" is out of range. It must be >= 0 and <= 5. Received 9
+readFloatLE -6.230672507264699e-36 5 <Buffer 00 02 83 04 85 00 00 00 00>
+readFloatLE RangeError ERR_OUT_OF_RANGE The value of "offset" is out of range. It must be >= 0 and <= 5. Received 9
+readInt16BE 643 3 <Buffer 00 02 83 00 00 00 00 00 00>
+readInt16BE RangeError ERR_OUT_OF_RANGE The value of "offset" is out of range. It must be >= 0 and <= 7. Received 9
+writeInt16BE RangeError ERR_OUT_OF_RANGE The value of "value" is out of range. It must be >= -32768 and <= 32767. Received 281_474_976_710_656
+readInt16LE -31998 3 <Buffer 00 02 83 00 00 00 00 00 00>
+readInt16LE RangeError ERR_OUT_OF_RANGE The value of "offset" is out of range. It must be >= 0 and <= 7. Received 9
+writeInt16LE RangeError ERR_OUT_OF_RANGE The value of "value" is out of range. It must be >= -32768 and <= 32767. Received 281_474_976_710_656
+readInt32BE 42140805 5 <Buffer 00 02 83 04 85 00 00 00 00>
+readInt32BE RangeError ERR_OUT_OF_RANGE The value of "offset" is out of range. It must be >= 0 and <= 5. Received 9
+writeInt32BE RangeError ERR_OUT_OF_RANGE The value of "value" is out of range. It must be >= -2147483648 and <= 2147483647. Received 281_474_976_710_656
+readInt32LE -2063301886 5 <Buffer 00 02 83 04 85 00 00 00 00>
+readInt32LE RangeError ERR_OUT_OF_RANGE The value of "offset" is out of range. It must be >= 0 and <= 5. Received 9
+writeInt32LE RangeError ERR_OUT_OF_RANGE The value of "value" is out of range. It must be >= -2147483648 and <= 2147483647. Received 281_474_976_710_656
+readInt8 2 2 <Buffer 00 02 00 00 00 00 00 00 00>
+readInt8 RangeError ERR_OUT_OF_RANGE The value of "offset" is out of range. It must be >= 0 and <= 8. Received 9
+writeInt8 RangeError ERR_OUT_OF_RANGE The value of "value" is out of range. It must be >= -128 and <= 127. Received 281_474_976_710_656
+readIntBE 10788046086 6 <Buffer 00 02 83 04 85 06 00 00 00>
+readIntBE RangeError ERR_OUT_OF_RANGE The value of "offset" is out of range. It must be >= 0 and <= 4. Received 5
+writeIntBE RangeError ERR_OUT_OF_RANGE The value of "value" is out of range. It must be >= -(2 ** 39) and < 2 ** 39. Received 281_474_976_710_656
+readIntLE 28001469186 6 <Buffer 00 02 83 04 85 06 00 00 00>
+readIntLE RangeError ERR_OUT_OF_RANGE The value of "offset" is out of range. It must be >= 0 and <= 4. Received 5
+writeIntLE RangeError ERR_OUT_OF_RANGE The value of "value" is out of range. It must be >= -(2 ** 39) and < 2 ** 39. Received 281_474_976_710_656
+readUInt16BE 643 3 <Buffer 00 02 83 00 00 00 00 00 00>
+readUInt16BE RangeError ERR_OUT_OF_RANGE The value of "offset" is out of range. It must be >= 0 and <= 7. Received 9
+writeUInt16BE RangeError ERR_OUT_OF_RANGE The value of "value" is out of range. It must be >= 0 and <= 65535. Received 281_474_976_710_656
+readUInt16LE 33538 3 <Buffer 00 02 83 00 00 00 00 00 00>
+readUInt16LE RangeError ERR_OUT_OF_RANGE The value of "offset" is out of range. It must be >= 0 and <= 7. Received 9
+writeUInt16LE RangeError ERR_OUT_OF_RANGE The value of "value" is out of range. It must be >= 0 and <= 65535. Received 281_474_976_710_656
+readUInt32BE 42140805 5 <Buffer 00 02 83 04 85 00 00 00 00>
+readUInt32BE RangeError ERR_OUT_OF_RANGE The value of "offset" is out of range. It must be >= 0 and <= 5. Received 9
+writeUInt32BE RangeError ERR_OUT_OF_RANGE The value of "value" is out of range. It must be >= 0 and <= 4294967295. Received 281_474_976_710_656
+readUInt32LE 2231665410 5 <Buffer 00 02 83 04 85 00 00 00 00>
+readUInt32LE RangeError ERR_OUT_OF_RANGE The value of "offset" is out of range. It must be >= 0 and <= 5. Received 9
+writeUInt32LE RangeError ERR_OUT_OF_RANGE The value of "value" is out of range. It must be >= 0 and <= 4294967295. Received 281_474_976_710_656
+readUInt8 2 2 <Buffer 00 02 00 00 00 00 00 00 00>
+readUInt8 RangeError ERR_OUT_OF_RANGE The value of "offset" is out of range. It must be >= 0 and <= 8. Received 9
+writeUInt8 RangeError ERR_OUT_OF_RANGE The value of "value" is out of range. It must be >= 0 and <= 255. Received 281_474_976_710_656
+readUIntBE 10788046086 6 <Buffer 00 02 83 04 85 06 00 00 00>
+readUIntBE RangeError ERR_OUT_OF_RANGE The value of "offset" is out of range. It must be >= 0 and <= 4. Received 5
+writeUIntBE RangeError ERR_OUT_OF_RANGE The value of "value" is out of range. It must be >= 0 and < 2 ** 40. Received 281_474_976_710_656
+readUIntLE 28001469186 6 <Buffer 00 02 83 04 85 06 00 00 00>
+readUIntLE RangeError ERR_OUT_OF_RANGE The value of "offset" is out of range. It must be >= 0 and <= 4. Received 5
+writeUIntLE RangeError ERR_OUT_OF_RANGE The value of "value" is out of range. It must be >= 0 and < 2 ** 40. Received 281_474_976_710_656
+readUint16BE 643 3 <Buffer 00 02 83 00 00 00 00 00 00>
+readUint16BE RangeError ERR_OUT_OF_RANGE The value of "offset" is out of range. It must be >= 0 and <= 7. Received 9
+writeUint16BE RangeError ERR_OUT_OF_RANGE The value of "value" is out of range. It must be >= 0 and <= 65535. Received 281_474_976_710_656
+readUint16LE 33538 3 <Buffer 00 02 83 00 00 00 00 00 00>
+readUint16LE RangeError ERR_OUT_OF_RANGE The value of "offset" is out of range. It must be >= 0 and <= 7. Received 9
+writeUint16LE RangeError ERR_OUT_OF_RANGE The value of "value" is out of range. It must be >= 0 and <= 65535. Received 281_474_976_710_656
+readUint32BE 42140805 5 <Buffer 00 02 83 04 85 00 00 00 00>
+readUint32BE RangeError ERR_OUT_OF_RANGE The value of "offset" is out of range. It must be >= 0 and <= 5. Received 9
+writeUint32BE RangeError ERR_OUT_OF_RANGE The value of "value" is out of range. It must be >= 0 and <= 4294967295. Received 281_474_976_710_656
+readUint32LE 2231665410 5 <Buffer 00 02 83 04 85 00 00 00 00>
+readUint32LE RangeError ERR_OUT_OF_RANGE The value of "offset" is out of range. It must be >= 0 and <= 5. Received 9
+writeUint32LE RangeError ERR_OUT_OF_RANGE The value of "value" is out of range. It must be >= 0 and <= 4294967295. Received 281_474_976_710_656
+readUint8 2 2 <Buffer 00 02 00 00 00 00 00 00 00>
+readUint8 RangeError ERR_OUT_OF_RANGE The value of "offset" is out of range. It must be >= 0 and <= 8. Received 9
+writeUint8 RangeError ERR_OUT_OF_RANGE The value of "value" is out of range. It must be >= 0 and <= 255. Received 281_474_976_710_656
+readUintBE 10788046086 6 <Buffer 00 02 83 04 85 06 00 00 00>
+readUintBE RangeError ERR_OUT_OF_RANGE The value of "offset" is out of range. It must be >= 0 and <= 4. Received 5
+writeUintBE RangeError ERR_OUT_OF_RANGE The value of "value" is out of range. It must be >= 0 and < 2 ** 40. Received 281_474_976_710_656
+readUintLE 28001469186 6 <Buffer 00 02 83 04 85 06 00 00 00>
+readUintLE RangeError ERR_OUT_OF_RANGE The value of "offset" is out of range. It must be >= 0 and <= 4. Received 5
+writeUintLE RangeError ERR_OUT_OF_RANGE The value of "value" is out of range. It must be >= 0 and < 2 ** 40. Received 281_474_976_710_656
+read RangeError ERR_OUT_OF_RANGE The value of "offset" is out of range. It must be an integer. Received 1.5
+write RangeError ERR_OUT_OF_RANGE The value of "offset" is out of range. It must be an integer. Received 1.5
+read TypeError ERR_INVALID_ARG_TYPE The "offset" argument must be of type number. Received type string ('1')
+write TypeError ERR_INVALID_ARG_TYPE The "offset" argument must be of type number. Received type string ('1')
+read TypeError ERR_INVALID_ARG_TYPE The "offset" argument must be of type number. Received null
+write TypeError ERR_INVALID_ARG_TYPE The "offset" argument must be of type number. Received null
+read RangeError ERR_OUT_OF_RANGE The value of "offset" is out of range. It must be >= 0 and <= 8. Received -1
+write RangeError ERR_OUT_OF_RANGE The value of "offset" is out of range. It must be >= 0 and <= 7. Received -1
+read RangeError ERR_OUT_OF_RANGE The value of "offset" is out of range. It must be >= 0 and <= 8. Received 9
+write RangeError ERR_OUT_OF_RANGE The value of "offset" is out of range. It must be >= 0 and <= 7. Received 9
+read RangeError ERR_OUT_OF_RANGE The value of "offset" is out of range. It must be an integer. Received NaN
+write RangeError ERR_OUT_OF_RANGE The value of "offset" is out of range. It must be an integer. Received NaN
+size RangeError ERR_OUT_OF_RANGE The value of "byteLength" is out of range. It must be >= 1 and <= 6. Received 0
+size RangeError ERR_OUT_OF_RANGE The value of "byteLength" is out of range. It must be >= 1 and <= 6. Received 7
+size TypeError ERR_INVALID_ARG_TYPE The "byteLength" argument must be of type number. Received type string ('2')
+size TypeError ERR_INVALID_ARG_TYPE The "byteLength" argument must be of type number. Received undefined
+empty RangeError ERR_BUFFER_OUT_OF_BOUNDS Attempt to access memory outside buffer bounds
+strings [ 1, 2, 3, <Buffer 05 00 ff 00 00 00 00 00 00> ]
+## searching
+c undefined 2 5 true
+c 0 2 -1 true
+c 3 5 2 true
+c -1 -1 5 false
+c -4 -1 5 false
+c 99 -1 5 false
+c -99 2 -1 true
+c null 2 -1 true
+c {} 2 5 true
+c latin1 2 5 true
+ undefined 0 11 true
+ 0 0 0 true
+ 3 3 3 true
+ -1 10 10 true
+ -4 7 7 true
+ 99 11 11 true
+ -99 0 0 true
+ null 0 0 true
+ {} 0 11 true
+ latin1 0 11 true
+abc undefined 0 3 true
+abc 0 0 0 true
+abc 3 3 3 true
+abc -1 -1 3 false
+abc -4 -1 3 false
+abc 99 -1 3 false
+abc -99 0 -1 true
+abc null 0 0 true
+abc {} 0 3 true
+abc latin1 0 3 true
+x undefined -1 -1 false
+x 0 -1 -1 false
+x 3 -1 -1 false
+x -1 -1 -1 false
+x -4 -1 -1 false
+x 99 -1 -1 false
+x -99 -1 -1 false
+x null -1 -1 false
+x {} -1 -1 false
+x latin1 -1 -1 false
+97 undefined 0 6 true
+97 0 0 0 true
+97 3 3 3 true
+97 -1 -1 6 false
+97 -4 -1 6 false
+97 99 -1 6 false
+97 -99 0 -1 true
+97 null 0 0 true
+97 {} 0 6 true
+97 latin1 0 6 true
+353.9 undefined 0 6 true
+353.9 0 0 0 true
+353.9 3 3 3 true
+353.9 -1 -1 6 false
+353.9 -4 -1 6 false
+353.9 99 -1 6 false
+353.9 -99 0 -1 true
+353.9 null 0 0 true
+353.9 {} 0 6 true
+353.9 latin1 0 6 true
+<Buffer 63 61> undefined 2 5 true
+<Buffer 63 61> 0 2 -1 true
+<Buffer 63 61> 3 5 2 true
+<Buffer 63 61> -1 -1 5 false
+<Buffer 63 61> -4 -1 5 false
+<Buffer 63 61> 99 -1 5 false
+<Buffer 63 61> -99 2 -1 true
+<Buffer 63 61> null 2 -1 true
+<Buffer 63 61> {} 2 5 true
+<Buffer 63 61> latin1 2 5 true
+Uint8Array(1) [ 98 ] undefined 1 7 true
+Uint8Array(1) [ 98 ] 0 1 -1 true
+Uint8Array(1) [ 98 ] 3 4 1 true
+Uint8Array(1) [ 98 ] -1 -1 7 false
+Uint8Array(1) [ 98 ] -4 7 7 true
+Uint8Array(1) [ 98 ] 99 -1 7 false
+Uint8Array(1) [ 98 ] -99 1 -1 true
+Uint8Array(1) [ 98 ] null 1 -1 true
+Uint8Array(1) [ 98 ] {} 1 7 true
+Uint8Array(1) [ 98 ] latin1 1 7 true
+€ undefined 8 8 true
+€ 0 8 -1 true
+€ 3 8 -1 true
+€ -1 -1 8 false
+€ -4 8 -1 true
+€ 99 -1 8 false
+€ -99 8 -1 true
+€ null 8 -1 true
+€ {} 8 8 true
+€ latin1 10 10 true
+4 4 2 -1 1
+value TypeError ERR_INVALID_ARG_TYPE The "value" argument must be one of type number or string or an instance of Buffer or Uint8Array. Received an instance of Object
+encoding TypeError ERR_UNKNOWN_ENCODING Unknown encoding: nope
+## comparing and copying
+-1 1 0 1 -1 1 true false
+compare TypeError ERR_INVALID_ARG_TYPE The "target" argument must be an instance of Buffer or Uint8Array. Received type string ('a')
+compare TypeError ERR_INVALID_ARG_TYPE The "buf2" argument must be an instance of Buffer or Uint8Array. Received type number (1)
+range RangeError ERR_OUT_OF_RANGE The value of "targetEnd" is out of range. It must be >= 0 && <= 4. Received 9
+equals TypeError ERR_INVALID_ARG_TYPE The "otherBuffer" argument must be an instance of Buffer or Uint8Array. Received type string ('abcd')
+4 <Buffer 62 63 64 62 63 64> 3 <Buffer 62 63 64 62 63 64> 0 1 <Buffer 78 62 63 61>
+copy TypeError ERR_INVALID_ARG_TYPE The "target" argument must be an instance of Buffer or Uint8Array. Received type string ('a')
+copy RangeError ERR_OUT_OF_RANGE The value of "targetStart" is out of range. It must be >= 0. Received -1
+copy RangeError ERR_OUT_OF_RANGE The value of "sourceStart" is out of range. It must be >= 0 && <= 4. Received 9
+copy RangeError ERR_OUT_OF_RANGE The value of "sourceStart" is out of range. It must be >= 0 && <= 4. Received -1
+copy RangeError ERR_OUT_OF_RANGE The value of "sourceEnd" is out of range. It must be >= 0. Received -1
+<Buffer > <Buffer 61 62 63 64 01> <Buffer 61 62 63 64 78 62> <Buffer 61 62 63 64 00 00>
+concat TypeError ERR_INVALID_ARG_TYPE The "list" argument must be an instance of Array. Received an instance of Buffer
+concat TypeError ERR_INVALID_ARG_TYPE The "list[1]" argument must be an instance of Buffer or Uint8Array. Received type string ('a')
+<Buffer 00 63> <Buffer 61 00 63 64> <Buffer 63 64> <Buffer > <Buffer 00 63 64> true true
+## changing
+fill <Buffer 61 62 61 62 61 62 61 62>
+fill <Buffer 2e 2e 61 62 61 62 61 62>
+fill <Buffer 2e 2e 61 62 61 62 61 2e>
+fill <Buffer 2e 2e 2e 2e 2e 2e 2e 2e>
+fill <Buffer e2 82 ac e2 82 ac e2 82>
+fill <Buffer 61 61 61 61 61 61 61 61>
+fill <Buffer 2e 61 00 62 00 61 00 62>
+fill <Buffer 00 00 00 00 00 00 00 00>
+fill <Buffer 01 01 01 01 01 01 01 01>
+fill <Buffer ff ff ff ff ff ff ff ff>
+fill <Buffer 01 01 01 01 01 01 01 01>
+fill <Buffer 00 00 00 00 00 00 00 00>
+fill <Buffer 2e 61 00 63 64 61 2e 2e>
+fill TypeError ERR_INVALID_ARG_VALUE The argument 'value' is invalid. Received Uint8Array(0) []
+fill TypeError ERR_INVALID_ARG_VALUE The argument 'value' is invalid. Received 'zz'
+fill RangeError ERR_OUT_OF_RANGE The value of "end" is out of range. It must be >= 0 && <= 8. Received 99
+fill RangeError ERR_OUT_OF_RANGE The value of "offset" is out of range. It must be an integer. Received 1.5
+fill TypeError ERR_INVALID_ARG_TYPE The "encoding" argument must be of type string. Received type number (1)
+fill TypeError ERR_UNKNOWN_ENCODING Unknown encoding: nope
+write [ 2, <Buffer 61 62 2e 2e 2e 2e 2e 2e> ]
+write [ 2, <Buffer 2e 2e 61 62 2e 2e 2e 2e> ]
+write [ 1, <Buffer 2e 2e 61 2e 2e 2e 2e 2e> ]
+write [ 1, <Buffer 2e 2e 2e 2e 2e 2e 2e 61> ]
+write [ 6, <Buffer e2 82 ac e2 82 ac 2e 2e> ]
+write [ 2, <Buffer 61 62 2e 2e 2e 2e 2e 2e> ]
+write [ 2, <Buffer 2e 61 62 2e 2e 2e 2e 2e> ]
+write [ 1, <Buffer 2e 61 2e 2e 2e 2e 2e 2e> ]
+write [ 2, <Buffer 61 62 2e 2e 2e 2e 2e 2e> ]
+write [ 6, <Buffer 2e 61 00 62 00 63 00 2e> ]
+write RangeError ERR_OUT_OF_RANGE The value of "offset" is out of range. It must be >= 0 && <= 8. Received 9
+write RangeError ERR_OUT_OF_RANGE The value of "offset" is out of range. It must be >= 0 && <= 8. Received -1
+write RangeError ERR_OUT_OF_RANGE The value of "length" is out of range. It must be >= 0 && <= 8. Received 9
+write RangeError ERR_OUT_OF_RANGE The value of "offset" is out of range. It must be an integer. Received 1.5
+write TypeError ERR_INVALID_ARG_TYPE The "length" argument must be of type number. Received null
+write TypeError ERR_INVALID_ARG_TYPE argument must be a string
+write TypeError ERR_UNKNOWN_ENCODING Unknown encoding: nope
+<Buffer 02 01 04 03 06 05 08 07> <Buffer 04 03 02 01 08 07 06 05> <Buffer 08 07 06 05 04 03 02 01>
+swap RangeError ERR_INVALID_BUFFER_SIZE Buffer size must be a multiple of 32-bits
+slices [
+  'cabcab€',
+  '6162',
+  'abcabâ\x82¬',
+  'YWJjYWJjYWLigqw=',
+  2,
+  2,
+  <Buffer 00 61 62 78 79 00 00 00 00>
+]
+slice RangeError ERR_OUT_OF_RANGE Index out of range
+toString [ 'bc', '', 'ab', 'b€' ]
+toString TypeError ERR_UNKNOWN_ENCODING Unknown encoding: nope
+## showing
+<Buffer > <Buffer 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 ... 1 more byte> [
+  <Buffer 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 ... 2 more bytes>
+] <Buffer 61 62, x: 1, y: { z: 2 }> <Buffer x: 1>
+<Buffer 61 62> ab {"type":"Buffer","data":[97,98]} {"b":{"type":"Buffer","data":[97,98]}}
+<Buffer 61 62 ... 2 more bytes> <Buffer 61 00 ... 2 more bytes> a cd a cd
+INSPECT_MAX_BYTES TypeError ERR_INVALID_ARG_TYPE The "INSPECT_MAX_BYTES" argument must be of type number. Received type string ('1')
+## the rest
+[
+  true, true, true,
+  true, true, true,
+  true, true, true,
+  true
+] [ false, false, false, false ]
+true false false true
+isUtf8 TypeError ERR_INVALID_ARG_TYPE The "input" argument must be an instance of ArrayBuffer, Buffer, or TypedArray. Received type string ('a')
+<Buffer 61 62 63 61 62 63 61 62 3f> <Buffer 61 00 00 00 63 00 64 00> <Buffer ef bf bd>
+transcode Error U_ILLEGAL_ARGUMENT_ERROR Unable to transcode Buffer [U_ILLEGAL_ARGUMENT_ERROR]
+byteLength [ 8, 11, 3 ]
+byteLength TypeError ERR_INVALID_ARG_TYPE The "string" argument must be of type string or an instance of Buffer or ArrayBuffer. Received type number (1)
+<Buffer 2f 61 20 62 2f ff> <Buffer 61 20 62 25 7a 7a ff>
+## string_decoder
+utf8 [
+  'a', '',  '', '€',
+  '',  '',  '', '😀',
+  '',  'é'
+] 0 0 ''
+utf16le [
+  '', 'a',
+  '', '€',
+  '', '\ud83d',
+  '', '\ude00',
+  '', 'é'
+] 0 0 ''
+base64 [
+  '', '', 'YeKC',
+  '', '', 'rPCf',
+  '', '', 'mIDD',
+  ''
+] 2 3 'qQ=='
+base64url [
+  '', '', 'YeKC',
+  '', '', 'rPCf',
+  '', '', 'mIDD',
+  ''
+] 2 3 'qQ'
+hex [
+  '61', 'e2', '82',
+  'ac', 'f0', '9f',
+  '98', '80', 'c3',
+  'a9'
+] 0 0 ''
+latin1 [
+  'a',    'â',    '\x82',
+  '¬',    'ð',    '\x9F',
+  '\x98', '\x80', 'Ã',
+  '©'
+] 0 0 ''
+utf8 'a' 1 3 <Buffer e2 82 00 00>
+'�b' 'text' '' '�' ''
+decoder TypeError ERR_UNKNOWN_ENCODING Unknown encoding: nope
+decoder TypeError ERR_INVALID_ARG_TYPE The "buf" argument must be an instance of Buffer, TypedArray, or DataView. Received type number (1)
