@@ -11,16 +11,28 @@ use switchy_thread::sync::{Mutex, MutexGuard, PoisonError};
 pub struct TrustFile(Mutex<File>);
 
 impl TrustFile {
-    /// Open the file at `path`, created owner-only when missing, and lock it.
+    /// Open the existing file at `path` and lock it.
     ///
     /// # Errors
     ///
-    /// Fails when the file can't be created or opened, is a link (on Unix), can't be
-    /// locked, or is already open in another store.
+    /// Fails when the file can't be opened, is a link (on Unix), can't be locked, or is
+    /// already open in another store.
     pub fn open(path: &Path) -> Result<Self, DatabaseError> {
-        let file = OpenOptions::new()
-            .create(true)
-            .mode(0o600)
+        Self::lock(path, &OpenOptions::new())
+    }
+
+    /// Create the file at `path`, owner-only, and lock it.
+    ///
+    /// # Errors
+    ///
+    /// Fails when `path` exists or can't be created or locked.
+    pub fn create(path: &Path) -> Result<Self, DatabaseError> {
+        Self::lock(path, &OpenOptions::new().create_new(true).mode(0o600))
+    }
+
+    fn lock(path: &Path, options: &OpenOptions) -> Result<Self, DatabaseError> {
+        let file = options
+            .clone()
             .read(true)
             .write(true)
             // Windows has no such flag; there the directory's access list keeps others out.

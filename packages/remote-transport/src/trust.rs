@@ -107,6 +107,16 @@ impl TrustStore {
     /// device record or one stored under another key.
     pub fn open(directory: &Path) -> Result<Self> {
         let path = directory.join("trust.redb");
+        match switchy_fs::sync::symlink_metadata(&path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                create_database(directory, &path).context("create trust store")?;
+            }
+            _ => {}
+        }
+        // Whether this store made the file or one interrupted before it could do this: without
+        // its name on the disk, a power cut could take the store away whole, with the
+        // devices already paired (redb syncs only the file).
+        crate::storage::sync_directory(directory).context("sync trust store directory")?;
         let file = TrustFile::open(&path).context("open trust store file")?;
         let database = Database::builder()
             .create_with_backend(file)
@@ -455,6 +465,30 @@ impl TrustStore {
         }
         Ok(())
     }
+}
+
+/// Make an empty database under a name of its own in `directory`, and only then call it
+/// `path`: redb refuses a file whose creation was interrupted, which would keep the host from
+/// ever starting again.
+fn create_database(directory: &Path, path: &Path) -> Result<()> {
+    let temporary = directory.join(format!(".trust-{}.redb", Uuid::new_v4()));
+    let created = (|| -> Result<()> {
+        let database = Database::builder().create_with_backend(TrustFile::create(&temporary)?)?;
+        create_tables(&database)?;
+        drop(database);
+        match switchy_fs::sync::rename_noreplace(&temporary, path) {
+            // Another store was made meanwhile: that one is it.
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                switchy_fs::sync::remove_file(&temporary)?;
+            }
+            renamed => renamed?,
+        }
+        Ok(())
+    })();
+    if created.is_err() {
+        let _ = switchy_fs::sync::remove_file(&temporary);
+    }
+    created
 }
 
 fn create_tables(database: &Database) -> Result<()> {

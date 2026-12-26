@@ -34,12 +34,51 @@ pub fn connections_dir(state_dir: &Path) -> Result<PathBuf> {
     if !state_dir.is_absolute() {
         bail!("connections storage requires an absolute state directory");
     }
-    switchy_fs::sync::create_dir_all(state_dir).context("create state directory")?;
+    create_dir_all_durably(state_dir).context("create state directory")?;
     let root = switchy_fs::sync::canonicalize(state_dir)
         .context("resolve state directory")?
         .join("connections");
     PrivateDirectory::open(&root)?;
     Ok(root)
+}
+
+/// Create `directory` and its missing parents, so that a power cut does not take them
+/// (and every key and device in them) away again.
+///
+/// Each is durable before the next is made, so an interrupted call leaves at most the
+/// innermost existing one to finish, which every call does.
+fn create_dir_all_durably(directory: &Path) -> std::io::Result<()> {
+    use std::io::ErrorKind;
+
+    let mut missing = Vec::new();
+    for path in directory.ancestors() {
+        if switchy_fs::sync::metadata(path).is_err() {
+            missing.push(path);
+            continue;
+        }
+        match path.parent().map_or(Ok(()), sync_directory) {
+            // Not a parent this user could have made it in.
+            Err(error) if error.kind() == ErrorKind::PermissionDenied => {}
+            result => result?,
+        }
+        break;
+    }
+    for path in missing.into_iter().rev() {
+        match switchy_fs::sync::create_dir(path) {
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+            result => result?,
+        }
+        path.parent().map_or(Ok(()), sync_directory)?;
+    }
+    Ok(())
+}
+
+/// Make changes to `directory`'s entries durable, where the system can (not on Windows).
+pub(crate) fn sync_directory(directory: &Path) -> std::io::Result<()> {
+    match switchy_fs::sync::sync_directory(directory) {
+        Err(error) if error.kind() == std::io::ErrorKind::Unsupported => Ok(()),
+        result => result,
+    }
 }
 
 /// Open (creating) the private subdirectory `name` of `state_dir/connections`.

@@ -14,3 +14,9 @@ cargo sim remote --check    # is everything it links deterministic?
 machines, the same one `rt::quic` passes natively over iroh, and checks that
 machines that cannot reach each other meet at a relay, and that fallback relays
 join.
+
+`tests/trust.rs` runs the start of a host and its trust store
+(`packages/remote-transport`) on a simulated disk, through power cuts and kills
+at any operation: acknowledged pairings, revocations and roles stay, an
+interrupted change happens whole or not at all, and the host keeps its key and
+can always start again.
