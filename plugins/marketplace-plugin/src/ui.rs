@@ -24,7 +24,7 @@ use std::time::Duration;
 
 use bmux_attach_input_protocol::kept::{KeptPresentation, follow_state};
 use bmux_marketplace_plugin_api::marketplace_types::{
-    Machine, MarketplaceError, Part, Plan, PlannedPlugin, PluginRequest, PluginResult, ResultKind,
+    Machine, MarketplaceError, Part, PlannedPlugin, PluginRequest, PluginResult, ResultKind,
 };
 use bmux_plugin::layout::{PluginLayoutId, PluginLayoutRequest};
 use bmux_plugin::surface::PluginSurfaceTarget;
@@ -37,7 +37,7 @@ use switchy_async::sync::mpsc;
 
 use crate::convert::{describe, other};
 use crate::installer::{Host, HostFuture, Installer};
-use crate::place::{Place, Progress};
+use crate::place::{Place, Planned, Progress};
 use crate::show;
 use look::Palette;
 use screen::{Answer, Ask, Data, Dialog, Line, Screen};
@@ -333,7 +333,7 @@ impl Flows {
 
     /// Show `plan`, with what this machine needs beside it, and carry both
     /// out once confirmed.
-    async fn carry_out(&self, server: &Place, plan: Plan) -> Step<()> {
+    async fn carry_out(&self, server: &Place, plan: Planned) -> Step<()> {
         let machine = server.machine().await?;
         let here = self.other_machine(server).await?;
         let ours = match &here {
@@ -409,7 +409,7 @@ impl Flows {
         name.flatten().unwrap_or_else(|| id.to_owned())
     }
 
-    async fn install_here(&self, plan: &Plan, here: &Machine) -> Vec<Line> {
+    async fn install_here(&self, plan: &Planned, here: &Machine) -> Vec<Line> {
         let place = Place::Here(Arc::clone(&self.client));
         let done = self
             .during(
@@ -428,7 +428,7 @@ impl Flows {
 
     /// The plan for the clients' part of `steps` on this machine; none when
     /// there is nothing to install or the person does not trust its source.
-    async fn client_parts(&self, server: &Place, steps: &[PlannedPlugin]) -> Step<Option<Plan>> {
+    async fn client_parts(&self, server: &Place, steps: &[PlannedPlugin]) -> Step<Option<Planned>> {
         let wanted = steps
             .iter()
             .filter(|step| step.parts.contains(&Part::Client))
@@ -470,7 +470,8 @@ impl Flows {
                 .iter()
                 .map(|step| (step.id.clone(), step.version.clone())),
         );
-        Ok(Some(self.client.plan_client_parts(requests, there).await?))
+        let plan = self.client.plan_client_parts(requests, there).await?;
+        Ok(Some(place.planned(plan).await?))
     }
 
     async fn remove(&self, id: &str) -> Step<()> {
@@ -703,7 +704,7 @@ impl Future for Slot<'_> {
 }
 
 /// What each plan does on its machine, for a person to confirm.
-fn plans(server: (&Plan, &Machine), client: Option<(&Plan, &Machine)>) -> Vec<Line> {
+fn plans(server: (&Planned, &Machine), client: Option<(&Planned, &Machine)>) -> Vec<Line> {
     let both = client.is_some();
     let mut lines = Vec::new();
     let plans = std::iter::once((server, "for the server"))
@@ -718,7 +719,7 @@ fn plans(server: (&Plan, &Machine), client: Option<(&Plan, &Machine)>) -> Vec<Li
             }));
             for step in &plan.steps {
                 lines.push(Line::Gap);
-                planned(step, &mut lines);
+                planned(step, plan.is_signed(step), &mut lines);
             }
             lines.push(Line::Gap);
             let size = show::size(plan.download_bytes);
@@ -737,12 +738,14 @@ fn plans(server: (&Plan, &Machine), client: Option<(&Plan, &Machine)>) -> Vec<Li
     if plans.iter().any(|((plan, _), _)| !plan.steps.is_empty()) {
         lines.push(Line::Gap);
         lines.push(Line::Warn(show::NATIVE_CODE.to_owned()));
-        lines.push(Line::Muted(show::SIGNATURE.to_owned()));
+        if show::any_signed(plans.iter().map(|((plan, _), _)| *plan)) {
+            lines.push(Line::Muted(show::SIGNATURE.to_owned()));
+        }
     }
     lines
 }
 
-fn planned(step: &PlannedPlugin, lines: &mut Vec<Line>) {
+fn planned(step: &PlannedPlugin, signed: bool, lines: &mut Vec<Line>) {
     let version = step.replaces.as_ref().map_or_else(
         || step.version.clone(),
         |old| format!("{old} → {}", step.version),
@@ -768,6 +771,9 @@ fn planned(step: &PlannedPlugin, lines: &mut Vec<Line>) {
     }));
     if step.third_party {
         lines.push(Line::About(format!("runs {parts}")));
+    }
+    if !signed {
+        lines.push(Line::About(show::UNSIGNED.to_owned()));
     }
     if let Some(newer) = &step.held_back {
         lines.push(Line::About(format!(

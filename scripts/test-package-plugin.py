@@ -270,6 +270,37 @@ class DirectPackagingTests(unittest.TestCase):
         self.assertFalse(pack.packages_itself(manifest, "frontend"))
         self.assertFalse(pack.packages_itself({}, "backend"))
 
+    def test_files_are_built_for_every_declared_component_and_named_for_their_system(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            crate = Path(temporary, "demo-plugin")
+            crate.mkdir()
+            manifest = crate / "Cargo.toml"
+            manifest.write_text('[package]\nname = "demo"\n[features]\n'
+                                'dynamic-backend = []\ndynamic-frontend = []\n')
+            self.assertEqual(pack.declared_roles(manifest), ["backend", "frontend"])
+            contract = Path(temporary, "demo-plugin-api", "bpdl", "demo.bpdl")
+            contract.parent.mkdir(parents=True)
+            contract.write_text("component {\n    roles frontend;\n}\n")
+            self.assertEqual(pack.declared_roles(manifest), ["frontend"])
+            contract.write_text("component {\n    roles backend frontend;\n}\n")
+
+            def build(_manifest, role, *_):
+                library = Path(temporary, f"lib{role}.so")
+                library.write_text(role)
+                return library, {}
+
+            folder = Path(temporary, "files")
+            arguments = ["package-plugin.py", "--implementation-manifest", str(manifest), "--build",
+                         "--target", "x86_64-unknown-linux-gnu", "--files", str(folder)]
+            with (patch.object(pack, "build_direct", side_effect=build),
+                  patch.object(pack, "artifact_metadata", return_value={"metadata": {"plugin_id": "a.demo"}}),
+                  patch("builtins.print"), patch("sys.argv", arguments)):
+                pack.main()
+            self.assertEqual({path.name: path.read_text() for path in folder.iterdir()}, {
+                "a.demo-backend-x86_64-unknown-linux-gnu.so": "backend",
+                "a.demo-frontend-x86_64-unknown-linux-gnu.so": "frontend",
+            })
+
     def test_sdk_comes_from_the_crates_own_resolved_graph(self):
         package = self.METADATA["packages"][0]
         self.assertEqual(pack.sdk_source(self.METADATA, package), "git+file:///repo/bmux?branch=master#abc")

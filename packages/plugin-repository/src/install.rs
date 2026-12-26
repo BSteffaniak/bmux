@@ -151,8 +151,13 @@ impl PluginRepositories {
     /// Fails when the plugin is not installed or cannot be made inactive.
     pub async fn remove(&self, plugin_id: &str, in_use: Vec<PathBuf>) -> Result<Cleanup> {
         let id = plugin_id.to_owned();
-        self.run(move |inner| inner.remove(&id, &InUse::new(&in_use)))
-            .await
+        self.run(move |inner| {
+            let cleanup = inner.remove(&id, &InUse::new(&in_use))?;
+            // The plugin is gone either way; the next prune tries again.
+            let _ = inner.forget_unused_files();
+            Ok(cleanup)
+        })
+        .await
     }
 
     /// Delete installed versions that are neither active, previous nor staged,
@@ -163,8 +168,12 @@ impl PluginRepositories {
     ///
     /// Fails when the install root cannot be read.
     pub async fn prune(&self, in_use: Vec<PathBuf>) -> Result<Cleanup> {
-        self.run(move |inner| inner.prune(&InUse::new(&in_use)))
-            .await
+        self.run(move |inner| {
+            let cleanup = inner.prune(&InUse::new(&in_use))?;
+            inner.forget_unused_files()?;
+            Ok(cleanup)
+        })
+        .await
     }
 }
 
@@ -227,6 +236,9 @@ impl Inner {
     fn stage(&self, plan: &InstallPlan, downloaded: &dyn Fn(u64)) -> Result<StagedInstall> {
         if !plan.conflicts.is_empty() {
             return Err(Error::Conflicts(plan.conflicts.clone()));
+        }
+        if let Some(files) = &plan.files {
+            self.record_files(files)?;
         }
         self.check_sources(plan)?;
         let staging = {

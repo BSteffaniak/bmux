@@ -272,7 +272,30 @@ fn add_library(
         abi_capabilities: facts.abi_capabilities,
         compatibility: facts.compatibility(&source.compatibility),
     };
-    let release = release_of(&facts, options);
+    list_library(releases, &facts, &options.publisher, artifact.clone()).map_err(refuse)?;
+    write_library(output, &artifact, &bytes)
+}
+
+/// Add `artifact`, the library that says `facts`, to the release it is of.
+/// Fails with the reason when the release's other libraries contradict it.
+pub fn list_library(
+    releases: &mut BTreeMap<(String, String), Release>,
+    facts: &LibraryFacts,
+    publisher: &str,
+    artifact: Artifact,
+) -> Result<(), String> {
+    let release = Release {
+        id: facts.id.clone(),
+        version: facts.version.clone(),
+        name: facts.name.clone(),
+        description: facts.description.clone(),
+        publisher: publisher.to_owned(),
+        capabilities: facts.capabilities.clone(),
+        optional_capabilities: facts.optional_capabilities.clone(),
+        dependencies: facts.dependencies.clone(),
+        live_reload: facts.live_reload,
+        artifacts: Vec::new(),
+    };
     let listed = releases
         .entry((release.id.clone(), release.version.clone()))
         .or_insert_with(|| release.clone());
@@ -281,39 +304,23 @@ fn add_library(
         ..listed.clone()
     }) != release
     {
-        return Err(refuse(format!(
+        return Err(format!(
             "the libraries of '{}' {} do not agree about the plugin",
             release.id, release.version
-        )));
+        ));
     }
     if listed
         .artifacts
         .iter()
         .any(|other| same_use(other, &artifact))
     {
-        return Err(refuse(format!(
-            "two sources have the same component of '{}' {}",
+        return Err(format!(
+            "two libraries are the same component of '{}' {}",
             release.id, release.version
-        )));
+        ));
     }
-    write_library(output, &artifact, &bytes)?;
     listed.artifacts.push(artifact);
     Ok(())
-}
-
-fn release_of(facts: &LibraryFacts, options: &PublishOptions) -> Release {
-    Release {
-        id: facts.id.clone(),
-        version: facts.version.clone(),
-        name: facts.name.clone(),
-        description: facts.description.clone(),
-        publisher: options.publisher.clone(),
-        capabilities: facts.capabilities.clone(),
-        optional_capabilities: facts.optional_capabilities.clone(),
-        dependencies: facts.dependencies.clone(),
-        live_reload: facts.live_reload,
-        artifacts: Vec::new(),
-    }
 }
 
 /// Whether two artifacts are for the same component, target and host build.

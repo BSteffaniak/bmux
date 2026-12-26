@@ -27,6 +27,10 @@ pub enum Error {
     Index(String),
     #[error("the repository is not signed; only a local folder may be unsigned")]
     Unsigned,
+    #[error("this host is set to accept only signed repositories, which this is not")]
+    SignedOnly,
+    #[error("{0}")]
+    Files(String),
     #[error("the repository index does not match its signature")]
     Signature,
     #[error("{0}")]

@@ -11,7 +11,7 @@ use crate::config::BuiltinRepository;
 use crate::error::{Error, KeyChange, Result, io};
 use crate::index::Expected;
 use crate::key::fingerprint;
-use crate::location::RepositoryLocation;
+use crate::location::{PluginFiles, RepositoryLocation};
 use crate::lock::FileLock;
 
 const STATE_FORMAT: u32 = 1;
@@ -49,6 +49,10 @@ pub struct Record {
     /// The unapproved key the repository was last signed by.
     #[serde(default)]
     pub offered_key: Option<PublicKey>,
+    /// Set for plain files instead of a repository: what tells those its last
+    /// index was made of from later ones.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files: Option<String>,
 }
 
 /// A configured repository: its record together with what the host ships.
@@ -62,11 +66,28 @@ pub struct Repository {
 }
 
 impl Repository {
+    /// One that is not configured yet.
+    pub fn new(location: RepositoryLocation, key: Option<PublicKey>) -> Self {
+        let id = location.id();
+        Self {
+            record: Record {
+                id: id.clone(),
+                location: location.to_string(),
+                key,
+                ..Record::default()
+            },
+            id,
+            location,
+            builtin: false,
+            key,
+        }
+    }
+
     /// The signature the repository's index must carry.
     pub const fn expected(&self) -> Result<Expected<'_>> {
         match &self.key {
             Some(key) => Ok(Expected::Key(key)),
-            None if self.location.is_folder() => Ok(Expected::Unsigned),
+            None if self.location.may_be_unsigned() => Ok(Expected::Unsigned),
             None => Err(Error::Unsigned),
         }
     }
@@ -107,10 +128,15 @@ impl State {
             }
             // A record of a repository the host no longer ships has no key of
             // its own; the user never approved one.
-            let Ok(location) = RepositoryLocation::parse(&record.location) else {
+            let location = if record.files.is_some() {
+                PluginFiles::parse(&record.location).map(RepositoryLocation::Files)
+            } else {
+                RepositoryLocation::parse(&record.location)
+            };
+            let Ok(location) = location else {
                 continue;
             };
-            if record.hidden || (record.key.is_none() && !location.is_folder()) {
+            if record.hidden || (record.key.is_none() && !location.may_be_unsigned()) {
                 continue;
             }
             found.push(Repository {
@@ -172,6 +198,15 @@ impl State {
 
     pub fn remove(&mut self, id: &str) {
         self.repositories.retain(|record| record.id != id);
+    }
+
+    /// The ids of the places plain files came from.
+    pub fn files(&self) -> Vec<String> {
+        self.repositories
+            .iter()
+            .filter(|record| record.files.is_some())
+            .map(|record| record.id.clone())
+            .collect()
     }
 }
 

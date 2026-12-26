@@ -111,7 +111,7 @@ async fn sources_that_do_not_fit_together_are_refused() {
         plugin("example.one", "1.0.0").build("b"),
     ];
     let options = repository.options(&twice);
-    assert!(refused(publish(options, key()).await).contains("two sources"));
+    assert!(refused(publish(options, key()).await).contains("two libraries"));
 
     let mut options = repository.options(&twice[..1]);
     options.sources[0].target = "aarch64-apple-darwin".into();

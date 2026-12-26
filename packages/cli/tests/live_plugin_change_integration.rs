@@ -843,6 +843,53 @@ async fn the_marketplace_commands_install_update_and_remove() {
     assert!(success && output.contains("is in use"), "{output}");
     assert_eq!(edition(&mut client).await.unwrap(), "one");
 
+    // Plain libraries need no repository, but do not replace a plugin that
+    // came from one unasked.
+    let library = plain_files(&two, &server.root().join("plain"));
+    let (success, output) = run(&["install", &library, "--yes"]);
+    assert!(
+        !success && output.contains("where it comes from"),
+        "{output}"
+    );
+    let (success, output) = run(&["install", &library, "--change-origin", "--yes"]);
+    assert!(
+        success && output.contains("not signed") && output.contains("is in use"),
+        "{output}"
+    );
+    assert_eq!(edition(&mut client).await.unwrap(), "two");
+    let (success, output) = run(&["update"]);
+    assert!(success && output.contains("up to date"), "{output}");
+    let (success, output) = run(&["remove", PLUGIN, "--yes"]);
+    assert!(success, "{output}");
+    let (_, output) = run(&["repository", "list"]);
+    assert!(!output.contains(&library), "{output}");
+
     drop(client);
     server.finish();
+}
+
+/// Put the libraries installed under `root` side by side in `to`, as a release
+/// has them.
+#[cfg(feature = "bundled-plugin-marketplace")]
+fn plain_files(root: &Path, to: &Path) -> String {
+    std::fs::create_dir(to).expect("create folder");
+    let mut folders = vec![root.to_path_buf()];
+    let mut found = 0;
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder).expect("read folder") {
+            let path = entry.expect("read entry").path();
+            if path.is_dir() {
+                folders.push(path);
+            } else if path.extension() == Some(std::env::consts::DLL_EXTENSION.as_ref()) {
+                found += 1;
+                let name = format!("part-{found}.{}", std::env::consts::DLL_EXTENSION);
+                std::fs::copy(path, to.join(name)).expect("copy library");
+            }
+        }
+    }
+    assert!(found > 0, "no library is in {}", root.display());
+    to.canonicalize()
+        .expect("resolve folder")
+        .display()
+        .to_string()
 }

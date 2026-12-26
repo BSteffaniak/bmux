@@ -1,19 +1,21 @@
 //! The configured repositories: approving, listing and refreshing them.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use bmux_plugin::filesystem;
+use bmux_plugin::{discover_installed_plugins, filesystem};
 use bmux_plugin_runtime::rt;
 use iroh_base::PublicKey;
 
 use crate::config::Config;
 use crate::error::{Error, KeyChange, Result, io};
 use crate::fetch::Fetcher;
+use crate::files::FilesIndex;
 use crate::index::{self, Expected, Index, Refusal, Verified};
 use crate::key::fingerprint;
-use crate::location::RepositoryLocation;
+use crate::location::{PluginFiles, RepositoryLocation};
 use crate::state::{Repository, StateFile};
 
 /// The repositories, installed plugins and installs of one host.
@@ -198,7 +200,7 @@ impl Inner {
         let location = location.resolved()?;
         let bytes = self.download_index(&location)?;
         let expected = Expected::Any {
-            unsigned_ok: location.is_folder(),
+            unsigned_ok: location.may_be_unsigned() && !self.config.signed_only,
         };
         let verified = index::verify(&bytes, &expected).map_err(|refusal| match refusal {
             Refusal::Error(error) => error,
@@ -240,18 +242,7 @@ impl Inner {
             .iter()
             .find(|shipped| shipped.location.id() == id);
         let mut repository = shipped.map_or_else(
-            || Repository {
-                id: id.clone(),
-                location: location.clone(),
-                builtin: false,
-                key,
-                record: crate::state::Record {
-                    id: id.clone(),
-                    location: location.to_string(),
-                    key,
-                    ..Default::default()
-                },
-            },
+            || Repository::new(location.clone(), key),
             |shipped| state.builtin(shipped),
         );
         if repository.key != key {
@@ -302,7 +293,12 @@ impl Inner {
             .repository(&self.config.builtin, id)?
             .location;
         // Not under the lock: a slow server must not stop other processes.
-        let bytes = self.download_index(&location)?;
+        let bytes = match &location {
+            RepositoryLocation::Files(files) => {
+                return self.refresh_files(id, files);
+            }
+            _ => self.download_index(&location)?,
+        };
         let _lock = self.state.lock()?;
         let mut state = self.state.load()?;
         let mut repository = state.repository(&self.config.builtin, id)?;
@@ -315,10 +311,82 @@ impl Inner {
         Ok(self.info(&repository))
     }
 
+    /// Look for newer files at a place plugins were installed from. Only a
+    /// GitHub repository gets any: an address or a path is of one version, and
+    /// whoever has another names it.
+    fn refresh_files(&self, id: &str, files: &PluginFiles) -> Result<RepositoryInfo> {
+        let repository = self.state.load()?.repository(&self.config.builtin, id)?;
+        if matches!(files, PluginFiles::GitHub { .. })
+            && let Some(index) = self.read_files(&repository, files)?
+        {
+            self.record_files(&index)?;
+        }
+        let repository = self.state.load()?.repository(&self.config.builtin, id)?;
+        Ok(self.info(&repository))
+    }
+
+    /// Keep the index made of plain files, and the place they are at.
+    pub fn record_files(&self, index: &FilesIndex) -> Result<()> {
+        let _lock = self.state.lock()?;
+        let mut state = self.state.load()?;
+        let mut repository = state
+            .repository(&self.config.builtin, &index.location.id())
+            .unwrap_or_else(|_| Repository::new(index.location.clone(), None));
+        self.accept(&mut repository, &index.bytes)
+            .map_err(|error| match error {
+                // Someone else read the files again in the meantime.
+                Error::RevisionRollback { .. } | Error::RevisionReused { .. } => {
+                    Error::Stale(format!("the files of {} have changed", index.location))
+                }
+                error => error,
+            })?;
+        repository.record.files = Some(index.seen.clone());
+        state.put(repository.record);
+        self.state.save(&state)
+    }
+
+    /// Forget the places of plain files that no installed plugin came from.
+    pub fn forget_unused_files(&self) -> Result<()> {
+        let _lock = self.state.lock()?;
+        let mut state = self.state.load()?;
+        let places = state.files();
+        if places.is_empty() {
+            return Ok(());
+        }
+        let mut used = BTreeSet::new();
+        for plugin in discover_installed_plugins(&self.config.install_root)?.into_values() {
+            let Ok(plugin) = plugin else {
+                // Where a damaged one came from is unknown.
+                return Ok(());
+            };
+            let selection = plugin.selection.into_iter();
+            used.extend(
+                selection
+                    .flat_map(|selection| [selection.current, selection.previous, selection.staged])
+                    .flatten()
+                    .filter_map(|version| Some(version.origin?.repository)),
+            );
+        }
+        let unused: Vec<_> = places.into_iter().filter(|id| !used.contains(id)).collect();
+        if unused.is_empty() {
+            return Ok(());
+        }
+        for id in &unused {
+            state.remove(id);
+        }
+        self.state.save(&state)?;
+        for id in &unused {
+            // Without its record a cached index means nothing.
+            let _ = fs::remove_file(self.cache_file(id));
+        }
+        Ok(())
+    }
+
     /// Check a downloaded index against `repository`. A good one is cached and
     /// recorded; one signed by another key is recorded as that. The caller holds
     /// the state lock and saves the record.
     fn accept(&self, repository: &mut Repository, bytes: &[u8]) -> Result<()> {
+        self.check_policy(repository)?;
         let verified = match index::verify(bytes, &repository.expected()?) {
             Ok(verified) => verified,
             Err(Refusal::Error(error)) => return Err(error),
@@ -381,7 +449,15 @@ impl Inner {
 
     /// What is known of `repository`, and its last good index if it still is.
     pub fn load(&self, repository: &Repository) -> (RepositoryInfo, Option<Index>) {
-        let (loaded, problem) = match self.cached_index(repository) {
+        Self::describe(repository, self.cached_index(repository))
+    }
+
+    /// What is known of `repository` when `index` is what it offers.
+    pub fn describe(
+        repository: &Repository,
+        index: Result<Index>,
+    ) -> (RepositoryInfo, Option<Index>) {
+        let (loaded, problem) = match index {
             Ok(index) => (Some(index), None),
             Err(error) => (None, Some(error.to_string())),
         };
@@ -405,6 +481,7 @@ impl Inner {
 
     /// The last good index, checked as if it had just been downloaded.
     pub fn cached_index(&self, repository: &Repository) -> Result<Index> {
+        self.check_policy(repository)?;
         let path = self.cache_file(&repository.id);
         let bytes = match fs::read(&path) {
             Ok(bytes) => bytes,
@@ -429,6 +506,13 @@ impl Inner {
 
     fn download_index(&self, location: &RepositoryLocation) -> Result<Vec<u8>> {
         self.fetcher.index(location, self.config.limits.index_bytes)
+    }
+
+    const fn check_policy(&self, repository: &Repository) -> Result<()> {
+        if self.config.signed_only && repository.key.is_none() {
+            return Err(Error::SignedOnly);
+        }
+        Ok(())
     }
 
     fn check_expiry(&self, index: &Index) -> Result<()> {

@@ -14118,10 +14118,10 @@ $ bmux plugin install --help
 exit 0 stdout
 Install plugins
 
-Usage: bmux plugin install [OPTIONS] [PLUGIN[@VERSION]]...
+Usage: bmux plugin install [OPTIONS] [PLUGIN]...
 
 Arguments:
-  [PLUGIN[@VERSION]]...  
+  [PLUGIN]...  PLUGIN[@VERSION] from a repository, github:OWNER/REPO, or the address or path of a plugin's library
 
 Options:
       --all-featured                Install the plugins bmux's own repository features that are not installed yet
@@ -14138,10 +14138,10 @@ $ bmux plugin install -h
 exit 0 stdout
 Install plugins
 
-Usage: bmux plugin install [OPTIONS] [PLUGIN[@VERSION]]...
+Usage: bmux plugin install [OPTIONS] [PLUGIN]...
 
 Arguments:
-  [PLUGIN[@VERSION]]...  
+  [PLUGIN]...  PLUGIN[@VERSION] from a repository, github:OWNER/REPO, or the address or path of a plugin's library
 
 Options:
       --all-featured                Install the plugins bmux's own repository features that are not installed yet
@@ -14158,10 +14158,10 @@ $ bmux help plugin install
 exit 0 stdout
 Install plugins
 
-Usage: bmux plugin install [OPTIONS] [PLUGIN[@VERSION]]...
+Usage: bmux plugin install [OPTIONS] [PLUGIN]...
 
 Arguments:
-  [PLUGIN[@VERSION]]...  
+  [PLUGIN]...  PLUGIN[@VERSION] from a repository, github:OWNER/REPO, or the address or path of a plugin's library
 
 Options:
       --all-featured                Install the plugins bmux's own repository features that are not installed yet

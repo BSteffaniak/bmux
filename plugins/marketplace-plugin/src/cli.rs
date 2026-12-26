@@ -3,12 +3,12 @@
 use std::io::{BufRead as _, IsTerminal as _, Write as _};
 use std::sync::Arc;
 
-use bmux_marketplace_plugin_api::marketplace_types::{Plan, PluginRequest, PluginResult};
+use bmux_marketplace_plugin_api::marketplace_types::{PluginRequest, PluginResult};
 use bmux_plugin_sdk::author::{self, Call};
 use bmux_plugin_sdk::{NativeCommandContext, NativeCommandInvocationSource};
 
-use crate::installer::{Installer, NoServer, Places};
-use crate::place::{Place, Progress, Route, failure, find_repository};
+use crate::installer::{Installer, NoServer, Places, Settings};
+use crate::place::{Place, Planned, Progress, Route, failure, find_repository};
 use crate::show;
 
 type Outcome = author::Result<i32>;
@@ -87,9 +87,11 @@ async fn place(cx: &Call, context: &NativeCommandContext) -> author::Result<Plac
         data_dir: context.connection.data_dir.clone().into(),
         state_dir: context.connection.state_dir.clone().into(),
     };
+    let settings = Settings::parse(context.settings.as_ref()).map_err(author::Error::failed)?;
     eprintln!("No bmux server runs; working on the plugins of this machine.");
     Ok(Place::Here(Arc::new(Installer::new(
         &places,
+        settings,
         &context.registered_plugins,
         Arc::new(NoServer),
     ))))
@@ -250,8 +252,29 @@ fn requested(text: &str, repository: Option<&str>, change_origin: bool) -> Plugi
     }
 }
 
+/// Where the plain files are that `text` names, or `None` for a plugin's id,
+/// which has neither a slash nor a colon. A path is named from where the person
+/// is, not from where the server is.
+fn files(text: &str) -> Option<String> {
+    let path = std::path::Path::new(text);
+    let library = path.extension().is_some_and(|extension| {
+        ["so", "dylib", "dll"]
+            .iter()
+            .any(|known| extension.eq_ignore_ascii_case(known))
+    });
+    let is_place = text.contains(['/', '\\', ':']) || (library && path.is_file());
+    if !is_place {
+        return None;
+    }
+    let absolute = std::path::absolute(path)
+        .ok()
+        .filter(|path| path.exists() || !text.contains(':'))
+        .map(|path| path.to_string_lossy().into_owned());
+    Some(absolute.unwrap_or_else(|| text.to_owned()))
+}
+
 /// Show `plan`, have it confirmed and carry it out.
-async fn carry_out(place: &Place, plan: &Plan, arguments: &[String]) -> Outcome {
+async fn carry_out(place: &Place, plan: &Planned, arguments: &[String]) -> Outcome {
     let machine = place.machine().await.map_err(|error| failure(&error))?;
     for line in show::plans((plan, &machine), None) {
         println!("{line}");
@@ -280,7 +303,24 @@ pub async fn install(cx: &Call, context: &NativeCommandContext) -> Outcome {
         first(&context.arguments, "PLUGIN")?;
     }
     let place = place(cx, context).await?;
-    if !refresh(&place).await? {
+    let any = refresh(&place).await?;
+    let change_origin = flag(&context.arguments, "--change-origin", None);
+    let (files, named): (Vec<_>, Vec<_>) = positionals(&context.arguments)
+        .into_iter()
+        .map(|named| (files(named), named))
+        .partition(|(files, _)| files.is_some());
+    let mut code = 0;
+    for location in files.into_iter().filter_map(|(files, _)| files) {
+        let plan = place
+            .plan_install_files(&location, change_origin)
+            .await
+            .map_err(|error| failure(&error))?;
+        code = code.max(carry_out(&place, &plan, &context.arguments).await?);
+    }
+    if named.is_empty() && !all_featured {
+        return Ok(code);
+    }
+    if !any {
         eprintln!("{NO_REPOSITORY}");
         return Ok(1);
     }
@@ -295,10 +335,9 @@ pub async fn install(cx: &Call, context: &NativeCommandContext) -> Outcome {
         }
         None => None,
     };
-    let change_origin = flag(&context.arguments, "--change-origin", None);
-    let mut plugins = positionals(&context.arguments)
+    let mut plugins = named
         .into_iter()
-        .map(|plugin| requested(plugin, from.as_deref(), change_origin))
+        .map(|(_, plugin)| requested(plugin, from.as_deref(), change_origin))
         .collect::<Vec<_>>();
     if all_featured {
         let catalog = place.search("").await.map_err(|error| failure(&error))?;
@@ -309,14 +348,14 @@ pub async fn install(cx: &Call, context: &NativeCommandContext) -> Outcome {
         }
         if plugins.is_empty() {
             println!("No featured plugin is left to install.");
-            return Ok(0);
+            return Ok(code);
         }
     }
     let plan = place
         .plan_install(plugins)
         .await
         .map_err(|error| failure(&error))?;
-    carry_out(&place, &plan, &context.arguments).await
+    Ok(code.max(carry_out(&place, &plan, &context.arguments).await?))
 }
 
 pub async fn update(cx: &Call, context: &NativeCommandContext) -> Outcome {
@@ -556,6 +595,20 @@ mod tests {
 
     fn arguments(text: &str) -> Vec<String> {
         text.split(' ').map(str::to_owned).collect()
+    }
+
+    #[test]
+    fn plain_files_are_told_from_plugin_ids() {
+        for id in ["bmux.snapshot", "a.b@1.0.0", "example.so"] {
+            assert_eq!(files(id), None, "{id}");
+        }
+        for place in ["github:a/b", "https://plugins.example/a.so"] {
+            assert_eq!(files(place).as_deref(), Some(place));
+        }
+        for path in ["./src", "missing/a.so"] {
+            let absolute = std::path::absolute(path).unwrap();
+            assert_eq!(files(path), Some(absolute.to_string_lossy().into_owned()));
+        }
     }
 
     #[test]

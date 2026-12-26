@@ -168,6 +168,8 @@ fn elf(record: &[u8], trailer: &[u8]) -> Vec<u8> {
     let sections_at = names_at + names.len() as u64;
     let mut file = vec![0_u8; 64];
     file[..6].copy_from_slice(&[0x7f, b'E', b'L', b'F', 2, 1]);
+    // For x86-64, as `TARGET` is.
+    file[0x12..0x14].copy_from_slice(&62_u16.to_le_bytes());
     file[0x28..0x30].copy_from_slice(&sections_at.to_le_bytes());
     file[0x3a..0x3c].copy_from_slice(&64_u16.to_le_bytes());
     file[0x3c..0x3e].copy_from_slice(&3_u16.to_le_bytes());

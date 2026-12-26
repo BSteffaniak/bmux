@@ -1,15 +1,20 @@
 //! What a person reads before and after a change, the same in every interface.
 
 use bmux_marketplace_plugin_api::marketplace_types::{
-    KeyChange, Listing, Machine, Part, Plan, PlannedPlugin, PluginRequest, PluginResult,
-    Repository, RepositoryOffer, ResultKind,
+    KeyChange, Listing, Machine, Part, PlannedPlugin, PluginRequest, PluginResult, Repository,
+    RepositoryOffer, ResultKind,
 };
+
+use crate::place::Planned;
 
 /// What installing any plugin means. Never softened for a signed one.
 pub const NATIVE_CODE: &str =
     "Plugins are native code: they can do anything you can on the machine they run on.";
 /// What a signature does and does not say.
 pub const SIGNATURE: &str = "A signature shows who published a plugin, not that it is harmless.";
+
+/// What it means that no key vouches for a plugin.
+pub const UNSIGNED: &str = "not signed: only the place it is at vouches for it";
 
 pub fn size(bytes: u64) -> String {
     const UNITS: [&str; 4] = ["kB", "MB", "GB", "TB"];
@@ -55,7 +60,7 @@ pub fn parts(parts: &[Part]) -> &'static str {
     }
 }
 
-fn step(step: &PlannedPlugin, lines: &mut Vec<String>) {
+fn step(step: &PlannedPlugin, signed: bool, lines: &mut Vec<String>) {
     let change = step.replaces.as_ref().map_or_else(
         || format!("{} {}", step.id, step.version),
         |old| format!("{} {old} -> {}", step.id, step.version),
@@ -72,6 +77,9 @@ fn step(step: &PlannedPlugin, lines: &mut Vec<String>) {
         "    from {} ({}){origin}",
         step.repository_name, step.location
     ));
+    if !signed {
+        lines.push(format!("    {UNSIGNED}"));
+    }
     lines.push(format!("    runs {}", parts(&step.parts)));
     if let Some(newer) = &step.held_back {
         lines.push(format!(
@@ -92,7 +100,7 @@ fn step(step: &PlannedPlugin, lines: &mut Vec<String>) {
 }
 
 /// What each plan does on its machine, for a person to confirm.
-pub fn plans(server: (&Plan, &Machine), client: Option<(&Plan, &Machine)>) -> Vec<String> {
+pub fn plans(server: (&Planned, &Machine), client: Option<(&Planned, &Machine)>) -> Vec<String> {
     let mut lines = Vec::new();
     let both = client.is_some();
     let plans = std::iter::once((server, ", for the server"))
@@ -103,7 +111,7 @@ pub fn plans(server: (&Plan, &Machine), client: Option<(&Plan, &Machine)>) -> Ve
             let part = if both { part } else { "" };
             lines.push(format!("On {}{part}:", machine.name));
             for planned in &plan.steps {
-                step(planned, &mut lines);
+                step(planned, plan.is_signed(planned), &mut lines);
             }
             lines.push(format!("  {} to download.", size(plan.download_bytes)));
         }
@@ -116,9 +124,16 @@ pub fn plans(server: (&Plan, &Machine), client: Option<(&Plan, &Machine)>) -> Ve
     }
     if plans.iter().any(|((plan, _), _)| !plan.steps.is_empty()) {
         lines.push(NATIVE_CODE.to_owned());
-        lines.push(SIGNATURE.to_owned());
+        if any_signed(plans.iter().map(|((plan, _), _)| *plan)) {
+            lines.push(SIGNATURE.to_owned());
+        }
     }
     lines
+}
+
+/// Whether `plans` install something signed.
+pub fn any_signed<'a>(mut plans: impl Iterator<Item = &'a Planned>) -> bool {
+    plans.any(|plan| plan.steps.iter().any(|step| plan.is_signed(step)))
 }
 
 /// How a plugin on offer relates to what is installed; empty when it could

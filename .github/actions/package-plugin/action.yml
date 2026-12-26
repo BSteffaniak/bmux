@@ -1,0 +1,53 @@
+name: Package a bmux plugin
+description: Build a plugin's libraries for this runner's system and attach them to the tag's GitHub release
+
+inputs:
+  manifest:
+    description: The plugin crate's Cargo.toml
+    default: Cargo.toml
+  target:
+    description: Build for this target triple instead of the runner's
+    default: ""
+  token:
+    description: What may write the release; the job needs `contents: write`
+    default: ${{ github.token }}
+
+outputs:
+  files:
+    description: The folder with the libraries
+    value: ${{ steps.build.outputs.files }}
+
+runs:
+  using: composite
+  steps:
+    - name: Build the plugin
+      id: build
+      shell: bash
+      env:
+        MANIFEST: ${{ inputs.manifest }}
+        TARGET: ${{ inputs.target }}
+      run: |
+        python=python3
+        if [ "$RUNNER_OS" = Windows ]; then python=python; fi
+        arguments=(--implementation-manifest "$MANIFEST" --build --release --files plugin-files)
+        if [ -n "$TARGET" ]; then
+          rustup target add "$TARGET"
+          arguments+=(--target "$TARGET")
+        fi
+        "$python" -B "$GITHUB_ACTION_PATH/../../../scripts/package-plugin.py" "${arguments[@]}"
+        echo "files=plugin-files" >> "$GITHUB_OUTPUT"
+
+    # Without a tag there is nothing to attach them to: the build is a check.
+    - name: Attach the libraries to the release
+      if: github.ref_type == 'tag'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        GH_REPO: ${{ github.repository }}
+        TAG: ${{ github.ref_name }}
+      run: |
+        # Jobs for other systems may create it at the same time.
+        gh release view "$TAG" > /dev/null 2>&1 ||
+          gh release create "$TAG" --verify-tag --generate-notes ||
+          gh release view "$TAG" > /dev/null
+        gh release upload "$TAG" plugin-files/* --clobber

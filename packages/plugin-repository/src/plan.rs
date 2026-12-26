@@ -11,10 +11,12 @@ use crate::catalog::{
     Availability, LoadedRepository, capabilities, choose_artifacts, components, current_version,
     dependencies, origin_id, replaces,
 };
-use crate::error::Result;
-use crate::index::{Artifact, Dependency, Release};
-use crate::location::RepositoryLocation;
+use crate::error::{Error, Result};
+use crate::files::FilesIndex;
+use crate::index::{self, Artifact, Dependency, Expected, Refusal, Release};
+use crate::location::{PluginFiles, RepositoryLocation};
 use crate::repositories::{Inner, PluginRepositories, RepositoryInfo};
+use crate::state::Repository;
 use crate::version;
 
 /// More rounds than any sane dependency graph needs.
@@ -90,6 +92,8 @@ pub struct InstallPlan {
     pub conflicts: Vec<Conflict>,
     /// Bytes to download: the libraries that are not installed yet.
     pub download_bytes: u64,
+    /// The plain files it installs from. Staging remembers their place.
+    pub(crate) files: Option<FilesIndex>,
 }
 
 /// One plugin to install.
@@ -120,6 +124,14 @@ pub struct PlannedPlugin {
     pub live_reload: bool,
     pub components: Vec<PlannedComponent>,
     pub(crate) source: PlanSource,
+}
+
+impl PlannedPlugin {
+    /// Whether an approved key signed what the repository says about it.
+    #[must_use]
+    pub const fn is_signed(&self) -> bool {
+        self.source.key.is_some()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -163,7 +175,7 @@ pub enum Conflict {
         repositories: Vec<String>,
     },
     #[error(
-        "'{plugin_id}' was installed {}; another repository does not replace it unasked",
+        "'{plugin_id}' was installed {}; nothing from elsewhere replaces it unless you ask to change where it comes from",
         installed_from.as_ref().map_or_else(|| "by hand".to_owned(), |id| format!("from {id}"))
     )]
     OtherOrigin {
@@ -218,6 +230,25 @@ impl PluginRepositories {
     /// stands in the way of the request itself is in [`InstallPlan::conflicts`].
     pub async fn plan(&self, request: PlanRequest) -> Result<InstallPlan> {
         self.run(move |inner| inner.plan(request)).await
+    }
+
+    /// Read the plugin libraries at `files` and plan installing every plugin
+    /// among them, or updating it. Nothing is stored or changed. `change_origin`
+    /// and `present` are as in [`PluginRequest`] and [`PlanRequest`].
+    ///
+    /// # Errors
+    ///
+    /// Fails when the files cannot be read, or none is a plugin for this
+    /// system, and with [`Error::SignedOnly`] where only signed repositories
+    /// are accepted.
+    pub async fn plan_files(
+        &self,
+        files: PluginFiles,
+        change_origin: bool,
+        present: BTreeMap<String, String>,
+    ) -> Result<InstallPlan> {
+        self.run(move |inner| inner.plan_files(files, change_origin, present))
+            .await
     }
 
     /// Plan updating the plugins installed from a repository: all of them, or
@@ -298,8 +329,70 @@ struct Resolver<'a> {
 }
 
 impl Inner {
+    fn plan_files(
+        &self,
+        files: PluginFiles,
+        change_origin: bool,
+        present: BTreeMap<String, String>,
+    ) -> Result<InstallPlan> {
+        if self.config.signed_only {
+            return Err(Error::SignedOnly);
+        }
+        let location = RepositoryLocation::Files(files).resolved()?;
+        let RepositoryLocation::Files(files) = &location else {
+            unreachable!("resolving keeps the kind of a location");
+        };
+        let id = location.id();
+        let mut repository = self
+            .state
+            .load()?
+            .repository(&self.config.builtin, &id)
+            .unwrap_or_else(|_| Repository::new(location.clone(), None));
+        let made = self.read_files(&repository, files)?;
+        let index = match &made {
+            None => self.cached_index(&repository)?,
+            Some(made) => index::verify(&made.bytes, &Expected::Unsigned)
+                .map_err(|refusal| match refusal {
+                    Refusal::Error(error) => error,
+                    Refusal::OtherKey(_) => Error::Signature,
+                })?
+                .index()?,
+        };
+        repository.record.revision = Some(index.revision);
+        let plugins = index
+            .plugins
+            .iter()
+            .map(|release| PluginRequest {
+                plugin_id: release.id.clone(),
+                repository: Some(id.clone()),
+                version: None,
+                change_origin,
+            })
+            .collect();
+        let mut repositories = self.load_repositories()?;
+        repositories.retain(|repository| repository.info.id != id);
+        let (info, index) = Self::describe(&repository, Ok(index));
+        repositories.push(LoadedRepository { info, index });
+        let request = PlanRequest {
+            plugins,
+            present,
+            parts: Parts::All,
+        };
+        Ok(InstallPlan {
+            files: made,
+            ..self.plan_from(request, &repositories)?
+        })
+    }
+
     fn plan(&self, request: PlanRequest) -> Result<InstallPlan> {
-        let repositories = self.load_repositories()?;
+        self.plan_from(request, &self.load_repositories()?)
+    }
+
+    fn plan_from(
+        &self,
+        request: PlanRequest,
+        repositories: &[LoadedRepository],
+    ) -> Result<InstallPlan> {
         let mut host = request.present;
         host.extend(self.config.bundled.clone());
         let mut installed = BTreeMap::new();
@@ -327,7 +420,7 @@ impl Inner {
         }
         let mut resolver = Resolver {
             inner: self,
-            repositories: &repositories,
+            repositories,
             host,
             parts: request.parts,
             requests: request

@@ -16,7 +16,9 @@ use bmux_plugin_sdk::host_points::{
 use bmux_plugin_sdk::{HostServiceOwnedRequest, PluginHostServices, ServiceKind};
 
 use crate::MarketplacePlugin;
-use crate::declaration::provides::{marketplace_commands, marketplace_state};
+use crate::declaration::provides::{
+    marketplace_commands, marketplace_files, marketplace_plans, marketplace_state,
+};
 use crate::installer::{Host, HostFuture, Installer, Job};
 
 /// What the host names itself as when no plugin makes a call.
@@ -187,6 +189,29 @@ impl marketplace_state::v1::MarketplaceState for MarketplacePlugin {
             .allowed(cx)?
             .ok()
             .and_then(|installer| installer.job(id)))
+    }
+}
+
+// As above.
+#[allow(clippy::unused_async_trait_impl)]
+impl marketplace_files::v1::MarketplaceFiles for MarketplacePlugin {
+    async fn plan_install_files(
+        &self,
+        cx: &Call,
+        location: String,
+        change_origin: bool,
+    ) -> Answer<Plan> {
+        Ok(installer!(self, cx)
+            .plan_install_files(&location, change_origin)
+            .await)
+    }
+}
+
+// As above.
+#[allow(clippy::unused_async_trait_impl)]
+impl marketplace_plans::v1::MarketplacePlans for MarketplacePlugin {
+    async fn unsigned(&self, cx: &Call, token: String) -> Answer<Vec<String>> {
+        Ok(installer!(self, cx).unsigned(&token))
     }
 }
 

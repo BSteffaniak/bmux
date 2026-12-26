@@ -141,9 +141,7 @@ public key once one is published.
 
 Plugins that published builds do not contain are offered by a plugin
 repository, the assets of this project's GitHub release `plugins`
-(`github:BSteffaniak/bmux` for `bmux plugin repository add`). A published
-bmux loads only plugins made for its own build, so `release.yml` packages them
-with every release, for each target except musl, and signs and uploads the
+(`github:BSteffaniak/bmux` for `bmux plugin repository add`). `release.yml` packages them with every release, for each target except musl, and signs and uploads the
 index with the bmux it just published. Plugins for the four releases before
 stay on offer. `plugin-repository-refresh.yml` signs the index again every
 month, because hosts refuse one older than 90 days.

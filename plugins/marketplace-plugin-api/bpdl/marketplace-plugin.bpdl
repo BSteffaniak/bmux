@@ -281,10 +281,35 @@ interface marketplace-commands {
         -> result<u64, marketplace-types.marketplace-error>;
 }
 
+/// Plugins without a repository.
+@capability(MARKETPLACE_MANAGE)
+@interface-version(1)
+@access(manage)
+interface marketplace-files {
+    /// Read the plugin libraries at `location` and plan installing them:
+    /// `github:OWNER/REPO` for its newest release, the address of one, or the
+    /// path of one or of a folder of them on this machine. They need no
+    /// repository, and nothing vouches for them.
+    command plan-install-files(location: string, change-origin: bool)
+        -> result<marketplace-types.plan, marketplace-types.marketplace-error>;
+}
+
+/// More about the plans `marketplace-commands` and `marketplace-files` made.
+@capability(MARKETPLACE_READ)
+@interface-version(1)
+@access(manage)
+interface marketplace-plans {
+    /// Which plugins of the plan `token` names no key vouches for.
+    query unsigned(token: string)
+        -> result<list<string>, marketplace-types.marketplace-error>;
+}
+
 /// What `bmux.marketplace` provides to and requires from the host.
 world marketplace {
     provide marketplace-state;
     provide marketplace-commands;
+    provide marketplace-files;
+    provide marketplace-plans;
     // Keys and the pointer on the screen in each attached client.
     provide capability bmux.marketplace.screen;
     require capability bmux.plugins.read;
@@ -329,7 +354,8 @@ cli-command info "Show a plugin a repository offers" {
 cli-command install "Install plugins" {
     path plugin install;
     execution caller-process;
-    positional 0 plugins: string multiple value-name "PLUGIN[@VERSION]";
+    positional 0 plugins: string multiple value-name "PLUGIN"
+        summary "PLUGIN[@VERSION] from a repository, github:OWNER/REPO, or the address or path of a plugin's library";
     option all-featured: boolean
         summary "Install the plugins bmux's own repository features that are not installed yet";
     option from: string value-name "REPOSITORY"

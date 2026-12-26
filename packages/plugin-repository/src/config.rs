@@ -30,6 +30,11 @@ pub struct Config {
     /// dependencies, and nothing installs over them.
     pub bundled: BTreeMap<String, String>,
     pub limits: Limits,
+    /// Whether only signed repositories are accepted: neither plain files nor
+    /// unsigned folders.
+    pub signed_only: bool,
+    /// Where GitHub answers which files a release has.
+    pub github_api: String,
     /// The `User-Agent` of requests.
     pub user_agent: Option<String>,
     pub clock: Clock,
@@ -55,6 +60,8 @@ impl Config {
             builtin: Vec::new(),
             bundled: BTreeMap::new(),
             limits: Limits::default(),
+            signed_only: false,
+            github_api: "https://api.github.com".to_owned(),
             user_agent: None,
             clock: Clock::default(),
         }

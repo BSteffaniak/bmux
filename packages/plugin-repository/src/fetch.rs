@@ -35,11 +35,23 @@ impl Fetcher {
 
     /// The bytes of the repository's index, at most `limit`.
     pub fn index(&self, location: &RepositoryLocation, limit: u64) -> Result<Vec<u8>> {
+        self.whole(location, INDEX_FILE, "the repository index", limit)
+    }
+
+    /// The bytes of `file`, called `what` when there are more than `limit`.
+    pub fn whole(
+        &self,
+        location: &RepositoryLocation,
+        file: &str,
+        what: &str,
+        limit: u64,
+    ) -> Result<Vec<u8>> {
         let too_large = || Error::TooLarge {
-            what: "the repository index".into(),
+            what: what.to_owned(),
             limit,
         };
-        let (reader, length, name) = self.open(location, INDEX_FILE, INDEX_TIMEOUT)?;
+        let timeout = INDEX_TIMEOUT + Duration::from_secs(limit / MIN_BYTES_PER_SECOND);
+        let (reader, length, name) = self.open(location, file, timeout)?;
         if length.is_some_and(|length| length > limit) {
             return Err(too_large());
         }
@@ -95,8 +107,8 @@ impl Fetcher {
         file: &str,
         timeout: Duration,
     ) -> Result<(Box<dyn Read>, Option<u64>, String)> {
-        match location {
-            RepositoryLocation::Folder(folder) => {
+        match (location.folder(), location) {
+            (Some(folder), _) => {
                 if !is_file_name(file) {
                     return Err(Error::Index(
                         "a local folder's index names a file outside it".into(),
@@ -111,11 +123,12 @@ impl Fetcher {
                 let name = path.display().to_string();
                 Ok((Box::new(reader), Some(metadata.len()), name))
             }
-            RepositoryLocation::Http(base) => {
-                let url = if is_file_name(file) {
-                    format!("{base}{file}")
-                } else {
-                    file.to_owned()
+            (None, location) => {
+                let url = match location {
+                    RepositoryLocation::Http(base) if is_file_name(file) => {
+                        format!("{base}{file}")
+                    }
+                    _ => file.to_owned(),
                 };
                 let response = self
                     .client()
@@ -160,9 +173,10 @@ impl<R: Read> Read for Counted<'_, R> {
 }
 
 fn read_error(location: &RepositoryLocation, name: &str, error: std::io::Error) -> Error {
-    match location {
-        RepositoryLocation::Folder(_) => io(Path::new(name))(error),
-        RepositoryLocation::Http(_) => http_error(name, &error),
+    if location.folder().is_some() {
+        io(Path::new(name))(error)
+    } else {
+        http_error(name, &error)
     }
 }
 

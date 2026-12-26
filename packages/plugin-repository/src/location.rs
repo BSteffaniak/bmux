@@ -15,6 +15,111 @@ pub enum RepositoryLocation {
     Http(String),
     /// An absolute path of a local folder.
     Folder(PathBuf),
+    /// Plugin libraries without an index.
+    Files(PluginFiles),
+}
+
+/// Where a plugin's plain library files are.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PluginFiles {
+    /// The newest release of a GitHub repository that has some.
+    GitHub { owner: String, repository: String },
+    /// The `http` or `https` address of one library.
+    Http(String),
+    /// The absolute path of one library, or of a folder of them.
+    Local(PathBuf),
+}
+
+impl PluginFiles {
+    /// Read what a person typed: `github:OWNER/REPO` or that repository's
+    /// address, the `http://` or `https://` address of a library, or an
+    /// absolute path.
+    ///
+    /// # Errors
+    ///
+    /// Fails for anything else, including a relative path and an address with a
+    /// user name, query or fragment.
+    pub fn parse(text: &str) -> Result<Self> {
+        let text = text.trim();
+        if Path::new(text).is_absolute() {
+            return Ok(Self::Local(PathBuf::from(text)));
+        }
+        if let Some(name) = text.strip_prefix("github:") {
+            let (owner, repository) = github_name(name)?;
+            return Ok(Self::GitHub { owner, repository });
+        }
+        let url = http_url(text).ok_or_else(|| {
+            invalid(
+                "a plugin's files are at github:OWNER/REPO, at an http:// or https:// address \
+                 without credentials, or at an absolute path",
+            )
+        })?;
+        if url.scheme() == "https" && url.host_str() == "github.com" {
+            let path = url.path().trim_matches('/');
+            let name = path
+                .strip_suffix("/releases/latest")
+                .or_else(|| path.strip_suffix("/releases"))
+                .unwrap_or(path);
+            if let Ok((owner, repository)) = github_name(name) {
+                return Ok(Self::GitHub { owner, repository });
+            }
+        }
+        Ok(Self::Http(url.href().to_owned()))
+    }
+
+    /// What to call them, in place of a repository's name.
+    pub(crate) fn name(&self) -> String {
+        let last = |path: &str| path.rsplit('/').next().unwrap_or_default().to_owned();
+        match self {
+            Self::GitHub { owner, repository } => format!("{owner}/{repository}"),
+            Self::Http(url) => last(url),
+            Self::Local(path) => path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+        }
+    }
+
+    /// Who published them, as far as the place tells.
+    pub(crate) fn publisher(&self) -> String {
+        match self {
+            Self::GitHub { owner, .. } => owner.clone(),
+            Self::Http(url) => {
+                http_url(url).map_or_else(|| url.clone(), |url| url.host_str().to_owned())
+            }
+            Self::Local(_) => "unknown".to_owned(),
+        }
+    }
+}
+
+impl fmt::Display for PluginFiles {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::GitHub { owner, repository } => {
+                write!(formatter, "https://github.com/{owner}/{repository}")
+            }
+            Self::Http(url) => formatter.write_str(url),
+            Self::Local(path) => write!(formatter, "{}", path.display()),
+        }
+    }
+}
+
+/// The two parts of `OWNER/REPO`.
+fn github_name(name: &str) -> Result<(String, String)> {
+    let part = |part: &str| {
+        !part.is_empty()
+            && part != "."
+            && part != ".."
+            && part
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte))
+    };
+    match name.split_once('/') {
+        Some((owner, repository)) if part(owner) && part(repository) => {
+            Ok((owner.to_owned(), repository.to_owned()))
+        }
+        _ => Err(invalid("write a GitHub repository as github:OWNER/REPO")),
+    }
 }
 
 impl RepositoryLocation {
@@ -33,20 +138,10 @@ impl RepositoryLocation {
             return Ok(Self::Folder(PathBuf::from(text)));
         }
         if let Some(name) = text.strip_prefix("github:") {
-            let part = |part: &str| {
-                !part.is_empty()
-                    && part != "."
-                    && part != ".."
-                    && part
-                        .bytes()
-                        .all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte))
-            };
-            return match name.split_once('/') {
-                Some((owner, repository)) if part(owner) && part(repository) => Ok(Self::Http(
-                    format!("https://github.com/{owner}/{repository}/releases/download/plugins/"),
-                )),
-                _ => Err(invalid("write a GitHub repository as github:OWNER/REPO")),
-            };
+            let (owner, repository) = github_name(name)?;
+            return Ok(Self::Http(format!(
+                "https://github.com/{owner}/{repository}/releases/download/plugins/"
+            )));
         }
         let url = http_url(text).ok_or_else(|| {
             invalid(
@@ -63,16 +158,20 @@ impl RepositoryLocation {
     /// The location with a folder's links resolved, so one folder is one
     /// repository however it was written.
     pub(crate) fn resolved(self) -> Result<Self> {
-        match self {
-            Self::Folder(path) => {
-                let resolved = path.canonicalize().map_err(io(&path))?;
-                if resolved.to_str().is_none() {
-                    return Err(invalid("a repository folder's path must be valid Unicode"));
-                }
-                Ok(Self::Folder(resolved))
+        let resolve = |path: PathBuf| {
+            let resolved = path.canonicalize().map_err(io(&path))?;
+            if resolved.to_str().is_none() {
+                return Err(invalid("a path plugins come from must be valid Unicode"));
             }
-            Self::Http(_) => Ok(self),
-        }
+            Ok(resolved)
+        };
+        Ok(match self {
+            Self::Folder(path) => Self::Folder(resolve(path)?),
+            Self::Files(PluginFiles::Local(path)) => {
+                Self::Files(PluginFiles::Local(resolve(path)?))
+            }
+            Self::Http(_) | Self::Files(_) => self,
+        })
     }
 
     /// The repository's identifier: it depends only on the location, so an
@@ -80,13 +179,31 @@ impl RepositoryLocation {
     /// repository and adds it again.
     #[must_use]
     pub fn id(&self) -> String {
-        let mut digest = switchy_digest::sha256_hex(self.to_string());
+        // A folder can be a repository and hold plain files.
+        let kind = if matches!(self, Self::Files(_)) {
+            "files "
+        } else {
+            ""
+        };
+        let mut digest = switchy_digest::sha256_hex(format!("{kind}{self}"));
         digest.truncate(16);
         digest
     }
 
-    pub(crate) const fn is_folder(&self) -> bool {
-        matches!(self, Self::Folder(_))
+    /// Whether what is there may be unsigned: a folder of this machine, or
+    /// plain files, which have nothing to sign.
+    pub(crate) const fn may_be_unsigned(&self) -> bool {
+        matches!(self, Self::Folder(_) | Self::Files(_))
+    }
+
+    /// The folder its files are in, when they are on this machine.
+    pub(crate) fn folder(&self) -> Option<&Path> {
+        match self {
+            Self::Folder(path) => Some(path),
+            Self::Files(PluginFiles::Local(path)) if path.is_dir() => Some(path),
+            Self::Files(PluginFiles::Local(path)) => path.parent(),
+            Self::Http(_) | Self::Files(_) => None,
+        }
     }
 }
 
@@ -95,6 +212,7 @@ impl fmt::Display for RepositoryLocation {
         match self {
             Self::Http(url) => formatter.write_str(url),
             Self::Folder(path) => write!(formatter, "{}", path.display()),
+            Self::Files(files) => write!(formatter, "{files}"),
         }
     }
 }
@@ -151,5 +269,42 @@ mod tests {
         ] {
             assert!(url(text).is_err(), "{text}");
         }
+    }
+
+    #[test]
+    fn plain_files_have_one_spelling_too() {
+        let files = |text: &str| PluginFiles::parse(text).map(|at| at.to_string());
+        for text in [
+            "github:owner/repo",
+            "https://github.com/owner/repo",
+            "https://github.com/owner/repo/",
+            "https://github.com/owner/repo/releases",
+            "https://github.com/owner/repo/releases/latest",
+        ] {
+            assert_eq!(files(text).unwrap(), "https://github.com/owner/repo");
+        }
+        let one = "https://github.com/owner/repo/releases/download/v1/libcool.so";
+        assert_eq!(files(one).unwrap(), one);
+        let one = PluginFiles::parse(one).unwrap();
+        assert_eq!(
+            (one.name(), one.publisher()),
+            ("libcool.so".to_owned(), "github.com".to_owned())
+        );
+        for text in [
+            "libcool.so",
+            "example.plugin",
+            "github:owner",
+            "github:../repo",
+            "https://user:secret@plugins.example/libcool.so",
+            "file:///libcool.so",
+        ] {
+            assert!(files(text).is_err(), "{text}");
+        }
+        // The same folder as a repository and as plain files.
+        let folder = std::env::temp_dir();
+        assert_ne!(
+            RepositoryLocation::Folder(folder.clone()).id(),
+            RepositoryLocation::Files(PluginFiles::Local(folder)).id()
+        );
     }
 }

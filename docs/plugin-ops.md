@@ -45,6 +45,26 @@ features the plugins most people add, such as saving sessions across restarts:
 Plugins are native code: one can do anything you can on the machine it runs on.
 A signature shows who published a plugin, not that it is harmless.
 
+A plugin does not have to be in a repository. Name the place its files are at:
+
+```bmux-cli
+bmux plugin install github:OWNER/REPO
+bmux plugin install https://plugins.example.com/libcool.so
+bmux plugin install ./libcool.so
+```
+
+bmux takes the libraries for your system from the newest GitHub release that has
+some, or the one you named, reads what they are from the files themselves and
+asks before it installs them. `bmux plugin update` looks for newer releases of
+what came from GitHub; for a plugin from an address or a file, install the newer
+file. Nothing vouches for such a plugin but the place it is at. To accept only
+signed repositories, put this into `bmux.toml`:
+
+```toml
+[plugins.settings."bmux.marketplace"]
+signed_only = true
+```
+
 A plugin is installed where it runs. Most run in the bmux server; some have a
 part in the attached client, or only that. When the server is on another
 machine,
@@ -58,10 +78,49 @@ the server has to restart. When a new version does not start, the one before
 runs again. When the old version does not stop, nothing takes its place until
 the restart.
 
+### Publishing a Plugin
+
+Attach the plugin's libraries to a release of your GitHub project, or put them on
+any web server. That is all: they need no index, key or manifest beside them.
+When a release has them for several systems, say in each name which one it is for,
+as in `cool-x86_64-unknown-linux-gnu.so` or `cool-macos-arm64.dylib`. A plugin
+with a part in the server and one in the client is two files.
+
+This GitHub workflow does it for every tag you push:
+
+```yaml
+name: Release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+jobs:
+  plugin:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: BSteffaniak/bmux/.github/actions/package-plugin@master
+```
+
+For another host, run this in a bmux checkout on each system and upload what is
+in `files`:
+
+```sh
+python3 scripts/package-plugin.py --implementation-manifest path/to/Cargo.toml \
+  --build --release --files files
+```
+
+A plugin works with every bmux that has the plugin interface it was built with,
+so publish it again only when it changes or that interface does.
+
 ### Repositories
 
-A repository is a folder with a signed index, on any web server, in a GitHub
-release or on a disk:
+A repository offers many plugins together, to search and with a signature. It is a folder with a signed index, on any web server, in a GitHub
+release or on a disk. Few authors need one:
 
 ```bmux-cli
 bmux plugin repository add https://plugins.example.com
@@ -84,11 +143,8 @@ bmux plugin repository key my-plugins.key
 bmux plugin repository publish ./repository --source ./packaged --name "My plugins" --publisher "Me" --key my-plugins.key
 ```
 
-A plugin works with every bmux that has the plugin interface it was built with,
-so
-publish it again only when it changes or that interface does. The rare plugin
-declared `exact-host` needs a build for each bmux; `--keep` keeps those for
-earlier ones.
+The rare plugin declared `exact-host` needs a build for each bmux, and a
+repository to say which one each is for; `--keep` keeps those for earlier ones.
 
 ## Navigation Map
 

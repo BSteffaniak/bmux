@@ -2,9 +2,10 @@
 #![warn(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo)]
 #![allow(clippy::multiple_crate_versions)]
 
-//! Installing plugins from signed repositories, from a terminal or a screen.
+//! Installing plugins from repositories and plain files, from a terminal or a
+//! screen.
 //!
-//! Repositories, signatures and the installed layout are
+//! Repositories, plain files, signatures and the installed layout are
 //! `bmux_plugin_repository`'s. This plugin decides who may ask, shows a person
 //! what would happen, and has the running server use what was installed
 //! ([`installer`]). The backend serves `bmux_marketplace_plugin_api`'s
@@ -49,8 +50,10 @@ use bmux_attach_input_protocol::extension_points::presentation_v1;
 use bmux_attach_input_protocol::kept::{KeptPresentation, KeptSlot, PresentationContributor};
 use bmux_plugin_sdk::author::{self, Activation, Call, Deactivation, Declarations, Plugin};
 use bmux_plugin_sdk::{HostAsyncHandle, NativeCommandContext};
-use declaration::provides::{marketplace_commands, marketplace_state};
-use installer::{Installer, Places};
+use declaration::provides::{
+    marketplace_commands, marketplace_files, marketplace_plans, marketplace_state,
+};
+use installer::{Installer, Places, Settings};
 
 const PLUGIN_ID: &str = "bmux.marketplace";
 
@@ -128,6 +131,8 @@ impl Plugin for MarketplacePlugin {
     fn declare(d: &mut Declarations<Self>) {
         d.provide::<dyn marketplace_state::v1::MarketplaceState>()
             .provide::<dyn marketplace_commands::v1::MarketplaceCommands>()
+            .provide::<dyn marketplace_files::v1::MarketplaceFiles>()
+            .provide::<dyn marketplace_plans::v1::MarketplacePlans>()
             .commands::<dyn declaration::Commands>()
             // Each attachment keeps an instance for its screen.
             .extend::<presentation_v1::Point>();
@@ -145,7 +150,19 @@ impl Plugin for MarketplacePlugin {
             data_dir: native.connection.data_dir.clone().into(),
             state_dir: native.connection.state_dir.clone().into(),
         };
-        let installer = |host| Arc::new(Installer::new(&places, &native.registered_plugins, host));
+        // bmux starts all the same, with the stricter rule until it is mended.
+        let settings = Settings::parse(cx.settings()).unwrap_or_else(|error| {
+            switchy_log::warn!(%error, "only signed plugins are installed until this is corrected");
+            Settings { signed_only: true }
+        });
+        let installer = |host| {
+            Arc::new(Installer::new(
+                &places,
+                settings,
+                &native.registered_plugins,
+                host,
+            ))
+        };
         if let Some(presentation) =
             KeptPresentation::for_activation(cx.plugin_id(), cx.capabilities())
         {

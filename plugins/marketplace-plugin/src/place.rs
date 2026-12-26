@@ -5,15 +5,17 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bmux_marketplace_plugin_api::marketplace_types::{
-    Catalog, InstalledPlugin, JobState, Machine, MarketplaceError, Plan, PluginRequest,
-    PluginResult, Repository, RepositoryOffer,
+    Catalog, InstalledPlugin, JobState, Machine, MarketplaceError, Plan, PlannedPlugin,
+    PluginRequest, PluginResult, Repository, RepositoryOffer,
 };
 use bmux_plugin::AsyncServiceClient;
 use bmux_plugin_sdk::author;
 use bmux_plugin_sdk::{PluginHostServices, TypedDispatchClient, TypedDispatchClientError};
 
 use crate::convert::{describe, other};
-use crate::declaration::provides::{marketplace_commands, marketplace_state};
+use crate::declaration::provides::{
+    marketplace_commands, marketplace_files, marketplace_plans, marketplace_state,
+};
 use crate::installer::Installer;
 
 /// How often a job on the server is asked about.
@@ -26,6 +28,27 @@ pub struct Progress {
     pub downloaded: u64,
     /// 0 while nothing is downloaded.
     pub download_bytes: u64,
+}
+
+/// A plan with what else a person should know before confirming it.
+pub struct Planned {
+    plan: Plan,
+    /// The plugins no key vouches for.
+    unsigned: Vec<String>,
+}
+
+impl Planned {
+    pub fn is_signed(&self, step: &PlannedPlugin) -> bool {
+        !self.unsigned.contains(&step.id)
+    }
+}
+
+impl std::ops::Deref for Planned {
+    type Target = Plan;
+
+    fn deref(&self) -> &Plan {
+        &self.plan
+    }
 }
 
 pub type Result<T> = std::result::Result<T, MarketplaceError>;
@@ -75,6 +98,8 @@ pub enum Place {
     Server {
         state: Box<marketplace_state::v1::Client<Route>>,
         commands: Box<marketplace_commands::v1::Client<Route>>,
+        files: Box<marketplace_files::v1::Client<Route>>,
+        plans: Box<marketplace_plans::v1::Client<Route>>,
     },
     /// This machine, with no server to tell.
     Here(Arc<Installer>),
@@ -102,7 +127,9 @@ impl Place {
     pub fn server(route: Route) -> Self {
         Self::Server {
             state: Box::new(marketplace_state::v1::Client::remote(route.clone())),
-            commands: Box::new(marketplace_commands::v1::Client::remote(route)),
+            commands: Box::new(marketplace_commands::v1::Client::remote(route.clone())),
+            files: Box::new(marketplace_files::v1::Client::remote(route.clone())),
+            plans: Box::new(marketplace_plans::v1::Client::remote(route)),
         }
     }
 
@@ -158,13 +185,37 @@ impl Place {
         ask!(self, commands.refresh(), refresh())
     }
 
-    pub async fn plan_install(&self, plugins: Vec<PluginRequest>) -> Result<Plan> {
-        ask!(self, commands.plan_install(plugins), plan_install(plugins))
+    /// `plan`, made at this place, with which of its plugins are signed.
+    pub async fn planned(&self, plan: Plan) -> Result<Planned> {
+        let unsigned = match self {
+            Self::Server { plans, .. } => plans
+                .unsigned(plan.token.clone())
+                .await
+                .unwrap_or_else(|error| Err(unreachable(&error))),
+            Self::Here(installer) => installer.unsigned(&plan.token),
+        }?;
+        Ok(Planned { plan, unsigned })
+    }
+
+    pub async fn plan_install(&self, plugins: Vec<PluginRequest>) -> Result<Planned> {
+        let plan = ask!(self, commands.plan_install(plugins), plan_install(plugins));
+        self.planned(plan?).await
+    }
+
+    /// Plan installing the plugins among the plain files at `location`.
+    pub async fn plan_install_files(&self, location: &str, change_origin: bool) -> Result<Planned> {
+        let plan = ask!(
+            self,
+            files.plan_install_files(location.to_owned(), change_origin),
+            plan_install_files(location, change_origin)
+        );
+        self.planned(plan?).await
     }
 
     /// Plan updating the plugins `named`, or all of them.
-    pub async fn plan_updates(&self, named: Vec<String>) -> Result<Plan> {
-        ask!(self, commands.plan_updates(named), plan_updates(named))
+    pub async fn plan_updates(&self, named: Vec<String>) -> Result<Planned> {
+        let plan = ask!(self, commands.plan_updates(named), plan_updates(named));
+        self.planned(plan?).await
     }
 
     /// Carry out a plan, telling `progress` what happens.

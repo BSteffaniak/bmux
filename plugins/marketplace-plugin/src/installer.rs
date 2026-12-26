@@ -18,7 +18,8 @@ use bmux_marketplace_plugin_api::marketplace_types::{
     Repository, RepositoryOffer, ResultKind, Shortcut,
 };
 use bmux_plugin_repository::{
-    Config, InstallPlan, Parts, PlanRequest, PluginRepositories, PublicKey, RepositoryLocation,
+    Config, InstallPlan, Parts, PlanRequest, PluginFiles, PluginRepositories, PublicKey,
+    RepositoryLocation,
 };
 use bmux_plugin_sdk::definition::ComponentRole;
 use bmux_plugin_sdk::host_points::host_plugin_problems::PluginProblem;
@@ -122,6 +123,39 @@ pub struct Places {
     pub state_dir: PathBuf,
 }
 
+/// `[plugins.settings."bmux.marketplace"]`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Settings {
+    /// Install only from signed repositories: neither plain files nor unsigned
+    /// folders.
+    pub signed_only: bool,
+}
+
+impl Settings {
+    /// Read the plugin's settings. A mistake in them must not lift a
+    /// restriction, so it is an error.
+    pub fn parse(settings: Option<&bmux_toml::Value>) -> Result<Self, String> {
+        let mut parsed = Self::default();
+        let Some(settings) = settings else {
+            return Ok(parsed);
+        };
+        let table = settings
+            .as_table()
+            .ok_or("the bmux.marketplace settings must be a table")?;
+        for (key, value) in table {
+            match key.as_str() {
+                "signed_only" => {
+                    parsed.signed_only = value
+                        .as_bool()
+                        .ok_or("bmux.marketplace `signed_only` must be true or false")?;
+                }
+                other => return Err(format!("unknown bmux.marketplace setting `{other}`")),
+            }
+        }
+        Ok(parsed)
+    }
+}
+
 /// See the [module documentation](self).
 pub struct Installer {
     repositories: PluginRepositories,
@@ -139,6 +173,7 @@ impl Installer {
     #[must_use]
     pub fn new(
         places: &Places,
+        settings: Settings,
         registered: &[bmux_plugin_sdk::RegisteredPluginInfo],
         host: Arc<dyn Host>,
     ) -> Self {
@@ -151,6 +186,7 @@ impl Installer {
             bmux_plugin::HOST_TARGET,
             bmux_plugin::host_compatibility(),
         );
+        config.signed_only = settings.signed_only;
         config.builtin = crate::official::repositories();
         config.user_agent = Some("bmux".to_owned());
         let versions = |bundled: bool| {
@@ -282,6 +318,17 @@ impl Installer {
         Ok(self.keep_plan(plan))
     }
 
+    /// Plan installing the plugins among the plain files at `location`.
+    pub async fn plan_install_files(&self, location: &str, change_origin: bool) -> Result<Plan> {
+        let files = PluginFiles::parse(location).map_err(lib)?;
+        let plan = self
+            .repositories
+            .plan_files(files, change_origin, self.present.clone())
+            .await
+            .map_err(lib)?;
+        Ok(self.keep_plan(plan))
+    }
+
     /// Plan installing just the clients' part of `plugins` here, for a server
     /// on another machine that has the plugins in `there`.
     pub async fn plan_client_parts(
@@ -336,6 +383,23 @@ impl Installer {
         }
         plans.push((token, plan));
         shown
+    }
+
+    /// The plugins of the plan `token` names that no key vouches for.
+    pub fn unsigned(&self, token: &str) -> Result<Vec<String>> {
+        self.plans
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .find(|(known, _)| known == token)
+            .map(|(_, plan)| {
+                plan.steps
+                    .iter()
+                    .filter(|step| !step.is_signed())
+                    .map(|step| step.plugin_id.clone())
+                    .collect()
+            })
+            .ok_or(MarketplaceError::OutdatedPlan)
     }
 
     /// Take the plan `token` names; it is good for one use.
@@ -598,6 +662,20 @@ fn place_id(file: &Path) -> std::io::Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_mistake_in_the_settings_is_told() {
+        let parse = |text: &str| {
+            let settings: bmux_toml::Value = bmux_toml::from_str(text).unwrap();
+            Settings::parse(Some(&settings))
+        };
+        assert_eq!(Settings::parse(None), Ok(Settings::default()));
+        assert!(parse("signed_only = true").unwrap().signed_only);
+        for wrong in ["signed-only = true", "signed_only = \"yes\""] {
+            let error = parse(wrong).unwrap_err();
+            assert!(error.contains("bmux.marketplace"), "{error}");
+        }
+    }
 
     #[test]
     fn a_plugin_tells_its_own_shortcuts() {

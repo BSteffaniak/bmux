@@ -181,6 +181,28 @@ async fn an_installed_command_runs_like_a_program_without_a_server() {
     home.plugin(&["remove", PLUGIN, "--yes"]);
     let gone = home.run(&["js", "-p", "1"], "");
     assert!(!gone.status.success(), "{gone:?}");
+
+    // The library alone does as well, named from where the person is.
+    let name = format!("js.{}", std::env::consts::DLL_EXTENSION);
+    let library = std::fs::read_dir(&part)
+        .expect("read the packaged plugin")
+        .map(|entry| entry.expect("read entry").path())
+        .find(|path| path.extension() == Some(std::env::consts::DLL_EXTENSION.as_ref()))
+        .expect("a library");
+    std::fs::copy(library, home.root.path().join("work").join(&name)).expect("copy the library");
+    let installed = home.plugin(&["install", &name, "--yes"]);
+    assert!(installed.contains("not signed"), "{installed}");
+    home.expect(&["js", "-p", "1"], "", "1\n", 0);
+    // Whoever wants signatures only gets no such plugin.
+    std::fs::write(
+        home.root.path().join("config/bmux.toml"),
+        "[plugins.settings.\"bmux.marketplace\"]\nsigned_only = true\n",
+    )
+    .expect("write the configuration");
+    let refused = home.run(&["plugin", "install", &name, "--yes"], "");
+    let text = support::combined_output(&refused);
+    assert!(!refused.status.success(), "{text}");
+    assert!(text.contains("only signed"), "{text}");
 }
 
 /// Streams, directory and arguments.

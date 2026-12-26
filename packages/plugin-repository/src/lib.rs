@@ -2,7 +2,8 @@
 #![warn(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo)]
 #![allow(clippy::multiple_crate_versions)]
 
-//! Signed plugin repositories: find, verify, install and publish plugins.
+//! Plugin repositories and plain plugin files: find, verify, install and
+//! publish plugins.
 //!
 //! The crate has no user interface and knows no product: the host passes its
 //! paths, target, accepted builds, built-in repositories and bundled plugins in
@@ -33,6 +34,15 @@
 //! [`PluginRepositories::approve_key`]. An index that has expired, has a lower
 //! revision than the last one seen, or changes a revision's content is refused.
 //!
+//! # Plain files
+//!
+//! A plugin needs no repository: [`PluginRepositories::plan_files`] reads the
+//! libraries of a GitHub release, at an address or on a disk
+//! ([`PluginFiles`]) and makes the index from what they say about themselves.
+//! Nothing vouches for them but the place they are at. An installed plugin takes
+//! updates from there alone, and the place is forgotten with the last plugin
+//! from it. [`Config::signed_only`] turns all this off.
+//!
 //! # Installing
 //!
 //! [`PluginRepositories::plan`] resolves dependencies and reports downloads,
@@ -49,6 +59,7 @@ mod catalog;
 mod config;
 mod error;
 mod fetch;
+mod files;
 mod index;
 mod inspect;
 mod install;
@@ -69,7 +80,7 @@ pub use index::{Artifact, Dependency, INDEX_FILE, INDEX_FORMAT, Index, Release, 
 pub use install::{Cleanup, StagedInstall, StagedPlugin};
 pub use iroh_base::{PublicKey, SecretKey};
 pub use key::{fingerprint, generate_key_file, parse_signing_key, read_key_file};
-pub use location::RepositoryLocation;
+pub use location::{PluginFiles, RepositoryLocation};
 pub use plan::{
     Conflict, InstallPlan, Parts, PlanRequest, PlannedComponent, PlannedPlugin, PluginRequest,
 };

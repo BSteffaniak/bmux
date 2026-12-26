@@ -7,12 +7,12 @@ linked by bmux_cli's ``release`` feature, which published builds are made
 with. Each of a plugin's roles is built for this machine (or ``--target``) and installed into
 ``--install-root``, ready for ``bmux plugin repository publish``.
 
-Set BMUX_BUILD_ID as for the bmux build the plugins are for: a published bmux
-loads only plugins of its own build. Python 3.11+.
+Set BMUX_BUILD_ID as for the bmux build a plugin declared ``exact-host`` is for.
+Python 3.11+.
 """
 import argparse
+import importlib.util
 import json
-import re
 import subprocess
 import sys
 from pathlib import Path
@@ -20,7 +20,14 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 RELEASE_FEATURE = "release"
 CLI = "bmux_cli"
-ROLES = re.compile(r"^\s*roles\s+([a-z ]+);", re.MULTILINE)
+PACKAGER = ROOT / "scripts/package-plugin.py"
+
+
+def load_packager():
+    spec = importlib.util.spec_from_file_location("package_plugin", PACKAGER)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def workspace_packages() -> list[dict]:
@@ -46,15 +53,6 @@ def linked_dependencies(package: dict, feature: str) -> set[str]:
             elif "?" not in enabled:
                 linked.add(enabled.split("/")[0])
     return linked
-
-
-def roles(crate: Path) -> list[str]:
-    """The component roles the plugin's contract declares."""
-    for directory in (crate, crate.with_name(f"{crate.name}-api")):
-        for contract in sorted(directory.glob("bpdl/*.bpdl")):
-            if found := ROLES.search(contract.read_text(encoding="utf-8")):
-                return found[1].split()
-    raise RuntimeError(f"no component roles declared for {crate}")
 
 
 def offered(packages: list[dict]) -> dict[str, Path]:
@@ -89,6 +87,11 @@ def main() -> None:
         if unknown := set(args.plugin) - set(every):
             parser.error(f"no such crate: {', '.join(sorted(unknown))}")
         crates = {name: every[name] for name in args.plugin}
+    declared_roles = load_packager().declared_roles
+
+    def roles(crate: Path) -> list[str]:
+        return declared_roles(crate / "Cargo.toml")
+
     if args.list:
         for name, crate in crates.items():
             print(name, *roles(crate))
@@ -99,7 +102,7 @@ def main() -> None:
     for name, crate in crates.items():
         for role in roles(crate):
             print(f"packaging {name} ({role})", file=sys.stderr, flush=True)
-            command = [sys.executable, "-B", str(ROOT / "scripts/package-plugin.py"),
+            command = [sys.executable, "-B", str(PACKAGER),
                        "--implementation-manifest", str(crate / "Cargo.toml"),
                        "--component", role, "--artifact-id", f"{name}-{role}", "--build", "--locked",
                        "--install-root", str(args.install_root.resolve())]

@@ -28,6 +28,8 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
+import shutil
 import sys
 import subprocess
 import tempfile
@@ -108,6 +110,23 @@ SDK_PACKAGE = "bmux_plugin_sdk"
 def packages_itself(manifest: dict, role: str) -> bool:
     """Whether the crate exports its own entry for ``role`` (``plugin!`` + role feature)."""
     return ROLE_FEATURE.format(role) in manifest.get("features", {})
+
+
+ROLES = re.compile(r"^\s*roles\s+([a-z ]+);", re.MULTILINE)
+
+
+def declared_roles(implementation: Path) -> list[str]:
+    """The components the plugin's contract declares, in its own crate or its ``-api`` one.
+
+    A crate whose contract is elsewhere has those it declares role features for.
+    """
+    crate = implementation.parent
+    for directory in (crate, crate.with_name(f"{crate.name}-api")):
+        for contract in sorted(directory.glob("bpdl/*.bpdl")):
+            if found := ROLES.search(contract.read_text(encoding="utf-8")):
+                return found[1].split()
+    manifest = tomllib.loads(implementation.read_text(encoding="utf-8"))
+    return [role for role in ("backend", "frontend") if packages_itself(manifest, role)]
 
 
 def cargo_metadata(manifest: Path) -> dict:
@@ -610,6 +629,24 @@ def install(library: Path, root: Path, component: str, artifact_id: str) -> Path
     return destination
 
 
+def host_target() -> str:
+    """The target triple Cargo builds for when none is given."""
+    result = subprocess.run(["rustc", "-vV"], check=True, stdout=subprocess.PIPE,
+                            text=True, encoding="utf-8")
+    return next(line.removeprefix("host: ") for line in result.stdout.splitlines()
+                if line.startswith("host: "))
+
+
+def write_file(library: Path, folder: Path, component: str, target: str) -> Path:
+    """Copy ``library`` to ``folder``, named so that ``bmux plugin install`` finds the
+    one for its system among those of a release."""
+    plugin_id = artifact_metadata(library)["metadata"]["plugin_id"]
+    folder.mkdir(parents=True, exist_ok=True)
+    destination = folder / f"{plugin_id}-{component}-{target}{library.suffix}"
+    shutil.copyfile(library, destination)
+    return destination
+
+
 @contextmanager
 def packaging_owner(output: Path):
     """One writer/build per generated target; never steal uncertain ownership."""
@@ -637,7 +674,8 @@ def main() -> None:
     parser.add_argument("--discover-root", type=Path, help="hash-verified inventory only; never loads native code")
     parser.add_argument("--declaration-of", type=Path, metavar="LIBRARY",
                         help="print the sidecar plugin.toml a built artifact publishes (its embedded manifest)")
-    parser.add_argument("--component", choices=["backend", "frontend"], default="backend")
+    parser.add_argument("--component", choices=["backend", "frontend"],
+                        help="the component to build (default: backend; with --files, every one the plugin has)")
     parser.add_argument("--feature", action="append", default=[])
     parser.add_argument("--artifact-id", help="Build label retained in artifact bytes; defaults to a fresh UUID; byte hash is artifact identity")
     parser.add_argument("--build", action="store_true")
@@ -647,6 +685,9 @@ def main() -> None:
                         help="target directory dedicated to dylib builds; defaults to <target>/plugin-dylib of the crate's workspace")
     parser.add_argument("--install-root", type=Path,
                         help="publish the artifact with its embedded generated manifest as plugin.toml")
+    parser.add_argument("--files", type=Path, metavar="FOLDER",
+                        help="put the libraries there under names to publish them with, for "
+                             "`bmux plugin install` to take from a release or a web server")
     parser.add_argument("--locked", action="store_true",
                         help="direct builds: require the crate's Cargo.lock to be up to date")
     args = parser.parse_args()
@@ -664,16 +705,36 @@ def main() -> None:
         parser.error("--cargo-target-dir requires --build")
     if args.install_root and not args.build:
         parser.error("--install-root requires --build")
+    if args.files and not args.build:
+        parser.error("--files requires --build")
+    if args.files and (args.install_root or args.output):
+        parser.error("--files does not go with --install-root or --output")
     artifact_id = args.artifact_id or str(uuid.uuid4())
     implementation = args.implementation_manifest.resolve()
-    if not packages_itself(tomllib.loads(implementation.read_text(encoding="utf-8")), args.component):
-        parser.error(f"{implementation} cannot be packaged as a {args.component}: declare the "
-                     f"{ROLE_FEATURE.format(args.component)!r} feature and define the plugin with plugin!")
+    if args.component:
+        components = [args.component]
+    else:
+        components = declared_roles(implementation) if args.files else ["backend"]
+    if not components:
+        parser.error(f"{implementation} is not a plugin that packages itself: declare a role feature "
+                     f"such as {ROLE_FEATURE.format('backend')!r} and define the plugin with plugin!")
+    for component in components:
+        if not packages_itself(tomllib.loads(implementation.read_text(encoding="utf-8")), component):
+            parser.error(f"{implementation} cannot be packaged as a {component}: declare the "
+                         f"{ROLE_FEATURE.format(component)!r} feature and define the plugin with plugin!")
     global _artifact_target
     _artifact_target = args.target
     if not args.build:
         parser.error("a plugin crate packages itself; there is nothing to generate without --build")
-    library, provenance = build_direct(implementation, args.component, args.feature,
+    if args.files:
+        for component in components:
+            library, _ = build_direct(implementation, component, args.feature, args.release,
+                                      args.target, args.cargo_target_dir,
+                                      f"{artifact_id}-{component}", args.locked)
+            print(write_file(library, args.files.resolve(), component, args.target or host_target()))
+        return
+    [component] = components
+    library, provenance = build_direct(implementation, component, args.feature,
                                        args.release, args.target, args.cargo_target_dir,
                                        artifact_id, args.locked)
     if args.output:
@@ -683,7 +744,7 @@ def main() -> None:
             {"schema_version": 2, **provenance, "library": str(library)}, indent=2) + "\n").encode())
     print(library)
     if args.install_root:
-        print(install(library, args.install_root.resolve(), args.component, artifact_id))
+        print(install(library, args.install_root.resolve(), component, artifact_id))
 
 if __name__ == "__main__":
     main()
