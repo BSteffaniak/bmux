@@ -29,6 +29,7 @@ use bmux_tui::frame::{Cursor, Frame};
 use bmux_tui::geometry::Rect;
 use bmux_tui::hit::{HitId, HitRegion};
 use bmux_tui::image::{ImageContribution, ImageLifecycle};
+use bmux_tui::link::LinkTable;
 use bmux_tui::paint::{LocalRect, PaintCx};
 use bmux_tui::presentation::PreparedPresentation;
 use bmux_tui::selection::{
@@ -42,8 +43,8 @@ use super::{
     PluginSurfaceRegion, PluginSurfaceSnapshot, PluginSurfaceTarget, SurfaceHost,
     validate_snapshot_for,
 };
-use crate::component_render::render_style;
-use crate::render_paint::{CellComposition, paint_render_ops_composed};
+use crate::component_render::{render_links, render_style};
+use crate::render_paint::{CellComposition, paint_render_ops_composed, register_links, unlinked};
 use crate::{ExtensionRect, RenderDamage, RenderOp};
 
 /// Contract id an embedding host advertises for [`EmbeddedSurfaceRequest`] payloads.
@@ -113,6 +114,7 @@ impl EmbeddedSurface {
             revision,
             Captured {
                 cells: frame.buffer(),
+                links: frame.links(),
                 hits: frame.hits().regions(),
                 semantics: frame.semantics(),
                 selection: frame.selection(),
@@ -149,6 +151,7 @@ impl EmbeddedSurface {
             revision,
             Captured {
                 cells: frame.buffer(),
+                links: frame.links(),
                 hits: frame.hits().regions(),
                 semantics: frame.semantics(),
                 selection: frame.selection(),
@@ -177,7 +180,7 @@ impl EmbeddedSurface {
             .iter()
             .map(PluginSurfaceRegion::from_tui)
             .collect();
-        let surface = PluginSurface {
+        let mut surface = PluginSurface {
             text_cursor: None,
             id,
             revision,
@@ -192,12 +195,14 @@ impl EmbeddedSurface {
             visible: true,
             ops: vec![RenderOp::Cells(cell_block(captured.cells))],
             items: Vec::new(),
+            links: render_links(captured.links),
             metadata: Some(PluginSurfaceMetadata {
                 selection: Some(restamp_selection(captured.selection, revision)),
                 semantics: Some(captured.semantics.clone()),
                 text: captured.text,
             }),
         };
+        surface.settle_links();
         Self {
             width: area.width,
             height: area.height,
@@ -427,6 +432,7 @@ impl EmbeddedSurface {
 
 struct Captured<'frame> {
     cells: &'frame Buffer,
+    links: &'frame LinkTable,
     hits: &'frame [HitRegion],
     semantics: &'frame SemanticScene,
     selection: &'frame SelectionScene,
@@ -670,7 +676,7 @@ impl EmbeddedSurfaces {
         id: EmbeddedResourceId,
         generation: u64,
         revision: u64,
-        surface: EmbeddedSurface,
+        mut surface: EmbeddedSurface,
     ) -> Result<(), EmbeddedSurfaceError> {
         let resource = self
             .resources
@@ -685,6 +691,7 @@ impl EmbeddedSurfaces {
             return Err(EmbeddedSurfaceError::Limit);
         }
         surface.validate(self.limits)?;
+        surface.surface.settle_links();
         resource.latest_revision = Some(revision);
         resource.pending.insert(revision, Arc::new(surface));
         Ok(())
@@ -1116,11 +1123,12 @@ impl PreparedEmbeddedSurface {
             |clip| crate::render_paint::clip_extension_rect(clip, shown),
         );
         if let Some(bounds) = bounds {
+            let refused = register_links(cx, &value.surface.links);
             paint_render_ops_composed(
                 cx,
                 bounds,
                 &RenderDamage::FullSurface,
-                &value.surface.ops,
+                &unlinked(&value.surface.ops, &refused),
                 CellComposition::Overlay,
             );
         }

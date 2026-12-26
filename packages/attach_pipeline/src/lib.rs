@@ -57,8 +57,8 @@ pub use render::{
     AttachRenderTrace, AttachRenderTraceOp, AttachSceneRenderStats, DamageCoalescingPolicy,
     DamageRect, ExtensionRenderStats, FrameDamage, FrameDamageStats, frame_damage_overlay_rects,
     frame_damage_overlay_render_ops, queue_frame_damage_overlay,
-    queue_frame_damage_overlay_with_trace, queue_render_ops_with_capabilities,
-    queue_render_ops_with_pictures,
+    queue_frame_damage_overlay_with_trace, queue_linked_render_ops,
+    queue_render_ops_with_capabilities, queue_render_ops_with_pictures,
 };
 pub use scene_pipeline::AttachScenePipeline;
 pub use types::{

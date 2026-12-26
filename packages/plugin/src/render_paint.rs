@@ -6,17 +6,24 @@
 //! semantics: a text run replaces the cells it covers with exactly its style, and
 //! colors it leaves unset are the terminal's defaults.
 
+use std::borrow::Cow;
+
 use crate::{
-    BorderGlyphs, ExtensionRect, RenderCell, RenderColor, RenderDamage, RenderNamedColor, RenderOp,
-    RenderStyle, RenderTextSpan, clip_render_text_run_to_rect, render_text_width_u16,
+    BorderGlyphs, ExtensionRect, RenderCell, RenderColor, RenderDamage, RenderLinkKey, RenderLinks,
+    RenderNamedColor, RenderOp, RenderStyle, RenderTextSpan, RenderUnderline,
+    clip_render_text_run_to_rect, render_text_width_u16,
 };
 use bmux_presentation_scene::scene::CellBlock;
 use bmux_tui::geometry::Rect;
+use bmux_tui::link::LinkKey;
 use bmux_tui::paint::{LocalRect, PaintCx, SizedCell};
-use bmux_tui::style::{Color, Modifier, Style};
+use bmux_tui::style::{Color, Modifier, Style, UnderlineKind};
 use bmux_tui::text::{Line, Span};
 
 /// Preserve all declarative terminal style attributes without terminal encoding.
+///
+/// A link shows only once the painting's links are registered with the frame
+/// ([`register_links`]).
 #[must_use]
 pub fn tui_style(value: RenderStyle) -> Style {
     let mut result = Style::new();
@@ -40,7 +47,51 @@ pub fn tui_style(value: RenderStyle) -> Style {
             result = result.add_modifier(flag);
         }
     }
+    if value.underline {
+        if let Some(style) = value.underline_style {
+            result.modifiers = result.modifiers.with_underline(Some(underline_kind(style)));
+        }
+        result.underline_color = value.underline_color.map(tui_color);
+    }
+    result.link = value.link.map(|link| LinkKey::from_number(link.get()));
     result
+}
+
+/// The `bmux_tui` underline for a declarative one.
+#[must_use]
+pub const fn underline_kind(value: RenderUnderline) -> UnderlineKind {
+    match value {
+        RenderUnderline::Double => UnderlineKind::Double,
+        RenderUnderline::Curly => UnderlineKind::Curly,
+        RenderUnderline::Dotted => UnderlineKind::Dotted,
+        RenderUnderline::Dashed => UnderlineKind::Dashed,
+    }
+}
+
+/// Register a painting's `links` with the frame it is about to be painted into.
+///
+/// Returns the keys that already name another link there: painting that names those must be
+/// unlinked ([`RenderOp::unlink`]), or it would show that other link.
+#[must_use]
+pub fn register_links(cx: &mut PaintCx<'_, '_>, links: &RenderLinks) -> Vec<RenderLinkKey> {
+    links
+        .iter()
+        .filter(|(_, link)| cx.link(link.uri(), link.id()).is_none())
+        .map(|(key, _)| key)
+        .collect()
+}
+
+/// `ops`, without the links in `refused` ([`register_links`]).
+#[must_use]
+pub fn unlinked<'a>(ops: &'a [RenderOp], refused: &[RenderLinkKey]) -> Cow<'a, [RenderOp]> {
+    if refused.is_empty() {
+        return Cow::Borrowed(ops);
+    }
+    let mut ops = ops.to_vec();
+    for op in &mut ops {
+        op.unlink(|key| refused.contains(&key));
+    }
+    Cow::Owned(ops)
 }
 
 /// The `bmux_tui` color for a declarative render color.

@@ -13,18 +13,19 @@ use bmux_appearance::{
 use bmux_attach_layout_protocol::{AttachFocusTarget, AttachScene, AttachSurfaceKind, PaneSummary};
 use bmux_error::{Context, Result};
 use bmux_plugin::TerminalGraphicFill;
-use bmux_plugin::render_paint::clip_extension_rect;
+use bmux_plugin::render_paint::{clip_extension_rect, register_links, unlinked};
 use bmux_plugin::{
     AttachRenderExtension, AttachVisualCellRef, AttachVisualFrameView,
     AttachVisualProjectionUpdate, AttachVisualSurfaceView, BorderGlyphs, ExtensionRect, RenderCell,
     RenderColor, RenderDamage, RenderExtensionContext, RenderExtensionLayer, RenderLayerItem,
-    RenderOp, RenderStyle, RenderTextSpan, RenderUnderCell, TerminalGraphicOverlay,
+    RenderLinks, RenderOp, RenderStyle, RenderTextSpan, RenderUnderCell, TerminalGraphicOverlay,
     TerminalRenderCapabilities,
 };
 use bmux_scene_protocol_render::paint::opaque_row_text as shared_opaque_row_text;
 use bmux_terminal_grid::{
     Cell, Color as GridColor, PhysicalRow, Style as GridStyle, ViewportScroll,
 };
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{Hash, Hasher};
 use switchy_uuid::Uuid;
@@ -368,6 +369,52 @@ pub fn queue_render_ops_with_capabilities(
         damage,
         &fallback_ops,
     ))
+}
+
+/// [`queue_render_ops_with_pictures`] for a retained surface's ops, whose styles name `links`.
+///
+/// # Errors
+///
+/// Returns an error if writing terminal control bytes fails.
+pub fn queue_linked_render_ops(
+    canvas: &mut Canvas<'_, '_, '_>,
+    surface_rect: ExtensionRect,
+    damage: &RenderDamage,
+    ops: &[RenderOp],
+    links: &RenderLinks,
+    pictures: &[crate::compositor::RetainedPicture],
+    capabilities: TerminalRenderCapabilities,
+) -> Result<bool> {
+    let refused = register_links(canvas.cx(), links);
+    queue_render_ops_with_pictures(
+        canvas,
+        surface_rect,
+        damage,
+        &unlinked(ops, &refused),
+        pictures,
+        capabilities,
+    )
+}
+
+/// Register the `links` that `items` name with the frame, and return the items without those
+/// that already mean another link there.
+fn linked_items<'a>(
+    canvas: &mut Canvas<'_, '_, '_>,
+    items: &'a [RenderLayerItem],
+    links: &RenderLinks,
+) -> Cow<'a, [RenderLayerItem]> {
+    if items.is_empty() || links.is_empty() {
+        return Cow::Borrowed(items);
+    }
+    let refused = register_links(canvas.cx(), links);
+    if refused.is_empty() {
+        return Cow::Borrowed(items);
+    }
+    let mut items = items.to_vec();
+    for op in items.iter_mut().filter_map(RenderLayerItem::as_op_mut) {
+        op.unlink(|key| refused.contains(&key));
+    }
+    Cow::Owned(items)
 }
 
 /// [`queue_render_ops_with_capabilities`], staging each of `pictures` after its ops.
@@ -2046,8 +2093,15 @@ const fn render_style_to_cell_style(style: RenderStyle) -> CellStyle {
         inverse: style.reverse,
         strike: style.strikethrough,
         hidden: style.hidden,
-        underline_kind: bmux_tui::style::UnderlineKind::Single,
-        underline_color: CellColor::Default,
+        underline_kind: match style.underline_style {
+            Some(kind) => bmux_plugin::render_paint::underline_kind(kind),
+            None => bmux_tui::style::UnderlineKind::Single,
+        },
+        underline_color: if style.underline {
+            render_color_to_cell_color(style.underline_color)
+        } else {
+            CellColor::Default
+        },
     }
 }
 
@@ -2294,7 +2348,11 @@ fn paint_pane_row(
                     std::iter::once(bmux_tui::paint::SizedCell {
                         symbol: under_cell.ch.encode_utf8(&mut [0; 4]),
                         width: 1,
-                        style: cell_style_to_tui(style),
+                        style: bmux_tui::style::Style {
+                            // Registered with the layer that painted it.
+                            link: bmux_plugin::render_paint::tui_style(under_cell.style).link,
+                            ..cell_style_to_tui(style)
+                        },
                     }),
                 );
                 col = col.saturating_add(1);
@@ -3323,12 +3381,13 @@ fn execute_before_content_extension_output_plan(
         terminal_graphics_cache,
         terminal_graphics,
     );
+    let items = linked_items(canvas, &output.output_items, &output.scene.links);
     let ops = queue_before_content_render_items(
         canvas,
         plan.snapshot.pane_id,
         plan.snapshot.surface_id,
         plan.snapshot.surface_rect,
-        &output.output_items,
+        &items,
         terminal_graphics_cache,
         terminal_graphics,
         render_context.capabilities,
@@ -3487,6 +3546,7 @@ fn execute_after_content_extension_output_plan(
         terminal_graphics_cache,
         terminal_graphics,
     );
+    let items = linked_items(canvas, &output.output_items, &output.scene.links);
     if (!output.output_damage.is_none() || !output.diff_plan.stale_cleanup_damage.is_none())
         && let Err(err) = queue_render_items_for_frame_with_cleanup(
             canvas,
@@ -3494,7 +3554,7 @@ fn execute_after_content_extension_output_plan(
             snapshot.surface_id,
             snapshot.surface_rect,
             &output.output_damage,
-            &output.output_items,
+            &items,
             terminal_graphics_cache,
             terminal_graphics,
             render_context.capabilities,
@@ -5178,6 +5238,94 @@ mod tests {
             "underlay should show through blank content:\n{}",
             host.text()
         );
+    }
+
+    /// A layer's links and styled underlines reach a capable host from under and from over the
+    /// pane's content.
+    #[test]
+    fn layer_links_and_underlines_show_under_and_over_content() {
+        struct Linked;
+
+        impl bmux_plugin::AttachRenderExtension for Linked {
+            fn name(&self) -> &'static str {
+                "test.linked"
+            }
+
+            fn render_layer_scene_with_context(
+                &self,
+                _surface_id: Uuid,
+                _surface_rect: &ExtensionRect,
+                layer: RenderExtensionLayer,
+                _context: &RenderExtensionContext,
+            ) -> Option<bmux_plugin::RenderLayerScene> {
+                let (row, uri) = match layer {
+                    RenderExtensionLayer::BeforePaneContent => (0, "https://example.com/under"),
+                    RenderExtensionLayer::AfterPaneContent => (1, "https://example.com/over"),
+                };
+                let mut links = bmux_plugin::RenderLinks::new();
+                let style = RenderStyle::new()
+                    .underline()
+                    .underline_styled(bmux_plugin::RenderUnderline::Curly)
+                    .underline_colored(RenderColor::Indexed(1))
+                    .linked(links.insert(uri, None));
+                Some(
+                    bmux_plugin::RenderLayerScene::builder()
+                        .revision(1)
+                        .text("linked", 0, 0, row, "L", style)
+                        .links(links)
+                        .build(),
+                )
+            }
+        }
+
+        let pane_id = Uuid::from_u128(1902);
+        let scene = single_pane_scene(pane_id, 4, 2);
+        let mut pane_buffer = PaneRenderBuffer::default();
+        feed_pane_buffer(&mut pane_buffer, 2, 4, b"    ");
+        let mut pane_buffers = BTreeMap::from([(pane_id, pane_buffer)]);
+        let extensions: Vec<std::sync::Arc<dyn bmux_plugin::AttachRenderExtension>> =
+            vec![std::sync::Arc::new(Linked)];
+        let mut host = TestHost::new(4, 2);
+        host.presenter
+            .set_output_features(bmux_tui::capabilities::TerminalOutputFeatures::ALL);
+        host.frame(true, |canvas| {
+            render_attach_scene(
+                canvas,
+                &scene,
+                &[],
+                &mut pane_buffers,
+                &FrameDamage::full_frame(),
+                0,
+                0,
+                &PaneScrollbackViews::new(),
+                false,
+                (4, 2),
+                &RuntimeAppearance::default(),
+                DamageCoalescingPolicy::default(),
+                &extensions,
+            )
+            .expect("the layers should render")
+        });
+
+        for (row, uri) in [
+            (0, "https://example.com/under"),
+            (1, "https://example.com/over"),
+        ] {
+            let (text, style) = host.cell(0, row);
+            assert_eq!(text, "L", "{}", host.text());
+            assert_eq!(
+                style.underline_style,
+                bmux_terminal_grid::UnderlineStyle::Curly
+            );
+            assert_eq!(
+                style.underline_color,
+                Some(bmux_terminal_grid::Color::Indexed(1))
+            );
+            let link = style
+                .link
+                .and_then(|link| host.screen.grid().palette().link(link));
+            assert_eq!(link.map(|link| link.uri.as_str()), Some(uri));
+        }
     }
 
     #[test]

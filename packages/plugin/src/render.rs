@@ -95,9 +95,10 @@ pub use bmux_presentation_scene::paint::{
     BorderGlyphs, ContentEmbed, EmbedSource, ExtensionRect, RenderCell, RenderColor, RenderDamage,
     RenderExtensionLayer, RenderLayerItem, RenderLayerScene, RenderLayerSceneBuilder,
     RenderNamedColor, RenderOp, RenderOpBatchBuilder, RenderSceneItem, RenderSceneItemKey,
-    RenderStyle, RenderTextSpan, RenderUnderCell, TerminalGraphicFill, TerminalGraphicOverlay,
-    TerminalRenderCapabilities, TerminalRgba, border_outline_rects, clip_render_text_run_to_rect,
-    render_char_display_width_u16, render_single_display_cell_char, render_text_width_u16,
+    RenderStyle, RenderTextSpan, RenderUnderCell, RenderUnderline, TerminalGraphicFill,
+    TerminalGraphicOverlay, TerminalRenderCapabilities, TerminalRgba, border_outline_rects,
+    clip_render_text_run_to_rect, render_char_display_width_u16, render_single_display_cell_char,
+    render_text_width_u16,
 };
 
 /// Owning-plugin codec for a remote input endpoint. Local input support types

@@ -66,7 +66,8 @@ pub fn scene_picture(picture: &Picture) -> Option<ScenePicture> {
                 });
             cells.push(PictureCell {
                 symbol,
-                style: render_style(cell.style),
+                // A picture carries no links; its fallback cells do.
+                style: render_style(cell.style).linked(None),
                 cover,
             });
         }
@@ -151,7 +152,7 @@ pub fn tui_picture(scene: &ScenePicture) -> Option<Picture> {
                     let Some(cell) = scene.get(x, y) else {
                         continue;
                     };
-                    let style = tui_style(cell.style);
+                    let style = tui_style(cell.style.linked(None));
                     let (column, row) = (i32::from(x), i64::from(y));
                     match (cell.cover, &cell.symbol) {
                         (PictureCover::Restyled, _) => {

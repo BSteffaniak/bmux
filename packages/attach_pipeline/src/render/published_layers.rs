@@ -22,7 +22,7 @@ use bmux_plugin::surface::{
 };
 use bmux_plugin::{
     AttachRenderExtension, ExtensionRect, RenderExtensionContext, RenderExtensionLayer,
-    RenderLayerItem, RenderSceneItem, RenderSurfaceRole, TerminalRenderCapabilities,
+    RenderLayerItem, RenderLinks, RenderSceneItem, RenderSurfaceRole, TerminalRenderCapabilities,
 };
 use bmux_presentation_scene::scene::{CellBlock, PaneDepth, SceneCell, SceneSymbol};
 
@@ -36,6 +36,7 @@ struct BuiltLayer {
     capabilities: TerminalRenderCapabilities,
     occluders: Vec<ExtensionRect>,
     items: Vec<RenderSceneItem>,
+    links: RenderLinks,
 }
 
 /// Publishes a render extension's pane layers into a surface registry.
@@ -109,16 +110,7 @@ impl LayerPublisher {
                     present.insert(key);
                     continue;
                 }
-                let items = self
-                    .renderer
-                    .render_layer_scene_with_context(pane.id, &rect, layer, &context)
-                    .map_or_default(|scene| {
-                        scene
-                            .items
-                            .into_iter()
-                            .filter_map(|item| clipped_local_item(item, rect))
-                            .collect::<Vec<_>>()
-                    });
+                let (items, links) = self.layer_content(pane.id, rect, layer, &context);
                 if items.is_empty() {
                     // Nothing to show: a layer published before is withdrawn.
                     if self.built.remove(&key).is_some() {
@@ -132,7 +124,7 @@ impl LayerPublisher {
                 let unchanged = self
                     .built
                     .get(&key)
-                    .is_some_and(|built| built.items == items);
+                    .is_some_and(|built| built.items == items && built.links == links);
                 self.built.insert(
                     key,
                     BuiltLayer {
@@ -141,10 +133,11 @@ impl LayerPublisher {
                         capabilities,
                         occluders: occluders.to_vec(),
                         items: items.clone(),
+                        links: links.clone(),
                     },
                 );
                 if !unchanged {
-                    upserts.push((key, pane.id, depth, items));
+                    upserts.push((key, pane.id, depth, items, links));
                 }
             }
         }
@@ -164,18 +157,42 @@ impl LayerPublisher {
             return Ok(false);
         }
         self.revision += 1;
-        changes.extend(upserts.into_iter().map(|(key, pane, depth, items)| {
-            PluginSurfaceChange::Upsert(PluginSurface::pane(
-                PluginSurfaceId::keyed(&self.owner, layer_name(key)),
-                self.revision,
-                pane,
-                depth,
-                items,
-            ))
+        changes.extend(upserts.into_iter().map(|(key, pane, depth, items, links)| {
+            PluginSurfaceChange::Upsert(
+                PluginSurface::pane(
+                    PluginSurfaceId::keyed(&self.owner, layer_name(key)),
+                    self.revision,
+                    pane,
+                    depth,
+                    items,
+                )
+                .links(links),
+            )
         }));
         self.surfaces
             .apply(&self.owner, PluginSurfacePublication::new(changes))?;
         Ok(true)
+    }
+
+    /// What a pane's layer shows inside the pane, in pane-local coordinates, and the links its
+    /// styles name.
+    fn layer_content(
+        &self,
+        pane: Uuid,
+        rect: ExtensionRect,
+        layer: RenderExtensionLayer,
+        context: &RenderExtensionContext,
+    ) -> (Vec<RenderSceneItem>, RenderLinks) {
+        self.renderer
+            .render_layer_scene_with_context(pane, &rect, layer, context)
+            .map_or_default(|scene| {
+                let items = scene
+                    .items
+                    .into_iter()
+                    .filter_map(|item| clipped_local_item(item, rect))
+                    .collect();
+                (items, scene.links)
+            })
     }
 }
 

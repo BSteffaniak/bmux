@@ -21,10 +21,9 @@ use bmux_attach_pipeline::{
     AttachChunkApplyOutcome, AttachOutputChunkMeta, DamageCoalescingPolicy, DamageRect,
     FrameDamageStats, PaneScrollbackWindow, RetainedDamage, RetainedOpacity,
     RetainedRepaintSurface, RetainedSurface, RetainedSurfacePayload, ScrollbackViewportBase,
-    frame_damage_from_retained_repaint_plan, merge_retained_damages,
-    queue_render_ops_with_pictures, retained_damage_from_absolute_rects,
-    retained_frame_damage_from_frame_damage, retained_layer_order,
-    retained_surfaces_from_attach_scene, retained_surfaces_of_attach_scene,
+    frame_damage_from_retained_repaint_plan, merge_retained_damages, queue_linked_render_ops,
+    retained_damage_from_absolute_rects, retained_frame_damage_from_frame_damage,
+    retained_layer_order, retained_surfaces_from_attach_scene, retained_surfaces_of_attach_scene,
     update_protocol_hints_from_state,
 };
 use bmux_attach_view_protocol::{AttachLocalPresentationSnapshot, AttachViewComponent};
@@ -1676,6 +1675,7 @@ fn publish_native_preedit(view: &mut AttachViewState, text: &str) -> Result<()> 
             PluginSurfaceSnapshot {
                 revision,
                 surfaces: vec![PluginSurface {
+                    links: bmux_plugin::RenderLinks::new(),
                     text_cursor: None,
                     items: Vec::new(),
                     id: PluginSurfaceId::new(NATIVE_PREEDIT_OWNER, "preedit", view.attached_id),
@@ -14594,11 +14594,12 @@ fn queue_retained_render_ops(
     let clip = surface.clip_rect.unwrap_or(surface.rect);
     let surface_rect = ExtensionRect::new(clip.x, clip.y, clip.w, clip.h);
     let damage = render_damage_from_retained_damage_rects(&repaint.damage);
-    queue_render_ops_with_pictures(
+    queue_linked_render_ops(
         canvas,
         surface_rect,
         &damage,
         ops,
+        &surface.links,
         &surface.pictures,
         capabilities,
     )
@@ -14635,7 +14636,14 @@ fn queue_retained_extension_scenes(
         ) else {
             continue;
         };
-        let items = plugin_scene_items_to_render_items(&scene);
+        let refused = bmux_plugin::render_paint::register_links(canvas.cx(), &scene.links);
+        let mut items = plugin_scene_items_to_render_items(&scene);
+        for op in items
+            .iter_mut()
+            .filter_map(bmux_plugin::RenderLayerItem::as_op_mut)
+        {
+            op.unlink(|key| refused.contains(&key));
+        }
         wrote |= queue_render_items_for_surface(
             canvas,
             surface.id,
@@ -26271,6 +26279,7 @@ mod tests {
         let publisher = owner.publisher("test.chrome");
         let id = PluginSurfaceId::new("test.chrome", "status", Uuid::new_v4());
         let surface = PluginSurface {
+            links: bmux_plugin::RenderLinks::new(),
             text_cursor: None,
             items: Vec::new(),
             id: id.clone(),
@@ -27961,6 +27970,7 @@ mod tests {
     fn plugin_surface_focus_requires_consumed_focusable_pointer_down() {
         let owner = "example.focus";
         let surface = bmux_plugin::surface::PluginSurface {
+            links: bmux_plugin::RenderLinks::new(),
             text_cursor: None,
             items: Vec::new(),
             id: bmux_plugin::surface::PluginSurfaceId::new(owner, "surface", Uuid::from_u128(50)),
@@ -28349,6 +28359,7 @@ mod tests {
             operation: "handle-input".into(),
         };
         let surface = bmux_plugin::surface::PluginSurface {
+            links: bmux_plugin::RenderLinks::new(),
             text_cursor: None,
             items: Vec::new(),
             id: bmux_plugin::surface::PluginSurfaceId::new(
@@ -29685,6 +29696,7 @@ mod tests {
                     PluginSurfaceSnapshot {
                         revision,
                         surfaces: vec![PluginSurface {
+                            links: bmux_plugin::RenderLinks::new(),
                             text_cursor: None,
                             items: Vec::new(),
                             id: PluginSurfaceId::new(OWNER, "strip", Uuid::nil()),
@@ -29779,6 +29791,97 @@ mod tests {
         test_layouts.remove_owner(OWNER);
     }
 
+    /// A plugin surface's links and styled underlines reach a terminal that shows them, a
+    /// changed link repaints only its cells, and a terminal without support gets a plain
+    /// underline.
+    #[test]
+    fn plugin_surface_links_and_underlines_reach_the_terminal() {
+        use bmux_plugin::surface::{PluginSurface, PluginSurfaceId, PluginSurfaceSnapshot};
+
+        const OWNER: &str = "test.linked-surface";
+        for (features, capable) in [
+            (bmux_tui::capabilities::TerminalOutputFeatures::ALL, true),
+            (
+                bmux_tui::capabilities::TerminalOutputFeatures::default(),
+                false,
+            ),
+        ] {
+            let surfaces =
+                std::sync::Arc::new(bmux_plugin::surface::PluginSurfaceRegistry::new(64));
+            let (mut view_state, layout_state, _) = single_pane_view_fixture(&surfaces);
+            view_state.output_features = Some(features);
+            let mut frame = |revision: u64, uri: &str| {
+                let mut links = bmux_plugin::RenderLinks::new();
+                let style = RenderStyle::new()
+                    .underline()
+                    .underline_styled(bmux_plugin::RenderUnderline::Curly)
+                    .underline_colored(bmux_plugin::RenderColor::Rgb { r: 255, g: 0, b: 0 })
+                    .linked(links.insert(uri, None));
+                surfaces
+                    .publish(
+                        OWNER,
+                        PluginSurfaceSnapshot {
+                            revision,
+                            surfaces: vec![
+                                PluginSurface {
+                                    target: bmux_plugin::surface::PluginSurfaceTarget::Explicit(
+                                        ExtensionRect::new(0, 0, 100, 1),
+                                    ),
+                                    ..PluginSurface::layout(
+                                        PluginSurfaceId::new(OWNER, "strip", Uuid::nil()),
+                                        revision,
+                                        bmux_plugin::layout::PluginLayoutId::new("", ""),
+                                        vec![
+                                            RenderOp::text_run(0, 0, "steady", RenderStyle::new()),
+                                            RenderOp::text_run(10, 0, "docs", style),
+                                        ],
+                                    )
+                                }
+                                .links(links),
+                            ],
+                        },
+                    )
+                    .expect("publish test presentation");
+                view_state
+                    .dirty
+                    .mark_retained_surfaces_dirty(AttachDirtySource::SceneChanged);
+                let mut output = Vec::new();
+                render_attach_frame_to_writer(
+                    &mut output,
+                    &mut view_state,
+                    &layout_state,
+                    &RuntimeAppearance::default(),
+                    &[],
+                    &bmux_config::DamageBehaviorConfig::default(),
+                    u64::MAX,
+                    &mut DisplayCaptureFanout::default(),
+                    TerminalGeometry {
+                        cols: 100,
+                        rows: 24,
+                    },
+                    None,
+                )
+                .expect("a frame");
+                String::from_utf8(output).expect("text")
+            };
+            let first = frame(1, "https://example.com/a");
+            assert!(first.contains("docs"), "{first:?}");
+            assert_eq!(
+                first.contains("\x1b]8;;https://example.com/a\x1b\\"),
+                capable,
+                "{first:?}"
+            );
+            assert_eq!(first.contains("4:3"), capable, "{first:?}");
+            let second = frame(2, "https://example.com/b");
+            assert!(!second.contains("steady"), "{second:?}");
+            assert_eq!(
+                second.contains("\x1b]8;;https://example.com/b\x1b\\"),
+                capable,
+                "{second:?}"
+            );
+        }
+    }
+
     /// One pane filling a 100x24 terminal below its top row, its view rendering plugin surfaces
     /// from `surfaces`.
     fn single_pane_view_fixture(
@@ -29833,6 +29936,7 @@ mod tests {
             std::sync::Arc::new(bmux_plugin::surface::PluginSurfaceRegistry::new(64));
         let (mut view_state, layout_state, pane_id) = single_pane_view_fixture(&test_surfaces);
         let surface = |id: u128, rect: ExtensionRect, layer: i16, label: &str| PluginSurface {
+            links: bmux_plugin::RenderLinks::new(),
             text_cursor: None,
             items: Vec::new(),
             id: PluginSurfaceId::new(OWNER, "surface", Uuid::from_u128(id)),

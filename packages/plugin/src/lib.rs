@@ -95,6 +95,7 @@ pub use bmux_plugin_runtime::{
 pub use bmux_plugin_sdk::PluginEventKind;
 /// Event bus payload types (see [`EventBus`]).
 pub use bmux_plugin_sdk::{EventBytes, EventPayload};
+pub use bmux_presentation_scene::{RenderLink, RenderLinkKey, RenderLinks};
 pub use declaration::{
     NativePlugin, PluginDeclaration, PluginDependency, PluginEntrypoint, PluginExecutionClass,
     PluginId, PluginLifecycle, PluginOwnedPath,
@@ -157,10 +158,10 @@ pub use render::{
     RenderColor, RenderDamage, RenderExtensionContext, RenderExtensionLayer,
     RenderExtensionRegistry, RenderLayerItem, RenderLayerScene, RenderLayerSceneBuilder,
     RenderNamedColor, RenderOp, RenderSceneItem, RenderSceneItemKey, RenderStyle,
-    RenderSurfaceChrome, RenderSurfaceRole, RenderTextSpan, RenderUnderCell, TerminalGraphicFill,
-    TerminalGraphicOverlay, TerminalRenderCapabilities, TerminalRgba, VisualAdapterRegistry,
-    clip_render_text_run_to_rect, render_char_display_width_u16, render_single_display_cell_char,
-    render_text_width_u16,
+    RenderSurfaceChrome, RenderSurfaceRole, RenderTextSpan, RenderUnderCell, RenderUnderline,
+    TerminalGraphicFill, TerminalGraphicOverlay, TerminalRenderCapabilities, TerminalRgba,
+    VisualAdapterRegistry, clip_render_text_run_to_rect, render_char_display_width_u16,
+    render_single_display_cell_char, render_text_width_u16,
 };
 pub use service_location::{
     ServiceEndpoint, ServiceEndpointError, ServiceLocation, ServiceLocationMap,

@@ -25,6 +25,8 @@ pub struct ComponentViewport {
 
 pub struct ComponentViewportPaint {
     pub buffer: Buffer,
+    /// The links the buffer's cells name.
+    pub links: crate::RenderLinks,
     /// Caller-owned hit geometry in surface coordinates, lowered with the same transform.
     /// Non-raster contributions in component-local coordinates. Consumers must
     /// explicitly lower these using the viewport transform or reject unsupported
@@ -120,6 +122,12 @@ impl ComponentViewport {
         } else {
             self.offset
         };
+        let shown = Rect::new(
+            raster_origin.x,
+            raster_origin.y,
+            self.viewport.width,
+            self.viewport.height,
+        );
         let hits = frame
             .hits()
             .regions()
@@ -128,12 +136,7 @@ impl ComponentViewport {
                 if !region.visible {
                     return None;
                 }
-                let visible = region.area.intersection(Rect::new(
-                    raster_origin.x,
-                    raster_origin.y,
-                    self.viewport.width,
-                    self.viewport.height,
-                ));
+                let visible = region.area.intersection(shown);
                 if visible.is_empty() {
                     return None;
                 }
@@ -152,6 +155,7 @@ impl ComponentViewport {
             })
             .collect();
         let semantics = frame.semantics().clone();
+        let links = crate::component_render::render_links(frame.links());
         let selection = frame.selection().clone();
         let images = frame.images().to_vec();
         let cursor = frame.cursor().and_then(|mut cursor| {
@@ -160,12 +164,6 @@ impl ComponentViewport {
             }
             Some(cursor)
         });
-        let shown = Rect::new(
-            raster_origin.x,
-            raster_origin.y,
-            self.viewport.width,
-            self.viewport.height,
-        );
         let pictures = if capabilities.draws_pictures() {
             frame
                 .native_pictures()
@@ -183,22 +181,14 @@ impl ComponentViewport {
             Vec::new()
         };
         let mut visible = Buffer::empty(Rect::new(0, 0, self.viewport.width, self.viewport.height));
-        visible.copy_cells_from(
-            &buffer,
-            Rect::new(
-                raster_origin.x,
-                raster_origin.y,
-                self.viewport.width,
-                self.viewport.height,
-            ),
-            Point::new(0, 0),
-        );
+        visible.copy_cells_from(&buffer, shown, Point::new(0, 0));
         ComponentViewportPaint {
             semantics,
             selection,
             images,
             hits,
             buffer: visible,
+            links,
             cursor,
             pictures,
         }

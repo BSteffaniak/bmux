@@ -114,6 +114,7 @@ fn publish_row(
     let surfaces = row
         .filter(|row| !row.text.is_empty() && cols > 0 && rows > 0)
         .map(|row| PluginSurface {
+            links: bmux_plugin::RenderLinks::new(),
             text_cursor: None,
             items: Vec::new(),
             id: PluginSurfaceId::new(row.owner, row.surface_id, row.retained_id),
@@ -253,6 +254,7 @@ fn margin_surface(
         ops.push(RenderOp::text_run(1, 0, text, RenderStyle::new()));
     }
     PluginSurface {
+        links: bmux_plugin::RenderLinks::new(),
         text_cursor: None,
         items: Vec::new(),
         id: PluginSurfaceId::new(MARGIN_OWNER, surface_id, retained_id),
