@@ -7,9 +7,11 @@
 //! mark has `t_ns` on one machine-wide clock. A keystroke's stages are joined in order:
 //! each stage is the first mark of its kind, at or after the previous stage, that matches
 //! what the keystroke is known by (its `seq` for key marks, the pane its input was
-//! written to for pane and attach-frame marks). The one exception: a program's echo can be
-//! read before the write of the key is marked as returned, so the read follows the resolved
-//! input, not the write. Keys are expected one at a time (each
+//! written to for pane and attach-frame marks). The exceptions are marks made after the next
+//! stage may have begun elsewhere (`overtaken`): the server can receive a key before the
+//! client marks its write as returned, start it before it is marked as received, and read a
+//! program's echo before the write of the key is marked. The stage after one of these follows
+//! the stage before it. Keys are expected one at a time (each
 //! waits for its echo), as the echo benchmarks send them; overlapping keystrokes can be
 //! credited with one another's frames.
 //!
@@ -40,7 +42,8 @@ enum Matching {
     Pane,
     /// The server request the input arrived as (`operation` names the input route).
     InputRequest,
-    /// The same server request as the previous `InputRequest` stage (`request_id`).
+    /// The same server request as the previous `InputRequest` stage (`request_id`, which
+    /// other connections use too, so its input route as well).
     SameRequest,
     /// Any mark of the phase (process-wide; frames are not per pane there).
     Any,
@@ -48,6 +51,16 @@ enum Matching {
 
 /// The input route the key is written through.
 const INPUT_OPERATIONS: [&str; 2] = ["pane-direct-input", "attach-input"];
+
+fn is_input(event: &Value) -> bool {
+    str_field(event, "operation").is_some_and(|operation| INPUT_OPERATIONS.contains(&operation))
+}
+
+/// Whether the stage after `stage` may be marked before it: it is marked once a write returned
+/// or a request was taken in, while another thread goes on with it.
+fn overtaken(stage: &Stage) -> bool {
+    ["socket_write", "server_received", "pty_write"].contains(&stage.name)
+}
 
 const STAGES: &[Stage] = &[
     Stage {
@@ -230,10 +243,13 @@ pub fn derive(events: &[Value], scenario: &str) -> Result<Vec<Value>, String> {
                 Matching::Pane => {
                     pane.is_none_or(|pane| str_field(mark.event, "pane_id") == Some(pane))
                 }
-                Matching::InputRequest => str_field(mark.event, "operation")
-                    .is_some_and(|operation| INPUT_OPERATIONS.contains(&operation)),
-                Matching::SameRequest => request
-                    .is_none_or(|request| u64_field(mark.event, "request_id") == Some(request)),
+                Matching::InputRequest => is_input(mark.event),
+                Matching::SameRequest => {
+                    (mark.event.get("operation").is_none() || is_input(mark.event))
+                        && request.is_none_or(|request| {
+                            u64_field(mark.event, "request_id") == Some(request)
+                        })
+                }
                 Matching::Any => true,
             });
             let Some(found) = found else {
@@ -253,8 +269,7 @@ pub fn derive(events: &[Value], scenario: &str) -> Result<Vec<Value>, String> {
                 found.t_ns
             };
             fields.insert(format!("key_to_{}_us", stage.name), json!(micros(t0, at)));
-            // The echo may be read before the write that caused it is marked as returned.
-            if stage.name != "pty_write" {
+            if !overtaken(stage) {
                 after = at;
             }
         }
@@ -366,6 +381,35 @@ mod tests {
         let derived = derive(&events, "plain").unwrap();
         assert_eq!(derived[0]["key_to_pty_write_us"], 0.2);
         assert_eq!(derived[0]["key_to_pty_read_us"], 0.19);
+    }
+
+    #[test]
+    fn a_request_marked_out_of_order_is_the_keys_own() {
+        let request = |stage: &str, t, id: u64, operation: &str| {
+            mark(
+                &format!("latency.server.request_{stage}"),
+                t,
+                &json!({"request_id": id, "operation": operation}),
+            )
+        };
+        let events = vec![
+            mark("latency.key.input", 100, &json!({"seq": 1})),
+            mark("latency.key.attach_dequeue", 200, &json!({"seq": 1})),
+            // Another connection's request of the same number.
+            request("started", 250, 7, "status"),
+            // Started, then received, then written, as the threads came to mark it.
+            request("started", 290, 7, "pane-direct-input"),
+            request("received", 300, 7, "pane-direct-input"),
+            mark("latency.key.socket_write", 400, &json!({"seq": 1})),
+            // The next key's, and another connection's.
+            request("received", 9_000, 8, "pane-direct-input"),
+            request("started", 9_100, 8, "pane-direct-input"),
+            request("started", 9_200, 7, "status"),
+        ];
+        let derived = derive(&events, "plain").unwrap();
+        assert_eq!(derived[0]["key_to_socket_write_us"], 0.3);
+        assert_eq!(derived[0]["key_to_server_received_us"], 0.2);
+        assert_eq!(derived[0]["key_to_lane_admit_us"], 0.19);
     }
 
     #[test]
