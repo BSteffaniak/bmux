@@ -136,7 +136,9 @@ ItemKind::Image(ImagePlacement)
 - Style is `RenderStyle`. A `None` colour keeps today's meaning (the terminal
   default), so existing producers render unchanged; show-through is expressed
   only by transparent cells (`SceneCell { symbol: None }`, sparse `RenderCell`).
-  Underline style/colour and hyperlinks are reserved for later.
+  Underline style and colour are optional fields, left out while unset. A style
+  names its hyperlink by a key (`RenderLinkKey`); the scene or surface carries the
+  checked targets once (`RenderLinks`).
 - The host diffs items by key (as `extension_retained` does for path C today), so
   revision skipping and keyed damage apply to every producer.
 

@@ -194,6 +194,32 @@ reordered list republishes only what moved) apply to any element.
 Colors can be theme tokens (`RenderColor::Token(ThemeToken::Accent)`): the host
 resolves them, so a theme change needs no republish.
 
+### Links and underlines
+
+A style can draw its underline curly, dotted, dashed or double
+(`.underline().underline_styled(RenderUnderline::Curly)`), in a color of its
+own (`.underline_colored(color)`), and make its cells a hyperlink:
+
+```rust
+let mut links = RenderLinks::new();
+let docs = links.insert("https://example.com/docs", None);
+Element::text("docs", RenderStyle::new().underline().linked(docs)).links(links)
+```
+
+A style names its link by a key; the element carries where the links lead
+(`Element::links`, `LiveHandle::set_linked`), so a link over many cells is sent
+once. Give a link's parts the same `id` to join them over several rows. A
+`bmux_tui` component in a view needs none of this: what it paints
+with `PaintCx::link` and its underlines are published as they are.
+
+A link leads to an `http`, `https`, `mailto` or `file` URI of at most 2083
+bytes (its `id` 250) without control characters or ones that change the
+direction of text. `insert` returns `None` for any other, and past 1024 links
+in a surface. The host checks again, so a refused link's text shows unlinked.
+A terminal without support for these gets a plain underline and no link, and so
+does a host older than them. Interaction styles (hover and its like) can change
+the underline, not the link.
+
 ## Input
 
 Give an element handlers and it takes input over its cells:

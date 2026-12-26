@@ -44,6 +44,12 @@ options: `key`, `width`/`height` (cells or `"fill"`), `padding`,
 `focus_on_hover`, `hover`/`pressed`/`focused` styles, `tooltip`, `cursor`,
 `role` and `caret`. A misspelled option is an error.
 
+A `Style` can draw its underline `"Curly"`, `"Dotted"`, `"Dashed"` or `"Double"`
+(`underline_style`), in its own color (`underline_color`), and link its text to
+an `http`, `https`, `mailto` or `file` URI: `Style(link="https://example.com")`,
+with a `link_id` shared by parts of one link in several places. The host shows
+other links as plain text.
+
 An app has a `view()`, shown as one surface where `run(app, layout=...)`
 says, with its own `key(key)` and `paste(text)` taking what no element does;
 or a `surfaces()` returning `surface(name, element, layout=None, on_key=...,

@@ -13,7 +13,8 @@ use bmux_plugin::surface::{
 use bmux_plugin::{
     AttachInput, AttachInputEndpoint, AttachInputEvent, AttachInputResult,
     AttachInputServiceInvocation, AttachKeyPhase, AttachPointerButton, AttachPointerInput,
-    AttachPointerPhase, ExtensionRect, RenderLayerItem, RenderSceneItem, RenderSceneItemKey,
+    AttachPointerPhase, ExtensionRect, RenderLayerItem, RenderLinks, RenderSceneItem,
+    RenderSceneItemKey,
 };
 use bmux_presentation_scene::scene::{OverlayPlacement, Size};
 use bmux_tui::native_picture::PictureCapabilities;
@@ -267,6 +268,25 @@ struct Published {
     regions: Vec<PluginSurfaceRegion>,
     metadata: Option<PluginSurfaceMetadata>,
     text_cursor: Option<PluginSurfaceTextCursor>,
+    /// The links the items' styles name, and no others: what the host keeps of what it is sent.
+    links: RenderLinks,
+}
+
+impl Published {
+    /// Hold only the links the items name, and leave none naming a link not held.
+    fn settle_links(&mut self) {
+        self.links.unlink_missing(
+            self.items
+                .values_mut()
+                .filter_map(RenderLayerItem::as_op_mut),
+        );
+        self.retain_named_links();
+    }
+
+    fn retain_named_links(&mut self) {
+        self.links
+            .retain_named(self.items.values().filter_map(RenderLayerItem::as_op));
+    }
 }
 
 /// What a surface change can only make with a whole new surface.
@@ -522,8 +542,17 @@ impl<A: PluginUi> UiRuntime<A> {
                 .collect::<BTreeMap<_, _>>();
             // Live content is keyed apart (its keys sort after every painted
             // item's), so patching it never disturbs the view's keys.
+            let mut links = painted.links;
             for handle in painted.live {
-                items.extend(live_items(&handle));
+                let mut live = live_items(&handle);
+                let refused = handle
+                    .inner
+                    .lock()
+                    .map_or_default(|state| links.join(&state.links));
+                for op in live.iter_mut().filter_map(|(_, item)| item.as_op_mut()) {
+                    op.unlink(|key| refused.contains(&key));
+                }
+                items.extend(live);
                 self.live.push((id.clone(), handle));
             }
             next.insert(
@@ -538,9 +567,11 @@ impl<A: PluginUi> UiRuntime<A> {
                         selection_metadata(&painted.text, &painted.roles, painted.metadata)
                     },
                     text_cursor: painted.caret.map(|(x, y)| PluginSurfaceTextCursor { x, y }),
+                    links,
                 },
             );
         }
+        next.values_mut().for_each(Published::settle_links);
         if self
             .focused
             .as_ref()
@@ -650,7 +681,8 @@ impl<A: PluginUi> UiRuntime<A> {
 
     /// Live handles' changes, without running the view.
     pub fn flush_live(&mut self) -> PluginSurfacePublication {
-        let mut patches: BTreeMap<String, Vec<PluginSurfaceItemChange>> = BTreeMap::new();
+        let mut patches: BTreeMap<String, (Vec<PluginSurfaceItemChange>, RenderLinks)> =
+            BTreeMap::new();
         for (surface, handle) in &self.live {
             let Some(published) = self.published.get_mut(surface) else {
                 continue;
@@ -662,10 +694,24 @@ impl<A: PluginUi> UiRuntime<A> {
                 continue;
             }
             state.dirty = false;
+            let links = state.links.clone();
             drop(state);
             let prefix = live_prefix(handle);
-            let next = live_items(handle).into_iter().collect::<BTreeMap<_, _>>();
-            let changes = patches.entry(surface.clone()).or_default();
+            let mut next = live_items(handle).into_iter().collect::<BTreeMap<_, _>>();
+            let (changes, sent) = patches.entry(surface.clone()).or_default();
+            // The table without what only the replaced items named has room for the new links.
+            let held = published.links.clone();
+            published.links.retain_named(
+                published
+                    .items
+                    .iter()
+                    .filter(|(key, _)| !key.starts_with(&prefix))
+                    .filter_map(|(_, item)| item.as_op()),
+            );
+            let refused = published.links.join(&links);
+            for op in next.values_mut().filter_map(RenderLayerItem::as_op_mut) {
+                op.unlink(|key| refused.contains(&key) || published.links.get(key).is_none());
+            }
             let removed = published
                 .items
                 .keys()
@@ -684,15 +730,19 @@ impl<A: PluginUi> UiRuntime<A> {
                     changes.push(PluginSurfaceItemChange::Upsert(scene_item(&key, item)));
                 }
             }
+            published.retain_named_links();
+            // One table holds both: the surface's own holds as many links as this can.
+            let _ = sent.join(&published.links.since(&held));
         }
         PluginSurfacePublication::new(
             patches
                 .into_iter()
-                .filter(|(_, items)| !items.is_empty())
-                .map(|(local_id, items)| {
+                .filter(|(_, (items, _))| !items.is_empty())
+                .map(|(local_id, (items, links))| {
                     PluginSurfaceChange::Patch(PluginSurfacePatch {
                         local_id,
                         items,
+                        links,
                         ..PluginSurfacePatch::default()
                     })
                 })
@@ -1061,6 +1111,8 @@ fn patch(id: &str, previous: &Published, next: &Published) -> Option<PluginSurfa
     if previous.text_cursor != next.text_cursor {
         patch.text_cursor = Some(next.text_cursor);
     }
+    // The host drops links as items stop naming them, so what it holds is `previous`'s.
+    patch.links = next.links.since(&previous.links);
     let unchanged = patch.items.is_empty()
         && patch.interactive_regions.is_none()
         && patch.metadata.is_none()
@@ -1089,6 +1141,7 @@ fn whole_surface(owner: &str, id: &str, surface: &Published) -> PluginSurface {
             .collect(),
         metadata: surface.metadata.clone(),
         text_cursor: surface.text_cursor,
+        links: surface.links.clone(),
     }
 }
 

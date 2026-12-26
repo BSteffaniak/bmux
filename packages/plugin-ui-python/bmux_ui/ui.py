@@ -36,7 +36,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from . import protocol
-from .codec import I16, I32, U8, U16, U64, Some, Uuid, Variant, decode, encode
+from .codec import I16, I32, U8, U16, U32, U64, Some, Uuid, Variant, decode, encode
 
 # ── Styles and colors ──────────────────────────────────────────────────────
 
@@ -56,8 +56,36 @@ def token(role: str) -> Variant:
     return Variant("Token", Variant(role))
 
 
+class _EncodedStyle(dict):
+    """A ``RenderStyle``, and the link its ``link`` key names: the element that
+    paints with it carries that link once (``Node.links``)."""
+
+    target: tuple[str, str | None] | None = None
+
+
+def _link_key(uri: str, link_id: str | None) -> int:
+    """The key styles name a link by (``bmux_presentation_scene``'s
+    ``RenderLinkKey``: 32-bit FNV-1a, 0 becoming 1)."""
+    marker = b"\0" if link_id is None else b"\1" + link_id.encode()
+    value = 0x811C9DC5
+    for byte in marker + b"\xff" + uri.encode():
+        value = ((value ^ byte) * 0x01000193) & 0xFFFFFFFF
+    return value or 1
+
+
 @dataclass(frozen=True)
 class Style:
+    """How cells look.
+
+    ``underline_style`` is ``"Double"``, ``"Curly"``, ``"Dotted"`` or
+    ``"Dashed"``, and ``underline_color`` a color; either underlines the text.
+    ``link`` makes the text a hyperlink to a URI: ``http``, ``https``,
+    ``mailto`` or ``file``, at most 2083 bytes, without control characters
+    (the host shows any other one as plain text). Parts of one link in several
+    places share a ``link_id``. A terminal without these shows a plain
+    underline, and the link's text. A ``hover`` (or other state) style can
+    change the underline, not the link."""
+
     fg: Variant | None = None
     bg: Variant | None = None
     bold: bool = False
@@ -65,17 +93,39 @@ class Style:
     italic: bool = False
     reverse: bool = False
     dim: bool = False
+    underline_style: str | None = None
+    underline_color: Variant | None = None
+    link: str | None = None
+    link_id: str | None = None
+
+    def _underlined(self) -> bool:
+        return self.underline or self.underline_style is not None or self.underline_color is not None
+
+    def _underline(self) -> dict:
+        """The underline's kind and color, left out while unset: a host older
+        than them reads the same bytes as ever."""
+        fields = {}
+        if self.underline_style is not None:
+            fields["underline_style"] = Some(Variant(self.underline_style))
+        if self.underline_color is not None:
+            fields["underline_color"] = Some(self.underline_color)
+        return fields
 
     def encoded(self) -> dict:
-        return {
+        style = _EncodedStyle({
             "fg": None if self.fg is None else Some(self.fg),
             "bg": None if self.bg is None else Some(self.bg),
             "bold": self.bold,
-            "underline": self.underline,
+            "underline": self._underlined(),
             "italic": self.italic,
             "reverse": self.reverse,
             "dim": self.dim,
-        }
+            **self._underline(),
+        })
+        if self.link:
+            style.target = (self.link, self.link_id or None)
+            style["link"] = Some(U32(_link_key(*style.target)))
+        return style
 
     def patch(self) -> dict:
         """This style as a change to another: its colors and the attributes it
@@ -85,11 +135,12 @@ class Style:
             "fg": None if self.fg is None else Some(self.fg),
             "bg": None if self.bg is None else Some(self.bg),
             "bold": flag(self.bold),
-            "underline": flag(self.underline),
+            "underline": flag(self._underlined()),
             "italic": flag(self.italic),
             "reverse": flag(self.reverse),
             "dim": flag(self.dim),
             "strikethrough": None,
+            **self._underline(),
         }
 
 
@@ -387,10 +438,27 @@ def _states(value: Any) -> list:
     return list(value)
 
 
+def _links(value: Any) -> dict[tuple[str, str | None], None]:
+    """The links the styles in ``value`` name, each once, in order."""
+    if isinstance(value, _EncodedStyle):
+        return {} if value.target is None else {value.target: None}
+    if isinstance(value, Variant):
+        return _links([value.value, value.fields])
+    if isinstance(value, dict):
+        value = list(value.values())
+    found: dict[tuple[str, str | None], None] = {}
+    if isinstance(value, list):
+        for part in value:
+            found.update(_links(part))
+    return found
+
+
 def _node(element: Element, path: str, handlers: dict[str, dict]) -> dict:
     """``element`` as a ``Node``; its handlers are kept in ``handlers`` under
     the node's id (its key, or its path in the view)."""
     kind = element.kind
+    # A container's children carry their own.
+    painted = kind if kind.name in ("Text", "Spans", "Canvas") else None
     child_path = lambda child, index: f"{path}/{child.key if child.key is not None else index}"  # noqa: E731
     if kind.name in ("Row", "Column", "Stack"):
         kind = Variant(
@@ -428,6 +496,11 @@ def _node(element: Element, path: str, handlers: dict[str, dict]) -> dict:
     caret = options.get("caret")
     background = options.get("background")
     cursor = options.get("cursor")
+    encoded_background = None if background is None else background.encoded()
+    links = [
+        {"uri": uri} if link_id is None else {"uri": uri, "id": Some(link_id)}
+        for uri, link_id in _links([painted, encoded_background])
+    ]
     return {
         "kind": kind,
         "id": Some(node_id) if named or options.get("key") is not None else None,
@@ -436,7 +509,7 @@ def _node(element: Element, path: str, handlers: dict[str, dict]) -> dict:
         "padding": None
         if padding is None
         else Some(dict(zip(("top", "right", "bottom", "left"), map(U16, padding)))),
-        "background": None if background is None else Some(background.encoded()),
+        "background": None if background is None else Some(encoded_background),
         "handlers": [Variant(_MESSAGES.get(name) or _CALLBACKS[name]) for name in own],
         "focusable": bool(options.get("focusable")),
         "focus_on_hover": bool(options.get("focus_on_hover")),
@@ -447,6 +520,7 @@ def _node(element: Element, path: str, handlers: dict[str, dict]) -> dict:
         "cursor": None if cursor is None else Some(Variant(cursor)),
         "role": None if options.get("role") is None else Some(options["role"]),
         "caret": None if caret is None else Some([U16(caret[0]), U16(caret[1])]),
+        **({"links": links} if links else {}),
     }
 
 

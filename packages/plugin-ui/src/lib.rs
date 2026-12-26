@@ -78,6 +78,8 @@ pub fn terminal_output(content: switchy_uuid::Uuid, data: impl Into<Vec<u8>>) ->
 }
 
 #[cfg(test)]
+mod link_tests;
+#[cfg(test)]
 mod picture_tests;
 #[cfg(test)]
 mod tests;
