@@ -7,21 +7,24 @@
 //! ingress pushes. Nothing here polls the provider: every change arrives from `next_event`.
 use crate::harness::{Host, RemoteSettings, Role, pair_only, reserve_udp_port};
 use crate::support::{ServerEnv, assert_success, combined_output};
+use bmux_attach_layout_protocol::{PaneLayoutNode, PaneSplitDirection};
 use bmux_client::{
     AttachEndpointConnectFuture, AttachEndpointConnector, AttachInputPayload,
     AttachProviderBackend, AttachProviderChange, AttachProviderEvent, AttachProviderInput,
-    AttachProviderOpenContext, AttachProviderViewport, AttachSession, AttachStreamCursor,
-    AttachTarget, BmuxClient,
+    AttachProviderOpenContext, AttachProviderViewport, AttachResumeState, AttachSession,
+    AttachStreamCursor, AttachTarget, BmuxClient, ResolvedAttachTarget,
 };
 use bmux_cluster_plugin_api::cluster_types::{
     CommandId, ControlCommand, ControlCommandRequest, ControlCommandResult, ControlStateView,
     ExecutionAssignment, ExecutionId, LogicalPaneId, LogicalPaneRecord, LogicalTabId,
     LogicalTabRecord, PaneAvailability, PaneRestartPolicy, PlacementIntent, WorkerLaunchSpec,
-    WorkspaceId,
+    WorkspaceId, WorkspaceRecord,
 };
 use bmux_frontend_runtime::AttachState;
 use serial_test::serial;
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::task::Poll;
 use std::time::Duration;
 
 /// The worker's advertised member endpoint: the saved host this node paired with itself under.
@@ -148,6 +151,8 @@ fn marker_launch(word: &str) -> WorkerLaunchSpec {
 struct ClusterPane {
     cluster_id: String,
     node_id: String,
+    workspace_id: WorkspaceId,
+    tab_id: LogicalTabId,
     pane_id: LogicalPaneId,
 }
 
@@ -195,14 +200,27 @@ impl ClusterPane {
             },
         )
         .await;
-        let pane = LogicalPaneRecord {
-            pane_id: pane_id.clone(),
+        let pane = Self {
+            cluster_id,
+            node_id,
             workspace_id,
             tab_id,
+            pane_id,
+        };
+        pane.put(client, revision).await;
+        pane
+    }
+
+    /// Stores the pane, placed on this node and without an execution.
+    async fn put(&self, client: &mut BmuxClient, expected_workspace_revision: u64) -> u64 {
+        let pane = LogicalPaneRecord {
+            pane_id: self.pane_id.clone(),
+            workspace_id: self.workspace_id.clone(),
+            tab_id: self.tab_id.clone(),
             name: Some("shell".to_string()),
             restart_policy: PaneRestartPolicy::Manual,
             placement: PlacementIntent {
-                explicit_node_id: Some(node_id.clone()),
+                explicit_node_id: Some(self.node_id.clone()),
                 required_labels: Vec::new(),
                 preferred_labels: Vec::new(),
             },
@@ -215,15 +233,75 @@ impl ClusterPane {
             client,
             ControlCommandRequest::PutPane {
                 pane,
+                expected_workspace_revision,
+            },
+        )
+        .await
+    }
+
+    /// Another pane beside this one, in the same tab.
+    async fn split(&self, client: &mut BmuxClient) -> Self {
+        let second = Self {
+            cluster_id: self.cluster_id.clone(),
+            node_id: self.node_id.clone(),
+            workspace_id: self.workspace_id.clone(),
+            tab_id: self.tab_id.clone(),
+            pane_id: LogicalPaneId {
+                value: switchy_uuid::Uuid::new_v4(),
+            },
+        };
+        let leaf = |pane: &Self| {
+            Box::new(PaneLayoutNode::Leaf {
+                pane_id: pane.pane_id.value,
+            })
+        };
+        let layout = PaneLayoutNode::Split {
+            direction: PaneSplitDirection::Vertical,
+            ratio_percent: 50,
+            first: leaf(self),
+            second: leaf(&second),
+        };
+        let revision = self.workspace(client).await.revision;
+        let revision = second.put(client, revision).await;
+        let tab = LogicalTabRecord {
+            tab_id: self.tab_id.clone(),
+            workspace_id: self.workspace_id.clone(),
+            name: Some("main".to_string()),
+            layout_schema_version: 1,
+            layout: bmux_codec::to_vec(&layout).expect("encode layout"),
+            revision: 0,
+        };
+        mutate(
+            client,
+            ControlCommandRequest::PutTab {
+                tab,
                 expected_workspace_revision: revision,
             },
         )
         .await;
-        Self {
-            cluster_id,
-            node_id,
-            pane_id,
-        }
+        second
+    }
+
+    async fn workspace(&self, client: &mut BmuxClient) -> WorkspaceRecord {
+        control_view(client)
+            .await
+            .workspaces
+            .into_iter()
+            .find(|workspace| workspace.workspace_id == self.workspace_id)
+            .expect("logical workspace exists")
+    }
+
+    async fn rename_workspace(&self, client: &mut BmuxClient, name: &str) {
+        let expected_revision = self.workspace(client).await.revision;
+        mutate(
+            client,
+            ControlCommandRequest::RenameWorkspace {
+                workspace_id: self.workspace_id.clone(),
+                expected_revision,
+                name: Some(name.to_string()),
+            },
+        )
+        .await;
     }
 
     async fn record(&self, client: &mut BmuxClient) -> LogicalPaneRecord {
@@ -265,6 +343,13 @@ impl ClusterPane {
             },
         )
         .await;
+        execution_id
+    }
+
+    /// Runs `sh` in the pane (see [`marker_launch`]) and waits until it is ready.
+    async fn launch(&self, client: &mut BmuxClient, word: &str) -> switchy_uuid::Uuid {
+        let execution_id = self.assign(client, marker_launch(word)).await;
+        self.await_ready(client, execution_id).await;
         execution_id
     }
 
@@ -357,6 +442,14 @@ impl Pushed {
     }
 }
 
+/// The plan for attaching to the workspace called [`WORKSPACE_NAME`].
+fn resolve(cluster_id: &str) -> Arc<dyn ResolvedAttachTarget> {
+    let provider = bmux_cluster_plugin_client::attach_provider();
+    let target = AttachTarget::parse(format!("cluster://{cluster_id}/{WORKSPACE_NAME}"));
+    assert!(provider.supports(&target));
+    provider.resolve(&target).expect("resolve cluster target")
+}
+
 /// The provider's session as a renderer holds it: events applied to an `AttachState`.
 struct Attached {
     session: Box<dyn AttachSession>,
@@ -366,19 +459,25 @@ struct Attached {
 
 impl Attached {
     async fn open(server: &ServerEnv, cluster_id: &str) -> Self {
+        Self::open_resolved(server, resolve(cluster_id), None).await
+    }
+
+    /// Opens `resolved`, which was opened before when a lost attach is opened again.
+    async fn open_resolved(
+        server: &ServerEnv,
+        resolved: Arc<dyn ResolvedAttachTarget>,
+        resume: Option<AttachResumeState>,
+    ) -> Self {
         let provider = bmux_cluster_plugin_client::attach_provider();
-        let target = AttachTarget::parse(format!("cluster://{cluster_id}/{WORKSPACE_NAME}"));
-        assert!(provider.supports(&target));
-        let resolved = provider.resolve(&target).expect("resolve cluster target");
         // As the CLI opens it: the server connection in hand, and an endpoint connector for
         // the workers and the ingress's control pushes.
         let context = AttachProviderOpenContext {
             fallback_client: Some(local_connection(server).await),
-            endpoint_connector: Some(std::sync::Arc::new(ServerConfigConnector::new(server))),
+            endpoint_connector: Some(Arc::new(ServerConfigConnector::new(server))),
             viewport: None,
         };
         let opened =
-            switchy_async::time::timeout(PUSH_DEADLINE, provider.open(resolved, None, context))
+            switchy_async::time::timeout(PUSH_DEADLINE, provider.open(resolved, resume, context))
                 .await
                 .expect("cluster attach opens in time")
                 .expect("open cluster attach");
@@ -424,6 +523,34 @@ impl Attached {
                 .unwrap_or_else(|error| panic!("{what}: delta does not apply: {error:#}"));
         }
         pushed
+    }
+
+    /// Waits until the view follows a commit made since: its scene is pushed again.
+    async fn follow_commit(&mut self, what: &str) {
+        let seen = self.state.resume_state().provider_token;
+        self.apply_until(PUSH_DEADLINE, what, |state| {
+            state.resume_state().provider_token != seen
+        })
+        .await;
+    }
+
+    /// The next event, unless it still waits after it was polled `polls` times: then the wait
+    /// is dropped, as the attach loop does when a key is pressed.
+    async fn next_event_within(&mut self, polls: usize) -> Option<AttachProviderEvent> {
+        let mut next = self.session.next_event();
+        let mut left = polls;
+        std::future::poll_fn(|context| match next.as_mut().poll(context) {
+            Poll::Ready(event) => Poll::Ready(Some(event.expect("provider"))),
+            Poll::Pending => {
+                left -= 1;
+                if left == 0 {
+                    Poll::Ready(None)
+                } else {
+                    Poll::Pending
+                }
+            }
+        })
+        .await
     }
 
     async fn type_line(&mut self, execution_id: switchy_uuid::Uuid, line: &str) {
@@ -542,21 +669,149 @@ async fn replicate(server: &ServerEnv) {
     attached.session.detach().await.expect("detach");
 }
 
-#[test]
-#[serial]
-fn cluster_attach_replicates_a_worker_pane_through_pushed_frames() {
+/// Two viewers of one workspace follow every commit, also one of another workspace, and stay
+/// attached.
+async fn follow_commits_together(server: &ServerEnv) {
+    let mut client = local_connection(server).await;
+    let pane = ClusterPane::create(&mut client).await;
+    let execution = pane.launch(&mut client, "one").await;
+    let mut viewers = [
+        Attached::open(server, &pane.cluster_id).await,
+        Attached::open(server, &pane.cluster_id).await,
+    ];
+    for commit in 0..3 {
+        mutate(
+            &mut client,
+            ControlCommandRequest::CreateWorkspace {
+                workspace_id: WorkspaceId {
+                    value: switchy_uuid::Uuid::new_v4(),
+                },
+                name: Some(format!("unrelated-{commit}")),
+            },
+        )
+        .await;
+        for (viewer, attached) in viewers.iter_mut().enumerate() {
+            attached
+                .follow_commit(&format!("viewer {viewer}, commit {commit}"))
+                .await;
+        }
+    }
+    // They also resize the pane at the same moment, where one lease can overtake the other.
+    for commit in 0..20 {
+        let name = Some(format!("together-{commit}"));
+        let workspace_id = WorkspaceId {
+            value: switchy_uuid::Uuid::new_v4(),
+        };
+        mutate(
+            &mut client,
+            ControlCommandRequest::CreateWorkspace { workspace_id, name },
+        )
+        .await;
+        let [first, second] = &mut viewers;
+        switchy_async::join!(
+            first.follow_commit("the first of both"),
+            second.follow_commit("the second of both"),
+        );
+    }
+    viewers[0].type_line(execution, "first").await;
+    viewers[1].type_line(execution, "second").await;
+    for attached in &mut viewers {
+        attached
+            .apply_until(PUSH_DEADLINE, "both lines", |state| {
+                shows(state, "SEEN:FIRST") && shows(state, "SEEN:SECOND")
+            })
+            .await;
+        attached.session.detach().await.expect("detach");
+    }
+}
+
+/// The wait for a reconciliation is dropped at each of its steps in turn, so also after its
+/// first resize: it starts again each time and the view follows the commit in the end.
+async fn reconcile_across_dropped_waits(server: &ServerEnv) {
+    let mut client = local_connection(server).await;
+    let left = ClusterPane::create(&mut client).await;
+    let right = left.split(&mut client).await;
+    let execution = left.launch(&mut client, "left").await;
+    right.launch(&mut client, "right").await;
+    let mut attached = Attached::open(server, &left.cluster_id).await;
+    attached
+        .apply_until(PUSH_DEADLINE, "pane output", |state| {
+            shows(state, "ready:left") && shows(state, "ready:right")
+        })
+        .await;
+
+    let seen = attached.state.resume_state().provider_token;
+    left.rename_workspace(&mut client, "renamed").await;
+    let mut polls = 0;
+    let mut dropped = 0;
+    while attached.state.resume_state().provider_token == seen {
+        polls += 1;
+        let next = attached.next_event_within(polls);
+        match switchy_async::time::timeout(PUSH_DEADLINE, next)
+            .await
+            .expect("the commit is pushed")
+        {
+            None => dropped += 1,
+            Some(AttachProviderEvent::Delta(delta)) => {
+                attached.state.apply_delta(&delta).expect("delta applies");
+            }
+            Some(event) => panic!("dropped {dropped} waits, then the attach ended: {event:?}"),
+        }
+    }
+    // The layout twice, the routes and two resizes, each with an answer to wait for.
+    assert!(dropped >= 5, "only {dropped} waits were dropped");
+    attached.type_line(execution, "after").await;
+    attached
+        .apply_until(PUSH_DEADLINE, "input answer", |state| {
+            shows(state, "SEEN:AFTER")
+        })
+        .await;
+    attached.session.detach().await.expect("detach");
+}
+
+/// An attach that is opened again stays with its workspace after a rename, also when another
+/// workspace has the name by then.
+async fn reopen_after_a_rename(server: &ServerEnv) {
+    let mut client = local_connection(server).await;
+    let pane = ClusterPane::create(&mut client).await;
+    let execution = pane.launch(&mut client, "mine").await;
+    let target = resolve(&pane.cluster_id);
+    let first = Attached::open_resolved(server, Arc::clone(&target), None).await;
+    let resume = first.state.resume_state();
+    drop(first);
+
+    pane.rename_workspace(&mut client, "renamed").await;
+    let reopened = Attached::open_resolved(server, Arc::clone(&target), Some(resume.clone())).await;
+    assert!(has_stream(&reopened.state, execution), "after the rename");
+    drop(reopened);
+
+    let namesake = ClusterPane::create(&mut client).await;
+    let other = namesake.launch(&mut client, "namesake").await;
+    // A view whose continuity broke is opened again without a state to resume from.
+    for (line, resume) in [("resumed", Some(resume)), ("afresh", None)] {
+        let mut reopened = Attached::open_resolved(server, Arc::clone(&target), resume).await;
+        assert!(!has_stream(&reopened.state, other), "{line}: the namesake");
+        reopened.type_line(execution, line).await;
+        let answer = format!("SEEN:{}", line.to_ascii_uppercase());
+        reopened
+            .apply_until(PUSH_DEADLINE, line, |state| shows(state, &answer))
+            .await;
+    }
+    // A target that was never opened takes the workspace that has the name.
+    let new = Attached::open(server, &pane.cluster_id).await;
+    assert!(has_stream(&new.state, other), "a first open goes by name");
+}
+
+/// Runs `scenario` against a single-node cluster: the node is its voter, ingress and worker. It
+/// reaches itself as a member like any other, as a saved host over the paired transport, so it
+/// pairs with itself and advertises that alias.
+fn with_cluster(label: &str, scenario: impl AsyncFnOnce(&ServerEnv)) {
     let runtime = switchy_async::runtime::Builder::new_multi_thread()
         .worker_threads(4)
         .enable_all()
         .build()
         .expect("test runtime");
-    let mut host = Host::start(
-        "cluster-frames",
-        RemoteSettings::loopback_host(reserve_udp_port()),
-    );
-    // A single-node cluster: this node is its voter, ingress and worker. It reaches itself as
-    // a member like any other, as a saved host over the paired transport, so it pairs with
-    // itself and advertises that alias.
+    let mut host = Host::start(label, RemoteSettings::loopback_host(reserve_udp_port()));
     pair_only(&host, &host, WORKER_ALIAS, "frames-node", Role::Full);
     let server = &host.env;
     let init = server.run(&["cluster", "init", "--endpoint", WORKER_ALIAS]);
@@ -566,6 +821,30 @@ fn cluster_attach_replicates_a_worker_pane_through_pushed_frames() {
         "unexpected init output: {}",
         combined_output(&init)
     );
-    runtime.block_on(replicate(server));
+    runtime.block_on(scenario(server));
     host.env.finish();
+}
+
+#[test]
+#[serial]
+fn cluster_attach_replicates_a_worker_pane_through_pushed_frames() {
+    with_cluster("cluster-frames", replicate);
+}
+
+#[test]
+#[serial]
+fn cluster_attach_viewers_of_one_workspace_follow_commits_together() {
+    with_cluster("cluster-viewers", follow_commits_together);
+}
+
+#[test]
+#[serial]
+fn cluster_attach_reconciles_across_dropped_waits() {
+    with_cluster("cluster-dropped", reconcile_across_dropped_waits);
+}
+
+#[test]
+#[serial]
+fn cluster_attach_reopens_its_workspace_after_a_rename() {
+    with_cluster("cluster-renamed", reopen_after_a_rename);
 }
