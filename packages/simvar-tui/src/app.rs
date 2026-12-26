@@ -309,8 +309,7 @@ impl App {
         let splits = options
             .findings
             .as_ref()
-            .map(Findings::load_layout)
-            .unwrap_or_default();
+            .map_or_default(Findings::load_layout);
         let mut app = Self {
             store,
             views: options.views,
@@ -1444,11 +1443,7 @@ impl App {
 
     /// The palette's entries for its current query.
     pub fn palette_items(&self) -> Vec<PaletteItem> {
-        let query = self
-            .palette
-            .as_ref()
-            .map(|p| p.query.clone())
-            .unwrap_or_default();
+        let query = self.palette.as_ref().map_or_default(|p| p.query.clone());
         self.palette_items_for(&query)
     }
 

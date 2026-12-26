@@ -270,14 +270,13 @@ impl Fixture {
             .workspaces
             .into_iter()
             .find(|arrangement| arrangement.workspace_id == workspace)
-            .map(|arrangement| {
+            .map_or_default(|arrangement| {
                 arrangement
                     .members
                     .into_iter()
                     .map(|member| member.context_id)
                     .collect()
             })
-            .unwrap_or_default()
     }
 
     fn member_id(&self, owner: Owner, view_id: Uuid, context: Uuid) -> Uuid {

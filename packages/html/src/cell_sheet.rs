@@ -12,9 +12,7 @@ use crate::models::CellPixels;
 // One stylesheet, kept whole so its rules read in order.
 pub fn cell_stylesheet(cell: CellPixels, family: Option<&str>, force_metrics: bool) -> String {
     let (width, height) = (cell.width, cell.height);
-    let family = family
-        .map(|family| format!("  font-family: {family} !important;\n"))
-        .unwrap_or_default();
+    let family = family.map_or_default(|family| format!("  font-family: {family} !important;\n"));
     let metrics = if force_metrics {
         format!(
             "  font-size: {font}px !important;

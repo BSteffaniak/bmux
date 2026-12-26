@@ -429,8 +429,7 @@ pub async fn run_join_invite(context: &NativeCommandContext, text: &str) -> Resu
             let undo_failure = crate::member_trust::undo_pairing(context, &paired)
                 .await
                 .err()
-                .map(|undo| format!(" (forgetting the pairing also failed: {undo})"))
-                .unwrap_or_default();
+                .map_or_default(|undo| format!(" (forgetting the pairing also failed: {undo})"));
             return Err(format!("{error}{undo_failure}"));
         }
         Err(error) => return Err(error),

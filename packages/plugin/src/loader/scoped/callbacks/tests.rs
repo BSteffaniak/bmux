@@ -454,11 +454,8 @@ fn callback_workers_use_the_selected_reactor_not_the_observers() {
         let execution = crate::loader::scoped::tests::fixture();
         let activation = execution.activation().unwrap();
         let invocation = activation.begin_invocation().unwrap();
-        let host = LoaderCallbackHost::new(
-            execution.scope.clone(),
-            execution.clone(),
-            runtime.handle().clone(),
-        );
+        let host =
+            LoaderCallbackHost::new(execution.scope.clone(), execution.clone(), runtime.handle());
         let binding = host
             .bind_root(&activation, invocation, ServiceCancellation::new())
             .unwrap();

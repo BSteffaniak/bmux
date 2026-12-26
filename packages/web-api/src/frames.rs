@@ -610,7 +610,10 @@ pub fn install<'js, R: JsRuntime<'js>>(
         Ok(rt.number(child_frames(s).len() as f64))
     });
     native!("frameAt", |rt, s, call| {
-        let index = call.arg(0).map_or_else(|| Ok(-1.0), |v| rt.to_number(v))?;
+        let index = match call.arg(0) {
+            Some(v) => rt.to_number(v)?,
+            None => -1.0,
+        };
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // Checked first.
         let child = (index >= 0.0)
             .then(|| child_frames(s).into_iter().nth(index as usize))

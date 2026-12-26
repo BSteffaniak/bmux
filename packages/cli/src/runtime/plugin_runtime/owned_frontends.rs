@@ -312,11 +312,7 @@ impl Drop for OwnedFrontends {
     /// runs them. Merely closing an activation would leave its instance
     /// active, pinning that runtime until its shutdown gives up on it.
     fn drop(&mut self) {
-        let instances = self
-            .instances
-            .get_mut()
-            .map(std::mem::take)
-            .unwrap_or_default();
+        let instances = self.instances.get_mut().map_or_default(std::mem::take);
         let runtime = instances
             .values()
             .find_map(|kept| kept.runtime.as_ref()?.upgrade());

@@ -387,9 +387,7 @@ impl RowRenderer {
         let mut current = None::<TextRun>;
         for col in 0..cols {
             let cell = grid_row.and_then(|grid_row| grid_row.cells().get(usize::from(col)));
-            let grid_style = cell
-                .map(|cell| grid.palette().get(cell.style()))
-                .unwrap_or_default();
+            let grid_style = cell.map_or_default(|cell| grid.palette().get(cell.style()));
             let (mut fg_rgb, bg_rgb) = cell.map_or_else(
                 || {
                     (

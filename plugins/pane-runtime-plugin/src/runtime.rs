@@ -389,8 +389,7 @@ impl PaneRuntimeHost {
     fn runtime_handles(&self) -> RuntimeHandles {
         self.runtime
             .read()
-            .map(|handles| handles.clone())
-            .unwrap_or_default()
+            .map_or_default(|handles| handles.clone())
     }
 
     /// Make `handles` the runtime this activation runs.
@@ -7192,8 +7191,8 @@ fn ordered_pane_ids(runtime: &SessionRuntimeHandle) -> Vec<Uuid> {
 }
 
 fn fallback_ipc_layout(runtime: &SessionRuntimeHandle) -> IpcPaneLayoutNode {
-    runtime.layout_root.as_ref().map_or_else(
-        || IpcPaneLayoutNode::Leaf {
+    runtime.layout_root.as_ref().map_or(
+        IpcPaneLayoutNode::Leaf {
             pane_id: runtime.focused_pane_id,
         },
         ipc_layout_from_runtime,
@@ -10892,12 +10891,11 @@ impl SessionRuntimeManager {
         let layout_ids = session
             .layout_root
             .as_ref()
-            .map(|layout| {
+            .map_or_default(|layout| {
                 let mut ids = Vec::new();
                 layout.pane_order(&mut ids);
                 ids
-            })
-            .unwrap_or_default();
+            });
         if layout_ids.iter().any(|id| !session.panes.contains_key(id)) {
             session.layout_root = None;
         }
@@ -11757,14 +11755,12 @@ impl SessionRuntimeManager {
             let protocol = pane
                 .mouse_protocol_state
                 .lock()
-                .map(|state| *state)
-                .unwrap_or_default();
+                .map_or_default(|state| *state);
             pane_mouse_protocols.push(AttachPaneMouseProtocol { pane_id, protocol });
             let mode = pane
                 .input_mode_state
                 .lock()
-                .map(|state| *state)
-                .unwrap_or_default();
+                .map_or_default(|state| *state);
             pane_input_modes.push(AttachPaneInputMode { pane_id, mode });
             let allowed = per_pane_budget.min(budget_remaining);
             let mut output = pane
@@ -11910,8 +11906,7 @@ impl SessionRuntimeManager {
             let protocol = pane
                 .mouse_protocol_state
                 .lock()
-                .map(|state| *state)
-                .unwrap_or_default();
+                .map_or_default(|state| *state);
             pane_mouse_protocols.push(AttachPaneMouseProtocol {
                 pane_id: *pane_id,
                 protocol,
@@ -11919,8 +11914,7 @@ impl SessionRuntimeManager {
             let mode = pane
                 .input_mode_state
                 .lock()
-                .map(|state| *state)
-                .unwrap_or_default();
+                .map_or_default(|state| *state);
             pane_input_modes.push(AttachPaneInputMode {
                 pane_id: *pane_id,
                 mode,
@@ -13345,8 +13339,9 @@ impl bmux_pane_runtime_state::SessionRuntimeManagerApi for ServerSessionRuntimeA
                 .resurrection_state
                 .lock()
                 .ok()
-                .map(|state| (state.active_command.clone(), state.last_known_cwd.clone()))
-                .unwrap_or_default();
+                .map_or_default(|state| {
+                    (state.active_command.clone(), state.last_known_cwd.clone())
+                });
             Some(bmux_pane_runtime_state::PaneScrollbackMetadata {
                 pane_id,
                 name: pane.meta.name.clone(),
@@ -13959,8 +13954,7 @@ impl bmux_pane_runtime_state::SessionRuntimeManagerApi for ServerSessionRuntimeA
             let protocol = pane
                 .mouse_protocol_state
                 .lock()
-                .map(|state| *state)
-                .unwrap_or_default();
+                .map_or_default(|state| *state);
             pane_mouse_protocols.push(AttachPaneMouseProtocol {
                 pane_id: pane.pane_id,
                 protocol,
@@ -13968,8 +13962,7 @@ impl bmux_pane_runtime_state::SessionRuntimeManagerApi for ServerSessionRuntimeA
             let mode = pane
                 .input_mode_state
                 .lock()
-                .map(|state| *state)
-                .unwrap_or_default();
+                .map_or_default(|state| *state);
             pane_input_modes.push(AttachPaneInputMode {
                 pane_id: pane.pane_id,
                 mode,
@@ -14017,8 +14010,7 @@ impl bmux_pane_runtime_state::SessionRuntimeManagerApi for ServerSessionRuntimeA
             let protocol = pane
                 .mouse_protocol_state
                 .lock()
-                .map(|state| *state)
-                .unwrap_or_default();
+                .map_or_default(|state| *state);
             pane_mouse_protocols.push(AttachPaneMouseProtocol {
                 pane_id: pane.pane_id,
                 protocol,
@@ -14026,8 +14018,7 @@ impl bmux_pane_runtime_state::SessionRuntimeManagerApi for ServerSessionRuntimeA
             let mode = pane
                 .input_mode_state
                 .lock()
-                .map(|state| *state)
-                .unwrap_or_default();
+                .map_or_default(|state| *state);
             pane_input_modes.push(AttachPaneInputMode {
                 pane_id: pane.pane_id,
                 mode,

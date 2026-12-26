@@ -1348,7 +1348,7 @@ impl Runtime {
                     if req.kind == 2 {
                         self.async_return_pending.push(genobj);
                         let promise_ctor = Value::Object(self.intrinsics.promise);
-                        match self.promise_resolve(&promise_ctor, req.value.clone()) {
+                        match self.promise_resolve(&promise_ctor, req.value) {
                             Ok(Value::Object(p)) => {
                                 let on_ok = self.native_fn_with(
                                     "",

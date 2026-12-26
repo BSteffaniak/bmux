@@ -1893,7 +1893,7 @@ impl<'a, Src: ?Sized> VirtualSourceList<'a, Src> {
         let range = state
             .index
             .visible_range(offset.saturating_add(rows.start), rows.end - rows.start);
-        let environment = state.synced.map(|key| key.environment).unwrap_or_default();
+        let environment = state.synced.map_or_default(|key| key.environment);
         let base = Rect::new(0, 0, area.width, area.height);
         let items = (range.start..range.end).filter_map(|index| {
             let item = self.placed_item(state, index)?;
@@ -2022,7 +2022,7 @@ impl<'a, Src: ?Sized> VirtualSourceList<'a, Src> {
     {
         let offset = state.scroll.vertical_offset();
         let range = state.index.visible_range(offset, u64::from(area.height));
-        let environment = state.synced.map(|key| key.environment).unwrap_or_default();
+        let environment = state.synced.map_or_default(|key| key.environment);
         let items = (range.start..range.end)
             .filter_map(|index| {
                 let item = self.placed_item(state, index)?;

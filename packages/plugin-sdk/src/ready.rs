@@ -147,11 +147,7 @@ impl ReadyTracker {
     /// Snapshot of all declared signals and their current status.
     #[must_use]
     pub fn snapshot(&self) -> BTreeMap<(String, String), ReadyStatus> {
-        self.inner
-            .states
-            .lock()
-            .map(|map| map.clone())
-            .unwrap_or_default()
+        self.inner.states.lock().map_or_default(|map| map.clone())
     }
 }
 

@@ -119,8 +119,7 @@ impl ViolationEvent {
             source_file: context
                 .source_file
                 .as_ref()
-                .map(strip_url_for_reports)
-                .unwrap_or_default(),
+                .map_or_default(strip_url_for_reports),
             sample: violation.sample.clone(),
             disposition: match violation.disposition {
                 Disposition::Enforce => "enforce",

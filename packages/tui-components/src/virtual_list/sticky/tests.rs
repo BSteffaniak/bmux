@@ -275,7 +275,7 @@ fn sticky_children(tree: &LayoutNode) -> Vec<(String, u64, u64)> {
     tree.children
         .iter()
         .find(|child| child.node.id.as_str() == "list.sticky")
-        .map(|sticky| {
+        .map_or_default(|sticky| {
             sticky
                 .node
                 .children
@@ -289,7 +289,6 @@ fn sticky_children(tree: &LayoutNode) -> Vec<(String, u64, u64)> {
                 })
                 .collect()
         })
-        .unwrap_or_default()
 }
 
 const fn rect(y: u16, width: u16, height: u16) -> Rect {

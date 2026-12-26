@@ -223,10 +223,7 @@ impl GpuRaster3d {
             timings.record(encoder);
         }
         [targets.scene_at, targets.shown_at] = shows;
-        targets.depth_scale = projection
-            .as_ref()
-            .map(Projection::depth_scale)
-            .unwrap_or_default();
+        targets.depth_scale = projection.as_ref().map_or_default(Projection::depth_scale);
         Ok(Drawn {
             stats: self.prepared.stats,
             draw_calls: count(self.prepared.steps.len()),

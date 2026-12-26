@@ -123,7 +123,7 @@ impl FrameBuffer {
     #[must_use]
     pub fn depth(&self, x: u16, y: u16) -> Option<f64> {
         let inverse = *self.depth.get(self.index(x, y)?)?;
-        (inverse > 0.0).then(|| 1.0 / inverse)
+        (inverse > 0.0).then_some(1.0 / inverse)
     }
 
     /// The tag of the draw that wrote pixel `(x, y)`: `0` for the sky, and for whatever was

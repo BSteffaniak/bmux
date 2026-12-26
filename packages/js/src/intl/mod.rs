@@ -414,8 +414,7 @@ pub(crate) fn resolve_locale_in(
     let keywords: Vec<(String, String)> = ext
         .as_ref()
         .and_then(|e| locale::parse(&format!("und-u-{e}")))
-        .map(|t| t.unicode_keywords())
-        .unwrap_or_default();
+        .map_or_default(|t| t.unicode_keywords());
     let mut added: Vec<(String, String)> = Vec::new();
     let mut out = Vec::new();
     for spec in keys {
@@ -599,8 +598,7 @@ fn fallback_symbol(rt: &Runtime) -> Value {
     rt.heap
         .obj(holder)
         .get_element(0)
-        .map(|p| p.slot.value())
-        .unwrap_or_default()
+        .map_or_default(|p| p.slot.value())
 }
 
 /// Whether `proto` is on `o`'s prototype chain (`OrdinaryHasInstance` for an Intl

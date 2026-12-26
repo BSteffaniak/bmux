@@ -83,7 +83,7 @@ impl StartupReadyGateRegistry {
     /// Snapshot of currently-registered gates.
     #[must_use]
     pub fn snapshot(&self) -> Vec<StartupReadyGate> {
-        self.entries.read().map(|g| g.clone()).unwrap_or_default()
+        self.entries.read().map_or_default(|g| g.clone())
     }
 
     /// Number of registered gates.

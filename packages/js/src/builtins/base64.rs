@@ -108,8 +108,7 @@ fn array_bytes(rt: &mut Runtime, g: Gc) -> JsResult<Vec<u8>> {
     rt.reserve_heap(5 * len)?;
     Ok(rt
         .buffer(t.buffer)
-        .map(|b| b.bytes[t.offset..t.offset + len].to_vec())
-        .unwrap_or_default())
+        .map_or_default(|b| b.bytes[t.offset..t.offset + len].to_vec()))
 }
 
 /// Writes `bytes` at the start of the array (the caller checked they fit).

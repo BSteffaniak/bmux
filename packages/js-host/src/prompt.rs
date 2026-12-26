@@ -266,7 +266,7 @@ impl Host {
             let global = rt.global_object();
             let key = rt.key("_");
             let current = rt.get(global, key)?;
-            let expected = last.as_ref().map(Rooted::value).unwrap_or_default();
+            let expected = last.as_ref().map_or_default(Rooted::value);
             if !rt.same_value(&current, &expected) {
                 return Ok(true);
             }

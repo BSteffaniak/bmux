@@ -15,9 +15,9 @@ pub const NEAR: f64 = 0.25;
 /// Nothing farther is drawn (m): the fog has turned everything into sky by then.
 pub const FAR: f64 = 260.0;
 /// The chase camera's field of view at a standstill (rad).
-pub const CHASE_FOV: f64 = 58.0 * std::f64::consts::PI / 180.0;
+pub const CHASE_FOV: f64 = 58.0_f64.to_radians();
 /// How much wider it gets at top speed (rad).
-const CHASE_FOV_GAIN: f64 = 22.0 * std::f64::consts::PI / 180.0;
+const CHASE_FOV_GAIN: f64 = 22.0_f64.to_radians();
 /// The speed at which the field of view is widest (m/s).
 const FOV_SPEED: f64 = 46.0;
 /// The spring's stiffness (1/s²); critically damped.

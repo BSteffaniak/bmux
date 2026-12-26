@@ -87,8 +87,7 @@ impl ViewRegistry {
             };
             let open = entries
                 .lock()
-                .map(|entries| entries.values().cloned().collect::<Vec<_>>())
-                .unwrap_or_default();
+                .map_or_default(|entries| entries.values().cloned().collect::<Vec<_>>());
             for entry in open {
                 let state = match entry.lock() {
                     Ok(entry) if !entry.closed => entry.state.clone(),
@@ -149,8 +148,7 @@ impl Drop for ViewRegistry {
         let entries = self
             .entries
             .lock()
-            .map(|entries| entries.values().cloned().collect::<Vec<_>>())
-            .unwrap_or_default();
+            .map_or_default(|entries| entries.values().cloned().collect::<Vec<_>>());
         for entry in entries {
             if let Ok(mut entry) = entry.lock() {
                 entry.closed = true;
@@ -319,8 +317,7 @@ impl ViewRegistry {
         let entries = self
             .entries
             .lock()
-            .map(|entries| entries.values().cloned().collect::<Vec<_>>())
-            .unwrap_or_default();
+            .map_or_default(|entries| entries.values().cloned().collect::<Vec<_>>());
         for entry in entries {
             // The entry lock is not held across the engine round trip; a view
             // retired meanwhile ignores the command.

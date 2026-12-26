@@ -913,7 +913,7 @@ impl ProductionPlugin {
             }
             signal.wait_blocking()?;
         };
-        let mut ack = Box::pin(execution.acknowledge(id));
+        let mut ack = std::pin::pin!(execution.acknowledge(id));
         loop {
             if let std::task::Poll::Ready(result) = ack.as_mut().poll(&mut cx) {
                 result.map_err(|error| observation_ack_error(id, &outcome, &error))?;

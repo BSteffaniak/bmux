@@ -174,7 +174,7 @@ pub fn tokenize(source: &str) -> Result<Vec<Token>, Error> {
                                         span: start,
                                         message: format!(
                                             "unsupported string escape `\\{}`",
-                                            other.map(String::from).unwrap_or_default()
+                                            other.map_or_default(String::from)
                                         ),
                                     });
                                 }

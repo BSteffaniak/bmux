@@ -189,8 +189,7 @@ impl NestedCallTrace {
         state
             .slowest
             .as_ref()
-            .map(|(label, took)| format!("{label} {}ms", took.as_millis()))
-            .unwrap_or_default()
+            .map_or_default(|(label, took)| format!("{label} {}ms", took.as_millis()))
     }
 }
 

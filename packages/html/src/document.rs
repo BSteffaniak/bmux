@@ -465,8 +465,7 @@ impl Document {
             hosted
                 .script
                 .as_mut()
-                .map(|engine| engine.take_script_profile())
-                .unwrap_or_default()
+                .map_or_default(|engine| engine.take_script_profile())
         })
     }
 
@@ -642,8 +641,7 @@ impl Document {
         self.with_page(move |hosted| {
             let mut target = fresh_snapshot(hosted)
                 .as_deref()
-                .map(|snapshot| snapshot::hit_test(snapshot, point))
-                .unwrap_or_default();
+                .map_or_default(|snapshot| snapshot::hit_test(snapshot, point));
             if let Some(node) = hosted.page.borrow().hit_test(point) {
                 target.node = Some(node);
             }
@@ -661,8 +659,7 @@ impl Document {
         self.with_page(move |hosted| {
             fresh_snapshot(hosted)
                 .as_deref()
-                .map(|snapshot| snapshot::find(snapshot, &query))
-                .unwrap_or_default()
+                .map_or_default(|snapshot| snapshot::find(snapshot, &query))
         })
     }
 
@@ -1585,8 +1582,7 @@ fn focus_target(hosted: &Hosted, node: NodeId) -> Option<NodeId> {
     let focusables = hosted
         .snapshot
         .as_deref()
-        .map(|snapshot| snapshot.focusables.as_slice())
-        .unwrap_or_default();
+        .map_or_default(|snapshot| snapshot.focusables.as_slice());
     let mut current = Some(node);
     while let Some(at) = current {
         let tag = page.tag_name(at);
@@ -1893,7 +1889,7 @@ fn follow_link(hosted: &mut Hosted, node: NodeId) {
     let Some(href) = href else {
         return;
     };
-    let target = target.map(|t| t.trim().to_string()).unwrap_or_default();
+    let target = target.map_or_default(|t| t.trim().to_string());
     if !matches!(
         target.to_ascii_lowercase().as_str(),
         "" | "_self" | "_parent" | "_top"
@@ -2341,9 +2337,7 @@ fn keyboard_scroll(
             .focus
             .filter(|&node| hosted.page.borrow().is_connected(node)),
     };
-    let chain = start
-        .map(|node| scroll_chain(hosted, node))
-        .unwrap_or_default();
+    let chain = start.map_or_default(|node| scroll_chain(hosted, node));
     let mut taken = scroll_along(hosted, &chain, delta);
     if point.is_none() && taken != (true, true) {
         // The main scroller: the document when it overflows the viewport (the host's),
@@ -2580,8 +2574,7 @@ fn target_at(hosted: &mut Hosted, point: CellPoint) -> Option<NodeId> {
     let snapshot = fresh_snapshot(hosted);
     let hit = snapshot
         .as_deref()
-        .map(|snapshot| snapshot::hit_test(snapshot, point))
-        .unwrap_or_default();
+        .map_or_default(|snapshot| snapshot::hit_test(snapshot, point));
     let link = hit.link.and_then(|link| {
         snapshot
             .as_deref()

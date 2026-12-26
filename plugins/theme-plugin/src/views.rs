@@ -1052,8 +1052,7 @@ impl Drop for ThemePlugin {
         let retired = self
             .views
             .lock()
-            .map(|mut views| std::mem::take(&mut *views))
-            .unwrap_or_default();
+            .map_or_default(|mut views| std::mem::take(&mut *views));
         for view in retired.values() {
             view.close();
         }

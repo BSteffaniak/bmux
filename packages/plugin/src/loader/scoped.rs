@@ -1266,8 +1266,7 @@ impl Drop for ReleaseContended<'_> {
             .0
             .contended
             .lock()
-            .map(|mut waiting| std::mem::take(&mut *waiting))
-            .unwrap_or_default();
+            .map_or_default(|mut waiting| std::mem::take(&mut *waiting));
         for waker in contended {
             waker.wake();
         }

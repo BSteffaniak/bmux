@@ -310,6 +310,57 @@ impl<O> Drop for Delivery<O> {
     }
 }
 
+/// Presenter useful for tests and applications with no terminal output.
+#[derive(Debug, Default)]
+pub struct HeadlessPresenter {
+    presentations: u64,
+    resets: u64,
+    picture_capabilities: bmux_tui::native_picture::PictureCapabilities,
+}
+
+impl HeadlessPresenter {
+    /// A headless presenter declaring `capabilities` (for tests of native picture
+    /// negotiation); the default declares
+    /// [`CELLS_ONLY`](bmux_tui::native_picture::PictureCapabilities::CELLS_ONLY).
+    #[must_use]
+    pub const fn with_picture_capabilities(
+        mut self,
+        capabilities: bmux_tui::native_picture::PictureCapabilities,
+    ) -> Self {
+        self.picture_capabilities = capabilities;
+        self
+    }
+
+    /// Number of successful presentation calls.
+    #[must_use]
+    pub const fn presentations(&self) -> u64 {
+        self.presentations
+    }
+
+    /// Number of reset calls.
+    #[must_use]
+    pub const fn resets(&self) -> u64 {
+        self.resets
+    }
+}
+
+impl<P> Presenter<P> for HeadlessPresenter {
+    type Error = std::convert::Infallible;
+
+    fn picture_capabilities(&self) -> bmux_tui::native_picture::PictureCapabilities {
+        self.picture_capabilities
+    }
+
+    fn reset(&mut self, _reason: ResetReason) {
+        self.resets = self.resets.saturating_add(1);
+    }
+
+    fn present(&mut self, _program: &mut P) -> Result<PresentReport, Self::Error> {
+        self.presentations = self.presentations.saturating_add(1);
+        Ok(PresentReport::default())
+    }
+}
+
 #[cfg(test)]
 mod delivery_fault_tests {
     use super::*;
@@ -383,56 +434,5 @@ mod delivery_fault_tests {
             output.is_some(),
             "cleanup retains the original output owner"
         );
-    }
-}
-
-/// Presenter useful for tests and applications with no terminal output.
-#[derive(Debug, Default)]
-pub struct HeadlessPresenter {
-    presentations: u64,
-    resets: u64,
-    picture_capabilities: bmux_tui::native_picture::PictureCapabilities,
-}
-
-impl HeadlessPresenter {
-    /// A headless presenter declaring `capabilities` (for tests of native picture
-    /// negotiation); the default declares
-    /// [`CELLS_ONLY`](bmux_tui::native_picture::PictureCapabilities::CELLS_ONLY).
-    #[must_use]
-    pub const fn with_picture_capabilities(
-        mut self,
-        capabilities: bmux_tui::native_picture::PictureCapabilities,
-    ) -> Self {
-        self.picture_capabilities = capabilities;
-        self
-    }
-
-    /// Number of successful presentation calls.
-    #[must_use]
-    pub const fn presentations(&self) -> u64 {
-        self.presentations
-    }
-
-    /// Number of reset calls.
-    #[must_use]
-    pub const fn resets(&self) -> u64 {
-        self.resets
-    }
-}
-
-impl<P> Presenter<P> for HeadlessPresenter {
-    type Error = std::convert::Infallible;
-
-    fn picture_capabilities(&self) -> bmux_tui::native_picture::PictureCapabilities {
-        self.picture_capabilities
-    }
-
-    fn reset(&mut self, _reason: ResetReason) {
-        self.resets = self.resets.saturating_add(1);
-    }
-
-    fn present(&mut self, _program: &mut P) -> Result<PresentReport, Self::Error> {
-        self.presentations = self.presentations.saturating_add(1);
-        Ok(PresentReport::default())
     }
 }

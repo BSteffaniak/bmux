@@ -551,7 +551,7 @@ fn retained_lifecycle_port_outlives_setup_but_not_activation_and_holds_child_adm
     );
     activation.close().unwrap();
     let waker = std::task::Waker::noop();
-    let mut drain = Box::pin(activation.drain());
+    let mut drain = std::pin::pin!(activation.drain());
     assert!(
         std::future::Future::poll(drain.as_mut(), &mut std::task::Context::from_waker(waker))
             .is_pending()

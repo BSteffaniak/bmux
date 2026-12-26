@@ -228,8 +228,7 @@ impl PersistentProcessWorker {
     fn stderr_snapshot(&self) -> Vec<u8> {
         self.stderr_capture
             .lock()
-            .map(|buffer| buffer.clone())
-            .unwrap_or_default()
+            .map_or_default(|buffer| buffer.clone())
     }
 
     fn terminate(&mut self) {

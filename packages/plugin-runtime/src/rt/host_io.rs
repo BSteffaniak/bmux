@@ -1137,7 +1137,7 @@ pub(crate) unsafe extern "C" fn host_io_wait(
             error,
             |_, object, cx| match child(object) {
                 // The wait future keeps no state of its own: the child does.
-                Ok(child) => Box::pin(child.child.wait()).as_mut().poll(cx),
+                Ok(child) => std::pin::pin!(child.child.wait()).poll(cx),
                 Err(failure) => Poll::Ready(Err(failure)),
             },
             done,

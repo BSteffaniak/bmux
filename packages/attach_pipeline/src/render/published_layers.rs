@@ -112,14 +112,13 @@ impl LayerPublisher {
                 let items = self
                     .renderer
                     .render_layer_scene_with_context(pane.id, &rect, layer, &context)
-                    .map(|scene| {
+                    .map_or_default(|scene| {
                         scene
                             .items
                             .into_iter()
                             .filter_map(|item| clipped_local_item(item, rect))
                             .collect::<Vec<_>>()
-                    })
-                    .unwrap_or_default();
+                    });
                 if items.is_empty() {
                     // Nothing to show: a layer published before is withdrawn.
                     if self.built.remove(&key).is_some() {

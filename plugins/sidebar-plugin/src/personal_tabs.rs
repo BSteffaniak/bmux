@@ -47,8 +47,7 @@ fn by_view(catalog: &TabListSnapshot, view: &PersonalViewProjection) -> TabListS
             .tabs
             .iter()
             .find(|tab| tab.workspace_id == workspace)
-            .map(|tab| tab.workspace.clone())
-            .unwrap_or_default()
+            .map_or_default(|tab| tab.workspace.clone())
     };
     let mut tabs = Vec::new();
     for workspace in workspaces {

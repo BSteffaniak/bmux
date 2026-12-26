@@ -380,8 +380,7 @@ fn wrap_text(text: &str, width: usize) -> Vec<String> {
     let mut current_width = 0usize;
     for ch in text.chars() {
         if current_width >= width {
-            rows.push(current);
-            current = String::new();
+            rows.push(std::mem::take(&mut current));
             current_width = 0;
         }
         current.push(ch);

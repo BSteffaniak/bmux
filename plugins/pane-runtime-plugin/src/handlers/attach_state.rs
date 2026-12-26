@@ -331,31 +331,6 @@ fn attach_runtime_error(error: bmux_pane_runtime_state::SessionRuntimeError) -> 
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::attach_runtime_error;
-    use bmux_pane_runtime_plugin_api::attach_runtime_state::AttachStateError;
-    use bmux_pane_runtime_state::SessionRuntimeError;
-
-    #[test]
-    fn structured_runtime_errors_preserve_attachment_and_failure_distinction() {
-        assert!(matches!(
-            attach_runtime_error(SessionRuntimeError::NotAttached),
-            AttachStateError::NotAttached
-        ));
-        for error in [
-            SessionRuntimeError::NotFound,
-            SessionRuntimeError::Closed,
-            SessionRuntimeError::ResponseBudgetExceeded,
-        ] {
-            let AttachStateError::Failed { reason } = attach_runtime_error(error) else {
-                panic!("runtime failure must not be reported as an attachment failure");
-            };
-            assert_eq!(reason, error.to_string());
-        }
-    }
-}
-
 pub(super) fn caller_client_id(ctx: &NativeServiceContext) -> ClientId {
     ctx.caller_client_id
         .map_or_else(|| ClientId(Uuid::nil()), ClientId)
@@ -1060,5 +1035,30 @@ fn input_mode_to_record(mode: AttachPaneInputMode) -> PaneInputMode {
     PaneInputMode {
         pane_id: mode.pane_id,
         encoded,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::attach_runtime_error;
+    use bmux_pane_runtime_plugin_api::attach_runtime_state::AttachStateError;
+    use bmux_pane_runtime_state::SessionRuntimeError;
+
+    #[test]
+    fn structured_runtime_errors_preserve_attachment_and_failure_distinction() {
+        assert!(matches!(
+            attach_runtime_error(SessionRuntimeError::NotAttached),
+            AttachStateError::NotAttached
+        ));
+        for error in [
+            SessionRuntimeError::NotFound,
+            SessionRuntimeError::Closed,
+            SessionRuntimeError::ResponseBudgetExceeded,
+        ] {
+            let AttachStateError::Failed { reason } = attach_runtime_error(error) else {
+                panic!("runtime failure must not be reported as an attachment failure");
+            };
+            assert_eq!(reason, error.to_string());
+        }
     }
 }

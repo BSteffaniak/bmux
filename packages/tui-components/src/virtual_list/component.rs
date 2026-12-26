@@ -715,8 +715,7 @@ where
         layout
             .children
             .first()
-            .map(|content| &content.node.children[..placed])
-            .unwrap_or_default()
+            .map_or_default(|content| &content.node.children[..placed])
             .iter()
             .enumerate()
             .filter_map(|(offset, child)| {

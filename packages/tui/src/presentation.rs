@@ -3283,9 +3283,7 @@ mod tests {
             .unwrap()
             .with_cursor(Cursor::visible(Point::new(1, 0)))
             .unwrap();
-            prepared
-                .set_grid_fragments(vec![grid.clone()], limits)
-                .unwrap();
+            prepared.set_grid_fragments(vec![grid], limits).unwrap();
             assert_eq!(prepared.ime_cursor_bounds(), Some(bounds));
             let unfocused = PreparedGridFragment::new(
                 "text",

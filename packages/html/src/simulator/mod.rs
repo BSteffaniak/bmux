@@ -403,10 +403,8 @@ impl SimulatorPage {
         if node.attr("border").is_some_and(|value| value != "0") && node.tag == "table" {
             style.borders = solid_borders();
         }
-        let mut declarations: Vec<(String, String)> = node
-            .attr("style")
-            .map(parse_declarations)
-            .unwrap_or_default();
+        let mut declarations: Vec<(String, String)> =
+            node.attr("style").map_or_default(parse_declarations);
         declarations.extend(node.style.iter().map(|(k, v)| (k.clone(), v.clone())));
         for (property, value) in declarations {
             match property.as_str() {
@@ -452,8 +450,7 @@ impl SimulatorPage {
         }
         let declared = node
             .attr("style")
-            .map(parse_declarations)
-            .unwrap_or_default()
+            .map_or_default(parse_declarations)
             .into_iter()
             .chain(node.style.iter().map(|(k, v)| (k.clone(), v.clone())))
             .filter(|(property, _)| property == "display")
@@ -575,8 +572,7 @@ impl Dom for SimulatorPage {
     fn children(&self, node: NodeId) -> Vec<NodeId> {
         self.nodes
             .get(&node.0)
-            .map(|node| node.children.iter().copied().map(NodeId).collect())
-            .unwrap_or_default()
+            .map_or_default(|node| node.children.iter().copied().map(NodeId).collect())
     }
 
     fn kind(&self, node: NodeId) -> Option<NodeKind> {
@@ -596,8 +592,7 @@ impl Dom for SimulatorPage {
 
     fn attribute_names(&self, node: NodeId) -> Vec<String> {
         self.element(node)
-            .map(|node| node.attrs.iter().map(|(name, _)| name.clone()).collect())
-            .unwrap_or_default()
+            .map_or_default(|node| node.attrs.iter().map(|(name, _)| name.clone()).collect())
     }
 
     fn text_content(&self, node: NodeId) -> String {
@@ -1039,10 +1034,8 @@ impl SimulatorPage {
         let Some(node) = self.nodes.get(&id) else {
             return Vec::new();
         };
-        let mut declarations: Vec<(String, String)> = node
-            .attr("style")
-            .map(parse_declarations)
-            .unwrap_or_default();
+        let mut declarations: Vec<(String, String)> =
+            node.attr("style").map_or_default(parse_declarations);
         declarations.extend(node.style.iter().map(|(k, v)| (k.clone(), v.clone())));
         declarations
     }
@@ -1208,8 +1201,7 @@ impl Flow<'_> {
             .page
             .nodes
             .get(&parent)
-            .map(|node| node.children.clone())
-            .unwrap_or_default();
+            .map_or_default(|node| node.children.clone());
         let preformatted = self
             .page
             .nodes
@@ -1913,22 +1905,18 @@ impl Flow<'_> {
     }
 
     fn cells(&self, row: u64) -> Vec<u64> {
-        self.page
-            .nodes
-            .get(&row)
-            .map(|node| {
-                node.children
-                    .iter()
-                    .copied()
-                    .filter(|child| {
-                        self.page
-                            .nodes
-                            .get(child)
-                            .is_some_and(|n| n.tag == "td" || n.tag == "th")
-                    })
-                    .collect()
-            })
-            .unwrap_or_default()
+        self.page.nodes.get(&row).map_or_default(|node| {
+            node.children
+                .iter()
+                .copied()
+                .filter(|child| {
+                    self.page
+                        .nodes
+                        .get(child)
+                        .is_some_and(|n| n.tag == "td" || n.tag == "th")
+                })
+                .collect()
+        })
     }
 }
 

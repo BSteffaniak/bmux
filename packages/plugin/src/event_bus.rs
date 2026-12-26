@@ -835,8 +835,7 @@ impl EventBus {
         let released = owner
             .owned
             .lock()
-            .map(|mut registrations| std::mem::take(&mut *registrations))
-            .unwrap_or_default();
+            .map_or_default(|mut registrations| std::mem::take(&mut *registrations));
         if released.is_empty() {
             return;
         }

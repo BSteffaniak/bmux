@@ -483,10 +483,7 @@ fn status(screen: &Screen, look: &Palette, plugin: &Listing) -> (String, Rgb) {
         (None, None) if screen.offered_twice(plugin) => {
             (format!("from {}", plugin.repository_name), look.faint)
         }
-        (None, None) => (
-            plugin.download_bytes.map(show::size).unwrap_or_default(),
-            look.faint,
-        ),
+        (None, None) => (plugin.download_bytes.map_or_default(show::size), look.faint),
     }
 }
 

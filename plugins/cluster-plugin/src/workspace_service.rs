@@ -482,8 +482,7 @@ where
                         pane.availability,
                         pane.availability_reason
                             .as_deref()
-                            .map(|reason| format!(": {reason}"))
-                            .unwrap_or_default()
+                            .map_or_default(|reason| format!(": {reason}"))
                     )));
                 }
                 _ => {}

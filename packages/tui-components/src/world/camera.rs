@@ -6,9 +6,9 @@ use bmux_tui::geometry::Size;
 use super::space::Vec3;
 
 /// The narrowest field of view a camera keeps (1°), in radians.
-pub const MIN_FOV: f64 = 1.0 * std::f64::consts::PI / 180.0;
+pub const MIN_FOV: f64 = 1.0_f64.to_radians();
 /// The widest field of view a camera keeps (170°), in radians.
-pub const MAX_FOV: f64 = 170.0 * std::f64::consts::PI / 180.0;
+pub const MAX_FOV: f64 = 170.0_f64.to_radians();
 /// The nearest near distance a camera keeps.
 pub const MIN_NEAR: f64 = 1.0e-3;
 
@@ -36,7 +36,7 @@ pub struct Camera {
 
 impl Camera {
     /// The default vertical field of view: 50°.
-    pub const DEFAULT_FOV: f64 = 50.0 * std::f64::consts::PI / 180.0;
+    pub const DEFAULT_FOV: f64 = 50.0_f64.to_radians();
 
     /// A camera at `eye` looking at `target`, `y` up, with a 50° field of view, near 0.1 and far
     /// 10,000.

@@ -459,9 +459,9 @@ impl Occupancy {
 
     fn mark(&mut self, major: (usize, usize), minor: (usize, usize)) {
         self.ensure(major.1, minor.1);
-        for m in major.0..major.1 {
-            for n in minor.0..minor.1 {
-                self.cells[m][n] = true;
+        for row in self.cells.iter_mut().take(major.1).skip(major.0) {
+            for cell in row.iter_mut().take(minor.1).skip(minor.0) {
+                *cell = true;
             }
         }
     }

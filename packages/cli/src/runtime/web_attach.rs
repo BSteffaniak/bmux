@@ -209,7 +209,6 @@ pub(super) async fn run(
                 if observer.latest().is_some_and(|snapshot| generation(&snapshot) == request.generation)
                 {
                     let control = resize_control.clone();
-                    let request = request.clone();
                     viewport.resize_if(request.cols, request.rows, move || control.is_current(&request))?;
                 }
             }

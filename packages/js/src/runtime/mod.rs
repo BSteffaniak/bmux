@@ -400,42 +400,6 @@ impl Drop for Runtime {
     }
 }
 
-#[cfg(test)]
-mod const_atom_tests {
-    use super::{Runtime, RuntimeOptions};
-    use crate::string::ConstStr;
-
-    #[test]
-    fn runtimes_sharing_a_string_constant_keep_its_atom_each() {
-        let mut a = Runtime::new(RuntimeOptions::default());
-        let mut b = Runtime::new(RuntimeOptions::default());
-        let shared = ConstStr::from_text("a string constant two runtimes load");
-        let own = ConstStr::from_text("a string constant one runtime loads");
-        b.atoms.intern_str("another atom first");
-        let text = |rt: &mut Runtime, c: &ConstStr| {
-            let s = rt.const_string(c);
-            s.to_rust_string(&rt.heap)
-        };
-        for _ in 0..3 {
-            text(&mut a, &shared);
-            text(&mut a, &own);
-        }
-        // Alone it needs no cache of its own.
-        assert!(a.const_atoms.is_none());
-        text(&mut b, &shared);
-        assert!(b.const_atoms.is_some());
-        text(&mut a, &shared);
-        // From now on the string's word stays as it is, and each reads its own atom.
-        let word = shared.cached_runtime();
-        for _ in 0..3 {
-            assert_eq!(text(&mut a, &shared), "a string constant two runtimes load");
-            assert_eq!(text(&mut b, &shared), "a string constant two runtimes load");
-            assert_eq!(shared.cached_runtime(), word);
-        }
-        assert_ne!(a.const_atom_slow(&shared), b.const_atom_slow(&shared));
-    }
-}
-
 /// Loads modules: `(specifier, referrer) -> (resolved name, source)`.
 pub type ModuleLoader = Box<dyn FnMut(&str, &str) -> Result<(String, String), String>>;
 
@@ -1256,24 +1220,20 @@ impl Runtime {
     /// script's name, a tab, and the function's name (`(anonymous)` for none) and source
     /// offset.
     pub fn take_script_profile(&mut self) -> Vec<(String, u64)> {
-        let rows = self
-            .script_profile
-            .as_mut()
-            .map(|profile| {
-                std::mem::take(profile)
-                    .into_values()
-                    .map(|(code, n)| {
-                        let name = code.name.to_rust_string();
-                        let name = if name.is_empty() {
-                            "(anonymous)".to_string()
-                        } else {
-                            name
-                        };
-                        (format!("{}\t{name}@{}", code.script_name(), code.span.0), n)
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
+        let rows = self.script_profile.as_mut().map_or_default(|profile| {
+            std::mem::take(profile)
+                .into_values()
+                .map(|(code, n)| {
+                    let name = code.name.to_rust_string();
+                    let name = if name.is_empty() {
+                        "(anonymous)".to_string()
+                    } else {
+                        name
+                    };
+                    (format!("{}\t{name}@{}", code.script_name(), code.span.0), n)
+                })
+                .collect::<Vec<_>>()
+        });
         self.with_op_profile(rows)
     }
 
@@ -2270,5 +2230,41 @@ impl OpProfile {
         }
         self.prev = 0xFF;
         rows
+    }
+}
+
+#[cfg(test)]
+mod const_atom_tests {
+    use super::{Runtime, RuntimeOptions};
+    use crate::string::ConstStr;
+
+    #[test]
+    fn runtimes_sharing_a_string_constant_keep_its_atom_each() {
+        let mut a = Runtime::new(RuntimeOptions::default());
+        let mut b = Runtime::new(RuntimeOptions::default());
+        let shared = ConstStr::from_text("a string constant two runtimes load");
+        let own = ConstStr::from_text("a string constant one runtime loads");
+        b.atoms.intern_str("another atom first");
+        let text = |rt: &mut Runtime, c: &ConstStr| {
+            let s = rt.const_string(c);
+            s.to_rust_string(&rt.heap)
+        };
+        for _ in 0..3 {
+            text(&mut a, &shared);
+            text(&mut a, &own);
+        }
+        // Alone it needs no cache of its own.
+        assert!(a.const_atoms.is_none());
+        text(&mut b, &shared);
+        assert!(b.const_atoms.is_some());
+        text(&mut a, &shared);
+        // From now on the string's word stays as it is, and each reads its own atom.
+        let word = shared.cached_runtime();
+        for _ in 0..3 {
+            assert_eq!(text(&mut a, &shared), "a string constant two runtimes load");
+            assert_eq!(text(&mut b, &shared), "a string constant two runtimes load");
+            assert_eq!(shared.cached_runtime(), word);
+        }
+        assert_ne!(a.const_atom_slow(&shared), b.const_atom_slow(&shared));
     }
 }

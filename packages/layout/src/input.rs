@@ -43,7 +43,7 @@ impl ReplacedContent {
         Self {
             natural_width: Some(width),
             natural_height: Some(height),
-            natural_ratio: (height > 0.0).then(|| width / height),
+            natural_ratio: (height > 0.0).then_some(width / height),
             text_baseline: false,
         }
     }
@@ -59,7 +59,7 @@ impl ReplacedContent {
     #[must_use]
     pub fn ratio(&self) -> Option<f32> {
         self.natural_ratio
-            .or_else(|| match (self.natural_width, self.natural_height) {
+            .or(match (self.natural_width, self.natural_height) {
                 (Some(w), Some(h)) if h > 0.0 && w > 0.0 => Some(w / h),
                 _ => None,
             })

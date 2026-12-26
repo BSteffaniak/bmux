@@ -3855,8 +3855,8 @@ fn github_issue_contributions(
                 "https://github.com/{}/{}/issues/{number}",
                 repository.owner, repository.name
             );
-            let destination = Url::parse(&url).map_or_else(
-                |_| MarkdownDestination::Inert {
+            let destination = Url::parse(&url).map_or(
+                MarkdownDestination::Inert {
                     reason: MarkdownDestinationRejection::UnsupportedScheme,
                 },
                 MarkdownDestination::Web,
@@ -6575,7 +6575,7 @@ mod tests {
             );
             assert_eq!(
                 block.selection_ranges(&source, Content::Header, 0, source.len()),
-                Some(vec![block.header_range.clone().expect("fence")])
+                Some(vec![block.header_range.expect("fence")])
             );
         }
         let source = "    first\n\n    second\n";

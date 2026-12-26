@@ -611,7 +611,7 @@ impl Level<'_> {
             .usage(|paint| cmd.usage_with_title(&[], paint))
             .finish());
         } else if arity.max < actual {
-            let last = values.last().map(String::as_str).unwrap_or_default();
+            let last = values.last().map_or_default(String::as_str);
             return Err(Report::new(cmd, ErrorKind::TooManyValues, |paint| {
                 format!(
                     "unexpected value '{}' for '{}' found; no more were expected",
@@ -863,7 +863,7 @@ impl Level<'_> {
             if conflicts.is_empty() {
                 continue;
             }
-            let former = cmd.find_arg(id).map(Arg::plain).unwrap_or_default();
+            let former = cmd.find_arg(id).map_or_default(Arg::plain);
             let rendered = conflicts
                 .iter()
                 .filter_map(|conflict| cmd.find_arg(conflict))

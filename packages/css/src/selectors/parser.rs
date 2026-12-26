@@ -762,14 +762,10 @@ fn simple_specificity(simple: &SimpleSelector) -> Specificity {
             PseudoClass::Nth(nth) => Specificity::new(0, 1, 0).add(
                 nth.of
                     .as_ref()
-                    .map(SelectorList::max_specificity)
-                    .unwrap_or_default(),
+                    .map_or_default(SelectorList::max_specificity),
             ),
-            PseudoClass::Host(list) => Specificity::new(0, 1, 0).add(
-                list.as_ref()
-                    .map(SelectorList::max_specificity)
-                    .unwrap_or_default(),
-            ),
+            PseudoClass::Host(list) => Specificity::new(0, 1, 0)
+                .add(list.as_ref().map_or_default(SelectorList::max_specificity)),
             PseudoClass::HostContext(list) => Specificity::new(0, 1, 0).add(list.max_specificity()),
             _ => Specificity::new(0, 1, 0),
         },

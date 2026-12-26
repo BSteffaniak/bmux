@@ -415,34 +415,26 @@ impl AttachRenderExtension for DecorationRenderExtension {
         let Ok(cache) = self.cache.lock() else {
             return Vec::new();
         };
-        cache
-            .scene_rx
-            .as_ref()
-            .map(|rx| {
-                rx.borrow()
-                    .input_hooks
-                    .iter()
-                    .map(scene_input_hook_to_attach)
-                    .collect()
-            })
-            .unwrap_or_default()
+        cache.scene_rx.as_ref().map_or_default(|rx| {
+            rx.borrow()
+                .input_hooks
+                .iter()
+                .map(scene_input_hook_to_attach)
+                .collect()
+        })
     }
 
     fn visual_adapter_requests(&self) -> Vec<AttachVisualAdapterRequest> {
         let Ok(cache) = self.cache.lock() else {
             return Vec::new();
         };
-        cache
-            .scene_rx
-            .as_ref()
-            .map(|rx| {
-                rx.borrow()
-                    .visual_adapters
-                    .iter()
-                    .map(scene_visual_adapter_request_to_attach)
-                    .collect()
-            })
-            .unwrap_or_default()
+        cache.scene_rx.as_ref().map_or_default(|rx| {
+            rx.borrow()
+                .visual_adapters
+                .iter()
+                .map(scene_visual_adapter_request_to_attach)
+                .collect()
+        })
     }
 
     fn observe_visual_frame(
@@ -453,17 +445,13 @@ impl AttachRenderExtension for DecorationRenderExtension {
         let Ok(mut cache) = self.cache.lock() else {
             return;
         };
-        let requests = cache
-            .scene_rx
-            .as_ref()
-            .map(|rx| {
-                rx.borrow()
-                    .visual_adapters
-                    .iter()
-                    .map(scene_visual_adapter_request_to_attach)
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
+        let requests = cache.scene_rx.as_ref().map_or_default(|rx| {
+            rx.borrow()
+                .visual_adapters
+                .iter()
+                .map(scene_visual_adapter_request_to_attach)
+                .collect::<Vec<_>>()
+        });
         let now = Instant::now();
         for request in requests {
             observe_visual_request(&mut cache, frame, &request, now, updates);
@@ -1536,10 +1524,7 @@ fn clip_cell_block_to_occluders(
                 .iter()
                 .any(|occluder| occluder.intersects(covered))
             {
-                let style = block
-                    .get(column, row)
-                    .map(|cell| cell.style)
-                    .unwrap_or_default();
+                let style = block.get(column, row).map_or_default(|cell| cell.style);
                 block.set(
                     column,
                     row,

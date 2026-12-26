@@ -985,7 +985,7 @@ impl Atoms {
     /// Display text for debugging.
     #[must_use]
     pub fn debug_name(&self, a: Atom) -> String {
-        let text = |s: Option<&ConstStr>| s.map(ConstStr::to_rust_string).unwrap_or_default();
+        let text = |s: Option<&ConstStr>| s.map_or_default(ConstStr::to_rust_string);
         if self.is_symbol(a) {
             format!("Symbol({})", text(self.description(a)))
         } else {

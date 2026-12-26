@@ -219,7 +219,7 @@ pub async fn pair(
     device: Command,
 ) -> Result<String, SetupError> {
     limited(async {
-        let identity = machine.map(identity).unwrap_or_default();
+        let identity = machine.map_or_default(identity);
         let script = format!("{SERVER}{identity}{PAIR}");
         let mut host = Side::spawn(on_machine(reach, &login(&script)))?;
         let link = loop {

@@ -570,13 +570,11 @@ pub fn install<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>) -> JsResult<()
             .map_or(-1.0, number)
     ));
     native!("children", |s, rt, a| JsResult::Ok(
-        a.node(0)?
-            .map(|n| ids(s.host.children(n)))
-            .unwrap_or_default()
+        a.node(0)?.map_or_default(|n| ids(s.host.children(n)))
     ));
     native!("subtree", |s, rt, a| {
         let mut out = Vec::new();
-        let mut stack: Vec<NodeId> = a.node(0)?.map(|n| s.host.children(n)).unwrap_or_default();
+        let mut stack: Vec<NodeId> = a.node(0)?.map_or_default(|n| s.host.children(n));
         while let Some(at) = stack.pop() {
             out.push(number(at));
             stack.extend(s.host.children(at));
@@ -741,14 +739,10 @@ pub fn install<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>) -> JsResult<()
         JsResult::Ok(())
     });
     native!("attrNames", |s, rt, a| JsResult::Ok(
-        a.node(0)?
-            .map(|n| s.host.attribute_names(n))
-            .unwrap_or_default()
+        a.node(0)?.map_or_default(|n| s.host.attribute_names(n))
     ));
     native!("text", |s, rt, a| JsResult::Ok(
-        a.node(0)?
-            .map(|n| s.host.text_content(n))
-            .unwrap_or_default()
+        a.node(0)?.map_or_default(|n| s.host.text_content(n))
     ));
     native!("setText", |s, rt, a| {
         if let Some(n) = a.node(0)? {

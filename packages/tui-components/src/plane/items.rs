@@ -246,8 +246,7 @@ pub trait PlaneItems {
     /// items answers this without building the whole item.
     fn overview_emphasis(&self, id: ItemId) -> OverviewEmphasis {
         self.item(id)
-            .map(|item| item.emphasis.role.overview_emphasis())
-            .unwrap_or_default()
+            .map_or_default(|item| item.emphasis.role.overview_emphasis())
     }
 
     /// The colour a shaded overview ([`Plane::overview_shading`](super::Plane::overview_shading))

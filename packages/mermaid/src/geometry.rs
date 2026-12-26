@@ -44,6 +44,7 @@ pub fn cosine(x: f64) -> f64 {
 
 /// Distance between points.
 #[must_use]
+#[allow(clippy::imprecise_flops)] // `hypot` is the platform's: its last bits differ between systems.
 pub fn distance(a: Point, b: Point) -> f64 {
     let (dx, dy) = (b.x - a.x, b.y - a.y);
     dx.mul_add(dx, dy * dy).sqrt()

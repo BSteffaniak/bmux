@@ -734,13 +734,12 @@ impl FragmentTree {
             let resolved = self.fragments[fragment]
                 .fragment
                 .box_id
-                .map(|id| {
+                .map_or_default(|id| {
                     boxes
                         .get(id)
                         .style
                         .inset(Size::new(Some(view.width), Some(view.height)))
-                })
-                .unwrap_or_default();
+                });
             if let LayerKind::Sticky { inset, .. } = &mut self.layers[index].kind {
                 *inset = resolved;
             }

@@ -33,8 +33,7 @@ impl Fired {
     pub fn take(&self) -> Vec<(String, Vec<u8>)> {
         self.pending
             .lock()
-            .map(|mut pending| std::mem::take(&mut *pending))
-            .unwrap_or_default()
+            .map_or_default(|mut pending| std::mem::take(&mut *pending))
     }
 
     /// What the attach loop waits on to send what fired.

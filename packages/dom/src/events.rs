@@ -1260,8 +1260,7 @@ fn button_activation_behavior(dom: &mut Dom, target: NodeId) {
     }
     let kind = dom
         .attr(target, "type")
-        .map(str::to_ascii_lowercase)
-        .unwrap_or_default();
+        .map_or_default(str::to_ascii_lowercase);
     match kind.as_str() {
         "reset" => submit_or_reset(dom, target, true),
         "button" => {}

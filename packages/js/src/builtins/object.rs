@@ -313,7 +313,7 @@ fn plain_enumerable(rt: &mut Runtime, o: Gc, kind: Kind) -> Option<Vec<Value>> {
         for &(k, slot) in &keys {
             let found = match k {
                 PropertyKey::Index(i) if slot == u32::MAX => obj.get_element(i)?.slot,
-                _ => obj.slot_at(slot)?.clone(),
+                _ => obj.slot_at(slot)?,
             };
             let Slot::Data(v) = found else {
                 return None;

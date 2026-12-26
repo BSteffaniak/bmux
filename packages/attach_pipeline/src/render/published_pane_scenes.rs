@@ -438,10 +438,7 @@ fn clip_block(mut block: CellBlock, occluders: &[ExtensionRect]) -> CellBlock {
                 .iter()
                 .any(|occluder| occluder.intersects(covered))
             {
-                let style = block
-                    .get(column, row)
-                    .map(|cell| cell.style)
-                    .unwrap_or_default();
+                let style = block.get(column, row).map_or_default(|cell| cell.style);
                 block.set(
                     column,
                     row,

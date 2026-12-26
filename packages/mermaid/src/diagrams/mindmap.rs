@@ -131,7 +131,7 @@ pub fn parse(pre: &Preprocessed) -> ParseResult<Mindmap> {
                 while stack.last().is_some_and(|(level, _)| *level >= indent) {
                     stack.pop();
                 }
-                let parent_path = stack.last().map(|(_, p)| p.clone()).unwrap_or_default();
+                let parent_path = stack.last().map_or_default(|(_, p)| p.clone());
                 let parent = node_at(root_node, &parent_path);
                 parent.children.push(node);
                 let mut path = parent_path;

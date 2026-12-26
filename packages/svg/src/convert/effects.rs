@@ -348,7 +348,7 @@ impl Converter<'_> {
                         }
                         Some("luminanceToAlpha") => ColorMatrixKind::LuminanceToAlpha,
                         _ => {
-                            let v = values.map(parse_number_list).unwrap_or_default();
+                            let v = values.map_or_default(parse_number_list);
                             if v.len() == 20 {
                                 ColorMatrixKind::Matrix(v)
                             } else {
@@ -471,8 +471,7 @@ impl Converter<'_> {
         let table = || {
             self.doc
                 .attr(f, "tableValues")
-                .map(parse_number_list)
-                .unwrap_or_default()
+                .map_or_default(parse_number_list)
         };
         match self.doc.attr(f, "type").map(str::trim) {
             Some("table") => {
@@ -740,7 +739,7 @@ fn identity_matrix() -> Vec<f32> {
 /// `stdDeviation` / `radius`: one or two numbers (negative values are clamped to zero,
 /// which disables the effect).
 fn std_dev(v: Option<&str>, default: f32) -> (f32, f32) {
-    let n = v.map(parse_number_list).unwrap_or_default();
+    let n = v.map_or_default(parse_number_list);
     match n.as_slice() {
         [a] => (a.max(0.0), a.max(0.0)),
         [a, b] => {

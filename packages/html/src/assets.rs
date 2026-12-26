@@ -1184,8 +1184,7 @@ impl AssetLoader {
             ));
         }
         let headers = extension_type(url)
-            .map(|mime| vec![("content-type".to_string(), mime.to_string())])
-            .unwrap_or_default();
+            .map_or_default(|mime| vec![("content-type".to_string(), mime.to_string())]);
         Ok(ScriptResponse {
             response_type: "basic",
             url: url.without_fragment().to_string(),

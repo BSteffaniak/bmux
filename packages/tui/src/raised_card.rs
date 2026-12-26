@@ -187,8 +187,7 @@ impl RaisedCard {
                 let title = self
                     .title
                     .as_ref()
-                    .map(|title| truncate_line_to_display_width(title, inner))
-                    .unwrap_or_default();
+                    .map_or_default(|title| truncate_line_to_display_width(title, inner));
                 let used = title.width().min(inner);
                 spans.extend(
                     title

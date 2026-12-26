@@ -311,8 +311,7 @@ impl<'a> Selected<'a> {
         let (script, chosen_script, found_script) = table.select_script(scripts);
         let (required, features) = script
             .and_then(|s| LayoutTable::select_lang_sys(s, language))
-            .map(LayoutTable::lang_sys_features)
-            .unwrap_or_default();
+            .map_or_default(LayoutTable::lang_sys_features);
         Self {
             table,
             chosen_script,

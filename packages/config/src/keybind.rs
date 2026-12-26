@@ -322,7 +322,7 @@ impl KeyBindingConfig {
             if canonical.is_empty() {
                 return Err("keybindings.modes contains an empty mode id".to_string());
             }
-            if let Some(existing) = canonical_modes.insert(canonical.clone(), mode_id.clone()) {
+            if let Some(existing) = canonical_modes.insert(canonical, mode_id.clone()) {
                 return Err(format!(
                     "keybindings.modes has case-insensitive duplicate mode ids '{existing}' and '{mode_id}'"
                 ));

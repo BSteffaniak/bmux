@@ -964,18 +964,14 @@ impl InputProcessor {
                 }
                 // Releases of the keys the binding took are dropped; the rest stay with the
                 // keys still pending, counted from them.
-                let released = self
-                    .pending
-                    .take()
-                    .map(|pending| {
-                        pending
-                            .released
-                            .into_iter()
-                            .filter(|(after, _)| *after > matched_len)
-                            .map(|(after, release)| (after - matched_len, release))
-                            .collect()
-                    })
-                    .unwrap_or_default();
+                let released = self.pending.take().map_or_default(|pending| {
+                    pending
+                        .released
+                        .into_iter()
+                        .filter(|(after, _)| *after > matched_len)
+                        .map(|(after, release)| (after - matched_len, release))
+                        .collect()
+                });
                 self.pending = Some(PendingChord {
                     started_at: (self.now)(),
                     decoded: remainder,
@@ -1175,7 +1171,7 @@ pub fn primary_binding_for_sets<const N: usize>(
             }
 
             let display = display_chord(&binding.chord);
-            let candidate = (binding.chord.len(), scope_rank, display.clone());
+            let candidate = (binding.chord.len(), scope_rank, display);
             if best.as_ref().is_none_or(|current| candidate < *current) {
                 best = Some(candidate);
             }

@@ -94,8 +94,7 @@ impl Dom {
     pub fn input_type(&self, input: NodeId) -> String {
         let value = self
             .attr(input, "type")
-            .map(str::to_ascii_lowercase)
-            .unwrap_or_default();
+            .map_or_default(str::to_ascii_lowercase);
         if INPUT_TYPES.contains(&value.as_str()) {
             value
         } else {
@@ -156,8 +155,7 @@ impl Dom {
                 .select_options(element)
                 .into_iter()
                 .find(|&o| self.selectedness(o))
-                .map(|o| self.option_value(o))
-                .unwrap_or_default();
+                .map_or_default(|o| self.option_value(o));
         }
         if self.is_html_element(element, "option") {
             return self.option_value(element);
@@ -255,7 +253,7 @@ impl Dom {
                     .and_then(parse_float)
                     .unwrap_or(100.0)
                     .max(min);
-                let v = parse_float(value).unwrap_or_else(|| min + (max - min) / 2.0);
+                let v = parse_float(value).unwrap_or(min + (max - min) / 2.0);
                 format_number(v.clamp(min, max))
             }
             "color" => {

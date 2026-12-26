@@ -79,8 +79,7 @@ pub trait ValueEnum: Sized + Copy + 'static {
         Self::variants()
             .iter()
             .find(|(variant, _, _)| *variant == self)
-            .map(|(_, ident, _)| kebab_case(ident))
-            .unwrap_or_default()
+            .map_or_default(|(_, ident, _)| kebab_case(ident))
     }
 }
 
@@ -158,7 +157,9 @@ macro_rules! from_str_values {
     )*};
 }
 
-from_str_values!(usize, isize, f32, f64, IpAddr, SocketAddr, u64, u128, char);
+from_str_values!(
+    usize, isize, f32, f64, IpAddr, SocketAddr, i64, u64, u128, char
+);
 
 /// Integers read as `i64` and then bounded by their type's range.
 macro_rules! bounded_values {
@@ -176,7 +177,7 @@ macro_rules! bounded_values {
     )*};
 }
 
-bounded_values!(u8, u16, u32, i8, i16, i32, i64);
+bounded_values!(u8, u16, u32, i8, i16, i32);
 
 fn from_str<T: FromStr>(value: &str) -> Result<T, Rejection>
 where

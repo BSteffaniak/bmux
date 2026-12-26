@@ -987,8 +987,7 @@ pub fn render_color_glyph(
     let paint = colr_v1_paint(face, glyph).or_else(|| {
         let layers = face
             .table(tags::COLR)
-            .map(|c| colr_v0_layers(c, glyph))
-            .unwrap_or_default();
+            .map_or_default(|c| colr_v0_layers(c, glyph));
         if layers.is_empty() {
             return None;
         }

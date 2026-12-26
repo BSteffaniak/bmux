@@ -191,7 +191,7 @@ impl<'a> Face<'a> {
         } else {
             (None, OutlineFormat::None)
         };
-        let axes = font.table(tags::FVAR).map(fvar_axes).unwrap_or_default();
+        let axes = font.table(tags::FVAR).map_or_default(fvar_axes);
         let coords = vec![0.0; axes.len()];
         Ok(Self {
             font,
@@ -202,7 +202,7 @@ impl<'a> Face<'a> {
             os2: font.table(tags::OS2).and_then(Os2::parse),
             post: font.table(tags::POST).and_then(Post::parse),
             glyph_count,
-            cmap: font.table(tags::CMAP).map(Cmap::parse).unwrap_or_default(),
+            cmap: font.table(tags::CMAP).map_or_default(Cmap::parse),
             hmtx,
             vmtx,
             glyf,
@@ -298,9 +298,7 @@ impl<'a> Face<'a> {
     /// Named instances of a variable font.
     #[must_use]
     pub fn named_instances(&self) -> Vec<NamedInstance> {
-        self.table(tags::FVAR)
-            .map(fvar_instances)
-            .unwrap_or_default()
+        self.table(tags::FVAR).map_or_default(fvar_instances)
     }
 
     /// Set user-space variation coordinates (`wght` = 700, ...). Unlisted axes use their
@@ -485,7 +483,7 @@ impl<'a> Face<'a> {
         let os2 = self.os2;
         let use_typo = os2.is_some_and(|o| o.use_typo_metrics());
         let (mut ascent, mut descent, mut gap) = if use_typo {
-            let (a, d, g) = os2.map(|o| o.typo).unwrap_or_default();
+            let (a, d, g) = os2.map_or_default(|o| o.typo);
             (f32::from(a), f32::from(d), f32::from(g))
         } else {
             (
@@ -601,15 +599,14 @@ impl<'a> Face<'a> {
     /// All decodable `name` records.
     #[must_use]
     pub fn names(&self) -> Vec<NameRecord> {
-        self.table(tags::NAME).map(names).unwrap_or_default()
+        self.table(tags::NAME).map_or_default(names)
     }
 
     /// The decodable `name` records with one of the name ids `ids`.
     #[must_use]
     pub fn names_with_ids(&self, ids: &[u16]) -> Vec<NameRecord> {
         self.table(tags::NAME)
-            .map(|data| crate::tables::basic::names_with_ids(data, Some(ids)))
-            .unwrap_or_default()
+            .map_or_default(|data| crate::tables::basic::names_with_ids(data, Some(ids)))
     }
 
     /// The best string for `id` from the `name` table.

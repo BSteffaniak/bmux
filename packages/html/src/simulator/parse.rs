@@ -134,7 +134,7 @@ pub fn parse(source: &str) -> Vec<Parsed> {
     while stack.len() > 1 {
         pop(&mut stack);
     }
-    stack.pop().map(|root| root.children).unwrap_or_default()
+    stack.pop().map_or_default(|root| root.children)
 }
 
 fn push(stack: &mut [Open], node: Parsed) {

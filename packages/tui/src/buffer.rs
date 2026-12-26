@@ -115,7 +115,7 @@ impl Buffer {
 
     /// Take the cells logged so far, leaving logging on; empty when not logging.
     pub(crate) fn take_spill(&mut self) -> Vec<Point> {
-        self.spill.as_mut().map(std::mem::take).unwrap_or_default()
+        self.spill.as_mut().map_or_default(std::mem::take)
     }
 
     /// The cells logged so far and not yet taken; empty when not logging.

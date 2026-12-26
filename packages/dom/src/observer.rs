@@ -197,8 +197,7 @@ impl Dom {
             let nodes = self
                 .observers
                 .get(&observer)
-                .map(|o| o.nodes.clone())
-                .unwrap_or_default();
+                .map_or_default(|o| o.nodes.clone());
             for node in nodes {
                 if let Some(list) = self.registrations.get_mut(&node) {
                     list.retain(|r| !(r.observer == observer && r.source == Some(target)));
@@ -246,8 +245,7 @@ impl Dom {
     pub fn take_records(&mut self, observer: ObserverId) -> Vec<MutationRecord> {
         self.observers
             .get_mut(&observer)
-            .map(|o| std::mem::take(&mut o.records))
-            .unwrap_or_default()
+            .map_or_default(|o| std::mem::take(&mut o.records))
     }
 
     /// Whether a mutation observer microtask is queued (the host should run

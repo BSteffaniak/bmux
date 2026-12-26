@@ -883,7 +883,7 @@ fn parse_nested_selectors(
                 simple: vec![SimpleSelector::Nesting],
                 combinator: None,
             });
-            Selector::from_compounds(compounds, selector.pseudo_element.clone())
+            Selector::from_compounds(compounds, selector.pseudo_element)
         };
         selectors.push(selector.resolve_nesting(Some(parent)));
     }

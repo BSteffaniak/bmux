@@ -1990,15 +1990,13 @@ async fn verify_recording_report(
 }
 
 fn parse_ignore_rules(ignore: Option<&str>) -> Vec<String> {
-    ignore
-        .map(|raw| {
-            raw.split(',')
-                .map(str::trim)
-                .filter(|entry| !entry.is_empty())
-                .map(str::to_ascii_lowercase)
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default()
+    ignore.map_or_default(|raw| {
+        raw.split(',')
+            .map(str::trim)
+            .filter(|entry| !entry.is_empty())
+            .map(str::to_ascii_lowercase)
+            .collect::<Vec<_>>()
+    })
 }
 
 fn apply_ignore_rules(

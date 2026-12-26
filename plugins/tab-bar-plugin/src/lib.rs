@@ -2085,7 +2085,7 @@ mod tests {
         resources
             .surfaces
             .owner_snapshot(OWNER)
-            .map(|snapshot| {
+            .map_or_default(|snapshot| {
                 snapshot
                     .surfaces
                     .into_iter()
@@ -2093,7 +2093,6 @@ mod tests {
                     .map(|surface| surface.id.local_id)
                     .collect()
             })
-            .unwrap_or_default()
     }
 
     #[switchy_async::test]
@@ -2717,7 +2716,7 @@ mod tests {
         resources
             .surfaces
             .owner_snapshot(OWNER)
-            .map(|snapshot| {
+            .map_or_default(|snapshot| {
                 // Text in screen order: rows, then columns.
                 let mut runs = snapshot
                     .surfaces
@@ -2732,7 +2731,6 @@ mod tests {
                 runs.sort_by_key(|(y, x, _)| (*y, *x));
                 runs.into_iter().map(|(_, _, text)| text).collect()
             })
-            .unwrap_or_default()
     }
 
     async fn wait_for(mut ready: impl FnMut() -> bool) {

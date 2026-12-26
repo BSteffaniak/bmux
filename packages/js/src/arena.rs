@@ -275,12 +275,12 @@ impl Arena {
     pub fn reset(&mut self) {
         self.current.set(0);
         self.used.set(0);
-        // A big parse's skip buffer is not kept for the runtime's lifetime.
         let skip = self.skip.get_mut();
-        if skip.capacity() > 64 * 1024 {
-            *skip = Vec::new();
-        }
         skip.clear();
+        // A big parse's skip buffer is not kept for the runtime's lifetime.
+        if skip.capacity() > 64 * 1024 {
+            skip.shrink_to_fit();
+        }
         // Keep the first chunk only, so one big parse does not pin its memory for the
         // runtime's lifetime (keeping more was measured: it raised the pages' peaks more than
         // it saved in allocator calls).

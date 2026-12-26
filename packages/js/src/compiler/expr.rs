@@ -1250,7 +1250,7 @@ impl<'s> Compiler<'_, 's> {
                         PropKey::Name(s) => Some(self.cstr_units(s)),
                         _ => None,
                     };
-                    let code = self.compile_function(f, name.clone())?;
+                    let code = self.compile_function(f, name)?;
                     let c = self.konst(Const::Function(code));
                     let v = self.reg();
                     self.emit(Instr::NewClosure { dst: v, idx: c });

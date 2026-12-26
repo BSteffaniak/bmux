@@ -282,8 +282,7 @@ impl Host {
     pub fn observation(&self) -> bmux_plugin_sdk::rt::quic::Observation {
         lock(&self.hosting)
             .as_ref()
-            .map(|hosting| hosting.listener.endpoint().observation())
-            .unwrap_or_default()
+            .map_or_default(|hosting| hosting.listener.endpoint().observation())
     }
 
     /// Start hosting (idempotent). Fails when configuration prohibits it,

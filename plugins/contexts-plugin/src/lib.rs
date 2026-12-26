@@ -519,10 +519,7 @@ impl ContextsPlugin {
     }
 
     fn events(&self) -> ContextEvents {
-        self.events
-            .read()
-            .map(|events| events.clone())
-            .unwrap_or_default()
+        self.events.read().map_or_default(|events| events.clone())
     }
 
     /// Serve one service invocation through the generated dispatchers, the

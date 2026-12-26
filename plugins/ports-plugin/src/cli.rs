@@ -104,8 +104,7 @@ pub async fn list(cx: &Call, context: &NativeCommandContext) -> author::Result<i
         .list_saved_hosts()
         .await
         // Without remote access, no saved host is known.
-        .map(|hosts| hosts.into_iter().map(|host| host.alias).collect())
-        .unwrap_or_default();
+        .map_or_default(|hosts| hosts.into_iter().map(|host| host.alias).collect());
     let workspaces = endpoints.iter().map(|endpoint| endpoint.name.as_str());
     for workspace in shadowed_workspaces(workspaces, &saved) {
         let here = crate::gateway::this_host()

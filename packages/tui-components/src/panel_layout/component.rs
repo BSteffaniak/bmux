@@ -800,8 +800,7 @@ impl<'a, K: Ord + Clone + Hash + Debug> PanelLayoutComponent<'a, K> {
             return self
                 .contents
                 .get(&placed.key)
-                .map(|content| content.title.clone())
-                .unwrap_or_default();
+                .map_or_default(|content| content.title.clone());
         }
         let mut spans = Vec::new();
         for (index, tab) in placed.tabs.iter().enumerate() {
@@ -1083,11 +1082,9 @@ impl<'a, K: Ord + Clone + Hash + Debug> PanelLayoutComponent<'a, K> {
         let id = self.pane_id(&placed.key);
         let body: Element<'s> = match placed.shape {
             PanelShape::Strip | PanelShape::Row => {
-                let name = self
-                    .contents
-                    .get(&placed.key)
-                    .map(|content| content.tab.as_ref().unwrap_or(&content.title).plain_text())
-                    .unwrap_or_default();
+                let name = self.contents.get(&placed.key).map_or_default(|content| {
+                    content.tab.as_ref().unwrap_or(&content.title).plain_text()
+                });
                 Element::new(
                     minimized_content(
                         format!("{id}.minimized"),

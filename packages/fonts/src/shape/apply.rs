@@ -431,14 +431,15 @@ impl<'a, 'f, 'b> Ctx<'a, 'f, 'b> {
                 self.buf.alloc_lig_id()
             };
             let mut comp = 1u8;
-            for k in first..=last {
+            let infos = self.buf.info.iter_mut().enumerate();
+            for (k, info) in infos.take(last + 1).skip(first) {
                 if positions.contains(&k) {
                     if k != first {
                         comp = comp.saturating_add(1);
                     }
                 } else if lig_id != 0 {
-                    self.buf.info[k].lig_id = lig_id;
-                    self.buf.info[k].lig_comp = comp;
+                    info.lig_id = lig_id;
+                    info.lig_comp = comp;
                 }
             }
             self.replace(first, lig_glyph);

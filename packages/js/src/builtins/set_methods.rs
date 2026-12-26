@@ -207,7 +207,7 @@ fn difference(
             .collect();
         for e in elements {
             let key = MapKey::from_value(&e, &rt.heap);
-            if result.find(&key).is_some() && other_has(rt, &rec, e.clone())? {
+            if result.find(&key).is_some() && other_has(rt, &rec, e)? {
                 result.delete(&key);
             }
         }

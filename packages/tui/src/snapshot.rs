@@ -816,8 +816,7 @@ fn semantic(region: &SemanticRegion) -> String {
         let text = |name: &str, value: &Option<String>| {
             value
                 .as_ref()
-                .map(|value| format!(" {name}={value:?}"))
-                .unwrap_or_default()
+                .map_or_default(|value| format!(" {name}={value:?}"))
         };
         line.push_str(&text("label", &access.label));
         line.push_str(&text("description", &access.description));

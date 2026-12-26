@@ -1354,8 +1354,7 @@ mod tests {
             };
             let result = layout(&graph, &options);
             let rect = result.clusters[0];
-            for v in 0..4 {
-                let (x, y) = result.nodes[v];
+            for (v, &(x, y)) in result.nodes[..4].iter().enumerate() {
                 let inside = x - 10.0 >= rect.min_x - 1e-6
                     && x + 10.0 <= rect.max_x + 1e-6
                     && y - 5.0 >= rect.min_y - 1e-6

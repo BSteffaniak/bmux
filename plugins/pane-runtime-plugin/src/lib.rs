@@ -208,10 +208,7 @@ impl PaneRuntimePlugin {
     }
 
     fn host(&self) -> runtime::PaneRuntimeHost {
-        self.host
-            .read()
-            .map(|host| host.clone())
-            .unwrap_or_default()
+        self.host.read().map_or_default(|host| host.clone())
     }
 
     /// Services the generated manifest declares. The BPDL world provides the

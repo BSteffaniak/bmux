@@ -1455,7 +1455,7 @@ fn logical_replaced(content: ReplacedContent) -> ReplacedContent {
         natural_height: content.natural_width,
         natural_ratio: content
             .natural_ratio
-            .and_then(|r| (r > 0.0).then(|| 1.0 / r)),
+            .and_then(|r| (r > 0.0).then_some(1.0 / r)),
         text_baseline: content.text_baseline,
     }
 }

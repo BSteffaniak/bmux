@@ -511,8 +511,7 @@ impl Machine<'_, '_> {
             let scalars = self
                 .cff
                 .vstore
-                .map(|v| v.region_scalars(self.vsindex, self.coords))
-                .unwrap_or_default();
+                .map_or_default(|v| v.region_scalars(self.vsindex, self.coords));
             self.scalars = Some(scalars);
         }
         let scalars = self.scalars.as_deref().unwrap_or(&[]);

@@ -11,7 +11,7 @@ use super::space::{Vec3, direction};
 use super::surface::SurfaceId;
 
 /// The steepest pitch an orbit keeps (just short of the poles, where the view would flip).
-pub const MAX_PITCH: f64 = 89.0 * std::f64::consts::PI / 180.0;
+pub const MAX_PITCH: f64 = 89.0_f64.to_radians();
 
 /// A camera orbiting a target: caller-owned state (serializable, like the plane's camera).
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -231,8 +231,8 @@ impl CameraControls {
     /// Half a degree per column dragged, 10° per key, 5% of the distance per pan key, 15% per
     /// dolly step between 0.05 and 100,000 units, 10% field of view per key.
     pub const DEFAULT: Self = Self {
-        orbit_per_cell: 0.5 * std::f64::consts::PI / 180.0,
-        orbit_step: 10.0 * std::f64::consts::PI / 180.0,
+        orbit_per_cell: 0.5_f64.to_radians(),
+        orbit_step: 10.0_f64.to_radians(),
         pan_step: 0.05,
         dolly_step: 0.85,
         distance: (0.05, 1.0e5),

@@ -986,17 +986,15 @@ impl Engine {
     }
 
     fn voters(membership: Option<&StoredMembership>) -> BTreeSet<NodeId> {
-        membership
-            .map(|stored| {
-                stored
-                    .membership
-                    .configurations()
-                    .iter()
-                    .flatten()
-                    .copied()
-                    .collect()
-            })
-            .unwrap_or_default()
+        membership.map_or_default(|stored| {
+            stored
+                .membership
+                .configurations()
+                .iter()
+                .flatten()
+                .copied()
+                .collect()
+        })
     }
 
     fn check_election(&mut self, effects: &mut Vec<Effect>) -> Result<(), StopReason> {

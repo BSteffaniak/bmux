@@ -424,8 +424,7 @@ impl Converter<'_> {
             let lengths = |c: &mut Self, name: &str, axis: Axis| -> Vec<f32> {
                 c.doc
                     .attr(el, name)
-                    .map(parse_length_list)
-                    .unwrap_or_default()
+                    .map_or_default(parse_length_list)
                     .into_iter()
                     .map(|l| c.user_length(el, l, axis, state, Units::UserSpaceOnUse))
                     .collect()
@@ -437,8 +436,7 @@ impl Converter<'_> {
             let rot = self
                 .doc
                 .attr(el, "rotate")
-                .map(parse_number_list)
-                .unwrap_or_default();
+                .map_or_default(parse_number_list);
             for i in 0..count {
                 let c = &mut chars[ps + i];
                 if let Some(&v) = xs.get(i) {
@@ -549,8 +547,7 @@ impl Converter<'_> {
             let query = queries
                 .iter()
                 .find(|(n, _)| *n == owner)
-                .map(|(_, q)| q.clone())
-                .unwrap_or_default();
+                .map_or_default(|(_, q)| q.clone());
             let mut variations: Vec<(Tag, f32)> = Vec::new();
             if face.axes().iter().any(|a| a.tag == Tag::new(b"wght")) {
                 variations.push((Tag::new(b"wght"), query.weight));

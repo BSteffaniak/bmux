@@ -1630,8 +1630,7 @@ impl RecordingOwner {
     fn recording_list_jobs_generated(&self) -> Vec<recording_types::RecordingJob> {
         self.recording_jobs()
             .lock()
-            .map(|jobs| jobs.values().cloned().collect())
-            .unwrap_or_default()
+            .map_or_default(|jobs| jobs.values().cloned().collect())
     }
     fn recording_prune_generated(&self, older_than_days: Option<u64>) -> u64 {
         u64::try_from(self.handle_prune(older_than_days)).unwrap_or(u64::MAX)

@@ -505,7 +505,7 @@ impl TextMeasurer for TextEngineMeasurer<'_> {
         let font = self.shared?;
         Some(Box::new(Forked {
             font,
-            base: self.cache.map(ShapeCache::snapshot).unwrap_or_default(),
+            base: self.cache.map_or_default(ShapeCache::snapshot),
             cache: ShapeCache::new(),
             all_upright: self.all_upright,
         }))

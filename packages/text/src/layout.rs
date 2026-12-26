@@ -1342,9 +1342,9 @@ impl<'a> Paragraph<'a> {
                     .source_range(range.start - data.range.start..range.end - data.range.start);
                 let rtl_run = level & 1 == 1;
                 let indices: Vec<usize> = if rtl_run {
-                    g.clone().rev().collect()
+                    g.rev().collect()
                 } else {
-                    g.clone().collect()
+                    g.collect()
                 };
                 let mut glyphs = Vec::new();
                 let mut positioned = Vec::with_capacity(indices.len());

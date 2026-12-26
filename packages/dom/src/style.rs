@@ -823,8 +823,7 @@ impl Dom {
                         let names: Vec<&str> = self
                             .child_names
                             .get(&node)
-                            .map(|names| names.keys().map(AsRef::as_ref).collect())
-                            .unwrap_or_default();
+                            .map_or_default(|names| names.keys().map(AsRef::as_ref).collect());
                         let precise = hints.children_changed_reach(&names).and_then(
                             |(parent, reach, sibling)| {
                                 let list = child_lists.get(&node).map_or(&[][..], Vec::as_slice);

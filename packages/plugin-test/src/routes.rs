@@ -249,8 +249,7 @@ impl Routes {
     pub fn deadlines(&self) -> Vec<HostCallDeadline> {
         self.deadlines
             .lock()
-            .map(|deadlines| deadlines.clone())
-            .unwrap_or_default()
+            .map_or_default(|deadlines| deadlines.clone())
     }
 
     fn record_deadline(&self, caller: &str, request: &HostServiceOwnedRequest) {

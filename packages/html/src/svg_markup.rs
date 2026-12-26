@@ -208,8 +208,7 @@ fn foreign_object<D: Dom + ?Sized>(dom: &D, node: NodeId, out: &mut String) {
         .collect();
     let transform = dom
         .attribute(node, "transform")
-        .map(|value| format!(" transform=\"{}\"", escape(&value)))
-        .unwrap_or_default();
+        .map_or_default(|value| format!(" transform=\"{}\"", escape(&value)));
     let _ = write!(out, "<g{transform}>");
     for (index, line) in text.iter().enumerate() {
         #[allow(clippy::cast_precision_loss)]
@@ -222,8 +221,7 @@ fn foreign_object<D: Dom + ?Sized>(dom: &D, node: NodeId, out: &mut String) {
         };
         let fill = color
             .as_deref()
-            .map(|color| format!(" fill=\"{}\"", escape(color)))
-            .unwrap_or_default();
+            .map_or_default(|color| format!(" fill=\"{}\"", escape(color)));
         let _ = write!(
             out,
             "<text x=\"{anchor_x}\" y=\"{baseline}\" style=\"font-size: {size}px; text-anchor: {anchor}; dominant-baseline: central\"{fill}>{}</text>",

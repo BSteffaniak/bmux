@@ -608,8 +608,7 @@ impl PortsPlugin {
     /// Every live share, with its link.
     fn shares_with_links(&self) -> Vec<ports_types::Share> {
         self.keeper()
-            .map(|keeper| keeper.list().iter().map(shares::wire).collect())
-            .unwrap_or_default()
+            .map_or_default(|keeper| keeper.list().iter().map(shares::wire).collect())
     }
 }
 

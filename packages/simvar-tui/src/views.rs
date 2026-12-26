@@ -1775,15 +1775,12 @@ fn threads(app: &App, ui: &mut Ui<'_, '_, '_>, area: Rect) {
     );
     let names: Vec<(String, String, String)> = scheduler.map_or_else(
         || {
-            index
-                .as_ref()
-                .map(|i| {
-                    i.threads
-                        .iter()
-                        .map(|n| (n.clone(), String::new(), String::new()))
-                        .collect()
-                })
-                .unwrap_or_default()
+            index.as_ref().map_or_default(|i| {
+                i.threads
+                    .iter()
+                    .map(|n| (n.clone(), String::new(), String::new()))
+                    .collect()
+            })
         },
         |s| {
             s.threads

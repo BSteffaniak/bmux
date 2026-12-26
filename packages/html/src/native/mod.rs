@@ -607,8 +607,7 @@ impl NativePage {
                     "range" => ReplacedContent::sized(12.0 * cw, ch),
                     "submit" | "reset" | "button" => {
                         let label = crate::controls::display_text(&self.native, ext(id))
-                            .map(|(text, _)| text)
-                            .unwrap_or_default();
+                            .map_or_default(|(text, _)| text);
                         ReplacedContent::sized(text_cells(&label).max(1.0) * cw, ch)
                             .with_text_baseline()
                     }
@@ -622,8 +621,7 @@ impl NativePage {
             ),
             (true, "select") => {
                 let label = crate::controls::display_text(&self.native, ext(id))
-                    .map(|(text, _)| text)
-                    .unwrap_or_default();
+                    .map_or_default(|(text, _)| text);
                 ReplacedContent::sized(text_cells(&label).max(1.0) * cw, ch).with_text_baseline()
             }
             (true, "meter" | "progress") => ReplacedContent::sized(10.0 * cw, ch),
@@ -881,10 +879,7 @@ impl NativePage {
     #[cfg(test)]
     fn layout_stats(&self) -> (bmux_layout::LayoutStats, u64) {
         (
-            self.boxes
-                .as_ref()
-                .map(LayoutTree::stats)
-                .unwrap_or_default(),
+            self.boxes.as_ref().map_or_default(LayoutTree::stats),
             self.rebuilds,
         )
     }

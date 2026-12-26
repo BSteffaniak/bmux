@@ -152,15 +152,14 @@ async fn personal(req: &MoveSelectionRequest, host: &PluginHostServices) -> Resu
             .workspaces
             .iter()
             .find(|arrangement| arrangement.workspace_id == req.workspace)
-            .map(|arrangement| {
+            .map_or_default(|arrangement| {
                 arrangement
                     .members
                     .iter()
                     .map(|member| member.context_id)
                     .filter(|id| live.contains(id))
                     .collect()
-            })
-            .unwrap_or_default();
+            });
         if req.tabs.iter().any(|id| !order.contains(id)) {
             return Err("Selection is no longer in this view".into());
         }

@@ -631,9 +631,9 @@ bmux_cpu_dispatch::dispatch! {
             }
         };
         if modes.is_i4x4 {
-            for n in 0..16 {
+            for (n, &mode) in modes.luma.iter().enumerate() {
                 let at = Y_OFF + (n / 4) * 4 * BPS + (n % 4) * 4;
-                predict::predict4(work, at, modes.luma[n]);
+                predict::predict4(work, at, mode);
                 add(work, n, at);
             }
         } else {

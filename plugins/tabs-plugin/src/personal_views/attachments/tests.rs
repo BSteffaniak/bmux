@@ -286,14 +286,13 @@ fn members(projection: &PersonalViewProjection, workspace: Uuid) -> Vec<(Uuid, S
         .workspaces
         .iter()
         .find(|arrangement| arrangement.workspace_id == workspace)
-        .map(|arrangement| {
+        .map_or_default(|arrangement| {
             arrangement
                 .members
                 .iter()
                 .map(|member| (member.context_id, member.name.clone(), member.active))
                 .collect()
         })
-        .unwrap_or_default()
 }
 
 fn names(projection: &PersonalViewProjection) -> Vec<String> {

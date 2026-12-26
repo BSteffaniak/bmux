@@ -200,8 +200,7 @@ impl Carried {
             // record is its report (`link_report`).
             Self::Link(link, link_host) => link_host
                 .current_connection(link)
-                .map(|connection| connection.observation())
-                .unwrap_or_default(),
+                .map_or_default(|connection| connection.observation()),
         }
     }
 
@@ -1157,10 +1156,7 @@ async fn serve_link(accepted: links::AcceptedLink, shared: Shared) {
     };
     let revocation = binding.revocation();
     let device = context.trust.get(&device_key);
-    let device_name = device
-        .as_ref()
-        .map(|device| device.name.clone())
-        .unwrap_or_default();
+    let device_name = device.as_ref().map_or_default(|device| device.name.clone());
     let since = Instant::now();
     // Subscribed before any forward is joined, so a role change ends every
     // forward joined under the old role.
@@ -1263,10 +1259,7 @@ async fn serve_session(
         delegation::admit(answer).await;
     }
     let device = context.trust.get(&device_key);
-    let device_name = device
-        .as_ref()
-        .map(|device| device.name.clone())
-        .unwrap_or_default();
+    let device_name = device.as_ref().map_or_default(|device| device.name.clone());
     let since = Instant::now();
     let audited = |kind: AuditKind| {
         device.as_ref().map_or_else(

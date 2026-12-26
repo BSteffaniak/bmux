@@ -1117,8 +1117,7 @@ fn emit_variant_case(
         // A newtype variant: serde writes the value where a struct case
         // writes its fields, in every tagging.
         let adapter = serde_bytes_adapter(value)
-            .map(|adapter| format!("#[serde(with = \"{adapter}\")] "))
-            .unwrap_or_default();
+            .map_or_default(|adapter| format!("#[serde(with = \"{adapter}\")] "));
         let _ = writeln!(
             out,
             "        {case_name}({adapter}{}),",

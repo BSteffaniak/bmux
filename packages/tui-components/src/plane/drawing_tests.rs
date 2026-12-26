@@ -397,7 +397,7 @@ fn style_at(buffer: &Buffer, x: f64, y: f64) -> Style {
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     // Test coordinates are small and on the buffer.
     let point = bmux_tui::geometry::Point::new(x.floor() as u16, y.floor() as u16);
-    buffer.get(point).map(|cell| cell.style).unwrap_or_default()
+    buffer.get(point).map_or_default(|cell| cell.style)
 }
 
 /// Items 0..4 in a row: other, selected, faded other, hovered.

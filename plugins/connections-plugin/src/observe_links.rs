@@ -64,14 +64,12 @@ pub fn route_lines(report: &Value) -> Vec<String> {
 /// candidate (best first) with its kind, measurements and score by
 /// criterion.
 fn decision_lines(label: &str, decision: &Value) -> Vec<String> {
-    serde_json::from_value::<RouteDecision>(decision.clone())
-        .map(|decision| {
-            format!("{label}: {decision:#}")
-                .lines()
-                .map(str::to_owned)
-                .collect()
-        })
-        .unwrap_or_default()
+    serde_json::from_value::<RouteDecision>(decision.clone()).map_or_default(|decision| {
+        format!("{label}: {decision:#}")
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    })
 }
 
 /// Each throttled route's evidence: who caught it, the plateau's rates,
@@ -94,8 +92,7 @@ fn stream_lines(report: &Value) -> Vec<String> {
         .get("resumable")
         .filter(|streams| !streams.is_null())
         .and_then(|streams| serde_json::from_value::<ResumableReport>(streams.clone()).ok())
-        .map(|streams| vec![format!("Streams: {streams}")])
-        .unwrap_or_default()
+        .map_or_default(|streams| vec![format!("Streams: {streams}")])
 }
 
 /// A link report's lines below its title: routes, this side's latest
@@ -185,8 +182,7 @@ pub fn connector_lines(report: &Value) -> Vec<String> {
         }
     }
     serde_json::from_value::<ConnectorReport>(report)
-        .map(|report| report.to_string().lines().map(str::to_owned).collect())
-        .unwrap_or_default()
+        .map_or_default(|report| report.to_string().lines().map(str::to_owned).collect())
 }
 
 /// A connector report as text, under `title` (see [`connector_lines`]).

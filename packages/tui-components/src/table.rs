@@ -199,15 +199,12 @@ impl TableRow {
     /// Return plain text for one cell, joining multiline content with newlines.
     #[must_use]
     pub fn cell_plain_text(&self, index: usize) -> String {
-        self.cells
-            .get(index)
-            .map(|cell| {
-                cell.iter()
-                    .map(Line::plain_text)
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            })
-            .unwrap_or_default()
+        self.cells.get(index).map_or_default(|cell| {
+            cell.iter()
+                .map(Line::plain_text)
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
     }
 
     /// Return this row with disabled state set.

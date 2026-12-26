@@ -537,7 +537,7 @@ impl BmuxSnapshotOrchestrator {
         let discovery = |catalog: &Option<Arc<crate::managed_catalog::ManagedCatalog>>| {
             let catalog = catalog.clone();
             on_pool("snapshot-discovery", move || {
-                catalog.map_or_else(|| Ok(None), |catalog| catalog.discovery().map(Some))
+                catalog.map_or(Ok(None), |catalog| catalog.discovery().map(Some))
             })
         };
         match self.read_envelope().await? {
@@ -644,17 +644,13 @@ impl BmuxSnapshotOrchestrator {
         } else {
             self.path.as_ref().is_some_and(switchy_fs::exists)
         };
-        let (last_write, last_restore, last_err) = self
-            .status
-            .lock()
-            .map(|s| {
-                (
-                    s.last_write_epoch_ms,
-                    s.last_restore_epoch_ms,
-                    s.last_restore_error.clone(),
-                )
-            })
-            .unwrap_or_default();
+        let (last_write, last_restore, last_err) = self.status.lock().map_or_default(|s| {
+            (
+                s.last_write_epoch_ms,
+                s.last_restore_epoch_ms,
+                s.last_restore_error.clone(),
+            )
+        });
         SnapshotStatusReport {
             enabled,
             path: path_display,

@@ -302,10 +302,7 @@ pub struct WorkspacesPlugin {
 
 impl WorkspacesPlugin {
     fn events(&self) -> WorkspaceEvents {
-        self.events
-            .read()
-            .map(|events| events.clone())
-            .unwrap_or_default()
+        self.events.read().map_or_default(|events| events.clone())
     }
 
     /// Run one hand-declared command on this instance with the command's own
@@ -1462,8 +1459,8 @@ fn parse_selector_argument(
 ) -> Result<WorkspaceSelector, String> {
     let target = positional_value_at(&context.arguments, index)
         .ok_or_else(|| "missing TARGET".to_string())?;
-    Ok(Uuid::parse_str(&target).map_or_else(
-        |_| WorkspaceSelector {
+    Ok(Uuid::parse_str(&target).map_or(
+        WorkspaceSelector {
             id: None,
             name: Some(target),
         },

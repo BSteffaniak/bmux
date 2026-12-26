@@ -106,10 +106,7 @@ async fn host_view(paths: &bmux_config::ConfigPaths) -> Result<HostView> {
         status: HostingStatus {
             enabled: false,
             source: crate::host::source(&settings, stored.preference).to_owned(),
-            endpoint_id: stored
-                .host_key
-                .map(|key| key.to_string())
-                .unwrap_or_default(),
+            endpoint_id: stored.host_key.map_or_default(|key| key.to_string()),
             bound_addrs: Vec::new(),
             relay_mode: crate::relay::name(&settings.relay).to_owned(),
             relay: None,

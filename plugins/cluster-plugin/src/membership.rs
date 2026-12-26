@@ -1472,8 +1472,7 @@ pub fn current_node_identity(
 pub fn local_members(caller: &impl ClusterRuntimeOps) -> Result<ClusterMemberList, String> {
     let cluster_id = load_cluster_id(caller)?.map(|value| value.to_string());
     let members = load_membership_state(caller)?
-        .map(|state| state.members.into_values().collect())
-        .unwrap_or_default();
+        .map_or_default(|state| state.members.into_values().collect());
     Ok(ClusterMemberList {
         membership_epoch: None,
         cluster_id,

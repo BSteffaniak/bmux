@@ -781,14 +781,11 @@ impl WebHost for PageHost {
                 page.attribute(element, "sandbox"),
             )
         };
-        let tokens: Vec<String> = sandbox
-            .as_deref()
-            .map(|s| {
-                s.split_ascii_whitespace()
-                    .map(str::to_ascii_lowercase)
-                    .collect()
-            })
-            .unwrap_or_default();
+        let tokens: Vec<String> = sandbox.as_deref().map_or_default(|s| {
+            s.split_ascii_whitespace()
+                .map(str::to_ascii_lowercase)
+                .collect()
+        });
         let sandboxed = sandbox.is_some();
         let scripts = !sandboxed || tokens.iter().any(|t| t == "allow-scripts");
         let opaque = sandboxed && !tokens.iter().any(|t| t == "allow-same-origin");
@@ -1344,8 +1341,7 @@ impl WebHost for PageHost {
             self.canvases
                 .borrow_mut()
                 .get_mut(&node)
-                .map(|canvas| canvas.read(x, y, w, h))
-                .unwrap_or_default()
+                .map_or_default(|canvas| canvas.read(x, y, w, h))
         }
         #[cfg(not(feature = "canvas"))]
         {
@@ -1411,8 +1407,7 @@ impl QuickJs {
         let storage = hooks
             .storage
             .as_ref()
-            .map(|hook| hook.load(assets.base()))
-            .unwrap_or_default();
+            .map_or_default(|hook| hook.load(assets.base()));
         let origin = serialized_origin(assets.base());
         let host = Rc::new(PageHost {
             page,

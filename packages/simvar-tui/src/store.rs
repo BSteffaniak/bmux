@@ -731,11 +731,7 @@ impl Store {
             self.distinct_traces += 1;
         }
         if !success {
-            let report = run
-                .outcome
-                .as_ref()
-                .map(|o| o.report.clone())
-                .unwrap_or_default();
+            let report = run.outcome.as_ref().map_or_default(|o| o.report.clone());
             let signature = signature(&report);
             if let Some(index) = self.failures.iter().position(|g| g.signature == signature) {
                 let group = &mut self.failures[index];

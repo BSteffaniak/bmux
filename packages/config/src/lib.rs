@@ -2978,6 +2978,8 @@ pub enum PluginSourceConfig {
 }
 
 impl<'de> Deserialize<'de> for PluginSourceConfig {
+    // The empty enum is the field list serde's derive generates for `Bundled {}`.
+    #[allow(clippy::empty_enums)]
     fn deserialize<D: serde::Deserializer<'de>>(
         deserializer: D,
     ) -> std::result::Result<Self, D::Error> {

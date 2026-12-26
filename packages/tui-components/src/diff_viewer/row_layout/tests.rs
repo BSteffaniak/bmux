@@ -48,8 +48,7 @@ fn symbol(buffer: &Buffer, column: usize, row: usize) -> String {
             u16::try_from(column).unwrap(),
             u16::try_from(row).unwrap(),
         ))
-        .map(|cell| cell.symbol.to_string())
-        .unwrap_or_default()
+        .map_or_default(|cell| cell.symbol.to_string())
 }
 
 fn row_text(buffer: &Buffer, columns: Range<usize>, row: usize) -> String {

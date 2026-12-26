@@ -7744,8 +7744,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
     let terminal_output_wake = view_state.terminal_outputs.wake();
     let allocation_wake = allocation_feedback
         .read()
-        .map(|feedback| feedback.wake())
-        .unwrap_or_default();
+        .map_or_default(|feedback| feedback.wake());
 
     // Honour any startup gates this runtime's frontends registered. Attach startup blocks briefly for each gate so
     // subsystems like the decoration renderer have a chance to publish
@@ -8292,22 +8291,20 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                         Event::Resize(columns, rows)
                     }
                     AttachHostEvent::Native(NativeAttachEvent::SetPaneZoomTracked { target, scale_millis, settlement }) => {
-                        let accepted = if native_identity_is_current(&view_state, terminal, target.identity) {
-                            match super::pane_zoom_native::set_target(&mut view_state, &mut client, target, scale_millis).await {
+                        let accepted = native_identity_is_current(&view_state, terminal, target.identity)
+                            && match super::pane_zoom_native::set_target(&mut view_state, &mut client, target, scale_millis).await {
                                 Ok(accepted) => accepted,
                                 Err(error) => { switchy_log::warn!(%error, "local pane zoom request rejected"); false }
-                            }
-                        } else { false };
+                            };
                         settlement.settle(accepted);
                         break 'host_input;
                     }
                     AttachHostEvent::Native(NativeAttachEvent::SetPaneZoom { target, scale_millis }) => {
-                        let accepted = if native_identity_is_current(&view_state, terminal, target.identity) {
-                            match super::pane_zoom_native::set_target(&mut view_state, &mut client, target, scale_millis).await {
+                        let accepted = native_identity_is_current(&view_state, terminal, target.identity)
+                            && match super::pane_zoom_native::set_target(&mut view_state, &mut client, target, scale_millis).await {
                                 Ok(accepted) => accepted,
                                 Err(error) => { switchy_log::warn!(%error, "local pane zoom request rejected"); false }
-                            }
-                        } else { false };
+                            };
                         if !accepted { super::pane_zoom_native::settle_dequeue(&view_state); }
                         break 'host_input;
                     }
@@ -8792,8 +8789,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
             () = allocation_wake.notified() => {
                 let pending = allocation_feedback
                     .write()
-                    .map(|mut feedback| feedback.take())
-                    .unwrap_or_default();
+                    .map_or_default(|mut feedback| feedback.take());
                 for invocation in pending {
                     execute_surface_action(&mut client, &mut view_state, true, &invocation).await;
                 }
@@ -8836,8 +8832,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
             () = alert_wake.notified() => {
                 let posted = attach_alerts
                     .write()
-                    .map(|mut alerts| alerts.take())
-                    .unwrap_or_default();
+                    .map_or_default(|mut alerts| alerts.take());
                 let admitted = alert_gate.admit(posted, Instant::now());
                 if !admitted.is_empty()
                     && let Err(error) = terminal.alert(&admitted)
@@ -11037,8 +11032,7 @@ pub(super) fn stream_resync_requests(view_state: &mut AttachViewState) -> Vec<(S
     let pending = view_state
         .stream_resyncs
         .lock()
-        .map(|mut pending| std::mem::take(&mut *pending))
-        .unwrap_or_default();
+        .map_or_default(|mut pending| std::mem::take(&mut *pending));
     // The observer's declaration is live (a browser feed's viewers come and go): read it now,
     // not only when a frame is delivered, and deliver the next frame whole for it.
     let before = view_state.presentation.picture_capabilities();
@@ -21009,8 +21003,7 @@ fn attach_input_pane_context_for_id(
             modes: view_state
                 .pane_buffers
                 .get(&pane_id)
-                .map(|buffer| attach_input_pane_modes(buffer.terminal_grid.grid()))
-                .unwrap_or_default(),
+                .map_or_default(|buffer| attach_input_pane_modes(buffer.terminal_grid.grid())),
         })
 }
 
@@ -24040,7 +24033,7 @@ mod tests {
             let (sender, _receiver) = switchy_async::sync::mpsc::channel(1);
             let route = attach_async_service_route(&ContractMode(checked), sender).unwrap();
             assert_eq!(
-                bmux_plugin_sdk::TypedDispatchClient::requires_service_contracts(&route.clone()),
+                bmux_plugin_sdk::TypedDispatchClient::requires_service_contracts(&route),
                 checked
             );
         }

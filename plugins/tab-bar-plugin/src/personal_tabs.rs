@@ -74,21 +74,19 @@ pub fn from_projection(
             .find(|tab| tab.workspace_id == workspace)
             .map(|tab| tab.workspace.clone())
     });
-    let tabs = arrangement
-        .map(|arrangement| {
-            arrangement
-                .members
-                .iter()
-                .map(|member| TabListEntry {
-                    id: member.context_id,
-                    name: member.name.clone(),
-                    active: selected.map_or(member.active, |id| id == member.context_id),
-                    workspace: workspace_label.clone().unwrap_or_default(),
-                    workspace_id: arrangement.workspace_id,
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+    let tabs = arrangement.map_or_default(|arrangement| {
+        arrangement
+            .members
+            .iter()
+            .map(|member| TabListEntry {
+                id: member.context_id,
+                name: member.name.clone(),
+                active: selected.map_or(member.active, |id| id == member.context_id),
+                workspace: workspace_label.clone().unwrap_or_default(),
+                workspace_id: arrangement.workspace_id,
+            })
+            .collect()
+    });
     Some(ProjectedTabs {
         workspace_id,
         workspace_label,

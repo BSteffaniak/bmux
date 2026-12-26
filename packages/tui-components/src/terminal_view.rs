@@ -534,8 +534,7 @@ impl TerminalState {
                             start..start.saturating_add(count).min(reflowed.rows),
                             usize::MAX,
                         )
-                        .map(|window| window.rows)
-                        .unwrap_or_default()
+                        .map_or_default(|window| window.rows)
                 })
                 .unwrap_or_default(),
         }

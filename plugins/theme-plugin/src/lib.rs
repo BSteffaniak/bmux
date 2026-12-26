@@ -2030,10 +2030,7 @@ fn builtin_theme_settings_form_field(
                 .unwrap_or(false),
         },
         ThemeSettingsFormFieldType::Text => bmux_plugin_sdk::PromptFormFieldKind::Text {
-            initial_value: default
-                .as_ref()
-                .map(component_setting_string)
-                .unwrap_or_default(),
+            initial_value: default.as_ref().map_or_default(component_setting_string),
             placeholder: field.placeholder.clone(),
             validation: None,
         },
@@ -2046,10 +2043,7 @@ fn builtin_theme_settings_form_field(
             max: field.max,
         },
         ThemeSettingsFormFieldType::Number => bmux_plugin_sdk::PromptFormFieldKind::Number {
-            initial_value: default
-                .as_ref()
-                .map(component_setting_string)
-                .unwrap_or_default(),
+            initial_value: default.as_ref().map_or_default(component_setting_string),
             min: field.min.map(|value| value.to_string()),
             max: field.max.map(|value| value.to_string()),
         },

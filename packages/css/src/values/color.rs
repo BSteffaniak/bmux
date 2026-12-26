@@ -1176,9 +1176,9 @@ impl AbsoluteColor {
             if component.is_none()
                 && let Some(kind) = category(self.space, index)
             {
-                for target in 0..3 {
+                for (target, component) in converted.components.iter_mut().enumerate() {
                     if category(space, target) == Some(kind) {
-                        converted.components[target] = None;
+                        *component = None;
                     }
                 }
             }

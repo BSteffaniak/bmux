@@ -726,7 +726,7 @@ impl CompanionState {
         let group_overrides = groups_memory
             .as_deref()
             .and_then(|file| std::fs::read_to_string(file).ok())
-            .map(|text| {
+            .map_or_default(|text| {
                 text.lines()
                     .filter_map(|line| {
                         let line = line.trim();
@@ -736,8 +736,7 @@ impl CompanionState {
                         Uuid::parse_str(id).ok().map(|id| (id, collapsed))
                     })
                     .collect()
-            })
-            .unwrap_or_default();
+            });
         let width = width_memory
             .as_deref()
             .and_then(|file| std::fs::read_to_string(file).ok())
@@ -989,13 +988,11 @@ impl CompanionState {
         } else {
             None
         };
-        let title_style = fact.as_ref().map_or_else(
-            || {
-                if tab.active {
-                    palette.strong
-                } else {
-                    palette.text
-                }
+        let title_style = fact.as_ref().map_or(
+            if tab.active {
+                palette.strong
+            } else {
+                palette.text
             },
             |fact| fact_style(fact.role, palette.text),
         );
@@ -3274,16 +3271,13 @@ mod tests {
 
     /// The sidebar's surfaces the host shows.
     fn shown_surfaces(registry: &PluginSurfaceRegistry) -> Vec<PluginSurface> {
-        registry
-            .owner_snapshot(OWNER)
-            .map(|snapshot| {
-                snapshot
-                    .surfaces
-                    .into_iter()
-                    .filter(|surface| surface.visible)
-                    .collect()
-            })
-            .unwrap_or_default()
+        registry.owner_snapshot(OWNER).map_or_default(|snapshot| {
+            snapshot
+                .surfaces
+                .into_iter()
+                .filter(|surface| surface.visible)
+                .collect()
+        })
     }
 
     /// Everything a surface paints: its plain ops, then its keyed items in

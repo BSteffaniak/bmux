@@ -904,7 +904,7 @@ impl RenderExtensionRegistry {
     /// does not hold the registry lock.
     #[must_use]
     pub fn snapshot(&self) -> Vec<Arc<dyn AttachRenderExtension>> {
-        self.entries.read().map(|g| g.clone()).unwrap_or_default()
+        self.entries.read().map_or_default(|g| g.clone())
     }
 
     /// Resolve an owning plugin's remote-input contract in this registry.

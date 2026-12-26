@@ -68,9 +68,8 @@ impl Apps {
         for problem in problems {
             eprintln!("bmux-ports: {problem}");
         }
-        let found = bmux_ports_discovery::Snapshot::read()
-            .map(|snapshot| snapshot.named())
-            .unwrap_or_default();
+        let found =
+            bmux_ports_discovery::Snapshot::read().map_or_default(|snapshot| snapshot.named());
         let mut addresses = BTreeMap::new();
         let mut requests = Vec::new();
         for entry in exposed {

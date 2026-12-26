@@ -1096,8 +1096,7 @@ fn live_prefix(handle: &LiveHandle) -> String {
     handle
         .inner
         .lock()
-        .map(|state| format!("live:{}#", state.key))
-        .unwrap_or_default()
+        .map_or_default(|state| format!("live:{}#", state.key))
 }
 
 /// A live handle's items, placed where the view last put it.

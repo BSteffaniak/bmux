@@ -125,7 +125,6 @@ fn the_fit_is_the_best_of_all_patterns() {
             let patterns = 1..1_usize << (count - 1);
             // Fractions compared exactly: the greatest, and of equals the lowest pattern.
             let exact = patterns
-                .clone()
                 .map(|pattern| (score(pixels, pattern), pattern))
                 .reduce(|best, next| {
                     let ((a, b), (c, d)) = (best.0, next.0);

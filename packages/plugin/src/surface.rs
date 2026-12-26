@@ -1689,16 +1689,13 @@ impl PluginSurfaceRegistry {
     /// Return shared handles to all currently retained surfaces without deep-cloning payloads.
     #[must_use]
     pub fn surface_arcs(&self) -> Vec<switchy_thread::sync::Arc<PluginSurface>> {
-        self.state
-            .read()
-            .map(|state| {
-                state
-                    .owners
-                    .values()
-                    .flat_map(|stored| stored.surfaces.iter().cloned())
-                    .collect()
-            })
-            .unwrap_or_default()
+        self.state.read().map_or_default(|state| {
+            state
+                .owners
+                .values()
+                .flat_map(|stored| stored.surfaces.iter().cloned())
+                .collect()
+        })
     }
 
     #[must_use]

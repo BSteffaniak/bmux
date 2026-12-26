@@ -1897,7 +1897,7 @@ fn layout_lines(
         while frames.len() > 1 {
             close_frame(e, &mut frames, &boxes, line_x0, cb, &shift_at);
         }
-        let children = frames.pop().map(|f| f.1).unwrap_or_default();
+        let children = frames.pop().map_or_default(|f| f.1);
         let baseline = boxes[0].baseline;
         let mut line = Fragment::new(
             FragmentKind::Line { baseline },

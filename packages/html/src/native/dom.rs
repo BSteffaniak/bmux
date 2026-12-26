@@ -52,8 +52,7 @@ impl Dom for NativeDom {
 
     fn children(&self, node: NodeId) -> Vec<NodeId> {
         self.id(node)
-            .map(|id| self.dom.children(id).map(ext).collect())
-            .unwrap_or_default()
+            .map_or_default(|id| self.dom.children(id).map(ext).collect())
     }
 
     fn kind(&self, node: NodeId) -> Option<NodeKind> {
@@ -80,8 +79,7 @@ impl Dom for NativeDom {
 
     fn attribute_names(&self, node: NodeId) -> Vec<String> {
         self.id(node)
-            .map(|id| self.dom.attribute_names(id))
-            .unwrap_or_default()
+            .map_or_default(|id| self.dom.attribute_names(id))
     }
 
     fn text_content(&self, node: NodeId) -> String {

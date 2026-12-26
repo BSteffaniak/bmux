@@ -299,8 +299,8 @@ fn options(config: &Config) -> Options {
         show_values: get("showValues")
             .and_then(ConfigValue::as_bool)
             .unwrap_or(true),
-        prefix: text("prefix").map(|t| sanitize(&t)).unwrap_or_default(),
-        suffix: text("suffix").map(|t| sanitize(&t)).unwrap_or_default(),
+        prefix: text("prefix").map_or_default(|t| sanitize(&t)),
+        suffix: text("suffix").map_or_default(|t| sanitize(&t)),
         alignment: match text("nodeAlignment").as_deref() {
             Some("left") => Alignment::Left,
             Some("right") => Alignment::Right,

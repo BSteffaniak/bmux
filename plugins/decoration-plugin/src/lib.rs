@@ -1184,17 +1184,12 @@ fn json_array_is_empty(value: &serde_json::Value) -> bool {
 }
 
 fn component_settings_json(spec: &DecorationComponentSpec) -> serde_json::Value {
-    serde_json::Value::Object(
-        spec.settings
-            .as_ref()
-            .map(|settings| {
-                settings
-                    .iter()
-                    .map(|(key, value)| (key.clone(), serde_json::Value::String(value.clone())))
-                    .collect()
-            })
-            .unwrap_or_default(),
-    )
+    serde_json::Value::Object(spec.settings.as_ref().map_or_default(|settings| {
+        settings
+            .iter()
+            .map(|(key, value)| (key.clone(), serde_json::Value::String(value.clone())))
+            .collect()
+    }))
 }
 
 fn record_component_script_perf(
@@ -1565,23 +1560,21 @@ fn combine_input_specs(specs: &[&DecorationInputSpec]) -> Option<InputHookFilter
 }
 
 fn empty_surface_for(state: &State, pane_id: Uuid) -> SurfaceDecoration {
-    let (rect, content_rect) = geometry_for_pane(state, pane_id).map_or_else(
-        || {
-            (
-                Rect {
-                    x: 0,
-                    y: 0,
-                    w: 0,
-                    h: 0,
-                },
-                Rect {
-                    x: 0,
-                    y: 0,
-                    w: 0,
-                    h: 0,
-                },
-            )
-        },
+    let (rect, content_rect) = geometry_for_pane(state, pane_id).map_or(
+        (
+            Rect {
+                x: 0,
+                y: 0,
+                w: 0,
+                h: 0,
+            },
+            Rect {
+                x: 0,
+                y: 0,
+                w: 0,
+                h: 0,
+            },
+        ),
         |g| (g.rect.clone(), g.content_rect.clone()),
     );
     SurfaceDecoration {
@@ -4651,7 +4644,7 @@ mod tests {
         use std::task::{Context, Poll};
         let waker = std::task::Waker::noop();
         let mut cx = Context::from_waker(waker);
-        let mut pinned = Box::pin(fut);
+        let mut pinned = std::pin::pin!(fut);
         loop {
             match pinned.as_mut().poll(&mut cx) {
                 Poll::Ready(v) => return v,
@@ -4869,7 +4862,7 @@ mod tests {
             .build_scene()
             .surfaces
             .get(&pane)
-            .map(|surface| {
+            .map_or_default(|surface| {
                 surface
                     .paint_commands
                     .iter()
@@ -4879,7 +4872,6 @@ mod tests {
                     })
                     .collect()
             })
-            .unwrap_or_default()
     }
 
     /// A theme applied on the engine thread must keep receiving metrics

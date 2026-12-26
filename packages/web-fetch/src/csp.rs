@@ -658,8 +658,7 @@ impl CspDecision {
         }
         let report_uri = policy
             .directive("report-uri")
-            .map(|d| d.value.clone())
-            .unwrap_or_default();
+            .map_or_default(|d| d.value.clone());
         let report_to = policy
             .directive("report-to")
             .and_then(|d| d.value.first().cloned());

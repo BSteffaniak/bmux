@@ -22,7 +22,7 @@ const MAX_FRAME: usize = 4096;
 const ESC_WAIT: Duration = Duration::from_millis(30);
 
 /// Former name of [`RawInputPacket`], from when raw input was Linux-only.
-#[deprecated(note = "renamed to `RawInputPacket`")]
+#[deprecated(since = "0.0.1-alpha.5", note = "renamed to `RawInputPacket`")]
 pub type LinuxInputPacket = RawInputPacket;
 
 /// Lossless raw input packet. Opaque bytes are never interpreted as application text.

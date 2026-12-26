@@ -419,9 +419,7 @@ impl PluginLayoutRegistry {
             .write()
             .map_err(|_| PluginLayoutPublishError::ConflictingRevision)?;
         let current = snapshots.get(owner);
-        let mut requests = current
-            .map(|snapshot| snapshot.requests.clone())
-            .unwrap_or_default();
+        let mut requests = current.map_or_default(|snapshot| snapshot.requests.clone());
         if !edit(&mut requests) {
             return Ok(PluginLayoutPublishOutcome::Unchanged);
         }
@@ -499,15 +497,12 @@ impl PluginLayoutRegistry {
     /// Snapshot all retained requests for deterministic host-side resolution.
     #[must_use]
     pub fn requests(&self) -> Vec<PluginLayoutRequest> {
-        self.snapshots
-            .read()
-            .map(|snapshots| {
-                snapshots
-                    .values()
-                    .flat_map(|snapshot| snapshot.requests.iter().cloned())
-                    .collect()
-            })
-            .unwrap_or_default()
+        self.snapshots.read().map_or_default(|snapshots| {
+            snapshots
+                .values()
+                .flat_map(|snapshot| snapshot.requests.iter().cloned())
+                .collect()
+        })
     }
 
     #[must_use]

@@ -595,8 +595,7 @@ impl Inner {
             for directory in artifact_directories(&plugin.join(role_name(component))) {
                 let name = directory
                     .file_name()
-                    .map(|name| name.to_string_lossy().into_owned())
-                    .unwrap_or_default();
+                    .map_or_default(|name| name.to_string_lossy().into_owned());
                 let needed = named
                     .iter()
                     .copied()

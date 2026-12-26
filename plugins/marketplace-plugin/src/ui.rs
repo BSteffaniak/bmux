@@ -482,8 +482,7 @@ impl Flows {
         };
         let also = here
             .as_ref()
-            .map(|here| format!(", and its clients' part from {}", here.name))
-            .unwrap_or_default();
+            .map_or_default(|here| format!(", and its clients' part from {}", here.name));
         let question = Dialog::new(
             format!("Remove {}?", self.name(id)),
             vec![Line::Text(format!(

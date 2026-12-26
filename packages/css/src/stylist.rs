@@ -671,7 +671,7 @@ impl Collector<'_> {
                 CssRule::Container(name, condition, rules) => {
                     self.data.has_container_rules = true;
                     let mut list: Vec<(Option<Arc<str>>, Arc<ContainerCondition>)> =
-                        containers.map(|c| c.to_vec()).unwrap_or_default();
+                        containers.map_or_default(|c| c.to_vec());
                     list.push((name.clone(), condition.clone()));
                     let list: ContainerConditions = list.into();
                     self.rules(rules, origin, layer, Some(&list));
@@ -1633,7 +1633,7 @@ impl Stylist {
                         ),
                     ));
                     if cacheable && cache.len() < SHARING_CACHE_LIMIT {
-                        cache.insert(key, (style.clone(), parent_style.clone()));
+                        cache.insert(key, (style.clone(), parent_style));
                     }
                     style
                 };

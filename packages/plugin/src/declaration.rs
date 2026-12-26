@@ -211,7 +211,7 @@ impl PluginDeclaration {
                 });
             }
 
-            let mut seen_paths = BTreeSet::from([canonical_path.clone()]);
+            let mut seen_paths = BTreeSet::from([canonical_path]);
             for alias in &command.aliases {
                 if alias.is_empty() || alias.iter().any(std::string::String::is_empty) {
                     return Err(PluginError::InvalidPluginCommandPath {

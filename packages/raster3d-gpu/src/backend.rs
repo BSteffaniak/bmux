@@ -329,10 +329,12 @@ impl GpuBackend {
         // First, as the frames after it build on it.
         if let Some(ticket) = job.cells {
             let timeout = self.timeout;
-            let cells = self.views.get_mut(&job.stream).map_or_else(
-                || Err(ReadbackError::Unknown),
-                |view| view.cells.collect(ticket, timeout),
-            );
+            let cells = self
+                .views
+                .get_mut(&job.stream)
+                .map_or(Err(ReadbackError::Unknown), |view| {
+                    view.cells.collect(ticket, timeout)
+                });
             rendered = rendered.with_cells(cells.map_err(|error| self.failure(&error))?);
         }
         if let Some([colors, depths, tags]) = job.frame {

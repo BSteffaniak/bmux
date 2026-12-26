@@ -366,10 +366,7 @@ fn write<T>(
 
 impl SessionsPlugin {
     fn events(&self) -> SessionEvents {
-        self.events
-            .read()
-            .map(|events| events.clone())
-            .unwrap_or_default()
+        self.events.read().map_or_default(|events| events.clone())
     }
 
     fn manager(&self) -> Option<Arc<RwLock<SessionManager>>> {

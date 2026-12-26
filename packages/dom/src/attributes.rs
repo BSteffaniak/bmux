@@ -475,8 +475,8 @@ impl Dom {
                     self.note_change_strings(old, new);
                     self.invalidations.push(Invalidation::Class {
                         node: element,
-                        old: old.map(str::to_string).unwrap_or_default(),
-                        new: new.map(str::to_string).unwrap_or_default(),
+                        old: old.map_or_default(str::to_string),
+                        new: new.map_or_default(str::to_string),
                     });
                 }
             }
@@ -632,8 +632,7 @@ impl Dom {
     #[must_use]
     pub fn class_list(&self, element: NodeId) -> Vec<&str> {
         self.element_data(element)
-            .map(|d| d.classes.iter().map(|&c| self.atom(c)).collect())
-            .unwrap_or_default()
+            .map_or_default(|d| d.classes.iter().map(|&c| self.atom(c)).collect())
     }
 
     // ----- DOMTokenList -----------------------------------------------------------------

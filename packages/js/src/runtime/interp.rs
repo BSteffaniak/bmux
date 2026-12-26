@@ -4110,11 +4110,7 @@ impl Runtime {
                 }
             }
             DynRef::GlobalLex(n) => {
-                let v = self
-                    .global_lex
-                    .get(n)
-                    .map(|b| b.value.clone())
-                    .unwrap_or_default();
+                let v = self.global_lex.get(n).map_or_default(|b| b.value.clone());
                 if v.is_empty() {
                     let s = self.atoms.debug_name(name);
                     return self
@@ -4479,8 +4475,7 @@ impl Runtime {
                 let name = self
                     .atoms
                     .string(atom)
-                    .map(crate::string::ConstStr::to_rust_string)
-                    .unwrap_or_default();
+                    .map_or_default(crate::string::ConstStr::to_rust_string);
                 // Made in the realm that owns the holder, whichever realm touches it.
                 let fun = match entry.f {
                     super::LazyFn::Builtin(f) => self.with_realm(Realm(entry.realm), |rt| {

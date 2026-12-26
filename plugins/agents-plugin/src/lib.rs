@@ -328,8 +328,7 @@ impl AgentsState for AgentsPlugin {
         let panes = self
             .tracker
             .lock()
-            .map(|tracker| tracker.snapshot())
-            .unwrap_or_default();
+            .map_or_default(|tracker| tracker.snapshot());
         Ok(AgentSnapshot {
             panes,
             revision: REVISION.load(std::sync::atomic::Ordering::Relaxed),
@@ -683,8 +682,8 @@ fn report_sequence(
 ) -> String {
     format!(
         "\x1b]633;bmux;{marker};agent;{state};{};{}\x07",
-        agent.map(base64).unwrap_or_default(),
-        message.map(base64).unwrap_or_default()
+        agent.map_or_default(base64),
+        message.map_or_default(base64)
     )
 }
 

@@ -61,8 +61,7 @@ pub fn getter(rt: &mut Runtime, obj: Gc, key: PropertyKey, name: &str, f: Native
                 "get [{}]",
                 rt.atoms
                     .description(a)
-                    .map(crate::string::ConstStr::to_rust_string)
-                    .unwrap_or_default()
+                    .map_or_default(crate::string::ConstStr::to_rust_string)
             )
         }
         _ => format!("get {name}"),

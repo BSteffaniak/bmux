@@ -673,8 +673,7 @@ fn view_get(rt: &mut Runtime, this: &Value, args: &[Value], kind: TaKind) -> JsR
     let at = v.offset + usize::try_from(idx).unwrap_or(0);
     let mut raw = rt
         .buffer(v.buffer)
-        .map(|b| b.bytes[at..at + kind.size()].to_vec())
-        .unwrap_or_default();
+        .map_or_default(|b| b.bytes[at..at + kind.size()].to_vec());
     if !little {
         raw.reverse();
     }

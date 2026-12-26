@@ -52,8 +52,7 @@ fn cell_get(rt: &Runtime, g: Gc) -> Value {
     rt.heap
         .obj(g)
         .get_element(0)
-        .map(|p| p.slot.value())
-        .unwrap_or_default()
+        .map_or_default(|p| p.slot.value())
 }
 
 fn cell_set(rt: &mut Runtime, g: Gc, v: Value) {

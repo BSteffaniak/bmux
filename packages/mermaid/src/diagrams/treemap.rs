@@ -271,8 +271,7 @@ pub fn parse(pre: &Preprocessed) -> ParseResult<Treemap> {
         value_format: treemap_config
             .and_then(|t| t.get("valueFormat"))
             .and_then(ConfigValue::as_string)
-            .map(|f| ValueFormat::parse(&f))
-            .unwrap_or_default(),
+            .map_or_default(|f| ValueFormat::parse(&f)),
         show_values: treemap_config
             .and_then(|t| t.get("showValues"))
             .and_then(ConfigValue::as_bool)

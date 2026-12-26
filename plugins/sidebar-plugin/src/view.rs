@@ -153,7 +153,7 @@ impl CardRow {
             self.title_line(usize::try_from(content_width(width)).unwrap_or(usize::MAX))
                 .plain_text(),
             self.description(detail_width(width))
-                .map(|block| {
+                .map_or_default(|block| {
                     block
                         .text()
                         .lines
@@ -163,8 +163,7 @@ impl CardRow {
                         .join("\n")
                         .trim()
                         .to_string()
-                })
-                .unwrap_or_default(),
+                }),
             self.status.trim().to_string(),
         ]
     }

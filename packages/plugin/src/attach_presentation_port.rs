@@ -479,8 +479,7 @@ impl RegistryPresentationHost {
         let layouts = self
             .layouts
             .lock()
-            .map(|mut layouts| std::mem::take(&mut *layouts))
-            .unwrap_or_default();
+            .map_or_default(|mut layouts| std::mem::take(&mut *layouts));
         for id in layouts {
             self.allocations.remove(&id);
             self.output.remove_layout(&id);
@@ -576,11 +575,10 @@ impl AttachPresentationHost for RegistryPresentationHost {
     fn alert_state(&self) -> PresentationAlertState {
         self.alerts
             .read()
-            .map(|alerts| PresentationAlertState {
+            .map_or_default(|alerts| PresentationAlertState {
                 bell_policy: alerts.bell_policy(),
                 terminal_focused: alerts.terminal_focused(),
             })
-            .unwrap_or_default()
     }
 
     fn publish_facts(&self, snapshot: PresentationFactSnapshot) -> Result<(), String> {

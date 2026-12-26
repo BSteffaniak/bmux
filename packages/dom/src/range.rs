@@ -981,9 +981,7 @@ impl Dom {
     // ----- Selection ----------------------------------------------------------------------
 
     fn selection(&self, document: NodeId) -> SelectionData {
-        self.document_data(document)
-            .map(|d| d.selection)
-            .unwrap_or_default()
+        self.document_data(document).map_or_default(|d| d.selection)
     }
 
     fn set_selection_range(
@@ -1307,8 +1305,7 @@ impl Dom {
     #[must_use]
     pub fn selection_to_string(&self, document: NodeId) -> String {
         self.selection_range_data(document)
-            .map(|r| self.boundary_text(r.start, r.end))
-            .unwrap_or_default()
+            .map_or_default(|r| self.boundary_text(r.start, r.end))
     }
 }
 

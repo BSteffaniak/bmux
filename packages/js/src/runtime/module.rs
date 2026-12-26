@@ -386,14 +386,8 @@ impl Runtime {
         }
         let atoms = &self.atoms;
         bindings.sort_by(|a, b| {
-            let sa = atoms
-                .string(a.0)
-                .map(|s| s.units().to_vec())
-                .unwrap_or_default();
-            let sb = atoms
-                .string(b.0)
-                .map(|s| s.units().to_vec())
-                .unwrap_or_default();
+            let sa = atoms.string(a.0).map_or_default(|s| s.units().to_vec());
+            let sb = atoms.string(b.0).map_or_default(|s| s.units().to_vec());
             sa.cmp(&sb)
         });
         let env = self.modules.records[m].env;

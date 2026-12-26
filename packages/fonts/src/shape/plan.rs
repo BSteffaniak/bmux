@@ -165,7 +165,7 @@ impl<'a> Plan<'a> {
         language: Option<Language>,
         user_features: &[Feature],
     ) -> Self {
-        let gdef = face.table(tags::GDEF).map(Gdef::parse).unwrap_or_default();
+        let gdef = face.table(tags::GDEF).map_or_default(Gdef::parse);
         let script_tags = script.opentype_tags();
         let lang = language.map(|l| l.0);
         let gsub = face

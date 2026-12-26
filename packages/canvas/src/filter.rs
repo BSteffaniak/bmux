@@ -56,7 +56,7 @@ fn length(value: &ComponentValue, font_px: f64) -> Option<f64> {
             if unit.category() != UnitCategory::Length {
                 return None;
             }
-            unit.to_canonical(number.value).or_else(|| match unit {
+            unit.to_canonical(number.value).or(match unit {
                 Unit::Em | Unit::Rem => Some(number.value * font_px),
                 Unit::Ex | Unit::Ch => Some(number.value * font_px / 2.0),
                 _ => None,

@@ -691,327 +691,6 @@ fn failed(error: impl std::fmt::Display) -> RecoveryError {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn owned_directory_validation_accepts_platform_alias_ancestors_but_not_owned_symlinks() {
-        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
-        let store = ReservationStore::open(root.path()).unwrap();
-        assert_eq!(store.root, root.path());
-        #[cfg(unix)]
-        {
-            let alias = root.path().join("owned-alias");
-            std::os::unix::fs::symlink(root.path(), &alias).unwrap();
-            assert!(ReservationStore::open(&alias).is_err());
-            assert!(validate_authority_directory(&alias).is_err());
-        }
-        #[cfg(target_os = "macos")]
-        {
-            let alias_root = switchy_fs::standard::temp_dir::Builder::new()
-                .prefix("bmux-authority-alias-")
-                .tempdir_in("/tmp")
-                .unwrap();
-            assert!(ReservationStore::open(alias_root.path()).is_ok());
-        }
-    }
-
-    #[test]
-    #[cfg(not(feature = "simulator"))]
-    fn a_copy_of_the_open_lock_does_not_outlive_its_owner() {
-        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
-        let scope = super::super::managed_scope::Scope {
-            target: "a".repeat(64),
-            identity: "{}".into(),
-        };
-        drop(open_scoped_store(root.path(), Some(&scope)).unwrap());
-        let file = std::fs::File::open(root.path().join("owner.lock")).unwrap();
-        // What a child holds between fork and exec: the same open file.
-        let inherited = file.try_clone().unwrap();
-        let mut owner = ReservationStore::open(root.path()).unwrap();
-        owner.owner_lock = Some(OwnerLock::try_new(file.into()).unwrap());
-        assert!(open_scoped_store(root.path(), Some(&scope)).is_err());
-        drop(owner);
-        assert!(open_scoped_store(root.path(), Some(&scope)).is_ok());
-        drop(inherited);
-    }
-
-    #[test]
-    fn managed_target_writer_lock_excludes_other_owner_until_drop() {
-        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
-        let scope = super::super::managed_scope::Scope {
-            target: "a".repeat(64),
-            identity: "{}".into(),
-        };
-        let first = open_scoped_store(root.path(), Some(&scope)).unwrap();
-        assert!(open_scoped_store(root.path(), Some(&scope)).is_err());
-        drop(first);
-        let reopened = open_scoped_store(root.path(), Some(&scope)).unwrap();
-        drop(reopened);
-        let mismatch = super::super::managed_scope::Scope {
-            target: scope.target,
-            identity: "{\"different\":true}".into(),
-        };
-        assert!(open_scoped_store(root.path(), Some(&mismatch)).is_err());
-        assert!(
-            open_scoped_store(
-                root.path(),
-                Some(&super::super::managed_scope::Scope {
-                    target: "a".repeat(64),
-                    identity: "{}".into()
-                })
-            )
-            .is_ok()
-        );
-    }
-
-    #[test]
-    fn target_stores_never_adopt_legacy_or_foreign_receipts() {
-        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
-        let legacy = ReservationStore::open(root.path()).unwrap();
-        let target_a = ReservationStore::open(&root.path().join("targets").join("a")).unwrap();
-        let target_b = ReservationStore::open(&root.path().join("targets").join("b")).unwrap();
-        let options = ProgramOptions {
-            program: "/bin/sh".into(),
-            args: vec![],
-            cwd: None,
-            env: std::collections::BTreeMap::new(),
-            cols: 80,
-            rows: 24,
-        };
-        let mutation = crate::ids::new_uuid();
-        let retained = legacy
-            .reserve(mutation, options.clone(), |_| Ok(()))
-            .unwrap();
-        assert!(target_a.read(mutation).is_err());
-        assert!(target_b.read(mutation).is_err());
-        let selected = target_a.reserve(mutation, options, |_| Ok(())).unwrap();
-        assert_ne!(
-            selected.execution.execution_token,
-            retained.execution.execution_token
-        );
-        assert!(target_b.read(mutation).is_err());
-        assert_eq!(
-            legacy.read(mutation).unwrap().receipt.reservation.execution,
-            retained.execution
-        );
-    }
-
-    #[test]
-    fn target_marker_cannot_replace_retained_or_mismatched_authority() {
-        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
-        let marker = root.path().join("managed-target.json");
-        verify_or_create_marker(&marker, "{\"target\":\"a\"}").unwrap();
-        verify_or_create_marker(&marker, "{\"target\":\"a\"}").unwrap();
-        assert!(verify_or_create_marker(&marker, "{\"target\":\"b\"}").is_err());
-        let retained = switchy_fs::standard::temp_dir::tempdir().unwrap();
-        switchy_fs::sync::write(retained.path().join("launch-retained.json"), b"unknown").unwrap();
-        assert!(
-            verify_or_create_marker(&retained.path().join("managed-target.json"), "{}").is_err()
-        );
-        assert!(!retained.path().join("managed-target.json").exists());
-    }
-
-    #[test]
-    fn reopened_launch_admission_preserves_identity_phase_and_unknown_outcome() {
-        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
-        let mutation = crate::ids::new_uuid();
-        let options = ProgramOptions {
-            program: "/bin/sh".into(),
-            args: vec![],
-            cwd: None,
-            env: std::collections::BTreeMap::new(),
-            cols: 80,
-            rows: 24,
-        };
-        let store = ReservationStore::open(root.path()).unwrap();
-        let reservation = store
-            .reserve(mutation, options.clone(), |_| Ok(()))
-            .unwrap();
-        // Both sides of the launch-effect acknowledgment must survive owner loss.
-        for phase in [
-            LaunchPhase::Launching,
-            LaunchPhase::Running,
-            LaunchPhase::Uncertain,
-        ] {
-            let mut stored = store.read(mutation).unwrap();
-            stored.receipt.phase = phase;
-            stored.receipt.revision += 1;
-            store.commit(&stored).unwrap();
-            let expected = serde_json::to_vec(&stored.receipt).unwrap();
-            let reopened = ReservationStore::open(root.path()).unwrap();
-            let retry = reopened
-                .reserve(mutation, options.clone(), |_| Ok(()))
-                .unwrap();
-            assert_eq!(
-                serde_json::to_vec(&retry).unwrap(),
-                serde_json::to_vec(&reservation).unwrap()
-            );
-            let retained = reopened.read(mutation).unwrap();
-            assert_eq!(serde_json::to_vec(&retained.receipt).unwrap(), expected);
-            assert!(retained.receipt.exit_code.is_none());
-            assert!(retained.receipt.exit_signal.is_none());
-            assert!(!retained.receipt.cleanup_complete);
-            let mut conflicting = options.clone();
-            conflicting.args.push("different launch".into());
-            assert!(matches!(
-                reopened.reserve(mutation, conflicting, |_| Ok(())),
-                Err(RecoveryError::Conflict { .. })
-            ));
-        }
-    }
-
-    #[test]
-    fn input_admission_checks_running_exact_token_recovery_and_end() {
-        use bmux_pane_runtime_plugin_api::pane_runtime_execution_v4::{
-            TerminalCaptureIntegrity, TerminalExecutionPhase, TerminalExecutionStatus,
-        };
-        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
-        let store = ReservationStore::open(root.path()).unwrap();
-        let reservation = store
-            .reserve(
-                crate::ids::new_uuid(),
-                ProgramOptions {
-                    program: "/bin/echo".into(),
-                    args: vec![],
-                    cwd: None,
-                    env: std::collections::BTreeMap::new(),
-                    cols: 80,
-                    rows: 24,
-                },
-                |_| Ok(()),
-            )
-            .unwrap();
-        let reference = reservation.execution.clone();
-        let mut launch = store.read(reservation.launch_mutation_id).unwrap().receipt;
-        launch.phase = LaunchPhase::Running;
-        let mut state = TerminalExecutionStatus {
-            execution: reference.clone(), phase: TerminalExecutionPhase::Running,
-            lifecycle: bmux_pane_runtime_plugin_api::pane_runtime_execution_v4::TerminalLifecycle::ConventionalTerminalSession,
-            session_end: bmux_pane_runtime_plugin_api::pane_runtime_execution_v4::TerminalSessionEnd::Active,
-            terminal_session_ended: false, capture_integrity: TerminalCaptureIntegrity::Capturing,
-            exit_code: None, signal: None, output_drained: false, output_watermark: 0, cleanup_complete: false, error: None,
-        };
-        assert!(validate_input_authority(&reference, &launch, &state, false).is_ok());
-        assert!(validate_input_authority(&reference, &launch, &state, true).is_err());
-        state.execution.execution_token = crate::ids::new_uuid();
-        assert!(validate_input_authority(&reference, &launch, &state, false).is_err());
-        state.execution = reference.clone();
-        state.terminal_session_ended = true;
-        assert!(validate_input_authority(&reference, &launch, &state, false).is_err());
-        state.terminal_session_ended = false;
-        state.phase = TerminalExecutionPhase::Exited;
-        assert!(validate_input_authority(&reference, &launch, &state, false).is_err());
-        state.phase = TerminalExecutionPhase::Running;
-        launch.phase = LaunchPhase::Uncertain;
-        assert!(validate_input_authority(&reference, &launch, &state, false).is_err());
-        launch.phase = LaunchPhase::Running;
-        state.error = Some("capture failed".into());
-        assert!(validate_input_authority(&reference, &launch, &state, false).is_err());
-    }
-
-    #[test]
-    fn a_killed_sessions_end_settles_only_its_unsettled_launch() {
-        use bmux_pane_runtime_plugin_api::pane_runtime_execution_v4::{
-            TerminalCaptureIntegrity, TerminalExecutionPhase, TerminalExecutionStatus,
-            TerminalLifecycle, TerminalSessionEnd,
-        };
-        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
-        let store = ReservationStore::open(root.path()).unwrap();
-        let reservation = store
-            .reserve(
-                crate::ids::new_uuid(),
-                ProgramOptions {
-                    program: "cat".into(),
-                    args: vec![],
-                    cwd: None,
-                    env: std::collections::BTreeMap::new(),
-                    cols: 80,
-                    rows: 24,
-                },
-                |_| Ok(()),
-            )
-            .unwrap();
-        let reference = reservation.execution.clone();
-        let mut stored = store.read(reservation.launch_mutation_id).unwrap();
-        stored.receipt.phase = LaunchPhase::Running;
-        stored.receipt.revision += 1;
-        store.commit(&stored).unwrap();
-        let ended = TerminalExecutionStatus {
-            execution: reference.clone(),
-            phase: TerminalExecutionPhase::Exited,
-            lifecycle: TerminalLifecycle::ConventionalTerminalSession,
-            session_end: TerminalSessionEnd::Ended,
-            terminal_session_ended: true,
-            capture_integrity: TerminalCaptureIntegrity::Complete,
-            exit_code: None,
-            signal: Some("SIGKILL".into()),
-            output_drained: true,
-            output_watermark: 0,
-            cleanup_complete: true,
-            error: None,
-        };
-        // Another execution's end, or none recorded at all, changes nothing.
-        let mut stranger = reference.clone();
-        stranger.execution_token = crate::ids::new_uuid();
-        settle_in(&store, &stranger, ended.clone()).unwrap();
-        let unchanged = store.read(reservation.launch_mutation_id).unwrap().receipt;
-        assert!(matches!(unchanged.phase, LaunchPhase::Running));
-
-        settle_in(&store, &reference, ended.clone()).unwrap();
-        let settled = store.read(reservation.launch_mutation_id).unwrap().receipt;
-        assert!(matches!(settled.phase, LaunchPhase::Exited));
-        assert_eq!(settled.exit_signal.as_deref(), Some("SIGKILL"));
-        assert!(settled.cleanup_complete);
-        assert_eq!(settled.revision, unchanged.revision + 1);
-
-        // A settled launch is history: a later end never rewrites it.
-        let mut later = ended;
-        later.signal = Some("SIGTERM".into());
-        settle_in(&store, &reference, later).unwrap();
-        let kept = store.read(reservation.launch_mutation_id).unwrap().receipt;
-        assert_eq!(
-            serde_json::to_vec(&kept).unwrap(),
-            serde_json::to_vec(&settled).unwrap()
-        );
-    }
-
-    #[test]
-    fn keyed_admission_preserves_identity_rejects_conflict_and_corruption() {
-        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
-        let store = ReservationStore::open(root.path()).unwrap();
-        let mutation = crate::ids::new_uuid();
-        let options = ProgramOptions {
-            program: "/bin/echo".into(),
-            args: vec!["literal".into()],
-            env: std::collections::BTreeMap::new(),
-            cwd: None,
-            rows: 24,
-            cols: 80,
-        };
-        let first = store
-            .reserve(mutation, options.clone(), |_| Ok(()))
-            .unwrap();
-        let reopened = ReservationStore::open(root.path()).unwrap();
-        assert_eq!(
-            first,
-            reopened
-                .reserve(mutation, options.clone(), |_| Ok(()))
-                .unwrap()
-        );
-        let mut conflict = options;
-        conflict.args.push("different".into());
-        assert!(matches!(
-            store.reserve(mutation, conflict, |_| Ok(())),
-            Err(RecoveryError::Conflict { .. })
-        ));
-        let path = root.path().join(format!("launch-{mutation}.json"));
-        switchy_fs::sync::write(path, b"corrupt").unwrap();
-        assert!(store.read(mutation).is_err());
-    }
-}
-
 pub(super) fn create_capture(
     host: &crate::runtime::PaneRuntimeHost,
     reference: &ExecutionRef,
@@ -1356,15 +1035,12 @@ fn validate_fresh_input(
     let capture_root = store
         .root
         .join(format!("capture-{}", reference.execution_token));
-    let capture_error = if switchy_fs::exists(&capture_root) {
-        super::durable_capture::DurableCapture::read(&capture_root, 0, 1)
+    let capture_error = switchy_fs::exists(&capture_root)
+        && super::durable_capture::DurableCapture::read(&capture_root, 0, 1)
             .map_err(failed)?
             .0
             .error
-            .is_some()
-    } else {
-        false
-    };
+            .is_some();
     validate_input_authority(reference, &launch.receipt, &state, capture_error)?;
     Ok(())
 }
@@ -1758,4 +1434,325 @@ fn settle_resolution(
         .map_err(failed)?;
         Ok(receipt)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn owned_directory_validation_accepts_platform_alias_ancestors_but_not_owned_symlinks() {
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let store = ReservationStore::open(root.path()).unwrap();
+        assert_eq!(store.root, root.path());
+        #[cfg(unix)]
+        {
+            let alias = root.path().join("owned-alias");
+            std::os::unix::fs::symlink(root.path(), &alias).unwrap();
+            assert!(ReservationStore::open(&alias).is_err());
+            assert!(validate_authority_directory(&alias).is_err());
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let alias_root = switchy_fs::standard::temp_dir::Builder::new()
+                .prefix("bmux-authority-alias-")
+                .tempdir_in("/tmp")
+                .unwrap();
+            assert!(ReservationStore::open(alias_root.path()).is_ok());
+        }
+    }
+
+    #[test]
+    #[cfg(not(feature = "simulator"))]
+    fn a_copy_of_the_open_lock_does_not_outlive_its_owner() {
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let scope = super::super::managed_scope::Scope {
+            target: "a".repeat(64),
+            identity: "{}".into(),
+        };
+        drop(open_scoped_store(root.path(), Some(&scope)).unwrap());
+        let file = std::fs::File::open(root.path().join("owner.lock")).unwrap();
+        // What a child holds between fork and exec: the same open file.
+        let inherited = file.try_clone().unwrap();
+        let mut owner = ReservationStore::open(root.path()).unwrap();
+        owner.owner_lock = Some(OwnerLock::try_new(file.into()).unwrap());
+        assert!(open_scoped_store(root.path(), Some(&scope)).is_err());
+        drop(owner);
+        assert!(open_scoped_store(root.path(), Some(&scope)).is_ok());
+        drop(inherited);
+    }
+
+    #[test]
+    fn managed_target_writer_lock_excludes_other_owner_until_drop() {
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let scope = super::super::managed_scope::Scope {
+            target: "a".repeat(64),
+            identity: "{}".into(),
+        };
+        let first = open_scoped_store(root.path(), Some(&scope)).unwrap();
+        assert!(open_scoped_store(root.path(), Some(&scope)).is_err());
+        drop(first);
+        let reopened = open_scoped_store(root.path(), Some(&scope)).unwrap();
+        drop(reopened);
+        let mismatch = super::super::managed_scope::Scope {
+            target: scope.target,
+            identity: "{\"different\":true}".into(),
+        };
+        assert!(open_scoped_store(root.path(), Some(&mismatch)).is_err());
+        assert!(
+            open_scoped_store(
+                root.path(),
+                Some(&super::super::managed_scope::Scope {
+                    target: "a".repeat(64),
+                    identity: "{}".into()
+                })
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn target_stores_never_adopt_legacy_or_foreign_receipts() {
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let legacy = ReservationStore::open(root.path()).unwrap();
+        let target_a = ReservationStore::open(&root.path().join("targets").join("a")).unwrap();
+        let target_b = ReservationStore::open(&root.path().join("targets").join("b")).unwrap();
+        let options = ProgramOptions {
+            program: "/bin/sh".into(),
+            args: vec![],
+            cwd: None,
+            env: std::collections::BTreeMap::new(),
+            cols: 80,
+            rows: 24,
+        };
+        let mutation = crate::ids::new_uuid();
+        let retained = legacy
+            .reserve(mutation, options.clone(), |_| Ok(()))
+            .unwrap();
+        assert!(target_a.read(mutation).is_err());
+        assert!(target_b.read(mutation).is_err());
+        let selected = target_a.reserve(mutation, options, |_| Ok(())).unwrap();
+        assert_ne!(
+            selected.execution.execution_token,
+            retained.execution.execution_token
+        );
+        assert!(target_b.read(mutation).is_err());
+        assert_eq!(
+            legacy.read(mutation).unwrap().receipt.reservation.execution,
+            retained.execution
+        );
+    }
+
+    #[test]
+    fn target_marker_cannot_replace_retained_or_mismatched_authority() {
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let marker = root.path().join("managed-target.json");
+        verify_or_create_marker(&marker, "{\"target\":\"a\"}").unwrap();
+        verify_or_create_marker(&marker, "{\"target\":\"a\"}").unwrap();
+        assert!(verify_or_create_marker(&marker, "{\"target\":\"b\"}").is_err());
+        let retained = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        switchy_fs::sync::write(retained.path().join("launch-retained.json"), b"unknown").unwrap();
+        assert!(
+            verify_or_create_marker(&retained.path().join("managed-target.json"), "{}").is_err()
+        );
+        assert!(!retained.path().join("managed-target.json").exists());
+    }
+
+    #[test]
+    fn reopened_launch_admission_preserves_identity_phase_and_unknown_outcome() {
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let mutation = crate::ids::new_uuid();
+        let options = ProgramOptions {
+            program: "/bin/sh".into(),
+            args: vec![],
+            cwd: None,
+            env: std::collections::BTreeMap::new(),
+            cols: 80,
+            rows: 24,
+        };
+        let store = ReservationStore::open(root.path()).unwrap();
+        let reservation = store
+            .reserve(mutation, options.clone(), |_| Ok(()))
+            .unwrap();
+        // Both sides of the launch-effect acknowledgment must survive owner loss.
+        for phase in [
+            LaunchPhase::Launching,
+            LaunchPhase::Running,
+            LaunchPhase::Uncertain,
+        ] {
+            let mut stored = store.read(mutation).unwrap();
+            stored.receipt.phase = phase;
+            stored.receipt.revision += 1;
+            store.commit(&stored).unwrap();
+            let expected = serde_json::to_vec(&stored.receipt).unwrap();
+            let reopened = ReservationStore::open(root.path()).unwrap();
+            let retry = reopened
+                .reserve(mutation, options.clone(), |_| Ok(()))
+                .unwrap();
+            assert_eq!(
+                serde_json::to_vec(&retry).unwrap(),
+                serde_json::to_vec(&reservation).unwrap()
+            );
+            let retained = reopened.read(mutation).unwrap();
+            assert_eq!(serde_json::to_vec(&retained.receipt).unwrap(), expected);
+            assert!(retained.receipt.exit_code.is_none());
+            assert!(retained.receipt.exit_signal.is_none());
+            assert!(!retained.receipt.cleanup_complete);
+            let mut conflicting = options.clone();
+            conflicting.args.push("different launch".into());
+            assert!(matches!(
+                reopened.reserve(mutation, conflicting, |_| Ok(())),
+                Err(RecoveryError::Conflict { .. })
+            ));
+        }
+    }
+
+    #[test]
+    fn input_admission_checks_running_exact_token_recovery_and_end() {
+        use bmux_pane_runtime_plugin_api::pane_runtime_execution_v4::{
+            TerminalCaptureIntegrity, TerminalExecutionPhase, TerminalExecutionStatus,
+        };
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let store = ReservationStore::open(root.path()).unwrap();
+        let reservation = store
+            .reserve(
+                crate::ids::new_uuid(),
+                ProgramOptions {
+                    program: "/bin/echo".into(),
+                    args: vec![],
+                    cwd: None,
+                    env: std::collections::BTreeMap::new(),
+                    cols: 80,
+                    rows: 24,
+                },
+                |_| Ok(()),
+            )
+            .unwrap();
+        let reference = reservation.execution.clone();
+        let mut launch = store.read(reservation.launch_mutation_id).unwrap().receipt;
+        launch.phase = LaunchPhase::Running;
+        let mut state = TerminalExecutionStatus {
+            execution: reference.clone(), phase: TerminalExecutionPhase::Running,
+            lifecycle: bmux_pane_runtime_plugin_api::pane_runtime_execution_v4::TerminalLifecycle::ConventionalTerminalSession,
+            session_end: bmux_pane_runtime_plugin_api::pane_runtime_execution_v4::TerminalSessionEnd::Active,
+            terminal_session_ended: false, capture_integrity: TerminalCaptureIntegrity::Capturing,
+            exit_code: None, signal: None, output_drained: false, output_watermark: 0, cleanup_complete: false, error: None,
+        };
+        assert!(validate_input_authority(&reference, &launch, &state, false).is_ok());
+        assert!(validate_input_authority(&reference, &launch, &state, true).is_err());
+        state.execution.execution_token = crate::ids::new_uuid();
+        assert!(validate_input_authority(&reference, &launch, &state, false).is_err());
+        state.execution = reference.clone();
+        state.terminal_session_ended = true;
+        assert!(validate_input_authority(&reference, &launch, &state, false).is_err());
+        state.terminal_session_ended = false;
+        state.phase = TerminalExecutionPhase::Exited;
+        assert!(validate_input_authority(&reference, &launch, &state, false).is_err());
+        state.phase = TerminalExecutionPhase::Running;
+        launch.phase = LaunchPhase::Uncertain;
+        assert!(validate_input_authority(&reference, &launch, &state, false).is_err());
+        launch.phase = LaunchPhase::Running;
+        state.error = Some("capture failed".into());
+        assert!(validate_input_authority(&reference, &launch, &state, false).is_err());
+    }
+
+    #[test]
+    fn a_killed_sessions_end_settles_only_its_unsettled_launch() {
+        use bmux_pane_runtime_plugin_api::pane_runtime_execution_v4::{
+            TerminalCaptureIntegrity, TerminalExecutionPhase, TerminalExecutionStatus,
+            TerminalLifecycle, TerminalSessionEnd,
+        };
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let store = ReservationStore::open(root.path()).unwrap();
+        let reservation = store
+            .reserve(
+                crate::ids::new_uuid(),
+                ProgramOptions {
+                    program: "cat".into(),
+                    args: vec![],
+                    cwd: None,
+                    env: std::collections::BTreeMap::new(),
+                    cols: 80,
+                    rows: 24,
+                },
+                |_| Ok(()),
+            )
+            .unwrap();
+        let reference = reservation.execution.clone();
+        let mut stored = store.read(reservation.launch_mutation_id).unwrap();
+        stored.receipt.phase = LaunchPhase::Running;
+        stored.receipt.revision += 1;
+        store.commit(&stored).unwrap();
+        let ended = TerminalExecutionStatus {
+            execution: reference.clone(),
+            phase: TerminalExecutionPhase::Exited,
+            lifecycle: TerminalLifecycle::ConventionalTerminalSession,
+            session_end: TerminalSessionEnd::Ended,
+            terminal_session_ended: true,
+            capture_integrity: TerminalCaptureIntegrity::Complete,
+            exit_code: None,
+            signal: Some("SIGKILL".into()),
+            output_drained: true,
+            output_watermark: 0,
+            cleanup_complete: true,
+            error: None,
+        };
+        // Another execution's end, or none recorded at all, changes nothing.
+        let mut stranger = reference.clone();
+        stranger.execution_token = crate::ids::new_uuid();
+        settle_in(&store, &stranger, ended.clone()).unwrap();
+        let unchanged = store.read(reservation.launch_mutation_id).unwrap().receipt;
+        assert!(matches!(unchanged.phase, LaunchPhase::Running));
+
+        settle_in(&store, &reference, ended.clone()).unwrap();
+        let settled = store.read(reservation.launch_mutation_id).unwrap().receipt;
+        assert!(matches!(settled.phase, LaunchPhase::Exited));
+        assert_eq!(settled.exit_signal.as_deref(), Some("SIGKILL"));
+        assert!(settled.cleanup_complete);
+        assert_eq!(settled.revision, unchanged.revision + 1);
+
+        // A settled launch is history: a later end never rewrites it.
+        let mut later = ended;
+        later.signal = Some("SIGTERM".into());
+        settle_in(&store, &reference, later).unwrap();
+        let kept = store.read(reservation.launch_mutation_id).unwrap().receipt;
+        assert_eq!(
+            serde_json::to_vec(&kept).unwrap(),
+            serde_json::to_vec(&settled).unwrap()
+        );
+    }
+
+    #[test]
+    fn keyed_admission_preserves_identity_rejects_conflict_and_corruption() {
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let store = ReservationStore::open(root.path()).unwrap();
+        let mutation = crate::ids::new_uuid();
+        let options = ProgramOptions {
+            program: "/bin/echo".into(),
+            args: vec!["literal".into()],
+            env: std::collections::BTreeMap::new(),
+            cwd: None,
+            rows: 24,
+            cols: 80,
+        };
+        let first = store
+            .reserve(mutation, options.clone(), |_| Ok(()))
+            .unwrap();
+        let reopened = ReservationStore::open(root.path()).unwrap();
+        assert_eq!(
+            first,
+            reopened
+                .reserve(mutation, options.clone(), |_| Ok(()))
+                .unwrap()
+        );
+        let mut conflict = options;
+        conflict.args.push("different".into());
+        assert!(matches!(
+            store.reserve(mutation, conflict, |_| Ok(())),
+            Err(RecoveryError::Conflict { .. })
+        ));
+        let path = root.path().join(format!("launch-{mutation}.json"));
+        switchy_fs::sync::write(path, b"corrupt").unwrap();
+        assert!(store.read(mutation).is_err());
+    }
 }

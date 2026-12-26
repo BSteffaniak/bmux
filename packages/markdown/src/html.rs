@@ -1761,7 +1761,7 @@ fn table(children: Vec<Container>) -> Vec<Container> {
     let alignments = sections
         .iter()
         .find_map(|section| section.children.first())
-        .map(|row| {
+        .map_or_default(|row| {
             row.children
                 .iter()
                 .map(|cell| match cell.data.get(HTML_ALIGN).map(String::as_str) {
@@ -1772,8 +1772,7 @@ fn table(children: Vec<Container>) -> Vec<Container> {
                 })
                 .collect::<Vec<_>>()
                 .join(",")
-        })
-        .unwrap_or_default();
+        });
     let mut output = captions;
     output.push(Container {
         element: Element::Table,

@@ -3463,10 +3463,7 @@ impl TerminalGrid {
     /// Text of the history lines that left the grid since last taken, in order, each line
     /// ending in a newline (as [`crate::content_text`] formats lines). Empty unless collected.
     pub fn take_evicted_text(&mut self) -> String {
-        self.evicted_text
-            .as_mut()
-            .map(std::mem::take)
-            .unwrap_or_default()
+        self.evicted_text.as_mut().map_or_default(std::mem::take)
     }
 
     /// Collect the text of all retained history, which is about to be dropped.

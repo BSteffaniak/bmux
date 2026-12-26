@@ -1320,8 +1320,7 @@ impl<W: Write> Terminal<W> {
             .map_or(Damage::None, |prepared| prepared.damage().clone());
         let scrolls = prepared
             .as_ref()
-            .map(|prepared| self.scroll_plan(prepared))
-            .unwrap_or_default();
+            .map_or_default(|prepared| self.scroll_plan(prepared));
         let position = self.pointer_position;
         let context = &self.pointer_context;
         let pointer_output = &mut self.pointer_output;

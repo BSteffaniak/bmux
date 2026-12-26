@@ -113,7 +113,7 @@ impl Resolve {
             );
         }
         let (fog_kind, fog) = fog(if fogged { environment.fog } else { Fog::None });
-        let depth = projection.map(Projection::depth_scale).unwrap_or_default();
+        let depth = projection.map_or_default(Projection::depth_scale);
         let rays = scene.view().map_or([0.0; 4], |view| {
             let lens = view.lens();
             let (fx, fy) = (lens.fx * samples_f[0], lens.fy * samples_f[1]);

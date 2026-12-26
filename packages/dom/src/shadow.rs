@@ -262,17 +262,13 @@ impl Dom {
         };
         let host = data.host;
         if data.slot_assignment == SlotAssignmentMode::Manual {
-            return self
-                .slot_states
-                .get(&slot)
-                .map(|s| {
-                    s.manually_assigned
-                        .iter()
-                        .copied()
-                        .filter(|&n| self.get(n).is_some_and(|x| x.parent == Some(host)))
-                        .collect()
-                })
-                .unwrap_or_default();
+            return self.slot_states.get(&slot).map_or_default(|s| {
+                s.manually_assigned
+                    .iter()
+                    .copied()
+                    .filter(|&n| self.get(n).is_some_and(|x| x.parent == Some(host)))
+                    .collect()
+            });
         }
         self.children(host)
             .filter(|&c| self.is_slottable(c) && self.find_a_slot(c, false) == Some(slot))
@@ -309,8 +305,7 @@ impl Dom {
         let old = self
             .slot_states
             .get(&slot)
-            .map(|s| s.assigned_nodes.clone())
-            .unwrap_or_default();
+            .map_or_default(|s| s.assigned_nodes.clone());
         if slottables != old {
             self.bump_structure();
             self.order_version = self.order_version.wrapping_add(1);
@@ -369,8 +364,7 @@ impl Dom {
         }
         self.slot_states
             .get(&slot)
-            .map(|s| s.assigned_nodes.clone())
-            .unwrap_or_default()
+            .map_or_default(|s| s.assigned_nodes.clone())
     }
 
     /// `slot.assignedElements({ flatten })`.
@@ -387,8 +381,7 @@ impl Dom {
         let previous = self
             .slot_states
             .get(&slot)
-            .map(|s| s.manually_assigned.clone())
-            .unwrap_or_default();
+            .map_or_default(|s| s.manually_assigned.clone());
         for n in previous {
             if let Some(state) = self.slottables.get_mut(&n) {
                 state.manual_slot = None;

@@ -121,9 +121,7 @@ pub fn full_screen_repaint_bytes(grid: &TerminalGrid) -> Vec<u8> {
             if cell.is_some_and(crate::Cell::is_wide_continuation) {
                 continue;
             }
-            let style = cell
-                .map(|cell| grid.palette().get(cell.style()))
-                .unwrap_or_default();
+            let style = cell.map_or_default(|cell| grid.palette().get(cell.style()));
             if style != current_style {
                 if style.link != current_style.link {
                     match style.link.and_then(|link| grid.palette().link(link)) {

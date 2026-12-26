@@ -251,7 +251,7 @@ fn build_path(records: &[f64], strings: &[&str]) -> Path2D {
             outer.add_path(&inner, Some(&m));
         }
     }
-    stack.pop().map(|(path, _)| path).unwrap_or_default()
+    stack.pop().map_or_default(|(path, _)| path)
 }
 
 impl Canvas2d {

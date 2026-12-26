@@ -1566,8 +1566,7 @@ pub fn layout(diagram: &SequenceDiagram, config: &Config, metrics: &Metrics<'_>)
             .color
             .as_deref()
             .filter(|color| *color != "transparent")
-            .map(|color| Style::parse(&format!("fill:{color}")))
-            .unwrap_or_default();
+            .map_or_default(|color| Style::parse(&format!("fill:{color}")));
         lay.backgrounds.insert(
             0,
             Item::Rect(RectItem {
@@ -1652,8 +1651,7 @@ fn draw_frame(lay: &mut Layout<'_>, frame: &Frame, rect: Rect, tag: &str) {
         let style = frame
             .color
             .as_deref()
-            .map(|c| Style::parse(&format!("fill:{c}")))
-            .unwrap_or_default();
+            .map_or_default(|c| Style::parse(&format!("fill:{c}")));
         lay.backgrounds.insert(
             0,
             Item::Rect(RectItem {

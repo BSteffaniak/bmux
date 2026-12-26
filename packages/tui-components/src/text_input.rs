@@ -3770,7 +3770,7 @@ mod mask_tests {
 
             let snapshot = state.snapshot();
             assert!(!snapshot.to_string().contains("hunter2"));
-            let mut restored = state.clone();
+            let mut restored = state;
             restored.restore_snapshot(&snapshot).expect("restore");
             assert_eq!(restored.buffer().text(), "hunter2");
             assert_eq!(restored.mask(), mask);

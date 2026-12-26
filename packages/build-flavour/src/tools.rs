@@ -48,9 +48,8 @@ pub fn rustc() -> Result<Rustc, String> {
     let command = std::env::var("RUSTC").unwrap_or_else(|_| "rustc".to_string());
     let path = PathBuf::from(&command);
     let text = output(&path, &["-vV"]).ok_or_else(|| format!("`{command} -vV` failed"))?;
-    let sysroot = output(&path, &["--print", "sysroot"])
-        .map(|s| PathBuf::from(s.trim()))
-        .unwrap_or_default();
+    let sysroot =
+        output(&path, &["--print", "sysroot"]).map_or_default(|s| PathBuf::from(s.trim()));
     Ok(Rustc {
         release: field(&text, "release:").unwrap_or_default().to_string(),
         host: field(&text, "host:").unwrap_or_default().to_string(),

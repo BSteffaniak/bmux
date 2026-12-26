@@ -491,9 +491,7 @@ pub(super) fn describe(
             .unwrap_or_else(|| value.time()),
         seconds,
     );
-    let offset = offset
-        .map(|offset| format!(" {offset}"))
-        .unwrap_or_default();
+    let offset = offset.map_or_default(|offset| format!(" {offset}"));
     match mode {
         DatePickerMode::Date => date,
         DatePickerMode::DateTime => format!("{date}, {time}{offset}"),

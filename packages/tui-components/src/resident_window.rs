@@ -1245,7 +1245,7 @@ impl<K: Clone + Ord> ResidentWindow<K> {
         self.revision += 1;
         let incoming = result.items.len();
         let (inserted, _) = self.push_back_unique(result.items);
-        let inserted = inserted.map(|splice| splice.inserted).unwrap_or_default();
+        let inserted = inserted.map_or_default(|splice| splice.inserted);
         self.before = result.before;
         self.after = result.after;
         self.hints = result.hints;

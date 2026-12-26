@@ -327,8 +327,7 @@ fn follow_endpoints(
     let wanted = resources
         .surfaces
         .owner_surface_arcs(owner)
-        .map(|(_, surfaces)| surfaces)
-        .unwrap_or_default()
+        .map_or_default(|(_, surfaces)| surfaces)
         .iter()
         .flat_map(|surface| surface.interactive_regions.clone())
         .filter_map(|region| region.endpoint)

@@ -249,10 +249,11 @@ impl NeuQuant {
         for i in 0..self.netsize {
             let mut small_pos = i;
             let mut small_val = self.colormap[i].g;
-            for j in (i + 1)..self.netsize {
-                if self.colormap[j].g < small_val {
+            let colors = self.colormap.iter().enumerate();
+            for (j, color) in colors.take(self.netsize).skip(i + 1) {
+                if color.g < small_val {
                     small_pos = j;
-                    small_val = self.colormap[j].g;
+                    small_val = color.g;
                 }
             }
             self.colormap.swap(i, small_pos);

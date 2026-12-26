@@ -700,8 +700,7 @@ impl FontDatabase {
                 FontSource::File(path) => match std::fs::metadata(path) {
                     Ok(m) if m.len() <= MAX_FILE => index_tables(path)
                         .or_else(|| std::fs::read(path).ok())
-                        .map(|d| read_info(&d, &source))
-                        .unwrap_or_default(),
+                        .map_or_default(|d| read_info(&d, &source)),
                     _ => Vec::new(),
                 },
                 FontSource::Memory(data) => read_info(data, &source),

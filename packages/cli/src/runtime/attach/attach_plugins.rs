@@ -438,7 +438,7 @@ fn changes(shown: Option<&PluginRegistry>, next: &PluginRegistry) -> BTreeSet<St
             .collect::<BTreeSet<_>>()
     };
     let mut all = ids(next);
-    all.extend(shown.map(ids).unwrap_or_default());
+    all.extend(shown.map_or_default(ids));
     all.retain(
         |id| match (shown.and_then(|shown| shown.get(id)), next.get(id)) {
             (Some(left), Some(right)) => !same(left, right),

@@ -312,8 +312,7 @@ pub(crate) fn abort_barrier(
     let members = state
         .barrier
         .take()
-        .map(|barrier| barrier.expected)
-        .unwrap_or_default();
+        .map_or_default(|barrier| barrier.expected);
     state.blocked = false;
     drop(panes);
     crate::handlers::output_push::producer_barriers_changed(host, members);

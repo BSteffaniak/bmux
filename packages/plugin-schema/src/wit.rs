@@ -201,7 +201,7 @@ fn ident(name: &str) -> String {
 #[must_use]
 pub fn package_name(id: &str, version: u32) -> String {
     let mut segments = id.split('.');
-    let namespace = segments.next().map(label).unwrap_or_default();
+    let namespace = segments.next().map_or_default(label);
     let rest = segments.map(label).collect::<Vec<_>>().join("-");
     let name = if rest.is_empty() {
         namespace.clone()
@@ -374,8 +374,7 @@ pub fn emit(set: &PackageSet, package: &Package) -> Result<String, Error> {
             target
                 .import
                 .as_ref()
-                .map(|alias| format!("{alias}."))
-                .unwrap_or_default(),
+                .map_or_default(|alias| format!("{alias}.")),
             target.name,
             target.version,
             contribution.values.len()
@@ -449,7 +448,7 @@ fn emit_world(
             } => format!(
                 "// opaque {} service `{name}{}` guarded by `{capability}` (not modeled in BPDL)",
                 kind.as_str(),
-                version.map(|v| format!("/v{v}")).unwrap_or_default()
+                version.map_or_default(|v| format!("/v{v}"))
             ),
             WorldItem::ProvideCapability { capability, .. } => {
                 format!("// provides capability `{capability}`")

@@ -943,8 +943,7 @@ impl OwnedStorage {
             .members
             .values()
             .next()
-            .map(|member| member.cluster_id.clone())
-            .unwrap_or_default();
+            .map_or_default(|member| member.cluster_id.clone());
         view.update(cluster, state.members.into_values().collect());
         Ok(())
     }

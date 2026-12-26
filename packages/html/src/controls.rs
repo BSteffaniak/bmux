@@ -67,9 +67,9 @@ pub fn value<D: Dom + ?Sized>(dom: &D, node: NodeId) -> String {
         Some("textarea") => dom
             .attribute(node, "value")
             .unwrap_or_else(|| dom.text_content(node)),
-        Some("select") => selected_option(dom, node)
-            .map(|option| option_value(dom, option))
-            .unwrap_or_default(),
+        Some("select") => {
+            selected_option(dom, node).map_or_default(|option| option_value(dom, option))
+        }
         Some("input") if is_checkable(dom, node) => {
             dom.attribute(node, "value").unwrap_or_else(|| "on".into())
         }
@@ -163,7 +163,7 @@ impl Range {
     /// The step keyboard arrows move by.
     #[must_use]
     pub fn arrow_step(&self) -> f64 {
-        self.step.unwrap_or_else(|| (self.max - self.min) / 100.0)
+        self.step.unwrap_or((self.max - self.min) / 100.0)
     }
 }
 
@@ -240,8 +240,7 @@ pub fn display_text<D: Dom + ?Sized>(dom: &D, node: NodeId) -> Option<(String, b
     match dom.tag_name(node).as_deref()? {
         "select" => {
             let label = selected_option(dom, node)
-                .map(|option| collapse(&dom.text_content(option)))
-                .unwrap_or_default();
+                .map_or_default(|option| collapse(&dom.text_content(option)));
             Some((format!("{label} ▾"), false))
         }
         "textarea" => Some(text_or_placeholder(dom, node, &value(dom, node))),

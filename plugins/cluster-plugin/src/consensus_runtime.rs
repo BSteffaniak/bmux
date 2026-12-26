@@ -850,14 +850,12 @@ impl ConsensusNode {
     /// win; locally enrolled records cover peers whose records have not been
     /// replicated yet (a joining learner, or this node before it catches up).
     fn refresh_members(&self, caller: &impl crate::ClusterRuntimeOps) {
-        let mut merged = crate::membership::local_members(caller)
-            .map(|list| {
-                list.members
-                    .into_iter()
-                    .map(|member| (member.node_id.clone(), member))
-                    .collect::<BTreeMap<_, _>>()
-            })
-            .unwrap_or_default();
+        let mut merged = crate::membership::local_members(caller).map_or_default(|list| {
+            list.members
+                .into_iter()
+                .map(|member| (member.node_id.clone(), member))
+                .collect::<BTreeMap<_, _>>()
+        });
         merged.extend(self.inner.applied.get().state.members);
         self.inner.members.update(
             self.inner.cluster_id.clone(),
@@ -991,24 +989,21 @@ impl ConsensusNode {
     #[must_use]
     pub fn committed_member_ids(&self) -> BTreeSet<NodeId> {
         self.applied_membership()
-            .map(|stored| stored.membership.nodes().keys().copied().collect())
-            .unwrap_or_default()
+            .map_or_default(|stored| stored.membership.nodes().keys().copied().collect())
     }
 
     /// The voters of the applied membership (both sets while joint).
     #[must_use]
     pub fn committed_voter_ids(&self) -> BTreeSet<NodeId> {
-        self.applied_membership()
-            .map(|stored| {
-                stored
-                    .membership
-                    .configurations()
-                    .iter()
-                    .flatten()
-                    .copied()
-                    .collect()
-            })
-            .unwrap_or_default()
+        self.applied_membership().map_or_default(|stored| {
+            stored
+                .membership
+                .configurations()
+                .iter()
+                .flatten()
+                .copied()
+                .collect()
+        })
     }
 
     /// Whether durable membership exists (founded, or replicated to a joiner).

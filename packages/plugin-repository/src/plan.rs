@@ -785,10 +785,7 @@ impl<'a> Resolver<'a> {
             description: release.description.clone(),
             publisher: release.publisher.clone(),
             repository: info.id.clone(),
-            repository_name: index
-                .as_ref()
-                .map(|index| index.name.clone())
-                .unwrap_or_default(),
+            repository_name: index.as_ref().map_or_default(|index| index.name.clone()),
             location: info.location.clone(),
             third_party: info.third_party,
             replaces: current.map(|current| current.version.version.clone()),
