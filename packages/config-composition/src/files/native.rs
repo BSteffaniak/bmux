@@ -75,3 +75,47 @@ pub fn same_file(left: &Metadata, right: &Metadata) -> bool {
 pub fn same_file(left: &Metadata, right: &Metadata) -> bool {
     left.len() == right.len() && left.is_file() == right.is_file()
 }
+
+/// Which file a path leads to.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Identity {
+    directory: bool,
+    #[cfg(unix)]
+    node: (u64, u64),
+}
+/// Which file `path` leads to; canonical paths only.
+pub fn identity(path: &Path) -> std::io::Result<Identity> {
+    Ok(identity_of(&metadata(path)?))
+}
+fn identity_of(metadata: &Metadata) -> Identity {
+    #[cfg(unix)]
+    use std::os::unix::fs::MetadataExt;
+    Identity {
+        directory: metadata.is_dir(),
+        #[cfg(unix)]
+        node: (metadata.dev(), metadata.ino()),
+    }
+}
+/// What tells that a file or a directory's list of entries changed, without reading it.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Stamp {
+    identity: Identity,
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+    // Moves on where the modification time is set back or is too coarse.
+    #[cfg(unix)]
+    changed: (i64, i64),
+}
+/// The stamp of what is at `path` now; canonical paths only.
+pub fn stamp(path: &Path) -> std::io::Result<Stamp> {
+    #[cfg(unix)]
+    use std::os::unix::fs::MetadataExt;
+    let metadata = metadata(path)?;
+    Ok(Stamp {
+        identity: identity_of(&metadata),
+        len: metadata.len(),
+        modified: metadata.modified().ok(),
+        #[cfg(unix)]
+        changed: (metadata.ctime(), metadata.ctime_nsec()),
+    })
+}
