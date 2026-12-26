@@ -4,3 +4,12 @@ Client-side native attach adapter for the cluster plugin. This crate owns
 `cluster://` target semantics, federated attach composition, worker stream
 routing, and cluster-specific attach actions while using the generic
 `bmux_client` attach-provider contract.
+
+The server the attach was opened on (the local one, or the host chosen with
+`--target`) is the cluster ingress; the name in `cluster://` is never dialled.
+When the connection to it is lost, the CLI opens the provider again on that same
+server. The view resumes when nothing was committed meanwhile, and otherwise
+starts from a fresh snapshot, on the tab it showed. It stays with the workspace it
+was opened on, also when that has another name by then. An ingress that left the
+cluster, a workspace that is gone or empty, and a refusal by the server end the
+attach with the reason. Input is not sent again on a new connection.
