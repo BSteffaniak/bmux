@@ -19,6 +19,8 @@ pub fn publish_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
 ///
 /// # Errors
 /// Returns errors opening or flushing the directory.
+// Could be const on Windows alone, where there is nothing to do.
+#[cfg_attr(windows, allow(clippy::missing_const_for_fn))]
 pub fn sync_directory(directory: &Path) -> io::Result<()> {
     names::sync_directory(directory)
 }
