@@ -1259,6 +1259,13 @@ interface cluster-workspace-types {
         warning: string?,
     }
 
+    record workspace-removed {
+        workspace_id: cluster-types.workspace-id,
+        // The member (its endpoint) that was asked to start the workspace's
+        // program and never confirmed whether it did.
+        unconfirmed_node: string?,
+    }
+
     record workspace-summary {
         workspace_id: cluster-types.workspace-id,
         name: string?,
@@ -1284,7 +1291,11 @@ interface cluster-workspace-command {
 @interface-version(2)
 @access(owner-local)
 interface cluster-workspace-command {
+    // Replaces a workspace of the same name whose launch failed.
     command create(name: string, launch: cluster-workspace-types.workspace-launch) -> result<cluster-workspace-types.workspace-placed, cluster-types.control-service-error>;
+    // Only a workspace nothing runs in: its launch is queued, failed or over.
+    // Removing it cancels a queued launch and frees the name.
+    command remove(name: string) -> result<cluster-workspace-types.workspace-removed, cluster-types.control-service-error>;
 }
 
 @capability(CLUSTER_READ)
@@ -1431,6 +1442,11 @@ cli-command cluster-workspace-list "List the cluster's workspaces" {
 
 cli-command cluster-workspace-attach "Attach to a cluster workspace" {
     alias cluster workspace attach;
+    positional 0 name: string required value-name "NAME";
+}
+
+cli-command cluster-workspace-remove "Remove a workspace whose launch is queued or failed" {
+    alias cluster workspace remove;
     positional 0 name: string required value-name "NAME";
 }
 
