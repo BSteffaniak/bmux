@@ -7840,6 +7840,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
     view_state.mouse.config = attach_config.attach_mouse_config();
     view_state.clipboard_remote_sync = attach_config.clipboard.remote_sync.clone();
     view_state.clipboard_osc52_policy = attach_config.clipboard.osc52;
+    view_state.scrollback_config = attach_config.behavior.scrollback.clone();
     view_state.local_transport = local_transport;
     view_state
         .prompt
@@ -12361,15 +12362,10 @@ pub async fn handle_attach_plugin_command_action(
             );
             return Ok(());
         };
-        let config = load_attach_config().unwrap_or_default();
         let paths = attach_config_paths();
-        let current = cached_mode(
-            &paths,
-            view_state.attached_id,
-            pane_id,
-            config.behavior.scrollback.persist_pane_modes,
-        )
-        .unwrap_or(config.behavior.scrollback.mode);
+        let persist_pane_modes = view_state.scrollback_config.persist_pane_modes;
+        let current = cached_mode(&paths, view_state.attached_id, pane_id, persist_pane_modes)
+            .unwrap_or(view_state.scrollback_config.mode);
         let requested = args.first().map_or("toggle", String::as_str);
         let mode = match requested {
             "live" => bmux_config::ScrollbackMode::Live,
@@ -12387,7 +12383,7 @@ pub async fn handle_attach_plugin_command_action(
                 return Ok(());
             }
         };
-        if config.behavior.scrollback.persist_pane_modes {
+        if persist_pane_modes {
             let active_panes =
                 view_state
                     .cached_layout_state
@@ -14363,6 +14359,7 @@ fn apply_attach_profile_switch_with_path(
     let previous_keymap = attach_input_processor.keymap().clone();
     let previous_mouse_config = view_state.mouse.config.clone();
     let previous_clipboard_remote_sync = view_state.clipboard_remote_sync.clone();
+    let previous_scrollback_config = view_state.scrollback_config.clone();
 
     if let Err(error) =
         super::super::run_config_profiles_set_active_at_path(profile_id, config_path)
@@ -14387,6 +14384,7 @@ fn apply_attach_profile_switch_with_path(
         attach_input_processor.set_scroll_mode(view_state.scrollback_active());
         view_state.mouse.config = resolved_config.attach_mouse_config();
         view_state.clipboard_remote_sync = resolved_config.clipboard.remote_sync;
+        view_state.scrollback_config = resolved_config.behavior.scrollback;
         view_state.profile_revision = view_state.profile_revision.saturating_add(1);
         view_state.mouse.clear_pointer_gestures();
         sync_attach_active_mode_from_processor(
@@ -14418,6 +14416,7 @@ fn apply_attach_profile_switch_with_path(
         attach_input_processor.set_scroll_mode(view_state.scrollback_active());
         view_state.mouse.config = previous_mouse_config;
         view_state.clipboard_remote_sync = previous_clipboard_remote_sync;
+        view_state.scrollback_config = previous_scrollback_config;
         sync_attach_active_mode_from_processor(
             view_state,
             attach_input_processor.keymap(),
@@ -17920,32 +17919,27 @@ async fn handle_attach_mouse_scrollback_with_window(
     if matches!(kind, MouseEventKind::ScrollUp)
         && !was_active
         && view_state.scrollback_active_for(pane_id)
-    {
-        let config = load_attach_config().unwrap_or_default();
-        if effective_scrollback_mode(client, &config, view_state.attached_id, pane_id).await
+        && effective_scrollback_mode(client, view_state, pane_id).await
             == bmux_config::ScrollbackMode::Frozen
-        {
-            match attach_pane_scrollback_pin_streaming(client, view_state.attached_id, pane_id)
-                .await
-            {
-                Ok(pin) => {
-                    if let Some(view) = view_state.scrollback_for_mut(pane_id) {
-                        view.pin = Some(ScrollbackPin {
-                            capture: Some(pin.capture),
-                            pin_id: pin.pin_id,
-                            total_scrolled_rows: pin.total_scrolled_rows,
-                            max_scrollback_offset: pin.max_scrollback_offset,
-                            stream_end: pin.stream_end,
-                            created_epoch_secs: epoch_secs_now(),
-                        });
-                    }
+    {
+        match attach_pane_scrollback_pin_streaming(client, view_state.attached_id, pane_id).await {
+            Ok(pin) => {
+                if let Some(view) = view_state.scrollback_for_mut(pane_id) {
+                    view.pin = Some(ScrollbackPin {
+                        capture: Some(pin.capture),
+                        pin_id: pin.pin_id,
+                        total_scrolled_rows: pin.total_scrolled_rows,
+                        max_scrollback_offset: pin.max_scrollback_offset,
+                        stream_end: pin.stream_end,
+                        created_epoch_secs: epoch_secs_now(),
+                    });
                 }
-                Err(error) => view_state.set_transient_status(
-                    live_scrollback_status(&error),
-                    Instant::now(),
-                    ATTACH_TRANSIENT_STATUS_TTL,
-                ),
             }
+            Err(error) => view_state.set_transient_status(
+                live_scrollback_status(&error),
+                Instant::now(),
+                ATTACH_TRANSIENT_STATUS_TTL,
+            ),
         }
     }
 
@@ -18021,38 +18015,37 @@ fn scrollback_rule_mode(
 
 async fn effective_scrollback_mode(
     client: &mut StreamingBmuxClient,
-    config: &BmuxConfig,
-    session_id: Uuid,
+    view_state: &AttachViewState,
     pane_id: Uuid,
 ) -> bmux_config::ScrollbackMode {
+    let (session_id, config) = (view_state.attached_id, &view_state.scrollback_config);
     if let Some(mode) = cached_mode(
         &attach_config_paths(),
         session_id,
         pane_id,
-        config.behavior.scrollback.persist_pane_modes,
+        config.persist_pane_modes,
     ) {
         return mode;
     }
-    if !config.behavior.scrollback.pane_rules.is_empty()
+    if !config.pane_rules.is_empty()
         && let Ok(metadata) =
             pane_scrollback_rule_metadata_streaming(client, session_id, pane_id).await
-        && let Some(mode) = scrollback_rule_mode(&config.behavior.scrollback.pane_rules, &metadata)
+        && let Some(mode) = scrollback_rule_mode(&config.pane_rules, &metadata)
     {
         return mode;
     }
-    config.behavior.scrollback.mode
+    config.mode
 }
 
 async fn pin_focused_scrollback_if_configured(
     client: &mut StreamingBmuxClient,
     view_state: &mut AttachViewState,
-    config: &BmuxConfig,
     now: Instant,
 ) {
     let Some(pane_id) = view_state.focused_pane_id() else {
         return;
     };
-    if effective_scrollback_mode(client, config, view_state.attached_id, pane_id).await
+    if effective_scrollback_mode(client, view_state, pane_id).await
         != bmux_config::ScrollbackMode::Frozen
     {
         return;
@@ -18063,13 +18056,14 @@ async fn pin_focused_scrollback_if_configured(
     {
         return;
     }
-    if config.behavior.scrollback.max_frozen_panes != 0
+    let max_frozen_panes = view_state.scrollback_config.max_frozen_panes;
+    if max_frozen_panes != 0
         && view_state
             .pane_scrollback
             .values()
             .filter(|view| view.pin.is_some())
             .count()
-            >= config.behavior.scrollback.max_frozen_panes
+            >= max_frozen_panes
     {
         view_state.set_transient_status(
             "frozen scrollback pane limit reached; using live scrollback",
@@ -18195,8 +18189,7 @@ async fn handle_attach_ui_action_with_scrollback(
             .focused_pane_id()
             .is_some_and(|pane| view_state.captured_alternate.contains(&pane))
     {
-        let config = load_attach_config().unwrap_or_default();
-        pin_focused_scrollback_if_configured(client, view_state, &config, now).await;
+        pin_focused_scrollback_if_configured(client, view_state, now).await;
     }
     if !view_state.pane_scrollback.is_empty() {
         ensure_pane_scrollback_windows(client, view_state, false)?;
@@ -21850,8 +21843,7 @@ async fn handle_attach_mouse_event_at(
                 && let Some(pane_id) = focused_pane_before
                 && view_state.scrollback_active_for(pane_id)
             {
-                let config = load_attach_config().unwrap_or_default();
-                pin_focused_scrollback_if_configured(client, view_state, &config, now).await;
+                pin_focused_scrollback_if_configured(client, view_state, now).await;
                 ensure_pane_scrollback_windows(client, view_state, false)?;
             }
             return Ok(());

@@ -1175,6 +1175,8 @@ pub struct AttachViewState {
     /// `clipboard.osc52` of the configuration this attachment loaded, so a frame
     /// carrying OSC 52 writes never reads the configuration from disk.
     pub(super) clipboard_osc52_policy: bmux_config::ClipboardOsc52Policy,
+    /// `behavior.scrollback` of the configuration this attachment runs with.
+    pub(super) scrollback_config: bmux_config::ScrollbackBehaviorConfig,
     /// Opt-in end-to-end latency log for replayed frames.
     pub(super) replay_log: super::replay_log::ReplayLog,
     /// Presents frames on the host through a `bmux_tui` terminal from what the renderer captures.
@@ -1909,6 +1911,7 @@ impl AttachViewState {
             producer_barriers_changed: false,
             clipboard_permissions: std::collections::BTreeMap::new(),
             clipboard_osc52_policy: bmux_config::ClipboardOsc52Policy::default(),
+            scrollback_config: bmux_config::ScrollbackBehaviorConfig::default(),
             replay_log: super::replay_log::ReplayLog::from_env(),
             presenting: false,
             terminal_presenter: bmux_attach_pipeline::frame_presenter::FramePresenter::new(),

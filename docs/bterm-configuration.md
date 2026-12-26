@@ -137,9 +137,11 @@ The successful JSON output is a diagnostic summary, **not a configuration
 dump**.
 It includes a configuration generation, native window settings, source
 provenance,
-a redacted BMUX marker, and an `execution` object. Execution mode is `managed`,
-`external`, `slot-attach`, or `sandbox-attach`, with selected configuration,
-runtime, data, and
+a redacted BMUX marker, and an `execution` object. Execution mode is `standard`
+(the ordinary BMUX runtime, selected with `--runtime` or
+`[bterm.attach].runtime`),
+`managed`, `external`, `slot-attach`, or `sandbox-attach`, with selected
+configuration, runtime, data, and
 state paths. Arbitrary configuration values and environment contents are not
 part
 of this JSON summary.
@@ -165,16 +167,13 @@ Inspection reports these roots without creating state or contacting the server.
 
 ## Reload behavior
 
-An explicit reload through the existing attach path rereads the captured source
-selection rather than discovering new host sources. It can apply native
-typography
-and zoom settings to the existing window, retaining its current zoom target
-under
-the new bounds. BMUX/runtime configuration, companion policy, and creation-time
-window changes are refused and require an explicit restart. There is no
-automatic
-file watcher or live reload merely from editing TOML. Frozen sandbox/effective
-snapshots remain frozen; reload does not rediscover their source configuration.
+Bterm has no command that rereads its configuration, and it does not watch
+files.
+A window runs with the configuration it captured at startup, scrollback and
+other
+BMUX settings of its attachment included: edits take effect the next time bterm
+is started. Frozen sandbox/effective snapshots remain frozen; their source
+configuration is not discovered again.
 
 ## Sandbox handoff and state isolation
 
@@ -243,11 +242,8 @@ modifiers = ["primary"]
 sensitivity = 0.1
 ```
 
-Bterm captures these settings at startup and does not watch files. An explicit
-reload through the existing attach path can update typography, bindings, wheel
-policy, and animation in the existing window; it is not an automatic reload on
-file edits. See [Reload behavior](#reload-behavior) for refused runtime/window
-changes and frozen-snapshot behavior. Zoom shortcuts change window-local target
+Bterm captures these settings at startup: start it again to use edited ones. See
+[Reload behavior](#reload-behavior). Zoom shortcuts change window-local target
 state independently of declarative configuration.
 
 `size` is a logical-pixel font size, including fractional values such as
@@ -421,8 +417,7 @@ The preference format accepts any positive finite target; current zoom bounds
 are applied by the controller, not encoded as a preference-format size limit.
 Corrupt or unsupported preference data is reported; the window starts from the
 default target with saving disabled for that window, preserving the original
-file. Native-config identity stability does not imply automatic live reload;
-use the explicit attach reload path for native-only changes. Saves are debounced
+file. Saves are debounced
 by 250 ms and performed on a bounded worker, with up to three retries after
 failure. Close waits at most 200 ms for the worker/final target and reports a
 missed deadline; last-target persistence is not guaranteed after that deadline.
