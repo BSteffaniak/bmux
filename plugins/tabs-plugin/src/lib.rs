@@ -1390,12 +1390,10 @@ const fn pane_direction_name(direction: PaneDirection) -> &'static str {
 const fn focus_direction_name(direction: PaneDirection) -> Option<&'static str> {
     match direction {
         PaneDirection::Horizontal | PaneDirection::Vertical => None,
-        // The pane-runtime focus primitive is currently ordered-cycle based
-        // (`next`/`prev`). Preserve directional keybindings by folding
-        // spatial directions onto that stable primitive until pane geometry
-        // selection moves behind the typed tabs facade.
-        PaneDirection::Left | PaneDirection::Up => Some("prev"),
-        PaneDirection::Right | PaneDirection::Down => Some("next"),
+        PaneDirection::Left => Some("left"),
+        PaneDirection::Right => Some("right"),
+        PaneDirection::Up => Some("up"),
+        PaneDirection::Down => Some("down"),
     }
 }
 
@@ -3096,10 +3094,7 @@ async fn handle_command(
         "focus-pane-in-direction" => {
             let direction = option_value(&context.arguments, "direction")
                 .ok_or_else(|| "--direction is required".to_string())?;
-            let direction = parse_pane_direction_arg(&direction)?;
-            let focus_dir = focus_direction_name(direction).ok_or_else(|| {
-                "direction must be left/right/up/down/next/prev (horizontal/vertical are split-only)".to_string()
-            })?;
+            let focus_dir = parse_focus_direction_arg(&direction)?;
             focus_pane(caller, &plugin.runtime_state, None, None, focus_dir).await?;
             Ok(())
         }
@@ -5410,19 +5405,28 @@ fn parse_tab_move_placement_arg(value: &str) -> Result<TabMovePlacement, String>
 /// Parse a `--direction` argument value from a keybinding-dispatched
 /// plugin command into the `PaneDirection` enum understood by the
 /// pane-runtime service requests.
-///
-/// `next` folds to `Right` and `prev`/`previous` fold to `Left` so
-/// that `focus_direction_name` emits the correct `next`/`prev`
-/// mapping at the pane-runtime boundary.
 fn parse_pane_direction_arg(value: &str) -> Result<PaneDirection, String> {
     match value.to_ascii_lowercase().as_str() {
         "horizontal" => Ok(PaneDirection::Horizontal),
         "vertical" => Ok(PaneDirection::Vertical),
-        "left" | "prev" | "previous" => Ok(PaneDirection::Left),
-        "right" | "next" => Ok(PaneDirection::Right),
+        "left" => Ok(PaneDirection::Left),
+        "right" => Ok(PaneDirection::Right),
         "up" => Ok(PaneDirection::Up),
         "down" => Ok(PaneDirection::Down),
         other => Err(format!("unknown direction '{other}'")),
+    }
+}
+
+/// Parse the `--direction` of `focus-pane-in-direction` into the name the
+/// pane-runtime `focus-pane` command takes: a side, or `next`/`prev` in order.
+fn parse_focus_direction_arg(value: &str) -> Result<&'static str, String> {
+    match value.to_ascii_lowercase().as_str() {
+        "next" => Ok("next"),
+        "prev" | "previous" => Ok("prev"),
+        _ => focus_direction_name(parse_pane_direction_arg(value)?).ok_or_else(|| {
+            "direction must be left/right/up/down/next/prev (horizontal/vertical are split-only)"
+                .to_string()
+        }),
     }
 }
 
@@ -5764,13 +5768,21 @@ mod tests {
     }
 
     #[test]
-    fn focus_direction_name_maps_spatial_directions_to_runtime_cycle() {
-        assert_eq!(focus_direction_name(PaneDirection::Left), Some("prev"));
-        assert_eq!(focus_direction_name(PaneDirection::Up), Some("prev"));
-        assert_eq!(focus_direction_name(PaneDirection::Right), Some("next"));
-        assert_eq!(focus_direction_name(PaneDirection::Down), Some("next"));
+    fn focus_directions_reach_the_runtime_as_sides_or_order() {
+        assert_eq!(focus_direction_name(PaneDirection::Left), Some("left"));
+        assert_eq!(focus_direction_name(PaneDirection::Up), Some("up"));
+        assert_eq!(focus_direction_name(PaneDirection::Right), Some("right"));
+        assert_eq!(focus_direction_name(PaneDirection::Down), Some("down"));
         assert_eq!(focus_direction_name(PaneDirection::Horizontal), None);
         assert_eq!(focus_direction_name(PaneDirection::Vertical), None);
+
+        for direction in ["left", "right", "up", "down", "next", "prev"] {
+            assert_eq!(parse_focus_direction_arg(direction), Ok(direction));
+        }
+        assert_eq!(parse_focus_direction_arg("Previous"), Ok("prev"));
+        for direction in ["horizontal", "vertical", "sideways"] {
+            assert!(parse_focus_direction_arg(direction).is_err());
+        }
     }
 
     /// Create an explicit host fixture that answers the typed cross-

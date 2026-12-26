@@ -148,6 +148,25 @@ Older providers lacking the versioned catalog/history interfaces return explicit
 errors rather than silently substituting another order. To approximate the old
 finder ordering, use `alphabetical`, `relevance`, and `in_order` respectively.
 
+### Moving focus between panes
+
+The focus commands for left, right, up and down (`plugin:bmux.tabs:focus-pane-in-direction
+--direction left`, and the keys every built-in profile gives them) go by where
+the panes are:
+
+- Focus goes to the pane that touches the focused one on that side. When several
+  do, the one you focused last wins, as in tmux.
+- At the edge of the layout, focus stays where it is. It does not come back in
+  on the other side, as it does in tmux.
+- While a pane is zoomed, focus moves through the layout below it, and the pane
+  it reaches is zoomed instead.
+- Floating panes cover the layout and are not part of it: a direction never leads
+  to one. From a floating pane, a direction leads to the pane of the layout just
+  outside its edge on that side (over a zoomed pane, to the zoomed pane).
+
+`--direction next` and `--direction prev` instead go through all panes in order,
+the floating ones last, and start again after the end.
+
 ### When the server is slow or goes away
 
 An attachment never ends because a request failed. A banner on the top row
