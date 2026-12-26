@@ -39,7 +39,7 @@ actions.
 
 ## Commands
 
-- `bmux drive start [--size 80x24] [--cwd DIR] [--env K=V] [--name N] -- PROGRAM ARGS...`
+- `bmux drive start [--size 80x24] [--cwd DIR] [--env K=V] [--name N] [--capture-limit 64MiB] -- PROGRAM ARGS...`
   starts a program. It inherits your environment (PATH, HOME, ...), with
   `TERM=xterm-256color`. Relative program paths resolve against `--cwd`.
 - `bmux drive press KEY...` sends keys: `Enter Esc Tab S-Tab Backspace Space Up
@@ -73,6 +73,9 @@ actions.
   break the user's shell). Always: synchronized updates never ended, whole-screen
   clears that flicker, invalid UTF-8, full resets, and the terminal queries it
   sent.
+  Each command checks only what is new. A session keeps the newest 64 MiB of
+  output (`start --capture-limit`); a report warns before the limit, and a lint
+  that says `dropped output` did not check everything.
 - `bmux drive stop [--grace SECS]` ends the session: SIGHUP, then kill if
   needed. It reports the exit status, the final screen, a full lint and the
   recorded script. Quit with the program's own keys first when the exit path

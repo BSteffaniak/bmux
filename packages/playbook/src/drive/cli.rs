@@ -238,6 +238,9 @@ pub struct StartArgs {
     pub cwd: Option<PathBuf> [.long()],
     /// Extra environment variable KEY=VALUE (repeatable); the rest is inherited
     pub env: Vec<String> [.long().value_name("KEY=VALUE")],
+    /// Output the session keeps for lint, such as 16MiB (64KiB to 256MiB; default 64MiB).
+    /// Past it the oldest output is dropped and the program goes on
+    pub capture_limit: Option<String> [.long().value_name("SIZE")],
     /// Seconds to wait for the first screen to settle
     pub timeout: f64 [.long().default_value(DEFAULT_START_TIMEOUT.as_secs_f64().to_string())],
     /// The program and its arguments, after --
@@ -265,6 +268,11 @@ impl StartArgs {
             rows,
             timeout: seconds(self.timeout)?,
             quiet: DEFAULT_QUIET,
+            capture_limit: self
+                .capture_limit
+                .as_deref()
+                .map(parse_capture_limit)
+                .transpose()?,
         })
     }
 }
@@ -288,6 +296,28 @@ fn seconds(value: f64) -> Result<Duration> {
         .ok()
         .filter(|duration| *duration <= Duration::from_secs(24 * 3600))
         .with_context(|| format!("invalid number of seconds: {value}"))
+}
+
+/// Bytes from a number with an optional binary unit: `65536`, `64KiB`, `16MiB`.
+fn parse_capture_limit(size: &str) -> Result<u64> {
+    let digits = size.trim_end_matches(|c: char| c.is_ascii_alphabetic());
+    let unit: u64 = match size[digits.len()..].to_ascii_lowercase().as_str() {
+        "" | "b" => 1,
+        "k" | "kib" => 1024,
+        "m" | "mib" => 1024 * 1024,
+        _ => bail!("invalid size '{size}': expected bytes, KiB or MiB, such as 16MiB"),
+    };
+    let bytes = digits
+        .trim()
+        .parse::<u64>()
+        .ok()
+        .and_then(|count| count.checked_mul(unit))
+        .with_context(|| format!("invalid size '{size}': expected a number such as 16MiB"))?;
+    bmux_error::ensure!(
+        (64 * 1024..=256 * 1024 * 1024).contains(&bytes),
+        "capture limit {size} must be between 64KiB and 256MiB"
+    );
+    Ok(bytes)
 }
 
 pub fn parse_size(size: &str) -> Result<(u16, u16)> {
@@ -647,6 +677,25 @@ mod tests {
             panic!("not start");
         };
         assert!((args.timeout - DEFAULT_START_TIMEOUT.as_secs_f64()).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn a_capture_limit_takes_binary_units_within_what_the_runtime_accepts() {
+        assert_eq!(parse_capture_limit("65536").unwrap(), 65536);
+        assert_eq!(parse_capture_limit("64KiB").unwrap(), 65536);
+        assert_eq!(parse_capture_limit("16m").unwrap(), 16 * 1024 * 1024);
+        for refused in [
+            "",
+            "MiB",
+            "-1",
+            "1",
+            "63KiB",
+            "257MiB",
+            "1GiB",
+            "9999999999999999M",
+        ] {
+            assert!(parse_capture_limit(refused).is_err(), "{refused}");
+        }
     }
 
     #[test]
