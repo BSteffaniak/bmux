@@ -1076,7 +1076,6 @@ impl ImageRegistry {
             .collect()
     }
 
-    /// Build a cropped viewport without modifying original pixels or placement size.
     /// Cut what [`ImageHistorySnapshot::placed_in_window`] gave to that window.
     ///
     /// # Errors
@@ -1099,7 +1098,6 @@ impl ImageRegistry {
         )
     }
 
-    /// Decode failures are explicit rather than presenting a healthy empty image.
     /// Crop an immutable image region to a local row slice. Always crop from
     /// the retained source, never from a previously projected viewport.
     pub fn project_row_slice(
@@ -1120,6 +1118,8 @@ impl ImageRegistry {
         registry.project_viewport(0, height)
     }
 
+    /// Build a cropped viewport without modifying original pixels or placement size.
+    /// Decode failures are explicit rather than presenting a healthy empty image.
     pub fn project_viewport(&self, offset: usize, height: u16) -> std::io::Result<Vec<PaneImage>> {
         if height == 0 {
             return Ok(Vec::new());
@@ -1331,11 +1331,12 @@ impl ImageRegistry {
         self.settle();
     }
 
-    /// Compute a delta since the given sequence number.
+    /// The live images that wait for nothing.
     fn ready(&self) -> impl Iterator<Item = &PaneImage> {
         self.images.iter().filter(|image| !self.waits(image))
     }
 
+    /// Compute a delta since the given sequence number.
     pub fn delta_since(&self, since_sequence: u64) -> ImageDelta {
         if since_sequence == 0 || since_sequence >= self.sequence {
             // Either first request (full snapshot) or already up to date.
