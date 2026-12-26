@@ -309,8 +309,8 @@ fn define_watching(define: &mut Define<'_>) {
         let watch = state
             .machine
             .watch(&path, flag(args, 1), move || signal.send());
-        done(rt, state, watch, |_, state, watch| {
-            state.works.last(id, tell, move |rt| {
+        done(rt, state, watch, |rt, state, watch| {
+            state.works.last(rt, id, tell, move |rt| {
                 let roots = rt.root_table();
                 let mut all = Vec::new();
                 for change in watch.changes().take() {

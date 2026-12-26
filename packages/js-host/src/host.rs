@@ -18,6 +18,7 @@ use crate::access::Access;
 use crate::builtins::Builtins;
 use crate::commonjs::{self, Imported};
 use crate::console::{self, Console};
+use crate::context::Context;
 use crate::held::Held;
 use crate::inspect::{InspectOptions, Shows, escape_controls, inspect};
 use crate::machine::Machine;
@@ -149,7 +150,7 @@ pub struct State {
     /// When the turn that runs has to end.
     pub deadline: Cell<Option<Instant>>,
     /// An exception that ended a microtask.
-    fatal: RefCell<Option<Rooted>>,
+    fatal: RefCell<Option<(Rooted, Context)>>,
     /// The symbol of the prelude's classes that say how to show their objects.
     show: RefCell<Option<Rooted>>,
     /// What else the prelude gives Node's modules: the functions that listen to an event target.
@@ -660,7 +661,8 @@ impl Host {
         Ok(None)
     }
 
-    /// Runs `f` as one turn: under the time limits, with what ended it early as a [`Stop`].
+    /// Runs `f` as one turn: under the time limits, with what ended it early as a [`Stop`]. The
+    /// next one begins without an async context.
     pub(crate) fn guarded<T>(
         &mut self,
         f: impl FnOnce(&mut Runtime, &Rc<State>) -> Result<T, JsError>,
@@ -675,10 +677,13 @@ impl Host {
         self.rt.set_deadline(deadline);
         let result = f(&mut self.rt, &self.state);
         self.rt.set_deadline(None);
-        if let Some(code) = self.state.exit.get() {
-            return Err(Stop::Exit(code));
-        }
-        result.map_err(|error| self.stop(error))
+        let result = self.state.exit.get().map_or_else(
+            || result.map_err(|error| self.stop(error)),
+            |code| Err(Stop::Exit(code)),
+        );
+        // A handler of an error still ran in the async context that the turn ended in.
+        self.rt.set_async_context(&Value::Undefined);
+        result
     }
 
     fn stop(&mut self, error: JsError) -> Stop {
@@ -697,7 +702,10 @@ impl Host {
             JsError::Terminated(_) => {
                 let fatal = self.state.fatal.borrow_mut().take();
                 match fatal {
-                    Some(fatal) => self.unless_handled(fatal.value()),
+                    Some((fatal, context)) => {
+                        context.enter(&mut self.rt);
+                        self.unless_handled(fatal.value())
+                    }
                     None => self.out_of_time().unwrap_or(Stop::Interrupted),
                 }
             }
@@ -835,41 +843,48 @@ impl Host {
     pub(crate) fn unhandled(&mut self) -> Vec<Stop> {
         // Kept while the reports, which can run script, are made.
         let roots = self.rt.root_table();
-        let mut errors: Vec<(Rooted, Option<Rooted>)> = Vec::new();
+        let mut errors: Vec<(Rooted, Option<Rooted>, Context)> = Vec::new();
         for error in self.rt.take_job_errors() {
-            errors.push((roots.root(error), None));
+            errors.push((roots.root(error), None, Context::default()));
         }
         let main = self.main.as_ref().map(Rooted::value);
         let main = main.and_then(|main| self.rt.promise_state_of(&main));
         if let Some(SettledState::Rejected(reason)) = main {
-            errors.push((roots.root(reason), None));
+            errors.push((roots.root(reason), None, Context::default()));
             self.main = None;
         }
         // A promise is tracked when it is rejected, and again when a handler comes after all.
-        let mut unhandled: Vec<(Option<Gc>, Rooted, Rooted)> = Vec::new();
+        let mut unhandled: Vec<(Option<Gc>, Rooted, Rooted, Context)> = Vec::new();
         for rejection in self.rt.take_rejections() {
             let promise = rejection.promise.as_object();
             if rejection.handled {
                 unhandled.retain(|(p, ..)| *p != promise);
             } else {
+                let context = Context::of(&self.rt, rejection.context);
                 let kept = roots.root(rejection.promise);
-                unhandled.push((promise, roots.root(rejection.reason), kept));
+                unhandled.push((promise, roots.root(rejection.reason), kept, context));
             }
         }
-        for (_, reason, promise) in unhandled {
-            errors.push((reason, Some(promise)));
+        for (_, reason, promise, context) in unhandled {
+            errors.push((reason, Some(promise), context));
         }
         errors
             .into_iter()
-            .map(|(error, promise)| {
-                let Some(promise) = promise else {
-                    return self.unless_handled(error.value());
+            .map(|(error, promise, context)| {
+                // Its listeners run in the context it was thrown or rejected in.
+                context.enter(&mut self.rt);
+                let stop = match promise {
+                    None => self.unless_handled(error.value()),
+                    Some(promise) => {
+                        match self.handled("unhandled", &[error.value(), promise.value()]) {
+                            Ok(true) => Stop::Handled,
+                            Ok(false) => self.uncaught(error.value(), "Uncaught (in promise)"),
+                            Err(stop) => stop,
+                        }
+                    }
                 };
-                match self.handled("unhandled", &[error.value(), promise.value()]) {
-                    Ok(true) => Stop::Handled,
-                    Ok(false) => self.uncaught(error.value(), "Uncaught (in promise)"),
-                    Err(stop) => stop,
-                }
+                Context::default().enter(&mut self.rt);
+                stop
             })
             .collect()
     }
@@ -885,8 +900,11 @@ impl Host {
         let args: Vec<Value> = callback.args.iter().map(Rooted::value).collect();
         let this = callback.this.as_ref().map(Rooted::value);
         let this = this.unwrap_or_default();
-        self.guarded(|rt, _| rt.call_function(&callback.function.value(), &this, &args))
-            .map(|_| ())
+        self.guarded(|rt, _| {
+            callback.context.enter(rt);
+            rt.call_function(&callback.function.value(), &this, &args)
+        })
+        .map(|_| ())
     }
 
     /// Runs the timers that are due and the immediates set before them: one round.
@@ -1336,6 +1354,7 @@ fn callback(rt: &mut Runtime, args: &[Value], from: usize) -> JsResult<Callback>
             .skip(from)
             .map(|a| roots.root(a.clone()))
             .collect(),
+        context: Context::now(rt),
     })
 }
 
@@ -1350,7 +1369,8 @@ fn install_timers(rt: &mut Runtime, state: &Rc<State>) {
         match rt.call(&function, &Value::Undefined, &[]) {
             Ok(_) => Ok(Value::Undefined),
             Err(Throw::Value(error)) => {
-                *fatal.fatal.borrow_mut() = Some(rt.root_table().root(error));
+                let context = Context::now(rt);
+                *fatal.fatal.borrow_mut() = Some((rt.root_table().root(error), context));
                 Err(Throw::Terminate(Termination::Interrupted))
             }
             Err(stop) => Err(stop),

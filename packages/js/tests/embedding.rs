@@ -430,3 +430,103 @@ fn a_module_runs_at_once_for_a_native_function() {
     );
     assert!(rt.take_rejections().is_empty());
 }
+
+/// The object a host sets goes along with all that the code of the time starts, and with
+/// nothing else.
+#[test]
+fn an_async_context_goes_along_with_what_it_starts() {
+    let mut rt = runtime();
+    let global = rt.global_object();
+    rt.define_function(global, "context", 0, |rt, _, _| Ok(rt.async_context()));
+    rt.define_function(global, "enter", 1, |rt, _, args| {
+        Ok(rt.set_async_context(&args[0]))
+    });
+    rt.eval_script(
+        r#"
+        var log = [];
+        const note = (what) => log.push(`${what} ${context()?.name ?? "none"}`);
+        const within = (name, run) => {
+            const former = enter({ name });
+            try { return run(); } finally { enter(former); }
+        };
+        const gate = Promise.withResolvers(), settled = Promise.resolve();
+        within("a", () => {
+            gate.promise.then(() => note("then"));
+            settled.then(() => note("settled"));
+            Promise.resolve({ then(done) { note("thenable"); done(); } });
+        });
+        gate.promise.then(() => note("outside"));
+        within("b", async () => {
+            await gate.promise;
+            note("await");
+            await null;
+            note("again");
+            enter({ name: "c" });
+            await null;
+            note("changed");
+        });
+        within("d", () => gate.resolve());
+        note("now");
+        const garbage = () => { for (let i = 0; i < 1e4; i++) ({ i }); };
+        within("kept", () => settled.then(garbage).then(garbage).then(() => note("after garbage")));
+        "#,
+        "context.js",
+    )
+    .unwrap();
+    rt.set_gc_interval(Some(1024));
+    rt.run_jobs().unwrap();
+    assert!(rt.async_context().is_undefined());
+    let log = rt.eval_script("log.join()", "log.js").unwrap();
+    assert_eq!(
+        rt.display_value(&log),
+        "now none,settled a,thenable a,then a,outside none,await b,again b,changed c,\
+         after garbage kept"
+    );
+}
+
+/// What cleans up after the dead runs in no context, whatever ran when they were collected.
+#[test]
+fn finalizers_run_in_no_async_context() {
+    let mut rt = runtime();
+    let global = rt.global_object();
+    rt.define_function(global, "context", 0, |rt, _, _| Ok(rt.async_context()));
+    rt.eval_script(
+        "var seen = [];
+         const registry = new FinalizationRegistry(() => seen.push(context() === undefined));
+         (() => { for (let i = 0; i < 3; i++) registry.register({}, i); })();",
+        "registry.js",
+    )
+    .unwrap();
+    let context = Value::Object(rt.new_object());
+    let kept = rt.persist(context.clone());
+    rt.set_async_context(&context);
+    rt.collect_garbage();
+    rt.run_jobs().unwrap();
+    assert_eq!(
+        rt.async_context().as_object(),
+        rt.persistent_value(kept).as_object()
+    );
+    rt.set_async_context(&Value::Undefined);
+    let seen = rt.eval_script("seen.length > 0 && seen.every(Boolean)", "seen.js");
+    assert_eq!(rt.display_value(&seen.unwrap()), "true");
+}
+
+/// A rejection says which context it happened in.
+#[test]
+fn rejections_have_their_async_context() {
+    let mut rt = runtime();
+    rt.set_rejection_tracking(true);
+    let context = Value::Object(rt.new_object());
+    let kept = rt.persist(context.clone());
+    rt.set_async_context(&context);
+    rt.eval_script("Promise.reject(1)", "in.js").unwrap();
+    rt.set_async_context(&Value::Undefined);
+    rt.eval_script("Promise.reject(2)", "out.js").unwrap();
+    let rejections = rt.take_rejections();
+    assert_eq!(rejections.len(), 2);
+    assert_eq!(
+        rejections[0].context.as_object(),
+        rt.persistent_value(kept).as_object()
+    );
+    assert!(rejections[1].context.is_undefined());
+}

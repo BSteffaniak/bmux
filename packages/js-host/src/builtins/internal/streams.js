@@ -26,6 +26,7 @@
   const EventEmitter = require("events");
   const { Buffer } = require("buffer");
   const { fail, invalidType, invalidValue, aborted, wantFunction, wantSignal, wantInteger, wantObject } = require("internal/errors");
+  const { bound } = require("internal/async-context");
   const { nextTick } = process;
   const { setPrototypeOf, defineProperties } = Object;
   const { isView } = ArrayBuffer;
@@ -307,6 +308,7 @@
     wantFunction(callback, "callback");
     wantSignal(options.signal, "options.signal");
     if (!isStream(stream)) throw invalidType("stream", ["ReadableStream", "WritableStream", "Stream"], stream);
+    callback = bound(callback);
     let settle = (...args) => {
       settle = nothing;
       callback.apply(stream, args);

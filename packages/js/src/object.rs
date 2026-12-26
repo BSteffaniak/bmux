@@ -897,9 +897,14 @@ pub struct Reaction {
     pub capability: Option<(Value, Value, Value)>,
     /// Whether this is a fulfill reaction.
     pub fulfill: bool,
+    /// The async context the handler runs in (see [`crate::Runtime::async_context`]).
+    pub context: Option<Gc>,
     /// The handler.
     pub handler: ReactionHandler,
 }
+
+// Every `await` makes two: the context has to fit where there was padding.
+const _: () = assert!(size_of::<Reaction>() <= 72);
 
 /// Promise data.
 #[derive(Debug, Clone)]

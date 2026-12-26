@@ -146,6 +146,14 @@ checkpoint
 and console
 errors, as on the QuickJS path).
 
+`Runtime::set_async_context` makes an object of the host's the current async
+context. `await`, promise reactions, thenables, `import()` and
+`enqueue_callback` take the one that is current when they are set up to what
+they run later, so a host can follow what belongs together (`bmux_js_host`
+builds Node's `AsyncLocalStorage` on it). Finalizers run in none, and tracked
+rejections name theirs. A host that never sets one pays for a word in what was
+padding.
+
 ## Error stacks
 
 Every error object records, when it is created, a compact list of the active

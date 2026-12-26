@@ -1,19 +1,23 @@
-// Node's `async_hooks`. Nothing follows a program through its promises and callbacks yet, so what
-// would set a store refuses to; what needs none works.
+// Node's `async_hooks`: `AsyncLocalStorage` and `AsyncResource`. Nothing gives ids to what runs,
+// so hooks cannot be enabled.
 (function (natives, require) {
   "use strict";
   const { fail, wantFunction, wantObject, wantString } = require("internal/errors");
   const { lacking, refusing } = require("internal/stand-ins");
+  const { current, enter, within } = require("internal/async-context");
 
   let lastId = 0;
   class AsyncResource {
     #id = ++lastId;
     #trigger;
+    #context = current();
     constructor(type, options = {}) {
       wantString(type, "type");
-      this.#trigger = (typeof options === "number" ? options : options?.triggerAsyncId) ?? 0;
+      const trigger = (typeof options === "number" ? options : options.triggerAsyncId) ?? 0;
+      if (!Number.isSafeInteger(trigger) || trigger < -1) throw fail(RangeError, "ERR_INVALID_ASYNC_ID", `Invalid triggerAsyncId value: ${trigger}`);
+      this.#trigger = trigger;
     }
-    runInAsyncScope(run, self, ...args) { return Reflect.apply(run, self, args); }
+    runInAsyncScope(run, self, ...args) { return within(this.#context, run, self, args); }
     emitDestroy() { return this; }
     asyncId() { return this.#id; }
     triggerAsyncId() { return this.#trigger; }
@@ -39,11 +43,26 @@
     static bind(run) { return AsyncResource.bind(run); }
     static snapshot() { return AsyncLocalStorage.bind((run, ...args) => run(...args)); }
     get name() { return this.#name; }
-    getStore() { return this.#initial; }
-    exit(run, ...args) { return Reflect.apply(run, null, args); }
-    disable() {}
+    getStore() {
+      const context = current();
+      return context?.has(this) ? context.get(this) : this.#initial;
+    }
+    enterWith(store) { enter(new Map(current()).set(this, store)); }
+    run(store, run, ...args) {
+      const prior = this.getStore();
+      if (Object.is(prior, store)) return Reflect.apply(run, null, args);
+      const former = current();
+      this.enterWith(store);
+      const own = current();
+      try { return Reflect.apply(run, null, args); } finally {
+        // What another storage's `enterWith` changed meanwhile stays, as in Node.
+        if (current() === own) enter(former);
+        else this.enterWith(prior);
+      }
+    }
+    exit(run, ...args) { return this.run(undefined, run, ...args); }
+    disable() { current()?.delete(this); }
   }
-  lacking(AsyncLocalStorage, "async_hooks.AsyncLocalStorage", "run enterWith");
 
   class AsyncHook { disable() { return this; } }
   lacking(AsyncHook, "async_hooks.AsyncHook", "enable");

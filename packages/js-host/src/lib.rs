@@ -14,6 +14,7 @@ mod builtins;
 mod colors;
 mod commonjs;
 mod console;
+mod context;
 mod data;
 mod digests;
 mod held;

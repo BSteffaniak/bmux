@@ -145,26 +145,39 @@ pub struct TrackedRejection {
     /// `false`: rejected without a handler; `true`: a handler was added to a promise rejected
     /// without one.
     pub handled: bool,
+    /// The async context it was rejected in (see [`Runtime::async_context`]).
+    pub context: Value,
+}
+
+#[derive(Debug)]
+struct Rejection {
+    promise: Gc,
+    reason: Value,
+    handled: bool,
+    context: Option<Gc>,
 }
 
 /// The rejection tracker's state.
 #[derive(Debug, Default)]
 pub(crate) struct RejectionTracker {
     enabled: bool,
-    list: Vec<(Gc, Value, bool)>,
+    list: Vec<Rejection>,
 }
 
 impl RejectionTracker {
     pub(crate) fn mark(&self, heap: &mut Heap) {
-        for (p, r, _) in &self.list {
-            heap.mark(*p);
-            heap.mark_value(r);
+        for rejection in &self.list {
+            heap.mark(rejection.promise);
+            heap.mark_value(&rejection.reason);
+            if let Some(context) = rejection.context {
+                heap.mark(context);
+            }
         }
     }
 
-    fn record(&mut self, promise: Gc, reason: Value, handled: bool) {
+    fn record(&mut self, rejection: Rejection) {
         if self.enabled && self.list.len() < MAX_TRACKED_REJECTIONS {
-            self.list.push((promise, reason, handled));
+            self.list.push(rejection);
         }
     }
 }
@@ -501,10 +514,11 @@ impl Runtime {
     pub fn take_rejections(&mut self) -> Vec<TrackedRejection> {
         std::mem::take(&mut self.rejections.list)
             .into_iter()
-            .map(|(p, reason, handled)| TrackedRejection {
-                promise: Value::Object(p),
-                reason,
-                handled,
+            .map(|rejection| TrackedRejection {
+                promise: Value::Object(rejection.promise),
+                reason: rejection.reason,
+                handled: rejection.handled,
+                context: rejection.context.map_or(Value::Undefined, Value::Object),
             })
             .collect()
     }
@@ -512,7 +526,12 @@ impl Runtime {
     /// `HostPromiseRejectionTracker(promise, operation)`.
     pub(crate) fn track_rejection(&mut self, promise: Gc, reason: &Value, handled: bool) {
         if self.rejections.enabled {
-            self.rejections.record(promise, reason.clone(), handled);
+            self.rejections.record(Rejection {
+                promise,
+                reason: reason.clone(),
+                handled,
+                context: self.async_context,
+            });
         }
     }
 }

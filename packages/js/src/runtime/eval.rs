@@ -439,9 +439,10 @@ impl Runtime {
         std::mem::take(&mut self.job_errors)
     }
 
-    /// Queues a host callback job.
+    /// Queues a host callback job, for the async context of now.
     pub fn enqueue_callback(&mut self, f: Value, args: Vec<Value>) {
-        self.enqueue_job(super::Job::Callback(f, args));
+        let context = self.async_context;
+        self.enqueue_job(super::Job::Callback(f, args, context));
     }
 
     /// `PerformEval` for indirect eval.

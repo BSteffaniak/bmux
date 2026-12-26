@@ -6,6 +6,7 @@ use bmux_js::host::Rooted;
 use bmux_js::value::{PropertyKey, Throw};
 use bmux_js::{Gc, JsResult, Runtime, Value};
 
+use crate::context::Context;
 use crate::host::State;
 use crate::timers::{Callback, Timer, delay, is_delay};
 
@@ -16,6 +17,8 @@ pub struct Shapes {
     immediate: Rooted,
     /// The symbol a timer has its number under.
     id: Rooted,
+    /// And its context, if it has one.
+    context: Rooted,
 }
 
 fn at(args: &[Value], i: usize) -> Value {
@@ -36,6 +39,7 @@ fn shapes(rt: &mut Runtime, state: &Rc<State>) -> JsResult<Shapes> {
         timeout: part("timeout")?,
         immediate: part("immediate")?,
         id: part("id")?,
+        context: part("context")?,
     };
     *state.timer_shapes.borrow_mut() = Some(shapes.clone());
     Ok(shapes)
@@ -121,11 +125,17 @@ fn set_timer(rt: &mut Runtime, state: &Rc<State>, args: &[Value], repeat: bool) 
             ),
         ],
     )?;
+    let context = Context::now(rt);
+    if let value @ Value::Object(_) = context.value() {
+        // For when it is started again.
+        rt.define_hidden(&object.value(), &shapes.context.value(), value)?;
+    }
     let id = state.timers.borrow_mut().set(Timer {
         callback: Callback {
             function,
             this: Some(object.clone()),
             args: rooted(rt, args, 2),
+            context,
         },
         delay: delay(ms),
         repeat,
@@ -148,6 +158,7 @@ fn set_immediate(rt: &mut Runtime, state: &Rc<State>, args: &[Value]) -> JsResul
         function,
         this: Some(object.clone()),
         args: rooted(rt, args, 1),
+        context: Context::now(rt),
     });
     rt.define_hidden(&object.value(), &shapes.id.value(), Value::from(id))?;
     Ok(object.value())
@@ -224,9 +235,9 @@ pub fn define(rt: &mut Runtime, state: &Rc<State>, natives: Gc) {
         let id = rt.to_uint32(&at(args, 0))?;
         Ok(Value::Bool(own.timers.borrow_mut().refresh(id)))
     });
-    // `(object, id, callback, delay, args, held)`
+    // `(object, id, callback, delay, args, held, context)`
     let own = Rc::clone(state);
-    rt.define_function(natives, "timerAgain", 6, move |rt, _, args| {
+    rt.define_function(natives, "timerAgain", 7, move |rt, _, args| {
         let id = rt.to_uint32(&at(args, 1))?;
         let ms = rt.to_number(&at(args, 3))?;
         if !rt.is_callable(&at(args, 2)) {
@@ -242,6 +253,7 @@ pub fn define(rt: &mut Runtime, state: &Rc<State>, natives: Gc) {
             function: rt.root_table().root(at(args, 2)),
             this: Some(rt.root_table().root(at(args, 0))),
             args: rooted(rt, &given, 0),
+            context: Context::of(rt, at(args, 6)),
         };
         let held = matches!(args.get(5), Some(Value::Bool(true)));
         own.timers.borrow_mut().set_again(

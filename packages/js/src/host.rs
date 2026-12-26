@@ -559,6 +559,24 @@ impl Runtime {
         self.get_v(obj, k)
     }
 
+    /// The object that goes with the code that runs, and with all that it starts: what `await`,
+    /// promise reactions and queued callbacks continue has the one that was current when it was
+    /// set up. `undefined` if there is none. It is any object of the host's, and opaque here
+    /// (Node's `AsyncLocalStorage` keeps its stores in one; compare the proposal for
+    /// `AsyncContext`).
+    #[must_use]
+    pub fn async_context(&self) -> Value {
+        self.async_context.map_or(Value::Undefined, Value::Object)
+    }
+
+    /// Makes `context` the current one, or none if it is not an object, and returns what was
+    /// current. The host does so around callbacks of its own, and puts back what was there. The
+    /// value returned is no root (see [`crate::host::RootTable`]).
+    pub fn set_async_context(&mut self, context: &Value) -> Value {
+        let former = std::mem::replace(&mut self.async_context, context.as_object());
+        former.map_or(Value::Undefined, Value::Object)
+    }
+
     /// Defines `obj[key]` as a hidden data property (writable, configurable, not enumerable).
     ///
     /// # Errors

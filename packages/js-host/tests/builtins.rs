@@ -79,7 +79,7 @@ fn what_is_missing_says_so() {
 fn what_cannot_act_yet_says_so() {
     let refused = run(r#"
         const http = require("http"), net = require("net"), dns = require("dns");
-        const { AsyncLocalStorage, createHook } = require("async_hooks");
+        const { createHook } = require("async_hooks");
         const attempt = (act) => {
             try { act(); console.log("nothing"); } catch (error) {
                 console.log(error.code, error.message.replace(/^Node's (.*)\(\) is not available in bmux js$/, "$1"));
@@ -106,7 +106,6 @@ fn what_cannot_act_yet_says_so() {
         attempt(() => require("vm").runInNewContext("1"));
         attempt(() => require("v8").serialize(1));
         attempt(() => require("readline").createInterface({}));
-        attempt(() => new AsyncLocalStorage().run(1, () => {}));
         attempt(() => createHook({}).enable());
         attempt(() => new (require("stream/web").ReadableStream)());
         attempt(() => new (require("console").Console)(process.stdout));
@@ -137,7 +136,6 @@ fn what_cannot_act_yet_says_so() {
         "vm.runInNewContext",
         "v8.serialize",
         "readline.createInterface",
-        "async_hooks.AsyncLocalStorage.run",
         "async_hooks.AsyncHook.enable",
         "stream/web.ReadableStream",
         "console.Console",

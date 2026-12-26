@@ -1529,16 +1529,24 @@ impl Runtime {
                 promise,
                 thenable,
                 then,
+                ..
             } => {
                 self.scratch
                     .extend([Value::Object(*promise), thenable.clone(), then.clone()]);
             }
-            Job::Callback(f, args) => {
+            Job::Callback(f, args, _) => {
                 self.scratch.push(f.clone());
                 self.scratch.extend(args.iter().cloned());
             }
         }
+        // (While a job runs, its context is a root as the current one.) What is current now is
+        // that of code further out, if any.
+        let outer = std::mem::replace(&mut self.async_context, job.context());
+        if let Some(outer) = outer {
+            self.scratch.push(Value::Object(outer));
+        }
         let r = self.run_job_inner(job);
+        self.async_context = outer;
         self.scratch.truncate(mark);
         r
     }
@@ -1550,11 +1558,13 @@ impl Runtime {
                 argument,
                 fulfill,
                 capability,
+                ..
             } => self.run_reaction(handler, argument, fulfill, capability),
             Job::ResolveThenable {
                 promise,
                 thenable,
                 then,
+                ..
             } => {
                 let (res, rej) = self.create_resolving_functions(promise);
                 match self.call(&then, &thenable, &[res, rej.clone()]) {
@@ -1564,7 +1574,7 @@ impl Runtime {
                     Err(t) => Err(t),
                 }
             }
-            Job::Callback(f, args) => self.call(&f, &Value::Undefined, &args).map(|_| ()),
+            Job::Callback(f, args, _) => self.call(&f, &Value::Undefined, &args).map(|_| ()),
         }
     }
 

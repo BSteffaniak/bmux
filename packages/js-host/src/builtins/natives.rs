@@ -36,6 +36,16 @@ fn integer(rt: &mut Runtime, args: &[Value], at: usize) -> JsResult<Option<i32>>
 }
 
 pub fn define(rt: &mut Runtime, state: &Rc<State>, natives: Gc) {
+    // The object `async_hooks` keeps the stores in, and another in its place.
+    rt.define_function(
+        natives,
+        "asyncContext",
+        0,
+        |rt, _, _| Ok(rt.async_context()),
+    );
+    rt.define_function(natives, "enterAsyncContext", 1, |rt, _, args| {
+        Ok(rt.set_async_context(args.first().unwrap_or(&Value::Undefined)))
+    });
     for (name, value) in [
         ("version", env!("CARGO_PKG_VERSION")),
         ("unicode", bmux_js::UNICODE_VERSION),

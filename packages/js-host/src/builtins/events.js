@@ -404,5 +404,10 @@
     },
   });
   Object.defineProperty(EventEmitter.prototype, kCapture, { value: false, writable: true, enumerable: false });
+  let emitterResource;
+  Object.defineProperty(EventEmitter, "EventEmitterAsyncResource", {
+    get() { return emitterResource ??= require("internal/emitter-resource"); },
+    enumerable: true, configurable: true,
+  });
   return EventEmitter;
 })

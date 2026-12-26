@@ -74,7 +74,7 @@ A module that cannot be parsed is an error whose message says where.
 
 ## Node's modules
 
-There are `assert`, `buffer`, `console`, `constants`, `crypto`,
+There are `assert`, `async_hooks`, `buffer`, `console`, `constants`, `crypto`,
 `diagnostics_channel`, `events`, `fs`, `module`, `os`, `path`, `process`,
 `punycode`, `querystring`, `stream`, `stream/consumers`, `stream/promises`,
 `string_decoder`, `sys`, `timers`, `timers/promises`, `tty`, `url`, `util` and
@@ -87,8 +87,8 @@ so: packages choose what they use by that number, and it is the version whose
 output the tests hold them to. `process.versions.bmux` tells `bmux js` apart.
 
 Others are there so that programs load that only mention them, but they cannot
-act yet: `async_hooks`, `child_process`, `console`, `dns`, `dns/promises`,
-`http`, `http2`, `https`, `net`, `perf_hooks`, `readline`, `readline/promises`,
+act yet: `child_process`, `console`, `dns`, `dns/promises`, `http`,
+`http2`, `https`, `net`, `perf_hooks`, `readline`, `readline/promises`,
 `stream/web`, `tls`, `v8`, `vm` and `worker_threads`.
 [Their list](#modules-that-cannot-act-yet) says what works.
 
@@ -105,6 +105,15 @@ What else differs from Node:
 - Messages have no colors, not even on a terminal.
 - `deepEqual([1], [null])` throws. Node takes `null` in an expected array for
   equal to anything there, a mistake that only the loose comparison has.
+
+**`async_hooks`**
+
+- `AsyncLocalStorage` works as in Node, but what runs has no ids:
+  `executionAsyncId()`, `triggerAsyncId()` and `executionAsyncResource()`
+  throw, as does `enable` of a hook. `AsyncResource` numbers only its own
+  objects. `asyncWrapProviders` is `undefined`.
+- When an exception ends the program, listeners of `exit` run in no store; in
+  Node in that of the exception.
 
 **`buffer`**
 
@@ -298,10 +307,6 @@ extend. What would really act, also most classes when an object is made, throws
 `ERR_METHOD_NOT_IMPLEMENTED` and names the function; functions of `dns/promises`
 reject with it. This works:
 
-- **`async_hooks`**: `AsyncResource`, but without ids of what runs. An
-  `AsyncLocalStorage` can be made and read, but `run` and `enterWith` throw:
-  nothing would carry the store past an `await` yet. `createHook` gives a hook
-  that cannot be enabled. `asyncWrapProviders` is `undefined`.
 - **`child_process`**: `ChildProcess` objects that are not started.
 - **`console`**: all of the global `console`, but not the `Console` class.
 - **`dns`**: `Resolver` objects and `setDefaultResultOrder`.

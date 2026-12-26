@@ -1410,6 +1410,7 @@ fn object_children(space: &Space, o: &Object, f: &mut impl Edge) -> usize {
             external += p.heap_bytes();
             if let PromiseState::Pending { fulfill, reject } = &p.state {
                 for r in fulfill.iter().chain(reject) {
+                    visit_opt(f, r.context);
                     if let Some((a, b, c)) = &r.capability {
                         visit_value(f, a);
                         visit_value(f, b);

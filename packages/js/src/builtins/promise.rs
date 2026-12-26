@@ -119,6 +119,7 @@ impl Runtime {
                 handler: r.handler,
                 argument: value.clone(),
                 fulfill: ok,
+                context: r.context,
                 capability: r.capability,
             });
         }
@@ -165,7 +166,9 @@ impl Runtime {
             self.fulfill_promise(p, v);
             return;
         }
+        let context = self.async_context;
         self.enqueue_job(Job::ResolveThenable {
+            context,
             promise: p,
             thenable: v,
             then,
@@ -215,6 +218,7 @@ impl Runtime {
         on_err: ReactionHandler,
         cap: Option<(Value, Value, Value)>,
     ) {
+        let context = self.async_context;
         let settled = match &mut self.heap.obj_mut(p).kind {
             ObjectKind::Promise(d) => {
                 let was_handled = std::mem::replace(&mut d.handled, true);
@@ -229,11 +233,13 @@ impl Runtime {
                         fulfill.push(Reaction {
                             capability: cap.clone(),
                             fulfill: true,
+                            context,
                             handler: on_ok.clone(),
                         });
                         reject.push(Reaction {
                             capability: cap.clone(),
                             fulfill: false,
+                            context,
                             handler: on_err.clone(),
                         });
                         let after = fulfill.capacity() + reject.capacity();
@@ -254,6 +260,7 @@ impl Runtime {
                 handler: if ok { on_ok } else { on_err },
                 argument: v,
                 fulfill: ok,
+                context,
                 capability: cap,
             });
         }

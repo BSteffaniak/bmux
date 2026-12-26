@@ -972,7 +972,7 @@ impl Runtime {
             false,
             vec![Value::Object(p), Value::String(spec), string_value],
         );
-        self.enqueue_job(super::Job::Callback(Value::Object(job), Vec::new()));
+        self.enqueue_callback(Value::Object(job), Vec::new());
         Value::Object(p)
     }
 

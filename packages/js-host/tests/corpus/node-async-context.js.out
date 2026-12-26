@@ -1,0 +1,131 @@
+1,2 own this
+## run
+start undefined/none
+in run/none
+inner inner/none
+after run/none
+caught run/none
+two a/b
+exit undefined/b
+back a/b
+entered run/entered
+replaced replaced/entered
+disabled undefined/entered
+undefined undefined/entered
+## promises
+await promises/entered
+catch promises/entered
+finally promises/entered
+settled then/entered
+pending then/entered
+all promises/entered
+start inner/entered
+inner await inner/entered
+inner wait inner/entered
+outer promises/entered
+race promises/entered race/entered
+any promises/entered
+allSettled promises/entered
+## thenables
+then thenables/entered
+got thenables/entered 5
+then inner/entered
+resolved thenables/entered
+then resolver/entered
+end thenables/entered
+own then thenables/entered
+own thenables/entered
+## enterWith
+after the call early/entered
+in it early/entered
+after it early/entered
+after deep early/entered
+## generators
+g1 generators/entered
+g2 caller/entered
+g3 generators/entered
+a1 generators/entered
+a2 caller/entered
+a3 caller/entered
+a4 queued/entered
+a1 generators/entered
+loop generators/entered
+a2 generators/entered
+a3 generators/entered
+loop generators/entered
+a4 generators/entered
+list generators/entered
+list generators/entered
+## timers
+timeout timers/entered
+immediate timers/entered
+interval timers/entered
+interval timers/entered
+refreshed setter/entered
+refreshed setter/entered
+moved setter/entered
+wait timers/entered
+soon timers/entered
+every timers/entered
+next timer timers/entered
+## ticks
+tick ticks/entered
+nested ticks/entered 7
+microtask ticks/entered
+microtask inner/entered
+tick inner/entered
+## events
+listener emitter/entered
+once events/entered
+resource made/entered
+target sender/entered
+abort aborter/entered
+timeout signal maker/entered
+## work
+stat work/entered
+promises work/entered
+pbkdf2 work/entered
+randomBytes work/entered
+gzip work/entered
+stat other/entered
+other work/entered
+promisified work/entered
+## streams
+pass data writer/entered
+pass end writer/entered
+pass finish writer/entered
+finished finisher/entered
+transform streams/entered
+write streams/entered
+pipeline streams/entered
+slow write first/entered
+slow write first/entered
+first written first/entered
+second written first/entered
+file streams/entered
+iterated streams/entered
+file data streams/entered
+file close streams/entered
+## resources
+scope made/entered
+after scope caller/entered
+bound made/entered
+snapshot made/entered
+static bind made/entered
+after inside resources/entered
+again made/entered
+bound timer made/entered
+## modules
+import modules/entered object
+runStores channel/entered
+later channel/entered
+end undefined/entered
+unhandled rejecter/entered why
+caught late handler/entered
+uncaught thrower/entered timer
+uncaught thrower/entered microtask
+uncaught thrower/entered tick
+beforeExit undefined/none
+last undefined/none
+beforeExit undefined/none
+exit undefined/none

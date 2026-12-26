@@ -4,13 +4,13 @@
 (function (natives, require, process) {
   "use strict";
   const { invalidType } = require("internal/errors");
-  const kId = Symbol("id"), kHeld = Symbol("refed");
+  const kId = Symbol("id"), kHeld = Symbol("refed"), kContext = Symbol("context");
 
   class Timeout {
     // Starts it over. One that was called already is called again; one that was cleared is not.
     refresh() {
       if (this._idleTimeout !== -1 && !natives.timerRefresh(this[kId])) {
-        natives.timerAgain(this, this[kId], this._onTimeout, this._idleTimeout, this._timerArgs, this[kHeld]);
+        natives.timerAgain(this, this[kId], this._onTimeout, this._idleTimeout, this._timerArgs, this[kHeld], this[kContext]);
       }
       return this;
     }
@@ -61,6 +61,7 @@
     timeout: Timeout.prototype,
     immediate: Immediate.prototype,
     id: kId,
+    context: kContext,
     refuse(callback) { throw invalidType("callback", "function", callback); },
   };
 })

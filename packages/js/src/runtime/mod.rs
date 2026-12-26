@@ -132,16 +132,74 @@ pub(crate) enum Job {
         handler: ReactionHandler,
         argument: Value,
         fulfill: bool,
+        /// The async context it runs in, as in the other kinds.
+        context: Option<Gc>,
         capability: Option<(Value, Value, Value)>,
     },
     /// `NewPromiseResolveThenableJob`.
     ResolveThenable {
+        context: Option<Gc>,
         promise: Gc,
         thenable: Value,
         then: Value,
     },
     /// A host callback.
-    Callback(Value, Vec<Value>),
+    Callback(Value, Vec<Value>, Option<Gc>),
+}
+
+// The context is no reason for a larger queue.
+const _: () = assert!(size_of::<Job>() <= 88);
+
+impl Job {
+    pub(crate) const fn context(&self) -> Option<Gc> {
+        match self {
+            Self::Reaction { context, .. }
+            | Self::ResolveThenable { context, .. }
+            | Self::Callback(_, _, context) => *context,
+        }
+    }
+
+    fn mark(&self, heap: &mut Heap) {
+        if let Some(context) = self.context() {
+            heap.mark(context);
+        }
+        match self {
+            Self::Reaction {
+                handler,
+                argument,
+                capability,
+                ..
+            } => {
+                heap.mark_value(argument);
+                if let Some((a, b, c)) = capability {
+                    heap.mark_value(a);
+                    heap.mark_value(b);
+                    heap.mark_value(c);
+                }
+                match handler {
+                    ReactionHandler::Callable(Some(v)) => heap.mark_value(v),
+                    ReactionHandler::Callable(None) => {}
+                    ReactionHandler::Resume { coroutine, .. } => heap.mark(*coroutine),
+                }
+            }
+            Self::ResolveThenable {
+                promise,
+                thenable,
+                then,
+                ..
+            } => {
+                heap.mark(*promise);
+                heap.mark_value(thenable);
+                heap.mark_value(then);
+            }
+            Self::Callback(f, args, _) => {
+                heap.mark_value(f);
+                for a in args {
+                    heap.mark_value(a);
+                }
+            }
+        }
+    }
 }
 
 /// Where a frame's result goes.
@@ -620,6 +678,8 @@ pub struct Runtime {
     pub(crate) suspend: call::Suspend,
     pub(crate) current_native: Option<Gc>,
     pub(crate) async_return_pending: Vec<Gc>,
+    /// See [`Runtime::async_context`].
+    pub(crate) async_context: Option<Gc>,
     /// What the `RegExp` fast paths check (see `builtins::regexp::RegExpFast`).
     pub(crate) regexp_fast: crate::builtins::regexp::RegExpFast,
     /// Recently converted numbers' strings, direct-mapped by the number's bits (allocated on
@@ -768,6 +828,7 @@ impl Runtime {
             suspend: call::Suspend::None,
             current_native: None,
             async_return_pending: Vec::new(),
+            async_context: None,
             regexp_fast: crate::builtins::regexp::RegExpFast::default(),
             number_strings: Vec::new(),
             arena: crate::arena::Arena::new(),
@@ -1695,7 +1756,9 @@ impl Runtime {
             self.measure_scripts();
         }
         for (cleanup, held) in std::mem::take(&mut self.heap.finalized) {
-            self.jobs.push_back(Job::Callback(cleanup, vec![held]));
+            // Whatever runs when there is a collection is no context for it.
+            self.jobs
+                .push_back(Job::Callback(cleanup, vec![held], None));
         }
         self.regexp_fast.measure_compiled();
         // Near the bound, collections come before the garbage since the last one passes it
@@ -1768,42 +1831,11 @@ impl Runtime {
         if let Some(e) = &self.pending_exception {
             heap.mark_value(e);
         }
-        for j in &self.jobs {
-            match j {
-                Job::Reaction {
-                    handler,
-                    argument,
-                    capability,
-                    ..
-                } => {
-                    heap.mark_value(argument);
-                    if let Some((a, b, c)) = capability {
-                        heap.mark_value(a);
-                        heap.mark_value(b);
-                        heap.mark_value(c);
-                    }
-                    match handler {
-                        ReactionHandler::Callable(Some(v)) => heap.mark_value(v),
-                        ReactionHandler::Callable(None) => {}
-                        ReactionHandler::Resume { coroutine, .. } => heap.mark(*coroutine),
-                    }
-                }
-                Job::ResolveThenable {
-                    promise,
-                    thenable,
-                    then,
-                } => {
-                    heap.mark(*promise);
-                    heap.mark_value(thenable);
-                    heap.mark_value(then);
-                }
-                Job::Callback(f, args) => {
-                    heap.mark_value(f);
-                    for a in args {
-                        heap.mark_value(a);
-                    }
-                }
-            }
+        if let Some(context) = self.async_context {
+            heap.mark(context);
+        }
+        for job in &self.jobs {
+            job.mark(heap);
         }
         self.rejections.mark(heap);
         if let Some(prototype) = self.traces.prototype {

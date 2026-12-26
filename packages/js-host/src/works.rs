@@ -12,6 +12,7 @@ use bmux_js::host::Rooted;
 use bmux_js::value::Throw;
 use bmux_js::{JsResult, Runtime, Value};
 
+use crate::context::Context;
 use crate::host::State;
 use crate::machine::Failure;
 use crate::machine::tasks::{Outcome, Pool, Signal, Task};
@@ -88,6 +89,7 @@ type Finish = Box<dyn FnOnce(&mut Runtime, &State, Outcome) -> JsResult<Value>>;
 struct Work {
     /// `(error, value)`
     done: Rooted,
+    context: Context,
     finish: Finish,
     weight: usize,
     kind: Kind,
@@ -145,6 +147,7 @@ type Hear = Rc<dyn Fn(&mut Runtime) -> JsResult<Value>>;
 struct Lasting {
     /// `(undefined, value)`
     tell: Rooted,
+    context: Context,
     /// Makes the value, when there is a signal.
     hear: Hear,
     /// The program goes on for it.
@@ -204,6 +207,7 @@ impl Works {
             .map_or((0, Kind::Files), |start| (start.weight, start.kind));
         let work = Work {
             done,
+            context: Context::now(rt),
             finish,
             weight,
             kind,
@@ -271,7 +275,7 @@ impl Works {
         let lasting = self.lasting.borrow();
         // It may have ended since.
         Some(lasting.get(&id).map_or(Taken::Nothing, |one| {
-            Taken::Heard(one.tell.clone(), Rc::clone(&one.hear))
+            Taken::Heard(one.context.clone(), one.tell.clone(), Rc::clone(&one.hear))
         }))
     }
 
@@ -302,12 +306,14 @@ impl Works {
     /// program goes on for it.
     pub fn last(
         &self,
+        rt: &Runtime,
         id: u64,
         tell: Rooted,
         hear: impl Fn(&mut Runtime) -> JsResult<Value> + 'static,
     ) {
         let lasting = Lasting {
             tell,
+            context: Context::now(rt),
             hear: Rc::new(hear),
             keeps: true,
         };
@@ -384,7 +390,7 @@ impl Works {
 /// What [`Works::take`] found.
 enum Taken {
     Done(Work, Outcome),
-    Heard(Rooted, Hear),
+    Heard(Context, Rooted, Hear),
     /// A signal of what ended.
     Nothing,
 }
@@ -401,14 +407,14 @@ impl State {
     /// Finishes the work that was done first, or tells what there was a signal for: calls the
     /// script's function.
     pub fn finish_work(&self, rt: &mut Runtime) -> JsResult<()> {
-        let (tell, result) = match self.works.take() {
+        let (context, tell, result) = match self.works.take() {
             None | Some(Taken::Nothing) => return Ok(()),
             Some(Taken::Done(work, outcome)) => {
-                let result = (work.finish)(rt, self, outcome);
+                let result = work.context.run(rt, |rt| (work.finish)(rt, self, outcome));
                 self.works.release(rt, work.weight, work.kind);
-                (work.done, result)
+                (work.context, work.done, result)
             }
-            Some(Taken::Heard(tell, hear)) => (tell, hear(rt)),
+            Some(Taken::Heard(context, tell, hear)) => (context, tell, hear(rt)),
         };
         let args = match result {
             Ok(value) => vec![Value::Undefined, value],
@@ -417,6 +423,7 @@ impl State {
         };
         let roots = rt.root_table();
         let _kept: Vec<_> = args.iter().map(|arg| roots.root(arg.clone())).collect();
+        context.enter(rt);
         rt.call(&tell.value(), &Value::Undefined, &args).map(drop)
     }
 }

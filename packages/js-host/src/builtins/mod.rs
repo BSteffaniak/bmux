@@ -58,11 +58,19 @@ const SOURCES: &[(&str, &str)] = &[
         "internal/assertion-message",
         include_str!("internal/assertion-message.js"),
     ),
+    (
+        "internal/async-context",
+        include_str!("internal/async-context.js"),
+    ),
     ("internal/compare", include_str!("internal/compare.js")),
     ("internal/copy", include_str!("internal/copy.js")),
     ("internal/cursor", include_str!("internal/cursor.js")),
     ("internal/deprecate", include_str!("internal/deprecate.js")),
     ("internal/directory", include_str!("internal/directory.js")),
+    (
+        "internal/emitter-resource",
+        include_str!("internal/emitter-resource.js"),
+    ),
     ("internal/errors", include_str!("internal/errors.js")),
     (
         "internal/file-streams",
@@ -187,6 +195,7 @@ pub fn missing(name: &str) -> ModuleFailure {
 /// imports others spares them.
 pub fn costly(name: &str) -> &'static [&'static str] {
     match name {
+        "events" => &["EventEmitterAsyncResource"],
         "fs" => &[
             "Dir",
             "FileReadStream",
