@@ -3178,12 +3178,8 @@ impl DisplayCaptureFanout {
         }
     }
 
-    /// Whether a recording is open, so images are worth copying for it.
-    #[cfg(any(
-        feature = "image-sixel",
-        feature = "image-kitty",
-        feature = "image-iterm2"
-    ))]
+    /// Whether a recording is open, so images are worth copying and unseen frames worth
+    /// drawing for it.
     fn is_recording(&self) -> bool {
         !self.writers.is_empty()
     }
