@@ -180,6 +180,23 @@ interface cluster-types {
         lease_signature: bytes,
     }
 
+    // What an ingress asks the leader for: authority for one principal to type into and
+    // resize one execution generation.
+    record worker-lease-request {
+        workspace_id: workspace-id,
+        execution_id: execution-id,
+        generation: u64,
+        principal_id: string,
+    }
+
+    // An interactive lease the leader issued after confirming its quorum, the worker it
+    // names, and the control revision it was issued at.
+    record worker-lease-grant {
+        authority: worker-authority,
+        worker: cluster-member,
+        control_revision: u64,
+    }
+
     record worker-launch-spec {
         program: string?,
         args: list<string>,
@@ -842,9 +859,14 @@ interface cluster-attach-state {
 
 @capability(CLUSTER_WRITE)
 // v2: leases gained the `observe` class and executions lost their output cursors.
-@interface-version(2)
+// v3: interactive leases are issued by the leader of their term, never by the ingress, and
+// `accept-lease` hands the worker one ahead of the input it authorizes.
+@interface-version(3)
 @access(input)
 interface cluster-worker-command {
+    // Verifies an interactive lease against consensus and accepts it, so that input under it
+    // needs no consensus read. Returns how many milliseconds it stays accepted.
+    command accept-lease(authority: cluster-types.worker-authority) -> result<u64, cluster-types.worker-service-error>;
     command launch(command_id: cluster-types.command-id, authority: cluster-types.worker-authority, spec: cluster-types.worker-launch-spec) -> result<cluster-types.worker-launch-result, cluster-types.worker-service-error>;
     command adopt(command_id: cluster-types.command-id, authority: cluster-types.worker-authority, spec: cluster-types.worker-adoption-spec) -> result<cluster-types.worker-launch-result, cluster-types.worker-service-error>;
     command input(command_id: cluster-types.command-id, authority: cluster-types.worker-authority, data: bytes) -> result<cluster-types.worker-mutation-ack, cluster-types.worker-service-error>;
@@ -1164,6 +1186,17 @@ interface cluster-peer-read {
     command read_linearizable(request: cluster-types.raft-rpc-request) -> result<cluster-types.control-state-view, cluster-types.control-service-error>;
 }
 
+// What the leader knows now about the workers a new pane could run on
+// (ADR-0013), asked by a member that creates one. The signature binds the
+// leader and the named member the payload asks about (`string?`). A leader of
+// an earlier release does not provide this.
+@capability(CLUSTER_AUTH)
+@interface-version(1)
+@access(observe)
+interface cluster-peer-observe {
+    command observe_workers(request: cluster-types.raft-rpc-request) -> result<list<cluster-types.member-status>, cluster-types.control-service-error>;
+}
+
 // A control mutation a member forwards to the leader: the request is
 // target-bound, signed by the forwarding member, and carries a fresh
 // peer-authentication proof, so the leader admits it only from an active
@@ -1173,6 +1206,17 @@ interface cluster-peer-read {
 @access(manage)
 interface cluster-peer-mutate {
     command mutate(request: cluster-types.raft-rpc-request) -> result<cluster-types.control-response, cluster-types.control-service-error>;
+}
+
+// An interactive worker lease an active member asks the leader for (ADR-0002: the leader
+// issues control leases, so one term has one order of them). Signed and proven like
+// `cluster-peer-mutate`; the payload is a `worker-lease-request`. The leader never forwards
+// it: when it no longer leads it answers `not-leader`.
+@capability(CLUSTER_AUTH)
+@interface-version(1)
+@access(manage)
+interface cluster-peer-lease {
+    command issue(request: cluster-types.raft-rpc-request) -> result<cluster-types.worker-lease-grant, cluster-types.control-service-error>;
 }
 
 // A signed voter change (a join's promotion, a voter's removal) a member
@@ -1209,6 +1253,19 @@ interface cluster-workspace-types {
         created: bool,
     }
 
+    record workspace-placed {
+        workspace: workspace-created,
+        // Why the member was used although little is known about it.
+        warning: string?,
+    }
+
+    record workspace-removed {
+        workspace_id: cluster-types.workspace-id,
+        // The member (its endpoint) that was asked to start the workspace's
+        // program and never confirmed whether it did.
+        unconfirmed_node: string?,
+    }
+
     record workspace-summary {
         workspace_id: cluster-types.workspace-id,
         name: string?,
@@ -1230,6 +1287,17 @@ interface cluster-workspace-command {
     command create(name: string, launch: cluster-workspace-types.workspace-launch) -> result<cluster-workspace-types.workspace-created, cluster-types.control-service-error>;
 }
 
+@capability(CLUSTER_WRITE)
+@interface-version(2)
+@access(owner-local)
+interface cluster-workspace-command {
+    // Replaces a workspace of the same name whose launch failed.
+    command create(name: string, launch: cluster-workspace-types.workspace-launch) -> result<cluster-workspace-types.workspace-placed, cluster-types.control-service-error>;
+    // Only a workspace nothing runs in: its launch is queued, failed or over.
+    // Removing it cancels a queued launch and frees the name.
+    command remove(name: string) -> result<cluster-workspace-types.workspace-removed, cluster-types.control-service-error>;
+}
+
 @capability(CLUSTER_READ)
 @interface-version(1)
 @access(owner-local)
@@ -1247,9 +1315,12 @@ interface cluster-connection-events {
 /// What `bmux.cluster` provides to and requires from the host and other plugins.
 world cluster {
     provide cluster-peer-read;
+    provide cluster-peer-observe;
     provide cluster-peer-mutate;
+    provide cluster-peer-lease;
     provide cluster-peer-voter-change;
-    provide cluster-workspace-command;
+    provide cluster-workspace-command@1;
+    provide cluster-workspace-command@2;
     provide cluster-workspace-state;
     provide cluster-consensus-rpc@1;
     provide cluster-consensus-rpc@2;
@@ -1371,6 +1442,11 @@ cli-command cluster-workspace-list "List the cluster's workspaces" {
 
 cli-command cluster-workspace-attach "Attach to a cluster workspace" {
     alias cluster workspace attach;
+    positional 0 name: string required value-name "NAME";
+}
+
+cli-command cluster-workspace-remove "Remove a workspace whose launch is queued or failed" {
+    alias cluster workspace remove;
     positional 0 name: string required value-name "NAME";
 }
 

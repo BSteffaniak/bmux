@@ -1210,7 +1210,21 @@ impl bmux_cluster_plugin_api::cluster_attach_state::v2::ClusterAttachState for C
     }
 }
 
-impl bmux_cluster_plugin_api::cluster_worker_command::v2::ClusterWorkerCommand for ClusterPlugin {
+impl bmux_cluster_plugin_api::cluster_worker_command::v3::ClusterWorkerCommand for ClusterPlugin {
+    async fn accept_lease(
+        &self,
+        cx: &Call,
+        authority: bmux_cluster_plugin_api::cluster_types::WorkerAuthority,
+    ) -> author::Result<Result<u64, bmux_cluster_plugin_api::cluster_types::WorkerServiceError>>
+    {
+        let ctx = admitted(cx)?;
+        let handles = self.handles()?;
+        serving(ctx, async {
+            Ok(handles.worker_command.accept_lease(authority).await)
+        })
+        .await
+    }
+
     async fn launch(
         &self,
         cx: &Call,
@@ -1670,6 +1684,29 @@ impl bmux_cluster_plugin_api::cluster_peer_read::v1::ClusterPeerRead for Cluster
     }
 }
 
+impl bmux_cluster_plugin_api::cluster_peer_observe::v1::ClusterPeerObserve for ClusterPlugin {
+    async fn observe_workers(
+        &self,
+        cx: &Call,
+        request: bmux_cluster_plugin_api::cluster_types::RaftRpcRequest,
+    ) -> author::Result<
+        Result<
+            Vec<bmux_cluster_plugin_api::cluster_types::MemberStatus>,
+            bmux_cluster_plugin_api::cluster_types::ControlServiceError,
+        >,
+    > {
+        let ctx = admitted(cx)?;
+        let prober = self
+            .activation_caller()
+            .map_err(author::Error::unavailable)?;
+        serving(
+            ctx,
+            native_consensus_service::peer_observation(ctx, &self.nodes, prober, request),
+        )
+        .await
+    }
+}
+
 impl bmux_cluster_plugin_api::cluster_peer_mutate::v1::ClusterPeerMutate for ClusterPlugin {
     async fn mutate(
         &self,
@@ -1685,6 +1722,26 @@ impl bmux_cluster_plugin_api::cluster_peer_mutate::v1::ClusterPeerMutate for Clu
         serving(
             ctx,
             native_consensus_service::peer_mutation(ctx, &self.nodes, request),
+        )
+        .await
+    }
+}
+
+impl bmux_cluster_plugin_api::cluster_peer_lease::v1::ClusterPeerLease for ClusterPlugin {
+    async fn issue(
+        &self,
+        cx: &Call,
+        request: bmux_cluster_plugin_api::cluster_types::RaftRpcRequest,
+    ) -> author::Result<
+        Result<
+            bmux_cluster_plugin_api::cluster_types::WorkerLeaseGrant,
+            bmux_cluster_plugin_api::cluster_types::ControlServiceError,
+        >,
+    > {
+        let ctx = admitted(cx)?;
+        serving(
+            ctx,
+            native_consensus_service::peer_lease(ctx, &self.nodes, request),
         )
         .await
     }
@@ -1718,7 +1775,7 @@ impl bmux_cluster_plugin_api::cluster_peer_voter_change::v1::ClusterPeerVoterCha
     }
 }
 
-impl bmux_cluster_plugin_api::cluster_workspace_command::v1::ClusterWorkspaceCommand
+impl bmux_cluster_plugin_api::cluster_workspace_command_v1::v1::ClusterWorkspaceCommand
     for ClusterPlugin
 {
     async fn create(
@@ -1733,18 +1790,63 @@ impl bmux_cluster_plugin_api::cluster_workspace_command::v1::ClusterWorkspaceCom
         >,
     > {
         let ctx = admitted(cx)?;
-        let req: bmux_cluster_plugin_api::cluster_workspace_command::client::CreateRequest =
-            bmux_cluster_plugin_api::cluster_workspace_command::client::CreateRequest {
-                name,
-                launch,
-            };
+        serving(ctx, create_workspace(ctx, &self.nodes, &name, launch))
+            .await
+            .map(|created| created.map(|placed| placed.workspace))
+    }
+}
+
+async fn create_workspace(
+    ctx: &NativeServiceContext,
+    nodes: &consensus_network::ConsensusNodeRegistry,
+    name: &str,
+    launch: bmux_cluster_plugin_api::cluster_workspace_types::WorkspaceLaunch,
+) -> Result<
+    Result<
+        bmux_cluster_plugin_api::cluster_workspace_types::WorkspacePlaced,
+        bmux_cluster_plugin_api::cluster_types::ControlServiceError,
+    >,
+    ServiceResponse,
+> {
+    let handle = workspace_control_handle(ctx, nodes)
+        .map_err(|error| ServiceResponse::error("workspace_create_failed", error))?;
+    Ok(workspace_service::create(&handle, name, launch).await)
+}
+
+impl bmux_cluster_plugin_api::cluster_workspace_command_v2::v2::ClusterWorkspaceCommand
+    for ClusterPlugin
+{
+    async fn create(
+        &self,
+        cx: &Call,
+        name: String,
+        launch: bmux_cluster_plugin_api::cluster_workspace_types::WorkspaceLaunch,
+    ) -> author::Result<
+        Result<
+            bmux_cluster_plugin_api::cluster_workspace_types::WorkspacePlaced,
+            bmux_cluster_plugin_api::cluster_types::ControlServiceError,
+        >,
+    > {
+        let ctx = admitted(cx)?;
+        serving(ctx, create_workspace(ctx, &self.nodes, &name, launch)).await
+    }
+
+    async fn remove(
+        &self,
+        cx: &Call,
+        name: String,
+    ) -> author::Result<
+        Result<
+            bmux_cluster_plugin_api::cluster_workspace_types::WorkspaceRemoved,
+            bmux_cluster_plugin_api::cluster_types::ControlServiceError,
+        >,
+    > {
+        let ctx = admitted(cx)?;
         let nodes = &self.nodes;
         serving(ctx, async {
             let handle = workspace_control_handle(ctx, nodes)
-                .map_err(|error| ServiceResponse::error("workspace_create_failed", error))?;
-            Ok::<_, ServiceResponse>(
-                workspace_service::create(&handle, &req.name, req.launch).await,
-            )
+                .map_err(|error| ServiceResponse::error("workspace_remove_failed", error))?;
+            Ok::<_, ServiceResponse>(workspace_service::remove(&handle, &name).await)
         })
         .await
     }

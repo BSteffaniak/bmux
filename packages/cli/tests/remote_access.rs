@@ -1608,6 +1608,16 @@ fn gate9_cluster_nodes_over_paired_transport_attach_across_hosts() {
     let typed = marker("typed");
     attach.send(format!("{}\r", typed.to_ascii_lowercase()).as_bytes());
     attach.wait_text(&format!("SEEN:{typed}"), STEP);
+
+    // Node B's owner attaches through its own ingress, and both type in turn.
+    let mut other = node_b.terminal("cluster-attach-other", &["attach", &target]);
+    other.wait_text(&format!("SEEN:{typed}"), STEP);
+    let typed = marker("other");
+    other.send(format!("{}\r", typed.to_ascii_lowercase()).as_bytes());
+    other.wait_text(&format!("SEEN:{typed}"), STEP);
+    let typed = marker("again");
+    attach.send(format!("{}\r", typed.to_ascii_lowercase()).as_bytes());
+    attach.wait_text(&format!("SEEN:{typed}"), STEP);
 }
 
 // ---------------------------------------------------------------------------------------
@@ -2240,6 +2250,13 @@ fn gate10_cluster_create_invite_join_and_workspace_across_hosts() {
     );
     let again = node_a.run(&["cluster", "workspace", "create", "dev"]);
     assert!(!again.status.success(), "a workspace name is created once");
+    let removed = node_a.run(&["cluster", "workspace", "remove", "dev"]);
+    assert!(
+        !removed.status.success()
+            && support::combined_output(&removed).contains("has a pane that started"),
+        "a running workspace is not removed: {}",
+        support::combined_output(&removed)
+    );
 
     let mut attach = node_b.terminal("seamless-attach", &["attach", "cluster://home/dev"]);
     attach.wait_text(&format!("ready:{word}"), STEP);

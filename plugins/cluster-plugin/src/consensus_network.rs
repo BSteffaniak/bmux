@@ -13,7 +13,9 @@ use std::future::Future;
 use std::sync::Arc;
 
 pub(crate) const PEER_READ_OPERATION: &str = "cluster-peer-read/v1/read_linearizable";
+pub(crate) const PEER_OBSERVE_OPERATION: &str = "cluster-peer-observe/v1/observe_workers";
 pub(crate) const PEER_MUTATE_OPERATION: &str = "cluster-peer-mutate/v1/mutate";
+pub(crate) const PEER_LEASE_OPERATION: &str = "cluster-peer-lease/v1/issue";
 
 /// Authenticate an owned transfer before reserving staging resources.
 ///
@@ -1199,6 +1201,10 @@ impl<C> ControlServiceHandle<C> {
         }
     }
 
+    pub(crate) const fn caller(&self) -> &Arc<C> {
+        &self.caller
+    }
+
     pub(crate) fn active(&self) -> Result<ConsensusNode, ControlServiceError> {
         self.nodes.active(self.local_node_id)
     }
@@ -1208,6 +1214,123 @@ impl<C> ControlServiceHandle<C>
 where
     C: ServiceCaller + Send + Sync + 'static,
 {
+    /// A request to the leader at `endpoint`, bound to it and to `operation`,
+    /// that this member signs with a fresh peer proof.
+    async fn signed_for_leader(
+        &self,
+        operation: &str,
+        leader_node_id: &str,
+        endpoint: &str,
+        payload: Vec<u8>,
+    ) -> Result<RaftRpcRequest, String> {
+        let identity = crate::membership::load_node_identity(self.caller.as_ref())?
+            .ok_or_else(|| "local node identity unavailable".to_string())?;
+        // The proof the leader issues names itself; the request is bound to it.
+        let proof = crate::endpoint::peer_authentication_proof(
+            self.caller.as_ref(),
+            endpoint,
+            &self.local_node_id.to_string(),
+            leader_node_id,
+        )
+        .await
+        .map_err(|error| error.to_string())?;
+        authenticated_request(
+            operation,
+            leader_node_id.parse()?,
+            &identity,
+            proof,
+            payload,
+        )
+    }
+
+    /// What the leader finds about the workers a new pane could run on, or
+    /// about the `requested` one alone. `None` when a leader of an earlier
+    /// release cannot be asked.
+    pub(crate) async fn observe_workers_or_forward(
+        &self,
+        requested: Option<&str>,
+    ) -> Result<
+        Option<Vec<bmux_cluster_plugin_api::cluster_types::MemberStatus>>,
+        ControlServiceError,
+    >
+    where
+        C: crate::ClusterRuntimeOps,
+    {
+        // Ask again once this node learns of the next leader, as for a read.
+        let deadline =
+            bmux_plugin_sdk::rt::time::Instant::now() + crate::consensus_runtime::QUORUM_WAIT;
+        loop {
+            let node = self.active()?;
+            let seen = node.status();
+            let unserved = match node.read_linearizable_view().await {
+                Ok(view) => {
+                    return crate::workspace_service::observe_workers(
+                        &self.caller,
+                        &view,
+                        requested,
+                    )
+                    .await
+                    .map(Some)
+                    .map_err(|reason| ControlServiceError::RuntimeUnavailable { reason });
+                }
+                Err(ControlServiceError::NotLeader {
+                    leader_node_id: Some(leader_node_id),
+                    leader_endpoint: Some(endpoint),
+                }) => match self
+                    .forward_worker_observation(&leader_node_id, &endpoint, requested)
+                    .await
+                {
+                    Err(error @ ControlServiceError::NotLeader { .. }) => error,
+                    result => return result,
+                },
+                Err(error @ ControlServiceError::NotLeader { .. }) => error,
+                Err(error) => return Err(error),
+            };
+            if !node.await_new_leader(&seen, deadline).await {
+                return Err(unserved);
+            }
+        }
+    }
+
+    async fn forward_worker_observation(
+        &self,
+        leader_node_id: &str,
+        endpoint: &str,
+        requested: Option<&str>,
+    ) -> Result<
+        Option<Vec<bmux_cluster_plugin_api::cluster_types::MemberStatus>>,
+        ControlServiceError,
+    > {
+        let fail = |reason: String| ControlServiceError::RuntimeUnavailable {
+            reason: format!("the leader could not be asked about the workers: {reason}"),
+        };
+        let payload = encode_service_message(&requested.map(ToString::to_string))
+            .map_err(|error| fail(error.to_string()))?;
+        let request = self
+            .signed_for_leader(PEER_OBSERVE_OPERATION, leader_node_id, endpoint, payload)
+            .await
+            .map_err(fail)?;
+        // The leader waits for its own probes, each of two calls.
+        let mut remote = EndpointDispatchClient::within(
+            self.caller.as_ref(),
+            endpoint,
+            crate::workspace_service::PROBE_TIMEOUT * 4,
+        );
+        match bmux_cluster_plugin_api::cluster_peer_observe::client::observe_workers(
+            &mut remote,
+            request,
+        )
+        .await
+        {
+            Ok(observed) => observed.map(Some),
+            // It just proved its identity, so it runs but does not serve this.
+            Err(error) => {
+                switchy_log::warn!(%leader_node_id, %error, "the cluster leader does not report what it knows about workers");
+                Ok(None)
+            }
+        }
+    }
+
     /// Forward a control mutation to the leader at `endpoint` as a
     /// target-bound request this member signs, with a fresh peer proof: the
     /// leader admits forwarded writes only from active members.
@@ -1217,27 +1340,14 @@ where
         endpoint: &str,
         request: bmux_cluster_plugin_api::cluster_types::ControlCommand,
     ) -> Result<ControlResponse, ControlServiceError> {
-        let fail = |reason: String| ControlServiceError::RuntimeUnavailable { reason };
-        let identity = crate::membership::load_node_identity(self.caller.as_ref())
-            .map_err(fail)?
-            .ok_or_else(|| fail("local node identity unavailable".into()))?;
-        // The proof the leader issues names itself; the request is bound to it.
-        let proof = crate::endpoint::peer_authentication_proof(
-            self.caller.as_ref(),
-            endpoint,
-            &self.local_node_id.to_string(),
-            leader_node_id,
-        )
-        .await
-        .map_err(|error| fail(format!("leader forwarding was not submitted: {error}")))?;
-        let signed = authenticated_request(
-            PEER_MUTATE_OPERATION,
-            leader_node_id.parse().map_err(fail)?,
-            &identity,
-            proof,
-            encode_service_message(&request).map_err(|error| fail(error.to_string()))?,
-        )
-        .map_err(fail)?;
+        let fail = |reason: String| ControlServiceError::RuntimeUnavailable {
+            reason: format!("leader forwarding was not submitted: {reason}"),
+        };
+        let payload = encode_service_message(&request).map_err(|error| fail(error.to_string()))?;
+        let signed = self
+            .signed_for_leader(PEER_MUTATE_OPERATION, leader_node_id, endpoint, payload)
+            .await
+            .map_err(fail)?;
         let mut remote = EndpointDispatchClient::new(self.caller.as_ref(), endpoint);
         bmux_cluster_plugin_api::cluster_peer_mutate::client::mutate(&mut remote, signed)
             .await
@@ -1403,9 +1513,6 @@ where
         endpoint: &str,
     ) -> Result<ControlStateView, ControlServiceError> {
         let fail = |reason: String| ControlServiceError::RuntimeUnavailable { reason };
-        let identity = crate::membership::load_node_identity(self.caller.as_ref())
-            .map_err(fail)?
-            .ok_or_else(|| fail("local node identity unavailable".into()))?;
         let leader_node_id = match leader_node_id {
             Some(leader_node_id) => leader_node_id.to_string(),
             None => {
@@ -1424,27 +1531,99 @@ where
                     .node_id
             }
         };
-        let proof = crate::endpoint::peer_authentication_proof(
-            self.caller.as_ref(),
-            endpoint,
-            &self.local_node_id.to_string(),
-            &leader_node_id,
-        )
-        .await
-        .map_err(|error| fail(error.to_string()))?;
-        let request = authenticated_request(
-            PEER_READ_OPERATION,
-            leader_node_id.parse().map_err(fail)?,
-            &identity,
-            proof,
-            encode_service_message(&()).map_err(|error| fail(error.to_string()))?,
-        )
-        .map_err(fail)?;
+        let payload = encode_service_message(&()).map_err(|error| fail(error.to_string()))?;
+        let request = self
+            .signed_for_leader(PEER_READ_OPERATION, &leader_node_id, endpoint, payload)
+            .await
+            .map_err(fail)?;
         let mut remote = EndpointDispatchClient::new(self.caller.as_ref(), endpoint);
         bmux_cluster_plugin_api::cluster_peer_read::client::read_linearizable(&mut remote, request)
             .await
             .map_err(|error| ControlServiceError::RuntimeUnavailable {
                 reason: format!("leader read forwarding failed: {error}"),
+            })?
+    }
+
+    /// An interactive worker lease from the leader: this node, or the one it asks as a
+    /// signed request of this member.
+    pub(crate) async fn issue_worker_lease(
+        &self,
+        request: bmux_cluster_plugin_api::cluster_types::WorkerLeaseRequest,
+    ) -> Result<bmux_cluster_plugin_api::cluster_types::WorkerLeaseGrant, ControlServiceError> {
+        let fail = |reason: String| ControlServiceError::RuntimeUnavailable { reason };
+        let identity = crate::membership::load_node_identity(self.caller.as_ref())
+            .map_err(fail)?
+            .ok_or_else(|| fail("local node identity unavailable".into()))?;
+        let deadline =
+            bmux_plugin_sdk::rt::time::Instant::now() + crate::consensus_runtime::QUORUM_WAIT;
+        loop {
+            let node = self.active()?;
+            let seen = node.status();
+            let issued = node
+                .issue_worker_lease(&identity, &self.local_node_id.to_string(), &request)
+                .await;
+            let refused = match issued {
+                Err(ControlServiceError::NotLeader {
+                    leader_node_id: Some(leader_node_id),
+                    leader_endpoint: Some(endpoint),
+                }) => {
+                    let requested =
+                        self.request_worker_lease(&identity, &leader_node_id, &endpoint, &request);
+                    // A leader that was lost may never answer; its successor will.
+                    let requested = switchy_async::select! {
+                        result = requested => result,
+                        replaced = node.await_new_leader(&seen, deadline) => {
+                            if replaced {
+                                continue;
+                            }
+                            return Err(fail("the leader does not answer".into()));
+                        }
+                    };
+                    match requested {
+                        Err(error @ ControlServiceError::NotLeader { .. }) => error,
+                        result => return result,
+                    }
+                }
+                Err(error @ ControlServiceError::NotLeader { .. }) => error,
+                result => return result,
+            };
+            if !node.await_new_leader(&seen, deadline).await {
+                return Err(refused);
+            }
+        }
+    }
+
+    async fn request_worker_lease(
+        &self,
+        identity: &crate::membership::NodeIdentity,
+        leader_node_id: &str,
+        endpoint: &str,
+        request: &bmux_cluster_plugin_api::cluster_types::WorkerLeaseRequest,
+    ) -> Result<bmux_cluster_plugin_api::cluster_types::WorkerLeaseGrant, ControlServiceError> {
+        let fail = |reason: String| ControlServiceError::RuntimeUnavailable { reason };
+        let proof = crate::endpoint::peer_authentication_proof(
+            self.caller.as_ref(),
+            endpoint,
+            &self.local_node_id.to_string(),
+            leader_node_id,
+        )
+        .await
+        .map_err(|error| fail(error.to_string()))?;
+        let signed = authenticated_request(
+            PEER_LEASE_OPERATION,
+            leader_node_id.parse().map_err(fail)?,
+            identity,
+            proof,
+            encode_service_message(request).map_err(|error| fail(error.to_string()))?,
+        )
+        .map_err(fail)?;
+        let mut remote = EndpointDispatchClient::new(self.caller.as_ref(), endpoint);
+        bmux_cluster_plugin_api::cluster_peer_lease::client::issue(&mut remote, signed)
+            .await
+            .map_err(|error| {
+                fail(format!(
+                    "asking the leader for a worker lease failed: {error}"
+                ))
             })?
     }
 

@@ -37,7 +37,19 @@ bmux cluster workspace attach dev            # or: bmux attach cluster://home/de
 ```
 
 `--on <node>` picks the member for the first pane, and `--program P --arg A`
-runs a program instead of the worker's shell.
+runs a program instead of the worker's shell. Without `--on`, the pane goes to a
+member the leader can reach now; a member named with `--on` whose health is
+unknown is used with a warning.
+
+A launch whose member cannot start it now stays queued, and starts once the
+member can. To cancel it, or to clear a workspace whose launch failed:
+
+```sh
+bmux cluster workspace remove dev
+```
+
+A workspace whose pane started is not removed. Creating a workspace replaces one
+of the same name whose launch failed.
 
 The low-level commands below (`cluster init`, `cluster enrollment-token
 create`, `cluster join <token> --issuer`) remain for automation.
@@ -229,10 +241,39 @@ gateway_mode = "auto"
 
 - **`cluster-query/v1`**
 - **`cluster-command/v1`**
-- **`cluster-worker-command/v2`** — generated launch/adopt/input/resize/signal/restart/close contracts; every mutation carries typed execution identity, generation, control term, and bounded lease authority.
+- **`cluster-worker-command/v3`** — generated accept-lease/launch/adopt/input/resize/signal/restart/close contracts; every mutation carries typed execution identity, generation, control term, and bounded lease authority.
 - **`cluster-worker-state/v2`** — generated execution query/inventory; screens are pushed as frames through `cluster-worker-stream/v1`.
+- **`cluster-peer-lease/v1`** — the leader issues an active member's ingress a lease for input and resize.
 - **`cluster-peer-auth/v1`**
 - **`cluster-connection-events/v1`**
+
+### Typing into a cluster pane
+
+Input and resize need a control lease (ADR-0002, at most five seconds). The leader issues it
+after a quorum confirmed that it leads; the ingress has the worker verify and accept it, sends
+every key under it, and renews it after 1.5 seconds while someone types, or earlier over links
+on which that takes long. So steady typing waits for no consensus read, and goes on through a
+loss of quorum shorter than what is left of the lease. Members type in turn because the leases of one term come from one issuer: they rank equal
+until something must be fenced off (a new generation, a lifecycle lease, a revoked member, a new
+leader), and the next lease then outranks every one before it.
+
+After a lease ran out, a key is refused when the next lease takes more than a second. It is
+still being acquired then, and the attach client's retry finds it.
+
+**Upgrade all members together.** Leases issued by the leader came with
+`cluster-worker-command/v3`, and v2 is no longer served. While members run versions on both
+sides of that change:
+
+- A launch between them waits: the new pane stays pending until its worker and the leader both
+  run the same side, and starts then.
+- An upgraded member cannot type into or resize any pane while an old member leads, and never a
+  pane whose worker is old. An old member cannot type into a pane whose worker is upgraded.
+- Panes that run keep running.
+
+A worker keeps the outcomes of input and resize for five minutes, to answer retries once. The
+leader prunes control commands a day after they finished; it never prunes a pending workflow.
+
+`scripts/perf-cluster-input.sh` measures the input budgets of ADR-0008 (see `perf/README.md`).
 
 ## Service Contract Notes
 

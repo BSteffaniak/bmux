@@ -688,7 +688,9 @@ async fn run_membership_diagnostics(
         status.members = async {
             let mut probed = Vec::with_capacity(status.members.len());
             for member in status.members {
-                probed.push(endpoint::probe_member_status(context, &local_node_id, member).await);
+                probed.push(
+                    endpoint::probe_member_status(context, &local_node_id, member, None).await,
+                );
             }
             probed
         }

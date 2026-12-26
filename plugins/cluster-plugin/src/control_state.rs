@@ -590,6 +590,44 @@ impl ControlState {
         Ok(record)
     }
 
+    /// The cutoff at which to prune finished commands issued before `before_unix_ms`, or `None`
+    /// when there are none.
+    ///
+    /// Commands are pruned by when they were issued, but kept for as long after they finished
+    /// (ADR-0003), and a workflow can finish long after. The command that completed one was
+    /// issued then: while it is recent, the cutoff stays below the workflow's.
+    #[must_use]
+    pub fn dedup_prune_cutoff(&self, before_unix_ms: u64) -> Option<u64> {
+        let cutoff = self
+            .dedup
+            .iter()
+            .filter(|(_, record)| record.issued_at_unix_ms >= before_unix_ms)
+            .filter_map(|(key, record)| {
+                let ControlCommandRequest::CompleteWorkflow {
+                    original_command_id,
+                    ..
+                } = &record.command.request
+                else {
+                    return None;
+                };
+                self.dedup
+                    .get(&DedupKey {
+                        principal_id: key.principal_id.clone(),
+                        command_id: original_command_id.value,
+                    })
+                    .map(|original| original.issued_at_unix_ms)
+            })
+            .fold(before_unix_ms, u64::min);
+        let prunable = self.dedup.values().any(|record| {
+            record.response.workflow_status != ControlWorkflowStatus::Pending
+                && record.issued_at_unix_ms < cutoff
+        }) || self
+            .feature_dedup
+            .values()
+            .any(|record| record.issued_at_unix_ms < cutoff);
+        prunable.then_some(cutoff)
+    }
+
     #[must_use]
     pub fn to_view(&self, consistency: ControlReadConsistency) -> ControlStateView {
         ControlStateView {
@@ -2070,6 +2108,68 @@ mod tests {
         let restored_again =
             ControlState::decode_snapshot(&restored.encode_snapshot().unwrap()).unwrap();
         assert_eq!(restored_again, restored);
+    }
+
+    /// Finished commands go once their window passed; a pending workflow never does, and one
+    /// that finished late keeps its result for a window from then.
+    #[test]
+    fn pruning_keeps_pending_and_recently_completed_workflows() {
+        let mut state = ControlState::new("cluster:test");
+        setup_pane(&mut state);
+        let mut assign = command(
+            20,
+            ControlCommandRequest::AssignExecution {
+                pane_id: LogicalPaneId { value: id(30) },
+                expected_revision: 3,
+                expected_generation: 0,
+                assignment: assignment(1),
+                launch_spec: Some(launch_spec()),
+            },
+        );
+        assign.issued_at_unix_ms = 100;
+        state.apply(&assign);
+        let prune = |state: &mut ControlState, id, cutoff| {
+            let mut prune = command(
+                id,
+                ControlCommandRequest::PruneDedup {
+                    completed_before_unix_ms: cutoff,
+                },
+            );
+            prune.issued_at_unix_ms = 10_000;
+            assert_accepted(&state.apply(&prune));
+        };
+        let key = DedupKey {
+            principal_id: assign.principal_id.clone(),
+            command_id: assign.command_id.value,
+        };
+
+        let cutoff = state.dedup_prune_cutoff(5_000).unwrap();
+        assert_eq!(cutoff, 5_000);
+        prune(&mut state, 60, cutoff);
+        assert!(state.dedup.contains_key(&key), "a pending workflow stays");
+        assert_eq!(state.dedup.len(), 2, "every finished command is gone");
+        assert_eq!(state.dedup_prune_cutoff(5_000), None, "nothing left to do");
+
+        let mut complete = command(
+            61,
+            ControlCommandRequest::CompleteWorkflow {
+                original_command_id: assign.command_id.clone(),
+                response: vec![4, 5, 6],
+            },
+        );
+        complete.issued_at_unix_ms = 6_000;
+        assert_accepted(&state.apply(&complete));
+        assert_eq!(state.dedup_prune_cutoff(5_500), None);
+        // The rule needs nothing but replicated state: it outlives a leader.
+        let mut state = ControlState::decode_snapshot(&state.encode_snapshot().unwrap()).unwrap();
+        assert_eq!(state.dedup_prune_cutoff(6_000), None);
+        assert_eq!(
+            state.apply(&assign).workflow_status,
+            ControlWorkflowStatus::Complete
+        );
+        let cutoff = state.dedup_prune_cutoff(6_001).unwrap();
+        prune(&mut state, 62, cutoff);
+        assert!(!state.dedup.contains_key(&key));
     }
 
     #[test]
