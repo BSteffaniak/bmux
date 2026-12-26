@@ -140,18 +140,11 @@ impl SequenceObserver for Pane {
             self.window_operation(grid, &values);
             return;
         }
-        let cursor = grid.cursor();
         self.engine.answer_csi(
             &values,
             sequence.intermediates(),
             action,
-            (
-                u16::try_from(cursor.row).unwrap_or(u16::MAX),
-                u16::try_from(cursor.col).unwrap_or(u16::MAX),
-            ),
-            grid.protocol_state().bracketed_paste,
-            grid.synchronized_update(),
-            grid.keyboard_flags(),
+            grid,
             &mut self.replies,
         );
     }
@@ -171,11 +164,7 @@ impl SequenceObserver for Pane {
     }
 
     fn dcs(&mut self, grid: &TerminalGrid, intermediates: &[u8], _action: char, data: &[u8]) {
-        self.engine.answer_dcs(
-            intermediates,
-            data,
-            grid.cursor_appearance().shape,
-            &mut self.replies,
-        );
+        self.engine
+            .answer_dcs(intermediates, data, grid, &mut self.replies);
     }
 }

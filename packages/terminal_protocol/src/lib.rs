@@ -4,6 +4,9 @@ pub mod keyboard_mode;
 pub mod notification_output;
 pub mod pointer_output;
 pub mod pointer_shape;
+mod settings;
+
+pub use settings::QueriedTerminal;
 
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
@@ -265,49 +268,31 @@ impl TerminalProtocolEngine {
     /// a parser can skip building the rest for any other.
     #[must_use]
     pub const fn may_answer_csi(action: char) -> bool {
-        matches!(action, 'c' | 'n' | 'p' | 'u')
+        matches!(action, 'c' | 'n' | 'p' | 'q' | 'u')
     }
 
-    /// Answer a CSI sequence, appending any reply to `replies`. `values` are its parameter values
-    /// (an omitted one is 0), `intermediates` its private marker and intermediate bytes in order;
-    /// `cursor` is the cursor (zero-based row and column) as of the sequence, `bracketed_paste`
-    /// whether the program has bracketed paste on, `synchronized_update` whether the program
-    /// currently has DEC mode 2026 active, and `keyboard_flags` the kitty keyboard flags of the
-    /// active screen (the grid applies pushes, pops and sets; this answers queries).
-    #[allow(clippy::too_many_arguments)]
+    /// Answer a CSI sequence from `terminal` as of it, appending any reply to `replies`. `values`
+    /// are its parameter values (an omitted one is 0), `intermediates` its private marker and
+    /// intermediate bytes in order. The terminal applies what sequences change; this answers
+    /// queries.
     pub fn answer_csi(
         &mut self,
         values: &[u16],
         intermediates: &[u8],
         action: char,
-        cursor: (u16, u16),
-        bracketed_paste: bool,
-        synchronized_update: bool,
-        keyboard_flags: u8,
+        terminal: &impl QueriedTerminal,
         replies: &mut Vec<u8>,
     ) {
         #[cfg(feature = "kitty-keyboard")]
         if action == 'u'
             && let Some((name, reply)) =
-                self.handle_kitty_keyboard_csi(values, intermediates, keyboard_flags)
+                self.handle_kitty_keyboard_csi(values, intermediates, terminal.keyboard_flags())
         {
             self.trace_csi(name, values, intermediates, action, &reply);
             replies.extend_from_slice(&reply);
             return;
         }
-        #[cfg(not(feature = "kitty-keyboard"))]
-        let _ = keyboard_flags;
-        let bracketed_paste = self.bracketed_paste_supported && bracketed_paste;
-        if let Some((name, reply)) = csi_query_reply(
-            values,
-            intermediates,
-            action,
-            cursor,
-            self.profile,
-            bracketed_paste,
-            self.bracketed_paste_supported,
-            synchronized_update,
-        ) {
+        if let Some((name, reply)) = self.csi_query_reply(values, intermediates, action, terminal) {
             self.trace_csi(name, values, intermediates, action, &reply);
             replies.extend_from_slice(&reply);
         }
@@ -345,19 +330,18 @@ impl TerminalProtocolEngine {
         action == 'q' && matches!(intermediates, b"+" | b"$") && is_default(values)
     }
 
-    /// Answer a complete DCS string [`Self::wants_dcs`] accepted, appending the reply.
-    ///
-    /// `cursor_shape` is the `DECSCUSR` parameter the program set (0 for the terminal's own).
+    /// Answer a complete DCS string [`Self::wants_dcs`] accepted from `terminal` as of it,
+    /// appending the reply.
     pub fn answer_dcs(
         &self,
         intermediates: &[u8],
         data: &[u8],
-        cursor_shape: u8,
+        terminal: &impl QueriedTerminal,
         replies: &mut Vec<u8>,
     ) {
         let (name, reply) = match intermediates {
-            b"+" => ("dcs_xtgettcap_query", xtgettcap_reply(data, self.profile)),
-            b"$" => ("dcs_decrqss_query", decrqss_reply(data, cursor_shape)),
+            b"+" => ("dcs_xtgettcap_query", settings::xtgettcap_reply(data)),
+            b"$" => ("dcs_decrqss_query", settings::decrqss_reply(data, terminal)),
             _ => return,
         };
         if self.trace.is_some() {
@@ -456,6 +440,81 @@ impl TerminalProtocolEngine {
     }
 }
 
+impl TerminalProtocolEngine {
+    /// The name and reply of the query a CSI sequence is, if it is one.
+    fn csi_query_reply(
+        &self,
+        values: &[u16],
+        intermediates: &[u8],
+        action: char,
+        terminal: &impl QueriedTerminal,
+    ) -> Option<(&'static str, Vec<u8>)> {
+        let profile = self.profile;
+        match (intermediates, action, values) {
+            (b"", 'c', _) if is_default(values) => {
+                Some(("csi_primary_da", primary_da_response(profile).to_vec()))
+            }
+            (b">", 'c', _) if is_default(values) => {
+                Some(("csi_secondary_da", secondary_da_response(profile).to_vec()))
+            }
+            (b">", 'q', _) if is_default(values) => Some(("csi_xtversion", xtversion_response())),
+            (b"", 'n', [5]) => Some(("csi_dsr_status_report", b"\x1b[0n".to_vec())),
+            (b"", 'n', [6]) => Some((
+                "csi_dsr_cursor_position",
+                dsr_cursor_response(terminal.cursor_position()),
+            )),
+            (b"?", 'n', [5]) => Some(("csi_dec_dsr_status_report", b"\x1b[?0n".to_vec())),
+            (b"?", 'n', [6]) => Some((
+                "csi_dec_dsr_cursor_position",
+                dec_dsr_cursor_response(terminal.cursor_position()),
+            )),
+            (b"?$", 'p', _) if !is_default(values) => Some((
+                "csi_dec_mode_report",
+                mode_reports("?", values, |mode| self.dec_mode_status(mode, terminal)),
+            )),
+            (b"$", 'p', _) if !is_default(values) => Some((
+                "csi_ansi_mode_report",
+                mode_reports("", values, |mode| mode_status(terminal.ansi_mode(mode))),
+            )),
+            _ => None,
+        }
+    }
+
+    /// The DECRQM status of a DEC private mode: 0 for one bmux does not know, 1 for set and 2
+    /// for reset, as the terminal has it.
+    fn dec_mode_status(&self, mode: u16, terminal: &impl QueriedTerminal) -> u8 {
+        match mode {
+            2004 if !self.bracketed_paste_supported => 0,
+            // Focus reports: the terminal does not follow the mode yet.
+            1004 if matches!(self.profile, ProtocolProfile::Bmux | ProtocolProfile::Xterm) => 2,
+            _ => mode_status(terminal.dec_mode(mode)),
+        }
+    }
+}
+
+const fn mode_status(set: Option<bool>) -> u8 {
+    match set {
+        None => 0,
+        Some(true) => 1,
+        Some(false) => 2,
+    }
+}
+
+/// A DECRPM report for each of `modes`, whose private marker is `marker`.
+fn mode_reports(marker: &str, modes: &[u16], status: impl Fn(u16) -> u8) -> Vec<u8> {
+    modes
+        .iter()
+        .flat_map(|&mode| format!("\x1b[{marker}{mode};{}$y", status(mode)).into_bytes())
+        .collect()
+}
+
+/// The XTVERSION reply: the terminal's name and version, as xterm writes its own.
+fn xtversion_response() -> Vec<u8> {
+    concat!("\x1bP>|bmux(", env!("CARGO_PKG_VERSION"), ")\x1b\\")
+        .as_bytes()
+        .to_vec()
+}
+
 impl Default for TerminalProtocolEngine {
     fn default() -> Self {
         Self::new(ProtocolProfile::Conservative)
@@ -472,6 +531,8 @@ pub fn supported_query_names() -> &'static [&'static str] {
         "csi_dec_dsr_status_report",
         "csi_dec_dsr_cursor_position",
         "csi_dec_mode_report",
+        "csi_ansi_mode_report",
+        "csi_xtversion",
         #[cfg(feature = "kitty-keyboard")]
         "csi_kitty_keyboard_query",
         #[cfg(feature = "kitty-keyboard")]
@@ -521,117 +582,6 @@ pub fn protocol_profile_for_term(term: &str) -> ProtocolProfile {
 /// Whether a sequence's parameters are all omitted (the parser reports that as one 0).
 fn is_default(values: &[u16]) -> bool {
     matches!(values, [] | [0])
-}
-
-#[allow(clippy::too_many_arguments)]
-fn csi_query_reply(
-    values: &[u16],
-    intermediates: &[u8],
-    action: char,
-    cursor_pos: (u16, u16),
-    profile: ProtocolProfile,
-    bracketed_paste: bool,
-    bracketed_paste_supported: bool,
-    synchronized_update: bool,
-) -> Option<(&'static str, Vec<u8>)> {
-    match (intermediates, action, values) {
-        (b"", 'c', _) if is_default(values) => {
-            Some(("csi_primary_da", primary_da_response(profile).to_vec()))
-        }
-        (b">", 'c', _) if is_default(values) => {
-            Some(("csi_secondary_da", secondary_da_response(profile).to_vec()))
-        }
-        (b"", 'n', [5]) => Some(("csi_dsr_status_report", b"\x1b[0n".to_vec())),
-        (b"", 'n', [6]) => Some(("csi_dsr_cursor_position", dsr_cursor_response(cursor_pos))),
-        (b"?", 'n', [5]) => Some(("csi_dec_dsr_status_report", b"\x1b[?0n".to_vec())),
-        (b"?", 'n', [6]) => Some((
-            "csi_dec_dsr_cursor_position",
-            dec_dsr_cursor_response(cursor_pos),
-        )),
-        (b"?$", 'p', _) if !is_default(values) => dec_mode_report_response(
-            values,
-            profile,
-            bracketed_paste,
-            bracketed_paste_supported,
-            synchronized_update,
-        )
-        .map(|reply| ("csi_dec_mode_report", reply)),
-        _ => None,
-    }
-}
-
-fn dec_mode_report_response(
-    modes: &[u16],
-    profile: ProtocolProfile,
-    bracketed_paste: bool,
-    bracketed_paste_supported: bool,
-    synchronized_update: bool,
-) -> Option<Vec<u8>> {
-    let mut out = Vec::new();
-    for &mode in modes {
-        let status = if mode == 2004 {
-            if !bracketed_paste_supported {
-                0
-            } else if bracketed_paste {
-                1
-            } else {
-                2
-            }
-        } else if mode == 2026 {
-            if matches!(profile, ProtocolProfile::Conservative) {
-                0
-            } else if synchronized_update {
-                1
-            } else {
-                2
-            }
-        } else {
-            dec_mode_status(profile, mode)
-        };
-        out.extend_from_slice(format!("\x1b[?{mode};{status}$y").as_bytes());
-    }
-    (!out.is_empty()).then_some(out)
-}
-
-fn dec_mode_status(profile: ProtocolProfile, mode: u16) -> u8 {
-    match profile {
-        ProtocolProfile::Bmux => match mode {
-            1 => 2,
-            7 => 1,
-            25 => 1,
-            1000 => 2,
-            1002 => 2,
-            1006 => 2,
-            1004 => 2,
-            2004 => 2,
-            1049 => 2,
-            _ => 0,
-        },
-        ProtocolProfile::Xterm => match mode {
-            1 => 2,
-            7 => 1,
-            25 => 1,
-            1000 => 2,
-            1002 => 2,
-            1006 => 2,
-            1004 => 2,
-            2004 => 2,
-            1049 => 2,
-            _ => 0,
-        },
-        ProtocolProfile::Screen => match mode {
-            1 => 2,
-            7 => 1,
-            25 => 1,
-            1049 => 2,
-            _ => 0,
-        },
-        ProtocolProfile::Conservative => match mode {
-            7 => 1,
-            25 => 1,
-            _ => 0,
-        },
-    }
 }
 
 fn osc_query_reply(
@@ -685,52 +635,6 @@ const fn background_color(profile: ProtocolProfile) -> [u8; 3] {
     }
 }
 
-fn xtgettcap_reply(hex_keys: &[u8], profile: ProtocolProfile) -> Vec<u8> {
-    let mut parts = Vec::new();
-    for key_hex in hex_keys.split(|byte| *byte == b';') {
-        if key_hex.is_empty() {
-            continue;
-        }
-        if let Some(value_hex) = xtgettcap_value_hex(key_hex, profile) {
-            parts.push(format!(
-                "{}={}",
-                String::from_utf8_lossy(key_hex),
-                String::from_utf8_lossy(value_hex)
-            ));
-        }
-    }
-
-    if parts.is_empty() {
-        b"\x1bP0+r\x1b\\".to_vec()
-    } else {
-        format!("\x1bP1+r{}\x1b\\", parts.join(";"))
-            .as_bytes()
-            .to_vec()
-    }
-}
-
-fn xtgettcap_value_hex(key_hex: &[u8], profile: ProtocolProfile) -> Option<&'static [u8]> {
-    match key_hex {
-        b"5443" => Some(if matches!(profile, ProtocolProfile::Conservative) {
-            b"30"
-        } else {
-            b"31"
-        }),
-        b"636f" => Some(b"323536"),
-        b"6b42" => Some(b"1b5b5a"),
-        b"6b44" => Some(b"1b5b44"),
-        _ => None,
-    }
-}
-
-fn decrqss_reply(request: &[u8], cursor_shape: u8) -> Vec<u8> {
-    match request {
-        b"m" => b"\x1bP1$r0m\x1b\\".to_vec(),
-        b" q" => format!("\x1bP1$r{cursor_shape} q\x1b\\").into_bytes(),
-        _ => b"\x1bP0$r\x1b\\".to_vec(),
-    }
-}
-
 fn primary_da_response(profile: ProtocolProfile) -> &'static [u8] {
     match profile {
         ProtocolProfile::Bmux | ProtocolProfile::Xterm | ProtocolProfile::Conservative => {
@@ -769,6 +673,61 @@ fn dec_dsr_cursor_response(cursor_pos: (u16, u16)) -> Vec<u8> {
 mod tests {
     use super::*;
 
+    /// A terminal with these modes set, which knows them and those in `reset`.
+    #[derive(Default)]
+    struct Terminal {
+        cursor: (u16, u16),
+        set: Vec<u16>,
+        reset: Vec<u16>,
+        keyboard_flags: u8,
+        cursor_shape: u8,
+        rendition: &'static str,
+    }
+
+    impl QueriedTerminal for Terminal {
+        fn cursor_position(&self) -> (u16, u16) {
+            self.cursor
+        }
+
+        fn dec_mode(&self, mode: u16) -> Option<bool> {
+            let set = self.set.contains(&mode);
+            (set || self.reset.contains(&mode)).then_some(set)
+        }
+
+        fn ansi_mode(&self, mode: u16) -> Option<bool> {
+            (mode == 4).then(|| self.set.contains(&mode))
+        }
+
+        fn keyboard_flags(&self) -> u8 {
+            self.keyboard_flags
+        }
+
+        fn cursor_shape(&self) -> u8 {
+            self.cursor_shape
+        }
+
+        fn scroll_margins(&self) -> (u16, u16) {
+            (2, 5)
+        }
+
+        fn rendition(&self) -> String {
+            self.rendition.to_string()
+        }
+    }
+
+    /// The reply `terminal` gives to a CSI sequence.
+    fn ask(
+        engine: &mut TerminalProtocolEngine,
+        intermediates: &[u8],
+        values: &[u16],
+        action: char,
+        terminal: &Terminal,
+    ) -> Vec<u8> {
+        let mut replies = Vec::new();
+        engine.answer_csi(values, intermediates, action, terminal, &mut replies);
+        replies
+    }
+
     /// The reply to a CSI sequence with these intermediates, values and final byte, with the
     /// cursor at the origin and bracketed paste as given.
     fn csi(
@@ -778,18 +737,13 @@ mod tests {
         action: char,
         bracketed_paste: bool,
     ) -> Vec<u8> {
-        let mut replies = Vec::new();
-        engine.answer_csi(
-            values,
-            intermediates,
-            action,
-            (0, 0),
-            bracketed_paste,
-            false,
-            0,
-            &mut replies,
-        );
-        replies
+        let mut terminal = Terminal::default();
+        if bracketed_paste {
+            terminal.set.push(2004);
+        } else {
+            terminal.reset.push(2004);
+        }
+        ask(engine, intermediates, values, action, &terminal)
     }
 
     #[test]
@@ -812,9 +766,11 @@ mod tests {
     fn kitty_keyboard_queries_report_the_given_flags() {
         let mut engine = TerminalProtocolEngine::new(ProtocolProfile::Bmux);
         assert_eq!(csi(&mut engine, b"?", &[0], 'u', false), b"\x1b[?0u");
-        let mut replies = Vec::new();
-        engine.answer_csi(&[0], b"?", 'u', (0, 0), false, false, 11, &mut replies);
-        assert_eq!(replies, b"\x1b[?11u");
+        let flags = Terminal {
+            keyboard_flags: 11,
+            ..Terminal::default()
+        };
+        assert_eq!(ask(&mut engine, b"?", &[0], 'u', &flags), b"\x1b[?11u");
         // Pushes, pops and sets are state changes the grid applies, with no reply.
         assert!(csi(&mut engine, b">", &[1], 'u', false).is_empty());
         assert!(csi(&mut engine, b"<", &[0], 'u', false).is_empty());
@@ -833,64 +789,57 @@ mod tests {
     }
 
     #[test]
-    fn dec_mode_reports_follow_the_profile() {
-        let report = |profile, modes: &[u16]| {
-            csi(
-                &mut TerminalProtocolEngine::new(profile),
-                b"?$",
-                modes,
-                'p',
-                false,
-            )
+    fn mode_reports_follow_the_terminal_on_every_profile() {
+        let terminal = Terminal {
+            set: vec![1000, 2026, 4],
+            reset: vec![25, 1049],
+            ..Terminal::default()
         };
-        // Mouse tracking (1000) is reset-but-supported where the profile offers it, and unknown
-        // to the screen and conservative profiles.
-        for (profile, reply) in [
-            (ProtocolProfile::Bmux, &b"\x1b[?1000;2$y"[..]),
-            (ProtocolProfile::Xterm, b"\x1b[?1000;2$y"),
-            (ProtocolProfile::Screen, b"\x1b[?1000;0$y"),
-            (ProtocolProfile::Conservative, b"\x1b[?1000;0$y"),
-        ] {
-            assert_eq!(report(profile, &[1000]), reply, "{profile:?}");
-        }
-        // Application cursor keys (1) are unknown only to the conservative profile.
-        assert_eq!(
-            report(ProtocolProfile::Xterm, &[1, 25]),
-            b"\x1b[?1;2$y\x1b[?25;1$y"
-        );
-        assert_eq!(
-            report(ProtocolProfile::Conservative, &[1, 25]),
-            b"\x1b[?1;0$y\x1b[?25;1$y"
-        );
-        // In-band resize notifications (2048) are not offered by any profile; the kitty
-        // keyboard protocol is negotiated with CSI ? u, not this mode.
-        for profile in [ProtocolProfile::Bmux, ProtocolProfile::Xterm] {
-            assert_eq!(report(profile, &[2048]), b"\x1b[?2048;0$y", "{profile:?}");
-        }
-        let mut engine = TerminalProtocolEngine::new(ProtocolProfile::Xterm);
-        // A report with no mode is no query.
-        assert!(csi(&mut engine, b"?$", &[0], 'p', false).is_empty());
-    }
-
-    #[test]
-    fn dec_mode_2026_reports_synchronized_update_state() {
         for profile in [
             ProtocolProfile::Bmux,
             ProtocolProfile::Xterm,
             ProtocolProfile::Screen,
+            ProtocolProfile::Conservative,
         ] {
             let mut engine = TerminalProtocolEngine::new(profile);
-            let mut replies = Vec::new();
-            engine.answer_csi(&[2026], b"?$", 'p', (0, 0), false, false, 0, &mut replies);
-            assert_eq!(replies, b"\x1b[?2026;2$y");
-            replies.clear();
-            engine.answer_csi(&[2026], b"?$", 'p', (0, 0), false, true, 0, &mut replies);
-            assert_eq!(replies, b"\x1b[?2026;1$y");
+            // In-band resize notifications (2048) are not known to the terminal.
+            assert_eq!(
+                ask(
+                    &mut engine,
+                    b"?$",
+                    &[1000, 25, 2026, 1049, 2048],
+                    'p',
+                    &terminal
+                ),
+                b"\x1b[?1000;1$y\x1b[?25;2$y\x1b[?2026;1$y\x1b[?1049;2$y\x1b[?2048;0$y",
+                "{profile:?}"
+            );
+            // ANSI modes are other modes than the DEC ones of the same number.
+            assert_eq!(
+                ask(&mut engine, b"$", &[4, 25], 'p', &terminal),
+                b"\x1b[4;1$y\x1b[25;0$y",
+                "{profile:?}"
+            );
+            // A report with no mode is no query.
+            assert!(ask(&mut engine, b"?$", &[0], 'p', &terminal).is_empty());
+            assert!(ask(&mut engine, b"$", &[], 'p', &terminal).is_empty());
         }
-        let mut conservative = TerminalProtocolEngine::new(ProtocolProfile::Conservative);
-        let mut replies = Vec::new();
-        conservative.answer_csi(&[2026], b"?$", 'p', (0, 0), false, true, 0, &mut replies);
-        assert_eq!(replies, b"\x1b[?2026;0$y");
+    }
+
+    #[test]
+    fn xtversion_names_bmux_and_its_version() {
+        let mut engine = TerminalProtocolEngine::new(ProtocolProfile::Xterm);
+        let version = format!("\x1bP>|bmux({})\x1b\\", env!("CARGO_PKG_VERSION"));
+        for values in [&[][..], &[0]] {
+            assert_eq!(
+                csi(&mut engine, b">", values, 'q', false),
+                version.as_bytes()
+            );
+        }
+        // DECSCUSR and DECLL end in the same byte.
+        assert!(csi(&mut engine, b" ", &[2], 'q', false).is_empty());
+        assert!(csi(&mut engine, b"", &[0], 'q', false).is_empty());
+        assert!(csi(&mut engine, b">", &[1], 'q', false).is_empty());
     }
 
     #[test]
@@ -942,10 +891,12 @@ mod tests {
         assert_eq!(csi(&mut engine, b">", &[0], 'c', false), b"\x1b[>84;0;0c");
         assert_eq!(csi(&mut engine, b"", &[5], 'n', false), b"\x1b[0n");
         assert_eq!(csi(&mut engine, b"?", &[5], 'n', false), b"\x1b[?0n");
-        let mut replies = Vec::new();
-        engine.answer_csi(&[6], b"", 'n', (4, 9), false, false, 0, &mut replies);
-        engine.answer_csi(&[6], b"?", 'n', (4, 9), false, false, 0, &mut replies);
-        assert_eq!(replies, b"\x1b[5;10R\x1b[?5;10R");
+        let moved = Terminal {
+            cursor: (4, 9),
+            ..Terminal::default()
+        };
+        assert_eq!(ask(&mut engine, b"", &[6], 'n', &moved), b"\x1b[5;10R");
+        assert_eq!(ask(&mut engine, b"?", &[6], 'n', &moved), b"\x1b[?5;10R");
         // Other sequences are no queries.
         assert!(csi(&mut engine, b"", &[1], 'c', false).is_empty());
         assert!(csi(&mut engine, b"", &[31], 'm', false).is_empty());
@@ -989,13 +940,63 @@ mod tests {
         assert_eq!(replies, b"\x1b]11;rgb:1a1a/1a1a/1a1a\x1b\\");
         assert!(TerminalProtocolEngine::wants_dcs(&[0], b"+", 'q'));
         assert!(!TerminalProtocolEngine::wants_dcs(&[0], b"", 'q'));
-        replies.clear();
-        engine.answer_dcs(b"+", b"636f", 0, &mut replies);
-        engine.answer_dcs(b"$", b"m", 0, &mut replies);
-        engine.answer_dcs(b"$", b" q", 5, &mut replies);
+    }
+
+    #[test]
+    fn setting_queries_report_the_terminals_state() {
+        let engine = TerminalProtocolEngine::new(ProtocolProfile::Bmux);
+        let terminal = Terminal {
+            cursor_shape: 5,
+            rendition: "0;1;48:2::1:2:3",
+            ..Terminal::default()
+        };
+        for (request, reply) in [
+            (&b"m"[..], &b"\x1bP1$r0;1;48:2::1:2:3m\x1b\\"[..]),
+            (b"r", b"\x1bP1$r2;5r\x1b\\"),
+            (b" q", b"\x1bP1$r5 q\x1b\\"),
+            (b"\"p", b"\x1bP0$r\x1b\\"),
+        ] {
+            let mut replies = Vec::new();
+            engine.answer_dcs(b"$", request, &terminal, &mut replies);
+            assert_eq!(replies, reply);
+        }
+    }
+
+    #[test]
+    fn capability_queries_are_answered_one_by_one() {
+        let engine = TerminalProtocolEngine::new(ProtocolProfile::Bmux);
+        let hex =
+            |text: &str| -> String { text.bytes().map(|byte| format!("{byte:02x}")).collect() };
+        let ask = |request: &str| {
+            let mut replies = Vec::new();
+            engine.answer_dcs(b"+", request.as_bytes(), &Terminal::default(), &mut replies);
+            String::from_utf8(replies).unwrap()
+        };
+        // What Neovim asks at startup to choose 24-bit color.
+        let names = ["Tc", "RGB", "setrgbf", "setrgbb"].map(hex);
         assert_eq!(
-            replies,
-            b"\x1bP1+r636f=323536\x1b\\\x1bP1$r0m\x1b\\\x1bP1$r5 q\x1b\\"
+            ask(&names.join(";")),
+            format!(
+                "\x1bP1+r{}\x1b\\\x1bP1+r{}={}\x1b\\\x1bP1+r{}={}\x1b\\\x1bP1+r{}={}\x1b\\",
+                names[0],
+                names[1],
+                hex("8/8/8"),
+                names[2],
+                hex("\x1b[38;2;%p1%d;%p2%d;%p3%dm"),
+                names[3],
+                hex("\x1b[48;2;%p1%d;%p2%d;%p3%dm"),
+            )
         );
+        // Either case spells a name, which is sent back as it was written.
+        assert_eq!(ask("436F"), "\x1bP1+r436F=323536\x1b\\");
+        // A name bmux does not know, among those it does.
+        assert_eq!(
+            ask("4d73;6b75"),
+            "\x1bP0+r4d73\x1b\\\x1bP1+r6b75=1b4f41\x1b\\"
+        );
+        // Only hex is sent back: a reply is input to whatever reads the terminal next.
+        for request in ["", ";", "rm -rf\r", "543", "5g"] {
+            assert_eq!(ask(request), "\x1bP0+r\x1b\\", "{request:?}");
+        }
     }
 }

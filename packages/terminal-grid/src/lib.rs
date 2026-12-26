@@ -18,6 +18,7 @@ mod frozen;
 pub use frozen::FrozenContentRows;
 mod model;
 mod parser;
+mod queries;
 mod reflow;
 mod render;
 mod snapshot;
