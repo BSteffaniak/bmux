@@ -24,6 +24,8 @@
   </dict>
   <key>ProcessType</key>
   <string>Background</string>
+  <key>ExitTimeOut</key>
+  <integer>75</integer>
   <key>WorkingDirectory</key>
   <string>/home/test</string>
   <key>StandardOutPath</key>

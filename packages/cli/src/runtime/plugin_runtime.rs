@@ -2614,6 +2614,37 @@ pub(super) async fn dispatch_loaded_plugin_event_off_runtime(
     dispatch_plugin_callback(move || dispatch_loaded_plugin_event(&plugins, &event)).await?
 }
 
+/// How long a stop waits for the plugins to have heard of it.
+const STOP_ANNOUNCEMENT_LIMIT: Duration = Duration::from_secs(2);
+
+/// Tell the plugins that a signal asked the server, at `at`, to stop: it may
+/// have reached the programs the server runs too, so what these did since is
+/// not what the user did. Each plugin hears of it whatever another does.
+pub(super) async fn announce_stop_requested(
+    loaded_plugins: &PluginSnapshot,
+    at: std::time::SystemTime,
+) {
+    let mut event = plugin_system_event("server_stop_requested");
+    let at = at
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_millis());
+    event.payload["requested_at_epoch_ms"] = u64::try_from(at).unwrap_or(u64::MAX).into();
+    let plugins = std::sync::Arc::clone(loaded_plugins);
+    let announced = dispatch_plugin_callback(move || {
+        for plugin in plugins.iter() {
+            if let Err(error) = plugin.dispatch_event(&event) {
+                warn!(plugin_id = plugin.declaration.id.as_str(), %error, "a plugin did not take the stop's announcement");
+            }
+        }
+        Ok(())
+    });
+    match switchy_async::time::timeout(STOP_ANNOUNCEMENT_LIMIT, announced).await {
+        Ok(Ok(_)) => {}
+        Ok(Err(error)) => warn!("the stop was not announced to the plugins: {error:#}"),
+        Err(_) => warn!("the plugins still take the stop's announcement; stopping meanwhile"),
+    }
+}
+
 pub(super) fn dispatch_loaded_plugin_event(
     loaded_plugins: &[ProductionPlugin],
     event: &PluginEvent,

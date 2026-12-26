@@ -2071,6 +2071,7 @@ world pane-runtime {
     require optional plugin bmux.tabs ">=0.0.1-alpha.0";
     require plugin bmux.sessions ">=0.0.1-alpha.0";
     publish "bmux.pane_runtime/pane-runtime-events" forward;
+    subscribe "bmux.core/server_stop_requested";
 }
 
 // ── Component and CLI surface (generated manifest settings) ──
