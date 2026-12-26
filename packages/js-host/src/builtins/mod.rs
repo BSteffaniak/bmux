@@ -95,6 +95,14 @@ const SOURCES: &[(&str, &str)] = &[
     ("internal/timers", include_str!("internal/timers.js")),
     ("internal/watching", include_str!("internal/watching.js")),
     ("internal/webcrypto", include_str!("internal/webcrypto.js")),
+    (
+        "internal/web-adapters",
+        include_str!("internal/web-adapters.js"),
+    ),
+    (
+        "internal/web-streams",
+        include_str!("internal/web-streams.js"),
+    ),
     ("module", include_str!("module.js")),
     ("net", include_str!("net.js")),
     ("os", include_str!("os.js")),
@@ -142,6 +150,8 @@ pub struct Builtins {
     require: Option<Rooted>,
     /// The functions under `crypto`.
     crypto: Option<Rooted>,
+    /// The functions under `zlib` and the compression streams.
+    zlib: Option<Rooted>,
 }
 
 /// The names Node's module `name` exports, if there is one here.
@@ -329,13 +339,33 @@ impl State {
             });
             let state = Rc::clone(self);
             rt.define_function(object, "zlib", 0, move |rt, _, _| {
-                Ok(zlib::functions(rt, &state))
+                let functions = state.builtins.borrow().zlib.clone();
+                let functions = functions.unwrap_or_else(|| {
+                    let functions = zlib::functions(rt, &state);
+                    let functions = rt.root_table().root(functions);
+                    state.builtins.borrow_mut().zlib = Some(functions.clone());
+                    functions
+                });
+                Ok(functions.value())
+            });
+            // The function of the script that pages and programs share.
+            let state = Rc::clone(self);
+            rt.define_function(object, "webStreams", 0, move |rt, _, _| {
+                let file = "node:internal/web-streams";
+                rt.hide_in_stacks(file);
+                let made = rt.eval_script(bmux_web_scripts::STREAMS, file);
+                made.map_err(|error| state.thrown(rt, error))
             });
             natives::define(rt, self, object);
             terminals::define(rt, self, object);
             schedule::define(rt, self, object);
         }
-        for (name, function) in [("listenersOf", &self.listeners_of), ("later", &self.later)] {
+        for (name, function) in [
+            ("listenersOf", &self.listeners_of),
+            ("later", &self.later),
+            ("refuseClones", &self.refuse_clones),
+            ("show", &self.show),
+        ] {
             let property = HostProperty {
                 value: function.borrow().as_ref().map(Rooted::value),
                 ..HostProperty::default()

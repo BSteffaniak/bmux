@@ -224,6 +224,7 @@ pub fn inspect(
         own,
         circular: Vec::new(),
         indentation: 0,
+        levels_outside: 0,
         bare_buffer: false,
         current_depth: 0,
         written: 0,
@@ -394,6 +395,8 @@ struct Inspector<'a> {
     /// Objects found inside themselves; their reference number is their place here plus one.
     circular: Vec<Gc>,
     indentation: usize,
+    /// The levels around an object whose own levels are counted from it.
+    levels_outside: usize,
     /// An `ArrayBuffer` is shown without its contents.
     bare_buffer: bool,
     /// The depth of the object shown last.
@@ -681,21 +684,48 @@ impl Inspector<'_> {
             let Value::Object(content) = content else {
                 return Ok(None);
             };
+            // As in Node, where these call `inspect` themselves, with one level less: lines are
+            // as long as if the text stood alone, without the name, and levels count from here.
+            let levels = self.options.depth;
+            if levels < 1 {
+                return Ok(Some(format!(
+                    "{name} {}",
+                    self.style(Style::Special, "[Object]")
+                )));
+            }
+            if levels != i64::MAX {
+                self.options.depth = levels - 1;
+            }
+            let indentation = std::mem::take(&mut self.indentation);
+            let outer = self.current_depth;
+            self.levels_outside += depth + 1;
             self.seen.push(object);
-            self.current_depth = depth + 1;
+            self.current_depth = 0;
             let keys = self.keys(content, false)?;
             let mut output = Vec::new();
             for key in keys {
-                output.push(self.property(content, key, depth + 1, Entries::Object)?);
+                output.push(self.property(content, key, 1, Entries::Object)?);
             }
             self.seen.pop();
-            output
+            let text = if output.is_empty() {
+                "{}".to_string()
+            } else {
+                let frame = Frame::plain("{", "}", Entries::Object);
+                self.layout(output, &frame, 0, false)
+            };
+            self.options.depth = levels;
+            self.levels_outside -= depth + 1;
+            self.current_depth = outer;
+            self.indentation = indentation;
+            let text = text.replace('\n', &format!("\n{}", " ".repeat(indentation)));
+            return Ok(Some(format!("{name} {text}")));
         };
         Ok(Some(self.layout(output, &frame, depth + 1, false)))
     }
 
     fn too_deep(&self, depth: usize) -> bool {
-        i64::try_from(depth).unwrap_or(i64::MAX) > self.options.depth || depth > MAX_DEPTH
+        i64::try_from(depth).unwrap_or(i64::MAX) > self.options.depth
+            || depth + self.levels_outside > MAX_DEPTH
     }
 
     /// The name of the constructor of `object`: the first one up its prototype chain whose

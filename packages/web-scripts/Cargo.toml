@@ -1,0 +1,20 @@
+[package]
+authors     = { workspace = true }
+categories  = ["web-programming"]
+description = "Interfaces of the web platform in JavaScript that pages and bmux js share: streams"
+edition     = { workspace = true }
+keywords    = ["bmux", "javascript", "streams", "web"]
+license     = { workspace = true }
+name        = "bmux_web_scripts"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = { workspace = true }
+
+[features]
+default          = []
+fail-on-warnings = []
+
+# Never part of a simulation run.
+[package.metadata.switchy.simulation]
+reason = "JavaScript for page scripts and `bmux js`; never inside a run."
+runs   = false

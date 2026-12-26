@@ -108,7 +108,6 @@ fn what_cannot_act_yet_says_so() {
         attempt(() => require("v8").serialize(1));
         attempt(() => require("readline").createInterface({}));
         attempt(() => createHook({}).enable());
-        attempt(() => new (require("stream/web").ReadableStream)());
         attempt(() => new (require("console").Console)(process.stdout));
         const socket = new net.Socket();
         socket.on("error", (error) => console.log("error", error.code, error.message));
@@ -139,7 +138,6 @@ fn what_cannot_act_yet_says_so() {
         "v8.serialize",
         "readline.createInterface",
         "async_hooks.AsyncHook.enable",
-        "stream/web.ReadableStream",
         "console.Console",
     ];
     let lines: Vec<_> = refused.out.lines().collect();

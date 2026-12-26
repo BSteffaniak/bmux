@@ -109,6 +109,11 @@
   const isWritableStream = (value) => !!(value && typeof value.write === "function" && typeof value.on === "function" && (!value._readableState || value._writableState?.writable !== false));
   const isStream = (value) => !!(value && (value._readableState || value._writableState || (typeof value.write === "function" && typeof value.on === "function") || (typeof value.pipe === "function" && typeof value.on === "function")));
   const isDuplexStream = (value) => !!(value && typeof value.pipe === "function" && value._readableState && typeof value.on === "function" && typeof value.write === "function");
+  // Streams of the web. As long as nobody has asked for their classes there are none.
+  const isWebReadable = (value) => !!natives.web?.isReadable(value);
+  const isWebWritable = (value) => !!natives.web?.isWritable(value);
+  const isWebTransform = (value) => !!natives.web?.isTransform(value);
+  const isWeb = (value) => isWebReadable(value) || isWebWritable(value) || isWebTransform(value);
   const isRequest = (stream) => !!stream.setHeader && typeof stream.abort === "function";
 
   function isDestroyed(stream) {
@@ -154,11 +159,13 @@
     return !!(state.endEmitted || (strict === false && state.ended === true && state.length === 0));
   }
   function isReadable(stream) {
+    if (isWebReadable(stream)) return natives.web.stateOf(stream) === "readable";
     if (typeof stream?.readable !== "boolean") return null;
     if (isDestroyed(stream)) return false;
     return isReadableStream(stream) && stream.readable && !readableFinished(stream);
   }
   function isWritable(stream) {
+    if (isWebWritable(stream)) return natives.web.stateOf(stream) === "writable";
     if (typeof stream?.writable !== "boolean") return null;
     if (isDestroyed(stream)) return false;
     return isWritableStream(stream) && stream.writable && !writableEnded(stream);
@@ -307,6 +314,7 @@
     else wantObject(options, "options");
     wantFunction(callback, "callback");
     wantSignal(options.signal, "options.signal");
+    if (isWebReadable(stream) || isWebWritable(stream)) return webFinished(stream, options, callback);
     if (!isStream(stream)) throw invalidType("stream", ["ReadableStream", "WritableStream", "Stream"], stream);
     callback = bound(callback);
     let settle = (...args) => {
@@ -411,14 +419,38 @@
   }
 
   const finished = eos;
+  function webFinished(stream, { signal }, callback) {
+    callback = bound(callback);
+    let listening, isAborted = false;
+    const abort = () => {
+      isAborted = true;
+      callback.call(stream, aborted(signal));
+    };
+    if (signal?.aborted) nextTick(abort);
+    else if (signal) listening = EventEmitter.addAbortListener(signal, abort);
+    const over = (error) => {
+      if (isAborted) return;
+      nextTick(() => {
+        listening?.[Symbol.dispose]();
+        callback.call(stream, error);
+      });
+    };
+    natives.web.whenOver(stream).then(over, over);
+    return nothing;
+  }
 
   function addAbortSignal(signal, stream) {
     if (signal === null || typeof signal !== "object" || !("aborted" in signal)) throw invalidType("signal", "AbortSignal", signal);
-    if (!isStream(stream)) throw invalidType("stream", ["ReadableStream", "WritableStream", "Stream"], stream);
+    if (!isStream(stream) && !isWebReadable(stream) && !isWebWritable(stream)) throw invalidType("stream", ["ReadableStream", "WritableStream", "Stream"], stream);
     return listenToSignal(signal, stream);
   }
   function listenToSignal(signal, stream) {
-    const abort = () => stream.destroy(aborted(signal));
+    const isWeb = !isStream(stream);
+    const abort = () => {
+      const error = aborted(signal);
+      if (isWeb) natives.web.fail(stream, error);
+      else stream.destroy(error);
+    };
     if (signal.aborted) abort();
     else {
       const listening = EventEmitter.addAbortListener(signal, abort);
@@ -1608,18 +1640,18 @@
   setPrototypeOf(PassThrough, Transform);
   PassThrough.prototype._transform = function (chunk, encoding, callback) { callback(null, chunk); };
 
-  for (const [Class, names] of [[Readable, ["fromWeb", "toWeb"]], [Writable, ["fromWeb", "toWeb"]], [Duplex, ["fromWeb", "toWeb"]]]) {
-    for (const name of names) {
-      Object.defineProperty(Class, name, {
-        configurable: true, enumerable: true, writable: true,
-        value() { throw fail(Error, "ERR_METHOD_NOT_IMPLEMENTED", `Node's stream.${Class.name}.${name}() is not available in bmux js`); },
-      });
-    }
-  }
+  const adapters = () => require("internal/web-adapters");
+  Readable.fromWeb = function (readableStream, options) { return adapters().readableFromWeb(readableStream, options); };
+  Readable.toWeb = function (streamReadable, options) { return adapters().readableToWeb(streamReadable, options); };
+  Writable.fromWeb = function (writableStream, options) { return adapters().writableFromWeb(writableStream, options); };
+  Writable.toWeb = function (streamWritable) { return adapters().writableToWeb(streamWritable); };
+  Duplex.fromWeb = function (pair, options) { return adapters().duplexFromWeb(pair, options); };
+  Duplex.toWeb = function (duplex, options) { return adapters().duplexToWeb(duplex, options); };
 
   return {
     Stream, Readable, Writable, Duplex, Transform, PassThrough,
     finished, addAbortSignal, listenToSignal, destroyAny, errorOrDestroy, getDefaultHighWaterMark, setDefaultHighWaterMark, iterate, errors, both,
-    isObject, isStream, isReadableStream, isWritableStream, isDuplexStream, isDestroyed, isFinished, isReadable, isWritable, isDisturbed, isErrored, readableFinished,
+    isObject, isStream, isReadableStream, isWritableStream, isDuplexStream, isDestroyed, isFinished, isReadable, isWritable, isDisturbed, isErrored, readableFinished, writableEnded,
+    isWeb, isWebReadable, isWebWritable, isWebTransform,
   };
 })

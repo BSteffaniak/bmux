@@ -1,7 +1,8 @@
 // The classes of the web platform a script expects without a document. `(natives, global)` is
 // called once, before any script; `natives` are the functions of data.rs. Returns what the host
 // keeps: `show`, the symbol whose method tells the inspector how to show an object (`[name, object]`
-// or `[name, array of pairs]`), `listenersOf`, for Node's `events`, and `later`, for `process`.
+// or `[name, array of pairs]`), `listenersOf`, for Node's `events`, `later`, for `process`, and
+// `refuseClones`, for the streams of the web.
 (function (natives, global) {
   "use strict";
   // Built-ins as they are now: scripts may replace them later.
@@ -307,6 +308,7 @@
   const errors = { __proto__: null, Error, EvalError, RangeError, ReferenceError, SyntaxError, TypeError, URIError };
   const views = { __proto__: null };
   for (const name of ["Int8Array", "Uint8Array", "Uint8ClampedArray", "Int16Array", "Uint16Array", "Int32Array", "Uint32Array", "BigInt64Array", "BigUint64Array", "Float16Array", "Float32Array", "Float64Array"]) views[name] = global[name];
+  let isUncloneable = () => false; // Set with the classes whose objects are not cloned.
   const uncloneable = (what) => new DOMException(`${what} could not be cloned.`, "DataCloneError");
 
   const clone = (value, seen) => {
@@ -317,6 +319,7 @@
     const keep = (copy) => { mapSet(seen, value, copy); return copy; };
     switch (cloneKind(value)) {
       case "object": {
+        if (isUncloneable(value)) throw new DOMException("Object that needs transfer was found in message but not listed in transferList", "DataCloneError");
         const copy = keep({});
         for (const key of objectKeys(value)) {
           if (hasOwn(value, key)) defineProperty(copy, key, { value: clone(value[key], seen), writable: true, enumerable: true, configurable: true });
@@ -608,5 +611,5 @@
     }));
   };
 
-  return { show, listenersOf, later };
+  return { show, listenersOf, later, refuseClones(test) { isUncloneable = test; } };
 })

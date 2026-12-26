@@ -152,11 +152,13 @@ pub struct State {
     /// An exception that ended a microtask.
     fatal: RefCell<Option<(Rooted, Context)>>,
     /// The symbol of the prelude's classes that say how to show their objects.
-    show: RefCell<Option<Rooted>>,
+    pub show: RefCell<Option<Rooted>>,
     /// What else the prelude gives Node's modules: the functions that listen to an event target.
     pub listeners_of: RefCell<Option<Rooted>>,
     /// The prelude's `later`.
     pub later: RefCell<Option<Rooted>>,
+    /// The prelude's `refuseClones`.
+    pub refuse_clones: RefCell<Option<Rooted>>,
     /// How values are shown unless a script says otherwise (`util.inspect.defaultOptions`).
     pub shown_as: RefCell<InspectOptions>,
     /// The functions of `builtins/process.js` that hear of errors and the end, once it ran.
@@ -352,6 +354,7 @@ impl Host {
             me: Weak::clone(me),
             listeners_of: RefCell::default(),
             later: RefCell::default(),
+            refuse_clones: RefCell::default(),
             shown_as: RefCell::default(),
             hooks: RefCell::default(),
             outputs: RefCell::default(),
@@ -394,6 +397,9 @@ impl Host {
         complete_later(&mut rt, &state, prelude.as_ref(), &process);
         for global in LATE_GLOBALS {
             define_late_global(&mut rt, &state, *global);
+        }
+        for name in bmux_web_scripts::STREAM_CLASSES {
+            define_late_global(&mut rt, &state, (name, "stream/web", false));
         }
         install_timers(&mut rt, &state);
         rt.offer_prepare_stack_trace();
@@ -1231,6 +1237,7 @@ fn complete_later(rt: &mut Runtime, state: &Rc<State>, prelude: Option<&Rooted>,
 }
 
 /// The globals that are made when a script first asks for one, and the module each is from.
+/// ([`bmux_web_scripts::STREAM_CLASSES`] are too.)
 const LATE_GLOBALS: &[(&str, &str, bool)] = &[
     ("Buffer", "buffer", false),
     ("Crypto", "internal/webcrypto", false),
@@ -1312,6 +1319,7 @@ fn install_prelude(rt: &mut Runtime, state: &Rc<State>) -> Option<Rooted> {
             ("show", &state.show),
             ("listenersOf", &state.listeners_of),
             ("later", &state.later),
+            ("refuseClones", &state.refuse_clones),
         ] {
             let key = rt.key(name);
             let value = rt.get_v(&kept.value(), key)?;

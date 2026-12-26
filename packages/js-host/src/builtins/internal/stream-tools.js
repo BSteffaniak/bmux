@@ -27,7 +27,7 @@
   const { Buffer } = require("buffer");
   const { fail, described, invalidType, invalidValue, outOfRange, aborted, wantFunction, wantSignal, wantInteger, wantObject } = require("internal/errors");
   const streams = require("internal/streams");
-  const { Readable, Writable, Duplex, PassThrough, finished, destroyAny, errors, both, isStream, isReadableStream, isWritableStream, isDuplexStream, isReadable, isWritable, isDestroyed, readableFinished } = streams;
+  const { Readable, Writable, Duplex, PassThrough, finished, destroyAny, errors, both, isStream, isReadableStream, isWritableStream, isDuplexStream, isReadable, isWritable, isDestroyed, readableFinished, isWeb, isWebReadable, isWebWritable, isWebTransform } = streams;
   const { nextTick } = process;
 
   const isIterable = (value, onlyAsync) => {
@@ -95,6 +95,14 @@
   }
 
   // ---------- pipeline ----------
+  // Where to read what a transform stream of the web makes.
+  const readSide = (stream) => (isWebTransform(stream) ? stream.readable : stream);
+  // Streams of the web as Node's.
+  function asNodes(stream) {
+    if (isWebReadable(stream)) return Readable.fromWeb(stream, { objectMode: true });
+    if (isWebWritable(stream)) return Writable.fromWeb(stream, { objectMode: true });
+    return isWebTransform(stream) ? Duplex.fromWeb(stream, { objectMode: true }) : stream;
+  }
   function destroyer(stream, readable, writable) {
     let over = false;
     stream.on("close", () => { over = true; });
@@ -165,9 +173,10 @@
         if (typeof stream === "function") {
           result = stream({ signal });
           if (!isIterable(result)) throw badReturn("Iterable, AsyncIterable or Stream", "source", result);
-        } else if (isIterable(stream) || isReadableStream(stream)) result = stream;
+        } else if (isIterable(stream) || isReadableStream(stream) || isWebTransform(stream)) result = stream;
         else result = Duplex.from(stream);
       } else if (typeof stream === "function") {
+        result = readSide(result);
         result = stream(isIterable(result) ? result : streams.iterate(result), { signal });
         if (reading) {
           if (!isIterable(result, true)) throw badReturn("AsyncIterable", `transform[${i - 1}]`, result);
@@ -187,8 +196,9 @@
             through.destroy(failed);
             nextTick(finish, failed);
           });
-        } else if (isIterable(result, true)) {
+        } else if (isIterable(readSide(result), true)) {
           running++;
+          result = readSide(result);
           pump(result, through, finish, end);
         } else throw badReturn("AsyncIterable or Promise", "destination", result);
         result = through;
@@ -196,6 +206,7 @@
         destroys.push(destroy);
         if (last) atEnd.push(cleanup);
       } else if (isStream(stream)) {
+        result = readSide(result);
         if (isReadableStream(result)) {
           running += 2;
           const cleanup = pipe(result, stream, finish, failOnly, end);
@@ -204,6 +215,12 @@
           running++;
           pump(result, stream, finish, end);
         } else throw invalidType("val", ["Readable", "Iterable", "AsyncIterable", "ReadableStream", "TransformStream"], result);
+        result = stream;
+      } else if (isWeb(stream)) {
+        result = readSide(result);
+        if (!isReadableStream(result) && !isIterable(result)) throw invalidType("val", ["Readable", "Iterable", "AsyncIterable", "ReadableStream", "TransformStream"], result);
+        running++;
+        pumpToWeb(isIterable(result) ? result : streams.iterate(result), isWebTransform(stream) ? stream.writable : stream, finish, end);
         result = stream;
       } else result = Duplex.from(stream);
     }
@@ -239,6 +256,23 @@
       writable.off("drain", resume);
     }
   }
+  async function pumpToWeb(iterable, writable, finish, end) {
+    const writer = writable.getWriter();
+    try {
+      for await (const chunk of iterable) {
+        await writer.ready;
+        writer.write(chunk).catch(() => {});
+      }
+      await writer.ready;
+      if (end) await writer.close();
+      finish();
+    } catch (error) {
+      try {
+        await writer.abort(error);
+        finish(error);
+      } catch (failed) { finish(failed); }
+    }
+  }
   function pipe(source, dest, finish, failOnly, end) {
     let ended = false;
     dest.on("close", () => { if (!ended) failOnly(errors.early()); });
@@ -265,6 +299,7 @@
     if (list.length === 0) throw fail(TypeError, "ERR_MISSING_ARGS", 'The "streams" argument must be specified');
     if (list.length === 1) return Duplex.from(list[0]);
     const given = [...list];
+    list = list.map(asNodes);
     if (typeof list[0] === "function") list[0] = Duplex.from(list[0]);
     if (typeof list.at(-1) === "function") list[list.length - 1] = Duplex.from(list.at(-1));
     for (let n = 0; n < list.length; ++n) {
@@ -284,8 +319,8 @@
     const writable = !!isWritable(head);
     const readable = !!isReadable(tail);
     const duplex = new Duplex({
-      writableObjectMode: !!head?.writableObjectMode,
-      readableObjectMode: !!tail?.readableObjectMode,
+      writableObjectMode: !isWeb(given[0]) && !!head?.writableObjectMode,
+      readableObjectMode: !isWeb(given.at(-1)) && !!tail?.readableObjectMode,
       writable,
       readable,
     });
@@ -328,11 +363,14 @@
   // ---------- Duplex.from ----------
   function duplexFrom(body, name) {
     if (isDuplexStream(body)) return body;
+    if (isWebReadable(body)) return joined({ readable: Readable.fromWeb(body) });
+    if (isWebWritable(body)) return joined({ writable: Writable.fromWeb(body) });
     if (isReadableStream(body)) return joined({ readable: body });
     if (isWritableStream(body)) return joined({ writable: body });
     if (isStream(body)) return joined({ writable: false, readable: false });
     if (typeof body === "function") return fromFunction(body, name);
     if (isIterable(body)) return from(Duplex, body, { objectMode: true, writable: false });
+    if (isWebReadable(body?.readable) && isWebWritable(body.writable)) return Duplex.fromWeb(body);
     if (typeof body?.writable === "object" || typeof body?.readable === "object") {
       const side = (half, isSide) => (half ? (isSide(half) ? half : duplexFrom(half, name)) : undefined);
       return joined({ readable: side(body.readable, isReadableStream), writable: side(body.writable, isWritableStream) });

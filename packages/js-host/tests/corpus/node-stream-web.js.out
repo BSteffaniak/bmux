@@ -1,0 +1,46 @@
+[ 'a', 'b', { c: 1 } ]
+[ Uint8Array(2) [ 120, 121 ] ]
+{ value: Uint8Array(3) [ 98, 121, 116 ], done: false } { value: Uint8Array(2) [ 101, 115 ], done: false }
+{ value: Uint8Array(4) [ 109, 111, 114, 101 ], done: false }
+{ value: Uint8Array(0) [], done: true }
+3
+[ <Buffer 6f 6e 65>, <Buffer 41>, <Buffer 74 77 6f> ]
+[ 'readable', 'writable' ]
+[ 'UP' ]
+[ <Buffer 61>, <Buffer 62> ]
+[ 1, { a: 1 } ]
+[ <Buffer 78>, <Buffer 79>, 'closed' ]
+[ 'THROUGH' ]
+text { a: 1 } ArrayBuffer { [Uint8Contents]: <01 02>, [byteLength]: 2 }
+toWeb TypeError ERR_INVALID_ARG_TYPE The "streamReadable" argument must be an stream.Readable. Received an instance of Object
+writable toWeb TypeError ERR_INVALID_ARG_TYPE The "streamWritable" argument must be an stream.Writable. Received an instance of Object
+duplex toWeb TypeError ERR_INVALID_ARG_TYPE The "duplex" argument must be an stream.Duplex. Received type number (1)
+fromWeb TypeError ERR_INVALID_ARG_TYPE The "readableStream" argument must be an instance of ReadableStream. Received an instance of WritableStream
+writable fromWeb TypeError ERR_INVALID_ARG_TYPE The "writableStream" argument must be an instance of WritableStream. Received an instance of Object
+duplex fromWeb TypeError ERR_INVALID_ARG_TYPE The "pair.writable" property must be an instance of WritableStream. Received undefined
+options TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (1)
+objectMode TypeError ERR_INVALID_ARG_TYPE The "options.objectMode" property must be of type boolean. Received type number (1)
+encoding TypeError ERR_INVALID_ARG_VALUE The property 'options.encoding' is invalid. Received 'x'
+broken RangeError undefined broken undefined
+left AbortError ABORT_ERR The operation was aborted ERR_STREAM_PREMATURE_CLOSE
+destroy enough
+true
+ReadableStream { locked: false, state: 'closed', supportsBYOB: false } WritableStream { locked: false, state: 'writable' }
+error enough
+source fails RangeError undefined inside undefined
+sink fails RangeError undefined full undefined
+cancel stop
+stopped Error undefined stop undefined
+[ 'P!', 'Q!' ]
+aborted first
+pipeline fails RangeError undefined first undefined
+to node undefined
+[ 'P!', 'Q!', 'n' ]
+[ <Buffer 43 4f 4d 50 4f 53 45 44> ]
+[ <Buffer 64> ]
+finished undefined
+signal AbortError ABORT_ERR The operation was aborted 20
+true false false true
+false true true
+finished late
+callback undefined

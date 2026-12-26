@@ -6407,6 +6407,7 @@ dependencies = [
  "bmux_terminal",
  "bmux_test_tmp",
  "bmux_ts",
+ "bmux_web_scripts",
  "bmux_wipe",
  "brotli",
  "digest 0.10.7",
@@ -8320,6 +8321,7 @@ dependencies = [
  "bmux_bench",
  "bmux_html_models",
  "bmux_js",
+ "bmux_web_scripts",
  "libc",
  "rquickjs",
  "switchy_deflate",
@@ -8383,6 +8385,10 @@ dependencies = [
  "wasm-bindgen-futures",
  "web-sys",
 ]
+
+[[package]]
+name = "bmux_web_scripts"
+version = "0.0.1-alpha.5"
 
 [[package]]
 name = "bmux_wipe"

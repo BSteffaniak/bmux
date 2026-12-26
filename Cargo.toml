@@ -143,6 +143,7 @@ members = [
     "packages/tui-runtime",
     "packages/web-renderer",
     "packages/web-host",
+    "packages/web-scripts",
     "packages/mobile-core",
     "packages/mobile-ffi",
     "packages/image",
@@ -499,6 +500,7 @@ bmux_web_api = { version = "0.0.1-alpha.5", default-features = false, path = "pa
 bmux_web_fetch = { version = "0.0.1-alpha.5", default-features = false, path = "packages/web-fetch" }
 bmux_web_host = { version = "0.0.1-alpha.5", default-features = false, path = "packages/web-host" }
 bmux_web_renderer = { version = "0.0.1-alpha.5", default-features = false, path = "packages/web-renderer" }
+bmux_web_scripts = { version = "0.0.1-alpha.5", default-features = false, path = "packages/web-scripts" }
 hyperchad_docs_config = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
 hyperchad_docs_config_derive = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
 hyperchad_docs_site = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }

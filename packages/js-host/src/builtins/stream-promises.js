@@ -9,7 +9,7 @@
     return new Promise((resolve, reject) => {
       let signal, end;
       const last = list[list.length - 1];
-      if (last && typeof last === "object" && !streams.isStream(last) && !tools.isIterable(last)) ({ signal, end } = list.pop());
+      if (last && typeof last === "object" && !streams.isStream(last) && !streams.isWeb(last) && !tools.isIterable(last)) ({ signal, end } = list.pop());
       tools.run(list, (error, value) => {
         if (error) reject(error);
         else resolve(value);

@@ -31,6 +31,10 @@ whole run, and time for one turn. Every host needs a thread with
 - `URL`, `URLSearchParams`, `TextEncoder`, `TextDecoder` (UTF-8 and UTF-16),
   `atob`, `btoa`, `structuredClone`, `DOMException`, `EventTarget`, `Event`,
   `AbortController`, `AbortSignal`, `crypto`, `global`.
+- The streams of the web ([`bmux_web_scripts`](../web-scripts/README.md)): `ReadableStream`,
+  `WritableStream`, `TransformStream`, their readers, writers, controllers and queuing
+  strategies, `TextEncoderStream`, `TextDecoderStream`, `CompressionStream` and
+  `DecompressionStream`. They are compiled when a script first asks for one.
 - Modules from files: relative, absolute and `file:` specifiers, static and
   dynamic, and JSON modules (with or without `with { type: 'json' }`: the engine
   drops import attributes). `import.meta` has `url`, `filename`, `dirname`,
@@ -77,7 +81,8 @@ A module that cannot be parsed is an error whose message says where.
 There are `assert`, `async_hooks`, `buffer`, `console`, `constants`, `crypto`,
 `diagnostics_channel`, `events`, `fs`, `module`, `os`, `path`, `process`,
 `punycode`, `querystring`, `stream`, `stream/consumers`, `stream/promises`,
-`string_decoder`, `sys`, `timers`, `timers/promises`, `tty`, `url`, `util` and
+`stream/web`, `string_decoder`, `sys`, `timers`, `timers/promises`, `tty`,
+`url`, `util` and
 `zlib`, with and without `node:`, for `require`, `import` and
 `process.getBuiltinModule`. Each is a file in `src/builtins/`, compiled when a
 script first asks for it, so scripts that use none pay for none.
@@ -89,7 +94,7 @@ output the tests hold them to. `process.versions.bmux` tells `bmux js` apart.
 Others are there so that programs load that only mention them, but they cannot
 act yet: `child_process`, `console`, `dns`, `dns/promises`, `http`,
 `http2`, `https`, `net`, `perf_hooks`, `readline`, `readline/promises`,
-`stream/web`, `tls`, `v8`, `vm` and `worker_threads`.
+`tls`, `v8`, `vm` and `worker_threads`.
 [Their list](#modules-that-cannot-act-yet) says what works.
 
 The rest cannot be loaded: `ERR_UNKNOWN_BUILTIN_MODULE`, "Node's 'cluster'
@@ -249,10 +254,9 @@ What else differs from Node:
 
 **`stream`**
 
-- There are no web streams: `stream/web` has only the names of its classes,
-  `toWeb` and `fromWeb` throw, and `pipeline`, `finished` and `compose` take
-  Node's streams, iterables and functions only. `stream/consumers` cannot make a
-  `Blob`.
+- Web streams follow the standard where Node differs: `CompressionStream` refuses
+  chunks that are no bytes, for one. They cannot be transferred. `stream/consumers`
+  cannot make a `Blob`.
 - `_readableState` and `_writableState` have the names Node's have, but as plain
   properties, so `inspect` shows more of them.
 

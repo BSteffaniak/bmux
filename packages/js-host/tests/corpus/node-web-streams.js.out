@@ -1,0 +1,94 @@
+ByteLengthQueuingStrategy,CompressionStream,CountQueuingStrategy,DecompressionStream,ReadableByteStreamController,ReadableStream,ReadableStreamBYOBReader,ReadableStreamBYOBRequest,ReadableStreamDefaultController,ReadableStreamDefaultReader,TextDecoderStream,TextEncoderStream,TransformStream,TransformStreamDefaultController,WritableStream,WritableStreamDefaultController,WritableStreamDefaultWriter
+ByteLengthQueuingStrategy true false 1 ByteLengthQueuingStrategy constructor(hidden)/1 highWaterMark get highWaterMark size get size
+CompressionStream true false 1 CompressionStream constructor(hidden)/1 readable get readable writable get writable
+CountQueuingStrategy true false 1 CountQueuingStrategy constructor(hidden)/1 highWaterMark get highWaterMark size get size
+DecompressionStream true false 1 DecompressionStream constructor(hidden)/1 readable get readable writable get writable
+ReadableByteStreamController true false 0 ReadableByteStreamController byobRequest get byobRequest close/0 constructor(hidden)/0 desiredSize get desiredSize enqueue/1 error/0
+ReadableStream true false 0 ReadableStream cancel/0 constructor(hidden)/0 getReader/0 locked get locked pipeThrough/1 pipeTo/1 tee/0 values/0
+ReadableStreamBYOBReader true false 1 ReadableStreamBYOBReader cancel/0 closed get closed constructor(hidden)/1 read/1 releaseLock/0
+ReadableStreamBYOBRequest true false 0 ReadableStreamBYOBRequest constructor(hidden)/0 respond/1 respondWithNewView/1 view get view
+ReadableStreamDefaultController true false 0 ReadableStreamDefaultController close/0 constructor(hidden)/0 desiredSize get desiredSize enqueue/0 error/0
+ReadableStreamDefaultReader true false 1 ReadableStreamDefaultReader cancel/0 closed get closed constructor(hidden)/1 read/0 releaseLock/0
+TextDecoderStream true false 0 TextDecoderStream constructor(hidden)/0 encoding get encoding fatal get fatal ignoreBOM get ignoreBOM readable get readable writable get writable
+TextEncoderStream true false 0 TextEncoderStream constructor(hidden)/0 encoding get encoding readable get readable writable get writable
+TransformStream true false 0 TransformStream constructor(hidden)/0 readable get readable writable get writable
+TransformStreamDefaultController true false 0 TransformStreamDefaultController constructor(hidden)/0 desiredSize get desiredSize enqueue/0 error/0 terminate/0
+WritableStream true false 0 WritableStream abort/0 close/0 constructor(hidden)/0 getWriter/0 locked get locked
+WritableStreamDefaultController true false 0 WritableStreamDefaultController constructor(hidden)/0 error/0 signal get signal
+WritableStreamDefaultWriter true false 1 WritableStreamDefaultWriter abort/0 close/0 closed get closed constructor(hidden)/1 desiredSize get desiredSize ready get ready releaseLock/0 write/0
+true 1
+source null TypeError ERR_INVALID_ARG_TYPE The "source" argument must be of type object. Received null
+source number TypeError ERR_INVALID_ARG_TYPE The "source" argument must be of type object. Received type number (1)
+type TypeError ERR_INVALID_ARG_VALUE The property 'source.type' is invalid. Received 'x'
+mark RangeError ERR_INVALID_ARG_VALUE The property 'strategy.highWaterMark' is invalid. Received -1
+size RangeError ERR_INVALID_ARG_VALUE The property 'strategy.size' is invalid. Received [Function: size]
+sink type RangeError ERR_INVALID_ARG_VALUE The argument 'type' is invalid. Received 'x'
+strategy TypeError ERR_INVALID_ARG_TYPE The "init" argument must be of type object. Received undefined
+strategy without TypeError ERR_MISSING_OPTION init.highWaterMark is required
+mode TypeError ERR_INVALID_ARG_VALUE The property 'options.mode' is invalid. Received 'x'
+byob of plain TypeError ERR_INVALID_ARG_VALUE The argument 'stream' must be a byte stream. Received ReadableStream { locked: false, state: 'readable', supportsBYOB: false }
+reader of nothing TypeError ERR_INVALID_ARG_TYPE The "stream" argument must be an instance of ReadableStream. Received an instance of Object
+controller TypeError ERR_ILLEGAL_CONSTRUCTOR Illegal constructor
+request TypeError ERR_ILLEGAL_CONSTRUCTOR Illegal constructor
+getter TypeError ERR_INVALID_THIS Value of "this" must be of type ReadableStream
+from TypeError ERR_ARG_NOT_ITERABLE 1 must be iterable
+locked TypeError ERR_INVALID_STATE Invalid state: ReadableStream is locked
+tee TypeError ERR_INVALID_STATE Invalid state: ReadableStream is locked
+cancel TypeError ERR_INVALID_STATE Invalid state: ReadableStream is locked
+read TypeError ERR_INVALID_STATE Invalid state: Releasing reader
+released TypeError ERR_INVALID_STATE Invalid state: The reader is not attached to a stream
+closed TypeError ERR_INVALID_STATE Invalid state: Reader released
+foreign TypeError ERR_INVALID_THIS Value of "this" must be of type ReadableStreamDefaultReader
+locked writer TypeError ERR_INVALID_STATE Invalid state: WritableStream is locked
+abort TypeError ERR_INVALID_STATE Invalid state: WritableStream is locked
+write TypeError ERR_INVALID_STATE Invalid state: WritableStream is closed
+close TypeError ERR_INVALID_STATE Invalid state: WritableStream is closed
+desired TypeError ERR_INVALID_STATE Invalid state: Writer is not bound to a WritableStream
+enqueue TypeError ERR_INVALID_STATE Invalid state: Controller is already closed
+close twice TypeError ERR_INVALID_STATE Invalid state: Controller is already closed
+cloned DataCloneError 25 Object that needs transfer was found in message but not listed in transferList
+ReadableStream { locked: false, state: 'readable', supportsBYOB: true } ReadableByteStreamController {}
+ReadableStreamBYOBReader {
+  stream: ReadableStream { locked: true, state: 'readable', supportsBYOB: true },
+  readIntoRequests: 0,
+  close: Promise { <pending> }
+}
+ReadableStreamBYOBRequest {
+  view: Uint8Array(4) [ 0, 0, 0, 0 ],
+  controller: ReadableByteStreamController {}
+}
+{ value: Uint8Array(3) [ 1, 2, 3 ], done: false }
+{
+  a: {
+    b: TransformStream {
+      readable: ReadableStream { locked: false, state: 'readable', supportsBYOB: false },
+      writable: WritableStream { locked: false, state: 'writable' },
+      backpressure: true
+    }
+  }
+} TransformStream [Object]
+ByteLengthQueuingStrategy { highWaterMark: 5 } 1 7
+TextEncoderStream {
+  encoding: 'utf-8',
+  readable: ReadableStream { locked: false, state: 'readable', supportsBYOB: false },
+  writable: WritableStream { locked: false, state: 'writable' }
+} TextDecoderStream {
+  encoding: 'windows-1252',
+  fatal: true,
+  ignoreBOM: false,
+  readable: ReadableStream { locked: false, state: 'readable', supportsBYOB: false },
+  writable: WritableStream { locked: false, state: 'writable' }
+}
+gzip true true
+deflate true true
+deflate-raw true true
+brotli true true
+format TypeError ERR_INVALID_ARG_VALUE Failed to construct 'CompressionStream': 1st argument 'zip' is not a valid enum value of type CompressionFormat.
+[ '€', '�' ]
+fatal TypeError ERR_ENCODING_INVALID_ENCODED_DATA The encoded data was not valid for encoding utf-8
+start,sink,pull,write a,write b,close,piped
+sink AbortError
+source AbortError
+halted AbortError 20 This operation was aborted
+true
+1
