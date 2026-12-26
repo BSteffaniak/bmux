@@ -2,6 +2,10 @@
 
 use std::cell::Cell;
 use std::hash::{Hash, Hasher};
+#[cfg(not(target_arch = "wasm32"))]
+use std::time::Instant;
+#[cfg(target_arch = "wasm32")]
+use web_time::Instant;
 
 use bmux_keyboard::{KeyCode, KeyStroke};
 use bmux_tui::component::{
@@ -9,7 +13,7 @@ use bmux_tui::component::{
     LayoutNode, LogicalSize,
 };
 use bmux_tui::event::{Event, EventOutcome, MouseButton, MouseEvent, MouseEventKind};
-use bmux_tui::geometry::Rect;
+use bmux_tui::geometry::{Point, Rect};
 use bmux_tui::hit::{HitRegion as SceneRegion, HitRole};
 use bmux_tui::paint::{LocalRect, PaintCx};
 use bmux_tui::prelude::{Line, Span, Style};
@@ -18,7 +22,12 @@ use bmux_tui::style::Modifier;
 use bmux_tui::text_width::display_width;
 
 use crate::common::{ComponentMousePolicy, InteractionState};
-use crate::selectable_list::{SelectableList, SelectableListItem, SelectableListState};
+use crate::scrollbar_layout::ScrollbarAxisLayoutMode;
+use crate::selectable_list::{
+    SelectableList, SelectableListItem, SelectableListKeyboardPolicy, SelectableListOutcome,
+    SelectableListPolicy, SelectableListState,
+};
+use crate::type_to_find::TypeToFind;
 
 /// One select/dropdown option.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -81,6 +90,7 @@ impl Default for SelectDropdownStyles {
 
 /// Configurable select/dropdown behavior.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools)] // Independent switches, one per key.
 pub struct SelectDropdownPolicy {
     /// Mouse behavior for the closed control and open list.
     pub mouse: ComponentMousePolicy,
@@ -90,6 +100,8 @@ pub struct SelectDropdownPolicy {
     pub space_toggles: bool,
     /// Whether Escape closes the dropdown.
     pub escape_closes: bool,
+    /// Whether Up and Down open the closed dropdown, without moving the choice yet.
+    pub arrows_open: bool,
 }
 
 impl SelectDropdownPolicy {
@@ -101,6 +113,7 @@ impl SelectDropdownPolicy {
             enter_toggles: true,
             space_toggles: true,
             escape_closes: true,
+            arrows_open: true,
         }
     }
 }
@@ -120,6 +133,10 @@ pub struct SelectDropdownState {
     selected: Option<usize>,
     open: bool,
     list: SelectableListState,
+    /// The list height the scroll offset was last resolved for, or `None` since the list
+    /// opened, which scrolls to the focused option.
+    #[serde(default)]
+    list_rows: Option<u16>,
 }
 
 impl SelectDropdownState {
@@ -150,6 +167,7 @@ impl SelectDropdownState {
             selected,
             open: false,
             list: SelectableListState::new(selected),
+            list_rows: None,
         }
     }
 
@@ -181,6 +199,7 @@ impl SelectDropdownState {
     pub const fn set_open(&mut self, open: bool) {
         self.open = open;
         self.list.set_focused(self.selected);
+        self.list_rows = None;
     }
 
     /// Set disabled state for the whole control.
@@ -235,6 +254,7 @@ impl<'a> SelectDropdown<'a> {
                 enter_toggles: true,
                 space_toggles: true,
                 escape_closes: true,
+                arrows_open: true,
             },
             styles: SelectDropdownStyles {
                 normal: Style::new(),
@@ -269,15 +289,81 @@ impl<'a> SelectDropdown<'a> {
         self
     }
 
-    /// Return the area used by the dropdown list when open.
+    /// Return the area used by the dropdown list when open: the rows of `area` below the
+    /// closed row, at most one per option. With fewer rows than options the list scrolls.
     #[must_use]
     pub fn list_area(&self, area: Rect) -> Rect {
         Rect::new(
             area.x,
             area.y.saturating_add(1),
             area.width,
-            self.list_height(),
+            self.list_height().min(area.height.saturating_sub(1)),
         )
+    }
+
+    /// The option list as it is painted, hit and driven in `list_area`.
+    fn list<'items>(
+        &self,
+        items: &'items [SelectableListItem],
+        list_area: Rect,
+    ) -> SelectableList<'items> {
+        // The gutter takes a column only while the options overflow, and never the last ones.
+        let overflows = self.options.len() > usize::from(list_area.height);
+        let scrollbar = if overflows && list_area.width > 3 {
+            ScrollbarAxisLayoutMode::Gutter
+        } else {
+            ScrollbarAxisLayoutMode::Hidden
+        };
+        SelectableList::new(items).policy(SelectableListPolicy {
+            mouse: self.policy.mouse,
+            keyboard: SelectableListKeyboardPolicy {
+                page_moves_focus: true,
+                ..SelectableListKeyboardPolicy::interactive()
+            },
+            scrollbar,
+            ..SelectableListPolicy::interactive()
+        })
+    }
+
+    /// Scroll to the focused option when the list has just opened, or when a new height would
+    /// hide the option that was in view. A list scrolled away from it stays where it is.
+    fn reveal_focus(
+        list: &SelectableList<'_>,
+        list_area: Rect,
+        list_rows: &mut Option<u16>,
+        state: &mut SelectableListState,
+    ) {
+        // Without rows nothing is in view: what was before counts once there are some again.
+        if list_area.height == 0 || *list_rows == Some(list_area.height) {
+            return;
+        }
+        let previous = list_rows.replace(list_area.height);
+        state.scroll.set_follow_bottom(false);
+        let focused = state.focused().or_else(|| state.selected());
+        // Each option is one row.
+        let in_view = focused.filter(|&index| {
+            previous.is_none_or(|rows| {
+                u64::try_from(index)
+                    .ok()
+                    .and_then(|row| row.checked_sub(state.scroll.vertical_offset()))
+                    .is_some_and(|row| row < u64::from(rows))
+            })
+        });
+        list.clamp_state(list_area, state);
+        if let Some(index) = in_view {
+            list.reveal(list_area, state, index);
+        }
+    }
+
+    /// The list state to paint in `list_area`.
+    fn painted_list(
+        list: &SelectableList<'_>,
+        list_area: Rect,
+        state: &SelectDropdownState,
+    ) -> SelectableListState {
+        let mut painted = *state;
+        Self::reveal_focus(list, list_area, &mut painted.list_rows, &mut painted.list);
+        painted.list
     }
 
     /// Return the natural size: a width that fits every closed label and the
@@ -326,14 +412,11 @@ impl<'a> SelectDropdown<'a> {
         );
         if state.open {
             let items = self.list_items();
-            SelectableList::new(&items)
-                .items_revision(self.items_revision())
-                .paint(
-                    self.list_area(area).intersection(area),
-                    &state.list,
-                    fallback,
-                    cx,
-                );
+            let list_area = self.list_area(area);
+            let list = self.list(&items, list_area);
+            let list_state = Self::painted_list(&list, list_area, state);
+            list.items_revision(self.items_revision())
+                .paint(list_area, &list_state, fallback, cx);
         }
     }
 
@@ -382,12 +465,13 @@ impl<'a> SelectDropdown<'a> {
         state.interaction.pressed = false;
         state.interaction.hovered = false;
         let items = self.list_items();
-        let list_outcome = SelectableList::new(&items).handle_event(
-            self.list_area(area),
+        let list_area = self.list_area(area);
+        let list_outcome = self.list(&items, list_area).handle_event(
+            list_area,
             &mut state.list,
             &Event::Focus(bmux_tui::event::FocusEvent::Lost),
         );
-        if changed || list_outcome != crate::selectable_list::SelectableListOutcome::Ignored {
+        if changed || list_outcome != SelectableListOutcome::Ignored {
             SelectDropdownOutcome::Redraw
         } else {
             SelectDropdownOutcome::Ignored
@@ -435,12 +519,13 @@ impl<'a> SelectDropdown<'a> {
                 KeyCode::Enter | KeyCode::Space | KeyCode::Char(' ') => {
                     return self.toggle_or_delegate_key(area, state, stroke);
                 }
-                _ => return self.delegate_key_to_list(area, state, stroke),
+                _ => return self.delegate_to_list(area, state, &Event::Key(stroke)),
             }
         }
         match stroke.key {
             KeyCode::Enter if self.policy.enter_toggles => self.open(state),
             KeyCode::Space | KeyCode::Char(' ') if self.policy.space_toggles => self.open(state),
+            KeyCode::Up | KeyCode::Down if self.policy.arrows_open => self.open(state),
             KeyCode::Char(_)
             | KeyCode::Enter
             | KeyCode::Tab
@@ -470,9 +555,13 @@ impl<'a> SelectDropdown<'a> {
         if !self.policy.mouse.enabled {
             return SelectDropdownOutcome::Ignored;
         }
-        if state.open && !state.interaction.pressed && self.list_area(area).contains(mouse.position)
+        // A dragged scrollbar thumb keeps the pointer until it is released.
+        if state.open
+            && !state.interaction.pressed
+            && (state.list.scroll.dragging_scrollbar()
+                || self.list_area(area).contains(mouse.position))
         {
-            return self.delegate_mouse_to_list(area, state, mouse);
+            return self.delegate_to_list(area, state, &Event::Mouse(mouse));
         }
         let closed_area = Rect::new(area.x, area.y, area.width, 1);
         let hit = closed_area.contains(mouse.position);
@@ -519,32 +608,27 @@ impl<'a> SelectDropdown<'a> {
         stroke: KeyStroke,
     ) -> SelectDropdownOutcome {
         if state.list.focused().is_some() {
-            self.delegate_key_to_list(area, state, stroke)
+            self.delegate_to_list(area, state, &Event::Key(stroke))
         } else {
             Self::close(state)
         }
     }
 
-    fn delegate_key_to_list(
+    fn delegate_to_list(
         &self,
         area: Rect,
         state: &mut SelectDropdownState,
-        stroke: KeyStroke,
+        event: &Event,
     ) -> SelectDropdownOutcome {
         let items = self.list_items();
-        match SelectableList::new(&items).handle_event(
-            self.list_area(area),
-            &mut state.list,
-            &Event::Key(stroke),
-        ) {
-            crate::selectable_list::SelectableListOutcome::Ignored => {
-                SelectDropdownOutcome::Ignored
-            }
-            crate::selectable_list::SelectableListOutcome::Redraw => SelectDropdownOutcome::Redraw,
-            crate::selectable_list::SelectableListOutcome::Focused(index) => {
-                SelectDropdownOutcome::Focused(index)
-            }
-            crate::selectable_list::SelectableListOutcome::Selected(index) => {
+        let list_area = self.list_area(area);
+        let list = self.list(&items, list_area);
+        Self::reveal_focus(&list, list_area, &mut state.list_rows, &mut state.list);
+        match list.handle_event(list_area, &mut state.list, event) {
+            SelectableListOutcome::Ignored => SelectDropdownOutcome::Ignored,
+            SelectableListOutcome::Redraw => SelectDropdownOutcome::Redraw,
+            SelectableListOutcome::Focused(index) => SelectDropdownOutcome::Focused(index),
+            SelectableListOutcome::Selected(index) => {
                 state.selected = Some(index);
                 state.open = false;
                 SelectDropdownOutcome::Selected(index)
@@ -552,32 +636,50 @@ impl<'a> SelectDropdown<'a> {
         }
     }
 
-    fn delegate_mouse_to_list(
+    /// Offer one event to a type-to-find query, moving the focus to the option it finds.
+    ///
+    /// Typing on a closed select opens it on that option and returns
+    /// [`SelectDropdownOutcome::Opened`]; the choice is made with Enter or a click, as always.
+    /// Returns [`SelectDropdownOutcome::Ignored`] when the event types nothing: handle it with
+    /// [`Self::handle_event`] then. A typed character that finds nothing is
+    /// [`SelectDropdownOutcome::Redraw`]. See [`crate::type_to_find`].
+    pub fn type_to_find(
         &self,
         area: Rect,
         state: &mut SelectDropdownState,
-        mouse: MouseEvent,
+        finder: &mut TypeToFind,
+        event: &Event,
+        now: Instant,
     ) -> SelectDropdownOutcome {
+        self.normalize_state(state);
+        if state.interaction.disabled {
+            return SelectDropdownOutcome::Ignored;
+        }
         let items = self.list_items();
-        match SelectableList::new(&items)
-            .policy(crate::selectable_list::SelectableListPolicy {
-                mouse: self.policy.mouse,
-                ..crate::selectable_list::SelectableListPolicy::default()
-            })
-            .handle_event(self.list_area(area), &mut state.list, &Event::Mouse(mouse))
-        {
-            crate::selectable_list::SelectableListOutcome::Ignored => {
-                SelectDropdownOutcome::Ignored
+        let list_area = self.list_area(area);
+        let list = self.list(&items, list_area);
+        // A closed list searches from the choice, not from where it was left.
+        let mut found = *state;
+        if !state.open {
+            found.set_open(true);
+        }
+        Self::reveal_focus(&list, list_area, &mut found.list_rows, &mut found.list);
+        match list.type_to_find(list_area, &mut found.list, finder, event, now) {
+            SelectableListOutcome::Focused(index) => {
+                let opened = !state.open;
+                *state = found;
+                if opened {
+                    // The layout is still the closed one: scroll again once it is open.
+                    state.list_rows = None;
+                    SelectDropdownOutcome::Opened
+                } else {
+                    SelectDropdownOutcome::Focused(index)
+                }
             }
-            crate::selectable_list::SelectableListOutcome::Redraw => SelectDropdownOutcome::Redraw,
-            crate::selectable_list::SelectableListOutcome::Focused(index) => {
-                SelectDropdownOutcome::Focused(index)
+            SelectableListOutcome::Redraw | SelectableListOutcome::Selected(_) => {
+                SelectDropdownOutcome::Redraw
             }
-            crate::selectable_list::SelectableListOutcome::Selected(index) => {
-                state.selected = Some(index);
-                state.open = false;
-                SelectDropdownOutcome::Selected(index)
-            }
+            SelectableListOutcome::Ignored => SelectDropdownOutcome::Ignored,
         }
     }
 
@@ -586,6 +688,7 @@ impl<'a> SelectDropdown<'a> {
             SelectDropdownOutcome::Ignored
         } else {
             state.open = true;
+            state.list_rows = None;
             state
                 .list
                 .set_focused(state.selected.or_else(|| self.first_enabled_index()));
@@ -656,7 +759,9 @@ impl<'a> SelectDropdown<'a> {
 /// Canonical component-lifecycle select/dropdown control.
 ///
 /// The component measures one closed row plus the option list while open,
-/// paints through the scoped paint context, registers the closed row as the
+/// paints through the scoped paint context, scrolls the list within the rows
+/// it is given (fewer than its options when the parent constrains or clips
+/// it), registers the closed row as the
 /// focusable composite region and each visible option as an item region, and
 /// routes events through the same resolved layout. Control state remains
 /// caller-owned through an interior-mutable `Cell`.
@@ -669,6 +774,45 @@ pub struct SelectDropdownComponent<'a, 'state> {
 }
 
 impl<'a, 'state> SelectDropdownComponent<'a, 'state> {
+    /// Dispatch through resolved component geometry while retaining selection details.
+    #[must_use = "the outcome says whether an option was chosen"]
+    pub fn handle_event(
+        &self,
+        event: &Event,
+        layout: &LayoutNode,
+        cx: &EventCx<'_>,
+    ) -> SelectDropdownOutcome {
+        let mut state = self.state.get();
+        let captured = state.list.scroll.dragging_scrollbar();
+        let Some(event) = crate::common::local_control_event(event, cx, layout, captured) else {
+            return SelectDropdownOutcome::Ignored;
+        };
+        let outcome = self
+            .select
+            .handle_event(event_area(layout, cx), &mut state, &event);
+        self.state.set(state);
+        outcome
+    }
+
+    /// Offer one event to a type-to-find query through resolved component geometry. See
+    /// [`SelectDropdown::type_to_find`].
+    pub fn type_to_find(
+        &self,
+        finder: &mut TypeToFind,
+        event: &Event,
+        now: Instant,
+        layout: &LayoutNode,
+        cx: &EventCx<'_>,
+    ) -> SelectDropdownOutcome {
+        let mut state = self.state.get();
+        let area = event_area(layout, cx);
+        let outcome = self
+            .select
+            .type_to_find(area, &mut state, finder, event, now);
+        self.state.set(state);
+        outcome
+    }
+
     /// Override pointer presentation without changing input routing or mouse policy.
     #[must_use]
     pub const fn pointer_intent(mut self, intent: bmux_tui::pointer::PointerIntent) -> Self {
@@ -721,6 +865,23 @@ impl<'a, 'state> SelectDropdownComponent<'a, 'state> {
     }
 }
 
+/// The control's local area without the rows cut off below the clip, whose bottom edge is at
+/// local row `clip_bottom`. The list scrolls within the rows that are left.
+fn shown_area(layout: &LayoutNode, clip_bottom: i64) -> Rect {
+    let mut area = crate::common::local_area_of(layout.size);
+    area.height = area
+        .height
+        .min(u16::try_from(clip_bottom.max(0)).unwrap_or(u16::MAX));
+    area
+}
+
+/// [`shown_area`] for input, from the same clip as painting.
+fn event_area(layout: &LayoutNode, cx: &EventCx<'_>) -> Rect {
+    let shown = cx.find_visible_rect(&layout.id).unwrap_or_default();
+    let (_, bottom) = cx.local_point(Point::new(shown.x, shown.bottom()));
+    shown_area(layout, bottom)
+}
+
 impl Component for SelectDropdownComponent<'_, '_> {
     fn revision(&self) -> ComponentRevision {
         let state = self.state.get();
@@ -758,13 +919,8 @@ impl Component for SelectDropdownComponent<'_, '_> {
     }
 
     fn paint(&self, layout: &LayoutNode, cx: &mut PaintCx<'_, '_>) {
-        let height = u16::try_from(layout.size.height).unwrap_or(u16::MAX);
-        let area = Rect::new(
-            0,
-            0,
-            layout.size.width.try_into().unwrap_or(u16::MAX),
-            height,
-        );
+        let clip = cx.area();
+        let area = shown_area(layout, clip.y.saturating_add(clip.height.into()));
         if area.is_empty() {
             return;
         }
@@ -780,7 +936,7 @@ impl Component for SelectDropdownComponent<'_, '_> {
                 .enabled(!state.interaction.disabled),
         );
         if state.open {
-            let list_area = self.select.list_area(area).intersection(area);
+            let list_area = self.select.list_area(area);
             if !list_area.is_empty() {
                 cx.push_hit(
                     SceneRegion::new(format!("{}.options", self.id.as_str()), list_area)
@@ -794,8 +950,9 @@ impl Component for SelectDropdownComponent<'_, '_> {
                         .enabled(!state.interaction.disabled),
                 );
                 let items = self.select.list_items();
-                let list = SelectableList::new(&items);
-                for region in list.visible_semantic_regions(list_area, &state.list) {
+                let list = self.select.list(&items, list_area);
+                let list_state = SelectDropdown::painted_list(&list, list_area, &state);
+                for region in list.visible_semantic_regions(list_area, &list_state) {
                     let option_id = format!("{}.{}", self.id.as_str(), region.key);
                     let disabled = self
                         .select
@@ -823,13 +980,7 @@ impl Component for SelectDropdownComponent<'_, '_> {
     }
 
     fn event(&self, event: &Event, layout: &LayoutNode, cx: &mut EventCx<'_>) -> EventOutcome {
-        let Some(area) = cx.find_rect(&layout.id) else {
-            return EventOutcome::Ignored;
-        };
-        let mut state = self.state.get();
-        let outcome = self.select.handle_event(area, &mut state, event);
-        self.state.set(state);
-        match outcome {
+        match self.handle_event(event, layout, cx) {
             SelectDropdownOutcome::Ignored => EventOutcome::Ignored,
             SelectDropdownOutcome::Redraw
             | SelectDropdownOutcome::Opened
@@ -1016,7 +1167,7 @@ mod tests {
         );
         assert_eq!(
             frame.buffer().row_symbols(1).as_deref(),
-            Some("> Draft       ")
+            Some("> Draft      ┃")
         );
     }
 
@@ -1697,5 +1848,434 @@ mod snapshot_event_tests {
         let stats = stats.expect("a cache");
         assert_eq!(stats.revision_mismatches, 0, "{stats:?}");
         assert!(stats.hits > 0, "{stats:?}");
+    }
+}
+
+#[cfg(test)]
+mod scrolling_tests {
+    use std::cell::Cell;
+    use std::time::Instant;
+
+    use bmux_keyboard::{KeyCode, KeyStroke};
+    use bmux_tui::buffer::Buffer;
+    use bmux_tui::component::{Component, Constraints, EventCx, LayoutCx};
+    use bmux_tui::composition::{Column, TextBlock};
+    use bmux_tui::event::{Event, EventOutcome, MouseButton, MouseEvent, MouseEventKind};
+    use bmux_tui::frame::Frame;
+    use bmux_tui::geometry::{Point, Rect, Size};
+    use bmux_tui::paint::PaintCx;
+
+    use super::{
+        SelectDropdown, SelectDropdownComponent, SelectDropdownOutcome, SelectDropdownPolicy,
+        SelectDropdownState, SelectOption,
+    };
+    use crate::type_to_find::TypeToFind;
+
+    /// The closed row and six rows of options.
+    const AREA: Rect = Rect::new(0, 0, 16, 7);
+
+    fn options(count: usize) -> Vec<SelectOption> {
+        (0..count)
+            .map(|index| SelectOption::new(format!("o{index}"), format!("Option {index}")))
+            .collect()
+    }
+
+    fn opened(selected: Option<usize>) -> SelectDropdownState {
+        let mut state = SelectDropdownState::new(selected);
+        state.set_open(true);
+        state
+    }
+
+    fn key(key: KeyCode) -> Event {
+        Event::Key(KeyStroke::simple(key))
+    }
+
+    fn mouse(kind: MouseEventKind, x: u16, y: u16) -> Event {
+        Event::Mouse(MouseEvent::new(kind, Point::new(x, y)))
+    }
+
+    /// Paint in a buffer one row taller than `area` and return the option ids that are hit
+    /// regions, after checking that each is painted on its own row.
+    fn shown(options: &[SelectOption], state: SelectDropdownState, area: Rect) -> Vec<String> {
+        let cell = Cell::new(state);
+        let component = SelectDropdownComponent::new("s", options, &cell);
+        let mut buffer = Buffer::empty(Rect::new(0, 0, area.width, area.height + 1));
+        let mut frame = Frame::new(&mut buffer);
+        let layout = component.layout(Constraints::tight(area.size()), &mut LayoutCx::new());
+        component.paint(&layout, &mut PaintCx::new(&mut frame));
+        let ids = options
+            .iter()
+            .filter_map(|option| {
+                let region = frame
+                    .hits()
+                    .regions()
+                    .iter()
+                    .find(|region| region.id.as_str() == format!("s.{}", option.id))?;
+                let row = frame.buffer().row_symbols(region.area.y).unwrap();
+                assert!(
+                    area.width < 14 || row.contains(&option.label),
+                    "{row:?} for {option:?}"
+                );
+                assert!(region.area.bottom() <= area.bottom());
+                Some(option.id.clone())
+            })
+            .collect();
+        assert_eq!(cell.get(), state, "painting changes no state");
+        assert_eq!(
+            frame.buffer().row_symbols(area.height).unwrap().trim(),
+            "",
+            "nothing is painted below the area"
+        );
+        ids
+    }
+
+    fn ids(range: std::ops::Range<usize>) -> Vec<String> {
+        range.map(|index| format!("o{index}")).collect()
+    }
+
+    #[test]
+    fn keys_scroll_thirty_options_in_six_rows() {
+        let options = options(30);
+        let select = SelectDropdown::new(&options);
+        let mut state = opened(Some(0));
+        assert_eq!(shown(&options, state, AREA), ids(0..6));
+        for index in 1..=6 {
+            assert_eq!(
+                select.handle_event(AREA, &mut state, &key(KeyCode::Down)),
+                SelectDropdownOutcome::Focused(index)
+            );
+        }
+        assert_eq!(shown(&options, state, AREA), ids(1..7));
+        select.handle_event(AREA, &mut state, &key(KeyCode::End));
+        assert_eq!(state.focused(), Some(29));
+        assert_eq!(shown(&options, state, AREA), ids(24..30));
+        select.handle_event(AREA, &mut state, &key(KeyCode::PageUp));
+        assert_eq!(state.focused(), Some(24));
+        select.handle_event(AREA, &mut state, &key(KeyCode::PageUp));
+        assert_eq!(state.focused(), Some(19));
+        assert_eq!(shown(&options, state, AREA), ids(19..25));
+        select.handle_event(AREA, &mut state, &key(KeyCode::Home));
+        assert_eq!(shown(&options, state, AREA), ids(0..6));
+    }
+
+    #[test]
+    fn a_click_after_the_wheel_chooses_the_option_under_the_pointer() {
+        let options = options(30);
+        let select = SelectDropdown::new(&options);
+        let mut state = opened(Some(0));
+        for _ in 0..4 {
+            assert_eq!(
+                select.handle_event(AREA, &mut state, &mouse(MouseEventKind::ScrollDown, 2, 3)),
+                SelectDropdownOutcome::Redraw
+            );
+        }
+        assert_eq!(shown(&options, state, AREA), ids(4..10));
+        assert_eq!(state.focused(), Some(0), "the wheel moves no option");
+        select.handle_event(
+            AREA,
+            &mut state,
+            &mouse(MouseEventKind::Down(MouseButton::Left), 2, 3),
+        );
+        assert_eq!(
+            select.handle_event(
+                AREA,
+                &mut state,
+                &mouse(MouseEventKind::Up(MouseButton::Left), 2, 3),
+            ),
+            SelectDropdownOutcome::Selected(6)
+        );
+        // Below the painted list there is nothing to hit.
+        let mut state = opened(Some(0));
+        assert_eq!(
+            select.handle_event(
+                AREA,
+                &mut state,
+                &mouse(MouseEventKind::Down(MouseButton::Left), 2, 7),
+            ),
+            SelectDropdownOutcome::Ignored
+        );
+    }
+
+    #[test]
+    fn opening_shows_the_selected_option_however_it_is_opened() {
+        let options = options(30);
+        let select = SelectDropdown::new(&options);
+        let mut by_key = SelectDropdownState::new(Some(25));
+        select.handle_event(AREA, &mut by_key, &key(KeyCode::Enter));
+        for state in [opened(Some(25)), by_key] {
+            assert_eq!(shown(&options, state, AREA), ids(20..26));
+            let mut state = state;
+            select.handle_event(AREA, &mut state, &mouse(MouseEventKind::ScrollUp, 2, 3));
+            assert_eq!(
+                shown(&options, state, AREA),
+                ids(19..25),
+                "the wheel starts from what is shown and is not undone"
+            );
+            state.set_open(false);
+            state.set_open(true);
+            assert_eq!(shown(&options, state, AREA), ids(20..26));
+        }
+    }
+
+    #[test]
+    fn a_resize_keeps_the_focused_option_in_view() {
+        let options = options(30);
+        let select = SelectDropdown::new(&options);
+        let mut state = opened(Some(25));
+        select.handle_event(AREA, &mut state, &key(KeyCode::Down));
+        for height in [4, 2, 12, 31, 3] {
+            let area = Rect::new(0, 0, 16, height);
+            select.handle_event(area, &mut state, &Event::Resize(Size::new(16, height)));
+            assert!(
+                shown(&options, state, area).contains(&"o26".to_owned()),
+                "{height} rows"
+            );
+        }
+    }
+
+    #[test]
+    fn a_resize_keeps_the_place_scrolled_to_away_from_the_focus() {
+        let options = options(30);
+        let select = SelectDropdown::new(&options);
+        let mut state = opened(Some(25));
+        for _ in 0..10 {
+            select.handle_event(AREA, &mut state, &mouse(MouseEventKind::ScrollUp, 2, 3));
+        }
+        assert_eq!(shown(&options, state, AREA), ids(10..16));
+        for (height, visible) in [(4, 10..13), (1, 0..0), (9, 10..18), (7, 10..16)] {
+            let area = Rect::new(0, 0, 16, height);
+            assert_eq!(shown(&options, state, area), ids(visible.clone()));
+            // An event at the new height resolves the same place.
+            select.handle_event(area, &mut state, &key(KeyCode::Left));
+            assert_eq!(shown(&options, state, area), ids(visible));
+        }
+        // Scrolled to the end, a taller list only fills its rows, and a smaller one stays.
+        let mut state = opened(Some(3));
+        for _ in 0..40 {
+            select.handle_event(AREA, &mut state, &mouse(MouseEventKind::ScrollDown, 2, 3));
+        }
+        assert_eq!(shown(&options, state, Rect::new(0, 0, 16, 11)), ids(20..30));
+        assert_eq!(shown(&options, state, Rect::new(0, 0, 16, 4)), ids(24..27));
+    }
+
+    #[test]
+    fn the_scrollbar_shows_only_while_options_overflow_and_drags_past_the_list() {
+        let last_column = |count: usize| {
+            let options = options(count);
+            let mut buffer = Buffer::empty(AREA);
+            let mut frame = Frame::new(&mut buffer);
+            SelectDropdown::new(&options).paint(
+                AREA,
+                &opened(Some(0)),
+                bmux_tui::style::Style::new(),
+                &mut PaintCx::new(&mut frame),
+            );
+            (1..7)
+                .map(|row| {
+                    let row = buffer.row_symbols(row).unwrap();
+                    row.chars().last().unwrap()
+                })
+                .collect::<String>()
+        };
+        assert_eq!(last_column(6).trim(), "");
+        assert_ne!(last_column(7).trim(), "");
+
+        let options = options(30);
+        let select = SelectDropdown::new(&options);
+        let mut state = opened(Some(0));
+        for (kind, y) in [
+            (MouseEventKind::Down(MouseButton::Left), 1),
+            (MouseEventKind::Drag(MouseButton::Left), 40),
+        ] {
+            select.handle_event(AREA, &mut state, &mouse(kind, 15, y));
+        }
+        assert_eq!(shown(&options, state, AREA), ids(24..30));
+        select.handle_event(
+            AREA,
+            &mut state,
+            &mouse(MouseEventKind::Up(MouseButton::Left), 15, 40),
+        );
+        assert!(!state.list.scroll.dragging_scrollbar());
+        assert!(state.is_open());
+    }
+
+    #[test]
+    fn wide_labels_scroll_and_are_found_by_typing() {
+        let options = ["東京", "大阪", "京都", "東北", "札幌", "福岡", "東大阪"]
+            .iter()
+            .enumerate()
+            .map(|(index, label)| SelectOption::new(format!("o{index}"), *label))
+            .collect::<Vec<_>>();
+        let select = SelectDropdown::new(&options);
+        let area = Rect::new(0, 0, 16, 4);
+        let now = Instant::now();
+        let mut finder = TypeToFind::new();
+        let mut state = SelectDropdownState::new(Some(1));
+        let mut type_char = |state: &mut SelectDropdownState, ch| {
+            let event = key(KeyCode::Char(ch));
+            select.type_to_find(area, state, &mut finder, &event, now)
+        };
+        assert_eq!(
+            type_char(&mut state, '東'),
+            SelectDropdownOutcome::Opened,
+            "typing opens a closed select on what it finds"
+        );
+        assert_eq!(state.focused(), Some(3));
+        assert_eq!(
+            type_char(&mut state, '大'),
+            SelectDropdownOutcome::Focused(6)
+        );
+        assert_eq!(state.selected(), Some(1), "nothing is chosen yet");
+        assert_eq!(
+            type_char(&mut state, 'x'),
+            SelectDropdownOutcome::Redraw,
+            "used, though it finds nothing"
+        );
+        let mut buffer = Buffer::empty(area);
+        let mut frame = Frame::new(&mut buffer);
+        select.paint(
+            area,
+            &state,
+            bmux_tui::style::Style::new(),
+            &mut PaintCx::new(&mut frame),
+        );
+        assert!(buffer.row_symbols(3).unwrap().contains("東大阪"));
+    }
+
+    #[test]
+    fn disabled_options_are_skipped() {
+        let mut options = options(30);
+        for index in [1, 5, 29] {
+            options[index].disabled = true;
+        }
+        let select = SelectDropdown::new(&options);
+        let mut state = opened(Some(0));
+        for (event, focused) in [
+            (KeyCode::PageDown, 4),
+            (KeyCode::Down, 6),
+            (KeyCode::End, 28),
+            (KeyCode::Home, 0),
+            (KeyCode::Down, 2),
+        ] {
+            select.handle_event(AREA, &mut state, &key(event));
+            assert_eq!(state.focused(), Some(focused), "{event:?}");
+        }
+    }
+
+    #[test]
+    fn arrows_open_a_closed_select_unless_turned_off() {
+        let options = options(3);
+        let mut state = SelectDropdownState::new(Some(1));
+        assert_eq!(
+            SelectDropdown::new(&options).handle_event(AREA, &mut state, &key(KeyCode::Down)),
+            SelectDropdownOutcome::Opened
+        );
+        assert_eq!(state.focused(), Some(1));
+        let mut state = SelectDropdownState::new(Some(1));
+        let policy = SelectDropdownPolicy {
+            arrows_open: false,
+            ..SelectDropdownPolicy::interactive()
+        };
+        assert_eq!(
+            SelectDropdown::new(&options).policy(policy).handle_event(
+                AREA,
+                &mut state,
+                &key(KeyCode::Down)
+            ),
+            SelectDropdownOutcome::Ignored
+        );
+    }
+
+    #[test]
+    fn tiny_areas_are_safe() {
+        let options = options(30);
+        for width in 0..5 {
+            for height in 0..4 {
+                let area = Rect::new(0, 0, width, height);
+                let mut state = opened(Some(25));
+                for event in [
+                    key(KeyCode::Down),
+                    key(KeyCode::PageDown),
+                    mouse(MouseEventKind::ScrollDown, 0, 1),
+                    mouse(MouseEventKind::Down(MouseButton::Left), 0, 1),
+                    mouse(MouseEventKind::Up(MouseButton::Left), 0, 1),
+                ] {
+                    SelectDropdown::new(&options).handle_event(area, &mut state, &event);
+                    if state.is_open() {
+                        let rows = usize::from(height.saturating_sub(1));
+                        assert!(shown(&options, state, area).len() <= rows);
+                    }
+                }
+            }
+        }
+    }
+
+    /// A select given its natural height on a screen that cuts it off scrolls within the rows
+    /// that are left, for painting and for input alike.
+    #[test]
+    fn a_list_cut_off_by_the_screen_scrolls_in_the_rows_left() {
+        let options = options(30);
+        let cell = Cell::new(opened(Some(25)));
+        let component = SelectDropdownComponent::new("s", &options, &cell);
+        let layout = component.layout(Constraints::for_width(16), &mut LayoutCx::new());
+        assert_eq!(layout.size.height, 31);
+        let screen = Rect::new(0, 0, 16, 7);
+        let painted = || {
+            let mut buffer = Buffer::empty(screen);
+            component.paint(&layout, &mut PaintCx::new(&mut Frame::new(&mut buffer)));
+            (1..7)
+                .map(|row| buffer.row_symbols(row).unwrap())
+                .collect::<Vec<_>>()
+        };
+        assert!(painted()[5].contains("Option 25"));
+        let mut root = EventCx::new(&layout);
+        let send = |cx: &mut EventCx<'_>, event: &Event| {
+            cx.with_transform(0, 0, 0, 0, screen, |cx| component.event(event, &layout, cx))
+        };
+        assert_eq!(send(&mut root, &key(KeyCode::Down)), EventOutcome::Redraw);
+        assert!(painted()[5].contains("Option 26"));
+        send(
+            &mut root,
+            &mouse(MouseEventKind::Down(MouseButton::Left), 2, 1),
+        );
+        send(
+            &mut root,
+            &mouse(MouseEventKind::Up(MouseButton::Left), 2, 1),
+        );
+        assert_eq!(cell.get().selected(), Some(21));
+    }
+
+    /// The columns give input their own bounds, though the event context has no clip.
+    #[test]
+    fn a_list_cut_off_by_its_column_takes_input_where_it_is_painted() {
+        let options = options(30);
+        let cell = Cell::new(opened(Some(25)));
+        let root = Column::new()
+            .child(TextBlock::new("Title"))
+            .child(SelectDropdownComponent::new("s", &options, &cell));
+        // On a screen taller than the column too, nothing is shown below the column.
+        for screen_rows in [24, 40] {
+            cell.set(opened(Some(25)));
+            let layout = root.layout(Constraints::tight(Size::new(16, 24)), &mut LayoutCx::new());
+            let first_option = || {
+                let mut buffer = Buffer::empty(Rect::new(0, 0, 16, screen_rows));
+                root.paint(&layout, &mut PaintCx::new(&mut Frame::new(&mut buffer)));
+                if screen_rows > 24 {
+                    assert_eq!(buffer.row_symbols(24).unwrap().trim(), "");
+                }
+                let row = buffer.row_symbols(2).unwrap();
+                row.split_whitespace()
+                    .find_map(|word| word.parse::<usize>().ok())
+                    .unwrap()
+            };
+            let send = |event: &Event| root.event(event, &layout, &mut EventCx::new(&layout));
+            assert_eq!(first_option(), 4);
+            send(&mouse(MouseEventKind::ScrollUp, 2, 5));
+            assert_eq!(first_option(), 3, "painting keeps what the wheel scrolled");
+            send(&mouse(MouseEventKind::ScrollDown, 2, 5));
+            send(&mouse(MouseEventKind::Down(MouseButton::Left), 2, 2));
+            send(&mouse(MouseEventKind::Up(MouseButton::Left), 2, 2));
+            assert_eq!(cell.get().selected(), Some(4));
+        }
     }
 }
