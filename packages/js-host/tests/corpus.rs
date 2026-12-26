@@ -17,10 +17,9 @@ fn check(file: &Path) -> Result<(), String> {
     let run = support::run(file, &["one", "two three"]);
     let mut recorded = file.as_os_str().to_owned();
     recorded.push(".out");
-    let expected = std::fs::read_to_string(&recorded).unwrap_or_default();
+    let expected = support::recording(recorded.as_ref()).unwrap_or_default();
     // Paths and what goes to standard error are not in the recording.
-    let root = directory("").to_string_lossy().into_owned();
-    let output = run.out.replace(&root, "");
+    let output = support::relative(&run.out, &directory("").to_string_lossy());
     if output == expected {
         return Ok(());
     }
@@ -39,6 +38,16 @@ fn check(file: &Path) -> Result<(), String> {
     ))
 }
 
+/// Whether `script` prints what differs between systems, and this is not one like the recorded.
+fn is_of_other_systems(script: &Path) -> bool {
+    // Links, rights, users, null devices and what comes with them.
+    let of_unix = ["node-fs.js", "node-os.js", "node-process.js"];
+    // The numbers and names of errors and signals.
+    let of_linux = ["node-util-system.js"];
+    let is_one = |names: &[&str]| names.iter().any(|name| script.ends_with(name));
+    !cfg!(unix) && is_one(&of_unix) || !cfg!(target_os = "linux") && is_one(&of_linux)
+}
+
 fn check_directory(directory: &Path) {
     let mut scripts: Vec<PathBuf> = std::fs::read_dir(directory)
         .unwrap()
@@ -47,8 +56,7 @@ fn check_directory(directory: &Path) {
             path.extension()
                 .is_some_and(|e| e == "js" || e == "mjs" || e == "ts")
         })
-        // Links, rights and what comes with them.
-        .filter(|path| cfg!(unix) || !path.ends_with("node-fs.js"))
+        .filter(|path| !is_of_other_systems(path))
         .collect();
     scripts.sort();
     assert!(!scripts.is_empty());
@@ -81,7 +89,7 @@ fn inspected_values_print_as_recorded() {
     for entry in std::fs::read_dir(directory("golden")).unwrap() {
         let path = entry.unwrap().path();
         if path.extension().is_some_and(|e| e == "out") {
-            let text = std::fs::read_to_string(&path).unwrap();
+            let text = support::recording(&path).unwrap();
             let control = text.chars().find(|c| c.is_control() && *c != '\n');
             assert_eq!(control, None, "{}", path.display());
         }

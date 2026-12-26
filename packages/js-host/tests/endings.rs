@@ -6,7 +6,8 @@ use std::path::Path;
 use std::time::Duration;
 
 use bmux_js_host::Limits;
-use support::{Run, run, run_with};
+use bmux_js_resolve::path_to_url;
+use support::{ROOT, Run, run, run_with};
 
 fn code_with(limits: Limits, code: &str) -> Run {
     run_with(limits, Vec::new(), |host| host.run_code(code))
@@ -97,7 +98,8 @@ fn syntax_errors_show_where_they_are() {
     );
     // In a module's dependency: that file, not the one that runs.
     let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/corpus/modules");
-    let text = format!("import '{}/broken.mjs'", directory.display());
+    let url = path_to_url(&directory.join("broken.mjs")).unwrap();
+    let text = format!("import '{}'", url.href());
     let run = code(&text);
     assert!(
         run.err.contains("broken.mjs:1:14\nexport const = 1;\n"),
@@ -118,11 +120,10 @@ fn missing_files_and_packages_say_what_is_missing() {
         "{}",
         missing.err
     );
+    let [none, from] = ["none.mjs", "[eval]"].map(|name| format!("{ROOT}{name}"));
+    let not_found = format!("Cannot find module '{none}' imported from {from}");
     for (text, report) in [
-        (
-            "import './none.mjs'",
-            "Cannot find module '/none.mjs' imported from /[eval]",
-        ),
+        ("import './none.mjs'", not_found.as_str()),
         ("import 'lodash'", "Cannot find package 'lodash'"),
         (
             "import 'node:net'",
@@ -130,9 +131,10 @@ fn missing_files_and_packages_say_what_is_missing() {
         ),
         ("import 'http://x/y.js'", "Only file: URLs can be imported"),
         (
-            "await import('./none.mjs')",
-            "Cannot find module '/none.mjs'",
+            "import 'D:/x/y.js'",
+            "'d:/x/y.js': the path of a file on a drive is written file:///C:/...",
         ),
+        ("await import('./none.mjs')", &not_found),
     ] {
         let run = code(text);
         assert_eq!(run.code, 1);

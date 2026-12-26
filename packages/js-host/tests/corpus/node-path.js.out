@@ -82,7 +82,7 @@ a b/ü.js [ 'a b\\ü.js', 'a b', 'ü.js', '.js', false ]
 b\c\ . \\x\y\ b 
 ..\..\d  ..\bc\d ..\x
 /a/c /b C:\b\x
-true false
+true true
 /a.b /x/y
 TypeError ERR_INVALID_ARG_TYPE The "path" argument must be of type string. Received type number (1)
 TypeError ERR_INVALID_ARG_TYPE The "paths[0]" argument must be of type string. Received an instance of Object

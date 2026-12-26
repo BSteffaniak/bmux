@@ -104,7 +104,8 @@ impl<F: Files> Resolver<F> {
     /// the directory it is.
     fn path(&self, path: &Path, specifier: &str) -> Result<Option<PathBuf>, Error> {
         let path = names::normalized(path);
-        let last = specifier.rsplit('/').next().unwrap_or_default();
+        let is_slash = |c: char| c == '/' || cfg!(windows) && c == '\\';
+        let last = specifier.rsplit(is_slash).next().unwrap_or_default();
         if !matches!(last, "" | "." | "..") {
             if self.is_file(&path) {
                 return Ok(Some(path));
@@ -152,6 +153,7 @@ fn is_path(specifier: &str) -> bool {
         || specifier.starts_with("./")
         || specifier.starts_with("../")
         || matches!(specifier, "." | "..")
+        || cfg!(windows) && (specifier.starts_with(r".\") || specifier.starts_with(r"..\"))
 }
 
 /// The name of the package in `specifier` and what follows, if it can be one.

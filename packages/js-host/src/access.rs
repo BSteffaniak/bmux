@@ -54,8 +54,12 @@ impl Place {
         if text == "*" {
             return Ok(Self::Everywhere);
         }
-        let path = match text.strip_suffix("/*") {
+        let path = match everything_in(text) {
             Some("") => "/",
+            // `C:` alone is where that drive's working directory is.
+            Some(drive) if cfg!(windows) && drive.len() == 2 && drive.ends_with(':') => {
+                &text[..=drive.len()]
+            }
             Some(path) => path,
             None => text,
         };
@@ -93,6 +97,16 @@ impl Place {
             Self::Under(place) => path.starts_with(place),
         }
     }
+}
+
+/// The directory in `directory/*`.
+fn everything_in(text: &str) -> Option<&str> {
+    let directory = text.strip_suffix('*')?;
+    let whole = directory.strip_suffix('/');
+    if cfg!(windows) {
+        return whole.or_else(|| directory.strip_suffix('\\'));
+    }
+    whole
 }
 
 /// What a script needs a permission for.
@@ -194,9 +208,8 @@ fn for_toml(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Denied, Need};
-    #[cfg(unix)]
-    use {super::Place, std::path::Path};
+    use super::{Denied, Need, Place};
+    use std::path::Path;
 
     #[test]
     #[cfg(unix)]
@@ -231,6 +244,27 @@ mod tests {
             ("/a/**", home),
             ("~/x", None),
         ] {
+            assert!(Place::parse(text, home, None).is_err(), "{text}");
+        }
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn places_are_absolute_on_windows() {
+        let home = Some(Path::new(r"C:\Users\me"));
+        for (text, path) in [
+            (r"D:\a", r"D:\a"),
+            ("D:/a/*", "D:/a"),
+            (r"D:\a\*", r"D:\a"),
+            ("D:/*", "D:/"),
+            (r"D:\*", r"D:\"),
+            (r"\\server\share\a", r"\\server\share\a"),
+            (r"~\x", r"C:\Users\me\x"),
+        ] {
+            let under = Ok(Place::Under(path.into()));
+            assert_eq!(Place::parse(text, home, None), under, "{text}");
+        }
+        for text in ["D:", "D:a", r"\a", "/a", "/*", "a"] {
             assert!(Place::parse(text, home, None).is_err(), "{text}");
         }
     }

@@ -31,9 +31,15 @@ fn run(arguments: &[&str]) -> (i32, String, String) {
     )
 }
 
+/// What a script of the corpus prints, whichever line ends a checkout gave the recording.
+fn recorded(name: &str) -> String {
+    let text = std::fs::read_to_string(corpus().join(name)).unwrap();
+    text.replace("\r\n", "\n")
+}
+
 #[test]
 fn files_run_with_their_arguments() {
-    let expected = std::fs::read_to_string(corpus().join("process.js.out")).unwrap();
+    let expected = recorded("process.js.out");
     for arguments in [
         &["process.js", "one", "two three"][..],
         &["run", "process.js", "one", "two three"],
@@ -56,7 +62,7 @@ fn files_run_with_their_arguments() {
 
 #[test]
 fn typescript_runs() {
-    let expected = std::fs::read_to_string(corpus().join("typescript.ts.out")).unwrap();
+    let expected = recorded("typescript.ts.out");
     assert_eq!(run(&["typescript.ts"]), (0, expected, String::new()));
     let (code, out, _) = run(&["-p", "(1 as number) + 1"]);
     assert_eq!((code, out.as_str()), (0, "2\n"));

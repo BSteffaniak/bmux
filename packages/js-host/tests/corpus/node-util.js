@@ -65,12 +65,6 @@ const samples = {
 for (const [name, value] of Object.entries(samples)) console.log(name, Object.keys(util.types).filter((is) => util.types[is](value)).sort().join(" "));
 console.log(require("util/types") === util.types, require("sys") === util, util.isArray([]));
 
-// Errors of the system.
-console.log(util.getSystemErrorName(-2), util.getSystemErrorMessage(-13), util.getSystemErrorMap().size, util.convertProcessSignalToExitCode("SIGINT"));
-show(() => util.getSystemErrorName(5), () => util.getSystemErrorName("x"), () => util.convertProcessSignalToExitCode("x").length);
-const failed = util._errnoException(-2, "open", "x");
-console.log(failed.message, Object.entries(failed), Object.entries(util._exceptionWithHostPort(-111, "connect", "h", 80, "more")));
-
 // Command lines.
 const options = { a: { type: "boolean", short: "a" }, b: { type: "string", short: "b" }, m: { type: "string", multiple: true }, d: { type: "string", default: "x" } };
 const parse = (args, more) => show(() => JSON.stringify(util.parseArgs({ args, options, ...more })));

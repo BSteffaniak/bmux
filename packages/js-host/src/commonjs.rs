@@ -387,6 +387,9 @@ fn define_names(rt: &mut Runtime, state: &Rc<State>, natives: &Rooted) {
     });
     rt.define_function(object, "directories", 1, |rt, _, args| {
         let file = PathBuf::from(text(rt, args, 0)?);
+        // Without a drive, a path of Windows is not whole.
+        #[cfg(windows)]
+        let file = std::path::absolute(&file).unwrap_or(file);
         let list = file
             .ancestors()
             .skip(1)

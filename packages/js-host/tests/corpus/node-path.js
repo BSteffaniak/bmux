@@ -1,6 +1,6 @@
 // Node's `path`, on both kinds of paths, on any system.
 const path = require("path");
-console.log(path === path.posix, require("node:path/win32") === path.win32, require("path/posix") === path.posix);
+console.log(path === path[process.platform === "win32" ? "win32" : "posix"], require("node:path/win32") === path.win32, require("path/posix") === path.posix);
 
 const paths = ["", ".", "/", "a", "/a/b.c", "a/../b/", "//a//b", "./.x.y", "../..", "a/b/..", "C:\\a\\b.txt", "c:", "c:x", "\\\\srv\\share\\d\\e", "\\\\.\\COM1", "a\\..\\..\\b", "x.", ".b.", "a b/ü.js"];
 for (const kind of ["posix", "win32"]) {
@@ -14,8 +14,8 @@ for (const kind of ["posix", "win32"]) {
   console.log(p.relative("/a/b/c", "/a/d"), p.relative("/a", "/a"), p.relative("/a/b", "/a/bc/d"), p.relative("C:\\a\\B", "c:\\A\\x"));
 }
 console.log(path.posix.resolve("/a", "b", "../c"), path.posix.resolve("/a", "/b", ""), path.win32.resolve("C:\\a", "..\\b", "D:c", "C:x"));
-console.log(path.resolve() === process.cwd(), path.resolve("x") === `${process.cwd()}/x`);
-console.log(path.format({ root: "/", name: "a", ext: "b" }), path.format({ dir: "/x", base: "y" }));
+console.log(path.resolve() === process.cwd(), path.resolve("x") === path.join(process.cwd(), "x"));
+console.log(path.posix.format({ root: "/", name: "a", ext: "b" }), path.posix.format({ dir: "/x", base: "y" }));
 
 for (const wrong of [() => path.join(1), () => path.resolve({}), () => path.basename("a", 2), () => path.format(null), () => path.dirname(undefined)]) {
   try { wrong(); } catch (error) { console.log(error.name, error.code, error.message); }

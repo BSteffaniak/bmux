@@ -42,7 +42,7 @@ impl System for TestSystem {
     }
 
     fn canonicalize(&self, path: &Path) -> io::Result<PathBuf> {
-        std::fs::canonicalize(path)
+        NativeSystem::new().canonicalize(path)
     }
 
     fn link(&self, path: &Path) -> Option<PathBuf> {
@@ -70,6 +70,44 @@ impl System for TestSystem {
     }
 }
 
+/// Where programs start that name no other directory.
+#[allow(dead_code)] // Not every test file needs it.
+pub const ROOT: &str = if cfg!(windows) { r"C:\" } else { "/" };
+
+/// `text` without `start`, the start of a path, where paths begin with it. On Windows, the rest of
+/// such a path gets the slashes that recordings have. That hides no path that is written as Windows
+/// itself would not: with `\\?\` or a `/`, it does not start like that.
+#[allow(dead_code)] // Not every test file needs it.
+pub fn relative(text: &str, start: &str) -> String {
+    if !cfg!(windows) {
+        return text.replace(start, "");
+    }
+    let url = format!("file:///{}", start.replace('\\', "/"));
+    let mut text = text.replace(&url, "file://");
+    // As it is, and in quotes.
+    for (start, separator) in [
+        (start.replace('\\', r"\\"), r"\\"),
+        (start.to_string(), r"\"),
+    ] {
+        let mut parts = text.split(&start);
+        let mut out = parts.next().unwrap_or_default().to_string();
+        for part in parts {
+            let end = part.find(['\'', '"', ':', ',', ')', ' ', '\n']);
+            let (path, rest) = part.split_at(end.unwrap_or(part.len()));
+            out.push_str(&path.replace(separator, "/"));
+            out.push_str(rest);
+        }
+        text = out;
+    }
+    text
+}
+
+/// The text of a recording, whichever line ends a checkout gave it.
+#[allow(dead_code)] // Not every test file needs it.
+pub fn recording(file: &Path) -> io::Result<String> {
+    std::fs::read_to_string(file).map(|text| text.replace("\r\n", "\n"))
+}
+
 /// What a program printed and how it ended.
 #[derive(Debug)]
 pub struct Run {
@@ -86,7 +124,7 @@ pub fn run_with(
     argv: Vec<String>,
     program: impl FnOnce(&mut Host) -> Result<(), Stop> + Send,
 ) -> Run {
-    run_in(Path::new("/"), limits, Access::Open, argv, program)
+    run_in(Path::new(ROOT), limits, Access::Open, argv, program)
 }
 
 /// Runs code from the command line in a working directory.

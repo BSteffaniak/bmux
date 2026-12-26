@@ -3,9 +3,10 @@
 
 mod support;
 
-use std::path::PathBuf;
+use std::path::{MAIN_SEPARATOR, PathBuf};
 
-use support::{Run, run};
+use bmux_js_host::{NativeSystem, System as _};
+use support::{Run, relative, run};
 
 /// Files in a directory that goes with this value.
 struct Tree(PathBuf);
@@ -19,14 +20,15 @@ impl Tree {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, text).unwrap();
         }
-        Self(root)
+        // As programs see it: the directory for tests may be a link, or have a short name.
+        Self(NativeSystem::new().canonicalize(&root).unwrap())
     }
 
     /// Runs a file. Its paths are printed without the directory.
     fn run(&self, name: &str) -> Run {
         let mut run = run(&self.0.join(name), &[]);
-        let root = format!("{}/", self.0.display());
-        run.err = run.err.replace(&root, "");
+        let root = format!("{}{MAIN_SEPARATOR}", self.0.display());
+        run.err = relative(&run.err, &root);
         run
     }
 }
@@ -197,7 +199,7 @@ fn stack_traces_name_the_files_and_lines_of_modules() {
         assert!(thrown.starts_with(report), "{name}: {thrown}");
     }
     let caught = tree.run("caught.js").out;
-    assert!(caught.contains("/broken.js:2:5: "), "{caught}");
+    assert!(caught.contains("broken.js:2:5: "), "{caught}");
     for name in ["said/index.js", "said/bad.js"] {
         let thrown = error(name);
         assert!(
@@ -305,7 +307,7 @@ fn a_program_without_require_is_the_main_module_too() {
         ],
     );
     let run = tree.run("main.js");
-    let out = run.out.replace(&format!("{}", tree.0.display()), "");
+    let out = relative(&run.out, &tree.0.to_string_lossy());
     assert_eq!(
         (out.as_str(), run.err.as_str()),
         ("/main.js \ntrue . { a: 1 } true\ntrue /main.js\n", "")

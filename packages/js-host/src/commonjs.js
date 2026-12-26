@@ -8,6 +8,8 @@
   // Built-ins as they are now: scripts may replace them later.
   const { create, defineProperty, hasOwn } = Object;
   const { isArray } = Array;
+  const { max } = Math;
+  const windows = process.platform === "win32";
   const uncurry = Function.prototype.bind.bind(Function.prototype.call);
   const [indexOf, splice, includes] = [Array.prototype.indexOf, Array.prototype.splice, Array.prototype.includes].map((method) => uncurry(method));
   const [lastIndexOf, slice] = [String.prototype.lastIndexOf, String.prototype.slice].map((method) => uncurry(method));
@@ -84,7 +86,7 @@
   Module._nodeModulePaths = (from) => directories(`${from}/noop.js`);
   Module._resolveLookupPaths = function (request, parent) {
     if (isBuiltin(request)) return null;
-    if (/^\.\.?(?:\/|$)/.test(request)) return [parent?.filename ? directory(parent.filename) : "."];
+    if ((windows ? /^\.\.?(?:[\\/]|$)/ : /^\.\.?(?:\/|$)/).test(request)) return [parent?.filename ? directory(parent.filename) : "."];
     return parent?.paths ?? [];
   };
 
@@ -130,7 +132,8 @@
   Module.prototype.load = function (filename) {
     locate(this, filename);
     // The longest extension that is known, as in `a.test.js`.
-    const name = slice(filename, lastIndexOf(filename, "/") + 1);
+    const start = lastIndexOf(filename, "/");
+    const name = slice(filename, (windows ? max(start, lastIndexOf(filename, "\\")) : start) + 1);
     let known = ".js";
     for (let at = name.indexOf(".", 1); at !== -1; at = name.indexOf(".", at + 1)) {
       const extension = slice(name, at);

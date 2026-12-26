@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use bmux_js::host::Rooted;
 use bmux_js::{Gc, JsResult, Runtime, Value};
-use bmux_js_resolve::{FileKind, NAMES, Resolved, url_to_path};
+use bmux_js_resolve::{FileKind, NAMES, Resolved, shown, url_to_path};
 use switchy_url::Url;
 
 use super::text;
@@ -268,10 +268,7 @@ fn define_modules(rt: &mut Runtime, state: &Rc<State>, natives: Gc) {
             found.filter(|_| same).map(str::to_string)
         };
         let found = compiled.or_else(|| {
-            let path = match Url::parse(&name) {
-                Ok(url) => url_to_path(&url).ok()?,
-                Err(_) => name.into(),
-            };
+            let path = PathBuf::from(shown(&name));
             let source = path.is_absolute().then(|| own.machine.read(&path).ok());
             source??.lines().nth(line).map(str::to_string)
         });

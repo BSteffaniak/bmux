@@ -1,6 +1,6 @@
 // `Error.prepareStackTrace` and the call sites it gets.
 const util = require("util");
-const place = (text) => text.replace(`${__dirname}/`, "").replace(/\(eval at [^)]*\), /, "(");
+const place = (text) => text.replace(__dirname + require("path").sep, "").replace(/\(eval at [^)]*\), /, "(");
 let made = 0;
 const text = Error.prepareStackTrace;
 console.log(typeof text, Object.getOwnPropertyDescriptor(Error, "prepareStackTrace"));

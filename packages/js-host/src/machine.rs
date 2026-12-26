@@ -20,7 +20,7 @@ use bmux_js_resolve::FileKind;
 use files::OpenFiles;
 
 use crate::access::{Access, Denied, Need, Permissions, Place};
-use crate::system::{Stream, System};
+use crate::system::{Stream, System, is_plain_name};
 
 // Facts that every script may know.
 pub use os::{
@@ -459,11 +459,14 @@ fn leads_to(system: &dyn System, path: &Path) -> Option<PathBuf> {
             if links > MAX_LINKS {
                 return None;
             }
-            path = path.parent()?.join(target);
+            // From where the link really is: on Windows, `..` goes by name.
+            let above = path.parent()?;
+            let above = system.canonicalize(above).unwrap_or_else(|_| above.into());
+            path = above.join(target);
             continue;
         }
         // None for `..`: the parent of what is not there.
-        rest.push(path.file_name()?.into());
+        rest.push(name_in(&path)?.into());
         path = path.parent()?.to_path_buf();
     }
 }
@@ -479,12 +482,19 @@ fn entry(system: &dyn System, path: &Path) -> Option<PathBuf> {
         rest => rest.is_some(),
     };
     let is_unnamed = ends_in(b'/') || ends_in(b'.') || cfg!(windows) && ends_in(b'\\');
-    match (path.file_name(), path.parent()) {
-        (Some(name), Some(above)) if !is_unnamed => {
-            leads_to(system, above).map(|above| above.join(name))
-        }
-        _ => leads_to(system, path),
+    if is_unnamed || path.file_name().is_none() {
+        return leads_to(system, path);
     }
+    let name = name_in(path)?;
+    leads_to(system, path.parent()?).map(|above| above.join(name))
+}
+
+/// The last name of `path`, unless it is one that would mean something else after another
+/// directory. On Windows, `\\?\C:\in/../out` has such a one: there `in/../out` is the name of a file,
+/// but `C:\in/../out` is `C:\out`.
+fn name_in(path: &Path) -> Option<&OsStr> {
+    path.file_name()
+        .filter(|name| !cfg!(windows) || is_plain_name(name))
 }
 
 #[cfg(test)]

@@ -71,7 +71,7 @@ impl<F: Files> Resolver<F> {
             let message = format!("Cannot find module '{}'", path.display());
             return Err(fail(Code::ModuleNotFound, message, url));
         };
-        url.set_pathname(real_url.pathname());
+        names::set_file(&mut url, &real_url);
         Ok(Resolved::File { url, path: real })
     }
 

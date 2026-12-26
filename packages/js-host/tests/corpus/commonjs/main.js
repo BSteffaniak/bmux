@@ -1,5 +1,6 @@
 // CommonJS: `require`, `module`, the cache, cycles, errors, and ES modules on both sides.
-const path = (text) => String(text).replaceAll(__dirname, "").replaceAll("file://", "");
+const { sep } = require("path");
+const path = (text) => String(text).replaceAll(__dirname, "").replaceAll("file://", "").replaceAll(sep, "/");
 const attempt = (name, f) => {
   try {
     console.log(name, f());
@@ -11,7 +12,7 @@ const attempt = (name, f) => {
 // What a module has.
 console.log(typeof require, typeof exports, this === module.exports, exports === module.exports, arguments.length);
 console.log(path(__filename), path(module.filename), module.id, module.loaded, module.children.length, module.parent);
-console.log(module.paths[0] === `${__dirname}/node_modules`, module.paths.at(-1));
+console.log(module.paths[0] === `${__dirname}${sep}node_modules`, path(module.paths.at(-1)).replace(/^[A-Z]:/, ""));
 console.log(require.main === module, process.mainModule === module, Object.keys(require).join(), Object.keys(require.extensions).join());
 var local = 1;
 console.log(globalThis.local, sloppy());

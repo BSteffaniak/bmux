@@ -17,8 +17,8 @@ fn file(name: &str) -> PathBuf {
 /// What a file prints, with the paths of its directory made relative.
 fn relative(name: &str) -> Run {
     let mut run = run(&file(name), &[]);
-    let directory = format!("{}/", file("").display()).replace("//", "/");
-    run.err = run.err.replace("file://", "").replace(&directory, "");
+    let start = file("").to_string_lossy().into_owned();
+    run.err = support::relative(&run.err, &start).replace("file://", "");
     run
 }
 

@@ -24,9 +24,9 @@ console.log("", url.format({ protocol: "http", host: "a.b", pathname: "x y?#", q
 const modern = new URL("https://u:p@xn--mnchen-3ya.de:81/p?q#h");
 console.log("", url.format(modern), url.format(modern, { auth: false, fragment: false, search: false, unicode: true }), attempt(() => url.format(modern, { auth: 1 })));
 
-console.log("", url.fileURLToPath("file:///a%20b/ü"), url.fileURLToPath(new URL("file:///C:/a/b"), { windows: true }), url.fileURLToPath("file://server/share/x", { windows: true }), url.fileURLToPathBuffer !== undefined);
-for (const wrong of [() => url.fileURLToPath("http://a"), () => url.fileURLToPath("file://host/x", { windows: false }), () => url.fileURLToPath("file:///a%2Fb"), () => url.fileURLToPath(1), () => url.fileURLToPath("x"), () => url.fileURLToPath("file:///x", { windows: true })]) console.log(attempt(wrong));
-console.log("", url.pathToFileURL("/a b/%#?ü~[\\").href, url.pathToFileURL("/x/").href, url.pathToFileURL("C:\\a\\b c", { windows: true }).href, url.pathToFileURL("\\\\server\\share\\x", { windows: true }).href);
+console.log("", url.fileURLToPath("file:///a%20b/ü", { windows: false }), url.fileURLToPath(new URL("file:///C:/a/b"), { windows: true }), url.fileURLToPath("file://server/share/x", { windows: true }), url.fileURLToPathBuffer !== undefined);
+for (const wrong of [() => url.fileURLToPath("http://a"), () => url.fileURLToPath("file://host/x", { windows: false }), () => url.fileURLToPath("file:///a%2Fb", { windows: false }), () => url.fileURLToPath(1), () => url.fileURLToPath("x"), () => url.fileURLToPath("file:///x", { windows: true })]) console.log(attempt(wrong).replace(process.platform, "linux"));
+console.log("", url.pathToFileURL("/a b/%#?ü~[\\", { windows: false }).href, url.pathToFileURL("/x/", { windows: false }).href, url.pathToFileURL("C:\\a\\b c", { windows: true }).href, url.pathToFileURL("\\\\server\\share\\x", { windows: true }).href);
 console.log(attempt(() => url.pathToFileURL(1)), attempt(() => url.pathToFileURL("\\\\server", { windows: true })));
 console.log("", url.domainToASCII("español.com"), url.domainToUnicode("xn--espaol-zwa.com"), JSON.stringify(url.domainToASCII("xn--iñvalid.com")), attempt(() => url.domainToASCII()));
 console.log("", url.urlToHttpOptions(new URL("https://a:b%20c@[::1]:9/x?y#z")), url.URL === URL, url.URLSearchParams === URLSearchParams);

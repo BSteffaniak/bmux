@@ -22,7 +22,7 @@ getFunction [Function (anonymous)]
 getFunctionName null
 getLineNumber 11
 getMethodName null
-getPosition 537
+getPosition 553
 getPromiseIndex null
 getScriptNameOrSourceURL node-call-sites.js
 getThis an object

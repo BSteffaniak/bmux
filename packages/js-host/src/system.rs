@@ -1,6 +1,7 @@
 //! What a host takes from the operating system.
 #![allow(clippy::disallowed_methods, clippy::disallowed_types)] // This is the way to it.
 
+use std::ffi::OsStr;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -126,12 +127,9 @@ impl System for NativeSystem {
 
     fn canonicalize(&self, path: &Path) -> io::Result<PathBuf> {
         let path = std::fs::canonicalize(path)?;
-        // Windows answers with a verbatim path (`\\?\C:\...`), which URLs cannot hold.
         #[cfg(windows)]
-        if let Some(plain) = path.to_str().and_then(|p| p.strip_prefix(r"\\?\"))
-            && !plain.starts_with("UNC")
-        {
-            return Ok(PathBuf::from(plain));
+        if let Some(path) = path.to_str().and_then(as_usual) {
+            return Ok(path.into());
         }
         Ok(path)
     }
@@ -169,5 +167,105 @@ impl System for NativeSystem {
         let path = path.to_str()?;
         let (_, zone) = path.split_once("/zoneinfo/")?;
         Some(zone.to_string())
+    }
+}
+
+/// The verbatim path of Windows (`\\?\C:\...`, `\\?\UNC\server\...`), which is what that calls the
+/// real path, as people, URLs and Node write it. `None` if that would name another file.
+#[cfg(any(windows, test))]
+fn as_usual(path: &str) -> Option<String> {
+    let path = path.strip_prefix(r"\\?\")?;
+    let (start, names) = match path.strip_prefix(r"UNC\") {
+        Some(share) => (r"\\", share),
+        None if path.get(1..3) == Some(r":\") => path.split_at(3),
+        None => return None,
+    };
+    // Nothing follows the last separator of `C:\`.
+    let whole = names.strip_suffix('\\').unwrap_or(names);
+    let mut each = whole.split('\\').map(OsStr::new);
+    (whole.is_empty() || each.all(is_plain_name)).then(|| format!("{start}{names}"))
+}
+
+/// Whether Windows takes `name` for the name of a file as it stands, in every kind of path. In
+/// verbatim paths, `a/../b`, `a.` and `nul` are names; elsewhere, they mean something else.
+pub fn is_plain_name(name: &OsStr) -> bool {
+    let name = name.as_encoded_bytes();
+    let has_meaning = |byte: &u8| *byte < b' ' || br#"/\:*?"<>|"#.contains(byte);
+    if matches!(name.last(), None | Some(b'.' | b' ')) || name.iter().any(has_meaning) {
+        return false;
+    }
+    // Devices are found in every directory, with any extension.
+    let device = name.split(|&byte| byte == b'.').next().unwrap_or(name);
+    let device = device.trim_ascii_end().to_ascii_uppercase();
+    let port = device.strip_prefix(b"COM");
+    let is_port = match port.or_else(|| device.strip_prefix(b"LPT")) {
+        // Also the digits `¹`, `²` and `³`.
+        Some([digit]) => digit.is_ascii_digit(),
+        Some(digit) => matches!(digit, [0xc2, 0xb2 | 0xb3 | 0xb9]),
+        None => false,
+    };
+    let others: [&[u8]; 6] = [b"CON", b"PRN", b"AUX", b"NUL", b"CONIN$", b"CONOUT$"];
+    !is_port && !others.contains(&&*device)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{as_usual, is_plain_name};
+
+    #[test]
+    fn verbatim_paths_are_written_as_usual_if_that_is_the_same() {
+        for (path, usual) in [
+            (r"\\?\C:\", Some(r"C:\")),
+            (r"\\?\C:\a b\c.js", Some(r"C:\a b\c.js")),
+            (r"\\?\UNC\server\share\a", Some(r"\\server\share\a")),
+            (r"\\?\UNC\server\share\", Some(r"\\server\share\")),
+            (r"\\?\C:\a.\b", None),
+            (r"\\?\C:\a\b ", None),
+            (r"\\?\C:\a\..\b", None),
+            (r"\\?\C:\a/../b", None),
+            (r"\\?\C:\a\nul", None),
+            (r"\\?\UNC\.\C:\a", None),
+            (r"\\?\UNC\?\C:\a", None),
+            (r"\\?\Volume{1}\a", None),
+            (r"\\.\C:\a", None),
+            (r"C:\a", None),
+        ] {
+            assert_eq!(as_usual(path).as_deref(), usual, "{path}");
+        }
+    }
+
+    #[test]
+    fn names_that_windows_reads_otherwise_are_not_plain() {
+        for name in [
+            "a", ".a", "a b.c", "\u{e9}", "console", "com", "com10", "nul1", "a.nul",
+        ] {
+            assert!(is_plain_name(name.as_ref()), "{name}");
+        }
+        for name in [
+            "",
+            ".",
+            "..",
+            "...",
+            "a.",
+            "a ",
+            ".. ",
+            "a/b",
+            r"a\b",
+            "in/../out",
+            "c:x",
+            "a:b",
+            "a?",
+            "a\n",
+            "nul",
+            "NUL.txt",
+            "nul .x",
+            "Com1",
+            "lpt9.a.b",
+            "com\u{b9}",
+            "aux",
+            "conin$",
+        ] {
+            assert!(!is_plain_name(name.as_ref()), "{name:?}");
+        }
     }
 }

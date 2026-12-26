@@ -64,7 +64,11 @@ impl System for Pretend {
     }
 
     fn link(&self, path: &Path) -> Option<PathBuf> {
-        self.links.get(path.to_str()?).map(PathBuf::from)
+        // Paths are equal if their names are, whichever separators they have.
+        let mut links = self.links.iter();
+        links
+            .find(|(from, _)| Path::new(from) == path)
+            .map(|(_, to)| PathBuf::from(to))
     }
 
     fn wall_ms(&self) -> f64 {
@@ -384,6 +388,122 @@ fn paths_count_where_links_lead() {
     );
     assert!(machine.permits(Need::Read, Some(Path::new("/in/deep/b"))));
     assert!(!machine.permits(Need::Read, Some(Path::new("/in/a"))));
+}
+
+/// The many ways to write a path of Windows, on its real files.
+#[test]
+#[cfg(windows)]
+fn no_spelling_of_a_path_gets_out_on_windows() {
+    use crate::system::NativeSystem;
+    use std::os::windows::fs::{symlink_dir, symlink_file};
+
+    let root = bmux_test_tmp::root().join(format!("bmux-js-host-spelling-{}", std::process::id()));
+    for directory in ["in/deep/er", "out/one/two"] {
+        std::fs::create_dir_all(root.join(directory)).unwrap();
+    }
+    std::fs::write(root.join("in/a.txt"), "inside").unwrap();
+    std::fs::write(root.join("out/secret.txt"), "outside").unwrap();
+    let root = NativeSystem::new().canonicalize(&root).unwrap();
+    let base = root.to_str().unwrap().to_string();
+    let (drive, rest) = base.split_at(2);
+    assert!(drive.ends_with(':'), "{base}");
+
+    let restricted = |place: &str| {
+        let place = Place::Under(root.join(place));
+        let access = Access::Restricted(Permissions {
+            read: vec![place.clone()],
+            write: vec![place],
+            ..Permissions::default()
+        });
+        Machine::new(Rc::new(NativeSystem::new()), &access, &root)
+    };
+    let machine = restricted("in");
+    let read = |machine: &Machine, path: &str| match machine.read(Path::new(path)) {
+        Ok(text) => text,
+        Err(Failure::Denied(_)) => "denied".to_string(),
+        Err(Failure::System(_)) => "missing".to_string(),
+    };
+
+    for path in [
+        format!(r"{base}\in\a.txt"),
+        format!(r"{base}\in/deep\../a.txt"),
+        format!(r"\\?\{base}\in\a.txt"),
+        base.to_uppercase() + r"\IN\A.TXT",
+        base.to_lowercase() + "/in/a.txt",
+        format!(r"{base}\out\..\in\a.txt"),
+        format!(r"{base}\in\none\..\a.txt"),
+    ] {
+        assert_eq!(read(&machine, &path), "inside", "{path}");
+    }
+    assert_eq!(read(&machine, &format!(r"{base}\in\none")), "missing");
+    // Through the server that shares the drive, it is another place.
+    let share = format!(r"\\localhost\{}$", &drive[..1]);
+    for path in [
+        format!(r"{base}\out\secret.txt"),
+        format!(r"{base}\in\..\out\secret.txt"),
+        format!(r"{base}\in/../out/secret.txt"),
+        format!(r"{base}\in\none\..\..\out\secret.txt"),
+        format!(r"{base}\in\.. \out\secret.txt"),
+        format!(r"{base}\inside"),
+        format!(r"\\?\{base}\out\secret.txt"),
+        // In these, `in/../out` is a name.
+        format!(r"\\?\{base}\in/../out\secret.txt"),
+        format!(r"\\?\{base}\in/../out/secret.txt"),
+        format!(r"\\?\{base}\in\deep/../../out/secret.txt"),
+        format!(r"\\?\{base}\in\..\out\secret.txt"),
+        format!(r"\\.\{base}\in\..\out\secret.txt"),
+        format!(r"\\.\{base}\in/../out/secret.txt"),
+        format!(r"//?/{base}/in/../out/secret.txt"),
+        base.to_uppercase() + r"\IN\..\OUT\SECRET.TXT",
+        format!(r"{rest}\out\secret.txt"),
+        format!(r"{rest}\in\..\out\secret.txt"),
+        format!(r"{share}{rest}\out\secret.txt"),
+        format!(r"\\?\UNC{}{rest}\in/../out\secret.txt", &share[1..]),
+        format!(r"{drive}secret.txt"),
+        format!(r"{base}\in\nul"),
+        format!(r"{base}\in\nul.txt"),
+        format!(r"{base}\in\none."),
+        format!(r"{base}\in\none:stream"),
+        r"\\.\nul".to_string(),
+        "nul".to_string(),
+    ] {
+        let file = Path::new(&path);
+        assert_eq!(read(&machine, &path), "denied", "{path}");
+        assert!(!machine.permits(Need::Write, Some(file)), "{path}");
+        let removed = machine.remove_all(file);
+        assert!(matches!(removed, Err(Failure::Denied(_))), "{path}");
+    }
+    let secret = std::fs::read_to_string(root.join("out/secret.txt"));
+    assert_eq!(secret.unwrap(), "outside");
+
+    // All links stay in this test's directory. Not everyone may make them.
+    if symlink_file(r"..\out\secret.txt", root.join("in/link")).is_ok() {
+        symlink_dir(root.join("out"), root.join("in/up")).unwrap();
+        symlink_file(r"..\out\new", root.join("in/new")).unwrap();
+        symlink_file(format!(r"{rest}\out\new"), root.join("in/rooted")).unwrap();
+        // By name, `deep\er\far\..\..\new` is in `in`; the link itself is in `out\one\two`.
+        symlink_dir(root.join("out/one/two"), root.join("in/deep/er/far")).unwrap();
+        symlink_file(r"..\..\new", root.join("out/one/two/hop")).unwrap();
+        symlink_file(r"..\in\a.txt", root.join("out/back")).unwrap();
+        for path in [
+            r"in\link",
+            r"in\up\secret.txt",
+            r"in\new",
+            r"in\rooted",
+            r"in\deep\er\far\hop",
+        ] {
+            let path = format!(r"{base}\{path}");
+            assert_eq!(read(&machine, &path), "denied", "{path}");
+            let path = format!(r"\\?\{path}");
+            assert_eq!(read(&machine, &path), "denied", "{path}");
+        }
+        assert_eq!(read(&machine, &format!(r"{base}\out\back")), "inside");
+    }
+
+    // The rest of a drive is open if all of it is.
+    let whole = restricted(&format!(r"{drive}\"));
+    assert_eq!(read(&whole, &format!(r"{base}\out\secret.txt")), "outside");
+    std::fs::remove_dir_all(&root).unwrap();
 }
 
 #[test]

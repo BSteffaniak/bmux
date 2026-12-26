@@ -125,7 +125,7 @@ attempt("one byte", () => buffer.transcode(Buffer.from([1]), "ucs2", "utf8"));
 attempt("odd", () => [buffer.transcode(Buffer.from([1, 2, 3]), "ucs2", "ucs2"), buffer.transcode(Buffer.from([0, 0xd8, 3]), "ucs2", "ucs2")]);
 attempt("byteLength", () => [Buffer.byteLength(raw), Buffer.byteLength(hay), Buffer.byteLength("abc", "nope")]);
 attempt("byteLength", () => Buffer.byteLength(1));
-console.log(require("url").fileURLToPathBuffer("file:///a%20b/%ff"), require("querystring").unescapeBuffer("a%20b%zz%ff"));
+console.log(require("url").fileURLToPathBuffer("file:///a%20b/%ff", { windows: false }), require("querystring").unescapeBuffer("a%20b%zz%ff"));
 
 console.log("## string_decoder");
 for (const encoding of ["utf8", "utf16le", "base64", "base64url", "hex", "latin1"]) {

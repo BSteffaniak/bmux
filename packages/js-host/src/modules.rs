@@ -10,7 +10,7 @@ use bmux_js::value::Throw;
 use bmux_js::{Gc, JsResult, Realm, Runtime, Value};
 use bmux_js_resolve::{
     Code as ErrorCode, Error, FileKind, Files, Format, Kind, Resolved, is_in_node_modules,
-    path_to_url, shown, url_to_path,
+    path_to_url, set_file, shown, url_to_path,
 };
 use switchy_url::Url;
 
@@ -280,7 +280,7 @@ impl State {
                 return None;
             }
             let mut url = url.clone();
-            url.set_pathname(path_to_url(&path)?.pathname());
+            set_file(&mut url, &path_to_url(&path)?);
             Some(Resolved::File { url, path })
         })
     }
