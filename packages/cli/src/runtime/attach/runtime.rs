@@ -5538,7 +5538,7 @@ pub async fn run_session_attach_with_client_options(
         None => (kernel_client_factory, reconnect),
     };
     let provider = super::provider::resolve(target)?;
-    let reopen = provider.reopener();
+    let reopen = provider.reopener(reconnect.as_ref());
     let session = provider
         .open(
             None,
@@ -5558,7 +5558,7 @@ pub async fn run_session_attach_with_client_options(
         config,
         command_state,
         reconnect,
-        Some(reopen),
+        reopen,
         frontend,
         read_only,
     ))
@@ -5907,6 +5907,12 @@ enum NativeSessionEnd {
     },
 }
 
+/// What a view reopened after a lost connection takes over from the last one.
+struct NativeViewContinuation {
+    /// The pane or surface typed input went to.
+    focused: Option<Uuid>,
+}
+
 /// The terminal of a native provider attachment while it reopens: keys
 /// answer the banner, painted on the top row over the last scene.
 struct NativeReconnectHost<'a, T: AttachTerminal>(&'a mut T);
@@ -5964,6 +5970,7 @@ async fn run_native_attach_session_inner<T: AttachTerminal>(
     let mut input_processor =
         InputProcessor::new(attach_keymap_from_config(&native_config), keyboard_enhanced);
     let reconnect_seed = super::reconnect::jitter_seed();
+    let mut continued = None;
 
     let outcome = loop {
         let ended = run_native_provider_session(
@@ -5972,6 +5979,7 @@ async fn run_native_attach_session_inner<T: AttachTerminal>(
             terminal,
             &mut input_processor,
             keyboard_enhanced,
+            &mut continued,
         )
         .await?;
         let (resume, retry_after, otherwise) = match ended {
@@ -5995,11 +6003,11 @@ async fn run_native_attach_session_inner<T: AttachTerminal>(
             &policy,
             false,
             reconnect_seed,
-            |_| {
-                let open = reopen.open(resume.clone());
+            |attempt| {
+                let open = reopen.open(attempt, resume.clone());
                 async move {
                     use super::reconnect::ReattachFailure;
-                    let mut session = open.await.map_err(ReattachFailure::Retry)?;
+                    let mut session = open.await.map_err(ReattachFailure::of_reopen)?;
                     let snapshot = session.initial_snapshot().await.map_err(|error| {
                         ReattachFailure::Retry(bmux_error::err!(
                             "attach provider snapshot failed: {error}"
@@ -6037,7 +6045,9 @@ async fn run_native_attach_session_inner<T: AttachTerminal>(
 }
 
 /// Run one native provider session from its initial `snapshot` until it
-/// stops.
+/// stops, leaving in `continued` what the next one goes on from.
+///
+/// One that continues another puts the focus back.
 #[allow(clippy::too_many_lines)] // Native provider loop keeps continuity, scene, input, and detach state synchronized.
 async fn run_native_provider_session<T: AttachTerminal>(
     session: &mut dyn AttachSession,
@@ -6045,6 +6055,7 @@ async fn run_native_provider_session<T: AttachTerminal>(
     terminal: &mut T,
     input_processor: &mut InputProcessor,
     keyboard_enhanced: bool,
+    continued: &mut Option<NativeViewContinuation>,
 ) -> Result<NativeSessionEnd> {
     let mut continuity = AttachContinuityValidator::default();
     let mut controls = AttachControlValidator::default();
@@ -6073,11 +6084,43 @@ async fn run_native_provider_session<T: AttachTerminal>(
     controls
         .validate_viewport(&viewport)
         .map_err(|error| bmux_error::err!("invalid initial viewport: {error}"))?;
-    let ack = session
+    let sized = session
         .update_viewport(viewport)
         .await
-        .map_err(|error| bmux_error::err!("attach provider viewport failed: {error}"))?;
-    ensure_provider_ack("viewport", &ack)?;
+        .map_err(bmux_error::Error::from)
+        .and_then(|ack| ensure_provider_ack("viewport", &ack));
+    // Like any later one, a failed first viewport loses only itself: when the
+    // connection is lost, the event stream says so and the view reopens.
+    if let Err(error) = sized
+        && let Some(exit_reason) = native_provider_request_failure(&error)
+    {
+        return Ok(NativeSessionEnd::Finished(AttachRunOutcome {
+            status_code: attach_exit_status_code(exit_reason),
+            exit_reason,
+            resume: None,
+            attached_session_id: None,
+        }));
+    }
+
+    // Keys typed next must reach the pane they went to before the connection
+    // was lost, not the one a new view focuses first.
+    if let Some(pane_id) = continued.take().and_then(|view| view.focused)
+        && scene_focused_pane(&scene) != Some(pane_id)
+        && scene
+            .surfaces
+            .iter()
+            .any(|surface| surface.id == pane_id && surface.accepts_input)
+    {
+        command_sequence = command_sequence.saturating_add(1);
+        let focus = bmux_client::AttachProviderAction {
+            command_id: format!("provider-action:{command_sequence}:restore-focus"),
+            action: "focus".to_string(),
+            arguments: vec![pane_id.to_string()],
+        };
+        if let Err(error) = execute_native_provider_action(session, &mut controls, focus).await {
+            warn!(error = %format!("{error:#}"), "attach provider focus was not restored");
+        }
+    }
 
     let mut resize_pacer = AttachResizePacer::new(ATTACH_RESIZE_BURST_CADENCE);
     let mut deferred_event: Option<Event> = None;
@@ -6293,6 +6336,9 @@ async fn run_native_provider_session<T: AttachTerminal>(
         }
     };
     let _ = controls.detach();
+    *continued = Some(NativeViewContinuation {
+        focused: scene_focused_pane(&scene),
+    });
     Ok(ended)
 }
 
@@ -6470,15 +6516,20 @@ fn focused_provider_stream_for_scene(
     scene: &bmux_attach_layout_protocol::AttachScene,
     streams: &[AttachStreamCursor],
 ) -> Option<AttachStreamCursor> {
-    let surface_id = match scene.focus {
-        bmux_attach_layout_protocol::AttachFocusTarget::Pane { pane_id } => pane_id,
-        bmux_attach_layout_protocol::AttachFocusTarget::Surface { surface_id } => surface_id,
-        bmux_attach_layout_protocol::AttachFocusTarget::None => return None,
-    };
+    let surface_id = scene_focused_pane(scene)?;
     streams
         .iter()
         .find(|cursor| cursor.surface_id == surface_id)
         .cloned()
+}
+
+/// The pane or surface `scene` sends typed input to.
+const fn scene_focused_pane(scene: &bmux_attach_layout_protocol::AttachScene) -> Option<Uuid> {
+    match scene.focus {
+        bmux_attach_layout_protocol::AttachFocusTarget::Pane { pane_id } => Some(pane_id),
+        bmux_attach_layout_protocol::AttachFocusTarget::Surface { surface_id } => Some(surface_id),
+        bmux_attach_layout_protocol::AttachFocusTarget::None => None,
+    }
 }
 
 async fn apply_native_provider_resize(

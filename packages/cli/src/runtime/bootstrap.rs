@@ -1512,7 +1512,7 @@ pub(super) async fn run_session_attach(
     }
     let provider = super::attach::provider::resolve(target)?;
     if !provider.requires_fallback_client() {
-        let reopen = provider.reopener();
+        let reopen = provider.reopener(None);
         let session = provider
             .open(
                 None,
@@ -1525,13 +1525,7 @@ pub(super) async fn run_session_attach(
             .await?;
         return Box::pin(
             super::attach::runtime::run_session_attach_with_provider_session(
-                session,
-                target,
-                follow,
-                global,
-                None,
-                None,
-                Some(reopen),
+                session, target, follow, global, None, None, reopen,
             ),
         )
         .await
