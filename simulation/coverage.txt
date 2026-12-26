@@ -63,6 +63,7 @@ simulated bmux_snapshot_plugin
 partial bmux_snapshot_plugin_api
 simulated bmux_snapshot_protocol
 simulated bmux_snapshot_runtime
+simulated bmux_tab_bar_plugin_api
 simulated bmux_tabs_plugin
 simulated bmux_tabs_plugin_api
 simulated bmux_terminal_grid
