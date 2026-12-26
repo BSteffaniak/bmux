@@ -19201,6 +19201,17 @@ pub async fn handle_attach_terminal_event(
         .await;
     }
 
+    // A button that goes down was up: if its last release never came (the window dropped it with
+    // its attachment, a terminal lost it), the pane that waits for it must not take this press's.
+    if let Event::Mouse(mouse) = &raw_event
+        && let MouseEventKind::Down(button) = mouse.kind
+    {
+        view_state
+            .mouse
+            .pane_presses
+            .retain(|press| press.button != button);
+    }
+
     // A pane's program that was told a button is down gets its drags and its release, whatever
     // is under the pointer or over the pane by now.
     if let Event::Mouse(mouse) = &raw_event
@@ -30121,7 +30132,7 @@ mod tests {
     ///
     /// Used to prove scrollback state is isolated per pane rather than
     /// following focus.
-    fn attach_view_state_with_two_panes_fixture() -> (AttachViewState, Uuid, Uuid) {
+    pub(super) fn attach_view_state_with_two_panes_fixture() -> (AttachViewState, Uuid, Uuid) {
         let session_id = Uuid::new_v4();
         let left_pane = Uuid::from_u128(0x1eaf);
         let right_pane = Uuid::from_u128(0x21c8);

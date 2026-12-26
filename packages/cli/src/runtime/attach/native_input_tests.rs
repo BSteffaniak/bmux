@@ -1,5 +1,8 @@
 //! Native queue/reducer fences use the actual observer commit, not a shadow scene.
-use super::tests::{attach_view_state_with_scrollback_fixture, disconnected_focus_test_client};
+use super::tests::{
+    attach_view_state_with_scrollback_fixture, attach_view_state_with_two_panes_fixture,
+    disconnected_focus_test_client,
+};
 use super::*;
 use bmux_frontend_runtime::input::{KeyPhase, Modifiers, PointerButton};
 use bmux_frontend_runtime::presentation::PresentationIdentity;
@@ -903,6 +906,107 @@ async fn a_release_after_a_resize_ends_the_drag_inside_the_new_grid() {
         &mut view,
         &host
     ));
+}
+
+/// The right pane's program was told both buttons are down, and the left one's release was
+/// lost. Returns the view, whose left pane has the focus and does not report the mouse.
+fn lost_release() -> AttachViewState {
+    let (mut view, _left, right) = attach_view_state_with_two_panes_fixture();
+    // The panes share a border.
+    view.cached_layout_state.as_mut().unwrap().scene.surfaces[0]
+        .rect
+        .w = 10;
+    view.pane_mouse_protocol_hints.insert(
+        right,
+        bmux_attach_layout_protocol::AttachMouseProtocolState {
+            mode: bmux_attach_layout_protocol::AttachMouseProtocolMode::ButtonMotion,
+            encoding: bmux_attach_layout_protocol::AttachMouseProtocolEncoding::Sgr,
+        },
+    );
+    for button in [MouseButton::Left, MouseButton::Right] {
+        view.mouse
+            .pane_presses
+            .push(super::super::state::PanePress {
+                button,
+                session: view.attached_id,
+                pane: right,
+                cell: (2, 2),
+            });
+    }
+    view
+}
+
+/// The left button's event through the whole reducer. Fails if a pane was sent it: the test's
+/// client has no server.
+async fn left_button(
+    client: &mut StreamingBmuxClient,
+    view: &mut AttachViewState,
+    kind: MouseEventKind,
+    (column, row): (u16, u16),
+) {
+    let event = Event::Mouse(MouseEvent {
+        kind,
+        column,
+        row,
+        modifiers: KeyModifiers::NONE,
+    });
+    let mut processor =
+        InputProcessor::new(attach_keymap_from_config(&BmuxConfig::default()), false);
+    handle_attach_terminal_event(
+        client,
+        AttachTerminalEvent::from_terminal(
+            event,
+            Instant::now(),
+            TerminalGeometry { cols: 80, rows: 24 },
+        ),
+        &mut processor,
+        view,
+        &mut DisplayCaptureFanout::default(),
+        None,
+    )
+    .await
+    .unwrap_or_else(|error| panic!("{kind:?} was sent to a pane: {error:#}"));
+}
+
+fn assert_only_the_right_button_is_held(view: &AttachViewState) {
+    let held = &view.mouse.pane_presses;
+    assert_eq!(held.len(), 1);
+    assert_eq!((held[0].button, held[0].cell), (MouseButton::Right, (2, 2)));
+}
+
+#[switchy_async::test]
+async fn after_a_lost_release_a_border_drag_is_the_borders() {
+    let mut view = lost_release();
+    let mut client = disconnected_focus_test_client().await;
+    let down = MouseEventKind::Down(MouseButton::Left);
+    left_button(&mut client, &mut view, down, (9, 3)).await;
+    assert_only_the_right_button_is_held(&view);
+    assert!(view.mouse.resize_drag.is_some(), "the border was taken");
+    let drag = MouseEventKind::Drag(MouseButton::Left);
+    left_button(&mut client, &mut view, drag, (7, 3)).await;
+    let border = view.mouse.resize_drag.expect("the border is still held");
+    assert_eq!(border.latest_column, 7, "it follows the pointer");
+    let up = MouseEventKind::Up(MouseButton::Left);
+    left_button(&mut client, &mut view, up, (7, 3)).await;
+    assert!(view.mouse.resize_drag.is_none(), "the border is let go");
+    assert_only_the_right_button_is_held(&view);
+}
+
+#[switchy_async::test]
+async fn after_a_lost_release_a_selection_is_the_other_panes() {
+    let mut view = lost_release();
+    let mut client = disconnected_focus_test_client().await;
+    let down = MouseEventKind::Down(MouseButton::Left);
+    left_button(&mut client, &mut view, down, (2, 1)).await;
+    assert_only_the_right_button_is_held(&view);
+    assert!(view.mouse.selection_drag.is_some_and(|drag| !drag.active));
+    let drag = MouseEventKind::Drag(MouseButton::Left);
+    left_button(&mut client, &mut view, drag, (4, 2)).await;
+    assert!(view.mouse.selection_drag.is_some_and(|drag| drag.active));
+    let up = MouseEventKind::Up(MouseButton::Left);
+    left_button(&mut client, &mut view, up, (4, 2)).await;
+    assert!(view.mouse.selection_drag.is_none(), "the selection is done");
+    assert_only_the_right_button_is_held(&view);
 }
 
 #[test]
