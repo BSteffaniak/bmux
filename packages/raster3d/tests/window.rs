@@ -274,7 +274,8 @@ fn a_lost_or_unknown_gpu_is_done_without() {
     let layers = |raster: &mut Raster3d, gpu: &GpuContext| {
         prepare(raster, gpu);
         let frame = present(raster, Some(token(gpu)), 1);
-        assert_eq!(frame.layers.len(), SEATS.len());
+        let report = raster.report().expect("drawn");
+        assert_eq!(frame.layers.len(), SEATS.len(), "{report}");
         assert!(frame.images.is_empty());
     };
     let unknown = GpuContextToken::new(u64::MAX);

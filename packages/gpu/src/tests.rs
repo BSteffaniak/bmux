@@ -182,6 +182,37 @@ fn a_ring_carries_frames_in_order_and_refuses_when_full() {
     }
 }
 
+/// Whoever polls a device takes every finished answer, others' too, and passes them on a moment
+/// after the others' waits have ended.
+#[test]
+fn answers_taken_by_another_thread_are_waited_for() {
+    if skipped() {
+        return;
+    }
+    let context = context();
+    std::thread::scope(|scope| {
+        for byte in 0..4 {
+            let context = &context;
+            scope.spawn(move || {
+                let mut ring = ReadbackRing::<1>::new(context, "one of many");
+                let source = filled(context, &[byte; 64]);
+                for round in 0..500 {
+                    let mut encoder = context
+                        .device()
+                        .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+                    let ticket = ring
+                        .copy_buffer(&mut encoder, &source, 0, 64)
+                        .expect("a free buffer");
+                    let submission = context.queue().submit([encoder.finish()]);
+                    ring.submitted(&ticket, submission);
+                    let read = ring.wait(ticket, Duration::from_secs(20), |read| read.to_vec());
+                    assert_eq!(read, Ok(vec![byte; 64]), "round {round}");
+                }
+            });
+        }
+    });
+}
+
 #[test]
 fn a_ticket_works_once_and_only_on_its_ring() {
     if skipped() {

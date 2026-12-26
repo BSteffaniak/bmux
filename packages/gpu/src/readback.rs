@@ -4,13 +4,16 @@ use crate::GpuContext;
 use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use switchy_error_derive::Error;
 use wgpu::{BufferUsages, COPY_BUFFER_ALIGNMENT, COPY_BYTES_PER_ROW_ALIGNMENT};
 
 const PENDING: u8 = 0;
 const READY: u8 = 1;
 const FAILED: u8 = 2;
+
+/// How long to sleep between looks for an answer another thread is passing on.
+const PASSING_ON: Duration = Duration::from_micros(20);
 
 /// Why a readback gave nothing.
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -302,6 +305,7 @@ impl<const N: usize> ReadbackRing<N> {
             .ok_or(ReadbackError::Unknown)?
             .submission
             .take();
+        let start = Instant::now();
         let waited = self.poll(wgpu::PollType::Wait {
             submission_index,
             timeout: Some(timeout),
@@ -313,10 +317,21 @@ impl<const N: usize> ReadbackRing<N> {
                 error => error,
             });
         }
+        // Another thread that polls this device may have taken the answer, and pass it on only
+        // after this wait has ended.
+        while self.is_mapping(&ticket) && !self.arrived(&ticket) && start.elapsed() < timeout {
+            std::thread::sleep(PASSING_ON);
+        }
         self.finish(ticket, read)?.map_err(|ticket| {
             self.discard(ticket);
             ReadbackError::Timeout(timeout)
         })
+    }
+
+    fn is_mapping(&self, ticket: &Ticket) -> bool {
+        self.slots
+            .get(ticket.slot)
+            .is_some_and(|slot| slot.serial == ticket.serial && slot.state == State::Mapping)
     }
 
     fn poll(&self, how: wgpu::PollType) -> Result<(), ReadbackError> {
