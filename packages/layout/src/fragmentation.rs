@@ -2351,7 +2351,8 @@ fn index_ranges(
         // monolithic at an offset of the outer content. Its spanners are boxes like any
         // other.
         let content_top = top + content_offset(f);
-        multicols.push((content_top, reach_bottom));
+        // (A break above its content, in its border or padding, leaves all of it going on.)
+        multicols.push((top, reach_bottom));
         for (at, spanner) in flow.spanners() {
             index_ranges(spanner, content_top + at.y, range, info, out, multicols);
         }
@@ -2399,7 +2400,7 @@ pub struct FlowIndex {
     min_end: Vec<f32>,
     /// The points where content may break anywhere for a while (`BreakPoint::span`).
     spans: Vec<usize>,
-    /// The ranges (content box top to border box bottom) of multi-column containers whose
+    /// The ranges (border box top to where they reach) of multi-column containers whose
     /// content is planned again per fragmentainer ([`ColumnFlow`]): a break in one may leave
     /// it going on.
     multicols: Vec<(f32, f32)>,

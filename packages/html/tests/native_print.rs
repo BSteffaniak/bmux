@@ -714,6 +714,23 @@ fn lines_side_by_side_at_every_height_show_once() {
     }
 }
 
+/// A break beside the border or padding above a multi-column box's content leaves all of its
+/// content to the next page.
+#[test]
+fn columns_go_on_after_a_break_above_their_content() {
+    for (high, padding) in [(10, 12), (30, 40), (30, 12)] {
+        let body = format!(
+            "<table><td style='vertical-align:top'><div style='height:{high}px'></div><div style='break-before:page'>next</div><td style='vertical-align:top'><div style='columns:2;padding:{padding}px'>first<br>second</div></table>"
+        );
+        let shown = sheets("20px", &body);
+        for word in ["next", "first", "second"] {
+            let times = shown.concat().matches(word).count();
+            assert_eq!(times, 1, "{word} {high} {padding}: {shown:?}");
+        }
+        assert_eq!(shown.len(), 2, "{shown:?}");
+    }
+}
+
 /// Boxes with so many parts that each page looks only at those near it show every part once,
 /// in whatever order they are.
 #[test]
