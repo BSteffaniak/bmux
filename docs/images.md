@@ -39,12 +39,12 @@ terminals you intend to use.
 
 ## Scrollback Image Presentation
 
-Live output scrolling and attachment scrollback are different paths. Currently,
-inline images follow live output, but the attachment scrollback renderer does
-not
-consume captured image windows. Entering scrollback can therefore leave images
-positioned against live output while text displays history. Service-level image
-retention tests do not establish support for attachment scrollback rendering.
+Live output scrolling and attachment scrollback are different paths. Inline
+images follow live output. In scrollback they are shown only while it is frozen
+(`mode = "frozen"` under `[behavior.scrollback]`), beside the text they were
+printed with; the default, `live`, shows the text of the history without its
+images. [Images over a connection](#images-over-a-connection) says how they
+arrive.
 
 ### Target ownership and presentation contract
 
@@ -311,6 +311,16 @@ images. Images in frozen scrollback are fetched in the same way: the text is the
 each image follows when it has arrived. What you scroll past is not fetched any further. When an
 image cannot be had, you see its text and a message. A server from before this change still sends
 a screenful of images whole, and only when they take less than about 290 KB.
+
+### Limits
+
+- With Sixel and iTerm2, a key can wait behind a large image. Each of their images is one escape
+  sequence, which your terminal must receive whole before anything else. A large image for a
+  Kitty terminal goes there in parts that take a few milliseconds each, with text between them.
+  bmux uses Kitty graphics where your terminal has it.
+- An image that the edge of a pane cuts off is prepared and sent to your terminal again whenever
+  a different part of it shows, for example at each step while you scroll it out of view. That
+  is between your side and your terminal: the server does not send it again.
 
 ## Compression
 
