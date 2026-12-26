@@ -457,6 +457,11 @@ impl ServerEnv {
     }
 
     pub fn start(&mut self) {
+        self.start_with(|_| {});
+    }
+
+    /// Start the server with what `prepare` changes about its command.
+    pub fn start_with(&mut self, prepare: impl FnOnce(&mut Command)) {
         self.root.retirement_fence = None;
         self.root.preserve_runtime = true;
         assert!(
@@ -469,8 +474,9 @@ impl ServerEnv {
         let level = self.log_level.map(|level| ["--log-level", level]);
         let mut args: Vec<_> = level.iter().flatten().copied().collect();
         args.extend(["server", "start", "--foreground-internal"]);
-        let child = self
-            .command(&args)
+        let mut command = self.command(&args);
+        prepare(&mut command);
+        let child = command
             .stdin(Stdio::null())
             .stdout(Stdio::from(stdout))
             .stderr(Stdio::from(stderr))
@@ -534,6 +540,31 @@ impl ServerEnv {
         if let Some(mut child) = self.server_child.take() {
             child.kill().expect("kill isolated server");
             child.wait().expect("reap killed isolated server");
+        }
+    }
+
+    /// Send the server `signal` and return how it exited.
+    #[cfg(unix)]
+    #[allow(dead_code)] // This shared fixture module is compiled separately by each integration target.
+    pub fn end_with(&mut self, signal: i32) -> std::process::ExitStatus {
+        let mut child = self.server_child.take().expect("a started server");
+        let pid = i32::try_from(child.id()).expect("a process id");
+        // SAFETY: the child is not reaped, so the id is still its own.
+        assert_eq!(unsafe { libc::kill(pid, signal) }, 0, "signal the server");
+        let deadline = Instant::now() + SERVER_STOP_TIMEOUT;
+        loop {
+            if let Some(status) = child.try_wait().expect("inspect signalled server") {
+                return status;
+            }
+            if Instant::now() >= deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!(
+                    "the server did not exit after signal {signal}; output={}",
+                    self.server_output_and_logs()
+                );
+            }
+            thread::sleep(POLL_INTERVAL);
         }
     }
 
