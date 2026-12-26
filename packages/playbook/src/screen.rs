@@ -496,9 +496,11 @@ impl ScreenInspector {
                     _pane_id: state.pane_id,
                     pane_index: state.pane_index,
                     focused: state.focused,
+                    // `state.rows` counts the pane's border too, and would
+                    // show rows above the screen.
                     screen_text: terminal_grid_to_text(
                         state.terminal_grid.grid(),
-                        usize::from(state.rows),
+                        state.terminal_grid.grid().height(),
                     ),
                     cursor_row: u16::try_from(cursor.row).unwrap_or(u16::MAX),
                     cursor_col: u16::try_from(cursor.col).unwrap_or(u16::MAX),
