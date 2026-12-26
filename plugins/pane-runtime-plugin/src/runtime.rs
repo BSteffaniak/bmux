@@ -14708,7 +14708,7 @@ impl bmux_pane_runtime_state::SessionRuntimeManagerApi for ServerSessionRuntimeA
             (captured_grid, stream_end, reservation)
         };
         #[cfg(feature = "image-registry")]
-        let captured_images = {
+        let mut captured_images = {
             let mut budget = image_bytes;
             image_guard
                 .capture_history(&mut budget)
@@ -14716,6 +14716,16 @@ impl bmux_pane_runtime_state::SessionRuntimeManagerApi for ServerSessionRuntimeA
         };
         #[cfg(feature = "image-registry")]
         drop(image_guard);
+        // The pane's reader encodes only what its screen shows, and after releasing the locks.
+        #[cfg(feature = "image-registry")]
+        let image_bytes = {
+            for error in captured_images.finish() {
+                warn!(%pane_id, %error, "an image cannot be shown in frozen scrollback");
+            }
+            captured_images
+                .bytes()
+                .map_err(|_| SessionRuntimeError::FrozenScrollbackTooLarge)?
+        };
         let width =
             u16::try_from(captured_grid.width()).map_err(|_| SessionRuntimeError::Closed)?;
         let height =
@@ -24409,6 +24419,124 @@ exit 7"#
             .unwrap()
             .is_err()
         );
+    }
+
+    /// Raw pixels wait for their encoding when a client freezes the pane: just placed, in place of
+    /// one shown before, or on the normal screen that a program left in the same read.
+    #[cfg(feature = "image-registry")]
+    #[switchy_async::test]
+    async fn an_image_still_being_encoded_is_in_the_capture() {
+        use bmux_pane_runtime_plugin_api::attach_captured_images_v1::client;
+        use bmux_pane_runtime_plugin_api::attach_image_contents_v1::client as contents;
+        use bmux_pane_runtime_plugin_api::attach_runtime_state::client as state;
+
+        let pixels = |shade: u8| {
+            let text = bmux_image::codec::base64::base64_encode(&[shade, 2, 3].repeat(8 * 16));
+            format!("\x1b[H\x1b_Ga=T,i=1,f=24,s=8,v=16,q=2;{text}\x1b\\")
+        };
+        let mut without_bytes = Vec::new();
+        for case in ["placed", "replacing", "on the hidden screen"] {
+            let session = SessionId(crate::ids::new_uuid());
+            let caller = ClientId(crate::ids::new_uuid());
+            let pane = crate::ids::new_uuid();
+            let mut runtime = runtime_with_panes(&[pane]);
+            runtime.attached_clients.insert(caller);
+            let images = Arc::clone(&runtime.panes[&pane].image_registry);
+            *images.lock().unwrap() = bmux_image::ImageRegistry::new(10, 0)
+                .with_viewport_height(3)
+                .with_deferred_work();
+            let mut tracker = PaneCursorTracker::new(3, 80);
+            let mut protocol = TerminalProtocolEngine::new(ProtocolProfile::Bmux);
+            let mut collector = image_collector();
+            let mut read = |bytes: &[u8]| {
+                follow_image_chunk(
+                    &mut tracker.reader,
+                    &mut tracker.terminal_grid,
+                    &mut protocol,
+                    &mut images.lock().unwrap(),
+                    &mut collector,
+                    bytes,
+                    &mut Vec::new(),
+                )
+                .unwrap();
+            };
+            if case == "replacing" {
+                read(pixels(9).as_bytes());
+                let work = images.lock().unwrap().work();
+                finish_images(&images, work, pane).unwrap();
+            }
+            let hide = if case == "on the hidden screen" {
+                "\x1b[?1049h"
+            } else {
+                ""
+            };
+            read(format!("{}{hide}", pixels(7)).as_bytes());
+            *runtime.panes[&pane].terminal_grid.lock().unwrap() = tracker.terminal_grid;
+            let manager = Arc::new(Mutex::new(manager_with_runtime(session, runtime)));
+            let host = PaneRuntimeHost::detached();
+            let padding = PanePaddingRuntimeHandle(Arc::clone(&manager));
+            let adapter = ServerSessionRuntimeAdapter::new(manager);
+            let charged = Arc::clone(&adapter.retained_pin_bytes);
+            host.install_runtime(|handles| {
+                handles.padding = Some(padding);
+                handles.session = Some(bmux_pane_runtime_state::SessionRuntimeManagerHandle::new(
+                    adapter,
+                ));
+            });
+            let mut dispatch = HistoryDispatch(caller.0, host.clone());
+            let capture = state::attach_history_capture_v1(&mut dispatch, session.0, pane)
+                .await
+                .unwrap()
+                .unwrap();
+            let pin = capture.pin.pin_id;
+            let told = client::captured_images(
+                &mut dispatch,
+                session.0,
+                pane,
+                pin,
+                capture.capture_id,
+                80,
+                0,
+                0,
+                3,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            let [image] = told.images.as_slice() else {
+                panic!("{case}: {} images", told.images.len());
+            };
+            let content = &image.image.content;
+            if content.length == 0 {
+                without_bytes.push(case);
+                continue;
+            }
+            let part = contents::content_part(
+                &mut dispatch,
+                session.0,
+                told.epoch,
+                content.id,
+                0,
+                1 << 20,
+            )
+            .await
+            .unwrap()
+            .unwrap_or_else(|error| panic!("{case}: {error:?}"));
+            // The very bytes the pane's reader makes for its live screen.
+            images.lock().unwrap().set_alternate_screen(false);
+            let work = images.lock().unwrap().work();
+            finish_images(&images, work, pane).unwrap();
+            let live = images.lock().unwrap();
+            let live = live.images().last().unwrap().payload.raw.clone().unwrap();
+            assert_eq!(part.data, *live, "{case}");
+            let held = {
+                let manager = host.pane_padding_handle().unwrap().0;
+                let manager = manager.lock().unwrap();
+                manager.runtimes[&session].scrollback_pins[&(caller, pane)].retained_bytes
+            };
+            assert_eq!(charged.load(Ordering::Acquire), held, "{case}");
+        }
+        assert_eq!(without_bytes, [] as [&str; 0], "captured without their bytes");
     }
 
     /// The placement of the capture's one image names bytes its holder, and nobody else, can

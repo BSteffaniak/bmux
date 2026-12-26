@@ -319,6 +319,37 @@ impl ImageHistorySnapshot {
         Ok(placed)
     }
 
+    /// Make the bytes of images that still waited for them when captured (see [`ImageWork`]):
+    /// nothing else makes them for a capture. Encodes them, so not under a registry's lock.
+    /// Images that cannot be encoded are dropped, as a registry drops them; returns why.
+    pub fn finish(&mut self) -> Vec<std::io::Error> {
+        let mut errors = Vec::new();
+        self.registry.history.retain(|_, (image, _)| {
+            let payload = &mut image.payload;
+            if payload.raw.is_none()
+                && let Some(pixels) = &payload.pixels
+            {
+                match encode_whole(pixels) {
+                    Ok(bytes) => payload.raw = Some(bytes.into()),
+                    Err(error) => {
+                        errors.push(error);
+                        return false;
+                    }
+                }
+            }
+            true
+        });
+        errors
+    }
+
+    /// What the capture holds, counted as [`ImageRegistry::history_capture_bytes`] does.
+    ///
+    /// # Errors
+    /// When the sizes overflow.
+    pub fn bytes(&self) -> std::io::Result<usize> {
+        self.registry.history_capture_bytes()
+    }
+
     /// The bytes of the captured images.
     pub fn contents(&self) -> impl Iterator<Item = &crate::ImageBytes> {
         let images = self.registry.history.values();
