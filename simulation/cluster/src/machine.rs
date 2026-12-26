@@ -266,7 +266,7 @@ async fn load(server: &BmuxServer) -> Result<Arc<TestHost>, String> {
         host = host.load(plugin).await.map_err(|error| error.to_string())?;
     }
     let host = Arc::new(host.start().await.map_err(|error| error.to_string())?);
-    route(server, &host).map_err(|error| error.to_string())?;
+    route(server, &host)?;
     Ok(host)
 }
 

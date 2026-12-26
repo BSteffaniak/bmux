@@ -13,3 +13,6 @@
 16 59401763705377 # invites were kept for ever until the membership record was too large to read; a machine a member had forgotten could not join through it
 20 71623694181098 # a machine that left and joined again kept the loops of its former membership
 27 19057712878127 # a member taken out of the voters by a leader that then stopped could never finish leaving
+193 97719560585757 # a member whose leave was committed, and forgotten by all before it heard so, could not finish leaving
+249 33181880030624 # a machine whose join was interrupted could not join through another member once the one that enrolled it had left
+414 78326626443063 # a machine that joined once more refused the leader, which its old log did not know

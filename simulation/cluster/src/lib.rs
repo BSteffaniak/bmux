@@ -271,12 +271,12 @@ impl World {
         match identity(&bmux).await {
             Ok(now) => {
                 let mut known = lock(&machine.identity);
+                // One that left is a new node, in no cluster.
+                let left = now.cluster_id.is_none() && machine.leaving.load(Ordering::SeqCst);
                 if let Some(before) = &*known
+                    && !left
                     && (before.node_id != now.node_id
-                        || before.cluster_id.is_some()
-                            && before.cluster_id != now.cluster_id
-                            && !(now.cluster_id.is_none()
-                                && machine.leaving.load(Ordering::SeqCst)))
+                        || before.cluster_id.is_some() && before.cluster_id != now.cluster_id)
                 {
                     self.fail(
                         Invariant::KeepsIdentity,
@@ -355,11 +355,11 @@ impl World {
     fn agree(&self, node: &'static str, view: &ControlStateView) {
         checked(Invariant::Agree);
         let now = describe(view);
-        let mut states = lock(&self.states);
-        let (first, held) = states
+        let (first, held) = lock(&self.states)
             .entry(view.revision)
-            .or_insert_with(|| (node, now.clone()));
-        if *held != now {
+            .or_insert_with(|| (node, now.clone()))
+            .clone();
+        if held != now {
             self.fail(
                 Invariant::Agree,
                 format!(
@@ -434,7 +434,7 @@ impl World {
         };
         log(machine.node, format!("joins through {}", member.node));
         let inviting = issuer.command(JOINING, "cluster-invite", Vec::new());
-        let joining = async {
+        let redeeming = async {
             let deadline = switchy_time::Instant::now() + ANSWER;
             let invite = loop {
                 if let Some(invite) = issuer.invite() {
@@ -448,25 +448,25 @@ impl World {
             let named = vec![invite, "--node-name".to_owned(), machine.node.to_owned()];
             joiner.command(JOINING, "cluster-join", named).await
         };
-        let joined = {
+        let answer = {
             let mut inviting = Box::pin(inviting);
-            let mut joining = Box::pin(joining);
+            let mut redeeming = Box::pin(redeeming);
             switchy_async::select! {
-                joined = &mut joining => {
-                    if joined.is_ok() {
+                redeemed = &mut redeeming => {
+                    if redeemed.is_ok() {
                         let invited = inviting.await;
                         log(member.node, format!("invited {}: {invited:?}", machine.node));
                     }
-                    joined
+                    redeemed
                 }
                 invited = &mut inviting => {
                     log(member.node, format!("invited {}: {invited:?}", machine.node));
-                    joining.await
+                    redeeming.await
                 }
             }
         };
-        log(machine.node, format!("joined: {joined:?}"));
-        if self.note_identity(machine, &joiner).await && joined.is_ok() {
+        log(machine.node, format!("joined: {answer:?}"));
+        if self.note_identity(machine, &joiner).await && answer.is_ok() {
             machine.joined.store(true, Ordering::SeqCst);
         }
     }
@@ -492,7 +492,8 @@ impl World {
                 machine.joined.store(false, Ordering::SeqCst);
                 *lock(&machine.identity) = Some(now);
                 self.is_shut_out(machine, &bmux).await;
-                break;
+                machine.leaving.store(false, Ordering::SeqCst);
+                return;
             }
             if left.is_ok() {
                 self.fail(
@@ -502,7 +503,6 @@ impl World {
             }
             pause(3_000).await;
         }
-        machine.leaving.store(false, Ordering::SeqCst);
     }
 
     /// Invariant 6.
@@ -565,8 +565,9 @@ async fn own(world: Arc<World>, index: usize, actions: u64) {
             pause(3_000).await;
             continue;
         }
-        // The founder stays, as bmux has it do while there are other members.
-        if index > 0 && one_in(10) {
+        // The founder stays, as bmux has it do while there are other members. A leave that was
+        // interrupted may have begun: its owner asks again.
+        if machine.leaving.load(Ordering::SeqCst) || (index > 0 && one_in(10)) {
             world.leave(machine).await;
         } else if one_in(2) {
             world.create(machine).await;
@@ -677,6 +678,17 @@ fn start_run() {
 async fn settle(world: &World) {
     let deadline = switchy_time::Instant::now() + JOINING * 2;
     for machine in &world.machines {
+        while machine.leaving.load(Ordering::SeqCst) {
+            checked(Invariant::Recovers);
+            if deadline.remaining().is_zero() {
+                world.fail(
+                    Invariant::Recovers,
+                    format!("{} could not finish leaving", machine.node),
+                );
+                return;
+            }
+            world.leave(machine).await;
+        }
         while !is_member(machine) {
             checked(Invariant::Recovers);
             if deadline.remaining().is_zero() {
