@@ -227,12 +227,15 @@ impl ClipboardDisplays {
     }
 }
 
+/// Whether this process was started inside an SSH session.
+fn ssh_session() -> bool {
+    ["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"]
+        .iter()
+        .any(|name| env::var_os(name).is_some())
+}
+
 fn recovered_wayland_display() -> Option<OsString> {
-    if env::var_os("WAYLAND_DISPLAY").is_some()
-        || env::var_os("SSH_CONNECTION").is_some()
-        || env::var_os("SSH_CLIENT").is_some()
-        || env::var_os("SSH_TTY").is_some()
-    {
+    if env::var_os("WAYLAND_DISPLAY").is_some() || ssh_session() {
         return None;
     }
     unique_wayland_display(Path::new(&env::var_os("XDG_RUNTIME_DIR")?))
@@ -282,6 +285,16 @@ fn native_copy_disabled() -> bool {
     env::var_os(BACKEND_ENV).is_some_and(|backend| backend == "command")
 }
 
+/// Lets [`copy_text`] leave text on the clipboard that outlives this process on X11 and Wayland,
+/// where a selection otherwise ends with the process that owns it.
+///
+/// Call it first thing in `main`, before starting threads: a copy starts this same executable
+/// again to own the text (until another program takes the clipboard), and in that process this
+/// returns the code to exit with. Everywhere else it returns `None`. Executables that do not call
+/// it own copied text themselves, and hand it to a clipboard manager, if there is one, when they
+/// exit.
+pub use native::run_or_register_keeper;
+
 /// Copy text to the system clipboard using a one-shot clipboard handle.
 ///
 /// Convenience wrapper that creates a [`Clipboard`] and copies `text` in
@@ -300,7 +313,7 @@ pub fn copy_text(text: &str) -> Result<(), ClipboardError> {
             "native clipboard disabled by {BACKEND_ENV}=command"
         ))
     } else {
-        native::copy_text(text).map_err(|error| error.to_string())
+        native::copy_lasting_text(text).map_err(|error| error.to_string())
     };
     match native {
         Ok(()) => Ok(()),

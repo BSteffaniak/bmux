@@ -64,6 +64,48 @@ pub fn copy_text(text: &str) -> Result<(), ClipboardError> {
     platform::copy_text(text)
 }
 
+/// Publish text that stays when this process exits: macOS and Windows keep it themselves, and
+/// elsewhere a process of its own owns it, once [`run_or_register_keeper`] made that possible.
+///
+/// # Errors
+/// Returns the platform error if the clipboard cannot accept the write.
+pub fn copy_lasting_text(text: &str) -> Result<(), ClipboardError> {
+    #[cfg(all(
+        unix,
+        not(any(target_os = "macos", target_os = "android", target_os = "emscripten"))
+    ))]
+    {
+        platform::copy_lasting_text(text)
+    }
+    #[cfg(not(all(
+        unix,
+        not(any(target_os = "macos", target_os = "android", target_os = "emscripten"))
+    )))]
+    {
+        platform::copy_text(text)
+    }
+}
+
+/// See [`crate::run_or_register_keeper`].
+#[cfg(all(
+    unix,
+    not(any(target_os = "macos", target_os = "android", target_os = "emscripten"))
+))]
+#[must_use]
+pub fn run_or_register_keeper() -> Option<u8> {
+    platform::keeper::run_or_register()
+}
+
+/// See [`crate::run_or_register_keeper`].
+#[cfg(not(all(
+    unix,
+    not(any(target_os = "macos", target_os = "android", target_os = "emscripten"))
+)))]
+#[must_use]
+pub const fn run_or_register_keeper() -> Option<u8> {
+    None
+}
+
 /// Own the primary selection with text (Linux; elsewhere there is none).
 ///
 /// # Errors

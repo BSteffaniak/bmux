@@ -443,7 +443,7 @@ impl X {
         );
         Ok(())
     }
-    fn serve(&mut self, event: [u8; 32]) {
+    fn drop_expired_sends(&mut self) {
         self.sends.retain(|_, send| {
             let active = Instant::now() < send.expires && Instant::now() < send.deadline;
             if !active {
@@ -455,6 +455,9 @@ impl X {
             }
             active
         });
+    }
+    fn serve(&mut self, event: [u8; 32]) {
+        self.drop_expired_sends();
         match event[0] & 127 {
             29 if word(&event, 12) == self.atom("PRIMARY") => self.primary = None,
             29 => self.content = None,
@@ -681,6 +684,45 @@ impl X {
             }
         }
         Ok(None)
+    }
+}
+/// The clipboard, owned by a process that does nothing else.
+pub struct Keeper(X);
+impl Keeper {
+    pub fn acquire(text: Vec<u8>) -> Result<Self, ClipboardError> {
+        let mut x = X::new()?;
+        x.set(text, false, false)?;
+        Ok(Self(x))
+    }
+    /// Serve the text until another client owns the clipboard and every transfer begun before
+    /// that is over, or until the display is gone.
+    pub fn serve(self) {
+        let Self(mut x) = self;
+        loop {
+            // Flushing can read events: they must be taken before waiting for more.
+            x.flush();
+            match x.event() {
+                Ok(Some(event)) => {
+                    x.serve(event);
+                    continue;
+                }
+                Ok(None) => {}
+                Err(_) => return,
+            }
+            x.drop_expired_sends();
+            if x.content.is_none() && x.sends.is_empty() {
+                return;
+            }
+            let until = x
+                .sends
+                .values()
+                .map(|send| send.expires.min(send.deadline))
+                .min();
+            let display = x.connection.stream().inner.as_raw_fd();
+            if wake::wait(&mut [wake::polled(display, libc::POLLIN)], until).is_err() {
+                return;
+            }
+        }
     }
 }
 #[derive(Default)]
