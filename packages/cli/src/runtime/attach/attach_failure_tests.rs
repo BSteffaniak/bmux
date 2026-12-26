@@ -1721,7 +1721,7 @@ fn scripted_reopen(
     asked: ReopenRequests,
 ) -> super::super::reconnect::ProviderReopen {
     let sessions = Arc::new(Mutex::new(VecDeque::from(sessions)));
-    super::super::reconnect::ProviderReopen::new(move |resume| {
+    super::super::reconnect::ProviderReopen::new(move |_, resume| {
         asked
             .lock()
             .unwrap()
@@ -1813,6 +1813,171 @@ async fn a_provider_transport_loss_resumes_and_a_continuity_break_starts_fresh()
         .map(|(resume, _)| resume.is_some())
         .collect();
     assert_eq!(resumes, [true, false]);
+}
+
+/// A view of two panes that focuses `focused`, records the actions it is asked for, refuses
+/// every viewport, and ends with `end`.
+#[derive(Debug)]
+struct TwoPaneSession {
+    focused: Uuid,
+    actions: Arc<Mutex<Vec<bmux_client::AttachProviderAction>>>,
+    end: Option<AttachProviderEvent>,
+}
+
+const LEFT_PANE: Uuid = Uuid::from_u128(1);
+const RIGHT_PANE: Uuid = Uuid::from_u128(2);
+
+/// The stream of a pane that shows nothing.
+fn blank_pane_stream(pane_id: Uuid) -> bmux_client::AttachStreamSnapshot {
+    let mut frame = Vec::new();
+    let next =
+        bmux_terminal_grid::TerminalGrid::new(40, 24, bmux_terminal_grid::GridLimits::default())
+            .unwrap()
+            .write_frame_since(bmux_terminal_grid::ReplicaCursor::default(), 0, &mut frame)
+            .next;
+    bmux_client::AttachStreamSnapshot {
+        cursor: AttachStreamCursor {
+            stream_id: bmux_client::AttachStreamId::new(format!("pane:{pane_id}")).unwrap(),
+            surface_id: pane_id,
+            generation: 1,
+            offset: next.epoch,
+        },
+        sync_update_active: false,
+        frame,
+    }
+}
+
+impl AttachSession for TwoPaneSession {
+    fn initial_snapshot(
+        &mut self,
+    ) -> bmux_client::AttachSessionFuture<'_, bmux_client::AttachProviderSnapshot> {
+        use bmux_attach_layout_protocol::{
+            AttachFocusTarget, AttachLayer, AttachRect, AttachSurface, AttachSurfaceKind,
+        };
+        let mut snapshot = empty_provider_snapshot();
+        snapshot.scene.focus = AttachFocusTarget::Pane {
+            pane_id: self.focused,
+        };
+        snapshot.scene.surfaces = [(LEFT_PANE, 0), (RIGHT_PANE, 40)]
+            .map(|(id, x)| {
+                let rect = AttachRect {
+                    x,
+                    y: 0,
+                    w: 40,
+                    h: 24,
+                };
+                AttachSurface {
+                    id,
+                    kind: AttachSurfaceKind::Pane,
+                    layer: AttachLayer::Pane,
+                    z: 0,
+                    rect,
+                    content_rect: rect,
+                    interactive_regions: Vec::new(),
+                    opaque: true,
+                    visible: true,
+                    accepts_input: true,
+                    cursor_owner: id == self.focused,
+                    pane_id: Some(id),
+                }
+            })
+            .to_vec();
+        snapshot.streams = [LEFT_PANE, RIGHT_PANE].map(blank_pane_stream).to_vec();
+        snapshot.resume.streams = snapshot
+            .streams
+            .iter()
+            .map(|stream| stream.cursor.clone())
+            .collect();
+        Box::pin(async move { Ok(snapshot) })
+    }
+
+    fn next_event(&mut self) -> bmux_client::AttachSessionFuture<'_, AttachProviderEvent> {
+        let end = self.end.take();
+        Box::pin(async move {
+            match end {
+                Some(end) => Ok(end),
+                None => std::future::pending().await,
+            }
+        })
+    }
+
+    fn send_input(
+        &mut self,
+        _input: AttachProviderInput,
+    ) -> bmux_client::AttachSessionFuture<'_, bmux_client::AttachProviderAck> {
+        Box::pin(async { Err(bmux_client::AttachSessionError::Detached) })
+    }
+
+    fn update_viewport(
+        &mut self,
+        _viewport: AttachProviderViewport,
+    ) -> bmux_client::AttachSessionFuture<'_, bmux_client::AttachProviderAck> {
+        Box::pin(async move {
+            Ok(bmux_client::AttachProviderAck {
+                command_id: None,
+                accepted: false,
+                message: None,
+            })
+        })
+    }
+
+    fn execute_action(
+        &mut self,
+        action: bmux_client::AttachProviderAction,
+    ) -> bmux_client::AttachSessionFuture<'_, bmux_client::AttachProviderAck> {
+        let command_id = Some(action.command_id.clone());
+        self.actions.lock().unwrap().push(action);
+        Box::pin(async move {
+            Ok(bmux_client::AttachProviderAck {
+                command_id,
+                accepted: true,
+                message: None,
+            })
+        })
+    }
+
+    fn detach(&mut self) -> bmux_client::AttachSessionFuture<'_, bmux_client::AttachDetachOutcome> {
+        Box::pin(async { Ok(bmux_client::AttachDetachOutcome::Detached) })
+    }
+}
+
+/// A reopened view that focuses another pane is asked to focus the one typed input went to,
+/// and neither view ends over a viewport it refuses.
+#[switchy_async::test(start_paused = true)]
+async fn a_reopened_view_puts_the_focus_back() {
+    let (mut terminal, _handle) = HeadlessAttachTerminal::new(80, 24);
+    let actions = Arc::new(Mutex::new(Vec::new()));
+    let session = |focused, end| -> Box<dyn AttachSession> {
+        Box::new(TwoPaneSession {
+            focused,
+            actions: Arc::clone(&actions),
+            end: Some(end),
+        })
+    };
+    let lost = AttachProviderEvent::Disconnected(bmux_client::AttachProviderDisconnect {
+        recoverable: true,
+        reason: "ingress restarting".into(),
+        resume: None,
+        retry_after_ms: None,
+    });
+    let outcome = run_native_attach_session_with_terminal(
+        session(RIGHT_PANE, lost),
+        &mut terminal,
+        Some(scripted_reopen(
+            vec![session(LEFT_PANE, AttachProviderEvent::Detached)],
+            Arc::new(Mutex::new(Vec::new())),
+        )),
+    )
+    .await
+    .expect("reopened, then detached");
+    assert_eq!(outcome.exit_reason, AttachExitReason::Detached);
+    let asked: Vec<_> = actions
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|action| (action.action.clone(), action.arguments.clone()))
+        .collect();
+    assert_eq!(asked, [("focus".to_string(), vec![RIGHT_PANE.to_string()])]);
 }
 
 /// What the observer's latest frame shows, row by row.
