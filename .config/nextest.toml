@@ -50,6 +50,12 @@ filter = """
 """
 priority = 50
 
+# This test keeps every processor busier than it can be, to show that the load
+# changes nothing. Nothing else may run beside it and be starved.
+[[profile.default.overrides]]
+filter = "test(=programs_show_the_same_screens_in_100_runs_on_a_busy_machine)"
+threads-required = "num-test-threads"
+
 # Every test sees a short, canonical, private TMPDIR, independent of the
 # host's temporary directory (symlinked on macOS, long under `nix develop`).
 # See scripts/nextest-test-tmpdir.sh.

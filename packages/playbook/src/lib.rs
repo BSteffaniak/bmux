@@ -21,6 +21,7 @@ pub mod managed_display;
 pub mod parse_dsl;
 pub mod parse_toml;
 pub mod parser;
+pub mod program;
 #[cfg(feature = "runtime")]
 mod real_attach;
 mod report;

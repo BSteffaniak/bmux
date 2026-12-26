@@ -10,10 +10,10 @@
 //! replayable script that can be rerun at several sizes.
 
 pub mod cli;
-mod keys;
+pub(crate) mod keys;
 mod lint;
 pub mod mcp;
-mod observe;
+pub(crate) mod observe;
 mod png;
 mod script;
 mod session;

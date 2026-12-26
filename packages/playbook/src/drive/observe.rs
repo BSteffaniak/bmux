@@ -75,32 +75,7 @@ impl Observation {
         previous: &[String],
         previous_styles: &[u64],
     ) -> Self {
-        let width = usize::from(snapshot.width);
-        let mut cells: Vec<Vec<(String, u32)>> = Vec::with_capacity(snapshot.rows.len());
-        for row in &snapshot.rows {
-            let mut line: Vec<(String, u32)> = vec![(" ".to_owned(), 0); width];
-            for run in &row.runs {
-                let mut col = usize::from(run.start_col);
-                for grapheme in bmux_unicode_segmentation::graphemes(&run.text) {
-                    if col >= width {
-                        break;
-                    }
-                    let columns = bmux_cell_geometry::grapheme_width(grapheme).max(1);
-                    line[col] = (grapheme.to_owned(), run.style.0);
-                    for spacer in 1..columns {
-                        if let Some(cell) = line.get_mut(col + spacer) {
-                            // Spacer cells of a wide glyph carry its style but no text.
-                            *cell = (String::new(), run.style.0);
-                        }
-                    }
-                    col += columns;
-                }
-            }
-            cells.push(line);
-        }
-        while cells.len() < usize::from(snapshot.height) {
-            cells.push(vec![(" ".to_owned(), 0); width]);
-        }
+        let cells = cells(snapshot);
 
         let lines: Vec<String> = cells
             .iter()
@@ -220,6 +195,37 @@ impl Observation {
         }
         found
     }
+}
+
+/// The text and style id of every cell, by row.
+pub fn cells(snapshot: &GridSnapshot) -> Vec<Vec<(String, u32)>> {
+    let width = usize::from(snapshot.width);
+    let mut cells: Vec<Vec<(String, u32)>> = Vec::with_capacity(snapshot.rows.len());
+    for row in &snapshot.rows {
+        let mut line: Vec<(String, u32)> = vec![(" ".to_owned(), 0); width];
+        for run in &row.runs {
+            let mut col = usize::from(run.start_col);
+            for grapheme in bmux_unicode_segmentation::graphemes(&run.text) {
+                if col >= width {
+                    break;
+                }
+                let columns = bmux_cell_geometry::grapheme_width(grapheme).max(1);
+                line[col] = (grapheme.to_owned(), run.style.0);
+                for spacer in 1..columns {
+                    if let Some(cell) = line.get_mut(col + spacer) {
+                        // Spacer cells of a wide glyph carry its style but no text.
+                        *cell = (String::new(), run.style.0);
+                    }
+                }
+                col += columns;
+            }
+        }
+        cells.push(line);
+    }
+    while cells.len() < usize::from(snapshot.height) {
+        cells.push(vec![(" ".to_owned(), 0); width]);
+    }
+    cells
 }
 
 fn row_number(index: usize) -> u16 {

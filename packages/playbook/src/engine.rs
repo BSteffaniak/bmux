@@ -2209,6 +2209,7 @@ async fn run_playbook_inner(
 
     let mut inspector =
         ScreenInspector::new(playbook.config.viewport.cols, playbook.config.viewport.rows);
+    inspector.programs.resources = Some(playbook.config.resources.clone());
 
     // Runtime variable context for substitution
     let mut runtime_vars = RuntimeVars::new(playbook.config.vars.clone());
@@ -3521,13 +3522,105 @@ pub async fn execute_step(
     .await
 }
 
+/// Run a step, then let the programs of `start-program` finish what it made
+/// them do. The next step finds their panes final, however busy the machine is.
+#[allow(clippy::too_many_arguments)] // Those of `dispatch_step`.
+async fn execute_step_paced(
+    step: &Step,
+    client: &mut BmuxClient,
+    inspector: &mut ScreenInspector,
+    session_id: &mut Option<Uuid>,
+    attached: &mut bool,
+    events_subscribed: &mut bool,
+    attach_runtime: &mut Option<AttachInputRuntime>,
+    viewport_cols: &u16,
+    viewport_rows: &u16,
+    snapshots: &mut Vec<SnapshotCapture>,
+    deadline: Instant,
+    display_track: &mut Option<super::display_track::PlaybookDisplayTrackWriter>,
+    runtime_vars: &mut RuntimeVars,
+    visual_interactive: &mut Option<VisualInteractiveState>,
+    real_attach_runtime: Option<&RealAttachPlaybookRuntime>,
+    step_position: usize,
+    total_steps: usize,
+    managed: Option<&super::managed::ManagedRun>,
+    playback_speed: crate::PlaybackSpeed,
+    pacing_credit: &std::sync::atomic::AtomicU64,
+) -> Result<Option<String>> {
+    let result = dispatch_step(
+        step,
+        client,
+        inspector,
+        session_id,
+        attached,
+        events_subscribed,
+        attach_runtime,
+        viewport_cols,
+        viewport_rows,
+        snapshots,
+        deadline,
+        display_track,
+        runtime_vars,
+        visual_interactive,
+        real_attach_runtime,
+        step_position,
+        total_steps,
+        managed,
+        playback_speed,
+        pacing_credit,
+    )
+    .await?;
+    if !inspector.programs.is_empty() && reaches_programs(&step.action) {
+        if let Some(runtime) = real_attach_runtime
+            && is_attach_input(&step.action)
+        {
+            // The attachment sends a pane's input without waiting for an answer.
+            // A round trip on its connection comes after what it sent.
+            let (cols, rows) = inspector.viewport_size();
+            runtime.resize(cols, rows, deadline).await?;
+        }
+        crate::program::settle(client, inspector, *session_id).await?;
+    }
+    Ok(result)
+}
+
+/// Whether an action goes through the attachment rather than to the server.
+const fn is_attach_input(action: &Action) -> bool {
+    matches!(
+        action,
+        Action::SendAttach { .. }
+            | Action::PrefixKey { .. }
+            | Action::AttachCommand { .. }
+            | Action::PasteAttach { .. }
+            | Action::TerminalEvent(_)
+    )
+}
+
+/// Whether an action can give a program input, a size or an end.
+const fn reaches_programs(action: &Action) -> bool {
+    is_attach_input(action)
+        || matches!(
+            action,
+            Action::NewSession { .. }
+                | Action::KillSession { .. }
+                | Action::SplitPane { .. }
+                | Action::FocusPane { .. }
+                | Action::ClosePane { .. }
+                | Action::SendKeys { .. }
+                | Action::SendBytes { .. }
+                | Action::ResizeViewport { .. }
+                | Action::InvokeService { .. }
+                | Action::Program(_)
+        )
+}
+
 // The same dispatcher is used by automated, interactive and managed execution.
 #[allow(
     clippy::too_many_arguments,
     clippy::too_many_lines,
     clippy::cast_possible_truncation
 )]
-async fn execute_step_paced(
+async fn dispatch_step(
     step: &Step,
     client: &mut BmuxClient,
     inspector: &mut ScreenInspector,
@@ -4045,6 +4138,8 @@ async fn execute_step_paced(
             contains,
             not_contains,
             matches,
+            equals,
+            resource,
             scrollback,
         } => {
             let sid = require_session(*session_id)?;
@@ -4109,7 +4204,50 @@ async fn execute_step_paced(
                 }
             }
 
+            if let Some(expected) = equals {
+                let resolved = runtime_vars.resolve_opt(expected);
+                if !same_text(&resolved, &text) {
+                    return Err(StepFailure::assertion(
+                        format!("assert-screen: pane {pane_idx} does not equal the given text"),
+                        resolved,
+                        text,
+                    )
+                    .into());
+                }
+            }
+
+            if let Some(name) = resource {
+                let expected = inspector.programs.read_resource(name)?;
+                let snapshot = inspector
+                    .pane_snapshot(pane_idx)
+                    .context("the pane's screen is not available")?;
+                let actual = crate::program::screen_file::write(&snapshot);
+                if let Some((wanted, shown)) =
+                    crate::program::screen_file::first_difference(&expected, &actual)
+                {
+                    return Err(StepFailure::assertion(
+                        format!(
+                            "assert-screen: pane {pane_idx} is not as in '{name}': expected '{wanted}', got '{shown}'"
+                        ),
+                        expected,
+                        actual,
+                    )
+                    .into());
+                }
+            }
+
             Ok(None)
+        }
+
+        Action::Program(program) => {
+            let sid = require_session(*session_id)?;
+            require_attached(*attached)?;
+            if let Some(real_attach) = real_attach_runtime {
+                // Its first resize must not come after the program's first screen.
+                let (cols, rows) = inspector.viewport_size();
+                real_attach.resize(cols, rows, deadline).await?;
+            }
+            crate::program::execute(program, client, inspector, sid, runtime_vars, deadline).await
         }
 
         Action::AssertLayout { pane_count } => {
@@ -4517,6 +4655,15 @@ async fn execute_step_paced(
         super::pacing::wait(managed, playback_speed, false, pacing_credit).await?;
     }
     result
+}
+
+/// Whether a screen shows this text, blanks at the ends of rows and rows at the
+/// end aside: a terminal does not tell them from cells that nothing wrote.
+fn same_text(expected: &str, actual: &str) -> bool {
+    fn rows(text: &str) -> Vec<&str> {
+        text.trim_end().lines().map(str::trim_end).collect()
+    }
+    rows(expected) == rows(actual)
 }
 
 pub async fn reconcile_real_attach_target(
@@ -4943,6 +5090,9 @@ pub async fn drain_output_with_threshold(
             let _ = dt.record_frame_bytes(&drain.focused_output);
         }
 
+        if !drain.output_still_pending && inspector.is_settled() {
+            break;
+        }
         if drain.had_activity {
             idle_polls = 0;
             crate::rt::sleep(Duration::from_millis(10)).await;

@@ -19,6 +19,7 @@ use switchy_regex::Regex;
 use switchy_uuid::Uuid;
 
 use super::types::PaneCapture;
+use crate::program::Programs;
 use bmux_pane_runtime_plugin_client::attach_pane_grid_snapshot_state;
 
 /// Maximum bytes to request per pane in a snapshot.
@@ -81,6 +82,9 @@ pub struct ScreenInspector {
     viewport_cols: u16,
     session_id: Option<Uuid>,
     needs_bootstrap: bool,
+    /// The programs of `start-program`. They are kept with the screens because
+    /// they decide when a screen is final.
+    pub(crate) programs: Programs,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
@@ -141,7 +145,32 @@ impl ScreenInspector {
             viewport_cols,
             session_id: None,
             needs_bootstrap: true,
+            programs: Programs::new(),
         }
+    }
+
+    /// Whether every pane belongs to a program that did all that the playbook
+    /// made it do, so that no output can still come.
+    pub(crate) fn is_settled(&self) -> bool {
+        !self.pane_states.is_empty()
+            && self
+                .pane_states
+                .keys()
+                .all(|pane_id| self.programs.is_settled(*pane_id))
+    }
+
+    /// A pane's visible screen with its styles and cursor.
+    pub(crate) fn pane_snapshot(
+        &self,
+        pane_index: u32,
+    ) -> Option<bmux_terminal_grid::GridSnapshot> {
+        self.pane_states
+            .values()
+            .find(|state| state.pane_index == pane_index)
+            .map(|state| {
+                let rows = state.terminal_grid.grid().height();
+                state.terminal_grid.snapshot(0, rows)
+            })
     }
 
     pub fn update_viewport(&mut self, cols: u16, rows: u16) {
@@ -924,6 +953,7 @@ mod tests {
             viewport_cols: 20,
             session_id: Some(session_id),
             needs_bootstrap: false,
+            programs: Programs::new(),
         };
         inspector.pane_states.insert(
             pane_id,

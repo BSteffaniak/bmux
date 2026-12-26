@@ -1,5 +1,6 @@
 use std::collections::BTreeSet;
 
+use crate::program::step::{ProgramSource, ProgramStep};
 use crate::types::{self, Playbook};
 
 /// Validate a playbook without executing it.
@@ -43,6 +44,14 @@ pub fn validate(playbook: &Playbook, target_server: bool) -> Vec<String> {
             types::Action::SplitPane { .. } => {
                 expected_pane_count += 1;
             }
+            types::Action::Program(program) => {
+                validate_program_step(&mut errors, step.index, playbook, program);
+                if let ProgramStep::Start(start) = program
+                    && start.split.is_some()
+                {
+                    expected_pane_count += 1;
+                }
+            }
             types::Action::ClosePane { .. } => {
                 expected_pane_count = expected_pane_count.saturating_sub(1);
             }
@@ -75,10 +84,12 @@ pub fn validate(playbook: &Playbook, target_server: bool) -> Vec<String> {
                 }
             }
             types::Action::AssertScreen {
-                matches: Some(pattern),
-                ..
+                matches, resource, ..
             } => {
-                if let Err(e) = switchy_regex::Regex::new(pattern) {
+                validate_resource(&mut errors, step.index, playbook, resource.as_deref());
+                if let Some(pattern) = matches
+                    && let Err(e) = switchy_regex::Regex::new(pattern)
+                {
                     errors.push(format!(
                         "step {}: invalid regex pattern '{}': {}",
                         step.index, pattern, e
@@ -109,6 +120,45 @@ pub fn validate(playbook: &Playbook, target_server: bool) -> Vec<String> {
     }
 
     errors
+}
+
+fn validate_program_step(
+    errors: &mut Vec<String>,
+    step_index: usize,
+    playbook: &Playbook,
+    program: &ProgramStep,
+) {
+    if matches!(playbook.config.driver, types::PlaybookDriver::AttachSim) {
+        errors.push(format!(
+            "step {step_index}: {} needs @driver sandbox or real-attach; attach-sim has no terminal",
+            program.name()
+        ));
+    }
+    if let ProgramStep::Start(start) = program
+        && let ProgramSource::Resource(name) = &start.source
+    {
+        validate_resource(errors, step_index, playbook, Some(name));
+        // The file is there once the playbook was read from a file.
+        if let Some(path) = playbook.config.resources.get(name)
+            && path.is_absolute()
+            && let Err(error) = crate::program::check_file(path)
+        {
+            errors.push(format!("step {step_index}: program '{name}': {error:#}"));
+        }
+    }
+}
+
+fn validate_resource(
+    errors: &mut Vec<String>,
+    step_index: usize,
+    playbook: &Playbook,
+    name: Option<&str>,
+) {
+    if let Some(name) = name
+        && !playbook.config.resources.contains_key(name)
+    {
+        errors.push(format!("step {step_index}: no @resource is named '{name}'"));
+    }
 }
 
 fn validate_wait_for_event_step(

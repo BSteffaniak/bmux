@@ -1,0 +1,28 @@
+# A login that waits, for programs_own.dsl.
+[data]
+user = "ada"
+
+[[frame]]
+name = "ask"
+text = """
+{bold fg=yellow}Log in{/} as ${user}? {inverse}{{y/n}{/}
+漢字 {bg=#102030}${cols}x${rows}{/}
+"""
+cursor = [0, 14]
+[frame.keys]
+y = "wait"
+q = "exit 3"
+
+[[frame]]
+name = "wait"
+text = "Please wait, it is ${clock}"
+after = 1500
+then = "done"
+
+[[frame]]
+name = "done"
+text = "Welcome after ${elapsed} ms"
+[frame.signals]
+USR1 = "ask"
+[frame.keys]
+any = "ask"

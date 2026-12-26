@@ -1,0 +1,8 @@
+size 38x6
+cursor 0,14
+screen alternate
+|Log in as gr'ace? {y/n}
+|漢字 38x6
+style 0 0-5 bold fg=yellow
+style 0 18-22 inverse
+style 1 5-8 bg=#102030

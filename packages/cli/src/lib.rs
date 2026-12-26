@@ -57,6 +57,7 @@ pub async fn run_cli() -> bmux_error::Result<u8> {
 #[cfg_attr(
     not(any(
         feature = "bench",
+        feature = "playbook-host",
         all(unix, feature = "bundled-plugin-application-resurrection")
     )),
     expect(
@@ -71,6 +72,10 @@ fn run_pre_runtime_mode() -> bmux_error::Result<Option<u8>> {
         return bmux_bench_cli::run_from(arguments)
             .map(Some)
             .map_err(bmux_error::Error::msg);
+    }
+    #[cfg(feature = "playbook-host")]
+    if let Some(outcome) = bmux_playbook::program::relay::try_run(std::env::args_os().skip(1)) {
+        match outcome? {}
     }
     #[cfg(all(unix, feature = "bundled-plugin-application-resurrection"))]
     if let Some(code) =

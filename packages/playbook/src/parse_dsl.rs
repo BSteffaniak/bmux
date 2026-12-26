@@ -8,6 +8,8 @@ use std::time::Duration;
 
 use bmux_error::{Context, Result, bail};
 
+use crate::program::step::{DATA_PREFIX, ProgramStep};
+
 use super::types::{
     Action, Playbook, PlaybookConfig, PlaybookDriver, PlaybookRenderRowRef,
     PlaybookRenderRowSegmentRef, PlaybookRenderTraceOp, RenderAssertion, ServiceKind,
@@ -224,6 +226,22 @@ pub fn parse_action_line(line: &str) -> Result<Action> {
     let (action_name, rest) = split_first_token(line);
     let args = parse_kv_args(rest)?;
 
+    if ProgramStep::handles(action_name) {
+        let args = args
+            .into_iter()
+            .map(|(key, value)| {
+                // Data may hold newlines and other bytes a line cannot.
+                let value = if key.starts_with(DATA_PREFIX) {
+                    decode_text(&value)?
+                } else {
+                    value
+                };
+                Ok((key, value))
+            })
+            .collect::<Result<_>>()?;
+        return Ok(Action::Program(ProgramStep::parse(action_name, args)?));
+    }
+
     match action_name {
         "new-session" => Ok(Action::NewSession {
             name: args.get("name").cloned(),
@@ -324,14 +342,22 @@ pub fn parse_action_line(line: &str) -> Result<Action> {
             let scrollback = args
                 .get("scrollback")
                 .is_some_and(|value| value == "true" || value == "1");
-            if contains.is_none() && not_contains.is_none() && matches.is_none() {
-                bail!("assert-screen requires at least one of: contains, not_contains, matches");
-            }
+            let equals = args
+                .get("equals")
+                .map(|text| decode_text(text))
+                .transpose()?;
+            let resource = args.get("resource").cloned();
+            check_screen_assertion(
+                [&contains, &not_contains, &matches, &equals, &resource],
+                scrollback,
+            )?;
             Ok(Action::AssertScreen {
                 pane,
                 contains,
                 not_contains,
                 matches,
+                equals,
+                resource,
                 scrollback,
             })
         }
@@ -681,6 +707,31 @@ fn parse_quoted_value(input: &str, quote: char) -> Result<(String, &str)> {
     bail!("unterminated quoted string");
 }
 
+/// [`decode_c_escapes`] for a value that is text.
+fn decode_text(input: &str) -> Result<String> {
+    String::from_utf8(decode_c_escapes(input)?).context("the escapes make no UTF-8 text")
+}
+
+/// What `assert-screen` compares: contains, `not_contains`, matches, equals and
+/// resource, in this order.
+pub(super) fn check_screen_assertion(
+    [contains, not_contains, matches, equals, resource]: [&Option<String>; 5],
+    scrollback: bool,
+) -> Result<()> {
+    if [contains, not_contains, matches, equals, resource]
+        .iter()
+        .all(|expected| expected.is_none())
+    {
+        bail!(
+            "assert-screen requires at least one of: contains, not_contains, matches, equals, resource"
+        );
+    }
+    if scrollback && resource.is_some() {
+        bail!("assert-screen resource holds the visible screen, not the scrollback");
+    }
+    Ok(())
+}
+
 /// Decode C-style escape sequences in a string value into raw bytes.
 /// # Errors
 ///
@@ -869,6 +920,7 @@ snapshot id=final
                 not_contains,
                 matches,
                 scrollback,
+                ..
             } => {
                 assert_eq!(*pane, Some(0));
                 assert_eq!(contains.as_deref(), Some("hello world"));

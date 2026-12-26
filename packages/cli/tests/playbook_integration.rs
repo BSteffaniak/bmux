@@ -678,6 +678,207 @@ fn playbook_multi_pane() {
     }
 }
 
+/// Keeps every processor busier than it can be.
+struct Load {
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    threads: Vec<std::thread::JoinHandle<()>>,
+}
+
+impl Load {
+    fn start() -> Self {
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let processors = std::thread::available_parallelism().map_or(2, std::num::NonZero::get);
+        let threads = (0..processors * 2)
+            .map(|_| {
+                let stop = std::sync::Arc::clone(&stop);
+                std::thread::spawn(move || {
+                    while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                        std::hint::black_box((0..10_000_u64).sum::<u64>());
+                    }
+                })
+            })
+            .collect();
+        Self { stop, threads }
+    }
+}
+
+impl Drop for Load {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        for thread in self.threads.drain(..) {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// One run of two programs in two panes, with a resize in the middle.
+const PROGRAMS_RUN: &str = "\
+start-program name=processes seed=5 data.cores=2
+start-program name=log split=vertical seed=6
+advance ms=1300 pane=1
+advance ms=1300 pane=2
+send-keys keys='M\\e[B\\e[B' pane=1
+snapshot id='before'
+program-slow ms=5 bytes=50 pane=1
+resize-viewport cols=90 rows=16
+advance ms=35 pane=1
+snapshot id='half-drawn'
+program-slow ms=0 pane=1
+advance ms=700 pane=2
+snapshot id='after'
+program-signal signal=TERM pane=2
+assert-program state=killed signal=TERM pane=2
+snapshot id='ended'
+close-pane
+resize-viewport cols=120 rows=30
+";
+
+#[cfg(unix)]
+#[test]
+#[serial]
+fn programs_show_the_same_screens_in_100_runs_on_a_busy_machine() {
+    const PLAYBOOKS: usize = 4;
+    const RUNS: usize = 25;
+    let script = format!(
+        "@viewport cols=120 rows=30\n@shell sh\nnew-session\n{}",
+        PROGRAMS_RUN.repeat(RUNS)
+    );
+    let _load = Load::start();
+    let playbooks = (0..PLAYBOOKS)
+        .map(|_| {
+            let script = script.clone();
+            std::thread::spawn(move || {
+                let sandbox = BmuxCommandSandbox::new("programs-100-runs");
+                let path = sandbox.root.path().join("runs.dsl");
+                std::fs::write(&path, script).expect("write playbook");
+                let output = sandbox
+                    .command()
+                    .args(["playbook", "run", "--json"])
+                    .arg(&path)
+                    .output()
+                    .expect("run playbook");
+                let json: serde_json::Value = serde_json::from_slice(&output.stdout)
+                    .unwrap_or_else(|error| {
+                        panic!(
+                            "no JSON result: {error}\n{}",
+                            String::from_utf8_lossy(&output.stderr)
+                        )
+                    });
+                assert_eq!(json["pass"], true, "{}", json["error"]);
+                json["snapshots"].as_array().expect("snapshots").clone()
+            })
+        })
+        .collect::<Vec<_>>();
+    let snapshots = playbooks
+        .into_iter()
+        .flat_map(|playbook| playbook.join().expect("playbook thread"))
+        .collect::<Vec<_>>();
+    let runs = snapshots.chunks(4).collect::<Vec<_>>();
+    assert_eq!(runs.len(), PLAYBOOKS * RUNS);
+    let text = |index: usize, pane: usize| {
+        runs[0][index]["panes"][pane]["screen_text"]
+            .as_str()
+            .expect("screen text")
+    };
+    // The screens are the programs' and differ from step to step.
+    assert!(text(0, 0).contains("Tasks: 24"), "{}", text(0, 0));
+    assert!(text(0, 1).contains("12:00:01.300 "), "{}", text(0, 1));
+    assert_ne!(text(1, 0), text(2, 0));
+    // A pane keeps the last screen of the program that ended in it.
+    assert_eq!(text(3, 1), text(2, 1));
+    for (number, run) in runs.iter().enumerate() {
+        assert_eq!(*run, runs[0], "run {number} differs from the first");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+#[serial]
+fn programs_end_as_the_playbook_says() {
+    let (json, pass) = run_playbook_fixture("programs_ends.dsl");
+    assert!(pass, "programs should end as told: {json:#}");
+}
+
+#[cfg(unix)]
+#[test]
+#[serial]
+fn programs_keep_running_while_the_playbook_is_in_another_session() {
+    let (json, pass) = run_playbook_fixture("programs_two_sessions.dsl");
+    assert!(
+        pass,
+        "programs should outlast a change of session: {json:#}"
+    );
+    let panes = |index: usize| &json["snapshots"][index]["panes"];
+    assert!(!panes(0).is_null());
+    assert_eq!(panes(0), panes(1), "the program's screen changed meanwhile");
+
+    let (json, pass) = run_playbook_fixture("programs_other_session.dsl");
+    assert!(pass, "the program of session b should go on: {json:#}");
+}
+
+#[cfg(unix)]
+#[test]
+#[serial]
+fn programs_keep_running_behind_a_zoomed_pane() {
+    let (json, pass) = run_playbook_fixture("programs_zoomed.dsl");
+    assert!(pass, "programs should outlast a zoomed pane: {json:#}");
+}
+
+#[cfg(unix)]
+#[test]
+#[serial]
+fn a_long_advance_ends_with_the_playbook() {
+    let started = std::time::Instant::now();
+    let (json, pass) = run_playbook_fixture("programs_long_advance.dsl");
+    assert!(!pass, "it cannot be over in time: {json:#}");
+    assert_eq!(json["error"], "playbook deadline exceeded", "{json:#}");
+    let took = started.elapsed();
+    assert!(took < std::time::Duration::from_secs(60), "{took:?}");
+}
+
+#[cfg(unix)]
+#[test]
+#[serial]
+fn a_program_file_runs_and_its_screen_matches_a_screen_file() {
+    let (json, pass) = run_playbook_fixture("programs_own.dsl");
+    assert!(pass, "a program of one's own should run: {json:#}");
+}
+
+#[cfg(unix)]
+#[test]
+#[serial]
+fn programs_get_the_keys_mouse_and_pastes_of_a_real_attach() {
+    let (json, pass) = run_playbook_fixture("programs_real_attach.dsl");
+    assert!(pass, "programs should run under a real attach: {json:#}");
+}
+
+#[cfg(unix)]
+#[test]
+#[serial]
+fn a_program_on_real_time_moves_by_itself() {
+    let (json, pass) = run_playbook_fixture("programs_real_time.dsl");
+    assert!(pass, "the clock should move by itself: {json:#}");
+}
+
+#[cfg(unix)]
+#[test]
+#[serial]
+fn a_screen_that_differs_is_reported_with_the_file_to_keep() {
+    let (json, pass) = run_playbook_fixture("programs_screen_differs.dsl");
+    assert!(!pass, "the screen should differ: {json:#}");
+    let step = json["steps"]
+        .as_array()
+        .and_then(|steps| steps.last())
+        .expect("a failed step");
+    let detail = step["detail"].as_str().expect("detail");
+    assert!(
+        detail.contains("expected 'cursor 1,0', got 'cursor hidden'"),
+        "{detail}"
+    );
+    let actual = step["actual"].as_str().expect("the screen as it is");
+    assert!(actual.starts_with("size "), "{actual}");
+}
+
 #[test]
 fn playbook_wait_for_regex() {
     let (json, pass) = run_playbook_fixture("wait_for_regex.dsl");
@@ -922,6 +1123,15 @@ fn parse_and_validate_fixtures() {
         "echo_hello.dsl",
         "echo_assert.dsl",
         "multi_pane.dsl",
+        "programs_ends.dsl",
+        "programs_long_advance.dsl",
+        "programs_other_session.dsl",
+        "programs_two_sessions.dsl",
+        "programs_zoomed.dsl",
+        "programs_own.dsl",
+        "programs_real_attach.dsl",
+        "programs_real_time.dsl",
+        "programs_screen_differs.dsl",
         "wait_for_regex.dsl",
         "attach_scrollback.dsl",
         "send_keys_in_scrollback.dsl",
@@ -1485,6 +1695,67 @@ impl Drop for ProcessGuard {
             .stderr(std::process::Stdio::null())
             .status();
     }
+}
+
+#[cfg(unix)]
+#[test]
+#[serial]
+fn a_long_advance_ends_with_an_interactive_session() {
+    use std::io::{BufRead as _, BufReader, Write as _};
+
+    let sandbox = BmuxCommandSandbox::new("interactive-long-advance");
+    let mut child = sandbox
+        .command()
+        .args([
+            "playbook",
+            "interactive",
+            "--shell",
+            "sh",
+            "--timeout",
+            "10",
+        ])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("failed to spawn bmux playbook interactive");
+    let _guard = ProcessGuard::new(&child);
+    let mut ready = String::new();
+    BufReader::new(child.stdout.take().expect("stdout should be piped"))
+        .read_line(&mut ready)
+        .expect("failed to read ready message");
+    let ready: serde_json::Value = serde_json::from_str(&ready).expect("ready message");
+    let socket = ready["socket"].as_str().expect("socket path");
+    let mut stream = std::os::unix::net::UnixStream::connect(socket).expect("connect");
+    stream
+        .set_read_timeout(Some(std::time::Duration::from_secs(60)))
+        .expect("read timeout");
+    for dsl in [
+        "new-session",
+        "start-program name=log",
+        "advance ms=100000000000000",
+    ] {
+        let command = serde_json::json!({"op": "command", "request_id": dsl, "dsl": dsl});
+        writeln!(stream, "{command}").expect("failed to write a command");
+    }
+    let answers: Vec<serde_json::Value> = BufReader::new(stream)
+        .lines()
+        .map(|line| line.expect("the session should answer when its time is over"))
+        .map(|line| serde_json::from_str(&line).expect("an answer"))
+        .collect();
+    child.wait().expect("the session should end");
+    let answer = |id: &str| {
+        answers
+            .iter()
+            .find(|answer| answer["request_id"] == id)
+            .unwrap_or_else(|| panic!("no answer to {id}: {answers:#?}"))
+    };
+    assert_eq!(answer("start-program name=log")["status"], "ok");
+    let advance = answer("advance ms=100000000000000");
+    assert_ne!(advance["status"], "ok", "{advance:#}");
+    assert!(
+        advance.to_string().contains("session timeout exceeded"),
+        "{advance:#}"
+    );
 }
 
 #[switchy_async::test]
