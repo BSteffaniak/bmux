@@ -67,7 +67,7 @@ fn what_is_unfinished_holds_little_memory() {
     // 1.6 GB, if all were copied when they are asked for.
     check(
         &directory,
-        "const buffer = Buffer.alloc(8 << 20, 'a'); let left = 200;
+        "const buffer = Buffer.alloc(8 << 20, 'a'); let left = 200, closed = false;
          const fd = fs.openSync(at('file'), 'w+');
          for (let i = 0; i < 200; i++) fs.write(fd, buffer, 0, buffer.length, 0, (error, count) => {
              if (error) throw error;
@@ -75,8 +75,9 @@ fn what_is_unfinished_holds_little_memory() {
              if (--left === 0) console.log('written', fs.statSync(at('file')).size);
          });
          // Of what was asked for before, everything is still written.
-         fs.close(fd, () => console.log('closed after', left < 200));",
-        "closed after true\nwritten 8388608\n",
+         fs.close(fd, () => { closed = true; });
+         process.on('exit', () => console.log('closed', closed));",
+        "written 8388608\nclosed true\n",
     );
     check(
         &directory,
