@@ -22,6 +22,17 @@ pub(crate) type Authorization =
 
 type SpawnAuthorization = Arc<dyn Fn() -> Authorization + Send + Sync>;
 
+/// How far a pane's output capture has come, from [`ExecutionCapture::capture_state`].
+pub(super) struct CaptureState {
+    pub(super) failure: Option<String>,
+    /// The output ended and all that is held of it is stored.
+    pub(super) ended: bool,
+    /// Ended, with nothing dropped.
+    pub(super) complete: bool,
+    /// How much output is both stored and published.
+    pub(super) watermark: u64,
+}
+
 pub(super) struct ExecutionCapture {
     /// The pane's terminal session, once its leader has been spawned. Its lock is
     /// the control fence: leader exit, stops and retirement serialize on it.
@@ -124,13 +135,40 @@ impl ExecutionCapture {
     }
 
     pub(super) fn capture_failure(&self) -> Option<String> {
+        self.capture_state().failure
+    }
+
+    /// The capture at one moment. What is said together of a capture must come from one of
+    /// these: its writer commits the end of the output while others ask.
+    pub(super) fn capture_state(&self) -> CaptureState {
+        // Drained first: what was read before is then final.
+        let drained = self.output_drained.load(Ordering::SeqCst);
+        let watermark = self.output_watermark.load(Ordering::SeqCst);
+        let failed = |error: std::io::Error| CaptureState {
+            failure: Some(error.to_string()),
+            ended: false,
+            complete: false,
+            watermark: 0,
+        };
         match self.writer() {
             Ok(Some(writer)) => match writer.progress() {
-                Ok(progress) => progress.failure.or(progress.boundary.error),
-                Err(error) => Some(error.to_string()),
+                Ok(progress) => CaptureState {
+                    ended: drained && progress.failure.is_none() && progress.boundary.ended(),
+                    complete: drained
+                        && progress.failure.is_none()
+                        && progress.boundary.complete(),
+                    watermark: progress.boundary.bytes.min(watermark),
+                    failure: progress.failure.or(progress.boundary.error),
+                },
+                Err(error) => failed(error),
             },
-            Ok(None) => None,
-            Err(error) => Some(error.to_string()),
+            Ok(None) => CaptureState {
+                failure: None,
+                ended: drained,
+                complete: drained,
+                watermark,
+            },
+            Err(error) => failed(error),
         }
     }
 
@@ -139,31 +177,6 @@ impl ExecutionCapture {
             writer.fail(reason);
         }
         self.record_error(reason.to_string());
-    }
-
-    pub(super) fn durable_capture_complete(&self) -> bool {
-        match self.writer() {
-            Ok(Some(writer)) => writer.progress().is_ok_and(|progress| {
-                progress.boundary.eof
-                    && progress.boundary.error.is_none()
-                    && progress.failure.is_none()
-            }),
-            Ok(None) => self.output_drained.load(Ordering::SeqCst),
-            Err(_) => false,
-        }
-    }
-
-    pub(super) fn durable_watermark(&self) -> u64 {
-        match self.writer() {
-            Ok(Some(writer)) => writer.progress().map_or(0, |progress| {
-                progress
-                    .boundary
-                    .bytes
-                    .min(self.output_watermark.load(Ordering::SeqCst))
-            }),
-            Ok(None) => self.output_watermark.load(Ordering::SeqCst),
-            Err(_) => 0,
-        }
     }
 
     // Resize freezes capture publication, then waits without holding parser locks.
@@ -544,7 +557,8 @@ fn status_of(
     cleanup_acknowledged: bool,
 ) -> Result<ExecutionStatus, ExecutionError> {
     let outcome = execution.outcome.lock().map_err(failed)?;
-    let error = outcome.2.clone().or_else(|| execution.capture_failure());
+    let capture = execution.capture_state();
+    let error = outcome.2.clone().or_else(|| capture.failure.clone());
     switchy_log::debug!(
         exit_code = ?outcome.0,
         signal = ?outcome.1,
@@ -563,11 +577,12 @@ fn status_of(
             bmux_pane_runtime_plugin_api::pane_runtime_execution_v4::TerminalSessionEnd::Draining
         } else { bmux_pane_runtime_plugin_api::pane_runtime_execution_v4::TerminalSessionEnd::Active },
         terminal_session_ended: execution.terminal_session_ended.load(Ordering::SeqCst),
-        capture_integrity: if execution.capture_failure().is_some() {
-            bmux_pane_runtime_plugin_api::pane_runtime_execution_v4::TerminalCaptureIntegrity::Incomplete
-        } else if execution.durable_capture_complete() && execution.output_drained.load(Ordering::SeqCst) {
+        capture_integrity: if capture.complete {
             bmux_pane_runtime_plugin_api::pane_runtime_execution_v4::TerminalCaptureIntegrity::Complete
-        } else if outcome.2.is_some() { bmux_pane_runtime_plugin_api::pane_runtime_execution_v4::TerminalCaptureIntegrity::Incomplete
+        } else if error.is_some()
+            // The capture dropped its oldest output.
+            || capture.ended
+        { bmux_pane_runtime_plugin_api::pane_runtime_execution_v4::TerminalCaptureIntegrity::Incomplete
         } else { bmux_pane_runtime_plugin_api::pane_runtime_execution_v4::TerminalCaptureIntegrity::Capturing },
         cleanup_complete: execution.cleanup_complete(cleanup_acknowledged),
         execution: reference.clone(),
@@ -581,8 +596,8 @@ fn status_of(
         exit_code: if outcome.1.is_none() { outcome.0 } else { None },
         signal: outcome.1.clone(),
         error,
-        output_drained: execution.output_drained.load(Ordering::SeqCst) && execution.durable_capture_complete(),
-        output_watermark: execution.durable_watermark(),
+        output_drained: capture.ended,
+        output_watermark: capture.watermark,
     })
 }
 
@@ -769,6 +784,47 @@ fn capture_screen(
         },
         revision,
     ))
+}
+
+/// The last `max_lines` logical lines of the main screen, its scrollback included, as far as
+/// one response holds them.
+pub(crate) fn history(
+    host: &crate::runtime::PaneRuntimeHost,
+    reference: &ExecutionRef,
+    max_lines: u32,
+) -> Result<bmux_pane_runtime_plugin_api::pane_runtime_capture_v1::CaptureHistory, ExecutionError> {
+    // A long scrollback takes a while to read: not under the runtime manager.
+    let terminal_grid = with_pane(host, reference, |pane| Ok(Arc::clone(&pane.terminal_grid)))?;
+    let (text, truncated, alternate_screen) = {
+        let stream = terminal_grid.lock().map_err(failed)?;
+        let grid = stream.grid();
+        (
+            bmux_terminal_grid::main_content_text(grid),
+            grid.history_truncated(),
+            grid.mode() == bmux_terminal_grid::GridMode::Alternate,
+        )
+    };
+    let total = text.lines().count();
+    let mut budget = super::RESPONSE_OUTPUT_BUDGET;
+    let mut lines: Vec<String> = text
+        .lines()
+        .rev()
+        .take(usize::try_from(max_lines).unwrap_or(usize::MAX))
+        .take_while(|line| {
+            // Each line's length is encoded beside it.
+            let left = budget.checked_sub(line.len() + 16);
+            budget = left.unwrap_or(0);
+            left.is_some()
+        })
+        .map(str::to_owned)
+        .collect();
+    lines.reverse();
+    Ok(bmux_pane_runtime_plugin_api::pane_runtime_capture_v1::CaptureHistory {
+        lines,
+        total: u64::try_from(total).map_err(failed)?,
+        truncated,
+        alternate_screen,
+    })
 }
 
 pub(crate) fn validate_options(options: &ProgramOptions) -> Result<(), ExecutionError> {
@@ -1835,17 +1891,54 @@ mod tests {
         writer.wait_committed(ticket).unwrap();
         // Disk may run ahead of projection, but v4 status cannot claim unseen
         // projected bytes. Nor does observed live EOF imply durable clean EOF.
-        assert_eq!(execution.durable_watermark(), 0);
+        assert_eq!(execution.capture_state().watermark, 0);
         execution.output_watermark.store(4, super::Ordering::SeqCst);
-        assert_eq!(execution.durable_watermark(), 4);
+        assert_eq!(execution.capture_state().watermark, 4);
         execution
             .output_drained
             .store(true, super::Ordering::SeqCst);
-        assert!(!execution.durable_capture_complete());
+        assert!(!execution.capture_state().complete);
         let end = writer.reserve_end().unwrap().end(None).unwrap();
         writer.wait_committed(end).unwrap();
-        assert!(execution.durable_capture_complete());
+        assert!(execution.capture_state().complete);
         owner.take().join().unwrap();
+    }
+
+    #[switchy_async::test]
+    async fn a_status_read_while_the_capture_ends_never_calls_it_cut() {
+        use bmux_pane_runtime_plugin_api::pane_runtime_execution_v4::TerminalCaptureIntegrity;
+        let reference = super::ExecutionRef {
+            session_id: crate::ids::new_uuid(),
+            pane_id: crate::ids::new_uuid(),
+            execution_token: crate::ids::new_uuid(),
+        };
+        for _ in 0..50 {
+            let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+            let capture =
+                super::super::durable_capture::DurableCapture::create(root.path()).unwrap();
+            let (writer, mut owner) =
+                super::super::capture_writer::CaptureWriter::start(capture).unwrap();
+            let execution = super::ExecutionCapture::default();
+            *execution.capture_writer.lock().unwrap() = Some(writer.clone());
+            // As the PTY reader leaves it: drained, with the end admitted and not yet stored.
+            execution
+                .output_drained
+                .store(true, super::Ordering::SeqCst);
+            let before = super::status_of(&reference, &execution, true, true).unwrap();
+            assert_eq!(before.capture_integrity, TerminalCaptureIntegrity::Capturing);
+            assert!(!before.output_drained);
+            writer.reserve_end().unwrap().end(None).unwrap();
+            loop {
+                let status = super::status_of(&reference, &execution, true, true).unwrap();
+                assert_eq!(status.error, None);
+                if status.output_drained {
+                    assert_eq!(status.capture_integrity, TerminalCaptureIntegrity::Complete);
+                    break;
+                }
+                assert_eq!(status.capture_integrity, TerminalCaptureIntegrity::Capturing);
+            }
+            owner.take().join().unwrap();
+        }
     }
 
     #[switchy_async::test]
@@ -1860,7 +1953,7 @@ mod tests {
             .output_drained
             .store(true, super::Ordering::SeqCst);
         writer.fail("injected persistence failure");
-        assert!(!execution.durable_capture_complete());
+        assert!(!execution.capture_state().complete);
         assert_eq!(
             execution.capture_failure().as_deref(),
             Some("injected persistence failure")

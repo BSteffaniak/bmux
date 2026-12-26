@@ -288,3 +288,118 @@ fn drive_refuses_a_home_other_users_can_write() {
     std::fs::set_permissions(&drive, std::fs::Permissions::from_mode(0o700))
         .expect("restore drive home");
 }
+
+/// Echoes numbers as told, one command per line: enough output to pass a small capture limit.
+const NUMBERS: &str = r#"stty -echo; echo up; while read -r what count tag; do
+case $what in
+    numbers) seq 1 "$count";;
+    bad) printf '\377\n';;
+    quit) exit 3;;
+esac
+echo "done $tag"
+done"#;
+
+/// Type a command, wait for the program's answer, and return both reports.
+fn number(home: &Home, command: &str, tag: &str) -> [serde_json::Value; 2] {
+    let typed = home.json(&["type", &format!("{command} {tag}"), "--enter"]);
+    let shown = home.json(&["wait", "--text", &format!("done {tag}")]);
+    for report in [&typed, &shown] {
+        assert_eq!(report["ok"], true, "{report:#}");
+    }
+    [typed, shown]
+}
+
+fn notes(reports: &[serde_json::Value]) -> String {
+    reports
+        .iter()
+        .filter_map(|report| report["notes"].as_array())
+        .flatten()
+        .filter_map(|note| note.as_str())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn capture_read(reports: &[serde_json::Value]) -> u64 {
+    reports
+        .iter()
+        .map(|report| {
+            report["output"]["capture_bytes_read"]
+                .as_u64()
+                .expect("each action reports what it read")
+        })
+        .sum()
+}
+
+#[test]
+fn a_program_outlives_its_capture_limit_and_each_action_reads_only_new_output() {
+    let home = Home::new();
+    let start = home.json(&[
+        "start",
+        "--name",
+        "numbers",
+        "--capture-limit",
+        "64KiB",
+        "--",
+        "sh",
+        "-c",
+        NUMBERS,
+    ]);
+    assert_eq!(start["ok"], true, "{start:#}");
+    assert_eq!(home.json(&["wait", "--text", "up"])["ok"], true);
+
+    let before = number(&home, "numbers 5", "small-1");
+    assert!(!notes(&before).contains("capture"), "{before:#?}");
+    // About 56 KB: past three quarters of the limit, and not past the limit.
+    let near = number(&home, "numbers 9500", "near");
+    assert!(notes(&near).contains("three quarters"), "{near:#?}");
+    // Several times the limit.
+    let past = number(&home, "numbers 60000", "past");
+    assert!(notes(&past).contains("dropped its oldest"), "{past:#?}");
+
+    // The program goes on, an action costs what the program wrote for it, and the
+    // warnings are not repeated.
+    let after = number(&home, "numbers 5", "small-2");
+    assert!(!notes(&after).contains("capture"), "{after:#?}");
+    assert!(
+        capture_read(&after) <= capture_read(&before) + 1024,
+        "before {before:#?}\nafter {after:#?}"
+    );
+    assert!(capture_read(&after) > 0, "{after:#?}");
+
+    // Problems after the limit are still found.
+    let bad = number(&home, "bad 0", "bad");
+    assert!(
+        bad.iter()
+            .filter_map(|report| report["new_findings"].as_array())
+            .flatten()
+            .any(|finding| finding["id"] == "invalid-utf8"),
+        "{bad:#?}"
+    );
+
+    // Each action that lost output says so, not only the first.
+    let tail = number(&home, "numbers 40000", "tail");
+    assert!(notes(&tail).contains("neither counted nor"), "{tail:#?}");
+    let history = home.json(&["look", "--history", "3"]);
+    assert_eq!(
+        history["history"]["lines"],
+        serde_json::json!(["39999", "40000", "done tail"]),
+        "{history:#}"
+    );
+
+    // Nothing calls the cut capture whole.
+    let lint = home.json(&["lint"]);
+    assert_eq!(lint["lint"]["truncated"], true, "{lint:#}");
+    assert!(
+        notes(std::slice::from_ref(&lint)).contains("dropped its oldest"),
+        "{lint:#}"
+    );
+
+    home.json(&["type", "quit", "--enter"]);
+    let ended = home.json(&["wait", "--exit"]);
+    assert_eq!(ended["settled"]["state"], "exited", "{ended:#}");
+    assert_eq!(ended["settled"]["exit_code"], 3, "{ended:#}");
+    let stopped = home.json(&["stop"]);
+    assert_eq!(stopped["lint"]["truncated"], true, "{stopped:#}");
+    let script = stopped["script"].as_str().expect("stop reports the script");
+    assert!(script.contains("--capture-limit 65536"), "{script}");
+}

@@ -191,6 +191,7 @@ async fn execute(
     let mut status =
         crate::process_commands::execute_interactive_start(context, launch, environment).await?;
     let mut artifacts = Vec::<PathBuf>::new();
+    let mut gif_error = None;
     let mut terminal_restored = None;
     let mut owned_server_cleanup_acknowledged = None;
     let outcome = complete(
@@ -198,11 +199,13 @@ async fn execute(
         &options,
         &mut status,
         &mut artifacts,
+        &mut gif_error,
         &mut terminal_restored,
         &mut owned_server_cleanup_acknowledged,
     )
     .await;
-    let code = if outcome.is_ok() {
+    let ok = outcome.is_ok() && gif_error.is_none();
+    let code = if ok {
         status
             .exit_code
             .map_or(1, |code| i32::try_from(code.min(255)).unwrap_or(1))
@@ -212,7 +215,14 @@ async fn execute(
     let recording_path = Path::new(&status.runtime_root)
         .join("state/recordings")
         .join(status.recording_id.to_string());
-    let mut report = serde_json::json!({"schema_version":4,"ok":outcome.is_ok(),"status":status,"artifacts":artifacts,"recording_path":recording_path,"owned_server_cleanup_acknowledged":owned_server_cleanup_acknowledged});
+    let mut report = serde_json::json!({"schema_version":4,"ok":ok,"capture_complete":status.durable_recording_complete,"status":status,"artifacts":artifacts,"recording_path":recording_path,"owned_server_cleanup_acknowledged":owned_server_cleanup_acknowledged});
+    if let Some(warning) = crate::process_runtime::finalized_warning(&status) {
+        report["warning"] = serde_json::Value::String(warning);
+    }
+    if let Some(error) = gif_error {
+        // The run and its other artifacts are whole: there is nothing to recover.
+        report["error"] = serde_json::Value::String(error);
+    }
     if let Err(error) = outcome {
         report["error"] = serde_json::Value::String(format!("{error:#}"));
         report["error_kind"] = serde_json::Value::String(format!(
@@ -220,7 +230,8 @@ async fn execute(
             crate::interactive_terminal::failure_kind(&error)
         ));
         report["terminal_restored"] = serde_json::to_value(terminal_restored)?;
-        report["recovery_required"] = serde_json::Value::Bool(true);
+        // A finalized run is whole or cut for good: only its export or cleanup failed.
+        report["recovery_required"] = serde_json::Value::Bool(!status.capture_finalized);
         report["automatic_relaunch"] = serde_json::Value::Bool(false);
     } else {
         report["terminal_restored"] = serde_json::Value::Bool(true);
@@ -233,6 +244,7 @@ async fn complete(
     options: &Options,
     status: &mut process::RunStatus,
     artifacts: &mut Vec<PathBuf>,
+    gif_error: &mut Option<String>,
     terminal_restored: &mut Option<bool>,
     owned_server_cleanup_acknowledged: &mut Option<bool>,
 ) -> Result<()> {
@@ -293,11 +305,12 @@ async fn complete(
     *status = process::client::finish(&mut dedicated.client, status.run_id, status.revision, false)
         .await?
         .map_err(|error| bmux_error::err!("recording finalization: {error:?}"))?;
+    // A capture past its limit finishes incomplete, and the report says so.
     ensure!(
-        status.capture_finalized && status.durable_recording_complete && status.timing_complete,
+        status.capture_finalized && status.timing_complete,
         "recording is not durably complete"
     );
-    let exported = export(context, options, status, artifacts).await;
+    let exported = export(context, options, status, artifacts, gif_error).await;
     // Finalized evidence survives export failure; cleanup targets only this
     // finalized owned runtime. Preserve export's original failure if both fail.
     let cleaned = crate::process_bootstrap::cleanup(context, status.run_id).await;
@@ -319,6 +332,7 @@ async fn export(
     options: &Options,
     status: &process::RunStatus,
     artifacts: &mut Vec<PathBuf>,
+    gif_error: &mut Option<String>,
 ) -> Result<()> {
     if options.output.is_none() && options.gif.is_none() {
         return Ok(());
@@ -333,7 +347,12 @@ async fn export(
         output.to_str().context("output path is not UTF-8")?.into(),
     ];
     let gif = options.gif.is_some() || options.exports.iter().any(|format| format == "gif");
-    for format in &options.exports {
+    let mut exports = options.exports.clone();
+    if options.output.is_some() && exports.is_empty() {
+        // The directory gets the default formats, whether or not a GIF is asked for too.
+        exports = ["text", "raw", "events"].map(String::from).to_vec();
+    }
+    for format in &exports {
         finish.arguments.extend(["--export".into(), format.clone()]);
     }
     if gif && !options.exports.iter().any(|format| format == "gif") {
@@ -341,7 +360,10 @@ async fn export(
     }
     let (report, _) = crate::process_commands::execute(&finish, "finish").await?;
     *artifacts = serde_json::from_value(report["artifacts"].clone())?;
-    if let Some(destination) = &options.gif {
+    *gif_error = report["gif_error"].as_str().map(String::from);
+    if gif_error.is_none()
+        && let Some(destination) = &options.gif
+    {
         publish_gif(&output.join("output.gif"), destination)?;
         artifacts.retain(|path| path != &output.join("output.gif"));
         artifacts.push(destination.clone());

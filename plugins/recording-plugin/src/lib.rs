@@ -329,6 +329,7 @@ impl Plugin for RecordingPlugin {
         d.provide::<dyn provides::recording_state::v1::RecordingState>()
             .provide::<dyn provides::recording_commands::v3::RecordingCommands>()
             .provide::<dyn provides::recording_process_v4::v1::RecordingProcessV4>()
+            .provide::<dyn provides::recording_process_capture_v1::v1::RecordingProcessCaptureV1>()
             .provide::<dyn provides::recording_process_presentation_v1::v1::RecordingProcessPresentationV1>()
             .provide::<dyn provides::recording_process_live_presentation_v1::v1::RecordingProcessLivePresentationV1>()
             .provide::<dyn provides::recording_process_human_input_v1::v1::RecordingProcessHumanInputV1>()

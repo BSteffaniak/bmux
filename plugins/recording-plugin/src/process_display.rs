@@ -9,6 +9,21 @@ use std::io::Read;
 use std::path::Path;
 use switchy_uuid::Uuid;
 
+/// As much output as the largest `capture_limit_bytes` can hold: a whole capture is never
+/// refused for its size alone.
+const MAX_OUTPUT_BYTES: usize = 256 * 1024 * 1024;
+/// The replayed screens, which the GIF renderer holds in memory.
+const MAX_DISPLAY_BYTES: usize = 256 * 1024 * 1024;
+
+fn ensure_display_fits(display: &[u8]) -> Result<()> {
+    ensure!(
+        display.len() <= MAX_DISPLAY_BYTES,
+        "a GIF of this run needs more than {MAX_DISPLAY_BYTES} bytes of screens; a larger \
+         capture limit does not help, export text, raw or events instead"
+    );
+    Ok(())
+}
+
 pub(crate) fn replay(directory: &Path, recording_id: Uuid, cols: u16, rows: u16) -> Result<String> {
     if directory.join("capture-format.json").try_exists()? {
         return replay_ordered(directory, recording_id, cols, rows);
@@ -70,7 +85,7 @@ pub(crate) fn replay(directory: &Path, recording_id: Uuid, cols: u16, rows: u16)
                 let origin = *output_origin.get_or_insert(event.mono_ns);
                 last = event.mono_ns.saturating_sub(origin);
                 ensure!(
-                    canonical_raw.len().saturating_add(data.len()) <= 64 * 1024 * 1024,
+                    canonical_raw.len().saturating_add(data.len()) <= MAX_OUTPUT_BYTES,
                     "canonical output projection exceeds bound"
                 );
                 canonical_raw.extend_from_slice(&data);
@@ -84,10 +99,7 @@ pub(crate) fn replay(directory: &Path, recording_id: Uuid, cols: u16, rows: u16)
                         },
                     },
                 )?;
-                ensure!(
-                    output.len() <= 64 * 1024 * 1024,
-                    "replay display limit exceeded; refusing incomplete timeline"
-                );
+                ensure_display_fits(&output)?;
             }
         }
     }
@@ -110,29 +122,28 @@ fn replay_ordered(directory: &Path, recording_id: Uuid, cols: u16, rows: u16) ->
     };
     let _: TerminalCaptureFormat =
         serde_json::from_slice(&std::fs::read(directory.join("capture-format.json"))?)?;
-    let bytes = std::fs::read(directory.join("capture.events"))?;
-    ensure!(
-        bytes.len() <= 256 * 1024 * 1024,
-        "ordered capture exceeds bound"
-    );
+    // Framed as JSON, the events are several times the output: read them as they are used.
+    let file = std::fs::File::open(directory.join("capture.events"))?;
+    let mut remaining = file.metadata()?.len();
+    let mut reader = std::io::BufReader::new(file);
     let (mut output, mut stream) = open_replay_stream(recording_id, cols, rows)?;
-    let mut reader = std::io::Cursor::new(bytes);
     let mut raw = Vec::new();
     let mut last = 0;
-    while reader.position() < u64::try_from(reader.get_ref().len())? {
+    while remaining > 0 {
         let mut length = [0; 4];
         reader.read_exact(&mut length)?;
         let length = usize::try_from(u32::from_le_bytes(length))?;
         ensure!(length <= 65536, "ordered capture frame exceeds bound");
         let mut bytes = vec![0; length];
         reader.read_exact(&mut bytes)?;
+        remaining = remaining.saturating_sub(4 + u64::try_from(length)?);
         let event: TerminalCaptureEvent = serde_json::from_slice(&bytes)?;
         ensure!(event.mono_ns >= last, "ordered capture time regressed");
         last = event.mono_ns;
         match event.event {
             TerminalCaptureEventKind::Output { data } => {
                 ensure!(
-                    raw.len().saturating_add(data.len()) <= 64 * 1024 * 1024,
+                    raw.len().saturating_add(data.len()) <= MAX_OUTPUT_BYTES,
                     "ordered raw exceeds bound"
                 );
                 raw.extend_from_slice(&data);
@@ -164,10 +175,7 @@ fn replay_ordered(directory: &Path, recording_id: Uuid, cols: u16, rows: u16) ->
                 },
             },
         )?;
-        ensure!(
-            output.len() <= 64 * 1024 * 1024,
-            "ordered display exceeds bound"
-        );
+        ensure_display_fits(&output)?;
     }
     ensure!(
         std::fs::read(directory.join("output.live"))? == raw,

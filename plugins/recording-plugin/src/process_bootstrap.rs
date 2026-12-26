@@ -437,6 +437,18 @@ fn isolated_config(context: &NativeCommandContext, paths: &ConfigPaths) -> Resul
     let mut config = format!(
         "[general]\ndefault_shell = '/bin/sh'\n[plugins]\nenabled = {enabled_json}\n[plugins.settings.\"bmux.recording\"]\nprocess-runtime-root = {runtime}\n"
     );
+    // The one product setting inherited: how much output a recording can hold.
+    if let Some(limit) = context
+        .plugin_settings_map
+        .get("bmux.pane_runtime")
+        .and_then(|settings| settings.get("execution"))
+        .and_then(|execution| execution.get("capture_limit_bytes")?.as_integer())
+    {
+        writeln!(
+            config,
+            "[plugins.settings.\"bmux.pane_runtime\".execution]\ncapture_limit_bytes = {limit}"
+        )?;
+    }
     let disabled: Vec<_> = context
         .registered_plugins
         .iter()
@@ -846,7 +858,18 @@ mod tests {
                 Some("/plugins/unrelated/unrelated.toml"),
             ),
         ];
+        context.plugin_settings_map.insert(
+            "bmux.pane_runtime".into(),
+            serde_json::from_value(serde_json::json!({
+                "execution": {"capture_limit_bytes": 1_048_576, "sweep_on_exit": false},
+            }))
+            .unwrap(),
+        );
         let config = isolated_config(&context, &paths(Path::new("/dedicated"))).unwrap();
+        assert!(config.contains(
+            "[plugins.settings.\"bmux.pane_runtime\".execution]\ncapture_limit_bytes = 1048576\n"
+        ));
+        assert!(!config.contains("sweep_on_exit"));
         assert!(config.contains(
             "[plugins.sources.\"bmux.recording\"]\nsource = \"dynamic\"\nmanifest = \"/plugins/recording/recording.toml\"\n"
         ));
