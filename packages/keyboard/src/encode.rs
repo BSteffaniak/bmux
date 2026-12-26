@@ -111,8 +111,8 @@ pub fn encode_key_event(
 
 /// Determine whether a key stroke requires enhanced (CSI u) encoding.
 ///
-/// Returns true when the key has modifiers that legacy encoding would silently
-/// lose.
+/// Returns true when the key has modifiers that legacy encoding would lose, or
+/// (navigation and function keys) name differently: Meta and Super.
 #[cfg(feature = "csi-u")]
 const fn needs_enhanced_encoding(stroke: &KeyStroke) -> bool {
     let mods = stroke.modifiers;
@@ -122,7 +122,7 @@ const fn needs_enhanced_encoding(stroke: &KeyStroke) -> bool {
     let has_command_like_modifier = mods.super_key || mods.hyper || mods.meta;
 
     match stroke.key {
-        // Chars: legacy handles Ctrl+alpha, Alt+char, and Shift+alpha (uppercase).
+        // Chars: legacy handles Ctrl (control codes), Alt+char, and Shift+alpha (uppercase).
         // Need CSI u only for command-like modifiers.
         KeyCode::Char(_) => has_command_like_modifier,
 
@@ -134,12 +134,12 @@ const fn needs_enhanced_encoding(stroke: &KeyStroke) -> bool {
             mods.ctrl || mods.shift || has_command_like_modifier
         }
 
-        // Arrows: legacy only handles Shift (param 2).
+        // Arrows, navigation and F-keys: the same bytes as legacy but for command-like
+        // modifiers, whose bits differ (xterm's Meta is the protocol's Super).
         KeyCode::Up | KeyCode::Down | KeyCode::Left | KeyCode::Right => {
             mods.ctrl || mods.alt || has_command_like_modifier
         }
 
-        // Navigation + F-keys: legacy has no modifier encoding at all.
         KeyCode::Home
         | KeyCode::End
         | KeyCode::PageUp
@@ -289,8 +289,7 @@ mod tests {
     }
 
     #[test]
-    fn ctrl_up_not_enhanced_drops_modifier() {
-        // Legacy encoding for arrows only handles Shift, so Ctrl+Up becomes plain Up.
+    fn ctrl_up_not_enhanced_is_xterms_form() {
         let stroke = KeyStroke::with_modifiers(
             KeyCode::Up,
             Modifiers {
@@ -298,7 +297,7 @@ mod tests {
                 ..Modifiers::NONE
             },
         );
-        assert_eq!(encode_key(&stroke, false).unwrap(), b"\x1b[A");
+        assert_eq!(encode_key(&stroke, false).unwrap(), b"\x1b[1;5A");
     }
 
     #[test]

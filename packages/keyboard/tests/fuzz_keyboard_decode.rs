@@ -40,6 +40,37 @@ const KEYS: &[KeyCode] = &[
     KeyCode::F(12),
 ];
 
+/// Keys the legacy round trip covers besides [`KEYS`]: the characters Ctrl makes control codes
+/// of, every function key, and one past them.
+const LEGACY_KEYS: &[KeyCode] = &[
+    KeyCode::Char('@'),
+    KeyCode::Char('2'),
+    KeyCode::Char('['),
+    KeyCode::Char('\\'),
+    KeyCode::Char(']'),
+    KeyCode::Char('^'),
+    KeyCode::Char('6'),
+    KeyCode::Char('_'),
+    KeyCode::Char('?'),
+    KeyCode::F(2),
+    KeyCode::F(3),
+    KeyCode::F(6),
+    KeyCode::F(7),
+    KeyCode::F(8),
+    KeyCode::F(9),
+    KeyCode::F(10),
+    KeyCode::F(11),
+    KeyCode::F(13),
+    KeyCode::F(14),
+    KeyCode::F(15),
+    KeyCode::F(16),
+    KeyCode::F(17),
+    KeyCode::F(18),
+    KeyCode::F(19),
+    KeyCode::F(20),
+    KeyCode::F(21),
+];
+
 /// Number of modifier flags; combinations are `0..1 << MODIFIER_FLAGS`.
 const MODIFIER_FLAGS: u32 = 6;
 
@@ -172,17 +203,36 @@ struct LossyRule {
     loses: fn(KeyCode, u32) -> bool,
 }
 
+/// Whether `key` sends one byte (or character) unmodified, not an escape sequence.
+const fn sends_a_byte(key: KeyCode) -> bool {
+    matches!(
+        key,
+        KeyCode::Char(_)
+            | KeyCode::Enter
+            | KeyCode::Tab
+            | KeyCode::Backspace
+            | KeyCode::Escape
+            | KeyCode::Space
+    )
+}
+
 const LEGACY_LOSSY: &[LossyRule] = &[
     LossyRule {
-        why: "a modifier that changes no byte is dropped: legacy has no super, \
-         hyper or meta, no modified navigation or function keys, and no \
-         shifted or control form of most non-letter keys",
+        why: "a modifier that changes no byte is dropped: legacy has no super or \
+         hyper, meta only on navigation and function keys, and no shifted or \
+         control form of some other keys",
         loses: modifier_changes_nothing,
     },
     LossyRule {
-        why: "Alt is sent as an ESC prefix, which the legacy decoder leaves to its \
-         caller",
-        loses: |_, bits| modifiers(bits).alt,
+        why: "Alt on keys that send a byte is an ESC prefix, which the legacy \
+         decoder leaves to its caller",
+        loses: |key, bits| modifiers(bits).alt && sends_a_byte(key),
+    },
+    LossyRule {
+        why: "keys that share a control code decode as one of them",
+        loses: |key, bits| {
+            modifiers(bits).ctrl && matches!(key, KeyCode::Char('/' | '@' | '2' | '6' | '?' | '['))
+        },
     },
     LossyRule {
         why: "non-ASCII characters are sent as UTF-8, which the legacy decoder \
@@ -198,11 +248,11 @@ const LEGACY_LOSSY: &[LossyRule] = &[
 
 #[test]
 fn legacy_encoding_round_trips_except_declared_losses() {
-    for &key in KEYS {
+    for &key in KEYS.iter().chain(LEGACY_KEYS) {
         for bits in 0..1 << MODIFIER_FLAGS {
             let stroke = KeyStroke::with_modifiers(key, modifiers(bits));
-            // Keys without a legacy form (F5 and up) are sent as CSI-u.
             let Some(encoded) = legacy_encode(key, bits) else {
+                assert_eq!(key, KeyCode::F(21), "has no legacy form");
                 continue;
             };
             let decoded = decode_legacy(&encoded);

@@ -291,8 +291,16 @@ pub fn encode_keypad(
     if key == KeypadKey::Begin {
         return Some(b"\x1b[E".to_vec());
     }
+    let main_key = key.main_key();
+    let mut modifiers = modifiers;
+    if matches!(main_key, KeyCode::Char(_))
+        && !(modifiers.super_key || modifiers.hyper || modifiers.meta)
+    {
+        // xterm makes control codes of the main block's digits (Ctrl+6), not of the keypad's.
+        modifiers.ctrl = false;
+    }
     crate::encode::encode_key_with_modes(
-        &KeyStroke::with_modifiers(key.main_key(), modifiers),
+        &KeyStroke::with_modifiers(main_key, modifiers),
         enhanced,
         modes,
     )
@@ -379,6 +387,16 @@ mod tests {
         assert_eq!(
             encode_keypad(KeypadKey::Begin, none, PRESS, false, NORMAL, 0),
             Some(b"\x1b[E".to_vec())
+        );
+        // Ctrl makes control codes of the main block's digits only.
+        let ctrl = Modifiers { ctrl: true, ..none };
+        assert_eq!(
+            encode_keypad(KeypadKey::Digit(6), ctrl, PRESS, false, NORMAL, 0),
+            Some(b"6".to_vec())
+        );
+        assert_eq!(
+            encode_keypad(KeypadKey::Left, ctrl, PRESS, false, NORMAL, 0),
+            Some(b"\x1b[1;5D".to_vec())
         );
         // No releases for legacy programs.
         assert_eq!(

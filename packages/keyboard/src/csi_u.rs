@@ -450,12 +450,14 @@ pub fn encode_progressive_key(
         KeyCode::Enter | KeyCode::Tab | KeyCode::Backspace
     ) && mods.is_empty();
     if !all_keys {
-        let legacy_on_press = text_key
-            || legacy_exempt
-            || !disambiguate
-            || (mods.is_empty()
-                && kind == KeyEventKind::Press
-                && !matches!(stroke.key, KeyCode::Escape));
+        // The protocol knows no legacy form of F13 and up: press and release are both `CSI u`.
+        let legacy_on_press = !matches!(stroke.key, KeyCode::F(13..))
+            && (text_key
+                || legacy_exempt
+                || !disambiguate
+                || (mods.is_empty()
+                    && kind == KeyEventKind::Press
+                    && stroke.key != KeyCode::Escape));
         if kind != KeyEventKind::Release && legacy_on_press {
             return crate::legacy::encode_with_modes(&stroke, application_cursor, false);
         }
@@ -753,12 +755,33 @@ mod tests {
             (5, char('a'), CTRL, Press, false, Some("\x1b[97;5u")),
             (28, char('a'), SHIFT, Press, false, Some("\x1b[97:65;2;65u")),
             (13, KeyCode::F(13), none, Press, false, Some("\x1b[57376u")),
+            (1, KeyCode::F(13), none, Press, false, Some("\x1b[57376u")),
+            (1, KeyCode::F(5), none, Press, false, Some("\x1b[15~")),
+            // Not disambiguated, a modified key keeps its legacy form.
+            (2, KeyCode::Left, CTRL, Press, false, Some("\x1b[1;5D")),
+            (2, char('/'), CTRL, Press, false, Some("\x1f")),
         ];
         for &(flags, key, mods, kind, cursor, expected) in cases {
             assert_eq!(
                 progressive(flags, key, mods, kind, cursor).as_deref(),
                 expected,
                 "flags {flags} {key:?} {mods:?} {kind:?}"
+            );
+        }
+    }
+
+    /// F13 has no legacy form in the protocol: press and release name the same key, also for a
+    /// program that only asked for event types.
+    #[test]
+    fn f13_is_one_key_with_event_types_alone() {
+        for (modifiers, kind, expected) in [
+            (Modifiers::NONE, KeyEventKind::Press, "\x1b[57376u"),
+            (SHIFT, KeyEventKind::Press, "\x1b[57376;2u"),
+            (Modifiers::NONE, KeyEventKind::Release, "\x1b[57376;1:3u"),
+        ] {
+            assert_eq!(
+                progressive(2, KeyCode::F(13), modifiers, kind, false).as_deref(),
+                Some(expected)
             );
         }
     }

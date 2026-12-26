@@ -19,15 +19,16 @@ use windows_sys::Win32::System::Threading::{
     CreateEventW, INFINITE, ResetEvent, SetEvent, WaitForMultipleObjects,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyboardLayout, ToUnicodeEx, VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE,
-    VK_F1, VK_F24, VK_HOME, VK_INSERT, VK_LEFT, VK_MENU, VK_NEXT, VK_NUMPAD0, VK_NUMPAD9, VK_PRIOR,
-    VK_RETURN, VK_RIGHT, VK_SHIFT, VK_TAB, VK_UP,
+    GetKeyboardLayout, ToUnicodeEx, VK_BACK, VK_CONTROL, VK_DELETE, VK_DIVIDE, VK_DOWN, VK_END,
+    VK_ESCAPE, VK_F1, VK_F24, VK_HOME, VK_INSERT, VK_LEFT, VK_MENU, VK_NEXT, VK_NUMPAD0,
+    VK_NUMPAD9, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_TAB, VK_UP,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
 
 use super::reader::{InternalEvent, Source, Waker};
 use super::{
-    Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+    Event, KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers, MouseButton, MouseEvent,
+    MouseEventKind,
 };
 use crate::sys::windows::{ConsoleHandle, window_dimensions};
 
@@ -264,7 +265,7 @@ fn translate_key(surrogate: &mut Option<u16>, record: &KEY_EVENT_RECORD) -> Opti
             // the completed character is always a press.
             Some(Event::Key(KeyEvent::new(
                 KeyCode::Char(character),
-                modifiers(record.dwControlKeyState),
+                typed_modifiers(record.dwControlKeyState),
             )))
         }
     }
@@ -287,6 +288,17 @@ const fn modifiers(state: u32) -> KeyModifiers {
         modifiers.insert(KeyModifiers::ALT);
     }
     modifiers
+}
+
+/// The modifiers held beside a typed character. The console reports `AltGr` as Left Ctrl and
+/// Right Alt; they made the character (German `AltGr+Q` types `@`), and are no part of the key.
+const fn typed_modifiers(state: u32) -> KeyModifiers {
+    const ALT_GR: u32 = LEFT_CTRL_PRESSED | RIGHT_ALT_PRESSED;
+    if state & ALT_GR == ALT_GR {
+        modifiers(state & !ALT_GR)
+    } else {
+        modifiers(state)
+    }
 }
 
 const fn kind(record: &KEY_EVENT_RECORD) -> KeyEventKind {
@@ -375,6 +387,7 @@ fn key_record(record: &KEY_EVENT_RECORD) -> Option<DecodedKey> {
         return None;
     }
 
+    let mut modifiers = modifiers;
     let code = match virtual_key {
         VK_SHIFT | VK_CONTROL | VK_MENU => return None,
         VK_BACK => KeyCode::Backspace,
@@ -402,11 +415,19 @@ fn key_record(record: &KEY_EVENT_RECORD) -> Option<DecodedKey> {
             // Control characters: report the key's layout character instead.
             0x00..=0x1f => KeyCode::Char(layout_character(record)?),
             0xd800..=0xdfff => return Some(DecodedKey::Surrogate(unit)),
-            unit => KeyCode::Char(char::from_u32(u32::from(unit))?),
+            unit => {
+                modifiers = typed_modifiers(record.dwControlKeyState);
+                KeyCode::Char(char::from_u32(u32::from(unit))?)
+            }
         },
     };
-    Some(DecodedKey::Key(KeyEvent::new_with_kind(
-        code, modifiers, kind,
+    let state = if (VK_NUMPAD0..=VK_DIVIDE).contains(&virtual_key) {
+        KeyEventState::KEYPAD
+    } else {
+        KeyEventState::NONE
+    };
+    Some(DecodedKey::Key(KeyEvent::new_with_kind_and_state(
+        code, modifiers, kind, state,
     )))
 }
 
@@ -494,6 +515,55 @@ mod tests {
         );
         assert!(decoded(&record(VK_SHIFT, 0, true, SHIFT_PRESSED)).is_none());
         assert!(decoded(&record(VK_NUMPAD0 + 5, 0, true, LEFT_ALT_PRESSED)).is_none());
+    }
+
+    /// `AltGr` (Left Ctrl and Right Alt) made the character; Ctrl and Alt that did not stay.
+    #[test]
+    fn alt_gr_is_no_modifier_of_the_character_it_types() {
+        const ALT_GR: u32 = LEFT_CTRL_PRESSED | RIGHT_ALT_PRESSED;
+        for (state, modifiers) in [
+            (ALT_GR, KeyModifiers::NONE),
+            (ALT_GR | SHIFT_PRESSED, KeyModifiers::SHIFT),
+            (ALT_GR | LEFT_ALT_PRESSED, KeyModifiers::ALT),
+            (RIGHT_ALT_PRESSED, KeyModifiers::ALT),
+            (
+                LEFT_CTRL_PRESSED | LEFT_ALT_PRESSED,
+                KeyModifiers::CONTROL | KeyModifiers::ALT,
+            ),
+        ] {
+            for (down, kind) in [(true, KeyEventKind::Press), (false, KeyEventKind::Release)] {
+                assert_eq!(
+                    decoded(&record(0xdb, u16::from(b'\\'), down, state)),
+                    Some(KeyEvent::new_with_kind(
+                        KeyCode::Char('\\'),
+                        modifiers,
+                        kind
+                    )),
+                    "{state:#x}"
+                );
+            }
+        }
+        // A key that types nothing keeps them.
+        assert_eq!(
+            decoded(&record(VK_LEFT, 0, true, ALT_GR)),
+            Some(KeyEvent::new(
+                KeyCode::Left,
+                KeyModifiers::CONTROL | KeyModifiers::ALT
+            ))
+        );
+    }
+
+    /// Ctrl makes control codes of the main block's digits, not of the keypad's.
+    #[test]
+    fn keypad_keys_say_that_they_are() {
+        let state = |key, unit| {
+            decoded(&record(key, u16::from(unit), true, 0))
+                .unwrap()
+                .state
+        };
+        assert_eq!(state(VK_NUMPAD0 + 8, b'8'), KeyEventState::KEYPAD);
+        assert_eq!(state(VK_DIVIDE, b'/'), KeyEventState::KEYPAD);
+        assert_eq!(state(0x38, b'8'), KeyEventState::NONE);
     }
 
     #[test]
