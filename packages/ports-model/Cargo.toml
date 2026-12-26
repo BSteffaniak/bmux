@@ -22,3 +22,8 @@ switchy_fs = { workspace = true, features = ["std"] }
 [features]
 default          = []
 fail-on-warnings = []
+
+# (`cargo sim NAME --coverage` fails if a line of it runs; see switchy_cargo.)
+[package.metadata.switchy.simulation]
+reason = "Names and sharing rules of apps reached through bmux ports: no simulation runs one yet."
+runs   = false

@@ -20,8 +20,8 @@ use bmux_plugin_sdk::PluginHostServices;
 use bmux_remote_transport::transport::forward::{self, Refusal, Resolve, Target, Wrap};
 use bmux_remote_transport::transport::share::{HostSession, RelayAddr, SECRET_LEN};
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, UNIX_EPOCH};
+use switchy_thread::sync::{Arc, Mutex};
 use switchy_connect::forward::Destination;
 
 /// How long dialing a relay may take.
@@ -52,10 +52,10 @@ struct Relay {
 type Stop = switchy_async::sync::watch::Sender<bool>;
 
 impl Relay {
-    fn stops(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, Stop>> {
+    fn stops(&self) -> switchy_thread::sync::MutexGuard<'_, BTreeMap<String, Stop>> {
         self.stops
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or_else(switchy_thread::sync::PoisonError::into_inner)
     }
 
     /// The share `slug`'s stop signal, created when it has none.
@@ -74,10 +74,10 @@ impl Relay {
         }
     }
 
-    fn published(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, (String, [u8; SECRET_LEN])>> {
+    fn published(&self) -> switchy_thread::sync::MutexGuard<'_, BTreeMap<String, (String, [u8; SECRET_LEN])>> {
         self.published
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or_else(switchy_thread::sync::PoisonError::into_inner)
     }
 }
 
@@ -108,10 +108,10 @@ impl Shares {
         })
     }
 
-    fn relays(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, Arc<Relay>>> {
+    fn relays(&self) -> switchy_thread::sync::MutexGuard<'_, BTreeMap<String, Arc<Relay>>> {
         self.relays
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or_else(switchy_thread::sync::PoisonError::into_inner)
     }
 
     /// The relay at `address`, with its keeper started when it is new.
@@ -161,7 +161,7 @@ impl Shares {
                     *relay
                         .last_error
                         .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                        .unwrap_or_else(switchy_thread::sync::PoisonError::into_inner) =
                         Some(bmux_cli_output::printable_line(&format!("{error:#}")).into_owned());
                 }
             }
@@ -297,7 +297,7 @@ impl Shares {
                     reason: relay
                         .last_error
                         .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .unwrap_or_else(switchy_thread::sync::PoisonError::into_inner)
                         .clone()
                         .unwrap_or_else(|| "the relay did not answer in time".to_owned()),
                 })?;
@@ -371,7 +371,7 @@ fn until_stopped(
         let Some(expires_at) = expires_at else {
             return stopped.await;
         };
-        let now = SystemTime::now()
+        let now = switchy_time::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |since| since.as_secs());
         let left = Duration::from_secs(expires_at.saturating_sub(now));
@@ -502,7 +502,7 @@ mod tests {
     async fn a_share_s_streams_end_at_its_expiry() {
         let (_sender, stop) = switchy_async::sync::watch::channel(false);
         let (near, _far) = switchy_async::io::duplex(64);
-        let past = SystemTime::now()
+        let past = switchy_time::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_secs()

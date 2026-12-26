@@ -42,6 +42,8 @@ switchy_async = { workspace = true, features = [
 switchy_connect = { workspace = true, features = ["forward", "serde"] }
 switchy_digest = { workspace = true }
 switchy_log = { workspace = true }
+switchy_thread = { workspace = true, features = ["std"] }
+switchy_time = { workspace = true, features = ["std"] }
 switchy_uuid = { workspace = true, features = ["native"] }
 
 [features]
@@ -68,6 +70,35 @@ fail-on-warnings = [
     "bmux_plugin/fail-on-warnings",
     "bmux_toml/fail-on-warnings",
 ]
+# Endpoints, tasks, threads, time, files and randomness a deterministic simulation controls
+# (never enabled in the main workspace; see simulation/).
+simulator = [
+    "bmux_client/simulator",
+    "bmux_config/simulator",
+    "bmux_ipc/simulator",
+    "bmux_plugin/simulator",
+    "bmux_plugin_sdk/simulator",
+    "bmux_remote_transport/simulator",
+    "switchy_async/thread-simulator",
+    "switchy_thread/simulator",
+    "switchy_time/simulator",
+    "switchy_uuid/simulator",
+]
+
+# What simulations run of this crate (see switchy_cargo; `cargo sim NAME --check`): the server's
+# side, all but the commands of the invoking CLI process and this system's own name.
+[package.metadata.switchy.simulation]
+native = [
+    "cli/client.rs",
+    "cli/doctor.rs",
+    "cli/echo_unix.rs",
+    "cli/echo_windows.rs",
+    "cli/host.rs",
+    "cli/kiosk.rs",
+    "cli/status.rs",
+    "machine_name.rs",
+]
+os-named-in = ["cli/mod.rs"]
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = [

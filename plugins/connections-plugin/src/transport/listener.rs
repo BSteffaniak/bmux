@@ -37,10 +37,11 @@ use bmux_plugin_sdk::rt::{self, quic};
 use bmux_remote_transport::transport::forward;
 use bmux_remote_transport::transport::links;
 use bmux_remote_transport::transport::links::StreamKind;
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::collections::BTreeMap;
+use std::time::Duration;
 use switchy_async::sync::{Semaphore, broadcast, watch};
+use switchy_thread::sync::{Arc, Mutex};
+use switchy_time::Instant;
 use switchy_uuid::Uuid;
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -244,7 +245,7 @@ fn alpns(links: bool, forwarding: bool, pairing: bool) -> Vec<Vec<u8>> {
 /// Live session connections by connection id.
 #[derive(Default)]
 pub struct LiveRegistry {
-    connections: Mutex<HashMap<Uuid, LiveConnection>>,
+    connections: Mutex<BTreeMap<Uuid, LiveConnection>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -262,10 +263,10 @@ pub struct LiveSummary {
 }
 
 impl LiveRegistry {
-    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<Uuid, LiveConnection>> {
+    fn lock(&self) -> switchy_thread::sync::MutexGuard<'_, BTreeMap<Uuid, LiveConnection>> {
         self.connections
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or_else(switchy_thread::sync::PoisonError::into_inner)
     }
 
     /// End every live connection of `device_key` now.
@@ -300,7 +301,8 @@ impl LiveRegistry {
     }
 
     fn revoke_all(&self, code: u32, reason: &'static [u8]) {
-        for (_, live) in self.lock().drain() {
+        let connections = std::mem::take(&mut *self.lock());
+        for live in connections.into_values() {
             live.revocation.revoke();
             live.carried.close(code, reason);
         }
@@ -567,10 +569,10 @@ impl HandshakeSlot {
 }
 
 impl Handshakes {
-    fn lock(&self) -> std::sync::MutexGuard<'_, HandshakeTable> {
+    fn lock(&self) -> switchy_thread::sync::MutexGuard<'_, HandshakeTable> {
         self.table
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or_else(switchy_thread::sync::PoisonError::into_inner)
     }
 
     /// A slot for a handshake from `source`, evicting the oldest stalled
@@ -732,7 +734,7 @@ async fn run(
     let connections: Vec<_> = shared
         .connections
         .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .unwrap_or_else(switchy_thread::sync::PoisonError::into_inner)
         .drain(..)
         .collect();
     for task in &connections {
@@ -764,7 +766,7 @@ async fn accept_loop(home: &'static str, endpoint: quic::Endpoint, shared: Share
         let mut connections = shared
             .connections
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+            .unwrap_or_else(switchy_thread::sync::PoisonError::into_inner);
         connections.retain(|task| !task.is_finished());
         connections.push(rt::spawn_named("remote-connection", async move {
             let _ = accept(incoming, handshake, home, shared_for_task).await;
@@ -996,7 +998,7 @@ async fn serve_links(link_host: Arc<links::LinkHost>, shared: Shared) {
         let mut connections = shared
             .connections
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+            .unwrap_or_else(switchy_thread::sync::PoisonError::into_inner);
         connections.retain(|task| !task.is_finished());
         connections.push(rt::spawn_named(
             "remote-link",

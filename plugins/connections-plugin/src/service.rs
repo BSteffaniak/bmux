@@ -13,8 +13,8 @@ use bmux_connections_plugin_api::{
     share_links,
 };
 use bmux_plugin_sdk::author::{self, Call};
-use std::sync::Arc;
 use std::time::Duration;
+use switchy_thread::sync::Arc;
 
 const MAX_EVENT_WAIT: Duration = Duration::from_secs(30);
 
@@ -491,7 +491,7 @@ impl pairing_client_commands::v1::PairingClientCommands for ConnectionsInstance 
         let pair = crate::paired_hosts::PairRequest {
             link: request.link,
             alias: request.alias,
-            device_name: request.device_name.unwrap_or_else(crate::host::host_name),
+            device_name: request.device_name.unwrap_or_else(crate::machine_name::machine_name),
         };
         let paired = crate::paired_hosts::PairedHosts::new(self.config_paths()?)
             .pair(pair, |_| {})

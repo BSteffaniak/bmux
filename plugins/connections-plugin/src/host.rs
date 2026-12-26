@@ -4,6 +4,7 @@ use crate::audit::{Event as AuditEvent, Kind as AuditKind};
 use crate::config::{RelayPolicy, RemoteSettings};
 use crate::identity::{HostKey, HostLock};
 use crate::link::PairingLink;
+use crate::machine_name::machine_name;
 use crate::pairing::protocol::Refusal;
 use crate::pairing::{Decision, Event, Sessions};
 use crate::roles::RoleGrants;
@@ -15,8 +16,9 @@ use bmux_plugin::stream_admission::IngressPort;
 use serde::{Deserialize, Serialize};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use switchy_thread::sync::atomic::{AtomicBool, Ordering};
+use switchy_thread::sync::{Arc, Mutex};
 
 /// How long stopping waits for the last writes to the trust store. They are
 /// short commits, but each waits for the disk. Well below the 25 seconds a
@@ -95,7 +97,7 @@ where
     F: std::future::Future<Output = T> + Send + 'static,
     T: Send + 'static,
 {
-    let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+    let (sender, receiver) = switchy_thread::sync::mpsc::sync_channel(1);
     // Detached: the result comes back on the channel. A task that cannot be
     // spawned drops `future` and the sender with it.
     drop(bmux_plugin_sdk::rt::spawn_named(
@@ -109,46 +111,20 @@ where
         .map_err(|_| bmux_error::err!("the host runtime did not run remote access work"))
 }
 
-/// This machine's printable host name, for the default saved-host alias.
-pub fn host_name() -> String {
-    #[cfg(unix)]
-    let raw = {
-        let mut buffer = [0_u8; 256];
-        // SAFETY: the buffer is valid for its length; gethostname NUL-terminates
-        // within it on success.
-        let ok = unsafe { libc::gethostname(buffer.as_mut_ptr().cast(), buffer.len()) } == 0;
-        let end = buffer.iter().position(|&b| b == 0).unwrap_or(0);
-        if ok {
-            String::from_utf8_lossy(&buffer[..end]).into_owned()
-        } else {
-            String::new()
-        }
-    };
-    #[cfg(windows)]
-    let raw = std::env::var("COMPUTERNAME").unwrap_or_default();
-    let name: String = raw
-        .split('.')
-        .next()
-        .unwrap_or("")
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
-        .take(64)
-        .collect::<String>()
-        .to_ascii_lowercase();
-    let name = name.trim_start_matches('-').to_owned();
-    if name.is_empty() {
-        "host".to_owned()
-    } else {
-        name
-    }
-}
-
 pub struct Host {
     state_dir: PathBuf,
     settings: RemoteSettings,
     key: Mutex<HostKey>,
     sessions: Arc<Sessions>,
+    /// Held while hosting starts or stops, or the trust store is used, one at
+    /// a time. That work waits for the host runtime ([`wait`]), so only the
+    /// blocking callback workers take this lock: a runtime worker waiting for
+    /// it could be the one that work waits for.
+    changing: Mutex<()>,
+    /// Runtime workers take this lock too, so it is never held across a wait.
     hosting: Mutex<Option<Hosting>>,
+    /// Set by [`Host::shutdown`]: hosting that was starting then does not.
+    ended: AtomicBool,
     warning: Mutex<Option<String>>,
     ingress: Mutex<Option<IngressPort>>,
     forward: Mutex<Option<Arc<dyn bmux_remote_transport::transport::forward::Resolver>>>,
@@ -161,7 +137,9 @@ impl Host {
             key: Mutex::new(HostKey::load_or_create(state_dir)?),
             settings,
             sessions: Arc::default(),
+            changing: Mutex::new(()),
             hosting: Mutex::new(None),
+            ended: AtomicBool::new(false),
             warning: Mutex::new(None),
             ingress: Mutex::new(None),
             forward: Mutex::new(None),
@@ -292,8 +270,8 @@ impl Host {
             self.settings.allow_full_runtime_ingress != Some(false),
             "remote hosting is prohibited by allow_full_runtime_ingress = false in the connections plugin settings"
         );
-        let mut hosting = lock(&self.hosting);
-        if hosting.is_some() {
+        let _changing = lock(&self.changing);
+        if lock(&self.hosting).is_some() {
             return Ok(());
         }
         let ingress = lock(&self.ingress)
@@ -328,12 +306,24 @@ impl Host {
             link_tuning: self.settings.link_tuning,
         };
         let listener = wait(Listener::start(configs, context, links))??;
-        *hosting = Some(Hosting {
+        let started = Hosting {
             lock: host_lock,
             trust,
             listener,
-        });
-        drop(hosting);
+        };
+        let late = {
+            let mut hosting = lock(&self.hosting);
+            if self.ended.load(Ordering::SeqCst) {
+                Some(started)
+            } else {
+                *hosting = Some(started);
+                None
+            }
+        };
+        if let Some(late) = late {
+            wait(Self::close(late))?;
+            bmux_error::bail!("remote access is shutting down");
+        }
         *lock(&self.warning) = None;
         Ok(())
     }
@@ -341,6 +331,7 @@ impl Host {
     /// Stop hosting from a synchronous host entry: every remote connection
     /// closes.
     pub fn stop(&self) -> Result<()> {
+        let _changing = lock(&self.changing);
         let hosting = lock(&self.hosting).take();
         if let Some(hosting) = hosting {
             wait(Self::close(hosting))?;
@@ -348,10 +339,14 @@ impl Host {
         Ok(())
     }
 
-    /// Stop hosting from async code (deactivation): every remote connection
-    /// closes.
+    /// Stop hosting from async code (deactivation), for good: every remote
+    /// connection closes.
     pub async fn shutdown(&self) {
-        let hosting = lock(&self.hosting).take();
+        let hosting = {
+            let mut hosting = lock(&self.hosting);
+            self.ended.store(true, Ordering::SeqCst);
+            hosting.take()
+        };
         if let Some(hosting) = hosting {
             Self::close(hosting).await;
         }
@@ -469,13 +464,18 @@ impl Host {
     }
 
     /// Run `f` on the trust store: the hosting one, or one opened briefly.
+    /// Only on the blocking callback workers (see `changing`).
     fn with_trust<T>(
         &self,
         grants: &dyn RoleGrants,
         f: impl FnOnce(&TrustStore) -> Result<T>,
     ) -> Result<T> {
-        if let Some(hosting) = lock(&self.hosting).as_ref() {
-            return f(&hosting.trust);
+        let _changing = lock(&self.changing);
+        let hosting = lock(&self.hosting)
+            .as_ref()
+            .map(|hosting| Arc::clone(&hosting.trust));
+        if let Some(trust) = hosting {
+            return f(&trust);
         }
         let _lock = HostLock::acquire(&self.state_dir)?;
         let trust = TrustStore::open(&storage::connections_dir(&self.state_dir)?)?;
@@ -609,7 +609,7 @@ impl Host {
             device_key: device.public().to_string(),
             addrs,
             relay,
-            host_name: crate::peer_trust::alias_from_host_name(&host_name()),
+            host_name: crate::peer_trust::alias_from_host_name(&machine_name()),
         })
     }
 
@@ -718,7 +718,7 @@ impl Host {
             addrs,
         }
         .encode()?;
-        self.set_pairing(true);
+        self.sync_pairing();
         Ok(OpenedPairing {
             session_id: opened.session_id,
             link,
@@ -726,16 +726,13 @@ impl Host {
         })
     }
 
-    fn set_pairing(&self, open: bool) {
-        if let Some(hosting) = lock(&self.hosting).as_ref() {
-            hosting.listener.set_pairing(open);
-        }
-    }
-
     /// Accept pairing connections exactly while a session is open. A session that
     /// ends because a newer one replaced it must not close pairing for the newer one.
     fn sync_pairing(&self) {
-        self.set_pairing(self.sessions.is_open());
+        if let Some(hosting) = lock(&self.hosting).as_ref() {
+            // Read under the lock, so that the last to set it saw the latest.
+            hosting.listener.set_pairing(self.sessions.is_open());
+        }
     }
 
     pub async fn next_pairing_event(&self, session_id: &str, timeout: Duration) -> Result<Event> {
@@ -784,7 +781,7 @@ impl Host {
             Ok(device) => {
                 approval.resolve(Decision::Approved {
                     principal: device.principal,
-                    host_name: host_name(),
+                    host_name: machine_name(),
                     role: device.role,
                 });
                 // The secret is single-use.
@@ -914,18 +911,18 @@ pub struct Stored {
 /// Read the stored host key and hosting choice; creates nothing.
 pub fn stored(state_dir: &Path) -> Result<Stored> {
     let directory = state_dir.join("connections");
-    if !directory.is_dir() {
+    if !storage::exists(&directory) {
         return Ok(Stored {
             host_key: None,
             preference: None,
         });
     }
-    let host_key = if directory.join("host.key").is_file() {
+    let host_key = if storage::exists(&directory.join("host.key")) {
         Some(HostKey::load_or_create(state_dir)?.public())
     } else {
         None
     };
-    let preference = if directory.join("hosting.json").is_file() {
+    let preference = if storage::exists(&directory.join("hosting.json")) {
         preference(state_dir)?
     } else {
         None
@@ -942,7 +939,7 @@ pub fn offline_trust<T>(
     state_dir: &Path,
     f: impl FnOnce(&TrustStore) -> Result<T>,
 ) -> Result<Option<T>> {
-    if !state_dir.join("connections").join("trust.redb").is_file() {
+    if !storage::exists(&state_dir.join("connections").join("trust.redb")) {
         return Ok(None);
     }
     let _lock = HostLock::acquire(state_dir)?;
@@ -950,10 +947,10 @@ pub fn offline_trust<T>(
     f(&trust).map(Some)
 }
 
-fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+fn lock<T>(mutex: &Mutex<T>) -> switchy_thread::sync::MutexGuard<'_, T> {
     mutex
         .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .unwrap_or_else(switchy_thread::sync::PoisonError::into_inner)
 }
 
 #[cfg(test)]

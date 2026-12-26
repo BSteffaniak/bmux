@@ -182,7 +182,7 @@ async fn pair_interactively(
     let request = PairRequest {
         link,
         alias,
-        device_name: device_name.unwrap_or_else(crate::host::host_name),
+        device_name: device_name.unwrap_or_else(crate::machine_name::machine_name),
     };
     let (saved, route) = PairedHosts::new(paths.clone())
         .pair_with_route(request, |phrase| {

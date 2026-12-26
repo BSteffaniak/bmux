@@ -24,3 +24,8 @@ fail-on-warnings = [
     "bmux_config/fail-on-warnings",
     "bmux_error/fail-on-warnings",
 ]
+
+# (`cargo sim NAME --coverage` fails if a line of it runs; see switchy_cargo.)
+[package.metadata.switchy.simulation]
+reason = "Kiosk tokens, made and checked by CLI commands, which no simulation runs."
+runs   = false

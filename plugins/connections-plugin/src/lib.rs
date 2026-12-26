@@ -27,6 +27,7 @@ mod cli;
 mod forward;
 mod host;
 mod invoke;
+mod machine_name;
 mod observe;
 mod observe_links;
 pub mod paired_hosts;
@@ -50,7 +51,7 @@ use bmux_connections_plugin_api::{
 };
 use bmux_plugin_sdk::author::{self, Activation, Call, Deactivation, Declarations, Plugin};
 use bmux_plugin_sdk::prelude::*;
-use std::sync::{Arc, RwLock};
+use switchy_thread::sync::{Arc, RwLock};
 
 /// The connections plugin. In a server it hosts remote access (when
 /// enabled); in a standalone CLI invocation it runs client and host commands.
@@ -65,7 +66,9 @@ pub struct ConnectionsInstance {
 }
 
 impl ConnectionsInstance {
-    const fn new() -> Self {
+    // The simulated locks have no const constructor.
+    #[allow(clippy::missing_const_for_fn)]
+    fn new() -> Self {
         Self {
             terminal: RwLock::new(None),
             host: RwLock::new(None),
@@ -77,21 +80,21 @@ impl ConnectionsInstance {
     fn host(&self) -> Option<Arc<host::Host>> {
         self.host
             .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or_else(switchy_thread::sync::PoisonError::into_inner)
             .clone()
     }
 
     fn shares(&self) -> Option<Arc<shares::Shares>> {
         self.shares
             .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or_else(switchy_thread::sync::PoisonError::into_inner)
             .clone()
     }
 
     fn paths(&self) -> Option<bmux_config::ConfigPaths> {
         self.paths
             .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or_else(switchy_thread::sync::PoisonError::into_inner)
             .clone()
     }
 
@@ -124,7 +127,7 @@ impl ConnectionsInstance {
         let host = self
             .host
             .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or_else(switchy_thread::sync::PoisonError::into_inner)
             .take();
         if let Some(host) = host {
             host.shutdown().await;
@@ -142,7 +145,7 @@ impl ConnectionsInstance {
             let terminal = self
                 .terminal
                 .read()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .unwrap_or_else(switchy_thread::sync::PoisonError::into_inner)
                 .clone()
                 .ok_or_else(|| {
                     PluginCommandError::failed("kiosk commands run from a local terminal")
@@ -243,13 +246,13 @@ impl Plugin for ConnectionsInstance {
         *self
             .paths
             .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            .unwrap_or_else(switchy_thread::sync::PoisonError::into_inner) =
             Some(cli::paths_from(&context.connection));
         if terminal.is_some() {
             *self
                 .terminal
                 .write()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = terminal;
+                .unwrap_or_else(switchy_thread::sync::PoisonError::into_inner) = terminal;
             return Ok(());
         }
         let services = cx.host().ok();
@@ -257,7 +260,7 @@ impl Plugin for ConnectionsInstance {
             *self
                 .shares
                 .write()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(shares::Shares::new(
+                .unwrap_or_else(switchy_thread::sync::PoisonError::into_inner) = Some(shares::Shares::new(
                 services.clone(),
                 cli::paths_from(&context.connection),
             ));
@@ -270,7 +273,7 @@ impl Plugin for ConnectionsInstance {
         *self
             .host
             .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::new(host));
+            .unwrap_or_else(switchy_thread::sync::PoisonError::into_inner) = Some(Arc::new(host));
         Ok(())
     }
 

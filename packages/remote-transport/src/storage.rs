@@ -24,6 +24,12 @@ type LockFile = std::fs::File; // simulation-safe: Windows only, never simulated
 /// Largest private record accepted.
 pub const RECORD_LIMIT: u64 = 1_048_576;
 
+/// Whether something is stored at `path`; asking creates nothing.
+#[must_use]
+pub fn exists(path: &Path) -> bool {
+    switchy_fs::exists(path)
+}
+
 /// `state_dir/connections`, created owner-only.
 ///
 /// # Errors

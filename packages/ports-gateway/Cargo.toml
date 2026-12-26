@@ -40,3 +40,8 @@ switchy_rustls = { workspace = true, features = ["tokio"] }
 [features]
 default          = []
 fail-on-warnings = ["bmux_ports_model/fail-on-warnings"]
+
+# (`cargo sim NAME --coverage` fails if a line of it runs; see switchy_cargo.)
+[package.metadata.switchy.simulation]
+reason = "Reads the requests of apps shared by link, and serves the ports gateway: no simulation shares an app yet."
+runs   = false
