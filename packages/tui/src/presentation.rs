@@ -1142,7 +1142,7 @@ impl PresentationState {
         committed: &Arc<crate::link::LinkTable>,
         painted: &crate::link::LinkTable,
     ) -> Arc<crate::link::LinkTable> {
-        if painted.iter().all(|(key, _)| committed.contains(key)) {
+        if committed.covers(painted) {
             return Arc::clone(committed);
         }
         let mut links = crate::link::LinkTable::clone(committed);
@@ -1150,13 +1150,18 @@ impl PresentationState {
         Arc::new(links)
     }
 
-    /// Past [`Self::RETAINED_LINKS`], keep only the links `buffer`'s cells name.
+    /// Keep only the links `buffer`'s cells name, once there are more than
+    /// [`Self::RETAINED_LINKS`] or a key names two links, which frees the key when no cell uses
+    /// it. `buffer` must hold every cell of the frame, those it kept included.
     fn prune_links(links: &mut Arc<crate::link::LinkTable>, buffer: &Buffer) {
-        if links.len() <= Self::RETAINED_LINKS {
+        if links.len() <= Self::RETAINED_LINKS && !links.is_ambiguous() {
             return;
         }
         let named: std::collections::BTreeSet<_> = buffer.links().collect();
-        Arc::make_mut(links).retain(|key| named.contains(&key));
+        // The table is shared with the committed frame: copy it only to change it.
+        if links.keys().any(|key| !named.contains(&key)) {
+            Arc::make_mut(links).retain(|key| named.contains(&key));
+        }
     }
 
     /// Create an empty authority for a caller-bounded viewport.
@@ -1397,7 +1402,7 @@ impl PresentationState {
     }
 
     /// The committed links with those a frame painted over the committed cells registered,
-    /// pruned to those `buffer` names once there are many.
+    /// pruned to those `buffer` names ([`Self::prune_links`]).
     pub(crate) fn painted_over_links(
         &self,
         painted: &crate::link::LinkTable,
@@ -1838,7 +1843,6 @@ impl PresentationState {
                 metadata.7,
             )
         };
-        Self::prune_links(&mut links, &buffer);
         let damage = PresentationPhase::RetainedCellRepair.measure(
             || {
                 self.restore_retained_cells(
@@ -1850,6 +1854,7 @@ impl PresentationState {
             },
             |_| true,
         );
+        Self::prune_links(&mut links, &buffer);
         let mut image_scene =
             PresentationPhase::ImageSceneClone.measure(|| self.image_scene.clone(), |_| true);
         let image_delta = PresentationPhase::ImageReconcile.measure(
@@ -2048,6 +2053,46 @@ impl PresentationState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A key two links share names neither while a cell uses it, and is free again after.
+    #[test]
+    fn a_key_two_links_share_is_free_once_no_cell_names_it() {
+        use crate::geometry::Point;
+        let (first, second) = crate::link::COLLIDING;
+        let link = |row: u16, uri: &'static str| {
+            move |cx: &mut PaintCx<'_, '_>| {
+                let key = cx.link(uri, None).unwrap();
+                cx.set_cell(0, row.into(), "a", Style::new().link(key));
+            }
+        };
+        let row = |row| Damage::Regions(vec![Rect::new(0, row, 4, 1)]);
+        let mut state = PresentationState::new(Rect::new(0, 0, 4, 3));
+        let mut show = |damage, paint: &dyn Fn(&mut PaintCx<'_, '_>)| {
+            let prepared = state.prepare(damage, |cx| paint(cx)).unwrap();
+            let shown = [0, 1, 2].map(|y| {
+                prepared
+                    .link_at(Point::new(0, y))
+                    .map(|link| link.uri.clone())
+            });
+            state
+                .present_prepared(Some(prepared), |_, _| Ok::<(), ()>(()))
+                .unwrap();
+            shown
+        };
+        let linked = |uri: &str| Some(uri.to_owned());
+        assert_eq!(
+            show(Damage::Full, &link(0, first)),
+            [linked(first), None, None]
+        );
+        assert_eq!(show(row(1), &link(1, second)), [None, None, None]);
+        // One of the two goes: which one the other cell meant is still not known. What the
+        // frame paints outside its damage is not shown, and does not hide that cell's use.
+        let covers_kept = |cx: &mut PaintCx<'_, '_>| cx.set_cell(0, 1, "b", Style::new());
+        assert_eq!(show(row(0), &covers_kept), [None, None, None]);
+        assert_eq!(show(row(2), &link(2, second)), [None, None, None]);
+        assert_eq!(show(Damage::Full, &|_| {}), [None, None, None]);
+        assert_eq!(show(row(1), &link(1, second)), [None, linked(second), None]);
+    }
 
     /// A frontend asks a prepared frame which link a cell shows (a wide character's right
     /// half is its left half's); cells a later frame does not repaint keep their link.
