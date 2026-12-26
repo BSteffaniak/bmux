@@ -1,8 +1,10 @@
+mod event_queue;
 mod installed;
 mod kernel_policy;
 mod live;
 mod live_change;
 mod owned_frontends;
+pub(super) use event_queue::{STARTING_WAIT, dispatch_event, dispatch_stopping_event};
 pub(super) use live::{LiveFacts, LivePlugin, LivePlugins, PluginSnapshot};
 pub(super) use live_change::{PluginChanges, PluginHost, PluginProblems, running_plugins};
 pub(super) use owned_frontends::OwnedFrontends;
@@ -2235,13 +2237,14 @@ fn block_on_future<T>(
 #[allow(clippy::too_many_lines)]
 /// Activate `starting`, in order, among the `loaded_plugins` of this host
 /// (which include them). When one fails, all of `starting` are deactivated
-/// again.
+/// again. Only a process plugin is a program of its own: one that fails is left
+/// out with those that need it, and returned with the reason.
 pub(super) async fn activate_loaded_plugins(
     starting: &[ProductionPlugin],
     loaded_plugins: &[ProductionPlugin],
     config: &BmuxConfig,
     paths: &ConfigPaths,
-) -> Result<()> {
+) -> Result<installed::Problems> {
     let total_started = Instant::now();
     // Snapshot the typed services each plugin exposes before we
     // activate anyone; bundled plugins can have their typed handles
@@ -2274,7 +2277,14 @@ pub(super) async fn activate_loaded_plugins(
         .collect::<Vec<_>>();
     let registered_plugins = registered_plugin_infos_for_activation(loaded_plugins, config)?;
     let mut activated_count = 0_usize;
+    let mut left_out = installed::Problems::new();
     for plugin in starting {
+        if let Some(reason) = needs_one_of(&plugin.declaration, &left_out) {
+            let plugin_id = plugin.declaration.id.as_str();
+            warn!(plugin_id, reason, "plugin left out");
+            left_out.insert(plugin_id.to_string(), reason);
+            continue;
+        }
         if !plugin.declaration.lifecycle.activate_on_startup {
             continue;
         }
@@ -2312,6 +2322,17 @@ pub(super) async fn activate_loaded_plugins(
             // cleanup, and keep it on every cleanup failure reported instead.
             let plugin_id = plugin.declaration.id.as_str();
             switchy_log::error!(plugin_id, %error, "server.startup.plugin.activate.failed");
+            if !plugin.is_scoped() {
+                if let Err(cleanup) = plugin.deactivate_async(&context).await {
+                    warn!(plugin_id, error = %cleanup, "plugin that did not activate did not stop cleanly");
+                }
+                warn!(plugin_id, "plugin left out");
+                left_out.insert(
+                    plugin_id.to_string(),
+                    format!("it did not activate: {error}"),
+                );
+                continue;
+            }
             let cleanup_context = || {
                 format!(
                     "activation failed for '{plugin_id}' ({error}); rolling back startup failed"
@@ -2407,7 +2428,12 @@ pub(super) async fn activate_loaded_plugins(
         bmux_plugin::global_service_locations().mark_local(plugin.declaration.id.as_str());
     }
 
-    install_typed_service_registry(loaded_plugins, config, paths)?;
+    let running: Vec<ProductionPlugin> = loaded_plugins
+        .iter()
+        .filter(|plugin| !left_out.contains_key(plugin.declaration.id.as_str()))
+        .cloned()
+        .collect();
+    install_typed_service_registry(&running, config, paths)?;
     emit_plugin_runtime_phase_timing(
         &PhasePayload::new("plugin.lifecycle.activate_all")
             .field("plugin_count", loaded_plugins.len())
@@ -2416,7 +2442,26 @@ pub(super) async fn activate_loaded_plugins(
             .finish(),
     );
 
-    Ok(())
+    Ok(left_out)
+}
+
+/// Why `plugin` cannot run without the plugins that were `left_out`, if it
+/// cannot.
+fn needs_one_of(
+    plugin: &bmux_plugin::PluginDeclaration,
+    left_out: &installed::Problems,
+) -> Option<String> {
+    plugin
+        .dependencies
+        .iter()
+        .find(|dependency| {
+            dependency.required && left_out.contains_key(dependency.plugin_id.as_str())
+        })
+        .map(|dependency| needs_missing(dependency.plugin_id.as_str()))
+}
+
+fn needs_missing(plugin_id: &str) -> String {
+    format!("it needs '{plugin_id}', which does not run")
 }
 
 /// Tear `stopping` down (see [`tear_down_plugins`]), telling them which
@@ -2601,48 +2646,6 @@ impl PluginTeardown for LoadedPluginTeardown<'_> {
     }
 }
 
-/// [`dispatch_loaded_plugin_event`] from async host code: the synchronous
-/// dispatch runs on a blocking worker. Run in place, its waits would poll
-/// runtime resources inside this task without ever yielding, and once the
-/// task's cooperative budget ran out every poll would answer pending with an
-/// immediate wake: a livelock of the calling task.
-pub(super) async fn dispatch_loaded_plugin_event_off_runtime(
-    loaded_plugins: &PluginSnapshot,
-    event: PluginEvent,
-) -> Result<()> {
-    let plugins = std::sync::Arc::clone(loaded_plugins);
-    dispatch_plugin_callback(move || dispatch_loaded_plugin_event(&plugins, &event)).await?
-}
-
-pub(super) fn dispatch_loaded_plugin_event(
-    loaded_plugins: &[ProductionPlugin],
-    event: &PluginEvent,
-) -> Result<()> {
-    for plugin in loaded_plugins {
-        let started = std::time::Instant::now();
-        switchy_log::debug!(
-            plugin_id = plugin.declaration.id.as_str(),
-            event_kind = event.kind.as_str(),
-            "plugin event dispatch started"
-        );
-        let _ = plugin.dispatch_event(event).with_context(|| {
-            format!(
-                "failed dispatching plugin event '{}' to '{}'",
-                event.kind.as_str(),
-                plugin.declaration.id.as_str()
-            )
-        })?;
-        switchy_log::debug!(
-            plugin_id = plugin.declaration.id.as_str(),
-            event_kind = event.kind.as_str(),
-            elapsed_ms = started.elapsed().as_millis(),
-            "plugin event dispatch completed"
-        );
-    }
-
-    Ok(())
-}
-
 pub(super) async fn plugin_event_bridge_loop(
     live_plugins: LivePlugins,
     mut shutdown_rx: switchy_async::sync::watch::Receiver<bool>,
@@ -2726,14 +2729,9 @@ pub(super) async fn plugin_event_bridge_loop(
                     if is_pane_output_plugin_event(&event) {
                         continue;
                     }
-                    let plugins = live_plugins.snapshot();
-                    let event = plugin_event_from_server_event(&event)?;
-                    // A synchronous plugin callback can wait on services backed by
-                    // server.run(). Never block that sibling future's polling task.
-                    if let Err(error) = dispatch_plugin_callback(move || {
-                        dispatch_loaded_plugin_event(&plugins, &event)
-                    }).await? {
-                        warn!(%error, "failed dispatching bridged plugin event");
+                    match plugin_event_from_server_event(&event) {
+                        Ok(event) => event_queue::queue_event(&live_plugins.snapshot(), event),
+                        Err(error) => warn!(%error, "server event does not reach plugins"),
                     }
                 }
             }
@@ -2741,13 +2739,23 @@ pub(super) async fn plugin_event_bridge_loop(
     }
 }
 
-async fn dispatch_plugin_callback<F>(callback: F) -> Result<Result<()>>
+/// What this thread's commands resolve against, if it was initialized.
+fn current_command_state() -> Option<RuntimeCommandState> {
+    RUNTIME_COMMAND_STATE_CACHE.with(|slot| slot.borrow().clone())
+}
+
+/// Run `callback` on a blocking worker, with the caller's explicitly pinned
+/// `state` there too: a callback never discovers user roots. In place, its
+/// waits would poll runtime resources inside this task without ever yielding,
+/// and once the task's cooperative budget ran out every poll would answer
+/// pending with an immediate wake: a livelock of the calling task.
+async fn dispatch_plugin_callback<F>(
+    state: Arc<Option<RuntimeCommandState>>,
+    callback: F,
+) -> Result<Result<()>>
 where
     F: FnOnce() -> Result<()> + Send + 'static,
 {
-    // Event callbacks run on a blocking worker. Preserve the explicitly pinned
-    // attach configuration there too; never let a callback discover user roots.
-    let state = RUNTIME_COMMAND_STATE_CACHE.with(|slot| slot.borrow().clone());
     switchy_async::task::spawn_blocking(move || {
         struct RestoreState(Option<RuntimeCommandState>);
         impl Drop for RestoreState {
@@ -2756,8 +2764,7 @@ where
             }
         }
         let _restore = RestoreState(
-            RUNTIME_COMMAND_STATE_CACHE
-                .with(|slot| std::mem::replace(&mut *slot.borrow_mut(), state)),
+            RUNTIME_COMMAND_STATE_CACHE.with(|slot| slot.replace(Arc::unwrap_or_clone(state))),
         );
         callback()
     })
@@ -3990,7 +3997,7 @@ mod tests {
                 .build()
                 .unwrap()
                 .block_on(async move {
-                    dispatch_plugin_callback(move || {
+                    dispatch_plugin_callback(Arc::new(current_command_state()), move || {
                         let callback_state = runtime_command_state()?;
                         assert_eq!(callback_state.paths.config_dir, callback_paths.config_dir);
                         assert_eq!(callback_state.paths.runtime_dir, callback_paths.runtime_dir);
@@ -4012,7 +4019,7 @@ mod tests {
     async fn blocking_plugin_callback_does_not_stall_sibling_service_progress() {
         let (request_tx, request_rx) = switchy_async::sync::oneshot::channel();
         let (response_tx, response_rx) = std::sync::mpsc::channel();
-        let callback = super::dispatch_plugin_callback(move || {
+        let callback = super::dispatch_plugin_callback(Arc::default(), move || {
             request_tx.send(()).expect("request sibling service");
             response_rx
                 .recv_timeout(std::time::Duration::from_secs(2))

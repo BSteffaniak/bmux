@@ -43,6 +43,8 @@ fn build_cdylib(example: &str) -> PathBuf {
 struct Sandbox {
     env: support::ServerEnv,
     server: Option<Child>,
+    /// What the server's environment has besides.
+    server_env: Vec<(&'static str, &'static str)>,
 }
 
 impl Sandbox {
@@ -68,7 +70,11 @@ impl Sandbox {
             "[plugins]\nenabled = [{enabled}]\nsearch_paths = [{:?}]\n",
             env.root().join("plugins").display().to_string()
         ));
-        Self { env, server: None }
+        Self {
+            env,
+            server: None,
+            server_env: Vec::new(),
+        }
     }
 
     /// A sandbox whose plugins are copied directories (a process plugin's
@@ -205,6 +211,7 @@ impl Sandbox {
             .command(&["server", "start", "--foreground-internal"])
             // Plugins' `info` records reach the server's logger.
             .env("BMUX_LOG_LEVEL", "info")
+            .envs(self.server_env.iter().copied())
             .stdout(stdout)
             .stderr(stderr)
             .spawn()
@@ -575,6 +582,409 @@ fn a_python_ui_describes_itself_and_takes_its_handlers_back() {
         let description = next_description(&mut client).await;
         assert!(texts(&description).contains(&" clicked 1 times ".to_owned()));
     });
+}
+
+/// A process plugin written for a test: its id, its script and the manifest
+/// lines of its own.
+fn write_process_plugin(root: &Path, id: &str, script: &str, manifest: &str) {
+    let dir = root.join(id);
+    std::fs::create_dir_all(&dir).expect("create plugin dir");
+    std::fs::write(dir.join("plugin.py"), script).expect("write plugin script");
+    std::fs::write(
+        dir.join("plugin.toml"),
+        format!(
+            r#"
+id = "{id}"
+name = "{id}"
+version = "0.1.0"
+runtime = "process"
+entry = "python3"
+entry_args = ["plugin.py"]
+process_persistent_worker = true
+
+[plugin_api]
+minimum = "1.0"
+
+[native_abi]
+minimum = "1.0"
+
+{manifest}
+"#
+        ),
+    )
+    .expect("write plugin manifest");
+}
+
+/// A plugin that hangs in its first event does not keep the server from
+/// starting, nor other plugins from their events. One that crashes comes back
+/// by itself: it is activated again, and so shows its UI again, before any
+/// client asks.
+#[test]
+fn a_hanging_and_a_crashing_plugin_concern_only_themselves() {
+    let sources = support::TempDirGuard::new("process-plugins");
+    let sdk = workspace_root().join("packages/plugin-ui-python");
+    let import = format!("import sys\nsys.path.insert(0, {:?})\n", sdk.display());
+    write_process_plugin(
+        sources.path(),
+        "example.hangs",
+        &format!(
+            "{import}{}",
+            r#"
+import time
+from bmux_ui import protocol
+
+while (payload := protocol.read_frame(sys.stdin.buffer)) is not None:
+    request = protocol.decode_request(payload)
+    if request.name == "Event":
+        protocol.log("hangs in " + request.fields["event"]["kind"])
+        time.sleep(600)
+    protocol.write_frame(
+        sys.stdout.buffer, protocol.lifecycle_response(request.fields["invocation_id"])
+    )
+"#
+        ),
+        "",
+    );
+    write_process_plugin(
+        sources.path(),
+        "example.crashes",
+        &format!(
+            "{import}{}",
+            r#"
+import os
+from bmux_ui import run, split, text
+
+class App:
+    def view(self):
+        return text(str(os.getpid()), key="crash", on_click="crash")
+
+    def update(self, msg):
+        os._exit(1)
+
+run(App(), layout=split("right", 22))
+"#
+        ),
+        r#"
+[[event_publications]]
+delivery = "stream"
+forward_to_streaming_clients = true
+kind = "example.crashes/ui"
+"#,
+    );
+    let dirs = ["example.hangs", "example.crashes"].map(|id| (id, sources.path().join(id)));
+    let plugins = dirs.each_ref().map(|(id, dir)| (*id, dir.as_path()));
+    let mut sandbox = Sandbox::with_plugin_dirs(&plugins);
+    sandbox.start();
+    sandbox.wait_for_log_line(&["example.hangs", "hangs in bmux.core/server_starting"]);
+    sandbox.wait_for_log_line(&["did not handle an event", "example.hangs"]);
+
+    let paths = bmux_config::ConfigPaths::new(
+        sandbox.env.config_dir.clone(),
+        sandbox.env.runtime_dir.clone(),
+        sandbox.env.data_dir.clone(),
+        sandbox.env.state_dir.clone(),
+    );
+    let runtime = switchy_async::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("test runtime");
+    let stream = bmux_plugin_ui::described::ui_description_kind("example.crashes");
+    runtime.block_on(async {
+        let client = bmux_client::BmuxClient::connect_with_paths_and_timeout(
+            &paths,
+            "crash-test",
+            support::HANG_GUARD,
+        )
+        .await
+        .expect("connect");
+        let mut client =
+            bmux_client::StreamingBmuxClient::from_client(client).expect("streaming client");
+        client.enable_event_push().await.expect("enable event push");
+        // The process id the plugin shows.
+        let shown = async |client: &mut bmux_client::StreamingBmuxClient| loop {
+            let event =
+                switchy_async::time::timeout(support::HANG_GUARD, client.event_receiver().recv())
+                    .await
+                    .expect("a description arrives")
+                    .expect("event stream open");
+            if let bmux_client::ServerEvent::PluginBusEvent { kind, payload } = event
+                && kind == stream
+            {
+                let description: bmux_plugin_ui::described::Description =
+                    bmux_plugin_sdk::decode_service_message(&payload).expect("a description");
+                let bmux_plugin_ui::described::NodeKind::Text { text, .. } =
+                    &description.surfaces[0].root.kind
+                else {
+                    panic!("a text");
+                };
+                break text.clone();
+            }
+        };
+        client
+            .emit_on_plugin_bus(format!("{stream}/resync"), Vec::new())
+            .await
+            .expect("resync request");
+        let first = shown(&mut client).await;
+        let fired = bmux_plugin_ui::described::Fired {
+            surface: "main".into(),
+            input: bmux_plugin_ui::described::DescribedInput::Click { id: "crash".into() },
+        };
+        client
+            .emit_on_plugin_bus(
+                bmux_plugin::surface::stream_input_kind(&stream),
+                bmux_plugin_sdk::encode_service_message(&fired).expect("encode input"),
+            )
+            .await
+            .expect("send input");
+        let second = shown(&mut client).await;
+        assert_ne!(first, second, "another process shows the UI");
+    });
+}
+
+/// The start of a test plugin's script, which can import `bmux_ui`.
+fn sdk_import() -> String {
+    let sdk = workspace_root().join("packages/plugin-ui-python");
+    format!("import sys\nsys.path.insert(0, {:?})\n", sdk.display())
+}
+
+/// A sandbox with process plugins given as id, script and manifest lines.
+fn process_plugins(plugins: &[(&str, &str, &str)]) -> Sandbox {
+    let sources = support::TempDirGuard::new("process-plugins");
+    let dirs: Vec<(&str, PathBuf)> = plugins
+        .iter()
+        .map(|(id, script, manifest)| {
+            let script = format!("{}{script}", sdk_import());
+            write_process_plugin(sources.path(), id, &script, manifest);
+            (*id, sources.path().join(id))
+        })
+        .collect();
+    let dirs: Vec<(&str, &Path)> = dirs.iter().map(|(id, dir)| (*id, dir.as_path())).collect();
+    Sandbox::with_plugin_dirs(&dirs)
+}
+
+async fn connect(sandbox: &Sandbox, name: &str) -> bmux_client::BmuxClient {
+    let env = &sandbox.env;
+    let paths = bmux_config::ConfigPaths::new(
+        env.config_dir.clone(),
+        env.runtime_dir.clone(),
+        env.data_dir.clone(),
+        env.state_dir.clone(),
+    );
+    bmux_client::BmuxClient::connect_with_paths_and_timeout(&paths, name, support::HANG_GUARD)
+        .await
+        .expect("connect")
+}
+
+/// The plugins the server runs, of those written for a test.
+async fn running(client: &mut bmux_client::BmuxClient) -> Vec<String> {
+    use bmux_plugin_sdk::host_points::{host_plugins_state, host_plugins_types::RunningPlugin};
+    let answer = client
+        .invoke_service_raw(
+            "bmux.plugins.read",
+            bmux_ipc::InvokeServiceKind::Query,
+            host_plugins_state::INTERFACE_ID_STR,
+            host_plugins_state::OP_RUNNING.as_str(),
+            bmux_plugin_sdk::encode_service_message(&()).unwrap(),
+        )
+        .await
+        .expect("running plugins");
+    let plugins: Vec<RunningPlugin> =
+        bmux_plugin_sdk::decode_service_message(&answer).expect("running plugins");
+    let ids = plugins.into_iter().map(|plugin| plugin.id);
+    ids.filter(|id| id.starts_with("example.")).collect()
+}
+
+/// What the server says is wrong with its plugins.
+async fn problems(
+    client: &mut bmux_client::BmuxClient,
+) -> Vec<bmux_plugin_sdk::host_points::host_plugin_problems::PluginProblem> {
+    use bmux_plugin_sdk::host_points::host_plugin_problems;
+    let answer = client
+        .invoke_service_raw(
+            "bmux.plugins.read",
+            bmux_ipc::InvokeServiceKind::Query,
+            host_plugin_problems::INTERFACE_ID_STR,
+            host_plugin_problems::OP_PROBLEMS.as_str(),
+            bmux_plugin_sdk::encode_service_message(&()).unwrap(),
+        )
+        .await
+        .expect("plugin problems");
+    bmux_plugin_sdk::decode_service_message(&answer).expect("plugin problems")
+}
+
+/// Answers every request, except as `on_activate` and `on_event` say.
+fn answering(on_activate: &str, on_event: &str) -> String {
+    format!(
+        r#"
+import os, time
+from bmux_ui import protocol
+
+while (payload := protocol.read_frame(sys.stdin.buffer)) is not None:
+    request = protocol.decode_request(payload)
+    id = request.fields["invocation_id"]
+    if request.name == "Event":
+        {on_event}
+        answer = protocol.event_response(id)
+    else:
+        if "deactivate" not in request.fields["symbol"]:
+            {on_activate}
+        answer = protocol.lifecycle_response(id)
+    protocol.write_frame(sys.stdout.buffer, answer)
+"#
+    )
+}
+
+/// The server starts without a process plugin that crashes, hangs or fails in
+/// its activation, and without those that need it, and says why.
+#[test]
+fn a_process_plugin_that_does_not_activate_is_left_out() {
+    let needs = |id: &str| {
+        format!("[[dependencies]]\nplugin_id = {id:?}\nversion_req = \"^0.1\"\nrequired = true\n")
+    };
+    let mut sandbox = process_plugins(&[
+        ("example.crashes", &answering("os._exit(3)", "pass"), ""),
+        ("example.hangs", &answering("time.sleep(600)", "pass"), ""),
+        (
+            "example.refuses",
+            r#"
+from bmux_ui import run, split
+
+class App:
+    def view(self):
+        raise ValueError("nothing to show")
+
+run(App(), layout=split("right", 22))
+"#,
+            "",
+        ),
+        (
+            "example.needs-one",
+            &answering("pass", "pass"),
+            &needs("example.crashes"),
+        ),
+        (
+            "example.needs-another",
+            &answering("pass", "pass"),
+            &needs("example.needs-one"),
+        ),
+        ("example.works", &answering("pass", "pass"), ""),
+    ]);
+    // Enough for a plugin that answers on a busy machine.
+    sandbox.server_env = vec![("BMUX_PROCESS_PLUGIN_TIMEOUT_MS", "10000")];
+    sandbox.start();
+    let runtime = switchy_async::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("test runtime");
+    runtime.block_on(async {
+        let mut client = connect(&sandbox, "left-out-test").await;
+        assert_eq!(running(&mut client).await, ["example.works"]);
+        let problems = problems(&mut client).await;
+        for (id, reason) in [
+            ("example.crashes", "ended without answering"),
+            ("example.hangs", "timed out"),
+            ("example.refuses", "nothing to show"),
+            ("example.needs-one", "it needs 'example.crashes'"),
+            ("example.needs-another", "it needs 'example.needs-one'"),
+        ] {
+            assert!(
+                problems
+                    .iter()
+                    .any(|problem| problem.id == id && problem.reason.contains(reason)),
+                "{id}: {problems:#?}"
+            );
+        }
+    });
+}
+
+/// A plugin that hangs in an event, with a deadline far beyond the test's, can
+/// be replaced while the server goes on serving, and does not keep it from
+/// stopping. That its new instance does not handle being started is one of the
+/// problems the server tells of.
+#[test]
+fn a_hung_process_plugin_delays_neither_the_server_nor_its_stop() {
+    use bmux_plugin_sdk::host_points::{host_plugins_commands, host_plugins_types::Change};
+    /// The waits for events (10 s, then twice 5 s) and for calls (5 s and
+    /// 1 s), and as much again for a busy machine.
+    const BOUND: Duration = Duration::from_secs(60);
+    /// Much less than any of these waits, were one to hold the server up.
+    const RESPONSIVE: Duration = Duration::from_secs(4);
+
+    let mut sandbox = process_plugins(&[(
+        "example.hangs",
+        &answering("pass", "protocol.log('hangs'); time.sleep(3600)"),
+        "",
+    )]);
+    let manifest = sandbox.env.root().join("plugins/example.hangs/plugin.toml");
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    std::fs::write(&manifest, format!("live_reload = true\n{text}")).unwrap();
+    sandbox.server_env = vec![("BMUX_PROCESS_PLUGIN_TIMEOUT_MS", "3600000")];
+    sandbox.start();
+    let runtime = switchy_async::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("test runtime");
+    runtime.block_on(async {
+        let mut changing = connect(&sandbox, "changing").await;
+        let mut watching = connect(&sandbox, "watching").await;
+        let started = Instant::now();
+        let request = host_plugins_commands::client::SyncRequest {
+            plugin_id: "example.hangs".to_string(),
+            reload: true,
+        };
+        let sync = host_plugins_commands::OP_SYNC;
+        let change = switchy_async::time::timeout(
+            BOUND,
+            changing.invoke_service_raw(
+                "bmux.plugins.manage",
+                bmux_ipc::InvokeServiceKind::Command,
+                host_plugins_commands::INTERFACE_ID_STR,
+                sync.as_str(),
+                bmux_plugin_sdk::encode_service_message(&request).unwrap(),
+            ),
+        );
+        switchy_async::pin!(change);
+        let mut slowest = Duration::ZERO;
+        let change = loop {
+            switchy_async::select! {
+                change = &mut change => break change,
+                () = switchy_async::time::sleep(POLL) => {
+                    let asked = Instant::now();
+                    running(&mut watching).await;
+                    slowest = slowest.max(asked.elapsed());
+                }
+            }
+        };
+        let change: Change = bmux_plugin_sdk::decode_service_message(
+            &change
+                .unwrap_or_else(|_| panic!("still changing after {:?}", started.elapsed()))
+                .expect("sync"),
+        )
+        .expect("a change");
+        assert!(slowest < RESPONSIVE, "an answer took {slowest:?}");
+        assert_eq!(change, Change::Replaced);
+        let problems = problems(&mut watching).await;
+        assert!(
+            matches!(&problems[..], [problem] if problem.id == "example.hangs"
+                && problem.reason.contains("server_starting")
+                && problem.reason.contains("server_started")),
+            "{problems:?}"
+        );
+        assert_eq!(running(&mut watching).await, ["example.hangs"]);
+    });
+    drop(runtime);
+
+    let stopping = Instant::now();
+    let _ = sandbox.run(&["server", "stop"]);
+    let mut server = sandbox.server.take().expect("the server");
+    while server.try_wait().expect("inspect server").is_none() {
+        if stopping.elapsed() > BOUND {
+            let _ = server.kill();
+            let _ = server.wait();
+            panic!("the server did not stop: {}", sandbox.evidence());
+        }
+        std::thread::sleep(POLL);
+    }
 }
 
 /// A dylib plugin draws attach UI by publishing its presentation as retained

@@ -662,6 +662,18 @@ and subscription; a mismatch is an `EventBusError::PayloadTypeMismatch`,
 never a guess from the JSON's shape. Channels with a binary wire format
 carry `bmux_plugin_sdk::EventBytes`.
 
+### Host events
+
+The host delivers its own events (`bmux.core/server_starting`,
+`server_started`, `server_stopping`, and what the server reports) to every
+plugin that subscribes to them. Each plugin instance has its own queue: it
+gets its events in order, one at a time, whatever the other plugins do. A
+plugin that is more than 256 events behind misses the oldest ones.
+
+A starting host waits up to 5 seconds, and a stopping one up to 10, for the
+plugins to handle its event. A plugin that fails or takes longer is named in
+the log, and the host goes on.
+
 ## Context model (canonical)
 
 `Context` is the generic, attachable execution resource in core.
@@ -1203,6 +1215,29 @@ Runtime behavior and constraints:
 - timeout may be overridden with `BMUX_PROCESS_PLUGIN_TIMEOUT_MS`.
 - if a process exits without framed `stdout`, host treats it as
   unsupported for framed operations.
+- a plugin is active only when it answers its activation with status 0. One
+  that answers otherwise, crashes or misses the timeout is left out, with the
+  plugins that require it: the log says why, and the host starts without them.
+- an error or another status than 0 in answer to an event is logged as a
+  failure to handle it. A plugin without use for an event answers it with
+  status 0 or none.
+
+A persistent worker (`process_persistent_worker = true`) also has to know:
+
+- It gets one request at a time. Its answer must carry the request's
+  `invocation_id`; one with another id is dropped.
+- Reading a request and answering it share the timeout. A worker that misses
+  it is killed, and the request fails.
+- A request is repeated only when the worker did not get all of it, so a
+  command that crashes its worker or times out does not run twice.
+- A worker that ends is started again, at once and after repeated failures
+  with a growing delay of up to 30 seconds, until its plugin is deactivated.
+  Each new process gets the activation request (`bmux_plugin_activate_v1`)
+  first: that is where a plugin publishes what it shows.
+- Its `stderr` goes to the server's log line by line (level `info`), and the
+  latest lines are part of the error when a request fails.
+- When its plugin stops, it has a second to answer the request it is busy
+  with. Then it is killed, without its deactivation.
 
 Examples:
 
