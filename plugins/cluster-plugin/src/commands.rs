@@ -1,6 +1,7 @@
 #![allow(clippy::wildcard_imports)] // Private domain modules share crate-private models.
 
 use super::*;
+use bmux_connections_plugin_api::peer_pairing_commands;
 
 pub async fn run_cluster_init(context: &NativeCommandContext) -> Result<i32, String> {
     let endpoint = option_value(&context.arguments, "--endpoint").map(ToString::to_string);
@@ -394,7 +395,6 @@ async fn read_authoritative_members(
     })
 }
 
-#[allow(clippy::too_many_lines)]
 /// The endpoint of the member that accepts the leave of `leaving`: the one that enrolled it
 /// while that is active, as any other may be asked. None when no other member is left.
 fn leave_through<'a>(
@@ -486,7 +486,7 @@ pub async fn run_cluster_leave(context: &NativeCommandContext) -> Result<i32, St
             }
             _ => false,
         };
-        return if has_left {
+        return if has_left || is_forgotten(context, &membership, &prepared.node_id).await {
             finish_cluster_leave(context, prepared.leave_id).await
         } else {
             Err(unanswered)
@@ -498,6 +498,33 @@ pub async fn run_cluster_leave(context: &NativeCommandContext) -> Result<i32, St
         leave_here(context, &prepared, remove_authorization).await?;
     }
     finish_cluster_leave(context, prepared.leave_id).await
+}
+
+/// Whether most other `members` refuse the connection of this machine, `leaving`. They trust
+/// each other's for as long as they are members, and a while longer: a machine that asked to
+/// leave, and hears that, did. One of them alone may have been told to refuse it.
+async fn is_forgotten(
+    context: &NativeCommandContext,
+    members: &[ClusterMember],
+    leaving: &str,
+) -> bool {
+    let mut client = bmux_plugin::ServiceCallerDispatchClient::new_async(context);
+    let mut others = 0_usize;
+    let mut refusing = 0_usize;
+    for member in members {
+        if member.state != ClusterMemberState::Active || member.node_id == leaving {
+            continue;
+        }
+        others += 1;
+        if let Some(endpoint) = member.endpoint.clone()
+            && peer_pairing_commands::client::refused_by(&mut client, endpoint)
+                .await
+                .unwrap_or(false)
+        {
+            refusing += 1;
+        }
+    }
+    refusing > others / 2
 }
 
 /// Have the member at `issuer` take this one out of the cluster.

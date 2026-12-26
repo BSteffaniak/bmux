@@ -861,9 +861,7 @@ impl ConsensusNode {
             switchy_log::warn!(%error, "could not keep the committed member records");
         }
         // Committed members know each other from here on.
-        if let Some(local) = committed.get(&self.inner.node_id.to_string())
-            && let Err(error) = crate::membership::finish_pending_join(caller, local)
-        {
+        if let Err(error) = crate::membership::finish_pending_join(caller, &committed) {
             switchy_log::warn!(%error, "could not clear this node's pending join");
         }
         let mut merged = crate::membership::local_members(caller).map_or_default(|list| {

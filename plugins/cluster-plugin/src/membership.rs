@@ -486,6 +486,9 @@ struct PendingJoin {
     issuer_credential_serial: String,
     local_node_id: String,
     local_credential_serial: String,
+    /// The members the issuer vouched for. The leader may be any of them.
+    #[serde(default)]
+    vouched: BTreeSet<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -572,6 +575,12 @@ fn ensure_pending_join_record(
             issuer_credential_serial: issuer_member.credential_serial.clone(),
             local_node_id: local_member.node_id.clone(),
             local_credential_serial: local_member.credential_serial.clone(),
+            vouched: state
+                .members
+                .values()
+                .filter(|member| member.state == ClusterMemberState::Active)
+                .map(|member| member.node_id.clone())
+                .collect(),
         },
     )
 }
@@ -1624,6 +1633,41 @@ pub fn remember_members(
     Ok(())
 }
 
+/// Have the record of a machine that is joining be the one in `committed`, the cluster's
+/// members, whichever one it was given since and by whom. If they do not have it, and nobody can
+/// vouch for the one known here any more, as the member that enrolled it left before the join
+/// finished, that is forgotten: it is given a new one then.
+///
+/// # Errors
+/// Fails when cluster storage is unavailable or the record is corrupt.
+pub fn settle_joining_member(
+    caller: &impl ClusterRuntimeOps,
+    joining: &str,
+    committed: &[ClusterMember],
+) -> Result<(), String> {
+    let _guard = identity_init_guard(caller)?;
+    let Some(mut state) = load_membership_state(caller)? else {
+        return Ok(());
+    };
+    let Some(known) = state.members.get(joining) else {
+        return Ok(());
+    };
+    if let Some(member) = committed.iter().find(|member| member.node_id == joining) {
+        if known == member {
+            return Ok(());
+        }
+        state.members.insert(joining.to_string(), member.clone());
+    } else if committed.iter().any(|member| {
+        member.node_id == known.credential_issuer_node_id
+            && member.state == ClusterMemberState::Active
+    }) {
+        return Ok(());
+    } else {
+        state.members.remove(joining);
+    }
+    store_membership_state(caller, &state)
+}
+
 pub fn list_members(caller: &impl ClusterRuntimeOps) -> Result<ClusterMemberList, String> {
     local_members(caller)
 }
@@ -2526,19 +2570,27 @@ pub fn clear_pending_join(caller: &impl ClusterRuntimeOps) -> Result<(), String>
 }
 
 /// Clear this node's pending join once `committed`, its own copy of the cluster's members, has
-/// the membership it joined with: not one from before it left, which its log may still end at.
+/// the membership it joined with and everyone its issuer vouched for. Joining once more, its log
+/// may end where it joined before, and not have a member that leads since: it would refuse the
+/// one that can send it the rest.
 pub fn finish_pending_join(
     caller: &impl ClusterRuntimeOps,
-    committed: &ClusterMember,
+    committed: &BTreeMap<String, ClusterMember>,
 ) -> Result<(), String> {
     let Some(value) = load_identity_record(caller, PENDING_JOIN_STORAGE_KEY)? else {
         return Ok(());
     };
     let pending = serde_json::from_slice::<PendingJoin>(&value)
         .map_err(|error| format!("pending join state is corrupt: {error}"))?;
-    if committed.state == ClusterMemberState::Active
-        && committed.node_id == pending.local_node_id
-        && committed.credential_serial == pending.local_credential_serial
+    let is_member = committed.get(&pending.local_node_id).is_some_and(|member| {
+        member.state == ClusterMemberState::Active
+            && member.credential_serial == pending.local_credential_serial
+    });
+    if is_member
+        && pending
+            .vouched
+            .iter()
+            .all(|node_id| committed.contains_key(node_id))
     {
         clear_pending_join(caller)?;
     }

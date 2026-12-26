@@ -1183,6 +1183,7 @@ async fn members_for_joiner(
         );
     }
     remember_members(ctx, &committed.members)?;
+    membership::settle_joining_member(ctx, &req.node_id, &committed.members)?;
     Ok(Some(committed))
 }
 
@@ -1936,6 +1937,77 @@ mod tests {
         assert_eq!(proof().unwrap_err(), "peer membership is not active");
     }
 
+    /// A machine whose join was interrupted joins through another member, once the one that
+    /// enrolled it left the cluster.
+    #[test]
+    fn a_join_nobody_vouches_for_any_more_is_enrolled_anew() {
+        let founder = FakeRuntime::default();
+        load_or_create_node_identity(&founder).unwrap();
+        initialize_cluster(&founder, None, None).unwrap();
+        let (issuer, joiner) = (FakeRuntime::default(), FakeRuntime::default());
+        let node_id = |runtime: &FakeRuntime| {
+            let identity = load_or_create_node_identity(runtime).unwrap();
+            identity.node_id().to_string()
+        };
+        let voter = || Some(membership::initializer_capabilities());
+        let redeem = |through: &FakeRuntime, at: &str, joiner: &FakeRuntime, name: &str| {
+            let token = create_enrollment_token(
+                through,
+                &Uuid::new_v4().to_string(),
+                at,
+                Some(60_000),
+                voter(),
+            )
+            .unwrap();
+            let signed = decode_and_verify_enrollment_token(&token.token, now_unix_ms()).unwrap();
+            let request =
+                enrollment_request(joiner, &signed, token.token.clone(), Some(name.to_string()));
+            let enrollment_result = redeem_enrollment(through, &request).unwrap();
+            ClusterCommandJoinRequest {
+                token: token.token,
+                issuer: at.to_string(),
+                enrollment_result,
+            }
+        };
+        adopt_join_result(&issuer, &redeem(&founder, "founder", &issuer, "issuer")).unwrap();
+        let mut committed = local_members(&founder).unwrap().members;
+        let enroll = |through: &FakeRuntime, at: &str| {
+            redeem(through, at, &joiner, "joiner")
+                .enrollment_result
+                .member
+        };
+        let joining = enroll(&issuer, "issuer");
+        // The leader learned of it to make it a voter, but the change was never committed.
+        remember_members(&founder, std::slice::from_ref(&joining)).unwrap();
+        let again = |committed: &[ClusterMember]| {
+            membership::settle_joining_member(&founder, &node_id(&joiner), committed).unwrap();
+            enroll(&founder, "founder")
+        };
+        assert_eq!(again(&committed), joining, "its issuer vouches for it");
+
+        for member in &mut committed {
+            if member.node_id == node_id(&issuer) {
+                member.state = ClusterMemberState::Left;
+            }
+        }
+        let mut finished = committed.clone();
+        finished.push(joining.clone());
+        assert_eq!(
+            again(&finished),
+            joining,
+            "it is a member, whoever enrolled it"
+        );
+        // Whatever it was given here since.
+        let mut newer = joining.clone();
+        newer.updated_at_unix_ms += 1;
+        remember_members(&founder, &[newer]).unwrap();
+        assert_eq!(again(&finished), joining);
+
+        let enrolled = again(&committed);
+        assert_eq!(enrolled.node_id, joining.node_id);
+        assert_eq!(enrolled.credential_issuer_node_id, node_id(&founder));
+    }
+
     /// Until its own copy of the cluster's state names it, a joining machine talks to every
     /// member its issuer vouched for, as any may lead, and to no one else.
     #[test]
@@ -1969,7 +2041,19 @@ mod tests {
         };
         assert!(accepts(&issuer) && accepts(&leader));
         assert!(!accepts(&FakeRuntime::default()));
-        clear_pending_join(&joiner).unwrap();
+
+        // Its log may end where it joined before, when none of them led yet.
+        let mut committed = local_members(&issuer)
+            .unwrap()
+            .members
+            .into_iter()
+            .map(|member| (member.node_id.clone(), member))
+            .collect::<BTreeMap<_, _>>();
+        let leading = committed.remove(&node_id(&leader)).unwrap();
+        membership::finish_pending_join(&joiner, &committed).unwrap();
+        assert!(accepts(&issuer) && accepts(&leader));
+        committed.insert(leading.node_id.clone(), leading);
+        membership::finish_pending_join(&joiner, &committed).unwrap();
         assert!(!accepts(&issuer) && !accepts(&leader));
     }
 
