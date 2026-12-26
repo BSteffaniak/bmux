@@ -61,6 +61,9 @@ struct Images {
     /// The capabilities or limits changed since a frame was last written: the next frame writes
     /// the scene with them, releasing what they no longer allow.
     reconfigured: bool,
+    /// Why images were left out since a frame last wrote all of a changed scene: each reason is
+    /// logged once, not for every frame of a program that keeps drawing such images.
+    reported: std::collections::BTreeSet<String>,
     /// The host does not show the scene as last presented: an image is being sent in parts, or
     /// was, and waits to be placed.
     #[cfg(feature = "image-kitty")]
@@ -74,7 +77,16 @@ struct ImageFrame<'images> {
     staged: RefCell<Option<bmux_image::tui::TuiImageCompositor>>,
     /// The payloads of the frame's images that were checked already.
     checked: RefCell<Vec<bmux_tui::image::ImagePayload>>,
+    /// What this frame left out of its images, once it wrote a changed scene.
+    left_out: RefCell<Option<LeftOut>>,
 }
+
+/// Images left out of a frame, and why.
+#[cfg(image_protocols)]
+type LeftOut = Vec<(
+    Option<bmux_tui::image::ImageKey>,
+    bmux_image::tui::TuiImageError,
+)>;
 
 #[cfg(image_protocols)]
 impl ImageFrame<'_> {
@@ -104,6 +116,9 @@ impl ImageFrame<'_> {
     /// written when the frame repainted every cell or changed the scene; otherwise only a raster
     /// image the frame's cells were written over needs writing again (Kitty keeps placements
     /// apart from the cells).
+    ///
+    /// An image that cannot be written is left out; the frame's cells and its other images are
+    /// not held back by it.
     fn render(
         &self,
         writer: &mut Vec<u8>,
@@ -148,9 +163,14 @@ impl ImageFrame<'_> {
         writer.write_all(b"\x1b7")?;
         let mut staged = self.staged();
         staged.set_checked(self.checked.take());
-        staged
-            .render(writer, scene, terminal, capabilities, config)
-            .map_err(image_output_error)?;
+        let changed = self.images.reconfigured || !delta_is_empty(delta);
+        if changed {
+            staged.retry_left_out();
+        }
+        let left_out = staged.render_showable(writer, scene, terminal, capabilities, config);
+        if changed || !left_out.is_empty() {
+            self.left_out.replace(Some(left_out));
+        }
         writer.write_all(b"\x1b8")
     }
 }
@@ -163,6 +183,23 @@ const fn delta_is_empty(delta: &bmux_tui::image_scene::ImageSceneDelta) -> bool 
 
 #[cfg(image_protocols)]
 impl Images {
+    /// Log why a frame left images out, once for each reason.
+    fn report(&mut self, left_out: &LeftOut) {
+        if left_out.is_empty() {
+            self.reported.clear();
+        }
+        for (key, error) in left_out {
+            let reason = match error {
+                bmux_image::tui::TuiImageError::InvalidPayload { reason, .. } => reason.clone(),
+                error => error.to_string(),
+            };
+            if self.reported.insert(reason.clone()) {
+                let image = key.as_ref().map(bmux_tui::image::ImageKey::as_str);
+                switchy_log::warn!(image, %reason, "image not shown: the frame leaves it out");
+            }
+        }
+    }
+
     /// Commit a frame's staged compositor when the frame was written, or mark what a failed
     /// one may have written for repair.
     fn settle(
@@ -429,6 +466,7 @@ impl FramePresenter {
             images: &self.images,
             staged: RefCell::new(None),
             checked: RefCell::default(),
+            left_out: RefCell::default(),
         };
         let drawn = self.terminal.try_draw_over_with_output_hooks(
             |cx| {
@@ -469,11 +507,17 @@ impl FramePresenter {
             },
         );
         #[cfg(image_protocols)]
-        self.images.settle(
-            images.staged.into_inner(),
-            matches!(drawn, Ok(Some(_))),
-            matches!(drawn, Err(TryDrawError::Io(_))),
-        );
+        {
+            let (staged, left_out) = (images.staged.into_inner(), images.left_out.into_inner());
+            if let Some(left_out) = left_out {
+                self.images.report(&left_out);
+            }
+            self.images.settle(
+                staged,
+                matches!(drawn, Ok(Some(_))),
+                matches!(drawn, Err(TryDrawError::Io(_))),
+            );
+        }
         let presented = self.settle(drawn, &mut output)?;
         let Some(result) = result else {
             unreachable!("a frame that was painted returned the render's result");
@@ -519,8 +563,10 @@ impl FramePresenter {
                     },
                 ))
             }
-            Err(TryDrawError::Io(_)) => {
-                // Frames are written into memory; a failing hook leaves nothing shown.
+            Err(TryDrawError::Io(error)) => {
+                // Frames are written into memory, and images that cannot be are left out: only a
+                // fault of the encoder ends here. Nothing is shown, and the next frame is full.
+                switchy_log::error!(%error, "a frame could not be written");
                 self.forget();
                 Presented::Unchanged
             }
@@ -579,20 +625,6 @@ impl FramePresenter {
                 links: self.terminal.retained_links(),
             },
             _ => ShownChanges::Unknown,
-        }
-    }
-}
-
-/// An image compositor failure as the output error a terminal hook returns.
-#[cfg(image_protocols)]
-fn image_output_error(error: bmux_image::tui::TuiImageError) -> std::io::Error {
-    match error {
-        bmux_image::tui::TuiImageError::Io(error) => error,
-        bmux_image::tui::TuiImageError::Cancelled => {
-            std::io::Error::new(std::io::ErrorKind::Interrupted, "image output cancelled")
-        }
-        error @ bmux_image::tui::TuiImageError::InvalidPayload { .. } => {
-            std::io::Error::new(std::io::ErrorKind::InvalidData, error)
         }
     }
 }
@@ -836,6 +868,162 @@ mod image_tests {
             Presented::Frame(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
             Presented::Unchanged => String::new(),
             Presented::Unsupported(failure) => panic!("unsupported frame: {failure:?}"),
+        }
+    }
+
+    /// A presenter for a host of each image protocol this build has, and what an image starts
+    /// with there.
+    fn image_hosts() -> Vec<(FramePresenter, &'static str)> {
+        let none = HostImageCapabilities {
+            cell_pixel_width: 2,
+            cell_pixel_height: 4,
+            ..HostImageCapabilities::default()
+        };
+        let hosts = [
+            (
+                cfg!(feature = "image-kitty"),
+                HostImageCapabilities {
+                    kitty_graphics: true,
+                    ..none.clone()
+                },
+                "\x1b_Ga=p",
+            ),
+            (
+                cfg!(feature = "image-sixel"),
+                HostImageCapabilities {
+                    sixel: true,
+                    ..none.clone()
+                },
+                "\x1bP",
+            ),
+            (
+                cfg!(feature = "image-iterm2"),
+                HostImageCapabilities {
+                    iterm2_inline: true,
+                    ..none
+                },
+                "\x1b]1337;",
+            ),
+        ];
+        hosts
+            .into_iter()
+            .filter(|(built, ..)| *built)
+            .map(|(_, capabilities, start)| {
+                let mut presenter = FramePresenter::new();
+                presenter.set_image_host(capabilities, bmux_image::ImageConfig::default());
+                (presenter, start)
+            })
+            .collect()
+    }
+
+    /// A picture of 3840 x 2160 pixels: a small file, more pixels than the default limit takes.
+    fn large_image(key: &str, destination: Rect) -> ImagePlacement {
+        static PNG: std::sync::LazyLock<std::sync::Arc<[u8]>> = std::sync::LazyLock::new(|| {
+            bmux_raster::encode_png(3840, 2160, 3, &vec![90; 3840 * 2160 * 3])
+                .unwrap()
+                .into()
+        });
+        ImagePlacement {
+            key: ImageKey::new(key),
+            payload: ImagePayload::Png {
+                bytes: std::sync::Arc::clone(&PNG),
+                width: 3840,
+                height: 2160,
+            },
+            ..image(destination)
+        }
+    }
+
+    /// A picture the host cannot be given is left out: the text and the other pictures of the
+    /// frame, and of every frame after it, show. Every pane and the status bar are one frame's.
+    #[test]
+    fn a_picture_over_the_limit_never_holds_the_rest_of_the_frame_back() {
+        for (mut presenter, start) in image_hosts() {
+            let large = large_image("pane 1", Rect::new(0, 0, 8, 2));
+            let small = image(Rect::new(10, 0, 4, 2));
+            let both = [large.clone(), small.clone()];
+
+            let first = frame(&mut presenter, Some((3, "beside")), Some(&both));
+            assert!(first.contains("beside"), "{start:?}: {first:?}");
+            assert_eq!(first.matches(start).count(), 1, "{start:?}: {first:?}");
+
+            // It stays while programs and the status bar write.
+            let after = frame(&mut presenter, Some((4, "written after")), None);
+            assert!(after.contains("written after"), "{start:?}: {after:?}");
+            let status = frame(&mut presenter, Some((5, "status bar")), Some(&both));
+            assert!(status.contains("status bar"), "{start:?}: {status:?}");
+            assert!(
+                !status.contains("beside") && !status.contains(start),
+                "only the change is written: {start:?}: {status:?}"
+            );
+
+            // Replaced by one the host can be given, it shows.
+            let replaced = [image(large.destination), {
+                let mut moved = small.clone();
+                moved.key = ImageKey::new("pane 2");
+                moved
+            }];
+            let shown = frame(&mut presenter, Some((3, "now")), Some(&replaced));
+            assert!(shown.contains("now"), "{start:?}: {shown:?}");
+            assert!(shown.contains(start), "{start:?}: {shown:?}");
+
+            // And once more over the limit, then deleted.
+            let again = frame(&mut presenter, Some((3, "again")), Some(&both));
+            assert!(again.contains("again"), "{start:?}: {again:?}");
+            let deleted = frame(&mut presenter, Some((4, "deleted")), Some(&[]));
+            assert!(deleted.contains("deleted"), "{start:?}: {deleted:?}");
+        }
+    }
+
+    /// A full frame (the first one, or after a resize) shows its text beside such a picture too.
+    #[test]
+    fn a_full_frame_shows_its_text_beside_a_picture_over_the_limit() {
+        for (mut presenter, start) in image_hosts() {
+            for text in ["first", "second"] {
+                presenter.forget();
+                let large = large_image("large", Rect::new(0, 0, 8, 2));
+                let full = frame(&mut presenter, Some((3, text)), Some(&[large]));
+                assert!(full.contains(text), "{start:?}: {full:?}");
+            }
+        }
+    }
+
+    /// Unreadable data, or more pictures than a host is given at once: what is over is left out,
+    /// what came before it shows, and so does the text.
+    #[test]
+    fn whatever_is_wrong_with_a_picture_the_text_shows() {
+        for (mut presenter, start) in image_hosts() {
+            let mut broken = image(Rect::new(0, 0, 4, 2));
+            broken.key = ImageKey::new("a broken one");
+            broken.payload = ImagePayload::Png {
+                bytes: b"\x89PNG\r\n\x1a\nnothing".to_vec().into(),
+                width: 8,
+                height: 8,
+            };
+            let images = [broken, image(Rect::new(6, 0, 4, 2))];
+            let shown = frame(&mut presenter, Some((3, "beside")), Some(&images));
+            assert!(shown.contains("beside"), "{start:?}: {shown:?}");
+            assert!(shown.contains(start), "{start:?}: {shown:?}");
+
+            let many: Vec<_> = (0..1200_u16)
+                .map(|index| {
+                    let mut one = image(Rect::new(index % 20, index / 20 % 6, 1, 1));
+                    one.key = ImageKey::new(format!("many {index:04}"));
+                    let [low, high] = index.to_le_bytes();
+                    one.payload = ImagePayload::Pixels {
+                        bytes: vec![low, high, 0, 255].into(),
+                        width: 1,
+                        height: 1,
+                        format: ImagePixelFormat::Rgba8,
+                    };
+                    one
+                })
+                .collect();
+            let shown = frame(&mut presenter, Some((3, "among many")), Some(&many));
+            assert!(shown.contains("among many"), "{start:?}");
+            assert!(shown.matches(start).count() >= 100, "{start:?}");
+            let after = frame(&mut presenter, Some((4, "after many")), None);
+            assert!(after.contains("after many"), "{start:?}: {after:?}");
         }
     }
 

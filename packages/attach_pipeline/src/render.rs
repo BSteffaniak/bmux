@@ -617,33 +617,36 @@ fn queue_terminal_graphic_overlay(
     graphics_cache: &mut TerminalGraphicsCache,
     resource_stats: Option<&mut TerminalGraphicsResourceStats>,
 ) -> bool {
-    use crate::projection::ProjectionFailure;
     let (pane_id, surface_id, instance_key) = identity;
-    let pixels = u64::from(graphic.pixel_width) * u64::from(graphic.pixel_height);
-    if pixels > crate::projection_images::MAX_IMAGE_PIXELS {
-        canvas.reject(ProjectionFailure::Budget {
-            resource: "image pixels",
-            used: usize::try_from(pixels).unwrap_or(usize::MAX),
-            limit: usize::try_from(crate::projection_images::MAX_IMAGE_PIXELS)
-                .unwrap_or(usize::MAX),
-        });
-        return false;
-    }
-    let raw = bmux_tui::image::ImagePayload::Pixels {
-        bytes: terminal_graphic_pixels(graphic).into(),
-        width: graphic.pixel_width,
-        height: graphic.pixel_height,
-        format: bmux_tui::image::ImagePixelFormat::Rgba8,
-    };
-    let Ok(payload) =
-        crate::projection_images::compact_payload(&raw).map(std::borrow::Cow::into_owned)
-    else {
-        canvas.reject(ProjectionFailure::Unsupported {
-            reason: "invalid terminal image resource",
-        });
-        return false;
-    };
     let source = terminal_graphic_source_signature(graphic);
+    let entry = TerminalGraphicCacheEntry {
+        pane_id,
+        surface_id,
+        source,
+        placement: terminal_graphic_placement_signature(graphic),
+    };
+    let pixels = u64::from(graphic.pixel_width) * u64::from(graphic.pixel_height);
+    let payload = if pixels > crate::projection_images::MAX_IMAGE_PIXELS {
+        Err(format!("{pixels} pixels are too many"))
+    } else {
+        let raw = bmux_tui::image::ImagePayload::Pixels {
+            bytes: terminal_graphic_pixels(graphic).into(),
+            width: graphic.pixel_width,
+            height: graphic.pixel_height,
+            format: bmux_tui::image::ImagePixelFormat::Rgba8,
+        };
+        crate::projection_images::compact_payload(&raw).map(std::borrow::Cow::into_owned)
+    };
+    let payload = match payload {
+        Ok(payload) => payload,
+        Err(reason) => {
+            // The frame goes without it. Remembered, so that it is tried again once it changed.
+            switchy_log::warn!(%surface_id, %reason, "extension graphic not shown");
+            canvas.remove_image(terminal_graphic_image_key(instance_key));
+            graphics_cache.insert(instance_key, entry);
+            return false;
+        }
+    };
     let transmitted = graphics_cache
         .get(&instance_key)
         .is_none_or(|entry| entry.source != source);
@@ -672,15 +675,7 @@ fn queue_terminal_graphic_overlay(
         lifecycle: bmux_tui::image::ImageLifecycle::Persistent,
         z: graphic.z_index,
     });
-    graphics_cache.insert(
-        instance_key,
-        TerminalGraphicCacheEntry {
-            pane_id,
-            surface_id,
-            source,
-            placement: terminal_graphic_placement_signature(graphic),
-        },
-    );
+    graphics_cache.insert(instance_key, entry);
     true
 }
 

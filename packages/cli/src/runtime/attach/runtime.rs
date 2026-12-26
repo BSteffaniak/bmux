@@ -2262,6 +2262,25 @@ impl AttachTerminal for HeadlessAttachTerminal {
     }
 }
 
+/// The limits for the images written to the host terminal.
+#[cfg(any(
+    feature = "image-sixel",
+    feature = "image-kitty",
+    feature = "image-iterm2"
+))]
+fn host_image_config(images: &bmux_config::ImageBehaviorConfig) -> bmux_image::ImageConfig {
+    bmux_image::ImageConfig {
+        enabled: images.enabled,
+        // The server took what programs sent by the configured limit. Here an image counts
+        // decoded, which is many times the file's size.
+        max_image_bytes: usize::try_from(images.max_image_bytes)
+            .unwrap_or(usize::MAX)
+            .max(bmux_image::DECODED_IMAGE_BYTE_LIMIT),
+        max_images_per_pane: usize::try_from(images.max_images_per_pane).unwrap_or(usize::MAX),
+        ..bmux_image::ImageConfig::default()
+    }
+}
+
 #[cfg(all(
     any(test, feature = "playbook-host"),
     any(
@@ -8377,14 +8396,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
             "detected host image capabilities"
         );
         // The presenter's image compositor writes each frame's image scene with these.
-        let images = &attach_config.behavior.images;
-        view_state.image_config = bmux_image::ImageConfig {
-            enabled: images.enabled,
-            max_image_bytes: usize::try_from(images.max_image_bytes).unwrap_or(usize::MAX),
-            max_images_per_pane: usize::try_from(images.max_images_per_pane)
-                .unwrap_or(usize::MAX),
-            ..bmux_image::ImageConfig::default()
-        };
+        view_state.image_config = host_image_config(&attach_config.behavior.images);
     }
 
     // Resolve host left/right margin mode (DECLRMM / DECSLRM) from startup
@@ -28515,6 +28527,86 @@ mod tests {
             // The same answer once more changes nothing, so no frame is due.
             assert!(!late_image_arrives(&mut state, pane).updated, "{case:?}");
             assert!(!state.dirty.needs_render(), "{case:?}");
+        }
+    }
+
+    /// A picture of 4000 x 3000 pixels shows by default. A second one in another pane is more than
+    /// the host is given at once: it is left out, and both panes' text shows, now and after it.
+    #[cfg(feature = "image-kitty")]
+    #[switchy_async::test]
+    async fn a_picture_over_the_limit_leaves_every_pane_its_text() {
+        let session = Uuid::new_v4();
+        let panes = [Uuid::from_u128(1), Uuid::from_u128(2)];
+        let mut state = AttachViewState::new(bmux_client::AttachOpenInfo {
+            session_id: session,
+            context_id: None,
+            can_write: true,
+        });
+        let mut layout = retry_test_layout(&mut state, panes[0], session);
+        layout.scene.surfaces = [0, 40]
+            .into_iter()
+            .zip(panes)
+            .map(|(x, pane)| {
+                test_pane_surface(
+                    pane,
+                    AttachRect {
+                        x,
+                        y: 0,
+                        w: 40,
+                        h: 24,
+                    },
+                )
+            })
+            .collect();
+        state.host_image_caps.kitty_graphics = true;
+        state.image_config = host_image_config(&bmux_config::ImageBehaviorConfig::default());
+        for (shade, pane) in [40, 200].into_iter().zip(panes) {
+            state.pane_buffers.insert(pane, PaneRenderBuffer::default());
+            let picture = vec![shade; 4000 * 3000 * 3];
+            state.pane_images.insert(
+                pane,
+                vec![bmux_attach_image_protocol::AttachPaneImage {
+                    id: 42,
+                    protocol: bmux_attach_image_protocol::AttachImageProtocol::KittyGraphics,
+                    raw_data: bmux_raster::encode_png(4000, 3000, 3, &picture)
+                        .unwrap()
+                        .into(),
+                    compression: bmux_attach_image_protocol::CompressionId::None,
+                    position_row: 2,
+                    position_col: 2,
+                    cell_rows: 8,
+                    cell_cols: 30,
+                    pixel_width: 4000,
+                    pixel_height: 3000,
+                }],
+            );
+        }
+        // Both are decoded in the background first.
+        let ready = state.pane_image_payloads.ready();
+        let mut decoded = Vec::new();
+        state.dirty.mark_full_frame(AttachDirtySource::ManualRedraw);
+        render_late_image_frame(&mut state, &layout);
+        while decoded.len() < panes.len() {
+            ready.notified().await;
+            decoded.extend(state.pane_image_payloads.take_decoded());
+        }
+
+        for text in ["first", "second"] {
+            for (pane, side) in panes.into_iter().zip(["left", "right"]) {
+                append_pane_output(
+                    state.pane_buffers.get_mut(&pane).unwrap(),
+                    format!("{side}-{text}\r\n").as_bytes(),
+                );
+            }
+            state.dirty.mark_full_frame(AttachDirtySource::ManualRedraw);
+            let output = render_late_image_frame(&mut state, &layout);
+            for side in ["left", "right"] {
+                let shown = format!("{side}-{text}");
+                assert!(output.contains(&shown), "{shown} is not in {output:?}");
+            }
+            if text == "first" {
+                assert_eq!(output.matches("a=p").count(), 1, "{output:?}");
+            }
         }
     }
 

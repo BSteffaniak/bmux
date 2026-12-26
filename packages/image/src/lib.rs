@@ -22,7 +22,7 @@ pub mod stream;
 pub mod tui;
 
 pub use bytes::ImageBytes;
-pub use config::{ImageConfig, SixelDither, SixelOptions};
+pub use config::{DECODED_IMAGE_BYTE_LIMIT, ImageConfig, SixelDither, SixelOptions};
 pub use host_caps::HostImageCapabilities;
 pub use intercept::{ImageInterceptor, InterceptResult};
 pub use model::*;

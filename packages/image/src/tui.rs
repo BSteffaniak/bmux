@@ -384,6 +384,10 @@ pub struct TuiImageCompositor {
     // Retained bytes only grow on insertion. Unset after a trim leaves every
     // budget satisfied, so warm frames skip recounting all caches per placement.
     retention_grew: bool,
+    // Images of the scene that could not be written; see `render_showable`.
+    left_out: BTreeSet<ImageKey>,
+    // The scene index of the placement being written, for whoever hears of its failure.
+    placing: Option<usize>,
     // Read only by the Kitty preparation test.
     #[cfg(all(test, feature = "kitty"))]
     prefetched: usize,
@@ -517,6 +521,63 @@ impl TuiImageCompositor {
                 Err(error)
             }
         }
+    }
+
+    /// Render as [`Self::render`] does, but leave out each image that cannot be shown (too large,
+    /// unreadable, more than the host is given at once) and write the others: `out` holds a
+    /// whole overlay whatever is wrong with an image.
+    ///
+    /// Returns what was newly left out, with the image unless none is to blame. An image stays
+    /// left out until [`Self::retry_left_out`] or [`Self::clear`].
+    pub fn render_showable(
+        &mut self,
+        out: &mut Vec<u8>,
+        scene: &ImageScene,
+        terminal: PaneRect,
+        host_caps: &HostImageCapabilities,
+        config: &ImageConfig,
+    ) -> Vec<(Option<ImageKey>, TuiImageError)> {
+        /// Images left out one by one. After as many, a limit of the whole scene was reached:
+        /// the rest go together rather than writing the scene again for each.
+        const ONE_BY_ONE: usize = 16;
+        let start = out.len();
+        let mut failures = Vec::new();
+        loop {
+            // Each attempt starts from what the host shows, not from a failed attempt.
+            let mut candidate = self.clone();
+            let Err(error) = candidate.render_candidate(out, scene, terminal, host_caps, config)
+            else {
+                *self = candidate;
+                return failures;
+            };
+            out.truncate(start);
+            let known = self.left_out.len();
+            let failed = candidate.placing;
+            let together = failures.len() >= ONE_BY_ONE;
+            self.left_out.extend(
+                scene
+                    .placements()
+                    .enumerate()
+                    .filter(|(index, _)| {
+                        failed
+                            .is_none_or(|failed| *index == failed || (together && *index > failed))
+                    })
+                    .map(|(_, placement)| placement.key.clone()),
+            );
+            let image = failed.and_then(|failed| scene.placements().nth(failed));
+            failures.push((image.map(|placement| placement.key.clone()), error));
+            if self.left_out.len() == known {
+                // Not even the scene without its images can be written.
+                self.invalidate_after_failed_output(&candidate);
+                return failures;
+            }
+        }
+    }
+
+    /// Try the images left out by [`Self::render_showable`] again: the scene, the host or the
+    /// limits changed.
+    pub fn retry_left_out(&mut self) {
+        self.left_out.clear();
     }
 
     /// The PNG payloads among the next scene's that the caller has decoded once already: they are
@@ -677,7 +738,10 @@ impl TuiImageCompositor {
         // Scene order is not residency priority. Protect warm sources and fitted
         // representations before an early new upload can evict a later image.
         for placement in scene.placements() {
-            if clipped_destination(placement.destination, placement.clip, terminal_clip).is_none() {
+            if self.left_out.contains(&placement.key)
+                || clipped_destination(placement.destination, placement.clip, terminal_clip)
+                    .is_none()
+            {
                 continue;
             }
             if let Some((payload, limit, source)) = self.sources.get(&placement.key)
@@ -696,7 +760,11 @@ impl TuiImageCompositor {
         if host_caps.preferred_protocol() == Some(ImageProtocol::KittyGraphics) {
             self.prefetch_rasters(scene, terminal_clip, host_caps, config)?;
         }
-        for placement in scene.placements() {
+        for (index, placement) in scene.placements().enumerate() {
+            if self.left_out.contains(&placement.key) {
+                continue;
+            }
+            self.placing = Some(index);
             if placement
                 .allocation
                 .is_some_and(|bounds| !bounds.covers(placement.destination))
@@ -856,6 +924,7 @@ impl TuiImageCompositor {
             rendered?;
             self.trim_sources();
         }
+        self.placing = None;
         self.kitty_state.finish_frame(out)?;
         // Keep inactive preparation within trim_sources' entry/byte budgets so
         // navigating away and back does not decode or resize the same resource.
@@ -1106,7 +1175,9 @@ impl TuiImageCompositor {
         let mut jobs = Vec::new();
         let mut claimed = BTreeSet::new();
         for placement in scene.placements() {
-            if clipped_destination(placement.destination, placement.clip, terminal_clip).is_none()
+            if self.left_out.contains(&placement.key)
+                || clipped_destination(placement.destination, placement.clip, terminal_clip)
+                    .is_none()
                 || placement
                     .allocation
                     .is_some_and(|bounds| !bounds.covers(placement.destination))
@@ -1321,6 +1392,7 @@ impl TuiImageCompositor {
     /// Queue every active image for protocol-specific removal.
     pub fn clear(&mut self) {
         self.reset_pending = true;
+        self.left_out.clear();
         self.sources.clear();
         self.source_order.clear();
         self.fitted.clear();

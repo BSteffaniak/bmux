@@ -2,6 +2,11 @@
 
 use serde::{Deserialize, Serialize};
 
+/// Most bytes one image shown on a terminal may take decoded, as width x height x 4: 16 million
+/// pixels, twice a 3840 x 2160 picture. [`ImageConfig::max_image_bytes`] of a pane's images limits
+/// what a program sends, usually a compressed file many times smaller.
+pub const DECODED_IMAGE_BYTE_LIMIT: usize = 64 * 1024 * 1024;
+
 /// Top-level image configuration.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]

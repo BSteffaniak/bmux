@@ -357,7 +357,8 @@ A running server keeps the settings it started with.
 enabled = true
 
 # Maximum image size (bytes). Images larger than this are discarded. For raw
-# pixels, that is width x height x 4: about 8 MB for a 1920x1080 picture.
+# pixels, that is width x height x 4: about 8 MB for a 1920x1080 picture. A PNG
+# counts by its file size here; shown, it may have up to 16 million pixels.
 max_image_bytes = 10485760  # 10 MiB
 
 # Maximum images per pane. Oldest images are evicted when exceeded.
@@ -382,6 +383,10 @@ started with.
 1. Verify your host terminal supports the image protocol being used. Run the raw escape sequence tests above directly in your terminal (outside bmux) to confirm.
 2. Check that `behavior.images.enabled` is `true` (default).
 3. Ensure the image is within size limits (`max_image_bytes`).
+4. Look for "image not shown" in the client's log: it says why an image was left
+   out. In a terminal with Kitty graphics, the pictures on screen may take 64 MiB
+   together (width x height x 4, plus the file): two of 3840x2160 if their files
+   are small, otherwise one.
 
 ### Images appearing in wrong positions after split/zoom
 
