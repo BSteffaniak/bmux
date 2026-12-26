@@ -226,6 +226,8 @@ struct WorkerRegistryEntry {
 enum RegistryOutcome {
     Execution(Box<WorkerExecution>),
     Mutation(bmux_cluster_plugin_api::cluster_types::WorkerMutationAck),
+    /// The local runtime failed, or did not answer, and may have applied it.
+    Failed(WorkerServiceError),
 }
 
 impl<R, V> WorkerRegistry<R, V>
@@ -771,19 +773,25 @@ where
         let applied = effect(execution).await;
         let mut inner = self.lock()?;
         inner.applying.remove(&command_id.value);
-        applied?;
-        let ack = bmux_cluster_plugin_api::cluster_types::WorkerMutationAck {
-            execution_id: authority.execution_id.clone(),
-            generation: authority.generation,
-            applied: true,
+        // A failure is an outcome as well: the ingress may have missed it and
+        // send the command again, which must not type an input twice.
+        let outcome = match applied {
+            Ok(()) => RegistryOutcome::Mutation(
+                bmux_cluster_plugin_api::cluster_types::WorkerMutationAck {
+                    execution_id: authority.execution_id.clone(),
+                    generation: authority.generation,
+                    applied: true,
+                },
+            ),
+            Err(error) => RegistryOutcome::Failed(error),
         };
         inner
             .outcomes(class)
             .resolve(command_id, fingerprint, monotonic_now_ms, || {
-                RegistryOutcome::Mutation(ack.clone())
+                outcome.clone()
             })?;
         drop(inner);
-        Ok(ack)
+        outcome_mutation(outcome)
     }
 
     /// Verifies an interactive lease and accepts it ahead of the commands it authorizes.
@@ -939,7 +947,9 @@ fn fingerprint(value: &impl serde::Serialize) -> Result<Vec<u8>, WorkerServiceEr
 fn outcome_execution(outcome: RegistryOutcome) -> Result<WorkerExecution, WorkerServiceError> {
     match outcome {
         RegistryOutcome::Execution(execution) => Ok(*execution),
-        RegistryOutcome::Mutation(_) => Err(WorkerServiceError::CommandConflict),
+        RegistryOutcome::Mutation(_) | RegistryOutcome::Failed(_) => {
+            Err(WorkerServiceError::CommandConflict)
+        }
     }
 }
 
@@ -948,6 +958,7 @@ fn outcome_mutation(
 ) -> Result<bmux_cluster_plugin_api::cluster_types::WorkerMutationAck, WorkerServiceError> {
     match outcome {
         RegistryOutcome::Mutation(ack) => Ok(ack),
+        RegistryOutcome::Failed(error) => Err(error),
         RegistryOutcome::Execution(_) => Err(WorkerServiceError::CommandConflict),
     }
 }
