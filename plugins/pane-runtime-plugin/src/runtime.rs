@@ -4687,6 +4687,13 @@ fn configure_pane_terminal_env(
     command.env("TERM_PROGRAM", "bmux");
     command.env("TERM_PROGRAM_VERSION", env!("CARGO_PKG_VERSION"));
     command.env("BMUX_PANE", "1");
+    // A pane keeps 24-bit colors whatever TERM says, but one whose TERM bmux does not know was
+    // given it to be treated as that terminal, which may have none.
+    if protocol_profile_for_term(pane_term) == ProtocolProfile::Conservative {
+        command.env_remove("COLORTERM");
+    } else {
+        command.env("COLORTERM", "truecolor");
+    }
 
     // Physical-host identity must not leak through the emulated pane boundary.
     command.env_remove("LC_TERMINAL");
@@ -17510,6 +17517,27 @@ exit 7"#
         );
         assert_eq!(command.get_env("LC_TERMINAL"), None);
         assert_eq!(command.get_env("KITTY_WINDOW_ID"), None);
+    }
+
+    #[test]
+    fn pane_terminal_environment_tells_of_24_bit_color_where_it_is_true() {
+        for (term, color) in [
+            ("bmux-256color", Some("truecolor")),
+            ("xterm-256color", Some("truecolor")),
+            ("screen-256color", Some("truecolor")),
+            // Not one of bmux's: the outer terminal's claim must not leak in either.
+            ("dumb", None),
+            ("vt100", None),
+        ] {
+            let mut command = SpawnCommand::new("sh");
+            command.env("COLORTERM", "24bit");
+            configure_pane_terminal_env(&mut command, term, None);
+            assert_eq!(
+                command.get_env("COLORTERM"),
+                color.map(std::ffi::OsStr::new),
+                "{term}"
+            );
+        }
     }
 
     #[test]
