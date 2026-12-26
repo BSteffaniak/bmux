@@ -25,7 +25,10 @@ pane's shell is a small simulated program on `switchy_pty`'s simulated terminal.
 `SERVER_SIM_PANES=1` (or `0`) makes every run do so (or none). The plugins are
 loaded by the plugin test host rather than by the CLI's own loader. Such a server
 is sometimes asked to stop instead of killed, and clients sometimes ask it to save;
-each new server is asked for the sessions and tabs the ones before it saved. Half
+each new server is asked for the sessions and tabs the ones before it saved.
+Before a third of the crashes the server is left up for as long as the snapshot
+plugin may take to save a change by itself, and then what the clients saw before
+must outlast the crash though nobody asked for a save. Half
 the time a server is left up until a tab change is answered, so that there is
 something to lose.
 
@@ -48,7 +51,8 @@ Invariants checked:
 9. A pane opens on a running server, and what any client types into it is
    answered on its screen.
 10. Every server after a session was saved, or after a server that had it was
-    asked to stop, has that session and its pane, whatever happened since.
+    asked to stop or was up for the time a change is saved in, has that session
+    and its pane, whatever happened since.
 11. A client's tabs are listed with the names and in the order it was last
     answered. After a restart those saved are, as they were then or as any change
     asked for since made them.

@@ -64,18 +64,19 @@ use bmux_sessions_plugin_api::sessions_state::{
 };
 use bmux_sessions_plugin_api::{sessions_program_v1, sessions_records_v1, sessions_spawn_v1};
 use bmux_snapshot_plugin_api::extension_points::participant_v1 as participant;
+use bmux_snapshot_runtime::SavedState;
 use std::collections::BTreeMap;
 use std::future::Future;
 use switchy_thread::sync::{Arc, RwLock};
 
 const COMMAND_OUTCOME_SELECTED_CONTEXT_ID_KEY: &str = "bmux.contexts.selected_context_id";
 
-/// Adapter wrapping the plugin's `Arc<RwLock<SessionManager>>` and
+/// Adapter wrapping the plugin's `Arc<SavedState<SessionManager>>` and
 /// implementing the domain-agnostic [`SessionManagerReader`] +
 /// [`SessionManagerWriter`] traits from `bmux_session_state`, through
 /// which the snapshot participant saves and restores it.
 struct SessionManagerAdapter {
-    inner: Arc<RwLock<SessionManager>>,
+    inner: Arc<SavedState<SessionManager>>,
 }
 
 impl SessionManagerAdapter {
@@ -157,14 +158,7 @@ impl SessionManagerWriter for SessionManagerAdapter {
 
     fn snapshot(&self) -> SessionManagerSnapshot {
         self.with_read(
-            |mgr| {
-                let sessions = mgr
-                    .list_sessions()
-                    .into_iter()
-                    .filter_map(|info| mgr.get_session(&info.id).cloned())
-                    .collect();
-                SessionManagerSnapshot(sessions)
-            },
+            |mgr| SessionManagerSnapshot(bmux_snapshot_runtime::Saved::saved(mgr)),
             SessionManagerSnapshot::default(),
         )
     }
@@ -274,7 +268,7 @@ pub struct SessionsPlugin {
     terminal: RwLock<Option<bmux_plugin::host_ports::Route<bmux_session_terminal::TerminalClient>>>,
     events: RwLock<SessionEvents>,
     /// This activation's session records; none until activation.
-    manager: RwLock<Option<Arc<RwLock<SessionManager>>>>,
+    manager: RwLock<Option<Arc<SavedState<SessionManager>>>>,
     /// The session manager's snapshot participant.
     snapshot: bmux_snapshot_runtime::OwnParticipants,
 }
@@ -300,7 +294,7 @@ impl Plugin for SessionsPlugin {
 
     // Activation only creates state and channels; nothing to await.
     fn activate(&self, cx: &mut Activation) -> impl Future<Output = author::Result<()>> + Send {
-        std::future::ready(self.activate_with(&cx.native_with_capabilities()))
+        std::future::ready(self.activate_with(&cx.native_with_capabilities(), cx.host().ok()))
     }
 }
 
@@ -369,7 +363,7 @@ impl SessionsPlugin {
         self.events.read().map_or_default(|events| events.clone())
     }
 
-    fn manager(&self) -> Option<Arc<RwLock<SessionManager>>> {
+    fn manager(&self) -> Option<Arc<SavedState<SessionManager>>> {
         self.manager.read().ok().and_then(|manager| manager.clone())
     }
 
@@ -378,10 +372,18 @@ impl SessionsPlugin {
     fn activate_with(
         &self,
         context: &NativeLifecycleContext,
+        host: Option<PluginHostServices>,
     ) -> std::result::Result<(), PluginCommandError> {
         *write(&self.events)? = SessionEvents(bmux_plugin::activation_event_bus(context));
         *write(&self.terminal)? = bmux_session_terminal::take(&context.capabilities);
-        let state: Arc<RwLock<SessionManager>> = Arc::new(RwLock::new(SessionManager::new()));
+        let state: Arc<SavedState<SessionManager>> = Arc::new(host.map_or_else(
+            || SavedState::new(SessionManager::new()),
+            |host| {
+                let changes =
+                    bmux_snapshot_runtime::changes_report!("sessions-snapshot-changes", host);
+                SavedState::reporting(SessionManager::new(), move || changes.signal())
+            },
+        ));
         *write(&self.manager)? = Some(Arc::clone(&state));
         // The snapshot plugin drives save and restore over the records
         // through this participant on its schedule.
@@ -655,7 +657,7 @@ impl SessionsPlugin {
 // ── State-local helpers ──────────────────────────────────────────────
 
 fn list_sessions_local(
-    manager: Option<&RwLock<SessionManager>>,
+    manager: Option<&SavedState<SessionManager>>,
 ) -> Result<Vec<SessionSummary>, String> {
     let Some(state) = manager else {
         return Err("sessions plugin state not registered".to_string());
@@ -671,7 +673,7 @@ fn list_sessions_local(
 }
 
 fn get_session_local(
-    manager: Option<&RwLock<SessionManager>>,
+    manager: Option<&SavedState<SessionManager>>,
     selector: &StateSessionSelector,
 ) -> Result<Result<SessionSummary, SessionQueryError>, String> {
     let Some(session_selector) = primitive_selector(selector) else {
@@ -712,7 +714,7 @@ fn session_info_to_typed(info: bmux_session_models::SessionInfo) -> SessionSumma
 }
 
 fn reconcile_client_membership_local(
-    manager: Option<&RwLock<SessionManager>>,
+    manager: Option<&SavedState<SessionManager>>,
     client_id: ::switchy_uuid::Uuid,
     previous: Option<::switchy_uuid::Uuid>,
     next: Option<::switchy_uuid::Uuid>,
@@ -891,7 +893,7 @@ async fn new_session_via_ipc(
 
 async fn kill_session_via_ipc(
     events: &SessionEvents,
-    manager: Option<&RwLock<SessionManager>>,
+    manager: Option<&SavedState<SessionManager>>,
     cx: &Call,
     selector: &StateSessionSelector,
     force_local: bool,
@@ -980,7 +982,7 @@ fn validate_rename_name(name: &str) -> Result<String, String> {
 
 fn rename_session_local(
     events: &SessionEvents,
-    manager: Option<&RwLock<SessionManager>>,
+    manager: Option<&SavedState<SessionManager>>,
     selector: &StateSessionSelector,
     name: &str,
 ) -> Result<SessionAck, RenameSessionError> {
@@ -1036,7 +1038,7 @@ fn map_attach_session_error(
 
 async fn select_session_via_ipc(
     events: &SessionEvents,
-    manager: Option<&RwLock<SessionManager>>,
+    manager: Option<&SavedState<SessionManager>>,
     cx: &Call,
     selector: &StateSessionSelector,
 ) -> Result<SessionAck, SelectSessionError> {
@@ -1117,7 +1119,7 @@ mod tests {
         }))
         .expect("lifecycle context");
         let plugin = SessionsPlugin::default();
-        plugin.activate_with(&context).expect("activate");
+        plugin.activate_with(&context, None).expect("activate");
         plugin
     }
 

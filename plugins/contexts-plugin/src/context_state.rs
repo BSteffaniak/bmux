@@ -12,7 +12,8 @@
 //! the plugin's typed services.
 
 use bmux_context_state::{
-    CONTEXT_SESSION_ID_ATTRIBUTE, ContextSelector, ContextSummary, RuntimeContext,
+    CONTEXT_SESSION_ID_ATTRIBUTE, ContextSelector, ContextStateSnapshot, ContextSummary,
+    RuntimeContext,
 };
 use bmux_session_models::{ClientId, SessionId};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -35,6 +36,19 @@ pub struct ContextState {
     /// The next context's [`RuntimeContext::creation_order`]: above every
     /// one held, including restored ones.
     pub next_creation_order: u64,
+}
+
+impl bmux_snapshot_runtime::Saved for ContextState {
+    type Part = ContextStateSnapshot;
+
+    fn saved(&self) -> ContextStateSnapshot {
+        ContextStateSnapshot {
+            contexts: self.contexts.clone(),
+            session_by_context: self.session_by_context.clone(),
+            selected_by_client: self.selected_by_client.clone(),
+            mru_contexts: self.mru_contexts.clone(),
+        }
+    }
 }
 
 impl ContextState {

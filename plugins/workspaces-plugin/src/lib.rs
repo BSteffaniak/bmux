@@ -262,6 +262,8 @@ struct WorkspaceEvents {
     writes: Arc<switchy_async::sync::Mutex<()>>,
     /// Debounced background persistence for navigation history.
     persistence: Arc<HistoryPersistence>,
+    /// Reports changes of the catalog, which a snapshot contains.
+    snapshot_changes: Option<bmux_plugin::coalesced_report::CoalescedReport>,
 }
 
 impl Default for WorkspaceEvents {
@@ -277,6 +279,14 @@ impl WorkspaceEvents {
             states,
             writes: Arc::default(),
             persistence: Arc::default(),
+            snapshot_changes: None,
+        }
+    }
+
+    /// The stored catalog changed.
+    fn catalog_changed(&self) {
+        if let Some(changes) = &self.snapshot_changes {
+            changes.signal();
         }
     }
 
@@ -336,10 +346,15 @@ impl Plugin for WorkspacesPlugin {
 
     async fn activate(&self, cx: &mut Activation) -> author::Result<()> {
         let context = cx.native_with_capabilities();
-        let events =
-            WorkspaceEvents::new(bmux_plugin::activation_event_bus(&context), Arc::default());
-        *slot_mut(&self.events)? = events.clone();
         let host = cx.host()?;
+        let events = WorkspaceEvents {
+            snapshot_changes: Some(bmux_snapshot_runtime::changes_report!(
+                "workspaces-snapshot-changes",
+                host.clone()
+            )),
+            ..WorkspaceEvents::new(bmux_plugin::activation_event_bus(&context), Arc::default())
+        };
+        *slot_mut(&self.events)? = events.clone();
         let records = load_catalog(&host)
             .await
             .map_err(PluginCommandError::failed)?;
@@ -856,6 +871,7 @@ async fn new_workspace_for_client(
             name,
         };
         persist_new_workspace(host, &state, record.clone()).await?;
+        events.catalog_changed();
         record
     };
     events.emit(WorkspaceEvent::Created {
@@ -899,6 +915,7 @@ async fn rename_workspace(
         (id, name, guard.records.clone())
     };
     save_catalog(host, &records).await?;
+    events.catalog_changed();
     events.emit(WorkspaceEvent::Renamed {
         workspace_id: id,
         name,
@@ -942,6 +959,7 @@ async fn kill_workspace(
         set_context_workspace(host, context, fallback_id).await?;
     }
     save_catalog(host, &records).await?;
+    events.catalog_changed();
     events.emit(WorkspaceEvent::Removed { workspace_id: id });
     Ok(WorkspaceAck {
         id,

@@ -23,6 +23,14 @@ pub struct SessionManager {
     sessions: BTreeMap<SessionId, Session>,
 }
 
+impl bmux_snapshot_runtime::Saved for SessionManager {
+    type Part = Vec<Session>;
+
+    fn saved(&self) -> Vec<Session> {
+        self.sessions.values().cloned().collect()
+    }
+}
+
 impl SessionManager {
     /// Construct an empty session manager.
     #[must_use]

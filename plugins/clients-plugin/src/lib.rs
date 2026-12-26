@@ -61,6 +61,7 @@ use bmux_plugin_sdk::{
 };
 use bmux_session_models::{ClientId, SessionId};
 use bmux_snapshot_plugin_api::extension_points::participant_v1 as participant;
+use bmux_snapshot_runtime::SavedState;
 use declaration::provides::{
     clients_attachment_commands_v1, clients_attachments_v1, clients_commands, clients_follow_v1,
     clients_identity, clients_presence_commands_v1, clients_presence_state_v1,
@@ -68,7 +69,7 @@ use declaration::provides::{
     clients_selection_state_v1, clients_session_removal_v1, clients_state,
     clients_view_visibility_v1,
 };
-use switchy_thread::sync::{Arc, RwLock};
+use switchy_thread::sync::Arc;
 use switchy_uuid::Uuid;
 
 /// The host services a provider body calls through: onward typed calls
@@ -78,17 +79,15 @@ trait Host: ServiceCaller + TypedDispatchClient + Clone + Send + Sync + 'static 
 
 impl<T: ServiceCaller + TypedDispatchClient + Clone + Send + Sync + 'static> Host for T {}
 
-/// Adapter wrapping the plugin's `Arc<RwLock<FollowState>>` and
+/// Adapter wrapping the plugin's `Arc<SavedState<FollowState>>` and
 /// implementing the domain-agnostic [`FollowStateReader`] +
 /// [`FollowStateWriter`] traits from `bmux_client_state`.
 ///
 /// The plugin changes follow state through it wherever a change must be
 /// announced, and the snapshot participant saves and restores through it.
 struct FollowStateAdapter {
-    inner: Arc<RwLock<FollowState>>,
+    inner: Arc<SavedState<FollowState>>,
     events: ClientEvents,
-    /// Reports saved follow-state changes to the snapshot plugin.
-    snapshot_changes: Option<bmux_plugin::coalesced_report::CoalescedReport>,
 }
 
 /// This activation's client event publisher and follow state. Without a
@@ -97,7 +96,7 @@ struct FollowStateAdapter {
 struct ClientEvents {
     bus: Option<Arc<EventBus>>,
     /// This activation's follow state; none until activation.
-    state: Option<Arc<RwLock<FollowState>>>,
+    state: Option<Arc<SavedState<FollowState>>>,
     /// The principals the host bound to its clients, when it offered them.
     principals: Option<bmux_plugin::connection_principals::PrincipalPort>,
     /// Applies selected-target changes in order, when the activation runs
@@ -112,7 +111,7 @@ struct ClientEvents {
 }
 
 impl ClientEvents {
-    const fn new(bus: Option<Arc<EventBus>>, state: Option<Arc<RwLock<FollowState>>>) -> Self {
+    const fn new(bus: Option<Arc<EventBus>>, state: Option<Arc<SavedState<FollowState>>>) -> Self {
         Self {
             bus,
             state,
@@ -397,10 +396,6 @@ impl FollowStateWriter for FollowStateAdapter {
 
     fn disconnect_client(&self, client_id: ClientId) -> Vec<FollowTargetGoneUpdate> {
         let updates = self.with_write(|state| state.disconnect_client(client_id), Vec::new());
-        // A disconnect changes the follow state the snapshot plugin saves.
-        if let Some(changes) = &self.snapshot_changes {
-            changes.signal();
-        }
         for update in &updates {
             self.events.emit(ClientEvent::FollowTargetGone {
                 follower_client_id: update.follower_client_id.0,
@@ -505,18 +500,7 @@ impl FollowStateWriter for FollowStateAdapter {
 
     fn snapshot(&self) -> FollowStateSnapshot {
         self.with_read(
-            |state| FollowStateSnapshot {
-                connected_clients: state.connected_clients.clone(),
-                selected_contexts: state.selected_contexts.clone(),
-                selected_sessions: state.selected_sessions.clone(),
-                follows: state
-                    .follows
-                    .iter()
-                    .map(|(id, entry)| (*id, (*entry).into()))
-                    .collect(),
-                attached_stream_sessions: state.attached_stream_sessions.clone(),
-                attach_detach_allowed: state.attach_detach_allowed.clone(),
-            },
+            bmux_snapshot_runtime::Saved::saved,
             FollowStateSnapshot::default(),
         )
     }
@@ -747,7 +731,14 @@ impl Plugin for ClientsPlugin {
             (Some(tasks), Ok(host)) => Some(Reconciler::spawn(tasks, host)?),
             _ => None,
         };
-        let state: Arc<RwLock<FollowState>> = Arc::new(RwLock::new(FollowState::default()));
+        let state: Arc<SavedState<FollowState>> = Arc::new(cx.host().map_or_else(
+            |_| SavedState::new(FollowState::default()),
+            |host| {
+                let changes =
+                    bmux_snapshot_runtime::changes_report!("clients-snapshot-changes", host);
+                SavedState::reporting(FollowState::default(), move || changes.signal())
+            },
+        ));
         *slot_mut(&self.events)? = ClientEvents::new(
             bmux_plugin::activation_event_bus(&native),
             Some(Arc::clone(&state)),
@@ -760,20 +751,6 @@ impl Plugin for ClientsPlugin {
         let adapter = FollowStateAdapter {
             inner: state,
             events: self.events(),
-            snapshot_changes: cx.host().ok().map(|host| {
-                bmux_plugin::coalesced_report::CoalescedReport::new(
-                    "clients-snapshot-changes",
-                    move || {
-                        let changes =
-                            bmux_snapshot_plugin_api::snapshot_changes_v1::v1::Client::remote(
-                                host.clone(),
-                            );
-                        async move {
-                            let _ = changes.mark_dirty().await;
-                        }
-                    },
-                )
-            }),
         };
         let writer_for_snapshot: Arc<dyn FollowStateWriter> = Arc::new(adapter);
         *slot_mut(&self.follow)? = Some(Arc::clone(&writer_for_snapshot));
@@ -2090,7 +2067,7 @@ mod presence_tests {
                 .insert(ClientId(*client), Some(*client));
             follow.set_attached_stream_session(ClientId(*client), Some(SessionId(*client)));
         }
-        let state = Arc::new(RwLock::new(follow));
+        let state = Arc::new(SavedState::new(follow));
         ClientEvents::new(None, Some(state))
     }
 
@@ -2145,12 +2122,11 @@ mod presence_tests {
         let (_, published) = bus
             .subscribe_state::<Watching>(&clients_watching_v1::STATE_KIND)
             .unwrap();
-        let state = Arc::new(RwLock::new(FollowState::default()));
+        let state = Arc::new(SavedState::new(FollowState::default()));
         let events = ClientEvents::new(Some(Arc::clone(&bus)), Some(Arc::clone(&state)));
         let adapter = FollowStateAdapter {
             inner: Arc::clone(&state),
             events: events.clone(),
-            snapshot_changes: None,
         };
         let current = || {
             let watching = published.borrow();
@@ -2219,7 +2195,7 @@ mod follow_for_tests {
             }
             principals.insert(*client, *principal);
         }
-        ClientEvents::new(None, Some(Arc::new(RwLock::new(follow)))).with_principals(Some(
+        ClientEvents::new(None, Some(Arc::new(SavedState::new(follow)))).with_principals(Some(
             bmux_plugin::connection_principals::PrincipalPort::local(Arc::new(move |client| {
                 principals.get(&client).copied()
             })),

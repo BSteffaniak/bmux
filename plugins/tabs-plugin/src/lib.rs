@@ -1522,19 +1522,11 @@ impl TabsHost {
     }
 }
 
-/// A report of saved-state changes to the snapshot plugin through `host`;
-/// without a snapshot plugin the report fails and nothing is saved.
+/// A report of saved-state changes to the snapshot plugin through `host`.
 fn snapshot_changes(
-    host: &bmux_plugin_sdk::PluginHostServices,
+    host: bmux_plugin_sdk::PluginHostServices,
 ) -> bmux_plugin::coalesced_report::CoalescedReport {
-    let host = host.clone();
-    bmux_plugin::coalesced_report::CoalescedReport::new("tabs-snapshot-changes", move || {
-        let changes =
-            bmux_snapshot_plugin_api::snapshot_changes_v1::v1::Client::remote(host.clone());
-        async move {
-            let _ = changes.mark_dirty().await;
-        }
-    })
+    bmux_snapshot_runtime::changes_report!("tabs-snapshot-changes", host)
 }
 
 impl Plugin for TabsPlugin {
@@ -1588,7 +1580,7 @@ impl Plugin for TabsPlugin {
         // Tell the snapshot plugin when saved tab state changes, in either
         // packaging mode, and reach the host's ports.
         let states = Arc::new(TabsHost {
-            changes: Some(snapshot_changes(&host)),
+            changes: Some(snapshot_changes(host.clone())),
             sink: bmux_plugin::wire_events::WireEventPort::for_activation(&native.capabilities)
                 .map(bmux_plugin::wire_events::WireEventPort::into_sink),
             principals: bmux_plugin::connection_principals::PrincipalPort::for_activation(
@@ -7815,7 +7807,7 @@ mod tests {
     /// `state`. Routers run synchronously, so the plugin's async provider
     /// runs on a runtime of its own.
     fn serve_contexts(
-        state: &Arc<switchy_thread::sync::RwLock<bmux_contexts_plugin::ContextState>>,
+        state: &Arc<bmux_snapshot_runtime::SavedState<bmux_contexts_plugin::ContextState>>,
         context: NativeServiceContext,
     ) -> bmux_plugin_sdk::ServiceResponse {
         let plugin = bmux_contexts_plugin::ContextsPlugin::with_state(Arc::clone(state));
@@ -7835,7 +7827,7 @@ mod tests {
     #[allow(clippy::result_large_err)] // TestServiceRouter requires the SDK's unboxed PluginError.
     fn real_context_router() -> (
         InvocationTestHost,
-        Arc<switchy_thread::sync::RwLock<bmux_contexts_plugin::ContextState>>,
+        Arc<bmux_snapshot_runtime::SavedState<bmux_contexts_plugin::ContextState>>,
         [Uuid; 2],
     ) {
         let client = bmux_session_models::ClientId(Uuid::from_u128(99));
@@ -7846,7 +7838,7 @@ mod tests {
         let beta = state
             .create(client, Some("beta".into()), BTreeMap::new())
             .id;
-        let state = Arc::new(switchy_thread::sync::RwLock::new(state));
+        let state = Arc::new(bmux_snapshot_runtime::SavedState::new(state));
         let served_state = Arc::clone(&state);
         let router = InvocationTestHost(checked_test_router(Arc::new(
             move |_, _, capability, kind, interface, operation, payload| {
@@ -7880,7 +7872,7 @@ mod tests {
     }
 
     fn assert_selected_context(
-        state: &switchy_thread::sync::RwLock<bmux_contexts_plugin::ContextState>,
+        state: &bmux_snapshot_runtime::SavedState<bmux_contexts_plugin::ContextState>,
         expected: Uuid,
     ) {
         assert_eq!(
@@ -8871,9 +8863,9 @@ mod tests {
     #[allow(clippy::result_large_err)] // TestServiceRouter requires the SDK's unboxed PluginError.
     fn per_client_context_router() -> (
         InvocationTestHost,
-        Arc<switchy_thread::sync::RwLock<bmux_contexts_plugin::ContextState>>,
+        Arc<bmux_snapshot_runtime::SavedState<bmux_contexts_plugin::ContextState>>,
     ) {
-        let state = Arc::new(switchy_thread::sync::RwLock::new(
+        let state = Arc::new(bmux_snapshot_runtime::SavedState::new(
             bmux_contexts_plugin::ContextState::default(),
         ));
         let served_state = Arc::clone(&state);
@@ -9072,7 +9064,7 @@ mod tests {
     /// by a client other than the ones under test so none starts with
     /// visits.
     fn live_tabs<const N: usize>(
-        state: &switchy_thread::sync::RwLock<bmux_contexts_plugin::ContextState>,
+        state: &bmux_snapshot_runtime::SavedState<bmux_contexts_plugin::ContextState>,
         workspaces: [Uuid; N],
     ) -> [Uuid; N] {
         let maker = bmux_session_models::ClientId(Uuid::from_u128(0x5EED));
