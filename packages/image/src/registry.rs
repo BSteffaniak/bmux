@@ -36,15 +36,29 @@ struct KittyChunkAccumulator {
     /// The first chunk's medium, compression, quietness and placement: later chunks carry only
     /// their data.
     details: crate::model::KittyTransmitDetails,
-    /// The bytes `data` was made for.
-    reserved: usize,
+    /// How many bytes were announced (see [`announced_bytes`]).
+    announced: usize,
 }
+
+/// The share of an announced transfer (one part in this many) that arrives before the rest gets
+/// its room: announcing alone takes no memory.
+#[cfg(feature = "kitty")]
+const ARRIVED_SHARE: usize = 8;
 
 #[cfg(feature = "kitty")]
 impl KittyChunkAccumulator {
-    /// The bytes it holds, or has room for from the start.
-    fn held(&self) -> usize {
-        self.data.len().max(self.reserved)
+    /// Take in the next chunk.
+    fn receive(&mut self, chunk: &[u8]) {
+        let arrived = self.data.len();
+        if self.data.capacity() < self.announced
+            && arrived.saturating_add(chunk.len()) >= self.announced / ARRIVED_SHARE
+        {
+            // Not grown step by step from here, each a copy under the pane's locks. When there
+            // is no such room, it grows as far as it can.
+            let rest = self.announced.saturating_sub(arrived);
+            let _ = self.data.try_reserve_exact(rest);
+        }
+        self.data.extend_from_slice(chunk);
     }
 }
 
@@ -781,7 +795,7 @@ impl ImageRegistry {
             .saturating_add(
                 self.kitty_pending_chunks
                     .values()
-                    .map(KittyChunkAccumulator::held)
+                    .map(|image| image.data.len())
                     .sum::<usize>(),
             );
         held
@@ -1712,19 +1726,13 @@ impl ImageRegistry {
                         let acc = self
                             .kitty_pending_chunks
                             .entry(image_id)
-                            .or_insert_with(|| {
-                                // Not grown step by step, each a copy under the pane's locks.
-                                let mut data = Vec::new();
-                                let bytes = announced_bytes(format, width, height, &details, limit);
-                                let reserved = data.try_reserve_exact(bytes).map_or(0, |()| bytes);
-                                KittyChunkAccumulator {
-                                    data,
-                                    format,
-                                    width,
-                                    height,
-                                    details,
-                                    reserved,
-                                }
+                            .or_insert_with(|| KittyChunkAccumulator {
+                                data: Vec::new(),
+                                format,
+                                width,
+                                height,
+                                announced: announced_bytes(format, width, height, &details, limit),
+                                details,
                             });
                         if acc.data.len().saturating_add(data.len()) > limit {
                             let quiet = acc.details.quiet;
@@ -1737,7 +1745,7 @@ impl ImageRegistry {
                                 Err("EFBIG: image data too large"),
                             );
                         } else {
-                            acc.data.extend_from_slice(&data);
+                            acc.receive(&data);
                             self.kitty_chunking = Some(image_id);
                         }
                         break 'transmit;
@@ -1746,7 +1754,7 @@ impl ImageRegistry {
                     let (data, format, width, height, details) =
                         match self.kitty_pending_chunks.remove(&image_id) {
                             Some(mut acc) => {
-                                acc.data.extend_from_slice(&data);
+                                acc.receive(&data);
                                 (acc.data, acc.format, acc.width, acc.height, acc.details)
                             }
                             None => (data, format, width, height, details),
@@ -1886,7 +1894,7 @@ impl ImageRegistry {
                 .saturating_add(
                     self.kitty_pending_chunks
                         .values()
-                        .map(KittyChunkAccumulator::held)
+                        .map(|image| image.data.len())
                         .sum::<usize>(),
                 );
             if bytes <= limit
@@ -1895,23 +1903,31 @@ impl ImageRegistry {
             {
                 break;
             }
-            let victim = self
-                .kitty_transmitted
+            let placed = |id: u32| {
+                let mut placements = self.kitty_placements.keys();
+                placements.any(|(placed, _)| *placed == id)
+            };
+            // Transfers begun and left go whatever is placed under their id. The one under way
+            // goes last, and stays when it replaces what is placed.
+            let (under_way, left): (Vec<_>, Vec<_>) = self
+                .kitty_pending_chunks
                 .keys()
-                .chain(self.kitty_pending_chunks.keys())
-                .filter(|id| {
-                    !self
-                        .kitty_placements
-                        .keys()
-                        .any(|(placed, _)| placed == *id)
-                })
                 .copied()
-                .min();
+                .partition(|id| Some(*id) == self.kitty_chunking);
+            let uploads = self.kitty_transmitted.keys().copied();
+            let victim = uploads
+                .filter(|id| !placed(*id))
+                .chain(left)
+                .min()
+                .or_else(|| under_way.into_iter().find(|id| !placed(*id)));
             let Some(id) = victim else {
                 break;
             };
-            self.kitty_transmitted.remove(&id);
+            let shown = placed(id);
             self.kitty_pending_chunks.remove(&id);
+            if !shown {
+                self.kitty_transmitted.remove(&id);
+            }
         }
     }
 }
@@ -2419,17 +2435,20 @@ mod tests {
         let room =
             |registry: &ImageRegistry, id| registry.kitty_pending_chunks[&id].data.capacity();
         chunk(&mut registry, 1, 20, KittyFormat::Rgba, false);
+        // Announced alone, it gets no room; once an eighth has arrived, all of it at once.
+        assert!(room(&registry, 1) < 200);
+        for _ in 1..13 {
+            chunk(&mut registry, 1, 20, KittyFormat::Rgba, false);
+        }
         assert_eq!(room(&registry, 1), 1_600);
-        chunk(&mut registry, 1, 20, KittyFormat::Rgba, false);
-        assert_eq!(room(&registry, 1), 1_600);
-        assert_eq!(registry.kitty_pending_chunks[&1].data, [7; 32]);
+        assert_eq!(registry.kitty_pending_chunks[&1].data, [7; 13 * 16]);
         // Compressed or encoded bytes and sizes over the limit say nothing about what will come.
         let mut other = ImageRegistry::new(100, 10_000);
         chunk(&mut other, 1, 20, KittyFormat::Rgba, true);
         chunk(&mut other, 2, 20, KittyFormat::Png, false);
         chunk(&mut other, 3, u32::MAX, KittyFormat::Rgba, false);
         for id in 1..=3 {
-            assert!(room(&other, id) < 1_600, "image {id}");
+            assert_eq!(other.kitty_pending_chunks[&id].announced, 0, "image {id}");
         }
         // Transfers begun and never finished hold no more together than finished ones.
         for id in 2..50 {
@@ -2890,6 +2909,66 @@ mod tests {
         // Oldest images were evicted; newest two remain.
         assert_eq!(reg.images()[0].position.row, 3);
         assert_eq!(reg.images()[1].position.row, 4);
+    }
+
+    /// Placed images of one pixel, and a transfer of `side` by `side` pixels begun for each with
+    /// `sent` bytes.
+    #[cfg(feature = "kitty")]
+    fn begin_replacing(registry: &mut ImageRegistry, ids: u32, side: u32, sent: usize) {
+        let kitty = |registry: &mut ImageRegistry, body: String| {
+            let at = ImagePosition { row: 0, col: 0 };
+            let command = crate::codec::kitty::parse_command(body.as_bytes(), at).unwrap();
+            registry.handle_event(
+                ImageEvent::KittyCommand {
+                    command,
+                    filtered_byte_offset: 0,
+                },
+                8,
+                16,
+            );
+        };
+        for id in 1..=ids {
+            kitty(registry, format!("Ga=T,i={id},f=32,s=1,v=1;AQIDBA=="));
+        }
+        let text = crate::codec::base64::base64_encode(&vec![7; sent]);
+        for id in 1..=ids {
+            kitty(
+                registry,
+                format!("Ga=T,i={id},f=32,s={side},v={side},m=1;{text}"),
+            );
+        }
+    }
+
+    #[cfg(feature = "kitty")]
+    #[test]
+    fn transfers_only_begun_take_no_room_from_other_panes() {
+        let budget = ImageBudget::new(200_000);
+        let mut other = ImageRegistry::with_limits(limits(0, 0, &budget));
+        // Charged twice: in history and on screen.
+        place(&mut other, 0, 40_000);
+        let mut registry = ImageRegistry::with_limits(limits(0, 0, &budget));
+        // 40,000 bytes announced each, 30 sent.
+        begin_replacing(&mut registry, 20, 100, 30);
+        assert!(budget.used() < 90_000, "{} bytes charged", budget.used());
+        place(&mut other, 1, 40_000);
+        assert_eq!(other.images().len(), 2);
+        assert_eq!(registry.images().len(), 20);
+    }
+
+    #[cfg(feature = "kitty")]
+    #[test]
+    fn transfers_begun_for_placed_images_are_bounded_too() {
+        let mut registry = ImageRegistry::new(100, 10_000);
+        begin_replacing(&mut registry, 30, 20, 1_000);
+        let pending = &registry.kitty_pending_chunks;
+        let held = pending
+            .values()
+            .map(|chunks| chunks.data.len())
+            .sum::<usize>();
+        assert!(held <= 10_000, "{held} bytes");
+        assert!(pending.contains_key(&30), "the one under way goes on");
+        assert_eq!(registry.images().len(), 30);
+        assert_eq!(registry.kitty_transmitted.len(), 30, "what is shown stays");
     }
 
     #[cfg(feature = "kitty")]
