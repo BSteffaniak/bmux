@@ -99,6 +99,9 @@ pub const fn codepoint_to_keycode(cp: u32) -> Option<KeyCode> {
         127 => Some(KeyCode::Backspace),
         27 => Some(KeyCode::Escape),
         32 => Some(KeyCode::Space),
+        // F13 to F35 (the inverse of `key_number_and_final`); the offset is at most 22.
+        #[allow(clippy::cast_possible_truncation)]
+        57376..=57398 => Some(KeyCode::F(13 + (cp - 57376) as u8)),
         cp if cp > 0 && cp < 0x0011_0000 => {
             // Safety: we check the range is valid for char
             match char::from_u32(cp) {
@@ -219,6 +222,7 @@ pub struct DecodeResult {
 /// - `ESC [ <codepoint>:<shifted>:<base layout> ; <modifier> u` (CSI u with alternate keys)
 /// - `ESC [ 1 ; <modifier> <A-D|H|F|P-S>` (modified arrows/Home/End/F1-F4)
 /// - `ESC [ <number> ; <modifier> ~` (modified tilde keys)
+/// - `ESC [ <P|Q|S>` (F1, F2 and F4 as kitty sends them)
 #[must_use]
 pub fn decode(bytes: &[u8]) -> Option<DecodeResult> {
     // Must start with ESC [
@@ -320,24 +324,13 @@ pub fn decode(bytes: &[u8]) -> Option<DecodeResult> {
         let modifiers = modifiers_from_param(u8::try_from(modifier_param).ok()?)?;
 
         // Only decode if there's a modifier parameter (otherwise it's a plain
-        // legacy sequence that the legacy decoder should handle).
-        if params.len() < 2 {
+        // legacy sequence that the legacy decoder should handle). F1, F2 and F4
+        // without one are the protocol's: legacy terminals send them as SS3.
+        if params.len() < 2 && !(params.is_empty() && matches!(final_byte, b'P' | b'Q' | b'S')) {
             return None;
         }
 
-        let key = match final_byte {
-            b'A' => Some(KeyCode::Up),
-            b'B' => Some(KeyCode::Down),
-            b'C' => Some(KeyCode::Right),
-            b'D' => Some(KeyCode::Left),
-            b'H' => Some(KeyCode::Home),
-            b'F' => Some(KeyCode::End),
-            b'P' => Some(KeyCode::F(1)),
-            b'Q' => Some(KeyCode::F(2)),
-            b'R' => Some(KeyCode::F(3)),
-            b'S' => Some(KeyCode::F(4)),
-            _ => None,
-        }?;
+        let key = letter_to_keycode(final_byte)?;
 
         return Some(DecodeResult {
             stroke: KeyStroke::with_modifiers(key, modifiers),
@@ -396,12 +389,33 @@ fn with_alternates(
     )
 }
 
+const fn letter_to_keycode(letter: u8) -> Option<KeyCode> {
+    match letter {
+        b'A' => Some(KeyCode::Up),
+        b'B' => Some(KeyCode::Down),
+        b'C' => Some(KeyCode::Right),
+        b'D' => Some(KeyCode::Left),
+        b'H' => Some(KeyCode::Home),
+        b'F' => Some(KeyCode::End),
+        b'P' => Some(KeyCode::F(1)),
+        b'Q' => Some(KeyCode::F(2)),
+        b'R' => Some(KeyCode::F(3)),
+        b'S' => Some(KeyCode::F(4)),
+        _ => None,
+    }
+}
+
 const fn tilde_number_to_keycode(number: u32) -> Option<KeyCode> {
     match number {
         2 => Some(KeyCode::Insert),
         3 => Some(KeyCode::Delete),
         5 => Some(KeyCode::PageUp),
         6 => Some(KeyCode::PageDown),
+        // kitty's F3; rxvt numbers F1 to F4 like this.
+        11 => Some(KeyCode::F(1)),
+        12 => Some(KeyCode::F(2)),
+        13 => Some(KeyCode::F(3)),
+        14 => Some(KeyCode::F(4)),
         15 => Some(KeyCode::F(5)),
         17 => Some(KeyCode::F(6)),
         18 => Some(KeyCode::F(7)),
@@ -410,6 +424,14 @@ const fn tilde_number_to_keycode(number: u32) -> Option<KeyCode> {
         21 => Some(KeyCode::F(10)),
         23 => Some(KeyCode::F(11)),
         24 => Some(KeyCode::F(12)),
+        25 => Some(KeyCode::F(13)),
+        26 => Some(KeyCode::F(14)),
+        28 => Some(KeyCode::F(15)),
+        29 => Some(KeyCode::F(16)),
+        31 => Some(KeyCode::F(17)),
+        32 => Some(KeyCode::F(18)),
+        33 => Some(KeyCode::F(19)),
+        34 => Some(KeyCode::F(20)),
         _ => None,
     }
 }

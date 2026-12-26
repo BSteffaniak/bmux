@@ -499,8 +499,8 @@ fn parse_tilde_key(buffer: &[u8]) -> Parsed {
         11..=15 => KeyCode::F(number - 10),
         17..=21 => KeyCode::F(number - 11),
         23..=26 => KeyCode::F(number - 12),
-        28..=29 => KeyCode::F(number - 15),
-        31..=34 => KeyCode::F(number - 17),
+        28..=29 => KeyCode::F(number - 13),
+        31..=34 => KeyCode::F(number - 14),
         _ => return Invalid,
     };
     key(KeyEvent::new_with_kind_and_state(
@@ -887,10 +887,10 @@ mod tests {
             (b"\x1b[23~", KeyCode::F(11)),
             (b"\x1b[24~", KeyCode::F(12)),
             (b"\x1b[26~", KeyCode::F(14)),
-            (b"\x1b[28~", KeyCode::F(13)),
-            (b"\x1b[29~", KeyCode::F(14)),
-            (b"\x1b[31~", KeyCode::F(14)),
-            (b"\x1b[34~", KeyCode::F(17)),
+            (b"\x1b[28~", KeyCode::F(15)),
+            (b"\x1b[29~", KeyCode::F(16)),
+            (b"\x1b[31~", KeyCode::F(17)),
+            (b"\x1b[34~", KeyCode::F(20)),
         ] {
             assert_eq!(one_key(bytes), k(code, KeyModifiers::NONE), "{bytes:?}");
         }

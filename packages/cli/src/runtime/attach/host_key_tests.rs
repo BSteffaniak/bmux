@@ -208,6 +208,13 @@ fn a_release_finds_its_press_when_shift_changed_between() {
         // A letter outside ASCII, with Shift let go first and with Shift pressed.
         (&["É", "\x1b[233;1:3u"], &["É", "\x1b[233;1:3u"]),
         (&["é", "\x1b[233:201;2:3u"], &["é", "\x1b[233;2:3u"]),
+        // Function keys, by each form a kitty host has for them.
+        (&["\x1b[P", "\x1b[1;1:3P"], &["\x1bOP", "\x1b[1;1:3P"]),
+        (&["\x1b[13~", "\x1b[13;1:3~"], &["\x1bOR", "\x1b[13;1:3~"]),
+        (
+            &["\x1b[57376u", "\x1b[57376;1:3u"],
+            &["\x1b[57376u", "\x1b[57376;1:3u"],
+        ),
         // F3 from a host that names it as xterm does.
         (
             &["\x1b[1;5:1R", "\x1b[1;5:3R"],
@@ -438,6 +445,16 @@ const fn host_key(
 
 #[rustfmt::skip]
 const HOST_KEYS: &[HostKey] = &[
+    host_key("f1", "\x1bOP", "\x1b[P", "\x1bOP", "\x1bOP"),
+    host_key("f2", "\x1bOQ", "\x1b[Q", "\x1bOQ", "\x1bOQ"),
+    host_key("f3", "\x1bOR", "\x1b[13~", "\x1bOR", "\x1bOR"),
+    host_key("f4", "\x1bOS", "\x1b[S", "\x1bOS", "\x1bOS"),
+    host_key("shift+f3", "\x1b[1;2R", "\x1b[13;2~", "\x1b[1;2R", "\x1b[13;2~"),
+    host_key("ctrl+f3", "\x1b[1;5R", "\x1b[13;5~", "\x1b[1;5R", "\x1b[13;5~"),
+    host_key("ctrl+f4", "\x1b[1;5S", "\x1b[1;5S", "\x1b[1;5S", "\x1b[1;5S"),
+    host_key("f13", "\x1b[25~", "\x1b[57376u", "\x1b[25~", "\x1b[57376u"),
+    host_key("ctrl+f13", "\x1b[25;5~", "\x1b[57376;5u", "\x1b[25;5~", "\x1b[57376;5u"),
+    host_key("f20", "\x1b[34~", "\x1b[57383u", "\x1b[34~", "\x1b[57383u"),
     host_key("f5", "\x1b[15~", "\x1b[15~", "\x1b[15~", "\x1b[15~"),
     host_key("f6", "\x1b[17~", "\x1b[17~", "\x1b[17~", "\x1b[17~"),
     host_key("f7", "\x1b[18~", "\x1b[18~", "\x1b[18~", "\x1b[18~"),
