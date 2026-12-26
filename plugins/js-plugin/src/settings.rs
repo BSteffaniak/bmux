@@ -36,6 +36,10 @@ pub fn read(table: Option<&Value>) -> Result<Settings, String> {
                 settings.allow_child_process = boolean(name, value)?;
                 continue;
             }
+            "install_allow_sha1" => {
+                settings.install.allow_sha1 = boolean(name, value)?;
+                continue;
+            }
             _ => return Err(wrong_settings(&format!("unknown setting '{name}'"))),
         };
         let paths = value.as_array().and_then(|paths| {
@@ -60,7 +64,7 @@ fn expected(name: &str, what: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::read;
-    use bmux_js_cli::Settings;
+    use bmux_js_cli::{InstallSettings, Settings};
     use bmux_plugin_sdk::toml::{self, Value};
 
     fn from(text: &str) -> Result<Settings, String> {
@@ -78,13 +82,15 @@ mod tests {
     #[test]
     fn every_setting_is_read() {
         let text = "access = 'restricted'\nallow_fs_read = ['~/a', '/b']\n\
-                    allow_fs_write = ['/c']\nallow_net = true\nallow_child_process = true";
+                    allow_fs_write = ['/c']\nallow_net = true\nallow_child_process = true\n\
+                    install_allow_sha1 = true";
         let all = Settings {
             restricted: true,
             allow_fs_read: vec!["~/a".to_string(), "/b".to_string()],
             allow_fs_write: vec!["/c".to_string()],
             allow_net: true,
             allow_child_process: true,
+            install: InstallSettings { allow_sha1: true },
         };
         assert_eq!(from(text), Ok(all));
     }
@@ -99,6 +105,7 @@ mod tests {
             ("allow_fs_write = [1]", "allow_fs_write has to be a list"),
             ("allow_net = 'yes'", "allow_net has to be true or false"),
             ("allow_child_process = 1", "allow_child_process has to be"),
+            ("install_allow_sha1 = 1", "install_allow_sha1 has to be"),
         ] {
             let error = from(text).unwrap_err();
             assert!(

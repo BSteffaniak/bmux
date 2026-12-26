@@ -39,7 +39,7 @@ impl Parser for Cli {
         Self::augment_args(
             Command::new("bmux js")
                 .version(env!("CARGO_PKG_VERSION"))
-                .about("Run JavaScript or TypeScript on bmux's own engine: `bmux js FILE`, `bmux js run FILE` or `bmux js -e CODE`; without either, a prompt (or standard input, also as `-`). TypeScript's types are erased, not checked."),
+                .about("Run JavaScript or TypeScript on bmux's own engine: `bmux js FILE`, `bmux js run FILE` or `bmux js -e CODE`; without either, a prompt (or standard input, also as `-`). `bmux js install` installs the npm packages that a package-lock.json lists. TypeScript's types are erased, not checked."),
         )
     }
 }

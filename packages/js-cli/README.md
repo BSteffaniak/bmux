@@ -11,6 +11,7 @@ bmux js -e CODE [ARGS…]     # run code
 bmux js -p CODE [ARGS…]     # run code and print its value
 bmux js -  [ARGS…]          # run standard input
 bmux js                     # a prompt; without a terminal, standard input
+bmux js install             # install the npm packages of package-lock.json
 ```
 
 What scripts can use is described in [`bmux_js_host`](../js-host/README.md), as
@@ -49,6 +50,43 @@ with `bmux-js` in `PATH`:
 bmux drive run packages/js-cli/tests/drive/prompt.drive
 ```
 
+## Installing packages
+
+`bmux js install` makes the `node_modules` that the `package-lock.json` (or
+`npm-shrinkwrap.json`) here describes, as `npm ci --ignore-scripts` does. It
+does not choose versions: without a lock file, or if `package.json` asks for
+something else, it stops, and `npm install` makes a new one. (A script that is
+called `install` runs with `bmux js run install`.)
+
+| Option           | Does                                                               |
+| ---------------- | ------------------------------------------------------------------ |
+| `--omit=KIND`    | leaves out `dev`, `optional` or `peer` packages; can be repeated   |
+| `--allow-sha1`   | takes packages whose entry has only a SHA-1 hash                   |
+| `--replace`      | replaces a `node_modules` that has packages of unknown origin      |
+| `--raise-limits` | allows ten times the usual 256 MB, 1 GB unpacked and 100,000 files |
+
+- **Install scripts do not run.** The output names the packages that have some.
+- Every archive has to have the SHA-512 hash of the lock file. SHA-1 can be
+  forged; to take it always, set `install_allow_sha1 = true` in
+  `[plugins.settings."bmux.js"]` of `bmux.toml`.
+- Registries come from the project's `.npmrc` and yours, tokens only from yours
+  (`~/.npmrc`). They are sent to the host, port and path they stand for there,
+  whatever the project says. A project's `.npmrc` may not use `${NAME}`.
+- Packages from git, from files and from addresses without https are refused,
+  unless your own `~/.npmrc` names that registry with `http:`. So are workspaces
+  that need a `node_modules` of their own.
+- The new directory replaces the old one when it is complete. An install that
+  breaks off changes nothing, or the next one finishes or undoes it.
+- If `node_modules` has packages that neither npm nor this command put there, it
+  stops. With `--replace` the old directory stays as `node_modules.old`. Names
+  with a dot, such as `.cache`, move to the new one. **What you changed by hand
+  inside of an installed package is lost**, as with `npm ci`.
+- `access = "restricted"` limits scripts, not this command. No script can start
+  it unless it may run programs.
+
+A hostile package is still hostile once a script loads it: it can do what the
+script can. See [Access](#access).
+
 ## Access
 
 A script may reach whatever you may, and so may every package it loads: your
@@ -77,6 +115,7 @@ allow_fs_read = ["~/projects"]
 allow_fs_write = []
 allow_net = false
 allow_child_process = false
+install_allow_sha1 = false # see "Installing packages"
 ```
 
 Paths there are absolute or start with `~`. Options then add to the settings; no
@@ -105,6 +144,7 @@ after it belongs to the script.
 | 2         | wrong arguments                                                                                   |
 | 13        | the main module awaits something that never happens                                               |
 | 124       | a time limit                                                                                      |
+| 130       | Ctrl-C while packages were installed                                                              |
 | 141       | the reader of standard output is gone                                                             |
 
 Reports go to standard error, with the stack trace.

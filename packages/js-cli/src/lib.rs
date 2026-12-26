@@ -7,6 +7,7 @@
 mod args;
 mod editor;
 mod history;
+mod install;
 #[cfg(feature = "interrupt")]
 mod interrupt;
 mod prompt;
@@ -27,7 +28,7 @@ use settings::Around;
 const USAGE: u8 = 2;
 
 pub use prompt::restore_terminal;
-pub use settings::{Settings, wrong as wrong_settings};
+pub use settings::{InstallSettings, Settings, wrong as wrong_settings};
 
 /// Runs with a full argument list, the program's name first; returns the exit code. Everything
 /// there is to say was printed.
@@ -37,15 +38,21 @@ pub fn run_from(arguments: impl IntoIterator<Item = OsString>) -> u8 {
     run_with(arguments, &Settings::default(), interrupt::watch)
 }
 
-/// [`run_from`] for a process that listens for Ctrl-C itself: `watch` is called when a prompt
-/// opens, and has to set the flag each time Ctrl-C is pressed from then on. `settings` are the
-/// person's.
+/// [`run_from`] for a process that listens for Ctrl-C itself.
+///
+/// `watch` is called when a prompt opens or an install starts, and has to set the flag each time
+/// Ctrl-C is pressed from then on. `settings` are the person's.
 #[must_use]
 pub fn run_with(
     arguments: impl IntoIterator<Item = OsString>,
     settings: &Settings,
     watch: impl FnOnce(Arc<AtomicBool>) + Send,
 ) -> u8 {
+    let mut arguments: Vec<OsString> = arguments.into_iter().collect();
+    if arguments.get(1).is_some_and(|word| word == "install") {
+        arguments.remove(1);
+        return install::run(arguments, settings, &directory(), watch);
+    }
     let cli = match Cli::parse(arguments) {
         Ok(cli) => cli,
         Err(error) => {

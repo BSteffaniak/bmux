@@ -6384,8 +6384,10 @@ name = "bmux_js_cli"
 version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_cli_args",
+ "bmux_cli_output",
  "bmux_config_composition",
  "bmux_js_host",
+ "bmux_js_install",
  "bmux_keyboard",
  "bmux_terminal",
  "bmux_text_edit",
@@ -6424,6 +6426,22 @@ dependencies = [
  "switchy_url",
  "sysinfo 0.40.4",
  "zlib-rs",
+]
+
+[[package]]
+name = "bmux_js_install"
+version = "0.0.1-alpha.5"
+dependencies = [
+ "bmux_test_tmp",
+ "rustix 1.1.6",
+ "serde",
+ "serde_json",
+ "sha1 0.10.7",
+ "sha2 0.10.9",
+ "switchy_deflate",
+ "switchy_http",
+ "switchy_unicode_normalization",
+ "switchy_url",
 ]
 
 [[package]]

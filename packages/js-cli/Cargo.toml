@@ -17,8 +17,10 @@ required-features = ["interrupt"]
 
 [dependencies]
 bmux_cli_args           = { workspace = true }
+bmux_cli_output         = { workspace = true }
 bmux_config_composition = { workspace = true }
 bmux_js_host            = { workspace = true, features = ["time-zones"] }
+bmux_js_install         = { workspace = true }
 bmux_keyboard           = { workspace = true }
 bmux_terminal           = { workspace = true }
 bmux_text_edit          = { workspace = true }
@@ -44,8 +46,10 @@ rustix = { workspace = true, features = ["pty", "termios"] }
 default = ["interrupt"]
 fail-on-warnings = [
     "bmux_cli_args/fail-on-warnings",
+    "bmux_cli_output/fail-on-warnings",
     "bmux_config_composition/fail-on-warnings",
     "bmux_js_host/fail-on-warnings",
+    "bmux_js_install/fail-on-warnings",
     "bmux_keyboard/fail-on-warnings",
     "bmux_terminal/fail-on-warnings",
     "bmux_text_edit/fail-on-warnings",

@@ -148,6 +148,54 @@ fn standard_input_is_a_program() {
 }
 
 #[test]
+fn packages_are_installed_from_a_lock_file() {
+    let directory = Path::new(env!("CARGO_TARGET_TMPDIR")).join("install");
+    let _ = std::fs::remove_dir_all(&directory);
+    let project = directory.join("p");
+    std::fs::create_dir_all(&project).unwrap();
+    let install = |arguments: &[&str]| {
+        let mut command = program(&[]);
+        command.args(arguments).current_dir(&project);
+        // Nothing of the person's who runs the tests.
+        for name in ["HOME", "USERPROFILE", "LOCALAPPDATA"] {
+            command.env(name, &directory);
+        }
+        let output = command.env_remove("XDG_CACHE_HOME").output().unwrap();
+        let text = |bytes| String::from_utf8(bytes).unwrap();
+        (
+            output.status.code().unwrap(),
+            text(output.stdout),
+            text(output.stderr),
+        )
+    };
+    std::fs::write(project.join("package.json"), "{}").unwrap();
+    let (code, out, err) = install(&["install"]);
+    assert_eq!((code, out.as_str()), (1, ""));
+    assert!(
+        err.starts_with("error: There is no package-lock.json here"),
+        "{err}"
+    );
+    let (code, _, err) = install(&["install", "--omit=all"]);
+    assert_eq!(code, 2);
+    assert!(
+        err.starts_with("error: --omit is dev, optional or peer"),
+        "{err}"
+    );
+    let (code, _, err) = install(&["install", "left-pad"]);
+    assert_eq!(code, 2, "{err}");
+
+    let lock = r#"{"lockfileVersion": 3, "packages": {"": {}}}"#;
+    std::fs::write(project.join("package-lock.json"), lock).unwrap();
+    let expected = (0, "Installed 0 packages\n".to_string(), String::new());
+    assert_eq!(install(&["install"]), expected);
+    assert!(project.join("node_modules/.package-lock.json").is_file());
+
+    std::fs::write(project.join("install"), "console.log('a script')").unwrap();
+    let expected = (0, "a script\n".to_string(), String::new());
+    assert_eq!(install(&["run", "install"]), expected);
+}
+
+#[test]
 fn code_imports_from_the_working_directory() {
     let import = "import('./modules/data.json').then((m) => console.log(typeof m.default))";
     for code in [import.to_string(), format!("await 0; {import}")] {

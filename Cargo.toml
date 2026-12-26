@@ -162,6 +162,7 @@ members = [
     "packages/js",
     "packages/js-cli",
     "packages/js-host",
+    "packages/js-install",
     "packages/js-resolve",
     "packages/ts",
     "packages/paint",
@@ -316,6 +317,7 @@ bmux_frontend_runtime = { version = "0.0.1-alpha.5", default-features = false, p
 bmux_js = { version = "0.0.1-alpha.5", default-features = false, path = "packages/js" }
 bmux_js_cli = { version = "0.0.1-alpha.5", default-features = false, path = "packages/js-cli" }
 bmux_js_host = { version = "0.0.1-alpha.5", default-features = false, path = "packages/js-host" }
+bmux_js_install = { version = "0.0.1-alpha.5", default-features = false, path = "packages/js-install" }
 bmux_js_plugin = { version = "0.0.1-alpha.5", default-features = false, path = "plugins/js-plugin" }
 bmux_js_resolve = { version = "0.0.1-alpha.5", default-features = false, path = "packages/js-resolve" }
 bmux_replay_marker = { version = "0.0.1-alpha.5", default-features = false, path = "packages/replay-marker" }

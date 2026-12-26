@@ -1,4 +1,4 @@
-//! The person's settings: what scripts may reach.
+//! The person's settings: what scripts may reach, and what may be installed.
 
 use std::path::PathBuf;
 
@@ -18,6 +18,14 @@ pub struct Settings {
     pub allow_net: bool,
     /// `allow_child_process`: whether they may run programs and act on other processes.
     pub allow_child_process: bool,
+    pub install: InstallSettings,
+}
+
+/// What they say of `bmux js install`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct InstallSettings {
+    /// `install_allow_sha1`: take packages whose lock file entry has only a SHA-1 hash.
+    pub allow_sha1: bool,
 }
 
 /// Where the person and the process are.

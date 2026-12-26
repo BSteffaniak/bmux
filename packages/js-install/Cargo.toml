@@ -1,0 +1,41 @@
+[package]
+authors     = { workspace = true }
+categories  = ["development-tools"]
+description = "Installs the npm packages that a package-lock.json lists, without running their code"
+edition     = { workspace = true }
+keywords    = ["bmux", "install", "javascript", "node_modules", "npm"]
+license     = { workspace = true }
+name        = "bmux_js_install"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = { workspace = true }
+
+[dependencies]
+serde                         = { workspace = true, features = ["derive"] }
+serde_json                    = { workspace = true }
+sha1                          = { workspace = true }
+sha2                          = { workspace = true }
+switchy_deflate               = { workspace = true }
+switchy_http                  = { workspace = true, features = ["blocking"] }
+switchy_unicode_normalization = { workspace = true }
+switchy_url                   = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true, features = ["fs"] }
+
+[dev-dependencies]
+bmux_test_tmp = { workspace = true }
+
+[features]
+default = []
+fail-on-warnings = [
+    "switchy_deflate/fail-on-warnings",
+    "switchy_http/fail-on-warnings",
+    "switchy_unicode_normalization/fail-on-warnings",
+    "switchy_url/fail-on-warnings",
+]
+
+# Never part of a simulation run.
+[package.metadata.switchy.simulation]
+reason = "Installs packages for `bmux js`; never inside a run."
+runs   = false
