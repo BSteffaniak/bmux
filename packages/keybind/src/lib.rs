@@ -865,10 +865,11 @@ fn parse_plugin_action(value: &str) -> Option<Result<RuntimeAction>> {
     // Case-insensitive check for the "plugin:" prefix without lowercasing
     // the entire string — arguments must preserve their original case.
     let prefix = "plugin:";
-    if value.len() < prefix.len() || !value[..prefix.len()].eq_ignore_ascii_case(prefix) {
+    // Checked: a multi-byte character may lie across the prefix's end.
+    let (start, rest) = value.split_at_checked(prefix.len())?;
+    if !start.eq_ignore_ascii_case(prefix) {
         return None;
     }
-    let rest = &value[prefix.len()..];
     let Some((plugin_id, remainder)) = rest.split_once(':') else {
         return Some(Err(ActionParseError::MalformedPluginAction(
             value.to_string(),
@@ -939,6 +940,45 @@ mod tests {
                 action.action
             );
         }
+    }
+
+    #[test]
+    fn multi_byte_action_names_get_the_normal_error() {
+        let pieces = [
+            "",
+            "a",
+            "é",
+            "漢",
+            "🦀",
+            "e\u{301}",
+            ":",
+            " ",
+            "\"",
+            "\\",
+            "plugin:",
+            "enter_mode ",
+            "switch_profile ",
+            "PLUGIN",
+            "\u{a0}",
+        ];
+        for first in pieces {
+            for second in pieces {
+                for third in pieces {
+                    for fourth in pieces {
+                        // Whatever it means, it does not panic.
+                        let _ = parse_action(&format!("{first}{second}{third}{fourth}"));
+                    }
+                }
+            }
+        }
+        for length in 0..12 {
+            for wide in ["é", "漢", "🦀"] {
+                let name = format!("{}{wide}", "x".repeat(length));
+                let error = parse_action(&name).unwrap_err().to_string();
+                assert!(error.contains(&name), "{error}");
+            }
+        }
+        assert!(parse_action("plugin:bmux.tabs:rename é漢🦀").is_ok());
     }
 
     #[test]
