@@ -5756,8 +5756,27 @@ struct PaneFrameReplica {
     from_committed: bool,
     /// `bmux-bench replay` markers read since its last frame (only while replay is logged).
     replay_markers: Vec<(u64, u128)>,
-    /// Clipboard writes (selection, text) the pane's program made since its last frame.
+    /// The newest clipboard write (selection, text) to each selection the pane's program made
+    /// since its last frame, oldest first.
     clipboard_writes: Vec<(String, String)>,
+}
+
+impl PaneFrameReplica {
+    /// The most selections with a write waiting: the program names them, so it could make up any
+    /// number.
+    const MAX_CLIPBOARD_SELECTIONS: usize = 4;
+
+    /// Keep a clipboard write for the client's next frame. It replaces an earlier one to the same
+    /// selection, so a client that takes no frames (stalled, or not showing the pane) holds only
+    /// what its clipboard would hold in the end.
+    fn clipboard_write(&mut self, selection: &str, text: &str) {
+        self.clipboard_writes.retain(|(waiting, _)| waiting != selection);
+        if self.clipboard_writes.len() >= Self::MAX_CLIPBOARD_SELECTIONS {
+            self.clipboard_writes.remove(0);
+        }
+        self.clipboard_writes
+            .push((selection.to_owned(), text.to_owned()));
+    }
 }
 
 #[derive(Clone)]
@@ -9984,9 +10003,7 @@ impl SessionRuntimeManager {
                                         // Only for the clients viewing the pane, in their frames.
                                         if let Ok(mut replicas) = frame_replicas_for_reader.lock() {
                                             for replica in replicas.values_mut() {
-                                                replica
-                                                    .clipboard_writes
-                                                    .push((selection.clone(), text.clone()));
+                                                replica.clipboard_write(&selection, &text);
                                             }
                                         }
                                         continue;
@@ -21955,6 +21972,31 @@ exit 7"#
         assert_eq!(clipboard_write(b"c;not base64!"), None);
         assert_eq!(clipboard_write(b"c;/w=="), None, "not UTF-8");
         assert_eq!(clipboard_write(b"no separator"), None);
+    }
+
+    /// A client that takes no frames holds only the newest write to each of
+    /// a few selections, whatever the program copies.
+    #[test]
+    fn a_replica_that_takes_no_frames_keeps_only_the_newest_clipboard_writes() {
+        let mut replica = PaneFrameReplica::default();
+        for copy in 0..100 {
+            replica.clipboard_write("p", &format!("primary {copy}"));
+            replica.clipboard_write("c", &format!("clipboard {copy}"));
+        }
+        assert_eq!(
+            replica.clipboard_writes,
+            [
+                ("p".to_owned(), "primary 99".to_owned()),
+                ("c".to_owned(), "clipboard 99".to_owned())
+            ]
+        );
+        for made_up in 0..100 {
+            replica.clipboard_write(&format!("s{made_up}"), "x");
+        }
+        assert_eq!(
+            replica.clipboard_writes.len(),
+            PaneFrameReplica::MAX_CLIPBOARD_SELECTIONS
+        );
     }
 
     /// A clipboard write queued for a client allowed to write reaches it in a frame, even when
