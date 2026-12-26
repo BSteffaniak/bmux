@@ -179,6 +179,74 @@ pub trait PerformanceHost: Send + Sync {
     /// # Errors
     /// Reports rejected or unavailable retained theme header publication.
     fn publish_theme_header(&self, settings: &ThemeHeaderSettings) -> Result<(), String>;
+    /// The bus that tells which clients are attached. Without one, samples
+    /// are taken as if some always were.
+    fn events(&self) -> Option<Arc<EventBus>> {
+        None
+    }
+}
+
+/// Whether periodic samples are for anybody: a client is attached that shows
+/// the figures, or somebody asked for a watch of their own.
+struct SampleDemand {
+    /// No client is attached. Unset while nobody tells.
+    unattended: std::sync::atomic::AtomicBool,
+    /// Samples taken; a reader waits on it for a figure newer than a pause.
+    samples: switchy_async::sync::watch::Sender<u64>,
+}
+
+impl Default for SampleDemand {
+    fn default() -> Self {
+        Self {
+            unattended: std::sync::atomic::AtomicBool::new(false),
+            samples: switchy_async::sync::watch::Sender::new(0),
+        }
+    }
+}
+
+impl SampleDemand {
+    /// Whether sampling goes on by itself. The watches that are always there
+    /// (the default, and the theme header's in its place) ask for nothing.
+    fn periodic(&self, metrics: &Mutex<MetricsState>) -> bool {
+        !self.unattended.load(std::sync::atomic::Ordering::Acquire)
+            || metrics.lock().is_ok_and(|state| {
+                state.watches.keys().any(|id| {
+                    id != bmux_performance_plugin_api::DEFAULT_METRICS_WATCH_ID
+                        && id != THEME_HEADER_WATCH_ID
+                })
+            })
+    }
+
+    /// Follow which clients are attached (`clients-watching-v1`), each time
+    /// the clients plugin registers it, and wake the sampler when the first
+    /// one attaches. While that plugin is not running, somebody may be.
+    async fn follow_clients(&self, events: Arc<EventBus>, wake: &switchy_async::sync::Notify) {
+        use bmux_clients_plugin_api::clients_watching_v1::{STATE_KIND, Watching};
+        let record = |unattended| {
+            if self
+                .unattended
+                .swap(unattended, std::sync::atomic::Ordering::AcqRel)
+                && !unattended
+            {
+                wake.notify_one();
+            }
+        };
+        let none =
+            |watching: &Watching| watching.watched.is_empty() && watching.unwatched.is_empty();
+        while let Ok((initial, mut changes)) = events
+            .subscribe_state_when_registered::<Watching>(&STATE_KIND)
+            .await
+        {
+            record(none(&initial));
+            while changes.changed().await.is_ok() {
+                let watching = changes.borrow_and_update().clone();
+                record(none(&watching));
+            }
+            record(false);
+        }
+        record(false);
+        std::future::pending::<()>().await;
+    }
 }
 
 /// The pane processes a [`PerformanceHost`] observes, once resolved.
@@ -196,6 +264,7 @@ pub struct PerformancePlugin {
     metrics: Arc<Mutex<MetricsState>>,
     worker_error: Arc<Mutex<Option<String>>>,
     worker: Arc<Mutex<Option<MetricsWorker>>>,
+    demand: Arc<SampleDemand>,
     cleanup_pending: Arc<std::sync::atomic::AtomicBool>,
     /// Set for the default composition: it receives the activation's bus.
     activation_host: Option<Arc<ActivationPerformanceHost>>,
@@ -223,6 +292,7 @@ impl PerformancePlugin {
             metrics: Arc::new(Mutex::new(MetricsState::default())),
             worker_error: Arc::new(Mutex::new(None)),
             worker: Arc::new(Mutex::new(None)),
+            demand: Arc::default(),
             cleanup_pending: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             activation_host: None,
             client_preflight: None,
@@ -383,8 +453,8 @@ impl PerformanceState for PerformancePlugin {
         Ok(self.handle_list_watches())
     }
 
-    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
     async fn get_snapshot(&self, _cx: &Call) -> author::Result<MetricsSnapshot> {
+        self.sample_if_paused().await;
         self.handle_get_snapshot()
     }
 
@@ -621,6 +691,17 @@ impl PerformancePlugin {
         normalized
     }
 
+    /// Have a sample taken when none are taken periodically, so a snapshot
+    /// read then is not one from before the pause.
+    async fn sample_if_paused(&self) {
+        if self.demand.periodic(&self.metrics) {
+            return;
+        }
+        let mut samples = self.demand.samples.subscribe();
+        self.wake_sampler();
+        let _ = bmux_plugin_sdk::rt::time::timeout(Duration::from_secs(2), samples.changed()).await;
+    }
+
     /// Sample now rather than at the end of the current period, so changed
     /// watches (interval, metrics, CPU mode) show without waiting it out.
     fn wake_sampler(&self) {
@@ -774,9 +855,12 @@ fn normalize_theme_header_settings(mut settings: ThemeHeaderSettings) -> ThemeHe
     settings
 }
 
+/// The watch the theme header's settings install.
+const THEME_HEADER_WATCH_ID: &str = "theme-header";
+
 fn watch_from_theme_header_settings(settings: &ThemeHeaderSettings) -> MetricWatch {
     MetricWatch {
-        id: "theme-header".to_string(),
+        id: THEME_HEADER_WATCH_ID.to_string(),
         target: MetricTarget::System,
         metrics: settings
             .metrics
@@ -1005,6 +1089,8 @@ impl PerformancePlugin {
         let woken = Arc::clone(&wake);
         let host = Arc::clone(&self.host);
         let metrics = Arc::clone(&self.metrics);
+        let demand = Arc::clone(&self.demand);
+        let events = self.host.events();
         let errors = Arc::clone(&self.worker_error);
         let report = move |outcome: Result<(), String>| {
             if let Ok(mut error) = errors.lock() {
@@ -1017,29 +1103,43 @@ impl PerformancePlugin {
         let task = bmux_plugin_sdk::rt::spawn_named("bmux-performance-metrics", async move {
             let mut sampler = None;
             let mut last_global_cpu_usage = 0.0_f32;
-            while !stopped.load(std::sync::atomic::Ordering::Acquire) {
-                let base_interval = metrics.lock().map_or(DEFAULT_SAMPLE_INTERVAL, |state| {
-                    sample_interval(state.watches.values())
-                });
-                let interval = adaptive_sample_interval(base_interval, last_global_cpu_usage);
-                switchy_async::select! {
-                    () = bmux_plugin_sdk::rt::time::sleep(interval) => {}
-                    () = woken.notified() => {}
+            let clients = async {
+                match events {
+                    Some(events) => demand.follow_clients(events, &woken).await,
+                    None => std::future::pending().await,
                 }
-                if stopped.load(std::sync::atomic::Ordering::Acquire) {
-                    break;
+            };
+            let sampling = async {
+                while !stopped.load(std::sync::atomic::Ordering::Acquire) {
+                    let base_interval = metrics.lock().map_or(DEFAULT_SAMPLE_INTERVAL, |state| {
+                        sample_interval(state.watches.values())
+                    });
+                    let interval = adaptive_sample_interval(base_interval, last_global_cpu_usage);
+                    let periodic = demand.periodic(&metrics);
+                    switchy_async::select! {
+                        () = bmux_plugin_sdk::rt::time::sleep(interval), if periodic => {}
+                        () = woken.notified() => {}
+                    }
+                    if stopped.load(std::sync::atomic::Ordering::Acquire) {
+                        break;
+                    }
+                    // A panic while sampling must not end sampling for the rest
+                    // of the server's life with the last snapshot still served as
+                    // current: report it and try again next period (with a newly
+                    // primed system).
+                    let (next, outcome) =
+                        sample_and_publish(host.as_ref(), &metrics, sampler.take()).await;
+                    last_global_cpu_usage = next
+                        .as_ref()
+                        .map_or(0.0, |next: &Sampler| next.system.global_cpu_usage());
+                    sampler = next;
+                    report(outcome);
+                    demand.samples.send_modify(|taken| *taken += 1);
                 }
-                // A panic while sampling must not end sampling for the rest
-                // of the server's life with the last snapshot still served as
-                // current: report it and try again next period (with a newly
-                // primed system).
-                let (next, outcome) =
-                    sample_and_publish(host.as_ref(), &metrics, sampler.take()).await;
-                last_global_cpu_usage = next
-                    .as_ref()
-                    .map_or(0.0, |next: &Sampler| next.system.global_cpu_usage());
-                sampler = next;
-                report(outcome);
+            };
+            switchy_async::select! {
+                () = sampling => {}
+                () = clients => {}
             }
         });
         *worker = Some(MetricsWorker { stop, wake, task });
@@ -1442,6 +1542,9 @@ impl PerformanceHost for ActivationPerformanceHost {
         );
         Ok(())
     }
+    fn events(&self) -> Option<Arc<EventBus>> {
+        Self::events(self)
+    }
     fn publish_theme_header(&self, settings: &ThemeHeaderSettings) -> Result<(), String> {
         let Some(events) = self.events() else {
             return Ok(());
@@ -1728,6 +1831,103 @@ mod tests {
             system.processes().is_empty(),
             "process table should not be scanned when no watches are active"
         );
+    }
+
+    /// Samples are taken while a client is attached, or for a watch somebody
+    /// asked for; the watch that is always there asks for none. A snapshot
+    /// read in between is still a new one.
+    #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn sampling_pauses_while_no_client_is_attached() {
+        use bmux_clients_plugin_api::clients_watching_v1::{STATE_KIND, Watching};
+        struct BusHost(Arc<EventBus>);
+        impl PerformanceHost for BusHost {
+            fn activate_channels(
+                &self,
+                _: MetricsSnapshot,
+                _: ThemeHeaderSettings,
+            ) -> Result<(), String> {
+                Ok(())
+            }
+            fn settings(&self) -> Result<PerformanceRuntimeSettings, String> {
+                Err("unused".into())
+            }
+            fn set_settings(
+                &self,
+                _: &PerformanceRuntimeSettings,
+            ) -> Result<PerformanceRuntimeSettings, String> {
+                Err("unused".into())
+            }
+            fn pane_processes(&self) -> PaneProcesses<'_> {
+                Box::pin(std::future::ready(Ok(Vec::new())))
+            }
+            fn publish_metrics(&self, _: &MetricsSnapshot) -> Result<(), String> {
+                Ok(())
+            }
+            fn publish_theme_header(&self, _: &ThemeHeaderSettings) -> Result<(), String> {
+                Ok(())
+            }
+            fn events(&self) -> Option<Arc<EventBus>> {
+                Some(Arc::clone(&self.0))
+            }
+        }
+        const GUARD: Duration = bmux_test_support::wait::HANG_GUARD;
+        // Several of the header's intervals below.
+        const PERIODS: Duration = Duration::from_millis(3_000);
+        let watching =
+            |watched: Vec<switchy_uuid::Uuid>, unwatched| Watching { watched, unwatched };
+        let client = switchy_uuid::Uuid::from_u128(7);
+        let bus = Arc::new(EventBus::new());
+        bus.register_state_channel::<Watching>(STATE_KIND, watching(vec![], vec![]));
+        let plugin = PerformancePlugin::with_host(Arc::new(BusHost(Arc::clone(&bus))));
+        plugin.activate_owner().unwrap();
+        bmux_plugin_sdk::rt::time::timeout(GUARD, async {
+            while plugin.demand.periodic(&plugin.metrics) {
+                bmux_plugin_sdk::rt::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        plugin.handle_set_theme_header_settings(ThemeHeaderSettings {
+            sample_interval_ms: 500,
+            ..ThemeHeaderSettings::default()
+        });
+        let taken = || *plugin.demand.samples.borrow();
+        let reached = async |count| {
+            let mut samples = plugin.demand.samples.subscribe();
+            bmux_plugin_sdk::rt::time::timeout(GUARD, samples.wait_for(|taken| *taken >= count))
+                .await
+                .unwrap()
+                .unwrap();
+        };
+        // One sample may still be under way when the pause begins.
+        let paused = taken();
+        bmux_plugin_sdk::rt::time::sleep(PERIODS).await;
+        assert!(taken() <= paused + 1, "nobody is attached");
+
+        let paused = taken();
+        plugin.get_snapshot(&Call::detached()).await.unwrap();
+        reached(paused + 1).await;
+
+        // An unfocused client still shows the figures.
+        bus.publish_state(&STATE_KIND, watching(vec![], vec![client]))
+            .unwrap();
+        reached(paused + 3).await;
+        bus.publish_state(&STATE_KIND, watching(vec![], vec![]))
+            .unwrap();
+        while plugin.demand.periodic(&plugin.metrics) {
+            bmux_plugin_sdk::rt::time::sleep(Duration::from_millis(5)).await;
+        }
+        let paused = taken();
+        bmux_plugin_sdk::rt::time::sleep(PERIODS).await;
+        assert!(taken() <= paused + 1, "the last client left");
+
+        plugin.handle_start_watch(MetricWatch {
+            id: "asked".into(),
+            interval_ms: 500,
+            ..MetricWatch::default()
+        });
+        reached(paused + 3).await;
+        plugin.stop_worker().unwrap();
     }
 
     /// Kills and reaps the spawned tree when a test ends. The child leads its

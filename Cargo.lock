@@ -6777,6 +6777,7 @@ name = "bmux_performance_plugin"
 version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_cli_args",
+ "bmux_clients_plugin_api",
  "bmux_pane_runtime_plugin_api",
  "bmux_pane_runtime_state",
  "bmux_performance_plugin_api",

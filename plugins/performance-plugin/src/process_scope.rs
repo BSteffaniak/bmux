@@ -16,9 +16,14 @@ use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 /// Samples between two reads of the whole process table.
 const FULL_REFRESH_EVERY: u32 = 60;
 
-/// The fields one sample reads of each process (parent links come with every refresh).
+/// The fields one sample reads of each process (parent links come with every refresh). Not its
+/// threads: a whole-table read would hold each as a child process with all of the process's
+/// memory, and a tree's figures would count them all.
 fn refresh_kind() -> ProcessRefreshKind {
-    ProcessRefreshKind::nothing().with_cpu().with_memory()
+    ProcessRefreshKind::nothing()
+        .without_tasks()
+        .with_cpu()
+        .with_memory()
 }
 
 /// The processes a sample read, beyond the last.
@@ -211,6 +216,33 @@ mod tests {
         bmux_test_support::wait::until("the ended child to be dropped", || {
             !sampled(&mut scope, &mut system, &roots).contains(&child)
                 && system.process(Pid::from_u32(child)).is_none()
+        });
+    }
+
+    /// A process's threads are not processes of its tree, however the sample reads it.
+    #[test]
+    fn a_processs_threads_are_not_read_as_its_children() {
+        let (end, ended) = std::sync::mpsc::channel::<()>();
+        let ended = std::sync::Mutex::new(ended);
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| drop(ended.lock().map(|ended| ended.recv())));
+            }
+            let own = Pid::from_u32(std::process::id());
+            let mut system = System::new().expect("system metrics");
+            assert_eq!(
+                ProcessScope::default().refresh(&mut system, &BTreeSet::from([own.as_u32()])),
+                None,
+                "the whole table"
+            );
+            let threads = system
+                .processes()
+                .values()
+                .filter(|process| process.parent() == Some(own))
+                .count();
+            drop(end);
+            assert!(system.process(own).is_some());
+            assert_eq!(threads, 0);
         });
     }
 
