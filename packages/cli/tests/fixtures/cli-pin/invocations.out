@@ -1395,6 +1395,7 @@ Commands:
   cluster-workspace-create         Create a workspace whose first pane runs on a cluster worker
   cluster-workspace-list           List the cluster's workspaces
   cluster-workspace-attach         Attach to a cluster workspace
+  cluster-workspace-remove         Remove a workspace whose launch is queued or failed
   cluster-leave                    Leave the current cluster
   cluster-members                  List durable public cluster membership
   cluster-up                       Start or attach a cluster session
@@ -1470,8 +1471,8 @@ Commands:
   focus-floating-pane              Focus a floating pane by pane id
   raise-floating-pane              Raise a floating pane above its peers
   lower-floating-pane              Lower a floating pane below its peers
-  focus-next-floating-pane         Focus the next visible floating pane
   connect                          Attach to a saved host, or pair this device with a host
+  focus-next-floating-pane         Focus the next visible floating pane
   raise-active-floating-pane       Raise the active floating pane
   lower-active-floating-pane       Lower the active floating pane
   close-active-floating-pane       Close the active floating pane
@@ -1634,6 +1635,7 @@ Commands:
   cluster-workspace-create         Create a workspace whose first pane runs on a cluster worker
   cluster-workspace-list           List the cluster's workspaces
   cluster-workspace-attach         Attach to a cluster workspace
+  cluster-workspace-remove         Remove a workspace whose launch is queued or failed
   cluster-leave                    Leave the current cluster
   cluster-members                  List durable public cluster membership
   cluster-up                       Start or attach a cluster session
@@ -1709,8 +1711,8 @@ Commands:
   focus-floating-pane              Focus a floating pane by pane id
   raise-floating-pane              Raise a floating pane above its peers
   lower-floating-pane              Lower a floating pane below its peers
-  focus-next-floating-pane         Focus the next visible floating pane
   connect                          Attach to a saved host, or pair this device with a host
+  focus-next-floating-pane         Focus the next visible floating pane
   raise-active-floating-pane       Raise the active floating pane
   lower-active-floating-pane       Lower the active floating pane
   close-active-floating-pane       Close the active floating pane

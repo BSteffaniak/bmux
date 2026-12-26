@@ -1,5 +1,5 @@
 //! The everyday cluster commands: `cluster create`, `cluster invite`,
-//! `cluster join <invite>`, and `cluster workspace create|list|attach`.
+//! `cluster join <invite>`, and `cluster workspace create|list|attach|remove`.
 //!
 //! They run in the invoking process as the machine's owner and drive the
 //! running server's typed services: connections for hosting, pairing and
@@ -11,7 +11,9 @@
 use super::*;
 use crate::invite::Invite;
 use crate::member_trust::Claim;
-use bmux_cluster_plugin_api::cluster_types::{ControlCommandError, ControlServiceError};
+use bmux_cluster_plugin_api::cluster_types::{
+    ControlCommandError, ControlResourceKind, ControlServiceError,
+};
 use bmux_cluster_plugin_api::cluster_workspace_types::WorkspaceLaunch;
 use bmux_cluster_plugin_api::{cluster_command, cluster_query, cluster_workspace_command_v2};
 use bmux_connections_plugin_api::hosting_types::{DeviceRole, PairingEventKind};
@@ -484,6 +486,13 @@ fn describe(error: &ControlServiceError, name: &str) -> String {
             "workspace '{name}' already exists; attach with `bmux cluster workspace attach {name}`"
         ),
         ControlServiceError::Rejected {
+            error:
+                ControlCommandError::NotFound {
+                    resource: ControlResourceKind::Workspace,
+                    ..
+                },
+        } => format!("there is no workspace '{name}'"),
+        ControlServiceError::Rejected {
             error: ControlCommandError::InvalidTransition { reason },
         }
         | ControlServiceError::RuntimeUnavailable { reason }
@@ -578,6 +587,24 @@ pub async fn run_cluster_workspace_attach(context: &NativeCommandContext) -> Res
         .to_string();
     let cluster = cluster_reference(&identity(context).await?)?;
     attach(context, &cluster, &name).await
+}
+
+pub async fn run_cluster_workspace_remove(context: &NativeCommandContext) -> Result<i32, String> {
+    let name = positional(&context.arguments, &[])
+        .ok_or_else(|| "cluster workspace remove requires a workspace name".to_string())?
+        .to_string();
+    let mut client = ServiceCallerDispatchClient::new_async(context);
+    let removed = cluster_workspace_command_v2::client::remove(&mut client, name.clone())
+        .await
+        .map_err(|error| format!("removing workspace '{name}' failed: {error}"))?
+        .map_err(|error| describe(&error, &name))?;
+    println!("Removed workspace '{name}'.");
+    if let Some(node) = removed.unconfirmed_node {
+        println!(
+            "'{node}' never confirmed whether it started the program. If it did, the program still runs there."
+        );
+    }
+    Ok(EXIT_OK)
 }
 
 #[cfg(test)]
