@@ -527,8 +527,16 @@ pub(super) fn merged_keybindings_with_proposals(
     global.extend(canonicalize_keybindings(config.keybindings.global.clone()));
 
     let mut scroll = canonicalize_keybindings(defaults.keybindings.scroll);
+    let configured = canonicalize_keybindings(config.keybindings.scroll.clone());
+    // A configuration without scroll bindings of its own has the defaults in their place.
+    let has_defaults = scroll.keys().all(|chord| configured.contains_key(chord));
+    let own = configured
+        .into_iter()
+        .filter(|(chord, action)| !has_defaults || scroll.get(chord) != Some(action))
+        .collect::<std::collections::BTreeMap<_, _>>();
+    scroll.retain(|chord, action| !gives_way(chord, action, config, &global));
     scroll.extend(canonicalize_keybindings(plugin_scroll));
-    scroll.extend(canonicalize_keybindings(config.keybindings.scroll.clone()));
+    scroll.extend(own);
 
     // The prefix key is the configuration's choice: on it, a default or a proposal gives way.
     let defaults = BmuxConfig::default().keybindings;
@@ -546,6 +554,29 @@ pub(super) fn merged_keybindings_with_proposals(
     }
 
     (runtime, global, scroll)
+}
+
+/// Whether a default scroll key gives way to the configuration's other bindings: to longer chords
+/// that start with it, which scroll mode would otherwise cut off (`ctrl+f n`), and to a binding of
+/// the key itself among keys that are typed (`ctrl+b` for a mode of commands). In a mode that
+/// types nothing every key is a command, and a key that leaves scroll mode always does.
+fn gives_way(
+    chord: &str,
+    action: &str,
+    config: &BmuxConfig,
+    global: &std::collections::BTreeMap<String, String>,
+) -> bool {
+    let starts = format!("{chord} ");
+    let leaves = action == "exit_scroll_mode";
+    let taken_by = |other: &str, typed: bool| {
+        other.starts_with(&starts) || (typed && !leaves && other == chord)
+    };
+    global.keys().any(|other| taken_by(other, true))
+        || config.keybindings.modes.values().any(|mode| {
+            mode.bindings
+                .keys()
+                .any(|other| taken_by(&crate::input::canonical_chord_key(other), mode.passthrough))
+        })
 }
 
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
@@ -1336,6 +1367,54 @@ mod tests {
         assert_eq!(
             protocol_profile_for_terminal_profile(TerminalProfile::Conservative),
             ProtocolProfile::Conservative
+        );
+    }
+
+    /// The scroll bindings an attachment uses with `source` as its configuration.
+    fn scroll_bindings(source: &str) -> std::collections::BTreeMap<String, String> {
+        let config: bmux_config::BmuxConfig = bmux_toml::from_str(source).unwrap();
+        let none = std::collections::BTreeMap::new;
+        super::merged_keybindings_with_proposals(&config, (none(), none(), none())).2
+    }
+
+    #[test]
+    fn default_scroll_keys_give_way_to_chords_that_start_with_them() {
+        let defaults = scroll_bindings("");
+        assert_eq!(defaults["ctrl+f"], "scroll_down_page");
+
+        let prefixed = "[keybindings.modes.insert]\npassthrough = true\n\
+            [keybindings.modes.insert.bindings]\n\"ctrl+f n\" = \"detach\"\n";
+        let given_way = scroll_bindings(prefixed);
+        let mut others = defaults.clone();
+        others.remove("ctrl+f");
+        assert_eq!(given_way, others);
+
+        for own in ["scroll_down_page", "scroll_up_line"] {
+            let own = format!("{prefixed}[keybindings.scroll]\n\"ctrl+f\" = \"{own}\"\n");
+            assert!(scroll_bindings(&own).contains_key("ctrl+f"), "{own}");
+        }
+
+        let global = scroll_bindings("[keybindings.global]\n\"ctrl+u x\" = \"detach\"\n");
+        assert!(!global.contains_key("ctrl+u"));
+
+        // One key that opens a mode of commands, as a prefix does (the `tmux_compat` profile).
+        let mode = scroll_bindings(
+            "[keybindings.modes.insert]\npassthrough = true\n\
+             [keybindings.modes.insert.bindings]\n\
+             \"ctrl+b\" = \"enter_mode insert\"\nescape = \"enter_mode insert\"\n",
+        );
+        assert!(!mode.contains_key("ctrl+b"));
+        let mut others = defaults.clone();
+        others.remove("ctrl+b");
+        assert_eq!(mode, others);
+
+        // The keys of a mode that types nothing do not disable scrolling.
+        assert_eq!(
+            scroll_bindings(
+                "[keybindings]\ninitial_mode = \"normal\"\n\
+                 [keybindings.modes.normal.bindings]\nj = \"detach\"\n"
+            ),
+            defaults
         );
     }
 }
