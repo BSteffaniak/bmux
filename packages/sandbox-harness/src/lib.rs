@@ -69,7 +69,7 @@ impl SandboxHarness {
         ensure_sandbox_dirs(&paths, &root_dir)?;
         write_pid_marker(&root_dir)?;
 
-        let server = BmuxServer::from_config_paths(&paths);
+        let server = BmuxServer::from_config_paths(&paths)?;
         let mut server_task = switchy_async::task::spawn({
             let server = server.clone();
             async move { server.run().await }
