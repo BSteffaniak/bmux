@@ -23928,12 +23928,12 @@ exit 7"#
                 operation: operation.into(),
                 payload,
             },
-            required_capabilities: vec![],
-            provided_capabilities: vec![],
-            services: vec![],
-            available_capabilities: vec![],
-            enabled_plugins: vec![],
-            plugin_search_roots: vec![],
+            required_capabilities: [].into(),
+            provided_capabilities: [].into(),
+            services: [].into(),
+            available_capabilities: [].into(),
+            enabled_plugins: [].into(),
+            plugin_search_roots: [].into(),
             host: HostMetadata {
                 product_name: "bmux".into(),
                 product_version: env!("CARGO_PKG_VERSION").into(),
@@ -23948,7 +23948,7 @@ exit 7"#
                 state_dir: String::new(),
             },
             settings: None,
-            plugin_settings_map: std::collections::BTreeMap::new(),
+            plugin_settings_map: BTreeMap::new().into(),
             caller_client_id: caller_client,
             cancellation: bmux_plugin_sdk::CancellationToken::default(),
             host_kernel_bridge: None,
@@ -24073,7 +24073,7 @@ exit 7"#
                 "attach-input",
                 Vec::new(),
             );
-            ctx.enabled_plugins.push("bmux.permissions".into());
+            ctx.enabled_plugins = ["bmux.permissions".into()].into();
             ctx.host_service_port = Some(bmux_plugin_sdk::PluginHostServices::new(|request| {
                 panic!(
                     "hot-path attach-input must make zero nested RPCs; got {}/{}",

@@ -41,6 +41,11 @@ pub(in crate::runtime) struct ProductionPlugin {
     pub registered: bmux_plugin::RegisteredPlugin,
     pub declaration: bmux_plugin::PluginDeclaration,
     declaration_arc: Arc<bmux_plugin::PluginDeclaration>,
+    /// The capabilities it declares to need (or use when there), as its service contexts
+    /// name them.
+    pub required_capabilities: Arc<[String]>,
+    /// The capabilities it provides, likewise.
+    pub provided_capabilities: Arc<[String]>,
     backend: Backend,
     active: Arc<std::sync::atomic::AtomicBool>,
     kernel_grant: Option<super::kernel_policy::InstanceKernelGrant>,
@@ -618,6 +623,10 @@ impl bmux_plugin_sdk::HostServiceDispatch for KernelServices {
 // This routing facade preserves the SDK's public PluginError contract; boxing
 // it here would change the loader/service interface and discard typed errors.
 #[allow(clippy::result_large_err)]
+fn names<'a>(capabilities: impl IntoIterator<Item = &'a HostScope>) -> Arc<[String]> {
+    capabilities.into_iter().map(ToString::to_string).collect()
+}
+
 impl ProductionPlugin {
     pub(in crate::runtime) fn load(
         plugin: &bmux_plugin::RegisteredPlugin,
@@ -727,6 +736,14 @@ impl ProductionPlugin {
             registered: plugin.clone(),
             declaration: plugin.declaration.clone(),
             declaration_arc,
+            required_capabilities: names(
+                plugin
+                    .declaration
+                    .required_capabilities
+                    .iter()
+                    .chain(&plugin.declaration.optional_capabilities),
+            ),
+            provided_capabilities: names(&plugin.declaration.provided_capabilities),
             backend,
             active: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             kernel_grant,

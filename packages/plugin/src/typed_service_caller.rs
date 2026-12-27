@@ -20,6 +20,7 @@ use bmux_plugin_sdk::{
     ServiceKind, TypedServiceRegistrationContext,
 };
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use crate::host_runtime::ServiceCaller;
 use crate::loader::{call_service_raw, execute_kernel_request};
@@ -54,16 +55,16 @@ pub struct TypedServiceCaller {
     host_service_port: Option<bmux_plugin_sdk::PluginHostServices>,
     caller_client_id: Option<switchy_uuid::Uuid>,
     cancellation: Option<bmux_plugin_sdk::CancellationToken>,
-    required_capabilities: Vec<String>,
-    provided_capabilities: Vec<String>,
-    services: Vec<RegisteredService>,
-    available_capabilities: Vec<String>,
-    enabled_plugins: Vec<String>,
-    plugin_search_roots: Vec<String>,
+    required_capabilities: Arc<[String]>,
+    provided_capabilities: Arc<[String]>,
+    services: Arc<[RegisteredService]>,
+    available_capabilities: Arc<[String]>,
+    enabled_plugins: Arc<[String]>,
+    plugin_search_roots: Arc<[String]>,
     host: HostMetadata,
     connection: HostConnectionInfo,
     host_kernel_bridge: Option<HostKernelBridge>,
-    plugin_settings_map: BTreeMap<String, bmux_toml::Value>,
+    plugin_settings_map: Arc<BTreeMap<String, bmux_toml::Value>>,
 }
 
 impl TypedServiceCaller {
@@ -76,16 +77,16 @@ impl TypedServiceCaller {
             host_service_port: context.host_service_port.cloned(),
             caller_client_id: None,
             cancellation: None,
-            required_capabilities: context.required_capabilities.to_vec(),
-            provided_capabilities: context.provided_capabilities.to_vec(),
-            services: context.services.to_vec(),
-            available_capabilities: context.available_capabilities.to_vec(),
-            enabled_plugins: context.enabled_plugins.to_vec(),
-            plugin_search_roots: context.plugin_search_roots.to_vec(),
+            required_capabilities: context.required_capabilities.into(),
+            provided_capabilities: context.provided_capabilities.into(),
+            services: context.services.into(),
+            available_capabilities: context.available_capabilities.into(),
+            enabled_plugins: context.enabled_plugins.into(),
+            plugin_search_roots: context.plugin_search_roots.into(),
             host: context.host.clone(),
             connection: context.connection.clone(),
             host_kernel_bridge: context.host_kernel_bridge.cloned(),
-            plugin_settings_map: context.plugin_settings_map.clone(),
+            plugin_settings_map: Arc::new(context.plugin_settings_map.clone()),
         }
     }
 
@@ -97,16 +98,16 @@ impl TypedServiceCaller {
             cancellation: None,
             plugin_id: context.plugin_id.clone(),
             host_service_port: context.host_service_port.clone(),
-            required_capabilities: context.required_capabilities.clone(),
-            provided_capabilities: context.provided_capabilities.clone(),
-            services: context.services.clone(),
-            available_capabilities: context.available_capabilities.clone(),
-            enabled_plugins: context.enabled_plugins.clone(),
-            plugin_search_roots: context.plugin_search_roots.clone(),
+            required_capabilities: context.required_capabilities.as_slice().into(),
+            provided_capabilities: context.provided_capabilities.as_slice().into(),
+            services: context.services.as_slice().into(),
+            available_capabilities: context.available_capabilities.as_slice().into(),
+            enabled_plugins: context.enabled_plugins.as_slice().into(),
+            plugin_search_roots: context.plugin_search_roots.as_slice().into(),
             host: context.host.clone(),
             connection: context.connection.clone(),
             host_kernel_bridge: context.host_kernel_bridge.clone(),
-            plugin_settings_map: context.plugin_settings_map.clone(),
+            plugin_settings_map: Arc::new(context.plugin_settings_map.clone()),
         }
     }
 
@@ -118,16 +119,16 @@ impl TypedServiceCaller {
             cancellation: None,
             plugin_id: context.plugin_id.clone(),
             host_service_port: context.host_service_port.clone(),
-            required_capabilities: context.required_capabilities.clone(),
-            provided_capabilities: context.provided_capabilities.clone(),
-            services: context.services.clone(),
-            available_capabilities: context.available_capabilities.clone(),
-            enabled_plugins: context.enabled_plugins.clone(),
-            plugin_search_roots: context.plugin_search_roots.clone(),
+            required_capabilities: context.required_capabilities.as_slice().into(),
+            provided_capabilities: context.provided_capabilities.as_slice().into(),
+            services: context.services.as_slice().into(),
+            available_capabilities: context.available_capabilities.as_slice().into(),
+            enabled_plugins: context.enabled_plugins.as_slice().into(),
+            plugin_search_roots: context.plugin_search_roots.as_slice().into(),
             host: context.host.clone(),
             connection: context.connection.clone(),
             host_kernel_bridge: context.host_kernel_bridge.clone(),
-            plugin_settings_map: context.plugin_settings_map.clone(),
+            plugin_settings_map: Arc::new(context.plugin_settings_map.clone()),
         }
     }
 
@@ -139,16 +140,16 @@ impl TypedServiceCaller {
             cancellation: Some(context.cancellation.clone()),
             plugin_id: context.plugin_id.clone(),
             host_service_port: context.host_service_port.clone(),
-            required_capabilities: context.required_capabilities.clone(),
-            provided_capabilities: context.provided_capabilities.clone(),
-            services: context.services.clone(),
-            available_capabilities: context.available_capabilities.clone(),
-            enabled_plugins: context.enabled_plugins.clone(),
-            plugin_search_roots: context.plugin_search_roots.clone(),
+            required_capabilities: Arc::clone(&context.required_capabilities),
+            provided_capabilities: Arc::clone(&context.provided_capabilities),
+            services: Arc::clone(&context.services),
+            available_capabilities: Arc::clone(&context.available_capabilities),
+            enabled_plugins: Arc::clone(&context.enabled_plugins),
+            plugin_search_roots: Arc::clone(&context.plugin_search_roots),
             host: context.host.clone(),
             connection: context.connection.clone(),
             host_kernel_bridge: context.host_kernel_bridge.clone(),
-            plugin_settings_map: context.plugin_settings_map.clone(),
+            plugin_settings_map: Arc::clone(&context.plugin_settings_map),
         }
     }
 

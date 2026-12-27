@@ -2626,24 +2626,26 @@ mod tests {
                 operation: "create-context".to_string(),
                 payload: Vec::new(),
             },
-            required_capabilities: vec![
+            required_capabilities: [
                 "bmux.contexts.read".to_string(),
                 "bmux.contexts.write".to_string(),
                 "bmux.clients.read".to_string(),
                 "bmux.sessions.write".to_string(),
                 "bmux.logs.write".to_string(),
-            ],
-            provided_capabilities: vec!["bmux.contexts.read".to_string()],
-            services: Vec::new(),
-            available_capabilities: vec![
+            ]
+            .into(),
+            provided_capabilities: ["bmux.contexts.read".to_string()].into(),
+            services: [].into(),
+            available_capabilities: [
                 "bmux.contexts.read".to_string(),
                 "bmux.contexts.write".to_string(),
                 "bmux.clients.read".to_string(),
                 "bmux.sessions.write".to_string(),
                 "bmux.logs.write".to_string(),
-            ],
-            enabled_plugins: vec!["bmux.contexts".to_string()],
-            plugin_search_roots: Vec::new(),
+            ]
+            .into(),
+            enabled_plugins: ["bmux.contexts".to_string()].into(),
+            plugin_search_roots: [].into(),
             host: bmux_plugin_sdk::HostMetadata {
                 product_name: "bmux".to_string(),
                 product_version: env!("CARGO_PKG_VERSION").to_string(),
@@ -2658,7 +2660,7 @@ mod tests {
                 state_dir: "/state".to_string(),
             },
             settings: None,
-            plugin_settings_map: BTreeMap::new(),
+            plugin_settings_map: BTreeMap::new().into(),
             caller_client_id: Some(caller_client_id),
             cancellation: bmux_plugin_sdk::CancellationToken::default(),
             host_kernel_bridge: None,

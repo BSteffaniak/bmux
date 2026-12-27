@@ -14537,11 +14537,11 @@ fn copy_text_with_clipboard_plugin(config: &BmuxConfig, text: &str) -> Result<()
     let available_capabilities = available_capability_providers(config, &registry)?
         .into_keys()
         .map(|entry| entry.to_string())
-        .collect::<Vec<_>>();
+        .collect();
     let plugin_search_roots = resolve_plugin_search_paths(config, &paths)
         .into_iter()
         .map(|path| path.to_string_lossy().into_owned())
-        .collect::<Vec<_>>();
+        .collect();
 
     let connection = bmux_plugin_sdk::HostConnectionInfo {
         config_dir: paths.config_dir.to_string_lossy().into_owned(),
@@ -14580,14 +14580,14 @@ fn copy_text_with_clipboard_plugin(config: &BmuxConfig, text: &str) -> Result<()
                         .iter()
                         .map(ToString::to_string)
                         .collect(),
-                    services: available_service_descriptors(config, &registry)?,
+                    services: available_service_descriptors(config, &registry)?.into(),
                     available_capabilities,
-                    enabled_plugins,
+                    enabled_plugins: enabled_plugins.into(),
                     plugin_search_roots,
                     host: plugin_host_metadata(),
                     connection,
                     settings: None,
-                    plugin_settings_map: std::collections::BTreeMap::new(),
+                    plugin_settings_map: BTreeMap::new().into(),
                     caller_client_id: None,
                     cancellation: bmux_plugin_sdk::CancellationToken::default(),
                     host_kernel_bridge: Some(bmux_plugin_sdk::HostKernelBridge::from_fn(

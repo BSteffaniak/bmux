@@ -2224,21 +2224,23 @@ mod tests {
                 operation: operation.to_string(),
                 payload,
             },
-            required_capabilities: vec![
+            required_capabilities: [
                 "bmux.commands".to_string(),
                 "bmux.panes.write".to_string(),
                 "bmux.sessions.read".to_string(),
                 "bmux.sessions.write".to_string(),
                 "bmux.storage".to_string(),
-            ],
-            provided_capabilities: vec![
+            ]
+            .into(),
+            provided_capabilities: [
                 "bmux.server_clusters.read".to_string(),
                 "bmux.server_clusters.write".to_string(),
-            ],
-            services: Vec::new(),
-            available_capabilities: Vec::new(),
-            enabled_plugins: vec!["bmux.cluster".to_string()],
-            plugin_search_roots: Vec::new(),
+            ]
+            .into(),
+            services: [].into(),
+            available_capabilities: [].into(),
+            enabled_plugins: ["bmux.cluster".to_string()].into(),
+            plugin_search_roots: [].into(),
             host: HostMetadata {
                 product_name: "bmux".to_string(),
                 product_version: "0.1.0".to_string(),
@@ -2253,7 +2255,7 @@ mod tests {
                 state_dir: config_dir.to_string(),
             },
             settings,
-            plugin_settings_map: BTreeMap::new(),
+            plugin_settings_map: BTreeMap::new().into(),
             caller_client_id: None,
             cancellation: bmux_plugin_sdk::CancellationToken::default(),
             host_kernel_bridge: None,

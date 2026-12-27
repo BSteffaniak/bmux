@@ -18,7 +18,7 @@ bmux_plugin_artifact = { workspace = true }
 bmux_plugin_ident = { workspace = true }
 bmux_plugin_runtime = { workspace = true }
 bmux_toml = { workspace = true }
-serde = { workspace = true, features = ["derive", "std"] }
+serde = { workspace = true, features = ["derive", "rc", "std"] }
 serde_json = { workspace = true }
 switchy_async = { workspace = true, features = [
     "io",

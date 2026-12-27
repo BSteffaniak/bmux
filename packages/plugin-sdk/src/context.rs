@@ -23,6 +23,7 @@ use crate::{
 use bmux_plugin_runtime::run_shared::RunShared;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use switchy_thread::sync::Arc;
 use switchy_thread::sync::atomic::{AtomicU64, Ordering};
 
 // ── Serde helpers for bmux_toml::Value over binary codecs ─────────────────────────
@@ -85,6 +86,20 @@ mod toml_value_map {
                     .map_err(serde::de::Error::custom)
             })
             .collect()
+    }
+}
+
+/// [`toml_value_map`] for a shared map.
+mod shared_toml_value_map {
+    pub use super::toml_value_map::serialize;
+    use serde::Deserializer;
+    use std::collections::BTreeMap;
+    use switchy_thread::sync::Arc;
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Arc<BTreeMap<String, bmux_toml::Value>>, D::Error> {
+        super::toml_value_map::deserialize(deserializer).map(Arc::new)
     }
 }
 
@@ -353,6 +368,10 @@ impl NativeCommandInvocationSource {
 /// A clone preserves port identity. Independently bound ports compare unequal;
 /// a serialized round trip drops the live port and therefore does not compare
 /// equal to a bound source context. Equality is not an authorization check.
+///
+/// What every call to a plugin is told alike (the host's services, capabilities, plugins and
+/// settings) is shared, not copied: a host builds a context for every call it serves, each
+/// keystroke among them. The serialized form is that of the plain collections.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct NativeServiceContext {
     /// The plugin's own ID (e.g. `"bmux.clipboard"`).
@@ -361,22 +380,22 @@ pub struct NativeServiceContext {
     pub request: ServiceRequest,
     /// Capabilities this plugin declared as required in its manifest.
     #[serde(default)]
-    pub required_capabilities: Vec<String>,
+    pub required_capabilities: Arc<[String]>,
     /// Capabilities this plugin provides to other plugins.
     #[serde(default)]
-    pub provided_capabilities: Vec<String>,
+    pub provided_capabilities: Arc<[String]>,
     /// Registered services visible to this plugin for cross-plugin calls.
     #[serde(default)]
-    pub services: Vec<RegisteredService>,
+    pub services: Arc<[RegisteredService]>,
     /// All capabilities available in the current host environment.
     #[serde(default)]
-    pub available_capabilities: Vec<String>,
+    pub available_capabilities: Arc<[String]>,
     /// IDs of all currently enabled plugins.
     #[serde(default)]
-    pub enabled_plugins: Vec<String>,
+    pub enabled_plugins: Arc<[String]>,
     /// Filesystem roots where plugin manifests are discovered.
     #[serde(default)]
-    pub plugin_search_roots: Vec<String>,
+    pub plugin_search_roots: Arc<[String]>,
     /// Host runtime metadata (product name, version, API version).
     pub host: HostMetadata,
     /// Host connection paths (config dir, runtime dir, data dir, state dir).
@@ -385,8 +404,8 @@ pub struct NativeServiceContext {
     #[serde(default, with = "toml_value_option")]
     pub settings: Option<bmux_toml::Value>,
     /// Settings map for all plugins (keyed by plugin ID).
-    #[serde(default, with = "toml_value_map")]
-    pub plugin_settings_map: BTreeMap<String, bmux_toml::Value>,
+    #[serde(default, with = "shared_toml_value_map")]
+    pub plugin_settings_map: Arc<BTreeMap<String, bmux_toml::Value>>,
     /// Identifier of the client that issued this service request (the
     /// connected-client id, not a plugin id). `None` for
     /// server-internal invocations where no specific client is
@@ -846,6 +865,91 @@ pub fn decode_host_kernel_bridge_plugin_command_payload(
 
 #[cfg(test)]
 mod tests {
+    /// Process plugins, and native ones built apart from their host, decode the context from
+    /// its serialized form: sharing its collections must not change a byte of it.
+    #[test]
+    fn a_service_context_serializes_as_plain_collections() {
+        #[derive(serde::Serialize)]
+        struct Plain {
+            plugin_id: String,
+            request: crate::ServiceRequest,
+            required_capabilities: Vec<String>,
+            provided_capabilities: Vec<String>,
+            services: Vec<crate::RegisteredService>,
+            available_capabilities: Vec<String>,
+            enabled_plugins: Vec<String>,
+            plugin_search_roots: Vec<String>,
+            host: crate::HostMetadata,
+            connection: crate::HostConnectionInfo,
+            #[serde(with = "super::toml_value_option")]
+            settings: Option<bmux_toml::Value>,
+            #[serde(with = "super::toml_value_map")]
+            plugin_settings_map: std::collections::BTreeMap<String, bmux_toml::Value>,
+            caller_client_id: Option<switchy_uuid::Uuid>,
+            cancellation: crate::CancellationToken,
+            host_kernel_bridge: Option<super::HostKernelBridge>,
+        }
+
+        let strings = |names: &[&str]| names.iter().map(ToString::to_string).collect::<Vec<_>>();
+        let service = |interface: &str| crate::RegisteredService {
+            capability: crate::HostScope::new("example.read").unwrap(),
+            kind: crate::ServiceKind::Query,
+            interface_id: interface.into(),
+            provider: crate::ProviderId::Plugin("example.provider".into()),
+        };
+        let settings: bmux_toml::Value =
+            bmux_toml::from_str::<bmux_toml::Table>("mode = 'fast'\nlimits = [1, 2]")
+                .unwrap()
+                .into();
+        let plain = Plain {
+            plugin_id: "example.provider".into(),
+            request: crate::ServiceRequest {
+                caller_plugin_id: "example.caller".into(),
+                service: service("example/v1"),
+                operation: "read".into(),
+                payload: vec![1, 2, 3],
+            },
+            required_capabilities: strings(&["example.read", "example.write"]),
+            provided_capabilities: strings(&["example.provide"]),
+            services: vec![service("example/v1"), service("other/v1")],
+            available_capabilities: strings(&["example.read", "example.provide"]),
+            enabled_plugins: strings(&["example.provider", "example.caller"]),
+            plugin_search_roots: strings(&["/plugins"]),
+            host: crate::HostMetadata {
+                product_name: "bmux".into(),
+                product_version: "1".into(),
+                plugin_api_version: crate::ApiVersion::new(1, 0),
+                plugin_abi_version: crate::ApiVersion::new(2, 0),
+            },
+            connection: crate::HostConnectionInfo {
+                config_dir: "/config".into(),
+                config_dir_candidates: strings(&["/config"]),
+                runtime_dir: "/runtime".into(),
+                data_dir: "/data".into(),
+                state_dir: "/state".into(),
+            },
+            settings: Some(settings.clone()),
+            plugin_settings_map: [
+                ("example.caller".to_string(), settings.clone()),
+                ("example.provider".to_string(), settings),
+            ]
+            .into(),
+            caller_client_id: Some(switchy_uuid::Uuid::from_u128(7)),
+            cancellation: crate::CancellationToken::none(),
+            host_kernel_bridge: None,
+        };
+        let bytes = crate::encode_service_message(&plain).unwrap();
+        let context: super::NativeServiceContext = crate::decode_service_message(&bytes).unwrap();
+        assert_eq!(context.services[..], plain.services[..]);
+        assert_eq!(context.enabled_plugins[..], plain.enabled_plugins[..]);
+        assert_eq!(*context.plugin_settings_map, plain.plugin_settings_map);
+        assert_eq!(crate::encode_service_message(&context).unwrap(), bytes);
+        assert_eq!(
+            serde_json::to_string(&context).unwrap(),
+            serde_json::to_string(&plain).unwrap()
+        );
+    }
+
     #[test]
     fn command_host_port_is_cloned_but_never_deserialized_as_authority() {
         let port = crate::PluginHostServices::new(|_| Ok(vec![7]));

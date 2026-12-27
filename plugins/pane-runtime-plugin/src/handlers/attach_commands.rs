@@ -2792,12 +2792,12 @@ mod selection_tests {
                 operation: "attach-open".into(),
                 payload: vec![],
             },
-            required_capabilities: vec![],
-            provided_capabilities: vec![],
-            services: vec![],
-            available_capabilities: vec![],
-            enabled_plugins: vec![],
-            plugin_search_roots: vec![],
+            required_capabilities: [].into(),
+            provided_capabilities: [].into(),
+            services: [].into(),
+            available_capabilities: [].into(),
+            enabled_plugins: [].into(),
+            plugin_search_roots: [].into(),
             host: HostMetadata {
                 product_name: "bmux".into(),
                 product_version: "test".into(),
@@ -2812,7 +2812,7 @@ mod selection_tests {
                 state_dir: String::new(),
             },
             settings: None,
-            plugin_settings_map: std::collections::BTreeMap::new(),
+            plugin_settings_map: std::collections::BTreeMap::new().into(),
             caller_client_id: None,
             cancellation: bmux_plugin_sdk::CancellationToken::default(),
             host_kernel_bridge: None,
@@ -2831,7 +2831,7 @@ mod selection_tests {
                 .await
                 .unwrap()
         );
-        context.enabled_plugins.push("bmux.permissions".into());
+        context.enabled_plugins = ["bmux.permissions".into()].into();
         assert!(
             session_write_allowed(host, &context, session, client)
                 .await

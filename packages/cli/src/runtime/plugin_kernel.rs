@@ -2373,13 +2373,13 @@ pub(super) const fn invoke_kind_from_service_kind(kind: ServiceKind) -> Option<I
 pub(super) struct HostFacts {
     pub command_state: super::plugin_runtime::RuntimeCommandState,
     /// The plugins this host runs (or would, for its own configuration).
-    pub enabled_plugins: Vec<String>,
+    pub enabled_plugins: Arc<[String]>,
     host: bmux_plugin_sdk::HostMetadata,
-    services: Vec<RegisteredService>,
-    capability_names: Vec<String>,
-    plugin_search_roots: Vec<String>,
+    services: Arc<[RegisteredService]>,
+    capability_names: Arc<[String]>,
+    plugin_search_roots: Arc<[String]>,
     connection: bmux_plugin_sdk::HostConnectionInfo,
-    plugin_settings_map: BTreeMap<String, bmux_toml::Value>,
+    plugin_settings_map: Arc<BTreeMap<String, bmux_toml::Value>>,
 }
 
 impl HostFacts {
@@ -2396,9 +2396,10 @@ impl HostFacts {
                 Arc::new(registry.clone()),
                 runtime_owner,
             )?,
-            enabled_plugins: super::plugin_runtime::backend_enabled_plugins(config, registry)?,
+            enabled_plugins: super::plugin_runtime::backend_enabled_plugins(config, registry)?
+                .into(),
             host: plugin_host_metadata(),
-            services: available_service_descriptors(config, registry)?,
+            services: available_service_descriptors(config, registry)?.into(),
             capability_names: available_capability_providers(config, registry)?
                 .keys()
                 .map(ToString::to_string)
@@ -2408,13 +2409,13 @@ impl HostFacts {
                 .map(|path| path.to_string_lossy().into_owned())
                 .collect(),
             connection: super::plugin_runtime::host_connection_info(paths),
-            plugin_settings_map: config.plugin_settings_map(),
+            plugin_settings_map: Arc::new(config.plugin_settings_map()),
         })
     }
 
     /// The services these plugins and the host serve.
     pub fn services(&self) -> Arc<[RegisteredService]> {
-        self.services.as_slice().into()
+        Arc::clone(&self.services)
     }
 }
 
@@ -2766,7 +2767,6 @@ impl ProviderRoute {
     )> {
         let data = &self.0;
         let facts = data.facts.get();
-        let declaration = &instance.declaration;
         // The provider sees how long its caller still waits, so its own waits
         // can end then instead of outlasting the reply nobody reads.
         // Check deadline before constructing context allocations.
@@ -2810,25 +2810,16 @@ impl ProviderRoute {
                 operation: route.operation,
                 payload,
             },
-            required_capabilities: declaration
-                .required_capabilities
-                .iter()
-                .chain(&declaration.optional_capabilities)
-                .map(ToString::to_string)
-                .collect(),
-            provided_capabilities: declaration
-                .provided_capabilities
-                .iter()
-                .map(ToString::to_string)
-                .collect(),
-            services: facts.services.clone(),
-            available_capabilities: facts.capability_names.clone(),
-            enabled_plugins: facts.enabled_plugins.clone(),
-            plugin_search_roots: facts.plugin_search_roots.clone(),
+            required_capabilities: Arc::clone(&instance.required_capabilities),
+            provided_capabilities: Arc::clone(&instance.provided_capabilities),
+            services: Arc::clone(&facts.services),
+            available_capabilities: Arc::clone(&facts.capability_names),
+            enabled_plugins: Arc::clone(&facts.enabled_plugins),
+            plugin_search_roots: Arc::clone(&facts.plugin_search_roots),
             host: facts.host.clone(),
             connection: facts.connection.clone(),
             settings: facts.plugin_settings_map.get(&data.plugin_id).cloned(),
-            plugin_settings_map: facts.plugin_settings_map.clone(),
+            plugin_settings_map: Arc::clone(&facts.plugin_settings_map),
             // A host-issued context acts for no connected client; providers
             // must not mistake its synthetic id for one.
             caller_client_id: invoke_context.connected_client_id().map(|client| client.0),
@@ -4803,6 +4794,109 @@ mod tests {
         assert!(authority.stream_origin(&invocation).is_err());
         assert!(authority.execute(&invocation, &encoded).is_err());
         retire_selected_effect_scope(instance, activation, invocation).await;
+    }
+
+    /// The pane runtime's route in a host that runs every bundled plugin (loaded, not
+    /// activated), with what the host tells them.
+    #[cfg(feature = "bundled-plugin-pane-runtime")]
+    fn bundled_pane_runtime_route(
+        server: &BmuxServer,
+        root: &std::path::Path,
+        owner: crate::runtime_owner::RuntimeOwner,
+    ) -> (ProviderRoute, super::super::plugin_runtime::LivePlugin) {
+        let config = BmuxConfig::default();
+        let paths = ConfigPaths::new(
+            root.join("config"),
+            root.join("runtime"),
+            root.join("data"),
+            root.join("state"),
+        );
+        let registry =
+            super::super::plugin_runtime::scan_available_plugins(&config, &paths).unwrap();
+        let loading = super::super::plugin_runtime::PluginLoading::new(
+            super::super::plugin_runtime::HostSelection {
+                registrations: server.activation_registrations(),
+                recording: None,
+            },
+            BTreeMap::new(),
+            Some(owner),
+        );
+        let live = super::super::plugin_runtime::LivePlugins::new(
+            super::super::plugin_runtime::load_enabled_plugins(
+                &config, &paths, &registry, &loading,
+            )
+            .unwrap(),
+        );
+        let facts = HostFacts::new(&config, &paths, &registry, None).unwrap();
+        let route = ProviderRoute(Arc::new(ProviderRouteData {
+            live,
+            facts: super::super::plugin_runtime::LiveFacts::new(facts),
+            plugin_id: "bmux.pane_runtime".into(),
+        }));
+        let instance = route.instance().unwrap();
+        (route, instance)
+    }
+
+    /// A service context is built for every call, each keystroke among them: it shares what
+    /// the host tells its plugins instead of copying a list of every bundled plugin's services
+    /// and settings.
+    #[cfg(feature = "bundled-plugin-pane-runtime")]
+    #[test]
+    fn a_dispatch_shares_the_hosts_facts() {
+        let runtime = switchy_async::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let driver = crate::runtime_owner::RuntimeDriver::new(runtime).unwrap();
+        let handle = driver.owner().handle().clone();
+        let _entered = handle.enter();
+        let directory = private_scope_directory();
+        let server = BmuxServer::new(bmux_ipc::IpcEndpoint::unix_socket(
+            directory.path().join("s"),
+        ));
+        let (route, instance) =
+            bundled_pane_runtime_route(&server, directory.path(), driver.owner());
+        let (context, _) = route
+            .context(
+                &instance,
+                bmux_server::ServiceRoute {
+                    capability: "bmux.panes.write".into(),
+                    kind: InvokeServiceKind::Command,
+                    interface_id: "pane-runtime-commands".into(),
+                    operation: "pane-direct-input".into(),
+                },
+                &server.host_service_context(),
+                b"x".to_vec(),
+            )
+            .unwrap();
+        let facts = route.0.facts.get();
+        assert!(facts.services.len() > 1 && facts.enabled_plugins.len() > 1);
+        assert!(Arc::ptr_eq(&context.services, &facts.services));
+        assert!(Arc::ptr_eq(
+            &context.available_capabilities,
+            &facts.capability_names
+        ));
+        assert!(Arc::ptr_eq(
+            &context.enabled_plugins,
+            &facts.enabled_plugins
+        ));
+        assert!(Arc::ptr_eq(
+            &context.plugin_search_roots,
+            &facts.plugin_search_roots
+        ));
+        assert!(Arc::ptr_eq(
+            &context.plugin_settings_map,
+            &facts.plugin_settings_map
+        ));
+        assert!(Arc::ptr_eq(
+            &context.required_capabilities,
+            &instance.required_capabilities
+        ));
+        assert!(Arc::ptr_eq(
+            &context.provided_capabilities,
+            &instance.provided_capabilities
+        ));
     }
 
     #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]

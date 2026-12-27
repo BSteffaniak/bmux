@@ -6141,26 +6141,26 @@ mod tests {
                 operation: operation.to_string(),
                 payload,
             },
-            required_capabilities: vec![
+            required_capabilities: [
                 "bmux.commands".to_string(),
                 "bmux.contexts.read".to_string(),
                 "bmux.contexts.write".to_string(),
                 "bmux.clients.read".to_string(),
                 "bmux.storage".to_string(),
-            ],
-            provided_capabilities: vec![
-                "bmux.tabs.read".to_string(),
-                "bmux.tabs.write".to_string(),
-            ],
-            services: host_services,
-            available_capabilities: vec![
+            ]
+            .into(),
+            provided_capabilities: ["bmux.tabs.read".to_string(), "bmux.tabs.write".to_string()]
+                .into(),
+            services: host_services.into(),
+            available_capabilities: [
                 "bmux.contexts.read".to_string(),
                 "bmux.contexts.write".to_string(),
                 "bmux.clients.read".to_string(),
                 "bmux.storage".to_string(),
-            ],
-            enabled_plugins: vec!["bmux.tabs".to_string()],
-            plugin_search_roots: vec!["/plugins".to_string()],
+            ]
+            .into(),
+            enabled_plugins: ["bmux.tabs".to_string()].into(),
+            plugin_search_roots: ["/plugins".to_string()].into(),
             host: HostMetadata {
                 product_name: "bmux".to_string(),
                 product_version: "0.1.0".to_string(),
@@ -6175,7 +6175,7 @@ mod tests {
                 state_dir: "/state".to_string(),
             },
             settings: None,
-            plugin_settings_map: std::collections::BTreeMap::new(),
+            plugin_settings_map: BTreeMap::new().into(),
             caller_client_id: None,
             cancellation: bmux_plugin_sdk::CancellationToken::default(),
             host_kernel_bridge: None,
