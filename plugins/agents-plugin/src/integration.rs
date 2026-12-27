@@ -291,15 +291,6 @@ fn make_executable(path: &Path) -> Result<(), String> {
         .map_err(|error| format!("cannot make {} executable: {error}", path.display()))
 }
 
-#[cfg(all(test, not(unix)))]
-#[allow(
-    clippy::unnecessary_wraps,
-    reason = "shares the fallible signature of the Unix version"
-)]
-const fn make_executable(_: &Path) -> Result<(), String> {
-    Ok(())
-}
-
 /// A JSON value whose objects keep their keys in order, so editing a user's
 /// settings changes only what it means to.
 #[derive(Debug, Clone, PartialEq)]

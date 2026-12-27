@@ -685,11 +685,13 @@ fn playbook_multi_pane() {
 }
 
 /// Keeps every processor busier than it can be.
+#[cfg(unix)]
 struct Load {
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
     threads: Vec<std::thread::JoinHandle<()>>,
 }
 
+#[cfg(unix)]
 impl Load {
     fn start() -> Self {
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -708,6 +710,7 @@ impl Load {
     }
 }
 
+#[cfg(unix)]
 impl Drop for Load {
     fn drop(&mut self) {
         self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -718,6 +721,7 @@ impl Drop for Load {
 }
 
 /// One run of two programs in two panes, with a resize in the middle.
+#[cfg(unix)]
 const PROGRAMS_RUN: &str = "\
 start-program name=processes seed=5 data.cores=2
 start-program name=log split=vertical seed=6

@@ -129,7 +129,7 @@ impl Owner {
     }
 
     /// The phase last seen of an attempt, without looking again.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(super) fn phase(&self, generation: u64) -> Option<&str> {
         Some(self.runs.get(&generation)?.snapshot.phase.as_str())
     }

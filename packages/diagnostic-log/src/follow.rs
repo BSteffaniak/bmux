@@ -231,6 +231,10 @@ mod tests {
                 .unwrap()
         }
 
+        #[cfg_attr(
+            not(unix),
+            expect(dead_code, reason = "only the test with links has a server's log")
+        )]
         fn server(&self, run_id: &str) -> (DiagnosticLogWriter, DiagnosticLogHandle) {
             DiagnosticLogWriter::start(DiagnosticLogConfig {
                 root_dir: self.0.path().join("server"),

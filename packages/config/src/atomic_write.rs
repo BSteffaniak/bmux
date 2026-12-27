@@ -229,7 +229,8 @@ fn hard_links(file: &File) -> io::Result<u64> {
 }
 
 #[cfg(not(unix))]
-fn hard_links(_file: &File) -> io::Result<u64> {
+#[allow(clippy::unnecessary_wraps, reason = "it can fail on Unix")]
+const fn hard_links(_file: &File) -> io::Result<u64> {
     // The standard library does not say.
     Ok(1)
 }
