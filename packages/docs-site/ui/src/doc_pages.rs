@@ -220,6 +220,13 @@ pub static DOC_PAGES: &[DocPage] = &[
         nav_label: "Recorded Processes",
     },
     docs_markdown_page! {
+        source: "docs/recording-replay.md",
+        route: "/docs/recording-replay",
+        title: "Replay and Compare Recordings",
+        section: USAGE,
+        nav_label: "Recording Replay",
+    },
+    docs_markdown_page! {
         source: "docs/slots.md",
         route: "/docs/slots",
         title: "Version Slots",

@@ -512,6 +512,7 @@ cli-command recording-analyze "Analyze recording diagnostics" {
 
 cli-command recording-replay "Replay recording timeline" {
     path recording replay;
+    description "Shows a recording on this terminal's alternate screen, which is restored when the replay ends.\n\nWhat a client displayed is shown. A recording without a display track shows one pane: --pane, or the one with the most output.\n\nOptions:\n  --mode watch|interactive|verify  watch (default) leaves at the end, interactive stays until q; verify checks the timeline or compares\n  --speed FACTOR                   0.125 to 32 (default 1)\n  --idle-limit SECONDS|none        Longest a recorded pause is waited for (default 2)\n  --pane NUMBER|ID                 Show one pane, counting from 1\n  --size COLSxROWS                 The size of that pane (default 80x24), which recordings do not hold\n  --view-client ID                 Show this client's display when there are several\n  --compare-recording ID           With verify: compare what the panes of both recordings wrote, and show the first difference\n  --ignore KIND,...                With verify: event kinds to leave out\n\nKeys: space pauses; n and p step forward and back; left and right seek 5 s; Home and End; + and - change the speed; h hides the position line; q, Esc or Ctrl+C quit.\n";
     positional 0 args: string multiple trailing-var-arg allow-hyphen-values value-name "ARGS";
 }
 

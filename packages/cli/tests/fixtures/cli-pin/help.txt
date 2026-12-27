@@ -17719,19 +17719,46 @@ Options:
 
 $ bmux recording replay --help
 exit 0 stdout
-Replay recording timeline
+Shows a recording on this terminal's alternate screen, which is restored when the replay ends.
+
+What a client displayed is shown. A recording without a display track shows one pane: --pane, or the one with the most output.
+
+Options:
+  --mode watch|interactive|verify  watch (default) leaves at the end, interactive stays until q; verify checks the timeline or compares
+  --speed FACTOR                   0.125 to 32 (default 1)
+  --idle-limit SECONDS|none        Longest a recorded pause is waited for (default 2)
+  --pane NUMBER|ID                 Show one pane, counting from 1
+  --size COLSxROWS                 The size of that pane (default 80x24), which recordings do not hold
+  --view-client ID                 Show this client's display when there are several
+  --compare-recording ID           With verify: compare what the panes of both recordings wrote, and show the first difference
+  --ignore KIND,...                With verify: event kinds to leave out
+
+Keys: space pauses; n and p step forward and back; left and right seek 5 s; Home and End; + and - change the speed; h hides the position line; q, Esc or Ctrl+C quit.
+
 
 Usage: bmux recording replay [OPTIONS] [ARGS]...
 
 Arguments:
-  [ARGS]...  
+  [ARGS]...
+          
 
 Options:
-      --config <PATH>               Merge an additional config file (highest precedence layer)
-      --target <connection_target>  Execute command against a configured target (local or remote)
-      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
-      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
-  -h, --help                        Print help
+      --config <PATH>
+          Merge an additional config file (highest precedence layer)
+
+      --target <connection_target>
+          Execute command against a configured target (local or remote)
+
+      --runtime <RUNTIME>
+          Select named runtime instance (default: `default`)
+
+      --log-level <LOG_LEVEL>
+          Set log level for file logging
+          
+          [possible values: error, warn, info, debug, trace]
+
+  -h, --help
+          Print help (see a summary with '-h')
 
 $ bmux recording replay -h
 exit 0 stdout
@@ -17747,23 +17774,50 @@ Options:
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
-  -h, --help                        Print help
+  -h, --help                        Print help (see more with '--help')
 
 $ bmux help recording replay
 exit 0 stdout
-Replay recording timeline
+Shows a recording on this terminal's alternate screen, which is restored when the replay ends.
+
+What a client displayed is shown. A recording without a display track shows one pane: --pane, or the one with the most output.
+
+Options:
+  --mode watch|interactive|verify  watch (default) leaves at the end, interactive stays until q; verify checks the timeline or compares
+  --speed FACTOR                   0.125 to 32 (default 1)
+  --idle-limit SECONDS|none        Longest a recorded pause is waited for (default 2)
+  --pane NUMBER|ID                 Show one pane, counting from 1
+  --size COLSxROWS                 The size of that pane (default 80x24), which recordings do not hold
+  --view-client ID                 Show this client's display when there are several
+  --compare-recording ID           With verify: compare what the panes of both recordings wrote, and show the first difference
+  --ignore KIND,...                With verify: event kinds to leave out
+
+Keys: space pauses; n and p step forward and back; left and right seek 5 s; Home and End; + and - change the speed; h hides the position line; q, Esc or Ctrl+C quit.
+
 
 Usage: bmux recording replay [OPTIONS] [ARGS]...
 
 Arguments:
-  [ARGS]...  
+  [ARGS]...
+          
 
 Options:
-      --config <PATH>               Merge an additional config file (highest precedence layer)
-      --target <connection_target>  Execute command against a configured target (local or remote)
-      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
-      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
-  -h, --help                        Print help
+      --config <PATH>
+          Merge an additional config file (highest precedence layer)
+
+      --target <connection_target>
+          Execute command against a configured target (local or remote)
+
+      --runtime <RUNTIME>
+          Select named runtime instance (default: `default`)
+
+      --log-level <LOG_LEVEL>
+          Set log level for file logging
+          
+          [possible values: error, warn, info, debug, trace]
+
+  -h, --help
+          Print help (see a summary with '-h')
 
 $ bmux recording verify-smoke --help
 exit 0 stdout

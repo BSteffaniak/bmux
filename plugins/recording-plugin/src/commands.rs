@@ -1,6 +1,6 @@
 use crate::recording_runtime::maintenance::{self, recording_outcome};
 use crate::recording_runtime::{RecordingOutcome, RecordingOutcomeState};
-use crate::{RecordingOwner, auto_export_output_path, export};
+use crate::{RecordingOwner, auto_export_output_path, export, replay};
 use bmux_error::{Context, Result};
 use bmux_plugin_sdk::author::{self, Call};
 use bmux_plugin_sdk::{NativeCommandContext, PluginCommandError, PluginHostServices, rt};
@@ -13,10 +13,8 @@ use bmux_recording_protocol::{
     RecordingPayload as ProtocolRecordingPayload, RecordingRollingClearReport,
     RecordingRollingStatus, RecordingStatus, RecordingSummary, read_frames,
 };
-use bmux_terminal::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use bmux_terminal::terminal::{disable_raw_mode, enable_raw_mode};
 use std::collections::{BTreeMap, HashSet};
-use std::io::{self, IsTerminal, Write};
+use std::io::{self, IsTerminal};
 use std::path::Path;
 use std::time::Duration;
 use switchy_uuid::Uuid;
@@ -192,6 +190,10 @@ fn flag_takes_value(name: &str) -> bool {
             | "speed"
             | "compare-recording"
             | "ignore"
+            | "pane"
+            | "size"
+            | "idle-limit"
+            | "view-client"
     )
 }
 
@@ -1162,37 +1164,62 @@ async fn run_replay(
         .map(parse_replay_mode)
         .transpose()?
         .unwrap_or(ReplayMode::Watch);
-    let speed = normalize_replay_speed(args.f64_option("speed")?.unwrap_or(1.0));
-    let events = load_recording_events(owner, host, context, recording_id).await?;
-    match mode {
-        ReplayMode::Watch => {
-            author::blocking("recording-replay", move || replay_watch(&events, speed)).await?
-        }
-        ReplayMode::Interactive => {
-            author::blocking("recording-replay", move || {
-                replay_interactive(&events, speed)
-            })
+    if mode == ReplayMode::Verify {
+        let events = load_recording_events(owner, host, context, recording_id).await?;
+        let report = verify_recording_report(
+            owner,
+            host,
+            context,
+            &events,
+            args.option("compare-recording").as_deref(),
+            args.option("ignore").as_deref(),
+        )
+        .await?;
+        let result = if report.pass { "PASS" } else { "FAIL" };
+        println!("verify {result}: {}", report.reason);
+        return Ok(i32::from(!report.pass));
+    }
+    let speed = replay::parse_speed(args.f64_option("speed")?)?;
+    let idle_limit = replay::IdleLimit::parse(args.option("idle-limit").as_deref())?;
+    let timeline = load_timeline(owner, host, context, args, recording_id).await?;
+    let player = replay::Player::new(timeline, speed, idle_limit)?;
+    replay::play(player, mode == ReplayMode::Interactive).await?;
+    Ok(0)
+}
+
+/// What a replay shows: a client's display, or one pane when `--pane` or
+/// `--size` ask for it or there is no display track.
+async fn load_timeline(
+    owner: &RecordingOwner,
+    host: &PluginHostServices,
+    context: &NativeCommandContext,
+    args: &ArgCursor<'_>,
+    recording_id: &str,
+) -> Result<replay::Timeline> {
+    let choice = replay::PaneChoice::parse(args.option("pane"), args.option("size").as_deref())?;
+    let view_client = args
+        .option("view-client")
+        .map(|id| Uuid::parse_str(&id).with_context(|| format!("invalid --view-client '{id}'")))
+        .transpose()?;
+    if choice.is_explicit() && view_client.is_some() {
+        bmux_error::bail!("--view-client shows a display; it excludes --pane and --size");
+    }
+    if !choice.is_explicit() {
+        let id = resolve_recording_summary(owner, host, context, recording_id)
             .await?
+            .id;
+        let directory = owner
+            .recordings_root_for_command(context)?
+            .join(id.to_string());
+        if let Some(timeline) = export::display_timeline(&directory, view_client)? {
+            return Ok(timeline);
         }
-        ReplayMode::Verify => {
-            let report = verify_recording_report(
-                owner,
-                host,
-                context,
-                &events,
-                args.option("compare-recording").as_deref(),
-                args.option("ignore").as_deref(),
-            )
-            .await?;
-            if report.pass {
-                println!("verify PASS: {}", report.reason);
-                Ok(0)
-            } else {
-                println!("verify FAIL: {}", report.reason);
-                Ok(1)
-            }
+        if view_client.is_some() {
+            bmux_error::bail!("the display track of that client is empty");
         }
     }
+    let events = load_recording_events(owner, host, context, recording_id).await?;
+    replay::Timeline::from_pane(&events, &choice)
 }
 
 async fn run_verify_smoke(
@@ -1758,166 +1785,12 @@ fn print_perf_analysis_text(report: &PerfAnalysisReport) {
     }
 }
 
-const REPLAY_SPEED_MIN: f64 = 0.125;
-const REPLAY_SPEED_MAX: f64 = 32.0;
-
 fn parse_replay_mode(value: &str) -> Result<ReplayMode> {
     match value {
         "watch" => Ok(ReplayMode::Watch),
         "interactive" => Ok(ReplayMode::Interactive),
         "verify" => Ok(ReplayMode::Verify),
         _ => bmux_error::bail!("unsupported recording replay mode '{value}'"),
-    }
-}
-
-fn normalize_replay_speed(speed: f64) -> f64 {
-    if !speed.is_finite() || speed <= 0.0 {
-        1.0
-    } else {
-        speed.clamp(REPLAY_SPEED_MIN, REPLAY_SPEED_MAX)
-    }
-}
-
-fn replay_watch(events: &[RecordingEventEnvelope], speed: f64) -> Result<i32> {
-    let speed = normalize_replay_speed(speed);
-    let mut stdout = io::stdout();
-    let mut last_ns = None;
-    for event in events {
-        if let Some(previous) = last_ns {
-            let delta = event.mono_ns.saturating_sub(previous);
-            let sleep = Duration::from_nanos(delta).div_f64(speed);
-            if sleep > Duration::from_millis(0) {
-                std::thread::sleep(sleep.min(Duration::from_millis(500)));
-            }
-        }
-        if write_replay_event(&mut stdout, event)? {
-            stdout.flush()?;
-        }
-        last_ns = Some(event.mono_ns);
-    }
-    Ok(0)
-}
-
-fn replay_interactive(events: &[RecordingEventEnvelope], speed: f64) -> Result<i32> {
-    let mut state_paused = false;
-    let speed = normalize_replay_speed(speed);
-    let _guard = ReplayRawModeGuard::enter()?;
-    let mut stdout = io::stdout();
-    let mut last_ns = None;
-    for event in events {
-        while state_paused {
-            match read_interactive_replay_action_blocking()? {
-                Some(InteractiveReplayAction::TogglePause) => state_paused = false,
-                Some(InteractiveReplayAction::Step) => break,
-                Some(InteractiveReplayAction::Quit) => return Ok(0),
-                None => {}
-            }
-        }
-        if let Some(previous) = last_ns {
-            let delta = event.mono_ns.saturating_sub(previous);
-            let wait = Duration::from_nanos(delta)
-                .div_f64(speed)
-                .min(Duration::from_millis(500));
-            let started = std::time::Instant::now();
-            while started.elapsed() < wait {
-                if let Some(action) =
-                    read_interactive_replay_action_timeout(Duration::from_millis(25))?
-                {
-                    match action {
-                        InteractiveReplayAction::TogglePause => state_paused = true,
-                        InteractiveReplayAction::Step => break,
-                        InteractiveReplayAction::Quit => return Ok(0),
-                    }
-                    if state_paused {
-                        break;
-                    }
-                }
-            }
-        }
-        if write_replay_event(&mut stdout, event)? {
-            stdout.flush()?;
-        }
-        last_ns = Some(event.mono_ns);
-    }
-    Ok(0)
-}
-
-fn write_replay_event(stdout: &mut impl Write, event: &RecordingEventEnvelope) -> Result<bool> {
-    match &event.payload {
-        RecordingPayload::Bytes { data }
-            if matches!(
-                event.kind,
-                RecordingEventKind::PaneOutputRaw | RecordingEventKind::ProtocolReplyRaw
-            ) =>
-        {
-            stdout.write_all(data)?;
-            Ok(true)
-        }
-        _ => Ok(false),
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum InteractiveReplayAction {
-    TogglePause,
-    Step,
-    Quit,
-}
-
-struct ReplayRawModeGuard;
-
-impl ReplayRawModeGuard {
-    fn enter() -> Result<Self> {
-        enable_raw_mode().context("failed enabling raw mode for replay")?;
-        Ok(Self)
-    }
-}
-
-impl Drop for ReplayRawModeGuard {
-    fn drop(&mut self) {
-        let _ = disable_raw_mode();
-    }
-}
-
-fn read_interactive_replay_action_timeout(
-    timeout: Duration,
-) -> Result<Option<InteractiveReplayAction>> {
-    if bmux_terminal::event::poll(timeout)? {
-        read_interactive_replay_action_blocking()
-    } else {
-        Ok(None)
-    }
-}
-
-fn read_interactive_replay_action_blocking() -> Result<Option<InteractiveReplayAction>> {
-    loop {
-        let event = bmux_terminal::event::read()?;
-        if let Event::Key(key) = event
-            && let Some(action) = replay_action_from_key_event(key)
-        {
-            return Ok(Some(action));
-        }
-    }
-}
-
-fn replay_action_from_key_event(key: KeyEvent) -> Option<InteractiveReplayAction> {
-    if key.kind != KeyEventKind::Press {
-        return None;
-    }
-    replay_action_from_key(key.code, key.modifiers)
-}
-
-fn replay_action_from_key(
-    code: KeyCode,
-    modifiers: KeyModifiers,
-) -> Option<InteractiveReplayAction> {
-    match (code, modifiers) {
-        (KeyCode::Char(' '), _) => Some(InteractiveReplayAction::TogglePause),
-        (KeyCode::Char('n') | KeyCode::Right, _) => Some(InteractiveReplayAction::Step),
-        (KeyCode::Char('q') | KeyCode::Esc, _) | (KeyCode::Char('c'), KeyModifiers::CONTROL) => {
-            Some(InteractiveReplayAction::Quit)
-        }
-        _ => None,
     }
 }
 
@@ -1930,6 +1803,7 @@ struct VerifySmokeReport {
     expected_output_len: Option<usize>,
     actual_output_len: Option<usize>,
     monotonic_timeline: bool,
+    first_difference: Option<replay::Difference>,
 }
 
 async fn verify_recording_report(
@@ -1945,34 +1819,26 @@ async fn verify_recording_report(
     if let Some(other_id) = compare_recording {
         let other = Box::pin(load_recording_events(owner, host, context, other_id)).await?;
         let other_filtered = apply_ignore_rules(&other, &ignore_rules);
-        let mismatch = baseline_filtered
-            .iter()
-            .zip(other_filtered.iter())
-            .position(|(left, right)| left != right);
-        if mismatch.is_some() || baseline_filtered.len() != other_filtered.len() {
-            return Ok(VerifySmokeReport {
-                pass: false,
-                reason: "recordings diverged".to_string(),
-                compare_recording: Some(other_id.to_string()),
-                ignored_kinds: ignore_rules,
-                expected_output_len: Some(baseline_filtered.len()),
-                actual_output_len: Some(other_filtered.len()),
-                monotonic_timeline: true,
-            });
-        }
+        let compared = replay::compare_output(&baseline_filtered, &other_filtered);
+        let reason = if let Some(difference) = &compared.difference {
+            difference.to_string()
+        } else if compared.output_len == 0 {
+            "neither recording has pane output to compare".to_string()
+        } else {
+            "the panes wrote the same output".to_string()
+        };
         return Ok(VerifySmokeReport {
-            pass: true,
-            reason: "recordings are identical".to_string(),
+            pass: compared.difference.is_none() && compared.output_len > 0,
+            reason,
             compare_recording: Some(other_id.to_string()),
             ignored_kinds: ignore_rules,
-            expected_output_len: Some(baseline_filtered.len()),
-            actual_output_len: Some(other_filtered.len()),
-            monotonic_timeline: true,
+            expected_output_len: Some(compared.output_len),
+            actual_output_len: Some(compared.other_output_len),
+            monotonic_timeline: is_monotonic(&baseline_filtered) && is_monotonic(&other_filtered),
+            first_difference: compared.difference,
         });
     }
-    let monotonic = baseline_filtered
-        .windows(2)
-        .all(|pair| pair[1].seq > pair[0].seq && pair[1].mono_ns >= pair[0].mono_ns);
+    let monotonic = is_monotonic(&baseline_filtered);
     Ok(VerifySmokeReport {
         pass: monotonic,
         reason: if monotonic {
@@ -1985,7 +1851,14 @@ async fn verify_recording_report(
         expected_output_len: Some(expected_output_bytes(&baseline_filtered, None).len()),
         actual_output_len: None,
         monotonic_timeline: monotonic,
+        first_difference: None,
     })
+}
+
+fn is_monotonic(events: &[RecordingEventEnvelope]) -> bool {
+    events
+        .windows(2)
+        .all(|pair| pair[1].seq > pair[0].seq && pair[1].mono_ns >= pair[0].mono_ns)
 }
 
 fn parse_ignore_rules(ignore: Option<&str>) -> Vec<String> {

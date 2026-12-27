@@ -47,6 +47,7 @@ mod process_live_presentation;
 mod process_runtime;
 mod process_store;
 pub mod recording_runtime;
+mod replay;
 mod services;
 pub use recording_runtime::{
     CutWindow, RecordingCutError, RecordingFailure, RecordingRuntime,

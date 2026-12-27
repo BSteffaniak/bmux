@@ -1,4 +1,5 @@
 use crate::recording_runtime::maintenance::recording_outcome;
+use crate::replay::Timeline;
 use bmux_error::{Context, Result};
 use bmux_fonts::Face;
 use bmux_fonts::FontPreset;
@@ -302,26 +303,8 @@ fn export_recording_for_recording_dir(
     ensure_supported_manifest(recording_dir)?;
     let _slot = ExportSlot::acquire();
 
-    let selected_client = if let Some(id) = view_client {
-        id
-    } else if let Some(owner) = read_recording_owner_client(recording_dir)? {
-        owner
-    } else {
-        match infer_display_track_client(recording_dir) {
-            InferredClient::One(id) => id,
-            InferredClient::Multiple(ids) => {
-                bmux_error::bail!(
-                    "multiple display tracks found; pass --view-client with one of: {}",
-                    ids.iter()
-                        .map(std::string::ToString::to_string)
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                );
-            }
-            InferredClient::None => {
-                bmux_error::bail!("no display tracks found in recording; cannot export");
-            }
-        }
+    let Some(selected_client) = select_display_client(recording_dir, view_client)? else {
+        bmux_error::bail!("no display tracks found in recording; cannot export");
     };
 
     let events = load_display_track_events(recording_dir, selected_client)?;
@@ -479,6 +462,57 @@ fn read_recording_owner_client(recording_dir: &Path) -> Result<Option<Uuid>> {
         return Ok(None);
     }
     Ok(Some(parse_uuid_value(trimmed, "owner client id")?))
+}
+
+/// The client whose display to show: `view_client`, the recording's owner, or
+/// the only one there is. `None` without a display track.
+fn select_display_client(recording_dir: &Path, view_client: Option<Uuid>) -> Result<Option<Uuid>> {
+    if view_client.is_some() {
+        return Ok(view_client);
+    }
+    if let Some(owner) = read_recording_owner_client(recording_dir)? {
+        return Ok(Some(owner));
+    }
+    match infer_display_track_client(recording_dir) {
+        InferredClient::One(id) => Ok(Some(id)),
+        InferredClient::Multiple(ids) => {
+            bmux_error::bail!(
+                "multiple display tracks found; pass --view-client with one of: {}",
+                ids.iter()
+                    .map(std::string::ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+        }
+        InferredClient::None => Ok(None),
+    }
+}
+
+/// What a client displayed while recording; `None` without a display track that
+/// anything was drawn to.
+pub(crate) fn display_timeline(
+    recording_dir: &Path,
+    view_client: Option<Uuid>,
+) -> Result<Option<Timeline>> {
+    let Some(client) = select_display_client(recording_dir, view_client)? else {
+        return Ok(None);
+    };
+    // The owner need not have been attached.
+    if view_client.is_none() && !display_track_path(recording_dir, client).exists() {
+        return Ok(None);
+    }
+    let events = load_display_track_events(recording_dir, client)?;
+    let first_size = events.iter().find_map(|event| match event.event {
+        DisplayTrackEvent::Resize { cols, rows } => Some((cols, rows)),
+        _ => None,
+    });
+    let size = match first_size {
+        Some(size) => size,
+        None if events.is_empty() => return Ok(None),
+        None => infer_export_terminal_bounds(&events)?,
+    };
+    let timeline = Timeline::from_display(events, size);
+    Ok(timeline.has_output().then_some(timeline))
 }
 
 enum InferredClient {
