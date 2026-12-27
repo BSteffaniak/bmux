@@ -21710,7 +21710,7 @@ Usage: bmux swap-pane [OPTIONS] --direction <DIRECTION>
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
       --direction <DIRECTION>       [possible values: next, prev, left, right, up, down]
-      --pane-id <PANE_ID>           Pane to move (default: the active one)
+      --pane-id <PANE_ID>           Pane to move (default: this one, or the active one)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
   -s, --session <SESSION>           
@@ -21726,7 +21726,7 @@ Usage: bmux swap-pane [OPTIONS] --direction <DIRECTION>
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
       --direction <DIRECTION>       [possible values: next, prev, left, right, up, down]
-      --pane-id <PANE_ID>           Pane to move (default: the active one)
+      --pane-id <PANE_ID>           Pane to move (default: this one, or the active one)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
   -s, --session <SESSION>           
@@ -21742,7 +21742,7 @@ Usage: bmux swap-pane [OPTIONS] --direction <DIRECTION>
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
       --direction <DIRECTION>       [possible values: next, prev, left, right, up, down]
-      --pane-id <PANE_ID>           Pane to move (default: the active one)
+      --pane-id <PANE_ID>           Pane to move (default: this one, or the active one)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
   -s, --session <SESSION>           
@@ -21854,11 +21854,12 @@ Usage: bmux break-pane [OPTIONS]
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
   -n, --name <NAME>                 Name of the new tab
-      --pane-id <PANE_ID>           Pane to move (default: the active one)
+      --pane-id <PANE_ID>           Pane to move (default: this one, or the active one)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
   -s, --session <SESSION>           
       --stay                        Keep showing the tab the pane leaves
+      --client <CLIENT_ID>          Attached client of yours to act on (default: the one that shows this pane, or your only one)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
 
@@ -21871,11 +21872,12 @@ Usage: bmux break-pane [OPTIONS]
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
   -n, --name <NAME>                 Name of the new tab
-      --pane-id <PANE_ID>           Pane to move (default: the active one)
+      --pane-id <PANE_ID>           Pane to move (default: this one, or the active one)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
   -s, --session <SESSION>           
       --stay                        Keep showing the tab the pane leaves
+      --client <CLIENT_ID>          Attached client of yours to act on (default: the one that shows this pane, or your only one)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
 
@@ -21888,11 +21890,12 @@ Usage: bmux break-pane [OPTIONS]
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
   -n, --name <NAME>                 Name of the new tab
-      --pane-id <PANE_ID>           Pane to move (default: the active one)
+      --pane-id <PANE_ID>           Pane to move (default: this one, or the active one)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
   -s, --session <SESSION>           
       --stay                        Keep showing the tab the pane leaves
+      --client <CLIENT_ID>          Attached client of yours to act on (default: the one that shows this pane, or your only one)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
 
@@ -21910,10 +21913,11 @@ Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
       --direction <DIRECTION>       Which side of that pane (default: right) [possible values: right, left, up, down]
       --target <connection_target>  Execute command against a configured target (local or remote)
-      --pane-id <PANE_ID>           Pane to move (default: the active one)
+      --pane-id <PANE_ID>           Pane to move (default: this one, or the active one)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
   -s, --session <SESSION>           Session the pane is in
       --stay                        Keep showing the tab the pane leaves
+      --client <CLIENT_ID>          Attached client of yours to act on (default: the one that shows this pane, or your only one)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
 
@@ -21931,10 +21935,11 @@ Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
       --direction <DIRECTION>       Which side of that pane (default: right) [possible values: right, left, up, down]
       --target <connection_target>  Execute command against a configured target (local or remote)
-      --pane-id <PANE_ID>           Pane to move (default: the active one)
+      --pane-id <PANE_ID>           Pane to move (default: this one, or the active one)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
   -s, --session <SESSION>           Session the pane is in
       --stay                        Keep showing the tab the pane leaves
+      --client <CLIENT_ID>          Attached client of yours to act on (default: the one that shows this pane, or your only one)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
 
@@ -21952,10 +21957,11 @@ Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
       --direction <DIRECTION>       Which side of that pane (default: right) [possible values: right, left, up, down]
       --target <connection_target>  Execute command against a configured target (local or remote)
-      --pane-id <PANE_ID>           Pane to move (default: the active one)
+      --pane-id <PANE_ID>           Pane to move (default: this one, or the active one)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
   -s, --session <SESSION>           Session the pane is in
       --stay                        Keep showing the tab the pane leaves
+      --client <CLIENT_ID>          Attached client of yours to act on (default: the one that shows this pane, or your only one)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
 

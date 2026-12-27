@@ -434,10 +434,10 @@ async fn named_tab(
     let subject = subject.unwrap_or(Subject::Caller);
     let selector = session_scope::target(caller, subject, None, target).await?;
     let all = list_contexts(caller).await?;
-    let around = match session_scope::tabs(caller, Some(session)).await?.first() {
-        Some(tab) => filter_contexts_for_workspace(all.clone(), context_workspace_id(tab)),
-        None => Vec::new(),
-    };
+    let source = session_scope::tabs(caller, Some(session)).await?;
+    let around = source.first().map_or_else(Vec::new, |tab| {
+        filter_contexts_for_workspace(all.clone(), context_workspace_id(tab))
+    });
     for contexts in [around, all] {
         let named = contexts
             .iter()
@@ -509,20 +509,15 @@ pub async fn break_pane(
                 caller_follows,
             )
             .await;
-            return Err(match back {
-                Ok(Ok(_)) => format!(
+            if matches!(back, Ok(Ok(_))) {
+                return Err(format!(
                     "break-pane: creating the tab failed: {error}; the pane is back in its tab, \
                      to the right of the active one"
-                ),
-                _ => {
-                    let tab = session_scope::tabs(caller, Some(session)).await;
-                    stranded(
-                        &error,
-                        moved.session_id,
-                        tab.ok().and_then(|tabs| Some(tabs.first()?.id)),
-                    )
-                }
-            });
+                ));
+            }
+            let tab = session_scope::tabs(caller, Some(session)).await;
+            let tab = tab.ok().and_then(|tabs| Some(tabs.first()?.id));
+            return Err(stranded(&error, moved.session_id, tab));
         }
     };
     let tab = ContextSummary {
