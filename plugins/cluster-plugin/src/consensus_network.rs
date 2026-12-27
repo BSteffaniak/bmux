@@ -1658,13 +1658,26 @@ where
                 Err(ControlServiceError::NotLeader {
                     leader_node_id,
                     leader_endpoint: Some(endpoint),
-                }) => match self
-                    .forward_linearizable_read(leader_node_id.as_deref(), &endpoint)
-                    .await
-                {
-                    Err(error @ ControlServiceError::NotLeader { .. }) => error,
-                    result => return result,
-                },
+                }) => {
+                    let forwarded =
+                        self.forward_linearizable_read(leader_node_id.as_deref(), &endpoint);
+                    // A leader that was lost may never answer; its successor will.
+                    let forwarded = switchy_async::select! {
+                        result = forwarded => result,
+                        replaced = node.await_new_leader(&seen, deadline) => {
+                            if replaced {
+                                continue;
+                            }
+                            return Err(ControlServiceError::RuntimeUnavailable {
+                                reason: "the leader does not answer".to_string(),
+                            });
+                        }
+                    };
+                    match forwarded {
+                        Err(error @ ControlServiceError::NotLeader { .. }) => error,
+                        result => return result,
+                    }
+                }
                 Err(
                     error @ ControlServiceError::NotLeader {
                         leader_node_id: None,
