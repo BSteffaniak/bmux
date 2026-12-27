@@ -67,7 +67,9 @@ Its first runs found two bugs: one failed accept ended the server with every
 session in it, and a client that kept reading was disconnected when one large
 answer took more than five seconds. Invariant 10 found that a power cut could take
 the saved sessions away with the directory they were saved in, which nobody had made
-durable. Two bugs planted in it (a short write
+durable. Invariant 12 found two more a power cut showed: a recording recovered after
+a kill was marked complete before its events were on the disk, and one with a
+hole within an event could not be read past it. Two bugs planted in it (a short write
 that skips bytes, an answer sent before its entry is stored) are each caught
 within 20 runs; one planted in the pane runtime (a client that attaches takes
 away the first one's right to type) fails 58 of 60 runs with panes; one in the

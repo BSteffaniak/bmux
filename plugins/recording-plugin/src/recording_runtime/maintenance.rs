@@ -149,13 +149,18 @@ pub(super) fn settle(
                 last_wall_ms = last_wall_ms.max(Some(event.wall_epoch_ms));
                 Ok(Flow::Continue)
             })?;
-            if let SegmentEnd::Torn { valid } = end
-                && let Err(error) = cut_off(&path, valid)
-            {
-                switchy_log::warn!(
-                    "failed cutting off the torn end of {}: {error}",
-                    path.display()
-                );
+            // What a killed writer wrote last may be in memory only: the manifest must not count
+            // events that a power cut can still take away.
+            if let SegmentEnd::Torn { valid } = end {
+                if let Err(error) = cut_off(&path, valid) {
+                    switchy_log::warn!(
+                        "failed cutting off the torn end of {}: {error}",
+                        path.display()
+                    );
+                }
+            } else {
+                sync_segment(&path)
+                    .with_context(|| format!("failed syncing segment {}", path.display()))?;
             }
         }
         summary.event_count = events;
@@ -227,6 +232,13 @@ pub(super) fn settle_failed_if_unsettled(dir: &Path, reason: &str) {
     {
         owner.finish();
     }
+}
+
+fn sync_segment(path: &Path) -> std::io::Result<()> {
+    switchy_fs::sync::OpenOptions::new()
+        .write(true)
+        .open(path)?
+        .sync_all()
 }
 
 fn cut_off(path: &Path, len: u64) -> std::io::Result<()> {

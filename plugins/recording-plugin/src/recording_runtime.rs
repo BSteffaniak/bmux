@@ -1660,7 +1660,7 @@ enum SegmentEnd {
     /// At the end of the file, or where the reader stopped.
     Clean,
     /// In a last frame that was not written whole, or in zeros a file system left where data
-    /// never arrived. Everything before `valid` is whole.
+    /// never arrived, between frames or within one. Everything before `valid` is whole.
     Torn { valid: u64 },
     /// At a whole frame that is no event.
     Undecodable { offset: u64, error: String },
@@ -1702,6 +1702,9 @@ fn read_segment(
         }
         let event: RecordingEventEnvelope = match bmux_codec::from_bytes(&frame) {
             Ok(event) => event,
+            Err(_) if has_hole(&frame, offset + 4) => {
+                return Ok(SegmentEnd::Torn { valid: offset });
+            }
             Err(error) => {
                 return Ok(SegmentEnd::Undecodable {
                     offset: offset + 4,
@@ -1714,6 +1717,23 @@ fn read_segment(
             return Ok(SegmentEnd::Clean);
         }
     }
+}
+
+/// Whether part of `frame`, which starts at `start` in its file and is no event, never reached the
+/// disk: a power cut can keep a file's length and lose blocks of its data, which then read as
+/// zeros, up to the end of the frame or for at least a whole sector.
+fn has_hole(frame: &[u8], start: u64) -> bool {
+    const SECTOR: usize = 512;
+    let into = usize::try_from(start % SECTOR as u64).unwrap_or(0);
+    let first = (SECTOR - into) % SECTOR;
+    frame.last() == Some(&0)
+        || frame
+            .get(first..)
+            .unwrap_or_default()
+            .as_chunks::<SECTOR>()
+            .0
+            .iter()
+            .any(|sector| sector.iter().all(|&byte| byte == 0))
 }
 
 /// Fill `buffer` as far as the reader goes; returns how far.
@@ -3409,6 +3429,79 @@ mod tests {
         assert_eq!(super::prune_old_recordings(&root, 1).unwrap(), 1);
         assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn an_event_a_power_cut_left_a_hole_in_ends_a_recording_and_other_damage_does_not() {
+        let root = temp_dir();
+        let mut runtime = RecordingRuntime::new(root.clone(), 8, 1);
+        let id = runtime
+            .start(
+                None,
+                false,
+                None,
+                RecordingProfile::Full,
+                vec![RecordingEventKind::PaneOutputRaw],
+            )
+            .unwrap()
+            .id;
+        for _ in 0..8 {
+            record_output(&runtime, b"line\n");
+        }
+        let stopped = runtime.stop(Some(id)).unwrap();
+        let dir = root.join(id.to_string());
+        let segment = dir.join("events_0.bin");
+        let whole = fs::read(&segment).unwrap();
+        let ends: Vec<usize> = {
+            let mut end = 0;
+            std::iter::from_fn(|| {
+                let length = whole.get(end..end + 4)?;
+                end += 4 + u32::from_le_bytes(length.try_into().unwrap()) as usize;
+                Some(end)
+            })
+            .collect()
+        };
+        assert_eq!(ends.len(), 8);
+        let settle = |bytes: &[u8]| {
+            fs::write(&segment, bytes).unwrap();
+            let mut summary = stopped.clone();
+            super::maintenance::settle(
+                &dir,
+                &mut summary,
+                super::RecordingOutcome::interrupted("a power cut"),
+            )
+            .unwrap();
+            (summary.event_count, fs::read(&segment).unwrap())
+        };
+
+        // Zeros from within the sixth event on.
+        let mut hole = whole.clone();
+        hole[ends[4] + 30..].fill(0);
+        let (events, left) = settle(&hole);
+        assert_eq!(events, 5);
+        assert_eq!(left, whole[..ends[4]], "the hole is cut off");
+
+        // Damage no power cut leaves keeps everything there is.
+        let mut damaged = whole.clone();
+        damaged[ends[4] + 4..ends[4] + 30].fill(0xff);
+        let (events, left) = settle(&damaged);
+        assert_eq!(events, 5);
+        assert_eq!(left, damaged, "nothing is cut off");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_hole_reaches_the_end_or_fills_a_sector() {
+        let mut frame = vec![1_u8; 2000];
+        assert!(!super::has_hole(&frame, 100));
+        // Zeros that fill no sector of the file.
+        frame[100..700].fill(0);
+        assert!(!super::has_hole(&frame, 100));
+        // The file's sector from 512 to 1024.
+        frame[412..924].fill(0);
+        assert!(super::has_hole(&frame, 100));
+        assert!(super::has_hole(&[1, 0], 0));
+        assert!(!super::has_hole(&[], 0));
     }
 
     /// Make everything in `dir`, and `dir`, last changed two days ago.
