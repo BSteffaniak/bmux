@@ -17,10 +17,12 @@ The journal is a service handler standing in for a plugin; everything between
 the two ends of a call is bmux's own.
 
 In half the runs the server also loads the real sessions, contexts, clients,
-permissions, snapshot, workspaces, tabs and pane runtime plugins, bundled into the program, and two clients type lines into
-one shared pane and read its screen, reconnecting when the server dies. A third
+permissions, snapshot, workspaces, tabs, pane runtime and recording plugins, bundled into the
+program, and two clients type lines into one shared pane and read its screen, reconnecting when the server dies. A third
 makes, names and moves tabs, whose status the tabs plugin asks simulated `git`
-(which sometimes never answers) and `hostname` programs for. The
+(which sometimes never answers) and `hostname` programs for. A fourth starts
+recordings of everything, writes events of its own into them, and stops them or
+leaves them open for up to ten seconds; no run exports one. The
 pane's shell is a small simulated program on `switchy_pty`'s simulated terminal.
 `SERVER_SIM_PANES=1` (or `0`) makes every run do so (or none). The plugins are
 loaded by the plugin test host rather than by the CLI's own loader. Such a server
@@ -56,6 +58,10 @@ Invariants checked:
 11. A client's tabs are listed with the names and in the order it was last
     answered. After a restart those saved are, as they were then or as any change
     asked for since made them.
+12. Every server lists the recordings started before it, each ended. One that was
+    stopped, by a client or with its server, holds every event answered, in order;
+    one that was cut short holds those answered two seconds before, and none
+    without the ones before it.
 
 Its first runs found two bugs: one failed accept ended the server with every
 session in it, and a client that kept reading was disconnected when one large
@@ -65,4 +71,6 @@ durable. Two bugs planted in it (a short write
 that skips bytes, an answer sent before its entry is stored) are each caught
 within 20 runs; one planted in the pane runtime (a client that attaches takes
 away the first one's right to type) fails 58 of 60 runs with panes; one in the
-tabs plugin (a restore that forgets the saved order) fails 1 of 60.
+tabs plugin (a restore that forgets the saved order) fails 1 of 60. In
+the recording plugin, recovery that marks nothing as ended fails 15 of 60 runs with
+panes, and a writer that never writes what it holds while idle 2 of 100.

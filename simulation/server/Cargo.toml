@@ -23,8 +23,15 @@ bmux_session_models = { workspace = true }
 bmux_plugin = { workspace = true, features = ["simulator"] }
 bmux_plugin_runtime = { workspace = true, features = ["simulator"] }
 bmux_plugin_sdk = { workspace = true }
-bmux_plugin_test = { workspace = true }
+bmux_plugin_test = { workspace = true, features = ["simulator"] }
 bmux_sessions_plugin = { workspace = true }
+bmux_recording_bootstrap = { workspace = true }
+bmux_recording_bridge = { workspace = true }
+bmux_codec = { workspace = true }
+bmux_recording_protocol = { workspace = true }
+serde_json = { workspace = true, features = ["std"] }
+bmux_recording_plugin = { workspace = true, features = ["simulator"] }
+bmux_recording_plugin_api = { workspace = true }
 bmux_snapshot_plugin = { workspace = true }
 bmux_snapshot_plugin_api = { workspace = true }
 bmux_tabs_plugin = { workspace = true }

@@ -30,12 +30,16 @@
 //!     happened since.
 //! 11. A client's tabs are listed with the names and in the order it was last answered; after a
 //!     restart, those saved are, as they were then or were answered since.
+//! 12. Every server lists the recordings started before it, each ended. One that was stopped, by a
+//!     client or with its server, holds every event answered, in order; one that was cut short
+//!     holds those answered two seconds before, and none without the ones before it.
 
 #![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
 #![warn(clippy::all, clippy::pedantic, clippy::nursery)]
 
 pub mod host;
 mod panes;
+mod recordings;
 mod tabs;
 
 use std::{collections::BTreeMap, io, time::Duration};
@@ -78,6 +82,8 @@ pub enum Invariant {
     Restored,
     /// 11.
     Arranged,
+    /// 12.
+    Recorded,
 }
 
 impl sim_support::invariants::Invariant for Invariant {
@@ -93,6 +99,7 @@ impl sim_support::invariants::Invariant for Invariant {
         Self::Echoed,
         Self::Restored,
         Self::Arranged,
+        Self::Recorded,
     ];
 
     fn statement(self) -> &'static str {
@@ -108,6 +115,7 @@ impl sim_support::invariants::Invariant for Invariant {
             Self::Echoed => "what a client types is answered on the pane's screen",
             Self::Restored => "a saved session and its pane are there after every restart",
             Self::Arranged => "tabs are named and ordered as their client was last answered",
+            Self::Recorded => "recordings outlast their server, with what it had written",
         }
     }
 
@@ -137,7 +145,11 @@ impl SimBootstrap for ServerBootstrap {
 }
 
 pub(crate) fn draw(bound: u64) -> u64 {
-    switchy_simulation::stream("server_workload")
+    draw_from("server_workload", bound)
+}
+
+fn draw_from(stream: &str, bound: u64) -> u64 {
+    switchy_simulation::stream(stream)
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .below(bound.max(1))
@@ -146,6 +158,10 @@ pub(crate) fn draw(bound: u64) -> u64 {
 /// Whether something that happens one time in `n` happens now.
 fn one_in(n: u64) -> bool {
     draw(n) == 0
+}
+
+fn one_in_of(stream: &str, n: u64) -> bool {
+    draw_from(stream, n) == 0
 }
 
 /// Whether this run's server has panes: from a stream of its own, so that runs without them draw
@@ -185,6 +201,8 @@ struct Machine {
     panes: panes::Panes,
     /// The tabs its tab client keeps.
     tabs: tabs::Tabs,
+    /// What its recorder recorded.
+    recordings: recordings::Recordings,
     /// Whether its server has the plugins that give it panes.
     with_panes: bool,
     violations: Mutex<Vec<String>>,
@@ -205,6 +223,7 @@ impl Machine {
 
     fn goes_down(&self) {
         self.up.store(false, Ordering::SeqCst);
+        self.recordings.goes_down();
         self.downs.fetch_add(1, Ordering::SeqCst);
     }
 }
@@ -445,12 +464,14 @@ async fn operate(machine: &Machine, mut server: Process, crashes: u64) -> Option
                 Ok(()) => {
                     machine.panes.keep(machine.panes.seen(downs));
                     machine.tabs.keep(machine.tabs.seen(downs));
+                    machine.recordings.stopped();
                 }
                 Err(error) => machine.fail(Invariant::Stops, error),
             }
             server = start(machine).await?;
             panes::check_kept(machine).await;
             tabs::check_kept(machine).await;
+            recordings::check_kept(machine).await;
             continue;
         }
         machine.goes_down();
@@ -469,7 +490,8 @@ async fn operate(machine: &Machine, mut server: Process, crashes: u64) -> Option
         }
         server = start(machine).await?;
         panes::check_kept(machine).await;
-            tabs::check_kept(machine).await;
+        tabs::check_kept(machine).await;
+        recordings::check_kept(machine).await;
     }
     Some(server)
 }
@@ -536,6 +558,33 @@ async fn drain_threads(machine: &Machine) {
     }
 }
 
+/// Read the journal through a client, stop the server, and read what it left.
+async fn finish(machine: &Machine, server: host::Process, sent: &[Vec<Sent>]) {
+    check_up(machine, &server);
+    // What a client is told the journal holds is what it holds.
+    if let Some(mut reader) = connect(machine, "reader").await {
+        match reader
+            .client
+            .invoke_service_raw(
+                CAPABILITY,
+                InvokeServiceKind::Query,
+                INTERFACE,
+                READ,
+                Vec::new(),
+            )
+            .await
+        {
+            Ok(kept) => check_journal(machine, &kept, sent),
+            Err(error) => machine.fail(
+                Invariant::Kept,
+                format!("the journal could not be read: {error:?}"),
+            ),
+        }
+    }
+    stop(machine, server).await;
+    check_journal(machine, &host::read(), sent);
+}
+
 /// One run's workload.
 ///
 /// # Errors
@@ -550,6 +599,7 @@ pub async fn run_workload() -> Result<(), Vec<String>> {
         identity: Mutex::new(None),
         panes: panes::Panes::default(),
         tabs: tabs::Tabs::default(),
+        recordings: recordings::Recordings::default(),
         with_panes: draws_panes(),
         violations: Mutex::new(Vec::new()),
     });
@@ -577,7 +627,16 @@ pub async fn run_workload() -> Result<(), Vec<String>> {
         let arranging = machine
             .with_panes
             .then(|| switchy_async::task::spawn(tabs::client(Arc::clone(&machine), 1 + draw(8))));
+        let recording = machine.with_panes.then(|| {
+            let count = 1 + draw_from("server_recordings", 4);
+            switchy_async::task::spawn(recordings::client(Arc::clone(&machine), count))
+        });
         let server = operate(&machine, server, crashes).await;
+        if let Some(recording) = recording
+            && let Err(error) = recording.await
+        {
+            machine.fail(Invariant::Recorded, format!("a client died: {error}"));
+        }
         if let Some(arranging) = arranging
             && let Err(error) = arranging.await
         {
@@ -596,29 +655,7 @@ pub async fn run_workload() -> Result<(), Vec<String>> {
             }
         }
         if let Some(server) = server {
-            check_up(&machine, &server);
-            // What a client is told the journal holds is what it holds.
-            if let Some(mut reader) = connect(&machine, "reader").await {
-                match reader
-                    .client
-                    .invoke_service_raw(
-                        CAPABILITY,
-                        InvokeServiceKind::Query,
-                        INTERFACE,
-                        READ,
-                        Vec::new(),
-                    )
-                    .await
-                {
-                    Ok(kept) => check_journal(&machine, &kept, &sent),
-                    Err(error) => machine.fail(
-                        Invariant::Kept,
-                        format!("the journal could not be read: {error:?}"),
-                    ),
-                }
-            }
-            stop(&machine, server).await;
-            check_journal(&machine, &host::read(), &sent);
+            finish(&machine, server, &sent).await;
         }
     }
     drain_threads(&machine).await;

@@ -100,8 +100,14 @@ verdict = "not-run"
 reason = "Linked through iroh-dns; none of it runs in a run: no line ran in 200 runs of consensus-cluster (three and five voters) or in the consensus model check's random walks on macOS (2026-12-09), and `cargo sim consensus-cluster --coverage` checks that."
 
 [[audit]]
+name = "arrayref"
+version = "=0.3.9"
+verdict = "not-run"
+reason = "Linked through resvg, with which the recording plugin exports recordings as pictures; none of it runs in a run: no line ran in 150 runs of server with recording on macOS (2026-12-27), and `cargo sim server --coverage` checks that."
+
+[[audit]]
 name = "arrayvec"
-version = "=0.7.8"
+version = "=0.7.9"
 verdict = "not-run"
 reason = "Linked through blake3; none of it runs in a run: no line ran in 200 runs of consensus-cluster (three and five voters) or in the consensus model check's random walks on macOS (2026-12-09), and `cargo sim consensus-cluster --coverage` checks that."
 
@@ -178,6 +184,18 @@ verdict = "pure"
 reason = "Scanned clean by `switchy_cargo --scan-external` (2026-11-22, the simulations' features): its compiled code reaches no clock, randomness, thread, file, environment or process-wide state, and declares no foreign functions."
 
 [[audit]]
+name = "bytemuck"
+version = "=1.25.2"
+verdict = "not-run"
+reason = "Linked through resvg, with which the recording plugin exports recordings as pictures; none of it runs in a run: no line ran in 150 runs of server with recording on macOS (2026-12-27), and `cargo sim server --coverage` checks that."
+
+[[audit]]
+name = "byteorder-lite"
+version = "=0.1.0"
+verdict = "not-run"
+reason = "Linked through resvg, with which the recording plugin exports recordings as pictures; none of it runs in a run: no line ran in 150 runs of server with recording on macOS (2026-12-27), and `cargo sim server --coverage` checks that."
+
+[[audit]]
 name = "bytes"
 version = "^1"
 verdict = "pure"
@@ -236,6 +254,12 @@ name = "color-backtrace"
 version = "^0.7"
 verdict = "not-run"
 reason = "Linked through simvar_harness; none of it runs in a run: no line ran in 300 guided runs of each simulation on Linux and macOS (2026-11-25), and `cargo sim NAME --coverage` checks that nightly."
+
+[[audit]]
+name = "color_quant"
+version = "=1.1.0"
+verdict = "not-run"
+reason = "Linked through resvg, with which the recording plugin exports recordings as pictures; none of it runs in a run: no line ran in 150 runs of server with recording on macOS (2026-12-27), and `cargo sim server --coverage` checks that."
 
 [[audit]]
 name = "colored"
@@ -352,6 +376,12 @@ verdict = "not-run"
 reason = "Linked through iroh-base; none of it runs in a run: no line ran in 200 runs of consensus-cluster (three and five voters) or in the consensus model check's random walks on macOS (2026-12-09), and `cargo sim consensus-cluster --coverage` checks that."
 
 [[audit]]
+name = "data-url"
+version = "=0.3.2"
+verdict = "not-run"
+reason = "Linked through resvg, with which the recording plugin exports recordings as pictures; none of it runs in a run: no line ran in 150 runs of server with recording on macOS (2026-12-27), and `cargo sim server --coverage` checks that."
+
+[[audit]]
 name = "der"
 version = "=0.8.3"
 verdict = "not-run"
@@ -442,6 +472,12 @@ verdict = "not-run"
 reason = "Linked through rustix, signal-hook-registry; none of it runs in a run: no line ran in 300 guided runs of each simulation on Linux and macOS (2026-11-25), and `cargo sim NAME --coverage` checks that nightly."
 
 [[audit]]
+name = "euclid"
+version = "=0.22.14"
+verdict = "not-run"
+reason = "Linked through resvg, with which the recording plugin exports recordings as pictures; none of it runs in a run: no line ran in 150 runs of server with recording on macOS (2026-12-27), and `cargo sim server --coverage` checks that."
+
+[[audit]]
 name = "fallible-iterator"
 version = "^0.3"
 verdict = "pure"
@@ -458,6 +494,12 @@ name = "fastrand"
 version = "^2"
 verdict = "restricted"
 reason = "Thread-local generator seeded from the OS. No scanned crate may call it (rand-like entry points are forbidden); reached only inside other dependencies."
+
+[[audit]]
+name = "fdeflate"
+version = "=0.3.7"
+verdict = "not-run"
+reason = "Linked through resvg, with which the recording plugin exports recordings as pictures; none of it runs in a run: no line ran in 150 runs of server with recording on macOS (2026-12-27), and `cargo sim server --coverage` checks that."
 
 [[audit]]
 name = "ff"
@@ -478,6 +520,12 @@ verdict = "not-run"
 reason = "Linked through png; none of it runs in a run: no line ran in 300 guided runs of each simulation on Linux and macOS (2026-11-25), and `cargo sim NAME --coverage` checks that nightly."
 
 [[audit]]
+name = "float-cmp"
+version = "=0.9.0"
+verdict = "not-run"
+reason = "Linked through resvg, with which the recording plugin exports recordings as pictures; none of it runs in a run: no line ran in 150 runs of server with recording on macOS (2026-12-27), and `cargo sim server --coverage` checks that."
+
+[[audit]]
 name = "flume"
 version = "^0.12"
 verdict = "not-run"
@@ -494,6 +542,24 @@ name = "foldhash"
 version = "^0.2"
 verdict = "restricted"
 reason = "Seeded from memory addresses and the clock, which no interception reaches; HashMap and HashSet, where iteration order would show it, are forbidden in scanned crates."
+
+[[audit]]
+name = "font-types"
+version = "=0.12.7"
+verdict = "not-run"
+reason = "Linked through resvg, with which the recording plugin exports recordings as pictures; none of it runs in a run: no line ran in 150 runs of server with recording on macOS (2026-12-27), and `cargo sim server --coverage` checks that."
+
+[[audit]]
+name = "font8x8"
+version = "=0.3.1"
+verdict = "not-run"
+reason = "Linked through the recording plugin, for exports as pictures; none of it runs in a run: no line ran in 150 runs of server with recording on macOS (2026-12-27), and `cargo sim server --coverage` checks that."
+
+[[audit]]
+name = "fontdb"
+version = "=0.24.0"
+verdict = "not-run"
+reason = "Linked through resvg, with which the recording plugin exports recordings as pictures; none of it runs in a run: no line ran in 150 runs of server with recording on macOS (2026-12-27), and `cargo sim server --coverage` checks that."
 
 [[audit]]
 name = "form_urlencoded"
@@ -604,6 +670,12 @@ verdict = "not-run"
 reason = "Linked through aes-gcm; none of it runs in a run: no line ran in 200 runs of consensus-cluster (three and five voters) or in the consensus model check's random walks on macOS (2026-12-09), and `cargo sim consensus-cluster --coverage` checks that."
 
 [[audit]]
+name = "gif"
+version = "=0.14.2"
+verdict = "not-run"
+reason = "Linked through resvg, with which the recording plugin exports recordings as pictures; none of it runs in a run: no line ran in 150 runs of server with recording on macOS (2026-12-27), and `cargo sim server --coverage` checks that."
+
+[[audit]]
 name = "group"
 version = "=0.14.0"
 verdict = "not-run"
@@ -614,6 +686,12 @@ name = "h2"
 version = "^0.4"
 verdict = "not-run"
 reason = "Linked through hyper, tonic; none of it runs in a run: no line ran in 300 guided runs of each simulation on Linux and macOS (2026-11-25), and `cargo sim NAME --coverage` checks that nightly."
+
+[[audit]]
+name = "harfrust"
+version = "=0.15.0"
+verdict = "not-run"
+reason = "Linked through resvg, with which the recording plugin exports recordings as pictures; none of it runs in a run: no line ran in 150 runs of server with recording on macOS (2026-12-27), and `cargo sim server --coverage` checks that."
 
 [[audit]]
 name = "hashbrown"
@@ -802,6 +880,18 @@ verdict = "not-run"
 reason = "Linked through portmapper; none of it runs in a run: no line ran in 200 runs of consensus-cluster (three and five voters) or in the consensus model check's random walks on macOS (2026-12-09), and `cargo sim consensus-cluster --coverage` checks that."
 
 [[audit]]
+name = "image-webp"
+version = "=0.2.5"
+verdict = "not-run"
+reason = "Linked through resvg, with which the recording plugin exports recordings as pictures; none of it runs in a run: no line ran in 150 runs of server with recording on macOS (2026-12-27), and `cargo sim server --coverage` checks that."
+
+[[audit]]
+name = "imagesize"
+version = "=0.15.0"
+verdict = "not-run"
+reason = "Linked through resvg, with which the recording plugin exports recordings as pictures; none of it runs in a run: no line ran in 150 runs of server with recording on macOS (2026-12-27), and `cargo sim server --coverage` checks that."
+
+[[audit]]
 name = "indexmap"
 version = "^2"
 verdict = "restricted"
@@ -866,6 +956,12 @@ name = "itoa"
 version = "^1"
 verdict = "pure"
 reason = "Integer formatting."
+
+[[audit]]
+name = "kurbo"
+version = "=0.13.2"
+verdict = "not-run"
+reason = "Linked through resvg, with which the recording plugin exports recordings as pictures; none of it runs in a run: no line ran in 150 runs of server with recording on macOS (2026-12-27), and `cargo sim server --coverage` checks that."
 
 [[audit]]
 name = "lazy_static"
@@ -998,6 +1094,12 @@ name = "memchr"
 version = "^2"
 verdict = "pure"
 reason = "Byte searching."
+
+[[audit]]
+name = "memmap2"
+version = "=0.9.12"
+verdict = "not-run"
+reason = "Linked through resvg, with which the recording plugin exports recordings as pictures; none of it runs in a run: no line ran in 150 runs of server with recording on macOS (2026-12-27), and `cargo sim server --coverage` checks that."
 
 [[audit]]
 name = "miniz_oxide"
@@ -1258,6 +1360,12 @@ verdict = "pure"
 reason = "URL percent-encoding."
 
 [[audit]]
+name = "pico-args"
+version = "=0.5.0"
+verdict = "not-run"
+reason = "Linked through resvg, with which the recording plugin exports recordings as pictures; none of it runs in a run: no line ran in 150 runs of server with recording on macOS (2026-12-27), and `cargo sim server --coverage` checks that."
+
+[[audit]]
 name = "pin-project"
 version = "^1"
 verdict = "pure"
@@ -1288,10 +1396,22 @@ verdict = "not-run"
 reason = "Linked through netdev; none of it runs in a run: no line ran in 200 runs of consensus-cluster (three and five voters) or in the consensus model check's random walks on macOS (2026-12-09), and `cargo sim consensus-cluster --coverage` checks that."
 
 [[audit]]
+name = "png"
+version = "=0.18.1"
+verdict = "not-run"
+reason = "Linked through resvg, with which the recording plugin exports recordings as pictures; none of it runs in a run: no line ran in 150 runs of server with recording on macOS (2026-12-27), and `cargo sim server --coverage` checks that."
+
+[[audit]]
 name = "poly1305"
 version = "=0.9.1"
 verdict = "not-run"
 reason = "Linked through snow, the Noise handshake of switchy_connect's encrypted channels (link upgrades, published shares); the remote simulation runs none of it yet: it covers the QUIC layer and the host's stored state."
+
+[[audit]]
+name = "polycool"
+version = "=0.4.0"
+verdict = "not-run"
+reason = "Linked through resvg, with which the recording plugin exports recordings as pictures; none of it runs in a run: no line ran in 150 runs of server with recording on macOS (2026-12-27), and `cargo sim server --coverage` checks that."
 
 [[audit]]
 name = "polyval"
@@ -1366,6 +1486,12 @@ verdict = "pure"
 reason = "Scanned clean by `switchy_cargo --scan-external` (2026-12-26, the simulations' features): its compiled code reaches no clock, randomness, thread, file, environment or process-wide state, and declares no foreign functions."
 
 [[audit]]
+name = "quick-error"
+version = "=2.0.1"
+verdict = "not-run"
+reason = "Linked through resvg, with which the recording plugin exports recordings as pictures; none of it runs in a run: no line ran in 150 runs of server with recording on macOS (2026-12-27), and `cargo sim server --coverage` checks that."
+
+[[audit]]
 name = "quick-xml"
 version = "=0.42.0"
 verdict = "not-run"
@@ -1408,6 +1534,12 @@ verdict = "not-run"
 reason = "Linked through noq-proto; none of it runs in a run: no line ran in 200 runs of consensus-cluster (three and five voters) or in the consensus model check's random walks on macOS (2026-12-09), and `cargo sim consensus-cluster --coverage` checks that."
 
 [[audit]]
+name = "read-fonts"
+version = "=0.46.0"
+verdict = "not-run"
+reason = "Linked through resvg, with which the recording plugin exports recordings as pictures; none of it runs in a run: no line ran in 150 runs of server with recording on macOS (2026-12-27), and `cargo sim server --coverage` checks that."
+
+[[audit]]
 name = "redb"
 version = "=4.1.0"
 verdict = "restricted"
@@ -1436,6 +1568,18 @@ name = "reqwest"
 version = "^0.13"
 verdict = "not-run"
 reason = "Linked through iroh, iroh-relay, n0-dns-resolver and others; none of it runs in a run: no line ran in 300 guided runs of each simulation on Linux and macOS (2026-11-25), and `cargo sim NAME --coverage` checks that nightly."
+
+[[audit]]
+name = "resvg"
+version = "=0.50.0"
+verdict = "not-run"
+reason = "Linked through resvg, with which the recording plugin exports recordings as pictures; none of it runs in a run: no line ran in 150 runs of server with recording on macOS (2026-12-27), and `cargo sim server --coverage` checks that."
+
+[[audit]]
+name = "rgb"
+version = "=0.8.53"
+verdict = "not-run"
+reason = "Linked through resvg, with which the recording plugin exports recordings as pictures; none of it runs in a run: no line ran in 150 runs of server with recording on macOS (2026-12-27), and `cargo sim server --coverage` checks that."
 
 [[audit]]
 name = "ring"
@@ -1648,6 +1792,12 @@ verdict = "not-run"
 reason = "Linked through iroh-dns, n0-dns-resolver; none of it runs in a run: no line ran in 200 runs of consensus-cluster (three and five voters) or in the consensus model check's random walks on macOS (2026-12-09), and `cargo sim consensus-cluster --coverage` checks that."
 
 [[audit]]
+name = "simplecss"
+version = "=0.2.2"
+verdict = "not-run"
+reason = "Linked through resvg, with which the recording plugin exports recordings as pictures; none of it runs in a run: no line ran in 150 runs of server with recording on macOS (2026-12-27), and `cargo sim server --coverage` checks that."
+
+[[audit]]
 name = "simvar"
 version = "*"
 verdict = "controlled"
@@ -1676,6 +1826,18 @@ name = "simvar_utils"
 version = "*"
 verdict = "controlled"
 reason = "The switchy simulators and the simvar harness: they provide the controlled versions."
+
+[[audit]]
+name = "siphasher"
+version = "=1.0.6"
+verdict = "not-run"
+reason = "Linked through resvg, with which the recording plugin exports recordings as pictures; none of it runs in a run: no line ran in 150 runs of server with recording on macOS (2026-12-27), and `cargo sim server --coverage` checks that."
+
+[[audit]]
+name = "skrifa"
+version = "=0.49.0"
+verdict = "not-run"
+reason = "Linked through resvg, with which the recording plugin exports recordings as pictures; none of it runs in a run: no line ran in 150 runs of server with recording on macOS (2026-12-27), and `cargo sim server --coverage` checks that."
 
 [[audit]]
 name = "slab"
@@ -1750,6 +1912,12 @@ verdict = "pure"
 reason = "A marker trait."
 
 [[audit]]
+name = "strict-num"
+version = "=0.1.1"
+verdict = "not-run"
+reason = "Linked through resvg, with which the recording plugin exports recordings as pictures; none of it runs in a run: no line ran in 150 runs of server with recording on macOS (2026-12-27), and `cargo sim server --coverage` checks that."
+
+[[audit]]
 name = "strum"
 version = "^0.28"
 verdict = "pure"
@@ -1760,6 +1928,12 @@ name = "subtle"
 version = "^2"
 verdict = "pure"
 reason = "Constant-time comparisons."
+
+[[audit]]
+name = "svgtypes"
+version = "=0.16.2"
+verdict = "not-run"
+reason = "Linked through resvg, with which the recording plugin exports recordings as pictures; none of it runs in a run: no line ran in 150 runs of server with recording on macOS (2026-12-27), and `cargo sim server --coverage` checks that."
 
 [[audit]]
 name = "switchy"
@@ -1822,13 +1996,19 @@ verdict = "controlled"
 reason = "The switchy simulators and the simvar harness: they provide the controlled versions."
 
 [[audit]]
+name = "switchy_http_models"
+version = "*"
+verdict = "controlled"
+reason = "The switchy simulators and the simvar harness: they provide the controlled versions."
+
+[[audit]]
 name = "switchy_http_wire"
 version = "*"
 verdict = "not-run"
 reason = "HTTP/1.1 messages of switchy_http's own client; the simulations make no HTTP requests."
 
 [[audit]]
-name = "switchy_http_models"
+name = "switchy_local_socket"
 version = "*"
 verdict = "controlled"
 reason = "The switchy simulators and the simvar harness: they provide the controlled versions."
@@ -1847,18 +2027,6 @@ reason = "The switchy simulators and the simvar harness: they provide the contro
 
 [[audit]]
 name = "switchy_network"
-version = "*"
-verdict = "controlled"
-reason = "The switchy simulators and the simvar harness: they provide the controlled versions."
-
-[[audit]]
-name = "switchy_local_socket"
-version = "*"
-verdict = "controlled"
-reason = "The switchy simulators and the simvar harness: they provide the controlled versions."
-
-[[audit]]
-name = "switchy_udp"
 version = "*"
 verdict = "controlled"
 reason = "The switchy simulators and the simvar harness: they provide the controlled versions."
@@ -1925,6 +2093,12 @@ reason = "The switchy simulators and the simvar harness: they provide the contro
 
 [[audit]]
 name = "switchy_time"
+version = "*"
+verdict = "controlled"
+reason = "The switchy simulators and the simvar harness: they provide the controlled versions."
+
+[[audit]]
+name = "switchy_udp"
 version = "*"
 verdict = "controlled"
 reason = "The switchy simulators and the simvar harness: they provide the controlled versions."
@@ -2012,6 +2186,18 @@ name = "time-core"
 version = "=0.1.9"
 verdict = "pure"
 reason = "Scanned clean by `switchy_cargo --scan-external` (2026-11-22, the simulations' features): its compiled code reaches no clock, randomness, thread, file, environment or process-wide state, and declares no foreign functions."
+
+[[audit]]
+name = "tiny-skia"
+version = "=0.12.0"
+verdict = "not-run"
+reason = "Linked through resvg, with which the recording plugin exports recordings as pictures; none of it runs in a run: no line ran in 150 runs of server with recording on macOS (2026-12-27), and `cargo sim server --coverage` checks that."
+
+[[audit]]
+name = "tiny-skia-path"
+version = "=0.12.0"
+verdict = "not-run"
+reason = "Linked through resvg, with which the recording plugin exports recordings as pictures; none of it runs in a run: no line ran in 150 runs of server with recording on macOS (2026-12-27), and `cargo sim server --coverage` checks that."
 
 [[audit]]
 name = "tinystr"
@@ -2170,6 +2356,24 @@ verdict = "pure"
 reason = "Type-level numbers."
 
 [[audit]]
+name = "unicode-bidi"
+version = "=0.3.18"
+verdict = "not-run"
+reason = "Linked through resvg, with which the recording plugin exports recordings as pictures; none of it runs in a run: no line ran in 150 runs of server with recording on macOS (2026-12-27), and `cargo sim server --coverage` checks that."
+
+[[audit]]
+name = "unicode-script"
+version = "=0.5.9"
+verdict = "not-run"
+reason = "Linked through resvg, with which the recording plugin exports recordings as pictures; none of it runs in a run: no line ran in 150 runs of server with recording on macOS (2026-12-27), and `cargo sim server --coverage` checks that."
+
+[[audit]]
+name = "unicode-vo"
+version = "=0.1.0"
+verdict = "not-run"
+reason = "Linked through resvg, with which the recording plugin exports recordings as pictures; none of it runs in a run: no line ran in 150 runs of server with recording on macOS (2026-12-27), and `cargo sim server --coverage` checks that."
+
+[[audit]]
 name = "universal-hash"
 version = "=0.5.1"
 verdict = "not-run"
@@ -2200,6 +2404,12 @@ verdict = "pure"
 reason = "URL encoding."
 
 [[audit]]
+name = "usvg"
+version = "=0.50.0"
+verdict = "not-run"
+reason = "Linked through resvg, with which the recording plugin exports recordings as pictures; none of it runs in a run: no line ran in 150 runs of server with recording on macOS (2026-12-27), and `cargo sim server --coverage` checks that."
+
+[[audit]]
 name = "utf8_iter"
 version = "^1"
 verdict = "pure"
@@ -2228,6 +2438,12 @@ name = "webpki-roots"
 version = "=1.0.12"
 verdict = "not-run"
 reason = "Linked through iroh-relay, n0-dns-resolver; none of it runs in a run: no line ran in 200 runs of consensus-cluster (three and five voters) or in the consensus model check's random walks on macOS (2026-12-09), and `cargo sim consensus-cluster --coverage` checks that."
+
+[[audit]]
+name = "weezl"
+version = "=0.1.12"
+verdict = "not-run"
+reason = "Linked through resvg, with which the recording plugin exports recordings as pictures; none of it runs in a run: no line ran in 150 runs of server with recording on macOS (2026-12-27), and `cargo sim server --coverage` checks that."
 
 [[audit]]
 name = "winnow"
@@ -2264,6 +2480,12 @@ name = "xmltree"
 version = "=0.10.3"
 verdict = "not-run"
 reason = "Linked through igd-next; none of it runs in a run: no line ran in 200 runs of consensus-cluster (three and five voters) or in the consensus model check's random walks on macOS (2026-12-09), and `cargo sim consensus-cluster --coverage` checks that."
+
+[[audit]]
+name = "xmlwriter"
+version = "=0.1.0"
+verdict = "not-run"
+reason = "Linked through resvg, with which the recording plugin exports recordings as pictures; none of it runs in a run: no line ran in 150 runs of server with recording on macOS (2026-12-27), and `cargo sim server --coverage` checks that."
 
 [[audit]]
 name = "yoke"
@@ -2312,3 +2534,15 @@ name = "zmij"
 version = "^1"
 verdict = "pure"
 reason = "Float formatting."
+
+[[audit]]
+name = "zune-core"
+version = "=0.5.6"
+verdict = "not-run"
+reason = "Linked through resvg, with which the recording plugin exports recordings as pictures; none of it runs in a run: no line ran in 150 runs of server with recording on macOS (2026-12-27), and `cargo sim server --coverage` checks that."
+
+[[audit]]
+name = "zune-jpeg"
+version = "=0.5.19"
+verdict = "not-run"
+reason = "Linked through resvg, with which the recording plugin exports recordings as pictures; none of it runs in a run: no line ran in 150 runs of server with recording on macOS (2026-12-27), and `cargo sim server --coverage` checks that."

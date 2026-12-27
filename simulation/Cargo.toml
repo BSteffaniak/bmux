@@ -14,6 +14,7 @@ version    = "0.0.0"
 
 [workspace.dependencies]
 async-trait = "0.1"
+serde_json = { version = "1", default-features = false }
 sim_support = { path = "support" }
 remote = { path = "remote" }
 bmux_cluster_plugin = { path = "../plugins/cluster-plugin", default-features = false }
@@ -33,6 +34,12 @@ bmux_connections_plugin_api = { path = "../plugins/connections-plugin-api", defa
 bmux_contexts_plugin = { path = "../plugins/contexts-plugin", default-features = false }
 bmux_plugin = { path = "../packages/plugin", default-features = false }
 bmux_permissions_plugin = { path = "../plugins/permissions-plugin", default-features = false }
+bmux_recording_bootstrap = { path = "../packages/recording-bootstrap", default-features = false }
+bmux_recording_bridge = { path = "../packages/recording-bridge", default-features = false }
+bmux_codec = { path = "../packages/codec", default-features = false }
+bmux_recording_protocol = { path = "../packages/recording-protocol", default-features = false }
+bmux_recording_plugin = { path = "../plugins/recording-plugin", default-features = false }
+bmux_recording_plugin_api = { path = "../plugins/recording-plugin-api", default-features = false }
 bmux_snapshot_plugin = { path = "../plugins/snapshot-plugin", default-features = false }
 bmux_snapshot_plugin_api = { path = "../plugins/snapshot-plugin-api", default-features = false }
 bmux_tabs_plugin = { path = "../plugins/tabs-plugin", default-features = false }

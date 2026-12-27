@@ -17,7 +17,9 @@ use switchy_pty::simulator::{self, Process};
 use switchy_thread::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use switchy_uuid::Uuid;
 
-use crate::{Connected, Invariant, Machine, connect, draw, host::SETTLE, one_in};
+use bmux_recording_bridge::RECORDING_PLUGIN_ID;
+
+use crate::{Connected, Invariant, Machine, connect, draw, host::SETTLE, one_in, recordings};
 
 /// Where the plugins keep what they keep.
 const DATA: &str = "/state/plugins";
@@ -32,10 +34,13 @@ pub const SAVED_WITHIN: Duration = Duration::from_secs(3);
 pub async fn load(server: &BmuxServer) -> Result<Arc<TestHost>, String> {
     let settings = bmux_toml::from_str(SETTINGS).map_err(|error| error.to_string())?;
     let saving = bmux_toml::from_str(SNAPSHOT_SETTINGS).map_err(|error| error.to_string())?;
+    let recording = recordings::ports()?;
     let mut host = TestHost::in_data_dir(Mode::Bundled, DATA.into())
         .on_server(server.plugin_event_bus(), server.extension_points())
         .map_err(|error| error.to_string())?
         .host_port(server.host_port_binder())
+        .host_port_for(RECORDING_PLUGIN_ID, recording.bridge)
+        .host_port_for("bmux.pane_runtime", recording.producer)
         .settings("bmux.pane_runtime", settings)
         .settings("bmux.snapshot", saving);
     for plugin in [
@@ -48,6 +53,7 @@ pub async fn load(server: &BmuxServer) -> Result<Arc<TestHost>, String> {
         // A server has no tabs plugin without it, and its catalog is restored before the tabs.
         bmux_workspaces_plugin::plugin_crate(),
         bmux_tabs_plugin::plugin_crate(),
+        bmux_recording_plugin::plugin_crate(),
     ] {
         host = host.load(plugin).await.map_err(|error| error.to_string())?;
     }
