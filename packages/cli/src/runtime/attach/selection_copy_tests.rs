@@ -453,6 +453,59 @@ async fn a_short_copy_is_not_replaced_by_an_older_long_one() {
     }
 }
 
+/// A drag over empty cells, in one row or several, copies nothing: what the user copied before
+/// stays, and so does a copy still being read.
+#[switchy_async::test]
+async fn a_drag_over_empty_cells_replaces_nothing() {
+    let everywhere = Destination {
+        primary: true,
+        ..CLIPBOARD
+    };
+    for exit in [false, true] {
+        let held = with_host(async |held| {
+            *held.lock().unwrap() = Held {
+                clipboard: "a password".into(),
+                primary: "a word".into(),
+            };
+            let (mut state, pane, _requests) = selected_view(false);
+            copy_attach_selection_to(&mut state, everywhere, false, Instant::now());
+            assert_eq!(destinations(&state), [everywhere]);
+            for rows in [1, 3] {
+                publish_scrollback_window(&mut state, pane, empty_window());
+                clear_attach_selection_at(&mut state, false, Instant::now());
+                let view = state.scrollback_for_mut(pane).unwrap();
+                view.cursor = AttachScrollbackCursor { row: 0, col: 1 };
+                assert!(begin_attach_selection(&mut state));
+                let view = state.scrollback_for_mut(pane).unwrap();
+                view.cursor = AttachScrollbackCursor {
+                    row: rows - 1,
+                    col: 3,
+                };
+                assert!(is_blank(&selected_attach_text(&mut state).unwrap()));
+                let last = exit && rows == 3;
+                copy_attach_selection_to(&mut state, everywhere, last, Instant::now());
+                assert_eq!(status(&state), ATTACH_SELECTION_EMPTY_STATUS);
+                assert_eq!(state.scrollback_active(), !last);
+                assert_eq!(destinations(&state), [everywhere], "still being read");
+            }
+            // The history can hold nothing but empty rows too.
+            read_ends(&mut state, "\n\n");
+            assert_eq!(status(&state), ATTACH_SELECTION_EMPTY_STATUS);
+        })
+        .await;
+        assert_eq!(held.clipboard, "a password");
+        assert_eq!(held.primary, "a word");
+    }
+}
+
+/// The rows [`selected_view`] shows, with nothing in them.
+fn empty_window() -> PaneScrollbackWindow {
+    PaneScrollbackWindow {
+        rows: vec![bmux_terminal_grid::PhysicalRow::default(); 4],
+        ..window(500, None)
+    }
+}
+
 /// A word selected by a double click is newer than a long drag, for the primary selection only.
 #[switchy_async::test]
 async fn a_word_selected_during_a_long_copy_stays_the_primary_selection() {

@@ -14213,7 +14213,7 @@ fn copy_attach_selection_to(
     };
     let status = match shortfall {
         None => ATTACH_SELECTION_COPIED_STATUS.to_string(),
-        Some(reason) if text.is_empty() => {
+        Some(reason) if is_blank(&text) => {
             view_state.set_transient_status(
                 format!("nothing copied: {reason}"),
                 now,
@@ -14223,17 +14223,21 @@ fn copy_attach_selection_to(
         }
         Some(reason) => format!("copied only what is on screen: {reason}"),
     };
-    let newer = Destination {
-        primary: destination.primary && !text.is_empty(),
-        ..destination
-    };
-    supersede_copies(view_state, newer);
+    if !is_blank(&text) {
+        supersede_copies(view_state, destination);
+    }
     if deliver_copied_text(view_state, &text, destination, status, now) && exit_after_copy {
         view_state.exit_focused_scrollback();
     }
 }
 
+/// Whether a selection holds nothing but empty cells, whose text is empty lines.
+fn is_blank(text: &str) -> bool {
+    text.trim().is_empty()
+}
+
 /// Hand copied text over and say so with `status`; false when the clipboard did not take it.
+/// Blank text replaces nothing: a drag over empty cells must not cost the user what they copied.
 ///
 /// A native host is only asked, so its refusal comes later and replaces `status`.
 fn deliver_copied_text(
@@ -14244,10 +14248,18 @@ fn deliver_copied_text(
     now: Instant,
 ) -> bool {
     // First, so that what is said last is how the clipboard took it.
-    if destination.primary && !text.is_empty() {
+    if destination.primary && !is_blank(text) {
         offer_primary_selection(view_state, text.to_owned());
     }
     if !destination.clipboard {
+        return true;
+    }
+    if is_blank(text) {
+        view_state.set_transient_status(
+            ATTACH_SELECTION_EMPTY_STATUS,
+            now,
+            ATTACH_TRANSIENT_STATUS_TTL,
+        );
         return true;
     }
     let copied = copy_text_for_attach(view_state, text);
@@ -14490,7 +14502,7 @@ fn stop_copy_of_left_session(view_state: &mut AttachViewState, now: Instant) {
 /// The platform's copy shortcut: copy what is selected, if anything, and keep it selected.
 fn copy_native_selection(view_state: &mut AttachViewState, now: Instant) {
     if !matches!(selection_source(view_state), SelectionSource::Screen)
-        || selected_attach_text(view_state).is_some_and(|text| !text.is_empty())
+        || selected_attach_text(view_state).is_some_and(|text| !is_blank(&text))
     {
         copy_attach_selection_at(view_state, false, now);
         view_state
