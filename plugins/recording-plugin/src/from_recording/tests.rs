@@ -836,27 +836,56 @@ fn the_notice_gets_the_time_it_took() {
     assert!(whole.parse::<u64>().unwrap() > 120_000, "{playbook}");
 }
 
+/// The warnings of a pane of `cols` in which `typed` ended the shell, after it
+/// showed `last`.
+fn warnings_of_an_end(cols: u16, typed: &str, last: &str) -> Vec<String> {
+    let mut ended = layout(vec![pane(A)], A, cols, 24);
+    let begin = ended.clone();
+    ended.panes[0].exited = true;
+    Recording::default()
+        .layout(0, begin)
+        .shown(10, A, "$ ")
+        .typed(1000, A, typed)
+        .shown(1005, A, last)
+        .shown(1006, A, &format!("\r\n{NOTICE}\r\n"))
+        .layout(1010, ended)
+        .convert()
+        .warnings
+}
+
 #[test]
 fn output_left_unchecked_as_a_program_ends_warns() {
-    let notice = "\r\n[bmux] pane process exited; layout preserved.\r\n";
-    let warnings = |last: &str| {
-        Recording::default()
-            .layout(0, two_panes(B))
-            .shown(10, B, "$ ")
-            .typed(1000, B, "\x04")
-            .shown(1005, B, last)
-            .shown(1006, B, notice)
-            .typed(3000, A, "x")
-            .convert()
-            .warnings
-    };
-    assert_eq!(warnings(""), Vec::<String>::new());
-    let warnings = warnings("\r\n3 tests failed");
-    assert_eq!(warnings.len(), 1, "{warnings:?}");
-    assert!(
-        warnings[0].starts_with("the program in pane 2 ended"),
-        "{warnings:?}"
-    );
+    for cols in [80, 40] {
+        let warnings = warnings_of_an_end(
+            cols,
+            "make test; exit\r",
+            "make test; exit\r\n3 tests failed\r\nexit\r\n",
+        );
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(
+            warnings[0].starts_with("the program in the pane ended"),
+            "{warnings:?}"
+        );
+    }
+    assert!(warning_of_unchecked(" pane=2").starts_with("the program in pane 2 ended"));
+}
+
+/// A warning that nearly always comes is one that nobody reads.
+#[test]
+fn an_ordinary_end_does_not_warn() {
+    // In 40 columns, the notice takes two rows.
+    for cols in [80, 40] {
+        for (typed, last) in [
+            ("\x04", ""),
+            ("\x04", "logout\r\n"),
+            ("exit\r", "exit\r\n"),
+            // Bash says it once more.
+            ("exit\r", "exit\r\nexit\r\n"),
+        ] {
+            let warnings = warnings_of_an_end(cols, typed, last);
+            assert!(warnings.is_empty(), "{cols} {last:?}: {warnings:?}");
+        }
+    }
 }
 
 #[test]
@@ -872,9 +901,8 @@ fn a_restarted_pane_warns() {
         .layout(3000, one_pane())
         .convert()
         .warnings;
-    assert_eq!(warnings.len(), 2, "{warnings:?}");
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
     assert!(warnings[0].contains("restarted"));
-    assert!(warnings[1].starts_with("the program in the pane ended"));
 }
 
 #[test]

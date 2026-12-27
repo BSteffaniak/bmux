@@ -1676,11 +1676,8 @@ fn playbook_from_recording_keys_survive_the_parser() {
 fn playbook_from_recording_what_differs_and_ends() {
     let (_, dsl, warnings, _) = record_convert_and_run_with_warnings("record_what_differs.dsl");
     assert!(dsl.contains("pane process exited"), "{dsl}");
-    assert_eq!(warnings.matches("warning:").count(), 2, "{warnings}");
-    assert!(
-        warnings.contains("the program in pane 2 ended"),
-        "{warnings}"
-    );
+    // An `exit` alone gets none, which also needs the notice's text to be the known one.
+    assert_eq!(warnings.matches("warning:").count(), 1, "{warnings}");
     assert!(warnings.contains("no pane showed"), "{warnings}");
     assert!(!warnings.contains("hunter2"), "{warnings}");
 }

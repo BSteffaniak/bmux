@@ -53,8 +53,11 @@ const TYPING_GAP_NS: u64 = 1_000 * MS;
 /// A pause shorter than this is not worth a `sleep`.
 const SHORTEST_SLEEP_NS: u64 = 200 * MS;
 
-/// The begin of what a pane shows once its program ended.
-const NOTICE: &str = "[bmux] pane process exited";
+/// What a pane shows once its program ended, as the pane runtime plugin writes it.
+const NOTICE: &str =
+    "[bmux] pane process exited; layout preserved. Use restart pane or close pane.";
+/// The begin of it, which is enough to wait for.
+const NOTICE_BEGIN: &str = "[bmux] pane process exited";
 
 /// The longest `sleep`: what a program did longer without showing it cannot be
 /// told from the user being away.
@@ -953,7 +956,7 @@ impl Converter {
             // The last output of a program that ends and the notice of its end come in
             // any order, so what stands around the notice is not the next run's.
             let columns = usize::from(screen.size.cols);
-            let notice = &NOTICE[..NOTICE.len().min(columns)];
+            let notice = &NOTICE_BEGIN[..NOTICE_BEGIN.len().min(columns)];
             let noticed = |lines: &[String]| lines.iter().any(|line| line.starts_with(notice));
             if noticed(&lines) || self.exited.contains(&pane_id) {
                 if noticed(&lines) && !noticed(&before) {
@@ -961,10 +964,7 @@ impl Converter {
                     waits.push(format!("wait-for pattern='{pattern}'{pane}{timeout}"));
                     self.budget_ms = self.budget_ms.saturating_add(timeout_ms.unwrap_or(0));
                 }
-                let unchecked = |line: &String| {
-                    !line.is_empty() && !line.starts_with(notice) && !before.contains(line)
-                };
-                if lines.iter().any(unchecked) {
+                if showed_more_than_its_end(&before, &lines, columns) {
                     warn(&mut self.unchecked, &warning_of_unchecked(&pane));
                 }
                 continue;
@@ -1101,6 +1101,24 @@ fn new_ending(before: &[String], lines: &[String], shortest: usize) -> Option<En
     Some(Ending {
         count,
         regex: parts.join("\\n"),
+    })
+}
+
+/// Whether a pane whose program ended shows more in `lines` than an ending does by
+/// itself: the notice, in rows of `columns`, the command typed at the prompt that
+/// was there `before`, and what a shell says of it.
+fn showed_more_than_its_end(before: &[String], lines: &[String], columns: usize) -> bool {
+    let notice: Vec<&str> = (0..NOTICE.len())
+        .step_by(columns.max(1))
+        .map(|from| NOTICE[from..NOTICE.len().min(from + columns)].trim_end())
+        .collect();
+    let prompt = before.last().filter(|line| !line.is_empty());
+    lines.iter().any(|line| {
+        !line.trim().is_empty()
+            && !before.contains(line)
+            && !notice.contains(&line.as_str())
+            && !matches!(line.trim(), "exit" | "logout")
+            && !prompt.is_some_and(|prompt| line.starts_with(prompt))
     })
 }
 

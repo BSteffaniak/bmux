@@ -1624,7 +1624,8 @@ Edit such patterns by hand.
   output around it shows too. Read the playbook before you share it.
 - Once a program ended, the playbook waits for the notice of that in its pane, and
   checks nothing more there: the program's last output may come before the notice
-  or after it. A warning names the pane if it showed more than the notice.
+  or after it. A warning names the pane if it showed more than the notice and the
+  `exit` that ended it.
 - A pane that was restarted after its program ended is not restarted. The
   playbook warns of it.
 - A recording that lacks a part, or ends in the middle of one, is converted as far
