@@ -425,7 +425,7 @@ pub async fn run_cluster_leave(context: &NativeCommandContext) -> Result<i32, St
     let membership = committed.members;
     if unanswered.is_none()
         && membership.iter().any(|member| {
-            member.node_id == prepared.node_id && member.state == ClusterMemberState::Left
+            member.node_id == prepared.node_id && member.state != ClusterMemberState::Active
         })
     {
         return finish_cluster_leave(context, prepared.leave_id).await;
@@ -462,7 +462,7 @@ pub async fn run_cluster_leave(context: &NativeCommandContext) -> Result<i32, St
                 .or_else(|| unanswered.is_some().then_some("unknown"))
                 .ok_or("committed membership epoch unavailable")?,
             &membership,
-            &consensus_membership::removal_plan(&membership, &prepared.node_id)?,
+            &consensus_membership::removal_plan(&membership, &prepared.node_id, &prepared.node_id)?,
         )?)
     } else {
         None
@@ -670,44 +670,13 @@ pub async fn run_cluster_credential_rotate(context: &NativeCommandContext) -> Re
 pub async fn run_cluster_member_revoke(context: &NativeCommandContext) -> Result<i32, String> {
     let node_id = positional_argument(&context.arguments)
         .ok_or_else(|| "cluster member revoke requires a node ID".to_string())?;
-    let committed = read_authoritative_members(context).await?;
-    let target = committed
-        .members
-        .iter()
-        .find(|member| member.node_id == node_id)
-        .ok_or_else(|| "member is unknown".to_string())?;
-    if target.capabilities.consensus_role == ClusterConsensusRole::Voter
-        && target.state == ClusterMemberState::Active
-    {
-        let local_identity = load_node_identity(context)?
-            .ok_or_else(|| "local node identity is not initialized".to_string())?;
-        let authorization = consensus_membership::authorize_voter_change(
-            &target.cluster_id,
-            bmux_cluster_plugin_api::cluster_types::ConsensusVoterChangeAction::Remove,
-            node_id,
-            &local_identity,
-            committed
-                .membership_epoch
-                .as_deref()
-                .ok_or("committed membership epoch unavailable")?,
-            &committed.members,
-            &consensus_membership::removal_plan(&committed.members, node_id)?,
-        )?;
-        let mut client = bmux_plugin::ServiceCallerDispatchClient::new_async(context);
-        bmux_cluster_plugin_api::cluster_command::client::consensus_remove_voter(
-            &mut client,
-            authorization,
-        )
-        .await
-        .map_err(|error| format!("revoked voter removal failed: {error}"))?;
-    }
     let mut client = bmux_plugin::ServiceCallerDispatchClient::new_async(context);
     let result = bmux_cluster_plugin_api::cluster_command::client::member_revoke(
         &mut client,
         node_id.to_string(),
     )
     .await
-    .map_err(|error| format!("member revocation service dispatch failed: {error}"))?;
+    .map_err(|error| format!("member revocation failed: {error}"))?;
     println!("member revoked: node_id={}", result.member.node_id);
     Ok(EXIT_OK)
 }

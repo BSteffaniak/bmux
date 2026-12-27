@@ -1499,8 +1499,9 @@ impl ConsensusNode {
             // A leader that removes itself steps down once the final
             // configuration commits (Raft's leader removal), so it can no
             // longer publish. The departing record is committed by the step
-            // that follows a removal, which repeats it exactly (`accept_leave`
-            // for a leave, `member_revoke` for a revocation) at the next leader.
+            // that follows a removal, at the next leader: `accept_leave` repeats it
+            // exactly for a leave, and `member_revoke` asks for the rest of a
+            // revocation.
             switchy_log::info!(
                 node_id = %self.inner.node_id,
                 "this leader removed itself from the voters; the next leader publishes its record"

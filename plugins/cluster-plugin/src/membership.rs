@@ -741,7 +741,14 @@ pub fn accept_leave_prepare(
 /// this same record first (`consensus_membership::removal_plan`), and a
 /// membership command's id names only the member and its state, so the
 /// acceptance must repeat it exactly: an already-left member is unchanged.
+///
+/// # Errors
+/// Refuses a member that was revoked, which has not left: others stop trusting one that leaves
+/// only a while later.
 pub fn leave_record(member: &ClusterMember) -> Result<ClusterMember, String> {
+    if member.state == ClusterMemberState::Revoked {
+        return Err("member was revoked".to_string());
+    }
     let mut left = member.clone();
     if left.state != ClusterMemberState::Left {
         left.state = ClusterMemberState::Left;
@@ -1898,44 +1905,6 @@ pub fn commit_credential_rotation(
     Ok(MemberCredentialResult {
         member: member.clone(),
     })
-}
-
-pub fn revoke_member(
-    caller: &impl ClusterRuntimeOps,
-    node_id: &str,
-) -> Result<MemberCredentialResult, String> {
-    let node_id = node_id.parse::<NodeId>()?.to_string();
-    let _guard = identity_init_guard(caller)?;
-    let cluster_id =
-        load_cluster_id(caller)?.ok_or_else(|| "cluster is not initialized".to_string())?;
-    let local_identity = load_node_identity(caller)?
-        .ok_or_else(|| "local node identity is not initialized".to_string())?;
-    if node_id == local_identity.node_id().to_string() {
-        return Err("local member must use cluster leave, not self-revocation".to_string());
-    }
-    let mut state = require_membership_state(caller, cluster_id)?;
-    let local_member =
-        active_valid_member(&state, &local_identity.node_id().to_string(), now_unix_ms())?;
-    if local_member.capabilities.consensus_role != ClusterConsensusRole::Voter {
-        return Err("only an active voter may revoke another member".to_string());
-    }
-    let member = state
-        .members
-        .get_mut(&node_id)
-        .ok_or_else(|| "member is unknown".to_string())?;
-    if member.state == ClusterMemberState::Revoked {
-        return Ok(MemberCredentialResult {
-            member: member.clone(),
-        });
-    }
-    if member.state == ClusterMemberState::Left {
-        return Err("left member cannot be revoked".to_string());
-    }
-    member.state = ClusterMemberState::Revoked;
-    member.updated_at_unix_ms = now_unix_ms();
-    let member = member.clone();
-    store_membership_state(caller, &state)?;
-    Ok(MemberCredentialResult { member })
 }
 
 fn advertise_local_endpoint(

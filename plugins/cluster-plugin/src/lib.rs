@@ -1343,8 +1343,11 @@ async fn remove_consensus_voter(
             .retain(|member| member.node_id == req.authorization.target_node_id);
         return Ok(left);
     }
-    let proposed =
-        consensus_membership::removal_plan(&membership.members, &req.authorization.target_node_id)?;
+    let proposed = consensus_membership::removal_plan(
+        &membership.members,
+        &req.authorization.target_node_id,
+        &req.authorization.actor_node_id,
+    )?;
     apply_signed_voter_transition(
         ctx,
         &req.authorization,
@@ -1355,6 +1358,90 @@ async fn remove_consensus_voter(
     )
     .await
     .map_err(|failure| failure.to_string())
+}
+
+/// Revoke the member `target` for the whole cluster, as this voter: out of the voters if it is
+/// one, and its record changed, at whichever node leads.
+///
+/// A leader that is revoked can take itself out of the voters, but then no longer change its
+/// record. That is asked of the next leader, as is all of it when leadership changed meanwhile.
+///
+/// # Errors
+/// Refuses this machine itself, one that is no member or left, and a caller that is no active
+/// voter; and fails when no leader finished it in time.
+async fn revoke_member(
+    ctx: &NativeServiceContext,
+    target: &str,
+    nodes: &consensus_network::ConsensusNodeRegistry,
+    trust: &member_trust::Passes,
+    activation_caller: Option<&Arc<bmux_plugin::TypedServiceCaller>>,
+) -> Result<bmux_cluster_plugin_api::cluster_types::MemberCredentialResult, String> {
+    let target = target.parse::<NodeId>()?.to_string();
+    let identity = load_node_identity(ctx)?
+        .ok_or_else(|| "local node identity is not initialized".to_string())?;
+    let local = identity.node_id().to_string();
+    if target == local {
+        return Err("local member must use cluster leave, not self-revocation".to_string());
+    }
+    let deadline = bmux_plugin_sdk::rt::time::Instant::now() + consensus_runtime::QUORUM_WAIT;
+    let mut unfinished = None;
+    loop {
+        let committed = authoritative_members_via(ctx, nodes, activation_caller).await?;
+        let member_of = |id: &str| committed.members.iter().find(|member| member.node_id == id);
+        let member = member_of(&target).ok_or_else(|| "member is unknown".to_string())?;
+        match member.state {
+            ClusterMemberState::Active => {}
+            ClusterMemberState::Revoked => {
+                remember_members(ctx, &committed.members)?;
+                return Ok(
+                    bmux_cluster_plugin_api::cluster_types::MemberCredentialResult {
+                        member: member.clone(),
+                    },
+                );
+            }
+            ClusterMemberState::Left => return Err("left member cannot be revoked".to_string()),
+        }
+        if !member_of(&local).is_some_and(|member| {
+            member.state == ClusterMemberState::Active
+                && member.capabilities.consensus_role == ClusterConsensusRole::Voter
+        }) {
+            return Err("only an active voter may revoke another member".to_string());
+        }
+        if let Some(reason) = unfinished.take()
+            && bmux_plugin_sdk::rt::time::Instant::now() >= deadline
+        {
+            return Err(format!("the member is not revoked yet: {reason}"));
+        }
+        let proposed = consensus_membership::removal_plan(&committed.members, &target, &local)?;
+        let authorization = consensus_membership::authorize_voter_change(
+            &member.cluster_id,
+            bmux_cluster_plugin_api::cluster_types::ConsensusVoterChangeAction::Remove,
+            &target,
+            &identity,
+            committed
+                .membership_epoch
+                .as_deref()
+                .ok_or("committed membership epoch unavailable")?,
+            &committed.members,
+            &proposed,
+        )?;
+        match apply_signed_voter_transition(
+            ctx,
+            &authorization,
+            &proposed,
+            nodes,
+            trust,
+            activation_caller,
+        )
+        .await
+        {
+            // Done, or a leader took itself out, which the next one does not do: however long
+            // that took, what is left is asked for.
+            Ok(_) => {}
+            Err(VoterChangeFailure::LeadershipChanged(reason)) => unfinished = Some(reason),
+            Err(failure @ VoterChangeFailure::Refused(_)) => return Err(failure.to_string()),
+        }
+    }
 }
 
 /// Definition for a one-command instance.
@@ -2331,7 +2418,7 @@ mod tests {
     #[allow(clippy::too_many_lines)]
     fn enrollment_rotation_revocation_and_member_revocation_fail_closed() {
         let issuer = FakeRuntime::default();
-        let issuer_identity = load_or_create_node_identity(&issuer).unwrap();
+        load_or_create_node_identity(&issuer).unwrap();
         initialize_cluster(&issuer, None, None).unwrap();
         let joiner = FakeRuntime::default();
         let joiner_identity = load_or_create_node_identity(&joiner).unwrap();
@@ -2443,14 +2530,10 @@ mod tests {
         assert_eq!(rotated.public_key, original_member.public_key);
         verify_membership_credential(&rotated, now_unix_ms()).unwrap();
 
-        let revoked = revoke_member(&issuer, &joiner_identity.node_id().to_string())
-            .unwrap()
-            .member;
-        assert_eq!(revoked.state, ClusterMemberState::Revoked);
-        let retried = revoke_member(&issuer, &joiner_identity.node_id().to_string())
-            .unwrap()
-            .member;
-        assert_eq!(retried, revoked);
+        let mut revoked = rotated;
+        revoked.state = ClusterMemberState::Revoked;
+        revoked.updated_at_unix_ms += 1;
+        remember_members(&issuer, &[revoked]).unwrap();
         assert!(
             create_peer_auth_challenge(
                 &issuer,
@@ -2460,11 +2543,6 @@ mod tests {
             )
             .unwrap_err()
             .contains("not active")
-        );
-        assert!(
-            revoke_member(&issuer, &issuer_identity.node_id().to_string())
-                .unwrap_err()
-                .contains("self-revocation")
         );
     }
 

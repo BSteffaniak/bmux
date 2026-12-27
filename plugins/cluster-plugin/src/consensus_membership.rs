@@ -68,21 +68,36 @@ pub fn authorize_voter_change(
     Ok(auth)
 }
 
-/// Constructs the exact removal plan without introducing unsigned timestamps.
+/// Constructs the exact plan by which `actor` takes `target` out of the cluster.
+///
+/// A voter that takes itself out has left, and a member another one takes out is revoked. No
+/// unsigned timestamps are introduced.
+///
 /// # Errors
-/// Rejects unknown or inactive targets.
-pub fn removal_plan(current: &[ClusterMember], target: &str) -> Result<Vec<ClusterMember>, String> {
+/// Rejects unknown or inactive targets, and an observer that takes itself out, which changes no
+/// voters.
+pub fn removal_plan(
+    current: &[ClusterMember],
+    target: &str,
+    actor: &str,
+) -> Result<Vec<ClusterMember>, String> {
+    let leaves = actor == target;
     let mut proposed = current.to_vec();
     let member = proposed
         .iter_mut()
         .find(|member| member.node_id == target)
-        .ok_or("removed consensus voter is not a member")?;
-    if member.state != ClusterMemberState::Active
-        || member.capabilities.consensus_role != ClusterConsensusRole::Voter
-    {
+        .ok_or("removed member is not a member")?;
+    if member.state != ClusterMemberState::Active {
+        return Err("removed member is not active".into());
+    }
+    if leaves && member.capabilities.consensus_role != ClusterConsensusRole::Voter {
         return Err("removed member is not an active voter".into());
     }
-    member.state = ClusterMemberState::Left;
+    member.state = if leaves {
+        ClusterMemberState::Left
+    } else {
+        ClusterMemberState::Revoked
+    };
     member.updated_at_unix_ms = member
         .updated_at_unix_ms
         .checked_add(1)
@@ -202,6 +217,7 @@ pub fn verify_voter_change_authorization(
             if crate::control_codec::canonical_members_digest(&removal_plan(
                 current,
                 &auth.target_node_id,
+                &auth.actor_node_id,
             )?)? != auth.proposed_members_digest
             {
                 return Err("voter removal may not modify other committed members".into());
@@ -720,25 +736,30 @@ mod tests {
             &reordered,
         )
         .unwrap();
-        let removed = removal_plan(&proposed, &proposed[1].node_id).unwrap();
-        let auth = authorize_voter_change(
-            &current[0].cluster_id,
-            ConsensusVoterChangeAction::Remove,
-            &proposed[1].node_id,
-            &issuer,
-            "epoch-2",
-            &proposed,
-            &removed,
-        )
-        .unwrap();
-        verify_voter_change_authorization(
-            &auth,
-            &current[0].cluster_id,
-            "epoch-2",
-            &proposed,
-            &removed,
-        )
-        .unwrap();
+        let remove = |removed: &[ClusterMember]| {
+            let auth = authorize_voter_change(
+                &current[0].cluster_id,
+                ConsensusVoterChangeAction::Remove,
+                &proposed[1].node_id,
+                &issuer,
+                "epoch-2",
+                &proposed,
+                removed,
+            )
+            .unwrap();
+            verify_voter_change_authorization(
+                &auth,
+                &current[0].cluster_id,
+                "epoch-2",
+                &proposed,
+                removed,
+            )
+        };
+        let revoked = removal_plan(&proposed, &proposed[1].node_id, &proposed[0].node_id).unwrap();
+        remove(&revoked).unwrap();
+        // Another member cannot say that it left.
+        let left = removal_plan(&proposed, &proposed[1].node_id, &proposed[1].node_id).unwrap();
+        remove(&left).unwrap_err();
     }
 
     #[test]
@@ -867,6 +888,41 @@ mod tests {
         }
     }
 
+    /// Who takes a member out decides what it is from then on: it left, or it was revoked.
+    #[test]
+    fn a_member_leaves_by_itself_and_is_revoked_by_another() {
+        let of = |id, role| member(NodeId::from(id), role, ClusterMemberState::Active);
+        let (voter, other) = (
+            of(1, ClusterConsensusRole::Voter),
+            of(2, ClusterConsensusRole::Voter),
+        );
+        let observer = of(3, ClusterConsensusRole::ObserverEdge);
+        let members = [voter.clone(), other.clone(), observer.clone()];
+        let state = |target: &ClusterMember, actor: &ClusterMember| {
+            removal_plan(&members, &target.node_id, &actor.node_id).map(|plan| {
+                plan.into_iter()
+                    .find(|member| member.node_id == target.node_id)
+                    .unwrap()
+                    .state
+            })
+        };
+        assert_eq!(state(&voter, &voter), Ok(ClusterMemberState::Left));
+        assert_eq!(state(&voter, &other), Ok(ClusterMemberState::Revoked));
+        assert_eq!(state(&observer, &other), Ok(ClusterMemberState::Revoked));
+        // Its leave changes no voters.
+        assert!(state(&observer, &observer).is_err());
+
+        // Revoked, it can neither leave nor be taken out once more.
+        let revoked = removal_plan(&members, &voter.node_id, &other.node_id).unwrap();
+        assert!(removal_plan(&revoked, &voter.node_id, &other.node_id).is_err());
+        assert!(removal_plan(&revoked, &voter.node_id, &voter.node_id).is_err());
+        let record = revoked
+            .iter()
+            .find(|member| member.node_id == voter.node_id)
+            .unwrap();
+        assert!(crate::membership::leave_record(record).is_err());
+    }
+
     #[test]
     fn leave_acceptance_repeats_the_voter_removal_record_exactly() {
         let voter = member(
@@ -874,7 +930,8 @@ mod tests {
             ClusterConsensusRole::Voter,
             ClusterMemberState::Active,
         );
-        let removed = removal_plan(std::slice::from_ref(&voter), &voter.node_id).unwrap();
+        let removed =
+            removal_plan(std::slice::from_ref(&voter), &voter.node_id, &voter.node_id).unwrap();
         let accepted = crate::membership::leave_record(&voter).unwrap();
         assert_eq!(accepted, removed[0]);
         // Accepted after the removal committed: unchanged, so the same command.

@@ -359,11 +359,14 @@ impl bmux_cluster_plugin_api::cluster_command::v1::ClusterCommand for ClusterPlu
         let ctx = admitted(cx)?;
         let req = ClusterCommandMemberRevokeRequest { node_id };
         let nodes = &self.nodes;
+        let trust = &self.trust;
+        let activation_caller = self.activation_caller().ok();
+        let activation_caller = activation_caller.as_ref();
         serving(ctx, async {
             // Without this node's consensus the revocation would stay on this
             // machine while every other member kept trusting the revoked one:
             // refuse before changing anything.
-            let node = nodes
+            nodes
                 .clone()
                 .get(
                     *load_or_create_node_identity(ctx)
@@ -376,13 +379,9 @@ impl bmux_cluster_plugin_api::cluster_command::v1::ClusterCommand for ClusterPlu
                         "cluster consensus is not running on this machine, so the revocation would not reach the other members; start bmux here (its server runs consensus) and run the revoke again",
                     )
                 })?;
-            let result = revoke_member(ctx, &req.node_id)
-                .map_err(|error| ServiceResponse::error("member_revoke_failed", error))?;
-            let principal_id = result.member.credential_issuer_node_id.clone();
-            consensus_membership::publish_members(node, &principal_id, [result.member.clone()])
+            revoke_member(ctx, &req.node_id, nodes, trust, activation_caller)
                 .await
-                .map_err(|error| ServiceResponse::error("member_revoke_failed", error))?;
-            Ok(result)
+                .map_err(|error| ServiceResponse::error("member_revoke_failed", error))
         })
         .await
     }
