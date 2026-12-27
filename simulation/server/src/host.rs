@@ -78,7 +78,9 @@ impl Process {
         // On the server's executor, where what they spawn then lives.
         let plugins = if with_panes {
             let host = server.clone();
-            let loading = runtime.handle().spawn(async move { panes::load(&host).await });
+            let loading = runtime
+                .handle()
+                .spawn(async move { panes::load(&host).await });
             match switchy_async::time::timeout(SETTLE, loading).await {
                 Ok(Ok(loaded)) => Some(loaded?),
                 Ok(Err(error)) => return Err(format!("the plugins panicked: {error}")),
@@ -120,9 +122,10 @@ impl Process {
     pub fn crash(self) {
         self.runtime.shutdown_now();
         self.stop.store(true, Ordering::SeqCst);
-        drop(self.plugins);
+        bmux_playbook_plugin::simulation::killed(|| drop(self.plugins));
         drop(self.server);
         panes::close_terminals();
+        switchy_pty::simulator::close_pipes();
         close_files();
     }
 
@@ -134,20 +137,25 @@ impl Process {
     pub async fn stop(mut self) -> Result<(), String> {
         self.server.request_shutdown();
         let ended = switchy_async::time::timeout(SETTLE, &mut self.running).await;
-        if let Some(plugins) = self.plugins.take() {
+        // However that goes, the process ends then.
+        let unloaded = if let Some(plugins) = self.plugins.take() {
             let unloading = self
                 .runtime
                 .handle()
                 .spawn(async move { panes::unload(plugins).await });
             match switchy_async::time::timeout(SETTLE, unloading).await {
-                Ok(Ok(unloaded)) => unloaded?,
-                Ok(Err(error)) => return Err(format!("unloading the plugins panicked: {error}")),
-                Err(_) => return Err("the plugins never unloaded".to_string()),
+                Ok(Ok(unloaded)) => unloaded,
+                Ok(Err(error)) => Err(format!("unloading the plugins panicked: {error}")),
+                Err(_) => Err("the plugins never unloaded".to_string()),
             }
-        }
+        } else {
+            Ok(())
+        };
         self.runtime.shutdown_now();
         self.stop.store(true, Ordering::SeqCst);
+        switchy_pty::simulator::close_pipes();
         close_files();
+        unloaded?;
         match ended {
             Ok(Ok(result)) => result,
             Ok(Err(error)) => Err(format!("the server panicked: {error}")),

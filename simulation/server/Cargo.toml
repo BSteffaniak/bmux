@@ -20,6 +20,9 @@ bmux_pane_runtime_plugin_api = { workspace = true }
 bmux_pane_runtime_plugin_client = { workspace = true }
 bmux_permissions_plugin = { workspace = true }
 bmux_session_models = { workspace = true }
+bmux_playbook = { workspace = true, features = ["runtime", "simulator"] }
+bmux_playbook_plugin = { workspace = true, features = ["simulator"] }
+bmux_playbook_plugin_api = { workspace = true }
 bmux_plugin = { workspace = true, features = ["simulator"] }
 bmux_plugin_runtime = { workspace = true, features = ["simulator"] }
 bmux_plugin_sdk = { workspace = true }

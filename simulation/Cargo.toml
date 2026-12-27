@@ -32,6 +32,9 @@ bmux_clients_plugin = { path = "../plugins/clients-plugin", default-features = f
 bmux_connections_plugin = { path = "../plugins/connections-plugin", default-features = false }
 bmux_connections_plugin_api = { path = "../plugins/connections-plugin-api", default-features = false }
 bmux_contexts_plugin = { path = "../plugins/contexts-plugin", default-features = false }
+bmux_playbook = { path = "../packages/playbook", default-features = false }
+bmux_playbook_plugin = { path = "../plugins/playbook-plugin", default-features = false }
+bmux_playbook_plugin_api = { path = "../plugins/playbook-plugin-api", default-features = false }
 bmux_plugin = { path = "../packages/plugin", default-features = false }
 bmux_permissions_plugin = { path = "../plugins/permissions-plugin", default-features = false }
 bmux_recording_bootstrap = { path = "../packages/recording-bootstrap", default-features = false }

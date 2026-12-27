@@ -21,3 +21,6 @@
 50 SERVER_SIM_PANES=1 # a recording marked interrupted after a kill had not been synced, and a power cut then took events its manifest counted
 126 SERVER_SIM_PANES=1 # the same
 185 SERVER_SIM_PANES=1 # a power cut left a hole within an event, and no reader got past it
+15 SERVER_SIM_PANES=1 # the program playing a playbook went on after its server was killed
+20 SERVER_SIM_PANES=1 # the same
+142 SERVER_SIM_PANES=1 # not a bug: four clients waited for a server to start, and one's greeting took longer than the five seconds a server waits

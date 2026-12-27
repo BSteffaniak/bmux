@@ -9,7 +9,8 @@
 //!
 //! The journal stands in for a plugin; everything between the two ends of a call is bmux's own.
 //! In half the runs the server also has the real plugins behind panes, and two clients type
-//! into one (`panes`) while a third makes, names and moves tabs (`tabs`).
+//! into one (`panes`) while a third makes, names and moves tabs (`tabs`), a fourth records
+//! (`recordings`) and a fifth has playbooks run (`playbooks`).
 //!
 //! Invariants checked:
 //!
@@ -33,12 +34,16 @@
 //! 12. Every server lists the recordings started before it, each ended. One that was stopped, by a
 //!     client or with its server, holds every event answered, in order; one that was cut short
 //!     holds those answered two seconds before, and none without the ones before it.
+//! 13. A playbook the server runs plays as many actions as it was allowed, and settles when it is
+//!     stopped, whatever its program does; what it ran in is gone then. No program outlives its
+//!     server.
 
 #![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
 #![warn(clippy::all, clippy::pedantic, clippy::nursery)]
 
 pub mod host;
 mod panes;
+mod playbooks;
 mod recordings;
 mod tabs;
 
@@ -84,6 +89,8 @@ pub enum Invariant {
     Arranged,
     /// 12.
     Recorded,
+    /// 13.
+    Played,
 }
 
 impl sim_support::invariants::Invariant for Invariant {
@@ -100,6 +107,7 @@ impl sim_support::invariants::Invariant for Invariant {
         Self::Restored,
         Self::Arranged,
         Self::Recorded,
+        Self::Played,
     ];
 
     fn statement(self) -> &'static str {
@@ -116,6 +124,7 @@ impl sim_support::invariants::Invariant for Invariant {
             Self::Restored => "a saved session and its pane are there after every restart",
             Self::Arranged => "tabs are named and ordered as their client was last answered",
             Self::Recorded => "recordings outlast their server, with what it had written",
+            Self::Played => "a playbook plays as told, settles and leaves no program behind",
         }
     }
 
@@ -203,6 +212,8 @@ struct Machine {
     tabs: tabs::Tabs,
     /// What its recorder recorded.
     recordings: recordings::Recordings,
+    /// The playbooks its server runs.
+    playbooks: Arc<playbooks::Playbooks>,
     /// Whether its server has the plugins that give it panes.
     with_panes: bool,
     violations: Mutex<Vec<String>>,
@@ -283,6 +294,11 @@ async fn identity(machine: &Machine, name: &str) -> Option<Uuid> {
     Some(id)
 }
 
+/// How long a server waits for a client's greeting before it hangs up
+/// (`DEFAULT_HANDSHAKE_TIMEOUT`). A starting server shares the one executor with every client
+/// that waited for it, which has taken a greeting 4.9 s.
+const GREETING: Duration = Duration::from_secs(5);
+
 /// Connect, waiting out a server that is down.
 async fn connect(machine: &Machine, name: &str) -> Option<Connected> {
     let id = identity(machine, name).await?;
@@ -290,12 +306,18 @@ async fn connect(machine: &Machine, name: &str) -> Option<Connected> {
     while !deadline.remaining().is_zero() {
         let downs = machine.downs.load(Ordering::SeqCst);
         let up = machine.up.load(Ordering::SeqCst);
+        let started = switchy_time::Instant::now();
         match BmuxClient::connect_with_principal(&machine.endpoint, ANSWER, name, id).await {
             Ok(client) => {
                 checked(Invariant::Greeted);
                 return Some(Connected { client, downs });
             }
-            Err(error) if up && machine.unbroken_since(downs) && !is_busy(&error) => {
+            Err(error)
+                if up
+                    && machine.unbroken_since(downs)
+                    && !is_busy(&error)
+                    && started.elapsed() < GREETING =>
+            {
                 machine.fail(
                     Invariant::Greeted,
                     format!("{name} could not connect to a running server: {error:?}"),
@@ -435,6 +457,7 @@ fn start_run() -> io::Result<System> {
         });
     }
     host::prepare_machine()?;
+    playbooks::install()?;
     switchy_pty::simulator::register_program("sh", panes::shell);
     switchy_pty::simulator::register_program("git", tabs::git);
     switchy_pty::simulator::register_program("hostname", tabs::hostname);
@@ -466,6 +489,8 @@ async fn operate(machine: &Machine, mut server: Process, crashes: u64) -> Option
                     machine.tabs.keep(machine.tabs.seen(downs));
                     machine.recordings.stopped();
                 }
+                // It says so, and keeps what tells what is left.
+                Err(_) if machine.playbooks.may_leave_a_mess(downs) => {}
                 Err(error) => machine.fail(Invariant::Stops, error),
             }
             server = start(machine).await?;
@@ -482,8 +507,11 @@ async fn operate(machine: &Machine, mut server: Process, crashes: u64) -> Option
             bmux_simvar_tui::Tone::Info,
         );
         server.crash();
-        if power && let Err(error) = host::cut_power() {
-            machine.fail(Invariant::StaysUp, format!("the machine: {error}"));
+        if power {
+            playbooks::lose_power(machine).await;
+            if let Err(error) = host::cut_power() {
+                machine.fail(Invariant::StaysUp, format!("the machine: {error}"));
+            }
         }
         if one_in(2) {
             switchy_async::time::sleep(Duration::from_millis(draw(100))).await;
@@ -534,8 +562,11 @@ async fn start(machine: &Machine) -> Option<Process> {
 async fn stop(machine: &Machine, server: Process) {
     let mut watching = connect(machine, "watching").await;
     checked(Invariant::Stops);
+    let downs = machine.downs.load(Ordering::SeqCst);
     machine.goes_down();
-    if let Err(error) = server.stop().await {
+    if let Err(error) = server.stop().await
+        && !machine.playbooks.may_leave_a_mess(downs)
+    {
         machine.fail(Invariant::Stops, error);
     }
     if let Some(watching) = &mut watching
@@ -600,9 +631,17 @@ pub async fn run_workload() -> Result<(), Vec<String>> {
         panes: panes::Panes::default(),
         tabs: tabs::Tabs::default(),
         recordings: recordings::Recordings::default(),
+        playbooks: Arc::default(),
         with_panes: draws_panes(),
         violations: Mutex::new(Vec::new()),
     });
+    for (name, program) in [
+        ("bmux", playbooks::bmux as fn(&mut _, &_) -> i32),
+        (playbooks::WATCH, playbooks::watch),
+    ] {
+        let playbooks = Arc::clone(&machine.playbooks);
+        switchy_pty::simulator::register_program(name, move |process| program(process, &playbooks));
+    }
     let clients = 1 + draw(4);
     let crashes = draw(4);
     sim_support::shape(vec![
@@ -631,7 +670,16 @@ pub async fn run_workload() -> Result<(), Vec<String>> {
             let count = 1 + draw_from("server_recordings", 4);
             switchy_async::task::spawn(recordings::client(Arc::clone(&machine), count))
         });
+        let playing = machine.with_panes.then(|| {
+            let count = 1 + draw_from("server_playbooks", 3);
+            switchy_async::task::spawn(playbooks::client(Arc::clone(&machine), count))
+        });
         let server = operate(&machine, server, crashes).await;
+        if let Some(playing) = playing
+            && let Err(error) = playing.await
+        {
+            machine.fail(Invariant::Played, format!("a client died: {error}"));
+        }
         if let Some(recording) = recording
             && let Err(error) = recording.await
         {
@@ -658,6 +706,7 @@ pub async fn run_workload() -> Result<(), Vec<String>> {
             finish(&machine, server, &sent).await;
         }
     }
+    playbooks::check_gone(&machine).await;
     drain_threads(&machine).await;
     sim_support::finish_run();
     let violations = std::mem::take(

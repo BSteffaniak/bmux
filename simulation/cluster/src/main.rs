@@ -9,7 +9,7 @@
 #![warn(clippy::all, clippy::pedantic, clippy::nursery)]
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    cluster::print_logs();
+    sim_support::print_logs("CLUSTER_SIM_LOG");
     let args: Vec<String> = std::env::args().skip(1).collect();
     sim_support::main(
         sim_support::Simulation {

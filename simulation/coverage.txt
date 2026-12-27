@@ -41,9 +41,13 @@ simulated bmux_pane_runtime_plugin_api
 simulated bmux_pane_runtime_plugin_client
 simulated bmux_pane_runtime_state
 simulated bmux_perf_telemetry
+simulated bmux_performance_plugin_api
 simulated bmux_performance_state
 simulated bmux_permissions_plugin
 simulated bmux_permissions_plugin_api
+partial bmux_playbook
+partial bmux_playbook_plugin
+simulated bmux_playbook_plugin_api
 partial bmux_plugin
 simulated bmux_plugin_ident
 partial bmux_plugin_runtime
@@ -78,6 +82,7 @@ simulated bmux_tabs_plugin
 simulated bmux_tabs_plugin_api
 simulated bmux_terminal_grid
 simulated bmux_terminal_protocol
+simulated bmux_theme_plugin_api
 simulated bmux_toml
 partial bmux_tui
 simulated bmux_unicode_segmentation

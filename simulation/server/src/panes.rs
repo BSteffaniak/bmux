@@ -54,6 +54,7 @@ pub async fn load(server: &BmuxServer) -> Result<Arc<TestHost>, String> {
         bmux_workspaces_plugin::plugin_crate(),
         bmux_tabs_plugin::plugin_crate(),
         bmux_recording_plugin::plugin_crate(),
+        bmux_playbook_plugin::plugin_crate(),
     ] {
         host = host.load(plugin).await.map_err(|error| error.to_string())?;
     }

@@ -157,20 +157,6 @@ fn one_in(n: u64) -> bool {
     draw(n) == 0
 }
 
-/// Print bmux's own logs too, when `CLUSTER_SIM_LOG` holds a filter for them (`debug`, or
-/// `bmux_cluster_plugin=debug`).
-pub fn print_logs() {
-    // simulation-safe: an input from the host, read before any run
-    let Ok(filter) = std::env::var("CLUSTER_SIM_LOG") else {
-        return;
-    };
-    let layer = switchy_log::fmt::FmtLayer::new(switchy_log::fmt::Stderr);
-    let _ = switchy_log::set_global_default(switchy_log::registry::Registry::new(
-        switchy_log::filter::Filter::new(&filter),
-        vec![Box::new(layer)],
-    ));
-}
-
 /// Put what happens on the run's timeline, and print it when `CLUSTER_SIM_LOG` is set.
 fn log(who: &str, what: impl std::fmt::Display) {
     // simulation-safe: an input from the host, which only prints

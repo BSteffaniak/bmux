@@ -277,6 +277,20 @@ pub fn event(kind: &str, label: impl Into<String>, tone: Tone) {
     }
 }
 
+/// Print bmux's own logs too, when the host's variable `variable` holds a filter for them
+/// (`debug`, or `bmux_server=debug`).
+pub fn print_logs(variable: &str) {
+    // simulation-safe: an input from the host, read before any run
+    let Ok(filter) = std::env::var(variable) else {
+        return;
+    };
+    let layer = switchy_log::fmt::FmtLayer::new(switchy_log::fmt::Stderr);
+    let _ = switchy_log::set_global_default(switchy_log::registry::Registry::new(
+        switchy_log::filter::Filter::new(&filter),
+        vec![Box::new(layer)],
+    ));
+}
+
 /// Describe what the run exercised (`personality:windows`, `crash`, …); the fleet counts runs
 /// by these and splits its outcomes by them.
 pub fn shape(tags: Vec<String>) {

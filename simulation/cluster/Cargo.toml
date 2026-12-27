@@ -23,7 +23,6 @@ simvar = { workspace = true, features = ["fs", "random", "thread", "time"] }
 switchy_async = { workspace = true, features = ["macros", "sync", "thread-simulator", "time"] }
 switchy_env = { workspace = true, features = ["simulator"] }
 switchy_fs = { workspace = true, features = ["simulator", "sync"] }
-switchy_log = { workspace = true, features = ["fmt"] }
 switchy_network     = { workspace = true }
 switchy_p2p         = { workspace = true, features = ["simulator", "test-utils"] }
 # iroh, linked beside the simulated endpoints but never run, reaches `getrandom` 0.4, which

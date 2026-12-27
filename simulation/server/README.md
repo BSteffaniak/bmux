@@ -17,12 +17,15 @@ The journal is a service handler standing in for a plugin; everything between
 the two ends of a call is bmux's own.
 
 In half the runs the server also loads the real sessions, contexts, clients,
-permissions, snapshot, workspaces, tabs, pane runtime and recording plugins, bundled into the
+permissions, snapshot, workspaces, tabs, pane runtime, recording and playbook plugins, bundled into the
 program, and two clients type lines into one shared pane and read its screen, reconnecting when the server dies. A third
 makes, names and moves tabs, whose status the tabs plugin asks simulated `git`
 (which sometimes never answers) and `hostname` programs for. A fourth starts
 recordings of everything, writes events of its own into them, and stops them or
-leaves them open for up to ten seconds; no run exports one. The
+leaves them open for up to ten seconds; no run exports one. A fifth has the
+server run playbooks, steps through, resumes and stops them. The `bmux` that plays
+one is a simulated program that uses the engine's real control channel and whose
+actions only take time; sometimes it is too old, hangs, or dies midway. The
 pane's shell is a small simulated program on `switchy_pty`'s simulated terminal.
 `SERVER_SIM_PANES=1` (or `0`) makes every run do so (or none). The plugins are
 loaded by the plugin test host rather than by the CLI's own loader. Such a server
@@ -33,6 +36,8 @@ plugin may take to save a change by itself, and then what the clients saw before
 must outlast the crash though nobody asked for a save. Half
 the time a server is left up until a tab change is answered, so that there is
 something to lose.
+
+`SERVER_SIM_LOG=debug` (or `bmux_server=debug`) prints bmux's own logs.
 
 `tests/processes.rs` starts simulated processes through the plugin SDK's process
 API, as a plugin does. `tests/storage.rs` cuts the power after a plugin was told its
@@ -62,6 +67,9 @@ Invariants checked:
     stopped, by a client or with its server, holds every event answered, in order;
     one that was cut short holds those answered two seconds before, and none
     without the ones before it.
+13. A playbook the server runs plays as many actions as it was allowed, and settles
+    when it is stopped, whatever its program does; what it ran in is gone then. No
+    program outlives its server.
 
 Its first runs found two bugs: one failed accept ended the server with every
 session in it, and a client that kept reading was disconnected when one large
@@ -69,7 +77,11 @@ answer took more than five seconds. Invariant 10 found that a power cut could ta
 the saved sessions away with the directory they were saved in, which nobody had made
 durable. Invariant 12 found two more a power cut showed: a recording recovered after
 a kill was marked complete before its events were on the disk, and one with a
-hole within an event could not be read past it. Two bugs planted in it (a short write
+hole within an event could not be read past it. Invariant 13 found that the program
+playing a playbook went on without its server after a crash. `tests/playbooks.rs`
+looks at one attempt over many schedules, and found that one which had cleaned up could
+be told to have failed, and that a report nobody could read kept a program from
+being stopped. Two bugs planted in it (a short write
 that skips bytes, an answer sent before its entry is stored) are each caught
 within 20 runs; one planted in the pane runtime (a client that attaches takes
 away the first one's right to type) fails 58 of 60 runs with panes; one in the

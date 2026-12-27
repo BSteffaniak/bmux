@@ -778,6 +778,9 @@ dependencies = [
 [[package]]
 name = "bmux_keybind"
 version = "0.0.1-alpha.5"
+dependencies = [
+ "serde",
+]
 
 [[package]]
 name = "bmux_keyboard"
@@ -909,6 +912,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "bmux_performance_plugin_api"
+version = "0.0.1-alpha.5"
+dependencies = [
+ "bmux_codec",
+ "bmux_ipc",
+ "bmux_performance_state",
+ "bmux_plugin_schema_macros",
+ "bmux_plugin_sdk",
+ "bmux_theme_plugin_api",
+ "serde",
+ "serde_json",
+ "switchy_uuid",
+]
+
+[[package]]
 name = "bmux_performance_state"
 version = "0.0.1-alpha.5"
 dependencies = [
@@ -948,6 +966,88 @@ dependencies = [
  "bmux_plugin_sdk",
  "serde",
  "switchy_uuid",
+]
+
+[[package]]
+name = "bmux_playbook"
+version = "0.0.1-alpha.5"
+dependencies = [
+ "bmux_appearance",
+ "bmux_attach_layout_protocol",
+ "bmux_attach_pipeline",
+ "bmux_cell_geometry",
+ "bmux_cli_args",
+ "bmux_client",
+ "bmux_clients_plugin_api",
+ "bmux_config",
+ "bmux_context_state",
+ "bmux_contexts_plugin_api",
+ "bmux_error",
+ "bmux_fonts",
+ "bmux_ipc",
+ "bmux_keybind",
+ "bmux_keyboard",
+ "bmux_pane_runtime_plugin_api",
+ "bmux_pane_runtime_plugin_client",
+ "bmux_performance_plugin_api",
+ "bmux_performance_state",
+ "bmux_plugin",
+ "bmux_plugin_runtime",
+ "bmux_plugin_sdk",
+ "bmux_raster",
+ "bmux_recording_plugin_api",
+ "bmux_recording_protocol",
+ "bmux_sandbox_meta",
+ "bmux_session_models",
+ "bmux_sessions_plugin_api",
+ "bmux_tabs_plugin_api",
+ "bmux_terminal",
+ "bmux_terminal_grid",
+ "bmux_toml",
+ "bmux_unicode_segmentation",
+ "libc",
+ "serde",
+ "serde_json",
+ "switchy_async",
+ "switchy_digest",
+ "switchy_env",
+ "switchy_fs",
+ "switchy_log",
+ "switchy_regex",
+ "switchy_thread",
+ "switchy_uuid",
+]
+
+[[package]]
+name = "bmux_playbook_plugin"
+version = "0.0.1-alpha.5"
+dependencies = [
+ "bmux_cli_args",
+ "bmux_error",
+ "bmux_playbook",
+ "bmux_playbook_plugin_api",
+ "bmux_plugin",
+ "bmux_plugin_schema_macros",
+ "bmux_plugin_sdk",
+ "serde",
+ "serde_json",
+ "switchy_env",
+ "switchy_fs",
+ "switchy_process",
+ "switchy_thread",
+ "switchy_time",
+ "switchy_uuid",
+]
+
+[[package]]
+name = "bmux_playbook_plugin_api"
+version = "0.0.1-alpha.5"
+dependencies = [
+ "bmux_ipc",
+ "bmux_plugin_schema_macros",
+ "bmux_plugin_sdk",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -1286,6 +1386,17 @@ name = "bmux_replay_marker"
 version = "0.0.1-alpha.5"
 
 [[package]]
+name = "bmux_sandbox_meta"
+version = "0.0.1-alpha.5"
+dependencies = [
+ "bmux_config",
+ "bmux_error",
+ "serde",
+ "serde_json",
+ "switchy_uuid",
+]
+
+[[package]]
 name = "bmux_scene_protocol"
 version = "0.0.1-alpha.5"
 dependencies = [
@@ -1577,6 +1688,18 @@ dependencies = [
  "bmux_wipe",
  "serde",
  "web-time",
+]
+
+[[package]]
+name = "bmux_theme_plugin_api"
+version = "0.0.1-alpha.5"
+dependencies = [
+ "bmux_codec",
+ "bmux_ipc",
+ "bmux_plugin_schema_macros",
+ "bmux_plugin_sdk",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -1887,7 +2010,6 @@ dependencies = [
  "switchy_async",
  "switchy_env",
  "switchy_fs",
- "switchy_log",
  "switchy_network",
  "switchy_p2p",
  "switchy_random",
@@ -5255,6 +5377,9 @@ dependencies = [
  "bmux_pane_runtime_plugin_api",
  "bmux_pane_runtime_plugin_client",
  "bmux_permissions_plugin",
+ "bmux_playbook",
+ "bmux_playbook_plugin",
+ "bmux_playbook_plugin_api",
  "bmux_plugin",
  "bmux_plugin_runtime",
  "bmux_plugin_sdk",
@@ -5362,6 +5487,7 @@ dependencies = [
  "bmux_tui_components",
  "simvar",
  "switchy_deflate",
+ "switchy_log",
  "switchy_pty",
  "switchy_simulation",
  "switchy_thread",
