@@ -4705,9 +4705,11 @@ impl Resumed {
         for (origin, f) in items {
             Self::default().walk(f, origin.y, info, carry, y, &mut texts);
         }
-        self.left
-            .iter()
-            .all(|(node, from)| texts.left.get(node).is_some_and(|left| left <= from))
+        // (Text after the first still to come may be above it, in the columns beside it.)
+        self.left.iter().all(|(node, from)| {
+            texts.left.get(node).is_some_and(|left| left <= from)
+                && texts.shown.get(node).is_none_or(|shown| shown < from)
+        })
     }
 
     /// The offset of text that was all shown.

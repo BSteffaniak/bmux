@@ -731,6 +731,56 @@ fn columns_go_on_after_a_break_above_their_content() {
     }
 }
 
+/// Text in columns that goes on on a page of another width goes on from the first of it in
+/// every column.
+#[test]
+fn columns_laid_out_again_for_another_page_keep_their_text() {
+    for count in (40..=130).step_by(6) {
+        let words: String = (0..count).map(|n| format!("wo{n:03}rd ")).collect();
+        let html = format!(
+            "<!DOCTYPE html><style>@page x{{margin:2cm}}</style><table><td style='width:50%'>h<td style='columns:2;page:x'>first<table style='break-inside:avoid' border=1><td>{words}</table></table>"
+        );
+        let document = HtmlEngine::native()
+            .load(&html, None, PagePolicy::default())
+            .unwrap();
+        let shown = printed(&document).concat();
+        let lost: Vec<usize> = (0..count)
+            .filter(|n| shown.matches(&format!("wo{n:03}rd")).count() != 1)
+            .collect();
+        assert!(lost.is_empty(), "of {count}: {lost:?}");
+    }
+}
+
+/// A page of another width does not go back up in the content: its text would come further
+/// down than the page reaches.
+#[test]
+fn text_beside_a_float_stays_on_a_page_of_another_width() {
+    let cell = CellPixels::DEFAULT;
+    for count in 8..=16 {
+        let words: String = (0..count).map(|n| format!("wo{n:02}d ")).collect();
+        let html = format!(
+            "<!DOCTYPE html><style>@page x{{size:300px 200px}}</style><li style='float:right;width:40%'><img width=31 height=1329> <table><td><table><tr style='position:absolute'><td>{words}</table><td style='page:x'>"
+        );
+        let document = HtmlEngine::native()
+            .load(&html, None, PagePolicy::default())
+            .unwrap();
+        let pages = document.paginate(PrintSetup::a4(cell)).unwrap().unwrap();
+        let shown: String = pages
+            .iter()
+            .flat_map(|page| {
+                let rows = f64::from(page.size.1) / f64::from(cell.height);
+                let runs = page.snapshot.runs.iter();
+                runs.filter(move |run| f64::from(run.origin.row) < rows)
+                    .map(|run| run.text.clone() + " ")
+            })
+            .collect();
+        let lost: Vec<usize> = (0..count)
+            .filter(|n| shown.matches(&format!("wo{n:02}d")).count() != 1)
+            .collect();
+        assert!(lost.is_empty(), "of {count}: {lost:?}");
+    }
+}
+
 /// Boxes with so many parts that each page looks only at those near it show every part once,
 /// in whatever order they are.
 #[test]
