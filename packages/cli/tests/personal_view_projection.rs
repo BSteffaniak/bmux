@@ -253,6 +253,31 @@ async fn wait_bar(frame: &Frame, label: &str, names: &[&str], hidden: &[&str]) -
     }
 }
 
+/// The owner's default view once it arranges `tabs`. The bar shows the shared
+/// order before the view is created and seeded, so it does not tell.
+async fn seeded_view(owner: &mut BmuxClient, tabs: &[Uuid]) -> Result<views::PersonalView> {
+    let until = Instant::now() + STARTUP;
+    loop {
+        let view = views::client::default_view(owner).await?;
+        if let Ok(view) = &view {
+            let arranged = |tab: &Uuid| {
+                view.workspaces
+                    .iter()
+                    .flat_map(|workspace| &workspace.members)
+                    .any(|member| member.context_id == *tab)
+            };
+            if tabs.iter().all(arranged) {
+                return Ok(view.clone());
+            }
+        }
+        ensure!(
+            Instant::now() < until,
+            "the default view never arranged {tabs:?}: {view:?}"
+        );
+        switchy_async::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
 async fn create_tab(control: &mut BmuxClient, name: &str) -> Result<(Uuid, Uuid)> {
     let ack = bmux_contexts_plugin_api::contexts_commands::client::create_context(
         control,
@@ -395,9 +420,7 @@ async fn exercise(runtime: bmux_cli::runtime_owner::RuntimeOwner) -> Result<()> 
             wait_bar(&frame_a, "a", &["alpha", "beta"], &[]).await?;
             wait_bar(&frame_b, "b", &["alpha", "beta"], &[]).await?;
             // Principal one relabels alpha and moves beta first.
-            let view = views::client::default_view(&mut editor)
-                .await?
-                .map_err(|error| bmux_error::err!("default view: {error:?}"))?;
+            let view = seeded_view(&mut editor, &[alpha, beta]).await?;
             let id_of = |context: Uuid| {
                 view.workspaces
                     .iter()
