@@ -5,9 +5,11 @@
 //! it checks, or says why it needs none.
 
 mod disk;
+pub mod exchange;
 pub mod files;
 pub mod network;
 pub mod os;
+pub mod serve;
 pub mod sockets;
 pub mod tasks;
 mod terminal;
@@ -25,8 +27,10 @@ use std::time::Duration;
 
 use bmux_js_resolve::FileKind;
 
+use exchange::Rules;
 use files::OpenFiles;
 use network::{Network, Times};
+use serve::Server;
 use sockets::{Found, Listener, Listening, Sockets};
 use tasks::{Signal, Task};
 use watch::Watcher;
@@ -424,16 +428,40 @@ impl Machine {
         options: Listening,
         signal: Signal,
     ) -> Result<Listener, Failure> {
+        self.may_listen(port)?;
+        Ok(self.sockets()?.listen(address, port, options, signal)?)
+    }
+
+    /// A server of HTTP on a port, as [`Self::listen`] has it. Needs [`Need::Listen`].
+    pub fn serve(
+        &self,
+        address: Option<IpAddr>,
+        port: u16,
+        options: Listening,
+        rules: Rules,
+        signal: Signal,
+    ) -> Result<Server, Failure> {
+        self.may_listen(port)?;
+        Ok(Server::new(
+            self.sockets()?,
+            address,
+            port,
+            options,
+            rules,
+            signal,
+        )?)
+    }
+
+    fn may_listen(&self, port: u16) -> Result<(), Denied> {
         let named = Some(port).filter(|port| *port != 0);
         let ports = self.permissions.as_ref().map(|all| &all.listen);
         if ports.is_some_and(|ports| !ports.holds(named)) {
             return Err(Denied {
                 port: named,
                 ..self.refused(Need::Listen)
-            }
-            .into());
+            });
         }
-        Ok(self.sockets()?.listen(address, port, options, signal)?)
+        Ok(())
     }
 
     /// How many bytes wait to be sent, outside of the script's memory. Needs nothing.

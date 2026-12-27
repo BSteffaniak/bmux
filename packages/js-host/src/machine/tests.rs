@@ -131,7 +131,7 @@ fn needed(name: &str) -> Need {
     match name {
         "kill" | "set_priority" => Need::ChildProcess,
         "network" | "connecting" | "look_up" => Need::Network,
-        "listen" => Need::Listen,
+        "listen" | "serve" => Need::Listen,
         "make_directory" | "make_directories" | "remove_directory" | "remove_file"
         | "remove_all" | "symbolic_link" | "change" => Need::Write,
         _ => Need::Read,
@@ -145,6 +145,22 @@ fn listen(machine: &Machine, port: u16) -> Result<Listener, Failure> {
     };
     let local = Some(std::net::Ipv4Addr::LOCALHOST.into());
     machine.listen(local, port, options, Pool::default().signal(1))
+}
+
+fn serve(machine: &Machine, port: u16) -> Result<super::serve::Server, Failure> {
+    let options = Listening {
+        backlog: 16,
+        ipv6_only: false,
+    };
+    let rules = super::exchange::Rules {
+        limits: switchy_http_wire::Limits::DEFAULT,
+        head_time: Duration::ZERO,
+        request_time: Duration::ZERO,
+        idle_time: Duration::ZERO,
+        is_host_optional: false,
+    };
+    let local = Some(std::net::Ipv4Addr::LOCALHOST.into());
+    machine.serve(local, port, options, rules, Pool::default().signal(1))
 }
 
 #[test]
@@ -175,6 +191,8 @@ fn servers_need_their_port() {
     assert_eq!(denied(listen(&one, 0)), None);
     let other = port ^ 1;
     assert_eq!(denied(listen(&one, other)), Some(other));
+    assert!(serve(&one, port).is_ok());
+    assert!(matches!(serve(&one, other), Err(Failure::Denied(_))));
     assert!(!one.permits(Need::Listen, None));
 }
 
@@ -198,6 +216,7 @@ fn files_refused(machine: &Machine) -> Vec<(&'static str, Denied)> {
         ("connecting", why(machine.connecting())),
         ("look_up", why(machine.look_up("a.invalid".to_string()))),
         ("listen", why(listen(machine, 0))),
+        ("serve", why(serve(machine, 0))),
         ("open", why(machine.open(none, Flags(0), 0))),
         (
             "read_small",
@@ -378,6 +397,7 @@ fn only_the_machine_uses_the_crates_that_reach_the_system() {
             "disk.rs",
             "network.rs",
             "os.rs",
+            "serve.rs",
             "sockets.rs",
             "terminal.rs",
             "trust.rs",

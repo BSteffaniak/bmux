@@ -88,9 +88,9 @@ so: packages choose what they use by that number, and it is the version whose
 output the tests hold them to. `process.versions.bmux` tells `bmux js` apart.
 
 Others are there so that programs load that only mention them, but they cannot
-act yet: `child_process`, `console`, `dns`, `dns/promises`, `http`,
-`http2`, `https`, `perf_hooks`, `readline`, `readline/promises`,
-`tls`, `v8`, `vm` and `worker_threads`.
+act yet: `child_process`, `console`, `dns`, `dns/promises`, `http2`,
+`https`, `perf_hooks`, `readline`, `readline/promises`, `tls`, `v8`, `vm`
+and `worker_threads`.
 [Their list](#modules-that-cannot-act-yet) says what works.
 
 The rest cannot be loaded: `ERR_UNKNOWN_BUILTIN_MODULE`, "Node's 'cluster'
@@ -281,7 +281,7 @@ What else differs from Node:
 **`net`**
 
 - A server without a host serves on all addresses, as in Node: other computers
-  can reach it. Name `127.0.0.1` or `localhost` if they should not.
+  can reach it. That holds for `http`, too. Name `127.0.0.1` or `localhost` if they should not.
 - There are TCP connections only: no paths (Unix sockets, named pipes), no file
   descriptors, no `localAddress`, `localPort`, `onread` or `reusePort`, no
   `BlockList` and no `SocketAddress`. Each of these throws. `exclusive` does nothing.
@@ -292,6 +292,35 @@ What else differs from Node:
   tenth of a second, without an error.
 - The bytes that wait to be sent count as memory of the script.
 - `timeout` comes, too, while a long write goes on.
+
+**`http`**
+
+- There are servers; `request`, `get`, connections of an `Agent`, and the events
+  `upgrade` and `connect` are missing. Clients can use `fetch`.
+- A connection reads and checks requests on another thread, with the
+  [`switchy_http_wire`](https://github.com/MoosicBox/MoosicBox) crate. The script
+  hears of a request when its head is complete, and of the next one on that
+  connection when the answer before it is complete.
+- `req.socket` is a `Socket` that is made when it is asked for. Its addresses,
+  `setTimeout`, `write`, `end` and `destroy` work, and it closes with the
+  connection, but it reads nothing: `data` never comes. `setNoDelay` and
+  `setKeepAlive` change nothing; answers are never delayed.
+- What is not HTTP is a `clientError`, or without a listener the answer Node gives.
+  The `HPE_` codes tell the same kinds of errors, but `bytesParsed` is 0, there is
+  no `rawPacket`, and a second `Content-Length` or one after `Transfer-Encoding`
+  can have another code.
+- Refused where Node is lenient: requests without a version (HTTP/0.9), more than
+  one `Host`, more than 2,000 fields (Node leaves the rest out; `maxHeadersCount`
+  does nothing), encodings other than `chunked`, bare line feeds, and trailers or
+  chunk extensions that are too long. `insecureHTTPParser` does nothing.
+- `headersTimeout`, `requestTimeout` and `keepAliveTimeout` are kept to exactly, so
+  `connectionsCheckingInterval` does nothing. Changes count for connections that
+  come after them.
+- A server that is closing ends each connection with its last answer, and not only
+  when nothing was asked for a while.
+- A server has at most half as many connections as the system allows open files.
+- The rest of a body that nobody reads is taken up to 64 KiB; after more, the
+  connection closes with the answer.
 
 **`timers`**
 
@@ -348,10 +377,7 @@ reject with it. This works:
 - **`dns`**: `lookup`, `setDefaultResultOrder` and `Resolver` objects. The system
   tells why it knows no address only in words, so each error but `EAI_AGAIN` is
   `ENOTFOUND`; `hints` change nothing.
-- **`http`**, **`https`**: `STATUS_CODES`, `METHODS`, `validateHeaderName`,
-  `validateHeaderValue`, `IncomingMessage`, and agents with their settings.
-  Servers can be made, but `listen` throws. There is no `WebSocket`, as there is
-  no global one.
+- **`https`**: agents with their settings. Servers can be made, but `listen` throws.
 - **`http2`**: `constants` and `getDefaultSettings`.
 - **`perf_hooks`**: `performance`, with `now` and `timeOrigin` alone.
 - **`readline`**: `cursorTo`, `moveCursor`, `clearLine` and `clearScreenDown`.
@@ -381,7 +407,7 @@ model.
 | `read`          | `require`, `import`, `process.loadEnvFile`, `process.chdir`, what `fs` reads |
 | `write`         | what `fs` changes                                                            |
 | `network`       | `fetch`, connections of `net`, and looking up names but `localhost`          |
-| `listen`        | servers of `net`, each port by itself or all                                 |
+| `listen`        | servers of `net` and `http`, each port, or all                               |
 | `child_process` | `process.kill` of other processes, `os.setPriority`                          |
 
 - What is refused throws `ERR_ACCESS_DENIED`, with `permission` and `resource`

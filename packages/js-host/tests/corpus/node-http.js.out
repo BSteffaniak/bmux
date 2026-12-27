@@ -1,0 +1,175 @@
+# text at once
+"HTTP/1.1 200 OK\r\nDate: DATE\r\nConnection: close\r\nContent-Length: 5\r\n\r\nhello"
+# text in pieces
+"HTTP/1.1 200 OK\r\nDate: DATE\r\nConnection: close\r\nTransfer-Encoding: chunked\r\n\r\n1\r\na\r\n4\r\nbâ¬\r\n1\r\nÿ\r\n1\r\nd\r\n0\r\n\r\n"
+# nothing
+"HTTP/1.1 200 OK\r\nDate: DATE\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+# head alone
+"HTTP/1.1 200 OK\r\nX-A: 1\r\nDate: DATE\r\nConnection: close\r\n\r\n"
+# 204 and 304
+"HTTP/1.1 204 No Content\r\nDate: DATE\r\nConnection: keep-alive\r\nKeep-Alive: timeout=5\r\n\r\nHTTP/1.1 304 Not Modified\r\nDate: DATE\r\nConnection: close\r\n\r\n"
+# own length
+"HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: keep-alive\r\nDate: DATE\r\n\r\nabc"
+[ 'set-cookie', 'x-case', 'x-more' ] [ 'Set-Cookie', 'x-case', 'X-More' ] two false false [Object: null prototype] {
+  'set-cookie': [ 'a=1', 'b=2' ],
+  'x-case': 'two',
+  'x-more': [ '1', '2', '3' ]
+}
+true 201 Made
+# headers of all kinds
+"HTTP/1.1 201 Made\r\nSet-Cookie: a=1\r\nSet-Cookie: b=2\r\nX-Case: three\r\nX-More: 1\r\nX-More: 2\r\nX-More: 3\r\nLast: yes\r\nDate: DATE\r\nConnection: close\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n"
+# headers as a list
+"HTTP/1.1 200 OK\r\nA: 1\r\na: 2\r\nDate: never\r\nConnection: close\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n"
+# no date, no length
+"HTTP/1.1 200 OK\r\nConnection: close\r\nTransfer-Encoding: chunked\r\n\r\n1\r\nx\r\n0\r\n\r\n"
+# no chunks either
+"HTTP/1.1 200 OK\r\nDate: DATE\r\nConnection: close\r\n\r\nxy"
+# trailers
+"HTTP/1.1 200 OK\r\nTrailer: Sum\r\nDate: DATE\r\nConnection: close\r\nTransfer-Encoding: chunked\r\n\r\n1\r\nx\r\n0\r\nSum: 1\r\n\r\n"
+1.0 1 0
+# an old client
+"HTTP/1.1 200 OK\r\nDate: DATE\r\nConnection: close\r\n\r\nab"
+# an old client that stays
+"HTTP/1.1 200 OK\r\nDate: DATE\r\nConnection: close\r\n\r\nb"
+# one after the other
+"HTTP/1.1 200 OK\r\nDate: DATE\r\nConnection: keep-alive\r\nKeep-Alive: timeout=5\r\nContent-Length: 2\r\n\r\n/1HTTP/1.1 200 OK\r\nDate: DATE\r\nConnection: keep-alive\r\nKeep-Alive: timeout=5\r\nContent-Length: 2\r\n\r\n/2HTTP/1.1 200 OK\r\nDate: DATE\r\nConnection: close\r\nContent-Length: 2\r\n\r\n/3"
+# early
+"HTTP/1.1 103 Early Hints\r\nLink: </a.css>; rel=preload; as=style\r\nx-id: 1\r\n\r\nHTTP/1.1 102 Processing\r\n\r\nHTTP/1.1 200 OK\r\nDate: DATE\r\nConnection: close\r\nContent-Length: 1\r\n\r\nx"
+true {} []
+# a body
+"HTTP/1.1 200 OK\r\nDate: DATE\r\nConnection: close\r\nContent-Length: 5\r\n\r\nhÃ©ll"
+true { sum: '1' } [ 'Sum', '1' ]
+# chunks
+"HTTP/1.1 200 OK\r\nDate: DATE\r\nConnection: close\r\nContent-Length: 4\r\n\r\nabcd"
+# a body nobody reads
+"HTTP/1.1 200 OK\r\nDate: DATE\r\nConnection: keep-alive\r\nKeep-Alive: timeout=5\r\nContent-Length: 2\r\n\r\nokHTTP/1.1 200 OK\r\nDate: DATE\r\nConnection: close\r\nContent-Length: 2\r\n\r\nok"
+# for await
+"HTTP/1.1 200 OK\r\nDate: DATE\r\nConnection: close\r\nContent-Length: 6\r\n\r\n300000"
+# piped
+"HTTP/1.1 200 OK\r\nContent-Length: 200000\r\nDate: DATE\r\nConnection: close\r\n\r\n<200000>"
+true {} []
+# continue
+"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nDate: DATE\r\nConnection: close\r\nContent-Length: 2\r\n\r\nab"
+asked
+true {} []
+# checkContinue
+"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nDate: DATE\r\nConnection: close\r\nContent-Length: 2\r\n\r\nab"
+# no continue
+"HTTP/1.1 413 Payload Too Large\r\nDate: DATE\r\nConnection: close\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n"
+# another expectation
+"HTTP/1.1 417 Expectation Failed\r\nDate: DATE\r\nConnection: close\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n"
+GET /a?b=%20 {
+  host: 'a',
+  connection: 'close',
+  'x-a': '1, 2',
+  cookie: 'a=1; b=2',
+  'set-cookie': [ 'c', 'd' ],
+  age: '1'
+} [Object: null prototype] {
+  host: [ 'a' ],
+  connection: [ 'close' ],
+  'x-a': [ '1', '2' ],
+  cookie: [ 'a=1', 'b=2' ],
+  'set-cookie': [ 'c', 'd' ],
+  age: [ '1', '2' ],
+  ['__proto__']: [ 'x' ]
+} 22
+# headers that came
+"HTTP/1.1 200 OK\r\nDate: DATE\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+1, 2
+# joined
+"HTTP/1.1 200 OK\r\nDate: DATE\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+# no method
+"HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n"
+HPE_INVALID_METHOD true true
+# no method, heard
+"HTTP/1.1 400 Own words\r\n\r\n"
+# no version
+"HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n"
+HPE_INVALID_CONSTANT true true
+# no version, heard
+"HTTP/1.1 400 Own words\r\n\r\n"
+# no host
+"HTTP/1.1 400 Bad Request\r\nConnection: close\r\nDate: DATE\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n"
+# a space
+"HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n"
+HPE_INVALID_HEADER_TOKEN true true
+# a space, heard
+"HTTP/1.1 400 Own words\r\n\r\n"
+# both lengths
+"HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n"
+HPE_INVALID_TRANSFER_ENCODING true true
+# both lengths, heard
+"HTTP/1.1 400 Own words\r\n\r\n"
+# two lengths
+"HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n"
+# bad length
+"HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n"
+HPE_INVALID_CONTENT_LENGTH true true
+# bad length, heard
+"HTTP/1.1 400 Own words\r\n\r\n"
+# a head too long
+"HTTP/1.1 431 Request Header Fields Too Large\r\nConnection: close\r\n\r\n"
+HPE_HEADER_OVERFLOW true true
+# a head too long, heard
+"HTTP/1.1 400 Own words\r\n\r\n"
+# no host needed
+"HTTP/1.1 200 OK\r\nDate: DATE\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+# a small head
+"HTTP/1.1 431 Request Header Fields Too Large\r\nConnection: close\r\n\r\n"
+# late head
+"HTTP/1.1 408 Request Timeout\r\nConnection: close\r\n\r\n"
+closed false
+ECONNRESET
+# late body
+"HTTP/1.1 408 Request Timeout\r\nConnection: close\r\n\r\n"
+# idle
+"HTTP/1.1 200 OK\r\nDate: DATE\r\nConnection: keep-alive\r\nKeep-Alive: timeout=0\r\nContent-Length: 1\r\n\r\nx"
+# only two
+"HTTP/1.1 200 OK\r\nDate: DATE\r\nConnection: keep-alive\r\nKeep-Alive: timeout=5, max=2\r\nContent-Length: 2\r\n\r\n/1HTTP/1.1 200 OK\r\nDate: DATE\r\nConnection: close\r\nContent-Length: 2\r\n\r\n/2"
+response prefinish true true
+true true true
+response finish true true
+callback
+request end
+response close true true
+request close
+# order of events
+"HTTP/1.1 200 OK\r\nDate: DATE\r\nConnection: close\r\nContent-Length: 1\r\n\r\nx"
+TypeError ERR_INVALID_HTTP_TOKEN Header name must be a valid HTTP token ["a b"]
+TypeError ERR_HTTP_INVALID_HEADER_VALUE Invalid value "undefined" for header "a"
+TypeError ERR_INVALID_CHAR Invalid character in header content ["a"]
+RangeError ERR_HTTP_INVALID_STATUS_CODE Invalid status code: 99
+TypeError ERR_INVALID_CHAR Invalid character in statusMessage
+TypeError ERR_STREAM_NULL_VALUES May not write null values to stream
+TypeError ERR_INVALID_ARG_TYPE The "chunk" argument must be of type string or an instance of Buffer or Uint8Array. Received type number (5)
+TypeError ERR_INVALID_ARG_TYPE The "headers" argument must be an instance of Headers or Map. Received an instance of Array
+TypeError ERR_INVALID_ARG_TYPE The "name" argument must be of type string. Received type number (1)
+Error ERR_HTTP_HEADERS_SENT Cannot set headers after they are sent to the client
+Error ERR_HTTP_HEADERS_SENT Cannot write headers after they are sent to the client
+Error ERR_HTTP_HEADERS_SENT Cannot remove headers after they are sent to the client
+false
+true
+callback ERR_STREAM_WRITE_AFTER_END
+error ERR_STREAM_WRITE_AFTER_END
+error ERR_STREAM_WRITE_AFTER_END
+# what is wrong
+"HTTP/1.1 200 OK\r\nDate: DATE\r\nConnection: close\r\nTransfer-Encoding: chunked\r\n\r\n1\r\nx\r\n0\r\n\r\n"
+true false
+# the response goes
+"HTTP/1.1 200 OK\r\nDate: DATE\r\nConnection: close\r\nTransfer-Encoding: chunked\r\n\r\n1\r\nx\r\n"
+[ false, true ]
+true true 127.0.0.1 127.0.0.1 IPv4 true true true false true undefined
+socket close false
+# sockets
+"HTTP/1.1 200 OK\r\nDate: DATE\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+timeout true
+# timeouts
+"HTTP/1.1 200 OK\r\nDate: DATE\r\nConnection: close\r\nContent-Length: 4\r\n\r\nlate"
+# a server's timeout
+""
+aborted
+response closed false
+server closed
+error ECONNRESET aborted
+request closed true

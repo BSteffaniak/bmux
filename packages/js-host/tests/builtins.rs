@@ -86,10 +86,7 @@ fn what_cannot_act_yet_says_so() {
             }
         };
         attempt(() => http.request("http://localhost"));
-        attempt(() => http.createServer().listen(0));
         attempt(() => new http.Agent().createConnection({}));
-        attempt(() => new http.ServerResponse({}));
-        attempt(() => http.ServerResponse.prototype.writeHead.call({}, 200));
         attempt(() => require("https").get("https://localhost"));
         attempt(() => require("https").createServer().listen(0));
         attempt(() => net.connect("/path"));
@@ -116,10 +113,7 @@ fn what_cannot_act_yet_says_so() {
     "#);
     let expected = [
         "http.request",
-        "http.Server.listen",
         "http.Agent.createConnection",
-        "http.ServerResponse",
-        "http.ServerResponse.writeHead",
         "https.get",
         "tls.Server.listen",
         "net.connect with a path",
