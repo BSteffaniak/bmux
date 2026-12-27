@@ -24,6 +24,7 @@ use super::{builtin, input, script};
 use crate::rt::{PrivateListener, PrivateStream};
 use crate::screen::ScreenInspector;
 use crate::subst::RuntimeVars;
+use crate::terminal_input::terminal_grid_rows_to_text;
 use crate::transport::ExecutionClient;
 use crate::types::{SplitDirection, StepFailure};
 
@@ -35,6 +36,8 @@ const POLL: Duration = Duration::from_millis(10);
 const REPORT_TIME: Duration = Duration::from_millis(250);
 /// A server that does not know by then that a process ended never will.
 const END_BOUND: Duration = Duration::from_secs(30);
+/// How much of what a program wrote is read when it did not start.
+const LAST_WORDS_BYTES: usize = 16 * 1024;
 
 struct Running {
     program: Program,
@@ -333,6 +336,40 @@ async fn launch(
     ack.pane_id.context("starting the program made no pane")
 }
 
+/// What the pane's process wrote before it ended: why it could not start. Empty if it wrote
+/// nothing, or if that cannot be read, which must not hide how it ended.
+async fn last_words(client: &mut ExecutionClient, session_id: Uuid, pane_id: Uuid) -> String {
+    let Ok(snapshot) = client
+        .attach_pane_snapshot(session_id, vec![pane_id], LAST_WORDS_BYTES)
+        .await
+    else {
+        return String::new();
+    };
+    let output: Vec<u8> = snapshot
+        .chunks
+        .into_iter()
+        .filter(|chunk| chunk.pane_id == pane_id)
+        .flat_map(|chunk| chunk.data)
+        .collect();
+    message_of(&output)
+}
+
+/// The text of a message in a terminal's output, on one line.
+fn message_of(output: &[u8]) -> String {
+    // Wider than any message, so that no word is broken at the pane's edge.
+    let Ok(mut grid) = bmux_terminal_grid::TerminalGridStream::new(
+        4096,
+        50,
+        bmux_terminal_grid::GridLimits::default(),
+    ) else {
+        return String::new();
+    };
+    grid.process(output);
+    let text = terminal_grid_rows_to_text(grid.grid().all_main_rows_slow());
+    // The terminal may be raw already, where each line starts below the end of the last.
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 /// The pane process's socket and its terminal's size, once it greets.
 async fn meet(
     client: &mut ExecutionClient,
@@ -349,12 +386,12 @@ async fn meet(
         let panes = panes(client, session_id).await?;
         let ended = panes
             .iter()
-            .find(|pane| pane.id == pane_id && pane.state == PaneState::Exited);
+            .find(|pane| pane.id == pane_id && has_ended(pane));
         if let Some(pane) = ended {
-            bail!(
-                "the program's pane ended before it started: {}",
-                pane.state_reason.as_deref().unwrap_or("no reason known")
-            );
+            let reason = pane.state_reason.as_deref().unwrap_or_default();
+            let said = last_words(client, session_id, pane_id).await;
+            let separator = if said.is_empty() { "" } else { ": " };
+            bail!("the program's pane ended before it started: {reason}{separator}{said}");
         }
     };
     // Nothing follows the greeting before the program is asked for something,
@@ -526,5 +563,24 @@ async fn fate(client: &mut ExecutionClient, session_id: Uuid, pane_id: Uuid) -> 
             pane.index
         );
         crate::rt::sleep(POLL).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::message_of;
+
+    #[test]
+    fn a_programs_message_is_read_from_its_raw_terminal() {
+        assert_eq!(
+            message_of(
+                b"\x1b[1;31mError:\x1b[0m the playbook of this program is gone\n\nCaused by:\n    path must be shorter\r\n"
+            ),
+            "Error: the playbook of this program is gone Caused by: path must be shorter"
+        );
+        let long = "word ".repeat(200);
+        assert_eq!(message_of(long.as_bytes()), long.trim_end());
+        assert_eq!(message_of(b""), "");
+        assert_eq!(message_of(b"\x1b[?25l\r\n"), "");
     }
 }
