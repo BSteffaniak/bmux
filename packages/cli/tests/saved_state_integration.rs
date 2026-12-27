@@ -1,7 +1,12 @@
 //! What a real server has saved when it goes away without `bmux server stop`:
 //! after a crash, every change that the debounce window has passed for; after a
 //! signal, everything.
-#![cfg(unix)]
+#![cfg(all(
+    unix,
+    feature = "bundled-plugin-pane-runtime",
+    feature = "bundled-plugin-snapshot",
+    feature = "bundled-plugin-windows"
+))]
 
 #[allow(dead_code)] // Shared process/path fixture supports other integration targets too.
 mod support;
