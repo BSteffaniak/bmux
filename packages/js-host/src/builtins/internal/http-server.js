@@ -104,7 +104,9 @@
         this._consuming = true;
       }
       const line = this[kLine];
-      if (line && !this.complete) host.wantBody(line.server[kHandle], line.id);
+      if (!line) {
+        if (this[kSocket]?.readable) this[kSocket].resume?.();
+      } else if (!this.complete) host.wantBody(line.server[kHandle], line.id);
     },
     _destroy(error, callback) {
       if (!this.readableEnded || !this.complete) {
@@ -114,6 +116,11 @@
       const line = this[kLine];
       // Who destroys a request that still comes ends the connection.
       if (line && line.request === this && this.aborted && !line.isOver) line.hangUp(AT_ONCE);
+      const socket = line ? undefined : this[kSocket];
+      if (socket && !socket.destroyed && this.aborted) {
+        socket.destroy(error ?? undefined);
+        error ??= undefined;
+      }
       // Nobody has to listen for the end of a connection.
       if (!error && !this.readableEnded && !this.complete) error = reset();
       if (error && this.listenerCount("error") === 0) error = null;
@@ -518,10 +525,12 @@
       this.outputSize = 0;
       let goesOn = true;
       for (const { data, callback } of outputData) goesOn = socket.write(data, callback);
-      if (goesOn && this[kDrain] && !this.finished) {
-        this[kDrain] = false;
-        this.emit("drain");
-      }
+      if (goesOn) this._drained();
+    },
+    _drained() {
+      if (!this[kDrain] || this.finished) return;
+      this[kDrain] = false;
+      this.emit("drain");
     },
   }));
 
@@ -1045,7 +1054,11 @@
     }
   }
 
-  // Names of Node's parser for what is wrong.
+  // Names of Node's parser for what is wrong, and the error for one.
+  function parseError(name) {
+    const [code, reason] = PARSE_ERRORS[name] ?? ["HPE_INTERNAL", name];
+    return Object.assign(new Error(`Parse Error: ${reason}`), { bytesParsed: 0, code, reason });
+  }
   const PARSE_ERRORS = {
     __proto__: null,
     HeadTooLarge: ["HPE_HEADER_OVERFLOW", "Header overflow"], TooManyHeaders: ["HPE_HEADER_OVERFLOW", "Header overflow"],
@@ -1070,10 +1083,7 @@
     }
     let error;
     if (name === "Late") error = fail(Error, "ERR_HTTP_REQUEST_TIMEOUT", "Request timeout");
-    else {
-      const [code, reason] = PARSE_ERRORS[name] ?? ["HPE_INTERNAL", name];
-      error = Object.assign(new Error(`Parse Error: ${reason}`), { bytesParsed: 0, code, reason });
-    }
+    else error = parseError(name);
     if (server.listenerCount("clientError") > 0) {
       server.emit("clientError", error, line.socket);
       return;
@@ -1104,5 +1114,5 @@
     server._emitCloseIfDrained();
   }
 
-  return { IncomingMessage, OutgoingMessage, ServerResponse, Server };
+  return { IncomingMessage, OutgoingMessage, ServerResponse, Server, parseError };
 })

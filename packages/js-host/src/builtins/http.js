@@ -1,10 +1,9 @@
-// Node's `http`: its constants, and agents that hold no connections. Its servers are in
-// `internal/http-server.js`.
+// Node's `http`: its constants. Its servers are in `internal/http-server.js`, its clients in
+// `internal/http-client.js`.
 (function (natives, require) {
   "use strict";
-  const { fail, wantNumber, wantOneOf } = require("internal/errors");
-  const { inherit, lacking, closed, lazily } = require("internal/stand-ins");
-  const EventEmitter = require("events");
+  const { fail } = require("internal/errors");
+  const { lazily } = require("internal/stand-ins");
 
   const STATUS_CODES = {
     100: "Continue", 101: "Switching Protocols", 102: "Processing", 103: "Early Hints", 200: "OK", 201: "Created", 202: "Accepted",
@@ -34,56 +33,28 @@
     if (/[^\t\x20-\x7e\x80-\xff]/.test(value)) throw fail(TypeError, "ERR_INVALID_CHAR", `Invalid character in header content ["${name}"]`);
   }
 
-  function Agent(options) {
-    if (!(this instanceof Agent)) return new Agent(options);
-    EventEmitter.call(this);
-    options = this.options = { __proto__: null, ...options };
-    options.noDelay ??= true;
-    options.path = null;
-    this.defaultPort = options.defaultPort || 80;
-    this.protocol = options.protocol || "http:";
-    this.requests = { __proto__: null };
-    this.sockets = { __proto__: null };
-    this.freeSockets = { __proto__: null };
-    this.keepAliveMsecs = options.keepAliveMsecs || 1000;
-    this.keepAlive = options.keepAlive || false;
-    this.maxSockets = options.maxSockets || Agent.defaultMaxSockets;
-    this.maxFreeSockets = options.maxFreeSockets || 256;
-    this.scheduling = options.scheduling || "lifo";
-    wantOneOf(this.scheduling, "scheduling", ["fifo", "lifo"]);
-    if (options.maxTotalSockets !== undefined) wantNumber(options.maxTotalSockets, "maxTotalSockets", 1);
-    this.maxTotalSockets = options.maxTotalSockets ?? Infinity;
-    this.totalSocketCount = 0;
-  }
-  inherit(Agent, EventEmitter);
-  Agent.defaultMaxSockets = Infinity;
-  Agent.prototype.getName = function getName(options = {}) {
-    let name = `${options.host || "localhost"}:${options.port || ""}:${options.localAddress || ""}`;
-    if (options.family === 4 || options.family === 6) name += `:${options.family}`;
-    if (options.socketPath) name += `:${options.socketPath}`;
-    return name;
-  };
-  Agent.prototype.destroy = function destroy() {
-    for (const sockets of [this.freeSockets, this.sockets]) {
-      for (const list of Object.values(sockets)) for (const socket of list) socket.destroy();
-    }
-  };
-  lacking(Agent, "http.Agent", "createConnection addRequest createSocket removeSocket keepSocketAlive reuseSocket");
-
   const servers = () => require("internal/http-server");
+  const clients = () => require("internal/http-client");
 
   const exports = {
-    METHODS, STATUS_CODES, Agent,
+    METHODS, STATUS_CODES,
     createServer(options, listener) { return new (servers().Server)(options, listener); },
+    request(url, options, callback) { return new (clients().ClientRequest)(url, options, callback); },
+    get(url, options, callback) {
+      const request = exports.request(url, options, callback);
+      request.end();
+      return request;
+    },
     validateHeaderName, validateHeaderValue,
     maxHeaderSize: 16384,
   };
   return lazily(exports, {
-    globalAgent: () => new Agent({ keepAlive: true, scheduling: "lifo", timeout: 5000, proxyEnv: undefined }),
+    Agent: () => clients().Agent,
+    globalAgent: () => new (clients().Agent)({ keepAlive: true, scheduling: "lifo", timeout: 5000, proxyEnv: undefined }),
     Server: () => servers().Server,
     IncomingMessage: () => servers().IncomingMessage,
     OutgoingMessage: () => servers().OutgoingMessage,
     ServerResponse: () => servers().ServerResponse,
-    ClientRequest: () => closed("http.ClientRequest", exports.OutgoingMessage, "abort destroy onSocket setTimeout setNoDelay setSocketKeepAlive clearTimeout"),
+    ClientRequest: () => clients().ClientRequest,
   });
 })

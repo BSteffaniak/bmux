@@ -1,6 +1,6 @@
-//! Servers of `http` where what they do depends on time, on memory, or on what a run may do.
+//! Servers and clients of `http` where what they do depends on time, on memory, or on what a run may do.
 //!
-//! `servers_cases.txt` holds programs and what Node 24 prints for them: `### name`, the program,
+//! `servers_cases.txt` and `clients_cases.txt` hold programs and what Node 24 prints for them: `### name`, the program,
 //! `---` and the lines.
 
 mod support;
@@ -29,9 +29,9 @@ fn run(limits: Limits, program: &str) -> Run {
     run_with(limits, argv(), |host| host.run_code(&program))
 }
 
-#[test]
-fn programs_print_what_node_prints() {
-    let cases = include_str!("servers_cases.txt").replace("\r\n", "\n");
+#[track_caller]
+fn check(cases: &str) {
+    let cases = cases.replace("\r\n", "\n");
     let mut wrong = Vec::new();
     for case in cases.split("### ").skip(1) {
         let (name, rest) = case.split_once('\n').unwrap();
@@ -45,6 +45,16 @@ fn programs_print_what_node_prints() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn programs_print_what_node_prints() {
+    check(include_str!("servers_cases.txt"));
+}
+
+#[test]
+fn clients_print_what_node_prints() {
+    check(include_str!("clients_cases.txt"));
 }
 
 /// Answers that wait for their clients count as memory of the script.
@@ -137,4 +147,59 @@ fn heads_are_limited() {
         HTTP/1.1 200 OK 6\n\
         HTTP/1.1 431 Request Header Fields Too Large \n";
     assert_eq!((run.out.as_str(), run.err.as_str()), (expected, ""));
+}
+
+/// What a server sends unasked is never the answer of the next request on that connection.
+#[test]
+fn answers_nobody_asked_for_are_thrown_away() {
+    for (more, wait) in [("", 0), ("", 20), ("HTTP/1.1 100 Continue\\r\\n\\r\\n", 20)] {
+        let program = format!(
+            "const answer = (text) => 'HTTP/1.1 200 OK\\r\\nContent-Length: ' + text.length + '\\r\\n\\r\\n' + text;
+             let come = 0;
+             const server = net.createServer((socket) => {{
+                 come++;
+                 socket.on('error', () => {{}}).once('data', () => {{
+                     const evil = '{more}' + answer('evil');
+                     if ({wait} === 0) return socket.write(answer('good') + evil);
+                     socket.write(answer('good'));
+                     setTimeout(() => socket.write(evil), {wait});
+                 }});
+             }}).listen(0, '127.0.0.1', async () => {{
+                 const agent = new http.Agent({{ keepAlive: true }});
+                 for (let i = 0; i < 2; i++) {{
+                     const [response] = await events.once(http.get({{ port: server.address().port, host: '127.0.0.1', agent }}), 'response');
+                     let text = '';
+                     for await (const piece of response) text += piece;
+                     log(text);
+                     await new Promise((done) => setTimeout(done, 200));
+                 }}
+                 log(come);
+                 agent.destroy();
+                 server.close();
+             }});"
+        );
+        let run = run(limits(), &program);
+        assert_eq!(
+            (run.out.as_str(), run.err.as_str()),
+            ("good\ngood\n2\n", "")
+        );
+    }
+}
+
+#[test]
+fn a_restricted_run_asks_nobody() {
+    let access = Access::Restricted(Permissions {
+        listen: Ports::Every,
+        ..Permissions::default()
+    });
+    let program = format!(
+        "{TOOLS}http.get('http://127.0.0.1:1').on('error', (error) => log(error.code, error.permission));"
+    );
+    let run = run_in(Path::new(ROOT), limits(), access, argv(), |host| {
+        host.run_code(&program)
+    });
+    assert_eq!(
+        (run.out.as_str(), run.err.as_str()),
+        ("ERR_ACCESS_DENIED Net\n", "")
+    );
 }
