@@ -4315,25 +4315,45 @@ async fn the_wheel_sends_cursor_keys_to_a_program_on_the_alternate_screen() {
     eventually("the last step", || server.inputs().len() >= expected.len()).await;
     assert_eq!(server.inputs(), expected);
 
-    // A selection on the pager's live screen is closed by the step, which the pager gets.
+    // A selection on the pager's live screen is closed by a step that the pager gets, and by no
+    // other: not where a setting or a gesture takes it, nor over a pane without the focus.
     let buffer = view.pane_buffers.get_mut(&pane).unwrap();
     buffer.protocol_tracker.process(b"\x1b[?1000l");
-    for (setting, sent) in [
-        (bmux_config::AlternateScreenWheelBehavior::Ignore, false),
-        (bmux_config::AlternateScreenWheelBehavior::CursorKeys, true),
+    let focused = view.mouse.last_focused_pane_id;
+    let elsewhere = Some(Uuid::from_u128(2));
+    let keys = bmux_config::AlternateScreenWheelBehavior::CursorKeys;
+    let ignore = bmux_config::AlternateScreenWheelBehavior::Ignore;
+    for (setting, gesture, focus, closes) in [
+        (ignore, None, focused, false),
+        (keys, None, elsewhere, false),
+        (keys, Some("scroll_down_line"), focused, false),
+        (keys, Some("no such action"), focused, true),
+        (keys, None, focused, true),
     ] {
         view.mouse.config.alternate_screen_wheel = setting;
+        view.mouse.config.gesture_actions = gesture
+            .map(|action| ("scroll_down".to_owned(), action.to_owned()))
+            .into_iter()
+            .collect();
+        view.mouse.last_focused_pane_id = focus;
+        view.pane_scrollback.clear();
         assert!(open_scrollback_by_mouse(&mut view, pane));
         assert!(begin_attach_selection(&mut view));
         let event = wheel_at(MouseEventKind::ScrollDown, 2);
         let now = Instant::now();
         let geometry = TerminalGeometry { cols: 80, rows: 24 };
-        let handled =
+        // Scrolling the scrollback asks the server for it, and this one has none.
+        let _ =
             handle_attach_mouse_event_at(&mut client, event, &mut view, None, now, geometry).await;
-        assert_eq!(handled.is_ok(), sent, "{setting:?}");
-        assert_eq!(view.scrollback_active_for(pane), !sent, "{setting:?}");
+        assert_eq!(
+            view.scrollback_active_for(pane),
+            !closes,
+            "{setting:?} {gesture:?} {focus:?}"
+        );
+        if closes {
+            expected.push((pane, b"\x1bOB".repeat(3)));
+        }
     }
-    expected.push((pane, b"\x1bOB".repeat(3)));
     eventually("the pager's step", || {
         server.inputs().len() >= expected.len()
     })
