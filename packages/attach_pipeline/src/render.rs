@@ -3,8 +3,8 @@ use crate::compositor::retained_repaint_plan_from_frame_damage;
 use crate::types::TerminalGraphicCacheEntry;
 use crate::types::{
     AttachCursorState, AttachScrollbackPosition, PaneRect, PaneRenderBuffer, PaneScrollbackView,
-    PaneScrollbackViews, TerminalGraphicPlacementSignature, TerminalGraphicSourceSignature,
-    TerminalGraphicsCache,
+    PaneScrollbackViews, SearchMark, SelectionShape, TerminalGraphicPlacementSignature,
+    TerminalGraphicSourceSignature, TerminalGraphicsCache,
 };
 use bmux_appearance::{
     RuntimeAppearance, RuntimeContentBlend, RuntimeContentEffect, RuntimeContentEffectBgPredicate,
@@ -2188,8 +2188,32 @@ fn apply_content_effect(
     style
 }
 
-const fn selected_style(mut style: CellStyle) -> CellStyle {
-    style.inverse = !style.inverse;
+/// What is shown over a cell, of the scrollback view it is in.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CellMark {
+    None,
+    /// A search found the cell's text.
+    Match,
+    /// The match the cursor is on.
+    CurrentMatch,
+    Selected,
+}
+
+const fn marked_style(mut style: CellStyle, mark: CellMark) -> CellStyle {
+    let background = match mark {
+        CellMark::None => return style,
+        CellMark::Selected => {
+            style.inverse = !style.inverse;
+            return style;
+        }
+        CellMark::Match => 3,
+        CellMark::CurrentMatch => 5,
+    };
+    style.fg = CellColor::Indexed(0);
+    style.bg = CellColor::Indexed(background);
+    // Neither may undo the colors above.
+    style.inverse = false;
+    style.dim = false;
     style
 }
 
@@ -2200,8 +2224,8 @@ enum CellCoverage {
     Opaque,
 }
 
-fn pane_cell_coverage(cell: Option<&Cell>, raw_style: CellStyle, selected: bool) -> CellCoverage {
-    if selected {
+fn pane_cell_coverage(cell: Option<&Cell>, raw_style: CellStyle, mark: CellMark) -> CellCoverage {
+    if mark != CellMark::None {
         return CellCoverage::Opaque;
     }
     let Some(cell) = cell else {
@@ -2228,6 +2252,9 @@ fn pane_cell_coverage(cell: Option<&Cell>, raw_style: CellStyle, selected: bool)
 struct GridRowRenderContext<'a> {
     row: &'a PhysicalRow,
     selection: Option<(AttachScrollbackPosition, AttachScrollbackPosition)>,
+    selection_shape: SelectionShape,
+    /// What a search found in this row ([`row_search_marks`]).
+    search_marks: &'a [SearchMark],
     /// Absolute history line this row draws, for selection hit-testing.
     selection_line: u64,
     runtime_appearance: &'a RuntimeAppearance,
@@ -2244,15 +2271,40 @@ impl GridRowRenderContext<'_> {
     fn colored(&self, style: GridStyle) -> GridStyle {
         self.colors.map_or(style, |colors| colors.resolve(style))
     }
+
+    /// How column `col` is marked: a selection covers what a search found.
+    fn mark(&self, col: u16) -> CellMark {
+        let col = usize::from(col);
+        if cell_selected(
+            self.selection,
+            self.selection_shape,
+            self.selection_line,
+            col,
+        ) {
+            return CellMark::Selected;
+        }
+        let next = self
+            .search_marks
+            .partition_point(|mark| mark.end_col <= col);
+        match self
+            .search_marks
+            .get(next)
+            .filter(|mark| mark.start_col <= col)
+        {
+            None => CellMark::None,
+            Some(mark) if mark.current => CellMark::CurrentMatch,
+            Some(_) => CellMark::Match,
+        }
+    }
 }
 
-/// The style a pane cell is painted in: its grid style, selected or not, with the content
+/// The style a pane cell is painted in: its grid style, marked or not, with the content
 /// effects, linked to the key its hyperlink was registered with (see [`register_row_links`]).
 fn pane_cell_style(
     context: &GridRowRenderContext<'_>,
     links: &[(bmux_terminal_grid::LinkId, bmux_tui::link::LinkKey)],
     cell: Option<&bmux_terminal_grid::Cell>,
-    selected: bool,
+    mark: CellMark,
 ) -> bmux_tui::style::Style {
     let grid_style = cell.map(|cell| context.palette.get(cell.style()));
     let mut style = match (grid_style, context.colors) {
@@ -2261,9 +2313,7 @@ fn pane_cell_style(
         (Some(style), None) => grid_cell_style(style),
         (style, Some(colors)) => grid_cell_style(colors.resolve(style.unwrap_or_default())),
     };
-    if selected {
-        style = selected_style(style);
-    }
+    style = marked_style(style, mark);
     let mut style = cell_style_to_tui(apply_content_effects(style, context.runtime_appearance));
     if let Some(link) = grid_style.and_then(|style| style.link) {
         style.link = links
@@ -2314,24 +2364,26 @@ fn paint_pane_row(
 ) {
     let row = context.row;
     let links = register_row_links(canvas, context);
-    let style_of = |cell: Option<&bmux_terminal_grid::Cell>, selected: bool| {
-        pane_cell_style(context, &links, cell, selected)
+    let style_of = |cell: Option<&bmux_terminal_grid::Cell>, mark: CellMark| {
+        pane_cell_style(context, &links, cell, mark)
     };
-    let width = paint_blank_tail(canvas, context, x, y, width, style_of(None, false));
+    let width = paint_blank_tail(canvas, context, x, y, width, style_of(None, CellMark::None));
     // Consecutive cells mostly share a style: resolve each grid style once while it repeats.
-    let mut memo: Option<((bmux_terminal_grid::StyleId, bool), bmux_tui::style::Style)> = None;
+    let mut memo: Option<(
+        (bmux_terminal_grid::StyleId, CellMark),
+        bmux_tui::style::Style,
+    )> = None;
     let mut col = 0u16;
     while col < width {
         // A glyph under a transparent pane cell shows through it, on its own.
         if let Some(under_cell) = context.before_content_cells.get(&col) {
             let cell = row.cells().get(usize::from(col));
-            let selected =
-                cell_selected(context.selection, context.selection_line, usize::from(col));
+            let mark = context.mark(col);
             let raw_style = cell.map_or_else(CellStyle::default, |cell| {
                 grid_cell_style(context.palette.get(cell.style()))
             });
             if !matches!(
-                pane_cell_coverage(cell, raw_style, selected),
+                pane_cell_coverage(cell, raw_style, mark),
                 CellCoverage::Opaque
             ) {
                 let own = context.colored(
@@ -2382,15 +2434,11 @@ fn paint_pane_row(
                 if cell.width() != 1 || cell.is_wide_continuation() {
                     break;
                 }
-                let selected = cell_selected(
-                    context.selection,
-                    context.selection_line,
-                    usize::from(column),
-                );
-                if key.is_some_and(|key| key != (cell.style(), selected)) {
+                let mark = context.mark(column);
+                if key.is_some_and(|key| key != (cell.style(), mark)) {
                     break;
                 }
-                key = Some((cell.style(), selected));
+                key = Some((cell.style(), mark));
                 run[usize::from(len)] = byte;
                 len += 1;
             }
@@ -2426,21 +2474,17 @@ fn paint_text_spans(
     x: u16,
     y: u16,
     width: u16,
-    style_of: &impl Fn(Option<&bmux_terminal_grid::Cell>, bool) -> bmux_tui::style::Style,
+    style_of: &impl Fn(Option<&bmux_terminal_grid::Cell>, CellMark) -> bmux_tui::style::Style,
 ) {
     for span in context.text_spans {
         let mut col = span.start;
         while col < span.end.min(width) {
             let cell = context.row.cells().get(usize::from(col));
-            let selected =
-                cell_selected(context.selection, context.selection_line, usize::from(col));
+            let mark = context.mark(col);
             let style = span.action.style.map_or_else(
-                || style_of(cell, selected),
+                || style_of(cell, mark),
                 |style| {
-                    let mut style = render_style_to_cell_style(style);
-                    if selected {
-                        style = selected_style(style);
-                    }
+                    let style = marked_style(render_style_to_cell_style(style), mark);
                     cell_style_to_tui(apply_content_effects(style, context.runtime_appearance))
                 },
             );
@@ -2470,19 +2514,22 @@ fn paint_text_spans(
 /// advances.
 fn sized_pane_cell<'row>(
     context: &GridRowRenderContext<'row>,
-    memo: &mut Option<((bmux_terminal_grid::StyleId, bool), bmux_tui::style::Style)>,
-    style_of: &impl Fn(Option<&bmux_terminal_grid::Cell>, bool) -> bmux_tui::style::Style,
+    memo: &mut Option<(
+        (bmux_terminal_grid::StyleId, CellMark),
+        bmux_tui::style::Style,
+    )>,
+    style_of: &impl Fn(Option<&bmux_terminal_grid::Cell>, CellMark) -> bmux_tui::style::Style,
     col: u16,
     width: u16,
 ) -> (bmux_tui::paint::SizedCell<'row>, u16) {
     let cell = context.row.cells().get(usize::from(col));
-    let selected = cell_selected(context.selection, context.selection_line, usize::from(col));
+    let mark = context.mark(col);
     let style = match (cell, *memo) {
-        (Some(cell), Some((key, style))) if key == (cell.style(), selected) => style,
+        (Some(cell), Some((key, style))) if key == (cell.style(), mark) => style,
         _ => {
-            let style = style_of(cell, selected);
+            let style = style_of(cell, mark);
             if let Some(cell) = cell {
-                *memo = Some(((cell.style(), selected), style));
+                *memo = Some(((cell.style(), mark), style));
             }
             style
         }
@@ -2572,8 +2619,8 @@ fn row_damaged(row_index: u16, width: u16, rects: &[DamageRect]) -> bool {
 }
 
 /// Paint the blank tail of `context`'s row (the columns past its cells, up to `width`) at once
-/// in `blank` style, unless a selection or a glyph under the pane reaches it, and return the
-/// columns still to paint cell by cell.
+/// in `blank` style, unless a selection, a search match or a glyph under the pane reaches it,
+/// and return the columns still to paint cell by cell.
 fn paint_blank_tail(
     canvas: &mut Canvas<'_, '_, '_>,
     context: &GridRowRenderContext<'_>,
@@ -2588,6 +2635,10 @@ fn paint_blank_tail(
     if filled < width
         && !row_selected(context.selection, context.selection_line)
         && context
+            .search_marks
+            .last()
+            .is_none_or(|mark| mark.end_col <= usize::from(filled))
+        && context
             .before_content_cells
             .range(filled..width)
             .next()
@@ -2597,6 +2648,13 @@ fn paint_blank_tail(
         return filled;
     }
     width
+}
+
+/// The marks of history line `line` among those of all rows, which are in their order.
+fn row_search_marks(marks: &[SearchMark], line: u64) -> &[SearchMark] {
+    let from = marks.partition_point(|mark| mark.line < line);
+    let count = marks[from..].partition_point(|mark| mark.line == line);
+    &marks[from..from + count]
 }
 
 /// Whether `selection` covers any of line `line`.
@@ -2612,6 +2670,7 @@ const fn row_selected(
 
 const fn cell_selected(
     selection: Option<(AttachScrollbackPosition, AttachScrollbackPosition)>,
+    shape: SelectionShape,
     line: u64,
     col: usize,
 ) -> bool {
@@ -2621,7 +2680,7 @@ const fn cell_selected(
     if line < start.line || line > end.line {
         return false;
     }
-    if start.line == end.line {
+    if start.line == end.line || matches!(shape, SelectionShape::Block) {
         return col >= start.col && col <= end.col;
     }
     if line == start.line {
@@ -4627,6 +4686,16 @@ fn queue_pane_content_for_surface(
                         &GridRowRenderContext {
                             row: grid_row,
                             selection,
+                            selection_shape: scrollback
+                                .map_or(SelectionShape::Characters, |view| view.selection_shape),
+                            search_marks: if use_scrollback {
+                                row_search_marks(
+                                    &entry.search_marks,
+                                    viewport_base.line_for_viewport_row(row),
+                                )
+                            } else {
+                                &[]
+                            },
                             selection_line: viewport_base.line_for_viewport_row(row),
                             runtime_appearance: stage.runtime_appearance,
                             palette: entry.scrollback_palette(scrollback.as_ref()),
@@ -4660,6 +4729,8 @@ fn queue_pane_content_for_surface(
             let context = GridRowRenderContext {
                 row: &blank_row,
                 selection: None,
+                selection_shape: SelectionShape::Characters,
+                search_marks: &[],
                 selection_line: 0,
                 runtime_appearance: stage.runtime_appearance,
                 palette: &palette,
@@ -4786,7 +4857,7 @@ mod tests {
     use crate::frame_presenter::{FramePresenter, Presented};
     use crate::types::{
         AttachScrollbackCursor, AttachScrollbackPosition, PaneRect, PaneRenderBuffer,
-        PaneScrollbackView, PaneScrollbackViews,
+        PaneScrollbackView, PaneScrollbackViews, SearchMark, SelectionShape,
     };
     use bmux_appearance::{RuntimeAppearance, RuntimeContentBlend, RuntimeContentEffect};
     use bmux_attach_layout_protocol::{
@@ -5135,6 +5206,8 @@ mod tests {
                 &GridRowRenderContext {
                     row,
                     selection: None,
+                    selection_shape: SelectionShape::Characters,
+                    search_marks: &[],
                     selection_line: 0,
                     runtime_appearance: appearance,
                     palette: grid.palette(),
@@ -8711,6 +8784,7 @@ mod tests {
             offset: 1,
             cursor: AttachScrollbackCursor { row: 0, col: 0 },
             selection_anchor: None,
+            selection_shape: SelectionShape::Characters,
             pin: None,
             opened_by_mouse: false,
         };
@@ -8783,6 +8857,7 @@ mod tests {
                 screen_rows: 0,
                 images: Vec::new(),
                 projection_width: 0,
+                row_places: Vec::new(),
                 row_anchors: Vec::new(),
                 palette: bmux_terminal_grid::StylePalette::from_styles(vec![
                     bmux_terminal_grid::Style {
@@ -8806,6 +8881,7 @@ mod tests {
                 offset: 1,
                 cursor: AttachScrollbackCursor { row: 0, col: 0 },
                 selection_anchor: None,
+                selection_shape: SelectionShape::Characters,
                 pin: None,
                 opened_by_mouse: false,
             },
@@ -8856,6 +8932,8 @@ mod tests {
                     &GridRowRenderContext {
                         row,
                         selection: None,
+                        selection_shape: SelectionShape::Characters,
+                        search_marks: &[],
                         selection_line: 0,
                         runtime_appearance: &appearance,
                         palette: grid.palette(),
@@ -9194,6 +9272,7 @@ mod tests {
                         offset: 1,
                         cursor: AttachScrollbackCursor { row: 0, col: 0 },
                         selection_anchor: None,
+                        selection_shape: SelectionShape::Characters,
                         pin: None,
                         opened_by_mouse: false,
                     },
@@ -9264,6 +9343,7 @@ mod tests {
                         offset: 0,
                         cursor: AttachScrollbackCursor { row: 0, col: 4 },
                         selection_anchor: Some(AttachScrollbackPosition { line: 0, col: 1 }),
+                        selection_shape: SelectionShape::Characters,
                         pin: None,
                         opened_by_mouse: false,
                     },
@@ -9276,6 +9356,84 @@ mod tests {
             )
             .expect("render should succeed")
         });
+    }
+
+    /// A block takes the same columns of every row, lines take whole rows, and what a search
+    /// found is marked where neither is.
+    #[test]
+    fn selection_shapes_and_search_marks_are_drawn() {
+        use bmux_terminal_grid::Color;
+        let pane_id = Uuid::from_u128(21);
+        let scene = single_pane_scene(pane_id, 8, 3);
+        let mut host = TestHost::new(8, 3);
+        let mut marked = |shape| {
+            let mut buffer = PaneRenderBuffer::default();
+            feed_pane_buffer(&mut buffer, 3, 8, b"abcdefg\r\nab\r\nabcdefg");
+            buffer.search_marks = [(0, 0..2, false), (1, 0..4, true), (2, 5..7, false)]
+                .into_iter()
+                .map(|(line, cols, current)| SearchMark {
+                    line,
+                    start_col: cols.start,
+                    end_col: cols.end,
+                    current,
+                })
+                .collect();
+            let mut buffers = BTreeMap::from([(pane_id, buffer)]);
+            let view = PaneScrollbackView {
+                offset: 0,
+                cursor: AttachScrollbackCursor { row: 1, col: 2 },
+                selection_anchor: Some(AttachScrollbackPosition { line: 0, col: 4 }),
+                selection_shape: shape,
+                captured_selection: None,
+                pin: None,
+                opened_by_mouse: false,
+            };
+            host.frame(true, |canvas| {
+                render_attach_scene(
+                    canvas,
+                    &scene,
+                    &[],
+                    &mut buffers,
+                    &FrameDamage::full_frame(),
+                    0,
+                    0,
+                    &scrollback_views_for(pane_id, view),
+                    false,
+                    (8, 3),
+                    &bmux_appearance::RuntimeAppearance::default(),
+                    DamageCoalescingPolicy::default(),
+                    &[],
+                )
+                .expect("render should succeed")
+            });
+            (0..3)
+                .map(|row| {
+                    (0..8)
+                        .map(|col| {
+                            let (_, style) = host.cell(col, row);
+                            match style.bg {
+                                _ if style.inverse => 'S',
+                                Some(Color::Indexed(3)) => 'm',
+                                Some(Color::Indexed(5)) => 'M',
+                                _ => '.',
+                            }
+                        })
+                        .collect::<String>()
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            marked(SelectionShape::Block),
+            ["mmSSS...", "MMSSS...", ".....mm."]
+        );
+        assert_eq!(
+            marked(SelectionShape::Lines),
+            ["SSSSSSSS", "SSSSSSSS", ".....mm."]
+        );
+        assert_eq!(
+            marked(SelectionShape::Characters),
+            ["mm..SSSS", "SSSM....", ".....mm."]
+        );
     }
 
     #[test]
@@ -10974,6 +11132,8 @@ mod tests {
                 &GridRowRenderContext {
                     row: &rows[0],
                     selection: None,
+                    selection_shape: SelectionShape::Characters,
+                    search_marks: &[],
                     selection_line: 0,
                     runtime_appearance: &appearance,
                     palette: stream.grid().palette(),
@@ -11013,6 +11173,8 @@ mod tests {
                 &GridRowRenderContext {
                     row: &rows[0],
                     selection: None,
+                    selection_shape: SelectionShape::Characters,
+                    search_marks: &[],
                     selection_line: 0,
                     runtime_appearance: &appearance,
                     palette: stream.grid().palette(),

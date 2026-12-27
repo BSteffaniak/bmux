@@ -54,6 +54,7 @@ pub(super) fn window(offset: usize, capture: Option<Uuid>) -> PaneScrollbackWind
         screen_rows: 4,
         images: Vec::new(),
         projection_width: 7,
+        row_places: Vec::new(),
         row_anchors: capture.map_or_else(Vec::new, |capture_id| {
             (0..4)
                 .map(|row| CapturedHistoryAnchor {

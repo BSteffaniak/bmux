@@ -149,6 +149,10 @@ impl ScrollbackCache {
                     screen_rows: window.screen_rows,
                     images,
                     projection_width: width,
+                    row_places: window
+                        .row_places
+                        .get(start..end)
+                        .map_or_default(<[_]>::to_vec),
                     row_anchors: if window.row_anchors.is_empty() {
                         Vec::new()
                     } else {
@@ -188,6 +192,7 @@ impl ScrollbackCache {
         let captured = !base.row_anchors.is_empty();
         let mut output = Vec::with_capacity(rows);
         let mut anchors = Vec::with_capacity(if captured { rows } else { 0 });
+        let mut places = Vec::new();
         for row in 0..rows {
             let distance = offset.checked_add(rows - row - 1)?;
             let (window, index) = self.entries.iter().rev().find_map(|entry| {
@@ -208,14 +213,20 @@ impl ScrollbackCache {
                 Some((window, index))
             })?;
             output.push(window.rows[index].clone());
+            places.extend(window.row_places.get(index).copied());
             if captured {
                 anchors.push(*window.row_anchors.get(index)?);
             }
+        }
+        // Rows of one numbering do not name others: they were renumbered between two reads.
+        if !places.is_sorted() || !(places.is_empty() || places.len() == rows) {
+            return None;
         }
         Some(PaneScrollbackWindow {
             screen_rows: base.screen_rows,
             images: Vec::new(),
             projection_width: width,
+            row_places: places,
             row_anchors: anchors,
             palette: base.palette.clone(),
             scrollback_offset: offset,
@@ -254,6 +265,7 @@ impl ScrollbackCache {
             screen_rows: source.screen_rows,
             images: source.images.clone(),
             projection_width: source.projection_width,
+            row_places: source.row_places.clone(),
             row_anchors: source.row_anchors.clone(),
             palette: source.palette.clone(),
             scrollback_offset: source.scrollback_offset,
@@ -277,7 +289,8 @@ impl ScrollbackCache {
                 .saturating_add(
                     window.row_anchors.capacity()
                         * std::mem::size_of::<bmux_attach_pipeline::CapturedHistoryAnchor>(),
-                ),
+                )
+                .saturating_add(std::mem::size_of_val(window.row_places.as_slice())),
             |bytes, row| {
                 row.cells().iter().fold(bytes, |bytes, cell| {
                     bytes
@@ -313,6 +326,7 @@ mod tests {
             screen_rows: 0,
             images: Vec::new(),
             projection_width: 80,
+            row_places: Vec::new(),
             row_anchors: Vec::new(),
             palette: bmux_terminal_grid::StylePalette::default(),
             scrollback_offset: 10,

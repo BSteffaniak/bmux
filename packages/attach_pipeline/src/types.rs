@@ -151,6 +151,30 @@ pub struct ScrollbackPin {
     pub created_epoch_secs: u64,
 }
 
+/// What a selection takes between its two ends.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SelectionShape {
+    /// Everything written from one end to the other.
+    #[default]
+    Characters,
+    /// Whole rows.
+    Lines,
+    /// The same columns of every row.
+    Block,
+}
+
+/// A stretch of a row where a search found its text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SearchMark {
+    /// Absolute history line, in the numbering of the rows shown.
+    pub line: u64,
+    pub start_col: usize,
+    /// The column after the last.
+    pub end_col: usize,
+    /// The match the cursor is on.
+    pub current: bool,
+}
+
 /// Per-pane scrollback view position.
 ///
 /// Scrollback history itself is owned by the server (the pane-runtime
@@ -166,6 +190,7 @@ pub struct PaneScrollbackView {
     pub cursor: AttachScrollbackCursor,
     /// Selection anchor as an absolute history line, when selecting.
     pub selection_anchor: Option<AttachScrollbackPosition>,
+    pub selection_shape: SelectionShape,
     /// Logical endpoint and its last physical projection. The physical value
     /// detects selection replacement by input handlers; identity survives eviction
     /// from the bounded display window.
@@ -187,7 +212,8 @@ impl PaneScrollbackView {
         }
     }
 
-    /// Ordered selection bounds, when a selection anchor is set.
+    /// Ordered selection bounds, when a selection anchor is set: the first and the last cell, or
+    /// for a [`SelectionShape::Block`] the block's upper left and lower right one.
     #[must_use]
     pub fn selection_bounds(
         &self,
@@ -195,11 +221,19 @@ impl PaneScrollbackView {
     ) -> Option<(AttachScrollbackPosition, AttachScrollbackPosition)> {
         let anchor = self.selection_anchor?;
         let head = self.cursor_position(base);
-        Some(if anchor <= head {
+        let (mut start, mut end) = if anchor <= head {
             (anchor, head)
         } else {
             (head, anchor)
-        })
+        };
+        match self.selection_shape {
+            SelectionShape::Characters => {}
+            SelectionShape::Lines => (start.col, end.col) = (0, usize::MAX),
+            SelectionShape::Block => {
+                (start.col, end.col) = (start.col.min(end.col), start.col.max(end.col));
+            }
+        }
+        Some((start, end))
     }
 
     /// Shift the selection anchor into a new line numbering.
@@ -300,6 +334,9 @@ pub struct PaneRenderBuffer {
     /// A caller-owned screen copy, independent of live geometry and history.
     pub retained_screen_copy: bool,
     pub scrollback_window: Option<PaneScrollbackWindow>,
+    /// What a search found in the rows the scrollback view shows, in the order of the rows and
+    /// their columns.
+    pub search_marks: Vec<SearchMark>,
     pub extension_retained_layer_cache: BTreeMap<
         ExtensionRetainedLayerCacheKey,
         BTreeMap<std::sync::Arc<str>, ExtensionRetainedLayerCacheEntry>,
@@ -433,6 +470,9 @@ pub struct PaneScrollbackWindow {
     pub projection_width: usize,
     /// Per-row content origins; empty for legacy physical snapshot windows.
     pub row_anchors: Vec<CapturedHistoryAnchor>,
+    /// Where each row begins, as a history search names it. Empty for captures, whose
+    /// `row_anchors` say it.
+    pub row_places: Vec<bmux_terminal_grid::SearchPlace>,
     /// Palette captured with these rows, independent of live-grid style IDs.
     pub palette: bmux_terminal_grid::StylePalette,
     pub scrollback_offset: usize,
@@ -466,23 +506,22 @@ impl PaneScrollbackWindow {
         if anchor.capture_id != first.capture_id {
             return None;
         }
+        // A block keeps its columns wherever its rows end; the rest is clipped to the window.
+        let block = view.selection_shape == SelectionShape::Block;
+        let clipped = |line, col| AttachScrollbackPosition {
+            line,
+            col: if block { last_position.col } else { col },
+        };
         let position = self.position_for_anchor(anchor).or_else(|| {
             let key = (anchor.line_index, anchor.column);
             if key < (first.line_index, first.column) {
-                Some(AttachScrollbackPosition {
-                    line: base.top_line(),
-                    col: 0,
-                })
+                Some(clipped(base.top_line(), 0))
             } else {
                 let last = *self.row_anchors.last()?;
                 let row = self.rows.len().checked_sub(1)?;
                 let col = self.rows.get(row)?.cells().len().saturating_sub(1);
-                (key > (last.line_index, last.column.saturating_add(col))).then_some(
-                    AttachScrollbackPosition {
-                        line: base.line_for_viewport_row(row),
-                        col,
-                    },
-                )
+                (key > (last.line_index, last.column.saturating_add(col)))
+                    .then_some(clipped(base.line_for_viewport_row(row), col))
             }
         })?;
         let mut projected = *view;
@@ -810,6 +849,7 @@ impl Default for PaneRenderBuffer {
             expected_stream_start: None,
             retained_screen_copy: false,
             scrollback_window: None,
+            search_marks: Vec::new(),
             extension_retained_layer_cache: BTreeMap::new(),
             visual_row_fingerprints: PaneVisualRowFingerprintCache::default(),
         }
@@ -860,6 +900,7 @@ mod tests {
             screen_rows: 0,
             images: Vec::new(),
             projection_width: width,
+            row_places: Vec::new(),
             row_anchors: (0..6 / width)
                 .map(|row| CapturedHistoryAnchor {
                     capture_id,
@@ -891,6 +932,7 @@ mod tests {
             offset: 1,
             cursor: AttachScrollbackCursor { row: 1, col: 2 },
             selection_anchor: Some(AttachScrollbackPosition { line: 10, col: 1 }),
+            selection_shape: SelectionShape::Characters,
             pin: None,
             opened_by_mouse: false,
         };
@@ -949,6 +991,7 @@ mod tests {
             screen_rows: 0,
             images: Vec::new(),
             projection_width: 80,
+            row_places: Vec::new(),
             row_anchors: Vec::new(),
             rows: rows.clone(),
             palette: captured.grid().palette().clone(),
@@ -959,6 +1002,7 @@ mod tests {
         let mut view = PaneScrollbackView {
             captured_selection: None,
             selection_anchor: None,
+            selection_shape: SelectionShape::Characters,
             offset: 5,
             cursor: AttachScrollbackCursor { row: 0, col: 0 },
             pin: None,
@@ -984,6 +1028,7 @@ mod tests {
             let mut view = PaneScrollbackView {
                 captured_selection: None,
                 selection_anchor: Some(AttachScrollbackPosition { line, col: 5 }),
+                selection_shape: SelectionShape::Characters,
                 offset: 0,
                 cursor: AttachScrollbackCursor { row: 0, col: 0 },
                 pin: None,
@@ -1009,6 +1054,7 @@ mod tests {
             let mut view = PaneScrollbackView {
                 captured_selection: None,
                 selection_anchor: Some(AttachScrollbackPosition { line, col: 3 }),
+                selection_shape: SelectionShape::Characters,
                 offset: 0,
                 cursor: AttachScrollbackCursor { row: 0, col: 0 },
                 pin: None,
