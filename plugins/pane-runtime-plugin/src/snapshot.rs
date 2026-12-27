@@ -329,7 +329,11 @@ async fn restore_missing(
     let recorded = host.session_records().list().await.map_err(failed)?;
     ran.extend(running(host, &recorded));
     let restored = match decode_missing(host, snapshot) {
-        Ok((payload, unreadable)) => {
+        Ok((mut payload, unreadable)) => {
+            // The sessions step may have added the record of a closed one again.
+            payload
+                .sessions
+                .retain(|entry| !ran.contains(&SessionId(entry.session_id)));
             let (host, owned) = (
                 host.clone(),
                 recorded.iter().copied().collect::<BTreeSet<_>>(),
@@ -1163,20 +1167,19 @@ mod tests {
             .unwrap();
     }
 
-    /// What the person closes meanwhile did not fail to come back, whether the
-    /// restore was still checking the file or already restoring from it.
-    #[switchy_async::test]
+    /// What the person closes meanwhile stays closed and is no failure, whether
+    /// the restore was still checking the file or already restoring from it.
+    #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_running_session_closed_during_a_restore_is_no_failure() {
         let records = switchy_thread::sync::Arc::new(Records::default());
-        let host =
-            crate::runtime::PaneRuntimeHost::detached().with_session_records(records.clone());
+        let host = crate::runtime::running_host_for_test().with_session_records(records.clone());
         let [early, late, lost] =
             [1, 2, 3].map(|id| SessionId(switchy_uuid::Uuid::from_u128(id)));
         *records.recorded.lock().unwrap() = vec![early, late, lost];
         *records.closes.lock().unwrap() = vec![late];
 
         let damaged = |id: SessionId| serde_json::json!({ "session_id": id.0, "panes": "?" });
-        let snapshot = saved(&[damaged(early), damaged(late), damaged(lost)]);
+        let snapshot = saved(&[saved_session(early), damaged(late), damaged(lost)]);
         let failed = super::restore_missing(&host, &snapshot, BTreeSet::from([early]))
             .await
             .unwrap_err()
@@ -1186,6 +1189,7 @@ mod tests {
             assert!(!failed.contains(&closed.0.to_string()), "{failed}");
         }
         assert_eq!(*records.recorded.lock().unwrap(), []);
+        assert_eq!(host.session_runtime_handle().0.active_session_ids(), []);
     }
 
     /// Its record comes before its runtime: a restore that sees only the
