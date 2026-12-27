@@ -34,9 +34,12 @@ pub mod native_text {
     pub use super::native::read_text as read;
 }
 use std::ffi::OsString;
-use std::io::Write;
+use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::mpsc;
+use std::thread;
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct ClipboardCommand {
@@ -131,7 +134,22 @@ impl Clipboard {
     }
 }
 
+/// How long a clipboard command may take before it counts as failed.
+const COMMAND_TIMEOUT: Duration = Duration::from_secs(5);
+
 fn run_copy_command(command: ClipboardCommand, text: &str) -> Result<(), ClipboardError> {
+    run_copy_command_within(command, text, COMMAND_TIMEOUT)
+}
+
+/// Copy `text` with `command`, and wait for that program only: `wl-copy`, `xclip` and `xsel` leave
+/// a process behind to own the text, which keeps their stderr open until something else is copied.
+fn run_copy_command_within(
+    command: ClipboardCommand,
+    text: &str,
+    timeout: Duration,
+) -> Result<(), ClipboardError> {
+    let deadline = Instant::now() + timeout;
+    let left = || deadline.saturating_duration_since(Instant::now());
     let mut process = Command::new(command.program);
     process
         .args(command.args)
@@ -149,24 +167,58 @@ fn run_copy_command(command: ClipboardCommand, text: &str) -> Result<(), Clipboa
         message,
     };
     let mut child = process.spawn().map_err(|error| failed(error.to_string()))?;
-    let write_result = child.stdin.take().map_or(Ok(()), |mut stdin| {
-        stdin
-            .write_all(text.as_bytes())
-            .and_then(|()| stdin.flush())
-    });
-    // Always close stdin and reap the child, including after a broken pipe.
-    let output = child
-        .wait_with_output()
-        .map_err(|error| failed(error.to_string()))?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    // Each pipe has a thread of its own, which ends with the pipe. The one for stderr lasts as
+    // long as the process left behind: closing the pipe earlier could end that process.
+    let (wrote, written) = mpsc::channel();
+    if let Some(mut stdin) = child.stdin.take() {
+        let text = text.to_owned();
+        thread::spawn(move || {
+            let result = stdin
+                .write_all(text.as_bytes())
+                .and_then(|()| stdin.flush());
+            // Closed before the result is told: the command reads to the end of the text.
+            drop(stdin);
+            let _ = wrote.send(result);
+        });
+    }
+    let (complain, complaints) = mpsc::channel();
+    if let Some(mut stderr) = child.stderr.take() {
+        thread::spawn(move || {
+            let mut buffer = [0; 1024];
+            while let Ok(count @ 1..) = stderr.read(&mut buffer) {
+                let _ = complain.send(buffer[..count].to_vec());
+            }
+        });
+    }
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if left().is_zero() => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(failed(format!("no answer within {timeout:?}")));
+            }
+            Ok(None) => thread::sleep(Duration::from_millis(2)),
+            Err(error) => return Err(failed(error.to_string())),
+        }
+    };
+    if !status.success() {
+        // What it said is on its way already; a process it left may keep the pipe open.
+        let mut stderr = Vec::new();
+        while let Ok(part) = complaints.recv_timeout(left().min(Duration::from_millis(100))) {
+            stderr.extend(part);
+        }
+        let stderr = String::from_utf8_lossy(&stderr).trim().to_string();
         return Err(failed(if stderr.is_empty() {
-            format!("exit status {}", output.status)
+            format!("exit status {status}")
         } else {
             stderr
         }));
     }
-    write_result.map_err(|error| failed(error.to_string()))
+    written
+        .recv_timeout(left())
+        .map_err(|_| failed("it did not read the text".to_string()))?
+        .map_err(|error| failed(error.to_string()))
 }
 
 fn copy_with_commands(
@@ -1047,6 +1099,46 @@ mod tests {
         for backend in ["native write failed", "wl-copy", "xclip", "xsel"] {
             assert!(error.contains(backend));
         }
+    }
+
+    /// `sh` in the place of a clipboard command, given half a minute.
+    #[cfg(unix)]
+    fn copy_with_script(args: &'static [&'static str]) -> Result<(), ClipboardError> {
+        let command = ClipboardCommand {
+            program: "sh",
+            args,
+        };
+        super::run_copy_command_within(command, "text", std::time::Duration::from_secs(30))
+    }
+
+    /// As `wl-copy` does: its background process keeps stderr until the clipboard is replaced.
+    #[cfg(unix)]
+    #[test]
+    fn a_process_that_stays_to_own_the_text_does_not_hold_up_the_copy() {
+        let started = std::time::Instant::now();
+        copy_with_script(&["-c", "cat >/dev/null; sleep 20 &"]).unwrap();
+        let error =
+            copy_with_script(&["-c", "cat >/dev/null; echo refused >&2; sleep 20 & exit 3"])
+                .unwrap_err()
+                .to_string();
+        assert!(error.contains("refused"), "{error}");
+        assert!(started.elapsed() < std::time::Duration::from_secs(15));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_command_that_hangs_fails() {
+        let command = ClipboardCommand {
+            program: "sh",
+            args: &["-c", "exec sleep 20"],
+        };
+        // More than a pipe holds, so writing the text hangs too.
+        let text = "x".repeat(1 << 20);
+        let timeout = std::time::Duration::from_millis(200);
+        let error = super::run_copy_command_within(command, &text, timeout)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("no answer within 200ms"), "{error}");
     }
 
     #[cfg(unix)]
