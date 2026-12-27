@@ -104,6 +104,30 @@ impl ContextState {
         name: Option<String>,
         attributes: BTreeMap<String, String>,
     ) -> ContextSummary {
+        let context = self.insert(name, attributes);
+        self.set_selection(client_id, context.id);
+        self.touch_mru(context.id);
+        self.record_visit(client_id, context.id);
+        // Authoritative diagnostic signal: exactly one emission per
+        // real context mutation. Count these in the log to answer
+        // "how many contexts did this tap actually create?" without
+        // needing to trace the dispatch path.
+        debug!(
+            target: "bmux_contexts_plugin::state",
+            id = %context.id,
+            client_id = %client_id.0,
+            name = %context.name.as_deref().unwrap_or("<unnamed>"),
+            total_contexts = self.contexts.len(),
+            "context_state.create",
+        );
+        context
+    }
+
+    fn insert(
+        &mut self,
+        name: Option<String>,
+        attributes: BTreeMap<String, String>,
+    ) -> ContextSummary {
         let context = RuntimeContext {
             id: Uuid::new_v4(),
             name,
@@ -111,24 +135,33 @@ impl ContextState {
             creation_order: Some(self.next_creation_order),
         };
         self.next_creation_order += 1;
-        let id = context.id;
-        self.contexts.insert(id, context.clone());
-        self.set_selection(client_id, id);
-        self.touch_mru(id);
-        self.record_visit(client_id, id);
-        // Authoritative diagnostic signal: exactly one emission per
-        // real context mutation. Count these in the log to answer
-        // "how many contexts did this tap actually create?" without
-        // needing to trace the dispatch path.
-        debug!(
-            target: "bmux_contexts_plugin::state",
-            id = %id,
-            client_id = %client_id.0,
-            name = %context.name.as_deref().unwrap_or("<unnamed>"),
-            total_contexts = self.contexts.len(),
-            "context_state.create",
+        let summary = Self::to_summary(&context);
+        self.contexts.insert(context.id, context);
+        summary
+    }
+
+    /// Create a context for `session_id` and select it for `selected_by`, or for no one.
+    /// `None` when the session has a context.
+    pub fn adopt(
+        &mut self,
+        selected_by: Option<ClientId>,
+        name: Option<String>,
+        mut attributes: BTreeMap<String, String>,
+        session_id: SessionId,
+    ) -> Option<ContextSummary> {
+        if self.context_for_session(session_id).is_some() {
+            return None;
+        }
+        if let Some(client_id) = selected_by {
+            return Some(self.create_bound(client_id, name, attributes, session_id));
+        }
+        attributes.insert(
+            CONTEXT_SESSION_ID_ATTRIBUTE.to_string(),
+            session_id.0.to_string(),
         );
-        Self::to_summary(&context)
+        let context = self.insert(name, attributes);
+        self.session_by_context.insert(context.id, session_id);
+        Some(context)
     }
 
     /// Create and bind under the caller's state write lock. The new context

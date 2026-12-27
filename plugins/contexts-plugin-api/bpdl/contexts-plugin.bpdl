@@ -35,6 +35,21 @@ interface contexts-spawn-v1 {
     ) -> result<contexts-commands.context-ack, contexts-commands.create-context-error>;
 }
 
+// A context for a session that runs already: one that was made without a
+// context, such as the new session of a pane that left another.
+@capability(CONTEXTS_WRITE)
+@access(input)
+interface contexts-adoption-v1 {
+    // Fails when `session-id` does not exist or has a context. With `select`
+    // the calling client goes to it, as after `contexts-commands.create-context`.
+    command create-context-for-session(
+        session-id: uuid,
+        name: string?,
+        attributes: map<string, string>,
+        select: bool,
+    ) -> result<contexts-commands.context-ack, contexts-commands.create-context-error>;
+}
+
 // Caller-local transient visit history, newest first. Unsupported providers
 // reject this interface rather than silently substituting shared MRU order.
 @capability(CONTEXTS_READ)
@@ -333,7 +348,9 @@ world contexts {
     provide contexts-bindings-events-v1 capability bmux.contexts.read;
     provide contexts-cleared-selections-v1 capability bmux.contexts.read;
     provide contexts-spawn-v1;
+    provide contexts-adoption-v1;
     require capability bmux.clients.read;
+    require capability bmux.sessions.read;
     require capability bmux.sessions.write;
     require optional capability bmux.sessions.spawn.v1;
     require optional capability bmux.snapshot.changes.v1;
