@@ -21,6 +21,8 @@ impl Host {
     }
 
     /// The events of `bytes`.
+    // The raw reader, which only Linux has, reads through it.
+    #[cfg_attr(not(target_os = "linux"), allow(clippy::needless_pass_by_ref_mut))]
     fn send(&mut self, bytes: &str) -> Vec<Event> {
         match self {
             #[cfg(target_os = "linux")]
