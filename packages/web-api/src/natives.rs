@@ -745,6 +745,7 @@ pub fn install<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>) -> JsResult<()
         JsResult::Ok(match a.string(0)?.as_str() {
             "source" => vec![text(bmux_web_scripts::STREAMS)],
             "page" => vec![text(crate::platform::STREAMING)],
+            "requests" => vec![text(crate::platform::REQUESTS)],
             "classes" => bmux_web_scripts::STREAM_CLASSES
                 .iter()
                 .map(|name| text(name))

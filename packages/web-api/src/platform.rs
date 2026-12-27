@@ -26,6 +26,9 @@ pub const WINDOWS: &str = include_str!("windows.js");
 /// What pages do with streams, transfers and text in pieces, which the prelude compiles the first
 /// time a page does.
 pub const STREAMING: &str = include_str!("streaming.js");
+/// `fetch`, `XMLHttpRequest`, beacons and forms with files, which the prelude compiles the first
+/// time a page needs one.
+pub const REQUESTS: &str = include_str!("requests.js");
 
 /// Consecutive turns that may exceed the CPU budget before scripts stop.
 const OVERRUNS_BEFORE_STOP: u32 = 3;

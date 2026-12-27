@@ -145,9 +145,9 @@
   function ofRemote(remote) {
     const { internals } = standard();
     const read = () => new Promise((resolve, reject) => {
-      env.readRemote(remote, "piece", (bytes) => resolve(bytes && { __proto__: null, bytes }), reject);
+      env.network().readRemote(remote, "piece", (bytes) => resolve(bytes && { __proto__: null, bytes }), reject);
     });
-    const stream = internals.ofPieces(read, () => { env.closeRemote(remote); return Promise.resolve(); });
+    const stream = internals.ofPieces(read, () => { env.network().closeRemote(remote); return Promise.resolve(); });
     if (remote.failure) internals.fail(stream, remote.failure.reason);
     else remote.fail = (reason) => internals.fail(stream, reason);
     return stream;
