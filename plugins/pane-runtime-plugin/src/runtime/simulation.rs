@@ -970,7 +970,7 @@ impl Panes {
     ///   the previous snapshot with this one ([`PersistFailed::attempted`])
     pub fn persist(&self, path: &std::path::Path) -> Result<Vec<Pane>, PersistFailed> {
         let (sessions, written) =
-            crate::snapshot::persist_to(&self.server.host, path, &self.server.sessions.ids())
+            crate::snapshot::persist_to(&self.server.host, path, || self.server.sessions.ids())
                 .map_err(|error| PersistFailed {
                     attempted: None,
                     error: format!("{error:#}"),

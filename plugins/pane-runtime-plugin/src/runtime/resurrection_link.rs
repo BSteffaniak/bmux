@@ -15,8 +15,6 @@ use switchy_log::warn;
 use switchy_thread::sync::{Arc, Mutex, Weak};
 use switchy_uuid::Uuid;
 
-use bmux_session_models::SessionId;
-
 use super::{PaneResurrectionRuntime, PaneRuntimeHost, PaneShellMetadataEvent};
 
 /// The application-resurrection calls a launch answers.
@@ -104,7 +102,7 @@ impl Link {
 /// state (and every other holder of its link) is gone.
 pub(super) struct LinkedPane {
     pub(super) host: PaneRuntimeHost,
-    pub(super) session_id: SessionId,
+    pub(super) home: super::PaneHome,
     pub(super) pane_id: Uuid,
     pub(super) state: Weak<Mutex<PaneResurrectionRuntime>>,
     pub(super) pending_replay: Arc<Mutex<Option<String>>>,
@@ -190,7 +188,7 @@ impl LinkedPane {
     ) {
         // Metadata callbacks can acquire the runtime manager; this task holds
         // none of the reader's capture locks.
-        let padding_before = super::pane_padding_state(&self.host, self.session_id, self.pane_id);
+        let padding_before = super::pane_padding_state(&self.host, self.home.session(), self.pane_id);
         // Only this task freezes a linked pane, so the batch sees one value.
         let Some(frozen) = self.with_state(|state| state.frozen) else {
             return;
@@ -256,7 +254,7 @@ impl LinkedPane {
         }
         self.host.mark_snapshot_dirty();
         if let Some(before) = padding_before {
-            super::notify_pane_metadata_changed(&self.host, self.session_id, self.pane_id, before);
+            super::notify_pane_metadata_changed(&self.host, self.home.session(), self.pane_id, before);
         }
     }
 }
@@ -287,6 +285,7 @@ pub(super) enum Freezing {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bmux_session_models::SessionId;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[derive(Clone, Default)]
@@ -326,7 +325,7 @@ mod tests {
             endpoint,
             LinkedPane {
                 host: PaneRuntimeHost::detached(),
-                session_id: SessionId(Uuid::nil()),
+                home: super::super::PaneHome::new(SessionId(Uuid::nil())),
                 pane_id: Uuid::nil(),
                 state: Arc::downgrade(&state),
                 pending_replay: Arc::default(),

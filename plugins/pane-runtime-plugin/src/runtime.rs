@@ -278,6 +278,8 @@ pub(crate) struct PaneRuntimeHost {
     keep_commands: Arc<std::sync::OnceLock<KeepCommands>>,
     /// This activation's report of saved-state changes to the snapshot plugin.
     snapshot_changes: Arc<std::sync::OnceLock<bmux_plugin::coalesced_report::CoalescedReport>>,
+    /// How many panes have moved between sessions, counted under the manager's lock.
+    panes_moved: Arc<AtomicU64>,
 }
 
 /// A session is recorded before its runtime is published. Until then, this
@@ -348,7 +350,18 @@ impl PaneRuntimeHost {
             snapshot_freeze: Arc::default(),
             keep_commands: Arc::default(),
             snapshot_changes: Arc::default(),
+            panes_moved: Arc::default(),
         }
+    }
+
+    /// How many panes have moved between sessions so far. What is read of several sessions one
+    /// after the other has every pane exactly once if this is the same before and after.
+    pub(crate) fn panes_moved(&self) -> u64 {
+        self.panes_moved.load(Ordering::SeqCst)
+    }
+
+    fn note_pane_moved(&self) {
+        self.panes_moved.fetch_add(1, Ordering::SeqCst);
     }
 
     /// Serve the snapshot participant from now on: the runtime exists,
@@ -1664,15 +1677,17 @@ impl OutputPending {
         }
     }
 
-    /// New output: tell each way that has not been told since it last took output.
-    fn arrived(&self, host: &PaneRuntimeHost, session_id: Uuid, pane_id: Uuid) {
+    /// New output: tell each way that has not been told since it last took output. The pane's
+    /// session is read after the output is marked, so a pane that moves meanwhile is either told
+    /// of where it is now, or by its move, which tells its new session of all output.
+    fn arrived(&self, host: &PaneRuntimeHost, home: &PaneHome, pane_id: Uuid) {
         if self
             .request
             .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
             .is_ok()
         {
             host.publish_pane_event(PaneEvent::OutputAvailable {
-                session_id,
+                session_id: home.session().0,
                 pane_id,
             });
         }
@@ -1681,15 +1696,16 @@ impl OutputPending {
             .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
             .is_ok()
         {
-            crate::handlers::output_push::pane_output_available(host, session_id, pane_id);
+            crate::handlers::output_push::pane_output_available(host, home.session().0, pane_id);
         }
     }
 
     /// Output every client must be told of even if some was already pending (a notice, a final
     /// frame flushed).
-    fn announce(&self, host: &PaneRuntimeHost, session_id: Uuid, pane_id: Uuid) {
+    fn announce(&self, host: &PaneRuntimeHost, home: &PaneHome, pane_id: Uuid) {
         self.request.store(true, Ordering::SeqCst);
         self.push.store(true, Ordering::SeqCst);
+        let session_id = home.session().0;
         host.publish_pane_event(PaneEvent::OutputAvailable {
             session_id,
             pane_id,
@@ -1708,9 +1724,35 @@ impl OutputPending {
     }
 }
 
+/// The session a pane is in now. Its tasks and threads share it and read it whenever they name
+/// the session, since a move between sessions changes it, under the runtime manager's lock,
+/// while they run.
+#[derive(Debug, Clone)]
+struct PaneHome(Arc<Mutex<SessionId>>);
+
+impl PaneHome {
+    fn new(session_id: SessionId) -> Self {
+        Self(Arc::new(Mutex::new(session_id)))
+    }
+
+    fn session(&self) -> SessionId {
+        *self
+            .0
+            .lock()
+            .unwrap_or_else(switchy_thread::sync::PoisonError::into_inner)
+    }
+
+    fn move_to(&self, session_id: SessionId) {
+        *self
+            .0
+            .lock()
+            .unwrap_or_else(switchy_thread::sync::PoisonError::into_inner) = session_id;
+    }
+}
+
 fn push_pane_runtime_notice(
     host: &PaneRuntimeHost,
-    session_id: SessionId,
+    home: &PaneHome,
     pane_id: Uuid,
     output_buffer: &Arc<switchy_thread::sync::Mutex<OutputFanoutBuffer>>,
     terminal_grid: &Arc<switchy_thread::sync::Mutex<TerminalGridStream>>,
@@ -1722,7 +1764,7 @@ fn push_pane_runtime_notice(
     host.record_lazily(
         RecordingEventKind::PaneOutputRaw,
         RecordMeta {
-            session_id: Some(session_id.0),
+            session_id: Some(home.session().0),
             pane_id: Some(pane_id),
             client_id: None,
         },
@@ -1733,7 +1775,7 @@ fn push_pane_runtime_notice(
     if process_pane_output(terminal_grid, output_buffer, bytes).is_err() {
         return;
     }
-    output_dirty.announce(host, session_id.0, pane_id);
+    output_dirty.announce(host, home, pane_id);
 }
 
 struct PaneFailureTargets<'a> {
@@ -1749,7 +1791,7 @@ struct PaneFailureTargets<'a> {
 
 fn mark_pane_startup_failed(
     host: &PaneRuntimeHost,
-    session_id: SessionId,
+    home: &PaneHome,
     pane_id: Uuid,
     reason: &str,
     targets: &PaneFailureTargets<'_>,
@@ -1766,7 +1808,7 @@ fn mark_pane_startup_failed(
     targets.exited.store(true, Ordering::SeqCst);
     push_pane_runtime_notice(
         host,
-        session_id,
+        home,
         pane_id,
         targets.output_buffer,
         targets.terminal_grid,
@@ -1775,7 +1817,7 @@ fn mark_pane_startup_failed(
     );
     warn!(%pane_id, %reason, "pane failed to start");
     let _ = targets.pane_exit_tx.send(PaneExitEvent {
-        session_id,
+        home: home.clone(),
         pane_id,
         exited: Arc::clone(targets.exited),
     });
@@ -2868,7 +2910,7 @@ struct PaneRuntimeHandle {
     publication: Arc<StartupPublication>,
     cleanup: watch::Receiver<Option<std::result::Result<(), String>>>,
     startup: watch::Receiver<Option<std::result::Result<(), String>>>,
-    session_id: SessionId,
+    home: PaneHome,
     meta: PaneRuntimeMeta,
     process_start_identity: Arc<switchy_thread::sync::Mutex<Option<ProcessStartIdentity>>>,
     process_id: Arc<switchy_thread::sync::Mutex<Option<u32>>>,
@@ -5698,7 +5740,7 @@ impl PaneRuntimeHandle {
     /// Tell clients the pane's grid changed, as new output does: once until they read it.
     fn notify_grid_changed(&self) {
         self.output_dirty
-            .arrived(&self.host, self.session_id.0, self.meta.id);
+            .arrived(&self.host, &self.home, self.meta.id);
     }
 
     #[cfg(feature = "image-registry")]
@@ -5709,7 +5751,7 @@ impl PaneRuntimeHandle {
             .is_ok()
         {
             self.host.publish_pane_event(PaneEvent::ImageAvailable {
-                session_id: self.session_id.0,
+                session_id: self.home.session().0,
                 pane_id: self.meta.id,
             });
         }
@@ -5795,7 +5837,7 @@ impl PaneRuntimeHandle {
             &self.host,
             &self.execution,
             bmux_pane_runtime_plugin_api::pane_runtime_execution_v4::TerminalExecutionRef {
-                session_id: self.session_id.0,
+                session_id: self.home.session().0,
                 pane_id: self.meta.id,
                 execution_token: token,
             },
@@ -8937,6 +8979,9 @@ impl SessionRuntimeManager {
         let host = self.host.clone();
         let host = &host;
         let host = host.clone();
+        let home = PaneHome::new(session_id);
+        let home_for_task = home.clone();
+        let home_for_reader = home.clone();
         let program_execution = pane_meta.launch.is_some();
         let execution = Arc::new(execution::ExecutionCapture::default());
         let execution_for_reader = Arc::clone(&execution);
@@ -9127,7 +9172,7 @@ impl SessionRuntimeManager {
                     startup_tx.send_replace(Some(Err(reason.clone())));
                     mark_pane_startup_failed(
                         &host,
-                        session_id,
+                        &home_for_task,
                         pane_id,
                         &reason,
                         &PaneFailureTargets {
@@ -9204,7 +9249,7 @@ impl SessionRuntimeManager {
                     resume.clone(),
                     resurrection_link::LinkedPane {
                         host: host.clone(),
-                        session_id,
+                        home: home_for_task.clone(),
                         pane_id,
                         state: Arc::downgrade(&resurrection_state_for_reader),
                         pending_replay: Arc::clone(&pending_prompt_replay_for_reader),
@@ -9780,7 +9825,7 @@ impl SessionRuntimeManager {
                     &host,
                     &execution_for_task,
                     bmux_pane_runtime_plugin_api::pane_runtime_execution_v4::TerminalExecutionRef {
-                        session_id: session_id.0,
+                        session_id: home_for_task.session().0,
                         pane_id,
                         execution_token: token,
                     },
@@ -9867,6 +9912,7 @@ impl SessionRuntimeManager {
             let output_buffer_for_waiter = Arc::clone(&output_buffer_for_reader);
             let terminal_grid_for_waiter = Arc::clone(&terminal_grid_for_reader);
             let output_dirty_for_waiter = Arc::clone(&output_dirty_for_reader);
+            let home_for_waiter = home_for_task.clone();
             let resurrection_state_for_waiter = Arc::clone(&resurrection_state_for_waiter_seed);
             let child_waiter_done = Arc::new(AtomicBool::new(false));
             let child_waiter_done_for_thread = Arc::clone(&child_waiter_done);
@@ -9917,7 +9963,7 @@ impl SessionRuntimeManager {
                     if !program_execution {
                         push_pane_runtime_notice(
                             &host,
-                            session_id,
+                            &home_for_waiter,
                             pane_id,
                             &output_buffer_for_waiter,
                             &terminal_grid_for_waiter,
@@ -9927,7 +9973,7 @@ impl SessionRuntimeManager {
                     }
                     if !program_execution {
                         let _ = pane_exit_tx.send(PaneExitEvent {
-                            session_id,
+                            home: home_for_waiter,
                             pane_id,
                             exited: Arc::clone(&exited_for_waiter),
                         });
@@ -10077,7 +10123,7 @@ impl SessionRuntimeManager {
                                 let chunk = capture_output.as_slice();
                                 host.record_lazily(
                                     RecordingEventKind::PaneOutputRaw,
-                                    RecordMeta { session_id: Some(session_id.0), pane_id: Some(pane_id), client_id: None },
+                                    RecordMeta { session_id: Some(home_for_reader.session().0), pane_id: Some(pane_id), client_id: None },
                                     || RecordingPayload::Bytes { data: chunk.to_vec() },
                                 );
                                 // The size lock (held through the chunk) keeps resizes out
@@ -10193,7 +10239,7 @@ impl SessionRuntimeManager {
                                         host.record_lazily(
                                             RecordingEventKind::PaneImage,
                                             RecordMeta {
-                                                session_id: Some(session_id.0),
+                                                session_id: Some(home_for_reader.session().0),
                                                 pane_id: Some(pane_id),
                                                 client_id: None,
                                             },
@@ -10228,7 +10274,7 @@ impl SessionRuntimeManager {
                                         }
                                         host.publish_terminal_event(
                                             pane_runtime_terminal_events::TerminalEvent::AgentReport {
-                                                session_id: session_id.0,
+                                                session_id: home_for_reader.session().0,
                                                 pane_id,
                                                 state,
                                                 agent,
@@ -10252,7 +10298,7 @@ impl SessionRuntimeManager {
                                     Some(metadata_events)
                                 };
                                 if let Some(metadata_events) = unlinked {
-                                    let padding_before = pane_padding_state(&host, session_id, pane_id);
+                                    let padding_before = pane_padding_state(&host, home_for_reader.session(), pane_id);
                                     let mut replay_command = None;
                                     if let Ok(mut resurrection_state) =
                                         resurrection_state_for_reader.lock()
@@ -10283,7 +10329,7 @@ impl SessionRuntimeManager {
                                     }
                                     host.mark_snapshot_dirty();
                                     if let Some(before) = padding_before {
-                                        notify_pane_metadata_changed(&host, session_id, pane_id, before);
+                                        notify_pane_metadata_changed(&host, home_for_reader.session(), pane_id, before);
                                     }
                                 }
                                 // Output (a program drawing, a prompt) is when a
@@ -10291,7 +10337,7 @@ impl SessionRuntimeManager {
                                 foreground_for_reader.request();
                                 // Tell clients new output is available, once until they
                                 // take it, coalescing thousands of per-chunk writes.
-                                output_dirty_for_reader.arrived(&host, session_id.0, pane_id);
+                                output_dirty_for_reader.arrived(&host, &home_for_reader, pane_id);
                                 for signal in reader_state.signals.drain(..) {
                                     if let PaneSignal::ClipboardWrite { selection, text } = signal {
                                         // Only for the clients viewing the pane, in their frames.
@@ -10308,7 +10354,7 @@ impl SessionRuntimeManager {
                                         retained.apply(&signal);
                                     }
                                     host.publish_terminal_event(
-                                        signal.into_event(session_id.0, pane_id),
+                                        signal.into_event(home_for_reader.session().0, pane_id),
                                     );
                                 }
                                 // Decoding and encoding take tens of milliseconds for a large
@@ -10337,7 +10383,7 @@ impl SessionRuntimeManager {
                                             .is_ok()
                                     {
                                         host.publish_pane_event(PaneEvent::ImageAvailable {
-                                            session_id: session_id.0,
+                                            session_id: home_for_reader.session().0,
                                             pane_id,
                                         });
                                     }
@@ -10346,7 +10392,7 @@ impl SessionRuntimeManager {
                                     host.record_lazily(
                                         RecordingEventKind::ProtocolReplyRaw,
                                         RecordMeta {
-                                            session_id: Some(session_id.0),
+                                            session_id: Some(home_for_reader.session().0),
                                             pane_id: Some(pane_id),
                                             client_id: None,
                                         },
@@ -10374,7 +10420,7 @@ impl SessionRuntimeManager {
                         .is_ok_and(|mut grid| grid.grid_mut().reset_synchronized_update());
                     sync_open_tx_for_reader.send_replace(None);
                     if flushed_on_exit {
-                        output_dirty_for_reader.announce(&host, session_id.0, pane_id);
+                        output_dirty_for_reader.announce(&host, &home_for_reader, pane_id);
                     }
                     if !execution_for_reader.output_drained.load(Ordering::SeqCst) {
                         execution_for_reader.fail_capture("PTY reader stopped before EOF");
@@ -10528,7 +10574,7 @@ impl SessionRuntimeManager {
                                 });
                             sync_open_tx.send_replace(None);
                             if flushed {
-                                output_dirty_for_sync_timeout.announce(&host, session_id.0, pane_id);
+                                output_dirty_for_sync_timeout.announce(&host, &home_for_task, pane_id);
                             }
                         }
                     }
@@ -10861,7 +10907,7 @@ impl SessionRuntimeManager {
             publication,
             startup,
             cleanup,
-            session_id,
+            home,
             meta: pane_meta,
             process_start_identity,
             process_id,
@@ -12227,6 +12273,14 @@ impl SessionRuntimeManager {
                 && let Some(revision) = self.bump_attach_view_revision(session_id)
             {
                 self.pending_layout_revisions.insert(session_id, revision);
+            }
+        }
+        // Captures it took along with a pane it then did not follow.
+        for runtime in self.runtimes.values_mut() {
+            if !runtime.attached_clients.contains(&client_id) {
+                runtime
+                    .scrollback_pins
+                    .retain(|(pin_client_id, _), _| *pin_client_id != client_id);
             }
         }
         // A retarget is attached to its next session already.
@@ -15054,7 +15108,7 @@ impl bmux_pane_runtime_state::SessionRuntimeManagerApi for ServerSessionRuntimeA
 /// it replaced is recognisably stale ([`PaneExitEvent::is_current`]).
 #[derive(Debug, Clone)]
 struct PaneExitEvent {
-    session_id: SessionId,
+    home: PaneHome,
     pane_id: Uuid,
     exited: Arc<AtomicBool>,
 }
@@ -15065,7 +15119,7 @@ impl PaneExitEvent {
     fn is_current(&self, manager: &SessionRuntimeManager) -> bool {
         manager
             .runtimes
-            .get(&self.session_id)
+            .get(&self.home.session())
             .and_then(|runtime| runtime.panes.get(&self.pane_id))
             .is_none_or(|pane| Arc::ptr_eq(&pane.exited, &self.exited))
     }
@@ -15585,16 +15639,17 @@ fn notify_pane_metadata_changed(
 
 fn reap_exited_pane(
     manager: &Arc<Mutex<SessionRuntimeManager>>,
-    session_id: SessionId,
+    home: &PaneHome,
     pane_id: Uuid,
 ) {
     let Ok(host) = manager.lock().map(|manager| manager.host.clone()) else {
         return;
     };
     let host = &host;
-    let (state_reason, update_sessions) = manager.lock().map_or_else(
-        |_| (None, vec![session_id]),
+    let (session_id, state_reason, update_sessions) = manager.lock().map_or_else(
+        |_| (home.session(), None, vec![home.session()]),
         |mut manager| {
+            let session_id = home.session();
             let state_reason = manager
                 .runtimes
                 .get(&session_id)
@@ -15607,7 +15662,7 @@ fn reap_exited_pane(
             } else {
                 vec![session_id]
             };
-            (state_reason, update_sessions)
+            (session_id, state_reason, update_sessions)
         },
     );
     host.publish_pane_event(PaneEvent::Exited {
@@ -15646,7 +15701,7 @@ async fn process_pane_exit_events(
                 if !manager.lock().is_ok_and(|manager| event.is_current(&manager)) {
                     continue;
                 }
-                reap_exited_pane(&manager, event.session_id, event.pane_id);
+                reap_exited_pane(&manager, &event.home, event.pane_id);
             }
         }
     }
@@ -16707,7 +16762,7 @@ mod tests {
         );
         exit_tx
             .send(PaneExitEvent {
-                session_id,
+                home: PaneHome::new(session_id),
                 pane_id,
                 exited,
             })
@@ -16774,7 +16829,7 @@ mod tests {
         switchy_async::task::yield_now().await;
         exit_tx
             .send(PaneExitEvent {
-                session_id,
+                home: PaneHome::new(session_id),
                 pane_id,
                 exited: replaced,
             })
@@ -21301,7 +21356,7 @@ exit 7"#
             publication: Arc::new(StartupPublication::default()),
             startup: watch::channel(Some(Ok(()))).1,
             cleanup: watch::channel(Some(Ok(()))).1,
-            session_id: SessionId(Uuid::nil()),
+            home: PaneHome::new(SessionId(Uuid::nil())),
             meta: PaneRuntimeMeta {
                 id,
                 name: None,
@@ -26020,7 +26075,7 @@ exit 7"#
         let mut runtime = runtime_with_panes(&[pane_id]);
         runtime.attached_clients.insert(client);
         let pane = runtime.panes.get_mut(&pane_id).unwrap();
-        pane.session_id = session_id;
+        pane.home = PaneHome::new(session_id);
         pane.host = host.clone();
         let pty = bmux_pty::PtyPair::open(PtySize { rows: 1, cols: 1 }).unwrap();
         *pane.execution.master.lock().unwrap() = Some(pty.master);
@@ -27346,6 +27401,42 @@ exit 7"#
         .unwrap();
     }
 
+    /// A pane that is moved hears of its focus only if that changes, and so do the others.
+    #[switchy_async::test]
+    async fn a_move_tells_the_panes_whose_focus_it_changes() {
+        use bmux_pane_runtime_state::SessionRuntimeManagerApi as _;
+        use super::pane_moves::{Destination, JoinPlace};
+        let (adapter, [tab, other], [first, ..], mut panes) = focus_fixture();
+        for session in [tab, other] {
+            adapter
+                .begin_attach(session, ClientId(crate::ids::new_uuid()))
+                .unwrap();
+        }
+        assert_eq!(told(&mut panes), ["I", "", ""]);
+        let to = Destination::Existing(JoinPlace {
+            beside: None,
+            direction: PaneSplitDirection::Vertical,
+            before: false,
+        });
+        let go = |from, to_session, focus| {
+            with_padding_manager(&adapter.inner, |manager| {
+                manager
+                    .move_pane(from, Some(first), to_session, to, focus)
+                    .map(drop)
+                    .unwrap();
+                manager.update_pane_focus();
+                Ok(())
+            })
+            .unwrap();
+        };
+        // The clients of both tabs have it before and after. The third pane did not ask.
+        go(tab, other, true);
+        assert_eq!(told(&mut panes), ["", "I", ""]);
+        // Back, without the focus.
+        go(other, tab, false);
+        assert_eq!(told(&mut panes), ["O", "", ""]);
+    }
+
     /// A pane's grid's modes, as input routing sees them.
     fn pane_modes(bytes: &[u8]) -> (AttachMouseProtocolState, AttachInputModeState) {
         let mut grid = TerminalGridStream::new(80, 24, GridLimits::default()).unwrap();
@@ -28381,9 +28472,10 @@ exit 7"#
     #[test]
     fn pushes_taking_output_do_not_rearm_the_output_event() {
         let host = PaneRuntimeHost::detached();
-        let (session_id, pane_id) = (crate::ids::new_uuid(), crate::ids::new_uuid());
+        let home = PaneHome::new(SessionId(crate::ids::new_uuid()));
+        let pane_id = crate::ids::new_uuid();
         let pending = OutputPending::default();
-        pending.arrived(&host, session_id, pane_id);
+        pending.arrived(&host, &home, pane_id);
         assert!(pending.pending(OutputReader::Request));
         assert!(pending.pending(OutputReader::Push));
         // A push takes it: pushed clients are woken by the next output, but readers were told
@@ -28391,7 +28483,7 @@ exit 7"#
         pending.taken(OutputReader::Push);
         assert!(pending.pending(OutputReader::Request));
         assert!(!pending.pending(OutputReader::Push));
-        pending.arrived(&host, session_id, pane_id);
+        pending.arrived(&host, &home, pane_id);
         assert!(pending.pending(OutputReader::Push));
         // A read takes it for readers only.
         pending.taken(OutputReader::Request);
@@ -28431,7 +28523,7 @@ exit 7"#
 
         push_pane_runtime_notice(
             &host,
-            session_id,
+            &PaneHome::new(session_id),
             pane_id,
             &output,
             &grid,

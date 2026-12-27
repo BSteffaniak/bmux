@@ -235,13 +235,25 @@ impl participant::Behavior for crate::PaneRuntimePlugin {
         participant_id: String,
     ) -> author::Result<ParticipantSnapshot> {
         let host = self.snapshot_participant(&participant_id)?;
-        let recorded = host.session_records().list().await.map_err(failed)?;
-        let payload = author::blocking("pane-runtime-snapshot", move || {
-            let payload = build_pane_runtime_payload(&host, &recorded)?;
-            Ok::<_, bmux_error::Error>(serde_json::to_vec(&payload)?)
-        })
-        .await?
-        .map_err(failed)?;
+        let mut tries = SETTLED_TRIES;
+        let payload = loop {
+            let moved = host.panes_moved();
+            let recorded = host.session_records().list().await.map_err(failed)?;
+            let reader = host.clone();
+            let payload = author::blocking("pane-runtime-snapshot", move || {
+                let payload = build_pane_runtime_payload(&reader, &recorded)?;
+                Ok::<_, bmux_error::Error>(serde_json::to_vec(&payload)?)
+            })
+            .await?
+            .map_err(failed)?;
+            if host.panes_moved() == moved {
+                break payload;
+            }
+            tries -= 1;
+            if tries == 0 {
+                return Err(failed("panes kept moving between sessions"));
+            }
+        };
         Ok(ParticipantSnapshot {
             participant_id,
             schema_version: PANE_RUNTIME_PLUGIN_SNAPSHOT_VERSION,
@@ -470,6 +482,10 @@ async fn settle(
         Err(failed(describe(&bad)))
     }
 }
+
+/// How often a snapshot is read again because a pane moved to another session meanwhile, which
+/// it could have missed or read in both.
+const SETTLED_TRIES: u32 = 100;
 
 /// The sessions plugin's participant, restored before this one.
 const SESSIONS_PARTICIPANT: &str = "bmux.sessions/session-manager";
@@ -1023,9 +1039,15 @@ fn decode_pane_runtime_snapshot(
 pub(crate) fn persist_to(
     host: &crate::runtime::PaneRuntimeHost,
     path: &std::path::Path,
-    recorded: &[SessionId],
+    recorded: impl Fn() -> Vec<SessionId>,
 ) -> bmux_error::Result<(Vec<(Uuid, Vec<Uuid>)>, std::io::Result<()>)> {
-    let payload = build_pane_runtime_payload(host, recorded)?;
+    let payload = loop {
+        let moved = host.panes_moved();
+        let payload = build_pane_runtime_payload(host, &recorded())?;
+        if host.panes_moved() == moved {
+            break payload;
+        }
+    };
     let written = crate::atomic_state::commit(path, &payload);
     Ok((payload_panes(&payload), written))
 }

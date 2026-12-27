@@ -14,7 +14,7 @@ use bmux_plugin_sdk::{NativeServiceContext, PluginHostServices};
 use bmux_session_models::{ClientId, SessionId};
 use switchy_uuid::Uuid;
 
-fn failed(reason: impl Into<String>) -> AttachCommandError {
+pub(super) fn failed(reason: impl Into<String>) -> AttachCommandError {
     AttachCommandError::Failed {
         reason: reason.into(),
     }

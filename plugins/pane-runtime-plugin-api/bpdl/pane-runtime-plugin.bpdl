@@ -1253,6 +1253,51 @@ interface pane-runtime-layout-v1 {
         -> result<panes-arranged, pane-runtime-commands.pane-command-error>;
 }
 
+// Moving a running pane from one session to another. The pane keeps its id, its
+// program and all it shows; the floating panes that belong to it go along. A
+// floating pane gets a place in the layout. Clients of the session it leaves see
+// it go, those of the session it joins see it come, and input reaches it only
+// through the session it is in.
+//
+// This takes the right to close a pane of the session it leaves and to split one
+// of the session it joins (`session.create` for a new one). A session whose last
+// pane leaves ends. What names an execution by its session finds the pane under
+// its new one. Programs run through `pane-runtime-execution` stay where they are.
+@capability(PANE_RUNTIME_WRITE)
+@access(input)
+interface pane-runtime-moves-v1 {
+    record pane-moved {
+        pane-id: uuid,
+        source-session-id: uuid,
+        // The session it is in now.
+        session-id: uuid,
+        // Whether the session it left has ended.
+        source-ended: bool,
+    }
+
+    // Where the pane goes beside another one.
+    enum join-side { left, right, up, down }
+
+    // Make a pane (the focused one without `pane-id`) the only one of a new
+    // session. The caller creates the session's context, as with
+    // `pane-runtime-commands.new-session-with-runtime`. The only pane of a
+    // session cannot move so. `follow` says that the caller will show it.
+    command break-pane(session-id: uuid, pane-id: uuid?, name: string?, follow: bool)
+        -> result<pane-moved, pane-runtime-commands.pane-command-error>;
+
+    // Put a pane beside a pane of another session (its focused one without
+    // `target-pane-id`). With `follow` it also gets the focus there, and the
+    // calling client goes along: that session's context is selected for it.
+    command join-pane(
+        session-id: uuid,
+        pane-id: uuid?,
+        target-session-id: uuid,
+        target-pane-id: uuid?,
+        side: join-side,
+        follow: bool,
+    ) -> result<pane-moved, pane-runtime-commands.pane-command-error>;
+}
+
 // Which attached client sizes a session. Every client that may resize the
 // session (`pane.resize`) reports its viewport with `attach-set-viewport`; the
 // session uses one report, picked by the pane-runtime `viewport.sizing`
@@ -2353,6 +2398,7 @@ world pane-runtime {
     provide pane-runtime-floating-v1;
     provide pane-runtime-floating-state-v1;
     provide pane-runtime-layout-v1;
+    provide pane-runtime-moves-v1;
     provide attach-runtime-commands;
     provide attach-viewport-owner-v1;
     provide attach-client-restrictions-v1;
