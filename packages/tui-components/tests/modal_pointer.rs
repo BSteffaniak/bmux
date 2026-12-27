@@ -3,19 +3,23 @@
 
 use std::cell::Cell;
 
+use bmux_keyboard::{KeyCode, KeyStroke};
 use bmux_tui::buffer::Buffer;
 use bmux_tui::component::{
     Component, Constraints, EventCx, LayoutCx, LayoutId, LayoutNode, LogicalRect, LogicalSize,
 };
 use bmux_tui::composition::{Overlay, SizeBox, TextBlock};
 use bmux_tui::event::{Event, EventOutcome, MouseButton, MouseEvent, MouseEventKind};
+use bmux_tui::focus::FocusScopeId;
 use bmux_tui::frame::Frame;
 use bmux_tui::geometry::{Insets, Point, Rect, Size};
 use bmux_tui::hit::HitRegion;
 use bmux_tui::paint::{LocalRect, PaintCx};
 use bmux_tui::style::{Color, Style};
 use bmux_tui::text::Line;
-use bmux_tui_components::action_row::{ActionButton, ActionRowState};
+use bmux_tui_components::action_row::{
+    ActionButton, ActionRow, ActionRowOutcome, ActionRowPolicy, ActionRowState,
+};
 use bmux_tui_components::dialog::{Dialog, DialogComponent};
 use bmux_tui_components::modal_frame::{
     ModalFrame, ModalFrameComponent, ModalPlacement, ModalSizing, ModalTheme,
@@ -209,33 +213,132 @@ fn dialog_cut_by_the_edges_gets_the_pointer_where_it_is_painted() {
     }
 }
 
-#[test]
-fn buttons_of_a_centered_dialog_are_pressed_where_they_are_painted() {
-    let body = [Line::from("Proceed?")];
-    let actions = [ActionButton::new("ok", "OK")];
-    let state = Cell::new(ActionRowState::new());
-    let size = Size::new(80, 24);
-    let dialog = Dialog::new(&body, &actions, ModalTheme::dark(Color::Cyan))
+const SCREEN: Rect = Rect::new(0, 0, 80, 24);
+const BODY: &str = "Proceed?";
+
+fn two_buttons() -> [ActionButton; 2] {
+    [
+        ActionButton::new("yes", "Yes"),
+        ActionButton::new("no", "No"),
+    ]
+}
+
+/// A dialog with buttons, centered over `background`.
+fn dialog_over<'a>(
+    background: impl Component + 'a,
+    body: &'a [Line],
+    actions: &'a [ActionButton],
+    state: &'a Cell<ActionRowState>,
+) -> Overlay<'a> {
+    let dialog = Dialog::new(body, actions, ModalTheme::dark(Color::Cyan))
         .sizing(ModalSizing::fixed(Size::new(20, 7), Insets::all(0)));
-    let screen = Overlay::new(
-        TextBlock::new("behind"),
-        SizeBox::new(DialogComponent::new("dialog", dialog, &state))
+    Overlay::new(
+        background,
+        SizeBox::new(DialogComponent::new("dialog", dialog, state))
             .width(20)
             .height(7),
-    );
+    )
+}
+
+/// The layout of `screen`, and where its buttons are painted.
+fn painted(screen: &Overlay<'_>) -> (LayoutNode, Vec<Rect>) {
+    let size = Size::new(SCREEN.width, SCREEN.height);
     let layout = screen.layout(Constraints::tight(size), &mut LayoutCx::new());
-    let mut buffer = Buffer::empty(Rect::new(0, 0, size.width, size.height));
+    let mut buffer = Buffer::empty(SCREEN);
     let mut frame = Frame::new(&mut buffer);
     screen.paint(&layout, &mut PaintCx::new(&mut frame));
-    let button = frame.hits().regions()[0].area;
-    let inside = Point::new(button.x + 1, button.y);
-    let [press, _, release, _] = KINDS.map(|kind| {
-        screen.event(
-            &Event::Mouse(MouseEvent::new(kind, inside)),
-            &layout,
-            &mut EventCx::new(&layout),
-        )
-    });
-    assert!(press.is_handled(), "{button:?}: {press:?}");
-    assert!(release.is_handled(), "{button:?}: {release:?}");
+    let regions = frame.hits().regions().iter();
+    let buttons = regions
+        .filter(|hit| hit.id.as_str() != "probe")
+        .map(|hit| hit.area)
+        .collect();
+    (layout, buttons)
+}
+
+fn mouse(kind: MouseEventKind, x: u16, y: u16) -> Event {
+    Event::Mouse(MouseEvent::new(kind, Point::new(x, y)))
+}
+
+/// Each button of a centered dialog is activated by a click where it is painted, and then by
+/// Enter, which goes to the button clicked last.
+///
+/// The component says only that something changed, so a plain row, given the same events at the
+/// place the buttons are painted, names the button; both must end in the same state.
+#[test]
+fn clicks_and_enter_activate_the_painted_button_of_a_centered_dialog() {
+    let (body, actions) = ([Line::from(BODY)], two_buttons());
+    let state = Cell::new(ActionRowState::new());
+    let screen = dialog_over(TextBlock::new("behind"), &body, &actions, &state);
+    let (layout, buttons) = painted(&screen);
+    assert_eq!(buttons.len(), 2);
+    let row = ActionRow::new(&actions).policy(ActionRowPolicy::global());
+    let row_area = Rect::new(buttons[0].x, buttons[0].y, 20, 1);
+    for (index, button) in buttons.iter().enumerate() {
+        let activated = ActionRowOutcome::Activated {
+            index,
+            id: actions[index].id.clone(),
+        };
+        let (x, y) = (button.x + 1, button.y);
+        for (event, expected) in [
+            (
+                mouse(MouseEventKind::Down(MouseButton::Left), x, y),
+                ActionRowOutcome::FocusRequested { index },
+            ),
+            (
+                mouse(MouseEventKind::Up(MouseButton::Left), x, y),
+                activated.clone(),
+            ),
+            (Event::Key(KeyStroke::simple(KeyCode::Enter)), activated),
+        ] {
+            let mut alone = state.get();
+            let outcome = row.handle_event(row_area, &mut alone, &event);
+            assert_eq!(outcome, expected, "{event:?}");
+            let outcome = screen.event(&event, &layout, &mut EventCx::new(&layout));
+            assert_eq!(outcome, EventOutcome::Redraw, "{event:?}");
+            assert_eq!(state.get(), alone, "{event:?}");
+        }
+    }
+}
+
+/// A press on a button ends wherever the pointer is released, and a drag that belongs to the
+/// background goes on beside the dialog.
+#[test]
+fn drags_and_releases_beside_a_centered_dialog_reach_it() {
+    let (body, actions) = ([Line::from(BODY)], two_buttons());
+    let state = Cell::new(ActionRowState::new());
+    let behind = Cell::new(None);
+    for modal in [false, true] {
+        let mut screen = dialog_over(Probe(&behind), &body, &actions, &state);
+        if modal {
+            screen = screen.modal(FocusScopeId::new("dialog"));
+        }
+        let (layout, buttons) = painted(&screen);
+        let send = |event| screen.event(&event, &layout, &mut EventCx::new(&layout));
+        let (x, y) = (buttons[0].x + 1, buttons[0].y);
+        send(mouse(MouseEventKind::Down(MouseButton::Left), x, y));
+        assert_eq!(state.get().pressed(), Some(0));
+        assert_eq!(state.get().hovered(), Some(0));
+
+        behind.set(None);
+        let drag = send(mouse(MouseEventKind::Drag(MouseButton::Left), 2, 1));
+        assert_eq!(drag, EventOutcome::Redraw);
+        assert_eq!(state.get().pressed(), Some(0));
+        assert_eq!(state.get().hovered(), None);
+        assert_eq!(behind.take(), (!modal).then_some((2, 1)));
+
+        let release = send(mouse(MouseEventKind::Up(MouseButton::Left), 3, 2));
+        assert_eq!(release, EventOutcome::Redraw);
+        assert_eq!(state.get().pressed(), None);
+        assert_eq!(behind.take(), (!modal).then_some((3, 2)));
+
+        // A press or the wheel beside the dialog is none of its business.
+        let before = state.get();
+        for kind in [
+            MouseEventKind::Down(MouseButton::Left),
+            MouseEventKind::ScrollDown,
+        ] {
+            assert_eq!(send(mouse(kind, 2, 1)).is_handled(), !modal);
+        }
+        assert_eq!(state.get(), before);
+    }
 }

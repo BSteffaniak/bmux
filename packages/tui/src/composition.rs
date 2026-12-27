@@ -2142,6 +2142,10 @@ impl<C: ?Sized + ElementObject> Component for Stack<'_, C> {
 /// image placements. Visibility never starts, suspends, or stops owned resources.
 /// Applications stage modal scope lifecycles on `PreparedPresentation` and route
 /// input against the last successfully presented tree, not a proposed tree.
+///
+/// The pointer goes to whichever lies under it. The foreground also gets the drags and
+/// releases beside it, as one of its components may hold the press they belong to; a
+/// background that is not excluded gets those too.
 pub struct Overlay<'a, C: ?Sized = dyn Component + 'a> {
     id: LayoutId,
     background: Element<'a, C>,
@@ -2270,6 +2274,19 @@ impl<C: ?Sized + ElementObject> Component for Overlay<'_, C> {
         } else {
             true
         };
+        let mut beside = crate::event::EventOutcome::Ignored;
+        let may_be_held = matches!(
+            event,
+            crate::event::Event::Mouse(crate::event::MouseEvent {
+                kind: crate::event::MouseEventKind::Drag(_) | crate::event::MouseEventKind::Up(_),
+                ..
+            })
+        );
+        if !inside && may_be_held {
+            beside = cx.with_child(foreground, |cx| {
+                self.foreground.event(event, &foreground.node, cx)
+            });
+        }
         if inside {
             let outcome = cx.with_child(foreground, |cx| {
                 self.foreground.event(event, &foreground.node, cx)
@@ -2293,11 +2310,12 @@ impl<C: ?Sized + ElementObject> Component for Overlay<'_, C> {
                     | crate::event::Event::Mouse(_)
             )
         {
-            return crate::event::EventOutcome::Ignored;
+            return beside;
         }
-        cx.with_child(background, |cx| {
+        let behind = cx.with_child(background, |cx| {
             self.background.event(event, &background.node, cx)
-        })
+        });
+        beside.merge(behind)
     }
 }
 
