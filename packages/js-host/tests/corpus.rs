@@ -4,6 +4,7 @@
 
 mod support;
 
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 fn directory(name: &str) -> PathBuf {
@@ -23,19 +24,71 @@ fn check(file: &Path) -> Result<(), String> {
     if output == expected {
         return Ok(());
     }
-    let line = output
-        .lines()
-        .zip(expected.lines())
-        .position(|(a, b)| a != b)
-        .unwrap_or_else(|| output.lines().count().min(expected.lines().count()));
     Err(format!(
-        "{} differs from its recording at line {}:\n  printed  {:?}\n  recorded {:?}\nstderr: {}",
+        "{} differs from its recording:\n{}stderr: {}",
         file.display(),
-        line + 1,
-        output.lines().nth(line),
-        expected.lines().nth(line),
+        differences(&output, &expected),
         run.err,
     ))
+}
+
+/// Where two texts differ, up to a number of places: other systems are seldom at hand, so one run
+/// there has to tell all it can.
+fn differences(printed: &str, recorded: &str) -> String {
+    const PLACES: usize = 20;
+    /// Lines that one text can have more than the other.
+    const MORE: usize = 40;
+    let printed: Vec<_> = printed.lines().collect();
+    let recorded: Vec<_> = recorded.lines().collect();
+    let (mut at, mut from) = (0, 0);
+    let mut out = String::new();
+    for _ in 0..PLACES {
+        let rest = printed[at..].iter().zip(&recorded[from..]);
+        let same = rest.take_while(|(a, b)| a == b).count();
+        (at, from) = (at + same, from + same);
+        if at == printed.len() && from == recorded.len() {
+            return out;
+        }
+        // On to where both go on alike, with as little between as there can be.
+        let alike = |&(a, b): &(usize, usize)| match (printed.get(at + a), recorded.get(from + b)) {
+            (Some(a), Some(b)) => a == b,
+            _ => false,
+        };
+        let (a, b) = (1..=2 * MORE)
+            .flat_map(|both| (0..=both).map(move |a| (a, both - a)))
+            .find(alike)
+            .unwrap_or((printed.len() - at, recorded.len() - from));
+        let _ = writeln!(out, "  line {} of the recording:", from + 1);
+        for (what, lines) in [
+            ("printed ", &printed[at..at + a]),
+            ("recorded", &recorded[from..from + b]),
+        ] {
+            for line in lines.iter().take(MORE) {
+                let _ = writeln!(out, "    {what} {line:?}");
+            }
+        }
+        (at, from) = (at + a, from + b);
+    }
+    out.push_str("  and maybe more\n");
+    out
+}
+
+#[test]
+fn differences_are_all_told() {
+    let told = differences("a\nB\nc\nnew\nd\ne\n", "a\nb\nc\nd\nold\ne\nend\n");
+    let expected = [
+        "  line 2 of the recording:",
+        "    printed  \"B\"",
+        "    recorded \"b\"",
+        "  line 4 of the recording:",
+        "    printed  \"new\"",
+        "  line 5 of the recording:",
+        "    recorded \"old\"",
+        "  line 7 of the recording:",
+        "    recorded \"end\"",
+        "",
+    ];
+    assert_eq!(told, expected.join("\n"));
 }
 
 /// Whether `script` prints what differs between systems, and this is not one like the recorded.
@@ -50,8 +103,13 @@ fn is_of_other_systems(script: &Path) -> bool {
         "node-process.js",
         "node-tty-colors.js",
     ];
-    // The numbers and names of errors and signals, and what is told of changes.
-    let of_linux = ["node-fs-watch.js", "node-util-system.js"];
+    // The numbers and names of errors and signals, what is told of changes, and file names whose
+    // case counts.
+    let of_linux = [
+        "node-fs-linux.js",
+        "node-fs-watch.js",
+        "node-util-system.js",
+    ];
     let is_one = |names: &[&str]| names.iter().any(|name| script.ends_with(name));
     !cfg!(unix) && is_one(&of_unix) || !cfg!(target_os = "linux") && is_one(&of_linux)
 }

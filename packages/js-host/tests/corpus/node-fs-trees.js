@@ -216,7 +216,7 @@ const tests = {
     fs.mkdirSync("g");
     process.chdir("g");
     for (const name of ["a/b/c", ".hid/x", "e"]) fs.mkdirSync(name, { recursive: true });
-    for (const name of ["f.js", "g.ts", ".dot", "a/f.js", "a/.dot", "a/b/h.js", "a/b/c/i.js", ".hid/x/j.js", "a/[x].js", "a/F.JS", "e/one", "n01", "n02", "n3"]) fs.writeFileSync(name, "");
+    for (const name of ["f.js", "g.ts", ".dot", "a/f.js", "a/.dot", "a/b/h.js", "a/b/c/i.js", ".hid/x/j.js", "a/[x].js", "e/one", "n01", "n02", "n3"]) fs.writeFileSync(name, "");
     fs.symlinkSync("../a", "e/to-a");
     fs.symlinkSync("nowhere", "lost");
     fs.symlinkSync("a", "la");
@@ -224,7 +224,7 @@ const tests = {
       "*", "**", "**/", "*/", "a/**", "**/*.js", ".*", "**/.*", "*.{js,ts}", "a/{b,b/c}/*", "a/[[]x].js", "a/\\[x].js", "a/[f-g].js", "a/[!f]*", "a/[^f]*", "?.js",
       "+(f|g).*", "!(f).js", "!(f)*", "@(f|g).js", "*(f|a)", "?(f).js", "a/!(f|F).*", "a/*(f|[[]x]).js", "./*.js", "././a/*", "a/../*.js", "../g/*.js", "a//f.js", "a/b/", "a/f.js/", "", ".", "..", "a/.", "a/*/.",
       "a/**/b/**", "**/b", "**/b/**/*.js", "e/**", "e/to-a/*", "e/*/f.js", "**/to-a/**", "la/*", "lost", "lo*", "none", "none/*", "a/**b", "a/**.js", "n{01..03}", "n{1..3}", "{a,e}/*", "a/b/..", "#f", "!f.js", "[a]",
-      "[]", "[", "a/[x].js", "a/[[:alpha:]].js", "a/[[:upper:]]*", "{a", "{a}", "{a,}", "a/{,b/}*.js", "**/**/f.js", ".//f.js", "a/**/", "**/c/", "*/*/*", "a/b/../*", "**/**", ".hid/**", "*/x", ".*/x/*",
+      "[]", "[", "a/[x].js", "a/[[:alpha:]].js", "{a", "{a}", "{a,}", "a/{,b/}*.js", "**/**/f.js", ".//f.js", "a/**/", "**/c/", "*/*/*", "a/b/../*", "**/**", ".hid/**", "*/x", ".*/x/*",
     ]) log(pattern, fs.globSync(pattern).sort());
     log("several", fs.globSync(["*.js", "f.*", "e/*"]).sort());
     log("whole", fs.globSync(`${process.cwd()}/*.js`));
@@ -247,7 +247,7 @@ const tests = {
   async matching() {
     for (const [file, pattern] of [
       [".dot", "*"], ["a/b", "a/*"], ["a/b/", "a/*"], ["a/b", "a/**"], ["a", "a/**"], ["a/.x/b", "**/b"], ["a/x/y/b", "**/b"], ["a", "**"], ["./a", "a"], ["a", "./a"], ["/a", "a"], ["/a/b", "/*/b"],
-      ["a/b", "*"], ["A", "a"], ["a\\b", "a/b"], ["a/b", "a\\b"], ["x", "{x,y}"], ["a/../b", "b"], ["", ""], ["a", "!b"], ["a//b", "a/b"], ["..", "**"], ["a/b/c", "a/**/c"], ["a/c", "a/**/c"],
+      ["a/b", "*"], ["a\\b", "a/b"], ["a/b", "a\\b"], ["x", "{x,y}"], ["a/../b", "b"], ["", ""], ["a", "!b"], ["a//b", "a/b"], ["..", "**"], ["a/b/c", "a/**/c"], ["a/c", "a/**/c"],
       ["foo.test.js", "*.@(test|spec).js"], ["foo.js", "!(*.test).js"], ["foo.test.js", "!(*.test).js"], ["é", "?"], ["a.b", "a?b"], ["a+b", "a+b"], ["ab", "a[b-a]"],
       ["a-b", "a-*"], ["a-b", "a[-x]b"], ["a-b", "a[x-]*"], ["a^b", "?[x^]b"], ["a$b", "*$b"], ["a|b", "*|b"], ["a}b)", "?}b)"], ["a#b&c,d e~f", "?#b&c,d e~f"], ["a]b", "?]b"], ["a]b", "?[]]b"],
     ]) log("match", file, pattern, path.matchesGlob(file, pattern), path.posix.matchesGlob(file, pattern), path.win32.matchesGlob(file, pattern));

@@ -3,6 +3,7 @@
 const fs = require("fs");
 const path = require("path");
 const { inspect, promisify } = require("util");
+const { ENOTEMPTY } = require("os").constants.errno;
 const { promises } = fs;
 
 process.umask(0o22);
@@ -13,9 +14,11 @@ if (process.cwd() !== d || !path.basename(d).startsWith("bmux-js-later-")) throw
 const show = (value) => {
   if (value instanceof Error) {
     const { name, code, message, syscall, path, dest, errno } = value;
-    value = { name, code, message, syscall, path, dest, errno };
+    // This number differs between systems.
+    value = { name, code, message, syscall, path, dest, errno: code === "ENOTEMPTY" ? errno === -ENOTEMPTY : errno };
   } else if (value instanceof fs.Stats) {
-    value = { size: value.size, file: value.isFile(), directory: value.isDirectory() };
+    // Each file system has its own idea of the size of a directory.
+    value = { size: value.isDirectory() ? "any" : value.size, file: value.isFile(), directory: value.isDirectory() };
   }
   return inspect(value, { depth: 3 }).replaceAll(d, "/D");
 };

@@ -942,7 +942,7 @@ exists [ true, true, false ]
 open url host {
   name: 'TypeError',
   code: 'ERR_INVALID_FILE_URL_HOST',
-  message: 'File URL host must be "localhost" or empty on linux',
+  message: 'File URL host must be "localhost" or empty on this system',
   syscall: undefined,
   path: undefined,
   dest: undefined
@@ -1073,14 +1073,6 @@ symlink nul {
   syscall: undefined,
   path: undefined,
   dest: undefined
-}
-symlink empty {
-  name: 'Error',
-  code: 'ENOENT',
-  message: "ENOENT: no such file or directory, symlink '' -> 'b'",
-  syscall: 'symlink',
-  path: '',
-  dest: 'b'
 }
 readlink enc 'ZGly'
 Dirent [ true, false, 'sub', 'dir', undefined ]

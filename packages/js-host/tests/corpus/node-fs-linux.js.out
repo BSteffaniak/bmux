@@ -1,0 +1,8 @@
+[ 'A.JS', 'a.js', 'b' ] a.js
+*.js [ 'a.js' ]
+[[:upper:]]* [ 'A.JS' ]
+B []
+[A-Z]* [ 'A.JS' ]
+{A,B}* [ 'A.JS' ]
+false false false
+ENOENT ENOENT: no such file or directory, symlink '' -> '/D/empty'

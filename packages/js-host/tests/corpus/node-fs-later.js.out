@@ -332,7 +332,7 @@ stat 'none' false {
   dest: undefined,
   errno: -2
 }
-lstat 'a' false null { size: 4096, file: false, directory: true }
+lstat 'a' false null { size: 'any', file: false, directory: true }
 access 'a/f' false null
 access 'none',4 false {
   name: 'Error',
@@ -464,7 +464,7 @@ rmdir 'a' false {
   syscall: 'rmdir',
   path: 'a',
   dest: undefined,
-  errno: -39
+  errno: true
 }
 rm 'none' false {
   name: 'Error',
@@ -651,7 +651,7 @@ promised stat 'none' {
   dest: undefined,
   errno: -2
 }
-promised lstat 'p' { size: 4096, file: false, directory: true }
+promised lstat 'p' { size: 'any', file: false, directory: true }
 promised copyFile 'p/f','p/g' undefined
 promised rename 'p/g','p/h' undefined
 promised link 'p/h','p/i' undefined
@@ -732,7 +732,7 @@ promised rmdir 'p' {
   syscall: 'rmdir',
   path: 'p',
   dest: undefined,
-  errno: -39
+  errno: true
 }
 promised rm 'none' {
   name: 'Error',

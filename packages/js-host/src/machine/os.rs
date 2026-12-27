@@ -156,19 +156,73 @@ pub fn names() -> Names {
     }
 }
 
-/// What the list of users says about this one. (Systems that keep it elsewhere have the names in
-/// the environment.)
+/// What the system knows about the user of this process.
+#[cfg(unix)]
 pub fn user() -> User {
-    let id = id("getuid").map(|id| id.to_string());
+    let id = rustix::process::getuid().as_raw().to_string();
     let list = std::fs::read_to_string("/etc/passwd").unwrap_or_default();
     list.lines()
         .map(|line| line.split(':').collect::<Vec<_>>())
-        .find(|fields| fields.len() == 7 && id.as_deref() == Some(fields[2]))
-        .map_or_else(User::default, |fields| User {
+        .find(|fields| fields.len() == 7 && id == fields[2])
+        .map_or_else(user_elsewhere, |fields| User {
             name: Some(fields[0].to_string()),
             home: Some(fields[5].to_string()),
             shell: Some(fields[6].to_string()),
         })
+}
+
+/// It is all in the environment.
+#[cfg(not(unix))]
+pub const fn user() -> User {
+    User {
+        name: None,
+        home: None,
+        shell: None,
+    }
+}
+
+/// [`user`] for one that is not in the file: macOS has only its services there, and networks have
+/// their users on a server.
+#[cfg(unix)]
+fn user_elsewhere() -> User {
+    /// Entries are small; the most that is tried.
+    const MOST: usize = 1 << 20;
+    let text = |start: *const libc::c_char| {
+        // SAFETY: what is not null in a found entry is a string in the buffer, which is still
+        // there, and ends with a zero.
+        (!start.is_null())
+            .then(|| unsafe { std::ffi::CStr::from_ptr(start) })
+            .map(|text| text.to_string_lossy().into_owned())
+    };
+    let mut buffer: Vec<libc::c_char> = vec![0; 1 << 12];
+    loop {
+        // SAFETY: numbers and pointers, for which zero is a value.
+        let mut entry: libc::passwd = unsafe { std::mem::zeroed() };
+        let mut found = std::ptr::null_mut();
+        // SAFETY: the entry, the buffer with its length and the result are ours and stay until
+        // the end of the loop.
+        let error = unsafe {
+            libc::getpwuid_r(
+                libc::getuid(),
+                &raw mut entry,
+                buffer.as_mut_ptr(),
+                buffer.len(),
+                &raw mut found,
+            )
+        };
+        if error == libc::ERANGE && buffer.len() < MOST {
+            buffer.resize(buffer.len() * 4, 0);
+            continue;
+        }
+        if error != 0 || found.is_null() {
+            return User::default();
+        }
+        return User {
+            name: text(entry.pw_name),
+            home: text(entry.pw_dir),
+            shell: text(entry.pw_shell),
+        };
+    }
 }
 
 /// The number of the user or group of this process, by the name of the function that tells.
@@ -294,4 +348,16 @@ pub(super) const fn priority(_pid: i32, _priority: Option<i32>) -> Result<i32, i
 /// Fills `bytes` from the system's own source for keys. There is no other, should it fail.
 pub fn fill_random(bytes: &mut [u8]) -> io::Result<()> {
     getrandom::fill(bytes).map_err(io::Error::from)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::{User, user, user_elsewhere};
+
+    #[test]
+    fn users_are_the_same_wherever_they_are_found() {
+        let of = |User { name, home, shell }: User| [name, home, shell];
+        assert_eq!(of(user_elsewhere()), of(user()));
+        assert!(user().name.is_some_and(|name| !name.is_empty()));
+    }
 }

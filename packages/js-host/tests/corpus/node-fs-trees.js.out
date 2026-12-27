@@ -133,20 +133,19 @@ missing failed { name: 'Error', code: 'ENOENT', message: "ENOENT: no such file o
   'n3'
 ]
 ** [
-  '.',          'a',
-  'a/F.JS',     'a/[x].js',
-  'a/b',        'a/b/c',
-  'a/b/c/i.js', 'a/b/h.js',
-  'a/f.js',     'e',
-  'e/one',      'e/to-a',
-  'f.js',       'g.ts',
-  'la',         'lost',
-  'n01',        'n02',
-  'n3'
+  '.',        'a',
+  'a/[x].js', 'a/b',
+  'a/b/c',    'a/b/c/i.js',
+  'a/b/h.js', 'a/f.js',
+  'e',        'e/one',
+  'e/to-a',   'f.js',
+  'g.ts',     'la',
+  'lost',     'n01',
+  'n02',      'n3'
 ]
 **/ [ '.', 'a', 'a/b', 'a/b/c', 'e' ]
 */ [ 'a', 'e' ]
-a/** [ 'a', 'a/F.JS', 'a/[x].js', 'a/b', 'a/b/c', 'a/b/c/i.js', 'a/b/h.js', 'a/f.js' ]
+a/** [ 'a', 'a/[x].js', 'a/b', 'a/b/c', 'a/b/c/i.js', 'a/b/h.js', 'a/f.js' ]
 **/*.js [ 'a/[x].js', 'a/b/c/i.js', 'a/b/h.js', 'a/f.js', 'f.js' ]
 .* [ '.dot', '.hid' ]
 **/.* [ '.dot', '.hid', 'a/.dot' ]
@@ -155,8 +154,8 @@ a/{b,b/c}/* [ 'a/b/c', 'a/b/c/i.js', 'a/b/h.js' ]
 a/[[]x].js [ 'a/[x].js' ]
 a/\[x].js []
 a/[f-g].js [ 'a/f.js' ]
-a/[!f]* [ 'a/F.JS', 'a/[x].js', 'a/b' ]
-a/[^f]* [ 'a/F.JS', 'a/[x].js', 'a/b' ]
+a/[!f]* [ 'a/[x].js', 'a/b' ]
+a/[^f]* [ 'a/[x].js', 'a/b' ]
 ?.js [ 'f.js' ]
 +(f|g).* [ 'f.js', 'g.ts' ]
 !(f).js []
@@ -172,7 +171,7 @@ a/[^f]* [ 'a/F.JS', 'a/[x].js', 'a/b' ]
 a/!(f|F).* [ 'a/[x].js' ]
 a/*(f|[[]x]).js [ 'a/[x].js', 'a/f.js' ]
 ./*.js [ 'f.js' ]
-././a/* [ 'a/F.JS', 'a/[x].js', 'a/b', 'a/f.js' ]
+././a/* [ 'a/[x].js', 'a/b', 'a/f.js' ]
 a/../*.js [ 'f.js' ]
 ../g/*.js [ '../g/f.js' ]
 a//f.js [ 'a/f.js' ]
@@ -187,10 +186,10 @@ a/**/b/** [ 'a/b', 'a/b/c', 'a/b/c/i.js', 'a/b/h.js' ]
 **/b [ 'a/b' ]
 **/b/**/*.js [ 'a/b/c/i.js', 'a/b/h.js' ]
 e/** [ 'e', 'e/one', 'e/to-a' ]
-e/to-a/* [ 'e/to-a/F.JS', 'e/to-a/[x].js', 'e/to-a/b', 'e/to-a/f.js' ]
+e/to-a/* [ 'e/to-a/[x].js', 'e/to-a/b', 'e/to-a/f.js' ]
 e/*/f.js []
 **/to-a/** []
-la/* [ 'la/F.JS', 'la/[x].js', 'la/b', 'la/f.js' ]
+la/* [ 'la/[x].js', 'la/b', 'la/f.js' ]
 lost [ 'lost' ]
 lo* [ 'lost' ]
 none []
@@ -199,7 +198,7 @@ a/**b [ 'a/b' ]
 a/**.js [ 'a/[x].js', 'a/f.js' ]
 n{01..03} [ 'n01', 'n02' ]
 n{1..3} [ 'n3' ]
-{a,e}/* [ 'a/F.JS', 'a/[x].js', 'a/b', 'a/f.js', 'e/one', 'e/to-a' ]
+{a,e}/* [ 'a/[x].js', 'a/b', 'a/f.js', 'e/one', 'e/to-a' ]
 a/b/.. [ 'a' ]
 #f []
 !f.js []
@@ -208,7 +207,6 @@ a/b/.. [ 'a' ]
 [ []
 a/[x].js []
 a/[[:alpha:]].js [ 'a/f.js' ]
-a/[[:upper:]]* [ 'a/F.JS' ]
 {a []
 {a} []
 {a,} [ 'a' ]
@@ -218,18 +216,17 @@ a/{,b/}*.js [ 'a/[x].js', 'a/b/h.js', 'a/f.js' ]
 a/**/ [ 'a', 'a/b', 'a/b/c' ]
 **/c/ [ 'a/b/c' ]
 */*/* [ 'a/b/c', 'a/b/h.js' ]
-a/b/../* [ 'a/F.JS', 'a/[x].js', 'a/b', 'a/f.js' ]
+a/b/../* [ 'a/[x].js', 'a/b', 'a/f.js' ]
 **/** [
-  '.',          'a',
-  'a/F.JS',     'a/[x].js',
-  'a/b',        'a/b/c',
-  'a/b/c/i.js', 'a/b/h.js',
-  'a/f.js',     'e',
-  'e/one',      'e/to-a',
-  'f.js',       'g.ts',
-  'la',         'lost',
-  'n01',        'n02',
-  'n3'
+  '.',        'a',
+  'a/[x].js', 'a/b',
+  'a/b/c',    'a/b/c/i.js',
+  'a/b/h.js', 'a/f.js',
+  'e',        'e/one',
+  'e/to-a',   'f.js',
+  'g.ts',     'la',
+  'lost',     'n01',
+  'n02',      'n3'
 ]
 .hid/** [ '.hid', '.hid/x', '.hid/x/j.js' ]
 */x []
@@ -279,7 +276,6 @@ match 'a' './a' false false false
 match '/a' 'a' false false false
 match '/a/b' '/*/b' true true true
 match 'a/b' '*' false false false
-match 'A' 'a' false false false
 match 'a\\b' 'a/b' false false true
 match 'a/b' 'a\\b' true true true
 match 'x' '{x,y}' true true true

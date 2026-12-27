@@ -29,7 +29,7 @@ function T(name, act) {
     const { name, code, message, syscall, path, dest } = e;
     text = inspect({ name, code, message, syscall, path, dest });
   }
-  console.log(name, text.replaceAll(d, "/D"));
+  console.log(name, text.replaceAll(d, "/D").replace(`empty on ${process.platform}`, "empty on this system"));
 }
 
 T('statproto',()=>[Object.getOwnPropertyNames(fs.Stats.prototype),Object.getOwnPropertyDescriptor(fs.Stats.prototype,'atime'),Object.getOwnPropertyNames(fs.statSync('f')),fs.Stats.length, Object.getOwnPropertyNames(Object.getPrototypeOf(fs.Stats.prototype))]);
@@ -218,7 +218,6 @@ T('symlink stat',()=>[fs.lstatSync('dang').isSymbolicLink(),fs.existsSync('dang'
 T('link',()=>{fs.linkSync('f','h');return [fs.statSync('h').nlink,fs.readFileSync('h','utf8')]});
 T('symlink abs',()=>{fs.symlinkSync(Buffer.from('f'),Buffer.from('bb'),'file');return fs.readlinkSync('bb')});
 T('symlink nul',()=>fs.symlinkSync('a\0','b'));
-T('symlink empty',()=>fs.symlinkSync('','b'));
 T('readlink enc',()=>fs.readlinkSync('ld',{encoding:'base64'}));
 T('Dirent',()=>{const [a]=fs.readdirSync('dir',{withFileTypes:true});return [a.isDirectory(),a.isFile(),a.name,a.parentPath,a.path]});
 T('fs.F_OK',()=>[fs.F_OK,fs.R_OK,fs.X_OK]);
