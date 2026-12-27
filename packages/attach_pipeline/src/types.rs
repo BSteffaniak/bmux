@@ -172,6 +172,9 @@ pub struct PaneScrollbackView {
     pub captured_selection: Option<(CapturedHistoryAnchor, AttachScrollbackPosition)>,
     /// Immutable server-side history pin when this pane uses frozen scrollback.
     pub pin: Option<ScrollbackPin>,
+    /// The mouse opened this view, by selecting or the wheel: while it shows the live screen,
+    /// the pane still takes input.
+    pub opened_by_mouse: bool,
 }
 
 impl PaneScrollbackView {
@@ -889,6 +892,7 @@ mod tests {
             cursor: AttachScrollbackCursor { row: 1, col: 2 },
             selection_anchor: Some(AttachScrollbackPosition { line: 10, col: 1 }),
             pin: None,
+            opened_by_mouse: false,
         };
         narrow.remap_view_from(&wide, &mut view);
         assert_eq!(
@@ -958,6 +962,7 @@ mod tests {
             offset: 5,
             cursor: AttachScrollbackCursor { row: 0, col: 0 },
             pin: None,
+            opened_by_mouse: false,
         };
         for requested in [6, 20, 4, 0] {
             view.offset = requested;
@@ -982,6 +987,7 @@ mod tests {
                 offset: 0,
                 cursor: AttachScrollbackCursor { row: 0, col: 0 },
                 pin: None,
+                opened_by_mouse: false,
             };
             view.rebase_selection_anchor(
                 ScrollbackViewportBase::from_scrolled_rows(10, 0),
@@ -1006,6 +1012,7 @@ mod tests {
                 offset: 0,
                 cursor: AttachScrollbackCursor { row: 0, col: 0 },
                 pin: None,
+                opened_by_mouse: false,
             };
             view.rebase_selection_anchor(
                 ScrollbackViewportBase::from_scrolled_rows(10, 0),

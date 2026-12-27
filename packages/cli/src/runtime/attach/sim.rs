@@ -637,7 +637,8 @@ impl AttachSimHarness {
                 emitted.push(format!("ui:{ui_action:?}"));
                 self.apply_ui_action(&ui_action);
             }
-            super::state::AttachEventAction::Send(bytes) => {
+            super::state::AttachEventAction::Send(bytes)
+            | super::state::AttachEventAction::SendUntyped(bytes) => {
                 emitted.push("send".to_string());
                 self.forwarded_bytes.push(bytes);
             }
@@ -646,6 +647,9 @@ impl AttachSimHarness {
                 if let Some(bytes) = super::runtime::pane_paste_bytes(&self.view_state, &text) {
                     self.forwarded_bytes.push(bytes);
                 }
+            }
+            super::state::AttachEventAction::KeptFromPane => {
+                emitted.push("kept-from-pane".to_string());
             }
             super::state::AttachEventAction::Ignore => {
                 emitted.push("ignore".to_string());

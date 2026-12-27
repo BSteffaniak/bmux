@@ -3436,6 +3436,7 @@ const RUNTIME_ACTION_ALLOWLIST: &[&str] = &[
     "ScrollDownHalfPage",
     "MoveCursorLineStart",
     "MoveCursorLineEnd",
+    "ForwardUntyped",
 ];
 
 #[test]

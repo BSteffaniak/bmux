@@ -1777,6 +1777,7 @@ async fn native_committed_text(
 ) -> Result<()> {
     if !native_capture_committed_text(view, text).await
         && text_passthrough
+        && open_pane_for_input(client, view, Instant::now()).await
         && let Err(error) =
             send_attach_bytes_to_focused(client, view, text.as_bytes().to_vec()).await
     {
@@ -2683,7 +2684,7 @@ use super::state::{
     AttachUiEffect, AttachUiMode, AttachUiReduction, AttachViewState, CachedAttachInputHooks,
     ClipboardReadPayload, DeferredCopy, FloatingEdges, LocalPresentationFingerprint,
     LocalRowsFingerprint, PaneRenderBuffer, PaneScrollbackView, PendingClipboardRead,
-    PreRenderInputPreemptor, PresentedFastPathMeta, ScrollbackPin,
+    PreRenderInputPreemptor, PresentedFastPathMeta, ScrollPresentation, ScrollbackPin,
 };
 use super::terminal_copy::CopiedTo;
 use super::tui_surface::component_theme;
@@ -4590,7 +4591,7 @@ async fn sync_post_hydration_layout_and_subscriptions(
     image_fetch: &mut super::image_fetch::ImageFetch,
 ) -> PostHydrationSyncOutcome {
     let published_layout = view_state.cached_layout_state.clone();
-    attach_input_processor.set_scroll_mode(view_state.scrollback_active());
+    attach_input_processor.set_scroll_mode(view_state.holds_input());
     if let Some(layout_state) = published_layout.as_ref() {
         let active_pane_ids = layout_state
             .panes
@@ -6705,10 +6706,12 @@ async fn handle_native_provider_terminal_event(
                 protocol.application_keypad,
                 keyboard_flags,
             );
+            // A provider's panes have no scrollback here, so no key is kept from them.
+            input_processor.set_scroll_mode(false);
             let actions = attach_key_event_actions(&key, input_processor, AttachUiMode::Normal)?;
             for action in actions {
                 match action {
-                    AttachEventAction::Send(bytes) => {
+                    AttachEventAction::Send(bytes) | AttachEventAction::SendUntyped(bytes) => {
                         let payload = provider_key_payload(
                             &key,
                             bytes,
@@ -6752,6 +6755,7 @@ async fn handle_native_provider_terminal_event(
                         return Ok(true);
                     }
                     AttachEventAction::Ignore
+                    | AttachEventAction::KeptFromPane
                     | AttachEventAction::Redraw
                     | AttachEventAction::Ui(_)
                     | AttachEventAction::Paste(_)
@@ -7397,7 +7401,7 @@ fn rebuild_keymap(
     let keymap = attach_keymap_from_bindings(&config, &bindings);
     let help_lines = build_attach_help_lines_from(&config, &bindings);
     attach_input_processor.replace_keymap(keymap.clone());
-    attach_input_processor.set_scroll_mode(view_state.scrollback_active());
+    attach_input_processor.set_scroll_mode(view_state.holds_input());
     sync_attach_active_mode_from_processor(
         view_state,
         attach_input_processor.keymap(),
@@ -8588,6 +8592,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
         if prompt_taken_down {
             view_state.dirty.mark_overlay_dirty(AttachDirtySource::PromptOverlay);
         }
+        view_state.retire_input_kept_status();
         publish_attached_session(terminal, &view_state, deferred_host_event.as_ref());
         #[cfg(test)]
         terminal.observe_scrollback(view_state.scrollback_active());
@@ -9071,6 +9076,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                         focused_input_mode.application_keypad,
                         focused_input_mode.keyboard_flags,
                     );
+                    attach_input_processor.set_scroll_mode(view_state.holds_input());
                     for _ in 0..64 {
                         if coalesced_bytes.len() >= 4096 {
                             break;
@@ -9097,7 +9103,10 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                                     attach_input_processor.active_mode_id() == start_mode_id.as_deref();
                                 if mode_unchanged
                                     && actions.len() == 1
-                                    && let Some(AttachEventAction::Send(bytes)) = actions.first()
+                                    && let Some(
+                                        AttachEventAction::Send(bytes)
+                                        | AttachEventAction::SendUntyped(bytes),
+                                    ) = actions.first()
                                 {
                                     coalesced_bytes.extend_from_slice(bytes);
                                     perf_window.record_wake(AttachWakeSource::Terminal);
@@ -10118,12 +10127,12 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
             epoch_secs_now(),
             view_state.config.behavior.scrollback.auto_unfreeze_after,
         ) {
-            let was_scrollback_active = view_state.scrollback_active();
+            let shown_before = view_state.scroll_presentation();
             view_state.exit_scrollback_for(pane_id);
             mark_pane_scrollback_or_selection_dirty(
                 &mut view_state,
                 pane_id,
-                was_scrollback_active,
+                shown_before,
                 AttachDirtySource::Scrollback,
             );
             view_state.set_transient_status(
@@ -10132,11 +10141,11 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                 ATTACH_TRANSIENT_STATUS_TTL,
             );
             // The keys of a focused pane go to it again.
-            attach_input_processor.set_scroll_mode(view_state.scrollback_active());
+            attach_input_processor.set_scroll_mode(view_state.holds_input());
         }
         if view_state.deferred_copy.is_some() {
             settle_deferred_copy(&mut view_state, now);
-            attach_input_processor.set_scroll_mode(view_state.scrollback_active());
+            attach_input_processor.set_scroll_mode(view_state.holds_input());
         }
         stop_copy_of_left_session(&mut view_state, now);
         // Every way out of a view frees its capture by here, however it was left.
@@ -10349,7 +10358,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
             // focus change flows through (mouse, keybind, plugin command, or
             // another client moving focus). Without this, scroll bindings would
             // stay active after focusing a pane that is not scrolled back.
-            attach_input_processor.set_scroll_mode(view_state.scrollback_active());
+            attach_input_processor.set_scroll_mode(view_state.holds_input());
             // Drop views for panes that no longer exist in the new layout.
             if let Some(layout_state) = view_state.cached_layout_state.as_ref() {
                 let active_pane_ids = layout_state
@@ -13705,7 +13714,7 @@ pub fn handle_attach_ui_action_at(
             }
         }
         RuntimeAction::ExitScrollMode => {
-            if view_state.selection_active() {
+            if view_state.selection_active() && view_state.holds_input() {
                 clear_attach_selection_at(view_state, true, now);
             } else {
                 view_state.exit_focused_scrollback();
@@ -13946,16 +13955,32 @@ pub fn enter_attach_scrollback_for(view_state: &mut AttachViewState, pane_id: Uu
             },
             selection_anchor: None,
             pin: None,
+            opened_by_mouse: false,
         },
     );
     true
+}
+
+/// As [`enter_attach_scrollback_for`], for the mouse: the view opened does not take the keyboard
+/// from the pane until it is scrolled.
+fn open_scrollback_by_mouse(view_state: &mut AttachViewState, pane_id: Uuid) -> bool {
+    if view_state.scrollback_active_for(pane_id) {
+        return true;
+    }
+    let entered = enter_attach_scrollback_for(view_state, pane_id);
+    if let Some(view) = view_state.scrollback_for_mut(pane_id) {
+        view.opened_by_mouse = true;
+    }
+    entered
 }
 
 fn enter_manual_copy_mode(view_state: &mut AttachViewState) -> bool {
     let Some(pane) = view_state.focused_pane_id() else {
         return false;
     };
-    if view_state.scrollback_active_for(pane) {
+    if let Some(view) = view_state.scrollback_for_mut(pane) {
+        // What the mouse selected is kept, in scroll mode.
+        view.opened_by_mouse = false;
         return true;
     }
     let alternate = view_state.pane_buffers.get(&pane).is_some_and(|buffer| {
@@ -14983,7 +15008,7 @@ fn snapshot_mode_id(view_state: &AttachViewState, zoomed: bool) -> String {
         "help".to_string()
     } else if view_state.prompt.is_active() {
         "prompt".to_string()
-    } else if view_state.scrollback_active() {
+    } else if view_state.holds_input() {
         "scroll".to_string()
     } else if zoomed {
         "zoom".to_string()
@@ -15009,7 +15034,7 @@ fn build_attach_local_presentation_snapshot(
         "HELP".to_string()
     } else if view_state.prompt.is_active() {
         "PROMPT".to_string()
-    } else if scrollback_active {
+    } else if view_state.holds_input() {
         "SCROLL".to_string()
     } else if zoomed {
         "ZOOM".to_string()
@@ -15126,16 +15151,15 @@ fn local_presentation_fingerprint(
         .is_some_and(|state| state.zoomed);
     let help_open = view_state.help_open();
     let prompt_active = view_state.prompt.is_active();
-    let scrollback_active = view_state.scrollback_active();
-    let scrollback_frozen = scrollback_active
-        && view_state
-            .focused_scrollback()
-            .is_some_and(|view| view.pin.is_some());
+    let scroll = view_state.scroll_presentation();
+    let scrollback_frozen = view_state
+        .focused_scrollback()
+        .is_some_and(|view| view.pin.is_some());
     let mode_id_str = if help_open {
         "help"
     } else if prompt_active {
         "prompt"
-    } else if scrollback_active {
+    } else if scroll.holds_input() {
         "scroll"
     } else if zoomed {
         "zoom"
@@ -15198,7 +15222,7 @@ fn local_presentation_fingerprint(
         zoomed,
         help_open,
         prompt_active,
-        scrollback_active,
+        scroll,
         scrollback_frozen,
         follow_target_id,
         follow_global,
@@ -15320,6 +15344,8 @@ pub fn sync_attach_active_mode_from_processor(
         .or_else(|| keymap.initial_mode_id())
         .unwrap_or("normal")
         .to_string();
+    view_state.scroll_exit_key =
+        keymap.primary_scroll_binding_for_action(&RuntimeAction::ExitScrollMode);
     let mode_changed = view_state.active_mode_id != mode_id;
     view_state.active_mode_id = mode_id;
     if mode_changed {
@@ -17209,7 +17235,7 @@ fn render_attach_frame_inner(
             "help"
         } else if view_state.prompt.is_active() {
             "prompt"
-        } else if view_state.scrollback_active() {
+        } else if view_state.holds_input() {
             "scroll"
         } else if layout_state.zoomed {
             "zoom"
@@ -18241,7 +18267,7 @@ pub const fn is_attach_runtime_action(action: &RuntimeAction) -> bool {
         | RuntimeAction::EnterMode(_)
         | RuntimeAction::SwitchProfile(_) => true,
         // Keys on their way to the pane, not something a binding names.
-        RuntimeAction::ForwardToPane(_) => false,
+        RuntimeAction::ForwardToPane(_) | RuntimeAction::ForwardUntyped(_) => false,
     }
 }
 
@@ -20660,6 +20686,7 @@ pub async fn handle_attach_terminal_event(
             focused_input_mode.application_keypad,
             focused_input_mode.keyboard_flags,
         );
+        attach_input_processor.set_scroll_mode(view_state.holds_input());
     }
 
     let attach_actions = attach_host_event_actions(
@@ -20704,6 +20731,7 @@ async fn read_only_terminal_event(
     if !matches!(raw_event, Event::Key(_)) {
         return Ok(AttachLoopControl::Continue);
     }
+    attach_input_processor.set_scroll_mode(view_state.holds_input());
     let actions = attach_event_actions(raw_event, attach_input_processor, view_state.ui_mode)?;
     let actions = actions
         .into_iter()
@@ -20752,8 +20780,11 @@ const fn read_only_action_allowed(action: &AttachEventAction) -> bool {
                 | RuntimeAction::ExitMode
                 | RuntimeAction::EnterMode(_)
         ),
+        // Nothing it types would reach a pane outside scroll mode either: no hint.
         AttachEventAction::Send(_)
+        | AttachEventAction::SendUntyped(_)
         | AttachEventAction::Paste(_)
+        | AttachEventAction::KeptFromPane
         | AttachEventAction::PluginCommand { .. }
         | AttachEventAction::Mouse(_) => false,
     }
@@ -20828,11 +20859,20 @@ async fn execute_attach_event_actions(
     geometry: TerminalGeometry,
 ) -> Result<AttachLoopControl> {
     for attach_action in attach_actions {
+        let typed = matches!(attach_action, AttachEventAction::Send(_));
         match attach_action {
             AttachEventAction::Detach => {
                 return try_detach_or_continue_at(client, view_state, now).await;
             }
+            AttachEventAction::KeptFromPane => {
+                if view_state.holds_input() {
+                    open_pane_for_input(client, view_state, now).await;
+                }
+            }
             AttachEventAction::Paste(text) => {
+                if !open_pane_for_input(client, view_state, now).await {
+                    continue;
+                }
                 let Some(bytes) = pane_paste_bytes(view_state, &text) else {
                     continue;
                 };
@@ -20841,8 +20881,13 @@ async fn execute_attach_event_actions(
                 }
                 display_capture.record_activity(DisplayActivityKind::Input);
             }
-            AttachEventAction::Send(bytes) => {
+            AttachEventAction::Send(bytes) | AttachEventAction::SendUntyped(bytes) => {
                 if view_state.help_open() || view_state.prompt.is_active() {
+                    continue;
+                }
+                // The input processor already kept what scroll mode keeps, except from a view an
+                // earlier action of the same event opened, or focused. Releases always go.
+                if typed && !open_pane_for_input(client, view_state, now).await {
                     continue;
                 }
                 if view_state.can_write {
@@ -20879,7 +20924,7 @@ async fn execute_attach_event_actions(
                     active_keybindings_for_context(
                         attach_input_processor.keymap(),
                         attach_input_processor.active_mode_id(),
-                        view_state.scrollback_active(),
+                        view_state.holds_input(),
                     ),
                 )
                 .await
@@ -20890,7 +20935,7 @@ async fn execute_attach_event_actions(
                         ATTACH_TRANSIENT_STATUS_TTL,
                     );
                 }
-                attach_input_processor.set_scroll_mode(view_state.scrollback_active());
+                attach_input_processor.set_scroll_mode(view_state.holds_input());
             }
             AttachEventAction::Mouse(mouse_event) => {
                 if let Err(error) = handle_attach_mouse_event_at(
@@ -20919,7 +20964,7 @@ async fn execute_attach_event_actions(
                         ATTACH_TRANSIENT_STATUS_TTL,
                     );
                 }
-                attach_input_processor.set_scroll_mode(view_state.scrollback_active());
+                attach_input_processor.set_scroll_mode(view_state.holds_input());
             }
             AttachEventAction::Ui(action) => {
                 if let RuntimeAction::SwitchProfile(profile_id) = &action {
@@ -20941,7 +20986,7 @@ async fn execute_attach_event_actions(
                     }
                     continue;
                 }
-                let was_scrollback_active = view_state.scrollback_active();
+                let shown_before = view_state.scroll_presentation();
                 if let Err(error) =
                     handle_attach_ui_action_with_scrollback(client, &action, view_state, now).await
                 {
@@ -20957,10 +21002,10 @@ async fn execute_attach_event_actions(
                 mark_attach_ui_action_dirty(
                     view_state,
                     &action,
-                    was_scrollback_active,
+                    shown_before,
                     AttachDirtySource::UserAction,
                 );
-                attach_input_processor.set_scroll_mode(view_state.scrollback_active());
+                attach_input_processor.set_scroll_mode(view_state.holds_input());
             }
             AttachEventAction::Redraw => {
                 view_state
@@ -21389,7 +21434,7 @@ async fn handle_attach_action_dispatch(
         AttachEventAction::Detach => {
             return try_detach_or_continue_at(client, view_state, now).await;
         }
-        AttachEventAction::Send(bytes) => {
+        AttachEventAction::Send(bytes) | AttachEventAction::SendUntyped(bytes) => {
             if view_state.can_write
                 && let Err(error) = send_attach_bytes_to_focused(client, view_state, bytes).await
             {
@@ -21426,7 +21471,7 @@ async fn handle_attach_action_dispatch(
             }
         }
         AttachEventAction::Ui(ui_action) => {
-            let was_scrollback_active = view_state.scrollback_active();
+            let shown_before = view_state.scroll_presentation();
             if let Err(error) =
                 handle_attach_ui_action_with_scrollback(client, &ui_action, view_state, now).await
             {
@@ -21442,7 +21487,7 @@ async fn handle_attach_action_dispatch(
             mark_attach_ui_action_dirty(
                 view_state,
                 &ui_action,
-                was_scrollback_active,
+                shown_before,
                 AttachDirtySource::ActionDispatch,
             );
         }
@@ -21451,7 +21496,10 @@ async fn handle_attach_action_dispatch(
                 .dirty
                 .mark_layout_frame_dirty(AttachDirtySource::ManualRedraw);
         }
-        AttachEventAction::Paste(_) | AttachEventAction::Mouse(_) | AttachEventAction::Ignore => {}
+        AttachEventAction::Paste(_)
+        | AttachEventAction::KeptFromPane
+        | AttachEventAction::Mouse(_)
+        | AttachEventAction::Ignore => {}
     }
 
     Ok(AttachLoopControl::Continue)
@@ -23695,7 +23743,9 @@ async fn paste_primary_into(
     if focused_attach_pane_id(view) != Some(pane) {
         focus_attach_pane(client, view, pane).await?;
     }
-    if let Some(bytes) = pane_paste_bytes(view, text) {
+    if open_pane_for_input(client, view, Instant::now()).await
+        && let Some(bytes) = pane_paste_bytes(view, text)
+    {
         send_attach_bytes_to_focused(client, view, bytes).await?;
     }
     Ok(())
@@ -23745,6 +23795,58 @@ fn requeue_native_events<T: AttachHost + ?Sized>(
     }
 }
 
+/// Whether what was typed or pasted goes to the focused pane. In scroll mode it does not, and the
+/// user is told, unless something over the pane has the keyboard or the attachment cannot type
+/// anyway. A view the mouse opened on the live screen is closed instead, and its selection with
+/// it, so the program's output shows again.
+async fn open_pane_for_input(
+    client: &mut StreamingBmuxClient,
+    view: &mut AttachViewState,
+    now: Instant,
+) -> bool {
+    let holds_input = view.holds_input();
+    if view.can_write
+        && !view.help_open()
+        && !view.prompt.is_active()
+        && !view.retained_compositor.has_modal_scope()
+    {
+        if holds_input {
+            show_input_kept(view, now);
+        } else if let Some(pane) = view.focused_pane_id()
+            && view.scrollback_active_for(pane)
+        {
+            close_scrollback(client, view, pane).await;
+        }
+    }
+    !holds_input
+}
+
+fn show_input_kept(view: &mut AttachViewState, now: Instant) {
+    // With a selection, the key clears that first.
+    let presses = if view.selection_active() {
+        " twice"
+    } else {
+        ""
+    };
+    let status = view.scroll_exit_key.as_ref().map_or_else(
+        || "scroll mode: input not sent".to_owned(),
+        |key| format!("scroll mode: input not sent, {key}{presses} to leave"),
+    );
+    view.set_transient_status(status, now, ATTACH_TRANSIENT_STATUS_TTL);
+    view.input_kept_status.clone_from(&view.transient_status);
+}
+
+/// Leave `pane`'s scrollback for its live screen.
+async fn close_scrollback(
+    client: &mut StreamingBmuxClient,
+    view: &mut AttachViewState,
+    pane: Uuid,
+) {
+    view.exit_scrollback_for(pane);
+    view.dirty.mark_full_frame(AttachDirtySource::Scrollback);
+    free_left_scrollback(client, view).await;
+}
+
 // Only routing/authority can prevent semantic paste delivery. Outer capture is
 // irrelevant once text has arrived; execution-local mode controls its encoding.
 pub(super) fn pane_paste_bytes(view: &AttachViewState, text: &str) -> Option<Vec<u8>> {
@@ -23752,6 +23854,7 @@ pub(super) fn pane_paste_bytes(view: &AttachViewState, text: &str) -> Option<Vec
         || view.help_open()
         || view.prompt.is_active()
         || view.retained_compositor.has_modal_scope()
+        || view.holds_input()
         || focused_attach_pane_id(view).is_none()
     {
         return None;
@@ -24142,12 +24245,12 @@ pub async fn handle_attach_mouse_gesture_action(
             Ok(true)
         }
         AttachEventAction::Ui(action) => {
-            let was_scrollback_active = view_state.scrollback_active();
+            let shown_before = view_state.scroll_presentation();
             handle_attach_ui_action_with_scrollback(client, &action, view_state, now).await?;
             mark_attach_ui_action_dirty(
                 view_state,
                 &action,
-                was_scrollback_active,
+                shown_before,
                 AttachDirtySource::Mouse,
             );
             Ok(true)
@@ -24155,7 +24258,9 @@ pub async fn handle_attach_mouse_gesture_action(
         AttachEventAction::Ignore => Ok(true),
         AttachEventAction::Detach
         | AttachEventAction::Send(_)
+        | AttachEventAction::SendUntyped(_)
         | AttachEventAction::Paste(_)
+        | AttachEventAction::KeptFromPane
         | AttachEventAction::Mouse(_)
         | AttachEventAction::Redraw => Ok(false),
     }
@@ -24471,8 +24576,8 @@ fn select_attach_word_or_line(
     line: bool,
     now: Instant,
 ) -> bool {
-    let was_scrollback_active = view_state.scrollback_active();
-    if !enter_attach_scrollback_for(view_state, pane_id) {
+    let shown_before = view_state.scroll_presentation();
+    if !open_scrollback_by_mouse(view_state, pane_id) {
         return false;
     }
     let Some((start, end)) =
@@ -24517,7 +24622,7 @@ fn select_attach_word_or_line(
     mark_pane_scrollback_or_selection_dirty(
         view_state,
         pane_id,
-        was_scrollback_active,
+        shown_before,
         AttachDirtySource::Selection,
     );
     true
@@ -24554,10 +24659,10 @@ pub fn handle_attach_mouse_selection_drag_at(
 fn mark_pane_scrollback_or_selection_dirty(
     view_state: &mut AttachViewState,
     pane_id: Uuid,
-    was_scrollback_active: bool,
+    shown_before: ScrollPresentation,
     source: AttachDirtySource,
 ) {
-    if view_state.scrollback_active() == was_scrollback_active {
+    if view_state.scroll_presentation() == shown_before {
         view_state.dirty.mark_pane_dirty(pane_id, source);
     } else {
         view_state.dirty.mark_full_frame(source);
@@ -24567,7 +24672,7 @@ fn mark_pane_scrollback_or_selection_dirty(
 fn mark_attach_ui_action_dirty(
     view_state: &mut AttachViewState,
     action: &RuntimeAction,
-    was_scrollback_active: bool,
+    shown_before: ScrollPresentation,
     source: AttachDirtySource,
 ) {
     let prompt_only_action =
@@ -24601,7 +24706,7 @@ fn mark_attach_ui_action_dirty(
             | RuntimeAction::ConfirmScrollback
     );
     if scrollback_pane_action && let Some(pane_id) = view_state.focused_pane_id() {
-        mark_pane_scrollback_or_selection_dirty(view_state, pane_id, was_scrollback_active, source);
+        mark_pane_scrollback_or_selection_dirty(view_state, pane_id, shown_before, source);
         return;
     }
     view_state.dirty.mark_layout_frame_dirty(source);
@@ -24617,10 +24722,8 @@ fn update_attach_mouse_selection_drag_at(
         return false;
     };
 
-    let was_scrollback_active = view_state.scrollback_active();
-    if !view_state.scrollback_active_for(drag.pane_id)
-        && !enter_attach_scrollback_for(view_state, drag.pane_id)
-    {
+    let shown_before = view_state.scroll_presentation();
+    if !open_scrollback_by_mouse(view_state, drag.pane_id) {
         view_state.mouse.end_selection_drag();
         return true;
     }
@@ -24662,7 +24765,7 @@ fn update_attach_mouse_selection_drag_at(
     mark_pane_scrollback_or_selection_dirty(
         view_state,
         drag.pane_id,
-        was_scrollback_active,
+        shown_before,
         AttachDirtySource::Selection,
     );
     true
@@ -24744,14 +24847,18 @@ fn scroll_attach_selection_drag(view_state: &mut AttachViewState, now: Instant) 
         return false;
     }
     let before = view_state.requested_scroll_offset(drag.pane_id);
+    let shown_before = view_state.scroll_presentation();
     step_attach_scrollback_for(view_state, drag.pane_id, rows);
     // At the oldest or newest row there is nothing to show.
     if view_state.requested_scroll_offset(drag.pane_id) == before {
         return false;
     }
-    view_state
-        .dirty
-        .mark_pane_dirty(drag.pane_id, AttachDirtySource::Selection);
+    mark_pane_scrollback_or_selection_dirty(
+        view_state,
+        drag.pane_id,
+        shown_before,
+        AttachDirtySource::Selection,
+    );
     true
 }
 
@@ -24786,7 +24893,7 @@ fn finish_attach_mouse_selection_drag_at(view_state: &mut AttachViewState, now: 
             // What is highlighted now is what was selected: rows still being read stay out.
             view_state.pending_scroll.remove(&drag.pane_id);
         }
-        let was_scrollback_active = view_state.scrollback_active();
+        let shown_before = view_state.scroll_presentation();
         let release = view_state.mouse.config.selection_release;
         let destination = Destination {
             clipboard: release != bmux_config::MouseSelectionReleaseBehavior::Select,
@@ -24799,7 +24906,7 @@ fn finish_attach_mouse_selection_drag_at(view_state: &mut AttachViewState, now: 
         mark_pane_scrollback_or_selection_dirty(
             view_state,
             drag.pane_id,
-            was_scrollback_active,
+            shown_before,
             AttachDirtySource::Selection,
         );
     }
@@ -24885,17 +24992,15 @@ pub fn handle_attach_mouse_scrollback_for(
     let lines = view_state.mouse.config.scroll_lines_per_tick.max(1) as isize;
     match kind {
         MouseEventKind::ScrollUp => {
-            let was_scrollback_active = view_state.scrollback_active();
-            if !view_state.scrollback_active_for(pane_id)
-                && !enter_attach_scrollback_for(view_state, pane_id)
-            {
+            let shown_before = view_state.scroll_presentation();
+            if !open_scrollback_by_mouse(view_state, pane_id) {
                 return false;
             }
             step_attach_scrollback_for(view_state, pane_id, -lines);
             mark_pane_scrollback_or_selection_dirty(
                 view_state,
                 pane_id,
-                was_scrollback_active,
+                shown_before,
                 AttachDirtySource::Scrollback,
             );
             true
@@ -24904,7 +25009,7 @@ pub fn handle_attach_mouse_scrollback_for(
             if !view_state.scrollback_active_for(pane_id) {
                 return false;
             }
-            let was_scrollback_active = view_state.scrollback_active();
+            let shown_before = view_state.scroll_presentation();
             step_attach_scrollback_for(view_state, pane_id, lines);
             if view_state.mouse.config.exit_scrollback_on_bottom
                 && view_state
@@ -24917,7 +25022,7 @@ pub fn handle_attach_mouse_scrollback_for(
             mark_pane_scrollback_or_selection_dirty(
                 view_state,
                 pane_id,
-                was_scrollback_active,
+                shown_before,
                 AttachDirtySource::Scrollback,
             );
             true
@@ -25656,7 +25761,8 @@ pub fn attach_key_event_actions(
     // pane asked for releases (kitty keyboard flags) and got the key's press;
     // bindings never fire on a release.
     let actions = attach_input_processor.process_terminal_event(Event::Key(*key));
-    if key.kind == KeyEventKind::Release && actions.is_empty() {
+    let kept_from_pane = attach_input_processor.take_kept_from_pane();
+    if key.kind == KeyEventKind::Release && actions.is_empty() && !kept_from_pane {
         span.record("emitted", 0usize);
         return Ok(vec![AttachEventAction::Ignore]);
     }
@@ -25671,7 +25777,7 @@ pub fn attach_key_event_actions(
     // classifies each resolved action so mutating ones are silently
     // dropped on `Repeat` events.
     let is_repeat = key.kind == KeyEventKind::Repeat;
-    let filtered: Vec<_> = actions
+    let mut filtered: Vec<_> = actions
         .into_iter()
         .filter(|action| !is_repeat || action_supports_repeat(action))
         .map(runtime_action_to_attach_event_action)
@@ -25689,6 +25795,9 @@ pub fn attach_key_event_actions(
             dropped,
             "repeat filter dropped repeat-unsafe actions"
         );
+    }
+    if kept_from_pane {
+        filtered.push(AttachEventAction::KeptFromPane);
     }
     Ok(filtered)
 }
@@ -25723,7 +25832,8 @@ pub(super) fn action_supports_repeat(action: &RuntimeAction) -> bool {
         | RuntimeAction::MoveCursorDown
         | RuntimeAction::MoveCursorLineStart
         | RuntimeAction::MoveCursorLineEnd
-        | RuntimeAction::ForwardToPane(_) => true,
+        | RuntimeAction::ForwardToPane(_)
+        | RuntimeAction::ForwardUntyped(_) => true,
         // Plugin commands: delegate to the manifest flag.
         RuntimeAction::PluginCommand {
             plugin_id,
@@ -25752,6 +25862,7 @@ pub fn runtime_action_to_attach_event_action(action: RuntimeAction) -> AttachEve
     match action {
         RuntimeAction::Detach => AttachEventAction::Detach,
         RuntimeAction::ForwardToPane(bytes) => AttachEventAction::Send(bytes),
+        RuntimeAction::ForwardUntyped(bytes) => AttachEventAction::SendUntyped(bytes),
         RuntimeAction::PluginCommand {
             plugin_id,
             command_name,
@@ -25849,6 +25960,9 @@ mod host_key_tests;
 #[cfg(test)]
 #[path = "native_input_tests.rs"]
 mod native_input_tests;
+#[cfg(test)]
+#[path = "scroll_input_tests.rs"]
+mod scroll_input_tests;
 #[cfg(test)]
 #[path = "selection_copy_tests.rs"]
 mod selection_copy_tests;
@@ -28642,6 +28756,7 @@ mod tests {
                 selection_anchor: None,
                 captured_selection: None,
                 pin: None,
+                opened_by_mouse: false,
             },
         );
         state.pane_buffers.get_mut(&pane).unwrap().scrollback_window =
@@ -28979,6 +29094,7 @@ mod tests {
                             selection_anchor: None,
                             captured_selection: None,
                             pin: None,
+                            opened_by_mouse: false,
                         },
                     );
                 }
@@ -33582,10 +33698,13 @@ mod tests {
                 ..
             } => command_accepts_repeat(plugin_id, command_name),
             AttachEventAction::Ui(action) => super::action_supports_repeat(action),
-            AttachEventAction::Send(_) | AttachEventAction::Paste(_) => true,
+            AttachEventAction::Send(_)
+            | AttachEventAction::SendUntyped(_)
+            | AttachEventAction::Paste(_) => true,
             AttachEventAction::Detach
             | AttachEventAction::Redraw
             | AttachEventAction::Ignore
+            | AttachEventAction::KeptFromPane
             | AttachEventAction::Mouse(_) => false,
         }));
     }
@@ -37763,7 +37882,7 @@ mod tests {
         view_state.dirty.clear_frame_damage();
         view_state.dirty.layout_needs_refresh = false;
 
-        let was_scrollback_active = view_state.scrollback_active();
+        let shown_before = view_state.scroll_presentation();
         handle_attach_ui_action_at(
             &RuntimeAction::ScrollUpLine,
             &mut view_state,
@@ -37772,7 +37891,7 @@ mod tests {
         mark_attach_ui_action_dirty(
             &mut view_state,
             &RuntimeAction::ScrollUpLine,
-            was_scrollback_active,
+            shown_before,
             AttachDirtySource::UserAction,
         );
         let damage = view_state.dirty.frame_damage(&scene);

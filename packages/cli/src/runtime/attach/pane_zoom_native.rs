@@ -1423,6 +1423,7 @@ mod history_tests {
                 selection_anchor: None,
                 captured_selection: None,
                 pin: Some(pin),
+                opened_by_mouse: false,
             },
         );
         let surface = RetainedSurface::with_payload(

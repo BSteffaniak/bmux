@@ -402,6 +402,7 @@ async fn a_frozen_view_copies_500_lines_at_any_width() {
                 }),
                 captured_selection: None,
                 pin: Some(pin),
+                opened_by_mouse: false,
             };
             let anchor_line = view.selection_anchor.unwrap().line;
             // Up to a window that shows where a line begins.

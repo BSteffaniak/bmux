@@ -8712,6 +8712,7 @@ mod tests {
             cursor: AttachScrollbackCursor { row: 0, col: 0 },
             selection_anchor: None,
             pin: None,
+            opened_by_mouse: false,
         };
         assert_eq!(
             buffer
@@ -8806,6 +8807,7 @@ mod tests {
                 cursor: AttachScrollbackCursor { row: 0, col: 0 },
                 selection_anchor: None,
                 pin: None,
+                opened_by_mouse: false,
             },
         );
 
@@ -9193,6 +9195,7 @@ mod tests {
                         cursor: AttachScrollbackCursor { row: 0, col: 0 },
                         selection_anchor: None,
                         pin: None,
+                        opened_by_mouse: false,
                     },
                 ),
                 false,
@@ -9262,6 +9265,7 @@ mod tests {
                         cursor: AttachScrollbackCursor { row: 0, col: 4 },
                         selection_anchor: Some(AttachScrollbackPosition { line: 0, col: 1 }),
                         pin: None,
+                        opened_by_mouse: false,
                     },
                 ),
                 false,

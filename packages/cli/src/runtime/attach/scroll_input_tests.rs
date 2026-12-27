@@ -1,0 +1,294 @@
+//! Which input reaches a pane that a scrollback view covers: none in scroll mode, all of it when
+//! the mouse opened the view and it still shows the live screen, which the input closes.
+use super::attach_failure_tests::{Reply, eventually, history_window, scripted_client, take};
+use super::tests::attach_view_state_with_scrollback_fixture;
+use super::*;
+use bmux_test_support::wait::HANG_GUARD;
+
+struct Attached {
+    client: StreamingBmuxClient,
+    operations: Arc<Mutex<Vec<String>>>,
+    processor: InputProcessor,
+    state: AttachViewState,
+    pane: Uuid,
+}
+
+impl Attached {
+    /// Attached to a pane whose program printed `output`.
+    async fn new(output: &str) -> Self {
+        let refuse = || Reply::Error(bmux_ipc::ErrorCode::InvalidRequest, "refused");
+        let (client, operations) =
+            scripted_client((0..32).map(|_| refuse()).collect(), HANG_GUARD).await;
+        let mut state = attach_view_state_with_scrollback_fixture();
+        let pane = state.focused_pane_id().unwrap();
+        bmux_attach_pipeline::render::append_pane_output(
+            state.pane_buffers.get_mut(&pane).unwrap(),
+            output.as_bytes(),
+        );
+        let processor =
+            InputProcessor::new(attach_keymap_from_config(&BmuxConfig::default()), true);
+        sync_attach_active_mode_from_processor(&mut state, processor.keymap(), None);
+        Self {
+            client,
+            operations,
+            processor,
+            state,
+            pane,
+        }
+    }
+
+    async fn take(&mut self, event: Event) {
+        take(
+            &mut self.client,
+            &mut self.processor,
+            &mut self.state,
+            event,
+        )
+        .await;
+    }
+
+    async fn mouse(&mut self, kind: MouseEventKind, modifiers: KeyModifiers, (x, y): (u16, u16)) {
+        self.take(Event::Mouse(MouseEvent {
+            kind,
+            column: x,
+            row: y,
+            modifiers,
+        }))
+        .await;
+    }
+
+    /// Drag over three cells of the pane, with Shift, as over a program that takes the mouse.
+    async fn select(&mut self) {
+        let left = MouseButton::Left;
+        for (kind, at) in [
+            (MouseEventKind::Down(left), (2, 2)),
+            (MouseEventKind::Drag(left), (4, 2)),
+            (MouseEventKind::Up(left), (4, 2)),
+        ] {
+            self.mouse(kind, KeyModifiers::SHIFT, at).await;
+        }
+        assert!(self.state.selection_active_for(self.pane));
+    }
+
+    /// The pane got `count` inputs in all.
+    fn sent_in_all(&self, count: usize) -> impl Future<Output = ()> + use<> {
+        let operations = Arc::clone(&self.operations);
+        let sent = move || {
+            let operations = operations.lock().unwrap();
+            operations
+                .iter()
+                .filter(|name| *name == "pane-direct-input")
+                .count()
+        };
+        async move {
+            eventually("the input at the pane", || sent() >= count).await;
+            assert_eq!(sent(), count);
+        }
+    }
+
+    fn status(&self) -> &str {
+        self.state.transient_status.as_deref().unwrap_or_default()
+    }
+}
+
+fn key(code: KeyCode, modifiers: KeyModifiers, kind: KeyEventKind) -> Event {
+    Event::Key(KeyEvent::new_with_kind(code, modifiers, kind))
+}
+
+fn typed(character: char) -> Event {
+    key(
+        KeyCode::Char(character),
+        KeyModifiers::NONE,
+        KeyEventKind::Press,
+    )
+}
+
+/// `git push` after a double click on a path, a paste, a middle click and committed text: the
+/// first of them closes the selection and arrives, with everything after it.
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn input_closes_a_selection_on_the_live_screen() {
+    for how in ["type", "bound in scroll mode", "paste", "middle", "ime"] {
+        let mut attached = Attached::new("").await;
+        attached.select().await;
+        assert!(!attached.state.holds_input(), "{how}");
+        let pane = attached.pane;
+        let Attached { client, state, .. } = &mut attached;
+        match how {
+            "paste" => attached.take(Event::Paste("text".into())).await,
+            "middle" => paste_primary_into(client, state, pane, "text")
+                .await
+                .unwrap(),
+            "ime" => native_committed_text(client, state, "text", true)
+                .await
+                .unwrap(),
+            "type" => attached.take(typed('i')).await,
+            _ => attached.take(typed('y')).await,
+        }
+        assert!(!attached.state.scrollback_active_for(pane), "{how}");
+        attached.sent_in_all(1).await;
+        attached.take(typed('g')).await;
+        attached.sent_in_all(2).await;
+        assert!(!attached.status().starts_with("scroll mode"), "{how}");
+    }
+}
+
+/// What types nothing leaves the selection: a modifier alone, releases, and bindings of bmux.
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_selection_outlives_what_types_nothing() {
+    // The program asks for every key, and for releases.
+    let mut attached = Attached::new("\x1b[>11u").await;
+    let press = |code| key(code, KeyModifiers::NONE, KeyEventKind::Press);
+    let release = |code| key(code, KeyModifiers::NONE, KeyEventKind::Release);
+    attached.take(typed('x')).await;
+    attached.sent_in_all(1).await;
+    attached.select().await;
+    let control = KeyCode::Modifier(bmux_terminal::event::ModifierKeyCode::LeftControl);
+    for event in [
+        release(KeyCode::Char('x')),
+        press(control),
+        release(control),
+    ] {
+        attached.take(event).await;
+    }
+    attached.sent_in_all(4).await;
+    let last_tab = key(
+        KeyCode::Char('o'),
+        KeyModifiers::CONTROL,
+        KeyEventKind::Press,
+    );
+    attached.take(last_tab).await;
+    assert!(attached.state.selection_active_for(attached.pane));
+
+    attached.take(typed('x')).await;
+    assert!(!attached.state.selection_active_for(attached.pane));
+    attached.sent_in_all(5).await;
+}
+
+/// A drag past the edge scrolled the live screen away: typing is held until it is back.
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_selection_holds_input_only_while_it_is_scrolled_back() {
+    let mut attached = Attached::new("").await;
+    attached.select().await;
+    let pane = attached.pane;
+    let (width, rows) = attach_pane_inner_size(&attached.state, pane).unwrap();
+    for (offset, held) in [(3, true), (0, false)] {
+        attached.state.request_scroll_offset(pane, offset);
+        assert_eq!(attached.state.holds_input(), held, "asked for {offset}");
+        publish_scrollback_window(
+            &mut attached.state,
+            pane,
+            history_window(width, rows, offset),
+        );
+        assert_eq!(attached.state.holds_input(), held, "shown at {offset}");
+        attached.take(typed('x')).await;
+        assert_eq!(attached.state.scrollback_active_for(pane), held);
+        assert_eq!(attached.status().contains("input not sent"), held);
+        attached.state.retire_input_kept_status();
+        attached.state.transient_status = None;
+    }
+    attached.sent_in_all(1).await;
+}
+
+/// One notch of the wheel in a fresh shell scrolls nothing, and takes no keys.
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_wheel_without_history_leaves_the_keyboard_to_the_pane() {
+    let mut attached = Attached::new("\x1b[3J\x1bc$ ").await;
+    attached
+        .mouse(MouseEventKind::ScrollUp, KeyModifiers::NONE, (3, 3))
+        .await;
+    assert_eq!(
+        attached.state.requested_scroll_offset(attached.pane),
+        Some(0)
+    );
+    assert!(!attached.state.holds_input());
+    attached.take(typed('x')).await;
+    attached.sent_in_all(1).await;
+    assert!(!attached.state.scrollback_active());
+}
+
+/// Typing over a frozen selection also gives the server's capture back.
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn typing_over_a_frozen_selection_frees_its_capture() {
+    let mut attached = Attached::new("").await;
+    attached.select().await;
+    attached.state.focused_scrollback_mut().unwrap().pin = Some(ScrollbackPin {
+        capture: None,
+        pin_id: 9,
+        total_scrolled_rows: 0,
+        max_scrollback_offset: 0,
+        stream_end: 0,
+        created_epoch_secs: 0,
+    });
+    let before = attached.operations.lock().unwrap().len();
+    attached.take(typed('x')).await;
+    assert_eq!(attached.state.left_scrollback_pins.len(), 0);
+    assert!(attached.state.scrollback_replay_pending);
+    attached.sent_in_all(1).await;
+    // Its release came before the key.
+    let operations = attached.operations.lock().unwrap();
+    assert_eq!(operations.len(), before + 2, "{operations:?}");
+    assert_eq!(operations.last().unwrap(), "pane-direct-input");
+}
+
+/// The scroll mode key turns a selection into scroll mode, where leaving takes two presses: the
+/// hint says so, and is gone with scroll mode.
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_scroll_mode_key_keeps_a_selection_and_holds_input() {
+    let mut attached = Attached::new("").await;
+    attached.select().await;
+    let enter = &RuntimeAction::EnterScrollMode;
+    handle_attach_ui_action_at(enter, &mut attached.state, Instant::now());
+    assert!(attached.state.selection_active_for(attached.pane));
+    let leave = || {
+        key(
+            KeyCode::Char('c'),
+            KeyModifiers::CONTROL,
+            KeyEventKind::Press,
+        )
+    };
+    for hint in [" twice to leave", "Ctrl-C to leave"] {
+        attached.take(typed('x')).await;
+        assert!(attached.status().ends_with(hint), "{}", attached.status());
+        attached.state.retire_input_kept_status();
+        assert!(attached.status().ends_with(hint));
+        attached.take(leave()).await;
+        attached.state.transient_status = attached.state.input_kept_status.clone();
+    }
+    assert!(!attached.state.scrollback_active());
+    attached.state.retire_input_kept_status();
+    assert_eq!(attached.state.transient_status, None);
+
+    // Another status is not the hint's to clear.
+    attached.state.input_kept_status = Some("hint".into());
+    attached.state.transient_status = Some("copied".into());
+    attached.state.retire_input_kept_status();
+    assert_eq!(attached.status(), "copied");
+    attached.sent_in_all(0).await;
+}
+
+/// The release of a held key also ends the wait of a chord that enters scroll mode: the program
+/// still gets it.
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_release_follows_a_binding_that_enters_scroll_mode() {
+    let mut attached = Attached::new("").await;
+    for action in [
+        AttachEventAction::Ui(RuntimeAction::EnterScrollMode),
+        AttachEventAction::SendUntyped(b"\x1b[120;1:3u".to_vec()),
+        AttachEventAction::Send(b"x".to_vec()),
+    ] {
+        execute_attach_event_actions(
+            vec![action],
+            &mut attached.client,
+            &mut attached.processor,
+            &mut attached.state,
+            &mut DisplayCaptureFanout::default(),
+            None,
+            Instant::now(),
+            TerminalGeometry { cols: 80, rows: 24 },
+        )
+        .await
+        .unwrap();
+        assert!(attached.state.holds_input());
+    }
+    attached.sent_in_all(1).await;
+}
