@@ -175,12 +175,14 @@ fn words(error: SnapshotOrchestratorError) -> String {
 /// - `dirty_flag`: dirty marks from participants, flushed by the debounce.
 /// - `contributions`: the port to this plugin's own participant point.
 /// - `status`: interior-mutable status record.
+/// - `saved_last`: the sections in the file, if this instance saved them.
 pub struct BmuxSnapshotOrchestrator {
     path: Option<PathBuf>,
     dirty_flag: Arc<SnapshotDirtyFlag>,
     contributions: Option<OwnedExtensions>,
     managed_catalog: Option<Arc<crate::managed_catalog::ManagedCatalog>>,
     status: Mutex<Status>,
+    saved_last: Mutex<Option<Vec<SectionV1>>>,
     /// Whether the directory saved to was made durable by this instance.
     durable_directory: Arc<AtomicBool>,
     // Serializes collection and replacement, not just file IO. Once finalized,
@@ -202,6 +204,7 @@ impl BmuxSnapshotOrchestrator {
             path,
             dirty_flag: Arc::new(SnapshotDirtyFlag::new()),
             contributions: None,
+            saved_last: Mutex::new(None),
             durable_directory: Arc::new(AtomicBool::new(false)),
             finalized: switchy_async::sync::Mutex::new(false),
             debounce: Mutex::new(None),
@@ -369,18 +372,22 @@ impl BmuxSnapshotOrchestrator {
         // save may miss it. Returning early puts the marks back.
         let collecting = self.dirty_flag.take();
         let (sections, left_out) = self.collect_matching_sections().await?;
-        let envelope = CombinedSnapshotEnvelope::build(sections)?;
-        let catalog = self.managed_catalog.clone();
-        let target = path.clone();
-        let durable_directory = Arc::clone(&self.durable_directory);
-        on_pool("snapshot-write", move || {
-            prepare_directory(&target, &durable_directory)?;
-            match catalog {
-                Some(catalog) => catalog.save(&envelope),
-                None => write_envelope_atomic(&target, &envelope),
-            }
-        })
-        .await?;
+        if !self.is_saved(&path, &sections).await? {
+            let envelope = CombinedSnapshotEnvelope::build(sections)?;
+            let saved = envelope.sections.clone();
+            let catalog = self.managed_catalog.clone();
+            let target = path.clone();
+            let durable_directory = Arc::clone(&self.durable_directory);
+            on_pool("snapshot-write", move || {
+                prepare_directory(&target, &durable_directory)?;
+                match catalog {
+                    Some(catalog) => catalog.save(&envelope),
+                    None => write_envelope_atomic(&target, &envelope),
+                }
+            })
+            .await?;
+            *self.saved_last()? = Some(saved);
+        }
         collecting.done();
         if let Ok(mut status) = self.status.lock() {
             status.last_write_epoch_ms = Some(epoch_millis_now());
@@ -392,6 +399,37 @@ impl BmuxSnapshotOrchestrator {
             status.left_out = left_out;
         }
         Ok(Some(path))
+    }
+
+    /// Whether the last save wrote just these `sections`, and what it wrote is
+    /// still there. Many a change is undone before it is saved, as a command
+    /// that has ended is: writing and flushing the same again gains nothing.
+    async fn is_saved(
+        &self,
+        path: &Path,
+        sections: &[SectionV1],
+    ) -> SnapshotOrchestratorResult<bool> {
+        if self.saved_last()?.as_deref() != Some(sections) {
+            return Ok(false);
+        }
+        let catalog = self.managed_catalog.clone();
+        let path = path.to_path_buf();
+        on_pool("snapshot-check", move || {
+            Ok(catalog.map_or_else(
+                || switchy_fs::exists(&path),
+                |catalog| matches!(catalog.load(), Ok(Some(_))),
+            ))
+        })
+        .await
+    }
+
+    fn saved_last(
+        &self,
+    ) -> SnapshotOrchestratorResult<switchy_thread::sync::MutexGuard<'_, Option<Vec<SectionV1>>>>
+    {
+        self.saved_last
+            .lock()
+            .map_err(|_| SnapshotOrchestratorError::Other("saved sections lock poisoned".into()))
     }
 
     /// Whether the final save was made: nothing is saved any more.
@@ -419,6 +457,8 @@ impl BmuxSnapshotOrchestrator {
     /// Refuse saves until the restore that starts now ended, and say so in the
     /// status: one that is abandoned ends nothing.
     fn block_writes(&self) -> SnapshotOrchestratorResult<()> {
+        // The file may be another one by now, put there to be restored.
+        *self.saved_last()? = None;
         let mut status = self.lock_status()?;
         status.unfinished();
         drop(status);
@@ -1291,7 +1331,7 @@ fn write_envelope_atomic(
     path: &Path,
     envelope: &CombinedSnapshotEnvelope,
 ) -> SnapshotOrchestratorResult<()> {
-    let bytes = serde_json::to_vec_pretty(envelope)
+    let bytes = serde_json::to_vec(envelope)
         .map_err(|error| SnapshotOrchestratorError::Codec(error.to_string()))?;
     write_bytes_atomic(path, &bytes)
 }
@@ -2060,6 +2100,45 @@ mod tests {
             serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         assert_eq!(saved.sections[0].bytes, [2]);
         assert!(!dirty.is_dirty());
+    }
+
+    /// What the file has is not written again; a change is, and so is a file
+    /// that is gone.
+    #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_unchanged_save_leaves_the_file_as_it_is() {
+        let tmp = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let path = tmp.path().join(DEFAULT_SNAPSHOT_FILENAME);
+        let (registry, counter) = new_registry_with_counter(1);
+        let dirty = Arc::new(SnapshotDirtyFlag::new());
+        let orchestrator = orchestrator_over(Some(path.clone()), Arc::clone(&dirty), registry);
+        orchestrator.restore_if_present().await.unwrap();
+        orchestrator.save_now().await.unwrap();
+        let value = || envelope_at(&path).sections[0].bytes[0];
+        assert_eq!(value(), 1);
+
+        // A write would replace this mark.
+        std::fs::write(&path, "mark").unwrap();
+        dirty.mark_dirty();
+        assert_eq!(
+            orchestrator.save_now().await.unwrap().as_deref(),
+            Some(path.as_path())
+        );
+        assert!(!dirty.is_dirty(), "the change counts as saved");
+        assert_eq!(std::fs::read(&path).unwrap(), b"mark");
+
+        *counter.value.lock().unwrap() = 2;
+        orchestrator.save_now().await.unwrap();
+        assert_eq!(value(), 2);
+        std::fs::remove_file(&path).unwrap();
+        orchestrator.save_now().await.unwrap();
+        assert_eq!(value(), 2);
+
+        // One that was put in its place and restored is not what was saved.
+        write_sections(&path, &[(TEST_ID.as_str(), &[3, 0, 0, 0])]);
+        orchestrator.restore_apply().await.unwrap();
+        *counter.value.lock().unwrap() = 2;
+        orchestrator.save_now().await.unwrap();
+        assert_eq!(value(), 2);
     }
 
     /// A change after the final save is never saved: the loop ends instead of

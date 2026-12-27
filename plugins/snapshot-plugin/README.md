@@ -9,7 +9,7 @@ a dynamic library) into one combined envelope at
 report changes with `snapshot-changes-v1` `mark-dirty`; the plugin saves
 once a change settles for its debounce window, or after ten windows if changes
 never pause. A change during a save, and one whose save failed, is saved by the
-next. It restores the saved file
+next. A save that changes nothing leaves the file as it is. It restores the saved file
 in its host lifecycle startup step, before the host reports ready, and saves
 the final snapshot in its persist-phase shutdown step. What it cannot restore
 does not stop the rest: whoever attaches first is told, a copy of the file is

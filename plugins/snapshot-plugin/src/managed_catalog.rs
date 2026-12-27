@@ -197,7 +197,7 @@ impl ManagedCatalog {
         catalog["targets"][self.target.as_str()] =
             json!({"identity":self.identity,"envelope":envelope});
         let bytes =
-            serde_json::to_vec_pretty(&catalog).map_err(|error| Error::Codec(error.to_string()))?;
+            serde_json::to_vec(&catalog).map_err(|error| Error::Codec(error.to_string()))?;
         if let Some(parent) = self.path.parent() {
             sync::create_dir_all(parent).map_err(|error| io(&error))?;
         }
