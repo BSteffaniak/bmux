@@ -193,6 +193,16 @@ pub struct ImageLimits {
 #[cfg(feature = "kitty")]
 const KITTY_IMAGE_BYTE_LIMIT: usize = 64 * 1024 * 1024;
 
+/// Which of a Kitty image's placements one is.
+#[cfg(feature = "kitty")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum KittyPlacementKey {
+    /// The one with this id; 0 is the last one made without an id.
+    Id(u32),
+    /// One made without an id before that, by its id among the retained images.
+    Earlier(u64),
+}
+
 /// Where an image lies among those it overlaps, lowest first: Kitty's rule for its images. Others
 /// have no layer and are created as they are placed, so they lie in the order of placement.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -244,7 +254,11 @@ pub struct ImageRegistry {
     #[cfg(feature = "kitty")]
     kitty_transmitted: std::collections::BTreeMap<u32, crate::model::KittyTransmittedImage>,
     #[cfg(feature = "kitty")]
-    kitty_placements: std::collections::BTreeMap<(u32, u32), u64>,
+    kitty_placements: std::collections::BTreeMap<(u32, KittyPlacementKey), u64>,
+    /// Kitty images whose data was sent since their last placement without an id: the next such
+    /// placement replaces those of the old data.
+    #[cfg(feature = "kitty")]
+    kitty_sent: std::collections::BTreeSet<u32>,
     /// When the Kitty images that are transmitted or placed were created.
     #[cfg(feature = "kitty")]
     kitty_created: std::collections::BTreeMap<u32, u64>,
@@ -505,6 +519,8 @@ impl ImageRegistry {
             kitty_transmitted: std::collections::BTreeMap::new(),
             #[cfg(feature = "kitty")]
             kitty_placements: std::collections::BTreeMap::new(),
+            #[cfg(feature = "kitty")]
+            kitty_sent: std::collections::BTreeSet::new(),
             #[cfg(feature = "kitty")]
             kitty_created: std::collections::BTreeMap::new(),
             #[cfg(feature = "kitty")]
@@ -864,6 +880,9 @@ impl ImageRegistry {
                 || self.kitty_pending_chunks.contains_key(id)
                 || self.kitty_placements.keys().any(|(placed, _)| placed == id)
         });
+        #[cfg(feature = "kitty")]
+        self.kitty_sent
+            .retain(|id| self.kitty_created.contains_key(id));
         let held = self.retained_bytes();
         self.charge.set(held);
         if let Some(normal) = self.normal_screen.as_mut() {
@@ -1783,7 +1802,30 @@ impl ImageRegistry {
             }
             Some(encode_whole(&pixels).map_err(|_| "EINVAL: image cannot be encoded")?)
         };
-        let key = (placement.image_id, placement.placement_id);
+        let key = (
+            placement.image_id,
+            KittyPlacementKey::Id(placement.placement_id),
+        );
+        if placement.placement_id == 0 {
+            // It stays beside the ones before it that have no id either, unless they show the
+            // image as it was before its data was sent again.
+            if self.kitty_sent.remove(&placement.image_id) {
+                let earlier = self
+                    .kitty_placements
+                    .iter()
+                    .filter(|((image, key), _)| {
+                        *image == placement.image_id && matches!(key, KittyPlacementKey::Earlier(_))
+                    })
+                    .map(|(_, id)| *id)
+                    .collect::<Vec<_>>();
+                for id in earlier {
+                    self.remove_image(id);
+                }
+            } else if let Some(earlier) = self.kitty_placements.remove(&key) {
+                let kept = (placement.image_id, KittyPlacementKey::Earlier(earlier));
+                self.kitty_placements.insert(kept, earlier);
+            }
+        }
         let retained_id = self.next_id;
         let now = self.create();
         let mut place = StackPlace {
@@ -1910,7 +1952,13 @@ impl ImageRegistry {
                         }
                     };
                     let now = self.create();
-                    self.kitty_created.entry(image_id).or_insert(now);
+                    if image_id == 0 {
+                        // Each is an image of its own.
+                        self.kitty_created.insert(image_id, now);
+                    } else {
+                        self.kitty_created.entry(image_id).or_insert(now);
+                        self.kitty_sent.insert(image_id);
+                    }
                     self.kitty_transmitted.insert(
                         image_id,
                         KittyTransmittedImage {
@@ -1988,8 +2036,9 @@ impl ImageRegistry {
                 } => {
                     let release =
                         matches!(specifier, KittyDeleteSpecifier::ByPlacementIdAndData { .. });
-                    if let Some(retained_id) =
-                        self.kitty_placements.remove(&(image_id, placement_id))
+                    if let Some(retained_id) = self
+                        .kitty_placements
+                        .remove(&(image_id, KittyPlacementKey::Id(placement_id)))
                     {
                         self.remove_image(retained_id);
                     }

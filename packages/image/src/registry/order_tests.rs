@@ -241,6 +241,52 @@ fn images_keep_their_order_when_only_the_rows_above_scroll() {
     assert_eq!(rows, [8, 12, 9]);
 }
 
+/// As kitty does: nothing says that an image without an id replaces another, nor that a
+/// placement without one does.
+#[test]
+fn kitty_images_and_placements_without_ids_stay_beside_each_other() {
+    for deferred in [false, true] {
+        let mut registry = registry();
+        if deferred {
+            registry = registry.with_deferred_work();
+        }
+        show(&mut registry, 0, 1, "q=2");
+        show(&mut registry, 1, 2, "q=2");
+        show(&mut registry, 2, 3, "i=7");
+        kitty(&mut registry, 3, "Ga=p,i=7,c=4,r=4");
+        kitty(&mut registry, 5, "Ga=p,i=7,c=4,r=4");
+        let rows = |registry: &ImageRegistry| {
+            let images = registry.images().iter();
+            images.map(|it| it.position.row).collect::<Vec<_>>()
+        };
+        assert_eq!(rows(&registry), [0, 1, 2, 3, 5]);
+        // The data of an image sent again replaces what showed it; in place, as before.
+        show(&mut registry, 4, 4, "i=7");
+        assert_eq!(rows(&registry)[..2], [0, 1]);
+        finish(&mut registry);
+        assert_eq!(rows(&registry), [0, 1, 4]);
+        kitty(&mut registry, 6, "Ga=p,i=7,c=4,r=4");
+        finish(&mut registry);
+        assert_eq!(rows(&registry), [0, 1, 4, 6]);
+        kitty(&mut registry, 0, "Ga=d,d=i,i=7");
+        assert_eq!(rows(&registry), [0, 1]);
+        kitty(&mut registry, 0, "Ga=d,d=a");
+        assert_eq!(rows(&registry), [0; 0]);
+    }
+}
+
+/// Make what deferred images wait for, as the server does.
+fn finish(registry: &mut ImageRegistry) {
+    loop {
+        let work = registry.work();
+        if work.is_empty() {
+            return;
+        }
+        let finished = work.into_iter().map(ImageWork::run).collect();
+        assert!(registry.finish(finished).is_empty());
+    }
+}
+
 /// Both screens count on: an image of the normal screen does not tie with an alternate one's.
 #[test]
 fn the_normal_screen_keeps_its_order_while_hidden() {
