@@ -3,6 +3,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use bmux_playbook::managed::{OWNER_ENV, OWNER_STDIN};
 use bmux_playbook_plugin_api::playbook_types::{Attempt, Preparation};
 use serde::{Deserialize, Serialize};
 use switchy_fs::sync::{self as fs, File};
@@ -473,7 +474,11 @@ impl Run {
 
     fn command(&self) -> ProcessCommand {
         let mut command = self.command_with_source(Path::new(&self.spec.source));
-        command.envs(&self.application_environment);
+        // Held open for as long as this process lives; see [`OWNER_ENV`].
+        command
+            .envs(&self.application_environment)
+            .env(OWNER_ENV, OWNER_STDIN)
+            .stdin(Stdio::piped());
         command
     }
 

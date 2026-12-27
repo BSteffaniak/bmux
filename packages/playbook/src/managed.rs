@@ -4,16 +4,22 @@
 //! cancellation and a monotonically increasing one-action permit count. Polling
 //! never consumes commands, so a missed poll cannot lose stop or step intent.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use bmux_error::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use switchy_fs::sync as fs;
 use switchy_thread::sync::{
-    Mutex,
+    Arc, Mutex,
     atomic::{AtomicBool, AtomicU64, Ordering},
 };
+
+/// Set to `stdin` by an owner that holds the run's standard input open for as long as it lives.
+/// Its end tells the run that nobody is left to stop it, however the owner ended.
+pub const OWNER_ENV: &str = "BMUX_PLAYBOOK_MANAGED_OWNER";
+pub const OWNER_STDIN: &str = "stdin";
 
 #[derive(Debug, Default, Deserialize)]
 struct Control {
@@ -41,8 +47,64 @@ struct Snapshot<'a> {
     diagnostic: Option<&'a str>,
 }
 
+/// Whether a run's owner is gone.
+#[derive(Clone, Debug, Default)]
+pub struct OwnerGone(Arc<AtomicBool>);
+
+impl OwnerGone {
+    /// Learn from the end of `stream`, which the owner holds open. Returns at that end.
+    pub fn watch(&self, mut stream: impl std::io::Read) {
+        let mut unused = [0; 64];
+        loop {
+            match stream.read(&mut unused) {
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                Ok(0) | Err(_) => break,
+                Ok(_) => {}
+            }
+        }
+        self.set();
+    }
+
+    /// The owner is gone.
+    pub fn set(&self) {
+        self.0.store(true, Ordering::Release);
+    }
+
+    fn get(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
+
+    /// This process's owner; an older one that promises nothing is never taken for gone.
+    fn of_process() -> Result<Self> {
+        // simulation-safe: of a real process; simulated ones make their runs with `new`.
+        static OWNER: OnceLock<OwnerGone> = OnceLock::new();
+        if switchy_env::var_os(OWNER_ENV).is_none_or(|value| value != OWNER_STDIN) {
+            return Ok(Self::default());
+        }
+        if let Some(owner) = OWNER.get() {
+            return Ok(owner.clone());
+        }
+        let owner = Self::default();
+        let watching = owner.clone();
+        switchy_thread::thread::Builder::new()
+            .name("playbook-owner-watch".into())
+            .spawn(move || watching.watch(std::io::stdin()))
+            .context("cannot watch the playbook's owner")?;
+        // Another caller may have been first: both watch the same stream.
+        Ok(OWNER.get_or_init(|| owner).clone())
+    }
+}
+
+/// What the owner left in a run's runtime directory to tell whose it is.
+#[derive(Deserialize)]
+struct RuntimeOwner {
+    generation: u64,
+}
+
 pub struct ManagedRun {
     root: PathBuf,
+    runtime: Option<PathBuf>,
+    owner: OwnerGone,
     generation: u64,
     consumed_permits: AtomicU64,
     stepping: AtomicBool,
@@ -61,17 +123,26 @@ impl ManagedRun {
         let generation = switchy_env::var("BMUX_PLAYBOOK_MANAGED_GENERATION")?
             .parse()
             .context("invalid managed generation")?;
-        Self::new(PathBuf::from(root), generation).map(Some)
+        let runtime = switchy_env::var_os("BMUX_PLAYBOOK_MANAGED_RUNTIME_DIR").map(PathBuf::from);
+        let owner = OwnerGone::of_process()?;
+        Self::new(PathBuf::from(root), runtime, generation, owner).map(Some)
     }
 
-    /// The run `generation`, whose owner uses the directory `root`.
+    /// The run `generation`, whose owner uses the directory `root` and removes `runtime`.
     ///
     /// # Errors
     /// Fails unless `root` is absolute.
-    pub fn new(root: PathBuf, generation: u64) -> Result<Self> {
+    pub fn new(
+        root: PathBuf,
+        runtime: Option<PathBuf>,
+        generation: u64,
+        owner: OwnerGone,
+    ) -> Result<Self> {
         ensure!(root.is_absolute(), "managed root must be absolute");
         Ok(Self {
             root,
+            runtime,
+            owner,
             generation,
             consumed_permits: AtomicU64::new(0),
             stepping: AtomicBool::new(false),
@@ -99,12 +170,26 @@ impl ManagedRun {
             .take(4097)
             .read_to_end(&mut bytes)?;
         ensure!(bytes.len() <= 4096, "oversized managed control");
-        let control: Control = serde_json::from_slice(&bytes)?;
+        let mut control: Control = serde_json::from_slice(&bytes)?;
         ensure!(
             control.generation == self.generation,
             "stale managed generation"
         );
+        // Nobody can ask any more.
+        control.stop |= self.owner.get();
         Ok(control)
+    }
+
+    /// Remove the runtime directory, which the owner would have done.
+    fn remove_runtime(&self, runtime: &Path) -> Result<()> {
+        let marker = fs::read(runtime.join("playbook-owner.json"))?;
+        let marker: RuntimeOwner = serde_json::from_slice(&marker)?;
+        ensure!(
+            marker.generation == self.generation,
+            "the managed runtime directory is another run's"
+        );
+        fs::remove_dir_all(runtime)?;
+        Ok(())
     }
 
     pub fn publish_failure(&self, diagnostic: &str) -> Result<()> {
@@ -224,6 +309,13 @@ impl ManagedRun {
         let pending = self.root.join("runner.pending");
         fs::write(&pending, serde_json::to_vec(&snapshot)?)?;
         fs::rename(pending, self.root.join("runner.json"))?;
+        if cleanup_acknowledged
+            && self.owner.get()
+            && let Some(runtime) = &self.runtime
+        {
+            self.remove_runtime(runtime)
+                .context("failed removing the runtime directory of an owner that is gone")?;
+        }
         Ok(())
     }
 
@@ -290,6 +382,8 @@ mod tests {
         let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let run = ManagedRun {
             root: root.path().into(),
+            runtime: None,
+            owner: OwnerGone::default(),
             generation: 7,
             consumed_permits: AtomicU64::new(0),
             stepping: AtomicBool::new(false),
@@ -320,6 +414,29 @@ mod tests {
             serde_json::to_vec(&value).unwrap(),
         )
         .unwrap();
+    }
+
+    #[switchy_async::test(start_paused = true)]
+    async fn a_run_whose_owner_is_gone_stops_and_removes_its_runtime_directory() {
+        let (root, mut run) = fixture();
+        let runtime = root.path().join("runtime");
+        fs::create_dir(&runtime).unwrap();
+        fs::write(runtime.join("playbook-owner.json"), r#"{"generation":8}"#).unwrap();
+        run.runtime = Some(runtime.clone());
+        run.checkpoint().await.unwrap();
+        run.publish("settled", 1, None, true, None).unwrap();
+        assert!(fs::metadata(&runtime).is_ok(), "its owner removes it");
+        run.owner.watch(std::io::empty());
+        assert!(run.checkpoint().await.is_err());
+        run.hold().await.unwrap();
+        assert!(
+            run.publish("settled", 1, None, true, None).is_err(),
+            "another run's"
+        );
+        assert!(fs::metadata(&runtime).is_ok());
+        fs::write(runtime.join("playbook-owner.json"), r#"{"generation":7}"#).unwrap();
+        run.publish("settled", 1, None, true, None).unwrap();
+        assert!(fs::metadata(&runtime).is_err());
     }
 
     #[test]

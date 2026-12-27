@@ -116,6 +116,11 @@ attempts retain roots. The service background monitor progresses child reaping
 and
 stop deadlines even when the presenter stops polling.
 
+A runner ends with its owner. The owner holds the writing end of the runner's
+standard input and never writes to it, so the operating system closes it however
+the owner ends. The runner then stops as if it were told to, cleans up its sandbox,
+and removes the private runtime directory, which nobody else will.
+
 `examples/pane-split.playbook` is the simple real two-pane example. It has not
 been executed by this source-only implementation lane; integration/validation is
 owned by the coordinator.
