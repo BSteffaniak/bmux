@@ -2451,8 +2451,10 @@ fn gate10_a_cluster_attach_types_on_after_its_follower_restarts() {
     for line in 0..5 {
         answered(&mut attach, &format!("LINE{line}"));
     }
-    node_b.restart();
+    // Down until the banner shows: an attach that reconnects at once has it only briefly.
+    node_b.env.kill();
     attach.wait_text(LOST, STEP);
+    node_b.env.start();
     attach.wait_screen("the banner gone", STEP, |screen| !screen.contains(LOST));
     let after = marker("after");
     answered(&mut attach, &after);
