@@ -296,7 +296,7 @@ impl ForwardingCaller {
         )
         .unwrap();
         let command = decode_service_message(&command)?;
-        let response = tokio::task::block_in_place(|| runtime.block_on(leader.mutate(command)));
+        let response = answer_elsewhere(runtime, leader.mutate(command));
         if self
             .drop_next_mutation_response
             .swap(false, switchy_thread::sync::atomic::Ordering::SeqCst)
@@ -333,9 +333,10 @@ impl ForwardingCaller {
         )
         .unwrap();
         let requested: Option<String> = decode_service_message(&requested)?;
-        let response = tokio::task::block_in_place(|| {
-            runtime.block_on(leader.observe_workers_or_forward(requested.as_deref()))
-        })
+        let response = answer_elsewhere(
+            runtime,
+            leader.observe_workers_or_forward(requested.as_deref()),
+        )
         .map(Option::unwrap);
         encode_service_message(&response)
     }
@@ -357,21 +358,18 @@ impl ForwardingCaller {
             {
                 0u16
             } else {
-                tokio::task::block_in_place(|| {
-                    runtime.block_on(ClusterBoundedControlCommandService::forwarding_protocol(
-                        leader,
-                    ))
-                })
+                answer_elsewhere(
+                    runtime,
+                    ClusterBoundedControlCommandService::forwarding_protocol(leader),
+                )
             };
             return Ok(encode_service_message(&protocol)?);
         }
         let request: MutateLocalRequest = decode_service_message(payload)?;
-        let response = tokio::task::block_in_place(|| {
-            runtime.block_on(ClusterBoundedControlCommandService::mutate_local(
-                leader,
-                request.request,
-            ))
-        });
+        let response = answer_elsewhere(
+            runtime,
+            ClusterBoundedControlCommandService::mutate_local(leader, request.request),
+        );
         if self
             .drop_next_mutation_response
             .swap(false, switchy_thread::sync::atomic::Ordering::SeqCst)
@@ -424,6 +422,43 @@ impl ForwardingCaller {
 
     fn set_leader(&self, leader: Arc<ControlServiceHandle<Self>>) {
         *self.leader.lock().unwrap() = Some(leader);
+    }
+}
+
+/// The leader's answer, waited for by a thread of its own. The runtime parks a thread by one
+/// token, whoever waits on it: were `answer` driven on the caller's thread, it would use up the
+/// wake-ups of what the caller waits for beside this call (the other half of a `join!`), which
+/// then sleeps until some timer.
+fn answer_elsewhere<T: Send>(
+    runtime: &tokio::runtime::Handle,
+    answer: impl std::future::Future<Output = T> + Send,
+) -> T {
+    tokio::task::block_in_place(|| {
+        std::thread::scope(|scope| scope.spawn(|| runtime.block_on(answer)).join().unwrap())
+    })
+}
+
+/// What a caller waits for beside a forwarded call may be ready during that call.
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn a_forwarded_call_leaves_its_callers_other_wakeups_alone() {
+    let (ready, mut waited) = tokio::sync::oneshot::channel();
+    let runtime = forwarding_runtime().unwrap();
+    let mut ready = Some(ready);
+    let beside = std::future::poll_fn(|context| {
+        let polled = std::future::Future::poll(std::pin::Pin::new(&mut waited), context);
+        if let Some(ready) = ready.take() {
+            assert!(polled.is_pending());
+            answer_elsewhere(&runtime, async {
+                ready.send(()).unwrap();
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            });
+        }
+        polled
+    });
+    tokio::select! {
+        biased;
+        () = tokio::time::sleep(std::time::Duration::from_secs(10)) => panic!("the wake-up was lost"),
+        result = beside => result.unwrap(),
     }
 }
 
@@ -533,9 +568,8 @@ impl ServiceCaller for ForwardingCaller {
                 )
                 .unwrap();
                 decode_service_message::<()>(&query)?;
-                let response = tokio::task::block_in_place(|| {
-                    runtime.block_on(leader.active().unwrap().read_linearizable_view())
-                });
+                let node = leader.active().unwrap();
+                let response = answer_elsewhere(&runtime, node.read_linearizable_view());
                 encode_service_message(&response)?
             }
             _ => {
