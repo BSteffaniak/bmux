@@ -247,7 +247,7 @@ impl ImageFetch {
             let mut window = HistoryWindow {
                 shown,
                 wanted: BTreeSet::new(),
-                asked: asked.map(|last| last.asked).unwrap_or_default(),
+                asked: asked.map_or_default(|last| last.asked),
             };
             for content in contents {
                 let id = content.id;

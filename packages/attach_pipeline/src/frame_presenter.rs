@@ -959,7 +959,7 @@ mod image_tests {
 
             // Replaced by one the host can be given, it shows.
             let replaced = [image(large.destination), {
-                let mut moved = small.clone();
+                let mut moved = small;
                 moved.key = ImageKey::new("pane 2");
                 moved
             }];
