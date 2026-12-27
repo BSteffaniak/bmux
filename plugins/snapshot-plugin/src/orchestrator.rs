@@ -1050,16 +1050,20 @@ impl BmuxSnapshotOrchestrator {
         let changes = match (before, saved, after) {
             (Ok(before), Ok(Some(saved)), Ok(after)) => {
                 let (before, saved) = (entries(&before), entries(&saved.sections));
+                let after = entries(&after);
+                // One that was closed meanwhile was not left.
+                let left = before
+                    .iter()
+                    .filter(|(id, _)| after.contains_key(id))
+                    .map(|(_, entry)| entry.clone())
+                    .collect();
                 // One that was made meanwhile was not brought back.
-                let brought_back = entries(&after)
+                let brought_back = after
                     .into_iter()
                     .filter(|(id, _)| saved.contains_key(id) && !before.contains_key(id))
                     .map(|(_, entry)| entry)
                     .collect();
-                Some(LiveChanges {
-                    brought_back,
-                    left: before.into_values().collect(),
-                })
+                Some(LiveChanges { brought_back, left })
             }
             _ => None,
         };
@@ -2795,6 +2799,27 @@ mod tests {
         assert!(orchestrator.writes_allowed().unwrap());
     }
 
+    /// The person may close one while the restore goes on: it is not there any
+    /// more, so it was not left as it was.
+    #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_session_closed_during_a_restore_is_not_listed_as_left() {
+        let tmp = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let path = tmp.path().join(DEFAULT_SNAPSHOT_FILENAME);
+        let sessions = running(&[1, 2]);
+        let orchestrator = orchestrator_of(&path, &sessions);
+        orchestrator.restore_if_present().await.unwrap();
+        orchestrator.save_now().await.unwrap();
+        sessions.lock().unwrap().closes = Some(switchy_uuid::Uuid::from_u128(2));
+        let restored = orchestrator.restore_apply().await.unwrap();
+        assert_eq!(
+            restored.changes,
+            Some(super::LiveChanges {
+                brought_back: Vec::new(),
+                left: vec![format!("session {}", switchy_uuid::Uuid::from_u128(1))],
+            })
+        );
+    }
+
     /// Someone who asks for a save gets one; what it replaces is in a copy.
     #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_save_that_is_asked_for_replaces_a_file_that_was_never_restored() {
@@ -2892,6 +2917,8 @@ mod tests {
         tabs: Vec<switchy_uuid::Uuid>,
         /// Ends once its panes were captured.
         ending: Option<switchy_uuid::Uuid>,
+        /// Ends once a restore has begun.
+        closes: Option<switchy_uuid::Uuid>,
     }
 
     struct FakeSection(&'static str, Arc<Mutex<FakeSessions>>);
@@ -2933,6 +2960,16 @@ mod tests {
             };
             drop(held);
             Ok(StatefulPluginSnapshot::new(self.id(), 1, bytes.unwrap()))
+        }
+
+        fn restore_snapshot(&self, _: StatefulPluginSnapshot) -> StatefulPluginResult<()> {
+            let mut held = self.1.lock().unwrap();
+            if let Some(closed) = held.closes.take() {
+                held.panes.retain(|id| *id != closed);
+                held.recorded.retain(|id| *id != closed);
+            }
+            drop(held);
+            Ok(())
         }
     }
 
@@ -2990,6 +3027,7 @@ mod tests {
             panes: vec![id(1), id(2)],
             tabs: vec![id(1)],
             ending: Some(id(2)),
+            closes: None,
         }));
         assert_eq!(saved_of(&sessions, &dirty).await, (vec![id(1)], false));
         // Its record is still there while its programs end (or it starts):
@@ -3000,6 +3038,7 @@ mod tests {
             panes: vec![id(1)],
             tabs: vec![id(1), id(3)],
             ending: None,
+            closes: None,
         };
         assert_eq!(saved_of(&sessions, &dirty).await, (vec![id(1)], true));
     }
