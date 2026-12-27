@@ -23,7 +23,7 @@ use bmux_workspaces_plugin_api::{
 use switchy_uuid::Uuid;
 
 /// Every command that takes `--session`, with its other arguments.
-const COMMANDS: [&[&str]; 16] = [
+const COMMANDS: [&[&str]; 18] = [
     &["new-tab"],
     &["list-tabs"],
     &["kill-tab", "active"],
@@ -40,6 +40,8 @@ const COMMANDS: [&[&str]; 16] = [
     &["swap-pane", "--direction", "next"],
     &["rotate-panes"],
     &["select-layout", "equal"],
+    &["break-pane"],
+    &["join-pane", "other"],
 ];
 
 struct Fixture {

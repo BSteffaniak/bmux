@@ -28,7 +28,7 @@ use switchy_async::sync::Notify;
 use switchy_uuid::Uuid;
 
 /// Every command, with its other arguments.
-const COMMANDS: [&[&str]; 8] = [
+const COMMANDS: [&[&str]; 10] = [
     &["next-tab"],
     &["prev-tab"],
     &["last-tab"],
@@ -36,6 +36,8 @@ const COMMANDS: [&[&str]; 8] = [
     &["switch-tab", "beta"],
     &["switch-tab", "active"],
     &["close-current-tab"],
+    &["break-pane"],
+    &["join-pane", "beta"],
     &["detach"],
 ];
 
@@ -157,6 +159,27 @@ impl Fixture {
             .collect();
         names.sort();
         Ok(names)
+    }
+
+    /// The session every pane is in.
+    async fn sessions(&mut self) -> Result<std::collections::BTreeMap<Uuid, Uuid>> {
+        let listed = pane_runtime_state::client::list_pane_processes(&mut self.control)
+            .await?
+            .map_err(|error| bmux_error::err!("pane processes: {error:?}"))?;
+        let panes = listed.panes.into_iter();
+        Ok(panes.map(|pane| (pane.pane_id, pane.session_id)).collect())
+    }
+
+    /// A new pane beside the active one of `session`.
+    async fn split(&mut self, session: Uuid) -> Result<Uuid> {
+        let before = self.sessions().await?;
+        let id = session.to_string();
+        let split = ["split-pane", "--direction", "vertical", "--session", &id];
+        self.ok(None, &split).await?;
+        let mut after = self.sessions().await?;
+        after.retain(|pane, _| !before.contains_key(pane));
+        let new = after.into_keys().next();
+        new.context("no new pane")
     }
 
     /// The pane of `session`, which must have been told its own id.
@@ -348,6 +371,51 @@ async fn exercise(runtime: bmux_cli::runtime_owner::RuntimeOwner) -> Result<()> 
         ensure!(fixture.tabs().await? == ["alpha", "gamma"], "wrong tab");
         a.shows(gamma).await?;
 
+        // The shell of a pane moves that pane, whichever is active, and the
+        // view goes along, also out of the tab that closes behind it.
+        let moved = fixture.split(gamma).await?;
+        fixture
+            .ok(
+                Some(gamma_pane),
+                &[
+                    "focus-pane-in-direction",
+                    "--direction",
+                    "left",
+                    "--session",
+                    "gamma",
+                ],
+            )
+            .await?;
+        fixture
+            .ok(Some(moved), &["break-pane", "--name", "own"])
+            .await?;
+        let own = fixture.sessions().await?[&moved];
+        ensure!(own != gamma, "the pane did not move");
+        a.shows(own).await?;
+        ensure!(fixture.tabs().await? == ["alpha", "gamma", "own"], "no tab");
+        fixture.ok(Some(moved), &["join-pane", "prev"]).await?;
+        a.shows(gamma).await?;
+        ensure!(fixture.sessions().await?[&moved] == gamma, "not joined");
+        ensure!(fixture.tabs().await? == ["alpha", "gamma"], "tab is left");
+        // Alone, it leaves the view where it is; that view brings it back.
+        fixture
+            .ok(Some(moved), &["break-pane", "--stay", "--name", "own"])
+            .await?;
+        let own = fixture.sessions().await?[&moved];
+        ensure!(own != gamma && a.session() == Some(gamma), "not alone");
+        let id = moved.to_string();
+        // One that cannot be moved leaves the view where it was, too.
+        let refused = ["join-pane", "own", "--beside", &id, "--session", "own"];
+        let (accepted, said) = fixture.run(None, &refused).await?;
+        ensure!(!accepted && said.contains("already"), "{said}");
+        a.shows(gamma).await?;
+        fixture
+            .ok(None, &["join-pane", "active", "--pane-id", &id])
+            .await?;
+        ensure!(fixture.sessions().await?[&moved] == gamma, "not back");
+        ensure!(fixture.tabs().await? == ["alpha", "gamma"], "tab is left");
+        a.shows(gamma).await?;
+
         // Two of mine: the one that shows the pane, or the one named.
         c.start.notify_one();
         c.shows(alpha).await?;
@@ -396,9 +464,11 @@ async fn exercise(runtime: bmux_cli::runtime_owner::RuntimeOwner) -> Result<()> 
         for (command, reason) in [
             ("next-tab", "does not show tab"),
             ("close-current-tab", "no tab was closed"),
+            ("join-pane gamma", "the pane was not moved"),
             ("detach", "may not detach"),
         ] {
-            let args = [command, "--client", &kiosk.id];
+            let mut args: Vec<_> = command.split(' ').collect();
+            args.extend(["--client", &kiosk.id]);
             let (accepted, said) = fixture.run(None, &args).await?;
             ensure!(!accepted && said.contains(reason), "{args:?}: {said}");
         }

@@ -13,14 +13,14 @@ use super::{
     ActiveMarking, LaunchPaneRequest, PersonalAction, Subject, TabsPlugin, active_tab_panes,
     close_pane, create_tab_with_settings, focus_direction_name, focus_pane, kill_all_tabs,
     kill_tab, launch_pane, list_catalog_with_states, list_panes, list_tabs_with_states, move_tab,
-    parse_selector, personal_views, place_tab, rename_tab, rename_tab_by_id, resize_pane,
-    restart_pane, session_scope, split_pane, subject, switch_tab, switch_tab_in, tab_states,
-    zoom_pane, zoomed_pane_id_for_session,
+    pane_moves, parse_selector, personal_views, place_tab, rename_tab, rename_tab_by_id,
+    resize_pane, restart_pane, session_scope, split_pane, subject, switch_tab, switch_tab_in,
+    tab_states, zoom_pane, zoomed_pane_id_for_session,
 };
 use crate::declaration::provides::{
-    tabs_catalog_v1, tabs_client_commands, tabs_commands, tabs_personal_actions,
-    tabs_personal_attachment, tabs_personal_commands, tabs_personal_labels, tabs_personal_views,
-    tabs_placement_v1, tabs_session_commands, tabs_state,
+    tabs_catalog_v1, tabs_client_commands, tabs_commands, tabs_pane_moves_v1,
+    tabs_personal_actions, tabs_personal_attachment, tabs_personal_commands, tabs_personal_labels,
+    tabs_personal_views, tabs_placement_v1, tabs_session_commands, tabs_state,
 };
 use crate::floating_panes::{self, Change, Target};
 use bmux_plugin_sdk::PluginHostServices;
@@ -29,6 +29,7 @@ use bmux_tabs_plugin_api::tabs_commands::{
     CloseError, FloatingPaneMoveDirection, FocusError, PaneAck, PaneDirection, PaneMutationError,
     PaneResizeDirection, PaneZoomAck, Selector, TabAck, TabError, TabMovePlacement,
 };
+use bmux_tabs_plugin_api::tabs_pane_moves_v1::{JoinSide, PaneMoved, ShellMove};
 use bmux_tabs_plugin_api::tabs_personal_attachment::{PersonalAttachmentError, PersonalBinding};
 use bmux_tabs_plugin_api::tabs_personal_commands::PersonalAck;
 use bmux_tabs_plugin_api::tabs_personal_views::{
@@ -726,6 +727,75 @@ impl tabs_commands::v1::TabsCommands for TabsPlugin {
                 .await
                 .map_err(tab_failed),
         )
+    }
+}
+
+impl tabs_pane_moves_v1::v1::TabsPaneMovesV1 for TabsPlugin {
+    async fn break_pane(
+        &self,
+        cx: &Call,
+        session_id: Option<Uuid>,
+        pane_id: Option<Uuid>,
+        name: Option<String>,
+        follow: bool,
+    ) -> author::Result<Result<PaneMoved, TabError>> {
+        let host = host(cx, "break-pane")?;
+        let bound = self.attachments.bound_view(cx.caller_client_id());
+        let broken = async {
+            let session = pane_moves::source_session(&host, session_id).await?;
+            let state = &self.runtime_state;
+            let follow = follow.then_some(Subject::Caller);
+            pane_moves::break_pane(&host, state, session, pane_id, name, follow, bound).await
+        };
+        Ok(broken.await.map_err(tab_failed))
+    }
+
+    async fn join_pane(
+        &self,
+        cx: &Call,
+        session_id: Option<Uuid>,
+        pane_id: Option<Uuid>,
+        tab_id: Uuid,
+        beside: Option<Uuid>,
+        side: JoinSide,
+        follow: bool,
+    ) -> author::Result<Result<PaneMoved, TabError>> {
+        let host = host(cx, "join-pane")?;
+        let settings = self.settings();
+        let joined = async {
+            let join = pane_moves::Join {
+                session: pane_moves::source_session(&host, session_id).await?,
+                pane: pane_id,
+                tab: tab_id,
+                beside,
+                side,
+                follow: follow.then_some(Subject::Caller),
+            };
+            pane_moves::join_pane(&host, &self.runtime_state, join, settings.as_ref()).await
+        };
+        Ok(joined.await.map_err(tab_failed))
+    }
+
+    async fn break_pane_from_shell(
+        &self,
+        cx: &Call,
+        shell: ShellMove,
+        name: Option<String>,
+    ) -> author::Result<Result<PaneMoved, String>> {
+        let host = host(cx, "break-pane-from-shell")?;
+        Ok(pane_moves::break_from_shell(self, &host, shell, name).await)
+    }
+
+    async fn join_pane_from_shell(
+        &self,
+        cx: &Call,
+        shell: ShellMove,
+        target: String,
+        beside: Option<Uuid>,
+        side: JoinSide,
+    ) -> author::Result<Result<PaneMoved, String>> {
+        let host = host(cx, "join-pane-from-shell")?;
+        Ok(pane_moves::join_from_shell(self, &host, shell, target, beside, side).await)
     }
 }
 

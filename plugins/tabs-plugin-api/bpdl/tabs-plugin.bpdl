@@ -405,6 +405,73 @@ interface tabs-client-commands {
         -> result<client-tab-ack, string>;
 }
 
+// Moving a running pane to another tab. Whatever it has goes along (see
+// `pane-runtime-moves-v1`, whose rights these take); a tab whose last pane
+// leaves closes. The pane is the active one of the session without `pane-id`,
+// the session the caller's without `session-id`. With `follow` the caller goes
+// along; else it stays.
+@capability(TABS_WRITE)
+@access(input)
+interface tabs-pane-moves-v1 {
+    record pane-moved {
+        pane-id: uuid,
+        // The tab it is in now, and the session that runs there.
+        tab-id: uuid,
+        session-id: uuid,
+        // Whether the tab it left has closed.
+        source-closed: bool,
+    }
+
+    // Beside which edge of the other pane it goes.
+    enum join-side { @default right, left, up, down }
+
+    // To a new tab of the same workspace. The only pane of a tab stays.
+    command break-pane(session-id: uuid?, pane-id: uuid?, name: string?, follow: bool)
+        -> result<pane-moved, tabs-commands.tab-error>;
+
+    // To the tab `tab-id`, beside its pane `beside` (its active one without).
+    command join-pane(
+        session-id: uuid?,
+        pane-id: uuid?,
+        tab-id: uuid,
+        beside: uuid?,
+        side: join-side,
+        follow: bool,
+    ) -> result<pane-moved, tabs-commands.tab-error>;
+
+    // What `bmux break-pane` and `bmux join-pane`, run in a shell, move, and for
+    // whom: an attached client of the caller's principal, found as
+    // `tabs-client-commands.act` finds it, and never the caller's short-lived
+    // connection.
+    record shell-move {
+        client-id: uuid?,
+        // The pane the shell runs in.
+        shell-pane-id: uuid?,
+        // A name or id. Without it: the session of `pane-id`, else that of
+        // the shell's pane, else the one the client shows.
+        session: string?,
+        // Without it and without `session`, the shell's pane; else the
+        // session's active one.
+        pane-id: uuid?,
+        // The client shows the pane's new tab from then on: it is there
+        // before the tab the pane leaves closes. Without this, a client is
+        // needed only where it says which tab is meant.
+        follow: bool,
+    }
+
+    command break-pane-from-shell(shell: shell-move, name: string?) -> result<pane-moved, string>;
+
+    // `target` is the name or id of a tab, `next` or `prev` in the client's
+    // order, or `active` for the client's own tab. When the client does not
+    // show that tab in time, no pane is moved.
+    command join-pane-from-shell(
+        shell: shell-move,
+        target: string,
+        beside: uuid?,
+        side: join-side,
+    ) -> result<pane-moved, string>;
+}
+
 // Durable personal tab views: per-owner arrangements of references to shared
 // tabs. A view never owns a tab's lifetime; removing a reference leaves the
 // tab running and discoverable through `tabs-catalog-v1.list-tabs`.
@@ -946,6 +1013,7 @@ world tabs {
     provide tabs-placement-v1;
     provide tabs-session-commands;
     provide tabs-client-commands;
+    provide tabs-pane-moves-v1;
     provide tabs-personal-views;
     provide tabs-personal-commands;
     provide tabs-personal-attachment;
@@ -1271,6 +1339,36 @@ cli-command select-layout "Make the panes equally large, or arrange them in a na
         value-name "LAYOUT"
         summary "'equal' keeps the arrangement; 'next' and 'prev' go through the others";
     option session: string short "s" value-name "SESSION";
+}
+
+@access(input)
+cli-command break-pane "Move a running pane into a new tab" {
+    option name: string short "n" value-name "NAME" summary "Name of the new tab";
+    option pane-id: string value-name "PANE_ID" summary "Pane to move (default: this one, or the active one)";
+    option session: string short "s" value-name "SESSION";
+    option stay: boolean summary "Keep showing the tab the pane leaves";
+    option client: string
+        value-name "CLIENT_ID"
+        summary "Attached client of yours to act on (default: the one that shows this pane, or your only one)";
+}
+
+@access(input)
+cli-command join-pane "Move a running pane into another tab" {
+    positional 0 target: string
+        required
+        value-name "TAB"
+        summary "Name or id of the tab, 'next', 'prev', or 'active' for your own";
+    option beside: string value-name "PANE_ID" summary "Pane of that tab to go beside (default: its active one)";
+    option direction: choice
+        values("right", "left", "up", "down")
+        value-name "DIRECTION"
+        summary "Which side of that pane (default: right)";
+    option pane-id: string value-name "PANE_ID" summary "Pane to move (default: this one, or the active one)";
+    option session: string short "s" value-name "SESSION" summary "Session the pane is in";
+    option stay: boolean summary "Keep showing the tab the pane leaves";
+    option client: string
+        value-name "CLIENT_ID"
+        summary "Attached client of yours to act on (default: the one that shows this pane, or your only one)";
 }
 
 @access(observe)
