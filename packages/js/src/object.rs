@@ -201,6 +201,17 @@ impl DictIndex {
 }
 
 impl Dict {
+    fn with_capacity(properties: usize) -> Self {
+        let slots = vec![DictIndex::EMPTY; (properties * 2).next_power_of_two()];
+        Self {
+            map: DictIndex {
+                slots: slots.into_boxed_slice(),
+                len: 0,
+            },
+            entries: Vec::with_capacity(properties),
+        }
+    }
+
     /// All slots (for tracing).
     pub fn slots(&self) -> impl Iterator<Item = &Slot> {
         self.entries.iter().flatten().map(|(_, s, _)| s)
@@ -1464,6 +1475,14 @@ impl Object {
         }
     }
 
+    /// Whether it has room for named properties (or some already).
+    pub(crate) const fn has_storage(&self) -> bool {
+        match &self.props {
+            Props::Shaped(slots) => slots.capacity() > 0,
+            Props::Dict(_) => true,
+        }
+    }
+
     /// Reads a slot by index (shaped mode, for inline caches).
     #[must_use]
     pub fn slot_at(&self, i: u32) -> Option<Slot> {
@@ -1564,6 +1583,16 @@ impl Object {
                 })
             }),
         }
+    }
+
+    /// An object without properties that is a dictionary from the start, with room for
+    /// `properties`.
+    pub(crate) fn new_dict(proto: Option<Gc>, properties: usize) -> Self {
+        let mut o = Self::new(proto, ObjectKind::Ordinary);
+        let d = Dict::with_capacity(properties);
+        crate::heap::external::note(d.heap_bytes());
+        o.props = Props::Dict(Box::new(d));
+        o
     }
 
     fn make_dict(&mut self, shapes: &Shapes) {

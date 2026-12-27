@@ -376,6 +376,9 @@ impl Runtime {
     }
 }
 
+/// Room for the engine's own globals.
+const GLOBALS: usize = 72;
+
 /// Creates all intrinsics and the global object.
 pub fn init(rt: &mut Runtime) {
     // The two roots everything else hangs off.
@@ -393,8 +396,27 @@ pub fn init(rt: &mut Runtime) {
         3,
     );
     rt.intrinsics.function_prototype = fp;
-    let global = rt.heap.alloc(Object::new(Some(op), ObjectKind::Ordinary));
+    // A dictionary at once: a host adds more names than an object with shapes can have, and no
+    // other object has the same ones to share the shapes with.
+    let global = rt.heap.alloc(Object::new_dict(Some(op), GLOBALS));
     rt.intrinsics.global = global;
     crate::builtins::install(rt);
     rt.scratch.clear();
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{Runtime, RuntimeOptions};
+
+    #[test]
+    fn global_objects_are_dictionaries_with_room_from_the_start() {
+        let mut rt = Runtime::new(RuntimeOptions::default());
+        let other = rt.create_realm();
+        for global in [rt.intrinsics.global, rt.realm_global(other)] {
+            let crate::object::Props::Dict(dict) = &rt.heap.obj(global).props else {
+                panic!("shapes for the names of a global object");
+            };
+            assert!(dict.capacity() <= super::GLOBALS, "{}", dict.capacity());
+        }
+    }
 }

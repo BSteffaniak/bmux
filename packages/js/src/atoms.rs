@@ -125,21 +125,21 @@ pub mod symbols {
     pub const TO_STRING_TAG: Atom = Atom(BASE + 11);
     pub const UNSCOPABLES: Atom = Atom(BASE + 12);
 
-    /// (symbol, name after `Symbol.`).
+    /// (symbol, its description: `Symbol.` and its name as a property of `Symbol`).
     pub const ALL: &[(Atom, &str)] = &[
-        (ASYNC_ITERATOR, "asyncIterator"),
-        (HAS_INSTANCE, "hasInstance"),
-        (IS_CONCAT_SPREADABLE, "isConcatSpreadable"),
-        (ITERATOR, "iterator"),
-        (MATCH, "match"),
-        (MATCH_ALL, "matchAll"),
-        (REPLACE, "replace"),
-        (SEARCH, "search"),
-        (SPECIES, "species"),
-        (SPLIT, "split"),
-        (TO_PRIMITIVE, "toPrimitive"),
-        (TO_STRING_TAG, "toStringTag"),
-        (UNSCOPABLES, "unscopables"),
+        (ASYNC_ITERATOR, "Symbol.asyncIterator"),
+        (HAS_INSTANCE, "Symbol.hasInstance"),
+        (IS_CONCAT_SPREADABLE, "Symbol.isConcatSpreadable"),
+        (ITERATOR, "Symbol.iterator"),
+        (MATCH, "Symbol.match"),
+        (MATCH_ALL, "Symbol.matchAll"),
+        (REPLACE, "Symbol.replace"),
+        (SEARCH, "Symbol.search"),
+        (SPECIES, "Symbol.species"),
+        (SPLIT, "Symbol.split"),
+        (TO_PRIMITIVE, "Symbol.toPrimitive"),
+        (TO_STRING_TAG, "Symbol.toStringTag"),
+        (UNSCOPABLES, "Symbol.unscopables"),
     ];
 }
 
@@ -493,8 +493,8 @@ impl Atoms {
         for s in PREINTERNED {
             a.intern_str(s);
         }
-        for (_, name) in symbols::ALL {
-            a.new_symbol(Some(ConstStr::from(format!("Symbol.{name}"))));
+        for (_, description) in symbols::ALL {
+            a.new_symbol(Some(with_units(description, ConstStr::from_slice)));
         }
         a
     }

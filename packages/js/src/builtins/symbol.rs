@@ -14,8 +14,8 @@ pub(super) fn install(rt: &mut Runtime) {
     rt.intrinsics.symbol_prototype = sp;
     let s = make_ctor(rt, "Symbol", 0, symbol_ctor, sp);
     rt.intrinsics.symbol = s;
-    for (sym, name) in symbols::ALL {
-        let key = rt.atoms.key_str(name);
+    for (sym, description) in symbols::ALL {
+        let key = rt.atoms.key_str(&description["Symbol.".len()..]);
         rt.define_value(s, key, Value::Symbol(*sym), 0);
     }
     rt.define_method(s, "for", 1, symbol_for);

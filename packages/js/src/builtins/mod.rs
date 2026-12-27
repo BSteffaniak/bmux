@@ -64,7 +64,7 @@ pub fn getter(rt: &mut Runtime, obj: Gc, key: PropertyKey, name: &str, f: Native
                     .map_or_default(crate::string::ConstStr::to_rust_string)
             )
         }
-        _ => format!("get {name}"),
+        _ => ["get ", name].concat(),
     };
     let g = rt.native_fn(&fname, 0, f, false);
     rt.define_accessor(obj, key, Some(g), None, CONFIGURABLE);

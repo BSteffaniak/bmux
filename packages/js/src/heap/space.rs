@@ -959,6 +959,7 @@ impl Space {
     pub fn alloc_object_inline(&self, mut o: Object, inline: usize) -> Gc {
         use crate::heap::PackedSlot as Slot;
         const OBJECT_BYTES: usize = cell_bytes_of::<Object>();
+        debug_assert!(!o.has_storage(), "it would be lost");
         let bytes = OBJECT_BYTES + inline * std::mem::size_of::<Slot>();
         let g = self.cell(bytes);
         let header = self.header(g);
