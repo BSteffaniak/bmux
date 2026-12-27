@@ -1380,6 +1380,12 @@ pub struct AttachViewState {
         feature = "image-iterm2"
     ))]
     pub(super) held_images: super::held_images::HeldImages,
+    /// What is looked for in a scrollback view.
+    pub(super) search: Option<super::history_search::HistorySearch>,
+    /// The text looked for last, and whether towards newer rows.
+    pub(super) last_search: Option<(String, bool)>,
+    /// The scrollback cursor's way from word to word.
+    pub(super) word_moves: Option<super::word_motion::WordMoves>,
     /// Set when leaving frozen scrollback so the next post-event pass drains
     /// output from the preserved per-client server cursor even if the pane has
     /// gone quiet and no fresh output event arrives.
@@ -2156,6 +2162,9 @@ impl AttachViewState {
             scrollback_cache: super::scrollback_cache::ScrollbackCache::default(),
             history_copies: Vec::new(),
             deferred_copy: None,
+            search: None,
+            last_search: None,
+            word_moves: None,
             scrollback_replay_pending: false,
             left_scrollback_pins: Vec::new(),
             prompt: AttachPromptState::default(),
@@ -2880,6 +2889,7 @@ mod tests {
             offset: 3,
             cursor: AttachScrollbackCursor { row: 1, col: 4 },
             selection_anchor: Some(AttachScrollbackPosition { line: 7, col: 2 }),
+            selection_shape: bmux_attach_pipeline::SelectionShape::Lines,
             captured_selection: None,
             pin: None,
             opened_by_mouse: false,

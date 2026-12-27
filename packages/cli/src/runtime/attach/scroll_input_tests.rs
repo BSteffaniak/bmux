@@ -412,3 +412,110 @@ async fn a_click_over_history_says_it_was_kept() {
     attached.sent_in_all(2).await;
     assert_eq!(attached.state.mouse.pane_presses.len(), 0);
 }
+
+/// No text typed for a search gets to the pane: the view stays, though the wheel reaches the end, a
+/// copy would leave it, or it was frozen for too long.
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_view_stays_while_a_search_is_typed() {
+    let press = |code| key(code, KeyModifiers::NONE, KeyEventKind::Press);
+    let none = KeyModifiers::NONE;
+    let clipboard = Destination {
+        clipboard: true,
+        primary: false,
+    };
+    for how in ["wheel", "copy", "copy asked for before"] {
+        let mut attached = Attached::new("some text").await;
+        let pane = attached.pane;
+        attached.state.mouse.config.scroll_scrollback = true;
+        attached.state.mouse.config.exit_scrollback_on_bottom = true;
+        attached.state.mouse.config.selection_release =
+            bmux_config::MouseSelectionReleaseBehavior::CopyAndExit;
+        assert!(enter_manual_copy_mode(&mut attached.state));
+        attached.state.deferred_copy = (how == "copy asked for before").then_some(DeferredCopy {
+            pane,
+            destination: clipboard,
+            exit: true,
+        });
+        attached.take(typed('/')).await;
+        assert!(super::super::history_search::typing(&attached.state));
+        attached.take(typed('r')).await;
+        match how {
+            "wheel" => {
+                for _ in 0..3 {
+                    let down = MouseEventKind::ScrollDown;
+                    attached.mouse(down, none, (3, 3)).await;
+                }
+            }
+            "copy" => attached.select().await,
+            _ => assert!(!attached.state.deferred_copy.unwrap().exit),
+        }
+        assert!(attached.state.scrollback_active_for(pane), "{how}");
+        attached.take(typed('m')).await;
+        attached.take(press(KeyCode::Enter)).await;
+        assert_eq!(
+            attached.state.last_search,
+            Some(("rm".to_owned(), true)),
+            "{how}"
+        );
+        attached.sent_in_all(0).await;
+        // Typed no more, the wheel leaves the view as ever.
+        clear_attach_selection_at(&mut attached.state, false, Instant::now());
+        attached
+            .mouse(MouseEventKind::ScrollDown, none, (3, 3))
+            .await;
+        assert!(!attached.state.scrollback_active_for(pane), "{how}");
+    }
+
+    let mut attached = Attached::new("").await;
+    assert!(enter_manual_copy_mode(&mut attached.state));
+    let view = attached.state.scrollback_for_mut(attached.pane).unwrap();
+    view.pin = Some(ScrollbackPin {
+        capture: None,
+        pin_id: 1,
+        total_scrolled_rows: 0,
+        max_scrollback_offset: 0,
+        stream_end: 0,
+        created_epoch_secs: 0,
+    });
+    assert_eq!(expired_scrollback_pins(&attached.state, 100, 5).len(), 1);
+    attached.take(typed('/')).await;
+    assert_eq!(
+        expired_scrollback_pins(&attached.state, 100, 5).first(),
+        None
+    );
+    assert_eq!(next_scrollback_unfreeze(&attached.state, 100, 5), None);
+    attached.take(press(KeyCode::Esc)).await;
+    assert_eq!(expired_scrollback_pins(&attached.state, 100, 5).len(), 1);
+}
+
+/// What is typed, pasted or composed while a search asks for its text goes there: neither to the
+/// pane nor to the hint that it was kept from it. Also where the mouse opened the view.
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_search_takes_what_scroll_mode_would_hold() {
+    let press = |code| key(code, KeyModifiers::NONE, KeyEventKind::Press);
+    for read_only in [false, true] {
+        let mut attached = Attached::new("").await;
+        attached.select().await;
+        attached.state.read_only = read_only;
+        let search = &RuntimeAction::SearchForward;
+        handle_attach_ui_action_at(search, &mut attached.state, Instant::now());
+        assert!(attached.state.holds_input());
+        attached.take(typed('n')).await;
+        attached.take(Event::Paste("eed".into())).await;
+        let Attached { client, state, .. } = &mut attached;
+        native_committed_text(client, state, "le", true)
+            .await
+            .unwrap();
+        assert!(!attached.status().contains("input not sent"));
+        attached.take(press(KeyCode::Enter)).await;
+        assert_eq!(
+            attached.state.last_search,
+            Some(("needle".to_owned(), true))
+        );
+        // Typed no more: held as ever.
+        attached.take(typed('x')).await;
+        assert!(attached.state.holds_input());
+        assert_eq!(attached.status().contains("input not sent"), !read_only);
+        attached.sent_in_all(0).await;
+    }
+}

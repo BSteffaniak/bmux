@@ -17,6 +17,7 @@ pub mod headless;
 ))]
 pub mod held_images;
 mod history_copy;
+mod history_search;
 mod host_views;
 #[cfg(any(
     feature = "image-sixel",
@@ -73,3 +74,4 @@ mod theme_tokens;
 mod tui_surface;
 mod view_visibility;
 mod viewport_owner;
+mod word_motion;

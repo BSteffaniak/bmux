@@ -52,8 +52,8 @@ fn row_of(grid: &TerminalGrid, index: usize) -> u64 {
 }
 
 /// A server with one pane, which prints more after every answer.
-struct LivePane {
-    grid: TerminalGrid,
+pub(in super::super) struct LivePane {
+    pub grid: TerminalGrid,
     prints: Vec<u8>,
     /// The height it gets after the next answer.
     grows_to: Option<u16>,
@@ -63,7 +63,7 @@ struct LivePane {
 }
 
 impl LivePane {
-    fn new(grid: TerminalGrid) -> Self {
+    pub fn new(grid: TerminalGrid) -> Self {
         Self {
             grid,
             prints: Vec::new(),
@@ -93,6 +93,7 @@ impl LivePane {
                 screen_rows: self.grid.height(),
                 top: ScrollbackViewportBase::from_scrolled_rows(scrolled, offset).top_line(),
                 shown: self.grid.display_rows(offset, HEIGHT),
+                block: false,
             },
         }
     }
@@ -151,7 +152,9 @@ impl TypedDispatchClient for LivePane {
         let growth = scrolled - window.anchor_total_scrolled_rows.unwrap_or(scrolled);
         let wanted = window.scrollback_offset as usize + usize::try_from(growth).unwrap();
         let offset = wanted.min(self.grid.max_scrollback_offset());
-        let snapshot = GridSnapshot::try_from_grid(&self.grid, offset, rows, usize::MAX).unwrap();
+        let snapshot = GridSnapshot::try_from_grid(&self.grid, offset, rows, usize::MAX)
+            .unwrap()
+            .with_row_places(&self.grid, offset);
         let reply = state::AttachPaneGridWindow {
             windows: vec![state::PaneGridWindow {
                 pane_id: window.pane_id,
@@ -364,6 +367,7 @@ fn frozen_request(
         source: Source::Frozen {
             pin,
             ends: capture_ends(window, view).unwrap(),
+            shape: view.selection_shape,
         },
     }
 }
@@ -400,10 +404,10 @@ async fn a_frozen_view_copies_500_lines_at_any_width() {
                     line: base(&window).line_for_viewport_row(bottom - 1),
                     col: width - 1,
                 }),
+                selection_shape: bmux_attach_pipeline::SelectionShape::Characters,
                 captured_selection: None,
                 pin: Some(pin),
                 opened_by_mouse: false,
-                selection_shape: bmux_attach_pipeline::SelectionShape::Characters,
             };
             let anchor_line = view.selection_anchor.unwrap().line;
             // Up to a window that shows where a line begins.

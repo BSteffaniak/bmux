@@ -3327,7 +3327,7 @@ async fn unbound_keys_and_pastes_reach_the_pane_only_outside_scroll_mode() {
     let inputs = [
         key('x', KeyModifiers::NONE),
         key('d', KeyModifiers::CONTROL),
-        key('/', KeyModifiers::NONE),
+        key(';', KeyModifiers::NONE),
         Event::Paste("rm -rf build\n".into()),
     ];
 

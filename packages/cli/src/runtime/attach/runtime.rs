@@ -1775,6 +1775,7 @@ async fn native_capture_committed_text(view: &mut AttachViewState, text: &str) -
     view.help_open()
         || try_handle_plugin_surface_paste(view, text).await
         || view.retained_compositor.has_modal_scope()
+        || super::history_search::handle_text(view, text)
 }
 
 fn native_text_passthrough(config: &BmuxConfig, active_mode: Option<&str>) -> bool {
@@ -2731,6 +2732,7 @@ use super::state::{
 };
 use super::terminal_copy::CopiedTo;
 use super::tui_surface::component_theme;
+use super::word_motion::{Move, WordMotion};
 use crate::connection::CliAttachEndpointConnector;
 #[cfg(test)]
 use crate::pane_runtime_client::attach_pane_frames_streaming;
@@ -2743,6 +2745,7 @@ use crate::pane_runtime_client::{
     start_attach_pane_grid_snapshot_state_streaming, start_paced_frame_push_streaming,
     start_pipelined_typed_call,
 };
+use bmux_attach_pipeline::SelectionShape;
 use bmux_plugin::{RenderDamage, RenderExtensionContext, RenderExtensionLayer, RenderOp};
 
 /// Bytes of pane output one request may return: enough for a large application frame in one
@@ -9759,6 +9762,10 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                 finish_history_copy(&mut view_state, index, outcome, switchy_time::instant_now());
             }
 
+            answer = super::history_search::next_answer(&mut view_state.search) => {
+                super::history_search::take_answer(&mut view_state, answer);
+            }
+
             // Armed only while a selection is dragged past an edge of its pane.
             () = async {
                 match selection_scroll_due {
@@ -10142,6 +10149,9 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
         observer_capture_pending = false;
 
         // ── Post-event processing: layout, output fetch, render ──────
+
+        let settled = settle_scrollback_moves(&mut client, &mut view_state, Instant::now());
+        let _ = attach_try!('attach_loop, view_state, exit_reason, AttachOp::Scrollback, settled);
 
         let geometry = terminal.geometry();
         view_state.driver_geometry = Some(geometry);
@@ -13824,20 +13834,50 @@ pub fn handle_attach_ui_action_at(
     view_state: &mut AttachViewState,
     now: Instant,
 ) {
+    if moves_attach_scrollback(action)
+        && let Some(pane) = view_state.focused_pane_id()
+    {
+        super::word_motion::yield_cursor(view_state, pane, now);
+    }
     match action {
-        RuntimeAction::EnterScrollMode => {
-            if enter_manual_copy_mode(view_state) {
-            } else {
+        RuntimeAction::EnterScrollMode
+        | RuntimeAction::SearchForward
+        | RuntimeAction::SearchBackward => {
+            if !enter_manual_copy_mode(view_state) {
                 view_state.set_transient_status(
                     ATTACH_SCROLLBACK_UNAVAILABLE_STATUS,
                     now,
                     ATTACH_TRANSIENT_STATUS_TTL,
                 );
+            } else if !matches!(action, RuntimeAction::EnterScrollMode) {
+                super::history_search::begin(
+                    view_state,
+                    matches!(action, RuntimeAction::SearchForward),
+                    now,
+                );
             }
+        }
+        RuntimeAction::SearchNext | RuntimeAction::SearchPrevious => {
+            super::history_search::repeat(
+                view_state,
+                matches!(action, RuntimeAction::SearchPrevious),
+                now,
+            );
+        }
+        RuntimeAction::MoveCursorNextWord => {
+            super::word_motion::start(view_state, Move::Word(WordMotion::Next), now);
+        }
+        RuntimeAction::MoveCursorPreviousWord => {
+            super::word_motion::start(view_state, Move::Word(WordMotion::Previous), now);
+        }
+        RuntimeAction::MoveCursorWordEnd => {
+            super::word_motion::start(view_state, Move::Word(WordMotion::End), now);
         }
         RuntimeAction::ExitScrollMode => {
             if view_state.selection_active() && view_state.holds_input() {
                 clear_attach_selection_at(view_state, true, now);
+            } else if super::history_search::stop(view_state) {
+                view_state.set_transient_status("search stopped", now, ATTACH_TRANSIENT_STATUS_TTL);
             } else {
                 view_state.exit_focused_scrollback();
             }
@@ -13911,12 +13951,14 @@ pub fn handle_attach_ui_action_at(
         RuntimeAction::MoveCursorLineEnd => {
             move_attach_scrollback_cursor_to_line_end(view_state);
         }
-        RuntimeAction::BeginSelection if begin_attach_selection(view_state) => {
-            view_state.set_transient_status(
-                ATTACH_SELECTION_STARTED_STATUS,
-                now,
-                ATTACH_TRANSIENT_STATUS_TTL,
-            );
+        RuntimeAction::BeginSelection => {
+            select_from_cursor(view_state, SelectionShape::Characters, now);
+        }
+        RuntimeAction::BeginLineSelection => {
+            select_from_cursor(view_state, SelectionShape::Lines, now);
+        }
+        RuntimeAction::BeginBlockSelection => {
+            select_from_cursor(view_state, SelectionShape::Block, now);
         }
         RuntimeAction::CopyScrollback => {
             copy_attach_selection_at(view_state, false, now);
@@ -14012,6 +14054,28 @@ pub fn handle_attach_ui_action_at(
         }
         _ => {}
     }
+}
+
+/// Whether `action` moves the scrollback view or its cursor by itself, whatever was on its way.
+const fn moves_attach_scrollback(action: &RuntimeAction) -> bool {
+    matches!(
+        action,
+        RuntimeAction::ExitScrollMode
+            | RuntimeAction::ScrollUpLine
+            | RuntimeAction::ScrollDownLine
+            | RuntimeAction::ScrollUpPage
+            | RuntimeAction::ScrollDownPage
+            | RuntimeAction::ScrollUpHalfPage
+            | RuntimeAction::ScrollDownHalfPage
+            | RuntimeAction::ScrollTop
+            | RuntimeAction::ScrollBottom
+            | RuntimeAction::MoveCursorLeft
+            | RuntimeAction::MoveCursorRight
+            | RuntimeAction::MoveCursorUp
+            | RuntimeAction::MoveCursorDown
+            | RuntimeAction::MoveCursorLineStart
+            | RuntimeAction::MoveCursorLineEnd
+    )
 }
 
 /// Pane content size for an arbitrary pane, from the authoritative scene
@@ -14167,9 +14231,52 @@ pub fn begin_attach_selection_for(view_state: &mut AttachViewState, pane_id: Uui
     if let Some(view) = view_state.scrollback_for_mut(pane_id) {
         view.captured_selection = None;
         view.selection_anchor = Some(anchor);
+        view.selection_shape = SelectionShape::Characters;
         return true;
     }
     false
+}
+
+/// [`toggle_attach_selection`], once the cursor is where a search or a motion takes it.
+fn select_from_cursor(view_state: &mut AttachViewState, shape: SelectionShape, now: Instant) {
+    let moving = view_state.focused_pane_id().is_some_and(|pane| {
+        super::word_motion::under_way(view_state, pane)
+            || super::history_search::jumping(view_state, pane)
+    });
+    if moving {
+        super::word_motion::start(view_state, Move::Select(shape), now);
+    } else {
+        toggle_attach_selection(view_state, shape, now);
+    }
+}
+
+/// What the keys that select do: a selection begins at the cursor. One there is already takes
+/// the other `shape`; lines and blocks end with their own key, characters begin anew.
+pub(super) fn toggle_attach_selection(
+    view_state: &mut AttachViewState,
+    shape: SelectionShape,
+    now: Instant,
+) {
+    let selected = view_state
+        .focused_pane_id()
+        .and_then(|pane| view_state.scrollback_for(pane))
+        .filter(|view| view.selection_anchor.is_some())
+        .map(|view| view.selection_shape);
+    if selected == Some(shape) && shape != SelectionShape::Characters {
+        clear_attach_selection_at(view_state, true, now);
+        return;
+    }
+    if selected.is_none_or(|selected| selected == shape) && !begin_attach_selection(view_state) {
+        return;
+    }
+    if let Some(view) = view_state.focused_scrollback_mut() {
+        view.selection_shape = shape;
+    }
+    view_state.set_transient_status(
+        ATTACH_SELECTION_STARTED_STATUS,
+        now,
+        ATTACH_TRANSIENT_STATUS_TTL,
+    );
 }
 
 /// Line numbering currently on screen for `pane_id`.
@@ -14406,8 +14513,10 @@ fn copy_attach_selection_to(
     exit_after_copy: bool,
     now: Instant,
 ) {
+    // The rest of a text being typed for a search would go to the pane.
+    let exit_after_copy = exit_after_copy && !super::history_search::typing(view_state);
     if let Some(pane) = view_state.focused_pane_id()
-        && view_state.selection_active_for(pane)
+        && selects(view_state, pane)
         && awaits_scrolled_view(view_state, pane)
     {
         // Both would copy what is selected once the view is there.
@@ -14519,12 +14628,22 @@ fn deliver_copied_text(
     copied.is_ok()
 }
 
+/// Whether `pane` has a selection, or will once its cursor got where it is going.
+fn selects(view_state: &AttachViewState, pane: Uuid) -> bool {
+    view_state.selection_active_for(pane) || super::word_motion::selecting(view_state, pane)
+}
+
 /// Whether `pane`'s view is still on its way to where it was scrolled: its selection ends where
 /// it arrives.
 fn awaits_scrolled_view(view_state: &AttachViewState, pane: Uuid) -> bool {
     let Some(view) = view_state.scrollback_for(pane) else {
         return false;
     };
+    if super::word_motion::under_way(view_state, pane)
+        || super::history_search::jumping(view_state, pane)
+    {
+        return true;
+    }
     if view_state.async_services.is_none() || view_state.captured_alternate.contains(&pane) {
         return false;
     }
@@ -14560,9 +14679,7 @@ fn settle_deferred_copy(view_state: &mut AttachViewState, now: Instant) {
     let Some(copy) = view_state.deferred_copy else {
         return;
     };
-    if view_state.focused_pane_id() != Some(copy.pane)
-        || !view_state.selection_active_for(copy.pane)
-    {
+    if view_state.focused_pane_id() != Some(copy.pane) || !selects(view_state, copy.pane) {
         view_state.deferred_copy = None;
         if copy.destination.clipboard {
             view_state.set_transient_status(
@@ -14615,9 +14732,14 @@ fn selection_source(view_state: &AttachViewState) -> SelectionSource {
         return match (capture_ends(window, &view), view.pin) {
             (None, _) => SelectionSource::Screen,
             (Some(ends), _) if shows_ends(window, &ends) => SelectionSource::Screen,
-            (Some(ends), Some(pin)) => {
-                request(window.projection_width, Source::Frozen { pin, ends })
-            }
+            (Some(ends), Some(pin)) => request(
+                window.projection_width,
+                Source::Frozen {
+                    pin,
+                    ends,
+                    shape: view.selection_shape,
+                },
+            ),
             (Some(_), None) => SelectionSource::Unreadable,
         };
     }
@@ -14639,6 +14761,7 @@ fn selection_source(view_state: &AttachViewState) -> SelectionSource {
                 screen_rows: window.screen_rows,
                 top: base.top_line(),
                 shown,
+                block: view.selection_shape == SelectionShape::Block,
             },
         ),
         _ => SelectionSource::Unreadable,
@@ -14955,6 +15078,7 @@ pub fn extract_attach_text(
         return Some(String::new());
     }
 
+    let block = view.is_some_and(|view| view.selection_shape == SelectionShape::Block);
     let mut text = SelectionText::new(width, usize::MAX);
     for line in first_line..=last_line {
         let Some(row) = base
@@ -14963,13 +15087,20 @@ pub fn extract_attach_text(
         else {
             continue;
         };
-        let start_col = if line == start.line { start.col } else { 0 };
-        let end_col = if line == end.line {
+        let start_col = if block || line == start.line {
+            start.col
+        } else {
+            0
+        };
+        let end_col = if block || line == end.line {
             end.col.saturating_add(1)
         } else {
             width
         };
         text.push(row, start_col, end_col);
+        if block {
+            text.break_line();
+        }
     }
     Some(text.finish().0)
 }
@@ -18269,6 +18400,12 @@ pub fn build_attach_help_lines_from(
             | RuntimeAction::ScrollTop
             | RuntimeAction::ScrollBottom
             | RuntimeAction::BeginSelection
+            | RuntimeAction::BeginLineSelection
+            | RuntimeAction::BeginBlockSelection
+            | RuntimeAction::SearchForward
+            | RuntimeAction::SearchBackward
+            | RuntimeAction::SearchNext
+            | RuntimeAction::SearchPrevious
             | RuntimeAction::CopyScrollback
             | RuntimeAction::ConfirmScrollback
             | RuntimeAction::EnterMode(_)
@@ -18404,6 +18541,15 @@ pub const fn is_attach_runtime_action(action: &RuntimeAction) -> bool {
         | RuntimeAction::MoveCursorDown
         | RuntimeAction::MoveCursorLineStart
         | RuntimeAction::MoveCursorLineEnd
+        | RuntimeAction::MoveCursorNextWord
+        | RuntimeAction::MoveCursorPreviousWord
+        | RuntimeAction::MoveCursorWordEnd
+        | RuntimeAction::BeginLineSelection
+        | RuntimeAction::BeginBlockSelection
+        | RuntimeAction::SearchForward
+        | RuntimeAction::SearchBackward
+        | RuntimeAction::SearchNext
+        | RuntimeAction::SearchPrevious
         | RuntimeAction::CopyScrollback
         | RuntimeAction::ConfirmScrollback
         | RuntimeAction::ShowHelp
@@ -18997,6 +19143,39 @@ pub(super) fn ensure_pane_scrollback_windows(
     Ok(())
 }
 
+/// Take the view where a search or a word motion wants it: as far as the rows held here allow
+/// at once, and on when the ones asked for have come.
+fn settle_scrollback_moves(
+    client: &mut StreamingBmuxClient,
+    view_state: &mut AttachViewState,
+    now: Instant,
+) -> std::result::Result<(), ClientError> {
+    // Rows held already are shown at once. A motion may cross several views of them.
+    for _ in 0..64 {
+        let pane = view_state.focused_pane_id();
+        let moving = super::word_motion::settle(view_state, now);
+        let jumped = pane.is_some_and(|pane| super::history_search::jumping(view_state, pane));
+        let scrolling = super::history_search::settle(view_state, now);
+        // Words are gone by from the match on, when the cursor got there.
+        let next = jumped
+            && pane.is_some_and(|pane| {
+                super::word_motion::under_way(view_state, pane)
+                    && !super::history_search::jumping(view_state, pane)
+            });
+        if !scrolling && !moving && !next {
+            break;
+        }
+        ensure_pane_scrollback_windows(client, view_state, false)?;
+        if view_state
+            .focused_pane_id()
+            .is_none_or(|pane| super::history_search::scrolling(view_state, pane))
+        {
+            break;
+        }
+    }
+    Ok(())
+}
+
 /// Both fetch paths publish in authoritative physical-row coordinates. Rebase
 /// the first window from the local counter; later windows already share the
 /// authoritative numbering and must not shift selection a second time.
@@ -19284,6 +19463,8 @@ fn live_scrollback_status(error: &ClientError) -> String {
     }
 }
 
+/// The frozen scrollback to be left now. Not where a search is being typed: the rest would go to
+/// the pane.
 fn expired_scrollback_pins(
     view_state: &AttachViewState,
     now_epoch_secs: u64,
@@ -19295,6 +19476,7 @@ fn expired_scrollback_pins(
     view_state
         .pane_scrollback
         .iter()
+        .filter(|(pane_id, _)| !typing_in(view_state, **pane_id))
         .filter_map(|(pane_id, view)| {
             let pin = view.pin?;
             (now_epoch_secs.saturating_sub(pin.created_epoch_secs) >= timeout_secs)
@@ -19315,8 +19497,9 @@ fn next_scrollback_unfreeze(
     }
     view_state
         .pane_scrollback
-        .values()
-        .filter_map(|view| view.pin)
+        .iter()
+        .filter(|(pane_id, _)| !typing_in(view_state, **pane_id))
+        .filter_map(|(_, view)| view.pin)
         .map(|pin| {
             let expires = pin.created_epoch_secs.saturating_add(timeout_secs);
             Duration::from_secs(expires.saturating_sub(now_epoch_secs).max(1))
@@ -19355,7 +19538,7 @@ async fn handle_attach_ui_action_with_scrollback(
     now: Instant,
 ) -> std::result::Result<(), ClientError> {
     let entering =
-        matches!(action, RuntimeAction::EnterScrollMode) && !view_state.scrollback_active();
+        !matches!(action, RuntimeAction::ExitScrollMode) && !view_state.scrollback_active();
     let needs_max_before = matches!(
         action,
         RuntimeAction::ScrollUpLine
@@ -20705,6 +20888,7 @@ pub async fn handle_attach_terminal_event(
     if view_state.read_only {
         return read_only_terminal_event(
             client,
+            normalized_event.as_ref(),
             &raw_event,
             attach_input_processor,
             view_state,
@@ -20796,7 +20980,8 @@ pub async fn handle_attach_terminal_event(
     if let Some(text) = paste_text
         && (view_state.help_open()
             || try_handle_plugin_surface_paste(view_state, text).await
-            || view_state.retained_compositor.has_modal_scope())
+            || view_state.retained_compositor.has_modal_scope()
+            || super::history_search::handle_text(view_state, text))
     {
         return Ok(AttachLoopControl::Continue);
     }
@@ -20814,6 +20999,9 @@ pub async fn handle_attach_terminal_event(
                     ATTACH_TRANSIENT_STATUS_TTL,
                 );
             }
+        }
+        if !view_state.help_open() && super::history_search::handle_key(view_state, key) {
+            return Ok(AttachLoopControl::Continue);
         }
         match try_handle_attach_input_hook_key(client, view_state, key).await {
             Ok(true) => return Ok(AttachLoopControl::Continue),
@@ -20869,6 +21057,7 @@ pub async fn handle_attach_terminal_event(
 )]
 async fn read_only_terminal_event(
     client: &mut StreamingBmuxClient,
+    normalized_event: Option<&TerminalInputEvent>,
     raw_event: &Event,
     attach_input_processor: &mut InputProcessor,
     view_state: &mut AttachViewState,
@@ -20877,6 +21066,20 @@ async fn read_only_terminal_event(
     now: Instant,
     geometry: TerminalGeometry,
 ) -> Result<AttachLoopControl> {
+    // What it looks for in the history is typed here, and goes nowhere else.
+    if !view_state.help_open()
+        && match normalized_event {
+            Some(TerminalInputEvent::Key(key)) => {
+                super::history_search::handle_key(view_state, key)
+            }
+            Some(TerminalInputEvent::Paste(text)) => {
+                super::history_search::handle_text(view_state, text)
+            }
+            _ => false,
+        }
+    {
+        return Ok(AttachLoopControl::Continue);
+    }
     // Paste, mouse and everything else never act for a read-only attachment.
     if !matches!(raw_event, Event::Key(_)) {
         return Ok(AttachLoopControl::Continue);
@@ -20927,6 +21130,15 @@ const fn read_only_action_allowed(action: &AttachEventAction) -> bool {
                 | RuntimeAction::MoveCursorDown
                 | RuntimeAction::MoveCursorLineStart
                 | RuntimeAction::MoveCursorLineEnd
+                | RuntimeAction::MoveCursorNextWord
+                | RuntimeAction::MoveCursorPreviousWord
+                | RuntimeAction::MoveCursorWordEnd
+                | RuntimeAction::BeginLineSelection
+                | RuntimeAction::BeginBlockSelection
+                | RuntimeAction::SearchForward
+                | RuntimeAction::SearchBackward
+                | RuntimeAction::SearchNext
+                | RuntimeAction::SearchPrevious
                 | RuntimeAction::ExitMode
                 | RuntimeAction::EnterMode(_)
         ),
@@ -24837,6 +25049,7 @@ fn select_attach_word_or_line(
     else {
         return false;
     };
+    super::word_motion::halt(view_state, pane_id);
     let anchor = AttachScrollbackPosition {
         line: position.line,
         col: start,
@@ -24844,6 +25057,7 @@ fn select_attach_word_or_line(
     if let Some(view) = view_state.scrollback_for_mut(pane_id) {
         view.captured_selection = None;
         view.selection_anchor = Some(anchor);
+        view.selection_shape = SelectionShape::Characters;
     }
     let _ = set_attach_scrollback_cursor_to_position(
         view_state,
@@ -24880,6 +25094,9 @@ pub fn handle_attach_mouse_selection_drag_at(
     now: Instant,
 ) -> bool {
     if super::pane_zoom_native::drag_selection(view_state, mouse_event) {
+        if let Some(pane) = view_state.focused_pane_id() {
+            super::word_motion::halt(view_state, pane);
+        }
         if matches!(mouse_event.kind, MouseEventKind::Up(MouseButton::Left))
             && selection_release(view_state) != bmux_config::MouseSelectionReleaseBehavior::Select
         {
@@ -24946,6 +25163,15 @@ fn mark_attach_ui_action_dirty(
             | RuntimeAction::MoveCursorDown
             | RuntimeAction::MoveCursorLineStart
             | RuntimeAction::MoveCursorLineEnd
+            | RuntimeAction::MoveCursorNextWord
+            | RuntimeAction::MoveCursorPreviousWord
+            | RuntimeAction::MoveCursorWordEnd
+            | RuntimeAction::BeginLineSelection
+            | RuntimeAction::BeginBlockSelection
+            | RuntimeAction::SearchForward
+            | RuntimeAction::SearchBackward
+            | RuntimeAction::SearchNext
+            | RuntimeAction::SearchPrevious
             | RuntimeAction::BeginSelection
             | RuntimeAction::CopyScrollback
             | RuntimeAction::ConfirmScrollback
@@ -24972,6 +25198,7 @@ fn update_attach_mouse_selection_drag_at(
         view_state.mouse.end_selection_drag();
         return true;
     }
+    super::word_motion::halt(view_state, drag.pane_id);
 
     let Some(head) =
         attach_mouse_scrollback_position_for_event(view_state, drag.pane_id, column, row, true)
@@ -24985,6 +25212,7 @@ fn update_attach_mouse_selection_drag_at(
     {
         view.captured_selection = None;
         view.selection_anchor = Some(drag.anchor);
+        view.selection_shape = SelectionShape::Characters;
     }
     let _ = set_attach_scrollback_cursor_to_position(view_state, head);
     if !drag.active {
@@ -25232,6 +25460,11 @@ fn set_attach_scrollback_cursor_to_position(
     true
 }
 
+/// Whether a search's text is being typed in `pane`.
+fn typing_in(view_state: &AttachViewState, pane: Uuid) -> bool {
+    view_state.focused_pane_id() == Some(pane) && super::history_search::typing(view_state)
+}
+
 /// Wheel scrollback for one specific pane (the pane under the pointer), so the
 /// wheel never scrolls a pane the pointer is not over.
 pub fn handle_attach_mouse_scrollback_for(
@@ -25252,6 +25485,7 @@ pub fn handle_attach_mouse_scrollback_for(
             if !open_scrollback_by_mouse(view_state, pane_id) {
                 return false;
             }
+            super::word_motion::yield_cursor(view_state, pane_id, Instant::now());
             step_attach_scrollback_for(view_state, pane_id, -lines);
             mark_pane_scrollback_or_selection_dirty(
                 view_state,
@@ -25266,12 +25500,14 @@ pub fn handle_attach_mouse_scrollback_for(
                 return false;
             }
             let shown_before = view_state.scroll_presentation();
+            super::word_motion::yield_cursor(view_state, pane_id, Instant::now());
             step_attach_scrollback_for(view_state, pane_id, lines);
             if view_state.mouse.config.exit_scrollback_on_bottom
                 && view_state
                     .requested_scroll_offset(pane_id)
                     .is_some_and(|offset| offset == 0)
                 && !view_state.selection_active_for(pane_id)
+                && !typing_in(view_state, pane_id)
             {
                 view_state.exit_scrollback_for(pane_id);
             }
@@ -26096,6 +26332,11 @@ pub(super) fn action_supports_repeat(action: &RuntimeAction) -> bool {
         | RuntimeAction::MoveCursorDown
         | RuntimeAction::MoveCursorLineStart
         | RuntimeAction::MoveCursorLineEnd
+        | RuntimeAction::MoveCursorNextWord
+        | RuntimeAction::MoveCursorPreviousWord
+        | RuntimeAction::MoveCursorWordEnd
+        | RuntimeAction::SearchNext
+        | RuntimeAction::SearchPrevious
         | RuntimeAction::ForwardToPane(_)
         | RuntimeAction::ForwardUntyped(_) => true,
         // Plugin commands: delegate to the manifest flag.
@@ -26114,6 +26355,10 @@ pub(super) fn action_supports_repeat(action: &RuntimeAction) -> bool {
         | RuntimeAction::ScrollTop
         | RuntimeAction::ScrollBottom
         | RuntimeAction::BeginSelection
+        | RuntimeAction::BeginLineSelection
+        | RuntimeAction::BeginBlockSelection
+        | RuntimeAction::SearchForward
+        | RuntimeAction::SearchBackward
         | RuntimeAction::CopyScrollback
         | RuntimeAction::ConfirmScrollback
         | RuntimeAction::ExitMode
@@ -26170,6 +26415,15 @@ pub fn runtime_action_to_attach_event_action(action: RuntimeAction) -> AttachEve
         | RuntimeAction::MoveCursorDown
         | RuntimeAction::MoveCursorLineStart
         | RuntimeAction::MoveCursorLineEnd
+        | RuntimeAction::MoveCursorNextWord
+        | RuntimeAction::MoveCursorPreviousWord
+        | RuntimeAction::MoveCursorWordEnd
+        | RuntimeAction::BeginLineSelection
+        | RuntimeAction::BeginBlockSelection
+        | RuntimeAction::SearchForward
+        | RuntimeAction::SearchBackward
+        | RuntimeAction::SearchNext
+        | RuntimeAction::SearchPrevious
         | RuntimeAction::CopyScrollback
         | RuntimeAction::ConfirmScrollback => AttachEventAction::Ui(action),
     }
@@ -26218,6 +26472,9 @@ pub fn is_attach_not_attached_runtime_error(error: &ClientError) -> bool {
 #[cfg(test)]
 #[path = "attach_failure_tests.rs"]
 mod attach_failure_tests;
+#[cfg(test)]
+#[path = "history_search_tests.rs"]
+mod history_search_tests;
 #[cfg(all(test, unix, feature = "kitty-keyboard"))]
 #[path = "host_key_tests.rs"]
 mod host_key_tests;

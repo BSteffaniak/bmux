@@ -7,6 +7,12 @@ use switchy_uuid::Uuid;
 pub enum Boundary {
     Oldest,
     Newest,
+    /// A place in the capture, `below` rows above the bottom of the view.
+    Row {
+        line: u32,
+        column: usize,
+        below: usize,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,6 +57,21 @@ impl Request {
                 0,
             ),
             Some(Boundary::Newest) => (self.width, None, 0),
+            Some(Boundary::Row {
+                line,
+                column,
+                below,
+            }) => (
+                self.width,
+                self.pin
+                    .and_then(|pin| pin.capture)
+                    .map(|capture| CapturedHistoryAnchor {
+                        capture_id: capture.identity,
+                        line_index: line,
+                        column,
+                    }),
+                -isize::try_from(below).unwrap_or(isize::MAX),
+            ),
             None => (self.width, self.anchor, self.delta),
         }
     }
@@ -64,7 +85,7 @@ impl Request {
             scrollback_offset: match self.boundary {
                 Some(Boundary::Newest) => 0,
                 Some(Boundary::Oldest) => usize::MAX,
-                None => self.offset,
+                Some(Boundary::Row { .. }) | None => self.offset,
             },
             rows: self.rows,
             // Following either end is deliberately unanchored. Applying growth

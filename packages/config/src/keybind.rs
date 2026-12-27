@@ -307,12 +307,21 @@ fn default_scroll_bindings() -> BTreeMap<String, String> {
         ("home", RuntimeAction::MoveCursorLineStart),
         ("$", RuntimeAction::MoveCursorLineEnd),
         ("end", RuntimeAction::MoveCursorLineEnd),
+        ("w", RuntimeAction::MoveCursorNextWord),
+        ("b", RuntimeAction::MoveCursorPreviousWord),
+        ("e", RuntimeAction::MoveCursorWordEnd),
         ("page_up", RuntimeAction::ScrollUpPage),
         ("page_down", RuntimeAction::ScrollDownPage),
         ("g", RuntimeAction::ScrollTop),
         ("shift+g", RuntimeAction::ScrollBottom),
         ("v", RuntimeAction::BeginSelection),
+        ("shift+v", RuntimeAction::BeginLineSelection),
+        ("ctrl+v", RuntimeAction::BeginBlockSelection),
         ("y", RuntimeAction::CopyScrollback),
+        ("/", RuntimeAction::SearchForward),
+        ("?", RuntimeAction::SearchBackward),
+        ("n", RuntimeAction::SearchNext),
+        ("shift+n", RuntimeAction::SearchPrevious),
     ])
 }
 

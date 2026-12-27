@@ -969,12 +969,21 @@ fn default_scroll_bindings() -> BTreeMap<String, String> {
         ("home", RuntimeAction::MoveCursorLineStart),
         ("$", RuntimeAction::MoveCursorLineEnd),
         ("end", RuntimeAction::MoveCursorLineEnd),
+        ("w", RuntimeAction::MoveCursorNextWord),
+        ("b", RuntimeAction::MoveCursorPreviousWord),
+        ("e", RuntimeAction::MoveCursorWordEnd),
         ("page_up", RuntimeAction::ScrollUpPage),
         ("page_down", RuntimeAction::ScrollDownPage),
         ("g", RuntimeAction::ScrollTop),
         ("shift+g", RuntimeAction::ScrollBottom),
         ("v", RuntimeAction::BeginSelection),
+        ("shift+v", RuntimeAction::BeginLineSelection),
+        ("ctrl+v", RuntimeAction::BeginBlockSelection),
         ("y", RuntimeAction::CopyScrollback),
+        ("/", RuntimeAction::SearchForward),
+        ("?", RuntimeAction::SearchBackward),
+        ("n", RuntimeAction::SearchNext),
+        ("shift+n", RuntimeAction::SearchPrevious),
     ]
     .into_iter()
     .map(|(key, action)| (key.to_string(), action_to_name(&action).to_string()))
@@ -2547,7 +2556,7 @@ mod tests {
         processor.set_scroll_mode(true);
         for (code, modifiers) in [
             (KeyCode::Char('x'), KeyModifiers::NONE),
-            (KeyCode::Char('/'), KeyModifiers::NONE),
+            (KeyCode::Char(';'), KeyModifiers::NONE),
             (KeyCode::Tab, KeyModifiers::NONE),
         ] {
             assert_eq!(
@@ -2578,7 +2587,7 @@ mod tests {
         let ctrl_a = press(KeyCode::Char('a'), KeyModifiers::CONTROL);
         let _ = processor.process_terminal_event(ctrl_a);
         assert_eq!(
-            processor.process_terminal_event(press(KeyCode::Char('/'), KeyModifiers::NONE)),
+            processor.process_terminal_event(press(KeyCode::Char(';'), KeyModifiers::NONE)),
             Vec::<RuntimeAction>::new()
         );
         assert!(processor.take_kept_from_pane());
@@ -2606,15 +2615,15 @@ mod tests {
         let send = |processor: &mut InputProcessor, code, kind| {
             forwarded(processor.process_terminal_event(key_with_kind(code, kind)))
         };
-        for code in [KeyCode::Char('w'), shift] {
+        for code in [KeyCode::Char('r'), shift] {
             assert_ne!(send(&mut processor, code, KeyEventKind::Press), b"");
         }
         processor.set_scroll_mode(true);
         assert_eq!(
-            send(&mut processor, KeyCode::Char('w'), KeyEventKind::Repeat),
+            send(&mut processor, KeyCode::Char('r'), KeyEventKind::Repeat),
             b""
         );
-        for code in [KeyCode::Char('w'), shift] {
+        for code in [KeyCode::Char('r'), shift] {
             assert_ne!(send(&mut processor, code, KeyEventKind::Release), b"");
         }
         for code in [KeyCode::Char('x'), shift] {
