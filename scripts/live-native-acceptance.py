@@ -539,8 +539,10 @@ class Harness:
         tab = tab_values[0]
         tab_id = tab.get('context_id', tab.get('id'))
         require(bool(tab_id), 'list-tabs missing stable identity')
-        self.run('switch-tab', str(tab_id), '--session', target)
-        progressing('return to first tab')
+        # Each tab runs in a session of its own, so this one is not in `target`: naming that session
+        # would be refused.
+        self.run('switch-tab', str(tab_id))
+        progressing('switch to the new tab')
         self.control('pause')
         wait('resized observation pause clears', lambda: self.status()['state'] == 'paused' and self.cdp.evaluate("!Array.from(document.querySelectorAll('#live-broadcast canvas')).some(c=>!c.hidden)"))
         fcntl.ioctl(local.fd, termios.TIOCSWINSZ, struct.pack('HHHH', 32, 100, 0, 0))
