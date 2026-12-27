@@ -4,8 +4,9 @@
 //! the real permissions, connections and cluster plugins. One founds a cluster with `bmux
 //! cluster create`, and the others join it with the invites `bmux cluster invite` prints and
 //! `bmux cluster join`. Meanwhile their owners change what the cluster controls and read it, on
-//! any member, some leave and join again, machines are killed or lose power and start again, and the links
-//! and relays between them fail and come back. The seed decides every interleaving and fault.
+//! any member, some leave and join again, machines are killed or lose power and start again, and
+//! the links and relays between them fail and come back. In the end one may revoke another, while
+//! a machine is killed. The seed decides every interleaving and fault.
 //!
 //! Invariants checked:
 //!
@@ -16,8 +17,10 @@
 //! 4. A machine keeps its identity and its cluster through every restart.
 //! 5. Once every fault is over, every machine can join, and every member serves and agrees.
 //! 6. A machine that left the cluster is not served its state.
-//! 7. A host asked to stop does.
-//! 8. Every simulated thread ends with the run.
+//! 7. A member that another revoked is out of the cluster on every other one, which go on
+//!    without it, and is not served the cluster's state.
+//! 8. A host asked to stop does.
+//! 9. Every simulated thread ends with the run.
 
 #![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
 #![warn(clippy::all, clippy::pedantic, clippy::nursery)]
@@ -74,8 +77,10 @@ pub enum Invariant {
     /// 6.
     LeftIsShutOut,
     /// 7.
-    Stops,
+    RevokedIsOut,
     /// 8.
+    Stops,
+    /// 9.
     ThreadsEnd,
 }
 
@@ -87,6 +92,7 @@ impl sim_support::invariants::Invariant for Invariant {
         Self::KeepsIdentity,
         Self::Recovers,
         Self::LeftIsShutOut,
+        Self::RevokedIsOut,
         Self::Stops,
         Self::ThreadsEnd,
     ];
@@ -99,6 +105,7 @@ impl sim_support::invariants::Invariant for Invariant {
             Self::KeepsIdentity => "a machine keeps its identity and cluster through restarts",
             Self::Recovers => "once faults end, machines can join and members serve and agree",
             Self::LeftIsShutOut => "a machine that left is not served the cluster's state",
+            Self::RevokedIsOut => "a revoked member is out of the cluster for every other one",
             Self::Stops => "a host asked to stop does",
             Self::ThreadsEnd => "every simulated thread ends with the run",
         }
@@ -507,7 +514,13 @@ impl World {
 
     /// Invariant 6.
     async fn is_shut_out(&self, machine: &Machine, bmux: &Bmux) {
-        checked(Invariant::LeftIsShutOut);
+        self.not_served(machine, bmux, Invariant::LeftIsShutOut, "left")
+            .await;
+    }
+
+    /// `machine`, which `gone`, reads nothing of the cluster.
+    async fn not_served(&self, machine: &Machine, bmux: &Bmux, invariant: Invariant, gone: &str) {
+        checked(invariant);
         let read = bmux
             .ask(
                 ANSWER,
@@ -518,8 +531,11 @@ impl World {
             .await;
         if let Ok(Ok(view)) = read {
             self.fail(
-                Invariant::LeftIsShutOut,
-                format!("{} left, and read revision {}", machine.node, view.revision),
+                invariant,
+                format!(
+                    "{} {gone}, and read revision {}",
+                    machine.node, view.revision
+                ),
             );
         }
     }
@@ -739,7 +755,109 @@ async fn settle(world: &World) {
     }
 }
 
-/// Invariant 8: let every thread end with the run.
+/// A number below `bound` for the revocation, drawn apart from the rest of the workload: seeds
+/// recorded before there was one keep their runs until then.
+fn draw_revocation(bound: usize) -> usize {
+    let drawn = switchy_simulation::stream("cluster_revocation")
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .below(bound.max(1) as u64);
+    usize::try_from(drawn).unwrap_or_default()
+}
+
+/// Have one member revoke another, which may lead, while a machine may be killed: invariant 7.
+/// Its owner asks again while that fails.
+async fn revoke(world: &World) {
+    let machines = &world.machines;
+    let revoker = draw_revocation(machines.len());
+    let target = (revoker + 1 + draw_revocation(machines.len() - 1)) % machines.len();
+    let (by, out) = (&machines[revoker], &machines[target]);
+    let Some(node_id) = lock(&out.identity).as_ref().map(|now| now.node_id.clone()) else {
+        return;
+    };
+    let killing = async {
+        if draw_revocation(2) == 0 {
+            return;
+        }
+        let machine = &machines[draw_revocation(machines.len())];
+        let after = draw_revocation(1_500);
+        switchy_async::time::sleep(Duration::from_millis(after as u64)).await;
+        let bmux = lock(&machine.running).take();
+        let Some(bmux) = bmux else { return };
+        log(machine.node, "killed");
+        if let Err(error) = bmux.crash(draw_revocation(2) == 0) {
+            let what = format!("{}: {error}", machine.node);
+            world.fail(Invariant::KeepsIdentity, what);
+        }
+        world.start(machine).await;
+    };
+    let revoking = async {
+        let deadline = switchy_time::Instant::now() + JOINING;
+        loop {
+            checked(Invariant::RevokedIsOut);
+            let answer = match running(by) {
+                Some(bmux) => {
+                    log(by.node, format!("revokes {}", out.node));
+                    let named = vec![node_id.clone()];
+                    bmux.command(ANSWER, "cluster-member-revoke", named).await
+                }
+                None => Err(AskError::Failed("it is down".to_owned())),
+            };
+            log(by.node, format!("revoked {}: {answer:?}", out.node));
+            let Err(error) = answer else { return true };
+            if deadline.remaining().is_zero() {
+                world.fail(
+                    Invariant::RevokedIsOut,
+                    format!("{} could not revoke {}: {error}", by.node, out.node),
+                );
+                return false;
+            }
+            switchy_async::time::sleep(Duration::from_secs(2)).await;
+        }
+    };
+    let (done, ()) = switchy_async::join!(revoking, killing);
+    if !done {
+        return;
+    }
+    if let Some(bmux) = running(out) {
+        world
+            .not_served(out, &bmux, Invariant::RevokedIsOut, "was revoked")
+            .await;
+    }
+    for machine in machines.iter().filter(|machine| machine.node != out.node) {
+        world.create(machine).await;
+        let deadline = switchy_time::Instant::now() + JOINING;
+        loop {
+            checked(Invariant::RevokedIsOut);
+            let view = world.read(machine).await;
+            if let Ok(view) = &view {
+                let state = view
+                    .members
+                    .iter()
+                    .find(|member| member.node_id == node_id)
+                    .map(|member| member.state);
+                if state != Some(ClusterMemberState::Revoked) {
+                    let what = format!("{} has {} as {state:?}", machine.node, out.node);
+                    world.fail(Invariant::RevokedIsOut, what);
+                }
+                break;
+            }
+            if deadline.remaining().is_zero() {
+                world.fail(
+                    Invariant::RevokedIsOut,
+                    format!(
+                        "{} does not serve without {}: {view:?}",
+                        machine.node, out.node
+                    ),
+                );
+                break;
+            }
+            switchy_async::time::sleep(Duration::from_secs(1)).await;
+        }
+    }
+}
+
+/// Invariant 9: let every thread end with the run.
 async fn drain_threads(world: &World) {
     checked(Invariant::ThreadsEnd);
     let deadline = switchy_time::Instant::now() + SETTLE;
@@ -827,6 +945,9 @@ pub async fn run_workload() -> Result<(), Vec<String>> {
     let relays = weather.await.unwrap_or_default();
     log("weather", "clears");
     settle(&world).await;
+    if lock(&world.violations).is_empty() && draw_revocation(3) > 0 {
+        revoke(&world).await;
+    }
     for machine in &world.machines {
         checked(Invariant::Stops);
         let bmux = lock(&machine.running).take();
