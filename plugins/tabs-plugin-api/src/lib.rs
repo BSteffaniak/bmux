@@ -27,3 +27,16 @@ bmux_plugin_schema_macros::schema! {
     source: "bpdl/tabs-plugin.bpdl",
     export: export_schema,
 }
+
+/// What an attach provider is asked for by the tab commands of `bmux.tabs`.
+///
+/// Whoever shows the workspace (such as the attach session of a cluster) keeps its tabs itself, so
+/// these commands do not run in a caller's process. Both sides take the names from here.
+pub mod attach_actions {
+    /// `next-tab`: show the tab after the one shown.
+    pub const NEXT_TAB: &str = "tab-next";
+    /// `prev-tab`: show the tab before the one shown.
+    pub const PREV_TAB: &str = "tab-prev";
+    /// `goto-tab`: show the tab with the number, name or id in the first argument.
+    pub const GOTO_TAB: &str = "tab-goto";
+}
