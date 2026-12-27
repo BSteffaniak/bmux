@@ -355,7 +355,7 @@ fn call_host_kernel_via_client(connection: &HostConnectionInfo, payload: &[u8]) 
     };
     let response: bmux_ipc::Response =
         if let Ok(handle) = switchy_async::runtime::Handle::try_current() {
-            switchy_async::task::block_in_place(|| handle.block_on(run()))
+            super::nested_wait::block_on_in_place(&handle, run())
         } else {
             let runtime = switchy_async::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -381,7 +381,7 @@ fn call_host_kernel_via_factory(factory: &KernelClientFactory, payload: &[u8]) -
     };
     let response: bmux_ipc::Response =
         if let Ok(handle) = switchy_async::runtime::Handle::try_current() {
-            switchy_async::task::block_in_place(|| handle.block_on(run()))
+            super::nested_wait::block_on_in_place(&handle, run())
         } else {
             let runtime = switchy_async::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -1753,8 +1753,8 @@ pub(super) fn call_host_kernel_bridge_payload(payload: &[u8]) -> Result<Vec<u8>>
         }
         if let Ok(handle) = switchy_async::runtime::Handle::try_current() {
             if handle.runtime_flavor() == switchy_async::RuntimeFlavor::MultiThread {
-                return switchy_async::task::block_in_place(|| {
-                    handle.block_on(async { context.execute_raw(payload.to_vec()).await })
+                return super::nested_wait::block_on_in_place(&handle, async {
+                    context.execute_raw(payload.to_vec()).await
                 });
             }
             let payload = payload.to_vec();
@@ -2114,15 +2114,13 @@ fn run_core_built_in_command(request: &bmux_plugin_sdk::CoreCliCommandRequest) -
     })?;
 
     if let Ok(handle) = switchy_async::runtime::Handle::try_current() {
-        switchy_async::task::block_in_place(|| {
-            handle.block_on(async {
-                Box::pin(dispatch_built_in_command(
-                    &command,
-                    ConnectionContext::new(cli.target.as_deref()),
-                    None,
-                ))
-                .await
-            })
+        super::nested_wait::block_on_in_place(&handle, async {
+            Box::pin(dispatch_built_in_command(
+                &command,
+                ConnectionContext::new(cli.target.as_deref()),
+                None,
+            ))
+            .await
         })
         .map(i32::from)
     } else {

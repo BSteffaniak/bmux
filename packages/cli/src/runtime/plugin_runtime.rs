@@ -3653,7 +3653,7 @@ fn emit_plugin_phase_timing(
 fn block_on_command<T>(future: impl std::future::Future<Output = Result<T>>) -> Result<T> {
     match switchy_async::runtime::Handle::try_current() {
         Ok(handle) if handle.runtime_flavor() == switchy_async::RuntimeFlavor::MultiThread => {
-            switchy_async::task::block_in_place(|| handle.block_on(future))
+            super::nested_wait::block_on_in_place(&handle, future)
         }
         Ok(_) => bmux_error::bail!("plugin command requires a blocking execution context"),
         Err(_) => switchy_async::runtime::Builder::new_current_thread()

@@ -50,6 +50,7 @@ mod launch_owner;
 mod logs_cli;
 mod logs_watch;
 mod managed_companion;
+mod nested_wait;
 mod open_files;
 mod perf_telemetry;
 mod plugin_commands;

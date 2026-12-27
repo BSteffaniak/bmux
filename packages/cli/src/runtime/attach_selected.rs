@@ -51,7 +51,7 @@ pub(super) fn run_selected_with_target(
     };
     match switchy_async::runtime::Handle::try_current() {
         Ok(handle) if handle.runtime_flavor() == switchy_async::RuntimeFlavor::MultiThread => {
-            switchy_async::task::block_in_place(|| handle.block_on(run)).map(i32::from)
+            super::nested_wait::block_on_in_place(&handle, run).map(i32::from)
         }
         Ok(_) => {
             bmux_error::bail!("selected attach executor requires a blocking execution context")
