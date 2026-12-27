@@ -17,6 +17,10 @@ const HEARTBEAT_RETRY: Duration = Duration::from_secs(1);
 const MAX_SOURCES: usize = 32;
 /// The relay worker has ended, or is being dropped: it answers no request any more.
 const WORKER_GONE: &str = "controller_stopped";
+/// How long a shutdown waits for a worker being dropped to end.
+const WORKER_END_LIMIT: Duration = Duration::from_secs(5);
+/// A shutdown whose stop the relay did not confirm, as the user reads it.
+const CLEANUP_REQUIRED: &str = "broadcast_cleanup_required: the relay did not confirm that the broadcast stopped. Viewers may see its last frame until the relay's lease ends, within 15 seconds. Restart bmux before using the broadcast plugin again";
 struct Source {
     owner: Uuid,
     expires: Instant,
@@ -812,7 +816,7 @@ impl Controller {
             .map_err(|_| "executor_unavailable")?
             .take();
         match worker {
-            Some(worker) if !worker.is_finished() => {
+            Some(mut worker) if !worker.is_finished() => {
                 let status = self.control(Control::Shutdown).await;
                 match status {
                     Ok(status) if status.remote == "offline" => {
@@ -821,14 +825,18 @@ impl Controller {
                     Err(WORKER_GONE) => {
                         // Teardown aborted it but was still dropping it. Once it has ended,
                         // it has given back the relay.
-                        let _ = worker.await;
+                        let ended = rt::time::timeout(WORKER_END_LIMIT, &mut worker).await;
+                        if ended.is_err() {
+                            *self.worker.lock().map_err(|_| "executor_unavailable")? = Some(worker);
+                            return Err(CLEANUP_REQUIRED);
+                        }
                         self.stop_released_relay().await?;
                     }
                     other => {
                         // Keep the worker: it retries the unacknowledged stop.
                         *self.worker.lock().map_err(|_| "executor_unavailable")? = Some(worker);
                         other?;
-                        return Err("broadcast_cleanup_required");
+                        return Err(CLEANUP_REQUIRED);
                     }
                 }
             }
@@ -884,7 +892,7 @@ impl Controller {
             drop(state);
             // Keep the relay, as an unacknowledged stop keeps it.
             *self.relay.lock().map_err(|_| "controller_unavailable")? = relay;
-            return Err("broadcast_cleanup_required");
+            return Err(CLEANUP_REQUIRED);
         }
         self.indicator.update(state.local, state.remote);
         Ok(())

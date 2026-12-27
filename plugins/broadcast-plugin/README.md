@@ -203,6 +203,12 @@ Status distinguishes local state from acknowledged remote state. In particular,
 `stop_unacknowledged` means local uploads have stopped but remote revocation is
 not confirmed; the relay lease bounds exposure when unreachable.
 
+Turning the plugin off or stopping bmux while live also stops the broadcast at
+the relay, waiting a few seconds at most. If the relay does not confirm it,
+deactivation fails with `broadcast_cleanup_required`: viewers may see the last
+frame until the relay's lease ends, within 15 seconds. Restart bmux before using
+the plugin again.
+
 See [the streaming contract](../../docs/live-stream-protocol.md) and the
 [local broadcasting guide](../../docs/live-broadcasting.md) for integration.
 

@@ -65,6 +65,30 @@ async fn shutdown_stops_the_relay_when_the_worker_goes_without_answering() {
     .await;
 }
 
+/// A relay that cannot be reached leaves the stop unconfirmed, which says what to do.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unconfirmed_shutdown_says_what_to_do() {
+    crate::host_io_scope(async {
+        let (server, controller) = publishing_without_worker().await;
+        drop(server);
+        assert_eq!(controller.shutdown_checked().await, Err(CLEANUP_REQUIRED));
+        assert_eq!(controller.status().unwrap().remote, "stop_unacknowledged");
+    })
+    .await;
+}
+
+/// A worker that does not end is waited for only so long, and kept.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn shutdown_waits_only_so_long_for_the_worker_to_end() {
+    crate::host_io_scope(async {
+        let (_server, controller) = publishing_without_worker().await;
+        *controller.worker.lock().unwrap() = Some(rt::spawn(std::future::pending()));
+        assert_eq!(controller.shutdown_checked().await, Err(CLEANUP_REQUIRED));
+        assert!(controller.worker.lock().unwrap().is_some());
+    })
+    .await;
+}
+
 /// A worker behind on its queue is still there: nothing changes, and a later shutdown works.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn shutdown_reports_a_full_queue_as_busy() {
