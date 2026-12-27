@@ -982,3 +982,42 @@ async fn edge_scrolling_pauses_during_a_paste() {
     })
     .await;
 }
+
+/// Releasing a selection copies it in a terminal, not where a key copies, and as configured.
+#[switchy_async::test]
+async fn the_default_release_copies_in_a_terminal() {
+    use bmux_config::MouseSelectionReleaseBehavior::{Auto, Copy, CopyAndExit, Select};
+    let mut state = attach_view_state_with_scrollback_fixture();
+    assert_eq!(state.mouse.config.selection_release, Auto);
+    assert_eq!(selection_release(&state), Copy);
+    with_host(async |_| {
+        let state = attach_view_state_with_scrollback_fixture();
+        assert_eq!(selection_release(&state), Select);
+    })
+    .await;
+    for configured in [Select, Copy, CopyAndExit] {
+        state.mouse.config.selection_release = configured;
+        assert_eq!(selection_release(&state), configured);
+    }
+}
+
+/// `selection_release = "select"` turns the copy on release off; the text stays selected.
+#[switchy_async::test]
+async fn a_release_configured_to_select_copies_nothing() {
+    use bmux_config::MouseSelectionReleaseBehavior::{Copy, Select};
+    for (release, copies) in [(Select, false), (Copy, true)] {
+        let held = with_host(async |_| {
+            let mut state = attach_view_state_with_scrollback_fixture();
+            state.mouse.config.selection_release = release;
+            let pane = state.focused_pane_id().unwrap();
+            let mut client = disconnected_focus_test_client().await;
+            let left = MouseButton::Left;
+            left_button(&mut client, &mut state, MouseEventKind::Down(left), (1, 1)).await;
+            left_button(&mut client, &mut state, MouseEventKind::Drag(left), (4, 1)).await;
+            left_button(&mut client, &mut state, MouseEventKind::Up(left), (4, 1)).await;
+            assert!(state.selection_active_for(pane), "{release:?}");
+        })
+        .await;
+        assert_eq!(!held.clipboard.is_empty(), copies, "{release:?}");
+    }
+}

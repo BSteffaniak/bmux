@@ -497,7 +497,8 @@ selection, and a middle click focuses the pane under the pointer and pastes it t
 (with Shift, over a program that takes the mouse too). A double click selects a word (letters, digits and
 the characters paths and URLs are made of), a triple click the line; dragging
 after either extends the selection, and releasing copies it as a dragged
-selection is (`behavior.mouse.selection_release`).
+selection is: only with `behavior.mouse.selection_release` set to `copy` or
+`copy_and_exit`, as the default (`auto`) copies on release only in a terminal.
 
 Dragging past the top or bottom edge of a pane scrolls it and extends the
 selection, faster the further the pointer is past the edge. A selection may be
