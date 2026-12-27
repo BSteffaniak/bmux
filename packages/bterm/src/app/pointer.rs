@@ -182,4 +182,75 @@ mod tests {
             (0, 0)
         );
     }
+
+    fn pointer_cell(
+        point: bmux_frontend_runtime::input::PhysicalPoint,
+        viewport: PresentationViewport,
+        cell: [f32; 2],
+    ) -> Option<(u16, u16)> {
+        let [column, row] = pointer_position(point, viewport, cell)?;
+        Some((column.floor() as u16, row.floor() as u16))
+    }
+
+    #[test]
+    fn native_pointer_projection_preserves_fractional_positions() {
+        use bmux_frontend_runtime::input::PhysicalPoint;
+        let viewport = PresentationViewport {
+            columns: 80,
+            rows: 24,
+            generation: 1,
+        };
+        assert_eq!(
+            pointer_position(PhysicalPoint { x: 15.0, y: 31.0 }, viewport, [10.0, 20.0]),
+            Some([1.5, 1.55])
+        );
+        assert_eq!(
+            pointer_position(PhysicalPoint { x: 800.0, y: 1.0 }, viewport, [10.0, 20.0]),
+            None
+        );
+        assert_eq!(
+            pointer_position(
+                PhysicalPoint {
+                    x: f64::NAN,
+                    y: 1.0
+                },
+                viewport,
+                [10.0, 20.0]
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn pointer_projection_requires_visible_committed_cell_bounds() {
+        use bmux_frontend_runtime::input::PhysicalPoint;
+        let viewport = PresentationViewport {
+            columns: 80,
+            rows: 24,
+            generation: 2,
+        };
+        assert_eq!(
+            pointer_cell(PhysicalPoint { x: 15.0, y: 31.0 }, viewport, [10.0, 20.0]),
+            Some((1, 1))
+        );
+        assert_eq!(
+            pointer_cell(PhysicalPoint { x: 800.0, y: 1.0 }, viewport, [10.0, 20.0]),
+            None
+        );
+        assert_eq!(
+            pointer_cell(PhysicalPoint { x: -1.0, y: 1.0 }, viewport, [10.0, 20.0]),
+            None
+        );
+        assert_eq!(
+            pointer_cell(
+                PhysicalPoint {
+                    x: f64::NAN,
+                    y: 1.0
+                },
+                viewport,
+                [10.0, 20.0]
+            ),
+            None
+        );
+    }
 }

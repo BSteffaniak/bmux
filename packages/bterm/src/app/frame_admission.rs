@@ -1,6 +1,7 @@
 //! Whether a delivered frame may be shown in the window as it is now.
 use bmux_frontend_runtime::presentation::PresentationIdentity;
 use bmux_tui::geometry::Rect;
+use bterm_native_renderer::RenderError;
 use switchy_error_derive::Error;
 
 use super::PresentationViewport;
@@ -31,6 +32,17 @@ pub(super) enum FrameRejection {
         received: PresentationIdentity,
         displayed: PresentationIdentity,
     },
+}
+
+/// Why a delivered frame was not shown.
+#[derive(Debug, Error)]
+pub(super) enum PresentError {
+    #[error("{0}")]
+    Rejected(#[from] FrameRejection),
+    #[error("native renderer unavailable")]
+    NoRenderer,
+    #[error("{0}")]
+    Render(#[from] RenderError),
 }
 
 impl FrameAdmission {
