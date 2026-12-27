@@ -89,6 +89,18 @@ impl PrivateListener {
         }))
     }
 
+    /// Where a program that knows nothing of bmux's long socket paths connects: the
+    /// path itself, or its short alias when the system's socket addresses cannot hold it.
+    pub(crate) fn unix_address(&self) -> bmux_error::Result<std::path::PathBuf> {
+        match &self.0 {
+            #[cfg(unix)]
+            Listening::Unix(listener) => listener
+                .local_addr()?
+                .ok_or_else(|| bmux_error::err!("the socket has no path")),
+            Listening::Pipe(_) => bmux_error::bail!("a named pipe is no Unix socket"),
+        }
+    }
+
     /// The client, once one connects; a Unix peer of another user is refused.
     pub(crate) async fn accept(mut self) -> bmux_error::Result<PrivateStream> {
         match &mut self.0 {

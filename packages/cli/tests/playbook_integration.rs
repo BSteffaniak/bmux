@@ -1735,7 +1735,8 @@ fn a_long_advance_ends_with_an_interactive_session() {
         .expect("failed to read ready message");
     let ready: serde_json::Value = serde_json::from_str(&ready).expect("ready message");
     let socket = ready["socket"].as_str().expect("socket path");
-    let mut stream = std::os::unix::net::UnixStream::connect(socket).expect("connect");
+    let address = bmux_socket_path::address(Path::new(socket)).expect("socket address");
+    let mut stream = std::os::unix::net::UnixStream::connect(address).expect("connect");
     stream
         .set_read_timeout(Some(std::time::Duration::from_secs(60)))
         .expect("read timeout");

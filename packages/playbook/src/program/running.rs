@@ -249,7 +249,8 @@ async fn begin(
     let place = target(&before, start.pane)?.id;
     let meeting = MeetingPlace::new()?;
     let listener = PrivateListener::bind(&IpcEndpoint::UnixSocket(meeting.socket()))?;
-    let pane_id = launch(client, session_id, place, start.split, &name, &meeting).await?;
+    let address = listener.unix_address()?;
+    let pane_id = launch(client, session_id, place, start.split, &name, address).await?;
     let (stream, size) =
         crate::rt::timeout_at(deadline, meet(client, session_id, pane_id, listener))
             .await
@@ -306,7 +307,7 @@ async fn launch(
     place: Uuid,
     split: Option<SplitDirection>,
     name: &str,
-    meeting: &MeetingPlace,
+    address: PathBuf,
 ) -> Result<Uuid> {
     let direction = match split {
         Some(SplitDirection::Horizontal) => tabs_commands::PaneDirection::Horizontal,
@@ -324,7 +325,7 @@ async fn launch(
         direction,
         Some(name.to_owned()),
         text(crate::sandbox::bmux_executable()?)?,
-        vec![PROGRAM_MODE.to_owned(), text(meeting.socket())?],
+        vec![PROGRAM_MODE.to_owned(), text(address)?],
     )
     .await
     .map_err(|error| bmux_error::err!("starting the program failed: {error}"))?
