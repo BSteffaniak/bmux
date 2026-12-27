@@ -98,9 +98,11 @@ session. The recorded script is read from disk, so it is reported even then; the
 exit status, last screen and lint of the program are not known. When a process
 cannot be ended, `stop` exits with 1, names it, and keeps the directory.
 
-A server that ends as asked ends the program with all it started. Only when it
-did not, and the program itself has ended, does `stop` look for what the program
-left (`nohup worker &` in a shell) by the number of its terminal session alone.
+A server that ends as asked ends the program with all it started. When it ends as
+asked but its cleanup fails, something the program started may be left running
+unreported. Only when it did not end as asked, and the program itself has ended,
+does `stop` look for what the program left (`nohup worker &` in a shell) by the
+number of its terminal session alone.
 Processes older than the program are another session's, and are left alone. On
 macOS start times come from a clock that can be set back, so there `stop` fails
 instead and names the process. One case remains in which it can end processes
