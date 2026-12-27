@@ -3007,15 +3007,18 @@
     timers.set(id, { id, fn, args, at: now + waitOf(delay), interval, level: timerLevel + 1, seq: timerOrder++ });
     return id;
   };
+  // A delay is a number of 32 bits: `Infinity` is 0, and so is what does not fit and turns negative.
   G.setTimeout = function (fn, ms, ...args) {
+    ms |= 0;
     const id = nextTimer++;
     if (typeof fn !== "function" && (fn = timerCode(fn, "Window setTimeout")) === undefined) return id;
-    return addTimer(id, fn, args, Math.max(0, Number(ms) || 0), null);
+    return addTimer(id, fn, args, Math.max(0, ms), null);
   };
   G.setInterval = function (fn, ms, ...args) {
+    ms |= 0;
     const id = nextTimer++;
     if (typeof fn !== "function" && (fn = timerCode(fn, "Window setInterval")) === undefined) return id;
-    const delay = Math.max(1, Number(ms) || 0);
+    const delay = Math.max(1, ms);
     return addTimer(id, fn, args, delay, delay);
   };
   // Runs `fn` as a task of the browser, which is no timer of the page: it neither waits longer in

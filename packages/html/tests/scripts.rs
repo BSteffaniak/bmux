@@ -343,6 +343,25 @@ macro_rules! script_suite {
             }
 
             #[test]
+            fn delays_of_timers_are_numbers_of_32_bits() {
+                let document = load(r#"<body><script>
+                    window.log = [];
+                    const set = (name, ms) => setTimeout(() => log.push(name + '@' + performance.now()), ms);
+                    set('infinity', Infinity); set('nan', NaN); set('none'); set('minus', -5); set('text', '7');
+                    set('part', 3.9); set('wrapped', 2 ** 31); set('around', 2 ** 32 + 2); set('object', { valueOf: () => 5 });
+                    const id = setInterval(() => { log.push('interval@' + performance.now()); clearInterval(id); }, Infinity);
+                    try { setTimeout(() => {}, Symbol()); } catch (e) { log.push(e.name); }
+                </script></body>"#);
+                while let Some(next) = document.next_wake().unwrap() {
+                    document.tick(next).unwrap();
+                }
+                assert_eq!(
+                    eval(&document, "log.join()"),
+                    "TypeError,infinity@0,nan@0,none@0,minus@0,wrapped@0,interval@1,around@2,part@3,object@5,text@7"
+                );
+            }
+
+            #[test]
             fn disclosures_toggle_with_events_and_activations() {
                 let document = load(r#"<body><details id="d"><summary id="s">More</summary><p>hidden body</p></details>
                     <script>window.toggles = 0; document.getElementById('d').addEventListener('toggle', () => toggles++);</script></body>"#);
