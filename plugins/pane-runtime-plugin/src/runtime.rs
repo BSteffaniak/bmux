@@ -29387,9 +29387,15 @@ exit 7"#
     /// `RuntimeStartPending`; the start goes on, and the next start of the
     /// session joins it rather than spawning a second first pane.
     ///
-    /// On one thread: the start cannot run before its caller has looked at the deadline.
+    /// The start needs the manager, which is held until the second caller has joined: even a zero
+    /// deadline passes only at the runtime's next timer tick, up to a millisecond later. The
+    /// second thread is for the timer while the start blocks the first.
     #[cfg(unix)]
-    #[switchy_async::test]
+    #[allow(
+        clippy::await_holding_lock,
+        reason = "holding it is what keeps the start from finishing"
+    )]
+    #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_start_outlasting_its_caller_finishes_and_is_joined() {
         use bmux_pane_runtime_state::SessionRuntimeManagerApi as _;
         let host = crate::runtime::PaneRuntimeHost::detached();
@@ -29406,6 +29412,7 @@ exit 7"#
         );
         let adapter = ServerSessionRuntimeAdapter::new(Arc::new(Mutex::new(manager)));
         let session = SessionId(crate::ids::new_uuid());
+        let held = adapter.inner.lock().unwrap();
         let pending = adapter
             .start_runtime_within(session, Some(Duration::ZERO))
             .await
@@ -29423,10 +29430,14 @@ exit 7"#
             "its caller is gone, but it starts"
         );
         // Joins the start in flight: a second start would fail "already exists".
-        adapter
-            .start_runtime_within(session, Some(Duration::from_secs(10)))
-            .await
-            .unwrap();
+        let mut joined = adapter.start_runtime_within(session, Some(Duration::from_secs(10)));
+        std::future::poll_fn(|cx| {
+            assert!(joined.as_mut().poll(cx).is_pending());
+            std::task::Poll::Ready(())
+        })
+        .await;
+        drop(held);
+        joined.await.unwrap();
         assert!(adapter.session_exists(session));
         // The start publishes its outcome before its entry ends (so a caller
         // joining in between reads it), so the entry may outlast the join
