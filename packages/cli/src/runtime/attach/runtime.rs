@@ -18109,7 +18109,14 @@ pub fn build_attach_help_lines_from(
             } if plugin_id == "bmux.tabs"
                 && matches!(
                     command_name.as_str(),
-                    "split-pane" | "zoom-pane" | "restart-pane"
+                    "split-pane"
+                        | "zoom-pane"
+                        | "restart-pane"
+                        | "swap-pane"
+                        | "rotate-panes"
+                        | "select-layout"
+                        | "break-pane"
+                        | "join-pane"
                 ) =>
             {
                 "Pane"

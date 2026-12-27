@@ -1535,6 +1535,20 @@ keybinding runtime "shift+h" = resize-pane "--direction left";
 keybinding runtime "shift+j" = resize-pane "--direction down";
 keybinding runtime "shift+k" = resize-pane "--direction up";
 keybinding runtime "shift+l" = resize-pane "--direction right";
+// Pane places: exchange with a neighbour, move all by one, arrange
+keybinding runtime "alt+shift+arrow_down" = swap-pane "--direction down";
+keybinding runtime "alt+shift+arrow_left" = swap-pane "--direction left";
+keybinding runtime "alt+shift+arrow_right" = swap-pane "--direction right";
+keybinding runtime "alt+shift+arrow_up" = swap-pane "--direction up";
+keybinding runtime "{" = swap-pane "--direction prev";
+keybinding runtime "}" = swap-pane "--direction next";
+keybinding runtime "shift+o" = rotate-panes "--direction next";
+keybinding runtime "shift+e" = select-layout "equal";
+keybinding runtime "shift+n" = select-layout "next";
+// Pane to a new tab, or to the previous or next one
+keybinding runtime "!" = break-pane;
+keybinding runtime "alt+arrow_left" = join-pane "prev";
+keybinding runtime "alt+arrow_right" = join-pane "next";
 // Pane zoom / close / restart
 keybinding runtime "r" = restart-pane;
 keybinding runtime "x" = close-active-pane;

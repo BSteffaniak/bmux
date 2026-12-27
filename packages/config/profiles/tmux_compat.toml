@@ -8,11 +8,16 @@ escape = "enter_mode insert"
 
 # After the prefix.
 [keybindings.runtime]
+"!"         = "plugin:bmux.tabs:break-pane"
 "%"         = "split_focused_vertical"
 "?"         = "show_help"
 "\""        = "split_focused_horizontal"
 "*"         = "plugin:bmux.tabs:toggle-floating-panes"
 "@"         = "plugin:bmux.tabs:toggle-pane-floating"
+"alt+o"     = "plugin:bmux.tabs:rotate-panes --direction next"
+"shift+e"   = "plugin:bmux.tabs:select-layout equal"
+"{"         = "plugin:bmux.tabs:swap-pane --direction prev"
+"}"         = "plugin:bmux.tabs:swap-pane --direction next"
 arrow_down  = "focus_down_pane"
 arrow_left  = "focus_left_pane"
 arrow_right = "focus_right_pane"
