@@ -1196,14 +1196,8 @@ async fn run_replay(
         for warning in &report.warnings {
             eprintln!("warning: {warning}");
         }
-        let code = report.exit_code();
-        let result = match code {
-            0 => "PASS",
-            1 => "FAIL",
-            _ => "UNDECIDED",
-        };
-        println!("verify {result}: {}", report.reason);
-        return Ok(code);
+        println!("verify {}: {}", report.result.word(), report.reason);
+        return Ok(report.result.exit_code());
     }
     let speed = replay::parse_speed(args.f64_option("speed")?)?;
     let idle_limit = replay::IdleLimit::parse(args.option("idle-limit").as_deref())?;
@@ -1230,13 +1224,11 @@ async fn load_timeline(
     if choice.is_explicit() && view_client.is_some() {
         bmux_error::bail!("--view-client shows a display; it excludes --pane and --size");
     }
+    let recording = resolve_supported_recording(owner, host, context, recording_id).await?;
     if !choice.is_explicit() {
-        let id = resolve_recording_summary(owner, host, context, recording_id)
-            .await?
-            .id;
         let directory = owner
             .recordings_root_for_command(context)?
-            .join(id.to_string());
+            .join(recording.id.to_string());
         if let Some(timeline) = export::display_timeline(&directory, view_client)? {
             return Ok(timeline);
         }
@@ -1321,7 +1313,7 @@ async fn run_verify_smoke(
     )
     .await?;
     println!("{}", serde_json::to_string_pretty(&report)?);
-    Ok(report.exit_code())
+    Ok(report.result.exit_code())
 }
 
 fn recording_plugin_error(error: recording_types::RecordingError) -> bmux_error::Error {
@@ -1602,6 +1594,21 @@ async fn resolve_recording_summary(
         .ok_or_else(|| bmux_error::err!("recording '{recording_id}' not found after resolving id"))
 }
 
+/// The recording, if this bmux reads its format.
+async fn resolve_supported_recording(
+    owner: &RecordingOwner,
+    host: &PluginHostServices,
+    context: &NativeCommandContext,
+    recording_id: &str,
+) -> Result<RecordingSummary> {
+    let recording = resolve_recording_summary(owner, host, context, recording_id).await?;
+    let directory = owner
+        .recordings_root_for_command(context)?
+        .join(recording.id.to_string());
+    export::ensure_supported_manifest(&directory)?;
+    Ok(recording)
+}
+
 async fn load_recording_events(
     owner: &RecordingOwner,
     host: &PluginHostServices,
@@ -1875,6 +1882,7 @@ fn parse_replay_mode(value: &str) -> Result<ReplayMode> {
 
 #[derive(Debug, Clone, serde::Serialize)]
 struct VerifySmokeReport {
+    result: VerifyResult,
     pass: bool,
     reason: String,
     compare_recording: Option<String>,
@@ -1883,19 +1891,93 @@ struct VerifySmokeReport {
     actual_output_len: Option<usize>,
     monotonic_timeline: bool,
     first_difference: Option<replay::Difference>,
-    /// Compared recordings that end before their writer finished them.
+    /// Compared recordings that do not hold all their panes wrote.
     warnings: Vec<String>,
 }
 
-impl VerifySmokeReport {
-    const fn exit_code(&self) -> i32 {
-        if self.pass {
-            0
-        } else if self.compare_recording.is_some() && self.first_difference.is_none() {
-            EXIT_VERIFY_UNDECIDED
-        } else {
-            1
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "UPPERCASE")]
+enum VerifyResult {
+    Pass,
+    Fail,
+    Undecided,
+}
+
+impl VerifyResult {
+    const fn word(self) -> &'static str {
+        match self {
+            Self::Pass => "PASS",
+            Self::Fail => "FAIL",
+            Self::Undecided => "UNDECIDED",
         }
+    }
+
+    const fn exit_code(self) -> i32 {
+        match self {
+            Self::Pass => 0,
+            Self::Fail => 1,
+            Self::Undecided => EXIT_VERIFY_UNDECIDED,
+        }
+    }
+}
+
+/// Why `recording` may lack some of what its panes wrote.
+fn incomplete(recording: &RecordingSummary, failures: &[RecordingFailure]) -> Option<String> {
+    let name = recording
+        .name
+        .clone()
+        .unwrap_or_else(|| recording.id.to_string());
+    if let Some(outcome) = outcome_of(recording, failures) {
+        return Some(format!(
+            "recording '{name}' is not complete: {}",
+            outcome.reason
+        ));
+    }
+    recording
+        .ended_epoch_ms
+        .is_none()
+        .then(|| format!("recording '{name}' is still running"))
+}
+
+/// What comparing `events` with `other` says. `warnings` name the recordings
+/// that are not complete.
+fn comparison_report(
+    events: &[RecordingEventEnvelope],
+    other: &[RecordingEventEnvelope],
+    compare_recording: &str,
+    ignored_kinds: Vec<String>,
+    warnings: Vec<String>,
+) -> VerifySmokeReport {
+    let compared = replay::compare_output(events, other);
+    let (result, reason) = if let Some(difference) = &compared.difference {
+        (VerifyResult::Fail, difference.to_string())
+    } else if compared.output_len == 0 {
+        (
+            VerifyResult::Undecided,
+            "neither recording has pane output to compare".to_string(),
+        )
+    } else if !warnings.is_empty() {
+        (
+            VerifyResult::Undecided,
+            "what was recorded is the same, but a recording is not complete".to_string(),
+        )
+    } else {
+        (
+            VerifyResult::Pass,
+            "the panes wrote the same output".to_string(),
+        )
+    };
+    VerifySmokeReport {
+        result,
+        pass: result == VerifyResult::Pass,
+        reason,
+        compare_recording: Some(compare_recording.to_string()),
+        ignored_kinds,
+        expected_output_len: Some(compared.output_len),
+        actual_output_len: Some(compared.other_output_len),
+        monotonic_timeline: is_monotonic(events) && is_monotonic(other),
+        first_difference: compared.difference,
+        warnings,
     }
 }
 
@@ -1908,46 +1990,34 @@ async fn verify_recording_report(
     ignore: Option<&str>,
 ) -> Result<VerifySmokeReport> {
     let ignore_rules = parse_ignore_rules(ignore);
+    // Before its events: a recording read while it ran may have ended since.
+    let recording = resolve_supported_recording(owner, host, context, recording_id).await?;
     let baseline = load_recording_events(owner, host, context, recording_id).await?;
     let baseline_filtered = apply_ignore_rules(&baseline, &ignore_rules);
     if let Some(other_id) = compare_recording {
+        let other_recording = resolve_supported_recording(owner, host, context, other_id).await?;
         let other = Box::pin(load_recording_events(owner, host, context, other_id)).await?;
         let other_filtered = apply_ignore_rules(&other, &ignore_rules);
         let failures = current_failures(host).await;
-        let mut warnings = Vec::new();
-        for id in [recording_id, other_id] {
-            let recording = resolve_recording_summary(owner, host, context, id).await?;
-            if let Some(outcome) = outcome_of(&recording, &failures) {
-                warnings.push(format!(
-                    "recording '{id}' is not complete: {}",
-                    outcome.reason
-                ));
-            }
-        }
-        let compared = replay::compare_output(&baseline_filtered, &other_filtered);
-        let reason = if let Some(difference) = &compared.difference {
-            difference.to_string()
-        } else if compared.output_len == 0 {
-            "neither recording has pane output to compare".to_string()
-        } else if !warnings.is_empty() {
-            "what was recorded is the same, but a recording is not complete".to_string()
-        } else {
-            "the panes wrote the same output".to_string()
-        };
-        return Ok(VerifySmokeReport {
-            pass: compared.difference.is_none() && compared.output_len > 0 && warnings.is_empty(),
-            reason,
-            compare_recording: Some(other_id.to_string()),
-            ignored_kinds: ignore_rules,
-            expected_output_len: Some(compared.output_len),
-            actual_output_len: Some(compared.other_output_len),
-            monotonic_timeline: is_monotonic(&baseline_filtered) && is_monotonic(&other_filtered),
-            first_difference: compared.difference,
+        let warnings = [&recording, &other_recording]
+            .into_iter()
+            .filter_map(|recording| incomplete(recording, &failures))
+            .collect();
+        return Ok(comparison_report(
+            &baseline_filtered,
+            &other_filtered,
+            other_id,
+            ignore_rules,
             warnings,
-        });
+        ));
     }
     let monotonic = is_monotonic(&baseline_filtered);
     Ok(VerifySmokeReport {
+        result: if monotonic {
+            VerifyResult::Pass
+        } else {
+            VerifyResult::Fail
+        },
         pass: monotonic,
         reason: if monotonic {
             "timeline integrity checks succeeded".to_string()
@@ -2026,6 +2096,48 @@ mod tests {
             export_output_path: None,
             error: None,
         }
+    }
+
+    #[test]
+    fn only_complete_recordings_of_the_same_output_pass() {
+        let summary = |ended: Option<u64>| -> RecordingSummary {
+            serde_json::from_value(serde_json::json!({
+                "id": Uuid::nil(), "name": "demo", "capture_input": false,
+                "started_epoch_ms": 1, "ended_epoch_ms": ended, "event_count": 1,
+                "payload_bytes": 2, "path": "/nonexistent",
+            }))
+            .unwrap()
+        };
+        let output = |data: &str| {
+            vec![RecordingEventEnvelope {
+                seq: 1,
+                mono_ns: 0,
+                wall_epoch_ms: 0,
+                session_id: None,
+                pane_id: None,
+                client_id: None,
+                kind: RecordingEventKind::PaneOutputRaw,
+                payload: RecordingPayload::Bytes {
+                    data: data.as_bytes().to_vec(),
+                },
+            }]
+        };
+        let verify = |ended, other: &str| {
+            let warnings = incomplete(&summary(ended), &[]).into_iter().collect();
+            let report =
+                comparison_report(&output("ok"), &output(other), "other", Vec::new(), warnings);
+            let json = serde_json::to_value(&report).unwrap();
+            assert_eq!(json["result"], report.result.word());
+            (
+                report.result.word(),
+                report.result.exit_code(),
+                report.warnings,
+            )
+        };
+        let running = vec!["recording 'demo' is still running".to_string()];
+        assert_eq!(verify(Some(2), "ok"), ("PASS", 0, Vec::new()));
+        assert_eq!(verify(None, "ok"), ("UNDECIDED", 2, running.clone()));
+        assert_eq!(verify(None, "no"), ("FAIL", 1, running));
     }
 
     fn with_recording(mut job: RecordingJob) -> RecordingJob {

@@ -375,7 +375,7 @@ fn export_recording_for_recording_dir(
     Ok(written)
 }
 
-fn ensure_supported_manifest(recording_dir: &Path) -> Result<()> {
+pub(crate) fn ensure_supported_manifest(recording_dir: &Path) -> Result<()> {
     #[derive(serde::Deserialize)]
     struct ManifestFormat {
         summary: ManifestSummary,
@@ -497,7 +497,6 @@ pub(crate) fn display_timeline(
     recording_dir: &Path,
     view_client: Option<Uuid>,
 ) -> Result<Option<Timeline>> {
-    ensure_supported_manifest(recording_dir)?;
     let Some(client) = select_display_client(recording_dir, view_client)? else {
         return Ok(None);
     };

@@ -31,7 +31,7 @@ recorded time, and at which step and speed.
 
 A pause of the recording is waited for 2 seconds of recorded time at most, and
 the position line says when one is shortened. `--idle-limit 0.5` sets another
-limit, more than 0, and `--idle-limit none` keeps every pause.
+limit, of 0.016 or more, and `--idle-limit none` keeps every pause.
 
 A terminal smaller than the recorded one shows the upper left part. Images are not
 shown.
@@ -65,9 +65,12 @@ both recordings. `verify-smoke` prints JSON.
 | --- | --- |
 | 0 | The panes wrote the same |
 | 1 | They differ |
-| 2 | An error, or nothing to tell by: neither recording has pane output, or no difference was found and one was interrupted |
+| 2 | An error, or nothing to tell by: neither recording has pane output, or no difference was found and one is not complete |
 
-A recording that was interrupted, or that failed, ends early. A warning says so.
+A recording that was interrupted, that failed or that still runs is not complete. A
+warning says so. An error before the command runs, such as a broken bmux
+configuration, exits with 1. The JSON's `result` is `PASS`, `FAIL` or `UNDECIDED`,
+the words the replay command prints.
 
 Without `--compare-recording`, only the order of the recording's events is
 checked, and the command exits with 1 when it is wrong.

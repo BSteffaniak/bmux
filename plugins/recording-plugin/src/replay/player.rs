@@ -37,8 +37,12 @@ impl IdleLimit {
         };
         let limit = Duration::try_from_secs_f64(seconds)
             .with_context(|| format!("invalid --idle-limit value '{seconds}'"))?;
-        if limit.is_zero() {
-            bail!("invalid --idle-limit value '{seconds}'; it must be more than 0");
+        // Shorter ones would play everything at once.
+        if limit < FRAME {
+            bail!(
+                "invalid --idle-limit value '{seconds}'; use {} or more",
+                FRAME.as_secs_f64()
+            );
         }
         Ok(Self(Some(nanos(limit))))
     }
@@ -436,7 +440,7 @@ mod tests {
         for wrong in [0.0, -1.0, f64::NAN, 33.0] {
             assert!(parse_speed(Some(wrong)).is_err());
         }
-        for wrong in ["", "0", "-1", "NaN", "inf", "soon"] {
+        for wrong in ["", "0", "0.015", "-1", "NaN", "inf", "soon"] {
             assert!(IdleLimit::parse(Some(wrong)).is_err(), "{wrong}");
         }
     }
