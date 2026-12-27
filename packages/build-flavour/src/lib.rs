@@ -620,6 +620,11 @@ fn make_executable(path: &Path) -> Result<(), String> {
 }
 
 #[cfg(not(unix))]
+#[allow(
+    clippy::missing_const_for_fn,
+    clippy::unnecessary_wraps,
+    reason = "it can fail on Unix"
+)]
 fn make_executable(_: &Path) -> Result<(), String> {
     Ok(())
 }
