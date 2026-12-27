@@ -297,6 +297,7 @@ fail-on-warnings = [
     "bmux_connections_plugin?/fail-on-warnings",
     "bmux_command_palette_plugin?/fail-on-warnings",
     "bmux_config/fail-on-warnings",
+    "bmux_config_composition/fail-on-warnings",
     "bmux_cpu_dispatch/fail-on-warnings",
     "bmux_diagnostic_log/fail-on-warnings",
     "bmux_contexts_plugin?/fail-on-warnings",
