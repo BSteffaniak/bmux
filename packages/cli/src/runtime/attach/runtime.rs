@@ -22992,7 +22992,12 @@ async fn handle_attach_mouse_event_at(
         let target_context =
             attach_mouse_target_context(view_state, mouse_event.column, mouse_event.row);
         if let Some(pane) = target_context.focus_target
-            && pointer_input_closes_selection(view_state, pane, mouse_event)
+            && pointer_input_closes_selection(
+                view_state,
+                pane,
+                mouse_event,
+                target_context.in_focused,
+            )
         {
             close_scrollback(client, view_state, pane).await;
         }
@@ -24299,6 +24304,17 @@ pub async fn handle_attach_mouse_gesture_action(
     }
 }
 
+/// Whether [`handle_attach_mouse_gesture_action`] runs `action`, so that the event is not also
+/// what it is without a gesture.
+const fn mouse_gesture_takes_event(action: &AttachEventAction) -> bool {
+    matches!(
+        action,
+        AttachEventAction::PluginCommand { .. }
+            | AttachEventAction::Ui(_)
+            | AttachEventAction::Ignore
+    )
+}
+
 pub fn resolve_mouse_gesture_action(
     view_state: &AttachViewState,
     gesture: &str,
@@ -24485,11 +24501,13 @@ const fn shift_overrides_pane_mouse(mouse_event: MouseEvent) -> bool {
 }
 
 /// Whether a click or the wheel is input for `pane`'s program, which a view that the mouse opened
-/// on its live screen does not hold: the view is closed for it, as for a key.
+/// on its live screen does not hold: the view is closed for it, as for a key. Cursor keys only
+/// scroll a program `in_focused`.
 fn pointer_input_closes_selection(
     view_state: &AttachViewState,
     pane: Uuid,
     mouse_event: MouseEvent,
+    in_focused: bool,
 ) -> bool {
     view_state.scrollback_active_for(pane)
         && !view_state.holds_input_for(pane)
@@ -24500,7 +24518,7 @@ fn pointer_input_closes_selection(
         )
         && !shift_overrides_pane_mouse(mouse_event)
         && (pane_mouse_protocol_reports_event(view_state, Some(pane), mouse_event.kind)
-            || wheel_scrolls_with_cursor_keys(view_state, pane, mouse_event.kind))
+            || (in_focused && wheel_scrolls_with_cursor_keys(view_state, pane, mouse_event.kind)))
 }
 
 /// Whether [`handle_attach_mouse_wheel_auto`] would scroll `pane`'s program (`less`, `man`) with
@@ -24518,9 +24536,10 @@ fn wheel_scrolls_with_cursor_keys(
     };
     config.effective_wheel_propagation() == bmux_config::MouseWheelPropagation::Auto
         && config.alternate_screen_wheel == bmux_config::AlternateScreenWheelBehavior::CursorKeys
-        && !config.gesture_actions.contains_key(gesture)
         && attach_pane_uses_alternate_screen(view_state, pane)
         && wheel_cursor_keys(view_state, pane, kind).is_some()
+        && !resolve_mouse_gesture_action(view_state, gesture)
+            .is_some_and(|action| mouse_gesture_takes_event(&action))
 }
 
 /// The pane a middle click pastes the primary selection into: the one under the pointer, unless
