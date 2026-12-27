@@ -1400,13 +1400,19 @@ where
                 Err(ControlServiceError::NotLeader {
                     leader_node_id: Some(leader_node_id),
                     leader_endpoint: Some(endpoint),
-                }) => match self
-                    .forward_mutation(&leader_node_id, &endpoint, request.clone())
-                    .await
-                {
-                    Err(error @ ControlServiceError::NotLeader { .. }) => error,
-                    result => return result,
-                },
+                }) => {
+                    let forwarded = Box::pin(self.forward_mutation(
+                        &leader_node_id,
+                        &endpoint,
+                        request.clone(),
+                    ));
+                    match node.unless_replaced(&seen, deadline, forwarded).await {
+                        // The command keeps its id: applied twice, it takes effect once.
+                        None => continue,
+                        Some(Err(error @ ControlServiceError::NotLeader { .. })) => error,
+                        Some(result) => return result,
+                    }
+                }
                 Err(
                     error @ ControlServiceError::NotLeader {
                         leader_node_id: None,
@@ -1581,21 +1587,16 @@ where
                     leader_node_id: Some(leader_node_id),
                     leader_endpoint: Some(endpoint),
                 }) => {
-                    let requested =
-                        self.request_worker_lease(&identity, &leader_node_id, &endpoint, &request);
-                    // A leader that was lost may never answer; its successor will.
-                    let requested = switchy_async::select! {
-                        result = requested => result,
-                        replaced = node.await_new_leader(&seen, deadline) => {
-                            if replaced {
-                                continue;
-                            }
-                            return Err(fail("the leader does not answer".into()));
-                        }
-                    };
-                    match requested {
-                        Err(error @ ControlServiceError::NotLeader { .. }) => error,
-                        result => return result,
+                    let requested = Box::pin(self.request_worker_lease(
+                        &identity,
+                        &leader_node_id,
+                        &endpoint,
+                        &request,
+                    ));
+                    match node.unless_replaced(&seen, deadline, requested).await {
+                        None => continue,
+                        Some(Err(error @ ControlServiceError::NotLeader { .. })) => error,
+                        Some(result) => return result,
                     }
                 }
                 Err(error @ ControlServiceError::NotLeader { .. }) => error,
@@ -1659,23 +1660,13 @@ where
                     leader_node_id,
                     leader_endpoint: Some(endpoint),
                 }) => {
-                    let forwarded =
-                        self.forward_linearizable_read(leader_node_id.as_deref(), &endpoint);
-                    // A leader that was lost may never answer; its successor will.
-                    let forwarded = switchy_async::select! {
-                        result = forwarded => result,
-                        replaced = node.await_new_leader(&seen, deadline) => {
-                            if replaced {
-                                continue;
-                            }
-                            return Err(ControlServiceError::RuntimeUnavailable {
-                                reason: "the leader does not answer".to_string(),
-                            });
-                        }
-                    };
-                    match forwarded {
-                        Err(error @ ControlServiceError::NotLeader { .. }) => error,
-                        result => return result,
+                    let forwarded = Box::pin(
+                        self.forward_linearizable_read(leader_node_id.as_deref(), &endpoint),
+                    );
+                    match node.unless_replaced(&seen, deadline, forwarded).await {
+                        None => continue,
+                        Some(Err(error @ ControlServiceError::NotLeader { .. })) => error,
+                        Some(result) => return result,
                     }
                 }
                 Err(

@@ -232,6 +232,14 @@ async fn a_follower_waits_for_the_next_leader_and_gives_up_without_a_quorum() {
         elected.leader.is_some() && elected.term > seen.term,
         "{elected:?}"
     );
+    // What was asked of the leader that was lost is given up then, though it never answers.
+    let unanswered = std::future::pending::<Result<(), ControlServiceError>>;
+    assert!(
+        nodes[1]
+            .unless_replaced(&seen, deadline, unanswered())
+            .await
+            .is_none()
+    );
 
     // No quorum is left to elect anyone: the wait ends at its deadline.
     let seen = nodes[1].status();
@@ -239,6 +247,12 @@ async fn a_follower_waits_for_the_next_leader_and_gives_up_without_a_quorum() {
     network.isolate(ids[2]);
     let deadline = bmux_plugin_sdk::rt::time::Instant::now() + Duration::from_millis(500);
     assert!(!nodes[1].await_new_leader(&seen, deadline).await);
+    assert!(matches!(
+        nodes[1]
+            .unless_replaced(&seen, deadline, unanswered())
+            .await,
+        Some(Err(ControlServiceError::RuntimeUnavailable { .. }))
+    ));
     for node in &nodes {
         node.shutdown().await.unwrap();
     }

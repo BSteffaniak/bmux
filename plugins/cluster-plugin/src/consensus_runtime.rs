@@ -952,6 +952,24 @@ impl ConsensusNode {
         )
     }
 
+    /// What the leader of `seen` answers to `asked`, or `None` once this node knows another: a
+    /// leader that was lost may never answer, and its successor will.
+    pub async fn unless_replaced<T>(
+        &self,
+        seen: &Status,
+        deadline: bmux_plugin_sdk::rt::time::Instant,
+        asked: impl std::future::Future<Output = Result<T, ControlServiceError>>,
+    ) -> Option<Result<T, ControlServiceError>> {
+        switchy_async::select! {
+            result = asked => Some(result),
+            replaced = self.await_new_leader(seen, deadline) => (!replaced).then(|| {
+                Err(ControlServiceError::RuntimeUnavailable {
+                    reason: "the leader does not answer".into(),
+                })
+            }),
+        }
+    }
+
     /// Runs `work` while the cluster makes progress (see [`Progress`]): `None`
     /// once nothing has moved for [`QUORUM_WAIT`].
     async fn while_progressing<T>(
