@@ -66,6 +66,9 @@ switches, CLI) feeds the same history.
   / `clear-tab-label` -- rename a tab for this view only, or show its shared
   name again (`rename-tab` renames it for everyone)
 
+Floating panes have their own commands and settings: see
+[`docs/floating-panes.md`](../../docs/floating-panes.md).
+
 Views are named by id or exact name; names are unique per user. Every
 attachment starts on its user's default view; attachments sharing a view
 share its arrangement and labels but each keeps its own selection.
