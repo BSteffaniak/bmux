@@ -31,7 +31,7 @@ use crate::works::{Kind, Start};
 const WAIT: Duration = Duration::from_millis(20);
 
 /// What `finish` makes of what was done, or the number of the error.
-fn done<T>(
+pub fn done<T>(
     rt: &mut Runtime,
     state: &State,
     result: Result<T, Failure>,
@@ -44,11 +44,11 @@ fn done<T>(
     }
 }
 
-fn given(args: &[Value], at: usize) -> Value {
+pub fn given(args: &[Value], at: usize) -> Value {
     args.get(at).cloned().unwrap_or_default()
 }
 
-fn flag(args: &[Value], at: usize) -> bool {
+pub fn flag(args: &[Value], at: usize) -> bool {
     matches!(args.get(at), Some(Value::Bool(true)))
 }
 
@@ -83,7 +83,7 @@ fn small(rt: &mut Runtime, args: &[Value], at: usize) -> JsResult<i32> {
 }
 
 /// The bits of a mode.
-fn bits(rt: &mut Runtime, args: &[Value], at: usize) -> JsResult<u32> {
+pub fn bits(rt: &mut Runtime, args: &[Value], at: usize) -> JsResult<u32> {
     integer(rt, args, at).map(|n| u32::try_from(n).unwrap_or(0))
 }
 
@@ -196,7 +196,7 @@ impl Define<'_> {
 
     /// Defines the `later` form of a function: `prepare` checks everything and gives the task,
     /// and what makes a value of its result.
-    fn later<T: Send + 'static, F>(
+    pub fn later<T: Send + 'static, F>(
         &mut self,
         name: &str,
         prepare: impl Fn(&mut Runtime, &State, &[Value]) -> JsResult<(Checked<T>, F)> + 'static,
@@ -246,12 +246,12 @@ impl Define<'_> {
                 let tell = rt.root_table().root(given(args, 0));
                 let args = args.get(1..).unwrap_or_default();
                 let begin = prepare(rt, &state, args)?;
-                state
+                let id = state
                     .works
                     .expect(rt, tell, begin, move |rt, state, result| {
                         done(rt, state, result, finish)
                     });
-                Ok(Value::Undefined)
+                Ok(number_of(id))
             });
     }
 
@@ -306,7 +306,10 @@ impl Define<'_> {
 
 /// A task and what makes a value of its result, for [`Define::add`].
 #[allow(clippy::unnecessary_wraps)] // What `prepare` returns.
-fn then<T, E: Into<Failure>, F>(task: Result<Task<T>, E>, finish: F) -> JsResult<(Checked<T>, F)>
+pub fn then<T, E: Into<Failure>, F>(
+    task: Result<Task<T>, E>,
+    finish: F,
+) -> JsResult<(Checked<T>, F)>
 where
     F: FnOnce(&mut Runtime, &State, T) -> JsResult<Value> + 'static,
 {
@@ -315,7 +318,7 @@ where
 
 /// For what has no result.
 #[allow(clippy::unnecessary_wraps)] // As what has one.
-const fn nothing(_rt: &mut Runtime, _state: &State, (): ()) -> JsResult<Value> {
+pub const fn nothing(_rt: &mut Runtime, _state: &State, (): ()) -> JsResult<Value> {
     Ok(Value::Undefined)
 }
 
@@ -362,7 +365,7 @@ fn define_watching(define: &mut Define<'_>) {
 
 /// The number of some work, for scripts.
 #[allow(clippy::cast_precision_loss)] // Far fewer than what a number can hold.
-const fn number_of(id: u64) -> Value {
+pub const fn number_of(id: u64) -> Value {
     Value::Number(id as f64)
 }
 

@@ -2,9 +2,12 @@ use std::ffi::OsString;
 use std::time::Duration;
 
 use bmux_cli_args::{Args as _, Command, Error, Parser};
-use bmux_js_host::{Access, Limits, Place};
+use bmux_js_host::{Access, Limits, Place, Ports};
 
 use crate::settings::{Around, Settings};
+
+/// The value of `--allow-listen` without a port.
+const ANY: &str = "*";
 
 bmux_cli_args::args! {
 #[derive(Debug)]
@@ -19,7 +22,7 @@ pub struct Cli {
     pub time_limit: Option<f64> [.long().value_name("SECONDS")],
     /// Stop the script when it runs this long without returning to the event loop.
     pub turn_limit: Option<f64> [.long().value_name("SECONDS")],
-    /// Restrict what the script may reach: no files but its own, no network, no other processes, unless allowed below or by `access` in the settings.
+    /// Restrict what the script may reach: no files but its own, no network, no servers, no other processes, unless allowed below or by `access` in the settings.
     pub permission: bool [.long()],
     /// Let a restricted script read PATH and what is in it; '*' for everything. Can be repeated, as the next.
     pub allow_fs_read: Vec<String> [.long().value_name("PATH").allow_hyphen_values(true)],
@@ -27,6 +30,8 @@ pub struct Cli {
     pub allow_fs_write: Vec<String> [.long().value_name("PATH").allow_hyphen_values(true)],
     /// Let a restricted script use the network.
     pub allow_net: bool [.long()],
+    /// Let a restricted script be a server on PORT, or without one, on any. Can be repeated.
+    pub allow_listen: Vec<String> [.long().value_name("PORT").num_args(0, 1).require_equals(true).default_missing_value(ANY)],
     /// Let a restricted script run programs and act on other processes.
     pub allow_child_process: bool [.long()],
     /// The script file (.js, .mjs, .cjs, .jsx, or TypeScript: .ts, .mts, .cts, .tsx) and its arguments.
@@ -79,6 +84,7 @@ impl Cli {
             ("--allow-fs-read", !self.allow_fs_read.is_empty()),
             ("--allow-fs-write", !self.allow_fs_write.is_empty()),
             ("--allow-net", self.allow_net),
+            ("--allow-listen", !self.allow_listen.is_empty()),
             ("--allow-child-process", self.allow_child_process),
         ];
         let settings = settings.permissions(around)?;
@@ -105,6 +111,14 @@ impl Cli {
         all.write
             .extend(places("--allow-fs-write", &self.allow_fs_write)?);
         all.network |= self.allow_net;
+        for text in &self.allow_listen {
+            all.listen.open(if text == ANY {
+                Ports::Every
+            } else {
+                let port = Ports::parse(text).map_err(|why| format!("--allow-listen: {why}"))?;
+                Ports::Only(vec![port])
+            });
+        }
         all.child_process |= self.allow_child_process;
         all.by_settings = by_settings;
         all.home.clone_from(&around.home);
@@ -170,7 +184,7 @@ mod tests {
     use crate::settings::{Around, Settings};
     #[cfg(unix)]
     use bmux_js_host::Place;
-    use bmux_js_host::{Access, Permissions};
+    use bmux_js_host::{Access, Permissions, Ports};
     use std::ffi::OsString;
     use std::time::Duration;
 
@@ -268,10 +282,58 @@ mod tests {
             "--allow-fs-read=/x",
             "--allow-fs-write=/x",
             "--allow-net",
+            "--allow-listen",
+            "--allow-listen=80",
             "--allow-child-process",
         ] {
             let error = access(&[flag], &open).unwrap_err();
             assert!(error.contains("needs --permission"), "{error}");
+        }
+    }
+
+    #[test]
+    fn ports_are_named_one_by_one_or_all_open() {
+        let settings = |listen| Settings {
+            restricted: true,
+            allow_listen: listen,
+            ..Settings::default()
+        };
+        let closed = settings(Ports::default());
+        let ports = |arguments: &[&str]| restricted(arguments, &closed).listen;
+        assert_eq!(ports(&[]), Ports::Only(vec![]));
+        let two = ["--allow-listen=80", "--allow-listen=8443"];
+        assert_eq!(ports(&two), Ports::Only(vec![80, 8443]));
+        // The next word is the script.
+        assert_eq!(ports(&["--allow-listen"]), Ports::Every);
+        assert_eq!(
+            ports(&["--allow-listen", "--allow-listen=80"]),
+            Ports::Every
+        );
+        let one = settings(Ports::Only(vec![3000]));
+        let more = restricted(&["--allow-listen=80"], &one).listen;
+        assert_eq!(more, Ports::Only(vec![3000, 80]));
+        assert_eq!(restricted(&["--allow-listen"], &one).listen, Ports::Every);
+        let every = settings(Ports::Every);
+        let same = restricted(&["--allow-listen=80"], &every).listen;
+        assert_eq!(same, Ports::Every);
+        assert_eq!(ports(&["--allow-net"]), Ports::default());
+        assert!(!restricted(&["--allow-listen"], &closed).network);
+
+        for (text, why) in [
+            ("0", "any free port"),
+            ("65536", "is no port"),
+            ("", "is no port"),
+            ("+80", "is no port"),
+            ("80,81", "is no port"),
+            ("80-90", "is no port"),
+            ("127.0.0.1:80", "an address cannot be named"),
+            ("::1", "an address cannot be named"),
+        ] {
+            let error = access(&[&format!("--allow-listen={text}")], &closed).unwrap_err();
+            assert!(
+                error.starts_with("--allow-listen: ") && error.contains(why),
+                "{error}"
+            );
         }
     }
 

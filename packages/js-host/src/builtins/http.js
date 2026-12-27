@@ -98,6 +98,7 @@
         return this;
       },
     });
+    lacking(Server, "http.Server", "listen");
     return Server;
   }
 

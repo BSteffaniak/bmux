@@ -4,14 +4,19 @@
   const { closed, inherit, lacking, lazily, unavailable } = require("internal/stand-ins");
   const net = require("net");
 
-  function Server(options, listener) {
-    if (!(this instanceof Server)) return new Server(options, listener);
-    if (typeof options === "function") [options, listener] = [{}, options];
-    net.Server.call(this, options);
-    if (listener) this.on("secureConnection", listener);
+  let Server;
+  function server() {
+    if (Server) return Server;
+    Server = function Server(options, listener) {
+      if (!(this instanceof Server)) return new Server(options, listener);
+      if (typeof options === "function") [options, listener] = [{}, options];
+      net.Server.call(this, options);
+      if (listener) this.on("secureConnection", listener);
+    };
+    inherit(Server, net.Server);
+    lacking(Server, "tls.Server", "listen setSecureContext getTicketKeys setTicketKeys addContext");
+    return Server;
   }
-  inherit(Server, net.Server);
-  lacking(Server, "tls.Server", "setSecureContext getTicketKeys setTicketKeys addContext");
 
   // One can be made: `http2-wrapper` does while it loads, to get at the class of `_parentWrap`.
   function socket() {
@@ -28,7 +33,7 @@
       _read() { this.destroy(unavailable("tls.TLSSocket.read")); }
       _write(chunk, encoding, callback) { callback(unavailable("tls.TLSSocket.write")); }
     }
-    lacking(TLSSocket, "tls.TLSSocket", "disableRenegotiation renegotiate exportKeyingMaterial setMaxSendFragment setServername setSession getSession getPeerCertificate getCertificate getPeerX509Certificate getX509Certificate setKeyCert getCipher getSharedSigalgs getEphemeralKeyInfo getFinished getPeerFinished getProtocol getTLSTicket isSessionReused enableTrace");
+    lacking(TLSSocket, "tls.TLSSocket", "connect disableRenegotiation renegotiate exportKeyingMaterial setMaxSendFragment setServername setSession getSession getPeerCertificate getCertificate getPeerX509Certificate getX509Certificate setKeyCert getCipher getSharedSigalgs getEphemeralKeyInfo getFinished getPeerFinished getProtocol getTLSTicket isSessionReused enableTrace");
     return TLSSocket;
   }
 
@@ -43,10 +48,10 @@
     DEFAULT_MIN_VERSION: "TLSv1.2",
     DEFAULT_MAX_VERSION: "TLSv1.3",
     rootCertificates: Object.freeze([]),
-    Server,
-    createServer(options, listener) { return new Server(options, listener); },
+    createServer(options, listener) { return new (server())(options, listener); },
   }, {
     SecureContext: () => closed("tls.SecureContext"),
+    Server: server,
     TLSSocket: socket,
   });
 })

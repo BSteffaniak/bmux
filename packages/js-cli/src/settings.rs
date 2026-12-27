@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use bmux_js_host::{Permissions, Place};
+use bmux_js_host::{Permissions, Place, Ports};
 
 /// What the settings of the `bmux.js` plugin say. By default, scripts may reach whatever the
 /// person who runs them may.
@@ -16,6 +16,8 @@ pub struct Settings {
     pub allow_fs_write: Vec<String>,
     /// `allow_net`: whether they may use the network.
     pub allow_net: bool,
+    /// `allow_listen`: the ports they may be servers on.
+    pub allow_listen: Ports,
     /// `allow_child_process`: whether they may run programs and act on other processes.
     pub allow_child_process: bool,
     pub install: InstallSettings,
@@ -44,6 +46,7 @@ impl Settings {
             ("allow_fs_read", !self.allow_fs_read.is_empty()),
             ("allow_fs_write", !self.allow_fs_write.is_empty()),
             ("allow_net", self.allow_net),
+            ("allow_listen", self.allow_listen != Ports::default()),
             ("allow_child_process", self.allow_child_process),
         ];
         if !self.restricted {
@@ -66,6 +69,7 @@ impl Settings {
             read: places("allow_fs_read", &self.allow_fs_read)?,
             write: places("allow_fs_write", &self.allow_fs_write)?,
             network: self.allow_net,
+            listen: self.allow_listen.clone(),
             child_process: self.allow_child_process,
             ..Permissions::default()
         }))
@@ -83,6 +87,7 @@ mod tests {
     use super::{Around, Settings};
     #[cfg(unix)]
     use bmux_js_host::Place;
+    use bmux_js_host::Ports;
 
     fn around() -> Around {
         Around {
@@ -108,6 +113,10 @@ mod tests {
             },
             Settings {
                 allow_net: true,
+                ..Settings::default()
+            },
+            Settings {
+                allow_listen: Ports::Every,
                 ..Settings::default()
             },
         ] {

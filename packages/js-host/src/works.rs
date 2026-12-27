@@ -226,14 +226,15 @@ impl Works {
         id
     }
 
-    /// [`Self::start`] for what is done elsewhere: `begin` gets what sends the result.
+    /// [`Self::start`] for what is done elsewhere: `begin` gets what sends the result. Returns its
+    /// number, too.
     pub fn expect<T: Send + 'static>(
         &self,
         rt: &Runtime,
         done: Rooted,
         begin: Result<impl FnOnce(Reply<T>), Failure>,
         finish: impl FnOnce(&mut Runtime, &State, Result<T, Failure>) -> JsResult<Value> + 'static,
-    ) {
+    ) -> u64 {
         let id = self.number();
         let work = Work {
             done,
@@ -249,6 +250,7 @@ impl Works {
             Ok(begin) => begin(self.pool.reply(id)),
             Err(failure) => self.pool.done(id, Box::new(failure)),
         }
+        id
     }
 
     /// Whether the program goes on for this work.

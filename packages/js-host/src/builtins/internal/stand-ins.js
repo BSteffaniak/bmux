@@ -6,7 +6,8 @@
   const { fail } = require("internal/errors");
   const { defineProperty, setPrototypeOf } = Object;
 
-  const unavailable = (what) => fail(Error, "ERR_METHOD_NOT_IMPLEMENTED", `Node's ${what}() is not available in bmux js`);
+  // (`how` starts with a space.)
+  const unavailable = (what, how = "") => fail(Error, "ERR_METHOD_NOT_IMPLEMENTED", `Node's ${what}()${how} is not available in bmux js`);
   const last = (what) => what.slice(what.lastIndexOf(".") + 1);
 
   // A function that throws, or rejects its promise.

@@ -29,6 +29,7 @@ use settings::Around;
 /// Exit code for wrong arguments.
 const USAGE: u8 = 2;
 
+pub use bmux_js_host::Ports;
 pub use prompt::restore_terminal;
 pub use settings::{InstallSettings, Settings, wrong as wrong_settings};
 

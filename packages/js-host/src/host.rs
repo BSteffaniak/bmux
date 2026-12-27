@@ -169,7 +169,7 @@ pub struct State {
     /// What runs on other threads.
     pub works: Works,
     /// What is kept for objects of Node's modules.
-    pub held: Held,
+    pub held: Rc<Held>,
     /// Node's modules that a script used.
     pub builtins: RefCell<Builtins>,
     /// This.
@@ -361,7 +361,7 @@ impl Host {
             hooks: RefCell::default(),
             outputs: RefCell::default(),
             works: Works::default(),
-            held: Held::default(),
+            held: Rc::default(),
             builtins: RefCell::default(),
             resolver: Resolver::new(ModuleFiles::new(Rc::clone(&machine))),
             machine,

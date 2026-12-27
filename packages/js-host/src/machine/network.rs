@@ -1,26 +1,23 @@
-//! Asking HTTP servers, for `fetch`. One thread works for all requests; a few more only look up
-//! names, which the system does no other way.
+//! Asking HTTP servers, for `fetch`.
 
 use std::error::Error as _;
 use std::io;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use rustls_platform_verifier::Verifier;
-use switchy_async::net_runtime::runtime::Runtime;
 use switchy_async::net_runtime::task::JoinHandle;
 use switchy_async::net_runtime::time::timeout;
-use switchy_async::{Builder, net_runtime};
 use switchy_http::native::{Client, Error, PoolConfig, Response};
 use switchy_http_wire::{Error as Wire, Limits};
 
 use super::tasks::Reply;
 use super::trust::{self, Load};
+use super::worker::Worker;
 use crate::packing::{Broken, Mode, Options, Packer, Progress};
 
-/// Threads that look up names.
-const LOOKUPS: u16 = 4;
 /// The most output of one read, and the most a decoder keeps before the next takes it.
 const PIECE: usize = 64 * 1024;
 /// Codings on top of each other that a response may have.
@@ -137,20 +134,24 @@ fn trouble(error: &Error, step: &'static str) -> Trouble {
 pub struct Network {
     client: Client,
     times: Times,
-    /// Gone at the end, without waiting for its threads.
-    runtime: Option<Runtime>,
+    worker: Rc<Worker>,
     /// The bytes that all decoders take.
     held: Arc<AtomicUsize>,
 }
 
 impl Network {
     /// `with_proxies`: those that the environment names are used.
-    pub fn new(times: Times, with_proxies: bool) -> io::Result<Self> {
-        Self::with_trust(times, with_proxies, Verifier::new)
+    pub fn new(worker: Rc<Worker>, times: Times, with_proxies: bool) -> io::Result<Self> {
+        Self::with_trust(worker, times, with_proxies, Verifier::new)
     }
 
     /// `load` finds the certificates that are trusted.
-    fn with_trust(times: Times, with_proxies: bool, load: Load) -> io::Result<Self> {
+    fn with_trust(
+        worker: Rc<Worker>,
+        times: Times,
+        with_proxies: bool,
+        load: Load,
+    ) -> io::Result<Self> {
         let builder = Client::builder()
             .connect_timeout(times.connect)
             .tls_config(trust::config(load).map_err(io::Error::other)?)
@@ -176,17 +177,10 @@ impl Network {
             builder.no_proxy()
         };
         let client = builder.build().map_err(io::Error::other)?;
-        let mut builder = Builder::new_multi_thread();
-        builder
-            .worker_threads(1)
-            .max_blocking_threads(LOOKUPS)
-            .thread_name("bmux-js-network");
-        // (`builder.build()` makes one of the selected backend, which in a plugin is that of its host.)
-        let runtime = net_runtime::build(&builder).map_err(io::Error::other)?;
         Ok(Self {
             client,
             times,
-            runtime: Some(runtime),
+            worker,
             held: Arc::default(),
         })
     }
@@ -210,9 +204,6 @@ impl Network {
 
     /// Asks a server, and tells `reply` how the response starts.
     pub fn open(&self, exchange: &Exchange, ask: Ask, reply: Reply<Result<Head, Trouble>>) {
-        let Some(runtime) = &self.runtime else {
-            return;
-        };
         let mut request = self.client.request(&ask.method, &ask.url);
         for (name, value) in &ask.headers {
             request = request.header(name, value);
@@ -221,7 +212,7 @@ impl Network {
             request = request.body(ask.body);
         }
         let (times, shared) = (self.times, Arc::clone(&exchange.shared));
-        exchange.work(runtime.spawn(async move {
+        exchange.work(self.worker.spawn(async move {
             let response = match timeout(times.head, request.send()).await {
                 Ok(Ok(response)) => response,
                 Ok(Err(error)) => return reply.send(Ok(Err(trouble(&error, "connecting")))),
@@ -249,15 +240,12 @@ impl Network {
 
     /// Tells `reply` the next piece of the body, which is empty at its end.
     pub fn read(&self, exchange: &Exchange, reply: Reply<Result<Vec<u8>, Trouble>>) {
-        let Some(runtime) = &self.runtime else {
-            return;
-        };
         let Some(mut body) = exchange.shared.take() else {
             reply.send(Ok(Ok(Vec::new())));
             return;
         };
         let (times, shared) = (self.times, Arc::clone(&exchange.shared));
-        exchange.work(runtime.spawn(async move {
+        exchange.work(self.worker.spawn(async move {
             let result = body.next(times.body).await;
             // At the end, or if it is broken, the rest goes at once.
             let goes_on = matches!(&result, Ok(piece) if !piece.is_empty());
@@ -265,14 +253,6 @@ impl Network {
             drop(shared);
             reply.send(Ok(result));
         }));
-    }
-}
-
-impl Drop for Network {
-    fn drop(&mut self) {
-        if let Some(runtime) = self.runtime.take() {
-            runtime.shutdown_background();
-        }
     }
 }
 
@@ -519,13 +499,18 @@ fn decoders(head: &Head) -> Vec<Decoder> {
 mod tests {
     use super::super::tasks::Pool;
     use super::super::trust::tests::{root, servers};
-    use super::{Ask, Exchange, Head, Network, Times, Trouble};
+    use super::{Ask, Exchange, Head, Network, Times, Trouble, Worker};
     use rustls::pki_types::CertificateDer;
     use rustls_platform_verifier::Verifier;
     use std::io::{Read as _, Write as _};
     use std::net::TcpListener;
+    use std::rc::Rc;
     use std::sync::OnceLock;
     use std::time::Duration;
+
+    fn worker() -> Rc<Worker> {
+        Rc::new(Worker::new().unwrap())
+    }
 
     const LONG: Duration = Duration::from_secs(20);
     const SHORT: Duration = Duration::from_millis(100);
@@ -574,7 +559,7 @@ mod tests {
             head: SHORT,
             ..times()
         };
-        let network = Network::new(head, false).unwrap();
+        let network = Network::new(worker(), head, false).unwrap();
         let (_exchange, pool) = open(&network, &silent_after(b"HTTP/1.1 200 OK\r\n"));
         assert_eq!(result::<Head>(&pool).unwrap(), Err(late("head")));
 
@@ -582,7 +567,7 @@ mod tests {
             body: SHORT,
             ..times()
         };
-        let network = Network::new(body, false).unwrap();
+        let network = Network::new(worker(), body, false).unwrap();
         let answer = b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nabc";
         let (exchange, pool) = open(&network, &silent_after(answer));
         assert_eq!(result::<Head>(&pool).unwrap().unwrap().status, 200);
@@ -613,12 +598,12 @@ mod tests {
             connect: SHORT,
             ..times()
         };
-        let network = Network::new(connect, false).unwrap();
+        let network = Network::new(worker(), connect, false).unwrap();
         let (_exchange, pool) = open(&network, &url);
         let late = Trouble::new("timeout", "connecting");
         assert_eq!(result::<Head>(&pool).unwrap(), Err(late));
 
-        let network = Network::new(times(), false).unwrap();
+        let network = Network::new(worker(), times(), false).unwrap();
         let (exchange, pool) = open(&network, &url);
         assert!(!pool.wait(SHORT));
         drop(exchange);
@@ -629,7 +614,7 @@ mod tests {
     fn decoders_are_counted_while_a_body_waits() {
         // The start of gzip data that goes on.
         let answer = b"HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\n\r\n\x1f\x8b\x08\0\0\0\0\0\0\x03\0\x03\0\xfc\xffabc";
-        let network = Network::new(times(), false).unwrap();
+        let network = Network::new(worker(), times(), false).unwrap();
         let (exchange, pool) = open(&network, &silent_after(answer));
         result::<Head>(&pool).unwrap().unwrap();
         assert_eq!(network.held(), 0);
@@ -653,8 +638,8 @@ mod tests {
                 provider,
             )
         };
-        let trusting = Network::with_trust(times(), false, trusting).unwrap();
-        let other = Network::with_trust(times(), false, other).unwrap();
+        let trusting = Network::with_trust(worker(), times(), false, trusting).unwrap();
+        let other = Network::with_trust(worker(), times(), false, other).unwrap();
         for (network, is_trusted) in [(&trusting, true), (&other, false)] {
             for (name, url, trusted, unknown) in servers(&root) {
                 let (_exchange, pool) = open(network, &url);
@@ -676,7 +661,7 @@ mod tests {
     #[test]
     fn only_https_needs_certificates_of_the_system() {
         let none = |_| Err(rustls::Error::General("none".to_string()));
-        let network = Network::with_trust(times(), false, none).unwrap();
+        let network = Network::with_trust(worker(), times(), false, none).unwrap();
         let answer = b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n";
         let (_exchange, pool) = open(&network, &silent_after(answer));
         assert_eq!(result::<Head>(&pool).unwrap().unwrap().status, 200);
@@ -688,11 +673,12 @@ mod tests {
 
     #[test]
     fn the_end_waits_for_no_request() {
-        let network = Network::new(times(), false).unwrap();
+        let network = Network::new(worker(), times(), false).unwrap();
         let (_exchange, pool) = open(&network, &silent_after(b""));
         let start = std::time::Instant::now();
         drop(network);
         assert!(start.elapsed() < LONG);
-        assert!(result::<Head>(&pool).is_err());
+        // (What waited is gone, or was told so.)
+        assert!(!matches!(result::<Head>(&pool), Ok(Ok(_))));
     }
 }

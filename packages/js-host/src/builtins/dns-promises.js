@@ -10,8 +10,16 @@
   lacking(Resolver, "dns.promises.Resolver", "getServers setServers setLocalAddress");
 
   const { getDefaultResultOrder, setDefaultResultOrder } = dns;
-  const exports = { Resolver, getDefaultResultOrder, setDefaultResultOrder };
-  for (const name of `lookup lookupService ${NAMES}`.split(" ")) exports[name] = refusing(`dns.promises.${name}`, true);
+  function lookup(hostname, options) {
+    return new Promise((resolve, reject) => {
+      dns.lookup(hostname, options, (error, address, family) => {
+        if (error) reject(error);
+        else resolve(options?.all ? address : { address, family });
+      });
+    });
+  }
+  const exports = { Resolver, lookup, getDefaultResultOrder, setDefaultResultOrder };
+  for (const name of `lookupService ${NAMES}`.split(" ")) exports[name] = refusing(`dns.promises.${name}`, true);
   for (const name of Object.keys(dns)) {
     if (name !== "promises" && typeof dns[name] === "string") exports[name] = dns[name];
   }

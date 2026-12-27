@@ -393,6 +393,36 @@ fn options_restrict_what_a_script_reaches() {
     assert!(err.contains("--allow-net needs --permission"), "{err}");
 }
 
+/// Being a server, and asking one, are apart.
+#[test]
+fn options_say_which_ports_a_script_serves_on() {
+    let serve = "const net = require('net'); const server = net.createServer(); \
+                 server.on('error', (e) => console.log(e.code, e.message)); \
+                 server.listen(Number(process.argv[2]), '127.0.0.1', () => { \
+                 console.log('serves', process.permission.has('listen')); \
+                 net.connect(server.address().port, '127.0.0.1').on('error', (e) => console.log(e.code)); \
+                 server.close(); });";
+    let printed = |options: &[&str], port: &str| {
+        let arguments = [&["--permission"], options, &["-e", serve, "x", port]].concat();
+        let (code, out, err) = run(&arguments);
+        assert_eq!((code, err.as_str()), (0, ""), "{options:?}");
+        out
+    };
+    let any = printed(&["--allow-listen"], "0");
+    assert_eq!(any, "serves true\nERR_ACCESS_DENIED\n");
+    let closed = printed(&["--allow-listen=80", "--allow-net"], "8080");
+    assert!(
+        closed.starts_with("ERR_ACCESS_DENIED Port 8080 may not be served on")
+            && closed.ends_with("To open it: --allow-listen=8080\n"),
+        "{closed}"
+    );
+    let any = printed(&["--allow-listen=80"], "0");
+    assert!(any.ends_with("To open it: --allow-listen\n"), "{any}");
+    let (code, out, err) = run(&["--permission", "--allow-listen=0", "-p", "1"]);
+    assert_eq!((code, out.as_str()), (2, ""));
+    assert!(err.contains("--allow-listen: 0 is any free port"), "{err}");
+}
+
 /// `fs` and the standard streams.
 #[test]
 fn standard_input_and_output_are_files() {

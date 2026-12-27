@@ -190,6 +190,7 @@ fn define_process(rt: &mut Runtime, state: &Rc<State>, natives: Gc) {
             "fs.read" => &[Need::Read],
             "fs.write" => &[Need::Write],
             "net" => &[Need::Network],
+            "listen" => &[Need::Listen],
             "child" => &[Need::ChildProcess],
             _ => return Ok(Value::Bool(false)),
         };

@@ -82,7 +82,7 @@ fn what_cannot_act_yet_says_so() {
         const { createHook } = require("async_hooks");
         const attempt = (act) => {
             try { act(); console.log("nothing"); } catch (error) {
-                console.log(error.code, error.message.replace(/^Node's (.*)\(\) is not available in bmux js$/, "$1"));
+                console.log(error.code, error.message.replace(/^Node's (.*)\(\)( .*)? is not available in bmux js$/, "$1$2"));
             }
         };
         attempt(() => http.request("http://localhost"));
@@ -92,12 +92,13 @@ fn what_cannot_act_yet_says_so() {
         attempt(() => http.ServerResponse.prototype.writeHead.call({}, 200));
         attempt(() => require("https").get("https://localhost"));
         attempt(() => require("https").createServer().listen(0));
-        attempt(() => net.connect(80));
-        attempt(() => new net.Socket().connect(80));
+        attempt(() => net.connect("/path"));
+        attempt(() => net.createServer().listen("/path"));
         attempt(() => new net.Socket({ fd: 1 }));
+        attempt(() => new (require("tls").TLSSocket)().connect(80));
         attempt(() => require("tls").connect({ port: 1 }));
         attempt(() => new (require("tls").TLSSocket)().getPeerCertificate());
-        attempt(() => dns.lookup("localhost", () => {}));
+        attempt(() => dns.reverse("127.0.0.1", () => {}));
         attempt(() => new dns.Resolver().resolve4("localhost", () => {}));
         attempt(() => require("child_process").spawnSync("true"));
         attempt(() => new (require("child_process").ChildProcess)().spawn());
@@ -109,24 +110,25 @@ fn what_cannot_act_yet_says_so() {
         attempt(() => createHook({}).enable());
         attempt(() => new (require("console").Console)(process.stdout));
         const socket = new net.Socket();
-        socket.on("error", (error) => console.log("error", error.code, error.message));
+        socket.on("error", (error) => console.log("error", error.message));
         socket.write("x");
-        dns.promises.lookup("localhost").catch((error) => console.log("rejected", error.message));
+        dns.promises.resolve4("localhost").catch((error) => console.log("rejected", error.message));
     "#);
     let expected = [
         "http.request",
-        "net.Server.listen",
+        "http.Server.listen",
         "http.Agent.createConnection",
         "http.ServerResponse",
         "http.ServerResponse.writeHead",
         "https.get",
-        "net.Server.listen",
-        "net.connect",
-        "net.Socket.connect",
-        "net.Socket",
+        "tls.Server.listen",
+        "net.connect with a path",
+        "net.Server.listen with a path",
+        "net.Socket with fd or onread",
+        "tls.TLSSocket.connect",
         "tls.connect",
         "tls.TLSSocket.getPeerCertificate",
-        "dns.lookup",
+        "dns.reverse",
         "dns.Resolver.resolve4",
         "child_process.spawnSync",
         "child_process.ChildProcess.spawn",
@@ -147,8 +149,8 @@ fn what_cannot_act_yet_says_so() {
     assert_eq!(
         lines[expected.len()..],
         [
-            "error ERR_METHOD_NOT_IMPLEMENTED Node's net.Socket.write() is not available in bmux js",
-            "rejected Node's dns.promises.lookup() is not available in bmux js",
+            "error Socket is closed",
+            "rejected Node's dns.promises.resolve4() is not available in bmux js",
         ]
     );
 
