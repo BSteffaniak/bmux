@@ -328,10 +328,6 @@ pub(crate) fn client_connected(host: &crate::runtime::PaneRuntimeHost, client: C
 pub(crate) fn client_disconnected(host: &crate::runtime::PaneRuntimeHost, client: ClientId) {
     super::output_push::forget_client(host, client.0);
     host.image_contents.forget_client(client);
-    with_restrictions(host, |r| {
-        r.input_denied.remove(&client);
-        r.pinned.remove(&client);
-    });
     let stream = with_clients(host, |clients| {
         clients.connected.remove(&client);
         clients.detach_disallowed.remove(&client);
@@ -355,6 +351,11 @@ pub(crate) fn client_disconnected(host: &crate::runtime::PaneRuntimeHost, client
                 .set_client_write_permission(session, client, false);
         }
     }
+    // Last: a read-only client must not count as one that types on its way out.
+    with_restrictions(host, |r| {
+        r.input_denied.remove(&client);
+        r.pinned.remove(&client);
+    });
 }
 
 fn epoch_ms() -> u64 {
@@ -376,6 +377,11 @@ pub(crate) fn mark_test_observer(
         .unwrap()
         .clients
         .insert(client, (Uuid::nil(), session));
+}
+
+#[cfg(test)]
+pub(crate) fn deny_test_input(host: &crate::runtime::PaneRuntimeHost, client: ClientId) {
+    with_restrictions(host, |r| r.input_denied.insert(client)).unwrap();
 }
 
 #[cfg(test)]

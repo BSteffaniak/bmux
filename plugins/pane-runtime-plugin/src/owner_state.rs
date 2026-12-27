@@ -22,7 +22,7 @@ use std::pin::Pin;
 use bmux_contexts_plugin_api::{
     contexts_bindings_events_v1, contexts_bindings_v1, contexts_cleared_selections_v1,
 };
-use bmux_session_models::SessionId;
+use bmux_session_models::{ClientId, SessionId};
 use switchy_thread::sync::{Arc, RwLock};
 use switchy_uuid::Uuid;
 
@@ -291,6 +291,55 @@ pub(crate) fn follow_cleared_selections(
     )
 }
 
+/// Follow which clients are focused (`clients-watching-v1`) for the panes' focus events, each
+/// time the clients plugin registers it. While it is not running, every client is.
+pub(crate) fn follow_client_focus(
+    tasks: &bmux_plugin_sdk::HostAsyncHandle,
+    bus: Arc<bmux_plugin::EventBus>,
+    host: crate::runtime::PaneRuntimeHost,
+) -> Result<(), String> {
+    use crate::runtime::focus_events::set_client_focus;
+    use bmux_clients_plugin_api::clients_watching_v1::{STATE_KIND, Watching};
+
+    let apply = move |watching: Option<&Watching>| {
+        let clients = |ids: &[Uuid]| ids.iter().copied().map(ClientId).collect::<Vec<_>>();
+        let watching = watching.map(|now| (clients(&now.watched), clients(&now.unwatched)));
+        set_client_focus(
+            &host,
+            watching
+                .as_ref()
+                .map(|(watched, unwatched)| (watched.as_slice(), unwatched.as_slice())),
+        );
+    };
+    tasks.spawn_background("pane-runtime-client-focus", move |mut cancellation| async move {
+        let kind = STATE_KIND;
+        loop {
+            let (initial, mut published) = switchy_async::select! {
+                () = cancellation.cancelled() => return Ok(()),
+                ready = bus.subscribe_state_when_registered::<Watching>(&kind) => match ready {
+                    Ok(ready) => ready,
+                    // As for the cleared selections: the bus closed first.
+                    Err(bmux_plugin::EventBusError::Closed) => return Ok(()),
+                    Err(error) => return Err(error.to_string()),
+                }
+            };
+            apply(Some(&initial));
+            loop {
+                let changed = switchy_async::select! {
+                    () = cancellation.cancelled() => return Ok(()),
+                    changed = published.changed() => changed,
+                };
+                if changed.is_err() {
+                    break;
+                }
+                let watching = published.borrow_and_update().clone();
+                apply(Some(&watching));
+            }
+            apply(None);
+        }
+    })
+}
+
 /// Keep attached-client local input fast paths coherent with out-of-band
 /// selection changes published by the clients plugin (for example `follow`
 /// or `set-current-session` moving a client away from its attached stream).
@@ -300,7 +349,6 @@ pub(crate) fn follow_client_selection_events(
     host: crate::runtime::PaneRuntimeHost,
 ) -> Result<(), String> {
     use bmux_clients_plugin_api::clients_events::{ClientEvent, EVENT_KIND};
-    use bmux_session_models::ClientId;
     use switchy_async::sync::broadcast::error::RecvError;
 
     tasks.spawn_background(

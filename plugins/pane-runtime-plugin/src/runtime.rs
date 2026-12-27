@@ -6,6 +6,7 @@ mod directional_focus;
 mod durable_capture;
 mod environment;
 pub(crate) mod execution;
+pub(crate) mod focus_events;
 pub(crate) mod human_input;
 #[cfg(test)]
 mod ingest_bench;
@@ -1948,6 +1949,8 @@ struct SessionRuntimeManager {
     /// Names clients gave themselves, shown to other clients as the owner of
     /// a session's size.
     client_labels: BTreeMap<ClientId, String>,
+    /// Clients whose terminal does not have focus (see `focus_events`).
+    unfocused_clients: BTreeSet<ClientId>,
     pane_exit_tx: mpsc::UnboundedSender<PaneExitEvent>,
     host: PaneRuntimeHost,
     /// The scrollback each pane's grid keeps (`general.scrollback_limit`).
@@ -2819,6 +2822,8 @@ struct PaneRuntimeHandle {
     output_dirty: Arc<OutputPending>,
     mouse_protocol_state: Arc<switchy_thread::sync::Mutex<AttachMouseProtocolState>>,
     input_mode_state: Arc<switchy_thread::sync::Mutex<AttachInputModeState>>,
+    /// Tells the program when the pane gains and loses focus, while it wants to know.
+    focus_events: Arc<focus_events::FocusEvents>,
     padding_override: Option<PanePaddingSpec>,
     padding_preview: Option<PanePaddingSpec>,
     padding_override_persistence: PanePaddingOverridePersistence,
@@ -2849,6 +2854,8 @@ pub(crate) enum PaneRuntimeCommand {
     /// generates it). Written as the server's own input, but a reply that
     /// cannot be written does not end the pane.
     Reply(Vec<u8>),
+    /// The pane gained or lost focus, for a program that wants to know (see `focus_events`).
+    Focus(bool),
     /// A producer fence must be ordered behind every already-admitted PTY write.
     InputFence(switchy_thread::sync::mpsc::SyncSender<()>),
     Input(Vec<u8>),
@@ -8443,6 +8450,7 @@ impl SessionRuntimeManager {
             pending_layout_revisions: BTreeMap::new(),
             viewport_settings: viewport_owner::ViewportSettings::default(),
             client_labels: BTreeMap::new(),
+            unfocused_clients: BTreeSet::new(),
             pane_exit_tx,
             host,
             grid_limits: GridLimits::default(),
@@ -8998,6 +9006,9 @@ impl SessionRuntimeManager {
             AttachInputModeState::default(),
         ));
         let input_mode_state_for_reader = Arc::clone(&input_mode_state);
+        let focus_events = Arc::new(focus_events::FocusEvents::new(input_tx.clone()));
+        let focus_events_for_reader = Arc::clone(&focus_events);
+        let focus_events_for_input = Arc::downgrade(&focus_events);
 
         #[cfg(feature = "image-registry")]
         let image_config = self.image_settings.clone();
@@ -9354,7 +9365,9 @@ impl SessionRuntimeManager {
             let console_query = bmux_pty::behavior().startup_cursor_query;
             let early_writer = if console_query {
                 match pty_pair.master.take_writer() {
-                    Ok(writer) => Some(pty_writer::PtyWriter::new(Box::new(writer))),
+                    Ok(writer) => Some(pty_writer::PtyWriter::new(Box::new(
+                        focus_events::PasteWatch::new(writer, focus_events_for_input.clone()),
+                    ))),
                     Err(error) => {
                         fail_startup!(format!("failed to open startup PTY writer: {error}"));
                         return;
@@ -9652,7 +9665,12 @@ impl SessionRuntimeManager {
                 || {
                     master
                         .take_writer()
-                        .map(|writer| pty_writer::PtyWriter::new(Box::new(writer)))
+                        .map(|writer| {
+                            pty_writer::PtyWriter::new(Box::new(focus_events::PasteWatch::new(
+                                writer,
+                                focus_events_for_input.clone(),
+                            )))
+                        })
                 },
                 Ok,
             ) {
@@ -10095,6 +10113,8 @@ impl SessionRuntimeManager {
                                         ),
                                     );
                                 }
+                                focus_events_for_reader
+                                    .set_modes(modes.focus_events, modes.bracketed_paste);
                                 let Ok(mut output) = reader_output.lock() else { break; };
                                 output.push_parsed(chunk, ChunkBoundary::of(&grid));
                                 #[cfg(feature = "simulator")]
@@ -10579,6 +10599,22 @@ impl SessionRuntimeManager {
                                     reply: true,
                                 }, &input_retired)).await
                             }
+                            Some(PaneRuntimeCommand::Focus(focused)) => {
+                                let event = focus_events_for_input
+                                    .upgrade()
+                                    .and_then(|focus| focus.event(focused, inputs.stalled()));
+                                if let Some(event) = event {
+                                    switchy_async::task::yield_after(inputs.offer(input_delivery::Input {
+                                        bytes: event.to_vec(),
+                                        authority: None,
+                                        answer: None,
+                                        _permit: None,
+                                        reply: true,
+                                    }, &input_retired)).await
+                                } else {
+                                    Ok(())
+                                }
+                            }
                             Some(PaneRuntimeCommand::InputFence(ack)) => {
                                 // This task owns FIFO writes. The mutex also serializes
                                 // concurrent protocol replies from the output reader.
@@ -10619,6 +10655,9 @@ impl SessionRuntimeManager {
                         if switchy_async::task::yield_after(inputs.resume(result, &input_retired)).await.is_err() {
                             input_failed!();
                             break;
+                        }
+                        if let Some(focus) = focus_events_for_input.upgrade() {
+                            focus.resumed();
                         }
                     }
                 }
@@ -10788,6 +10827,7 @@ impl SessionRuntimeManager {
             output_dirty,
             mouse_protocol_state,
             input_mode_state,
+            focus_events,
             padding_override,
             padding_preview: None,
             padding_override_persistence: PanePaddingOverridePersistence::Snapshot,
@@ -13079,6 +13119,7 @@ impl ServerSessionRuntimeAdapter {
         self.mark_holder_start(operation, site);
         let hold_started = switchy_time::Instant::now();
         let result = f(&mut guard);
+        guard.update_pane_focus();
         let revisions = std::mem::take(&mut guard.pending_layout_revisions);
         let hold = hold_started.elapsed();
         self.mark_holder_end();
@@ -15810,6 +15851,7 @@ fn reap_exited_pane(
                 .and_then(|runtime| runtime.panes.get(&pane_id))
                 .and_then(pane_state_reason_for_handle);
             let publish_all = manager.reconcile_exited_pane_focus(session_id, pane_id);
+            manager.update_pane_focus();
             let update_sessions = if publish_all {
                 manager.active_session_ids()
             } else {
@@ -21415,6 +21457,7 @@ exit 7"#
 
     fn dummy_pane(id: Uuid) -> PaneRuntimeHandle {
         let (input_tx, _input_rx) = mpsc::unbounded_channel();
+        let focus_events = Arc::new(focus_events::FocusEvents::new(input_tx.clone()));
         let (stop_tx, stop_rx) = oneshot::channel();
         let task = bmux_plugin_sdk::rt::spawn(async move {
             let _ = stop_rx.await;
@@ -21470,6 +21513,7 @@ exit 7"#
             input_mode_state: Arc::new(switchy_thread::sync::Mutex::new(
                 AttachInputModeState::default(),
             )),
+            focus_events,
             padding_override: None,
             padding_preview: None,
             padding_override_persistence: PanePaddingOverridePersistence::Snapshot,
@@ -21974,6 +22018,7 @@ exit 7"#
             pending_layout_revisions: BTreeMap::new(),
             viewport_settings: viewport_owner::ViewportSettings::default(),
             client_labels: BTreeMap::new(),
+            unfocused_clients: BTreeSet::new(),
             runtimes: BTreeMap::from([(session_id, runtime)]),
             pane_input_index: Arc::new(RwLock::new(BTreeMap::new())),
             client_write_permissions: Arc::new(RwLock::new(BTreeMap::new())),
@@ -22142,6 +22187,7 @@ exit 7"#
             pending_layout_revisions: BTreeMap::new(),
             viewport_settings: viewport_owner::ViewportSettings::default(),
             client_labels: BTreeMap::new(),
+            unfocused_clients: BTreeSet::new(),
             runtimes: BTreeMap::from([
                 (attach_session_id, attach_runtime),
                 (owner_session_id, owner_runtime),
@@ -22221,6 +22267,7 @@ exit 7"#
             pending_layout_revisions: BTreeMap::new(),
             viewport_settings: viewport_owner::ViewportSettings::default(),
             client_labels: BTreeMap::new(),
+            unfocused_clients: BTreeSet::new(),
             runtimes: BTreeMap::from([
                 (attach_session_id, attach_runtime),
                 (owner_session_id, owner_runtime),
@@ -23797,6 +23844,9 @@ exit 7"#
                         .remove(&pane_id)
                         .expect("replacement pane");
                     runtime.panes.insert(pane_id, replacement);
+                } else {
+                    // As removal does: a layout names only panes there are.
+                    runtime.layout_root = None;
                 }
             }
             drop(grid_guard);
@@ -26395,6 +26445,7 @@ exit 7"#
             pending_layout_revisions: BTreeMap::new(),
             viewport_settings: viewport_owner::ViewportSettings::default(),
             client_labels: BTreeMap::new(),
+            unfocused_clients: BTreeSet::new(),
             runtimes: BTreeMap::from([
                 (attach_session_id, attach_runtime),
                 (other_session_id, other_runtime),
@@ -26457,6 +26508,7 @@ exit 7"#
             pending_layout_revisions: BTreeMap::new(),
             viewport_settings: viewport_owner::ViewportSettings::default(),
             client_labels: BTreeMap::new(),
+            unfocused_clients: BTreeSet::new(),
             runtimes: BTreeMap::from([
                 (attach_session_id, attach_runtime),
                 (other_session_id, other_runtime),
@@ -26511,6 +26563,7 @@ exit 7"#
             pending_layout_revisions: BTreeMap::new(),
             viewport_settings: viewport_owner::ViewportSettings::default(),
             client_labels: BTreeMap::new(),
+            unfocused_clients: BTreeSet::new(),
             runtimes: BTreeMap::from([(session_id, runtime)]),
             pane_input_index: Arc::new(RwLock::new(BTreeMap::new())),
             client_write_permissions: Arc::new(RwLock::new(BTreeMap::new())),
@@ -26569,6 +26622,7 @@ exit 7"#
             pending_layout_revisions: BTreeMap::new(),
             viewport_settings: viewport_owner::ViewportSettings::default(),
             client_labels: BTreeMap::new(),
+            unfocused_clients: BTreeSet::new(),
             runtimes: BTreeMap::from([(session_id, runtime)]),
             pane_input_index: Arc::new(RwLock::new(BTreeMap::new())),
             client_write_permissions: Arc::new(RwLock::new(BTreeMap::new())),
@@ -26619,6 +26673,7 @@ exit 7"#
             pending_layout_revisions: BTreeMap::new(),
             viewport_settings: viewport_owner::ViewportSettings::default(),
             client_labels: BTreeMap::new(),
+            unfocused_clients: BTreeSet::new(),
             runtimes: BTreeMap::from([(session_id, runtime)]),
             pane_input_index: Arc::new(RwLock::new(BTreeMap::new())),
             client_write_permissions: Arc::new(RwLock::new(BTreeMap::new())),
@@ -26641,6 +26696,322 @@ exit 7"#
 
         assert!(result.is_err());
         assert!(manager.runtimes.contains_key(&session_id));
+    }
+
+    /// What a dummy pane's program is told of its focus. `wanted`: it set mode 1004.
+    struct ToldFocus(
+        Arc<focus_events::FocusEvents>,
+        mpsc::UnboundedReceiver<PaneRuntimeCommand>,
+    );
+
+    impl ToldFocus {
+        fn of(pane: &mut PaneRuntimeHandle, wanted: bool) -> Self {
+            let (input, told) = mpsc::unbounded_channel();
+            pane.focus_events = Arc::new(focus_events::FocusEvents::new(input));
+            pane.focus_events.set_modes(wanted, false);
+            let mut told = Self(Arc::clone(&pane.focus_events), told);
+            // A background pane is told so when it asks.
+            assert_eq!(told.take(), if wanted { "O" } else { "" });
+            told
+        }
+
+        /// The final bytes of the events since the last look.
+        fn take(&mut self) -> String {
+            let mut events = String::new();
+            while let Ok(command) = self.1.try_recv() {
+                let PaneRuntimeCommand::Focus(focused) = command else {
+                    panic!("unexpected input");
+                };
+                match self.0.event(focused, false) {
+                    Some(b"\x1b[I") => events.push('I'),
+                    Some(b"\x1b[O") => events.push('O'),
+                    other => panic!("unexpected event {other:?}"),
+                }
+            }
+            events
+        }
+    }
+
+    /// Two sessions (tabs): the first with two panes, the second with one. Every pane's program
+    /// wants focus events, except the last's.
+    fn focus_fixture() -> (
+        ServerSessionRuntimeAdapter,
+        [SessionId; 2],
+        [Uuid; 3],
+        [ToldFocus; 3],
+    ) {
+        let sessions = [(); 2].map(|()| SessionId(crate::ids::new_uuid()));
+        let panes = [(); 3].map(|()| crate::ids::new_uuid());
+        let mut first = runtime_with_panes(&panes[..2]);
+        first.layout_root = Some(PaneLayoutNode::Split {
+            direction: PaneSplitDirection::Vertical,
+            ratio: 0.5,
+            first: Box::new(PaneLayoutNode::Leaf { pane_id: panes[0] }),
+            second: Box::new(PaneLayoutNode::Leaf { pane_id: panes[1] }),
+        });
+        let mut second = runtime_with_panes(&panes[2..]);
+        let told = [
+            ToldFocus::of(first.panes.get_mut(&panes[0]).unwrap(), true),
+            ToldFocus::of(first.panes.get_mut(&panes[1]).unwrap(), true),
+            ToldFocus::of(second.panes.get_mut(&panes[2]).unwrap(), false),
+        ];
+        let mut manager = manager_with_runtime(sessions[0], first);
+        manager.runtimes.insert(sessions[1], second);
+        (adapter_for_manager(manager), sessions, panes, told)
+    }
+
+    fn told(panes: &mut [ToldFocus; 3]) -> [String; 3] {
+        panes.each_mut().map(ToldFocus::take)
+    }
+
+    fn set_client_focus(
+        adapter: &ServerSessionRuntimeAdapter,
+        focused: &[ClientId],
+        unfocused: &[ClientId],
+    ) {
+        with_padding_manager(&adapter.inner, |manager| {
+            manager.set_client_focus(focused, unfocused);
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[switchy_async::test]
+    async fn focus_events_follow_pane_switches_tab_switches_and_attachments() {
+        use bmux_pane_runtime_state::SessionRuntimeManagerApi as _;
+        let (adapter, [tab, other_tab], [left, right, _], mut panes) = focus_fixture();
+        let client = ClientId(crate::ids::new_uuid());
+        let focus = |pane| {
+            adapter
+                .focus_pane_target(tab, &PaneSelector::ById(pane))
+                .unwrap();
+        };
+
+        adapter.begin_attach(tab, client).unwrap();
+        assert_eq!(told(&mut panes), ["I", "", ""], "attached");
+        focus(right);
+        assert_eq!(told(&mut panes), ["O", "I", ""], "another pane");
+        focus(right);
+        assert_eq!(told(&mut panes), ["", "", ""], "the same pane");
+
+        let show = |previous, next| {
+            adapter
+                .retarget_attach_stream(Some(previous), next, client, 80, 24, 0, 0, 0, 0, 8, 16)
+                .unwrap();
+        };
+        show(tab, other_tab);
+        assert_eq!(told(&mut panes), ["", "O", ""], "another tab");
+        // A program is told the focus its pane has when it asks, and once.
+        let silent = with_padding_manager(&adapter.inner, |manager| {
+            let pane = manager.runtimes[&other_tab].panes.values().next().unwrap();
+            Ok(Arc::clone(&pane.focus_events))
+        })
+        .unwrap();
+        silent.set_modes(true, false);
+        silent.set_modes(true, false);
+        assert_eq!(told(&mut panes), ["", "", "I"], "asked while focused");
+        silent.set_modes(false, false);
+        show(other_tab, tab);
+        assert_eq!(told(&mut panes), ["", "I", ""], "back");
+
+        adapter.end_attach(tab, client);
+        assert_eq!(told(&mut panes), ["", "O", ""], "detached");
+        focus(left);
+        assert_eq!(told(&mut panes), ["", "", ""], "nobody looks");
+        adapter.begin_attach(tab, client).unwrap();
+        assert_eq!(told(&mut panes), ["I", "", ""], "attached again");
+    }
+
+    #[switchy_async::test]
+    async fn a_pane_has_focus_while_any_focused_client_shows_it() {
+        use bmux_pane_runtime_state::SessionRuntimeManagerApi as _;
+        let (adapter, [tab, _], _, mut panes) = focus_fixture();
+        let clients = [(); 2].map(|()| ClientId(crate::ids::new_uuid()));
+        let [one, two] = clients;
+        adapter.begin_attach(tab, one).unwrap();
+        adapter.begin_attach(tab, two).unwrap();
+        assert_eq!(told(&mut panes), ["I", "", ""], "once for both");
+
+        set_client_focus(&adapter, &[two], &[one]);
+        assert_eq!(told(&mut panes), ["", "", ""], "the other has it");
+        set_client_focus(&adapter, &[], &clients);
+        assert_eq!(told(&mut panes), ["O", "", ""], "neither has");
+        set_client_focus(&adapter, &[one], &[two]);
+        assert_eq!(told(&mut panes), ["I", "", ""], "one again");
+        adapter.end_attach(tab, one);
+        assert_eq!(told(&mut panes), ["O", "", ""], "the focused one left");
+
+        // The clients plugin may forget a leaving client before its stream ends.
+        set_client_focus(&adapter, &[], &[]);
+        assert_eq!(told(&mut panes), ["", "", ""], "still unfocused");
+        adapter.end_attach(tab, two);
+        assert_eq!(told(&mut panes), ["", "", ""], "gone");
+
+        // A read-only client only watches.
+        let kiosk = ClientId(crate::ids::new_uuid());
+        crate::handlers::attach_commands::deny_test_input(&adapter.host, kiosk);
+        adapter.begin_attach(tab, kiosk).unwrap();
+        assert_eq!(told(&mut panes), ["", "", ""], "it cannot type");
+    }
+
+    /// A program that turns the mode on reads the focus its pane has, and each change, but never
+    /// one inside a paste that reaches it in parts.
+    #[cfg(unix)]
+    #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_program_reads_focus_events_and_none_inside_a_paste() {
+        let (exit_tx, _exit_rx) = mpsc::unbounded_channel();
+        let mut manager = SessionRuntimeManager::new(
+            PaneRuntimeHost::detached(),
+            "/bin/sh".into(),
+            "xterm-256color".into(),
+            protocol_profile_for_term("xterm-256color"),
+            true,
+            None,
+            PanePaddingConfig::default(),
+            exit_tx,
+        );
+        let session_id = SessionId(crate::ids::new_uuid());
+        let script = "stty raw -echo; printf '\\033[?2004h\\033[?1004h'; exec cat -v";
+        let mut prepared = manager
+            .prepare_fresh_program_runtime(
+                session_id,
+                None,
+                Some(PaneLaunchSpec {
+                    program: "/bin/sh".into(),
+                    args: vec!["-c".into(), script.into()],
+                    cwd: None,
+                    env: BTreeMap::new(),
+                }),
+                (5, 80),
+            )
+            .unwrap();
+        prepared.wait_until_ready().await.unwrap();
+        manager
+            .commit_fresh_runtime(session_id, &mut prepared)
+            .unwrap();
+        let pane = manager.runtimes[&session_id].panes.values().next().unwrap();
+        let _cleanup = ExecutionTestCleanup(Arc::clone(&pane.execution));
+        let (grid, input) = (Arc::clone(&pane.terminal_grid), pane.input_tx.clone());
+        wait_for_screen(&grid, "^[[O").await;
+
+        let client = ClientId(crate::ids::new_uuid());
+        let mut attach = |attached: bool| {
+            let clients = &mut manager.runtimes.get_mut(&session_id).unwrap().attached_clients;
+            if attached {
+                clients.insert(client);
+            } else {
+                clients.remove(&client);
+            }
+            manager.update_pane_focus();
+        };
+        let paste = |part: &[u8]| {
+            input
+                .send(PaneRuntimeCommand::Input(part.to_vec()))
+                .unwrap();
+        };
+        attach(true);
+        paste(b"\x1b[200~one ");
+        attach(false);
+        paste(b"two\x1b[20");
+        paste(b"1~");
+        // A change taken back within a paste is none.
+        let shown = "^[[O^[[I^[[200~one two^[[201~^[[O";
+        wait_for_screen(&grid, shown).await;
+        paste(b"\x1b[200~");
+        attach(true);
+        attach(false);
+        paste(b"three\x1b[201~.");
+        wait_for_screen(&grid, "three^[[201~.").await;
+        attach(true);
+        wait_for_screen(&grid, "three^[[201~.^[[I").await;
+        assert_eq!(
+            screen(&grid),
+            format!("{shown}^[[200~three^[[201~.^[[I")
+        );
+    }
+
+    /// The clients plugin's publications reach the panes; while it is not running, every client
+    /// counts as focused.
+    #[switchy_async::test]
+    async fn client_focus_follows_the_clients_plugin() {
+        use bmux_clients_plugin_api::clients_watching_v1::{STATE_KIND, Watching};
+        use bmux_pane_runtime_state::SessionRuntimeManagerApi as _;
+
+        async fn eventually_told(pane: &mut ToldFocus, events: &str) {
+            for _ in 0..5000 {
+                let told = pane.take();
+                if !told.is_empty() {
+                    assert_eq!(told, events);
+                    return;
+                }
+                bmux_plugin_sdk::rt::time::sleep(Duration::from_millis(1)).await;
+            }
+            panic!("never told {events}");
+        }
+
+        let (adapter, [tab, _], _, mut panes) = focus_fixture();
+        let client = ClientId(crate::ids::new_uuid());
+        let host = PaneRuntimeHost::detached();
+        host.install_runtime(|handles| {
+            handles.padding = Some(PanePaddingRuntimeHandle(Arc::clone(&adapter.inner)));
+        });
+        let bus = Arc::new(bmux_plugin::EventBus::new());
+        let tasks = bmux_plugin_runtime::background::BackgroundTasks::new();
+        crate::owner_state::follow_client_focus(
+            &bmux_plugin_sdk::HostAsyncHandle::new(tasks.clone()),
+            Arc::clone(&bus),
+            host,
+        )
+        .unwrap();
+        adapter.begin_attach(tab, client).unwrap();
+        assert_eq!(told(&mut panes), ["I", "", ""], "no clients plugin yet");
+
+        // An activation of the clients plugin: its channel goes with the view.
+        let activation = bmux_plugin_runtime::InstanceScope::new(
+            bmux_plugin_runtime::PluginRuntimeScopeId::from_uuid(Uuid::from_u128(9)),
+        )
+        .begin_activation(bmux_plugin_runtime::PluginConcurrencyConfig::Concurrent)
+        .unwrap();
+        let clients = bus.scoped(activation);
+        let watching = |focused: bool| Watching {
+            watched: focused.then_some(client.0).into_iter().collect(),
+            unwatched: (!focused).then_some(client.0).into_iter().collect(),
+        };
+        drop(clients.register_state_channel(STATE_KIND, watching(false)));
+        eventually_told(&mut panes[0], "O").await;
+        clients.publish_state(&STATE_KIND, watching(true)).unwrap();
+        eventually_told(&mut panes[0], "I").await;
+        clients.publish_state(&STATE_KIND, watching(false)).unwrap();
+        eventually_told(&mut panes[0], "O").await;
+        drop(clients);
+        eventually_told(&mut panes[0], "I").await;
+    }
+
+    #[switchy_async::test]
+    async fn a_focused_floating_pane_takes_focus_from_the_pane_below() {
+        use bmux_pane_runtime_state::SessionRuntimeManagerApi as _;
+        let (adapter, [tab, _], [tiled, floating, _], mut panes) = focus_fixture();
+        with_padding_manager(&adapter.inner, |manager| {
+            let runtime = manager.runtimes.get_mut(&tab).unwrap();
+            runtime.layout_root = Some(PaneLayoutNode::Leaf { pane_id: tiled });
+            runtime.floating_surfaces =
+                vec![floating_surface(floating, FloatingPaneScope::PerSession)];
+            Ok(())
+        })
+        .unwrap();
+        adapter
+            .begin_attach(tab, ClientId(crate::ids::new_uuid()))
+            .unwrap();
+        assert_eq!(told(&mut panes), ["I", "", ""]);
+        adapter.focus_floating_pane(tab, floating).unwrap();
+        assert_eq!(told(&mut panes), ["O", "I", ""]);
+        with_padding_manager(&adapter.inner, |manager| {
+            manager.reconcile_exited_pane_focus(tab, floating);
+            manager.update_pane_focus();
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(told(&mut panes), ["I", "O", ""], "the floating pane ended");
     }
 
     /// A pane's grid's modes, as input routing sees them.

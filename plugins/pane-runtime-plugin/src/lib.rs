@@ -441,14 +441,14 @@ impl PaneRuntimePlugin {
         let host = &self.host();
         // Keep the session bindings synchronous code reads, and the cleared
         // selections each keystroke checks, current.
-        if let (Some(tasks), Some(bus)) = (tasks, host.events()) {
-            owner_state::follow_cleared_selections(&tasks, bus.clone(), host.cleared_selections())
+        if let (Some(tasks), Some(bus)) = (&tasks, host.events()) {
+            owner_state::follow_cleared_selections(tasks, bus.clone(), host.cleared_selections())
                 .map_err(PluginCommandError::failed)?;
-            owner_state::follow_client_selection_events(&tasks, bus.clone(), host.clone())
+            owner_state::follow_client_selection_events(tasks, bus.clone(), host.clone())
                 .map_err(PluginCommandError::failed)?;
             if let Some(owners) = host.owners() {
                 owner_state::follow_session_contexts(
-                    &tasks,
+                    tasks,
                     bus.clone(),
                     owners.clone(),
                     host.session_contexts(),
@@ -501,6 +501,11 @@ impl PaneRuntimePlugin {
                 .map_err(PluginCommandError::invalid_arguments)?;
         runtime::activate_pane_runtime(host, config, padding_config, viewport_settings)
             .map_err(PluginCommandError::failed)?;
+        // It tells the runtime, so it starts once there is one.
+        if let (Some(tasks), Some(bus)) = (tasks, host.events()) {
+            owner_state::follow_client_focus(&tasks, bus.clone(), host.clone())
+                .map_err(PluginCommandError::failed)?;
+        }
         Ok(())
     }
 
