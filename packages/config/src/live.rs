@@ -629,7 +629,7 @@ mod tests {
             ("[general]\nmouse_support = false\n", true),
             ("[behaviour]\nx = 1\n", false),
             ("[general]\nscrollback_limit = 0\n", false),
-            ("[behavior]\nprotocol_trace_capacity = 0\n", false),
+            ("[behavior]\nprotocol_trace_capacity = 200\n", false),
             ("[recording]\nsegment_mb = 0\n", false),
             ("[keybindings]\ninitial_mode = 'nowhere'\n", false),
             ("[keybindings]\ntimeout_ms = 1\n", false),

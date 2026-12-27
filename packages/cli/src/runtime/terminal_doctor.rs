@@ -330,9 +330,7 @@ fn run_terminal_doctor_with_config(
         }
         if trace_events.is_empty() {
             if trace_data.events.is_empty() {
-                println!(
-                    "  (no events found; enable behavior.protocol_trace_enabled and run a session)"
-                );
+                println!("  (no events found)");
             } else {
                 println!("  (no events matched active filters)");
             }

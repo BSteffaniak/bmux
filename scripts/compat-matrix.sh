@@ -160,8 +160,6 @@ default_shell = "$default_shell"
 [behavior]
 pane_term = "$pane_term"
 restore_last_layout = false
-protocol_trace_enabled = true
-protocol_trace_capacity = 2000
 EOF
 }
 

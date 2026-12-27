@@ -889,6 +889,13 @@ fn invalid_message(detail: &DecodeDetail) -> String {
 
 fn unknown_message(path: &[String], expected: &[&str]) -> String {
     let (name, table) = path.split_last().expect("a key has a name");
+    // Older versions wrote every setting into the main file when they saved one, so loading goes
+    // on without them.
+    if table.last().is_some_and(|table| table == "behavior")
+        && ["protocol_trace_enabled", "protocol_trace_capacity"].contains(&name.as_str())
+    {
+        return "removed; it had no effect, so delete it".to_owned();
+    }
     if let Some(similar) = closest(name, expected) {
         let mut path = table.to_vec();
         path.push(similar.to_owned());
@@ -1011,6 +1018,29 @@ mod tests {
         let problems = check("[status_bar]\nenabled = true\n");
         assert_eq!(problems.len(), 1);
         assert!(problems[0].starts_with("line 1: status_bar: removed; "));
+    }
+
+    /// Older versions wrote them into the main file themselves, so they are in nobody's way.
+    #[test]
+    fn settings_that_did_nothing_are_ignored_and_reported() {
+        let text = "[behavior]\nprotocol_trace_enabled = true\nprotocol_trace_capacity = 0\n\
+                    exit_empty = true\n\
+                    [composition.profiles.x.patch.behavior]\nprotocol_trace_enabled = true\n";
+        let problems = check(text);
+        let advice = "removed; it had no effect, so delete it";
+        assert_eq!(
+            problems,
+            [
+                format!("line 2: behavior.protocol_trace_enabled: {advice}"),
+                format!("line 3: behavior.protocol_trace_capacity: {advice}"),
+                format!(
+                    "line 6: composition.profiles.x.patch.behavior.protocol_trace_enabled: {advice}"
+                ),
+            ]
+        );
+        let raw = bmux_toml::from_str(text).unwrap();
+        let config = BmuxConfig::from_resolved_raw_value(raw).unwrap();
+        assert!(config.behavior.exit_empty);
     }
 
     #[test]

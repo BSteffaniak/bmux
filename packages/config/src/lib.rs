@@ -2516,14 +2516,6 @@ pub struct BehaviorConfig {
     /// When disabled, bmux does not inject shell wrapper config/rc files and
     /// falls back to best-effort process inspection for command/cwd restore.
     pub pane_shell_integration: bool,
-    /// Enable protocol query/reply tracing in the runtime. Useful for
-    /// debugging terminal protocol behavior with CSI/OSC/DCS sequences.
-    #[config_doc(reload = "live")]
-    pub protocol_trace_enabled: bool,
-    /// Maximum number of in-memory protocol trace events to retain.
-    /// Must be at least 1.
-    #[config_doc(reload = "live")]
-    pub protocol_trace_capacity: usize,
     /// What to do when the bmux terminfo entry is missing from the system.
     /// ask prompts before installing. always installs silently. never skips
     /// installation, which may degrade terminal rendering.
@@ -2603,8 +2595,6 @@ impl Default for BehaviorConfig {
             confirm_quit_destroy: true,
             pane_term: "bmux-256color".to_string(),
             pane_shell_integration: true,
-            protocol_trace_enabled: false,
-            protocol_trace_capacity: 200,
             terminfo_auto_install: TerminfoAutoInstall::Never,
             terminfo_prompt_cooldown_days: 7,
             stale_build_action: StaleBuildAction::Ignore,
@@ -3916,10 +3906,6 @@ impl BmuxConfig {
                 self.general.scrollback_limit == 0,
             ),
             ("general.server_timeout", self.general.server_timeout == 0),
-            (
-                "behavior.protocol_trace_capacity",
-                self.behavior.protocol_trace_capacity == 0,
-            ),
             ("recording.segment_mb", self.recording.segment_mb == 0),
             (
                 "behavior.mouse.scroll_lines_per_tick",
@@ -4033,14 +4019,6 @@ impl BmuxConfig {
                 .clone_from(&keybind_defaults.timeout_profile);
             self.keybindings.timeout_profiles = keybind_defaults.timeout_profiles;
             repaired_fields.push(format!("keybindings timeout settings -> default ({error})"));
-        }
-
-        if self.behavior.protocol_trace_capacity == 0 {
-            self.behavior.protocol_trace_capacity = behavior_defaults.protocol_trace_capacity;
-            repaired_fields.push(format!(
-                "behavior.protocol_trace_capacity=0 -> {}",
-                behavior_defaults.protocol_trace_capacity
-            ));
         }
 
         if self.behavior.mouse == MouseBehaviorConfig::default()
@@ -4966,8 +4944,6 @@ server_timeout = 5000
 
 [behavior]
 pane_term = "xterm-256color"
-protocol_trace_enabled = true
-protocol_trace_capacity = 0
 
 [behavior.damage]
 max_rects = 0
@@ -4998,8 +4974,6 @@ fast = 10
             ResolvedTimeout::Indefinite
         );
         assert_eq!(config.behavior.pane_term, "xterm-256color");
-        assert!(config.behavior.protocol_trace_enabled);
-        assert_eq!(config.behavior.protocol_trace_capacity, 200);
         assert_eq!(config.behavior.damage.max_rects, 64);
         assert_eq!(config.behavior.damage.max_area_percent, 60);
         assert_eq!(config.behavior.event_coalescing.max_events_per_frame, 64);
@@ -5009,7 +4983,6 @@ fast = 10
         assert!(persisted.contains("prefix = \"\""));
         assert!(persisted.contains("timeout_profile = \"warp\""));
         assert!(persisted.contains("fast = 10"));
-        assert!(persisted.contains("protocol_trace_capacity = 0"));
         assert!(persisted.contains("max_rects = 0"));
         assert!(persisted.contains("max_area_percent = 101"));
         assert!(persisted.contains("max_events_per_frame = 0"));
