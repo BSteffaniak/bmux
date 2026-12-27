@@ -854,7 +854,7 @@
     constructor() { super(); this.aborted = false; this.reason = undefined; this.onabort = null; }
     throwIfAborted() { if (this.aborted) throw this.reason; }
     static abort(reason) { const c = new AbortController(); c.abort(reason); return c.signal; }
-    static timeout(ms) { const c = new AbortController(); setTimeout(() => c.abort(new DOMException("timed out", "TimeoutError")), ms); return c.signal; }
+    static timeout(ms) { const c = new AbortController(); later(() => c.abort(new DOMException("timed out", "TimeoutError")), ms); return c.signal; }
   }
   class AbortController {
     constructor() { this.signal = new AbortSignal(); }
@@ -1918,7 +1918,7 @@
   reflect(HTMLImageElement, ["alt", "crossOrigin", "loading", "decoding", "srcset", "sizes"]);
   htmlClass("img", HTMLImageElement);
   function scheduleImageLoad(img) {
-    setTimeout(() => {
+    later(() => {
       const ok = !!img._decoded();
       fire(img, new Event(ok ? "load" : "error"));
     }, 0);
@@ -1972,7 +1972,7 @@
       reportError(e);
     }
     currentScript = prev;
-    if (script.hasAttribute("src")) setTimeout(() => fire(script, new Event(ok ? "load" : "error")), 0);
+    if (script.hasAttribute("src")) later(() => fire(script, new Event(ok ? "load" : "error")), 0);
   }
 
   class HTMLStyleElement extends HTMLElement { get sheet() { return { cssRules: [], insertRule() { return 0; }, deleteRule() {} }; } }
@@ -2378,7 +2378,7 @@
         for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
         blob = new Blob([bytes], { type: url.slice(5, url.indexOf(";")) });
       }
-      setTimeout(() => callback(blob), 0);
+      later(() => callback(blob), 0);
     }
     captureStream() { return null; }
   }
@@ -2986,6 +2986,10 @@
   // ---------- window ----------
   const timers = new Map();
   let nextTimer = 1;
+  // Of timers due at the same time, the one set first runs first.
+  let timerOrder = 0;
+  // The "timer nesting level" of what runs now: how many timers set one another up to it.
+  let timerLevel = 0;
   let now = 0;
   let frames = [];
   let nextFrame = 1;
@@ -2997,24 +3001,34 @@
     const code = trusted("TrustedScript", fn, sink);
     return H.allowsEval(true) ? code : undefined;
   };
+  // HTML: from the seventh timer of such a chain on, none waits for less than 4 ms.
+  const waitOf = (ms) => timerLevel > 5 ? Math.max(4, ms) : ms;
+  const addTimer = (id, fn, args, delay, interval) => {
+    timers.set(id, { id, fn, args, at: now + waitOf(delay), interval, level: timerLevel + 1, seq: timerOrder++ });
+    return id;
+  };
   G.setTimeout = function (fn, ms, ...args) {
     const id = nextTimer++;
     if (typeof fn !== "function" && (fn = timerCode(fn, "Window setTimeout")) === undefined) return id;
-    const delay = Math.max(0, Number(ms) || 0);
-    timers.set(id, { id, fn, args, at: now + delay, interval: null, seq: id });
-    return id;
+    return addTimer(id, fn, args, Math.max(0, Number(ms) || 0), null);
   };
   G.setInterval = function (fn, ms, ...args) {
     const id = nextTimer++;
     if (typeof fn !== "function" && (fn = timerCode(fn, "Window setInterval")) === undefined) return id;
     const delay = Math.max(1, Number(ms) || 0);
-    timers.set(id, { id, fn, args, at: now + delay, interval: delay, seq: id });
-    return id;
+    return addTimer(id, fn, args, delay, delay);
   };
+  // Runs `fn` as a task of the browser, which is no timer of the page: it neither waits longer in
+  // a chain nor makes one.
+  function later(fn, ms) {
+    const id = nextTimer++;
+    timers.set(id, { id, fn, args: [], at: now + ms, interval: null, level: 0, seq: timerOrder++ });
+    return id;
+  }
   G.clearTimeout = G.clearInterval = function (id) { timers.delete(id); };
   G.requestAnimationFrame = function (fn) { const id = nextFrame++; frames.push({ id, fn }); return id; };
   G.cancelAnimationFrame = function (id) { frames = frames.filter((f) => f.id !== id); };
-  G.requestIdleCallback = function (fn) { return G.setTimeout(() => fn({ didTimeout: false, timeRemaining: () => 16 }), 1); };
+  G.requestIdleCallback = function (fn) { return later(() => fn({ didTimeout: false, timeRemaining: () => 16 }), 1); };
   G.cancelIdleCallback = G.clearTimeout;
   G.queueMicrotask = function queueMicrotask(fn) {
     if (typeof fn !== "function") throw new TypeError("Failed to execute 'queueMicrotask': parameter 1 is not of type 'Function'.");
@@ -3207,7 +3221,7 @@
   function queuePerformanceDelivery() {
     if (performanceDeliveryQueued) return;
     performanceDeliveryQueued = true;
-    setTimeout(() => {
+    later(() => {
       performanceDeliveryQueued = false;
       for (const obs of performanceObservers.slice()) {
         if (!obs._buffer.length) continue;
@@ -3268,13 +3282,18 @@
       let t = null;
       for (const c of timers.values()) if (c.at <= limit && (!t || c.at < t.at || (c.at === t.at && c.seq < t.seq))) t = c;
       if (!t) return;
-      if (t.interval) { t.at = Math.max(t.at + t.interval, now); t.seq = nextTimer++; } else timers.delete(t.id);
+      if (t.interval) t.at = Math.max(t.at + (t.level > 5 ? Math.max(4, t.interval) : t.interval), now);
+      else timers.delete(t.id);
+      timerLevel = t.level;
       try {
         if (typeof t.fn === "function") callback(t.fn, G, t.args);
         else callback(() => internalEval(String(t.fn)), G, []);
       } catch (e) {
         reportError(e);
       }
+      timerLevel = 0;
+      // An interval is set again after its callback: what that set for the same time runs first.
+      if (t.interval) { t.level++; t.seq = timerOrder++; }
     }
   }
 
@@ -3307,7 +3326,7 @@
     H.setDocumentUrl(href, change);
   }
   function queueHashChange(oldURL, newURL) {
-    setTimeout(() => fire(G, new HashChangeEvent("hashchange", { oldURL, newURL })), 0);
+    later(() => fire(G, new HashChangeEvent("hashchange", { oldURL, newURL })), 0);
   }
   function navigateFragment(href, replace) {
     const old = locationHref;
@@ -3390,7 +3409,7 @@
       delta = Math.trunc(Number(delta)) || 0;
       if (delta === 0) { H.navigate(locationHref); return; }
       // Traversal is a task: popstate fires after the calling script.
-      setTimeout(() => traverse(delta), 0);
+      later(() => traverse(delta), 0);
     },
   };
   function changeHistory(state, url, replace) {
@@ -3444,7 +3463,7 @@
         if (!/^(application\/x-www-form-urlencoded|multipart\/form-data|text\/plain)(;|$)/i.test(extracted.type)) mode = "cors";
       }
       beaconBytes += size;
-      setTimeout(() => {
+      later(() => {
         beaconBytes -= size;
         try { hostFetch("POST", parsed.href, headers, body, mode, "include", "", "beacon"); } catch (e) {
           H.log(0, "sendBeacon to " + parsed.href + " failed: " + (e && e.message ? e.message : String(e)));
@@ -3646,7 +3665,7 @@
     constructor(cb, options) { this._cb = cb; this.root = (options && options.root) || null; this.rootMargin = "0px"; this.thresholds = [0]; this._targets = []; }
     observe(target) {
       this._targets.push(target);
-      setTimeout(() => {
+      later(() => {
         const r = clientRect(target);
         try { this._cb([{ target, isIntersecting: true, intersectionRatio: 1, boundingClientRect: r, intersectionRect: r, rootBounds: null, time: now }], this); } catch (e) { reportError(e); }
       }, 0);
@@ -3863,7 +3882,7 @@
       const other = this._other;
       if (!other || this._closed) return;
       const data = cloneAndTransfer(message, Array.isArray(options) ? { transfer: options } : options);
-      setTimeout(() => { if (!other._closed) fire(other, new MessageEvent("message", { data })); }, 0);
+      later(() => { if (!other._closed) fire(other, new MessageEvent("message", { data })); }, 0);
     }
     start() {}
     close() { this._closed = true; }
@@ -4112,7 +4131,7 @@
       this.readyState = 1; this.result = null; this.error = null;
       const read = ++this._read;
       const bytes = blob[BYTES];
-      setTimeout(() => {
+      later(() => {
         if (read !== this._read) return;
         fire(this, new ProgressEvent("loadstart", { lengthComputable: true, loaded: 0, total: bytes.length }));
         if (read !== this._read) return;
@@ -4432,7 +4451,7 @@
       let settled = false;
       const onAbort = () => { if (!settled) { settled = true; reject(abortReason(signal)); } };
       signal.addEventListener("abort", onAbort);
-      const send = (body) => setTimeout(() => {
+      const send = (body) => later(() => {
         signal.removeEventListener("abort", onAbort);
         if (settled) return;
         settled = true;
@@ -4550,7 +4569,7 @@
         fire(this, new ProgressEvent(ok ? "load" : "error"));
         fire(this, new ProgressEvent("loadend"));
       };
-      if (this._async) setTimeout(finish, 0);
+      if (this._async) later(finish, 0);
       else finish();
     }
   }
@@ -5012,7 +5031,7 @@
       if (pending.delete(promise)) continue;
       if (notifiedRejections.has(promise)) {
         notifiedRejections.delete(promise);
-        setTimeout(() => fire(G, new PromiseRejectionEvent("rejectionhandled", { promise, reason })), 0);
+        later(() => fire(G, new PromiseRejectionEvent("rejectionhandled", { promise, reason })), 0);
       }
     }
     for (const [promise, reason] of pending) {
@@ -5160,7 +5179,7 @@
     // in a task (frames.rs checked the target origin).
     receiveMessage(message, origin, source) {
       const data = clone(message, new Map());
-      setTimeout(() => fire(G, new MessageEvent("message", { data, origin, source })), 0);
+      later(() => fire(G, new MessageEvent("message", { data, origin, source })), 0);
     },
     remoteWindow(id) { return W().remoteWindow(id); },
     nodeWrapper(id) { return wrap(id) || null; },
@@ -5257,7 +5276,7 @@
     markRun(id) { const was = ran.has(id); ran.add(id); return was; },
     scriptDone(id, ok, external) {
       const script = wrap(id);
-      if (script && external) setTimeout(() => fire(script, new Event(ok ? "load" : "error")), 0);
+      if (script && external) later(() => fire(script, new Event(ok ? "load" : "error")), 0);
     },
     rejections: hostEntry(notifyRejections),
     reportException: hostEntry(reportError),

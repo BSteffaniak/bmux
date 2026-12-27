@@ -304,6 +304,45 @@ macro_rules! script_suite {
             }
 
             #[test]
+            fn an_interval_is_set_again_after_its_callback() {
+                let document = load(r#"<body><script>
+                    window.log = [];
+                    const id = setInterval(() => {
+                        log.push('interval');
+                        if (log.length > 4) clearInterval(id);
+                        else setTimeout(() => log.push('timeout'), 10);
+                    }, 10);
+                </script></body>"#);
+                for ms in [10u64, 20, 30, 40] {
+                    document.tick(Duration::from_millis(ms)).unwrap();
+                }
+                assert_eq!(eval(&document, "log.join()"), "interval,timeout,interval,timeout,interval");
+                assert_eq!(document.next_wake().unwrap(), None);
+            }
+
+            #[test]
+            fn timers_that_set_one_another_wait_for_4_ms_from_the_seventh_on() {
+                let document = load(r#"<body><script>
+                    window.timeouts = []; window.intervals = []; window.messages = [];
+                    const now = () => performance.now();
+                    (function chain() { if (timeouts.push(now()) < 10) setTimeout(chain, 0); })();
+                    const id = setInterval(() => { if (intervals.push(now()) === 8) clearInterval(id); }, 1);
+                    // Messages are no timers, so programs use them to go on at once.
+                    const { port1, port2 } = new MessageChannel();
+                    port1.onmessage = () => { if (messages.push(now()) < 10) port2.postMessage(0); };
+                    port2.postMessage(0);
+                </script></body>"#);
+                for _ in 0..50 {
+                    let Some(next) = document.next_wake().unwrap() else { break };
+                    document.tick(next).unwrap();
+                }
+                assert_eq!(document.next_wake().unwrap(), None);
+                assert_eq!(eval(&document, "timeouts.join()"), "0,0,0,0,0,0,0,4,8,12");
+                assert_eq!(eval(&document, "intervals.join()"), "1,2,3,4,5,6,10,14");
+                assert_eq!(eval(&document, "messages.join()"), "0,0,0,0,0,0,0,0,0,0");
+            }
+
+            #[test]
             fn disclosures_toggle_with_events_and_activations() {
                 let document = load(r#"<body><details id="d"><summary id="s">More</summary><p>hidden body</p></details>
                     <script>window.toggles = 0; document.getElementById('d').addEventListener('toggle', () => toggles++);</script></body>"#);
