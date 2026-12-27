@@ -13174,6 +13174,10 @@ impl bmux_pane_runtime_state::SessionRuntimeManagerApi for ServerSessionRuntimeA
     ) -> bmux_pane_runtime_state::RuntimeFuture<'_, bmux_error::Result<()>> {
         Box::pin(async move {
             let mut start = self.join_runtime_start(session_id)?;
+            // A deadline that has passed leaves no time, however busy the machine is.
+            if budget.is_some_and(|budget| budget.is_zero()) && start.borrow().is_none() {
+                return Err(bmux_pane_runtime_state::RuntimeStartPending { session_id }.into());
+            }
             // Clone each published outcome before awaiting again: a borrowed
             // value held across a wait would make this future unsendable.
             let finished = async {
