@@ -17,7 +17,7 @@ use bmux_js_resolve::{
 
 use crate::host::{State, position, syntax_report, without_mark};
 use crate::modules::{exception, failure, unread};
-use crate::typescript::{self, Code, Unread};
+use crate::typescript::{self, Code};
 
 const LOADER: &str = include_str!("commonjs.js");
 /// The name of the loader, which stack traces leave out.
@@ -108,12 +108,7 @@ impl State {
                 if typescript::has_elements(path) =>
             {
                 let read = self.read_elements(path, source, kind);
-                let (code, kind) = read.map_err(|why| match why {
-                    Unread::Settings(message) => fail(Some("ERR_INVALID_TSCONFIG"), message),
-                    Unread::Syntax(error) => {
-                        self.syntax_failure(&error, &path.to_string_lossy(), source)
-                    }
-                })?;
+                let (code, kind) = read.map_err(|why| self.unread_failure(why, path, source))?;
                 (code, Some(kind))
             }
             Format::TypeScript(kind) => (self.typescript_module(path, source)?, kind),

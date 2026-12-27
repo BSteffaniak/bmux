@@ -82,6 +82,50 @@ fn errors_name_the_place_in_the_source() {
 }
 
 #[test]
+fn the_tsconfig_says_what_decorators_are() {
+    let run = relative("decorators/standard.ts");
+    assert_eq!(run.err, "");
+    assert_eq!(
+        run.out,
+        "field a\nclass Standard\n[ 'a' ] count Number, text Object, shape Object, count = 1, \
+         text = null [ 'field' ]\n"
+    );
+    let run = relative("decorators/legacy/throws.tsx");
+    let report = "Uncaught Error: made\n    at decorators/legacy/throws.tsx:3:9\n";
+    assert_eq!((run.code, run.out.as_str()), (1, ""));
+    assert!(run.err.starts_with(report), "{}", run.err);
+    assert!(
+        // Its decorators run at the end of the class.
+        run.err.contains("at decorators/legacy/throws.tsx:7:2\n"),
+        "{}",
+        run.err
+    );
+}
+
+#[test]
+fn settings_count_only_for_files_with_decorators() {
+    let run = relative("decorators/broken/plain.ts");
+    assert_eq!((run.out.as_str(), run.err.as_str()), ("plain A\n", ""));
+    let run = relative("decorators/broken/main.ts");
+    let why = "Invalid settings decorators/broken/tsconfig.json: \"target\": \"new\" is no version";
+    assert!(run.err.starts_with("Cannot run "), "{}", run.err);
+    assert!(run.err.contains(why), "{}", run.err);
+    let run = relative("decorators/broken/import.ts");
+    let out = "ERR_INVALID_TSCONFIG true\n";
+    assert_eq!((run.out.as_str(), run.err.as_str()), (out, ""));
+}
+
+#[test]
+fn javascript_has_no_decorators() {
+    for name in ["decorators/plain.js", "decorators/plain.jsx"] {
+        let run = relative(name);
+        assert_eq!(run.code, 1, "{name}");
+        assert!(run.err.contains(&format!("{name}:3:")), "{}", run.err);
+        assert!(run.err.contains("Uncaught SyntaxError: "), "{}", run.err);
+    }
+}
+
+#[test]
 fn code_on_the_command_line_may_be_typescript() {
     for (code, expected) in [
         ("const a: number = 1; console.log(a)", "1\n"),
@@ -91,6 +135,10 @@ fn code_on_the_command_line_may_be_typescript() {
             "undefined\n",
         ),
         ("const a: number = await 3; console.log(a)", "3\n"),
+        (
+            "@((_, c) => { console.log(c.kind); }) class A { accessor a = 1 }; console.log(new A().a)",
+            "class\n1\n",
+        ),
         // What is JavaScript is run as that.
         ("const a = 1, b = 2, c = 3; console.log(a<b>(c))", "false\n"),
     ] {
@@ -121,7 +169,7 @@ fn of_two_errors_the_later_one_is_reported() {
         ("let a: number = ;", "[eval]:1:17\n"),
         ("let a: number = 1; let a = 2", "[eval]:1:24\n"),
         ("let a: = 1", "[eval]:1:8\n"),
-        ("@a class B {}", "[eval]:1:1\n"),
+        ("@a static class B {}", "[eval]:1:4\n"),
     ] {
         for print in [false, true] {
             let run = on_command_line(|host| {
@@ -153,6 +201,8 @@ fn prompts_read_typescript() {
             "let e: number, let",
             "function f(x?: number): number { return x ?? 9 }",
             "f()",
+            "@((_, c) => { globalThis.kind = c.kind }) class G { @((_, c) => {}) h = 3 }",
+            "new G().h + kind",
         ] {
             assert!(!host.is_unfinished(input), "{input}");
             host.run_input(input)?;
@@ -161,7 +211,7 @@ fn prompts_read_typescript() {
     });
     assert_eq!(
         run.out,
-        "undefined\nundefined\n1\nundefined\nundefined\n6\n{ b: 1 }\n{ b: 1 }\n7\nundefined\n9\n"
+        "undefined\nundefined\n1\nundefined\nundefined\n6\n{ b: 1 }\n{ b: 1 }\n7\nundefined\n9\nundefined\n'3class'\n"
     );
     assert!(run.err.starts_with("[input 10]:1:"), "{}", run.err);
 }
@@ -180,8 +230,17 @@ fn typescript_that_goes_on_is_unfinished() {
         ] {
             assert!(host.is_unfinished(source), "{source}");
         }
-        for source in ["interface A {}", "a as", "let a: = 1", "a: b c", "x!", "@a"] {
-            assert_eq!(host.is_unfinished(source), source == "a as", "{source}");
+        for source in [
+            "interface A {}",
+            "a as",
+            "let a: = 1",
+            "a: b c",
+            "x!",
+            "@a",
+            "@a b",
+        ] {
+            let is_unfinished = matches!(source, "a as" | "@a");
+            assert_eq!(host.is_unfinished(source), is_unfinished, "{source}");
         }
         Ok(())
     });

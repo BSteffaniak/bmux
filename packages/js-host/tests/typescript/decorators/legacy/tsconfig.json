@@ -1,0 +1,8 @@
+{
+  "compilerOptions": {
+    "target": "es2021", // so fields are set
+    "experimentalDecorators": true,
+    "emitDecoratorMetadata": true,
+    "strict": true
+  }
+}

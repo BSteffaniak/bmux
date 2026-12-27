@@ -5,6 +5,7 @@
 
 use std::collections::BTreeSet;
 
+use crate::class::ClassRole;
 use crate::lexer::{Kind, Token};
 use crate::parser::{Mark, Parsed, Parser, ScopeKind};
 use crate::statement::Declaration;
@@ -69,7 +70,7 @@ impl<'a> Modules<'a> {
         }
     }
 
-    fn is_type(&self, name: &str) -> bool {
+    pub fn is_type(&self, name: &str) -> bool {
         self.types.contains(name) && !self.values.contains(name)
     }
 
@@ -298,6 +299,13 @@ impl<'a> Parser<'a> {
     pub fn export(&mut self, start: usize, mark: &Mark<'a>) -> Parsed<bool> {
         self.is_module |= self.scope_kind() == ScopeKind::Top && !self.context.ambient;
         self.bump()?;
+        if self.at("@") && self.class_decorators.is_empty() {
+            self.class_decorators = self.decorators()?;
+            let is_abstract = self.at_word("abstract") && self.peek().is_word("class");
+            if !(is_abstract || self.at_word("class")) {
+                return self.expected("a class");
+            }
+        }
         let next = self.peek();
         let declaration = if self.at_word("import") && next.kind == Kind::Name {
             if next.text == "type" && self.lexer.peek().1.peek().0.is_identifier() {
@@ -421,10 +429,32 @@ impl<'a> Parser<'a> {
         let next = self.peek();
         let is_declaration = match self.token.text {
             "interface" => next.is_identifier() && !next.on_new_line,
-            "abstract" | "async" => matches!(next.text, "class" | "function") && !next.on_new_line,
-            "class" | "function" => true,
+            "async" => next.is_word("function") && !next.on_new_line,
+            "function" => true,
             _ => false,
         };
+        let end = self.previous_end;
+        if self.at("@") {
+            self.class_decorators = self.decorators()?;
+            if !(self.at_word("class") || self.at_word("abstract") && self.peek().is_word("class"))
+            {
+                return self.expected("a class");
+            }
+        }
+        if self.at_word("class") || self.at_word("abstract") && self.peek().is_word("class") {
+            let at = self.token.start;
+            if self.eat_word("abstract")? {
+                self.erase(at);
+            }
+            if self.peek().is("{") || self.class_decorators.is_empty() {
+                let first = self.class_decorators.first();
+                let at = first.map_or(self.token.start, |decorator| decorator.at);
+                self.class_name = Some(("\"default\"".to_owned(), at));
+            }
+            self.class_declaration(ClassRole::DefaultExport { start, end })?;
+            self.eat(";")?;
+            return Ok(true);
+        }
         if is_declaration {
             let left = self.declaration(start, mark, true)?;
             return Ok(!matches!(left, Some(Declaration::Erased)));

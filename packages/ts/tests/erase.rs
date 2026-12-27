@@ -542,22 +542,16 @@ fn errors_say_where() {
         ("let a = 1;\n  let b: T U;", "unexpected 'U'", 2, 12),
         (
             "/* é😀 */ @a class B {}",
-            "decorators are not supported",
+            "decorators need their settings",
             1,
             11,
         ),
-        ("class A { @b c }", "decorators are not supported", 1, 11),
+        ("class A { @b c }", "decorators need their settings", 1, 11),
         (
             "class A { f(@b c) {} }",
-            "decorators are not supported",
+            "decorators need their settings",
             1,
             13,
-        ),
-        (
-            "class A { accessor b = 1 }",
-            "accessor fields are not supported",
-            1,
-            11,
         ),
         ("a\r\nb\u{2029}'c", "unterminated string", 3, 1),
         (

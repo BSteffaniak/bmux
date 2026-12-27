@@ -31,10 +31,10 @@ All of TypeScript 5's syntax, except what is listed below:
 - `import a = b.c`; `import a = require("b")` and `export =`, which become
   `require` and `module.exports` and need a host that has them.
 
-These are errors:
+- `accessor` fields, which become a getter, a setter and a private field.
+- Decorators, where `Options::decorators` says which kind they are.
 
-- Decorators and `accessor` fields.
-- Without `Options::elements`, JSX: `<a>` is a type then.
+Without `Options::elements`, JSX is an error: `<a>` is a type then.
 
 ## Elements
 
@@ -74,6 +74,72 @@ What differs from TypeScript:
   a blank after the `=`.
 - `<a-b.c/>`, a comma in `{a, b}`, two `key`s around a spread object, and entities
   of characters that do not exist are errors.
+
+## Decorators
+
+`Options::decorators` has the `compilerOptions` that change what classes do:
+
+| Field                | In `tsconfig.json`                                |
+| -------------------- | ------------------------------------------------- |
+| `legacy`             | `experimentalDecorators`                          |
+| `metadata`           | `emitDecoratorMetadata`, for the legacy ones only |
+| `strict_null_checks` | `strictNullChecks`, which the metadata depends on |
+| `assign_fields`      | the opposite of `useDefineForClassFields`         |
+
+Without it, a source with decorators is an error whose `has_decorators` is true.
+So a caller can look for settings only when they matter, and read it again.
+Sources without decorators get no code of this, and their fields are always
+defined, as in JavaScript.
+
+The decorators of JavaScript (the default) do what TypeScript 5.9 makes of them,
+with `addInitializer`, `access`, `metadata` if there is a `Symbol.metadata`, and
+the names, order and `this` they have there. So do the legacy ones, on
+parameters too, with `Reflect.decorate` and `Reflect.metadata` where a package
+like `reflect-metadata` adds them. `tests/decorators` has recordings. The code
+is
+not TypeScript's: what decorates stays where it is, or for legacy ones comes
+after the class, and a few functions called `_d…` come before the first
+statement.
+
+What differs from TypeScript, for the decorators of JavaScript:
+
+- A class with decorators cannot have an `await` or `yield` outside of its
+  functions, which would be in a function of their own. That is an error here;
+  TypeScript makes code that does not work.
+- In `class A { @a(A) b }`, `A` cannot be used yet, as the proposal says.
+- Initializers run right after `super()`, wherever that is. TypeScript runs them
+  before it if it is not a statement of its own.
+- The class in `{ [a]: @b class {} }` has an empty name.
+- Where fields are set, parameter properties are set once. TypeScript sets them
+  again after the fields, so what those changed in them is lost.
+
+And for legacy ones:
+
+- On a class that is no statement (`a = class { @b c }`) they are an error.
+  TypeScript leaves them out without a word when it is not asked for errors.
+
+### Metadata of types
+
+`design:type`, `design:paramtypes` and `design:returntype` are those that
+TypeScript
+gives a file on its own (`isolatedModules`): `String`, `Number`, `Array`,
+`Function`,
+`Promise` for async methods, classes, `Object` for the rest. Enums, aliases and
+interfaces count if they are in the same file. Nothing here knows other files,
+so:
+
+- An imported name is what it is when the class is made: that function, or
+  `Object`. An interface or a type has to be imported with `import type`, and is
+  `Object`. Without the `type` it is imported as a value, which is an error if
+  it is none. (`tsc` asks for `import type` there too.)
+- An imported enum is `Object`, not `Number` or `String`. An imported alias, `Object`.
+- A type without an annotation is `Object`: `@a b = 5` is no `Number`, also for `tsc`.
+- An alias of an array is `Array`, as with all of a project; for one file on its
+  own, TypeScript says `Object`.
+- A name is told by its spelling, not its scope: the type parameter of a method
+  that is called as a class counts as that class.
+- A type that leads through more than 1000 aliases is `Object`.
+- A class that comes later in the file cannot be used yet, as with `tsc`.
 
 ## Types among imports
 

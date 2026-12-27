@@ -2,7 +2,7 @@
 
 use std::time::{Duration, Instant};
 
-use bmux_ts::{ElementRuntime, Elements, Options, to_javascript};
+use bmux_ts::{Decorators, ElementRuntime, Elements, Options, to_javascript};
 
 const REPEATS: usize = 20_000;
 
@@ -54,6 +54,95 @@ fn with_elements(javascript: bool) -> Options {
         elements: Some(elements),
         ..Options::default()
     }
+}
+
+fn with_decorators(legacy: bool) -> Options {
+    Options {
+        decorators: Some(Decorators {
+            legacy,
+            metadata: legacy,
+            strict_null_checks: false,
+            assign_fields: legacy,
+        }),
+        ..Options::default()
+    }
+}
+
+#[test]
+fn deep_decorators_are_an_error() {
+    for (first, open, close) in [
+        ("", "@(", ")"),
+        ("@", "(", ")"),
+        ("@", "(new ", ")"),
+        ("@a", "(", ")"),
+        ("@(a", "[", "])"),
+        ("", "class A { @a b = ", "}"),
+        ("", "class A { @a() b() {", "}}"),
+        ("", "class A { @(", ") b }"),
+        ("", "class A { @a [", "] }"),
+        ("", "class A { accessor b = ", "}"),
+        ("", "class A { b(@(", ") c) {} }"),
+        ("", "@a class A { static #b = ", ".#b }"),
+        ("class A { @a b: ", "(", ") }"),
+        ("class A { @a b: ", "[", "] }"),
+        ("class A { @a b: ", "c | (", ") }"),
+        ("class A { @a b: ", "C<", "> }"),
+    ] {
+        for legacy in [false, true] {
+            let source = format!("{first}{}a{}", open.repeat(REPEATS), close.repeat(REPEATS));
+            let start = Instant::now();
+            let result = to_javascript(&source, &with_decorators(legacy));
+            assert!(start.elapsed() < TIME, "{open}");
+            let error = result.err();
+            let is_deep = error.as_ref().is_some_and(|error| error.too_deep);
+            assert!(is_deep, "{legacy} {open}: {error:?}");
+        }
+    }
+}
+
+#[test]
+fn many_decorators_take_no_longer_each() {
+    for (first, part, last) in [
+        ("class A {", "@a b = 1; ", "}"),
+        ("class A {", "@a static b() {} ", "}"),
+        ("class A {", "@a accessor b: string = 1; ", "}"),
+        ("class A {", "@a ['b']: B | C; ", "}"),
+        ("class A {", "accessor b; ", "}"),
+        ("", "class A { @a b: A } ", ""),
+        ("", "@a class A { static #b = A.#b } ", ""),
+        ("", "@a class A { m() { return A } } ", ""),
+        ("", "type A = B; ", "class A { @a b: A }"),
+        ("", "enum E { a } ", "class A { @a b: E }"),
+        ("", "@a ", "class A {}"),
+        ("class A { @a", ".c", " b }"),
+        ("class A { @a b: B", " | B", "}"),
+        ("class A { @a b: B", "[]", "}"),
+        ("class A { @a b: B", ".c", "}"),
+        ("class A { @a m(", "@a b, ", ") {} }"),
+        ("@a class A { static #b; m() {", "A.#b; ", "} }"),
+    ] {
+        for legacy in [false, true] {
+            let source = format!("{first}{}{last}", part.repeat(REPEATS));
+            let start = Instant::now();
+            let result = to_javascript(&source, &with_decorators(legacy));
+            assert!(start.elapsed() < TIME, "{part}: {:?}", start.elapsed());
+            if legacy || !part.contains("m(") && !first.contains("m(") {
+                assert!(result.is_ok(), "{legacy} {part}: {:?}", result.err());
+            }
+        }
+    }
+}
+
+#[test]
+fn aliases_do_not_multiply() {
+    let mut source = "class A { @a b: T0 } ".to_owned();
+    // (More of them would nest too deeply.)
+    for index in 0..30 {
+        source.push_str(&format!("type T{index} = T{0} | T{0}; ", index + 1));
+    }
+    let start = Instant::now();
+    assert!(to_javascript(&source, &with_decorators(true)).is_ok());
+    assert!(start.elapsed() < TIME);
 }
 
 #[test]

@@ -1,5 +1,6 @@
 //! Functions, their parameters, and patterns.
 
+use crate::decorators::Decorator;
 use crate::lexer::{Kind, Token};
 use crate::parser::{Parsed, Parser, ScopeKind, fail};
 
@@ -14,6 +15,30 @@ pub struct ParameterProperty<'a> {
 pub struct Body {
     /// Where its first statement after directives can be.
     pub start: usize,
+}
+
+/// What the metadata of decorators says about a method.
+#[derive(Debug, Default)]
+pub struct Signature {
+    pub parameters: Vec<Parameter>,
+    /// Where the type of its result is, with the colon.
+    pub result: Option<(usize, usize)>,
+}
+
+impl Signature {
+    /// Whether any of the parameters has decorators.
+    pub fn has_decorators(&self) -> bool {
+        let mut parameters = self.parameters.iter();
+        parameters.any(|parameter| !parameter.decorators.is_empty())
+    }
+}
+
+#[derive(Debug)]
+pub struct Parameter {
+    pub decorators: Vec<Decorator>,
+    pub is_rest: bool,
+    /// Where its type is, with the colon.
+    pub ty: Option<(usize, usize)>,
 }
 
 pub fn is_modifier(word: &str) -> bool {
@@ -49,6 +74,10 @@ impl<'a> Parser<'a> {
         is_generator: bool,
         properties: Option<&mut Vec<ParameterProperty<'a>>>,
     ) -> Parsed<Option<Body>> {
+        let mut signature = self.signature.take();
+        let method_this = self.method_this.take();
+        let this_name = std::mem::replace(&mut self.this_name, method_this);
+        let suspends = self.suspends.len();
         let before = self.context;
         self.context.is_async = is_async;
         self.context.is_generator = is_generator;
@@ -56,13 +85,16 @@ impl<'a> Parser<'a> {
         self.context.colon_ends = false;
         self.erase_type_parameters()?;
         let bound = self.bound.len();
-        self.parameters(properties)?;
+        self.parameters(properties, signature.as_mut())?;
         self.bound.truncate(bound);
         if self.at(":") {
             let start = self.token.start;
             self.bump()?;
             self.return_type()?;
             self.erase(start);
+            if let Some(signature) = &mut signature {
+                signature.result = Some((start, self.previous_end));
+            }
         }
         let body = if self.at("{") {
             Some(self.function_body()?)
@@ -70,15 +102,34 @@ impl<'a> Parser<'a> {
             None
         };
         self.context = before;
+        self.this_name = this_name;
+        self.suspends.truncate(suspends);
+        self.signature = signature;
         Ok(body)
     }
 
     fn parameters(
         &mut self,
         mut properties: Option<&mut Vec<ParameterProperty<'a>>>,
+        mut signature: Option<&mut Signature>,
     ) -> Parsed<()> {
         self.expect("(")?;
         while !self.at(")") {
+            let decorators = self.decorators()?;
+            if let Some(decorator) = decorators.first() {
+                if !self.has_legacy_decorators() {
+                    return fail(
+                        "parameters can only have the decorators of \"experimentalDecorators\"",
+                        decorator.at,
+                    );
+                }
+                if signature.is_none() {
+                    return fail(
+                        "only the parameters of a method can have decorators",
+                        decorator.at,
+                    );
+                }
+            }
             let start = self.token.start;
             if self.eat_word("this")? {
                 self.annotation(None)?;
@@ -104,14 +155,23 @@ impl<'a> Parser<'a> {
                     name: self.token.text,
                 });
             }
-            self.eat("...")?;
+            let is_rest = self.eat("...")?;
+            let name = self.token;
             self.binding()?;
             let mark = self.token.start;
             if self.eat("?")? && !self.at(":") {
                 self.erase(mark);
             }
-            self.annotation(Some(mark))?;
+            let typed = self.annotation(Some(mark))?;
+            if let Some(signature) = &mut signature {
+                signature.parameters.push(Parameter {
+                    decorators,
+                    is_rest,
+                    ty: typed.then_some((mark, self.previous_end)),
+                });
+            }
             if self.eat("=")? {
+                self.names_class(name);
                 self.assignment()?;
             }
             if !self.eat(",")? {
@@ -192,16 +252,18 @@ impl<'a> Parser<'a> {
             return self.expected("':'");
         }
         self.bound.push(name.text);
-        self.default_value()
+        self.default_value(name)
     }
 
     fn binding_with_default(&mut self) -> Parsed<()> {
+        let name = self.token;
         self.binding()?;
-        self.default_value()
+        self.default_value(name)
     }
 
-    fn default_value(&mut self) -> Parsed<()> {
+    fn default_value(&mut self, name: Token<'a>) -> Parsed<()> {
         if self.eat("=")? {
+            self.names_class(name);
             self.inside(Self::assignment)?;
         }
         Ok(())

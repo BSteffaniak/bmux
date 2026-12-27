@@ -8,7 +8,7 @@ const MAX_DEPTH: usize = 128;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Json {
     Null,
-    Bool,
+    Bool(bool),
     Number,
     String(String),
     Array(Vec<Self>),
@@ -136,8 +136,8 @@ impl Reader<'_> {
             Some(b'[') => self.array(depth),
             Some(b'"') => self.string().map(Json::String),
             Some(b'-' | b'0'..=b'9') => self.number(),
-            Some(b't') => self.word("true", Json::Bool),
-            Some(b'f') => self.word("false", Json::Bool),
+            Some(b't') => self.word("true", Json::Bool(true)),
+            Some(b'f') => self.word("false", Json::Bool(false)),
             Some(b'n') => self.word("null", Json::Null),
             Some(_) => Err("a value is missing"),
             None => Err("the text ends too early"),
@@ -317,7 +317,7 @@ mod tests {
         assert_eq!(parse(" null "), Ok(Json::Null));
         assert_eq!(
             parse("[true,false]"),
-            Ok(Json::Array(vec![Json::Bool, Json::Bool]))
+            Ok(Json::Array(vec![Json::Bool(true), Json::Bool(false)]))
         );
         for number in ["0", "-0", "12", "1.5", "1e5", "1.5E-07", "-3e+1"] {
             assert_eq!(parse(number), Ok(Json::Number), "{number}");

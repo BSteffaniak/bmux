@@ -69,6 +69,7 @@ impl<'a> Parser<'a> {
             }
             self.edits.replace(end.start, end.end(), ";");
         }
+        self.note_enum(name);
         let close = self.token.start;
         self.expect("}")?;
         self.edits

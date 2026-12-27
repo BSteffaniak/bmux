@@ -17,6 +17,7 @@
 mod class;
 mod comments;
 mod constant;
+mod decorators;
 mod edit;
 mod element_text;
 mod elements;
@@ -25,10 +26,12 @@ mod enums;
 mod expression;
 mod function;
 mod lexer;
+mod metadata;
 mod modules;
 mod namespace;
 mod parser;
 mod statement;
+mod transform;
 mod types;
 
 use std::borrow::Cow;
@@ -45,6 +48,24 @@ pub struct Options {
     pub keep_unused_imports: bool,
     /// Read elements (JSX), as in `.tsx` and `.jsx` files. Without this `<a>` is a type.
     pub elements: Option<Elements>,
+    /// What decorators are. Without this they are an error with
+    /// [`SyntaxError::has_decorators`], so that the settings are only looked for if they matter.
+    pub decorators: Option<Decorators>,
+}
+
+/// The `compilerOptions` of a `tsconfig.json` for sources with decorators.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools)] // Each is a setting of its own.
+pub struct Decorators {
+    /// `experimentalDecorators`: those that TypeScript had before JavaScript did.
+    pub legacy: bool,
+    /// `emitDecoratorMetadata`: the legacy ones can ask for the types of what they decorate.
+    pub metadata: bool,
+    /// `strictNullChecks`: then `string | null` is no `String` in the metadata.
+    pub strict_null_checks: bool,
+    /// `useDefineForClassFields` is false: fields are set as by `this.a = b`, after the
+    /// parameters that are properties, and those without a value are not there.
+    pub assign_fields: bool,
 }
 
 /// What becomes of elements. Comments at the start of the source can say otherwise, as for `tsc`:
@@ -86,6 +107,7 @@ impl Default for Options {
             stack_bytes: 512 << 10,
             keep_unused_imports: false,
             elements: None,
+            decorators: None,
         }
     }
 }
@@ -101,9 +123,21 @@ pub struct SyntaxError {
     pub unfinished: bool,
     /// Not the source's fault: it nests deeper than [`Options::stack_bytes`] allows.
     pub too_deep: bool,
+    /// There are decorators, and [`Options::decorators`] does not say what they are.
+    pub has_decorators: bool,
 }
 
 impl SyntaxError {
+    const fn new(message: Cow<'static, str>, offset: usize) -> Self {
+        Self {
+            message,
+            offset,
+            unfinished: false,
+            too_deep: false,
+            has_decorators: false,
+        }
+    }
+
     /// The line and column of the error in `source`, from 1. Columns count UTF-16 units, as
     /// JavaScript's do.
     #[must_use]
@@ -139,7 +173,7 @@ impl std::error::Error for SyntaxError {}
 ///
 /// # Errors
 ///
-/// * The source is not TypeScript, uses what is not supported (decorators), or nests too deeply.
+/// * The source is not TypeScript, has decorators without settings for them, or nests too deeply.
 pub fn to_javascript(source: &str, options: &Options) -> Result<JavaScript, SyntaxError> {
     parser::Parser::new(source, options).run()
 }

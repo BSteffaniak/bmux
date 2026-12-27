@@ -1,0 +1,652 @@
+=== every kind of member
+const d = (name) => { log("make", name); return (target, key, descriptor) => { log("call", name, typeof target, key, descriptor === undefined ? "none" : Object.keys(descriptor)); }; };
+@d("class") class C {
+  @d("m") m() {} @d("f") f = log("f"); @d("sm") static sm() {} @d("sf") static sf = log("sf"); @d("g") get g() { return 1; } set g(v) {} @d("a") accessor a = 1; @d("k") [(log("key"), "k")]() {} @d("n") 5() {} @d("q") "x y" = 1; @d("sa") static accessor sa = 2;
+  constructor(@d("p0") a, b, @d("p2") c) {} n(@d("n0") a, @d("n1") @d("n1b") b) {}
+}
+log("made"); new C(1, 2, 3); log(Object.keys(C));
+---
+key
+sf
+make m
+call m object m ["value", "writable", "enumerable", "configurable"]
+make f
+call f object f none
+make g
+call g object g ["get", "set", "enumerable", "configurable"]
+make a
+call a object a ["get", "set", "enumerable", "configurable"]
+make k
+call k object k ["value", "writable", "enumerable", "configurable"]
+make n
+call n object 5 ["value", "writable", "enumerable", "configurable"]
+make q
+call q object x y none
+make n0
+make n1
+make n1b
+call n1b object n []
+call n1 object n []
+call n0 object n []
+make sm
+call sm function sm ["value", "writable", "enumerable", "configurable"]
+make sf
+call sf function sf none
+make sa
+call sa function sa ["get", "set", "enumerable", "configurable"]
+make class
+make p0
+make p2
+call p2 function undefined []
+call p0 function undefined []
+call class function undefined none
+made
+f
+["sf"]
+=== replacing
+const twice = (t, k, d) => ({ ...d, value() { return d.value.call(this) * 2; } });
+class A { @twice m() { return 5; } @twice static s() { return 6; } @((t, k, d) => { d.get = () => 9; }) get g() { return 1; } } log(new A().m(), A.s(), new A().g);
+@((v) => class extends v { more = 1; }) class C { static self() { return C; } static at = C; m() { return C; } } log(C.self() === C, C.at === C, new C().m() === C, new C(), C.name);
+---
+10 12 9
+true false true {more: 1} 
+=== order of several
+const d = (n) => { log("make", n); return () => { log("call", n); }; };
+@d(1) @d(2) class C { @d(3) @d(4) a; @d(5) static b; @d(6) c(@d(7) x, @d(8) y) {} constructor(@d(9) z) {} }
+---
+make 3
+make 4
+call 4
+call 3
+make 6
+make 7
+make 8
+call 8
+call 7
+call 6
+make 5
+call 5
+make 1
+make 2
+make 9
+call 9
+call 2
+call 1
+=== fields that are set | assign
+const track = (target, key) => { const values = new WeakMap(); Object.defineProperty(target, key, { get() { return "got " + values.get(this); }, set(v) { log("set", key, v); values.set(this, v); }, configurable: true }); };
+class C { @track a = 1; @track b; c; @track ["d"] = 2; static e; static f = 3; @track "g h" = 4; @track 5 = 5; #p = 6; @track declare i; }
+const c: any = new C(); c.b = 5; log(c.a, c.b, c.d, "c" in c, Object.keys(c), C.f, "e" in C, c["g h"], c[5]);
+class D extends C { x = this.o; y = () => this.o; constructor(private o, public q) { super(); log(this.x, this.y()); } } log(new D(1, 2));
+class E { x = 1; constructor(readonly a) { log(this.x, this.a); } } new E(2);
+@(() => {}) class F { static x = F.name; static y = this.x; z = F.x; } log(F.y, new F().z);
+---
+set a 1
+set d 2
+set g h 4
+set 5 5
+set b 5
+got 1 got 5 got 2 false [] 3 false got 4 got 5
+set a 1
+set d 2
+set g h 4
+set 5 5
+1 1
+{o: 1, q: 2, x: 1, y: [function ]}
+1 2
+F F
+=== fields that are defined
+const track = (target, key) => { Object.defineProperty(target, key, { get() { return "got"; }, set(v) { log("set", key, v); }, configurable: true }); };
+class C { @track a = 1; @track b; c; @track declare d; } log(new C(), new C().a, (new C() as any).d);
+class D { x = this.o; constructor(private o) { log(this.x); } } new D(1);
+---
+{a: 1, b: undefined, c: undefined} 1 got
+undefined
+=== parameters
+const p = (n) => (target, key, index) => { log(n, typeof target, key, index); };
+class C { constructor(@p("a") private a, @p("b") readonly b = 1, @p("c") ...c) {} m(@p("d") { x }, @p("e") [y] = [1], @p("f") f?) { return [x, y, f]; } static s(@p("g") g) {} @((t, k) => { log("get", k); }) get v() { return 1; } set v(@p("h") h) {} set w(@p("i") i) {} }
+log(new C(1).m({ x: 5 }));
+---
+f object m 2
+e object m 1
+d object m 0
+h object v 0
+get v
+g function s 0
+c function undefined 2
+b function undefined 1
+a function undefined 0
+[5, 1, undefined]
+=== this and names in decorators
+const o = { d() { log(this === undefined); return (t, k) => { log(k); }; }, run() { class C { @this.d() m() {} @((t, k) => { log(this === o); }) n() {} } } }; o.run();
+class C { static s = (t, k) => { log("s", k); }; @C.s m() {} static #p = 5; @((t, k) => { log(C.#p); }) n() {} @C.s q; }
+---
+false
+m
+true
+s m
+5
+s q
+=== decorators of more than one line
+const d = (o) => (t, k) => { log(k, o); };
+class C {
+  @d({
+    a: 1, // one
+    b: [2,
+      3],
+  })
+  @d(
+    `x
+y`
+  ) x
+  @d(1)
+  ["z"]
+  @d(2) *w() {}
+}
+@d({
+  c: 1
+}) class D {}
+---
+x x
+y
+x {a: 1, b: [2, 3]}
+z 1
+w 2
+undefined {c: 1}
+=== results of decorators
+attempt(() => { @((() => 5) as any) class C {} log(C); });
+attempt(() => { @((() => null) as any) class C {} log(C); });
+attempt(() => { class C { @((() => 5) as any) m() {} } });
+attempt(() => { class C { @(5 as any) m() {} } });
+attempt(() => { class C { @(null as any) m() {} } });
+---
+5
+ok undefined
+[class C]
+ok undefined
+TypeError
+TypeError
+ok undefined
+=== results for fields | assign
+class C { @((() => ({ get: () => 5, set: (v) => { log("set", v); }, configurable: true })) as any) a = 1; } log(new C().a, Object.keys(new C()));
+---
+set 1
+set 1
+5 []
+=== Reflect decides
+(Reflect as any).metadata = (k, v) => (t, key) => { log("metadata", k, v, key); };
+(Reflect as any).decorate = (all, t, k, d) => { log("decorate", all.length, k, d === undefined ? "none" : typeof d); return d; };
+class C { @(() => {}) m() {} @(() => {}) f; }
+---
+decorate 1 m object
+decorate 1 f none
+=== metadata of types | metadata
+const seen = []; (Reflect as any).metadata = (k, v) => (t, key) => { seen.push(key + " " + k.slice(7) + " " + show(v)); };
+const e = (...all) => {}; class Later {} interface I {} type AN = number | undefined; type AF = () => void; type AO = { a: 1 }; type AV = void; type AB = true | false; type AR = AN; type AG<T> = T; type AC = Later;
+enum E1 { a, b = 5 } enum E2 { a = "x", b = "y" } enum E3 { a, b = "x" } namespace NS { export class Q {} export interface W {} }
+class C<P extends number, R> {
+@e a3: I; @e a5: Later; @e a6: AN; @e a7: AF; @e a9: AO; @e b1: AV; @e b2: AB; @e b3: AR; @e b4: AG<string>; @e b5: AC;
+@e c1: E1; @e c2: E2; @e c3: E3; @e c6: NS.Q; @e c7: NS.W; @e c8: E1.a; @e c9: P | number; @e ca: R;
+@e d1: string | null; @e d2: string | undefined; @e d3: null | undefined; @e d4: string & { x: 1 }; @e d5: never | string; @e d6: unknown | string; @e d7: any; @e d8: string & unknown; @e d9: (string);
+@e e1: Date | null; @e e2: Date | Date; @e e3: 1n; @e e4: `a`; @e e5: string extends number ? 1 : 2; @e e6: readonly [a]; @e e8: { [k: string]: 1 }; @e e9: new () => X; @e f1: import('x').Y; @e f2: string['x']; @e f3: never; @e f4: 'a' | string; @e f5: E1 | E2; @e f6: E1 | number; @e f7: undefined; @e f8: AN | string; @e f9: string | void;
+@e g4: Map<string, number>; @e g5: Missing; @e g6: Missing.Deep; @e g7: string[]; @e g8: Array<string>; @e g9: Function; @e h1: object; @e h2: symbol; @e h3: -1; @e h4: null; @e h5: this; @e h6: typeof seen; @e h7: keyof I; @e h8 = 5; @e static h9: Date;
+@e m1(a: string, b): asserts a is string {} @e m2(a?: this): a is string { return true } @e m3<Q extends string>(this: X, a: Q, { b }: { b: 1 }, [c]: [1], ...d: Array<number>): Q {} @e m4(...d: readonly string[]) {} @e m5(...d) {} @e m6(...d: string[]) {} @e *m7() {} @e async *m8() {} @e async m9() {} @e async n1(): Promise<void> {} n2(@e x: boolean, y: Later) {}
+@e get g1() { return 1 } set g1(v: string) {} @e get g2(): number { return 1 } @e set g3(v: Date) {} @e accessor k1: string;
+}
+@e class D { constructor(a: Later, private b?: string, @e c = 1) {} } @e class F extends D {} class G { constructor(@e a: number) {} }
+for (const line of seen) log(line);
+---
+a3 type [function Object]
+a5 type [class Later]
+a6 type [function Number]
+a7 type [function Function]
+a9 type [function Object]
+b1 type undefined
+b2 type [function Boolean]
+b3 type [function Number]
+b4 type [function Object]
+b5 type [function Object]
+c1 type [function Number]
+c2 type [function String]
+c3 type [function Object]
+c6 type [class Q]
+c7 type [function Object]
+c8 type [function Number]
+c9 type [function Number]
+ca type [function Object]
+d1 type [function String]
+d2 type [function String]
+d3 type undefined
+d4 type [function Object]
+d5 type [function String]
+d6 type [function Object]
+d7 type [function Object]
+d8 type [function String]
+d9 type [function String]
+e1 type [function Date]
+e2 type [function Date]
+e3 type [function BigInt]
+e4 type [function String]
+e5 type [function Number]
+e6 type [function Array]
+e8 type [function Object]
+e9 type [function Function]
+f1 type [function Object]
+f2 type [function Object]
+f3 type undefined
+f4 type [function String]
+f5 type [function Object]
+f6 type [function Number]
+f7 type undefined
+f8 type [function Object]
+f9 type [function Object]
+g4 type [function Map]
+g5 type [function Object]
+g6 type [function Object]
+g7 type [function Array]
+g8 type [function Array]
+g9 type [function Function]
+h1 type [function Object]
+h2 type [function Symbol]
+h3 type [function Number]
+h4 type undefined
+h5 type [function Object]
+h6 type [function Object]
+h7 type [function Object]
+h8 type [function Object]
+m1 returntype undefined
+m1 paramtypes [[function String], [function Object]]
+m1 type [function Function]
+m2 returntype [function Boolean]
+m2 paramtypes [[function Object]]
+m2 type [function Function]
+m3 returntype [function Object]
+m3 paramtypes [[function Object], [function Object], [function Array], [function Number]]
+m3 type [function Function]
+m4 returntype undefined
+m4 paramtypes [[function Object]]
+m4 type [function Function]
+m5 returntype undefined
+m5 paramtypes [[function Object]]
+m5 type [function Function]
+m6 returntype undefined
+m6 paramtypes [[function String]]
+m6 type [function Function]
+m7 returntype undefined
+m7 paramtypes []
+m7 type [function Function]
+m8 returntype undefined
+m8 paramtypes []
+m8 type [function Function]
+m9 returntype [function Promise]
+m9 paramtypes []
+m9 type [function Function]
+n1 returntype [function Promise]
+n1 paramtypes []
+n1 type [function Function]
+n2 returntype undefined
+n2 paramtypes [[function Boolean], [class Later]]
+n2 type [function Function]
+g1 paramtypes [[function String]]
+g1 type [function String]
+g2 paramtypes []
+g2 type [function Number]
+g3 paramtypes [[function Date]]
+g3 type [function Date]
+k1 type [function String]
+h9 type [function Date]
+undefined paramtypes [[class Later], [function String], [function Object]]
+undefined paramtypes [[function Number]]
+=== metadata with strict null checks | metadata strict
+const seen = []; (Reflect as any).metadata = (k, v) => (t, key) => { seen.push(key + " " + k.slice(7) + " " + show(v)); };
+const e = (...all) => {}; type AN = number | undefined;
+class C { @e a: string | null; @e b: string | undefined; @e c: null | undefined; @e d?: string; @e f: AN; @e g: Date | null; @e h: null; m(@e x?: number) {} }
+for (const line of seen) log(line);
+---
+a type [function Object]
+b type [function Object]
+c type undefined
+d type [function String]
+f type [function Object]
+g type [function Object]
+h type undefined
+m returntype undefined
+m paramtypes [[function Number]]
+m type [function Function]
+=== metadata of a class that comes later | metadata
+const e = () => {}; attempt(() => { class C { @e a: Later; } class Later {} });
+---
+ReferenceError
+=== no metadata without the setting
+(Reflect as any).metadata = () => { log("asked"); }; class C { @(() => {}) a: string; } log("done");
+---
+done
+=== default parameters and private methods
+const e = (...all) => { log(all[1], all[2]); };
+class C { #x = 1; m(@e a = 1, @e { b } = { b: 2 }) { return a + b + this.#x; } @e static async s() {} } log(new C().m());
+---
+m 1
+m 0
+s {value: [function s], writable: true, enumerable: false, configurable: true}
+4
+=== many at once | metadata
+{
+const show = (v: any): any => typeof v === "function" ? "f:" + v.name : typeof v === "symbol" ? v.toString() : v && typeof v === "object" ? "{" + Reflect.ownKeys(v).map((k) => String(k) + ":" + show(v[k])).join() + "}" : String(v);
+const log = (...a: any[]) => globalThis.log(a.map(show).join(" ")); const tryit = (f: any) => { try { log("ok", f()); } catch (e: any) { log(e.name); } };
+const d: any = (t: any, c: any, x: any) => { log("d", c?.kind ?? typeof t, c?.name ?? c, typeof x); }; const e = (n: any): any => { log("make", n); return (t: any, c: any) => { log("e", n, c?.name ?? c); }; };
+@d class X1 { static v = 1 } 
+@d class X2 { m() { return X2 } static s = X2 }
+log(X1.v, new X2().m() === X2, X2.s === X2)
+let a = 1
+@d class B1 { x = a }
+a
+@d class B2 { @d get g() { return 1 } @d set h(v) {} @d get k() { return 2 } set k(v) {} static { log("block", this.name) } }
+log(new B1().x, Object.getOwnPropertyDescriptor(B2.prototype, "k"))
+function f(this: any, ...r) { @d class C { @e(r.length) m() {} x = r; static self = this } return C } log(f.call(5, 1, 2).name, new (f())().x)
+function* gen() { yield 1; @d class C { *[Symbol.iterator]() { yield 7 } @d *g() { yield 8 } } yield [...new C(), ...new C().g()] } log([...gen()])
+class Dup { @d a() { return 1 } @e(1) a() { return 2 } @d static a = 1; } log(new Dup().a())
+@d class Sup extends Dup { a() { return super.a() + 1 } @d b = super.a(); static c = super.a; get z() { return this.b } } log(new Sup().a(), new Sup().b, Sup.c, new Sup().z)
+{ @d class Inner { } log(Inner.name) } for (const i of [1, 2]) { @d class Loop { x = i } log(new Loop()) }
+@e("cls") class Gen<T> { @e("p") private readonly p?: T; constructor(a?: T) { this.p = a } m(a: string): void; @e("ov") m(a: any) { log(a) } } new Gen<number>(3).m("x"); log(new Gen(4))
+class Nested { m() { @d class In { @d x = 1; n() { return this.x } } return new In().n() } @d f = () => this.m() } log(new Nested().f())
+@d abstract class Ab { abstract x: number; @d abstract; @d static; @d get; @d set; @d async; @d of = 1 } log(Object.keys(new (Ab as any)()))
+const key = "dyn"; class Keys { @d [key]() {} @d [`t${1}`] = 1; @d static [key + 1] = 2; @d ["lit"]() {} @d 1e3 = 1; @d "q-r"() {} @d [Symbol.for("s")] = 1 } log(new Keys(), Keys)
+}
+---
+d function undefined undefined
+d function undefined undefined
+1 true true
+d function undefined undefined
+block B2
+d object g object
+d object h object
+d object k object
+d function undefined undefined
+1 {get:f:get k,set:f:set k,enumerable:false,configurable:true}
+make 2
+e 2 m
+d function undefined undefined
+make 0
+e 0 m
+d function undefined undefined
+C {length:0}
+d object g object
+d function undefined undefined
+{0:1,1:{0:7,1:8,length:2},length:2}
+d object a object
+make 1
+e 1 a
+d function a undefined
+2
+d object b undefined
+d function undefined undefined
+3 2 1 2
+d function undefined undefined
+Inner
+d function undefined undefined
+{x:1}
+d function undefined undefined
+{x:2}
+make p
+e p p
+make ov
+e ov m
+make cls
+e cls undefined
+x
+{p:4}
+d object f undefined
+d object x undefined
+d function undefined undefined
+1
+d object abstract undefined
+d object static undefined
+d object get undefined
+d object set undefined
+d object async undefined
+d object of undefined
+d function undefined undefined
+{0:abstract,1:static,2:get,3:set,4:async,5:of,length:6}
+d object dyn object
+d object t1 undefined
+d object lit object
+d object 1000 undefined
+d object q-r object
+d object Symbol(s) undefined
+d function dyn1 undefined
+{1000:1,t1:1,Symbol(s):1} f:Keys
+=== many of these at once | metadata
+{
+const show = (v: any): any => typeof v === "function" ? "f:" + v.name : typeof v === "symbol" ? v.toString() : v && typeof v === "object" ? "{" + Reflect.ownKeys(v).map((k) => String(k) + ":" + show(v[k])).join() + "}" : String(v);
+const log = (...a: any[]) => globalThis.log(a.map(show).join(" ")); const tryit = (f: any) => { try { log("ok", f()); } catch (e: any) { log(e.name); } };
+const d: any = (t: any, c: any, x: any) => { log("d", c?.kind ?? typeof t, c?.name ?? c, typeof x); }; const e = (n: any): any => { log("make", n); return (t: any, c: any) => { log("e", n, c?.name ?? c); }; };
+class Q2 {}
+@d class Def { static v = 1; @d m(@e("x") x: string, @d y?: Date) {} }
+@d class Q { constructor(@d a: string, @d private b: Q2, @e(3) readonly c = 1) {} } log(new Q("a", 1 as any))
+const reg = (t: any, k: any) => { const get = function (this: any) { return this["_" + k] }; Object.defineProperty(t, k, { get, set(v) { log("set", k, v); this["_" + k] = v } }) }
+class F { @reg a = 1; @reg b; c; @reg static s = 5; @reg ["d"] = this.a; e = this.d; private f = () => this.e } log(new F(), (F as any).s); class G extends F { constructor(public z: number) { super(); log(this.a, this.z) } a = this.z; #q = this.z; get q() { return this.#q } } log(new G(4).q, new G(5).a)
+@d class St { static a = St.name; static b = () => St; static c = class { x = St }; static { log(St.a) } m(@d a = St) { return St } } log(St.b() === St, new St().m() === St)
+class Acc { @d get a(): string { return "" } set a(v) {} @d set b(@d v: number) {} @d static get c() { return 1 } @d accessor x = 1 } log(new Acc().x);
+(Reflect as any).metadata = (k: any, v: any) => (t: any, n: any) => log(k, Array.isArray(v) ? v.map(show).join() : v, n)
+interface I {} type T = I; enum En { A = "a" } class M<K> { @d a: I[]; @d b: En; @d c(x: K, ...y: string[]): Promise<I> { return null! } @d async e() {} @d f: () => void; @d g?: "a" | "b"; @d h: Readonly<I>; @d i: En.A | null; @d get j(): boolean { return true } @d static k(): this is I { return 1 as any } constructor(a: M<K>) {} } @d class M2 { constructor(a: M<1>, b: { x: 1 }, c?: number) {} } @d class M3 {}
+}
+---
+make x
+d object m number
+e x m
+d object m object
+d function undefined undefined
+make 3
+e 3 undefined
+d function undefined number
+d function undefined number
+d function undefined undefined
+{b:1,c:1}
+{a:1,b:undefined,c:undefined,d:1,e:1,f:f:f} undefined
+undefined 4
+undefined 5
+undefined undefined
+St
+d object m number
+d function undefined undefined
+true true
+d object a object
+d object b number
+d object b object
+d object x object
+d function c object
+1
+design:type f:Array a
+d object a undefined
+design:type f:String b
+d object b undefined
+design:returntype f:Promise c
+design:paramtypes f:Object,f:String c
+design:type f:Function c
+d object c object
+design:returntype f:Promise e
+design:paramtypes  e
+design:type f:Function e
+d object e object
+design:type f:Function f
+d object f undefined
+design:type f:String g
+d object g undefined
+design:type f:Object h
+d object h undefined
+design:type f:String i
+d object i undefined
+design:paramtypes  j
+design:type f:Boolean j
+d object j object
+design:returntype f:Boolean k
+design:paramtypes  k
+design:type f:Function k
+d function k object
+design:paramtypes f:M,f:Object,f:Number undefined
+d function undefined undefined
+d function undefined undefined
+=== many at once | metadata assign strict
+{
+const show = (v: any): any => typeof v === "function" ? "f:" + v.name : typeof v === "symbol" ? v.toString() : v && typeof v === "object" ? "{" + Reflect.ownKeys(v).map((k) => String(k) + ":" + show(v[k])).join() + "}" : String(v);
+const log = (...a: any[]) => globalThis.log(a.map(show).join(" ")); const tryit = (f: any) => { try { log("ok", f()); } catch (e: any) { log(e.name); } };
+const d: any = (t: any, c: any, x: any) => { log("d", c?.kind ?? typeof t, c?.name ?? c, typeof x); }; const e = (n: any): any => { log("make", n); return (t: any, c: any) => { log("e", n, c?.name ?? c); }; };
+@d class X1 { static v = 1 } 
+@d class X2 { m() { return X2 } static s = X2 }
+log(X1.v, new X2().m() === X2, X2.s === X2)
+let a = 1
+@d class B1 { x = a }
+a
+@d class B2 { @d get g() { return 1 } @d set h(v) {} @d get k() { return 2 } set k(v) {} static { log("block", this.name) } }
+log(new B1().x, Object.getOwnPropertyDescriptor(B2.prototype, "k"))
+function f(this: any, ...r) { @d class C { @e(r.length) m() {} x = r; static self = this } return C } log(f.call(5, 1, 2).name, new (f())().x)
+function* gen() { yield 1; @d class C { *[Symbol.iterator]() { yield 7 } @d *g() { yield 8 } } yield [...new C(), ...new C().g()] } log([...gen()])
+class Dup { @d a() { return 1 } @e(1) a() { return 2 } @d static a = 1; } log(new Dup().a())
+@d class Sup extends Dup { a() { return super.a() + 1 } @d b = super.a(); static c = super.a; get z() { return this.b } } log(new Sup().a(), new Sup().b, Sup.c, new Sup().z)
+{ @d class Inner { } log(Inner.name) } for (const i of [1, 2]) { @d class Loop { x = i } log(new Loop()) }
+@e("cls") class Gen<T> { @e("p") private readonly p?: T; constructor(a?: T) { this.p = a } m(a: string): void; @e("ov") m(a: any) { log(a) } } new Gen<number>(3).m("x"); log(new Gen(4))
+class Nested { m() { @d class In { @d x = 1; n() { return this.x } } return new In().n() } @d f = () => this.m() } log(new Nested().f())
+@d abstract class Ab { abstract x: number; @d abstract; @d static; @d get; @d set; @d async; @d of = 1 } log(Object.keys(new (Ab as any)()))
+const key = "dyn"; class Keys { @d [key]() {} @d [`t${1}`] = 1; @d static [key + 1] = 2; @d ["lit"]() {} @d 1e3 = 1; @d "q-r"() {} @d [Symbol.for("s")] = 1 } log(new Keys(), Keys)
+}
+---
+d function undefined undefined
+d function undefined undefined
+1 true true
+d function undefined undefined
+block B2
+d object g object
+d object h object
+d object k object
+d function undefined undefined
+1 {get:f:get k,set:f:set k,enumerable:false,configurable:true}
+make 2
+e 2 m
+d function undefined undefined
+make 0
+e 0 m
+d function undefined undefined
+C {length:0}
+d object g object
+d function undefined undefined
+{0:1,1:{0:7,1:8,length:2},length:2}
+d object a object
+make 1
+e 1 a
+d function a undefined
+2
+d object b undefined
+d function undefined undefined
+3 2 1 2
+d function undefined undefined
+Inner
+d function undefined undefined
+{x:1}
+d function undefined undefined
+{x:2}
+make p
+e p p
+make ov
+e ov m
+make cls
+e cls undefined
+x
+{p:4}
+d object f undefined
+d object x undefined
+d function undefined undefined
+1
+d object abstract undefined
+d object static undefined
+d object get undefined
+d object set undefined
+d object async undefined
+d object of undefined
+d function undefined undefined
+{0:of,length:1}
+d object dyn object
+d object t1 undefined
+d object lit object
+d object 1000 undefined
+d object q-r object
+d object Symbol(s) undefined
+d function dyn1 undefined
+{1000:1,t1:1,Symbol(s):1} f:Keys
+=== many of these at once | metadata assign strict
+{
+const show = (v: any): any => typeof v === "function" ? "f:" + v.name : typeof v === "symbol" ? v.toString() : v && typeof v === "object" ? "{" + Reflect.ownKeys(v).map((k) => String(k) + ":" + show(v[k])).join() + "}" : String(v);
+const log = (...a: any[]) => globalThis.log(a.map(show).join(" ")); const tryit = (f: any) => { try { log("ok", f()); } catch (e: any) { log(e.name); } };
+const d: any = (t: any, c: any, x: any) => { log("d", c?.kind ?? typeof t, c?.name ?? c, typeof x); }; const e = (n: any): any => { log("make", n); return (t: any, c: any) => { log("e", n, c?.name ?? c); }; };
+class Q2 {}
+@d class Def { static v = 1; @d m(@e("x") x: string, @d y?: Date) {} }
+@d class Q { constructor(@d a: string, @d private b: Q2, @e(3) readonly c = 1) {} } log(new Q("a", 1 as any))
+const reg = (t: any, k: any) => { const get = function (this: any) { return this["_" + k] }; Object.defineProperty(t, k, { get, set(v) { log("set", k, v); this["_" + k] = v } }) }
+class F { @reg a = 1; @reg b; c; @reg static s = 5; @reg ["d"] = this.a; e = this.d; private f = () => this.e } log(new F(), (F as any).s); class G extends F { constructor(public z: number) { super(); log(this.a, this.z) } a = this.z; #q = this.z; get q() { return this.#q } } log(new G(4).q, new G(5).a)
+@d class St { static a = St.name; static b = () => St; static c = class { x = St }; static { log(St.a) } m(@d a = St) { return St } } log(St.b() === St, new St().m() === St)
+class Acc { @d get a(): string { return "" } set a(v) {} @d set b(@d v: number) {} @d static get c() { return 1 } @d accessor x = 1 } log(new Acc().x);
+(Reflect as any).metadata = (k: any, v: any) => (t: any, n: any) => log(k, Array.isArray(v) ? v.map(show).join() : v, n)
+interface I {} type T = I; enum En { A = "a" } class M<K> { @d a: I[]; @d b: En; @d c(x: K, ...y: string[]): Promise<I> { return null! } @d async e() {} @d f: () => void; @d g?: "a" | "b"; @d h: Readonly<I>; @d i: En.A | null; @d get j(): boolean { return true } @d static k(): this is I { return 1 as any } constructor(a: M<K>) {} } @d class M2 { constructor(a: M<1>, b: { x: 1 }, c?: number) {} } @d class M3 {}
+}
+---
+make x
+d object m number
+e x m
+d object m object
+d function undefined undefined
+make 3
+e 3 undefined
+d function undefined number
+d function undefined number
+d function undefined undefined
+{b:1,c:1}
+set a 1
+set d 1
+{_a:1,_d:1,e:1,f:f:} undefined
+set a 1
+set d 1
+set a 4
+4 4
+set a 1
+set d 1
+set a 5
+5 5
+4 5
+St
+d object m number
+d function undefined undefined
+true true
+d object a object
+d object b number
+d object b object
+d object x object
+d function c object
+1
+design:type f:Array a
+d object a undefined
+design:type f:String b
+d object b undefined
+design:returntype f:Promise c
+design:paramtypes f:Object,f:String c
+design:type f:Function c
+d object c object
+design:returntype f:Promise e
+design:paramtypes  e
+design:type f:Function e
+d object e object
+design:type f:Function f
+d object f undefined
+design:type f:String g
+d object g undefined
+design:type f:Object h
+d object h undefined
+design:type f:Object i
+d object i undefined
+design:paramtypes  j
+design:type f:Boolean j
+d object j object
+design:returntype f:Boolean k
+design:paramtypes  k
+design:type f:Function k
+d function k object
+design:paramtypes f:M,f:Object,f:Number undefined
+d function undefined undefined
+d function undefined undefined

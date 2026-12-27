@@ -397,9 +397,9 @@ What differs from Node:
 
 The types of `.ts`, `.mts` and `.cts` files are erased, not checked:
 [`bmux_ts`](../ts/README.md) describes what it reads, what it turns into code
-(enums, namespaces, parameter properties) and what is an error (decorators).
+(enums, namespaces, parameter properties, decorators).
 Imported names that only types use are dropped. Of `tsconfig.json`, only the
-settings for JSX count, and only for files that can have it.
+settings for JSX and decorators count, and only for files that have them.
 
 Lines and columns in errors and stack traces are those of the source.
 
@@ -421,6 +421,33 @@ JavaScript files have to name files as they are, except `.jsx` files. As in
 Node, packages cannot
 have TypeScript files; those of a workspace, which `node_modules` only links to,
 can.
+
+### Decorators
+
+A `.ts` or `.tsx` file with decorators gets what the nearest `tsconfig.json` or
+`jsconfig.json` says about classes, with what that `extends`, as TypeScript 5
+reads it:
+
+- `experimentalDecorators` for the legacy ones, and `emitDecoratorMetadata` for
+  types in their metadata (which `strict` and `strictNullChecks` change). Otherwise
+  decorators are those of JavaScript.
+- `useDefineForClassFields`. Without it, fields are defined if `target` is `es2022`
+  or later, and set if it is older or missing, unless `module` is `node16`,
+  `node18`, `node20` or `nodenext`. Packages like mobx, lit and typeorm need fields
+  that are set with legacy decorators.
+
+What is said below of these files for JSX goes for this too. All classes of the
+file get what they say. In files without decorators the settings
+are not read, and fields are always defined, as Node does. So they are for files
+with decorators when there is no `tsconfig.json`, in code from the command line,
+and in prompts; those have the decorators of JavaScript.
+
+Nothing adds `Symbol.metadata` or `Reflect.metadata`: import a package that
+does,
+like `reflect-metadata`, first. [`bmux_ts`](../ts/README.md) says what differs from
+TypeScript, and what the metadata of types can know.
+
+In `.js` and `.jsx` files decorators are an error, as in Node.
 
 ### JSX
 

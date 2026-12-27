@@ -690,6 +690,7 @@ impl<'a> Parser<'a> {
                 offset: start,
                 unfinished: true,
                 too_deep: false,
+                has_decorators: false,
             });
         }
         self.lexer.at += "</".len();

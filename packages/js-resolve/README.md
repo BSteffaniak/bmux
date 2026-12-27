@@ -48,11 +48,14 @@ What differs from Node:
 The rules follow Node's `lib/internal/modules` (MIT licensed, © Node.js
 contributors).
 
-## Settings for JSX
+## Settings for JSX and decorators
 
-`element_settings(directory)` finds what the nearest `tsconfig.json` or
-`jsconfig.json` says about JSX: `jsx`, `jsxFactory`, `jsxFragmentFactory` and
-`jsxImportSource`, with comments, trailing commas and `extends` (paths,
+`compiler_settings(directory)` finds what the nearest `tsconfig.json` or
+`jsconfig.json` says about JSX (`jsx`, `jsxFactory`, `jsxFragmentFactory`,
+`jsxImportSource`) and classes (`experimentalDecorators`,
+`emitDecoratorMetadata`,
+`useDefineForClassFields`, `target`, `module`, `strict`, `strictNullChecks`),
+with comments, trailing commas and `extends` (paths,
 packages,
 arrays) as TypeScript has them. A file may have 1 MB, and 100 may be read for
 one.

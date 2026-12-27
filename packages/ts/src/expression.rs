@@ -1,11 +1,12 @@
 //! Expressions.
 
+use crate::class::{ClassRole, Follows, PrivateUse};
 use crate::lexer::{Kind, Token, is_line_end};
 use crate::parser::{Parsed, Parser, SuperCall, fail};
 
 /// What an expression turned out to be.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Shape {
+pub enum Shape {
     /// An arrow function: no operator can follow.
     Arrow,
     Other,
@@ -102,7 +103,9 @@ impl<'a> Parser<'a> {
     pub fn assignment(&mut self) -> Parsed<()> {
         loop {
             self.check_depth()?;
+            let first = self.token;
             if self.at_word("yield") && self.context.is_generator {
+                self.suspends.push(first.start);
                 self.bump()?;
                 let ends = self.token.kind == Kind::End
                     || self.at_word("in")
@@ -118,7 +121,31 @@ impl<'a> Parser<'a> {
             if self.conditional()? == Shape::Arrow || !is_assignment(&self.token) {
                 return Ok(());
             }
+            let only_name = first.end() == self.previous_end;
             self.bump()?;
+            if only_name {
+                self.names_class(first);
+            }
+        }
+    }
+
+    /// Gives the class that comes next the name of what it is the value of.
+    pub fn names_class(&mut self, name: Token<'a>) {
+        if !(self.at("(") || self.at("@") || self.at_word("class")) {
+            return;
+        }
+        let name = match name.kind {
+            Kind::Name | Kind::Private => format!("\"{}\"", name.text),
+            Kind::String => name.text.to_owned(),
+            Kind::Number => format!("({}) + \"\"", name.text),
+            _ => return,
+        };
+        let (mut token, mut lexer) = (self.token, self.lexer);
+        while token.is("(") {
+            (token, lexer) = lexer.peek();
+        }
+        if token.is("@") || token.is_word("class") {
+            self.class_name = Some((name, token.start));
         }
     }
 
@@ -153,17 +180,29 @@ impl<'a> Parser<'a> {
     fn binary(&mut self) -> Parsed<Shape> {
         // Where the operand of an `as` would start.
         let mut start = self.token.start;
+        // Which of the private uses is an `#a in b` whose `b` this reads.
+        let mut contains = None;
         loop {
+            let uses = self.private_uses.len();
+            let is_private = self.token.kind == Kind::Private;
             if self.unary()? == Shape::Arrow {
                 return Ok(Shape::Arrow);
             }
+            let operand_end = self.previous_end;
             // The `as` before the operator.
             let mut erased = None;
             let operator = loop {
                 if self.at(">") {
                     self.token = self.lexer.joined_angles(self.token);
                 }
-                let Some(operator) = precedence(&self.token, self.context.no_in) else {
+                let found = precedence(&self.token, self.context.no_in);
+                if found.is_none_or(|operator| operator <= RELATIONAL)
+                    && let Some(at) = contains.take()
+                {
+                    let found: &mut PrivateUse<'_> = &mut self.private_uses[at];
+                    found.end = operand_end;
+                }
+                let Some(operator) = found else {
                     return Ok(Shape::Other);
                 };
                 if !(self.at_word("as") || self.at_word("satisfies")) {
@@ -182,6 +221,9 @@ impl<'a> Parser<'a> {
                 self.edits.insert(start, "(");
                 self.edits.insert(word, ")");
             }
+            if is_private && self.private_uses.len() > uses {
+                contains = Some(uses);
+            }
             self.bump()?;
             if operator < RELATIONAL {
                 start = self.token.start;
@@ -195,8 +237,10 @@ impl<'a> Parser<'a> {
             match (self.token.kind, self.token.text) {
                 (Kind::Punctuator, "+" | "-" | "~" | "!" | "++" | "--")
                 | (Kind::Name, "typeof" | "void" | "delete") => {}
-                (Kind::Name, "new") if !self.peek().is(".") => {}
-                (Kind::Name, "await") if self.at_await() => {}
+                (Kind::Name, "new") if !self.peek().is(".") => {
+                    self.new_operand = self.peek().start;
+                }
+                (Kind::Name, "await") if self.at_await() => self.suspends.push(self.token.start),
                 (Kind::Punctuator, "<") if self.elements.is_some() => {
                     return self.element_or_arrow();
                 }
@@ -205,10 +249,11 @@ impl<'a> Parser<'a> {
             }
             self.bump()?;
         }
+        let operand = self.token.start;
         if self.primary()? == Shape::Arrow {
             return Ok(Shape::Arrow);
         }
-        self.postfix()?;
+        self.postfix(operand)?;
         Ok(Shape::Other)
     }
 
@@ -238,7 +283,7 @@ impl<'a> Parser<'a> {
                 self.erase_arrow_parameters(start.start, end, open);
                 return Ok(Shape::Arrow);
             }
-            self.postfix()?;
+            self.postfix(open.start)?;
             self.erase_assertion(start, end, open);
             return Ok(Shape::Other);
         }
@@ -321,16 +366,20 @@ impl<'a> Parser<'a> {
     }
 
     /// What comes after an operand: members, calls, `!`, type arguments.
-    fn postfix(&mut self) -> Parsed<()> {
+    fn postfix(&mut self, operand: usize) -> Parsed<()> {
         loop {
             match (self.token.kind, self.token.text) {
                 (Kind::Template, _) => self.template(Self::expression)?,
                 (Kind::Punctuator, ".") => {
+                    let dot = self.token.start;
                     self.bump()?;
+                    self.note_private(operand, dot);
                     self.member_name()?;
                 }
                 (Kind::Punctuator, "?.") => {
+                    let dot = self.token.start;
                     self.bump()?;
+                    self.note_private(operand, dot);
                     if matches!(self.token.kind, Kind::Name | Kind::Private) {
                         self.member_name()?;
                     } else if !(self.at("[")
@@ -367,8 +416,9 @@ impl<'a> Parser<'a> {
 
     /// What a class extends, with its type arguments, which a `{` comes after.
     pub fn operand_of_extends(&mut self) -> Parsed<()> {
+        let operand = self.token.start;
         self.primary()?;
-        self.postfix()?;
+        self.postfix(operand)?;
         if !self.is_javascript() && self.at_open_angle() {
             let start = self.token.start;
             // The guess was that these are none.
@@ -379,7 +429,23 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
-    fn member_name(&mut self) -> Parsed<()> {
+    /// Notes a private member that comes after the `dot` of an operand.
+    pub fn note_private(&mut self, operand: usize, dot: usize) {
+        if self.notes_private && self.token.kind == Kind::Private {
+            self.private_uses.push(PrivateUse {
+                name: self.token.text,
+                start: operand,
+                end: dot,
+                follows: if self.new_operand == operand {
+                    Follows::New
+                } else {
+                    Follows::Other
+                },
+            });
+        }
+    }
+
+    pub fn member_name(&mut self) -> Parsed<()> {
         if !matches!(self.token.kind, Kind::Name | Kind::Private) {
             return self.expected("a name");
         }
@@ -388,7 +454,7 @@ impl<'a> Parser<'a> {
     }
 
     /// Blanks type arguments, if that is what the `<` starts.
-    fn guess_type_arguments(&mut self) -> bool {
+    pub fn guess_type_arguments(&mut self) -> bool {
         if self.is_javascript() {
             return false;
         }
@@ -407,7 +473,7 @@ impl<'a> Parser<'a> {
     }
 
     /// `(a, ...b)`
-    fn arguments(&mut self) -> Parsed<()> {
+    pub fn arguments(&mut self) -> Parsed<()> {
         self.expect("(")?;
         self.inside(|parser| {
             while !parser.at(")") {
@@ -443,10 +509,25 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
-    fn primary(&mut self) -> Parsed<Shape> {
+    pub fn primary(&mut self) -> Parsed<Shape> {
         match self.token.kind {
-            Kind::Number | Kind::String | Kind::Private => {
+            Kind::Number | Kind::String => {
                 self.bump()?;
+            }
+            Kind::Private => {
+                // `#a in b`
+                let name = self.bump()?;
+                if self.notes_private && self.at_word("in") {
+                    let mut lexer = self.lexer;
+                    let operand = lexer.next()?.start;
+                    self.private_uses.push(PrivateUse {
+                        name: name.text,
+                        start: operand,
+                        // (`binary` finds it.)
+                        end: operand,
+                        follows: Follows::In,
+                    });
+                }
             }
             Kind::Template => self.template(Self::expression)?,
             Kind::End => return self.unexpected(),
@@ -455,6 +536,13 @@ impl<'a> Parser<'a> {
                 "(" => return self.parentheses(false),
                 "[" => self.array()?,
                 "{" => self.object()?,
+                "@" => {
+                    self.class_decorators = self.decorators()?;
+                    if !self.at_word("class") {
+                        return self.expected("a class");
+                    }
+                    self.class(ClassRole::Expression)?;
+                }
                 "/" | "/=" => {
                     self.lexer.regular_expression(self.token.start)?;
                     self.previous_end = self.lexer.at;
@@ -468,12 +556,19 @@ impl<'a> Parser<'a> {
 
     fn named(&mut self) -> Parsed<Shape> {
         match self.token.text {
-            "this" | "null" | "true" | "false" => {
+            "this" => {
+                if let Some(name) = &self.this_name {
+                    let token = self.token;
+                    self.edits.replace(token.start, token.end(), &**name);
+                }
+                self.bump()?;
+            }
+            "null" | "true" | "false" => {
                 self.bump()?;
             }
             "function" => self.function_expression()?,
             "class" => {
-                self.class()?;
+                self.class(ClassRole::Expression)?;
             }
             "super" => {
                 let start = self.token.start;
@@ -574,6 +669,7 @@ impl<'a> Parser<'a> {
                     continue;
                 }
                 only_parameters |= parser.eat("...")?;
+                let first = parser.token;
                 parser.assignment()?;
                 let mark = parser.token.start;
                 let optional = parser.eat("?")?;
@@ -584,6 +680,7 @@ impl<'a> Parser<'a> {
                 if optional || typed {
                     only_parameters = true;
                     if parser.eat("=")? {
+                        parser.names_class(first);
                         parser.assignment()?;
                     }
                 }
@@ -646,11 +743,13 @@ impl<'a> Parser<'a> {
         let before = self.context;
         self.context.is_async = is_async;
         self.context.is_generator = false;
+        let suspends = self.suspends.len();
         if self.at("{") {
             self.function_body()?;
         } else {
             self.assignment()?;
         }
+        self.suspends.truncate(suspends);
         self.context = before;
         Ok(())
     }
@@ -710,6 +809,7 @@ impl<'a> Parser<'a> {
             return Ok(());
         }
         if self.eat(":")? {
+            self.names_class(name);
             return self.assignment();
         }
         if !name.is_identifier() {
@@ -718,6 +818,7 @@ impl<'a> Parser<'a> {
         self.references.push((name.text, usize::MAX));
         // As in the pattern `{ a = 1 }`.
         if self.eat("=")? {
+            self.names_class(name);
             self.assignment()?;
         }
         Ok(())

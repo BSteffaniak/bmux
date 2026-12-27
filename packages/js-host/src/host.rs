@@ -468,6 +468,10 @@ impl Host {
         }
         let script = real.to_string_lossy();
         let source = without_mark(&source).to_string();
+        let unread = |why| match why {
+            Unread::Settings(message) => refused(&message),
+            Unread::Syntax(error) => Stop::Error(syntax_report(&error, &script, &source)),
+        };
         let (code, kind) = match format {
             Format::TypeScript(_) if is_in_node_modules(&real) => {
                 return Err(refused("packages cannot have TypeScript files"));
@@ -476,15 +480,12 @@ impl Host {
                 if typescript::has_elements(&real) =>
             {
                 let elements = self.state.read_elements(&real, &source, kind);
-                let (code, kind) = elements.map_err(|why| match why {
-                    Unread::Settings(message) => refused(&message),
-                    Unread::Syntax(error) => Stop::Error(syntax_report(&error, &script, &source)),
-                })?;
+                let (code, kind) = elements.map_err(unread)?;
                 (code, Some(kind))
             }
             Format::TypeScript(kind) => {
-                let code = Code::typescript(source.clone(), false)
-                    .map_err(|error| Stop::Error(syntax_report(&error, &script, &source)))?;
+                let code = self.state.read_typescript(&real, &source);
+                let code = code.map_err(unread)?;
                 let module = code.is_typescript_module().then_some(Kind::Module);
                 (code, kind.or(module))
             }

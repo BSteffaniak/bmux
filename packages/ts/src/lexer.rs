@@ -228,6 +228,7 @@ impl<'a> Lexer<'a> {
                             offset: self.at,
                             unfinished: true,
                             too_deep: false,
+                            has_decorators: false,
                         });
                     };
                     line_end |= self.rest()[..length + 2].contains(is_line_end);
@@ -289,6 +290,7 @@ impl<'a> Lexer<'a> {
                 offset: start,
                 unfinished: true,
                 too_deep: false,
+                has_decorators: false,
             });
         };
         self.at += length + 2;
@@ -385,6 +387,7 @@ impl<'a> Lexer<'a> {
                     offset: start,
                     unfinished: true,
                     too_deep: false,
+                    has_decorators: false,
                 });
             };
             self.at += length + 1;

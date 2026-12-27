@@ -1,4 +1,4 @@
-//! What `tsconfig.json` says about elements (JSX).
+//! What `tsconfig.json` says about elements (JSX) and decorators.
 
 use std::path::{Path, PathBuf};
 
@@ -16,9 +16,9 @@ const MAX_BYTES: usize = 1 << 20;
 /// real project.
 const MAX_FILES: usize = 100;
 
-/// The `compilerOptions` for elements, as they are written.
+/// The `compilerOptions` for elements and decorators, as they are written.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ElementSettings {
+pub struct CompilerSettings {
     /// The file they are in or that extends the one they are in, if there is one.
     pub file: Option<PathBuf>,
     /// `jsx`
@@ -29,17 +29,82 @@ pub struct ElementSettings {
     pub fragment: Option<String>,
     /// `jsxImportSource`
     pub import_source: Option<String>,
+    /// `experimentalDecorators`
+    pub experimental_decorators: Option<bool>,
+    /// `emitDecoratorMetadata`
+    pub decorator_metadata: Option<bool>,
+    /// `useDefineForClassFields`
+    pub define_fields: Option<bool>,
+    /// `target`
+    pub target: Option<String>,
+    /// `module`
+    pub module: Option<String>,
+    /// `strict`
+    pub strict: Option<bool>,
+    /// `strictNullChecks`
+    pub strict_null_checks: Option<bool>,
 }
 
-impl ElementSettings {
-    fn option(&mut self, name: &str) -> Option<&mut Option<String>> {
+/// Where the value of an option goes.
+enum Place<'a> {
+    Text(&'a mut Option<String>),
+    Flag(&'a mut Option<bool>),
+}
+
+impl CompilerSettings {
+    fn option(&mut self, name: &str) -> Option<Place<'_>> {
         Some(match name {
-            "jsx" => &mut self.jsx,
-            "jsxFactory" => &mut self.factory,
-            "jsxFragmentFactory" => &mut self.fragment,
-            "jsxImportSource" => &mut self.import_source,
+            "jsx" => Place::Text(&mut self.jsx),
+            "jsxFactory" => Place::Text(&mut self.factory),
+            "jsxFragmentFactory" => Place::Text(&mut self.fragment),
+            "jsxImportSource" => Place::Text(&mut self.import_source),
+            "target" => Place::Text(&mut self.target),
+            "module" => Place::Text(&mut self.module),
+            "experimentalDecorators" => Place::Flag(&mut self.experimental_decorators),
+            "emitDecoratorMetadata" => Place::Flag(&mut self.decorator_metadata),
+            "useDefineForClassFields" => Place::Flag(&mut self.define_fields),
+            "strict" => Place::Flag(&mut self.strict),
+            "strictNullChecks" => Place::Flag(&mut self.strict_null_checks),
             _ => return None,
         })
+    }
+
+    /// Whether `undefined` and `null` are types of their own.
+    #[must_use]
+    pub fn has_strict_nulls(&self) -> bool {
+        self.strict_null_checks.or(self.strict).unwrap_or(false)
+    }
+
+    /// Whether fields of classes are defined, as in JavaScript, and not set. As for TypeScript 5
+    /// that depends on `target` if `useDefineForClassFields` does not say so, and without one on
+    /// `module`. Where there are no settings at all, they are.
+    ///
+    /// # Errors
+    ///
+    /// * `target` is no version of JavaScript.
+    pub fn defines_fields(&self) -> Result<bool, Error> {
+        let Some(file) = &self.file else {
+            return Ok(true);
+        };
+        if let Some(says) = self.define_fields {
+            return Ok(says);
+        }
+        // (For TypeScript, `es3` is as good as none.)
+        let target = self.target.as_ref().map(|name| name.to_ascii_lowercase());
+        if let Some(target) = target.filter(|name| name != "es3") {
+            if target == "esnext" {
+                return Ok(true);
+            }
+            let version = target
+                .strip_prefix("es")
+                .and_then(|v| v.parse::<u32>().ok());
+            return version
+                .map(|version| version >= 2022)
+                .ok_or_else(|| invalid(file, &format!("\"target\": \"{target}\" is no version")));
+        }
+        let module = self.module.as_ref().map(|name| name.to_ascii_lowercase());
+        let modules = ["node16", "node18", "node20", "nodenext"];
+        Ok(module.is_some_and(|module| modules.contains(&module.as_str())))
     }
 }
 
@@ -49,14 +114,14 @@ fn invalid(file: &Path, why: &str) -> Error {
 }
 
 impl<F: Files> Resolver<F> {
-    /// The settings for elements of files in `directory`: those of the nearest `tsconfig.json` or
+    /// The settings for files in `directory`: those of the nearest `tsconfig.json` or
     /// `jsconfig.json`, but not of one beyond a `node_modules`. Nothing is kept.
     ///
     /// # Errors
     ///
     /// * That file or one it extends cannot be read, or is no such file.
-    pub fn element_settings(&self, directory: &Path) -> Result<ElementSettings, Error> {
-        let mut settings = ElementSettings::default();
+    pub fn compiler_settings(&self, directory: &Path) -> Result<CompilerSettings, Error> {
+        let mut settings = CompilerSettings::default();
         let directories = directory.ancestors();
         let file = directories
             .take_while(|directory| !directory.ends_with(NODE_MODULES))
@@ -73,7 +138,7 @@ impl<F: Files> Resolver<F> {
     fn read_settings(
         &self,
         file: &Path,
-        settings: &mut ElementSettings,
+        settings: &mut CompilerSettings,
         count: &mut usize,
     ) -> Result<(), Error> {
         *count += 1;
@@ -114,12 +179,28 @@ impl<F: Files> Resolver<F> {
         }
         if let Some(Json::Object(options)) = json.get("compilerOptions") {
             for (key, value) in options {
-                match (settings.option(key), value) {
-                    (Some(option), Json::String(value)) => *option = Some(value.clone()),
-                    (Some(option), Json::Null) => *option = None,
-                    (Some(_), _) => return Err(invalid(file, &format!("\"{key}\" is no string"))),
-                    (None, _) => {}
-                }
+                let kind = match (settings.option(key), value) {
+                    (Some(Place::Text(option)), Json::String(value)) => {
+                        *option = Some(value.clone());
+                        continue;
+                    }
+                    (Some(Place::Flag(option)), Json::Bool(value)) => {
+                        *option = Some(*value);
+                        continue;
+                    }
+                    (Some(Place::Text(option)), Json::Null) => {
+                        *option = None;
+                        continue;
+                    }
+                    (Some(Place::Flag(option)), Json::Null) => {
+                        *option = None;
+                        continue;
+                    }
+                    (None, _) => continue,
+                    (Some(Place::Text(_)), _) => "string",
+                    (Some(Place::Flag(_)), _) => "boolean",
+                };
+                return Err(invalid(file, &format!("\"{key}\" is no {kind}")));
             }
         }
         Ok(())

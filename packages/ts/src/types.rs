@@ -150,7 +150,7 @@ impl<'a> Parser<'a> {
     }
 
     /// The type after an `extends`, which has no condition of its own.
-    fn bounded_type(&mut self) -> Parsed<()> {
+    pub fn bounded_type(&mut self) -> Parsed<()> {
         let before = std::mem::replace(&mut self.context.no_condition, true);
         self.ty()?;
         self.context.no_condition = before;
@@ -173,7 +173,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn at_function_type(&mut self) -> bool {
+    pub fn at_function_type(&mut self) -> bool {
         match self.token.text {
             "(" => self.before_arrow() && self.starts_parameters(),
             "<" | "new" => true,
@@ -183,7 +183,7 @@ impl<'a> Parser<'a> {
     }
 
     /// `(a: T) => U`, `<T>(a: T) => U` or `new () => T`.
-    fn function_type(&mut self) -> Parsed<()> {
+    pub fn function_type(&mut self) -> Parsed<()> {
         self.eat_word("abstract")?;
         self.eat_word("new")?;
         if self.at("<") {
@@ -286,7 +286,7 @@ impl<'a> Parser<'a> {
     }
 
     /// Whether the word that is next is before a type, not one itself.
-    fn is_type_operator(&self) -> bool {
+    pub fn is_type_operator(&self) -> bool {
         let next = self.peek();
         match next.kind {
             Kind::End => false,
@@ -296,7 +296,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn operand(&mut self) -> Parsed<()> {
+    pub fn operand(&mut self) -> Parsed<()> {
         self.check_depth()?;
         while matches!(self.token.text, "keyof" | "unique" | "readonly") && self.is_type_operator()
         {
@@ -327,7 +327,7 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
-    fn simple_type(&mut self) -> Parsed<()> {
+    pub fn simple_type(&mut self) -> Parsed<()> {
         match self.token.kind {
             Kind::Number | Kind::String => {
                 self.bump()?;

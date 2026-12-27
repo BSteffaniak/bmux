@@ -19,7 +19,7 @@ use crate::builtins;
 use crate::commonjs::{REQUIRED, quoted};
 use crate::host::State;
 use crate::machine::{Failure, Machine};
-use crate::typescript::{self, Code};
+use crate::typescript::{self, Code, Unread};
 
 /// The source of a JSON module: the `import.meta` hook parses its text.
 const JSON_MODULE: &str = "export default import.meta.json;";
@@ -363,8 +363,19 @@ impl State {
     }
 
     pub fn typescript_module(&self, path: &Path, source: &str) -> Result<Code, ModuleFailure> {
-        Code::typescript(source.to_string(), false)
-            .map_err(|error| self.syntax_failure(&error, &path.to_string_lossy(), source))
+        self.read_typescript(path, source)
+            .map_err(|why| self.unread_failure(why, path, source))
+    }
+
+    pub fn unread_failure(&self, why: Unread, path: &Path, source: &str) -> ModuleFailure {
+        match why {
+            Unread::Settings(message) => ModuleFailure {
+                class: "Error",
+                message,
+                code: Some("ERR_INVALID_TSCONFIG"),
+            },
+            Unread::Syntax(error) => self.syntax_failure(&error, &path.to_string_lossy(), source),
+        }
     }
 }
 

@@ -1,6 +1,8 @@
 //! Statements and declarations.
 
+use crate::class::ClassRole;
 use crate::lexer::{Kind, Token};
+use crate::metadata::NamedType;
 use crate::parser::{Mark, Parsed, Parser, ScopeKind};
 
 /// What a declaration left behind.
@@ -30,6 +32,30 @@ impl<'a> Parser<'a> {
         match (self.token.kind, self.token.text) {
             (Kind::Punctuator, "{") => {
                 self.block()?;
+                return Ok(true);
+            }
+            (Kind::Punctuator, "@") => {
+                let decorators = self.decorators()?;
+                let start = self.token.start;
+                let is_class = match self.token.text {
+                    "export" => {
+                        let (mut next, mut lexer) = self.lexer.peek();
+                        while matches!(next.text, "default" | "abstract") {
+                            (next, lexer) = lexer.peek();
+                        }
+                        next.is_word("class")
+                    }
+                    "abstract" => self.peek().is_word("class"),
+                    word => word == "class",
+                };
+                if !is_class {
+                    return self.expected("a class");
+                }
+                self.class_decorators = decorators;
+                if self.at_word("export") {
+                    return self.export(start, &mark);
+                }
+                self.declaration(start, &mark, false)?;
                 return Ok(true);
             }
             (Kind::Punctuator, ";") => {
@@ -86,19 +112,23 @@ impl<'a> Parser<'a> {
             return Ok(None);
         }
         let next = self.peek();
+        let first = start;
         let same_line = !next.on_new_line;
         Ok(Some(match self.token.text {
             "interface" if self.before_name() => {
                 self.bump()?;
                 let name = self.interface()?;
                 self.modules.declare_type(name);
+                self.note_type(name, NamedType::Object);
                 self.erase_statement(start, mark);
                 Declaration::Erased
             }
             "type" if self.before_name() => {
                 self.bump()?;
+                let name_start = self.token.start;
                 let name = self.type_alias()?;
                 self.modules.declare_type(name);
+                self.note_type(name, NamedType::Alias(name_start, self.previous_end));
                 self.erase_statement(start, mark);
                 Declaration::Erased
             }
@@ -132,9 +162,13 @@ impl<'a> Parser<'a> {
                 let start = self.token.start;
                 self.bump()?;
                 self.erase(start);
-                self.class_declaration()?
+                self.class_declaration(ClassRole::Declaration {
+                    start: exported.then_some(first),
+                })?
             }
-            "class" => self.class_declaration()?,
+            "class" => self.class_declaration(ClassRole::Declaration {
+                start: exported.then_some(first),
+            })?,
             "function" => self.function_declaration(start, mark)?,
             "async" if next.is_word("function") && same_line => {
                 self.function_declaration(start, mark)?
@@ -173,9 +207,10 @@ impl<'a> Parser<'a> {
                 ))
     }
 
-    fn class_declaration(&mut self) -> Parsed<Declaration<'a>> {
-        let name = self.class()?;
+    pub fn class_declaration(&mut self, role: ClassRole) -> Parsed<Declaration<'a>> {
+        let name = self.class(role)?;
         if let Some(name) = name {
+            self.own_classes.insert(name.text);
             self.declare(name.text);
         }
         Ok(Declaration::fixed(name.map(|name| name.text)))
@@ -226,6 +261,7 @@ impl<'a> Parser<'a> {
         self.bump()?;
         let bound = self.bound.len();
         loop {
+            let name = self.token;
             self.binding()?;
             let mark = self.token.start;
             if self.eat("!")? && !self.at(":") {
@@ -233,6 +269,7 @@ impl<'a> Parser<'a> {
             }
             self.annotation(Some(mark))?;
             if self.eat("=")? {
+                self.names_class(name);
                 self.assignment()?;
             }
             if !self.eat(",")? {

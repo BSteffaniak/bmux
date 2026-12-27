@@ -33,7 +33,7 @@ pub use builtin::NAMES;
 pub use commonjs::{Exports, commonjs_exports};
 pub use error::{Code, Error};
 pub use names::{path_to_url, set_file, shown, url_to_path};
-pub use tsconfig::ElementSettings;
+pub use tsconfig::CompilerSettings;
 
 use package::Package;
 

@@ -161,7 +161,7 @@ impl<F: Files> Resolver<F> {
                 Ok(Target::Nothing)
             }
             Json::Null => Ok(Target::Refused),
-            Json::Bool | Json::Number => Err(invalid_target("a value that is no path", lookup)),
+            Json::Bool(_) | Json::Number => Err(invalid_target("a value that is no path", lookup)),
         }
     }
 

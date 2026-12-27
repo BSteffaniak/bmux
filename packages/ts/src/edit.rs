@@ -44,6 +44,27 @@ impl JavaScript {
     }
 }
 
+/// What is put together in one place.
+#[derive(Debug)]
+pub enum Part {
+    Text(String),
+    /// A part of the source, with its changes.
+    Source(usize, usize),
+    /// The value that stands for a type.
+    Type(TypeSource),
+}
+
+/// A type in the source.
+#[derive(Debug, Clone, Copy)]
+pub struct TypeSource {
+    pub start: usize,
+    pub end: usize,
+    /// It is that of a rest parameter, whose elements count.
+    pub is_rest: bool,
+    /// The type parameters of its class.
+    pub parameters: Option<(usize, usize)>,
+}
+
 #[derive(Debug)]
 enum Change {
     /// Blanks, with a semicolon for the first of them if asked for.
@@ -55,6 +76,8 @@ enum Change {
     Cut,
     /// The part of the source from the first to the second offset, with its changes, comes here.
     Paste(usize, usize),
+    /// The value that stands for a type, which is known at the end.
+    Type(TypeSource),
 }
 
 #[derive(Debug)]
@@ -139,6 +162,42 @@ impl Edits {
         self.edits.insert(0, edit);
     }
 
+    /// Leaves out a part of the source, which [`Part::Source`] puts somewhere else.
+    pub fn cut(&mut self, start: usize, end: usize) {
+        self.edits.push(Edit {
+            start,
+            end,
+            change: Change::Cut,
+            element: false,
+        });
+    }
+
+    /// Puts parts at `at`, one after the other.
+    pub fn parts(&mut self, at: usize, parts: Vec<Part>) {
+        for part in parts {
+            let change = match part {
+                Part::Text(text) => Change::Text(text),
+                Part::Source(start, end) => Change::Paste(start, end),
+                Part::Type(source) => Change::Type(source),
+            };
+            self.edits.push(Edit {
+                start: at,
+                end: at,
+                change,
+                element: false,
+            });
+        }
+    }
+
+    /// Puts the values of types in.
+    pub fn resolve_types(&mut self, mut value: impl FnMut(&TypeSource) -> String) {
+        for edit in &mut self.edits {
+            if let Change::Type(source) = &edit.change {
+                edit.change = Change::Text(value(source));
+            }
+        }
+    }
+
     /// Where the first change is that is not for an element.
     pub fn first_of_types(&self) -> Option<usize> {
         let edits = self.edits.iter().filter(|edit| !edit.element);
@@ -220,6 +279,7 @@ impl Output<'_> {
                     continue;
                 }
                 Change::Text(text) => text.as_str(),
+                Change::Type(_) => "Object",
                 Change::Cut => {
                     // The changes in it come where it goes.
                     next += edits[next..].partition_point(|inner| inner.start < edit.end);

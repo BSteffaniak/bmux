@@ -2,23 +2,23 @@
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
+use crate::class::PrivateUse;
 use crate::constant::Value;
+use crate::decorators::{Decorator, DecoratorNames};
 use crate::edit::Edits;
 use crate::elements::ElementState;
+use crate::function::Signature;
 use crate::lexer::{Kind, Lexer, Token};
+use crate::metadata::NamedType;
 use crate::modules::Modules;
 use crate::{JavaScript, Options, SyntaxError};
 
 pub type Parsed<T> = Result<T, SyntaxError>;
 
 pub fn fail<T>(message: impl Into<Cow<'static, str>>, offset: usize) -> Parsed<T> {
-    Err(SyntaxError {
-        message: message.into(),
-        offset,
-        unfinished: false,
-        too_deep: false,
-    })
+    Err(SyntaxError::new(message.into(), offset))
 }
 
 /// What code means where the parser is.
@@ -103,6 +103,29 @@ pub struct Parser<'a> {
     pub no_type_arguments: BTreeSet<usize>,
     /// Places of a `(` in a type, and whether a `=>` comes after its `)`.
     pub function_types: BTreeMap<usize, bool>,
+    /// What the names are that decorators need.
+    pub names: DecoratorNames,
+    /// The decorators that were just read, for the class after them.
+    pub class_decorators: Vec<Decorator>,
+    /// The name of the next class, if it has none and is the value of something that has one, and where that class starts.
+    pub class_name: Option<(String, usize)>,
+    /// What `this` is called in the first values of static fields of a class with decorators.
+    pub this_name: Option<Rc<str>>,
+    /// The same for the next function.
+    pub method_this: Option<Rc<str>>,
+    /// What to note of the next function.
+    pub signature: Option<Signature>,
+    /// Uses of private members, if they are of interest.
+    pub private_uses: Vec<PrivateUse<'a>>,
+    pub notes_private: bool,
+    /// Where an `await` or `yield` is that belongs to what is around.
+    pub suspends: Vec<usize>,
+    /// Where the operand of the last `new` starts.
+    pub new_operand: usize,
+    /// Types that have a name, for the metadata of decorators.
+    pub named_types: BTreeMap<&'a str, NamedType<'a>>,
+    /// The names of classes, for the same.
+    pub own_classes: BTreeSet<&'a str>,
     /// Bytes that were read again after a wrong guess.
     read_again: usize,
     stack_base: usize,
@@ -123,6 +146,8 @@ pub struct Mark<'a> {
     enums: usize,
     path: usize,
     calls: usize,
+    private_uses: usize,
+    suspends: usize,
 }
 
 impl Mark<'_> {
@@ -170,6 +195,18 @@ impl<'a> Parser<'a> {
             elements: ElementState::new(source, options),
             no_type_arguments: BTreeSet::new(),
             function_types: BTreeMap::new(),
+            names: DecoratorNames::default(),
+            class_decorators: Vec::new(),
+            class_name: None,
+            this_name: None,
+            method_this: None,
+            signature: None,
+            private_uses: Vec::new(),
+            notes_private: false,
+            suspends: Vec::new(),
+            new_operand: usize::MAX,
+            named_types: BTreeMap::new(),
+            own_classes: BTreeSet::new(),
             read_again: 0,
             stack_base: stack_address(),
         }
@@ -178,18 +215,20 @@ impl<'a> Parser<'a> {
     pub fn run(mut self) -> Parsed<JavaScript> {
         self.token = self.lexer.next()?;
         self.push_scope(ScopeKind::Top);
-        while self.elements.is_some() && self.at_directive() {
+        while self.at_directive() {
             self.statement()?;
         }
         let first_statement = self.token.start;
         while self.token.kind != Kind::End {
             self.statement()?;
         }
+        self.resolve_types();
         if !self.is_javascript() {
             self.finish_modules();
         } else if let Some(at) = self.edits.first_of_types() {
             return fail("types and other TypeScript need a .ts or .tsx file", at);
         }
+        self.add_decorator_functions(first_statement);
         self.import_element_functions(first_statement);
         let mut result = self.edits.apply(self.source);
         result.is_module = self.is_module;
@@ -198,6 +237,9 @@ impl<'a> Parser<'a> {
 
     /// Whether a statement like `"use strict"` comes.
     fn at_directive(&self) -> bool {
+        if self.token.kind != Kind::String {
+            return false;
+        }
         let next = self.peek();
         let ends = next.on_new_line
             && match next.kind {
@@ -208,7 +250,7 @@ impl<'a> Parser<'a> {
                 Kind::Template => false,
                 _ => true,
             };
-        self.token.kind == Kind::String && (next.is(";") || next.kind == Kind::End || ends)
+        next.is(";") || next.kind == Kind::End || ends
     }
 
     /// The source is JavaScript, though with elements.
@@ -224,10 +266,8 @@ impl<'a> Parser<'a> {
         let slow = self.read_again > (self.source.len() + 1024) * 64;
         if deep || slow {
             return Err(SyntaxError {
-                message: "the source nests too deeply".into(),
-                offset: self.token.start,
-                unfinished: false,
                 too_deep: true,
+                ..SyntaxError::new("the source nests too deeply".into(), self.token.start)
             });
         }
         Ok(())
@@ -288,17 +328,15 @@ impl<'a> Parser<'a> {
 
     pub fn unexpected<T>(&self) -> Parsed<T> {
         if self.at("@") {
-            return fail("decorators are not supported", self.token.start);
+            return fail("unexpected decorator", self.token.start);
         }
         self.unexpected_with(format!("unexpected {}", self.found()))
     }
 
     fn unexpected_with<T>(&self, message: String) -> Parsed<T> {
         Err(SyntaxError {
-            message: message.into(),
-            offset: self.token.start,
             unfinished: self.token.kind == Kind::End,
-            too_deep: false,
+            ..SyntaxError::new(message.into(), self.token.start)
         })
     }
 
@@ -334,6 +372,8 @@ impl<'a> Parser<'a> {
             references: self.references.len(),
             bound: self.bound.len(),
             super_calls: self.super_calls.len(),
+            private_uses: self.private_uses.len(),
+            suspends: self.suspends.len(),
             scopes: self.scopes.len(),
             enums: self.enums.len(),
             path: self.path.len(),
@@ -363,6 +403,8 @@ impl<'a> Parser<'a> {
         self.references.truncate(mark.references);
         self.bound.truncate(mark.bound);
         self.super_calls.truncate(mark.super_calls);
+        self.private_uses.truncate(mark.private_uses);
+        self.suspends.truncate(mark.suspends);
         if let Some(elements) = &mut self.elements {
             elements.calls.truncate(mark.calls);
         }

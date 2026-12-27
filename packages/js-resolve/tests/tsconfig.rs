@@ -1,23 +1,24 @@
-//! The settings for elements in `tsconfig.json`.
+//! The settings for elements and decorators in `tsconfig.json`.
 
 #![cfg(unix)]
 
 mod support;
 
-use bmux_js_resolve::{Code, ElementSettings, Resolver};
+use bmux_js_resolve::{Code, CompilerSettings, Resolver};
 use support::{RealFiles, Tree};
 
 /// The settings of `from`, with the file relative to the tree, or the error's message.
 fn settings(tree: &Tree, from: &str) -> Result<String, String> {
     let resolver = Resolver::new(RealFiles);
     let root = tree.root().to_str().unwrap().to_string() + "/";
-    match resolver.element_settings(&tree.path(from)) {
-        Ok(ElementSettings {
+    match resolver.compiler_settings(&tree.path(from)) {
+        Ok(CompilerSettings {
             file,
             jsx,
             factory,
             fragment,
             import_source,
+            ..
         }) => {
             let file = file.map(|file| file.to_str().unwrap().replace(&root, ""));
             let all = [file, jsx, factory, fragment, import_source];
@@ -127,6 +128,77 @@ fn people_write_it_by_hand() {
             "{error}"
         );
     }
+}
+
+/// What decorators and fields are for a file with these options.
+fn classes(options: &str) -> Result<[bool; 4], String> {
+    let tree = Tree::new();
+    let text = format!(r#"{{"compilerOptions": {{{options}}}}}"#);
+    tree.file("tsconfig.json", &text);
+    let resolver = Resolver::new(RealFiles);
+    let settings = resolver.compiler_settings(tree.root());
+    let settings = settings.map_err(|error| error.message)?;
+    Ok([
+        settings.experimental_decorators == Some(true),
+        settings.decorator_metadata == Some(true),
+        settings.has_strict_nulls(),
+        settings.defines_fields().map_err(|error| error.message)?,
+    ])
+}
+
+#[test]
+fn settings_for_classes() {
+    for (options, expected) in [
+        ("", [false, false, false, false]),
+        (
+            r#""experimentalDecorators": true, "emitDecoratorMetadata": true, "strict": true"#,
+            [true, true, true, false],
+        ),
+        (
+            r#""strict": true, "strictNullChecks": false"#,
+            [false, false, false, false],
+        ),
+        (r#""strictNullChecks": true"#, [false, false, true, false]),
+        (
+            r#""strictNullChecks": null, "strict": true"#,
+            [false, false, true, false],
+        ),
+    ] {
+        assert_eq!(classes(options), Ok(expected), "{options}");
+    }
+    for (options, defines) in [
+        (r#""target": "ES5""#, false),
+        (r#""target": "es6""#, false),
+        (r#""target": "ES2021""#, false),
+        (r#""target": "es2022""#, true),
+        (r#""target": "ES2024""#, true),
+        (r#""target": "ESNext""#, true),
+        (r#""target": "es3", "module": "NodeNext""#, true),
+        (r#""target": "es2021", "module": "node20""#, false),
+        (r#""module": "node16""#, true),
+        (r#""module": "esnext""#, false),
+        (r#""target": "es5", "useDefineForClassFields": true"#, true),
+        (
+            r#""target": "es2022", "useDefineForClassFields": false"#,
+            false,
+        ),
+    ] {
+        assert_eq!(classes(options).unwrap()[3], defines, "{options}");
+    }
+    for (options, message) in [
+        (r#""target": "new""#, "\"target\": \"new\" is no version"),
+        (r#""target": 2022"#, "\"target\" is no string"),
+        (r#""strict": "yes""#, "\"strict\" is no boolean"),
+    ] {
+        let error = classes(options).unwrap_err();
+        assert!(error.ends_with(message), "{error}");
+    }
+    // Without any file, they are what JavaScript says.
+    let tree = Tree::new();
+    tree.directory("node_modules/a");
+    let resolver = Resolver::new(RealFiles);
+    let settings = resolver.compiler_settings(&tree.path("node_modules/a"));
+    assert_eq!(settings.unwrap().defines_fields(), Ok(true));
 }
 
 #[test]
