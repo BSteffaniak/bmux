@@ -1,7 +1,9 @@
 //! Shared packager helper for dylib integration tests.
 
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Instant;
 
 /// Package a plugin crate that exports its own entry (`plugin!` plus the
 /// `dynamic-backend` feature) as a backend dylib with the shared packager,
@@ -70,9 +72,20 @@ pub fn package_plugin_component_with(
     if let Some(root) = install_root {
         command.arg("--install-root").arg(root);
     }
+    // Past the test's captured output, which nobody sees if its time runs out here.
+    let _ = writeln!(
+        std::io::stderr(),
+        "packaging {artifact_id}: on a cold target this waits for the builds of other tests"
+    );
+    let started = Instant::now();
     let output = command
         .output()
         .expect("run shared plugin packager (python3 3.11+ required)");
+    let _ = writeln!(
+        std::io::stderr(),
+        "packaged {artifact_id} in {:.0?}",
+        started.elapsed()
+    );
     super::support::assert_success(&output, "package plugin dylib");
     // The packager prints the library Cargo reported; never guess a file name.
     let library = String::from_utf8_lossy(&output.stdout)
