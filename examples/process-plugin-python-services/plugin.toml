@@ -1,0 +1,46 @@
+# Generated from BPDL package `example.python-counter`. Do not edit.
+component_roles = ["backend"]
+entry = "python3"
+entry_args = ["plugin.py"]
+id = "example.python-counter"
+name = "Python Counter Example"
+process_persistent_worker = true
+process_protocol = 2
+provided_capabilities = ["example.counter.write", "example.counter.read", "example.python-counter.goto"]
+required_capabilities = ["bmux.tabs.write", "bmux.storage", "bmux.logs.write"]
+runtime = "process"
+version = "0.1.0"
+
+[[contracts]]
+interface_id = "counter-commands/v1"
+major = 1
+minor = 0
+
+[[contracts]]
+interface_id = "counter-state/v1"
+major = 1
+minor = 0
+
+[[contracts]]
+interface_id = "goto-commands/v1"
+major = 1
+minor = 0
+
+[service_schemas]
+interfaces = [["counter-commands/v1", "example.counter"], ["counter-state/v1", "example.counter"], ["goto-commands/v1", "example.python-counter"]]
+packages = '[{"id":"example.counter","version":1,"imports":[],"capabilities":[{"name":"COUNTER_READ","id":"example.counter.read"},{"name":"COUNTER_WRITE","id":"example.counter.write"}],"interfaces":[{"name":"counter-commands","version":1,"contract_major":null,"capability":"COUNTER_WRITE","items":[{"Function":{"name":"incr","kind":"command","params":[{"name":"by","ty":{"Primitive":"u64"}}],"result":{"Primitive":"u64"},"emits":null,"reentrant":false}},{"Function":{"name":"count","kind":"command","params":[{"name":"to","ty":{"Primitive":"u64"}}],"result":{"Primitive":"u64"},"emits":{"Primitive":"u64"},"reentrant":false}}]},{"name":"counter-state","version":1,"contract_major":null,"capability":"COUNTER_READ","items":[{"Function":{"name":"get","kind":"query","params":[],"result":{"Primitive":"u64"},"emits":null,"reentrant":false}}]}],"worlds":[],"commands":[],"contributions":[],"extension_points":[]},{"id":"example.python-counter","version":1,"imports":[{"alias":"counter","package":"example.counter"},{"alias":"tabs","package":"bmux.tabs"}],"capabilities":[{"name":"GOTO","id":"example.python-counter.goto"}],"interfaces":[{"name":"goto-commands","version":1,"contract_major":null,"capability":"GOTO","items":[{"Type":{"name":"goto-error","kind":{"Variant":{"cases":[{"name":"unknown","fields":[{"name":"target","ty":{"Primitive":"string"}}],"default":false},{"name":"failed","fields":[{"name":"reason","ty":{"Primitive":"string"}}],"default":false}]}}}},{"Function":{"name":"goto-tab","kind":"command","params":[{"name":"target","ty":{"Primitive":"string"}}],"result":{"Result":[{"Option":{"Primitive":"string"}},{"Ref":{"scope":"Local","name":"goto-error"}}]},"emits":null,"reentrant":false}}]}],"worlds":[],"commands":[],"contributions":[],"extension_points":[]}]'
+
+[[services]]
+capability = "example.counter.write"
+interface_id = "counter-commands/v1"
+kind = "command"
+
+[[services]]
+capability = "example.counter.read"
+interface_id = "counter-state/v1"
+kind = "query"
+
+[[services]]
+capability = "example.python-counter.goto"
+interface_id = "goto-commands/v1"
+kind = "command"

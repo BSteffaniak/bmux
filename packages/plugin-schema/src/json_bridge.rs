@@ -531,7 +531,7 @@ fn field_key(name: &str) -> String {
 
 /// A case's wire name: serde's `snake_case` of the generated `PascalCase`
 /// variant.
-fn case_name(name: &str) -> String {
+pub(crate) fn case_name(name: &str) -> String {
     let mut out = String::new();
     for (position, ch) in crate::codegen_rust::pascal_case(name).chars().enumerate() {
         if ch.is_uppercase() && position > 0 {
@@ -544,7 +544,7 @@ fn case_name(name: &str) -> String {
 
 /// Whether a field of this type is generated with
 /// `bmux_codec::serde_bytes_vec` (bytes as one byte buffer).
-fn bytes_adapter(ty: &Type) -> bool {
+pub(crate) fn bytes_adapter(ty: &Type) -> bool {
     match ty {
         Type::Primitive(Primitive::Bytes) => true,
         Type::List(inner) => matches!(inner.as_ref(), Type::Primitive(Primitive::U8)),

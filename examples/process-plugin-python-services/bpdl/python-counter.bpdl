@@ -1,0 +1,39 @@
+// A process plugin in Python that serves the counter's contract
+// (`examples/counter-plugin-api`) and calls bmux itself.
+plugin example.python-counter version 1;
+
+import counter = example.counter;
+import tabs = bmux.tabs;
+
+capability GOTO = example.python-counter.goto;
+
+/// Switch tabs, remembering which one was asked for last.
+@capability(GOTO)
+@interface-version(1)
+interface goto-commands {
+    /// Why a tab was not switched to.
+    variant goto-error {
+        /// There is no such tab.
+        unknown { target: string },
+        /// The tabs plugin did not do it.
+        failed { reason: string },
+    }
+
+    /// Switch the calling client to a tab, by name or id. Returns the target
+    /// of the switch before this one.
+    command goto-tab(target: string) -> result<string?, goto-error>;
+}
+
+world python-counter {
+    provide counter.counter-commands;
+    provide counter.counter-state;
+    provide goto-commands;
+    require tabs.tabs-commands;
+    require capability bmux.storage;
+    require capability bmux.logs.write;
+}
+
+component {
+    name "Python Counter Example";
+    roles backend;
+}

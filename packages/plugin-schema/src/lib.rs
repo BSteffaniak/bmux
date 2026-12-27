@@ -18,6 +18,8 @@
 //!   records, variants, enums, `Default` impls (for `@default` cases),
 //!   and `<Iface>Service` traits for an interface. Qualified type
 //!   references are resolved through a caller-provided import table.
+//! - The [`codegen_python`] module: emits an interface as a Python module
+//!   for process plugins: its types, a client and a service base class.
 //! - The [`registry`] module: runtime schema registry used by the
 //!   plugin host to check consumer/provider compatibility.
 //! - The [`ir`] module: the language-neutral canonical contract IR every
@@ -54,6 +56,7 @@
 
 pub mod ast;
 pub mod canonical;
+pub mod codegen_python;
 pub mod codegen_rust;
 pub mod component;
 pub mod ir;

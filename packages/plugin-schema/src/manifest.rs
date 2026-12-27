@@ -27,8 +27,10 @@
 //! | `extensions`             | `contribute <point>@N { ... }` (typed-stable payload) |
 //!
 //! Installation-local keys (`entry`, `runtime`, `artifact_sha256`) are
-//! written by packaging into the installed sidecar, never here. The result
-//! is plain TOML the host reads without running plugin code.
+//! written by packaging into the installed sidecar, never here: only a
+//! process plugin, which is not packaged, gets its entry with its manifest
+//! ([`generate_process`]). The result is plain TOML the host reads without
+//! running plugin code.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -1029,6 +1031,56 @@ pub fn service_schemas(
 /// `name`, has no world or several, or when a world entry or contribution
 /// cannot be resolved through `set`.
 pub fn generate(set: &PackageSet, package: &Package, release: &Release) -> Result<String, Error> {
+    render(package, &table(set, package, release)?)
+}
+
+/// How a process plugin that calls its host (`process_protocol = 2`) is
+/// started.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProcessEntry {
+    /// The program, looked up in the plugin's directory and then in `PATH`.
+    pub entry: String,
+    /// Its arguments.
+    pub args: Vec<String>,
+}
+
+/// As [`generate`], for a process plugin: the manifest is complete, ready to
+/// be its `plugin.toml`.
+///
+/// # Errors
+///
+/// As [`generate`].
+pub fn generate_process(
+    set: &PackageSet,
+    package: &Package,
+    release: &Release,
+    process: &ProcessEntry,
+) -> Result<String, Error> {
+    let mut table = table(set, package, release)?;
+    table.insert("runtime".into(), "process".into());
+    table.insert("entry".into(), process.entry.clone().into());
+    if !process.args.is_empty() {
+        table.insert("entry_args".into(), strings(&process.args));
+    }
+    table.insert("process_persistent_worker".into(), true.into());
+    table.insert("process_protocol".into(), 2.into());
+    render(package, &table)
+}
+
+fn render(package: &Package, table: &bmux_toml::Table) -> Result<String, Error> {
+    let body = bmux_toml::to_string(table)
+        .map_err(|error| manifest_error(format!("failed to render manifest TOML: {error}")))?;
+    Ok(format!(
+        "# Generated from BPDL package `{}`. Do not edit.\n{body}",
+        package.id
+    ))
+}
+
+fn table(
+    set: &PackageSet,
+    package: &Package,
+    release: &Release,
+) -> Result<bmux_toml::Table, Error> {
     let mut table = bmux_toml::Table::new();
     component_settings(&mut table, package, release)?;
     world_settings(&mut table, package)?;
@@ -1091,12 +1143,7 @@ pub fn generate(set: &PackageSet, package: &Package, release: &Release) -> Resul
         entry.insert("packages".into(), schemas.packages_json().into());
         table.insert("service_schemas".into(), bmux_toml::Value::Table(entry));
     }
-    let body = bmux_toml::to_string(&table)
-        .map_err(|error| manifest_error(format!("failed to render manifest TOML: {error}")))?;
-    Ok(format!(
-        "# Generated from BPDL package `{}`. Do not edit.\n{body}",
-        package.id
-    ))
+    Ok(table)
 }
 
 #[cfg(test)]
@@ -1135,6 +1182,28 @@ mod tests {
         }
         component { name \"Files\"; bundled-only \"opens sockets\"; }
         keybinding runtime \"f\" = \"open\";";
+
+    #[test]
+    fn a_process_plugins_manifest_says_how_it_is_started() {
+        let package = package(API);
+        let process = ProcessEntry {
+            entry: "python3".into(),
+            args: vec!["plugin.py".into()],
+        };
+        let text =
+            generate_process(&PackageSet::new(), &package, &release(), &process).expect("manifest");
+        let mut manifest: bmux_toml::Table = bmux_toml::from_str(&text).expect("valid TOML");
+        for (key, value) in [
+            ("runtime", bmux_toml::Value::from("process")),
+            ("entry", "python3".into()),
+            ("entry_args", strings(&process.args)),
+            ("process_persistent_worker", true.into()),
+            ("process_protocol", 2.into()),
+        ] {
+            assert_eq!(manifest.remove(key), Some(value), "{key}");
+        }
+        assert_eq!(manifest, self::manifest(API));
+    }
 
     #[test]
     fn manifests_carry_operation_contracts_for_json_callers() {
