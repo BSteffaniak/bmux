@@ -30,8 +30,10 @@ plugins/clients-plugin-api/bpdl/clients-plugin.bpdl clients-identity/v1 878a4933
 plugins/clients-plugin-api/bpdl/clients-plugin.bpdl clients-state 358623a5866efbd4027391429352f6065f6d816c7b7583bdad0a4b3445ad7f51
 plugins/clients-plugin-api/bpdl/clients-plugin.bpdl clients-commands ec97f138fbd5579b571dee75eae789f6c33486c52eaf611e6e5356804b8ca81a
 plugins/clients-plugin-api/bpdl/clients-plugin.bpdl clients-follow-v1 3f9afafcd7fbe8d675a7a827a17bddf966954963ffffdf10e0a9966574494b06
+plugins/clients-plugin-api/bpdl/clients-plugin.bpdl clients-target-v1 dfc608bbb3c51c77cb60a710cf35a0b8e2c527f96164f45e79957e5213bdb341
 plugins/clients-plugin-api/bpdl/clients-plugin.bpdl clients-attachments-v1 aa4f5751006704aa52f9e1abd47788df3e11b4b6eae188f0feb79f813828fbf7
 plugins/clients-plugin-api/bpdl/clients-plugin.bpdl clients-attachment-commands-v1 edb229b1bd69230968740e9fa537d2cba125d784a3770b4e3aec5470b066f2af
+plugins/clients-plugin-api/bpdl/clients-plugin.bpdl clients-detachment-v1 4fa163cbbfdb4da93e4c5eeb9061bf4032b3f87a357af201a2fcf2a5577b50e7
 plugins/clients-plugin-api/bpdl/clients-plugin.bpdl clients-selection-state-v1 4e2ad160121b5241fea93e337d1b14e53ac3ff147d83002e21c4270a7a851477
 plugins/clients-plugin-api/bpdl/clients-plugin.bpdl clients-selection-commands-v1 13b7b88dd6078f362d69e2c9d3161b4749798d835de24bc6e615bc1d6f990554
 plugins/clients-plugin-api/bpdl/clients-plugin.bpdl clients-selection-clear-v1 953460f42b1f924f83e3fe0ca26ac1207a31ee90d5994e5e1f6d424ff1dcd976

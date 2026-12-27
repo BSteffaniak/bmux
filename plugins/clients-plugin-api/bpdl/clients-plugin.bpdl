@@ -131,6 +131,29 @@ interface clients-follow-v1 {
     ) -> result<clients-commands.client-ack, follow-for-error>;
 }
 
+// Which client a command that a person runs in a shell acts on: their attached
+// terminal, not the short-lived connection of the command itself.
+@capability(CLIENTS_READ)
+@access(observe)
+interface clients-target-v1 {
+    record target {
+        client-id: uuid,
+        // The session it shows; none while it is moving to another.
+        session-id: uuid?,
+        // The other attached clients of the caller's principal.
+        others: list<uuid>,
+    }
+
+    // `client-id` when given: it must be an attached client of the caller's
+    // principal. Otherwise the caller itself when it is attached; else the
+    // one attached client of that principal that shows `shown-session-id`
+    // (the session of the pane the command runs in); else, when none shows
+    // it, the principal's only attached client. With none or several, or when
+    // only another principal's client shows it, it is an error, whose text
+    // tells the person what to do.
+    query resolve(client-id: uuid?, shown-session-id: uuid?) -> result<target, string>;
+}
+
 // Which connected clients hold a live attach stream, and whom each follows:
 // what other plugins read of client state (in either packaging mode).
 @capability(CLIENTS_READ)
@@ -151,6 +174,17 @@ interface clients-attachments-v1 {
 @access(manage)
 interface clients-attachment-commands-v1 {
     command set-attached-stream(client-id: uuid, session-id: uuid?) -> unit;
+}
+
+// `client-id` was detached by another client. The plugin that ended its attach
+// stream says so here: the client then shows nothing and has nothing selected,
+// and `clients-events` announces it `detached`, which ends its attachment.
+// It checks neither whose client that is nor whether it may detach; the plugin
+// did, so no admitted stream may call it.
+@capability(CLIENTS_WRITE)
+@access(owner-local)
+interface clients-detachment-v1 {
+    command detached(client-id: uuid) -> result<unit, string>;
 }
 
 @capability(CLIENTS_READ)
@@ -259,7 +293,8 @@ interface clients-events {
     variant client-event {
         // A client attached to the server.
         attached { client-id: uuid },
-        // A client detached from the server.
+        // A client was detached (`clients-detachment-v1`): its attachment
+        // ends.
         detached { client-id: uuid },
         // A client's selected session changed.
         session-selected { client-id: uuid, session-id: uuid },
@@ -307,12 +342,14 @@ world clients {
     provide clients-state;
     provide clients-commands;
     provide clients-follow-v1;
+    provide clients-target-v1;
     provide clients-events capability bmux.clients.read;
     provide clients-selection-commands-v1;
     provide clients-selection-state-v1;
     provide clients-selection-clear-v1;
     provide clients-attachments-v1;
     provide clients-attachment-commands-v1;
+    provide clients-detachment-v1;
     provide clients-session-removal-v1;
     provide clients-presence-state-v1;
     provide clients-presence-commands-v1;

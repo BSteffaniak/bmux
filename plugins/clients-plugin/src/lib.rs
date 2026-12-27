@@ -32,6 +32,7 @@ mod cli;
 pub mod follow_state;
 mod identity;
 mod selection;
+mod target;
 pub use follow_state::FollowState;
 use follow_state::SelectionChange;
 
@@ -64,11 +65,11 @@ use bmux_session_models::{ClientId, SessionId};
 use bmux_snapshot_plugin_api::extension_points::participant_v1 as participant;
 use bmux_snapshot_runtime::SavedState;
 use declaration::provides::{
-    clients_attachment_commands_v1, clients_attachments_v1, clients_commands, clients_follow_v1,
-    clients_identity, clients_presence_commands_v1, clients_presence_state_v1,
-    clients_selection_clear_v1, clients_selection_commands_v1 as selection_commands,
-    clients_selection_state_v1, clients_session_removal_v1, clients_state,
-    clients_view_visibility_v1,
+    clients_attachment_commands_v1, clients_attachments_v1, clients_commands,
+    clients_detachment_v1, clients_follow_v1, clients_identity, clients_presence_commands_v1,
+    clients_presence_state_v1, clients_selection_clear_v1,
+    clients_selection_commands_v1 as selection_commands, clients_selection_state_v1,
+    clients_session_removal_v1, clients_state, clients_target_v1, clients_view_visibility_v1,
 };
 use switchy_async::sync::broadcast::{Receiver, error::RecvError};
 use switchy_thread::sync::Arc;
@@ -687,6 +688,8 @@ impl Plugin for ClientsPlugin {
             .provide::<dyn clients_state::v1::ClientsState>()
             .provide::<dyn clients_commands::v1::ClientsCommands>()
             .provide::<dyn clients_follow_v1::v1::ClientsFollowV1>()
+            .provide::<dyn clients_target_v1::v1::ClientsTargetV1>()
+            .provide::<dyn clients_detachment_v1::v1::ClientsDetachmentV1>()
             .provide::<dyn clients_selection_state_v1::v1::ClientsSelectionStateV1>()
             .provide::<dyn clients_attachments_v1::v1::ClientsAttachmentsV1>()
             .provide::<dyn clients_attachment_commands_v1::v1::ClientsAttachmentCommandsV1>()
@@ -903,6 +906,47 @@ impl clients_follow_v1::v1::ClientsFollowV1 for ClientsPlugin {
             },
         )
         .await)
+    }
+}
+
+// A provider method is `async fn` by signature; this body reads plugin-owned
+// state synchronously and awaits nothing.
+#[allow(clippy::unused_async_trait_impl)]
+impl clients_target_v1::v1::ClientsTargetV1 for ClientsPlugin {
+    async fn resolve(
+        &self,
+        cx: &Call,
+        client_id: Option<Uuid>,
+        shown_session_id: Option<Uuid>,
+    ) -> author::Result<Result<clients_target_v1::Target, String>> {
+        Ok(target::resolve(
+            &self.events(),
+            cx.caller_client_id(),
+            client_id,
+            shown_session_id.map(SessionId),
+        ))
+    }
+}
+
+impl clients_detachment_v1::v1::ClientsDetachmentV1 for ClientsPlugin {
+    async fn detached(&self, cx: &Call, client_id: Uuid) -> author::Result<Result<(), String>> {
+        self.follow()?
+            .set_attached_stream_session(ClientId(client_id), None);
+        let events = self.events();
+        // Announced first: its attachment ends even if the rest fails.
+        events.emit(ClientEvent::Detached { client_id });
+        let cleared = settled_selection_operation(
+            &events,
+            cx.host(),
+            Some(client_id),
+            FollowState::clear_selection,
+        )
+        .await;
+        Ok(match cleared {
+            // It has disconnected meanwhile: nothing is left to clear.
+            Ok(_) | Err(SelectionError::NoCurrentClient) => Ok(()),
+            Err(error) => Err(format!("clearing the selection failed: {error:?}")),
+        })
     }
 }
 
@@ -1498,45 +1542,19 @@ fn resolve_follower(
     if requested == Some(caller) {
         return Ok(caller);
     }
-    let principal = client_principal(events, ClientId(caller))
-        .ok_or_else(|| denied("the calling client has no principal".into()))?;
-    let attached: Vec<ClientId> = {
-        let state = events
-            .state
-            .clone()
-            .ok_or_else(|| denied("clients plugin state not registered".into()))?;
-        let state = state
-            .read()
-            .map_err(|_| denied("follow state lock poisoned".into()))?;
-        state
-            .connected_clients
-            .iter()
-            .copied()
-            .filter(|client| state.attached_stream_session(*client).is_some())
-            .collect()
-    };
-    // Only an attachment of the same principal: a person may redirect their
-    // own terminals, never someone else's.
-    let eligible = |client: ClientId| {
-        client.0 != caller
-            && attached.contains(&client)
-            && client_principal(events, client) == Some(principal)
-    };
+    let attached = target::attachments(events, caller).map_err(denied)?;
+    let candidates: Vec<Uuid> = attached
+        .into_iter()
+        .map(|(client, _)| client)
+        .filter(|client| *client != caller)
+        .collect();
     if let Some(follower) = requested {
-        return if eligible(ClientId(follower)) {
+        return if candidates.contains(&follower) {
             Ok(follower)
         } else {
-            Err(denied(format!(
-                "client {follower} is not an attached client of yours"
-            )))
+            Err(denied(target::not_yours(follower)))
         };
     }
-    let candidates: Vec<Uuid> = attached
-        .iter()
-        .copied()
-        .filter(|client| eligible(*client))
-        .map(|client| client.0)
-        .collect();
     match candidates.as_slice() {
         [] => Err(FollowForError::NoAttachment),
         [follower] => Ok(*follower),
@@ -2254,6 +2272,88 @@ mod follow_for_tests {
             resolve_follower(&none, Some(cli), None),
             Err(FollowForError::NoAttachment)
         );
+    }
+
+    /// A shell command acts on the client that shows its pane, else on the
+    /// only attached one, and otherwise fails.
+    #[test]
+    fn a_shell_command_acts_on_the_client_that_shows_its_pane_or_the_only_one() {
+        let (me, other) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        let [cli, a, b, theirs, idle] = [10, 11, 12, 13, 14].map(Uuid::from_u128);
+        // `events_with` gives each attached client a session of its own id.
+        let shows = |client: Uuid| Some(SessionId(client));
+        let of = |client_id, others: &[Uuid]| {
+            Ok(clients_target_v1::Target {
+                client_id,
+                session_id: Some(client_id),
+                others: others.to_vec(),
+            })
+        };
+
+        let none = events_with(&[(cli, me, false), (theirs, other, true), (idle, me, false)]);
+        for shown in [None, shows(idle)] {
+            let refused = target::resolve(&none, Some(cli), None, shown);
+            assert_eq!(refused, Err(target::NO_ATTACHMENT.to_string()));
+        }
+
+        let one = events_with(&[(cli, me, false), (a, me, true), (theirs, other, true)]);
+        for shown in [None, shows(a), shows(idle)] {
+            assert_eq!(target::resolve(&one, Some(cli), None, shown), of(a, &[]));
+        }
+
+        let two = events_with(&[
+            (cli, me, false),
+            (a, me, true),
+            (b, me, true),
+            (theirs, other, true),
+            (idle, me, false),
+        ]);
+        assert_eq!(
+            target::resolve(&two, Some(cli), None, shows(b)),
+            of(b, &[a])
+        );
+        assert_eq!(
+            target::resolve(&two, Some(cli), Some(a), shows(b)),
+            of(a, &[b])
+        );
+        // An attached caller acts on itself.
+        assert_eq!(target::resolve(&two, Some(a), None, shows(b)), of(a, &[b]));
+        for shown in [None, shows(idle)] {
+            let refused = target::resolve(&two, Some(cli), None, shown);
+            assert_eq!(refused, Err(target::ambiguous(&[a, b])));
+        }
+        // Whoever looks at the pane is someone else: none of mine is meant.
+        for events in [&none, &one, &two] {
+            let refused = target::resolve(events, Some(cli), None, shows(theirs));
+            assert_eq!(refused, Err(target::SHOWN_BY_ANOTHER.to_string()));
+        }
+        let named = target::resolve(&one, Some(cli), Some(a), shows(theirs));
+        assert_eq!(named, of(a, &[]));
+        for client in [theirs, idle, cli, Uuid::from_u128(99)] {
+            let refused = target::resolve(&two, Some(cli), Some(client), None);
+            assert_eq!(refused, Err(target::not_yours(client)));
+        }
+        target::resolve(&two, None, None, shows(a)).expect_err("a caller without identity");
+
+        // One that is on its way to another tab shows neither for now.
+        let state = one.state.clone().unwrap();
+        state
+            .write()
+            .unwrap()
+            .begin_selection(ClientId(a), 0)
+            .unwrap();
+        let moving = target::resolve(&one, Some(cli), None, None).unwrap();
+        assert_eq!((moving.client_id, moving.session_id), (a, None));
+
+        // Two clients that both show the pane.
+        let shared = events_with(&[(cli, me, false), (a, me, true), (b, me, true)]);
+        let state = shared.state.clone().unwrap();
+        state
+            .write()
+            .unwrap()
+            .set_attached_stream_session(ClientId(b), shows(a));
+        let refused = target::resolve(&shared, Some(cli), None, shows(a));
+        assert_eq!(refused, Err(target::ambiguous(&[a, b])));
     }
 }
 

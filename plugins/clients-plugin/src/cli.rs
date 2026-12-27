@@ -1,4 +1,4 @@
-use super::{ClientsPlugin, clients_follow_v1, clients_state};
+use super::{ClientsPlugin, clients_follow_v1, clients_state, target};
 use bmux_clients_plugin_api::clients_follow_v1::FollowForError;
 use bmux_plugin_sdk::author::{self, Call};
 use bmux_plugin_sdk::prelude::{NativeCommandContext, PluginCommandError};
@@ -152,17 +152,8 @@ async fn set_following(
 
 fn describe_follow_error(error: &FollowForError) -> String {
     match error {
-        FollowForError::NoAttachment => "no attached terminal of yours to act on: attach first, \
-             or name one with --client <id> (see `bmux list-clients`)"
-            .to_string(),
-        FollowForError::Ambiguous { candidates } => format!(
-            "several attached terminals of yours ({}): name one with --client <id>",
-            candidates
-                .iter()
-                .map(ToString::to_string)
-                .collect::<Vec<_>>()
-                .join(", ")
-        ),
+        FollowForError::NoAttachment => target::NO_ATTACHMENT.to_string(),
+        FollowForError::Ambiguous { candidates } => target::ambiguous(candidates),
         FollowForError::TargetNotFound => "target client not found".to_string(),
         FollowForError::Denied { reason } => format!("follow denied: {reason}"),
     }
