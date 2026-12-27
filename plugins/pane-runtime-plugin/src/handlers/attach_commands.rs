@@ -380,11 +380,6 @@ pub(crate) fn mark_test_observer(
 }
 
 #[cfg(test)]
-pub(crate) fn deny_test_input(host: &crate::runtime::PaneRuntimeHost, client: ClientId) {
-    with_restrictions(host, |r| r.input_denied.insert(client)).unwrap();
-}
-
-#[cfg(test)]
 pub(crate) fn mark_test_local_attach_stream(
     host: &crate::runtime::PaneRuntimeHost,
     client: ClientId,
@@ -1706,6 +1701,9 @@ pub fn restrict_client(
         runtime
             .0
             .set_client_write_permission(session, client_id, false);
+    }
+    if req.deny_input {
+        crate::runtime::focus_events::client_restricted(host);
     }
     Ok(u8::from(req.deny_input) | (u8::from(req.pin_session) << 1))
 }

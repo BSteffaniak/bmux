@@ -26849,7 +26849,28 @@ exit 7"#
 
         // A read-only client only watches.
         let kiosk = ClientId(crate::ids::new_uuid());
-        crate::handlers::attach_commands::deny_test_input(&adapter.host, kiosk);
+        adapter.begin_attach(tab, kiosk).unwrap();
+        assert_eq!(told(&mut panes), ["I", "", ""], "it may type yet");
+        adapter.host.install_runtime(|handles| {
+            handles.padding = Some(PanePaddingRuntimeHandle(Arc::clone(&adapter.inner)));
+        });
+        let context = local_service_context(
+            "",
+            Some(kiosk.0),
+            "bmux.pane_runtime.write",
+            bmux_plugin_sdk::ServiceKind::Command,
+            "attach-client-restrictions-v1",
+            "restrict-client",
+            Vec::new(),
+        );
+        let restrictions = crate::handlers::attach_commands::RestrictClientArgs {
+            deny_input: true,
+            pin_session: false,
+        };
+        crate::handlers::attach_commands::restrict_client(&adapter.host, restrictions, &context)
+            .unwrap();
+        assert_eq!(told(&mut panes), ["O", "", ""], "it gave up typing");
+        adapter.end_attach(tab, kiosk);
         adapter.begin_attach(tab, kiosk).unwrap();
         assert_eq!(told(&mut panes), ["", "", ""], "it cannot type");
     }

@@ -40,7 +40,7 @@ struct FocusState {
     wanted: bool,
     /// What the program was told since it set the mode.
     told: Option<bool>,
-    /// The latest change its program could not be told yet.
+    /// The change its program could not be told yet.
     held: Option<bool>,
     paste: Paste,
 }
@@ -99,8 +99,9 @@ impl FocusEvents {
     }
 
     fn queue_held(&self, state: &mut FocusState) {
-        if let Some(focused) = state.held.take() {
-            self.queue(focused);
+        // The focus the pane has now: a change newer than the one held may be queued already.
+        if state.held.take().is_some() {
+            self.queue(state.focused);
         }
     }
 
@@ -239,4 +240,47 @@ pub(crate) fn set_client_focus(
         }
         Ok(())
     });
+}
+
+/// Look again at who has focus, after a client may no longer type.
+pub(crate) fn client_restricted(host: &PaneRuntimeHost) {
+    let _ = super::with_viewport_manager(host, |manager| {
+        manager.update_pane_focus();
+        Ok(())
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use switchy_thread::sync::Arc;
+
+    /// Focus that comes back while a paste holds its loss is the last a program hears of, also
+    /// when the paste ends before the pane's input task saw the change.
+    #[test]
+    fn a_held_loss_of_focus_does_not_follow_a_newer_gain() {
+        let (input, mut queued) = mpsc::unbounded_channel();
+        let focus = Arc::new(FocusEvents::new(input));
+        let mut writer = PasteWatch::new(io::sink(), Arc::downgrade(&focus));
+        let mut told = || {
+            let mut told = Vec::new();
+            while let Ok(PaneRuntimeCommand::Focus(focused)) = queued.try_recv() {
+                told.extend(focus.event(focused, false));
+            }
+            told
+        };
+        focus.set_focused(true);
+        focus.set_modes(true, true);
+        assert_eq!(told(), [FOCUS_IN]);
+
+        writer.write_all(PASTE_START).unwrap();
+        focus.set_focused(false);
+        assert!(told().is_empty(), "held");
+        focus.set_focused(true);
+        writer.write_all(PASTE_END).unwrap();
+        assert!(told().is_empty(), "it has the focus it was told of");
+
+        focus.set_focused(false);
+        assert_eq!(told(), [FOCUS_OUT]);
+    }
 }
