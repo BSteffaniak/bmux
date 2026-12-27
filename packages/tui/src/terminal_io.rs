@@ -463,6 +463,8 @@ pub fn event_from_terminal(event: TerminalEvent) -> Option<Event> {
 
 /// Convert a terminal key event into a BMUX keyboard stroke, in typed
 /// notation (Shift+J is `Char('J')` + Shift; see [`bmux_keyboard::KeyStroke::typed`]).
+///
+/// The space bar is `Char(' ')`, the text it types, whether Shift is held or not.
 #[must_use]
 pub const fn key_from_terminal(key: TerminalKeyEvent) -> Option<bmux_keyboard::KeyStroke> {
     if key_event_is_release(&key) {
@@ -470,7 +472,13 @@ pub const fn key_from_terminal(key: TerminalKeyEvent) -> Option<bmux_keyboard::K
     }
 
     match key_event_to_stroke(&key) {
-        Some(stroke) => Some(stroke.typed()),
+        Some(mut stroke) => {
+            if matches!(stroke.key, bmux_keyboard::KeyCode::Space) {
+                stroke.key = bmux_keyboard::KeyCode::Char(' ');
+                stroke.modifiers.shift = false;
+            }
+            Some(stroke.typed())
+        }
         None => None,
     }
 }
@@ -529,6 +537,20 @@ mod tests {
         terminal_size,
     };
     use crate::event::{Event, FocusEvent, MouseButton, MouseEventKind};
+
+    /// Programs match the text a key types.
+    #[test]
+    fn the_space_bar_is_the_character_it_types() {
+        use bmux_terminal::event::{KeyCode, KeyModifiers};
+        for modifiers in [KeyModifiers::NONE, KeyModifiers::SHIFT] {
+            assert_eq!(
+                key_from_terminal(KeyEvent::new(KeyCode::Char(' '), modifiers)),
+                Some(bmux_keyboard::KeyStroke::simple(
+                    bmux_keyboard::KeyCode::Char(' ')
+                ))
+            );
+        }
+    }
 
     #[test]
     fn terminal_guard_module_compiles() {

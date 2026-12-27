@@ -230,3 +230,40 @@ fn a_selection_of_many_pages_is_copied_from_a_live_view() {
 fn a_selection_of_many_pages_is_copied_from_a_frozen_view() {
     copies_twenty_pages("frozen");
 }
+
+/// Space can be bound, behind a prefix and with a modifier, and is typed otherwise.
+#[test]
+fn bindings_for_space_fire_in_an_attached_terminal() {
+    let mut server = support::ServerEnv::new("attach-space");
+    server.isolate_shell_config();
+    server.write_config(
+        "[keybindings.modes.insert.bindings]\n\
+         'ctrl+a space' = 'plugin:bmux.tabs:new-tab --name afterprefix'\n\
+         'ctrl+space' = 'plugin:bmux.tabs:new-tab --name withctrl'\n",
+    );
+    server.start();
+    support::assert_success(&server.run(&["session", "new", "space"]), "create session");
+    support::assert_success(
+        &server.run(&["new-tab", "--session", "space", "--name", "first"]),
+        "create tab",
+    );
+
+    let drive = Drive::new();
+    drive.attach(&server, "space", &[]);
+    drive.ok(&["wait", "--text", "first", "--timeout", "60"], "attach");
+    for (keys, tab) in [
+        (&["C-a", "Space"][..], "afterprefix"),
+        (&["C-Space"], "withctrl"),
+    ] {
+        drive.ok(&[&["press", "--no-screen"], keys].concat(), "press");
+        drive.ok(&["wait", "--text", tab, "--timeout", "60"], tab);
+    }
+    drive.ok(
+        &["type", "echo $((6*7)) typed", "--enter", "--no-screen"],
+        "type",
+    );
+    drive.ok(&["wait", "--text", "42 typed", "--timeout", "60"], "output");
+
+    drop(drive);
+    server.finish();
+}

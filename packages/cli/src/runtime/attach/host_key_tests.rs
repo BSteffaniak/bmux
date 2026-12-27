@@ -486,6 +486,8 @@ const HOST_KEYS: &[HostKey] = &[
     host_key("ctrl+]", "\x1d", "\x1b[93;5u", "\x1d", "\x1b[93;5u"),
     host_key("ctrl+alt+]", "\x1b\x1d", "\x1b[93;7u", "\x1b\x1d", "\x1b[93;7u"),
     host_key("backspace", "\x7f", "\x7f", "\x7f", "\x7f"),
+    host_key("space", " ", " ", " ", " "),
+    host_key("alt+space", "\x1b ", "\x1b[32;3u", "\x1b ", "\x1b[32;3u"),
 ];
 
 /// Keys only a kitty host tells apart from others, which a legacy host sends the bytes of:
@@ -514,6 +516,8 @@ const KITTY_HOST_KEYS: &[(&str, &str, &str, &str)] = &[
     ("ctrl+[", "\x1b[91;5u", "\x1b", "\x1b[91;5u"),
     ("alt+escape", "\x1b[27;3u", "\x1b\x1b", "\x1b[27;3u"),
     ("shift+backspace", "\x1b[127;2u", "\x7f", "\x1b[127;2u"),
+    // A space is text, which kitty keys leave as it is.
+    ("shift+space", "\x1b[32;2u", " ", " "),
     // Letters of another alphabet, in the place of a US key: a Cyrillic layout's Ctrl+С and
     // Ctrl+Х (Escape).
     ("ctrl+с", "\x1b[1089::99;5u", "\x03", "\x1b[1089;5u"),
@@ -580,6 +584,70 @@ fn host_bytes_reach_the_program_in_the_encoding_it_expects() {
                 );
             }
         }
+    });
+}
+
+/// Every form in which a terminal sends a key that a binding names by a word.
+#[rustfmt::skip]
+const NAMED_KEYS: &[(&str, &[&str])] = &[
+    // Text; kitty's, and with Caps Lock and Num Lock on. Xterm's `CSI 27` is last.
+    ("space", &[" ", "\x1b[32u", "\x1b[32;1:1u", "\x1b[32;65u", "\x1b[32;129u"]),
+    ("shift+space", &["\x1b[32;2u", "\x1b[27;2;32~"]),
+    ("ctrl+space", &["\0", "\x1b[32;5u", "\x1b[27;5;32~"]),
+    ("alt+space", &["\x1b ", "\x1b[32;3u", "\x1b[27;3;32~"]),
+    ("ctrl+alt+space", &["\x1b\0", "\x1b[32;7u"]),
+    ("ctrl+shift+space", &["\x1b[32;6u"]),
+    ("super+space", &["\x1b[32;9u"]),
+    ("enter", &["\r", "\x1b[13u"]),
+    ("alt+enter", &["\x1b\r", "\x1b[13;3u"]),
+    ("tab", &["\t", "\x1b[9u"]),
+    ("shift+tab", &["\x1b[Z", "\x1b[9;2u"]),
+    ("ctrl+tab", &["\x1b[9;5u", "\x1b[27;5;9~"]),
+    ("backspace", &["\x7f", "\x1b[127u"]),
+    ("alt+backspace", &["\x1b\x7f", "\x1b[127;3u"]),
+    ("escape", &["\x1b[27u"]),
+    ("arrow_up", &["\x1b[A", "\x1bOA"]),
+    ("arrow_down", &["\x1b[B", "\x1bOB"]),
+    ("arrow_left", &["\x1b[D", "\x1bOD"]),
+    ("arrow_right", &["\x1b[C", "\x1bOC"]),
+    ("home", &["\x1b[H", "\x1bOH", "\x1b[1~", "\x1b[7~"]),
+    ("end", &["\x1b[F", "\x1bOF", "\x1b[4~", "\x1b[8~"]),
+    ("page_up", &["\x1b[5~"]),
+    ("page_down", &["\x1b[6~"]),
+    ("insert", &["\x1b[2~"]),
+    ("delete", &["\x1b[3~"]),
+    ("f1", &["\x1bOP", "\x1b[P", "\x1b[11~"]),
+    ("f12", &["\x1b[24~"]),
+    ("f13", &["\x1b[25~", "\x1b[57376u"]),
+    ("plus", &["+", "\x1b[43u", "\x1b[61:43;2u"]),
+    ("ctrl+plus", &["\x1b[61:43;6u", "\x1b[27;6;43~"]),
+    ("minus", &["-", "\x1b[45u"]),
+    ("question", &["?", "\x1b[47:63;2u"]),
+    ("alt+question", &["\x1b?", "\x1b[47:63;4u"]),
+];
+
+/// A binding fires however the terminal sends its key, alone and in a chord.
+#[test]
+fn a_binding_takes_its_named_key_in_every_form() {
+    let help = |actions: &[AttachEventAction]| {
+        matches!(actions, [AttachEventAction::Ui(RuntimeAction::ShowHelp)])
+    };
+    Host::each(|host| {
+        let mut missed = Vec::new();
+        for (name, forms) in NAMED_KEYS {
+            let chord = format!("ctrl+b {name}");
+            let bindings = [(*name, "show_help"), (&chord, "show_help")];
+            let mut processor = processor(keymap(&bindings), true, 0);
+            for sent in *forms {
+                if !help(&actions(host, &mut processor, sent)) {
+                    missed.push(format!("{name} as {sent:?}"));
+                }
+                if !help(&actions(host, &mut processor, &format!("\x02{sent}"))) {
+                    missed.push(format!("{chord} as {sent:?}"));
+                }
+            }
+        }
+        assert_eq!(missed, [""; 0], "through {}", host.name());
     });
 }
 
