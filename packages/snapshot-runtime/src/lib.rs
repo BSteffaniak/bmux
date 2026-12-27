@@ -14,7 +14,8 @@
 
 use std::time::Duration;
 
-use bmux_plugin_sdk::rt::time::Instant;
+use bmux_plugin_sdk::rt::time::{Instant, sleep};
+use switchy_async::sync::Notify;
 use switchy_thread::sync::{Mutex, MutexGuard, PoisonError};
 
 pub use bmux_snapshot_protocol::SnapshotStatusReport;
@@ -45,18 +46,25 @@ struct Marks {
 /// marks it anew. Times are on the plugin's clock (`rt::time`), monotonic,
 /// as its debounce timer's.
 #[derive(Debug, Default)]
-pub struct SnapshotDirtyFlag(Mutex<Option<Marks>>);
+pub struct SnapshotDirtyFlag {
+    marks: Mutex<Option<Marks>>,
+    /// Wakes [`Self::settled`] and [`Self::woken`].
+    wake: Notify,
+}
 
 impl SnapshotDirtyFlag {
     /// Create a fresh flag in the clean state.
     #[must_use]
     #[allow(clippy::missing_const_for_fn)] // the simulator's lock is not made in a constant
     pub fn new() -> Self {
-        Self(Mutex::new(None))
+        Self {
+            marks: Mutex::new(None),
+            wake: Notify::new(),
+        }
     }
 
     fn marks(&self) -> MutexGuard<'_, Option<Marks>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.marks.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Mark state as dirty, now.
@@ -68,6 +76,30 @@ impl SnapshotDirtyFlag {
                 last: now,
             })
             .last = now;
+        self.wake();
+    }
+
+    /// Wake the task that waits for this flag, to look at what else it saves by.
+    pub fn wake(&self) {
+        self.wake.notify_one();
+    }
+
+    /// Wait for the next mark or [`Self::wake`]. One that came while nobody waited is not lost.
+    /// Only one task waits for a flag.
+    pub async fn woken(&self) {
+        self.wake.notified().await;
+    }
+
+    /// Wait until the marked changes [are due](Self::is_due). While the flag is
+    /// clean, no timer runs.
+    pub async fn settled(&self, debounce: Duration) {
+        loop {
+            match self.due_in(debounce) {
+                Some(Duration::ZERO) => return,
+                Some(left) => sleep(left).await,
+                None => self.woken().await,
+            }
+        }
     }
 
     /// Whether the flag is currently dirty.
@@ -81,9 +113,17 @@ impl SnapshotDirtyFlag {
     /// changes that never pause are saved too.
     #[must_use]
     pub fn is_due(&self, debounce: Duration) -> bool {
-        self.marks().is_some_and(|marks| {
-            marks.last.elapsed() >= debounce
-                || marks.first.elapsed() >= debounce.saturating_mul(MAX_WINDOWS)
+        self.due_in(debounce) == Some(Duration::ZERO)
+    }
+
+    /// How long until the marked changes are due; `None` while there are none.
+    fn due_in(&self, debounce: Duration) -> Option<Duration> {
+        self.marks().map(|marks| {
+            debounce.saturating_sub(marks.last.elapsed()).min(
+                debounce
+                    .saturating_mul(MAX_WINDOWS)
+                    .saturating_sub(marks.first.elapsed()),
+            )
         })
     }
 
@@ -196,6 +236,51 @@ mod tests {
             }
             assert!(looking.elapsed() < Duration::from_mins(1), "never due");
         }
+    }
+
+    #[switchy_async::test]
+    async fn settled_waits_for_a_mark_and_for_the_last_one() {
+        let window = Duration::from_millis(200);
+        let flag = switchy_thread::sync::Arc::new(SnapshotDirtyFlag::new());
+        // Nothing marked: no time makes it settle.
+        assert!(
+            switchy_async::time::timeout(window * 2, flag.settled(window))
+                .await
+                .is_err()
+        );
+        flag.mark_dirty();
+        let marked = Instant::now();
+        let marking = switchy_thread::sync::Arc::clone(&flag);
+        let again = switchy_async::task::spawn(async move {
+            sleep(Duration::from_millis(100)).await;
+            marking.mark_dirty();
+        });
+        flag.settled(window).await;
+        again.await.unwrap();
+        assert!(marked.elapsed() >= window + Duration::from_millis(100));
+        assert!(flag.is_due(window));
+    }
+
+    /// Changes that never pause settle ten windows after the first.
+    #[switchy_async::test]
+    async fn settled_ends_while_changes_keep_coming() {
+        let window = Duration::from_millis(200);
+        let flag = switchy_thread::sync::Arc::new(SnapshotDirtyFlag::new());
+        flag.mark_dirty();
+        let marked = Instant::now();
+        let marking = switchy_thread::sync::Arc::clone(&flag);
+        let again = switchy_async::task::spawn(async move {
+            loop {
+                sleep(Duration::from_millis(20)).await;
+                marking.mark_dirty();
+            }
+        });
+        switchy_async::time::timeout(window * 50, flag.settled(window))
+            .await
+            .unwrap();
+        again.abort();
+        // The mark was made just before `marked`.
+        assert!(marked.elapsed() + window / 4 >= window * MAX_WINDOWS);
     }
 
     #[test]

@@ -13,6 +13,7 @@ version     = { workspace = true }
 [dependencies]
 bmux_plugin_sdk        = { workspace = true }
 bmux_snapshot_protocol = { workspace = true }
+switchy_async          = { workspace = true, features = ["sync"] }
 switchy_error_derive   = { workspace = true }
 # Atomics and locks a simulation controls (std's natively).
 switchy_thread = { workspace = true, features = ["std"] }

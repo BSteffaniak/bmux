@@ -394,6 +394,11 @@ impl BmuxSnapshotOrchestrator {
         Ok(Some(path))
     }
 
+    /// Whether the final save was made: nothing is saved any more.
+    pub(crate) async fn is_finalized(&self) -> bool {
+        *self.finalized.lock().await
+    }
+
     pub(crate) fn writes_allowed(&self) -> SnapshotOrchestratorResult<bool> {
         self.lock_status().map(|status| status.writes_allowed)
     }
@@ -429,6 +434,8 @@ impl BmuxSnapshotOrchestrator {
         status.last_restore_error = None;
         status.kept = kept;
         drop(status);
+        // The debounce loop waits for this while writes are blocked.
+        self.dirty_flag.wake();
         Ok(())
     }
 
@@ -2053,6 +2060,70 @@ mod tests {
             serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         assert_eq!(saved.sections[0].bytes, [2]);
         assert!(!dirty.is_dirty());
+    }
+
+    /// A change after the final save is never saved: the loop ends instead of
+    /// finding it due again and again.
+    #[switchy_async::test]
+    async fn the_debounce_loop_ends_at_a_change_after_the_final_save() {
+        let tmp = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let dirty = Arc::new(SnapshotDirtyFlag::new());
+        let orchestrator = Arc::new(
+            orchestrator_over(
+                Some(tmp.path().join(DEFAULT_SNAPSHOT_FILENAME)),
+                Arc::clone(&dirty),
+                Arc::new(RwLock::new(StatefulPluginRegistry::new())),
+            )
+            .with_debounce_ms(Some(1)),
+        );
+        orchestrator.restore_if_present().await.unwrap();
+        crate::start_debounce(&orchestrator).unwrap();
+        orchestrator.finalize().await.unwrap();
+        dirty.mark_dirty();
+        // Kept, so that nothing but the change ends the loop.
+        let debounce = orchestrator.debounce.lock().unwrap().take().unwrap();
+        switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, debounce.task)
+            .await
+            .expect("the loop ends")
+            .unwrap();
+        drop(debounce.stop);
+    }
+
+    /// A due save that finds writes blocked by a restore saves nothing, and the
+    /// loop goes on: the change is saved once the restore ended.
+    #[switchy_async::test]
+    async fn the_debounce_loop_outlasts_a_restore_that_blocked_its_save() {
+        let tmp = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let path = tmp.path().join(DEFAULT_SNAPSHOT_FILENAME);
+        let dirty = Arc::new(SnapshotDirtyFlag::new());
+        let orchestrator = Arc::new(
+            orchestrator_over(
+                Some(path.clone()),
+                Arc::clone(&dirty),
+                Arc::new(RwLock::new(StatefulPluginRegistry::new())),
+            )
+            .with_debounce_ms(Some(1)),
+        );
+        orchestrator.restore_if_present().await.unwrap();
+        // As a restore does: the lock is held, and writes are blocked under it.
+        let restoring = orchestrator.finalized.lock().await;
+        crate::start_debounce(&orchestrator).unwrap();
+        dirty.mark_dirty();
+        // The loop finds the change due, and waits for the lock.
+        switchy_async::time::sleep(std::time::Duration::from_millis(100)).await;
+        orchestrator.block_writes().unwrap();
+        drop(restoring);
+        switchy_async::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert!(!path.exists(), "saved while writes were blocked");
+        orchestrator.allow_writes(None).unwrap();
+        switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
+            while !path.exists() {
+                switchy_async::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the change is saved");
+        orchestrator.stop_debounce().await.unwrap();
     }
 
     /// What a restore has changed so far is never saved over the file it

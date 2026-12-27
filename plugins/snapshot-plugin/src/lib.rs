@@ -66,8 +66,9 @@ use switchy_thread::sync::Arc;
 pub use bmux_snapshot_plugin_api::SNAPSHOT_FILE_NAME;
 /// Default debounce window between a change report and its save.
 const DEFAULT_DEBOUNCE_MS: u64 = 1_000;
-/// Poll tick of the debounce-flush loop.
-const DEBOUNCE_POLL_MS: u64 = 200;
+/// The least time between a failed save and the next try, however short the
+/// debounce window is.
+const SAVE_RETRY_PAUSE: std::time::Duration = std::time::Duration::from_millis(200);
 /// Most participants one snapshot serves through its participant services.
 const MAX_PARTICIPANTS: usize = 256;
 
@@ -628,29 +629,49 @@ fn start_debounce(
         return Ok(());
     };
     let (stop, mut stopped) = switchy_async::sync::oneshot::channel::<()>();
+    let debounce = std::time::Duration::from_millis(debounce_ms);
+    let dirty_flag = orchestrator.dirty_flag();
     let owner = Arc::clone(orchestrator);
     let orchestrator = Arc::downgrade(orchestrator);
     let task = rt::spawn_named("snapshot-debounce", async move {
         debug!("snapshot debounce loop started (debounce_ms={debounce_ms})");
         loop {
+            // Nothing runs while the saved state stays as it is.
             switchy_async::select! {
                 _ = &mut stopped => break,
-                () = rt::time::sleep(std::time::Duration::from_millis(DEBOUNCE_POLL_MS)) => {}
+                () = dirty_flag.settled(debounce) => {}
             }
             // The orchestrator is gone: nothing is left to flush.
             let Some(orchestrator) = orchestrator.upgrade() else {
                 break;
             };
             if !orchestrator.writes_allowed().unwrap_or(false) {
+                drop(orchestrator);
+                // Allowing writes wakes the flag.
+                switchy_async::select! {
+                    _ = &mut stopped => break,
+                    () = dirty_flag.woken() => {}
+                }
                 continue;
             }
-            let window = std::time::Duration::from_millis(debounce_ms);
-            if !orchestrator.dirty_flag().is_due(window) {
+            if !dirty_flag.is_due(debounce) {
                 continue;
             }
             // The save takes the marks, and puts them back if it fails.
-            if let Err(error) = orchestrator.save_due().await {
-                warn!("snapshot debounce flush failed: {error}");
+            match orchestrator.save_due().await {
+                // The final save was made: later changes are not saved.
+                Ok(None) if orchestrator.is_finalized().await => break,
+                // Saved, or a restore blocked writes meanwhile: then the next
+                // round waits until it allows them.
+                Ok(_) => {}
+                Err(error) => {
+                    warn!("snapshot debounce flush failed: {error}");
+                    drop(orchestrator);
+                    switchy_async::select! {
+                        _ = &mut stopped => break,
+                        () = rt::time::sleep(SAVE_RETRY_PAUSE) => {}
+                    }
+                }
             }
         }
         debug!("snapshot debounce loop exited");

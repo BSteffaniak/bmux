@@ -225,11 +225,11 @@ async fn save_and_restore(mode: Mode) -> author::Result<()> {
 }
 
 /// A reported change is saved once it settled for the debounce window, and
-/// not before: the debounce loop's passes (one per 200 ms) and the window
-/// (1 s) run on the test host's virtual clock, so each pass is a step of the
-/// test.
+/// not before; a change reported meanwhile starts the window again. The window
+/// (1 s) runs on the test host's virtual clock. Without a change no timer runs.
 async fn debounced_save(mode: Mode) -> author::Result<()> {
-    const PASS: std::time::Duration = std::time::Duration::from_millis(200);
+    const WINDOW: std::time::Duration = std::time::Duration::from_secs(1);
+    const PART: std::time::Duration = std::time::Duration::from_millis(400);
     let dir = data_dir();
     let host = TestHost::in_data_dir(mode, dir.path().to_path_buf())
         .virtual_clock()
@@ -248,30 +248,41 @@ async fn debounced_save(mode: Mode) -> author::Result<()> {
                 .last_write_epoch_ms,
         )
     };
-    // The loop's next pass waits on the clock.
-    let next_pass = || async {
+    // The loop waits on the clock.
+    let window_runs = || async {
         switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, host.wait_for_timers(1))
             .await
             .map_err(|_| failed(mode, "the debounce loop never waited"))?
     };
-    next_pass().await?;
     // Nothing on disk yet: the startup restore found no file.
     let before = last_write().await?;
     assert_eq!(before, None, "{mode:?}");
-    host.remote::<snapshot_changes_v1::v1::Client>()
-        .mark_dirty()
-        .await?;
-    // Four passes inside the window save nothing.
-    for _ in 0..4 {
-        assert_eq!(host.advance_to_next_timer()?, PASS, "{mode:?}");
-        next_pass().await?;
-        assert_eq!(last_write().await?, before, "{mode:?}: saved early");
-    }
-    // The fifth pass, a window after the report, saves it (before waiting
-    // again).
-    assert_eq!(host.advance_to_next_timer()?, PASS, "{mode:?}");
-    next_pass().await?;
-    assert!(last_write().await?.is_some(), "{mode:?}: never saved");
+    let changes = host.remote::<snapshot_changes_v1::v1::Client>();
+    let clean = switchy_async::time::timeout(
+        std::time::Duration::from_millis(300),
+        host.wait_for_timers(1),
+    );
+    assert!(clean.await.is_err(), "{mode:?}: a timer without a change");
+
+    changes.mark_dirty().await?;
+    window_runs().await?;
+    host.advance(PART)?;
+    changes.mark_dirty().await?;
+    // A window after the first report, the second is not yet as old.
+    assert_eq!(host.advance_to_next_timer()?, WINDOW - PART, "{mode:?}");
+    window_runs().await?;
+    assert_eq!(last_write().await?, before, "{mode:?}: saved early");
+    // A window after the second report, it is saved.
+    assert_eq!(host.advance_to_next_timer()?, PART, "{mode:?}");
+    let saved = async {
+        while last_write().await?.is_none() {
+            switchy_async::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        Ok::<_, author::Error>(())
+    };
+    switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, saved)
+        .await
+        .map_err(|_| failed(mode, "never saved"))??;
     host.shutdown().await
 }
 
