@@ -23941,6 +23941,16 @@ pub async fn handle_attach_mouse_wheel_auto(
     };
 
     if attach_pane_uses_alternate_screen(view_state, focus_target) {
+        // Its program is out of sight, whatever the wheel does to it otherwise.
+        if view_state.scrollback_active_for(focus_target) {
+            return handle_attach_mouse_scrollback_with_window(
+                client,
+                view_state,
+                Some(focus_target),
+                mouse_event.kind,
+            )
+            .await;
+        }
         return match view_state.mouse.config.alternate_screen_wheel {
             bmux_config::AlternateScreenWheelBehavior::CursorKeys => {
                 send_wheel_cursor_keys(client, view_state, focus_target, mouse_event.kind).await
@@ -23979,18 +23989,13 @@ pub async fn handle_attach_mouse_wheel_auto(
 }
 
 /// Scroll a pane's alternate screen with cursor keys, as xterm and kitty do for a program that
-/// does not take the mouse: `scroll_lines_per_tick` of them for each wheel step. A pane whose
-/// scrollback shows is scrolled there instead: its program is out of sight.
+/// does not take the mouse: `scroll_lines_per_tick` of them for each wheel step.
 async fn send_wheel_cursor_keys(
     client: &mut StreamingBmuxClient,
     view_state: &mut AttachViewState,
     pane_id: Uuid,
     kind: MouseEventKind,
 ) -> std::result::Result<bool, ClientError> {
-    if view_state.scrollback_active_for(pane_id) {
-        return handle_attach_mouse_scrollback_with_window(client, view_state, Some(pane_id), kind)
-            .await;
-    }
     let Some(keys) = wheel_cursor_keys(view_state, pane_id, kind) else {
         return Ok(false);
     };

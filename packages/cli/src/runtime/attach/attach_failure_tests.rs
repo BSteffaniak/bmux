@@ -3942,6 +3942,12 @@ async fn the_wheel_sends_cursor_keys_to_a_program_on_the_alternate_screen() {
     let mut client = StreamingBmuxClient::from_client(client).unwrap();
     let mut view = super::tests::attach_view_state_with_scrollback_fixture();
     let pane = view.focused_pane_id().unwrap();
+    let wheel_at = |kind, cell| MouseEvent {
+        kind,
+        column: cell,
+        row: cell,
+        modifiers: KeyModifiers::NONE,
+    };
     let mut expected = Vec::new();
     for (output, wheel, sent) in [
         ("\x1b[?1049h", MouseEventKind::ScrollDown, "\x1b[B"),
@@ -3970,12 +3976,7 @@ async fn the_wheel_sends_cursor_keys_to_a_program_on_the_alternate_screen() {
             let buffer = view.pane_buffers.get_mut(&pane).unwrap();
             buffer.protocol_tracker.process(output.as_bytes());
         }
-        let event = MouseEvent {
-            kind: wheel,
-            column: cell,
-            row: cell,
-            modifiers: KeyModifiers::NONE,
-        };
+        let event = wheel_at(wheel, cell);
         let handled =
             handle_attach_mouse_wheel_auto(&mut client, &mut view, event, Some(pane), true).await;
         // The scrollback was asked of the server, and this one has none.
@@ -3988,6 +3989,36 @@ async fn the_wheel_sends_cursor_keys_to_a_program_on_the_alternate_screen() {
         eventually("the input", || server.inputs().len() >= expected.len()).await;
         assert_eq!(server.inputs(), expected, "{output:?} {wheel:?}");
     }
+
+    // Every setting scrolls the scrollback while it shows, also of a program that takes the mouse.
+    for (output, setting) in [
+        ("", bmux_config::AlternateScreenWheelBehavior::Ignore),
+        ("", bmux_config::AlternateScreenWheelBehavior::ForwardOnly),
+        (
+            "\x1b[?1000h",
+            bmux_config::AlternateScreenWheelBehavior::Ignore,
+        ),
+        ("", bmux_config::AlternateScreenWheelBehavior::ForwardOnly),
+    ] {
+        view.mouse.config.alternate_screen_wheel = setting;
+        view.pane_scrollback.clear();
+        let buffer = view.pane_buffers.get_mut(&pane).unwrap();
+        buffer.protocol_tracker.process(output.as_bytes());
+        assert!(enter_attach_scrollback(&mut view));
+        let event = wheel_at(MouseEventKind::ScrollUp, 2);
+        let handled =
+            handle_attach_mouse_wheel_auto(&mut client, &mut view, event, Some(pane), true).await;
+        assert!(handled.is_err(), "{setting:?} asked for no scrollback");
+    }
+    // A step the program is told of, behind anything sent before it.
+    view.pane_scrollback.clear();
+    let event = wheel_at(MouseEventKind::ScrollUp, 2);
+    handle_attach_mouse_wheel_auto(&mut client, &mut view, event, Some(pane), true)
+        .await
+        .unwrap();
+    expected.push((pane, b"\x1b[<64;2;2M".to_vec()));
+    eventually("the last step", || server.inputs().len() >= expected.len()).await;
+    assert_eq!(server.inputs(), expected);
 }
 
 /// A program told that a button is down hears that it is up before the view leaves it.
