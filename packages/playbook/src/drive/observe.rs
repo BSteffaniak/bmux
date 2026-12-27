@@ -46,11 +46,31 @@ pub struct Observation {
 pub struct Modes {
     /// Mouse reporting: off, press, press-release, drag or motion.
     pub mouse: String,
-    /// How mouse events are encoded: sgr, utf8 or x10.
+    /// How mouse events are encoded: sgr, urxvt, utf8 or x10.
     pub mouse_encoding: String,
     pub bracketed_paste: bool,
     pub application_cursor_keys: bool,
     pub application_keypad: bool,
+    /// The kitty keyboard flags keys are encoded with, 0 for xterm's bytes.
+    pub kitty_keyboard: u8,
+}
+
+impl Modes {
+    /// How keys are encoded, where that is not as at a terminal's start.
+    fn keyboard(&self) -> Option<String> {
+        let mut parts = Vec::new();
+        if self.kitty_keyboard != 0 {
+            let names = super::keys::kitty_flag_names(self.kitty_keyboard);
+            parts.push(format!("kitty {}", names.join("+")));
+        }
+        if self.application_cursor_keys {
+            parts.push("application cursor".to_owned());
+        }
+        if self.application_keypad {
+            parts.push("application keypad".to_owned());
+        }
+        (!parts.is_empty()).then(|| parts.join(", "))
+    }
 }
 
 /// A run of cells on one row sharing a style that stands out.
@@ -125,6 +145,7 @@ impl Observation {
             .collect();
 
         let protocol = snapshot.protocol;
+        let alternate_screen = snapshot.mode == "alternate";
         Self {
             cols: snapshot.width,
             rows: snapshot.height,
@@ -132,10 +153,12 @@ impl Observation {
             cursor_row: snapshot.cursor.row.saturating_add(1),
             cursor_col: snapshot.cursor.col.saturating_add(1),
             cursor_visible: snapshot.cursor.visible,
-            alternate_screen: snapshot.mode == "alternate",
+            alternate_screen,
             modes: Modes {
                 mouse: mouse_mode_name(protocol.mouse_mode()).to_owned(),
                 mouse_encoding: match protocol.mouse_encoding() {
+                    // The grid counts it as SGR; programs read another form.
+                    _ if protocol.mouse_urxvt && !protocol.mouse_sgr => "urxvt",
                     bmux_terminal_grid::MouseProtocolEncoding::Sgr => "sgr",
                     bmux_terminal_grid::MouseProtocolEncoding::Utf8 => "utf8",
                     bmux_terminal_grid::MouseProtocolEncoding::Default => "x10",
@@ -144,6 +167,7 @@ impl Observation {
                 bracketed_paste: protocol.bracketed_paste,
                 application_cursor_keys: protocol.application_cursor,
                 application_keypad: protocol.application_keypad,
+                kitty_keyboard: snapshot.keyboard_modes.current(alternate_screen),
             },
             base_style: describe_style(base),
             spans,
@@ -514,6 +538,9 @@ pub fn render(observation: &Observation, detail: ScreenDetail, all_spans: bool) 
     if observation.modes.mouse != "off" {
         let _ = write!(out, " | mouse {}", observation.modes.mouse);
     }
+    if let Some(keyboard) = observation.modes.keyboard() {
+        let _ = write!(out, " | keyboard {keyboard}");
+    }
     if let Some(title) = &observation.title
         && !title.is_empty()
     {
@@ -742,6 +769,23 @@ mod tests {
         assert_eq!(obs.modes.mouse, "press-release");
         assert!(obs.modes.bracketed_paste);
         assert!(!obs.cursor_visible);
+        assert!(!render(&obs, ScreenDetail::None, false).contains("keyboard"));
+    }
+
+    #[test]
+    fn the_keyboard_mode_is_that_of_the_screen_shown() {
+        let main = observe(b"\x1b[>1u\x1b[?1h\x1b=\x1b[?1000h\x1b[?1015h", &[]);
+        assert_eq!(main.modes.kitty_keyboard, 1);
+        assert_eq!(main.modes.mouse_encoding, "urxvt");
+        let text = render(&main, ScreenDetail::None, false);
+        assert!(
+            text.contains("| keyboard kitty disambiguate, application cursor, application keypad"),
+            "{text}"
+        );
+        let alternate = observe(b"\x1b[>1u\x1b[?1049h\x1b[>10u", &[]);
+        assert_eq!(alternate.modes.kitty_keyboard, 10);
+        assert!(render(&alternate, ScreenDetail::None, false).contains("kitty events+all-keys"));
+        assert_eq!(observe(b"\x1b[>1u\x1b[?1049h", &[]).modes.kitty_keyboard, 0);
     }
 
     #[test]

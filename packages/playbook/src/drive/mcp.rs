@@ -243,6 +243,10 @@ fn tool_words(name: &str, args: &Value) -> Result<Vec<String>> {
             flag(&mut words, "button", "--button");
             switch(&mut words, "double", "--double");
         }
+        "hover" => {
+            words.push(required(args, "row")?);
+            words.push(required(args, "col")?);
+        }
         "scroll" => {
             words.push(required(args, "direction")?);
             if let Some(count) = number_arg(args, "count") {
@@ -286,9 +290,14 @@ fn tool_words(name: &str, args: &Value) -> Result<Vec<String>> {
         "stop" => flag(&mut words, "grace_secs", "--grace"),
         other => bmux_error::bail!("unknown tool `{other}`"),
     }
+    if matches!(name, "click" | "hover" | "scroll" | "drag") {
+        for (key, held) in [("ctrl", "--ctrl"), ("alt", "--alt"), ("shift", "--shift")] {
+            switch(&mut words, key, held);
+        }
+    }
     if matches!(
         name,
-        "type" | "press" | "paste" | "click" | "scroll" | "drag" | "resize"
+        "type" | "press" | "paste" | "click" | "hover" | "scroll" | "drag" | "resize"
     ) {
         flag(&mut words, "timeout_secs", "--timeout");
     }
@@ -304,6 +313,12 @@ fn tools() -> Value {
         properties["timeout_secs"] = timeout.clone();
         properties["changes_only"] = changes.clone();
         json!({ "description": description, "properties": properties, "required": required })
+    };
+    let mouse = |description: &str, mut properties: Value, required: &[&str]| {
+        for (key, name) in [("ctrl", "Ctrl"), ("alt", "Alt"), ("shift", "Shift")] {
+            properties[key] = json!({ "type": "boolean", "description": format!("Hold {name}") });
+        }
+        action(description, properties, required)
     };
     let specs = [
         (
@@ -337,7 +352,7 @@ fn tools() -> Value {
         (
             "press",
             action(
-                "Press keys and return the settled screen. Names: Enter Esc Tab S-Tab Backspace Space Up Down Left Right Home End PgUp PgDn Insert Delete F1-F12, single characters (q Q /), C-x ctrl, M-x alt, S-x shift, repeats like Down*3.",
+                "Press keys and return the settled screen. Names: Enter Esc Tab S-Tab Backspace Space Up Down Left Right Home End PgUp PgDn Insert Delete F1-F12, KP0-KP9 KPEnter keypad, single characters (q Q /), C-x ctrl, M-x alt, S-x shift, repeats like Down*3.",
                 json!({
                     "keys": { "type": "array", "items": { "type": "string" }, "description": "e.g. [\"Down\", \"Down\", \"Enter\"] or [\"C-c\"]" },
                 }),
@@ -356,7 +371,7 @@ fn tools() -> Value {
         ),
         (
             "click",
-            action(
+            mouse(
                 "Click a cell; rows and columns start at 1, as numbered in screens. Reports when the program has not enabled mouse reporting.",
                 json!({
                     "row": { "type": "integer" }, "col": { "type": "integer" },
@@ -367,8 +382,18 @@ fn tools() -> Value {
             ),
         ),
         (
+            "hover",
+            mouse(
+                "Move the mouse over a cell without a button. Reports when the program has not asked for all motion.",
+                json!({
+                    "row": { "type": "integer" }, "col": { "type": "integer" },
+                }),
+                &["row", "col"],
+            ),
+        ),
+        (
             "scroll",
-            action(
+            mouse(
                 "Scroll the mouse wheel over a cell (default: the screen's middle).",
                 json!({
                     "direction": { "type": "string", "enum": ["up", "down"] },
@@ -380,7 +405,7 @@ fn tools() -> Value {
         ),
         (
             "drag",
-            action(
+            mouse(
                 "Drag with the left button between two cells.",
                 json!({
                     "from_row": { "type": "integer" }, "from_col": { "type": "integer" },
@@ -540,7 +565,11 @@ mod tests {
             ("type", json!({ "text": "hello", "enter": true })),
             ("press", json!({ "keys": ["Down", "C-c"] })),
             ("paste", json!({ "text": "x" })),
-            ("click", json!({ "row": 3, "col": 4, "double": true })),
+            (
+                "click",
+                json!({ "row": 3, "col": 4, "double": true, "ctrl": true, "shift": true }),
+            ),
+            ("hover", json!({ "row": 3, "col": 4, "alt": true })),
             (
                 "scroll",
                 json!({ "direction": "down", "count": 2, "row": 1, "col": 1 }),

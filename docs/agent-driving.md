@@ -16,7 +16,7 @@ each guess with something bmux knows because it is the terminal:
 | Whether it is waiting for input        | Unknown            | Says when it is quiet but sleeping on a timer, a pipe or the network                       |
 | What changed                           | Diff it yourself   | Changed rows marked `*`, restyled rows (a moved selection) marked `~`                      |
 | What is selected or highlighted        | Lost (plain text)  | Styled spans: inverse, backgrounds, colors, bold, listed by position                       |
-| Terminal modes                         | Unknown            | Alternate screen, mouse reporting, cursor visibility, title                                |
+| Terminal modes                         | Unknown            | Alternate screen, mouse reporting, keyboard mode, cursor visibility, title                 |
 | Whether it exited, and how             | Check separately   | Every report says `EXITED` with exit code or signal                                        |
 | Whether it broke the terminal          | Invisible          | Protocol lint: modes left on at exit, unended synchronized updates, flicker, invalid UTF-8 |
 | What scrolled away                     | `capture-pane -S`  | `look --history N`, logical lines of the terminal's scrollback                             |
@@ -55,12 +55,22 @@ that server's pane program with your exact environment, current directory and
 `TERM=xterm-256color`. Sessions persist between commands: each `bmux drive`
 invocation is a short client call, so agents can use it from any shell tool.
 
-Input goes to the program the way a terminal would send it. Keys honor the
-program's cursor-key mode, each key of a `press` is a separate write with a
-short settle between keys (as typed), mouse events use the encoding the program
-enabled, and paste uses bracketed paste when the program asked for it. A click
-on a program that never enabled mouse reporting is not sent, and the report
-says so.
+Input goes to the program the way a terminal would send it. Each key of a
+`press` is a separate write with a short settle between keys (as typed), encoded
+for the modes the program has set by then: its cursor-key and keypad modes, and
+the kitty keyboard flags it pushed. A program that asked for releases gets one
+after each key; typed text follows the same flags. Characters are typed on a US
+keyboard. Modifier keys are not reported on their own.
+
+A program that did not ask for the kitty protocol reads the same byte for some
+keys: `S-Enter` and `Enter`, `C-i` and `Tab`. The key is sent, as a terminal
+would, and a note says what it arrives as. The report's `keyboard` part, and
+`modes` in JSON, show what the program enabled.
+
+Mouse events use the encoding the program enabled, and paste uses bracketed
+paste when the program asked for it. A click on a program that never enabled
+mouse reporting, or a `hover` on one that did not ask for all motion, is not
+sent, and the report says so.
 
 After input, `bmux drive` waits until the program **settles**: no output and,
 on Linux and macOS, no CPU use by any process in the terminal's foreground
@@ -111,28 +121,29 @@ special-cased in core.
 
 ## Commands
 
-| Command                                                                                                                   | What it does                                                                                                                                                     |
-| ------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `start [--size COLSxROWS] [--cwd DIR] [--env K=V] [--name N] -- PROGRAM ARGS...`                                          | Start a program and show its first settled screen; `--capture-limit SIZE` sets how much output is kept                                                           |
-| `press KEY...`                                                                                                            | Keys: `Enter Esc Tab S-Tab Backspace Space Up Down Left Right Home End PgUp PgDn Insert Delete F1`-`F12`, characters, `C-x`, `M-x`, `S-x`, repeats like `Down*5` |
-| `type TEXT [--enter]`                                                                                                     | Type text; real newlines are Enter                                                                                                                               |
-| `paste TEXT`                                                                                                              | Paste, bracketed when the program enabled it                                                                                                                     |
-| `click ROW COL [--button right] [--double]`                                                                               | Click a cell                                                                                                                                                     |
-| `scroll up\|down [N] [--at ROW COL]`                                                                                      | Mouse wheel                                                                                                                                                      |
-| `drag R1 C1 R2 C2`                                                                                                        | Drag with the left button                                                                                                                                        |
-| `resize COLSxROWS`                                                                                                        | Resize (SIGWINCH)                                                                                                                                                |
-| `look [--history [N]]`                                                                                                    | Show the screen, or the last N lines of output including scrolled-off ones                                                                                       |
-| `wait --text RE \| --gone RE \| --idle \| --exit \| --change [--timeout SECS]`                                            | Wait for an outcome; fails with the screen when it never comes                                                                                                   |
-| `expect --text S \| --no-text S \| --cursor R C \| --running \| --exited \| --exit-code N \| --styled TEXT --style STYLE` | Check now; exits 1 with the reason on failure                                                                                                                    |
-| `screenshot [PATH]`                                                                                                       | PNG of the terminal                                                                                                                                              |
-| `lint`                                                                                                                    | Terminal protocol problems (see below)                                                                                                                           |
-| `stop [--grace SECS]`                                                                                                     | Stop the program and session; prints exit status, final screen, lint and script                                                                                  |
-| `list`                                                                                                                    | Running sessions                                                                                                                                                 |
-| `script [-o FILE]`                                                                                                        | The session's actions as a replayable script                                                                                                                     |
-| `run FILE [--size 80x24,40x12]`                                                                                           | Replay a script, once per size; exits 1 if any run fails                                                                                                         |
-| `watch`                                                                                                                   | Mirror a session read-only in your own terminal                                                                                                                  |
-| `mcp`                                                                                                                     | Serve the same tools over the Model Context Protocol                                                                                                             |
-| `guide`                                                                                                                   | Print the agent guide (usable as a skill or `AGENTS.md` section)                                                                                                 |
+| Command                                                                                                                   | What it does                                                                                                                                                                                              |
+| ------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `start [--size COLSxROWS] [--cwd DIR] [--env K=V] [--name N] -- PROGRAM ARGS...`                                          | Start a program and show its first settled screen; `--capture-limit SIZE` sets how much output is kept; `--idle-limit SECS` ends a forgotten session                                                      |
+| `press KEY...`                                                                                                            | Keys: `Enter Esc Tab S-Tab Backspace Space Up Down Left Right Home End PgUp PgDn Insert Delete F1`-`F12`, `KP0`-`KP9` and `KPEnter` of the keypad, characters, `C-x`, `M-x`, `S-x`, repeats like `Down*5` |
+| `type TEXT [--enter]`                                                                                                     | Type text; real newlines are Enter                                                                                                                                                                        |
+| `paste TEXT`                                                                                                              | Paste, bracketed when the program enabled it                                                                                                                                                              |
+| `click ROW COL [--button right] [--double]`                                                                               | Click a cell. All mouse commands take `--ctrl`, `--alt` and `--shift`                                                                                                                                     |
+| `hover ROW COL`                                                                                                           | Move the mouse over a cell without a button                                                                                                                                                               |
+| `scroll up\|down [N] [--at ROW COL]`                                                                                      | Mouse wheel                                                                                                                                                                                               |
+| `drag R1 C1 R2 C2`                                                                                                        | Drag with the left button                                                                                                                                                                                 |
+| `resize COLSxROWS`                                                                                                        | Resize (SIGWINCH)                                                                                                                                                                                         |
+| `look [--history [N]]`                                                                                                    | Show the screen, or the last N lines of output including scrolled-off ones                                                                                                                                |
+| `wait --text RE \| --gone RE \| --idle \| --exit \| --change [--timeout SECS]`                                            | Wait for an outcome; fails with the screen when it never comes                                                                                                                                            |
+| `expect --text S \| --no-text S \| --cursor R C \| --running \| --exited \| --exit-code N \| --styled TEXT --style STYLE` | Check now; exits 1 with the reason on failure                                                                                                                                                             |
+| `screenshot [PATH]`                                                                                                       | PNG of the terminal                                                                                                                                                                                       |
+| `lint`                                                                                                                    | Terminal protocol problems (see below)                                                                                                                                                                    |
+| `stop [--grace SECS]`                                                                                                     | Stop the program and session; prints exit status, final screen, lint and script; also ends one whose server hangs or has died                                                                             |
+| `list`                                                                                                                    | Sessions; those whose server has ended are marked `DEAD`                                                                                                                                                  |
+| `script [-o FILE]`                                                                                                        | The session's actions as a replayable script                                                                                                                                                              |
+| `run FILE [--size 80x24,40x12]`                                                                                           | Replay a script, once per size; exits 1 if any run fails                                                                                                                                                  |
+| `watch`                                                                                                                   | Mirror a session read-only in your own terminal                                                                                                                                                           |
+| `mcp`                                                                                                                     | Serve the same tools over the Model Context Protocol                                                                                                                                                      |
+| `guide`                                                                                                                   | Print the agent guide (usable as a skill or `AGENTS.md` section)                                                                                                                                          |
 
 Every command accepts `--json`, `--changes` (only changed rows), `--no-screen`
 (summary only), `--styles` (every styled span) and `--settle-ms MS`. Exit codes
@@ -187,7 +198,7 @@ as test failures.
 claude mcp add bmux-drive -- bmux drive mcp
 ```
 
-The server offers `start`, `type`, `press`, `paste`, `click`, `scroll`, `drag`,
+The server offers `start`, `type`, `press`, `paste`, `click`, `hover`, `scroll`, `drag`,
 `resize`, `look`, `wait`, `expect`, `screenshot` (returned as an image), `lint`,
 `stop`, `list`, `script` and `run_script`. Tool calls build the same command
 lines as the CLI and share its sessions, so a session started over MCP can be

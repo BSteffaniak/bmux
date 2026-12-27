@@ -12,7 +12,7 @@ exited. You never need `sleep`. Then it shows you:
 
 - the screen, rows numbered from 1, changed rows marked `*`;
 - cells styled differently from the rest: selection bars, focus, errors in red;
-- cursor position, alternate screen, mouse mode, window title;
+- cursor position, alternate screen, mouse and keyboard mode, window title;
 - what the program wrote to draw the change (bytes, full clears);
 - whether the program **EXITED**, with its exit code or signal;
 - new terminal protocol problems (see `lint`).
@@ -48,13 +48,19 @@ actions.
 - `bmux drive press KEY...` sends keys: `Enter Esc Tab S-Tab Backspace Space Up
   Down Left Right Home End PgUp PgDn Insert Delete F1`-`F12`, single characters
   (`q`, `Q`, `/`, `:`), `C-c` (ctrl), `M-x` (alt), `S-Up` (shift), `C-M-Left`,
-  repeats such as `Down*5`. Arrow keys follow the program's cursor-key mode.
+  repeats such as `Down*5`, and `KP0`-`KP9`, `KP+`, `KPEnter` on the keypad. Each
+  key is encoded for the modes the program has set by then: xterm's bytes, or
+  the kitty keyboard protocol's, with releases if it asked for them. A note says
+  when the program cannot tell a key from another, as `S-Enter` from `Enter`
+  without that protocol.
 - `bmux drive type TEXT [--enter]` types text literally; real newlines are Enter.
 - `bmux drive paste TEXT` pastes (bracketed paste when the program enabled it).
 - `bmux drive click ROW COL [--button right] [--double]`,
   `bmux drive scroll up|down [N] [--at ROW COL]`,
-  `bmux drive drag R1 C1 R2 C2` use the mouse, with rows and columns as
-  numbered in the screen. If the program never enabled mouse reporting, nothing
+  `bmux drive drag R1 C1 R2 C2`,
+  `bmux drive hover ROW COL` (motion without a button) use the mouse, with rows
+  and columns as numbered in the screen, and `--ctrl`, `--alt` and `--shift` for
+  keys held meanwhile. If the program never enabled mouse reporting, nothing
   is sent and the report says so: a real terminal would not deliver it either.
 - `bmux drive resize 40x12` resizes (SIGWINCH). Check layouts at small and large
   sizes; the report notes when the screen did not take the new size.

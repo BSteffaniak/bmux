@@ -1,12 +1,21 @@
-//! Keys and mouse events as an agent names them, encoded the way an xterm
-//! sends them to the program, honoring the input modes the program enabled.
+//! Keys and mouse events as an agent names them, encoded the way a terminal
+//! sends them to the program, honoring the input modes the program enabled:
+//! xterm's bytes, or the kitty keyboard protocol's once the program asked for it.
 //!
 //! Key names accept the spellings agents reach for: `Enter`, `Esc`, `Tab`,
 //! `S-Tab`, `Up`, `PgDn`, `F5`, `C-c`, `ctrl+c`, `^C`, `M-x`, `alt+x`,
 //! `C-M-Left`, a single character such as `q`, `Q` or `/`, and a repeat
-//! suffix such as `Down*3`.
+//! suffix such as `Down*3`. `KP5`, `KP+` and `KPEnter` are keys of the keypad.
+//!
+//! Characters are typed on a US keyboard: `S-1` is `!`, and a program that asked
+//! which key was pressed is told that `!` is `1` with Shift.
 
+use bmux_attach_layout_protocol::{AttachMouseProtocolEncoding, AttachMouseProtocolMode};
+use bmux_attach_pipeline::mouse;
 use bmux_error::{Result, bail};
+use bmux_keyboard::encode::{KeyAlternates, KeyEncodingModes, encode_key_event, flags};
+use bmux_keyboard::functional::{KeypadKey, encode_keypad};
+use bmux_keyboard::{KeyCode, KeyEventKind, KeyStroke, Modifiers};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Key {
@@ -27,6 +36,7 @@ pub enum Key {
     Insert,
     Delete,
     F(u8),
+    Keypad(KeypadKey),
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -37,14 +47,26 @@ pub struct Mods {
     pub shift: bool,
 }
 
-impl Mods {
-    /// The xterm modifier parameter (1 + shift + 2·alt + 4·ctrl).
-    const fn param(self) -> u8 {
-        1 + self.shift as u8 + 2 * self.alt as u8 + 4 * self.ctrl as u8
+/// As they stand before a key: `C-S-`.
+impl std::fmt::Display for Mods {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        for (held, prefix) in [(self.ctrl, "C-"), (self.alt, "A-"), (self.shift, "S-")] {
+            if held {
+                formatter.write_str(prefix)?;
+            }
+        }
+        Ok(())
     }
+}
 
-    const fn any(self) -> bool {
-        self.ctrl || self.alt || self.shift
+impl From<Mods> for Modifiers {
+    fn from(mods: Mods) -> Self {
+        Self {
+            ctrl: mods.ctrl,
+            alt: mods.alt,
+            shift: mods.shift,
+            ..Self::NONE
+        }
     }
 }
 
@@ -133,34 +155,25 @@ pub fn parse_key(token: &str) -> Result<KeyPress> {
     let key = parse_key_name(rest).ok_or_else(|| {
         bmux_error::err!(
             "unknown key '{token}'; use names like Enter, Esc, Tab, Backspace, Space, Up, Down, \
-             Left, Right, Home, End, PgUp, PgDn, Insert, Delete, F1-F12, single characters, \
-             and modifiers C- (ctrl), M- (alt), S- (shift)"
+             Left, Right, Home, End, PgUp, PgDn, Insert, Delete, F1-F12, KP0-KP9, KPEnter, single \
+             characters, and modifiers C- (ctrl), M- (alt), S- (shift)"
         )
     })?;
-    if let Key::Char(c) = key
-        && mods.ctrl
-        && control_byte(c).is_none()
-    {
-        bail!("'{token}': ctrl+{c} has no terminal encoding");
-    }
     Ok(KeyPress { key, mods })
 }
 
 /// As `press` takes it: `q`, `Enter`, `C-c`.
 impl std::fmt::Display for KeyPress {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        for (held, prefix) in [
-            (self.mods.ctrl, "C-"),
-            (self.mods.alt, "A-"),
-            (self.mods.shift, "S-"),
-        ] {
-            if held {
-                formatter.write_str(prefix)?;
-            }
-        }
+        self.mods.fmt(formatter)?;
         match self.key {
             Key::Char(c) => write!(formatter, "{c}"),
             Key::F(number) => write!(formatter, "F{number}"),
+            Key::Keypad(KeypadKey::Digit(digit)) => write!(formatter, "KP{digit}"),
+            Key::Keypad(key) => match key.main_key() {
+                KeyCode::Char(c) if key != KeypadKey::Begin => write!(formatter, "KP{c}"),
+                _ => write!(formatter, "KP{key:?}"),
+            },
             key => write!(formatter, "{key:?}"),
         }
     }
@@ -199,6 +212,9 @@ fn parse_key_name(name: &str) -> Option<Key> {
         "semicolon" => Key::Char(';'),
         "question" => Key::Char('?'),
         _ => {
+            if let Some(name) = lower.strip_prefix("kp") {
+                return keypad_key(name.strip_prefix('_').unwrap_or(name)).map(Key::Keypad);
+            }
             let number = lower.strip_prefix('f')?.parse::<u8>().ok()?;
             if (1..=12).contains(&number) {
                 Key::F(number)
@@ -209,115 +225,243 @@ fn parse_key_name(name: &str) -> Option<Key> {
     })
 }
 
-/// Control byte for ctrl+`c`, as terminals send it.
-const fn control_byte(c: char) -> Option<u8> {
-    let lower = c.to_ascii_lowercase();
-    match lower {
-        'a'..='z' => Some(lower as u8 - b'a' + 1),
-        '@' | '`' | ' ' | '2' => Some(0),
-        '[' | '{' | '3' => Some(0x1b),
-        '\\' | '|' | '4' => Some(0x1c),
-        ']' | '}' | '5' => Some(0x1d),
-        '^' | '~' | '6' => Some(0x1e),
-        '_' | '7' | '/' => Some(0x1f),
-        '?' | '8' => Some(0x7f),
-        _ => None,
+/// The keypad key called `name` after `KP`: what it types, or what it does.
+fn keypad_key(name: &str) -> Option<KeypadKey> {
+    if name == "begin" {
+        return Some(KeypadKey::Begin);
     }
+    Some(match parse_key_name(name)? {
+        Key::Char(c) => return KeypadKey::from_char(c),
+        Key::Enter => KeypadKey::Enter,
+        Key::Up => KeypadKey::Up,
+        Key::Down => KeypadKey::Down,
+        Key::Left => KeypadKey::Left,
+        Key::Right => KeypadKey::Right,
+        Key::Home => KeypadKey::Home,
+        Key::End => KeypadKey::End,
+        Key::PageUp => KeypadKey::PageUp,
+        Key::PageDown => KeypadKey::PageDown,
+        Key::Insert => KeypadKey::Insert,
+        Key::Delete => KeypadKey::Delete,
+        _ => return None,
+    })
+}
+
+/// The symbols of a US keyboard, each after what its key types without Shift.
+const US_SYMBOLS: &str = "`~1!2@3#4$5%6^7&8*9(0)-_=+[{]}\\|;:'\",<.>/?";
+
+/// What Shift makes of the key that types `c`, letters of ASCII aside.
+fn shifted(c: char) -> Option<char> {
+    if c.is_ascii() {
+        let at = US_SYMBOLS.find(c).filter(|at| at % 2 == 0)?;
+        return US_SYMBOLS[at + 1..].chars().next();
+    }
+    only(c.to_uppercase()).filter(|upper| *upper != c)
+}
+
+/// What the key that types `c` with Shift types without it, letters of ASCII aside.
+fn unshifted(c: char) -> Option<char> {
+    if c.is_ascii() {
+        let at = US_SYMBOLS.find(c).filter(|at| at % 2 == 1)?;
+        return US_SYMBOLS[at - 1..].chars().next();
+    }
+    only(c.to_lowercase()).filter(|lower| *lower != c)
+}
+
+fn only(mut chars: impl Iterator<Item = char>) -> Option<char> {
+    chars.next().filter(|_| chars.next().is_none())
 }
 
 /// Input modes that change how keys are encoded.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct KeyModes {
     pub application_cursor: bool,
+    pub application_keypad: bool,
+    /// The kitty keyboard flags the program set, 0 for none.
+    pub kitty_flags: u8,
 }
 
-/// Bytes an xterm sends for `press`.
-pub fn encode_key(press: KeyPress, modes: KeyModes) -> Vec<u8> {
-    let KeyPress { key, mods } = press;
-    let mut out = Vec::new();
-    match key {
+/// Names of the kitty keyboard flags set in `kitty_flags`, as reports show them.
+pub fn kitty_flag_names(kitty_flags: u8) -> Vec<&'static str> {
+    [
+        (flags::DISAMBIGUATE_ESCAPE_CODES, "disambiguate"),
+        (flags::REPORT_EVENT_TYPES, "events"),
+        (flags::REPORT_ALTERNATE_KEYS, "alternates"),
+        (flags::REPORT_ALL_KEYS_AS_ESCAPE_CODES, "all-keys"),
+        (flags::REPORT_ASSOCIATED_TEXT, "text"),
+    ]
+    .into_iter()
+    .filter(|(flag, _)| kitty_flags & flag != 0)
+    .map(|(_, name)| name)
+    .collect()
+}
+
+/// `press` as the shared encoder takes it, a symbol with the key that types it.
+fn stroke(press: KeyPress) -> (KeyStroke, KeyAlternates) {
+    let mut modifiers = Modifiers::from(press.mods);
+    let mut alternates = KeyAlternates::default();
+    let key = match press.key {
+        // `C-C` and `^C` are how people write Ctrl+c; `C-S-c` has Shift.
+        Key::Char(c) if c.is_ascii_alphabetic() && modifiers.ctrl => {
+            KeyCode::Char(c.to_ascii_lowercase())
+        }
+        Key::Char(c) if c.is_ascii_alphabetic() => KeyCode::Char(c),
         Key::Char(c) => {
-            if mods.alt {
-                out.push(0x1b);
+            let typed = shifted(c).filter(|_| modifiers.shift).unwrap_or(c);
+            alternates.unshifted = unshifted(typed);
+            if alternates.unshifted.is_some() {
+                alternates.shift = true;
+                modifiers.shift = false;
             }
-            if mods.ctrl {
-                out.push(control_byte(c).unwrap_or(0));
-            } else {
-                let c = if mods.shift {
-                    c.to_ascii_uppercase()
-                } else {
-                    c
-                };
-                let mut buffer = [0; 4];
-                out.extend_from_slice(c.encode_utf8(&mut buffer).as_bytes());
-            }
+            KeyCode::Char(typed)
         }
-        Key::Enter => alt_prefixed(&mut out, mods, b"\r"),
-        Key::Tab if mods.shift => out.extend_from_slice(b"\x1b[Z"),
-        Key::Tab => alt_prefixed(&mut out, mods, b"\t"),
-        Key::Backspace => alt_prefixed(&mut out, mods, if mods.ctrl { b"\x08" } else { b"\x7f" }),
-        Key::Escape => alt_prefixed(&mut out, mods, b"\x1b"),
-        Key::Space => alt_prefixed(&mut out, mods, if mods.ctrl { b"\0" } else { b" " }),
-        Key::Up => cursor_key(&mut out, b'A', mods, modes),
-        Key::Down => cursor_key(&mut out, b'B', mods, modes),
-        Key::Right => cursor_key(&mut out, b'C', mods, modes),
-        Key::Left => cursor_key(&mut out, b'D', mods, modes),
-        Key::Home => cursor_key(&mut out, b'H', mods, modes),
-        Key::End => cursor_key(&mut out, b'F', mods, modes),
-        Key::Insert => tilde_key(&mut out, 2, mods),
-        Key::Delete => tilde_key(&mut out, 3, mods),
-        Key::PageUp => tilde_key(&mut out, 5, mods),
-        Key::PageDown => tilde_key(&mut out, 6, mods),
-        Key::F(n @ 1..=4) => {
-            let letter = b'P' + (n - 1);
-            if mods.any() {
-                out.extend_from_slice(format!("\x1b[1;{}", mods.param()).as_bytes());
-                out.push(letter);
-            } else {
-                out.extend_from_slice(&[0x1b, b'O', letter]);
-            }
+        Key::Enter => KeyCode::Enter,
+        Key::Tab => KeyCode::Tab,
+        Key::Backspace => KeyCode::Backspace,
+        Key::Escape => KeyCode::Escape,
+        Key::Space => KeyCode::Space,
+        Key::Up => KeyCode::Up,
+        Key::Down => KeyCode::Down,
+        Key::Left => KeyCode::Left,
+        Key::Right => KeyCode::Right,
+        Key::Home => KeyCode::Home,
+        Key::End => KeyCode::End,
+        Key::PageUp => KeyCode::PageUp,
+        Key::PageDown => KeyCode::PageDown,
+        Key::Insert => KeyCode::Insert,
+        Key::Delete => KeyCode::Delete,
+        Key::F(number) => KeyCode::F(number),
+        Key::Keypad(key) => key.main_key(),
+    };
+    (
+        KeyStroke::with_modifiers(key, modifiers).binding(),
+        alternates,
+    )
+}
+
+/// Bytes a terminal sends when `press` goes down or comes up; `None` when it sends nothing,
+/// as for a release the program did not ask for.
+pub fn encode_key(press: KeyPress, kind: KeyEventKind, modes: KeyModes) -> Option<Vec<u8>> {
+    let encoding = KeyEncodingModes {
+        application_cursor: modes.application_cursor,
+        application_keypad: modes.application_keypad,
+    };
+    if let Key::Keypad(key) = press.key {
+        let mods = press.mods.into();
+        return encode_keypad(key, mods, kind, false, encoding, modes.kitty_flags);
+    }
+    let (stroke, alternates) = stroke(press);
+    encode_key_event(
+        &stroke,
+        alternates,
+        kind,
+        false,
+        encoding,
+        modes.kitty_flags,
+    )
+}
+
+/// What to tell an agent whose `press` the program cannot tell from a simpler key.
+pub fn indistinct_note(press: KeyPress, modes: KeyModes) -> Option<String> {
+    let twin = twin(press, modes)?;
+    let why = if modes.kitty_flags == 0 {
+        "the program has not enabled the kitty keyboard protocol".to_owned()
+    } else {
+        format!(
+            "the program enabled only the kitty keyboard flags {}",
+            kitty_flag_names(modes.kitty_flags).join("+")
+        )
+    };
+    Some(format!(
+        "{press} arrives as {twin}, which the program cannot tell apart: {why}"
+    ))
+}
+
+/// A simpler key that sends the same bytes as `press`.
+fn twin(press: KeyPress, modes: KeyModes) -> Option<KeyPress> {
+    let bytes = encode_key(press, KeyEventKind::Press, modes)?;
+    let KeyPress { key, mods } = press;
+    // The same key with fewer modifiers, the fewest first.
+    let fewer = [
+        (false, false, false),
+        (true, false, false),
+        (false, true, false),
+        (false, false, true),
+        (true, true, false),
+        (true, false, true),
+        (false, true, true),
+    ]
+    .into_iter()
+    .map(|(ctrl, alt, shift)| Mods {
+        ctrl: ctrl && mods.ctrl,
+        alt: alt && mods.alt,
+        shift: shift && mods.shift,
+    })
+    .map(|mods| KeyPress { key, mods });
+    // The key of its own that a control code belongs to, and a keypad key's main one.
+    let main = match key {
+        Key::Keypad(KeypadKey::Digit(digit)) => Some(Key::Char(char::from(b'0' + digit))),
+        Key::Keypad(key) => match key.main_key() {
+            KeyCode::Char(c) => Some(Key::Char(c)),
+            _ => parse_key_name(&format!("{key:?}")),
+        },
+        _ => None,
+    };
+    // Ctrl+Backspace is the control code of `h`.
+    let letter = (key == Key::Backspace && mods.ctrl).then_some(KeyPress {
+        key: Key::Char('h'),
+        mods: Mods {
+            shift: false,
+            ..mods
+        },
+    });
+    let named = [Key::Enter, Key::Tab, Key::Escape, Key::Backspace]
+        .into_iter()
+        .chain(main)
+        .map(|key| KeyPress {
+            key,
+            mods: Mods {
+                ctrl: false,
+                ..mods
+            },
+        });
+    fewer.chain(named).chain(letter).find(|other| {
+        *other != press
+            && (matches!(key, Key::Keypad(_)) || stroke(*other) != stroke(press))
+            && encode_key(*other, KeyEventKind::Press, modes).as_ref() == Some(&bytes)
+    })
+}
+
+/// Typed `text` as a program in `modes` reads it: as it is, or key by key for a program that
+/// asked for all keys as escape codes or for releases.
+pub fn encode_typed(text: &str, modes: KeyModes) -> Vec<u8> {
+    if modes.kitty_flags & (flags::REPORT_EVENT_TYPES | flags::REPORT_ALL_KEYS_AS_ESCAPE_CODES) == 0
+    {
+        return encode_text(text);
+    }
+    let mut out = Vec::with_capacity(text.len());
+    for c in text.replace("\r\n", "\n").chars() {
+        let key = match c {
+            '\r' | '\n' => Key::Enter,
+            '\t' => Key::Tab,
+            '\x1b' => Key::Escape,
+            '\x7f' => Key::Backspace,
+            ' ' => Key::Space,
+            c => Key::Char(c),
+        };
+        let press = KeyPress {
+            key,
+            mods: Mods::default(),
+        };
+        if c.is_control() && matches!(key, Key::Char(_)) {
+            out.push(u8::try_from(c).unwrap_or_default());
+            continue;
         }
-        Key::F(n) => {
-            let code = match n {
-                5 => 15,
-                6 => 17,
-                7 => 18,
-                8 => 19,
-                9 => 20,
-                10 => 21,
-                11 => 23,
-                _ => 24,
-            };
-            tilde_key(&mut out, code, mods);
+        for kind in [KeyEventKind::Press, KeyEventKind::Release] {
+            out.extend(encode_key(press, kind, modes).unwrap_or_default());
         }
     }
     out
-}
-
-fn alt_prefixed(out: &mut Vec<u8>, mods: Mods, bytes: &[u8]) {
-    if mods.alt {
-        out.push(0x1b);
-    }
-    out.extend_from_slice(bytes);
-}
-
-fn cursor_key(out: &mut Vec<u8>, letter: u8, mods: Mods, modes: KeyModes) {
-    if mods.any() {
-        out.extend_from_slice(format!("\x1b[1;{}", mods.param()).as_bytes());
-        out.push(letter);
-    } else if modes.application_cursor {
-        out.extend_from_slice(&[0x1b, b'O', letter]);
-    } else {
-        out.extend_from_slice(&[0x1b, b'[', letter]);
-    }
-}
-
-fn tilde_key(out: &mut Vec<u8>, code: u8, mods: Mods) {
-    if mods.any() {
-        out.extend_from_slice(format!("\x1b[{code};{}~", mods.param()).as_bytes());
-    } else {
-        out.extend_from_slice(format!("\x1b[{code}~").as_bytes());
-    }
 }
 
 /// Typed text as the terminal would send it: newlines become Enter (CR).
@@ -354,170 +498,232 @@ pub fn encode_paste(text: &str, bracketed: bool) -> Vec<u8> {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MouseButton {
-    Left,
-    Middle,
-    Right,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MouseAction {
-    Press(MouseButton),
-    Release(MouseButton),
-    Drag(MouseButton),
-    WheelUp,
-    WheelDown,
-}
-
 /// The mouse reporting the program enabled.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MouseModes {
-    /// `press`, `press-release`, `drag`, `motion` or `off`.
-    pub reporting: MouseReporting,
-    pub sgr: bool,
+    pub mode: AttachMouseProtocolMode,
+    pub encoding: MouseEncoding,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum MouseReporting {
-    Off,
-    Press,
-    PressRelease,
-    Drag,
-    Motion,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MouseEncoding {
+    Shared(AttachMouseProtocolEncoding),
+    /// `CSI code ; column ; row M` (DEC mode 1015), which the shared encoder does not know.
+    Urxvt,
 }
 
-impl MouseReporting {
-    pub fn from_name(name: &str) -> Self {
-        match name {
-            "press" => Self::Press,
-            "press-release" => Self::PressRelease,
-            "drag" => Self::Drag,
-            "motion" => Self::Motion,
-            _ => Self::Off,
+impl MouseModes {
+    /// From the names observations use: `drag`, `sgr`.
+    pub fn from_names(mode: &str, encoding: &str) -> Self {
+        Self {
+            mode: match mode {
+                "press" => AttachMouseProtocolMode::Press,
+                "press-release" => AttachMouseProtocolMode::PressRelease,
+                "drag" => AttachMouseProtocolMode::ButtonMotion,
+                "motion" => AttachMouseProtocolMode::AnyMotion,
+                _ => AttachMouseProtocolMode::None,
+            },
+            encoding: match encoding {
+                "sgr" => MouseEncoding::Shared(AttachMouseProtocolEncoding::Sgr),
+                "utf8" => MouseEncoding::Shared(AttachMouseProtocolEncoding::Utf8),
+                "urxvt" => MouseEncoding::Urxvt,
+                _ => MouseEncoding::Shared(AttachMouseProtocolEncoding::Default),
+            },
         }
+    }
+
+    pub const fn reports(self, kind: mouse::EventKind) -> bool {
+        mouse::mode_reports_event(self.mode, kind)
     }
 }
 
-/// Bytes for a mouse event at a 1-based row and column, or `None` when the
-/// program does not report that kind of event.
+/// Bytes for a mouse event at a 1-based row and column, or `None` when the program does not
+/// report that kind of event, or its encoding cannot say a cell so far out.
 pub fn encode_mouse(
-    action: MouseAction,
-    row: u16,
-    col: u16,
+    kind: mouse::EventKind,
+    (row, col): (u16, u16),
     mods: Mods,
     modes: MouseModes,
 ) -> Option<Vec<u8>> {
-    let needed = match action {
-        MouseAction::Press(_) | MouseAction::WheelUp | MouseAction::WheelDown => {
-            MouseReporting::Press
+    let event = mouse::Event {
+        kind,
+        column: col.checked_sub(1)?,
+        row: row.checked_sub(1)?,
+        modifiers: mouse::Modifiers {
+            shift: mods.shift,
+            alt: mods.alt,
+            control: mods.ctrl,
+        },
+    };
+    match modes.encoding {
+        MouseEncoding::Shared(encoding) => mouse::encode_for_protocol(
+            event,
+            mouse::PaneProtocol {
+                mode: modes.mode,
+                encoding,
+            },
+        ),
+        MouseEncoding::Urxvt if modes.reports(kind) => {
+            let code = mouse::encode_x10_cb(kind, event.modifiers)? + 32;
+            Some(format!("\x1b[{code};{col};{row}M").into_bytes())
         }
-        MouseAction::Release(_) => MouseReporting::PressRelease,
-        MouseAction::Drag(_) => MouseReporting::Drag,
-    };
-    if modes.reporting < needed {
-        return None;
+        MouseEncoding::Urxvt => None,
     }
-    let button_code = |button: MouseButton| match button {
-        MouseButton::Left => 0,
-        MouseButton::Middle => 1,
-        MouseButton::Right => 2,
-    };
-    let mut code: u32 = match action {
-        MouseAction::Press(button) => button_code(button),
-        MouseAction::Release(button) => {
-            if modes.sgr {
-                button_code(button)
-            } else {
-                3
-            }
-        }
-        MouseAction::Drag(button) => 32 + button_code(button),
-        MouseAction::WheelUp => 64,
-        MouseAction::WheelDown => 65,
-    };
-    if mods.shift {
-        code += 4;
-    }
-    if mods.alt {
-        code += 8;
-    }
-    if mods.ctrl {
-        code += 16;
-    }
-    if modes.sgr {
-        let suffix = if matches!(action, MouseAction::Release(_)) {
-            'm'
-        } else {
-            'M'
-        };
-        return Some(format!("\x1b[<{code};{col};{row}{suffix}").into_bytes());
-    }
-    // Legacy X10 encoding: each value offset by 32 in one byte.
-    let encode = |value: u32| u8::try_from(value + 32).ok();
-    Some(vec![
-        0x1b,
-        b'[',
-        b'M',
-        encode(code)?,
-        encode(u32::from(col))?,
-        encode(u32::from(row))?,
-    ])
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bmux_attach_pipeline::mouse::{Button, EventKind};
 
-    fn keys(text: &str) -> Vec<u8> {
-        parse_keys(&[text.to_owned()])
+    fn keys_in(text: &str, modes: KeyModes) -> String {
+        let bytes = parse_keys(&[text.to_owned()])
             .unwrap()
             .into_iter()
-            .flat_map(|press| encode_key(press, KeyModes::default()))
-            .collect()
+            .flat_map(|press| encode_key(press, KeyEventKind::Press, modes).unwrap())
+            .collect();
+        String::from_utf8(bytes).unwrap()
+    }
+
+    fn keys(text: &str) -> String {
+        keys_in(text, KeyModes::default())
+    }
+
+    fn kitty(kitty_flags: u8) -> KeyModes {
+        KeyModes {
+            kitty_flags,
+            ..KeyModes::default()
+        }
+    }
+
+    fn note(text: &str, modes: KeyModes) -> Option<String> {
+        indistinct_note(parse_key(text).unwrap(), modes)
     }
 
     #[test]
     fn control_spellings_agree() {
-        assert_eq!(keys("C-c"), vec![3]);
-        assert_eq!(keys("ctrl+c"), vec![3]);
-        assert_eq!(keys("^C"), vec![3]);
-        assert_eq!(keys("Ctrl+C"), vec![3]);
+        for spelling in ["C-c", "ctrl+c", "^C", "Ctrl+C"] {
+            assert_eq!(keys(spelling), "\x03", "{spelling}");
+            assert_eq!(keys_in(spelling, kitty(1)), "\x1b[99;5u", "{spelling}");
+        }
     }
 
     #[test]
-    fn ctrl_with_shifted_punctuation_is_a_control_byte() {
-        assert_eq!(keys("C-` C-{ C-| C-} C-~"), [0, 0x1b, 0x1c, 0x1d, 0x1e]);
+    fn ctrl_with_punctuation_is_what_a_terminal_sends() {
+        assert_eq!(keys("C-` C-{ C-| C-} C-~"), "\0\x1b\x1c\x1d\x1e");
+        // xterm knows no control code for these, and sends the character.
+        assert_eq!(keys("C-, C-; C-="), ",;=");
+        assert_eq!(keys_in("C-,", kitty(1)), "\x1b[44;5u");
     }
 
     #[test]
-    fn single_characters_keep_their_case() {
-        assert_eq!(keys("q Q / ?"), b"qQ/?".to_vec());
-        assert_eq!(keys("S-a"), b"A".to_vec());
+    fn characters_are_typed_on_a_us_keyboard() {
+        assert_eq!(keys("q Q / ?"), "qQ/?");
+        assert_eq!(keys("S-a S-1 S-! S-é"), "A!!É");
+        // The key and its shifted character, with Shift.
+        assert_eq!(keys_in("C-_", kitty(5)), "\x1b[45:95;6u");
+        assert_eq!(keys_in("C-S--", kitty(5)), "\x1b[45:95;6u");
+        assert_eq!(keys_in("!", kitty(31)), "\x1b[49:33;2;33u");
     }
 
     #[test]
     fn repeats_and_named_keys() {
-        assert_eq!(keys("Down*3"), b"\x1b[B\x1b[B\x1b[B".to_vec());
-        assert_eq!(keys("Enter Esc Tab S-Tab"), b"\r\x1b\t\x1b[Z".to_vec());
-        assert_eq!(keys("F5 F1"), b"\x1b[15~\x1bOP".to_vec());
-        assert_eq!(keys("C-Left"), b"\x1b[1;5D".to_vec());
-        assert_eq!(keys("M-x"), b"\x1bx".to_vec());
-        assert_eq!(keys("PgDn"), b"\x1b[6~".to_vec());
+        assert_eq!(keys("Down*3"), "\x1b[B\x1b[B\x1b[B");
+        assert_eq!(keys("Enter Esc Tab S-Tab"), "\r\x1b\t\x1b[Z");
+        assert_eq!(keys("F5 F1"), "\x1b[15~\x1bOP");
+        assert_eq!(keys("C-Left"), "\x1b[1;5D");
+        assert_eq!(keys("M-x"), "\x1bx");
+        assert_eq!(keys("PgDn"), "\x1b[6~");
+        assert_eq!(
+            keys("Backspace C-Backspace M-Backspace"),
+            "\x7f\x08\x1b\x7f"
+        );
+        assert_eq!(keys("M-Esc"), "\x1b\x1b");
+        assert_eq!(keys_in("C-Backspace", kitty(1)), "\x1b[127;5u");
+    }
+
+    #[test]
+    fn keypad_keys_have_names() {
+        for name in ["KP5", "KP+", "KPEnter", "KPPageDown", "KPBegin"] {
+            assert_eq!(parse_key(name).unwrap().to_string(), name);
+        }
+        assert_eq!(
+            parse_key("kp_pgdn").unwrap(),
+            parse_key("KPPageDown").unwrap()
+        );
+        assert_eq!(keys("KP5 KP+ KPEnter KPUp"), "5+\r\x1b[A");
+        assert_eq!(keys_in("KPEnter KP5", kitty(8)), "\x1b[57414u\x1b[57404u");
+        assert!(parse_key("KPx").is_err());
     }
 
     #[test]
     fn application_cursor_mode_changes_arrows() {
-        let press = parse_key("Up").unwrap();
-        assert_eq!(
-            encode_key(
-                press,
-                KeyModes {
-                    application_cursor: true
-                }
-            ),
-            b"\x1bOA".to_vec()
-        );
+        let modes = KeyModes {
+            application_cursor: true,
+            ..KeyModes::default()
+        };
+        assert_eq!(keys_in("Up KPUp S-Up", modes), "\x1bOA\x1bOA\x1b[1;2A");
+    }
+
+    #[test]
+    fn a_release_is_sent_to_a_program_that_asked() {
+        let release = |name: &str, modes| {
+            encode_key(parse_key(name).unwrap(), KeyEventKind::Release, modes)
+                .map(|bytes| String::from_utf8(bytes).unwrap())
+        };
+        assert_eq!(release("a", kitty(1)), None);
+        assert_eq!(release("a", kitty(3)).unwrap(), "\x1b[97;1:3u");
+        assert_eq!(release("Enter", kitty(3)), None);
+        assert_eq!(release("Enter", kitty(11)).unwrap(), "\x1b[13;1:3u");
+    }
+
+    #[test]
+    fn keys_that_look_the_same_to_the_program_are_named() {
+        for (key, twin) in [
+            ("S-Enter", "Enter"),
+            ("C-S-Enter", "Enter"),
+            ("C-i", "Tab"),
+            ("C-m", "Enter"),
+            ("C-[", "Escape"),
+            ("C-,", ","),
+            ("C-S-c", "C-c"),
+            ("M-S-Enter", "A-Enter"),
+            ("C-Backspace", "C-h"),
+            ("S-Backspace", "Backspace"),
+            ("KP5", "5"),
+            ("KPEnter", "Enter"),
+            ("KPPageDown", "PageDown"),
+        ] {
+            let note = note(key, KeyModes::default()).unwrap_or_else(|| panic!("{key}"));
+            assert!(note.contains(&format!("arrives as {twin},")), "{note}");
+        }
+        for key in [
+            "Enter",
+            "Tab",
+            "q",
+            "Q",
+            "S-a",
+            "S-1",
+            "S-!",
+            "C-c",
+            "C-C",
+            "C-_",
+            "S-Tab",
+            "M-x",
+            "S-Up",
+            "C-F5",
+            "C-Space",
+            "C-h",
+            "M-Esc",
+            "M-Backspace",
+        ] {
+            assert_eq!(note(key, KeyModes::default()), None);
+        }
+        for key in ["S-Enter", "C-i", "C-,", "C-S-c", "KPEnter"] {
+            assert_eq!(note(key, kitty(1)), None);
+        }
+        let note = note("S-Enter", kitty(2)).unwrap();
+        assert!(note.contains("flags events"), "{note}");
     }
 
     #[test]
@@ -529,7 +735,11 @@ mod tests {
 
     #[test]
     fn text_and_paste() {
-        assert_eq!(encode_text("ls\n"), b"ls\r".to_vec());
+        let typed = |text, flags| String::from_utf8(encode_typed(text, kitty(flags))).unwrap();
+        assert_eq!(typed("ls\n", 0), "ls\r");
+        assert_eq!(typed("ls\n", 1), "ls\r");
+        assert_eq!(typed("a\r\n", 3), "a\x1b[97;1:3u\r");
+        assert_eq!(typed("A\n", 8), "\x1b[97;2u\x1b[13u");
         assert_eq!(
             encode_paste("a\nb", true),
             b"\x1b[200~a\rb\x1b[201~".to_vec()
@@ -538,32 +748,33 @@ mod tests {
     }
 
     #[test]
-    fn mouse_follows_reporting_mode() {
-        let sgr = MouseModes {
-            reporting: MouseReporting::PressRelease,
-            sgr: true,
+    fn mouse_follows_the_reporting_mode_and_encoding() {
+        let ctrl = Mods {
+            ctrl: true,
+            ..Mods::default()
         };
-        let left = MouseButton::Left;
-        assert_eq!(
-            encode_mouse(MouseAction::Press(left), 3, 10, Mods::default(), sgr).unwrap(),
-            b"\x1b[<0;10;3M".to_vec()
-        );
-        assert_eq!(
-            encode_mouse(MouseAction::Release(left), 3, 10, Mods::default(), sgr).unwrap(),
-            b"\x1b[<0;10;3m".to_vec()
-        );
-        let off = MouseModes {
-            reporting: MouseReporting::Off,
-            sgr: false,
+        let encode = |kind, cell, mode, encoding| {
+            encode_mouse(kind, cell, ctrl, MouseModes::from_names(mode, encoding))
         };
-        assert!(encode_mouse(MouseAction::Press(left), 1, 1, Mods::default(), off).is_none());
-        let x10 = MouseModes {
-            reporting: MouseReporting::Press,
-            sgr: false,
-        };
+        let left = Button::Left;
+        for (encoding, press, release) in [
+            ("sgr", "\x1b[<16;10;3M", "\x1b[<16;10;3m"),
+            ("x10", "\x1b[M0*#", "\x1b[M3*#"),
+            ("utf8", "\x1b[M0*#", "\x1b[M3*#"),
+            ("urxvt", "\x1b[48;10;3M", "\x1b[51;10;3M"),
+        ] {
+            let sent = |kind| encode(kind, (3, 10), "press-release", encoding).unwrap();
+            assert_eq!(sent(EventKind::Down(left)), press.as_bytes(), "{encoding}");
+            assert_eq!(sent(EventKind::Up(left)), release.as_bytes(), "{encoding}");
+            assert_eq!(encode(EventKind::Moved, (3, 10), "drag", encoding), None);
+        }
+        let far = |encoding| encode(EventKind::Down(left), (1, 300), "press", encoding);
+        assert_eq!(far("x10"), None);
+        assert_eq!(far("utf8").unwrap(), "\x1b[M0\u{14c}!".as_bytes());
         assert_eq!(
-            encode_mouse(MouseAction::Press(left), 1, 1, Mods::default(), x10).unwrap(),
-            vec![0x1b, b'[', b'M', 32, 33, 33]
+            encode(EventKind::Moved, (3, 10), "motion", "sgr").unwrap(),
+            b"\x1b[<51;10;3M"
         );
+        assert_eq!(encode(EventKind::Down(left), (1, 1), "off", "sgr"), None);
     }
 }

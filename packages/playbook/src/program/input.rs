@@ -336,6 +336,7 @@ const fn mouse_kind(code: u64, released: bool) -> Option<MouseKind> {
 mod tests {
     use super::*;
     use crate::drive::keys::{KeyModes, encode_key, encode_paste, parse_key};
+    use bmux_keyboard::KeyEventKind;
 
     fn decode(bytes: &[u8]) -> Vec<Decoded> {
         let mut decoder = Decoder::default();
@@ -379,7 +380,11 @@ mod tests {
         ] {
             let press = parse_key(name).unwrap();
             for application_cursor in [false, true] {
-                let bytes = encode_key(press, KeyModes { application_cursor });
+                let modes = KeyModes {
+                    application_cursor,
+                    ..KeyModes::default()
+                };
+                let bytes = encode_key(press, KeyEventKind::Press, modes).unwrap();
                 assert_eq!(
                     decode(&bytes),
                     [Decoded::Event(Event::Key(press))],

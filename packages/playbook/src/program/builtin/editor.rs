@@ -180,7 +180,7 @@ impl Editor {
             Key::PageDown => self.go_to_row(self.row + page),
             Key::Home => self.col = 0,
             Key::End => self.col = self.lines[self.row].len(),
-            Key::Escape | Key::Insert | Key::F(_) => {}
+            Key::Escape | Key::Insert | Key::F(_) | Key::Keypad(_) => {}
         }
     }
 }

@@ -25,7 +25,9 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use bmux_attach_pipeline::mouse::{Button, EventKind};
 use bmux_error::{Context as _, Result, bail};
+use bmux_keyboard::KeyEventKind;
 use serde::Serialize;
 
 use lint::Linter;
@@ -260,16 +262,24 @@ pub enum Input {
         col: u16,
         button: String,
         double: bool,
+        mods: keys::Mods,
+    },
+    Hover {
+        row: u16,
+        col: u16,
+        mods: keys::Mods,
     },
     Scroll {
         up: bool,
         count: u16,
         row: Option<u16>,
         col: Option<u16>,
+        mods: keys::Mods,
     },
     Drag {
         from: (u16, u16),
         to: (u16, u16),
+        mods: keys::Mods,
     },
 }
 
@@ -431,20 +441,23 @@ impl Driver {
         }
         let screen = self.observe(&mut client, &record).await?;
         let mut report = Report::new(&record.name, describe_input(&input));
-        if let Some(writes) = self.encode_input(&input, &screen, &mut report)? {
-            let count = writes.len();
+        let sent = if let Input::Press(names) = &input {
+            let presses = keys::parse_keys(names)?;
+            self.press(&mut client, &record, &presses, screen, &mut report)
+                .await?;
+            true
+        } else if let Some(writes) = encode_input(&input, &screen, &mut report)? {
             for (index, bytes) in writes.into_iter().enumerate() {
-                session::send(&mut client, &record, bytes).await?;
-                if index + 1 < count {
-                    // Keys arrive one by one, as typed: let the program react to each.
-                    settle::settle(
-                        &mut client,
-                        &record,
-                        SettleOptions::new(KEY_GAP, KEY_GAP_MAX),
-                    )
-                    .await?;
+                if index > 0 {
+                    settle_key(&mut client, &record).await?;
                 }
+                session::send(&mut client, &record, bytes).await?;
             }
+            true
+        } else {
+            false
+        };
+        if sent {
             script::append(&dir, &script::input_line(&input))?;
         }
         let settled =
@@ -454,149 +467,45 @@ impl Driver {
         Ok(report)
     }
 
-    fn encode_input(
+    /// Send keys one by one, as typed: the program reacts to each, and the next is encoded
+    /// for the modes it has set by then. A program that asked for releases gets those too.
+    async fn press(
         &self,
-        input: &Input,
-        screen: &Observation,
+        client: &mut Connection,
+        record: &SessionRecord,
+        presses: &[keys::KeyPress],
+        mut screen: Observation,
         report: &mut Report,
-    ) -> Result<Option<Vec<Vec<u8>>>> {
-        let key_modes = keys::KeyModes {
-            application_cursor: screen.modes.application_cursor_keys,
-        };
-        let mouse = keys::MouseModes {
-            reporting: keys::MouseReporting::from_name(&screen.modes.mouse),
-            sgr: screen.modes.mouse_encoding == "sgr",
-        };
-        Ok(Some(match input {
-            Input::Type { text, enter } => {
-                let mut bytes = keys::encode_text(text);
-                if *enter {
-                    bytes.push(b'\r');
-                }
-                vec![bytes]
+    ) -> Result<()> {
+        for press in presses {
+            let modes = key_modes(&screen);
+            let bytes = keys::encode_key(*press, KeyEventKind::Press, modes)
+                .with_context(|| format!("terminals send nothing for {press}"))?;
+            session::send(client, record, bytes).await?;
+            if let Some(note) = keys::indistinct_note(*press, modes)
+                && !report.notes.contains(&note)
+            {
+                report.notes.push(note);
             }
-            Input::Press(names) => keys::parse_keys(names)?
-                .into_iter()
-                .map(|press| keys::encode_key(press, key_modes))
-                .collect(),
-            Input::Paste(text) => {
-                if !screen.modes.bracketed_paste {
-                    report.notes.push(
-                        "the program has not enabled bracketed paste; the text arrives as if typed"
-                            .into(),
-                    );
-                }
-                vec![keys::encode_paste(text, screen.modes.bracketed_paste)]
+            if settle_key(client, record).await?.exited() {
+                continue; // A next key fails to send, and says why.
             }
-            Input::Click {
-                row,
-                col,
-                button,
-                double,
-            } => {
-                check_cell(screen, *row, *col)?;
-                let button = parse_button(button)?;
-                let mods = keys::Mods::default();
-                let press =
-                    keys::encode_mouse(keys::MouseAction::Press(button), *row, *col, mods, mouse);
-                let Some(press) = press else {
-                    report.notes.push(format!(
-                        "the program has not enabled mouse reporting, so a real terminal would not \
-                         send this click; nothing was sent{}",
-                        screen
-                            .word_at(*row, *col)
-                            .map(|word| format!(" (row {row} col {col} shows {word:?})"))
-                            .unwrap_or_default()
-                    ));
-                    report.ok = false;
-                    return Ok(None);
-                };
-                let release =
-                    keys::encode_mouse(keys::MouseAction::Release(button), *row, *col, mods, mouse)
-                        .unwrap_or_default();
-                if *double {
-                    vec![press.clone(), release.clone(), press, release]
-                } else {
-                    vec![press, release]
+            screen = self.observe(client, record).await?;
+            let modes = key_modes(&screen);
+            let Some(bytes) = keys::encode_key(*press, KeyEventKind::Release, modes) else {
+                continue;
+            };
+            if let Err(error) = session::send(client, record, bytes).await {
+                // The key may have ended the program, which then hears no release.
+                if settle::is_running(&session::status(client, record).await?) {
+                    return Err(error);
                 }
             }
-            Input::Scroll {
-                up,
-                count,
-                row,
-                col,
-            } => {
-                let row = row.unwrap_or(screen.rows.div_ceil(2));
-                let col = col.unwrap_or(screen.cols.div_ceil(2));
-                check_cell(screen, row, col)?;
-                let action = if *up {
-                    keys::MouseAction::WheelUp
-                } else {
-                    keys::MouseAction::WheelDown
-                };
-                match keys::encode_mouse(action, row, col, keys::Mods::default(), mouse) {
-                    Some(event) => vec![event; usize::from((*count).max(1))],
-                    None => {
-                        // Terminals turn the wheel into arrow keys on the alternate screen.
-                        if screen.alternate_screen {
-                            report.notes.push(
-                                "mouse reporting is off; sent arrow keys, as terminals do for the \
-                                 wheel on the alternate screen"
-                                    .into(),
-                            );
-                            let key = keys::parse_key(if *up { "Up" } else { "Down" })?;
-                            vec![keys::encode_key(key, key_modes); usize::from((*count).max(1)) * 3]
-                        } else {
-                            report.notes.push(
-                                "mouse reporting is off and the program is not on the alternate \
-                                 screen; a terminal would scroll its own history, so nothing was sent"
-                                    .into(),
-                            );
-                            report.ok = false;
-                            return Ok(None);
-                        }
-                    }
-                }
+            if !settle_key(client, record).await?.exited() {
+                screen = self.observe(client, record).await?;
             }
-            Input::Drag { from, to } => {
-                check_cell(screen, from.0, from.1)?;
-                check_cell(screen, to.0, to.1)?;
-                let button = keys::MouseButton::Left;
-                let mods = keys::Mods::default();
-                let Some(press) = keys::encode_mouse(
-                    keys::MouseAction::Press(button),
-                    from.0,
-                    from.1,
-                    mods,
-                    mouse,
-                ) else {
-                    report.notes.push(
-                        "the program has not enabled mouse reporting; nothing was sent".into(),
-                    );
-                    report.ok = false;
-                    return Ok(None);
-                };
-                let mut writes = vec![press];
-                if let Some(motion) =
-                    keys::encode_mouse(keys::MouseAction::Drag(button), to.0, to.1, mods, mouse)
-                {
-                    writes.push(motion);
-                } else {
-                    report.notes.push(
-                        "the program reports clicks but not drags; only press and release were sent"
-                            .into(),
-                    );
-                }
-                writes.extend(keys::encode_mouse(
-                    keys::MouseAction::Release(button),
-                    to.0,
-                    to.1,
-                    mods,
-                    mouse,
-                ));
-                writes
-            }
-        }))
+        }
+        Ok(())
     }
 
     pub async fn resize(
@@ -1381,6 +1290,11 @@ impl ScriptRun {
     }
 }
 
+/// Let the program react to one key or mouse event before the next.
+async fn settle_key(client: &mut Connection, record: &SessionRecord) -> Result<Settled> {
+    settle::settle(client, record, SettleOptions::new(KEY_GAP, KEY_GAP_MAX)).await
+}
+
 /// End what a failed start left running and return why it failed, and what still runs.
 async fn clean_up(
     dir: &Path,
@@ -1391,6 +1305,177 @@ async fn clean_up(
     match session::end_session(dir, connection, server, None).await {
         Ok(_) => error,
         Err(left) => bmux_error::err!("{error:#}; {left:#} (see {})", dir.display()),
+    }
+}
+
+const fn key_modes(screen: &Observation) -> keys::KeyModes {
+    keys::KeyModes {
+        application_cursor: screen.modes.application_cursor_keys,
+        application_keypad: screen.modes.application_keypad,
+        kitty_flags: screen.modes.kitty_keyboard,
+    }
+}
+
+/// The writes a terminal makes for `input` other than keys, or `None` (with a note why) when
+/// it makes none.
+fn encode_input(
+    input: &Input,
+    screen: &Observation,
+    report: &mut Report,
+) -> Result<Option<Vec<Vec<u8>>>> {
+    let modes = key_modes(screen);
+    match input {
+        Input::Type { text, enter } => {
+            let mut text = text.clone();
+            if *enter {
+                text.push('\r');
+            }
+            Ok(Some(vec![keys::encode_typed(&text, modes)]))
+        }
+        // Encoded one by one, by `Driver::press`.
+        Input::Press(_) => Ok(None),
+        Input::Paste(text) => {
+            if !screen.modes.bracketed_paste {
+                report.notes.push(
+                    "the program has not enabled bracketed paste; the text arrives as if typed"
+                        .into(),
+                );
+            }
+            Ok(Some(vec![keys::encode_paste(
+                text,
+                screen.modes.bracketed_paste,
+            )]))
+        }
+        Input::Click {
+            row,
+            col,
+            button,
+            double,
+            mods,
+        } => {
+            let button = parse_button(button)?;
+            let cell = (*row, *col);
+            let click = [
+                (EventKind::Down(button), cell),
+                (EventKind::Up(button), cell),
+            ];
+            let count = if *double { 2 } else { 1 };
+            encode_mouse(&click.repeat(count), *mods, screen, report)
+        }
+        Input::Hover { row, col, mods } => {
+            encode_mouse(&[(EventKind::Moved, (*row, *col))], *mods, screen, report)
+        }
+        Input::Scroll {
+            up,
+            count,
+            row,
+            col,
+            mods,
+        } => {
+            let row = row.unwrap_or(screen.rows.div_ceil(2));
+            let col = col.unwrap_or(screen.cols.div_ceil(2));
+            let count = usize::from((*count).max(1));
+            if screen.modes.mouse == "off" && screen.alternate_screen {
+                check_cell(screen, row, col)?;
+                // Terminals turn the wheel into arrow keys on the alternate screen.
+                report.notes.push(
+                    "mouse reporting is off; sent arrow keys, as terminals do for the wheel on \
+                     the alternate screen"
+                        .into(),
+                );
+                let key = keys::parse_key(if *up { "Up" } else { "Down" })?;
+                let arrow = keys::encode_key(key, KeyEventKind::Press, modes);
+                return Ok(Some(vec![arrow.unwrap_or_default(); count * 3]));
+            }
+            let wheel = if *up {
+                EventKind::ScrollUp
+            } else {
+                EventKind::ScrollDown
+            };
+            encode_mouse(&vec![(wheel, (row, col)); count], *mods, screen, report)
+        }
+        Input::Drag { from, to, mods } => {
+            let button = Button::Left;
+            let events = [
+                (EventKind::Down(button), *from),
+                (EventKind::Drag(button), *to),
+                (EventKind::Up(button), *to),
+            ];
+            encode_mouse(&events, *mods, screen, report)
+        }
+    }
+}
+
+/// The writes for mouse `events` at 1-based cells. A program that does not report the first of
+/// them gets none, and the report says so.
+fn encode_mouse(
+    events: &[(EventKind, (u16, u16))],
+    mods: keys::Mods,
+    screen: &Observation,
+    report: &mut Report,
+) -> Result<Option<Vec<Vec<u8>>>> {
+    let modes = keys::MouseModes::from_names(&screen.modes.mouse, &screen.modes.mouse_encoding);
+    let mut writes = Vec::new();
+    for (index, (kind, (row, col))) in events.iter().enumerate() {
+        check_cell(screen, *row, *col)?;
+        if !modes.reports(*kind) {
+            let what = event_name(*kind);
+            if index > 0 {
+                let note = format!("the program does not ask for a {what}, so none was sent");
+                if !report.notes.contains(&note) {
+                    report.notes.push(note);
+                }
+                continue;
+            }
+            let why = match (screen.modes.mouse.as_str(), kind) {
+                ("off", EventKind::ScrollUp | EventKind::ScrollDown) => {
+                    "mouse reporting is off and the program is not on the alternate screen; a \
+                     terminal would scroll its own history, so nothing was sent"
+                        .to_owned()
+                }
+                ("off", _) => format!(
+                    "the program has not enabled mouse reporting, so a real terminal would not \
+                     send this {what}; nothing was sent"
+                ),
+                (mode, _) => format!(
+                    "the program enabled mouse reporting only for {mode} events, so a real \
+                     terminal would not send this {what}; nothing was sent"
+                ),
+            };
+            let word = screen
+                .word_at(*row, *col)
+                .map(|word| format!(" (row {row} col {col} shows {word:?})"))
+                .unwrap_or_default();
+            report.notes.push(format!("{why}{word}"));
+            report.ok = false;
+            return Ok(None);
+        }
+        let Some(bytes) = keys::encode_mouse(*kind, (*row, *col), mods, modes) else {
+            report.notes.push(format!(
+                "the program's mouse encoding ({}) cannot say row {row} col {col}, so a real \
+                 terminal would not send it; nothing was sent",
+                screen.modes.mouse_encoding
+            ));
+            report.ok = false;
+            return Ok(None);
+        };
+        writes.push(bytes);
+    }
+    if mods.shift {
+        report.notes.push(
+            "many terminals keep the mouse with Shift for selecting text and do not send it".into(),
+        );
+    }
+    Ok(Some(writes))
+}
+
+const fn event_name(kind: EventKind) -> &'static str {
+    match kind {
+        EventKind::Down(_) => "click",
+        EventKind::Up(_) => "button release",
+        EventKind::Drag(_) => "drag",
+        EventKind::Moved => "pointer motion without a button",
+        _ => "wheel step",
     }
 }
 
@@ -1405,11 +1490,11 @@ fn check_cell(screen: &Observation, row: u16, col: u16) -> Result<()> {
     Ok(())
 }
 
-fn parse_button(name: &str) -> Result<keys::MouseButton> {
+fn parse_button(name: &str) -> Result<Button> {
     Ok(match name {
-        "left" | "" => keys::MouseButton::Left,
-        "right" => keys::MouseButton::Right,
-        "middle" => keys::MouseButton::Middle,
+        "left" | "" => Button::Left,
+        "right" => Button::Right,
+        "middle" => Button::Middle,
         other => bail!("unknown mouse button '{other}': use left, right or middle"),
     })
 }
@@ -1501,15 +1586,19 @@ fn describe_input(input: &Input) -> String {
             col,
             button,
             double,
+            mods,
         } => format!(
-            "{}click {button} at row {row} col {col}",
+            "{mods}{}click {button} at row {row} col {col}",
             if *double { "double-" } else { "" }
         ),
-        Input::Scroll { up, count, .. } => {
-            format!("scroll {} {count}", if *up { "up" } else { "down" })
+        Input::Hover { row, col, mods } => format!("{mods}hover at row {row} col {col}"),
+        Input::Scroll {
+            up, count, mods, ..
+        } => {
+            format!("{mods}scroll {} {count}", if *up { "up" } else { "down" })
         }
-        Input::Drag { from, to } => format!(
-            "drag from row {} col {} to row {} col {}",
+        Input::Drag { from, to, mods } => format!(
+            "{mods}drag from row {} col {} to row {} col {}",
             from.0, from.1, to.0, to.1
         ),
     }

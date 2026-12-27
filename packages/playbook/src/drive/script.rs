@@ -18,6 +18,7 @@ use std::time::Duration;
 use bmux_error::{Context as _, Result, bail};
 
 use super::cli::{self, Command};
+use super::keys::Mods;
 use super::{Expect, Input, StartOptions, WaitFor};
 
 const HEADER: &str =
@@ -94,6 +95,7 @@ pub fn input_line(input: &Input) -> String {
             col,
             button,
             double,
+            mods,
         } => {
             let mut line = format!("click {row} {col}");
             if button != "left" {
@@ -102,22 +104,44 @@ pub fn input_line(input: &Input) -> String {
             if *double {
                 line.push_str(" --double");
             }
-            line
+            line + &mod_flags(*mods)
         }
+        Input::Hover { row, col, mods } => format!("hover {row} {col}{}", mod_flags(*mods)),
         Input::Scroll {
             up,
             count,
             row,
             col,
+            mods,
         } => {
             let mut line = format!("scroll {} {count}", if *up { "up" } else { "down" });
             if let (Some(row), Some(col)) = (row, col) {
                 let _ = write!(line, " --at {row} {col}");
             }
-            line
+            line + &mod_flags(*mods)
         }
-        Input::Drag { from, to } => format!("drag {} {} {} {}", from.0, from.1, to.0, to.1),
+        Input::Drag { from, to, mods } => format!(
+            "drag {} {} {} {}{}",
+            from.0,
+            from.1,
+            to.0,
+            to.1,
+            mod_flags(*mods)
+        ),
     }
+}
+
+/// The flags for keys held during a mouse command.
+fn mod_flags(mods: Mods) -> String {
+    [
+        (mods.ctrl, " --ctrl"),
+        (mods.alt, " --alt"),
+        (mods.shift, " --shift"),
+    ]
+    .into_iter()
+    .filter(|(held, _)| *held)
+    .map(|(_, flag)| flag)
+    .collect()
 }
 
 pub fn wait_line(condition: &WaitFor, timeout: Duration) -> String {
@@ -291,6 +315,11 @@ mod tests {
 
     #[test]
     fn recorded_lines_parse_back() {
+        let held = Mods {
+            ctrl: true,
+            alt: true,
+            shift: true,
+        };
         let lines = [
             input_line(&Input::Type {
                 text: "hello world".into(),
@@ -302,16 +331,24 @@ mod tests {
                 col: 4,
                 button: "right".into(),
                 double: true,
+                mods: held,
+            }),
+            input_line(&Input::Hover {
+                row: 3,
+                col: 4,
+                mods: held,
             }),
             input_line(&Input::Scroll {
                 up: false,
                 count: 2,
                 row: Some(5),
                 col: Some(6),
+                mods: held,
             }),
             input_line(&Input::Drag {
                 from: (1, 2),
                 to: (3, 4),
+                mods: held,
             }),
             wait_line(&WaitFor::Text("Saved.*".into()), Duration::from_secs(3)),
             expect_line(&Expect::NoText("error".into())),
@@ -325,6 +362,14 @@ mod tests {
         let source = format!("start --size 80x24 -- my-app --flag\n{}", lines.join("\n"));
         let steps = parse(&source).unwrap();
         assert_eq!(steps.len(), lines.len() + 1);
+        let with_mods = |step: &&Step| match &step.command {
+            Command::Click { mods, .. }
+            | Command::Hover { mods, .. }
+            | Command::Scroll { mods, .. }
+            | Command::Drag { mods, .. } => mods.held() == held,
+            _ => false,
+        };
+        assert_eq!(steps.iter().filter(with_mods).count(), 4);
     }
 
     #[test]

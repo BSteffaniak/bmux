@@ -8,6 +8,7 @@ use std::time::Duration;
 use bmux_cli_args::Parser;
 use bmux_error::{Context as _, Result, bail};
 
+use super::keys::Mods;
 use super::{
     DEFAULT_ACTION_TIMEOUT, DEFAULT_QUIET, DEFAULT_START_TIMEOUT, Driver, Expect, Input, Report,
     ScreenDetail, StartOptions, WaitFor,
@@ -40,7 +41,8 @@ Typical loop:
   bmux drive stop                # quits, then lint: did it restore the terminal?
 
 Keys: Enter Esc Tab S-Tab Backspace Space Up Down Left Right Home End PgUp PgDn Insert Delete \
-F1-F12, single characters (q Q / :), C-x (ctrl), M-x (alt), S-x (shift), repeats like Down*5.
+F1-F12, KP0-KP9 KPEnter (keypad), single characters (q Q / :), C-x (ctrl), M-x (alt), S-x \
+(shift), repeats like Down*5.
 
 Run `bmux drive guide` for a fuller guide, or `bmux drive mcp` to serve these tools over MCP.";
 
@@ -127,8 +129,16 @@ pub enum Command {
         button: String [.long().default_value("left")],
         /// Double-click
         double: bool [.long()],
+        mods: MouseMods [flatten],
         wait: ActionWait [flatten],
-    } [.after_help("Example: bmux drive click 5 12 --double")],
+    } [.after_help("Example: bmux drive click 5 12 --double\n         bmux drive click 5 12 --ctrl")],
+    /// Move the mouse over a cell without a button (for programs that ask for all motion)
+    Hover {
+        row: u16 [],
+        col: u16 [],
+        mods: MouseMods [flatten],
+        wait: ActionWait [flatten],
+    } [.after_help("Example: bmux drive hover 5 12")],
     /// Scroll the mouse wheel
     Scroll {
         /// up or down
@@ -137,6 +147,7 @@ pub enum Command {
         count: u16 [.default_value("1")],
         /// Cell to scroll over (default: the middle of the screen)
         at: Option<Vec<u16>> [.long().num_args(2, 2).value_names(["ROW", "COL"])],
+        mods: MouseMods [flatten],
         wait: ActionWait [flatten],
     } [.after_help("Example: bmux drive scroll down 3 --at 10 40")],
     /// Drag with the left button from one cell to another
@@ -145,6 +156,7 @@ pub enum Command {
         from_col: u16 [],
         to_row: u16 [],
         to_col: u16 [],
+        mods: MouseMods [flatten],
         wait: ActionWait [flatten],
     } [],
     /// Resize the terminal (the program gets SIGWINCH)
@@ -300,6 +312,29 @@ impl ActionWait {
     }
 }
 
+bmux_cli_args::args! {
+#[derive(Debug, Clone)]
+#[allow(clippy::struct_excessive_bools)] // Independent modifier keys.
+pub struct MouseMods {
+    /// Hold Ctrl
+    pub ctrl: bool [.long()],
+    /// Hold Alt
+    pub alt: bool [.long()],
+    /// Hold Shift
+    pub shift: bool [.long()],
+}
+}
+
+impl MouseMods {
+    pub const fn held(&self) -> Mods {
+        Mods {
+            ctrl: self.ctrl,
+            alt: self.alt,
+            shift: self.shift,
+        }
+    }
+}
+
 /// An idle limit in whole seconds, which is how the session's server counts.
 fn idle_limit(value: f64) -> Result<Duration> {
     let limit = seconds(value)?;
@@ -429,6 +464,7 @@ async fn execute_with(
             col,
             button,
             double,
+            mods,
             wait,
         } => input(
             Input::Click {
@@ -436,6 +472,20 @@ async fn execute_with(
                 col: *col,
                 button: button.clone(),
                 double: *double,
+                mods: mods.held(),
+            },
+            wait,
+        )?,
+        Command::Hover {
+            row,
+            col,
+            mods,
+            wait,
+        } => input(
+            Input::Hover {
+                row: *row,
+                col: *col,
+                mods: mods.held(),
             },
             wait,
         )?,
@@ -443,6 +493,7 @@ async fn execute_with(
             direction,
             count,
             at,
+            mods,
             wait,
         } => {
             let up = match direction.as_str() {
@@ -460,6 +511,7 @@ async fn execute_with(
                     count: *count,
                     row,
                     col,
+                    mods: mods.held(),
                 },
                 wait,
             )?
@@ -469,11 +521,13 @@ async fn execute_with(
             from_col,
             to_row,
             to_col,
+            mods,
             wait,
         } => input(
             Input::Drag {
                 from: (*from_row, *from_col),
                 to: (*to_row, *to_col),
+                mods: mods.held(),
             },
             wait,
         )?,

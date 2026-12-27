@@ -590,6 +590,154 @@ fn arrow_keys_focus_the_pane_on_that_side() {
     }
 }
 
+/// Start a program that sets `modes` and then prints each byte it reads, visibly.
+fn start_echo(home: &Home, name: &str, modes: &str) {
+    let program = format!("stty raw -echo; printf '{modes}ready '; exec cat -t");
+    let start = home.json(&[
+        "start", "--name", name, "--size", "300x10", "--env", "LC_ALL=C", "--", "sh", "-c",
+        &program,
+    ]);
+    assert_eq!(start["ok"], true, "{start:#}");
+    assert_eq!(home.json(&["wait", "--text", "ready"])["ok"], true);
+}
+
+/// Replay the script of the one session, which must find the same input again, and stop it.
+fn replay_and_stop(home: &Home) {
+    let stopped = home.json(&["stop"]);
+    assert_eq!(stopped["ok"], true, "{stopped:#}");
+    let file = home.path().join("replay.drive");
+    std::fs::write(&file, stopped["script"].as_str().expect("the script")).expect("save script");
+    let replay = home.drive(&["run", file.to_str().expect("utf-8 path")]);
+    assert!(replay.status.success(), "{}", shown(&replay));
+}
+
+/// What a program reads for each key, by the kitty keyboard flags it set.
+#[test]
+fn keys_arrive_as_the_program_asked_for_them() {
+    let home = Home::new();
+    for (flags, keyboard, input) in [
+        (0, None, "aA^M^I^M^[[A^H^[^["),
+        (
+            1,
+            Some("disambiguate"),
+            "aA^[[13;2u^[[105;5u^[[57414u^[[A^[[127;5u^[[27;3u",
+        ),
+        (
+            2,
+            Some("events"),
+            "a^[[97;1:3uA^[[97;2:3u^M^[[13;2:3u^I^[[105;5:3u^M^[[A^[[1;1:3A^H^[[127;5:3u^[^[^[[27;3:3u",
+        ),
+        (4, Some("alternates"), "aA^M^I^M^[[A^H^[^["),
+        (
+            8,
+            Some("all-keys"),
+            "^[[97u^[[97;2u^[[13;2u^[[105;5u^[[57414u^[[A^[[127;5u^[[27;3u",
+        ),
+        (16, Some("text"), "aA^M^I^M^[[A^H^[^["),
+        (
+            31,
+            Some("disambiguate+events+alternates+all-keys+text"),
+            "^[[97;;97u^[[97;1:3u^[[97:65;2;65u^[[97:65;2:3u^[[13;2u^[[13;2:3u\
+             ^[[105;5u^[[105;5:3u^[[57414u^[[57414;1:3u^[[A^[[1;1:3A\
+             ^[[127;5u^[[127;5:3u^[[27;3u^[[27;3:3u",
+        ),
+    ] {
+        start_echo(&home, "keys", &format!("\\033[>{flags}u"));
+        let pressed = home.json(&[
+            "press",
+            "a",
+            "S-a",
+            "S-Enter",
+            "C-i",
+            "KPEnter",
+            "Up",
+            "C-Backspace",
+            "M-Esc",
+        ]);
+        assert_eq!(pressed["ok"], true, "{pressed:#}");
+        let expected = format!("ready {input}");
+        let found = home.json(&["expect", "--text", &expected]);
+        assert_eq!(found["ok"], true, "flags {flags}: {found:#}");
+        let all = notes(std::slice::from_ref(&pressed));
+        // Only escape codes tell these keys apart.
+        let distinct = flags & (1 | 8) != 0;
+        for pair in ["S-Enter arrives as Enter", "C-i arrives as Tab"] {
+            assert_eq!(all.contains(pair), !distinct, "flags {flags}: {all}");
+        }
+        let look = String::from_utf8(home.drive(&["look"]).stdout).expect("utf-8 report");
+        match keyboard {
+            Some(names) => assert!(
+                look.contains(&format!("keyboard kitty {names}\n")),
+                "{look}"
+            ),
+            None => assert!(!look.contains("keyboard"), "{look}"),
+        }
+        replay_and_stop(&home);
+    }
+}
+
+#[test]
+fn each_key_is_encoded_for_the_modes_at_that_moment() {
+    let home = Home::new();
+    // The first key makes the program ask for kitty keys and application cursor keys.
+    let program = "stty raw -echo; printf 'ready '; dd bs=1 count=1 >/dev/null 2>&1; \
+                   printf '\\033[>1u\\033[?1h\\033='; exec cat -t";
+    let start = home.json(&["start", "--name", "modes", "--", "sh", "-c", program]);
+    assert_eq!(start["ok"], true, "{start:#}");
+    assert_eq!(home.json(&["wait", "--text", "ready"])["ok"], true);
+    let pressed = home.json(&["press", "x", "S-Enter", "Up", "KP5"]);
+    assert_eq!(pressed["screen"]["modes"]["kitty_keyboard"], 1);
+    assert_eq!(pressed["screen"]["modes"]["application_keypad"], true);
+    let found = home.json(&["expect", "--text", "ready ^[[13;2u^[OA5"]);
+    assert_eq!(found["ok"], true, "{found:#}");
+}
+
+/// What a program reads for the mouse, by the encoding it set.
+#[test]
+fn the_mouse_arrives_in_the_programs_encoding_with_its_modifiers() {
+    let home = Home::new();
+    for (name, mode, input) in [
+        ("x10", "", "^[[M0M-^D#^[[M3M-^D#^[[MGM-^D#^[[MdM-^D#"),
+        (
+            "utf8",
+            "\\033[?1005h",
+            "^[[M0M-BM-^D#^[[M3M-BM-^D#^[[MGM-BM-^D#^[[MdM-BM-^D#",
+        ),
+        (
+            "sgr",
+            "\\033[?1006h",
+            "^[[<16;100;3M^[[<16;100;3m^[[<39;100;3M^[[<68;100;3M",
+        ),
+        (
+            "urxvt",
+            "\\033[?1015h",
+            "^[[48;100;3M^[[51;100;3M^[[71;100;3M^[[100;100;3M",
+        ),
+    ] {
+        start_echo(&home, "mouse", &format!("\\033[?1003h{mode}"));
+        for command in [
+            &["click", "3", "100", "--ctrl"][..],
+            &["hover", "3", "100", "--shift"],
+            &["scroll", "up", "--at", "3", "100", "--shift"],
+        ] {
+            let report = home.json(command);
+            assert_eq!(report["ok"], true, "{report:#}");
+            assert_eq!(report["screen"]["modes"]["mouse_encoding"], name);
+        }
+        let found = home.json(&["expect", "--text", &format!("ready {input}")]);
+        assert_eq!(found["ok"], true, "{name}: {found:#}");
+        replay_and_stop(&home);
+    }
+    // A program that asked for clicks alone hears no hover.
+    start_echo(&home, "clicks", "\\033[?1000h\\033[?1006h");
+    let hover = home.json(&["hover", "3", "4"]);
+    assert_eq!(hover["ok"], false, "{hover:#}");
+    assert!(
+        notes(std::slice::from_ref(&hover)).contains("nothing was sent"),
+        "{hover:#}"
+    );
+}
+
 /// A started session whose program says its process id and does not mind losing its terminal.
 struct Stubborn {
     server: libc::pid_t,
