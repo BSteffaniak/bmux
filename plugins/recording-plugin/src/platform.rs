@@ -25,7 +25,7 @@ pub(crate) use native::{
     render_driver, vaapi_devices,
 };
 pub(crate) use storage::{
-    create_new, create_private_directory, open_append, private_directory, publish,
+    create_new, create_private, create_private_directory, open_append, private_directory, publish,
     publish_noreplace, sync_directory,
 };
 

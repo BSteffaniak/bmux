@@ -1557,72 +1557,316 @@ fn playbook_level_timeout_skips_remaining() {
 // I: from-recording CLI integration test
 // ---------------------------------------------------------------------------
 
-#[test]
-fn playbook_from_recording_cli() {
-    // Step 1: Run a playbook with --record to produce a recording.
-    let fixture = fixtures_dir().join("echo_hello.dsl");
-    let sandbox = BmuxCommandSandbox::new("from-recording");
+/// Run `bmux ARGS...` in `sandbox`; it must succeed. Returns its stdout and stderr.
+fn run_bmux(sandbox: &BmuxCommandSandbox, args: &[&str]) -> (String, String) {
     let output = sandbox
         .command()
-        .args([
+        .args(args)
+        .env("BMUX_PLAYBOOK_ENV_MODE", "clean")
+        .output()
+        .expect("run bmux");
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert!(
+        output.status.success(),
+        "bmux {args:?} failed. stdout: {stdout}\nstderr: {stderr}"
+    );
+    (stdout, stderr)
+}
+
+/// Record the playbook `name`, convert the recording, and run the result, with
+/// `sh` as the shell and a snapshot `end` added. Returns the report of the
+/// recorded run, the converted playbook, and the report of its run.
+fn record_convert_and_run(name: &str) -> (serde_json::Value, String, serde_json::Value) {
+    let (recorded, dsl, warnings, report) = record_convert_and_run_with_warnings(name);
+    assert!(!warnings.contains("warning:"), "{warnings}\n{dsl}");
+    (recorded, dsl, report)
+}
+
+/// As [`record_convert_and_run`], with what the conversion warned of.
+fn record_convert_and_run_with_warnings(
+    name: &str,
+) -> (serde_json::Value, String, String, serde_json::Value) {
+    let sandbox = BmuxCommandSandbox::new("from-recording");
+    let fixture = fixtures_dir().join(name);
+    let (stdout, _) = run_bmux(
+        &sandbox,
+        &[
             "playbook",
             "run",
             "--json",
             "--record",
             fixture.to_str().unwrap(),
-        ])
-        .env("BMUX_PLAYBOOK_ENV_MODE", "inherit")
-        .output()
-        .expect("failed to run bmux playbook with recording");
-
-    assert!(
-        output.status.success(),
-        "recording-producing playbook failed. stdout: {}\nstderr: {}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
+        ],
     );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let json: serde_json::Value =
-        serde_json::from_str(&stdout).expect("recording-producing playbook must return JSON");
-    assert_eq!(
-        json["pass"], true,
-        "recording-producing playbook failed: {json}"
-    );
-    let recording_id = json["recording_id"]
-        .as_str()
-        .expect("successful recorded playbook must return recording_id");
+    let recorded: serde_json::Value = serde_json::from_str(&stdout).expect("report of the run");
+    let id = recorded["recording_id"].as_str().expect("recording id");
 
-    // Step 2: Run from-recording to generate DSL from the recording.
-    let from_output = sandbox
+    let (dsl, warnings) = run_bmux(&sandbox, &["playbook", "from-recording", id]);
+
+    // A recording does not say which shell its panes ran.
+    let again = sandbox.root.path().join("again.dsl");
+    std::fs::write(&again, format!("@shell sh\n{dsl}snapshot id=end\n")).unwrap();
+    let output = sandbox
         .command()
-        .args(["playbook", "from-recording", recording_id])
+        .args(["playbook", "run", "--json", again.to_str().unwrap()])
+        .env("BMUX_PLAYBOOK_ENV_MODE", "clean")
         .output()
-        .expect("failed to run bmux playbook from-recording");
+        .expect("run the converted playbook");
+    let report: serde_json::Value =
+        serde_json::from_slice(&output.stdout).expect("report of the converted playbook");
+    assert_eq!(report["pass"], true, "{dsl}\n{report:#}");
+    (recorded, dsl, warnings, report)
+}
 
-    let dsl = String::from_utf8_lossy(&from_output.stdout);
+/// Whatever was typed, the playbook's parser reads the same bytes back.
+#[cfg(all(feature = "playbook-host", feature = "bundled-plugin-recording"))]
+#[test]
+fn playbook_from_recording_keys_survive_the_parser() {
+    let all: Vec<u8> = (0..=u8::MAX).collect();
+    for data in [
+        all.as_slice(),
+        b"echo ${HOME} $HOME $$ $\\{",
+        "é ${HOME} '\"".as_bytes(),
+        b"\\'",
+        b"a\\",
+    ] {
+        let event = bmux_recording_protocol::RecordingEventEnvelope {
+            seq: 1,
+            mono_ns: 0,
+            wall_epoch_ms: 0,
+            session_id: Some(switchy_uuid::Uuid::from_u128(1)),
+            pane_id: Some(switchy_uuid::Uuid::from_u128(2)),
+            client_id: None,
+            kind: bmux_recording_protocol::RecordingEventKind::PaneInputRaw,
+            payload: bmux_recording_protocol::RecordingPayload::Bytes {
+                data: data.to_vec(),
+            },
+        };
+        let dsl = bmux_recording_plugin::from_recording::events_to_playbook(&[event], Vec::new())
+            .playbook;
+        let (playbook, _) = bmux_playbook::parse_dsl::parse_dsl(&dsl)
+            .unwrap_or_else(|error| panic!("{dsl}: {error:#}"));
+        let typed: Vec<u8> = playbook
+            .steps
+            .iter()
+            .filter_map(|step| match &step.action {
+                bmux_playbook::types::Action::SendKeys { keys, .. } => Some(keys.as_slice()),
+                _ => None,
+            })
+            .flatten()
+            .copied()
+            .collect();
+        // Variables are resolved when the step runs; `$$` is how it reads `$`.
+        let typed = if data.is_ascii() {
+            String::from_utf8(typed)
+                .unwrap()
+                .replace("$${", "${")
+                .into_bytes()
+        } else {
+            typed
+        };
+        assert_eq!(typed, data, "{dsl}");
+    }
+}
+
+/// Names and dates that differ in each run, a password, and a shell that ends.
+#[test]
+#[serial]
+fn playbook_from_recording_what_differs_and_ends() {
+    let (_, dsl, warnings, _) = record_convert_and_run_with_warnings("record_what_differs.dsl");
+    assert!(dsl.contains("pane process exited"), "{dsl}");
+    assert_eq!(warnings.matches("warning:").count(), 2, "{warnings}");
     assert!(
-        from_output.status.success(),
-        "from-recording should succeed. stderr: {}",
-        String::from_utf8_lossy(&from_output.stderr)
+        warnings.contains("the program in pane 2 ended"),
+        "{warnings}"
+    );
+    assert!(warnings.contains("no pane showed"), "{warnings}");
+    assert!(!warnings.contains("hunter2"), "{warnings}");
+}
+
+/// A recording started in a session that already has two panes, with the focus on the first.
+#[switchy_async::test]
+#[serial]
+async fn playbook_from_recording_started_inside_a_session() {
+    let sandbox = BmuxCommandSandbox::new("from-recording-inside");
+    let mut child = sandbox
+        .command()
+        .args(["playbook", "interactive", "--viewport", "90x28"])
+        .args(["--shell", "sh", "--timeout", "240"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn bmux playbook interactive");
+    let _guard = ProcessGuard::new(&child);
+    let mut ready = String::new();
+    std::io::BufRead::read_line(
+        &mut std::io::BufReader::new(child.stdout.take().expect("stdout")),
+        &mut ready,
+    )
+    .expect("ready message");
+    let ready: serde_json::Value = serde_json::from_str(ready.trim()).expect("ready JSON");
+    let endpoint = endpoint_from_socket_path(ready["socket"].as_str().expect("socket"));
+    let stream = bmux_ipc::transport::LocalIpcStream::connect(&endpoint)
+        .await
+        .expect("connect to the interactive playbook");
+    let (reader, mut writer) = switchy_async::io::split(stream);
+    let mut reader = switchy_async::io::BufReader::new(reader);
+
+    // The sandbox's own server, as a user in another terminal reaches it.
+    let root = PathBuf::from(ready["sandbox_root"].as_str().expect("sandbox root"));
+    let bmux = |args: &[&str]| {
+        let output = sandbox
+            .command()
+            .args(args)
+            .env("BMUX_CONFIG_DIR", root.join("c"))
+            .env("BMUX_RUNTIME_DIR", root.join("r"))
+            .env("BMUX_DATA_DIR", root.join("d"))
+            .env("BMUX_STATE_DIR", root.join("s"))
+            .output()
+            .expect("run bmux");
+        let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert!(
+            output.status.success(),
+            "bmux {args:?} failed. stdout: {stdout}\nstderr: {stderr}"
+        );
+        stdout
+    };
+
+    let before = [
+        "new-session",
+        "send-keys keys='echo unrecorded\\r'",
+        "wait-for pattern='\\nunrecorded\\n.+' timeout=60000",
+        "split-pane direction=horizontal",
+        "focus-pane target=1",
+    ];
+    let during = [
+        "send-keys keys='echo upper\\r'",
+        "wait-for pattern='\\nupper\\n.+' pane=1 timeout=60000",
+        "focus-pane target=2",
+        "send-keys keys='echo lower\\r'",
+        "wait-for pattern='\\nlower\\n.+' pane=2 timeout=60000",
+    ];
+    let started = before.len();
+    let private = [
+        "send-keys keys='echo typed-$((1 + 1))\\r'",
+        "wait-for pattern='\\ntyped-2\\n.+' pane=2 timeout=60000",
+    ];
+    let private_started = started + during.len();
+    let steps = before.into_iter().chain(during).chain(private);
+    for (index, dsl) in steps.enumerate() {
+        if index == started {
+            bmux(&["recording", "start", "--name", "inside"]);
+        }
+        if index == private_started {
+            bmux(&["recording", "stop"]);
+            bmux(&[
+                "recording",
+                "start",
+                "--name",
+                "private",
+                "--no-capture-input",
+            ]);
+        }
+        let id = format!("step-{index}");
+        send_json_line(
+            &mut writer,
+            &serde_json::json!({"op":"command","request_id":id,"dsl":dsl}),
+        )
+        .await;
+        let response = read_response_for_request_id(&mut reader, &id).await;
+        assert_eq!(response["status"], "ok", "{dsl}: {response:#}");
+    }
+    bmux(&["recording", "stop"]);
+    let dsl = bmux(&["playbook", "from-recording", "inside"]);
+    let private = bmux(&["playbook", "from-recording", "private"]);
+    send_json_line(
+        &mut writer,
+        &serde_json::json!({"op":"quit","request_id":"quit"}),
+    )
+    .await;
+    read_response_for_request_id(&mut reader, "quit").await;
+    let _ = child.wait();
+
+    // What was typed is left out, and the playbook says so.
+    assert!(!private.contains("send-keys"), "{private}");
+    assert!(
+        private.contains("\n# warning: the recording holds no typed input"),
+        "{private}"
     );
 
-    // Step 3: Verify the generated DSL contains expected elements.
+    assert!(!dsl.contains("unrecorded"), "{dsl}");
+    assert!(!dsl.contains("# warning"), "{dsl}");
     assert!(
-        dsl.contains("assert-screen"),
-        "generated DSL should contain screen assertions: {dsl}"
+        dsl.contains(
+            "@viewport cols=90 rows=28\n\nnew-session\nsplit-pane direction=horizontal\n\
+             focus-pane target=1\n"
+        ),
+        "{dsl}"
     );
-    assert!(
-        dsl.contains("hello_world_test"),
-        "generated DSL should preserve visible output: {dsl}"
+    let again = sandbox.root.path().join("again.dsl");
+    std::fs::write(&again, format!("@shell sh\n{dsl}snapshot id=end\n")).unwrap();
+    let (report, _) = run_bmux(
+        &sandbox,
+        &["playbook", "run", "--json", again.to_str().unwrap()],
     );
+    let screens = end_screens(&serde_json::from_str(&report).expect("report"));
+    let [(1, false, upper), (2, true, lower)] = screens.as_slice() else {
+        panic!("{screens:?}");
+    };
+    assert!(upper.contains("\nupper\n"), "{upper}");
+    assert!(lower.contains("\nlower\n"), "{lower}");
+}
 
-    // Step 4: Validate the generated DSL parses cleanly.
-    let parse_result = bmux_cli::playbook::parse_dsl::parse_dsl(&dsl);
-    assert!(
-        parse_result.is_ok(),
-        "generated DSL should parse: {:?}",
-        parse_result.err()
-    );
+/// Index, focus and text of each pane in the snapshot `end`.
+fn end_screens(report: &serde_json::Value) -> Vec<(u64, bool, String)> {
+    let snapshot = report["snapshots"]
+        .as_array()
+        .and_then(|all| all.iter().find(|snapshot| snapshot["id"] == "end"))
+        .unwrap_or_else(|| panic!("no snapshot: {report:#}"));
+    snapshot["panes"]
+        .as_array()
+        .expect("panes")
+        .iter()
+        .map(|pane| {
+            (
+                pane["index"].as_u64().expect("index"),
+                pane["focused"].as_bool().expect("focused"),
+                pane["screen_text"].as_str().expect("text").to_string(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn playbook_from_recording_cli() {
+    let (_, dsl, _) = record_convert_and_run("echo_hello.dsl");
+    for part in [
+        "\nnew-session\n",
+        "\nsend-keys keys='",
+        "\nwait-for pattern='",
+        "\nwait-for pattern='hello_world_test",
+    ] {
+        assert!(dsl.contains(part), "no {part:?} in: {dsl}");
+    }
+}
+
+#[test]
+fn playbook_from_recording_two_panes() {
+    let (recorded, dsl, report) = record_convert_and_run("record_two_panes.dsl");
+    for part in [
+        "\n@viewport cols=80 rows=24\n",
+        "\nsplit-pane direction=vertical ratio=0.30\n",
+        "\nresize-viewport cols=100 rows=30\n",
+        "\nfocus-pane target=1\n",
+    ] {
+        assert!(dsl.contains(part), "no {part:?} in: {dsl}");
+    }
+    assert!(!dsl.contains("\nsleep"), "it can wait instead: {dsl}");
+    let screens = end_screens(&recorded);
+    assert_eq!(screens.len(), 2, "{recorded:#}");
+    assert_eq!(end_screens(&report), screens, "{dsl}");
 }
 
 // ---------------------------------------------------------------------------

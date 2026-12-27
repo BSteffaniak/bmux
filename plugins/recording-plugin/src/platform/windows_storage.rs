@@ -83,6 +83,12 @@ fn create_raw(path: &Path) -> io::Result<File> {
     std::mem::forget(handle);
     Ok(unsafe { File::from_raw_handle(raw) })
 }
+/// Open the file a user named for writing. It has the access its folder gives,
+/// which is the user's alone in their own folders.
+pub(crate) fn create_private(path: &Path) -> io::Result<File> {
+    File::create(path)
+}
+
 pub(crate) fn sync_directory(path: &Path) -> io::Result<()> {
     // Windows does not support flushing directory handles. Private directory
     // identity is checked; publication uses write-through MoveFileExW instead.

@@ -44,10 +44,11 @@ recorded and none owns the recording, `--view-client` chooses one.
 A recording made without an attached client has only the output of its panes. One
 pane is shown then: the one with the most output, or the one `--pane` names, by
 its number in the order of the panes' first output or by the first four or more
-characters of its id. Recordings do not
-hold the size of a pane. bmux assumes 80x24, and `--size 120x40` sets another;
-with the wrong size, lines wrap in the wrong places. `--pane` and `--size` also
-show a single pane when there is a display.
+characters of its id. The replay does not
+use the pane sizes that newer recordings hold with their layouts (`server-event`);
+`bmux playbook from-recording` does. bmux assumes 80x24, and `--size 120x40` sets
+another; with the wrong size, lines wrap in the wrong places. `--pane` and `--size`
+also show a single pane when there is a display.
 
 ## Compare two recordings
 

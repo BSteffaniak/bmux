@@ -32,7 +32,7 @@ pub use activation_binding::definition as plugin_definition_with_activation_conf
 mod commands;
 mod durable;
 mod export;
-mod from_recording;
+pub mod from_recording;
 mod host_capture;
 mod interactive_command;
 mod interactive_terminal;
