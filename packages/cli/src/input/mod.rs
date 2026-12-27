@@ -1419,7 +1419,9 @@ impl InputProcessor {
     fn emit(&mut self, action: RuntimeAction, actions: &mut Vec<RuntimeAction>) {
         match &action {
             RuntimeAction::EnterScrollMode => self.scroll_mode = true,
-            RuntimeAction::ExitScrollMode => self.scroll_mode = false,
+            RuntimeAction::ExitScrollMode | RuntimeAction::ConfirmScrollback => {
+                self.scroll_mode = false;
+            }
             RuntimeAction::EnterMode(mode_id) => {
                 self.active_mode = Some(canonical_mode_id(mode_id));
             }
@@ -2669,6 +2671,30 @@ mod tests {
             vec![RuntimeAction::EnterScrollMode]
         );
         assert!(processor.take_kept_from_pane());
+    }
+
+    /// Enter leaves scroll mode: what follows it before the attachment says so is the pane's.
+    #[test]
+    fn a_key_right_after_the_one_that_confirms_is_typed() {
+        let confirm = global_bindings(&[("enter", RuntimeAction::ConfirmScrollback)]);
+        let keymap = Keymap::from_parts_with_scroll(
+            "ctrl+a",
+            None,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &confirm,
+        )
+        .expect("valid keymap");
+        let mut processor = new_processor(keymap);
+        processor.set_scroll_mode(true);
+        assert_eq!(
+            processor.process_terminal_event(key_event(KeyCode::Enter, KeyModifiers::NONE)),
+            vec![RuntimeAction::ConfirmScrollback]
+        );
+        assert!(matches!(
+            processor.process_terminal_event(key_event(KeyCode::Char('x'), KeyModifiers::NONE))[..],
+            [RuntimeAction::ForwardToPane(_)]
+        ));
     }
 
     #[test]

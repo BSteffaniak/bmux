@@ -20987,6 +20987,12 @@ async fn execute_attach_event_actions(
                     continue;
                 }
                 let shown_before = view_state.scroll_presentation();
+                // Keys work in the view from here on: back at the live end it is still theirs.
+                if view_state.holds_input()
+                    && let Some(view) = view_state.focused_scrollback_mut()
+                {
+                    view.opened_by_mouse = false;
+                }
                 if let Err(error) =
                     handle_attach_ui_action_with_scrollback(client, &action, view_state, now).await
                 {
@@ -22990,6 +22996,18 @@ async fn handle_attach_mouse_event_at(
         {
             close_scrollback(client, view_state, pane).await;
         }
+        if matches!(mouse_event.kind, MouseEventKind::Down(_))
+            && target_context.in_focused
+            && view_state.holds_input()
+            && !shift_overrides_pane_mouse(mouse_event)
+            && pane_mouse_protocol_reports_event(
+                view_state,
+                target_context.focus_target,
+                mouse_event.kind,
+            )
+        {
+            show_input_kept(view_state, now);
+        }
         if !target_context
             .focus_target
             .is_some_and(|pane_id| view_state.scrollback_active_for(pane_id))
@@ -23961,6 +23979,7 @@ pub async fn maybe_forward_attach_mouse_event(
 
 /// Send a drag or release to the pane whose program was sent the button's press: outside the
 /// pane at its nearest cell, and at the last cell it was told once the pane is not shown.
+/// Over history a drag is not for the program, but it still gets the release.
 /// Returns whether the event was such a pane's.
 async fn continue_pane_press(
     client: &mut StreamingBmuxClient,
@@ -23975,6 +23994,11 @@ async fn continue_pane_press(
         return Ok(false);
     };
     record_attach_mouse_event(mouse_event, view_state, now);
+    if matches!(mouse_event.kind, MouseEventKind::Drag(_))
+        && view_state.scrollback_active_for(press.pane)
+    {
+        return Ok(true);
+    }
     let mut inside = mouse_event;
     if let Some(rect) = attach_scene_pane_content_rect(view_state, press.pane)
         && rect.w > 0
