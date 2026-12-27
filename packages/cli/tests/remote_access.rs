@@ -2357,8 +2357,12 @@ fn echo_workspace(ingress: &Host, name: &str, worker: &str) {
     }
     support::assert_success(&output, "create a workspace");
     let created = support::combined_output(&output);
+    // A try the cluster refused can have got part of the way; the next one finishes it.
     assert!(
-        created.contains(&format!("running on '{worker}'")),
+        created.contains(&format!("Workspace '{name}' is running on '{worker}'."))
+            || created.contains(&format!(
+                "Finished creating workspace '{name}' on '{worker}'."
+            )),
         "{created}"
     );
 }
