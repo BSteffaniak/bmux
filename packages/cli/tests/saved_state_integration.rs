@@ -451,6 +451,96 @@ async fn what_a_silent_shell_does_is_saved() {
     env.finish();
 }
 
+/// A server whose panes run a shell that starts a program only when something
+/// is written to the pipe returned, and shows nothing of it.
+fn server_that_starts_unnoticed(
+    label: &str,
+    settings: &str,
+) -> (support::ServerEnv, std::path::PathBuf) {
+    let env = support::ServerEnv::new(label);
+    let go = env.root().join("go");
+    let made = std::process::Command::new("mkfifo")
+        .arg(&go)
+        .status()
+        .expect("run mkfifo");
+    assert!(made.success(), "make a pipe");
+    let shell = env.root().join("scripted-shell");
+    let script = format!(
+        "#!/bin/sh\nstty -echo\nread -r go < '{}'\n: > '{}'\nsleep 4321\n",
+        go.display(),
+        env.root().join("started").display()
+    );
+    std::fs::write(&shell, script).expect("write the shell");
+    std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o700))
+        .expect("make the shell executable");
+    configure(&env, &shell, false, settings);
+    (env, go)
+}
+
+/// Have the shell of [`server_that_starts_unnoticed`] start its program, long
+/// after its pane last did anything.
+async fn start_unnoticed(env: &support::ServerEnv, client: &mut BmuxClient, go: &Path) {
+    create_tab(client).await;
+    wait_saved(env, "the session", PANES, |section| {
+        saved_panes(section) == 1
+    })
+    .await;
+    // Longer than a pane counts as active after its last output.
+    switchy_async::time::sleep(Duration::from_secs(4)).await;
+    let go = go.to_owned();
+    switchy_async::task::spawn_blocking(move || std::fs::write(go, "go\n"))
+        .await
+        .expect("the writer ends")
+        .expect("tell the shell to go on");
+    let started = env.root().join("started");
+    let deadline = Instant::now() + support::HANG_GUARD;
+    while !started.exists() {
+        assert!(Instant::now() < deadline, "the program did not start");
+        switchy_async::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// A program nothing told of is in the last save, which looks for itself.
+#[switchy_async::test]
+async fn a_program_started_unnoticed_is_in_the_final_save() {
+    let (mut env, go) = server_that_starts_unnoticed("saved-unseen-end", "debounce-ms = 200");
+    env.start();
+    let mut client = connect(&env).await;
+    start_unnoticed(&env, &mut client, &go).await;
+    // The shell notes the start just before it.
+    switchy_async::time::sleep(Duration::from_millis(500)).await;
+    drop(client);
+    let status = env.end_with(libc::SIGTERM);
+    assert!(
+        status.success(),
+        "{status}\n{}",
+        env.server_output_and_logs()
+    );
+    let last = saved(&env, PANES).expect("a final snapshot");
+    assert_eq!(
+        first_pane(&last)["active_command"],
+        "sleep 4321",
+        "{last:#}"
+    );
+    env.start();
+    env.finish();
+}
+
+/// Without an end that saves, it is found and saved while the server runs.
+#[switchy_async::test]
+async fn a_program_started_unnoticed_is_saved_before_a_crash() {
+    let (mut env, go) = server_that_starts_unnoticed("saved-unseen", "debounce-ms = 200");
+    env.start();
+    let mut client = connect(&env).await;
+    start_unnoticed(&env, &mut client, &go).await;
+    wait_saved(&env, "the unnoticed program", PANES, |section| {
+        first_pane(section)["active_command"] == "sleep 4321"
+    })
+    .await;
+    drop(client);
+    env.finish();
+}
+
 /// What a command starts one after the other, as a build does, is not saved,
 /// so it causes no save.
 #[switchy_async::test]

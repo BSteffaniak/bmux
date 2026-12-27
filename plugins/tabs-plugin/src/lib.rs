@@ -6771,6 +6771,30 @@ mod tests {
         );
     }
 
+    /// The server once wrote its next change over an order a command had stored
+    /// from a process of its own: it started from its cached copy.
+    #[switchy_async::test]
+    async fn a_change_keeps_the_order_a_command_stored() {
+        let host = MockHost::with_sessions(sample_sessions());
+        let workspace = Uuid::from_u128(42);
+        let [first, second, closed, made] = [1, 2, 3, 4].map(Uuid::from_u128);
+        let server = Arc::new(TabsHost::default());
+        let order = |ids: &[Uuid]| BTreeMap::from([(workspace, ids.to_vec())]);
+        arrangements::write(&server, &host, &order(&[first, second, closed])).unwrap();
+        // The command moves the second tab to the front and makes one. Its
+        // announcement has not arrived, or it was killed before it.
+        let command = Arc::new(TabsHost::default());
+        arrangements::write(&command, &host, &order(&[second, first, closed, made])).unwrap();
+
+        remove_context_from_all_workspace_orders(&server, &host, closed)
+            .await
+            .unwrap();
+        assert_eq!(
+            arrangements::read(&host).unwrap().unwrap()[&workspace],
+            [second, first, made]
+        );
+    }
+
     #[switchy_async::test]
     async fn canonical_close_removes_references_from_unlisted_workspaces() {
         let host = MockHost::with_sessions(sample_sessions());

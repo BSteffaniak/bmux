@@ -640,6 +640,11 @@ pub trait SessionRuntimeManagerApi: Send + Sync {
     ) -> Option<PaneScrollbackMetadata>;
 
     fn list_pane_processes(&self) -> Vec<PaneProcessIdentity>;
+    /// Look at what runs in every pane now, unless that was done within the
+    /// last second: while nothing asks, it is looked at less often.
+    fn refresh_foregrounds(&self) -> RuntimeFuture<'_, ()> {
+        Box::pin(std::future::ready(()))
+    }
     /// Every pane's foreground job (see [`ForegroundJob`]), or `None` when
     /// they cannot be observed now (the process table is unreadable): unknown
     /// jobs are not absent ones.

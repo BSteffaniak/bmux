@@ -211,7 +211,11 @@ const STOP_REQUESTED: &str = "bmux.core/server_stop_requested";
 impl PaneRuntimePlugin {
     /// Host events: a signal that stops the server may have ended the panes'
     /// programs as well, which are saved as running all the same.
-    fn host_event(&self, event: &bmux_plugin_sdk::PluginEvent) {
+    #[switchy_async::inject_yields]
+    async fn host_event(
+        &self,
+        event: bmux_plugin_sdk::PluginEvent,
+    ) -> bmux_plugin_sdk::author::Result<()> {
         if event.kind.as_str() == STOP_REQUESTED
             && let Some(at) = event
                 .payload
@@ -219,8 +223,10 @@ impl PaneRuntimePlugin {
                 .and_then(serde_json::Value::as_u64)
         {
             self.host()
-                .stop_requested(std::time::UNIX_EPOCH + std::time::Duration::from_millis(at));
+                .stop_requested(std::time::UNIX_EPOCH + std::time::Duration::from_millis(at))
+                .await;
         }
+        Ok(())
     }
 
     fn frontend_only(&self) -> bool {
@@ -331,10 +337,7 @@ impl Plugin for PaneRuntimePlugin {
             .provide_with_service_context::<dyn bmux_pane_runtime_plugin_api::attach_history_search_v1::v1::AttachHistorySearchV1>()
             .provide_with_service_context::<dyn bmux_pane_runtime_plugin_api::attach_image_contents_v1::v1::AttachImageContentsV1>()
             .provide_with_service_context::<dyn bmux_pane_runtime_plugin_api::attach_captured_images_v1::v1::AttachCapturedImagesV1>()
-            .on_event(|plugin: &Self, event: bmux_plugin_sdk::PluginEvent| {
-                plugin.host_event(&event);
-                std::future::ready(Ok(()))
-            })
+            .on_event(Self::host_event)
             // The snapshot plugin saves and restores the pane runtime through
             // its participant point.
             .extend::<participant::Point>()

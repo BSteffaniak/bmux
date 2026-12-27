@@ -4,8 +4,10 @@
 //! asking it (`tcgetpgrp`) costs one system call. So each pane's foreground
 //! is looked at again whenever something the pane did may have changed it
 //! (its output, which includes the shell's command and prompt marks), at
-//! most every [`MIN_INTERVAL`], and at least every [`REFRESH_INTERVAL`] for
-//! programs that run silently. A group that stays the same is not read
+//! most every [`MIN_INTERVAL`], and every [`REFRESH_INTERVAL`] while it may
+//! change silently: shortly after its output, and while it runs something and
+//! a client is attached. Otherwise every [`QUIET_REFRESH_INTERVAL`] is enough,
+//! as a client that attaches, and whoever lists the jobs, takes a new look. A group that stays the same is not read
 //! again until that refresh, or until its leader exits or runs another
 //! program where the platform tells (`watch_process`); a new one is read
 //! through the platform's per-group listing. Readers take the retained state, so a listing never
@@ -22,9 +24,15 @@ use crate::platform::{ProcessEntry, Unobservable};
 /// The least time between two looks at the panes' foregrounds: output in a
 /// burst asks once per this, not once per chunk.
 pub(crate) const MIN_INTERVAL: Duration = Duration::from_millis(100);
-/// Every pane's foreground is looked at, and a job's commands read again, at
-/// least this often.
+/// Every pane's foreground is looked at, and a job's commands read again, this
+/// often while one of them may change silently.
 pub(crate) const REFRESH_INTERVAL: Duration = Duration::from_secs(1);
+/// The same while no pane [changes silently](PaneForeground::may_change_silently).
+pub(crate) const QUIET_REFRESH_INTERVAL: Duration = Duration::from_secs(15);
+
+/// When every pane's foreground was last looked at. Held during a look, so
+/// that an older one never replaces what a newer one found.
+pub(crate) type LastLook = Arc<switchy_async::sync::Mutex<Option<switchy_time::Instant>>>;
 
 /// How many refreshes after its last output a pane counts as active: the first
 /// can come between a command's echo and the command.
@@ -50,6 +58,8 @@ pub(crate) struct PaneForeground {
     reread: AtomicBool,
     /// For how many refreshes the pane still counts as active.
     active: AtomicU8,
+    /// The system tells when the job's leader exits.
+    watched: AtomicBool,
     record: switchy_thread::sync::Mutex<(u64, Foreground)>,
 }
 
@@ -69,6 +79,7 @@ impl PaneForeground {
             requested: AtomicBool::new(true),
             reread: AtomicBool::new(false),
             active: AtomicU8::new(ACTIVE_REFRESHES),
+            watched: AtomicBool::new(false),
             record: switchy_thread::sync::Mutex::new((0, Foreground::Shell)),
         })
     }
@@ -101,6 +112,26 @@ impl PaneForeground {
                 left.checked_sub(1)
             })
             .is_ok()
+    }
+
+    /// Remember whether the system tells when the job's leader exits.
+    pub(crate) fn set_watched(&self, watched: bool) {
+        self.watched.store(watched, Ordering::Release);
+    }
+
+    /// Whether the foreground may change soon with nothing that asks for a
+    /// look: right after the pane's output, or while it runs something
+    /// (`command`: its shell says so) and it matters to somebody at once, or
+    /// nothing would tell its end.
+    pub(crate) fn may_change_silently(&self, attended: bool, command: bool) -> bool {
+        if self.active.load(Ordering::Acquire) > 0 {
+            return true;
+        }
+        match self.current().1 {
+            Foreground::Shell => attended && command,
+            Foreground::Unknown => attended,
+            Foreground::Job { .. } => attended || !self.watched.load(Ordering::Acquire),
+        }
     }
 
     /// Whether a look was requested since the last one; clears the request.
@@ -253,6 +284,24 @@ mod tests {
             ),
             job(10, "claude")
         );
+    }
+
+    /// A settled shell, and a watched job nobody is attached to, may wait.
+    #[test]
+    fn only_what_may_change_silently_is_looked_at_every_second() {
+        let pane = PaneForeground::new();
+        assert!(pane.may_change_silently(false, false), "a new pane");
+        while pane.take_active() {}
+        assert!(!pane.may_change_silently(true, false), "a settled shell");
+        assert!(pane.may_change_silently(true, true), "its own command");
+        assert!(!pane.may_change_silently(false, true));
+        pane.set(job(20, "claude"));
+        assert!(pane.may_change_silently(true, false));
+        assert!(pane.may_change_silently(false, false), "nothing tells its end");
+        pane.set_watched(true);
+        assert!(!pane.may_change_silently(false, false));
+        pane.request();
+        assert!(pane.may_change_silently(false, false), "it printed something");
     }
 
     /// A job stays the job it was while its group does: through a group that

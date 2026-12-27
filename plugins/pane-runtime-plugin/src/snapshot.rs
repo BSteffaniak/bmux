@@ -305,6 +305,7 @@ impl participant::Behavior for crate::PaneRuntimePlugin {
 
     async fn quiesce(&self, _cx: &author::Call, participant_id: String) -> author::Result<()> {
         let host = self.snapshot_participant(&participant_id)?;
+        host.look_at_panes().await;
         host.freeze_for_final_snapshot().await.map_err(failed)
     }
 }

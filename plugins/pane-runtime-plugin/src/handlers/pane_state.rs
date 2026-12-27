@@ -403,6 +403,10 @@ impl api::v1::PaneRuntimeState for crate::PaneRuntimePlugin {
         &self,
         cx: &Call,
     ) -> author::Result<Result<Vec<ForegroundJob>, PaneStateError>> {
+        let (host, _) = self.admitted(cx).await?;
+        if let Some(runtime) = host.registered_session_runtime() {
+            runtime.0.refresh_foregrounds().await;
+        }
         self.attach_sync(cx, |host, _| list_foreground_jobs(host))
             .await
     }

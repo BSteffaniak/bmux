@@ -191,7 +191,15 @@ type SnapshotFreeze = Box<
 >;
 
 /// How an activation keeps what its panes ran when a stop was asked for.
-type KeepCommands = Box<dyn Fn(SystemTime) + Send + Sync>;
+type KeepCommands = Box<dyn Fn(SystemTime, StopKeeps) + Send + Sync>;
+
+/// Which panes keep the command they ran when a signal asked for a stop.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StopKeeps {
+    /// Those whose command ended with the signal.
+    Ended,
+    Every,
+}
 
 /// The runtime an activation runs, once it exists: the handles its handlers,
 /// commands and snapshots reach it through.
@@ -370,7 +378,7 @@ impl PaneRuntimeHost {
     pub(crate) fn serve_snapshots<F>(
         &self,
         freeze: impl Fn() -> F + Send + Sync + 'static,
-        keep_commands: impl Fn(SystemTime) + Send + Sync + 'static,
+        keep_commands: impl Fn(SystemTime, StopKeeps) + Send + Sync + 'static,
     ) where
         F: std::future::Future<Output = Result<()>> + Send + 'static,
     {
@@ -388,10 +396,37 @@ impl PaneRuntimeHost {
     }
 
     /// A signal asked the server to stop at `at`.
-    pub(crate) fn stop_requested(&self, at: SystemTime) {
-        if let Some(keep) = self.keep_commands.get() {
-            keep(at);
-            self.mark_snapshot_dirty();
+    pub(crate) async fn stop_requested(&self, at: SystemTime) {
+        /// Shorter than the host waits for the plugins to have heard of it.
+        const LOOK_LIMIT: Duration = Duration::from_secs(1);
+        let Some(keep) = self.keep_commands.get() else {
+            return;
+        };
+        // What ended with the signal stays, whatever the look finds.
+        keep(at, StopKeeps::Ended);
+        let _ = bmux_plugin_sdk::rt::time::timeout(LOOK_LIMIT, self.look_at_panes()).await;
+        keep(at, StopKeeps::Every);
+        self.mark_snapshot_dirty();
+    }
+
+    /// Learn what the panes run now: nothing told of a program that its shell
+    /// did not, and a pane kept or frozen is not looked at again, by the last
+    /// save neither.
+    pub(crate) async fn look_at_panes(&self) {
+        let manager = self.session_runtime_handle();
+        let looked = bmux_plugin_sdk::author::blocking("pane-runtime-snapshot", move || {
+            let sessions = manager.0.list_session_ids();
+            manager
+                .0
+                .snapshot_session_runtimes_for_persistence(&sessions)
+                .map(drop)
+                .map_err(|error| error.to_string())
+        })
+        .await
+        .map_err(|error| error.to_string())
+        .and_then(std::convert::identity);
+        if let Err(error) = looked {
+            warn!(%error, "what the panes run was not looked at before the last save");
         }
     }
 
@@ -2053,6 +2088,7 @@ struct SessionRuntimeManager {
     padding_previews: BTreeMap<Uuid, PanePaddingPreviewTransaction>,
     /// Wakes the sweep of expired previews, which sleeps while there are none.
     padding_preview_started: Arc<switchy_async::sync::Notify>,
+    foregrounds_looked_at: crate::foreground::LastLook,
     // Coalesced invalidations captured under the manager lock and published after unlock.
     pending_layout_revisions: BTreeMap<SessionId, u64>,
     /// What recordings were last told of each session's panes.
@@ -2692,15 +2728,24 @@ impl PaneResurrectionRuntime {
         }
     }
 
+    /// Whether what the pane ran is taken to have ended with a signal that
+    /// asked the server to stop at `at`.
+    fn ended_with(&self, at: SystemTime) -> bool {
+        self.active_command.is_none()
+            && self
+                .ended
+                .as_ref()
+                .is_some_and(|ended| ended.at + ENDED_WITH_STOP >= at)
+    }
+
     /// A signal asked the server to stop at `at`, and may have reached the
     /// pane's program too: from here on the pane runs what it ran then.
     fn keep_command(&mut self, at: SystemTime) {
         if self.frozen {
             return;
         }
-        if self.active_command.is_none()
+        if self.ended_with(at)
             && let Some(ended) = self.ended.take()
-            && ended.at + ENDED_WITH_STOP >= at
         {
             self.active_command = Some(ended.command);
             self.active_command_source = ended.source;
@@ -8307,6 +8352,7 @@ impl SessionRuntimeManager {
                 .register_client_at_tail(client);
         }
         runtime.attached_clients.insert(client);
+        crate::foreground::wake().notify_one();
         if let Ok(mut permissions) = self.client_write_permissions.write() {
             permissions.entry(session).or_default().remove(&client);
         }
@@ -8546,6 +8592,7 @@ impl SessionRuntimeManager {
             restored_padding_overrides: BTreeMap::new(),
             padding_previews: BTreeMap::new(),
             padding_preview_started: Arc::new(switchy_async::sync::Notify::new()),
+            foregrounds_looked_at: crate::foreground::LastLook::default(),
             pending_layout_revisions: BTreeMap::new(),
             recorded_layouts: recorded_layout::RecordedLayouts::default(),
             viewport_settings: viewport_owner::ViewportSettings::default(),
@@ -12217,6 +12264,8 @@ impl SessionRuntimeManager {
             .collect::<Result<Vec<_>, _>>()?;
         crate::private_input::register_producers(host, &pane_ids, client_id.0)?;
         runtime.attached_clients.insert(client_id);
+        // What runs in the panes may not have been looked at for a while.
+        crate::foreground::wake().notify_one();
         for output in &mut outputs {
             output.register_client_at_tail(client_id);
         }
@@ -13541,11 +13590,20 @@ impl bmux_pane_runtime_state::SessionRuntimeManagerApi for ServerSessionRuntimeA
         .flatten()
     }
 
+    fn refresh_foregrounds(&self) -> bmux_pane_runtime_state::RuntimeFuture<'_, ()> {
+        Box::pin(async move {
+            if let Some(panes) = ObservedPanes::of(&self.inner) {
+                panes.refresh().await;
+            }
+        })
+    }
+
     fn foreground_jobs(&self) -> Option<Vec<bmux_pane_runtime_state::ForegroundJob>> {
         use crate::foreground::Foreground;
         use bmux_pane_runtime_state::{ForegroundJob, ForegroundObservation};
         // The retained foregrounds (see `observe_foregrounds`): reading them
         // never waits on a terminal or the process table.
+        // `refresh_foregrounds` does.
         let panes = self.with_lock_read_named("foreground_jobs", |manager| {
             manager
                 .runtimes
@@ -15952,15 +16010,17 @@ fn foreground_targets(manager: &SessionRuntimeManager) -> Vec<ForegroundTarget> 
 }
 
 /// Keep every pane's retained foreground current: look at a pane whenever it
-/// asks (its output), and at every pane every
-/// [`crate::foreground::REFRESH_INTERVAL`], until the runtime is gone. Each
+/// asks (its output), and at every pane as often as they may change silently
+/// (see [`crate::foreground`]), until the runtime is gone. Each
 /// change is published as [`PaneEvent::ForegroundChanged`], so followers are
 /// told instead of listing jobs to find out.
 async fn observe_foregrounds(manager: switchy_thread::sync::Weak<Mutex<SessionRuntimeManager>>) {
-    use crate::foreground::{MIN_INTERVAL, REFRESH_INTERVAL};
+    use crate::foreground::{MIN_INTERVAL, QUIET_REFRESH_INTERVAL, REFRESH_INTERVAL};
     let wake = crate::foreground::wake();
     let mut refresh_at = Instant::now();
     let mut looked_at: Option<Instant> = None;
+    let mut was_attended = false;
+    let mut compare_all_at = refresh_at + QUIET_REFRESH_INTERVAL;
     loop {
         let wait = refresh_at.saturating_duration_since(Instant::now());
         switchy_async::select! {
@@ -15975,19 +16035,10 @@ async fn observe_foregrounds(manager: switchy_thread::sync::Weak<Mutex<SessionRu
             }
             () = bmux_plugin_sdk::rt::time::sleep(wait) => {}
         }
-        let now = Instant::now();
-        let refresh = now >= refresh_at;
-        if refresh {
-            refresh_at = now + REFRESH_INTERVAL;
-        }
         let Some(manager) = manager.upgrade() else {
             return;
         };
-        let Some((host, targets)) = manager
-            .lock()
-            .map(|manager| (manager.host.clone(), foreground_targets(&manager)))
-            .ok()
-        else {
+        let Some(panes) = ObservedPanes::of(&manager) else {
             // A poisoned manager has no panes to look at; keep waiting, as
             // before, until the runtime is gone.
             drop(manager);
@@ -15995,31 +16046,107 @@ async fn observe_foregrounds(manager: switchy_thread::sync::Weak<Mutex<SessionRu
             continue;
         };
         drop(manager);
-        let targets: Arc<[ForegroundTarget]> = targets.into();
+        // The first client to attach sees what runs now.
+        let refresh = Instant::now() >= refresh_at || (panes.attended && !was_attended);
+        was_attended = panes.attended;
+        let mut last = panes.last_look.lock().await;
+        panes.look(refresh, &mut last).await;
+        drop(last);
+        if refresh {
+            // A program may start in a pane that did nothing to show it: every
+            // pane is compared now and then, so that a crash loses it no longer
+            // than that. A save, the last one too, looks for itself.
+            let all = Instant::now() >= compare_all_at;
+            if all {
+                compare_all_at = Instant::now() + QUIET_REFRESH_INTERVAL;
+            }
+            // Every pane's mark is taken, whichever of them has something to save.
+            let compared = panes
+                .targets
+                .iter()
+                .filter(|target| target.foreground.take_active() | all)
+                .collect::<Vec<_>>();
+            if saves_something_else(&compared).await {
+                panes.host.mark_snapshot_dirty();
+            }
+        }
+        let now = Instant::now();
+        looked_at = Some(now);
+        let next = now
+            + if panes.may_change_silently() {
+                REFRESH_INTERVAL
+            } else {
+                QUIET_REFRESH_INTERVAL
+            };
+        refresh_at = if refresh { next } else { refresh_at.min(next) };
+    }
+}
+
+/// The running panes, and who follows their foregrounds.
+struct ObservedPanes {
+    host: PaneRuntimeHost,
+    targets: Arc<[ForegroundTarget]>,
+    last_look: crate::foreground::LastLook,
+    /// Whether a client is attached to any session.
+    attended: bool,
+}
+
+impl ObservedPanes {
+    /// `None` when the manager is poisoned.
+    fn of(manager: &Mutex<SessionRuntimeManager>) -> Option<Self> {
+        let manager = manager.lock().ok()?;
+        Some(Self {
+            host: manager.host.clone(),
+            targets: foreground_targets(&manager).into(),
+            last_look: Arc::clone(&manager.foregrounds_looked_at),
+            attended: manager
+                .runtimes
+                .values()
+                .any(|runtime| !runtime.attached_clients.is_empty()),
+        })
+    }
+
+    /// Look at the panes that asked, or with `refresh` at all of them, and
+    /// tell what changed.
+    async fn look(&self, refresh: bool, last: &mut Option<Instant>) {
+        let started = Instant::now();
         let changed = read_due_foregrounds(
-            Arc::clone(&targets),
+            Arc::clone(&self.targets),
             refresh,
             crate::platform::ProcessGroups::read,
         )
         .await;
         for (session_id, pane_id, revision) in changed {
-            host.publish_pane_event(PaneEvent::ForegroundChanged {
+            self.host.publish_pane_event(PaneEvent::ForegroundChanged {
                 session_id,
                 pane_id,
                 revision,
             });
         }
         if refresh {
-            // Every pane's mark is taken, whichever of them has something to save.
-            let active = targets
-                .iter()
-                .filter(|target| target.foreground.take_active())
-                .collect::<Vec<_>>();
-            if saves_something_else(&active).await {
-                host.mark_snapshot_dirty();
-            }
+            *last = Some(started);
         }
-        looked_at = Some(Instant::now());
+    }
+
+    /// Look at every pane unless that was done within the last refresh
+    /// interval.
+    async fn refresh(&self) {
+        let mut last = self.last_look.lock().await;
+        if last.is_none_or(|at| at.elapsed() >= crate::foreground::REFRESH_INTERVAL) {
+            self.look(true, &mut last).await;
+        }
+    }
+
+    fn may_change_silently(&self) -> bool {
+        self.targets.iter().any(|target| {
+            let command = target
+                .resurrection_state
+                .lock()
+                .is_ok_and(|state| state.active_command.is_some());
+            target
+                .foreground
+                .may_change_silently(self.attended, command)
+        })
     }
 }
 
@@ -16118,7 +16245,7 @@ fn observe_foreground(
         && let Ok(leader) = u32::try_from(*group)
     {
         let foreground = Arc::downgrade(&target.foreground);
-        crate::platform::watch_process(
+        let watched = crate::platform::watch_process(
             leader,
             Arc::new(move || {
                 if let Some(foreground) = foreground.upgrade() {
@@ -16126,6 +16253,7 @@ fn observe_foreground(
                 }
             }),
         );
+        target.foreground.set_watched(watched);
     }
     target
         .foreground
@@ -16764,9 +16892,11 @@ pub(crate) fn activate_pane_runtime(
                 Ok(())
             }
         },
-        move |at| {
+        move |at, keeps| {
             for state in resurrection_states(&stopping).unwrap_or_default() {
-                if let Ok(mut state) = state.lock() {
+                if let Ok(mut state) = state.lock()
+                    && (keeps == StopKeeps::Every || state.ended_with(at))
+                {
                     state.keep_command(at);
                 }
             }
@@ -22370,6 +22500,7 @@ exit 7"#
             restored_padding_overrides: BTreeMap::new(),
             padding_previews: BTreeMap::new(),
             padding_preview_started: Arc::new(switchy_async::sync::Notify::new()),
+            foregrounds_looked_at: crate::foreground::LastLook::default(),
             pending_layout_revisions: BTreeMap::new(),
             recorded_layouts: recorded_layout::RecordedLayouts::default(),
             viewport_settings: viewport_owner::ViewportSettings::default(),
@@ -22809,6 +22940,7 @@ exit 7"#
             restored_padding_overrides: BTreeMap::new(),
             padding_previews: BTreeMap::new(),
             padding_preview_started: Arc::new(switchy_async::sync::Notify::new()),
+            foregrounds_looked_at: crate::foreground::LastLook::default(),
             pending_layout_revisions: BTreeMap::new(),
             recorded_layouts: recorded_layout::RecordedLayouts::default(),
             viewport_settings: viewport_owner::ViewportSettings::default(),
@@ -22890,6 +23022,7 @@ exit 7"#
             restored_padding_overrides: BTreeMap::new(),
             padding_previews: BTreeMap::new(),
             padding_preview_started: Arc::new(switchy_async::sync::Notify::new()),
+            foregrounds_looked_at: crate::foreground::LastLook::default(),
             pending_layout_revisions: BTreeMap::new(),
             recorded_layouts: recorded_layout::RecordedLayouts::default(),
             viewport_settings: viewport_owner::ViewportSettings::default(),
@@ -27283,6 +27416,7 @@ exit 7"#
             restored_padding_overrides: BTreeMap::new(),
             padding_previews: BTreeMap::new(),
             padding_preview_started: Arc::new(switchy_async::sync::Notify::new()),
+            foregrounds_looked_at: crate::foreground::LastLook::default(),
             pending_layout_revisions: BTreeMap::new(),
             recorded_layouts: recorded_layout::RecordedLayouts::default(),
             viewport_settings: viewport_owner::ViewportSettings::default(),
@@ -27348,6 +27482,7 @@ exit 7"#
             restored_padding_overrides: BTreeMap::new(),
             padding_previews: BTreeMap::new(),
             padding_preview_started: Arc::new(switchy_async::sync::Notify::new()),
+            foregrounds_looked_at: crate::foreground::LastLook::default(),
             pending_layout_revisions: BTreeMap::new(),
             recorded_layouts: recorded_layout::RecordedLayouts::default(),
             viewport_settings: viewport_owner::ViewportSettings::default(),
@@ -27405,6 +27540,7 @@ exit 7"#
             restored_padding_overrides: BTreeMap::new(),
             padding_previews: BTreeMap::new(),
             padding_preview_started: Arc::new(switchy_async::sync::Notify::new()),
+            foregrounds_looked_at: crate::foreground::LastLook::default(),
             pending_layout_revisions: BTreeMap::new(),
             recorded_layouts: recorded_layout::RecordedLayouts::default(),
             viewport_settings: viewport_owner::ViewportSettings::default(),
@@ -27467,6 +27603,7 @@ exit 7"#
             restored_padding_overrides: BTreeMap::new(),
             padding_previews: BTreeMap::new(),
             padding_preview_started: Arc::new(switchy_async::sync::Notify::new()),
+            foregrounds_looked_at: crate::foreground::LastLook::default(),
             pending_layout_revisions: BTreeMap::new(),
             recorded_layouts: recorded_layout::RecordedLayouts::default(),
             viewport_settings: viewport_owner::ViewportSettings::default(),
@@ -27514,6 +27651,7 @@ exit 7"#
             restored_padding_overrides: BTreeMap::new(),
             padding_previews: BTreeMap::new(),
             padding_preview_started: Arc::new(switchy_async::sync::Notify::new()),
+            foregrounds_looked_at: crate::foreground::LastLook::default(),
             pending_layout_revisions: BTreeMap::new(),
             recorded_layouts: recorded_layout::RecordedLayouts::default(),
             viewport_settings: viewport_owner::ViewportSettings::default(),
