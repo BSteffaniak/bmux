@@ -37,15 +37,19 @@ fn save_catalog(caller: &impl HostRuntimeApi, records: &[WorkspaceRecord]) -> Re
 pub fn participant(
     context: &NativeLifecycleContext,
     state: Arc<RwLock<WorkspaceState>>,
+    writes: Arc<switchy_async::sync::Mutex<()>>,
 ) -> StatefulPluginHandle {
     StatefulPluginHandle::new(Catalog {
         caller: TypedServiceCaller::from_lifecycle_context(context),
         state,
+        writes,
     })
 }
 struct Catalog {
     caller: TypedServiceCaller,
     state: Arc<RwLock<WorkspaceState>>,
+    /// Held by each change of the catalog until it is stored.
+    writes: Arc<switchy_async::sync::Mutex<()>>,
 }
 fn decode(snapshot: &StatefulPluginSnapshot) -> StatefulPluginResult<Vec<WorkspaceRecord>> {
     if snapshot.version != 1 {
@@ -96,22 +100,16 @@ impl StatefulPlugin for Catalog {
     }
     fn restore_snapshot(&self, snapshot: StatefulPluginSnapshot) -> StatefulPluginResult<()> {
         let saved = decode(&snapshot)?;
-        let mut state = self
-            .state
-            .write()
-            .map_err(|_| StatefulPluginError::RestoreFailed {
-                plugin: ID.as_str().into(),
-                details: "workspace state lock poisoned".into(),
-            })?;
-        let records = state.with_saved(saved);
-        save_catalog(&self.caller, &records).map_err(|error| {
-            StatefulPluginError::RestoreFailed {
-                plugin: ID.as_str().into(),
-                details: error,
-            }
-        })?;
-        state.records = records;
-        drop(state);
+        let failed = |details: String| StatefulPluginError::RestoreFailed {
+            plugin: ID.as_str().into(),
+            details,
+        };
+        let poisoned = || failed("workspace state lock poisoned".into());
+        // Participants are called on the host's blocking pool.
+        let _writes = self.writes.blocking_lock();
+        let records = self.state.read().map_err(|_| poisoned())?.with_saved(saved);
+        save_catalog(&self.caller, &records).map_err(failed)?;
+        self.state.write().map_err(|_| poisoned())?.records = records;
         Ok(())
     }
 }
