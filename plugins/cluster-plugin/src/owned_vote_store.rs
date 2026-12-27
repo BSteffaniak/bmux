@@ -43,8 +43,16 @@ const HEADER_MAGIC: &[u8; 8] = b"BMOWNDB1";
 #[derive(Debug)]
 struct OwnedBackend {
     file: Mutex<File>,
+    /// [`RUNNING`], [`CLOSED`], [`FAILED`] or [`OUT_OF_SPACE`]. The last two end the backend.
     status: Arc<AtomicU8>,
 }
+
+const RUNNING: u8 = 0;
+const CLOSED: u8 = 1;
+const FAILED: u8 = 2;
+/// A write failed because the disk (or a quota) is full. Nothing it would have made durable was
+/// acknowledged, so the store can be opened again once there is room.
+const OUT_OF_SPACE: u8 = 3;
 
 impl OwnedBackend {
     fn initialize(mut file: File, cluster: &str) -> io::Result<Self> {
@@ -54,7 +62,7 @@ impl OwnedBackend {
         file.sync_all()?;
         Ok(Self {
             file: Mutex::new(file),
-            status: Arc::new(AtomicU8::new(0)),
+            status: Arc::new(AtomicU8::new(RUNNING)),
         })
     }
 
@@ -73,21 +81,40 @@ impl OwnedBackend {
         }
         Ok(Self {
             file: Mutex::new(file),
-            status: Arc::new(AtomicU8::new(0)),
+            status: Arc::new(AtomicU8::new(RUNNING)),
         })
     }
 
     fn operate<T>(&self, operation: impl FnOnce(&mut File) -> io::Result<T>) -> io::Result<T> {
+        self.operate_or(FAILED, operation)
+    }
+
+    /// As [`Self::operate`], for what takes room on the disk.
+    fn grow<T>(&self, operation: impl FnOnce(&mut File) -> io::Result<T>) -> io::Result<T> {
+        self.operate_or(OUT_OF_SPACE, operation)
+    }
+
+    /// `when_full` is what the backend becomes if `operation` finds no room.
+    fn operate_or<T>(
+        &self,
+        when_full: u8,
+        operation: impl FnOnce(&mut File) -> io::Result<T>,
+    ) -> io::Result<T> {
         let mut file = self.file.lock().map_err(|_| {
-            self.status.store(2, Ordering::SeqCst);
+            self.status.store(FAILED, Ordering::SeqCst);
             io::Error::other("owned backend poisoned")
         })?;
-        if self.status.load(Ordering::SeqCst) != 0 {
+        if self.status.load(Ordering::SeqCst) != RUNNING {
             return Err(io::Error::other("owned backend stopped"));
         }
         let result = operation(&mut file);
-        if result.is_err() {
-            self.status.store(2, Ordering::SeqCst);
+        if let Err(error) = &result {
+            let full = matches!(
+                error.kind(),
+                io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded
+            );
+            let status = if full { when_full } else { FAILED };
+            self.status.store(status, Ordering::SeqCst);
         }
         // Publish failure before another operation can acquire this mutex.
         drop(file);
@@ -751,7 +778,7 @@ impl StorageBackend for OwnedBackend {
     }
 
     fn set_len(&self, len: u64) -> io::Result<()> {
-        self.operate(|file| {
+        self.grow(|file| {
             check_payload_range(len, 0)?;
             file.set_len(payload_offset(len)?)
         })
@@ -762,7 +789,7 @@ impl StorageBackend for OwnedBackend {
     }
 
     fn write(&self, offset: u64, data: &[u8]) -> io::Result<()> {
-        self.operate(|file| {
+        self.grow(|file| {
             check_payload_range(offset, data.len())?;
             file.seek(SeekFrom::Start(payload_offset(offset)?))?;
             file.write_all(data)
@@ -777,7 +804,7 @@ impl StorageBackend for OwnedBackend {
             // elsewhere in the process shares until it execs, so closing alone could
             // leave the authority locked against an immediate reopen.
             file.unlock()?;
-            self.status.store(1, Ordering::SeqCst);
+            self.status.store(CLOSED, Ordering::SeqCst);
             Ok(())
         })
     }
@@ -1039,6 +1066,10 @@ impl crate::consensus_driver::Storage for OwnedStorage {
         self.store.read_control_state()
     }
 
+    fn out_of_space(&self) -> bool {
+        self.store.out_of_space()
+    }
+
     fn close(self) -> io::Result<()> {
         self.store.close()
     }
@@ -1236,6 +1267,13 @@ impl OwnedVoteStore {
     #[must_use]
     pub const fn state(&self) -> HardState {
         self.state
+    }
+
+    /// Whether this store stopped because its disk was full. Opening it again recovers all that
+    /// it acknowledged.
+    #[must_use]
+    pub fn out_of_space(&self) -> bool {
+        self.status.load(Ordering::SeqCst) == OUT_OF_SPACE
     }
 
     // Keep the immediate transaction and its rejection/poisoning boundary
@@ -2143,7 +2181,7 @@ impl OwnedVoteStore {
     /// # Errors
     /// Rejects regression; transaction failures permanently stop the handle.
     pub fn persist(&mut self, state: HardState) -> io::Result<()> {
-        if self.failed || self.status.load(Ordering::SeqCst) == 2 {
+        if self.failed || self.status.load(Ordering::SeqCst) >= FAILED {
             return Err(io::Error::other("owned vote store stopped"));
         }
         if state.term < self.state.term

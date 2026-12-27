@@ -76,6 +76,11 @@ pub trait Storage: Send + Unpin + 'static {
     /// Read failure is reported to the reader, not treated as empty state.
     fn read(&mut self) -> io::Result<Self::View>;
 
+    /// Whether an operation failed because the disk was full, and nothing else is wrong.
+    fn out_of_space(&self) -> bool {
+        false
+    }
+
     /// Release durable ownership.
     /// # Errors
     /// Reports incomplete cleanup.
@@ -120,9 +125,19 @@ pub struct Status {
     pub committed_voter_ids: Vec<NodeId>,
     pub last_log: Option<LogIdentity>,
     pub voted_for: Option<NodeId>,
+    /// Why the node stopped, if its storage failed.
+    pub failure: Option<StorageFailure>,
 }
 
-fn status(engine: &Engine) -> Status {
+/// A storage failure, which ends the node that had it: it can no longer say what is durable.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StorageFailure {
+    pub error: String,
+    /// The disk was full: a new node over the same store can take over once it is not.
+    pub out_of_space: bool,
+}
+
+fn status(engine: &Engine, failure: Option<StorageFailure>) -> Status {
     Status {
         term: engine.term(),
         leader: engine.leader_hint(),
@@ -151,6 +166,7 @@ fn status(engine: &Engine) -> Status {
             }),
         last_log: engine.last_log(),
         voted_for: engine.hard_state().voted_for,
+        failure,
     }
 }
 
@@ -197,7 +213,7 @@ enum Completion<V> {
     Compacted(Option<(LogIdentity, StoredMembership)>),
     Snapshot(NodeId, Term, u64, Option<SnapshotObject>),
     Read(u64, io::Result<V>),
-    Failed,
+    Failed(StorageFailure),
 }
 
 /// A running consensus node.
@@ -236,7 +252,7 @@ impl<V: Send + Unpin + 'static> Driver<V> {
         T: Transport,
     {
         let (commands, inbox) = mpsc::channel(INBOX_CAPACITY);
-        let (status_tx, status_rx) = watch::channel(status(&engine));
+        let (status_tx, status_rx) = watch::channel(status(&engine, None));
         let loopback = commands.downgrade();
         let task = bmux_plugin_sdk::rt::spawn(async move {
             run(Run {
@@ -363,6 +379,7 @@ struct Loop<V> {
     reads: BTreeMap<u64, oneshot::Sender<Result<V, ClientError>>>,
     applied_since_compaction: u64,
     compacting: bool,
+    failure: Option<StorageFailure>,
 }
 
 const fn reply_key(message: &Message) -> Option<(u8, u64)> {
@@ -412,6 +429,7 @@ async fn run<S: Storage, T: Transport>(run: Run<S, T>) {
         reads: BTreeMap::new(),
         applied_since_compaction: 0,
         compacting: false,
+        failure: None,
     };
     let mut effects = initial;
     loop {
@@ -424,7 +442,7 @@ async fn run<S: Storage, T: Transport>(run: Run<S, T>) {
             &loopback,
             &mut jitter,
         );
-        let _ = status.send(self::status(&engine));
+        let _ = status.send(self::status(&engine, state.failure.clone()));
         if stopped {
             fail_all(&mut state, engine.stopped());
             break;
@@ -554,7 +572,10 @@ fn on_completion<V>(
 ) -> Vec<Effect> {
     match completion {
         Completion::Durable(id) => engine.handle(Input::Persisted { id }),
-        Completion::Failed => engine.handle(Input::PersistFailed { id: u64::MAX }),
+        Completion::Failed(failure) => {
+            state.failure = Some(failure);
+            engine.handle(Input::PersistFailed { id: u64::MAX })
+        }
         Completion::Applied(through, outcomes) => {
             let outcomes = outcomes
                 .into_iter()
@@ -788,7 +809,10 @@ async fn storage_worker<S: Storage>(
                 }
                 Operation::Install(id, from, last_included, membership) => owned
                     .install_snapshot(from, last_included, &membership)
-                    .map(|()| Completion::Durable(id)),
+                    .map(|()| {
+                        switchy_log::info!(%from, index = last_included.index.0, "consensus snapshot installed");
+                        Completion::Durable(id)
+                    }),
                 Operation::Apply(through) => owned
                     .apply(through)
                     .map(|outcomes| Completion::Applied(through, outcomes)),
@@ -801,18 +825,22 @@ async fn storage_worker<S: Storage>(
             (owned, completion)
         })
         .await;
-        let Ok((owned, completion)) = joined else {
-            let _ = completions.send(Completion::Failed);
-            failed = true;
-            continue;
+        let completion = match joined {
+            Ok((owned, completion)) => {
+                let completion = completion.map_err(|error| StorageFailure {
+                    error: error.to_string(),
+                    out_of_space: owned.out_of_space(),
+                });
+                storage = Some(owned);
+                completion
+            }
+            Err(error) => Err(StorageFailure {
+                error: error.to_string(),
+                out_of_space: false,
+            }),
         };
-        storage = Some(owned);
-        if let Ok(completion) = completion {
-            let _ = completions.send(completion);
-        } else {
-            failed = true;
-            let _ = completions.send(Completion::Failed);
-        }
+        failed = completion.is_err();
+        let _ = completions.send(completion.unwrap_or_else(Completion::Failed));
     }
     if let Some(storage) = storage {
         let _ = bmux_plugin_sdk::rt::spawn_blocking_for_operation(

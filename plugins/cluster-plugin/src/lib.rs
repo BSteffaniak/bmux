@@ -274,6 +274,7 @@ async fn settled_local_consensus_member(
     }
 }
 
+/// Starts this member's consensus node, and a new one whenever its disk was full.
 async fn ensure_persistent_consensus_runtime(
     caller: Arc<bmux_plugin::TypedServiceCaller>,
     state_dir: PathBuf,
@@ -282,11 +283,85 @@ async fn ensure_persistent_consensus_runtime(
     preflight: owned_vote_store::PreflightAdmission,
     trust: member_trust::Passes,
 ) -> Result<(), String> {
+    let registry = nodes.clone();
+    let start = move || {
+        start_consensus_node(
+            Arc::clone(&caller),
+            state_dir.clone(),
+            nodes.clone(),
+            Arc::clone(&bootstrap),
+            preflight.clone(),
+            trust.clone(),
+        )
+    };
+    let Some(mut node) = start().await? else {
+        return Ok(());
+    };
+    bmux_plugin_sdk::rt::spawn(async move {
+        while release_out_of_space_node(&node, &registry).await {
+            let started = loop {
+                bmux_plugin_sdk::rt::time::sleep(OUT_OF_SPACE_RETRY).await;
+                match start().await {
+                    Ok(started) => break started,
+                    Err(error) => {
+                        switchy_log::error!(%error, "consensus storage cannot be opened after its disk was full");
+                    }
+                }
+            };
+            let Some(started) = started else {
+                return;
+            };
+            node = started;
+            // The first report may be lost: the log can be on the same disk.
+            switchy_log::warn!(node_id = %node.node_id(), "consensus storage failed for want of disk space, and is open again");
+        }
+    });
+    Ok(())
+}
+
+/// How long to wait for room on a full disk before each attempt to go on.
+const OUT_OF_SPACE_RETRY: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Waits until `node` stops. If that is because its disk was full, releases its store and returns
+/// whether a new node can take over. A voter must not need its server restarted for that: the
+/// others would be one failure closer to having no quorum, and nobody would know.
+async fn release_out_of_space_node(
+    node: &consensus_runtime::ConsensusNode,
+    nodes: &consensus_network::ConsensusNodeRegistry,
+) -> bool {
+    let Some(failure) = node.storage_failure().await else {
+        return false;
+    };
+    let node_id = node.node_id();
+    switchy_log::error!(%node_id, error = %failure.error, out_of_space = failure.out_of_space, "consensus storage failed");
+    if !failure.out_of_space {
+        return false;
+    }
+    // Calls still in flight hold the store a little longer.
+    let released = match node.shutdown().await {
+        Ok(()) => nodes.remove(node_id).map(|_| ()),
+        Err(error) => Err(error),
+    };
+    if let Err(error) = &released {
+        switchy_log::error!(%node_id, %error, "consensus storage stays closed until the server restarts");
+    }
+    released.is_ok()
+}
+
+/// Starts this member's consensus node, unless it has none or runs one.
+async fn start_consensus_node(
+    caller: Arc<bmux_plugin::TypedServiceCaller>,
+    state_dir: PathBuf,
+    nodes: consensus_network::ConsensusNodeRegistry,
+    bootstrap: Arc<switchy_async::sync::Mutex<()>>,
+    preflight: owned_vote_store::PreflightAdmission,
+    trust: member_trust::Passes,
+) -> Result<Option<consensus_runtime::ConsensusNode>, String> {
     let _start_guard = bootstrap.lock().await;
     let Some((cluster_id, identity, member, single_member)) =
         settled_local_consensus_member(caller.as_ref()).await?
     else {
-        return Ok(());
+        return Ok(None);
     };
     let endpoint = member.endpoint.clone().ok_or_else(|| {
         format!(
@@ -296,7 +371,7 @@ async fn ensure_persistent_consensus_runtime(
     })?;
     let node_id = *identity.node_id();
     if nodes.contains(node_id)? {
-        return Ok(());
+        return Ok(None);
     }
     // A sole member founds the cluster in a fresh owned store; any other voter
     // starts empty and is admitted by the leader. Existing stores are opened.
@@ -383,11 +458,12 @@ async fn ensure_persistent_consensus_runtime(
         reconcile_member_trust(trust, trust_caller, trust_node, trust_nodes, local_node_id).await;
     });
     bmux_plugin_sdk::rt::spawn(dedup_pruning::run(node.clone()));
+    let reconciler_node = node.clone();
     bmux_plugin_sdk::rt::spawn(async move {
-        worker_reconciler::run(caller, identity, node, nodes).await;
+        worker_reconciler::run(caller, identity, reconciler_node, nodes).await;
     });
     switchy_log::info!(%node_id, %endpoint, "cluster consensus node started");
-    Ok(())
+    Ok(Some(node))
 }
 
 /// Reconcile member transport trust as this plugin (its activation caller),

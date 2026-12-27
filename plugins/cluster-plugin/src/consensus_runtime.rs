@@ -462,6 +462,10 @@ impl Storage for RuntimeStorage {
         self.refresh()
     }
 
+    fn out_of_space(&self) -> bool {
+        self.inner.out_of_space()
+    }
+
     fn close(self) -> io::Result<()> {
         self.inner.close()
     }
@@ -919,6 +923,13 @@ impl ConsensusNode {
     #[must_use]
     pub fn status_watch(&self) -> switchy_async::sync::watch::Receiver<Status> {
         self.inner.status.clone()
+    }
+
+    /// Waits until this node stops; returns why, if its storage failed.
+    pub async fn storage_failure(&self) -> Option<crate::consensus_driver::StorageFailure> {
+        let mut status = self.status_watch();
+        while status.changed().await.is_ok() {}
+        status.borrow().failure.clone()
     }
 
     /// Waits until this node knows a leader other than the one `seen` named

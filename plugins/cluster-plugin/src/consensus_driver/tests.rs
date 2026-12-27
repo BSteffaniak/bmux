@@ -15,6 +15,7 @@ struct Disk {
     entries: Vec<Entry>,
     commit: Option<LogIdentity>,
     applied: Option<LogIdentity>,
+    full: bool,
 }
 
 struct MemoryStorage(Arc<Mutex<Disk>>);
@@ -24,6 +25,9 @@ impl Storage for MemoryStorage {
 
     fn write(&mut self, write: &Write) -> io::Result<()> {
         let mut disk = self.0.lock().unwrap();
+        if disk.full {
+            return Err(io::ErrorKind::StorageFull.into());
+        }
         if let Some(state) = write.hard_state {
             disk.hard_state = Some(state);
         }
@@ -74,6 +78,10 @@ impl Storage for MemoryStorage {
 
     fn read(&mut self) -> io::Result<Self::View> {
         Ok(self.0.lock().unwrap().applied)
+    }
+
+    fn out_of_space(&self) -> bool {
+        self.0.lock().unwrap().full
     }
 
     fn close(self) -> io::Result<()> {
@@ -132,6 +140,7 @@ fn founding(voters: &[u64]) -> Disk {
         }],
         commit: Some(identity),
         applied: None,
+        full: false,
     }
 }
 
@@ -513,4 +522,35 @@ async fn owned_driver_compacts_while_serving_and_recovers_from_the_snapshot() {
     driver.propose(create_workspace(150, 250)).await.unwrap();
     assert_eq!(driver.read().await.unwrap().workspaces.len(), 13);
     driver.shutdown().await;
+}
+
+#[switchy_async::test]
+async fn a_node_whose_disk_was_full_says_so_and_a_new_one_goes_on() {
+    let cluster = Cluster::new(&[1]);
+    let id = cluster.leader(&BTreeSet::new()).await;
+    let driver = cluster.driver(id);
+    driver.propose(b"before".to_vec()).await.unwrap();
+    let full = |full| cluster.disks[&id].lock().unwrap().full = full;
+
+    full(true);
+    assert!(matches!(
+        driver.propose(b"lost".to_vec()).await,
+        Err(ClientError::Stopped(_))
+    ));
+    let mut status = driver.watch();
+    while status.changed().await.is_ok() {}
+    let failure = status.borrow().failure.clone().expect("a reason");
+    assert!(failure.out_of_space, "{failure:?}");
+
+    full(false);
+    drop(driver);
+    cluster.stop(id).await;
+    cluster.down.lock().unwrap().clear();
+    cluster.start(id);
+    cluster.leader(&BTreeSet::new()).await;
+    let driver = cluster.driver(id);
+    assert_eq!(
+        driver.propose(b"after".to_vec()).await,
+        Ok(b"after".to_vec())
+    );
 }
