@@ -51,6 +51,7 @@ use bmux_clients_plugin_api::clients_selection_commands_v1;
 use bmux_clients_plugin_api::clients_selection_state_v1::{Selection, SelectionError};
 use bmux_clients_plugin_api::clients_state::{ClientQueryError, ClientSummary};
 use bmux_clients_plugin_api::clients_watching_v1::{self, Watching};
+use bmux_contexts_plugin_api::contexts_events::{self, ContextEvent};
 use bmux_plugin::{EventBus, ServiceCaller};
 use bmux_plugin_sdk::author::{self, Activation, Call, Declarations, Plugin};
 use bmux_plugin_sdk::host_points::extension_points::connections_v1 as connections;
@@ -69,6 +70,7 @@ use declaration::provides::{
     clients_selection_state_v1, clients_session_removal_v1, clients_state,
     clients_view_visibility_v1,
 };
+use switchy_async::sync::broadcast::{Receiver, error::RecvError};
 use switchy_thread::sync::Arc;
 use switchy_uuid::Uuid;
 
@@ -1682,11 +1684,6 @@ async fn set_following_of(
                 initial_target_context,
                 initial_target_session,
             );
-            let _ = follow_state.sync_followers_from_leader(
-                leader_client_id,
-                initial_target_context,
-                initial_target_session,
-            );
             let moved = events.hand_off(&mut follow_state);
             drop(follow_state);
             moved
@@ -1735,14 +1732,12 @@ fn spawn_follow_observer(
     events: ClientEvents,
     host: PluginHostServices,
 ) -> std::result::Result<(), PluginCommandError> {
-    use bmux_contexts_plugin_api::contexts_events::{self, ContextEvent};
-    use switchy_async::sync::broadcast::error::RecvError;
     tasks
         .spawn_background(
             "clients-follow-observer",
             move |mut cancellation| async move {
                 let kind = contexts_events::EVENT_KIND;
-                let mut receiver = switchy_async::select! {
+                let mut announcements = switchy_async::select! {
                     () = cancellation.cancelled() => return Ok(()),
                     ready = bus.subscribe_when_registered::<ContextEvent>(&kind) => match ready {
                         Ok(receiver) => receiver,
@@ -1753,38 +1748,63 @@ fn spawn_follow_observer(
                     }
                 };
                 loop {
-                    let event = switchy_async::select! {
+                    let next = switchy_async::select! {
                         () = cancellation.cancelled() => return Ok(()),
-                        event = receiver.recv() => event,
-                    };
-                    let event = match event {
-                        Ok(event) => event,
-                        Err(RecvError::Lagged(_)) => continue,
-                        Err(RecvError::Closed) => return Ok(()),
-                    };
-                    let ContextEvent::SessionActiveContextChanged {
-                        session_id,
-                        context_id,
-                        initiator_client_id: Some(leader),
-                    } = *event
-                    else {
-                        continue;
+                        next = announcements.recv() => next,
                     };
                     // Each step runs to completion, as a blocking step did. The
                     // activation's host services mint a fresh invocation per
                     // call and fail closed once teardown begins.
-                    follow_leader(
-                        &events,
-                        &host,
-                        ClientId(leader),
-                        context_id,
-                        SessionId(session_id),
-                    )
-                    .await;
+                    if matches!(next, Err(RecvError::Closed)) {
+                        return Ok(());
+                    }
+                    handle_announcement(&events, &host, &mut announcements, next).await;
                 }
             },
         )
         .map_err(PluginCommandError::failed)
+}
+
+/// Move the followers of the leader whose new tab was announced; after
+/// missed announcements, every follower.
+async fn handle_announcement(
+    events: &ClientEvents,
+    host: &impl Host,
+    announcements: &mut Receiver<Arc<ContextEvent>>,
+    next: Result<Arc<ContextEvent>, RecvError>,
+) {
+    match next.as_deref() {
+        Ok(&ContextEvent::SessionActiveContextChanged {
+            session_id,
+            context_id,
+            initiator_client_id: Some(leader),
+        }) => {
+            let (leader, session) = (ClientId(leader), SessionId(session_id));
+            follow_leader(events, host, leader, context_id, session).await;
+        }
+        Err(RecvError::Lagged(_)) => {
+            // What is still queued is older than what the leaders show now.
+            *announcements = announcements.resubscribe();
+            follow_all_leaders(events, host).await;
+        }
+        Ok(_) | Err(RecvError::Closed) => {}
+    }
+}
+
+/// Move every global follower to the tab its leader shows now, for when
+/// announcements were missed. Along a chain each move is announced, which
+/// moves the next follower.
+async fn follow_all_leaders(events: &ClientEvents, host: &impl Host) {
+    let leaders = events
+        .state
+        .as_ref()
+        .and_then(|state| state.read().ok().map(|state| state.global_leaders()))
+        .unwrap_or_default();
+    for leader in leaders {
+        if let Some((Some(context), Some(session))) = leader_selection(events, host, leader).await {
+            follow_leader(events, host, leader, context, session).await;
+        }
+    }
 }
 
 /// Move every global follower of `leader` to the leader's new tab: the
@@ -2275,5 +2295,255 @@ mod participant_contribution_tests {
         )
         .expect("participant contribution");
         assert_eq!(data.participants, [super::CLIENTS_STATEFUL_ID.as_str()]);
+    }
+}
+
+#[cfg(test)]
+mod follow_tests {
+    use super::*;
+    use bmux_plugin_sdk::{PluginError, ServiceKind, decode_service_message as decode};
+    use std::collections::BTreeMap;
+    use std::sync::Mutex;
+    use switchy_async::sync::broadcast::error::TryRecvError;
+
+    const fn client(id: u128) -> ClientId {
+        ClientId(Uuid::from_u128(id))
+    }
+
+    /// Of a tab, which here has the id of its session.
+    const fn tab(id: u128) -> Uuid {
+        Uuid::from_u128(100 + id)
+    }
+
+    /// The contexts and sessions plugins: each client's tab, announced on the
+    /// bus as it is selected.
+    #[derive(Clone)]
+    struct Tabs {
+        bus: Arc<EventBus>,
+        selected: Arc<Mutex<BTreeMap<Uuid, Uuid>>>,
+    }
+
+    impl Tabs {
+        fn select(&self, client: Uuid, tab: Uuid) {
+            self.selected.lock().unwrap().insert(client, tab);
+            let _ = self.bus.emit(
+                &contexts_events::EVENT_KIND,
+                ContextEvent::SessionActiveContextChanged {
+                    session_id: tab,
+                    context_id: tab,
+                    initiator_client_id: Some(client),
+                },
+            );
+        }
+
+        fn of(&self, client: ClientId) -> Option<Uuid> {
+            self.selected.lock().unwrap().get(&client.0).copied()
+        }
+    }
+
+    impl ServiceCaller for Tabs {
+        fn call_service_raw(
+            &self,
+            _: &str,
+            _: ServiceKind,
+            interface: &str,
+            operation: &str,
+            payload: Vec<u8>,
+        ) -> bmux_plugin_sdk::Result<Vec<u8>> {
+            use bmux_contexts_plugin_api::{
+                contexts_bindings_v1 as bindings, contexts_client_selection_v1 as selection,
+                contexts_commands::{ContextAck, SelectContextError},
+            };
+            use bmux_plugin_sdk::encode_service_message as encode;
+            use bmux_sessions_plugin_api::sessions_commands::{ReconcileError, SessionAck};
+            match operation {
+                "select-for-client" => {
+                    let request: selection::client::SelectForClientRequest = decode(&payload)?;
+                    self.select(request.client_id, request.context_id);
+                    encode(&Ok::<_, SelectContextError>(ContextAck {
+                        id: request.context_id,
+                        session_id: Some(request.context_id),
+                    }))
+                }
+                "selected-for-client" => {
+                    let request: bindings::client::SelectedForClientRequest = decode(&payload)?;
+                    encode(&self.of(ClientId(request.client_id)))
+                }
+                "list-session-bindings" => encode(
+                    &(1..=9)
+                        .map(|id| bindings::ContextSessionBinding {
+                            context_id: tab(id),
+                            session_id: tab(id),
+                        })
+                        .collect::<Vec<_>>(),
+                ),
+                "record-for-client" => encode(&true),
+                "reconcile-client-membership" => {
+                    encode(&Ok::<_, ReconcileError>(SessionAck { id: Uuid::nil() }))
+                }
+                _ => panic!("unexpected {interface} {operation}"),
+            }
+        }
+
+        fn execute_kernel_request(
+            &self,
+            _: bmux_ipc::Request,
+        ) -> bmux_plugin_sdk::Result<bmux_ipc::ResponsePayload> {
+            Err(PluginError::UnsupportedHostOperation {
+                operation: "execute_kernel_request",
+            })
+        }
+    }
+
+    impl TypedDispatchClient for Tabs {
+        fn invoke_service_raw(
+            &mut self,
+            capability: &str,
+            _: bmux_ipc::InvokeServiceKind,
+            interface: &str,
+            operation: &str,
+            payload: Vec<u8>,
+        ) -> impl Future<Output = bmux_plugin_sdk::TypedDispatchClientResult<Vec<u8>>> + Send
+        {
+            std::future::ready(
+                self.call_service_raw(
+                    capability,
+                    ServiceKind::Command,
+                    interface,
+                    operation,
+                    payload,
+                )
+                .map_err(|error| {
+                    bmux_plugin_sdk::TypedDispatchClientError::from_host_error(
+                        interface.to_owned(),
+                        operation.to_owned(),
+                        &error,
+                    )
+                }),
+            )
+        }
+    }
+
+    /// Three clients, the tabs they show, and the follow observer's receiver
+    /// on a bus that keeps `capacity` announcements.
+    fn three(capacity: usize) -> (ClientEvents, Tabs, Receiver<Arc<ContextEvent>>) {
+        let bus = Arc::new(EventBus::new());
+        bus.register_channel_with_capacity::<ContextEvent>(contexts_events::EVENT_KIND, capacity);
+        let receiver = bus
+            .subscribe::<ContextEvent>(&contexts_events::EVENT_KIND)
+            .unwrap();
+        let mut follow = FollowState::default();
+        for id in 1..=3 {
+            follow.connect_client(client(id));
+        }
+        let events = ClientEvents::new(None, Some(Arc::new(SavedState::new(follow))));
+        let tabs = Tabs {
+            bus,
+            selected: Arc::default(),
+        };
+        (events, tabs, receiver)
+    }
+
+    async fn follow(
+        events: &ClientEvents,
+        tabs: &Tabs,
+        follower: u128,
+        leader: u128,
+    ) -> Result<ClientAck, SetFollowingError> {
+        let request = SetFollowingArgs {
+            target_client_id: Some(client(leader).0),
+            global: true,
+        };
+        set_following_of(events, tabs, Some(client(follower).0), &request).await
+    }
+
+    /// Handle announcements as the observer does until none is left; how many
+    /// there were.
+    async fn settle(
+        events: &ClientEvents,
+        tabs: &Tabs,
+        announcements: &mut Receiver<Arc<ContextEvent>>,
+    ) -> usize {
+        for handled in 0..100 {
+            let next = match announcements.try_recv() {
+                Err(TryRecvError::Empty) => return handled,
+                Err(TryRecvError::Lagged(missed)) => Err(RecvError::Lagged(missed)),
+                Err(TryRecvError::Closed) => panic!("the bus is open"),
+                Ok(event) => Ok(event),
+            };
+            handle_announcement(events, tabs, announcements, next).await;
+        }
+        panic!("the followers never settle: {:?}", tabs.selected);
+    }
+
+    #[switchy_async::test]
+    async fn a_circle_of_followers_is_refused_and_the_rest_settles() {
+        let (events, tabs, mut receiver) = three(64);
+        follow(&events, &tabs, 2, 1).await.unwrap();
+        // The pair, then the circle of three.
+        follow(&events, &tabs, 1, 2).await.unwrap_err();
+        follow(&events, &tabs, 3, 2).await.unwrap();
+        let refused = follow(&events, &tabs, 1, 3).await.unwrap_err();
+        assert!(
+            matches!(&refused, SetFollowingError::Denied { reason } if reason.contains("already follows")),
+            "{refused:?}"
+        );
+
+        // Two quick switches of the first reach the whole chain, once each.
+        tabs.select(client(1).0, tab(1));
+        tabs.select(client(1).0, tab(2));
+        assert_eq!(settle(&events, &tabs, &mut receiver).await, 6);
+        for id in 1..=3 {
+            assert_eq!(tabs.of(client(id)), Some(tab(2)), "client {id}");
+        }
+
+        // Once the second stops following, the first may follow the third.
+        let stop = SetFollowingArgs {
+            target_client_id: None,
+            global: false,
+        };
+        set_following_of(&events, &tabs, Some(client(2).0), &stop)
+            .await
+            .unwrap();
+        follow(&events, &tabs, 1, 3).await.unwrap();
+    }
+
+    /// The leader's switch is not announced yet when another client starts to
+    /// follow it: that moves the other followers all the same.
+    #[switchy_async::test]
+    async fn a_new_follower_leaves_the_others_to_the_announcement() {
+        let (events, tabs, mut receiver) = three(64);
+        tabs.select(client(1).0, tab(1));
+        follow(&events, &tabs, 3, 1).await.unwrap();
+        settle(&events, &tabs, &mut receiver).await;
+        assert_eq!(tabs.of(client(3)), Some(tab(1)));
+
+        tabs.select(client(1).0, tab(2));
+        follow(&events, &tabs, 2, 1).await.unwrap();
+        settle(&events, &tabs, &mut receiver).await;
+        for id in 1..=3 {
+            assert_eq!(tabs.of(client(id)), Some(tab(2)), "client {id}");
+        }
+    }
+
+    #[switchy_async::test]
+    async fn followers_that_missed_announcements_read_their_leaders_tab() {
+        // The bus keeps two announcements: those of the leader's switch are
+        // gone once others came.
+        let (events, tabs, mut receiver) = three(2);
+        follow(&events, &tabs, 2, 1).await.unwrap();
+        follow(&events, &tabs, 3, 2).await.unwrap();
+        tabs.select(client(1).0, tab(1));
+        settle(&events, &tabs, &mut receiver).await;
+        assert_eq!(tabs.of(client(3)), Some(tab(1)));
+
+        tabs.select(client(1).0, tab(2));
+        for _ in 0..4 {
+            tabs.select(client(9).0, tab(3));
+        }
+        settle(&events, &tabs, &mut receiver).await;
+        for id in 1..=3 {
+            assert_eq!(tabs.of(client(id)), Some(tab(2)), "client {id}");
+        }
     }
 }

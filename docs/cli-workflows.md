@@ -57,6 +57,7 @@ bmux list-clients
 bmux follow <client-uuid>                     # your attached terminal follows
 bmux follow <client-uuid> --client <your-id>  # with several attachments, name one
 bmux unfollow
+# With --global, a client that already follows you, even through others, is refused.
 
 # Remote access: pair a device once (host side)
 bmux remote enable

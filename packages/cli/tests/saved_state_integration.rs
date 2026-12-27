@@ -491,3 +491,88 @@ async fn a_command_that_keeps_starting_programs_is_saved_once() {
     drop(client);
     env.finish();
 }
+
+/// Make a tab named `name`; its id and its session's.
+async fn add_tab(client: &mut BmuxClient, name: &str) -> (Uuid, Uuid) {
+    let tab = bmux_tabs_plugin_api::tabs_commands::client::new_tab(client, Some(name.to_owned()))
+        .await
+        .expect("new tab request")
+        .expect("make a tab")
+        .id
+        .expect("a new tab has an id");
+    let tab = Uuid::parse_str(&tab).expect("a tab id");
+    let session =
+        bmux_contexts_plugin_api::contexts_bindings_v1::client::list_session_bindings(client)
+            .await
+            .expect("list bindings")
+            .into_iter()
+            .find(|binding| binding.context_id == tab)
+            .expect("the tab runs a session")
+            .session_id;
+    (tab, session)
+}
+
+/// Clients that follow each other in a circle would move one another for
+/// ever, so the last of them is refused; a chain follows its first client.
+#[switchy_async::test]
+async fn a_chain_of_followers_settles_and_a_circle_is_refused() {
+    use bmux_clients_plugin_api::{
+        clients_commands::client::set_following, clients_state::client::current_client,
+    };
+    use bmux_contexts_plugin_api::{
+        contexts_activation_v1::client::activate, contexts_bindings_v1::client::selected_for_client,
+    };
+    let mut env = server("follow-circle", "debounce-ms = 200");
+    env.start();
+    let (mut clients, mut ids) = (Vec::new(), Vec::new());
+    for _ in 0..3 {
+        let mut client = connect(&env).await;
+        let current = current_client(&mut client).await.expect("identity request");
+        ids.push(current.expect("a connected client").id);
+        clients.push(client);
+    }
+    let (first, _) = add_tab(&mut clients[0], "first").await;
+    let (second, _) = add_tab(&mut clients[0], "second").await;
+    for follower in [1, 2] {
+        set_following(&mut clients[follower], Some(ids[follower - 1]), true)
+            .await
+            .expect("follow request")
+            .expect("follow the one before");
+    }
+    for last in [1, 2] {
+        let refused = set_following(&mut clients[0], Some(ids[last]), true)
+            .await
+            .expect("follow request")
+            .expect_err("a circle is refused");
+        assert!(
+            format!("{refused:?}").contains("already follows"),
+            "{refused:?}"
+        );
+    }
+
+    for tab in [first, second, first, second] {
+        activate(&mut clients[0], tab)
+            .await
+            .expect("activate request")
+            .expect("activate the tab");
+    }
+    let deadline = Instant::now() + support::HANG_GUARD;
+    let mut since = Instant::now();
+    while since.elapsed() < Duration::from_millis(500) {
+        let mut shown = Vec::new();
+        for id in &ids {
+            shown.push(
+                selected_for_client(&mut clients[0], *id)
+                    .await
+                    .expect("selection request"),
+            );
+        }
+        if shown != [Some(second); 3] {
+            since = Instant::now();
+        }
+        assert!(Instant::now() < deadline, "never settled: {shown:?}");
+        switchy_async::time::sleep(Duration::from_millis(10)).await;
+    }
+    drop(clients);
+    env.finish();
+}

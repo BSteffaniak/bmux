@@ -209,7 +209,8 @@ impl FollowState {
     /// # Errors
     ///
     /// Returns a static error message when the follower equals the
-    /// leader or when either client is not connected.
+    /// leader, when either client is not connected, or when a global follow
+    /// would close a circle: each member would move the next for ever.
     pub fn start_follow(
         &mut self,
         follower_client_id: ClientId,
@@ -224,6 +225,9 @@ impl FollowState {
         }
         if !self.connected_clients.contains(&follower_client_id) {
             return Err("follower client not connected");
+        }
+        if global && self.follows_globally(leader_client_id, follower_client_id) {
+            return Err("target client already follows this one, directly or through others");
         }
 
         self.follows.insert(
@@ -243,6 +247,28 @@ impl FollowState {
         }
 
         Ok((None, None))
+    }
+
+    /// Whether `leader`'s tab moves `follower`, directly or through others.
+    /// Global follows never form a circle, so this ends.
+    fn follows_globally(&self, follower: ClientId, leader: ClientId) -> bool {
+        let next = |client: &ClientId| {
+            self.follows
+                .get(client)
+                .filter(|entry| entry.global)
+                .map(|entry| entry.leader_client_id)
+        };
+        std::iter::successors(next(&follower), next).any(|client| client == leader)
+    }
+
+    /// The clients whose tab others follow, each once.
+    #[must_use]
+    pub fn global_leaders(&self) -> BTreeSet<ClientId> {
+        self.follows
+            .values()
+            .filter(|entry| entry.global)
+            .map(|entry| entry.leader_client_id)
+            .collect()
     }
 
     /// Dissolve the follow relationship, returning true if one existed.
