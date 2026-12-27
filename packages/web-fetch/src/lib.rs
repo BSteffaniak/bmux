@@ -18,7 +18,8 @@
 //!
 //! I/O stays behind [`Transport`] (async) or [`BlockingTransport`]; the fetcher reads
 //! no clock of its own ([`FetchHost::now`]). [`loopback::LoopbackNetwork`] is an
-//! in-process network for tests, and `switchy_transport` (feature `switchy-http`)
+//! in-process network for tests, [`scripted::ScriptedTransport`] one whose answers come piece by
+//! piece when the test says so, and `switchy_transport` (feature `switchy-http`)
 //! runs over `switchy_http`'s native client.
 
 #![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
@@ -28,6 +29,7 @@
 pub mod base64;
 pub mod blocking;
 pub mod body;
+mod cached_body;
 pub mod cookies;
 pub mod cors;
 pub mod csp;
@@ -47,6 +49,7 @@ pub mod policy;
 pub mod referrer;
 pub mod request;
 pub mod response;
+pub mod scripted;
 pub mod sha512;
 pub mod site;
 pub mod sri;
@@ -68,7 +71,7 @@ pub use request::{
     Priority, RedirectMode, Referrer, Request, RequestOrigin,
 };
 pub use response::{Response, ResponseType};
-pub use transport::{BlockingTransport, HttpRequest, HttpResponse, Transport};
+pub use transport::{BlockingTransport, HttpRequest, HttpResponse, StreamingTransport, Transport};
 
 /// Re-exported so hosts can build URLs without naming `switchy_url` themselves.
 pub use switchy_url::{Origin, Url};

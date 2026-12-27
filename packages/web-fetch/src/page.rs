@@ -9,14 +9,15 @@ use std::sync::Arc;
 use switchy_url::Url;
 
 use crate::blocking::BlockingFetcher;
+use crate::body::Body;
 use crate::error::{NetworkError, NetworkErrorKind};
-use crate::fetch::FetchConfig;
+use crate::fetch::{FetchConfig, Fetcher};
 use crate::headers::{HeaderList, isomorphic_decode};
 use crate::host::FetchHost;
 use crate::mime::{MimeType, SniffContext, SniffInput, sniff_in_context};
 use crate::request::{CredentialsMode, Destination, FetchClient, Mode, Request};
 use crate::response::{Response, ResponseType};
-use crate::transport::BlockingTransport;
+use crate::transport::{BlockingTransport, Transport};
 
 /// A loaded subresource.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -31,9 +32,9 @@ pub struct Asset {
     pub bytes: Vec<u8>,
 }
 
-/// What a script's `fetch()` / XHR receives.
+/// What a script's `fetch()` / XHR receives: with its whole body, or one still to be read.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ScriptResponse {
+pub struct ScriptResponse<B = Vec<u8>> {
     /// `Response.type`.
     pub response_type: &'static str,
     /// `Response.url`.
@@ -47,7 +48,7 @@ pub struct ScriptResponse {
     /// The visible headers in `Headers` iteration order (sorted, combined).
     pub headers: Vec<(String, String)>,
     /// The body.
-    pub body: Vec<u8>,
+    pub body: B,
 }
 
 /// A script request: what `new Request(input, init)` resolved to.
@@ -246,12 +247,45 @@ impl<B: BlockingTransport> PageFetcher<B> {
         Ok(response.status)
     }
 
-    /// Run a script's `fetch()` / XHR request.
+    /// Run a script's `fetch()` / XHR request, and read its whole body.
     ///
     /// # Errors
     ///
     /// * The network error (`TypeError: Failed to fetch` in script).
     pub fn fetch_script(&self, script: &ScriptRequest) -> Result<ScriptResponse, NetworkError> {
+        let request = self.script_request(script)?;
+        let (response, body) = self.fetcher.fetch_bytes(request)?;
+        Ok(script_response(&response, body))
+    }
+
+    /// Run a script's `fetch()` / XHR request over `fetcher` (see [`Fetcher::streaming`]) up to
+    /// the response's head, which a script may see: every check has passed. There is no body
+    /// where scripts get none (`opaque` responses, `HEAD`, 204).
+    ///
+    /// The document's policies are taken as they are now.
+    ///
+    /// # Errors
+    ///
+    /// * As [`Self::fetch_script`], in the future.
+    pub fn open_script<U: Transport + 'static>(
+        &self,
+        fetcher: &Fetcher<U>,
+        script: &ScriptRequest,
+    ) -> impl Future<Output = Result<ScriptResponse<Option<Body>>, NetworkError>> + Send + use<U, B>
+    {
+        let request = self.script_request(script);
+        let fetcher = fetcher.clone();
+        async move {
+            let mut response = fetcher.fetch(request?).await;
+            if let Some(error) = response.error.take() {
+                return Err(error);
+            }
+            let body = response.body.take();
+            Ok(script_response(&response, body))
+        }
+    }
+
+    fn script_request(&self, script: &ScriptRequest) -> Result<Request, NetworkError> {
         let url = self.resolve(&script.url)?;
         let mut request =
             Request::from_script(url, self.client.clone()).with_method(&script.method);
@@ -276,14 +310,13 @@ impl<B: BlockingTransport> PageFetcher<B> {
                     "GET and HEAD requests cannot have a body",
                 ));
             }
-            request.body = Some(crate::body::Body::Bytes(body.clone()));
+            request.body = Some(Body::Bytes(body.clone()));
         }
-        let (response, body) = self.fetcher.fetch_bytes(request)?;
-        Ok(script_response(&response, body))
+        Ok(request)
     }
 }
 
-fn script_response(response: &Response, body: Vec<u8>) -> ScriptResponse {
+fn script_response<B>(response: &Response, body: B) -> ScriptResponse<B> {
     let visible: HeaderList = response
         .header_list
         .iter()

@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use switchy_url::Url;
 
-use crate::body::Body;
+use crate::body::{Body, BoxFuture};
 use crate::error::NetworkError;
 use crate::headers::HeaderList;
 
@@ -58,6 +58,32 @@ pub trait Transport: Send + Sync {
         &self,
         request: HttpRequest,
     ) -> impl Future<Output = Result<HttpResponse, NetworkError>> + Send;
+}
+
+/// Performs single HTTP exchanges whose bodies are read while they come.
+///
+/// What it gives does its work elsewhere (on the host's network thread) and may be polled on
+/// any thread: it only waits there. Dropping the future or the body closes the exchange.
+pub trait StreamingTransport: Send + Sync {
+    /// Send `request` and return the response head, with its body as a [`Body::Stream`]. The
+    /// request's `timeout` is for the head: a body may take as long as it likes.
+    ///
+    /// Bodies hold little: a transport takes no more from the network than a few pieces ahead
+    /// of what was read.
+    fn open(&self, request: HttpRequest) -> BoxFuture<'static, Result<HttpResponse, NetworkError>>;
+}
+
+/// Adapts a [`StreamingTransport`] to [`Transport`].
+#[derive(Clone)]
+pub struct Streaming(pub std::sync::Arc<dyn StreamingTransport>);
+
+impl Transport for Streaming {
+    fn send(
+        &self,
+        request: HttpRequest,
+    ) -> impl Future<Output = Result<HttpResponse, NetworkError>> + Send {
+        self.0.open(request)
+    }
 }
 
 /// Performs single HTTP exchanges synchronously.

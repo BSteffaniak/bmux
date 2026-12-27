@@ -3,11 +3,13 @@
 //! HTTP-network fetch, over a [`Transport`].
 
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::SystemTime;
 
 use switchy_http_cache::{HttpCache, Lookup, MemoryStorage, Policy as CachePolicy, Storage as _};
 use switchy_url::{Origin, Url};
 
 use crate::body::{Body, BoxFuture, LimitedStream};
+use crate::cached_body::{Cache, CopiedStream, Copies, NewEntry};
 use crate::cookies::{CookieStore, context_for};
 use crate::cors::{
     PreflightCache, cors_check, needs_preflight, preflight_headers, validate_preflight,
@@ -88,9 +90,13 @@ struct Inner<T> {
     transport: T,
     host: Arc<dyn FetchHost>,
     config: FetchConfig,
-    preflight: Mutex<PreflightCache>,
-    cache: Option<Mutex<HttpCache<MemoryStorage>>>,
+    preflight: Arc<Mutex<PreflightCache>>,
+    cache: Option<Arc<Cache>>,
+    /// What is copied for the cache.
+    copies: Copies,
     semaphore: Semaphore,
+    /// Bodies that may be open at once, if they are counted apart from the exchanges.
+    bodies: Option<Semaphore>,
 }
 
 /// Runs fetches over a transport. Cheap to clone; clones share caches and limits.
@@ -122,6 +128,25 @@ fn lock<V>(mutex: &Mutex<V>) -> std::sync::MutexGuard<'_, V> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Whether the head says that the body has more bytes than one of the limits.
+fn is_too_long(
+    head: &switchy_http_cache::Response,
+    limit: Option<u64>,
+    cache_bytes: Option<usize>,
+) -> bool {
+    let length = head
+        .headers
+        .get("content-length")
+        .and_then(|value| value.trim().parse::<u64>().ok());
+    let cache_bytes = cache_bytes.and_then(|bytes| u64::try_from(bytes).ok());
+    length.is_some_and(|length| {
+        limit
+            .into_iter()
+            .chain(cache_bytes)
+            .any(|most| length > most)
+    })
+}
+
 /// Take the body from a (possibly filtered) response.
 fn take_body(response: &mut Response) -> Option<Body> {
     if response.body.is_some() {
@@ -135,20 +160,48 @@ impl<T: Transport> Fetcher<T> {
     #[must_use]
     pub fn new(transport: T, host: Arc<dyn FetchHost>, config: FetchConfig) -> Self {
         let cache = config.cache_bytes.map(|bytes| {
-            Mutex::new(HttpCache::new(
+            Arc::new(Mutex::new(HttpCache::new(
                 MemoryStorage::new(bytes),
                 CachePolicy::default(),
-            ))
+            )))
         });
         let semaphore = Semaphore::new(config.policy.limits.max_concurrent);
         Self {
             inner: Arc::new(Inner {
                 transport,
                 host,
+                copies: Copies::new(config.cache_bytes.unwrap_or(0)),
                 config,
-                preflight: Mutex::new(PreflightCache::new()),
+                preflight: Arc::default(),
                 cache,
                 semaphore,
+                bodies: None,
+            }),
+        }
+    }
+
+    /// A fetcher for responses that are read while they come: over `transport`, with the caches
+    /// of this one.
+    ///
+    /// An exchange counts as in flight until its head is there. Then its body counts as one of
+    /// the `max_bodies` that may be open, and further requests wait. The bound on the size of
+    /// bodies holds for those that are read as a whole, not for what passes through a stream.
+    ///
+    /// Its exchanges are not counted with those of this fetcher: a thread that blocks for one
+    /// here must not wait for others that it alone can finish.
+    #[must_use]
+    pub fn streaming<U: Transport>(&self, transport: U, max_bodies: usize) -> Fetcher<U> {
+        let config = self.inner.config.clone();
+        Fetcher {
+            inner: Arc::new(Inner {
+                transport,
+                host: Arc::clone(&self.inner.host),
+                semaphore: Semaphore::new(config.policy.limits.max_concurrent),
+                config,
+                preflight: Arc::clone(&self.inner.preflight),
+                cache: self.inner.cache.clone(),
+                copies: self.inner.copies.clone(),
+                bodies: Some(Semaphore::new(max_bodies)),
             }),
         }
     }
@@ -163,6 +216,13 @@ impl<T: Transport> Fetcher<T> {
     #[must_use]
     pub fn transport(&self) -> &T {
         &self.inner.transport
+    }
+
+    /// The bytes that unfinished copies of bodies for the HTTP cache take: never more than the
+    /// cache may have. A body whose copy has no room goes on without one.
+    #[must_use]
+    pub fn copied_bytes(&self) -> usize {
+        self.inner.copies.bytes()
     }
 
     /// The number of entries in the CORS-preflight cache.
@@ -959,22 +1019,19 @@ impl<T: Transport> Fetcher<T> {
                     )
                     && let Some(body) = forward.body.take()
                 {
-                    match body
-                        .read_all(self.inner.config.policy.limits.max_body_bytes)
+                    forward.body = match self
+                        .cached(
+                            cache,
+                            body,
+                            cache_request,
+                            head,
+                            [request_time, response_time],
+                        )
                         .await
                     {
-                        Ok(bytes) => {
-                            lock(cache).store(
-                                &cache_request,
-                                &head,
-                                bytes.clone(),
-                                request_time,
-                                response_time,
-                            );
-                            forward.body = Some(Body::Bytes(bytes));
-                        }
+                        Ok(body) => Some(body),
                         Err(e) => return Response::from_error(e),
-                    }
+                    };
                 }
             }
             result.unwrap_or(forward)
@@ -985,6 +1042,48 @@ impl<T: Transport> Fetcher<T> {
         response
     }
 
+    /// The `body` of a storable response, which goes to the cache: at once if it is there or
+    /// nobody will read it, else when its end was read.
+    async fn cached(
+        &self,
+        cache: &Arc<Cache>,
+        body: Body,
+        request: switchy_http_cache::Request,
+        head: switchy_http_cache::Response,
+        [request_time, response_time]: [SystemTime; 2],
+    ) -> Result<Body, NetworkError> {
+        let limit = self.inner.config.policy.limits.max_body_bytes;
+        let entry = NewEntry {
+            cache: Arc::clone(cache),
+            request,
+            head,
+            request_time,
+            response_time,
+        };
+        match body {
+            Body::Stream(inner)
+                if is_too_long(&entry.head, limit, self.inner.config.cache_bytes) =>
+            {
+                Ok(Body::Stream(inner))
+            }
+            Body::Stream(inner)
+                if !is_redirect_status(entry.head.status)
+                    && !is_null_body_status(entry.head.status) =>
+            {
+                let limit = limit.and_then(|limit| usize::try_from(limit).ok());
+                let copies = self.inner.copies.clone();
+                Ok(Body::Stream(Box::new(CopiedStream::new(
+                    inner, limit, entry, copies,
+                ))))
+            }
+            body => {
+                let bytes = body.read_all(limit).await?;
+                entry.store(bytes.clone());
+                Ok(Body::Bytes(bytes))
+            }
+        }
+    }
+
     /// HTTP-network fetch: one exchange through the transport.
     async fn http_network_fetch(
         &self,
@@ -992,6 +1091,10 @@ impl<T: Transport> Fetcher<T> {
         http_request: HttpRequest,
         include_credentials: bool,
     ) -> Response {
+        let slot = match &self.inner.bodies {
+            Some(bodies) => Some(bodies.acquire().await),
+            None => None,
+        };
         let permit = self.inner.semaphore.acquire().await;
         let url = http_request.url.clone();
         let limit = self.inner.config.policy.limits.max_body_bytes;
@@ -1014,9 +1117,13 @@ impl<T: Transport> Fetcher<T> {
                 }
                 Body::Bytes(bytes)
             }
-            Body::Stream(stream) => {
-                Body::Stream(Box::new(LimitedStream::new(stream, limit, permit)))
-            }
+            Body::Stream(stream) => Body::Stream(Box::new(match slot {
+                Some(slot) => {
+                    drop(permit);
+                    LimitedStream::new(stream, None, slot)
+                }
+                None => LimitedStream::new(stream, limit, permit),
+            })),
         });
         if include_credentials && let Some(store) = &self.inner.config.cookies {
             let fields: Vec<String> = response
