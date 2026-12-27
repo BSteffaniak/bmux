@@ -609,8 +609,11 @@ impl Plugin for WorkspacesPlugin {
                 .await
                 .map_err(|error| PluginCommandError::failed(format!("{error:?}")))?;
         }
-        self.snapshot
-            .install(snapshot::participant(&context, Arc::clone(&state)))?;
+        self.snapshot.install(snapshot::participant(
+            &context,
+            Arc::clone(&state),
+            Arc::clone(&events.writes),
+        ))?;
         events.states.install(&state);
         if let Some(bus) = &events.bus {
             bus.register_channel::<WorkspaceEvent>(workspaces_events::EVENT_KIND);

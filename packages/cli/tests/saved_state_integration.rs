@@ -846,3 +846,170 @@ async fn a_restore_keeps_running_workspaces_and_the_places_of_tabs() {
     drop(client);
     env.finish();
 }
+
+/// A tab comes back to its workspace also when that is missing too: it is
+/// there before the tab, which would be moved to another one otherwise.
+#[switchy_async::test]
+async fn a_restore_brings_tabs_back_to_a_closed_workspace() {
+    use bmux_tabs_plugin_api::{tabs_catalog_v1::client::list_tabs, tabs_commands};
+    use bmux_workspaces_plugin_api::{
+        workspaces_commands::client as commands,
+        workspaces_state::{WorkspaceSelector, client::list_workspaces},
+    };
+    let mut env = server("live-closed-workspace", "debounce-ms = 60000");
+    env.start();
+    let mut client = connect(&env).await;
+    let (stays, _) = add_tab(&mut client, "stays").await;
+    let closed = commands::new_workspace(&mut client, Some("closed".to_owned()))
+        .await
+        .expect("workspace request")
+        .expect("make a workspace")
+        .id;
+    let inside = ["one", "two", "three"];
+    let mut ids = Vec::new();
+    for name in inside {
+        ids.push(add_tab(&mut client, name).await.0);
+    }
+    support::assert_success(&env.run(&["server", "save"]), "save");
+    for tab in ids {
+        tabs_commands::client::kill_tab(&mut client, tab.to_string(), false)
+            .await
+            .expect("kill request")
+            .expect("end a tab");
+    }
+    let selector = WorkspaceSelector {
+        id: Some(closed),
+        name: None,
+    };
+    commands::kill_workspace(&mut client, selector)
+        .await
+        .expect("close request")
+        .expect("close the workspace");
+
+    // The tabs plugin looks for tabs without a workspace when tabs change, as
+    // they do here all through the restore.
+    let mut other = connect(&env).await;
+    let restored = std::cell::Cell::new(false);
+    let ((), ()) = switchy_async::join!(
+        async {
+            bmux_snapshot_plugin_api::snapshot_commands::client::restore_apply(&mut other)
+                .await
+                .expect("restore request")
+                .expect("restore into the running server");
+            restored.set(true);
+        },
+        async {
+            while !restored.get() {
+                for name in ["changes", "stays"] {
+                    rename(&mut client, stays, name).await;
+                }
+            }
+        }
+    );
+    // Nor is one moved after the restore.
+    let until = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < until {
+        let workspaces = list_workspaces(&mut client).await.expect("workspaces");
+        assert!(workspaces.iter().any(|workspace| workspace.id == closed));
+        let tabs = list_tabs(&mut client)
+            .await
+            .expect("tabs request")
+            .expect("list the tabs");
+        let there: Vec<&str> = tabs
+            .iter()
+            .filter(|tab| tab.workspace_id == closed)
+            .map(|tab| tab.name.as_str())
+            .filter(|name| inside.contains(name))
+            .collect();
+        assert_eq!(there, inside, "{tabs:?}");
+        switchy_async::time::sleep(Duration::from_millis(100)).await;
+    }
+    drop((client, other));
+    env.finish();
+}
+
+/// A floating pane of scope `server` is on every screen, so clients attached
+/// to other sessions are told when a restore brings it back.
+#[switchy_async::test]
+async fn a_restore_tells_attached_clients_of_a_pane_every_session_shows() {
+    use bmux_pane_runtime_plugin_api::{
+        attach_runtime_state::client::attach_layout_state,
+        pane_runtime_events::{EVENT_KIND, PaneEvent},
+        pane_runtime_floating_v1::{
+            FloatingPaneOptions, FloatingPlacement, client::create_pane as create_floating,
+        },
+    };
+    async fn shows(client: &mut BmuxClient, session: Uuid, pane: Uuid) -> bool {
+        let layout = attach_layout_state(client, session)
+            .await
+            .expect("layout request")
+            .expect("the layout");
+        let layout: Value = serde_json::from_slice(&layout.encoded).expect("a layout");
+        layout["scene"].to_string().contains(&pane.to_string())
+    }
+    let mut env = server("live-server-pane", "debounce-ms = 60000");
+    env.start();
+    let mut client = connect(&env).await;
+    let (_, session) = add_tab(&mut client, "shown").await;
+    let (owner, owner_session) = add_tab(&mut client, "owner").await;
+    attach(&mut client, session).await;
+    let options = FloatingPaneOptions {
+        target: None,
+        placement: FloatingPlacement {
+            x: None,
+            y: None,
+            w: None,
+            h: None,
+        },
+        z: None,
+        layer: None,
+        scope: Some("server".to_owned()),
+        name: None,
+        program: None,
+        args: Vec::new(),
+        cwd: None,
+    };
+    let pane = create_floating(&mut client, owner_session, options)
+        .await
+        .expect("floating request")
+        .expect("make a floating pane")
+        .pane_id;
+    assert!(shows(&mut client, session, pane).await);
+    support::assert_success(&env.run(&["server", "save"]), "save");
+    bmux_tabs_plugin_api::tabs_commands::client::kill_tab(&mut client, owner.to_string(), false)
+        .await
+        .expect("kill request")
+        .expect("end the owner");
+    assert!(!shows(&mut client, session, pane).await);
+    client.subscribe_events().await.expect("subscribe");
+    // What the end of the owner led to has arrived.
+    let mut quiet = 0;
+    while quiet < 5 {
+        let events = client.poll_events(64).await.expect("poll events");
+        quiet = if events.is_empty() { quiet + 1 } else { 0 };
+        switchy_async::time::sleep(Duration::from_millis(100)).await;
+    }
+
+    support::assert_success(
+        &env.run(&["server", "restore", "--yes"]),
+        "restore into the running server",
+    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut told = false;
+    while !told {
+        assert!(Instant::now() < deadline, "the client was not told");
+        for event in client.poll_events(64).await.expect("poll events") {
+            if let bmux_client::ServerEvent::PluginBusEvent { kind, payload } = event
+                && kind == EVENT_KIND.as_str()
+                && let Ok(PaneEvent::AttachViewChanged { session_id, .. }) =
+                    serde_json::from_slice(&payload)
+            {
+                told |= session_id == session;
+            }
+        }
+        switchy_async::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(shows(&mut client, session, pane).await);
+    drop(client);
+    env.finish();
+}

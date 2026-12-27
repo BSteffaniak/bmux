@@ -27,8 +27,8 @@ use switchy_thread::sync::{
 use crate::participant::Participant;
 use bmux_snapshot_plugin_api::envelope::{CombinedSnapshotEnvelope, SectionV1};
 use bmux_snapshot_plugin_api::session_sections::{
-    Torn, all_sessions, remove_sessions, remove_unreadable_sessions, saved_sessions,
-    saved_workspaces, whole_sessions,
+    CONTEXTS_SECTION_ID, Torn, WORKSPACES_SECTION_ID, all_sessions, remove_sessions,
+    remove_unreadable_sessions, saved_sessions, saved_workspaces, whole_sessions,
 };
 
 /// How often a save captures the sections before it mends what they disagree
@@ -838,7 +838,14 @@ impl BmuxSnapshotOrchestrator {
             wanted.sort();
             dependencies.insert(id.clone(), wanted);
         }
-        let restore_order = restore_order(&dependencies)?;
+        // The tabs plugin moves a tab whose workspace does not exist, so the
+        // workspaces come first. Only the order: contexts are restored without
+        // them too.
+        let mut order = dependencies.clone();
+        if let Some(before) = order.get_mut(CONTEXTS_SECTION_ID) {
+            before.push(WORKSPACES_SECTION_ID.to_owned());
+        }
+        let restore_order = restore_order(&order)?;
         let mut restored_ids = BTreeSet::new();
         let mut restored = 0usize;
         for id in restore_order {
@@ -1554,6 +1561,45 @@ mod tests {
             *restored.lock().unwrap(),
             vec![session_id.to_string(), pane_id.to_string()]
         );
+    }
+
+    /// The tabs plugin moves a tab whose workspace does not exist, so the
+    /// workspaces are there before the contexts, which do not depend on them.
+    #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn workspaces_are_restored_before_contexts_if_they_are_saved() {
+        use super::{CONTEXTS_SECTION_ID as CONTEXTS, WORKSPACES_SECTION_ID as WORKSPACES};
+        for saved in [&[CONTEXTS, WORKSPACES][..], &[CONTEXTS]] {
+            let restored = Arc::new(Mutex::new(Vec::new()));
+            let mut registry = StatefulPluginRegistry::new();
+            for id in [CONTEXTS, WORKSPACES] {
+                registry.push(StatefulPluginHandle::new(OrderedParticipant {
+                    id: PluginEventKind::from_static(id),
+                    dependencies: Vec::new(),
+                    restored: Arc::clone(&restored),
+                }));
+            }
+            let orchestrator = orchestrator_over(
+                None,
+                Arc::new(SnapshotDirtyFlag::new()),
+                Arc::new(RwLock::new(registry)),
+            );
+            let sections = saved
+                .iter()
+                .map(|id| bmux_snapshot_plugin_api::envelope::SectionV1 {
+                    id: (*id).to_owned(),
+                    version: 1,
+                    bytes: Vec::new(),
+                })
+                .collect();
+            let envelope =
+                bmux_snapshot_plugin_api::envelope::CombinedSnapshotEnvelope::build(sections)
+                    .unwrap();
+            let summary = orchestrator.apply_envelope(envelope).await.unwrap().summary;
+            assert_eq!(summary.failed_plugins, 0);
+            let mut expected = saved.to_vec();
+            expected.reverse();
+            assert_eq!(*restored.lock().unwrap(), expected);
+        }
     }
 
     /// A dependency counts when there is something of it to restore first. A

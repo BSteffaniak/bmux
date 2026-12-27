@@ -22,8 +22,14 @@ pub struct State {
 impl State {
     /// Add what `saved` has and this does not: the tabs here keep their
     /// places, and the saved ones follow in their order. A tab named in a
-    /// workspace it is not in is not shown there.
+    /// workspace it is not in is not shown there. A saved move that was not
+    /// finished goes on only for a tab that has no place here.
     fn add(&mut self, saved: Self) {
+        for (tab, workspace) in saved.pending {
+            if !self.orders.values().any(|order| order.contains(&tab)) {
+                self.pending.entry(tab).or_insert(workspace);
+            }
+        }
         for (workspace, tabs) in saved.orders {
             let order = self.orders.entry(workspace).or_default();
             for tab in tabs {
@@ -31,9 +37,6 @@ impl State {
                     order.push(tab);
                 }
             }
-        }
-        for (tab, workspace) in saved.pending {
-            self.pending.entry(tab).or_insert(workspace);
         }
     }
 }
@@ -398,7 +401,7 @@ mod tests {
         };
         state.add(State {
             orders: BTreeMap::from([(work, vec![a, ended, b]), (other, vec![ended])]),
-            pending: BTreeMap::from([(a, other), (ended, other)]),
+            pending: BTreeMap::from([(a, other), (b, other), (ended, other)]),
         });
         assert_eq!(
             state,
