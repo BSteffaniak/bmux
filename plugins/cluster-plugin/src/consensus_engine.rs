@@ -428,6 +428,10 @@ struct Leader {
     reads: Vec<ReadRound>,
     /// Membership change requested by a client, finished by the uniform entry.
     transition: Option<u64>,
+    /// Heartbeats sent since a quorum was last known to answer, and the sequence number the
+    /// answers must exceed to count. See [`Engine::check_quorum`].
+    unanswered: u32,
+    asked_from: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -930,6 +934,10 @@ impl Engine {
                 self.campaign(effects)
             }
             TimerKind::Heartbeat if generation == self.timers.1 && self.is_leader() => {
+                if !self.check_quorum() {
+                    self.step_down(self.hard_state.term, None, effects);
+                    return Ok(());
+                }
                 self.steady_round();
                 self.broadcast(true, effects);
                 self.reset_heartbeat_timer(effects);
@@ -937,6 +945,33 @@ impl Engine {
             }
             _ => Ok(()),
         }
+    }
+
+    /// Whether a quorum answered this leader within two of the longest election timeouts.
+    ///
+    /// A leader whose messages arrive but who hears no answers can commit nothing, and its
+    /// heartbeats keep the others from electing one that can: it must give up by itself.
+    fn check_quorum(&mut self) -> bool {
+        let patience = self.config.election_timeout.1 * 2;
+        let interval = self.config.heartbeat_interval;
+        let membership = self.effective_membership();
+        let Role::Leader(leader) = &mut self.role else {
+            return true;
+        };
+        leader.unanswered += 1;
+        if interval * leader.unanswered <= patience {
+            return true;
+        }
+        let answered = leader
+            .peers
+            .iter()
+            .filter(|(_, peer)| peer.acked > leader.asked_from)
+            .map(|(id, _)| *id)
+            .chain([self.id])
+            .collect();
+        leader.unanswered = 0;
+        leader.asked_from = self.seq;
+        membership.is_none_or(|stored| stored.membership.has_quorum(&answered))
     }
 
     // ----- elections ----------------------------------------------------------
@@ -1017,6 +1052,8 @@ impl Engine {
             peers: BTreeMap::new(),
             reads: Vec::new(),
             transition: None,
+            unanswered: 0,
+            asked_from: self.seq,
         };
         if let Some(membership) = self.effective_membership() {
             for peer in membership.membership.nodes().keys() {

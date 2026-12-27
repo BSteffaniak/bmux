@@ -915,3 +915,36 @@ fn campaigns_widen_the_election_range_until_leadership_is_steady() {
         assert_eq!(election_range(&cluster, 1), scaled(factor));
     }
 }
+
+#[test]
+fn a_leader_that_no_quorum_answers_steps_down() {
+    let mut cluster = Cluster::new(&[1, 2, 3], &[]);
+    cluster.elect(1);
+    let config = Config::default();
+    let patience = config.election_timeout.1.as_millis() * 2;
+    let rounds = patience.div_ceil(config.heartbeat_interval.as_millis()) + 1;
+    // One voter that answers is enough, for any time.
+    cluster.down.insert(node(3));
+    for _ in 0..rounds * 3 {
+        cluster.heartbeat(1);
+        cluster.settle();
+    }
+    assert!(cluster.engine(1).is_leader());
+
+    cluster.down.insert(node(2));
+    let mut last = Vec::new();
+    for _ in 0..rounds * 2 {
+        assert!(cluster.engine(1).is_leader());
+        last = cluster.heartbeat(1);
+        cluster.settle();
+        if !cluster.engine(1).is_leader() {
+            break;
+        }
+    }
+    assert!(!cluster.engine(1).is_leader());
+    assert_eq!(cluster.engine(1).leader_hint(), None);
+    // Its heartbeats end, which kept the others from an election, and it can campaign again.
+    assert!(sends_to(&last, node(2)).is_empty(), "{last:?}");
+    let campaigns = |effect: &Effect| matches!(effect, Effect::SetTimer { kind, .. } if *kind == TimerKind::Election);
+    assert!(last.iter().any(campaigns), "{last:?}");
+}
