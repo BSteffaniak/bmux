@@ -13,6 +13,11 @@ use none pay for none.
   are the abstract operations of the standard, step by step. What it needs of a
   host is at its top.
 
+- `FETCH` (`src/fetch.js`): the classes of the [Fetch Standard](https://fetch.spec.whatwg.org/)
+  (`fetch`, `Request`, `Response`, `Headers`) with `FormData`, `Blob` and
+  `File`. How servers are asked is the host's: it gives the head of a response
+  first and then its body in pieces. Only `bmux js` uses it yet.
+
 Streams cannot be transferred: `structuredClone` and `postMessage` refuse them
 with a `DataCloneError`, also in the list of what to transfer.
 

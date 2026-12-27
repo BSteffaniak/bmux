@@ -5,6 +5,7 @@
   "use strict";
   const LIMIT = 10000;
   let tests = [], waiting = [];
+  const completions = [];
   const { setTimeout, clearTimeout } = self;
 
   const shown = (value) => {
@@ -35,7 +36,7 @@
         this.message = text.split("\n")[0];
       }
       clearTimeout(this.timer);
-      for (const cleanup of this.cleanups) try { cleanup(); } catch {}
+      for (const cleanup of [...this.cleanups, ...completions.splice(0)]) try { cleanup(); } catch {}
       this.end();
     }
     step(callback, self = this, ...args) {
@@ -75,6 +76,10 @@
     // One after another, as testharness.js does.
     promise_test(callback, name) { waiting.push({ callback, name }); },
     step_timeout: setTimeout,
+    setup(callback) { if (typeof callback === "function") callback(); },
+    format_value: shown,
+    // (After the test that calls it: they run one after another.)
+    add_completion_callback(callback) { completions.push(callback); },
     garbageCollect: async () => { self.gc?.(); },
     createBuffer: (type, length) => (type === "ArrayBuffer" ? new ArrayBuffer(length) : new SharedArrayBuffer(length)),
 
@@ -84,6 +89,9 @@
     assert_not_equals(value, expected, message) { claim(!same(value, expected), message, `got ${shown(value)}`); },
     assert_less_than(value, expected, message) { claim(value < expected, message, `expected less than ${shown(expected)}, got ${shown(value)}`); },
     assert_greater_than(value, expected, message) { claim(value > expected, message, `expected more than ${shown(expected)}, got ${shown(value)}`); },
+    assert_less_than_equal(value, expected, message) { claim(value <= expected, message, `expected at most ${shown(expected)}, got ${shown(value)}`); },
+    assert_greater_than_equal(value, expected, message) { claim(value >= expected, message, `expected at least ${shown(expected)}, got ${shown(value)}`); },
+    assert_class_string(value, expected, message) { claim({}.toString.call(value) === `[object ${expected}]`, message, `expected ${expected}, got ${{}.toString.call(value)}`); },
     assert_array_equals(value, expected, message) {
       claim(typeof value === "object" && value !== null && "length" in value, message, `${shown(value)} is not an array`);
       claim(value.length === expected.length, message, `expected ${shown([...expected])}, got ${shown([...value])}`);
@@ -139,6 +147,19 @@
   if (typeof process === "object" && typeof process.on === "function") process.on("unhandledRejection", note);
   else self.addEventListener("unhandledrejection", (event) => { event.preventDefault(); note(event.reason); });
 
+  // The tests of forms ask this file of the tests' server for the body they send.
+  const ECHO = "/fetch/api/resources/echo-content.py";
+  if (typeof process === "object" && typeof self.fetch === "function") {
+    const { fetch } = self;
+    // A program has no address that others could be relative to.
+    self.Request = new Proxy(Request, {
+      construct: (Class, [input, ...rest], target) => Reflect.construct(Class, [input instanceof Class ? input : `${new URL(input, "http://tests.test/")}`, ...rest], target),
+    });
+    self.fetch = function (input, init) {
+      return input === ECHO ? new Request("http://tests.test/", init).bytes().then((bytes) => new Response(bytes)) : fetch(...arguments);
+    };
+  }
+
   self.runTests = async (file, run, report) => {
     tests = [];
     waiting = [];
@@ -156,7 +177,7 @@
     }
     for (const test of now) await test.over;
     await new Promise((resolve) => { setTimeout(resolve, 0); });
-    for (const { status, name, message } of tests) report(`${status} ${file}: ${name}${message === undefined ? "" : `: ${message}`}`);
+    for (const { status, name, message } of tests) report(`${status} ${file}: ${name.replace(/[\r\n]+/g, " ")}${message === undefined ? "" : `: ${message}`}`);
     if (broken !== undefined) report(`FAIL ${file}: (the file): ${broken}`);
     for (const reason of unhandled) report(`FAIL ${file}: (unhandled rejection): ${shown(reason)}`);
   };

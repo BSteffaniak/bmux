@@ -24,5 +24,6 @@
     return whole.slice(byteOffset, byteOffset + byteLength);
   }
   async function json(stream) { return JSON.parse(await text(stream)); }
-  return { arrayBuffer, buffer, bytes, text, json };
+  async function blob(stream) { return new (require("internal/web-fetch").Blob)([await arrayBuffer(stream)]); }
+  return { arrayBuffer, blob, buffer, bytes, text, json };
 })

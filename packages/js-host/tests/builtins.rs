@@ -102,7 +102,6 @@ fn what_cannot_act_yet_says_so() {
         attempt(() => require("child_process").spawnSync("true"));
         attempt(() => new (require("child_process").ChildProcess)().spawn());
         attempt(() => new (class extends require("worker_threads").Worker {})("file"));
-        attempt(() => new (require("worker_threads").MessageChannel)());
         attempt(() => new (require("vm").Script)("1"));
         attempt(() => require("vm").runInNewContext("1"));
         attempt(() => require("v8").serialize(1));
@@ -132,7 +131,6 @@ fn what_cannot_act_yet_says_so() {
         "child_process.spawnSync",
         "child_process.ChildProcess.spawn",
         "worker_threads.Worker",
-        "worker_threads.MessageChannel",
         "vm.Script",
         "vm.runInNewContext",
         "v8.serialize",

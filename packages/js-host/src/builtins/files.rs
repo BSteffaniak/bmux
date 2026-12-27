@@ -22,7 +22,7 @@ use bmux_js::{Gc, JsResult, Runtime, Value};
 use super::text;
 use crate::host::State;
 use crate::machine::files::{Change, Copy, Flags, SmallFile, Stat, Subject, error_number};
-use crate::machine::tasks::Task;
+use crate::machine::tasks::{Reply, Task};
 use crate::machine::{Failure, Machine};
 use crate::modules::denied;
 use crate::works::{Kind, Start};
@@ -228,6 +228,30 @@ impl Define<'_> {
                     done(rt, state, result, finish)
                 });
                 Ok(number_of(id))
+            });
+    }
+
+    /// Defines the `later` form of a function that is done by no thread of the pool: `prepare`
+    /// checks everything and gives what begins it.
+    pub fn elsewhere<T: Send + 'static, B: FnOnce(Reply<T>)>(
+        &mut self,
+        name: &str,
+        prepare: impl for<'a> Fn(&mut Runtime, &'a State, &[Value]) -> JsResult<Result<B, Failure>>
+        + 'static,
+        finish: fn(&mut Runtime, &State, T) -> JsResult<Value>,
+    ) {
+        let state = Rc::clone(self.state);
+        self.rt
+            .define_function(self.later, name, 0, move |rt, _, args| {
+                let tell = rt.root_table().root(given(args, 0));
+                let args = args.get(1..).unwrap_or_default();
+                let begin = prepare(rt, &state, args)?;
+                state
+                    .works
+                    .expect(rt, tell, begin, move |rt, state, result| {
+                        done(rt, state, result, finish)
+                    });
+                Ok(Value::Undefined)
             });
     }
 

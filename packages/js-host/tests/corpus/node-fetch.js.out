@@ -1,0 +1,73 @@
+fetch function 1 true true true
+Request function 1 false true true
+Response function 0 false true true
+Headers function 0 false true true
+FormData function 0 false true true
+Blob function 0 false true true
+File function 2 false true true
+[object Headers] [object FormData] [object Blob]
+[
+  [ 'a', '1, 3' ],
+  [ 'set-cookie', 'x=1' ],
+  [ 'set-cookie', 'y=2' ],
+  [ 'x-b', '2' ]
+] 1, 3 null true [ 'x=1', 'y=2' ]
+set-cookie x=1
+set-cookie y=2
+x-b 4
+name TypeError Headers.append: "a b" is an invalid header name. undefined
+value TypeError Headers.set: "1
+2" is an invalid header value. undefined
+pairs TypeError Headers constructor: expected name/value pair to be length 2, found 1. undefined
+POST https://user.test/b?c#d text/plain;charset=UTF-8 follow cors same-origin default false half
+relative TypeError Failed to parse URL from /a undefined
+credentials TypeError Request cannot be constructed from a URL that includes credentials: http://a:b@c.test/ undefined
+body of GET TypeError Request with GET/HEAD method cannot have body. undefined
+method TypeError 'TRACE' HTTP method is unsupported. undefined
+duplex TypeError RequestInit: duplex option is required when sending a body. undefined
+text true false text
+again TypeError Body is unusable: Body has already been read undefined
+201 true Made default "" false
+{ a: [ 1 ] }
+{"b":1} application/json
+error 0 http://a.test/
+status RangeError init["status"] must be in the range of 200 to 599, inclusive. undefined
+null body TypeError Response constructor: Invalid response status code 204 undefined
+redirect RangeError Invalid status code 200 undefined
+json SyntaxError
+form TypeError Content-Type was not one of "multipart/form-data" or "application/x-www-form-urlencoded". undefined
+[ [ 'a', '1' ], [ 'b', '2' ], [ 'a', '3' ] ]
+Uint8Array(2) [ 1, 2 ] 2
+ab
+1 [ '1', '2' ] false blob other.txt [ 'a', 'a', 'file', 'named' ]
+[ 'a', 'file' ] only text text/plain
+append TypeError FormData.append: 2 arguments required, but only 1 found. undefined
+blob TypeError
+5 text/plain abcd
+ bcd d
+
+Uint8Array(5) [ 97, 98, 99, 100, 10 ] 5
+name 5 5 true
+parts TypeError Value cannot be converted to sequence. ERR_INVALID_ARG_TYPE
+file TypeError The "fileBits" and "fileName" arguments must be specified ERR_MISSING_ARGS
+true abcd
+
+clone DataCloneError Cannot clone object of unsupported type. 25
+clone DataCloneError Cannot clone object of unsupported type. 25
+clone DataCloneError Cannot clone object of unsupported type. 25
+200 OK basic [ [ 'content-type', 'text/plain;charset=utf-8' ] ] hello
+a b%zz
+data TypeError fetch failed failed to fetch the data URL
+true 9
+200 [ [ 'content-length', '9' ], [ 'content-type', 'text/x' ] ] in memory
+undefined
+about TypeError fetch failed about scheme is not supported
+unknown TypeError fetch failed unknown scheme
+file TypeError fetch failed not implemented... yet...
+port TypeError fetch failed bad port
+aborted AbortError This operation was aborted undefined
+reason undefined undefined undefined
+invalid TypeError Failed to parse URL from wrong Invalid URL
+true true
+abcd
+

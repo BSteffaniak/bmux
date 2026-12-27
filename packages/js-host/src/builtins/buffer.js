@@ -456,6 +456,10 @@
     get() { return maxShown; },
     set(value) { wantNumber(value, "INSPECT_MAX_BYTES", 0); maxShown = value; },
   });
+  for (const name of ["Blob", "File", "resolveObjectURL"]) {
+    const place = (value) => { defineProperty(exports, name, { value, writable: true, enumerable: true, configurable: true }); return value; };
+    defineProperty(exports, name, { get: () => place(require("internal/web-fetch")[name]), set: place, enumerable: true, configurable: true });
+  }
   // For `string_decoder`.
   defineProperty(exports, "internals", { value: { bytes, encodingOf }, configurable: true, enumerable: false });
   return exports;

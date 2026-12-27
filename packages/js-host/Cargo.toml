@@ -11,28 +11,38 @@ repository  = { workspace = true }
 version     = { workspace = true }
 
 [dependencies]
-blake2           = { workspace = true }
-bmux_js          = { workspace = true }
-bmux_js_resolve  = { workspace = true }
-bmux_ts          = { workspace = true }
+blake2 = { workspace = true }
+bmux_js = { workspace = true }
+bmux_js_resolve = { workspace = true }
+bmux_ts = { workspace = true }
 bmux_web_scripts = { workspace = true }
-bmux_wipe        = { workspace = true }
-brotli           = { workspace = true }
-digest           = { workspace = true }
-getrandom        = { workspace = true }
-hkdf             = { workspace = true }
-hmac             = { workspace = true }
-md-5             = { workspace = true }
-memchr           = { workspace = true }
-pbkdf2           = { workspace = true }
-scrypt           = { workspace = true }
-sha1             = { workspace = true }
-sha2             = { workspace = true }
-sha3             = { workspace = true }
-subtle           = { workspace = true }
-switchy_url      = { workspace = true }
-sysinfo          = { workspace = true }
-zlib-rs          = { workspace = true }
+bmux_wipe = { workspace = true }
+brotli = { workspace = true }
+digest = { workspace = true }
+getrandom = { workspace = true }
+hkdf = { workspace = true }
+hmac = { workspace = true }
+md-5 = { workspace = true }
+memchr = { workspace = true }
+pbkdf2 = { workspace = true }
+rustls = { workspace = true }
+rustls-platform-verifier = { workspace = true }
+scrypt = { workspace = true }
+sha1 = { workspace = true }
+sha2 = { workspace = true }
+sha3 = { workspace = true }
+subtle = { workspace = true }
+switchy_async = { workspace = true, features = [
+    "native",
+    "net",
+    "rt-multi-thread",
+    "time",
+] }
+switchy_http = { workspace = true, features = ["net-switchy"] }
+switchy_http_wire = { workspace = true }
+switchy_url = { workspace = true }
+sysinfo = { workspace = true }
+zlib-rs = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
@@ -54,9 +64,10 @@ notify = { workspace = true }
 
 [dev-dependencies]
 bmux_test_tmp = { workspace = true }
+rcgen         = { workspace = true }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
-rustix = { workspace = true, features = ["pty"] }
+rustix = { workspace = true, features = ["net", "pty"] }
 
 [features]
 default = ["time-zones"]
@@ -67,6 +78,9 @@ fail-on-warnings = [
     "bmux_ts/fail-on-warnings",
     "bmux_web_scripts/fail-on-warnings",
     "bmux_wipe/fail-on-warnings",
+    "switchy_async/fail-on-warnings",
+    "switchy_http/fail-on-warnings",
+    "switchy_http_wire/fail-on-warnings",
     "switchy_url/fail-on-warnings",
 ]
 # The system's local time zone and named zones (the engine's IANA tz database); UTC without it.

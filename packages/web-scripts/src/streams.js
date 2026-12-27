@@ -2188,8 +2188,36 @@
       const stream = createReadableByteStream(nothing, pull, noAlgorithm);
       return stream.wrapper;
     },
+    // A byte stream of what `read()` promises when somebody reads: `{ bytes }` with a new
+    // `Uint8Array` that is not empty, or `undefined` at the end. (An object without a prototype:
+    // else promises would ask `Object.prototype.then`.) `cancel(reason)` returns a promise, too.
+    ofPieces(read, cancel) {
+      const pull = () => then(promised(read), (piece) => {
+        // It may have been canceled or broken meanwhile.
+        if (stream.state !== "readable") return;
+        const { controller } = stream;
+        if (piece !== undefined) {
+          const { bytes } = piece;
+          byteControllerEnqueue(controller, { __proto__: null, buffer: typedBuffer(bytes), offset: typedOffset(bytes), bytes: typedBytes(bytes) });
+          return;
+        }
+        byteControllerClose(controller);
+        if (controller.pullIntos.length > 0) byteControllerRespond(controller, 0);
+      });
+      const stream = createReadableByteStream(nothing, pull, (reason) => promised(() => cancel(reason)));
+      return stream.wrapper;
+    },
+    // Another stream with the chunks of one that is not locked, which is of no use then.
+    moved(value) {
+      const to = createTransform((chunk, controller) => transformEnqueue(controller, chunk), nothing);
+      setHandled(readablePipeTo(readableOf(value), to.writable, { __proto__: null, preventAbort: false, preventCancel: false, preventClose: false, signal: undefined }));
+      return to.readable.wrapper;
+    },
+    // Cancels it, whoever reads it.
+    cancel(value, reason) { setHandled(readableCancel(readableOf(value), reason)); },
     // All bytes of a stream that is not locked, in a promise. The stream stays locked.
-    readAll(value) {
+    // `wrap` makes something of them that promises do not look into.
+    readAll(value, wrap = (bytes) => bytes) {
       const reader = acquireDefaultReader(readableOf(value));
       const whole = newPromise();
       const chunks = newQueue();
@@ -2222,7 +2250,7 @@
             setBytes(all, chunk, at);
             at += typedBytes(chunk);
           }
-          resolve(whole, all);
+          resolve(whole, wrap(all));
         },
         error(error) { reject(whole, error); },
       };

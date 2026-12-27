@@ -6,9 +6,11 @@
 
 mod disk;
 pub mod files;
+pub mod network;
 pub mod os;
 pub mod tasks;
 mod terminal;
+mod trust;
 pub mod watch;
 
 use std::cell::OnceCell;
@@ -21,6 +23,7 @@ use std::time::Duration;
 use bmux_js_resolve::FileKind;
 
 use files::OpenFiles;
+use network::{Network, Times};
 use tasks::Task;
 use watch::Watcher;
 
@@ -85,6 +88,8 @@ pub struct Machine {
     links: [Vec<PathBuf>; 2],
     open: OpenFiles,
     watcher: Watcher,
+    /// Once something was asked for.
+    network: OnceCell<Rc<Network>>,
     /// Where a program that is in no file runs.
     directory: PathBuf,
     program: OnceCell<Program>,
@@ -135,6 +140,7 @@ impl Machine {
             links,
             open: OpenFiles::default(),
             watcher: Watcher::default(),
+            network: OnceCell::new(),
             directory: directory.to_path_buf(),
             program: OnceCell::new(),
         }
@@ -366,6 +372,16 @@ impl Machine {
             }
         }
         Err(self.denied(need, path, real.as_deref()))
+    }
+
+    /// What asks servers. `with_proxies` counts the first time. Needs [`Need::Network`].
+    pub fn network(&self, with_proxies: bool) -> Result<Rc<Network>, Failure> {
+        self.need(Need::Network)?;
+        if let Some(network) = self.network.get() {
+            return Ok(Rc::clone(network));
+        }
+        let network = Rc::new(Network::new(Times::default(), with_proxies)?);
+        Ok(Rc::clone(self.network.get_or_init(|| network)))
     }
 
     fn need(&self, need: Need) -> Result<(), Denied> {

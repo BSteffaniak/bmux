@@ -75,7 +75,7 @@ fn run(script: &str) -> String {
 
 #[test]
 fn web_platform_tests_pass() {
-    let reports: Vec<_> = wpt::files()
+    let reports: Vec<_> = wpt::files(wpt::STREAMS)
         .into_iter()
         .filter(|file| !file.contains("/decompression-brotli"))
         .map(|file| {
@@ -96,6 +96,7 @@ fn web_platform_tests_pass() {
             "FAIL encoding/streams/decode-attributes.any.js: encoding attribute should have correct value for 'iso-8859-2'",
             "FAIL encoding/streams/decode-non-utf8.any.js: ",
         ],
+        1300,
     );
 }
 

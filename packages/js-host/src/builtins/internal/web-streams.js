@@ -74,7 +74,10 @@
   const { classes, internals } = made;
   // For the functions that take both kinds of streams.
   natives.web = internals;
-  natives.refuseClones(internals.isStream);
+  natives.extendClones((value) => {
+    if (!internals.isStream(value)) return undefined;
+    throw new DOMException("Object that needs transfer was found in message but not listed in transferList", "DataCloneError");
+  });
   // What Node's functions and packages like `undici` ask streams of both kinds.
   const ask = (Class, name, answer) => Object.defineProperty(Class.prototype, Symbol.for(`nodejs.stream.${name}`), { get() { return answer(this); }, configurable: true });
   for (const Class of [classes.ReadableStream, classes.WritableStream]) ask(Class, "errored", (stream) => internals.stateOf(stream) === "errored");

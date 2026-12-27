@@ -46,7 +46,6 @@ whole run, and time for one turn. Every host needs a thread with
 
 - Some of Node's own modules (see below).
 
-Not there: `fetch`.
 `using` declarations cannot be parsed, but `Symbol.dispose` and
 `Symbol.asyncDispose` exist.
 
@@ -126,7 +125,6 @@ What else differs from Node:
   `constants.MAX_LENGTH` says so. Small ones do not share a pool:
   `buffer.buffer` holds the bytes of that buffer alone. The global `Buffer` is
   made when a script first asks for it.
-- There is no `Blob` and no `File`.
 - Searching for UTF-16 text in a buffer with an odd number of bytes finds it or
   gives -1; Node can give a place where it is not.
 
@@ -252,11 +250,34 @@ What else differs from Node:
 - `cpuUsage()` counts all time as `user`.
 - What differs in `permission` is [below](#access).
 
+**`fetch`**
+
+- It asks HTTP/1.1 servers over [`switchy_http`](https://github.com/MoosicBox/MoosicBox);
+  one thread works for all requests, and at most four more look up names. Whether
+  a program may use the network is asked before each request and each redirect.
+- `statusText` is the usual text for the status, not what the server sent. Header
+  values with characters outside of ASCII are sent as UTF-8.
+- A body that is a stream is read completely before the request is sent.
+- `br`, `gzip` and `deflate` are unpacked piece by piece, as the program reads.
+  Packed data that ends too early is an error. `zstd` is neither asked for nor unpacked.
+- A server has 10 seconds to accept the connection, 5 minutes for the headers and
+  as much between two pieces of the body. Headers may have 64 KiB together.
+- Proxies count as in Node: only with `NODE_USE_ENV_PROXY=1`, and only as it is
+  at the first request.
+- Cookies and responses are not kept.
+- Redirects stay within `http:` and `https:`, at most 20, also from `https:` to `http:`
+  as in Node. To another origin, `Authorization`, `Proxy-Authorization`, `Cookie` and
+  `Host` are not sent on.
+- Certificates are checked against those of the system; on Linux `SSL_CERT_FILE` and
+  `SSL_CERT_DIR` name others. `NODE_EXTRA_CA_CERTS` does nothing. Without any, only
+  `https:` fails. A server that is not trusted gives the codes of Node, such as
+  `DEPTH_ZERO_SELF_SIGNED_CERT`.
+- `dispatcher`, `WebSocket` and `EventSource` are not there.
+
 **`stream`**
 
 - Web streams follow the standard where Node differs: `CompressionStream` refuses
-  chunks that are no bytes, for one. They cannot be transferred. `stream/consumers`
-  cannot make a `Blob`.
+  chunks that are no bytes, for one. They cannot be transferred.
 - `_readableState` and `_writableState` have the names Node's have, but as plain
   properties, so `inspect` shows more of them.
 
@@ -328,16 +349,16 @@ reject with it. This works:
   empty.
 - **`v8`**: `startupSnapshot.isBuildingSnapshot`.
 - **`vm`**: `isContext`.
-- **`worker_threads`**: what the main thread is told of itself, and
-  `setEnvironmentData`. `structuredClone` does not mind what was marked with
+- **`worker_threads`**: what the main thread is told of itself,
+  `MessageChannel`, `receiveMessageOnPort` and `setEnvironmentData`. `structuredClone` does not mind what was marked with
   `markAsUncloneable` or `markAsUntransferable`.
 
 ## Access
 
 A script may reach whatever the person who runs it may, as with Node. That
 includes the packages it loads: they can read every file of that person and
-every environment variable, which often hold passwords and keys, and once there
-is a network API, send them away.
+every environment variable, which often hold passwords and keys, and send them
+away with `fetch`.
 
 `HostOptions::access` restricts a run (`Access::Restricted`): then it reaches
 only what `Permissions` lists. [`bmux js`](../js-cli/README.md#access) has

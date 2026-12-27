@@ -9,6 +9,8 @@ mod buffer;
 mod crypto;
 mod files;
 mod natives;
+mod network;
+mod ports;
 pub mod terminals;
 mod zlib;
 
@@ -79,6 +81,7 @@ const SOURCES: &[(&str, &str)] = &[
     ("internal/files", include_str!("internal/files.js")),
     ("internal/glob", include_str!("internal/glob.js")),
     ("internal/inspect", include_str!("internal/inspect.js")),
+    ("internal/messages", include_str!("internal/messages.js")),
     (
         "internal/parse-args",
         include_str!("internal/parse-args.js"),
@@ -88,6 +91,10 @@ const SOURCES: &[(&str, &str)] = &[
         include_str!("internal/stream-tools.js"),
     ),
     ("internal/stand-ins", include_str!("internal/stand-ins.js")),
+    (
+        "internal/small-globals",
+        include_str!("internal/small-globals.js"),
+    ),
     ("internal/standard", include_str!("internal/standard.js")),
     ("internal/streams", include_str!("internal/streams.js")),
     ("internal/system", include_str!("internal/system.js")),
@@ -99,6 +106,7 @@ const SOURCES: &[(&str, &str)] = &[
         "internal/web-adapters",
         include_str!("internal/web-adapters.js"),
     ),
+    ("internal/web-fetch", include_str!("internal/web-fetch.js")),
     (
         "internal/web-streams",
         include_str!("internal/web-streams.js"),
@@ -150,6 +158,8 @@ pub struct Builtins {
     require: Option<Rooted>,
     /// The functions under `crypto`.
     crypto: Option<Rooted>,
+    /// The functions under `fetch`.
+    network: Option<Rooted>,
     /// The functions under `zlib` and the compression streams.
     zlib: Option<Rooted>,
 }
@@ -205,6 +215,7 @@ pub fn missing(name: &str) -> ModuleFailure {
 /// imports others spares them.
 pub fn costly(name: &str) -> &'static [&'static str] {
     match name {
+        "buffer" => &["Blob", "File", "resolveObjectURL"],
         "events" => &["EventEmitterAsyncResource"],
         "fs" => &[
             "Dir",
@@ -228,6 +239,7 @@ pub fn costly(name: &str) -> &'static [&'static str] {
         "net" => &["Socket", "Stream"],
         "tls" => &["TLSSocket"],
         "tty" => &["ReadStream", "WriteStream"],
+        "worker_threads" => &["MessageChannel", "MessagePort", "receiveMessageOnPort"],
         _ => &[],
     }
 }
@@ -348,22 +360,47 @@ impl State {
                 });
                 Ok(functions.value())
             });
-            // The function of the script that pages and programs share.
             let state = Rc::clone(self);
-            rt.define_function(object, "webStreams", 0, move |rt, _, _| {
-                let file = "node:internal/web-streams";
-                rt.hide_in_stacks(file);
-                let made = rt.eval_script(bmux_web_scripts::STREAMS, file);
-                made.map_err(|error| state.thrown(rt, error))
+            rt.define_function(object, "network", 0, move |rt, _, _| {
+                let functions = state.builtins.borrow().network.clone();
+                let functions = functions.unwrap_or_else(|| {
+                    let functions = network::functions(rt, &state);
+                    let functions = rt.root_table().root(functions);
+                    state.builtins.borrow_mut().network = Some(functions.clone());
+                    functions
+                });
+                Ok(functions.value())
             });
+            // The functions of the scripts that pages and programs share.
+            for (name, file, source) in [
+                (
+                    "webStreams",
+                    "node:internal/web-streams",
+                    bmux_web_scripts::STREAMS,
+                ),
+                (
+                    "webFetch",
+                    "node:internal/web-fetch",
+                    bmux_web_scripts::FETCH,
+                ),
+            ] {
+                let state = Rc::clone(self);
+                rt.define_function(object, name, 0, move |rt, _, _| {
+                    rt.hide_in_stacks(file);
+                    let made = rt.eval_script(source, file);
+                    made.map_err(|error| state.thrown(rt, error))
+                });
+            }
             natives::define(rt, self, object);
+            ports::define(rt, self, object);
             terminals::define(rt, self, object);
             schedule::define(rt, self, object);
         }
         for (name, function) in [
             ("listenersOf", &self.listeners_of),
             ("later", &self.later),
-            ("refuseClones", &self.refuse_clones),
+            ("extendClones", &self.extend_clones),
+            ("clone", &self.clone_with),
             ("show", &self.show),
         ] {
             let property = HostProperty {

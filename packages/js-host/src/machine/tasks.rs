@@ -7,6 +7,7 @@
 use std::any::Any;
 use std::collections::VecDeque;
 use std::io;
+use std::marker::PhantomData;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, mpsc};
 use std::time::{Duration, Instant};
@@ -191,6 +192,37 @@ impl Signal {
     }
 }
 
+/// See [`Pool::reply`].
+pub struct Reply<T: Send + 'static> {
+    shared: Arc<Shared>,
+    id: u64,
+    result: PhantomData<fn(T)>,
+}
+
+impl<T: Send + 'static> Reply<T> {
+    pub fn send(mut self, result: io::Result<T>) {
+        self.finish(result);
+    }
+
+    fn finish(&mut self, result: io::Result<T>) {
+        let id = std::mem::replace(&mut self.id, SENT);
+        if id != SENT {
+            self.shared.queue().done.push_back((id, Box::new(result)));
+            self.shared.finished.notify_all();
+        }
+    }
+}
+
+/// The `id` of a reply that was sent.
+const SENT: u64 = u64::MAX;
+
+impl<T: Send + 'static> Drop for Reply<T> {
+    /// Who waits must hear of the end in any case.
+    fn drop(&mut self) {
+        self.finish(Err(io::Error::from(io::ErrorKind::Interrupted)));
+    }
+}
+
 impl Pool {
     fn start(&self, id: u64, job: Job) {
         let mut queue = self.0.queue();
@@ -226,6 +258,15 @@ impl Pool {
         Signal {
             shared: Arc::clone(&self.0),
             id,
+        }
+    }
+
+    /// What finishes work `id` that none of these threads does, once.
+    pub fn reply<T: Send + 'static>(&self, id: u64) -> Reply<T> {
+        Reply {
+            shared: Arc::clone(&self.0),
+            id,
+            result: PhantomData,
         }
     }
 
@@ -324,6 +365,16 @@ mod tests {
         Task::<usize>::on_open(|| panic!("in a test")).later(&pool, 1);
         assert!(pool.wait(LONG));
         assert!(result(pool.take().unwrap().1).is_err());
+    }
+
+    #[test]
+    fn a_reply_comes_once_and_always() {
+        let pool = Pool::default();
+        pool.reply(1).send(Ok(7_usize));
+        assert_eq!(result(pool.take().unwrap().1).unwrap(), 7);
+        drop(pool.reply::<usize>(2));
+        assert!(result(pool.take().unwrap().1).is_err());
+        assert!(pool.take().is_none());
     }
 
     #[test]

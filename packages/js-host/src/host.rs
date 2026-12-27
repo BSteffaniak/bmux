@@ -157,8 +157,9 @@ pub struct State {
     pub listeners_of: RefCell<Option<Rooted>>,
     /// The prelude's `later`.
     pub later: RefCell<Option<Rooted>>,
-    /// The prelude's `refuseClones`.
-    pub refuse_clones: RefCell<Option<Rooted>>,
+    /// The prelude's `extendClones` and `clone`.
+    pub extend_clones: RefCell<Option<Rooted>>,
+    pub clone_with: RefCell<Option<Rooted>>,
     /// How values are shown unless a script says otherwise (`util.inspect.defaultOptions`).
     pub shown_as: RefCell<InspectOptions>,
     /// The functions of `builtins/process.js` that hear of errors and the end, once it ran.
@@ -354,7 +355,8 @@ impl Host {
             me: Weak::clone(me),
             listeners_of: RefCell::default(),
             later: RefCell::default(),
-            refuse_clones: RefCell::default(),
+            extend_clones: RefCell::default(),
+            clone_with: RefCell::default(),
             shown_as: RefCell::default(),
             hooks: RefCell::default(),
             outputs: RefCell::default(),
@@ -1240,10 +1242,23 @@ fn complete_later(rt: &mut Runtime, state: &Rc<State>, prelude: Option<&Rooted>,
 /// The globals that are made when a script first asks for one, and the module each is from.
 /// ([`bmux_web_scripts::STREAM_CLASSES`] are too.)
 const LATE_GLOBALS: &[(&str, &str, bool)] = &[
+    ("Blob", "internal/web-fetch", false),
     ("Buffer", "buffer", false),
     ("Crypto", "internal/webcrypto", false),
+    ("CustomEvent", "internal/small-globals", false),
+    ("File", "internal/web-fetch", false),
+    ("FormData", "internal/web-fetch", false),
+    ("Headers", "internal/web-fetch", false),
+    ("MessageChannel", "internal/messages", false),
+    ("MessageEvent", "internal/messages", false),
+    ("MessagePort", "internal/messages", false),
+    ("Navigator", "internal/small-globals", false),
+    ("Request", "internal/web-fetch", false),
+    ("Response", "internal/web-fetch", false),
     ("SubtleCrypto", "internal/webcrypto", false),
     ("crypto", "internal/webcrypto", true),
+    ("fetch", "internal/web-fetch", true),
+    ("navigator", "internal/small-globals", true),
 ];
 
 /// Defines one of [`LATE_GLOBALS`].
@@ -1300,6 +1315,12 @@ fn install_prelude(rt: &mut Runtime, state: &Rc<State>) -> Option<Rooted> {
         crate::data::install(rt, natives);
         define_next_tick(rt, state, natives);
         define_now(rt, state, natives);
+        let modules = Rc::clone(state);
+        rt.define_function(natives, "builtin", 1, move |rt, _, args| {
+            let name = rt.to_string(&args.first().cloned().unwrap_or_default())?;
+            let name = rt.string_text(name);
+            modules.builtin(rt, &name)
+        });
         let timers = Rc::clone(state);
         rt.define_function(natives, "setBackgroundTimer", 2, move |rt, _, args| {
             let callback = callback(rt, args, 2)?;
@@ -1320,7 +1341,8 @@ fn install_prelude(rt: &mut Runtime, state: &Rc<State>) -> Option<Rooted> {
             ("show", &state.show),
             ("listenersOf", &state.listeners_of),
             ("later", &state.later),
-            ("refuseClones", &state.refuse_clones),
+            ("extendClones", &state.extend_clones),
+            ("clone", &state.clone_with),
         ] {
             let key = rt.key(name);
             let value = rt.get_v(&kept.value(), key)?;

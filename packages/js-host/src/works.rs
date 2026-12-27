@@ -15,7 +15,7 @@ use bmux_js::{JsResult, Runtime, Value};
 use crate::context::Context;
 use crate::host::State;
 use crate::machine::Failure;
-use crate::machine::tasks::{Outcome, Pool, Signal, Task};
+use crate::machine::tasks::{Outcome, Pool, Reply, Signal, Task};
 
 /// What the end of the program waits for work that runs. Node waits without a bound, which a
 /// pipe nobody reads makes forever.
@@ -191,24 +191,14 @@ impl Works {
         start: Result<Start<T>, Failure>,
         finish: impl FnOnce(&mut Runtime, &State, Result<T, Failure>) -> JsResult<Value> + 'static,
     ) -> u64 {
-        let id = self.next.get();
-        self.next.set(id + 1);
-        let finish = move |rt: &mut Runtime, state: &State, outcome: Outcome| {
-            let result = match outcome.downcast::<std::io::Result<T>>() {
-                Ok(result) => result.map_err(Failure::System),
-                // Only what is put here below is anything else.
-                Err(other) => Err(refusal(other)),
-            };
-            finish(rt, state, result)
-        };
-        let finish = Box::new(finish);
+        let id = self.number();
         let (weight, kind) = start
             .as_ref()
             .map_or((0, Kind::Files), |start| (start.weight, start.kind));
         let work = Work {
             done,
             context: Context::now(rt),
-            finish,
+            finish: finishing(finish),
             weight,
             kind,
             quit: start.as_ref().ok().and_then(|start| start.quit.clone()),
@@ -234,6 +224,31 @@ impl Works {
         });
         self.start_delayed(rt, room);
         id
+    }
+
+    /// [`Self::start`] for what is done elsewhere: `begin` gets what sends the result.
+    pub fn expect<T: Send + 'static>(
+        &self,
+        rt: &Runtime,
+        done: Rooted,
+        begin: Result<impl FnOnce(Reply<T>), Failure>,
+        finish: impl FnOnce(&mut Runtime, &State, Result<T, Failure>) -> JsResult<Value> + 'static,
+    ) {
+        let id = self.number();
+        let work = Work {
+            done,
+            context: Context::now(rt),
+            finish: finishing(finish),
+            weight: 0,
+            kind: Kind::Files,
+            quit: None,
+            keeps: true,
+        };
+        self.waiting.borrow_mut().insert(id, work);
+        match begin {
+            Ok(begin) => begin(self.pool.reply(id)),
+            Err(failure) => self.pool.done(id, Box::new(failure)),
+        }
     }
 
     /// Whether the program goes on for this work.
@@ -297,9 +312,20 @@ impl Works {
     /// A number for [`Self::last`], and what makes it tell the script something, from any
     /// thread.
     pub fn signal(&self) -> (u64, Signal) {
+        let id = self.number();
+        (id, self.pool.signal(id))
+    }
+
+    /// A number for [`Self::last`] that only [`Self::tell`] signals.
+    pub fn number(&self) -> u64 {
         let id = self.next.get();
         self.next.set(id + 1);
-        (id, self.pool.signal(id))
+        id
+    }
+
+    /// Has the event loop tell the script something once.
+    pub fn tell(&self, id: u64) {
+        self.pool.signal(id).send();
     }
 
     /// Calls `tell` with what `hear` gives for each signal, until [`Self::end_lasting`]. The
@@ -393,6 +419,20 @@ enum Taken {
     Heard(Context, Rooted, Hear),
     /// A signal of what ended.
     Nothing,
+}
+
+/// What makes a value of the outcome of work.
+fn finishing<T: Send + 'static>(
+    finish: impl FnOnce(&mut Runtime, &State, Result<T, Failure>) -> JsResult<Value> + 'static,
+) -> Finish {
+    Box::new(move |rt, state, outcome| {
+        let result = match outcome.downcast::<std::io::Result<T>>() {
+            Ok(result) => result.map_err(Failure::System),
+            // Only refusals are anything else.
+            Err(other) => Err(refusal(other)),
+        };
+        finish(rt, state, result)
+    })
 }
 
 fn refusal(outcome: Box<dyn Any + Send>) -> Failure {

@@ -1,0 +1,261 @@
+// `MessageChannel`, `MessagePort` and `MessageEvent`. Both ends are in this program: there are no
+// other threads.
+(function (natives, require) {
+  "use strict";
+  const { fail } = require("internal/errors");
+  const { defineProperty } = Object;
+  const secret = {};
+
+  function wantArguments(what, count, given) {
+    if (given < count) throw fail(TypeError, "ERR_MISSING_ARGS", `Not enough arguments to ${what}`);
+  }
+  function finish(Class, name, members) {
+    for (const key of members) defineProperty(Class.prototype, key, { enumerable: true });
+    defineProperty(Class.prototype, Symbol.toStringTag, { value: name, configurable: true });
+  }
+
+  class MessageEvent extends Event {
+    #data; #origin; #lastEventId; #source; #ports;
+    constructor(type, options = undefined) {
+      if (arguments.length < 1) throw new TypeError("MessageEvent constructor: 1 argument required, but only 0 found.");
+      super(type, options);
+      const { data = null, lastEventId = "", origin = "", ports = [], source = null } = options ?? {};
+      if (source !== null && !(source instanceof MessagePort)) throw new TypeError("MessageEvent constructor: Expected eventInitDict.source to be an instance of MessagePort.");
+      this.#data = data;
+      this.#origin = `${origin}`;
+      this.#lastEventId = `${lastEventId}`;
+      this.#source = source;
+      const all = [...ports];
+      for (const port of all) if (!(port instanceof MessagePort)) throw new TypeError("MessageEvent constructor: Expected eventInitDict.ports to be instances of MessagePort.");
+      this.#ports = Object.freeze(all);
+    }
+    get data() { return this.#data; }
+    get origin() { return this.#origin; }
+    get lastEventId() { return this.#lastEventId; }
+    get source() { return this.#source; }
+    get ports() { return this.#ports; }
+    [natives.show]() { return ["MessageEvent", super[natives.show]()[1]]; }
+  }
+  finish(MessageEvent, "MessageEvent", ["data", "origin", "lastEventId", "source", "ports"]);
+
+  // An end of a channel, whichever object has it: `queue` has what came and nobody took,
+  // `{ data, ports }` or `CLOSE`. `id` is the event loop's number for it, while it has one.
+  const CLOSE = { data: undefined, ports: [] };
+  const newEnd = () => ({ wrapper: undefined, peer: undefined, queue: [], id: undefined, isStarted: false, isClosed: false, isKept: false });
+  // Has the event loop call `deliver` once for each of what waits.
+  function wake(end, count = 1) {
+    if (end.id === undefined) {
+      end.id = natives.openPort(() => deliver(end));
+      natives.keepPort(end.id, end.isKept);
+    }
+    for (let i = 0; i < count; i++) natives.tellPort(end.id);
+  }
+  function keep(end, isKept) {
+    if (end.isClosed) return;
+    end.isKept = isKept;
+    if (end.id === undefined && isKept) wake(end, 0);
+    if (end.id !== undefined) natives.keepPort(end.id, isKept);
+  }
+  function send(end, message) {
+    if (end.isClosed) return;
+    end.queue.push(message);
+    if (message === CLOSE) keep(end, true);
+    if (end.isStarted || message === CLOSE) wake(end);
+  }
+  function deliver(end) {
+    // One that did not start hears only of the end.
+    if (!end.isStarted && end.queue[end.queue.length - 1] === CLOSE) end.queue = [CLOSE];
+    const message = end.queue.shift();
+    if (message === undefined || end.isClosed) return;
+    if (message === CLOSE) {
+      end.isClosed = true;
+      natives.closePort(end.id);
+      end.id = undefined;
+      end.wrapper.dispatchEvent(new Event("close"));
+      return;
+    }
+    const { wrapper } = end;
+    const had = natives.listenersOf(wrapper, "message").length;
+    wrapper.dispatchEvent(new MessageEvent("message", { data: message.data, ports: message.ports }));
+    // The last may have been there for one message only.
+    if (had > 0 && natives.listenersOf(wrapper, "message").length === 0) keep(end, false);
+  }
+  function close(end) {
+    if (end.isClosed || end.queue[end.queue.length - 1] === CLOSE) return;
+    const { peer } = end;
+    // (What came before is still told.)
+    end.peer = undefined;
+    send(end, CLOSE);
+    if (peer !== undefined && peer.peer === end) {
+      peer.peer = undefined;
+      send(peer, CLOSE);
+    }
+  }
+
+  const theEnd = (port) => {
+    const end = endOf(port);
+    if (end === undefined) throw fail(TypeError, "ERR_INVALID_THIS", 'Value of "this" must be of type MessagePort');
+    return end;
+  };
+  let endOf, giveEnd;
+  class MessagePort extends EventTarget {
+    #end;
+    // The functions behind `onmessage` and so on, and those that `on` added, by type.
+    #handlers = { __proto__: null };
+    #added = [];
+    static {
+      endOf = (value) => (typeof value === "object" && value !== null && #end in value ? value.#end : undefined);
+      // Another object gets the end; this one has none any longer, which looks closed.
+      giveEnd = (port) => {
+        const end = port.#end;
+        port.#end = newEnd();
+        port.#end.isClosed = true;
+        port.#end.wrapper = port;
+        return end;
+      };
+    }
+    constructor(by = undefined, end = undefined) {
+      if (by !== secret) throw fail(TypeError, "ERR_CONSTRUCT_CALL_INVALID", "Constructor cannot be called");
+      super();
+      this.#end = end;
+      end.wrapper = this;
+    }
+    postMessage(message, options = undefined) {
+      const end = theEnd(this);
+      wantArguments("MessagePort.postMessage", 1, arguments.length);
+      const isList = options !== null && typeof options === "object" && typeof options[Symbol.iterator] === "function";
+      const list = [...((isList ? options : options?.transfer) ?? [])];
+      if (list.includes(this)) throw new DOMException("Transfer list contains source port", "DataCloneError");
+      const [data, moved] = natives.clone(message, list);
+      if (end.peer !== undefined) send(end.peer, { data, ports: moved.filter((one) => endOf(one) !== undefined) });
+    }
+    start() {
+      const end = theEnd(this);
+      if (end.isStarted || end.isClosed) return;
+      end.isStarted = true;
+      if (end.queue.length > 0) wake(end, end.queue.length);
+    }
+    close() { close(theEnd(this)); }
+    ref() { keep(theEnd(this), true); }
+    unref() { keep(theEnd(this), false); }
+    hasRef() {
+      const end = theEnd(this);
+      return end.isKept && !end.isClosed;
+    }
+    get onmessage() { return this.#handlers.message?.callback ?? null; }
+    set onmessage(callback) { this.#handle("message", callback); }
+    get onmessageerror() { return this.#handlers.messageerror?.callback ?? null; }
+    set onmessageerror(callback) { this.#handle("messageerror", callback); }
+    #handle(type, callback) {
+      const known = this.#handlers[type];
+      if (typeof callback !== "function") {
+        if (known !== undefined) this.removeEventListener(type, known.listener);
+        delete this.#handlers[type];
+      } else if (known !== undefined) known.callback = callback;
+      else {
+        const handler = { callback, listener: (event) => Reflect.apply(handler.callback, this, [event]) };
+        this.#handlers[type] = handler;
+        this.addEventListener(type, handler.listener);
+      }
+    }
+    // Who listens to messages wants them, and the program goes on for that.
+    addEventListener(type, listener, options) {
+      const had = natives.listenersOf(this, "message").length;
+      super.addEventListener(type, listener, options);
+      if (had > 0 || natives.listenersOf(this, "message").length === 0) return;
+      this.ref();
+      this.start();
+    }
+    removeEventListener(type, listener, options) {
+      const had = natives.listenersOf(this, "message").length;
+      super.removeEventListener(type, listener, options);
+      if (had > 0 && natives.listenersOf(this, "message").length === 0) this.unref();
+    }
+    // As an emitter of Node's: listeners get the message itself.
+    on(type, listener) { return this.#add(type, listener, false); }
+    once(type, listener) { return this.#add(type, listener, true); }
+    #add(type, listener, isOnce) {
+      if (typeof listener !== "function") throw require("internal/errors").invalidType("listener", "Function", listener);
+      const added = {
+        type, listener,
+        own: (event) => {
+          if (isOnce) this.off(type, listener);
+          Reflect.apply(listener, this, event instanceof MessageEvent ? [event.data] : type === "close" ? [] : [event]);
+        },
+      };
+      this.#added.push(added);
+      this.addEventListener(type, added.own);
+      return this;
+    }
+    off(type, listener) {
+      const at = this.#added.findLastIndex((one) => one.type === type && one.listener === listener);
+      if (at >= 0) this.removeEventListener(type, this.#added.splice(at, 1)[0].own);
+      return this;
+    }
+    removeAllListeners(type = undefined) {
+      for (const one of [...this.#added]) if (type === undefined || one.type === type) this.off(one.type, one.listener);
+      return this;
+    }
+    emit(type, value) {
+      const has = natives.listenersOf(this, type).length > 0;
+      if (has) this.dispatchEvent(type === "message" ? new MessageEvent(type, { data: value }) : new Event(type));
+      return has;
+    }
+    listenerCount(type) { return natives.listenersOf(this, type).length; }
+    eventNames() { return [...new Set(this.#added.map(({ type }) => type))]; }
+    [natives.show]() {
+      const end = theEnd(this);
+      return ["MessagePort", { active: !end.isClosed, refed: this.hasRef() }];
+    }
+  }
+  for (const [alias, name] of [["addListener", "on"], ["removeListener", "off"]]) {
+    defineProperty(MessagePort.prototype, alias, { value: MessagePort.prototype[name], writable: true, configurable: true });
+  }
+  finish(MessagePort, "MessagePort", ["postMessage", "start", "close", "ref", "unref", "hasRef", "onmessage", "onmessageerror"]);
+
+  class MessageChannel {
+    #ports;
+    constructor() {
+      const [first, second] = [newEnd(), newEnd()];
+      first.peer = second;
+      second.peer = first;
+      this.#ports = [new MessagePort(secret, first), new MessagePort(secret, second)];
+    }
+    get port1() { return this.#ports[0]; }
+    get port2() { return this.#ports[1]; }
+    [natives.show]() { return ["MessageChannel", { port1: this.port1, port2: this.port2 }]; }
+  }
+  finish(MessageChannel, "MessageChannel", ["port1", "port2"]);
+
+  // What clones of values do with ports.
+  natives.extendClones((value) => {
+    if (endOf(value) === undefined) return undefined;
+    throw new DOMException("Object that needs transfer was found in message but not listed in transferList", "DataCloneError");
+  }, (port) => {
+    const end = endOf(port);
+    if (end === undefined) return undefined;
+    if (end.isClosed) throw new DOMException("MessagePort in transfer list is already detached", "DataCloneError");
+    // The object is there before anything moves, since moving must not fail.
+    const made = new MessagePort(secret, newEnd());
+    return [made, () => {
+      const moved = giveEnd(port);
+      if (moved.id !== undefined) natives.closePort(moved.id);
+      moved.id = undefined;
+      moved.isStarted = moved.isKept = false;
+      const own = endOf(made);
+      Object.assign(own, { peer: moved.peer, queue: moved.queue });
+      if (moved.peer !== undefined) moved.peer.peer = own;
+      if (own.queue[own.queue.length - 1] === CLOSE) wake(own);
+    }];
+  });
+
+  // For `worker_threads`: the next message, without waiting.
+  function receiveMessageOnPort(port) {
+    const end = endOf(port);
+    if (end === undefined) throw fail(TypeError, "ERR_INVALID_ARG_TYPE", 'The "port" argument must be a MessagePort instance');
+    if (end.queue.length === 0 || end.queue[0] === CLOSE) return undefined;
+    return { message: end.queue.shift().data };
+  }
+
+  return { MessageChannel, MessageEvent, MessagePort, receiveMessageOnPort };
+})

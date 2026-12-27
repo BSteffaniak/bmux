@@ -2,7 +2,7 @@
 // called once, before any script; `natives` are the functions of data.rs. Returns what the host
 // keeps: `show`, the symbol whose method tells the inspector how to show an object (`[name, object]`
 // or `[name, array of pairs]`), `listenersOf`, for Node's `events`, `later`, for `process`, and
-// `refuseClones`, for the streams of the web.
+// `extendClones` and `clone`, for classes that are made later.
 (function (natives, global) {
   "use strict";
   // Built-ins as they are now: scripts may replace them later.
@@ -198,6 +198,8 @@
       if (arguments.length < 1) throw missing("URL.parse", 1, 0);
       return parse(url, base) === null ? null : new URL(url, base);
     }
+    static createObjectURL(blob) { return natives.builtin("internal/web-fetch").createObjectURL(blob); }
+    static revokeObjectURL(url) { natives.builtin("internal/web-fetch").revokeObjectURL(url); }
     [show]() {
       const { href, origin, protocol, username, password, host, hostname, port, pathname, search, searchParams, hash } = this;
       return ["URL", { href, origin, protocol, username, password, host, hostname, port, pathname, search, searchParams, hash }];
@@ -308,7 +310,10 @@
   const errors = { __proto__: null, Error, EvalError, RangeError, ReferenceError, SyntaxError, TypeError, URIError };
   const views = { __proto__: null };
   for (const name of ["Int8Array", "Uint8Array", "Uint8ClampedArray", "Int16Array", "Uint16Array", "Int32Array", "Uint32Array", "BigInt64Array", "BigUint64Array", "Float16Array", "Float32Array", "Float64Array"]) views[name] = global[name];
-  let isUncloneable = () => false; // Set with the classes whose objects are not cloned.
+  // For classes that are made later. Those of the first list clone an object, throw if that must not
+  // be, or return nothing if they do not know it; those of the second return `[new object, function
+  // that moves]` for one that can be transferred.
+  const cloners = [], movers = [];
   const uncloneable = (what) => new DOMException(`${what} could not be cloned.`, "DataCloneError");
 
   const clone = (value, seen) => {
@@ -319,7 +324,10 @@
     const keep = (copy) => { mapSet(seen, value, copy); return copy; };
     switch (cloneKind(value)) {
       case "object": {
-        if (isUncloneable(value)) throw new DOMException("Object that needs transfer was found in message but not listed in transferList", "DataCloneError");
+        for (let i = 0; i < cloners.length; i++) {
+          const made = cloners[i](value);
+          if (made !== undefined) return keep(made);
+        }
         const copy = keep({});
         for (const key of objectKeys(value)) {
           if (hasOwn(value, key)) defineProperty(copy, key, { value: clone(value[key], seen), writable: true, enumerable: true, configurable: true });
@@ -384,21 +392,36 @@
     new Uint8Array(copy).set(new Uint8Array(buffer));
     return copy;
   };
+  // A clone of `value`, and what became of those in `list`, which are transferred.
+  const cloneWith = (value, list) => {
+    const seen = new Map(), buffers = [], moves = [];
+    for (const item of list) {
+      const isBuffer = cloneKind(item) === "buffer";
+      if ((isBuffer && detached(item)) || mapHas(seen, item)) throw new DOMException("An ArrayBuffer is detached or listed twice", "DataCloneError");
+      if (isBuffer) {
+        buffers[buffers.length] = item;
+        mapSet(seen, item, null);
+        continue;
+      }
+      let move;
+      for (let i = 0; i < movers.length && move === undefined; i++) move = movers[i](item);
+      if (move === undefined) throw new DOMException("Found invalid object in transferList", "DataCloneError");
+      mapSet(seen, item, move[0]);
+      moves[moves.length] = move[1];
+    }
+    // Cloned first (as copies), so a failure transfers nothing.
+    for (const item of buffers) mapSet(seen, item, sliceBuffer(item, 0));
+    const copy = clone(value, seen);
+    for (const item of buffers) transfer(item);
+    for (const move of moves) move();
+    const moved = [];
+    for (const item of list) moved[moved.length] = mapGet(seen, item);
+    return [copy, moved];
+  };
   define("structuredClone", function structuredClone(value, options = undefined) {
     if (arguments.length < 1) throw missing("structuredClone", 1, 0);
-    const seen = new Map();
     const list = options?.transfer === undefined ? [] : arrayFrom(options.transfer);
-    for (const item of list) {
-      if (cloneKind(item) !== "buffer") throw new DOMException("Found invalid object in transferList", "DataCloneError");
-      if (detached(item) || mapHas(seen, item)) throw new DOMException("An ArrayBuffer is detached or listed twice", "DataCloneError");
-      mapSet(seen, item, null);
-    }
-    if (list.length === 0) return clone(value, seen);
-    // Cloned first (as copies), so a failure transfers nothing.
-    for (const item of list) mapSet(seen, item, sliceBuffer(item, 0));
-    const copy = clone(value, seen);
-    for (const item of list) transfer(item);
-    return copy;
+    return list.length === 0 ? clone(value, new Map()) : cloneWith(value, list)[0];
   });
 
   // ---------- base64 ----------
@@ -611,5 +634,11 @@
     }));
   };
 
-  return { show, listenersOf, later, refuseClones(test) { isUncloneable = test; } };
+  return {
+    show, listenersOf, later, clone: cloneWith,
+    extendClones(clone, move = undefined) {
+      cloners[cloners.length] = clone;
+      if (move !== undefined) movers[movers.length] = move;
+    },
+  };
 })

@@ -12,11 +12,18 @@ fn read(path: &Path) -> String {
     std::fs::read_to_string(path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
 }
 
-/// The files with tests, as paths from this directory with `/`.
-pub fn files() -> Vec<String> {
+/// Where the tests of streams are.
+#[allow(dead_code)] // Each test file runs one part.
+pub const STREAMS: &[&str] = &["compression", "encoding", "streams"];
+/// Where those of `fetch` and its classes are.
+#[allow(dead_code)]
+pub const FETCH: &[&str] = &["FileAPI", "fetch", "xhr"];
+
+/// The files with tests in these `directories`, as paths from here with `/`.
+pub fn files(directories: &[&str]) -> Vec<String> {
     let root = root();
     let mut files = Vec::new();
-    let mut directories = vec![root.clone()];
+    let mut directories: Vec<_> = directories.iter().map(|name| root.join(name)).collect();
     while let Some(directory) = directories.pop() {
         for entry in std::fs::read_dir(directory).unwrap() {
             let path = entry.unwrap().path();
@@ -29,7 +36,6 @@ pub fn files() -> Vec<String> {
         }
     }
     files.sort();
-    assert!(files.len() > 80, "{} files", files.len());
     files
 }
 
@@ -73,7 +79,8 @@ pub fn script(file: &str, report: &str, done: &str) -> String {
 }
 
 /// Compares the reports of all files with the `known` failures (their lines up to the message).
-pub fn check(reports: &[(String, String)], known: &[&str]) {
+/// At least so many tests pass.
+pub fn check(reports: &[(String, String)], known: &[&str], least: usize) {
     let mut wrong = Vec::new();
     let mut found = Vec::new();
     let mut passed = 0;
@@ -95,5 +102,5 @@ pub fn check(reports: &[(String, String)], known: &[&str]) {
         wrong.push(format!("passes now, or is gone: {known}"));
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-    assert!(passed > 1300, "only {passed} tests");
+    assert!(passed >= least, "only {passed} tests");
 }

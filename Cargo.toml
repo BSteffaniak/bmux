@@ -664,7 +664,9 @@ memchr   = { version = "2.8.3", default-features = false, features = ["std"] }
 # system, where glibc's per-thread arenas keep it (a long-running server grows to gigabytes).
 # no_thp: asked for huge pages, Linux compacts memory inside the page fault. Where memory is
 # fragmented that fails after tens of milliseconds, with every lock the thread holds.
-mimalloc = { version = "0.1.52", default-features = false, features = ["no_thp"] }
+mimalloc = { version = "0.1.52", default-features = false, features = [
+    "no_thp",
+] }
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }
 qrcode = { version = "0.15.0", default-features = false, features = ["std"] }
 rcgen = { version = "0.14.10", default-features = false, features = [
@@ -681,6 +683,7 @@ rustls = { version = "0.23.46", default-features = false, features = [
 rustls-pemfile = { version = "2.2.0", default-features = false, features = [
     "std",
 ] }
+rustls-platform-verifier = { version = "0.7.1", default-features = false }
 serde = { version = "1.0.229", default-features = false, features = ["std"] }
 serde_json = { version = "1.0.157", default-features = false, features = [
     "std",

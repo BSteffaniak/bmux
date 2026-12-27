@@ -8,7 +8,7 @@
   const locks = {};
   for (const name of ["request", "query"]) locks[name] = refusing(`worker_threads.locks.${name}`, true);
 
-  return {
+  const exports = {
     isInternalThread: false,
     isMainThread: true,
     parentPort: null,
@@ -28,8 +28,11 @@
     markAsUntransferable(value) { if (Object(value) === value) kept.add(value); },
     isMarkedAsUntransferable(value) { return kept.has(value); },
     Worker: closed("worker_threads.Worker", EventEmitter, "postMessage terminate ref unref getHeapSnapshot getHeapStatistics cpuUsage startCpuProfile startHeapProfile"),
-    MessageChannel: closed("worker_threads.MessageChannel"),
-    MessagePort: closed("worker_threads.MessagePort", EventTarget, "postMessage start close ref unref hasRef"),
     BroadcastChannel: closed("worker_threads.BroadcastChannel", EventTarget, "postMessage close ref unref"),
   };
+  for (const name of ["MessageChannel", "MessagePort", "receiveMessageOnPort"]) {
+    const place = (value) => { Object.defineProperty(exports, name, { value, writable: true, enumerable: true, configurable: true }); return value; };
+    Object.defineProperty(exports, name, { get: () => place(require("internal/messages")[name]), set: place, enumerable: true, configurable: true });
+  }
+  return exports;
 })

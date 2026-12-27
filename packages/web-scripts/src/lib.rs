@@ -28,3 +28,7 @@ pub const STREAM_CLASSES: &[&str] = &[
     "WritableStreamDefaultController",
     "WritableStreamDefaultWriter",
 ];
+
+/// `fetch`, `Request`, `Response`, `Headers`, `FormData`, `Blob` and `File`: a function `(env)`
+/// that returns `{ classes, fetch, internals }`. The top of the file says what `env` has.
+pub const FETCH: &str = include_str!("fetch.js");

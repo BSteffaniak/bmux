@@ -124,7 +124,7 @@ fn methods() -> BTreeMap<String, bool> {
     found
 }
 
-/// What needs a permission in `files.rs`, tried on what is not there.
+/// What needs a permission in `files.rs`, tried on what is not there, and the network.
 fn files_refused(machine: &Machine) -> Vec<(&'static str, Denied)> {
     fn why<T>(result: Result<T, Failure>) -> Denied {
         match result {
@@ -140,6 +140,7 @@ fn files_refused(machine: &Machine) -> Vec<(&'static str, Denied)> {
     };
     let change = |subject, change| why(machine.change(subject, change));
     vec![
+        ("network", why(machine.network(false))),
         ("open", why(machine.open(none, Flags(0), 0))),
         (
             "read_small",
@@ -219,12 +220,14 @@ fn every_method_that_needs_a_permission_refuses_without() {
     for (name, denied) in &refused {
         let need = match *name {
             "kill" | "set_priority" => Need::ChildProcess,
+            "network" => Need::Network,
             "make_directory" | "make_directories" | "remove_directory" | "remove_file"
             | "remove_all" | "symbolic_link" | "change" => Need::Write,
             _ => Need::Read,
         };
         assert_eq!(denied.need, need, "{name}");
-        assert_eq!(denied.path.is_some(), need != Need::ChildProcess, "{name}");
+        let is_of_files = matches!(need, Need::Read | Need::Write);
+        assert_eq!(denied.path.is_some(), is_of_files, "{name}");
     }
 
     let tested: BTreeSet<_> = refused
@@ -298,6 +301,9 @@ fn only_the_machine_uses_the_crates_that_reach_the_system() {
                     "windows_sys",
                     "notify",
                     "bmux_terminal",
+                    "switchy_async",
+                    "switchy_http",
+                    "rustls_platform_verifier",
                 ];
                 if crates
                     .iter()
@@ -315,7 +321,14 @@ fn only_the_machine_uses_the_crates_that_reach_the_system() {
     );
     assert_eq!(
         found.into_iter().collect::<Vec<_>>(),
-        ["disk.rs", "os.rs", "terminal.rs", "watch.rs"]
+        [
+            "disk.rs",
+            "network.rs",
+            "os.rs",
+            "terminal.rs",
+            "trust.rs",
+            "watch.rs"
+        ]
     );
 }
 

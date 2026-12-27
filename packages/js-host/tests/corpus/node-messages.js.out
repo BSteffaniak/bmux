@@ -1,0 +1,36 @@
+CustomEvent function false true
+MessageChannel function false true
+MessagePort function false true
+MessageEvent function false true
+Navigator function false true
+navigator object true true
+true
+own { a: 1 } true true null
+CustomEvent TypeError The "type" argument must be specified ERR_MISSING_ARGS
+number en-US [ 'en-US' ] string string
+Navigator TypeError Illegal constructor ERR_ILLEGAL_CONSTRUCTOR
+MessagePort TypeError Constructor cannot be called ERR_CONSTRUCT_CALL_INVALID
+[ 1 ] here 7 null []
+{
+  message: { map: Map(1) { 1 => 2n }, date: 1970-01-01T00:00:00.000Z }
+} { message: 'second' } undefined
+nothing TypeError Not enough arguments to MessagePort.postMessage ERR_MISSING_ARGS
+function DataCloneError () => {} could not be cloned. 25
+itself DataCloneError Transfer list contains source port 25
+structuredClone DataCloneError Object that needs transfer was found in message but not listed in transferList 25
+not a port TypeError The "port" argument must be a MessagePort instance ERR_INVALID_ARG_TYPE
+0 8
+microtask
+port2 one
+between
+port2 two
+between
+[ 'port' ] 1 true
+moved before
+moved bye
+port2 end
+between
+port2 end
+between
+port2 closed
+exit

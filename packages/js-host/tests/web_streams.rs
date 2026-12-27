@@ -8,7 +8,7 @@ use std::path::Path;
 
 #[test]
 fn web_platform_tests_pass() {
-    let reports: Vec<_> = wpt::files()
+    let reports: Vec<_> = wpt::files(wpt::STREAMS)
         .into_iter()
         .map(|file| {
             let script = wpt::script(&file, "console.log", "() => {}");
@@ -20,17 +20,15 @@ fn web_platform_tests_pass() {
     wpt::check(
         &reports,
         &[
-            // Node's own window size for Brotli; and there is no `Blob` yet.
+            // Node's own window size for Brotli.
             "FAIL compression/decompression-brotli-large-window.tentative.any.js: DecompressionStream should support brotli large window",
             // Encodings that `TextDecoder` does not have.
             "FAIL encoding/streams/decode-attributes.any.js: encoding attribute should have correct value for 'iso-8859-2'",
             "FAIL encoding/streams/decode-non-utf8.any.js: ",
-            // There is no `MessageChannel` yet.
-            "FAIL encoding/streams/decode-utf8.any.js: decoding a transferred Uint8Array chunk",
-            "FAIL encoding/streams/decode-utf8.any.js: decoding a transferred ArrayBuffer chunk",
             // Node takes strings, too.
             "FAIL streams/readable-streams/from.any.js: ReadableStream.from throws on invalid iterables; specifically a string",
         ],
+        1300,
     );
 }
 
