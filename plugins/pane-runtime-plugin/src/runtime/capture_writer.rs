@@ -4,7 +4,7 @@
 //! Coordinator must declare `mod capture_writer;` and supervise `WriterOwner`
 //! alongside the raw capture reader. No terminal parsing or protocol replies
 //! belong here. Existing durable APIs wait for tickets; live output does not.
-use super::durable_capture::{Boundary, DurableCapture};
+use super::durable_capture::{Admitted, Boundary, DurableCapture, Unsaved};
 use bmux_pane_runtime_plugin_api::pane_runtime_presentation_v1::TerminalCaptureEventKind;
 use std::collections::VecDeque;
 use std::io;
@@ -320,7 +320,7 @@ impl CaptureWriter {
 
     fn run(&self, mut capture: DurableCapture) {
         loop {
-            let command = {
+            let group = {
                 let mut state = match self.lock() {
                     Ok(state) => state,
                     Err(error) => {
@@ -341,45 +341,80 @@ impl CaptureWriter {
                 if state.progress.failure.is_some() {
                     return;
                 }
-                state.queue.pop_front().expect("nonempty capture queue")
+                // Everything queued by now, which one save covers; the end is saved after it.
+                let events = state
+                    .queue
+                    .iter()
+                    .take_while(|command| !matches!(command.record, Record::End(_)))
+                    .count();
+                state.queue.drain(..events.max(1)).collect::<Vec<_>>()
             };
-            let terminal = matches!(&command.record, Record::End(_));
-            let result = match command.record {
-                Record::Output(data) => {
-                    let count = u64::try_from(data.len()).expect("bounded chunk");
-                    capture.append_admitted(
-                        TerminalCaptureEventKind::Output { data },
-                        count,
-                        command.mono_ns,
-                    )
+            let (tickets, terminal, result) = save(&mut capture, group);
+            let saved = result
+                .as_ref()
+                .map_or_else(|unsaved| unsaved.saved, |()| tickets.len());
+            if let Some((last, _)) = saved.checked_sub(1).and_then(|last| tickets.get(last)) {
+                let mut state = match self.lock() {
+                    Ok(state) => state,
+                    Err(error) => {
+                        self.fail(&error.to_string());
+                        return;
+                    }
+                };
+                state.progress.committed = *last;
+                state.progress.boundary = capture.committed_boundary();
+                for (_, class) in &tickets[..saved] {
+                    release(&mut state, *class);
                 }
-                Record::Resize { cols, rows } => capture.append_admitted(
-                    TerminalCaptureEventKind::Resize { cols, rows },
-                    0,
-                    command.mono_ns,
-                ),
-                Record::End(error) => capture.end(error),
-            };
-            if let Err(error) = result {
-                self.fail(&format!("capture persistence failed: {error}"));
+                self.notify();
+            }
+            if let Err(Unsaved { error, .. }) = result {
+                let lost = tickets.get(saved).map_or(0, |(ticket, _)| ticket.sequence);
+                self.fail(&format!(
+                    "capture persistence failed at event {lost}: {error}"
+                ));
                 return;
             }
-            let mut state = match self.lock() {
-                Ok(state) => state,
-                Err(error) => {
-                    self.fail(&error.to_string());
-                    return;
-                }
-            };
-            state.progress.committed = command.ticket;
-            state.progress.boundary = capture.committed_boundary();
-            release(&mut state, command.class);
-            self.notify();
             if terminal {
                 return;
             }
         }
     }
+}
+
+/// Save commands taken off the queue together: their tickets, whether they end the capture, and
+/// what came of it.
+fn save(
+    capture: &mut DurableCapture,
+    group: Vec<Command>,
+) -> (Vec<(Ticket, Class)>, bool, Result<(), Unsaved>) {
+    let tickets = group
+        .iter()
+        .map(|command| (command.ticket, command.class))
+        .collect();
+    let mut events = Vec::with_capacity(group.len());
+    for command in group {
+        let (event, raw_bytes) = match command.record {
+            Record::Output(data) => {
+                let count = u64::try_from(data.len()).expect("bounded chunk");
+                (TerminalCaptureEventKind::Output { data }, count)
+            }
+            Record::Resize { cols, rows } => (TerminalCaptureEventKind::Resize { cols, rows }, 0),
+            // Taken alone: see where the queue is drained.
+            Record::End(error) => {
+                let ended = capture
+                    .end(error)
+                    .map_err(|error| Unsaved { saved: 0, error });
+                return (tickets, true, ended);
+            }
+        };
+        events.push(Admitted {
+            event,
+            raw_bytes,
+            mono_ns: command.mono_ns,
+        });
+    }
+    (tickets, false, capture.append_admitted(events))
 }
 
 fn release(state: &mut State, class: Class) {
@@ -553,6 +588,41 @@ mod writer_tests {
     }
 
     #[switchy_async::test]
+    async fn what_is_queued_is_saved_together() {
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let (release, blocked) = switchy_thread::sync::mpsc::channel();
+        let (writer, mut owner) =
+            CaptureWriter::start_with(DurableCapture::create(root.path()).unwrap(), move || {
+                blocked.recv().unwrap();
+            })
+            .unwrap();
+        let mut saves = writer.subscribe();
+        let mut first = None;
+        for _ in 0..OUTPUT_SLOTS {
+            let ticket = writer.reserve_output().unwrap().output(b"line".to_vec());
+            first.get_or_insert(ticket.unwrap());
+        }
+        let last = writer.reserve_resize().unwrap().resize(100, 30).unwrap();
+        assert_eq!(writer.progress().unwrap().boundary.bytes, 0);
+        saves.borrow_and_update();
+        release.send(()).unwrap();
+        // The first change after the queue filled is the save that covers all of it.
+        saves.changed().await.unwrap();
+        let progress = writer.progress().unwrap();
+        assert_eq!(progress.committed, last);
+        assert_eq!(progress.boundary.bytes, last.raw_end);
+        assert_eq!(
+            writer.wait_committed(first.unwrap()).unwrap().bytes,
+            last.raw_end
+        );
+        let end = writer.reserve_end().unwrap().end(None).unwrap();
+        assert!(writer.wait_committed(end).unwrap().eof);
+        owner.take().join().unwrap();
+        let boundary = DurableCapture::validate_recovery(root.path()).unwrap();
+        assert_eq!(boundary.bytes, last.raw_end);
+    }
+
+    #[switchy_async::test]
     async fn output_resize_end_are_ordered_and_eof_requires_commit() {
         let (root, writer, mut owner) = fresh();
         let first = writer
@@ -629,7 +699,8 @@ mod writer_tests {
             .unwrap()
             .output(b"uncertain".to_vec())
             .unwrap();
-        assert!(writer.wait_committed(second).is_err());
+        let error = writer.wait_committed(second).unwrap_err().to_string();
+        assert!(error.contains("event 2:"), "names the event lost: {error}");
         assert_eq!(writer.progress().unwrap().committed, first);
         assert_eq!(writer.wait_committed(first).unwrap().bytes, 4);
         assert!(writer.reserve_end().is_err());

@@ -142,6 +142,37 @@ impl Boundary {
             || (self.stream_bytes - oldest.stream) * 8 > self.limits.stream * eighths
     }
 
+    /// The boundary after an event of `raw` output bytes stored in `frame` bytes, the segments
+    /// it drops, and whether the event starts a new segment.
+    fn after_event(&self, raw: u64, frame: usize) -> std::io::Result<(Self, Vec<Segment>, bool)> {
+        let frame = u64::try_from(frame).map_err(std::io::Error::other)?;
+        let mut next = self.clone();
+        let current = next.segments.last().copied().unwrap_or_default();
+        let starts_segment = next.stream_bytes > current.stream
+            && (next.bytes - current.raw + raw > next.limits.raw / SEGMENTS
+                || next.stream_bytes - current.stream + frame > next.limits.stream / SEGMENTS);
+        if starts_segment {
+            next.version = 2;
+            next.segments.push(Segment {
+                stream: next.stream_bytes,
+                raw: next.bytes,
+            });
+        }
+        next.bytes = next
+            .bytes
+            .checked_add(raw)
+            .ok_or_else(|| std::io::Error::other("raw length overflow"))?;
+        next.stream_bytes = next
+            .stream_bytes
+            .checked_add(frame)
+            .ok_or_else(|| std::io::Error::other("capture length overflow"))?;
+        let mut dropped = Vec::new();
+        while next.segments.len() > 1 && next.past(8) {
+            dropped.push(next.segments.remove(0));
+        }
+        Ok((next, dropped, starts_segment))
+    }
+
     /// Whether the capture is past three quarters of its limit: it may soon drop output.
     pub(super) fn nearly_full(&self) -> bool {
         self.past(6)
@@ -156,6 +187,57 @@ pub(super) struct DurableCapture {
     failed: bool,
     warned: bool,
 }
+/// An event for the capture, and when it was admitted.
+pub(super) struct Admitted {
+    pub event: TerminalCaptureEventKind,
+    pub raw_bytes: u64,
+    pub mono_ns: u64,
+}
+
+impl Admitted {
+    /// Its raw output bytes, and it as stored: its length, then its JSON.
+    fn frame(self) -> std::io::Result<(u64, Vec<u8>)> {
+        let valid = match &self.event {
+            TerminalCaptureEventKind::Output { data } => {
+                data.len() <= EVENT_BYTES && u64::try_from(data.len()).ok() == Some(self.raw_bytes)
+            }
+            TerminalCaptureEventKind::Resize { cols, rows } => {
+                self.raw_bytes == 0 && *cols > 0 && *rows > 0 && *cols <= 1000 && *rows <= 1000
+            }
+        };
+        if !valid {
+            return Err(std::io::Error::other("invalid admitted capture event"));
+        }
+        let json = serde_json::to_vec(&TerminalCaptureEvent {
+            mono_ns: self.mono_ns,
+            event: self.event,
+        })
+        .map_err(std::io::Error::other)?;
+        let length = u32::try_from(json.len()).map_err(std::io::Error::other)?;
+        let mut frame = Vec::with_capacity(json.len() + 4);
+        frame.extend(length.to_le_bytes());
+        frame.extend(json);
+        Ok((self.raw_bytes, frame))
+    }
+}
+
+/// Events that were not saved.
+#[derive(Debug)]
+pub(super) struct Unsaved {
+    /// How many of the events given were saved, the first ones.
+    pub saved: usize,
+    /// Why the next one was not.
+    pub error: std::io::Error,
+}
+
+/// Events written since the last boundary, and the boundary that will name them.
+struct Group {
+    boundary: Boundary,
+    /// Segments it no longer names.
+    dropped: Vec<Segment>,
+    events: usize,
+}
+
 fn persistence_error(stage: &'static str, error: &std::io::Error) -> std::io::Error {
     std::io::Error::new(error.kind(), format!("{stage}: {error}"))
 }
@@ -210,36 +292,12 @@ impl DurableCapture {
     ) -> std::io::Result<()> {
         let mono_ns =
             u64::try_from(self.origin.elapsed().as_nanos()).map_err(std::io::Error::other)?;
-        self.append_admitted(event, raw_bytes, mono_ns)
-    }
-    /// The boundary after an event of `raw` output bytes stored in `frame` bytes, the segments
-    /// it drops, and whether the event starts a new segment.
-    fn after_event(&self, raw: u64, frame: u64) -> std::io::Result<(Boundary, Vec<Segment>, bool)> {
-        let mut next = self.boundary.clone();
-        let current = next.segments.last().copied().unwrap_or_default();
-        let starts_segment = next.stream_bytes > current.stream
-            && (next.bytes - current.raw + raw > next.limits.raw / SEGMENTS
-                || next.stream_bytes - current.stream + frame > next.limits.stream / SEGMENTS);
-        if starts_segment {
-            next.version = 2;
-            next.segments.push(Segment {
-                stream: next.stream_bytes,
-                raw: next.bytes,
-            });
-        }
-        next.bytes = next
-            .bytes
-            .checked_add(raw)
-            .ok_or_else(|| std::io::Error::other("raw length overflow"))?;
-        next.stream_bytes = next
-            .stream_bytes
-            .checked_add(frame)
-            .ok_or_else(|| std::io::Error::other("capture length overflow"))?;
-        let mut dropped = Vec::new();
-        while next.segments.len() > 1 && next.past(8) {
-            dropped.push(next.segments.remove(0));
-        }
-        Ok((next, dropped, starts_segment))
+        self.append_admitted(vec![Admitted {
+            event,
+            raw_bytes,
+            mono_ns,
+        }])
+        .map_err(|unsaved| unsaved.error)
     }
     /// Tell the log before the capture drops output, and when it first does.
     fn warn_of_limit(&mut self, dropped: &[Segment]) {
@@ -257,73 +315,94 @@ impl DurableCapture {
             );
         }
     }
-    // Called by the ordered writer with the timestamp assigned at admission.
-    pub(super) fn append_admitted(
-        &mut self,
-        event: TerminalCaptureEventKind,
-        raw_bytes: u64,
-        mono_ns: u64,
-    ) -> std::io::Result<()> {
+    /// Save events in order, with the timestamps assigned at their admission: all those that fit
+    /// the current segment with one synchronization and one boundary. The events before one that
+    /// starts a segment are saved first, so a boundary never relies on two unsynchronized files.
+    ///
+    /// An event that cannot be written ends the group: the events before it are saved, it and all
+    /// after it are not, and the capture takes no more.
+    pub(super) fn append_admitted(&mut self, events: Vec<Admitted>) -> Result<(), Unsaved> {
         if self.failed || self.boundary.eof || self.boundary.error.is_some() {
-            return Err(std::io::Error::other("capture is closed or incomplete"));
+            let error = std::io::Error::other("capture is closed or incomplete");
+            return Err(Unsaved { saved: 0, error });
         }
-        let valid = match &event {
-            TerminalCaptureEventKind::Output { data } => {
-                data.len() <= EVENT_BYTES && u64::try_from(data.len()).ok() == Some(raw_bytes)
-            }
-            TerminalCaptureEventKind::Resize { cols, rows } => {
-                raw_bytes == 0 && *cols > 0 && *rows > 0 && *cols <= 1000 && *rows <= 1000
-            }
+        let mut group = Group {
+            boundary: self.boundary.clone(),
+            dropped: Vec::new(),
+            events: 0,
         };
-        if !valid {
-            self.failed = true;
-            return Err(std::io::Error::other("invalid admitted capture event"));
-        }
-        let frame = serde_json::to_vec(&TerminalCaptureEvent { mono_ns, event })
-            .map_err(std::io::Error::other)?;
-        let frame_bytes = u64::try_from(frame.len()).map_err(std::io::Error::other)? + 4;
-        let (candidate, dropped, starts_segment) = self.after_event(raw_bytes, frame_bytes)?;
-        // A failed append may leave a tail, but must never advance acknowledged
-        // progress or permit later appends behind that uncertain tail.
-        let result = (|| {
-            if starts_segment {
-                // The segment before it was synchronized with its last event.
-                let segment = candidate.segments.last().copied().unwrap_or_default();
-                self.file = create_segment(&segment.path(&self.root))
-                    .map_err(|error| persistence_error("start capture segment", &error))?;
-            }
-            self.file
-                .write_all(
-                    &u32::try_from(frame.len())
-                        .map_err(std::io::Error::other)?
-                        .to_le_bytes(),
-                )
-                .map_err(|error| persistence_error("write capture frame header", &error))?;
-            self.file
-                .write_all(&frame)
-                .map_err(|error| persistence_error("write capture frame payload", &error))?;
-            self.file
-                .sync_data()
-                .map_err(|error| persistence_error("flush capture append", &error))?;
-            crate::atomic_state::commit(&self.root.join("capture.json"), &candidate)
-        })();
-        match result {
-            Ok(()) => {
-                self.boundary = candidate;
-                self.warn_of_limit(&dropped);
-                // Only now that no committed boundary names them.
-                for segment in dropped {
-                    if let Err(error) = switchy_fs::sync::remove_file(segment.path(&self.root)) {
-                        switchy_log::warn!(%error, "a dropped capture segment was not removed");
-                    }
+        let mut saved = 0;
+        let mut written = Ok(());
+        for event in events {
+            let planned = event.frame().and_then(|(raw, frame)| {
+                let after = group.boundary.after_event(raw, frame.len())?;
+                Ok((frame, after))
+            });
+            let (frame, (boundary, dropped, starts_segment)) = match planned {
+                Ok(planned) => planned,
+                Err(error) => {
+                    written = Err(error);
+                    break;
                 }
-                Ok(())
+            };
+            if starts_segment && group.events > 0 {
+                saved += self.save(&mut group, saved)?;
             }
-            Err(error) => {
-                self.failed = true;
-                Err(error)
+            written = self.write_frame(&frame, starts_segment.then_some(&boundary));
+            if written.is_err() {
+                break;
+            }
+            group.boundary = boundary;
+            group.dropped.extend(dropped);
+            group.events += 1;
+        }
+        if group.events > 0 {
+            saved += self.save(&mut group, saved)?;
+        }
+        written.map_err(|error| {
+            // The failed write may have left a tail: nothing is appended behind it.
+            self.failed = true;
+            Unsaved { saved, error }
+        })
+    }
+    /// Write one event's frame, in a segment of its own if `starts` names one.
+    fn write_frame(&mut self, frame: &[u8], starts: Option<&Boundary>) -> std::io::Result<()> {
+        if let Some(boundary) = starts {
+            // The segment before it was synchronized when its last events were saved.
+            let segment = boundary.segments.last().copied().unwrap_or_default();
+            self.file = create_segment(&segment.path(&self.root))
+                .map_err(|error| persistence_error("start capture segment", &error))?;
+        }
+        self.file
+            .write_all(frame)
+            .map_err(|error| persistence_error("write capture frame", &error))
+    }
+    /// Make the events written since the last boundary durable, then the boundary that names
+    /// them: how many are saved by it. `saved` of their group were before.
+    fn save(&mut self, group: &mut Group, saved: usize) -> Result<usize, Unsaved> {
+        // A failed save may leave a tail, but must never advance acknowledged
+        // progress or permit later appends behind that uncertain tail.
+        if let Err(error) = self
+            .file
+            .sync_data()
+            .map_err(|error| persistence_error("flush capture append", &error))
+            .and_then(|()| {
+                crate::atomic_state::commit(&self.root.join("capture.json"), &group.boundary)
+            })
+        {
+            self.failed = true;
+            return Err(Unsaved { saved, error });
+        }
+        self.boundary = group.boundary.clone();
+        let dropped = std::mem::take(&mut group.dropped);
+        self.warn_of_limit(&dropped);
+        // Only now that no committed boundary names them.
+        for segment in dropped {
+            if let Err(error) = switchy_fs::sync::remove_file(segment.path(&self.root)) {
+                switchy_log::warn!(%error, "a dropped capture segment was not removed");
             }
         }
+        Ok(std::mem::take(&mut group.events))
     }
     pub(super) fn append(&mut self, bytes: &[u8]) -> std::io::Result<()> {
         // Keep the framed representation bounded even for test/private callers.
@@ -680,6 +759,91 @@ mod limit_tests {
         capture.end(None).unwrap();
         assert!(DurableCapture::boundary(root.path()).unwrap().complete());
         assert_eq!(read_all(root.path(), 0).len(), 52_000);
+    }
+
+    fn output(data: Vec<u8>, mono_ns: u64) -> Admitted {
+        Admitted {
+            raw_bytes: u64::try_from(data.len()).unwrap(),
+            event: TerminalCaptureEventKind::Output { data },
+            mono_ns,
+        }
+    }
+
+    /// Every file of a capture, by name.
+    fn files(root: &Path) -> std::collections::BTreeMap<String, Vec<u8>> {
+        std::fs::read_dir(root)
+            .unwrap()
+            .map(|entry| {
+                let path = entry.unwrap().path();
+                let name = path.file_name().unwrap().to_string_lossy().into_owned();
+                (name, std::fs::read(path).unwrap())
+            })
+            .collect()
+    }
+
+    #[test]
+    fn events_saved_together_are_stored_as_events_saved_one_by_one() {
+        let events = || {
+            (0..300_u16).map(|index| {
+                if index % 7 == 3 {
+                    Admitted {
+                        event: TerminalCaptureEventKind::Resize {
+                            cols: 80 + index,
+                            rows: 24,
+                        },
+                        raw_bytes: 0,
+                        mono_ns: u64::from(index),
+                    }
+                } else {
+                    let line = line(usize::from(index));
+                    output(line.repeat(usize::from(index % 5) + 1), u64::from(index))
+                }
+            })
+        };
+        let limits = Limits::of(MIN_LIMIT_BYTES);
+        let single = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let mut capture = DurableCapture::create_limited(single.path(), limits).unwrap();
+        for event in events() {
+            capture.append_admitted(vec![event]).unwrap();
+        }
+        // It dropped output, so groups below contain changes of segment and dropped segments.
+        assert!(capture.committed_boundary().cut());
+        for size in [2, 32, 300] {
+            let grouped = switchy_fs::standard::temp_dir::tempdir().unwrap();
+            let mut capture = DurableCapture::create_limited(grouped.path(), limits).unwrap();
+            let mut left = events();
+            loop {
+                let group: Vec<_> = left.by_ref().take(size).collect();
+                if group.is_empty() {
+                    break;
+                }
+                capture.append_admitted(group).unwrap();
+            }
+            assert!(
+                files(grouped.path()) == files(single.path()),
+                "groups of {size}"
+            );
+            DurableCapture::validate_recovery(grouped.path()).unwrap();
+        }
+    }
+
+    #[test]
+    fn an_event_that_cannot_be_written_keeps_those_before_it_and_none_after() {
+        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let mut capture = DurableCapture::create(root.path()).unwrap();
+        let unsaved = capture
+            .append_admitted(vec![
+                output(b"one".to_vec(), 1),
+                output(b"two".to_vec(), 2),
+                output(vec![b'x'; EVENT_BYTES + 1], 3),
+                output(b"four".to_vec(), 4),
+            ])
+            .unwrap_err();
+        assert_eq!(unsaved.saved, 2);
+        assert_eq!(read_all(root.path(), 0), b"onetwo");
+        assert_eq!(capture.raw_bytes(), 6);
+        assert!(capture.append(b"later").is_err() && capture.end(None).is_err());
+        assert!(!DurableCapture::validate_recovery(root.path()).unwrap().eof);
     }
 
     #[test]
