@@ -2988,7 +2988,9 @@
   }
 
   // ---------- window ----------
-  const timers = new Map();
+  const timers = new Map(); // number -> timer
+  // The same timers as a binary heap, the next due first. `place` is where a timer is in it.
+  const timerQueue = [];
   let nextTimer = 1;
   // Of timers due at the same time, the one set first runs first.
   let timerOrder = 0;
@@ -3007,10 +3009,46 @@
   };
   // HTML: from the seventh timer of such a chain on, none waits for less than 4 ms.
   const waitOf = (ms) => timerLevel > 5 ? Math.max(4, ms) : ms;
-  const addTimer = (id, fn, args, delay, interval) => {
-    timers.set(id, { id, fn, args, at: now + waitOf(delay), interval, level: timerLevel + 1, seq: timerOrder++ });
+  const isDueBefore = (a, b) => a.at < b.at || (a.at === b.at && a.seq < b.seq);
+  // Puts `timer` where it belongs, from the free place `i` on.
+  function placeTimer(timer, i) {
+    const queue = timerQueue, size = queue.length;
+    while (i > 0) {
+      const above = queue[(i - 1) >> 1];
+      if (!isDueBefore(timer, above)) break;
+      queue[i] = above;
+      const next = above.place;
+      above.place = i;
+      i = next;
+    }
+    for (let below = 2 * i + 1; below < size; below = 2 * i + 1) {
+      if (below + 1 < size && isDueBefore(queue[below + 1], queue[below])) below++;
+      const first = queue[below];
+      if (!isDueBefore(first, timer)) break;
+      queue[i] = first;
+      first.place = i;
+      i = below;
+    }
+    queue[i] = timer;
+    timer.place = i;
+  }
+  function setTimer(id, fn, args, at, interval, level) {
+    const timer = { id, fn, args, at, interval, level, seq: timerOrder++, place: timerQueue.length };
+    timers.set(id, timer);
+    timerQueue[timer.place] = timer;
+    placeTimer(timer, timer.place);
     return id;
-  };
+  }
+  function clearTimer(id) {
+    const timer = timers.get(id);
+    if (timer === undefined) return;
+    timers.delete(id);
+    const last = timerQueue[timerQueue.length - 1];
+    timerQueue.length--;
+    if (last !== timer) placeTimer(last, timer.place);
+  }
+  const addTimer = (id, fn, args, delay, interval) =>
+    setTimer(id, fn, args, now + waitOf(delay), interval, timerLevel + 1);
   // A delay is a number of 32 bits: `Infinity` is 0, and so is what does not fit and turns negative.
   G.setTimeout = function (fn, ms, ...args) {
     ms |= 0;
@@ -3028,11 +3066,9 @@
   // Runs `fn` as a task of the browser, which is no timer of the page: it neither waits longer in
   // a chain nor makes one.
   function later(fn, ms) {
-    const id = nextTimer++;
-    timers.set(id, { id, fn, args: [], at: now + ms, interval: null, level: 0, seq: timerOrder++ });
-    return id;
+    return setTimer(nextTimer++, fn, [], now + ms, null, 0);
   }
-  G.clearTimeout = G.clearInterval = function (id) { timers.delete(id); };
+  G.clearTimeout = G.clearInterval = function (id) { clearTimer(id); };
   G.requestAnimationFrame = function (fn) { const id = nextFrame++; frames.push({ id, fn }); return id; };
   G.cancelAnimationFrame = function (id) { frames = frames.filter((f) => f.id !== id); };
   G.requestIdleCallback = function (fn) { return later(() => fn({ didTimeout: false, timeRemaining: () => 16 }), 1); };
@@ -3285,12 +3321,12 @@
   function runTimers(limit) {
     // Timers due by `limit` run in due order; intervals re-arm.
     for (let guard = 0; guard < 10000; guard++) {
-      if (timers.size === 0) return;
-      let t = null;
-      for (const c of timers.values()) if (c.at <= limit && (!t || c.at < t.at || (c.at === t.at && c.seq < t.seq))) t = c;
-      if (!t) return;
-      if (t.interval) t.at = Math.max(t.at + (t.level > 5 ? Math.max(4, t.interval) : t.interval), now);
-      else timers.delete(t.id);
+      const t = timerQueue[0];
+      if (t === undefined || t.at > limit) return;
+      if (t.interval) {
+        t.at = Math.max(t.at + (t.level > 5 ? Math.max(4, t.interval) : t.interval), now);
+        placeTimer(t, 0);
+      } else clearTimer(t.id);
       timerLevel = t.level;
       try {
         if (typeof t.fn === "function") callback(t.fn, G, t.args);
@@ -3300,7 +3336,11 @@
       }
       timerLevel = 0;
       // An interval is set again after its callback: what that set for the same time runs first.
-      if (t.interval) { t.level++; t.seq = timerOrder++; }
+      if (t.interval && timers.get(t.id) === t) {
+        t.level++;
+        t.seq = timerOrder++;
+        placeTimer(t, t.place);
+      }
     }
   }
 
@@ -4217,12 +4257,12 @@
   const network = () => networkModule || (networkModule = H.module("requests")(H, {
     EventTarget, Event, ProgressEvent, DOMException, URL, Request, Response, Blob, File, FormData, BYTES, fire, streaming,
     baseHref, extractBody, bodyBytes, blobParts, blobUrlEntry, makeBlob, blobType, fromUtf8, latin1, B64, recordResource, later,
-    clearLater: (id) => { timers.delete(id); }, clock: () => now,
+    clearLater: clearTimer, clock: () => now,
   }));
   lazyGlobal("XMLHttpRequest", () => network().XMLHttpRequest);
   lazyGlobal("EventSource", () => H.module("event_source")(H, {
     EventTarget, Event, MessageEvent, DOMException, URL, fire, baseHref, later,
-    clearLater: (id) => { timers.delete(id); }, clock: () => now, network,
+    clearLater: clearTimer, clock: () => now, network,
   }));
   const TOKEN = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
   class Headers {
@@ -5083,9 +5123,7 @@
     }),
     nextWake() {
       if (frames.length && !pageHidden) return now;
-      let next = -1;
-      for (const t of timers.values()) if (next < 0 || t.at < next) next = t.at;
-      return next;
+      return timerQueue.length > 0 ? timerQueue[0].at : -1;
     },
     setCurrentScript(id) { currentScript = id < 0 ? null : wrap(id); },
     // Marks a script started; whether it already was.

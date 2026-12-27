@@ -343,6 +343,64 @@ macro_rules! script_suite {
             }
 
             #[test]
+            fn many_timers_run_in_order_and_those_cleared_do_not() {
+                let document = load(r#"<body><script>
+                    window.ran = [];
+                    window.wrong = [];
+                    const set = [];
+                    // (Numbers that look mixed, and are the same each time.)
+                    let mixed = 1;
+                    const next = (below) => (mixed = mixed * 48271 % 2147483647) % below;
+                    for (let i = 0; i < 3000; i += 1) {
+                        const at = next(200), one = { at, i, cleared: false };
+                        one.id = setTimeout(() => {
+                            if (one.cleared) wrong.push(i);
+                            ran.push(one);
+                            one.ran = true;
+                            // One that may have run, be due now, or be due later.
+                            const other = set[next(set.length)];
+                            if (!other.ran) other.cleared = true;
+                            clearTimeout(other.id);
+                        }, at);
+                        set.push(one);
+                    }
+                    for (let i = 0; i < 3000; i += 3) { clearTimeout(set[i].id); set[i].cleared = true; }
+                    const ends = () => {
+                        for (let i = 1; i < ran.length; i += 1) {
+                            const a = ran[i - 1], b = ran[i];
+                            if (a.at > b.at || (a.at === b.at && a.i > b.i)) wrong.push(i);
+                        }
+                        const missed = set.filter((one) => !one.cleared && !one.ran).length;
+                        return [wrong.length, missed, ran.length > 1000, new Set(ran).size === ran.length].join();
+                    };
+                </script></body>"#);
+                while let Some(next) = document.next_wake().unwrap() {
+                    document.tick(next + Duration::from_millis(7)).unwrap();
+                }
+                assert_eq!(eval(&document, "ends()"), "0,0,true,true");
+            }
+
+            #[test]
+            fn intervals_keep_their_place_among_other_timers() {
+                let document = load(r#"<body><script>
+                    window.log = [];
+                    const every = (name, ms, times) => {
+                        const id = setInterval(() => { log.push(name); if (--times === 0) clearInterval(id); }, ms);
+                        return id;
+                    };
+                    every('a', 2, 4); every('b', 4, 3); const c = every('c', 1, 9);
+                    setTimeout(() => { log.push('stop'); clearInterval(c); }, 3);
+                    // One that throws goes on.
+                    let left = 2;
+                    const bad = setInterval(() => { if (--left === 0) clearInterval(bad); log.push('bad'); throw new Error('x'); }, 5);
+                </script></body>"#);
+                while let Some(next) = document.next_wake().unwrap() {
+                    document.tick(next).unwrap();
+                }
+                assert_eq!(eval(&document, "log.join('')"), "cacstopbabadababadb");
+            }
+
+            #[test]
             fn delays_of_timers_are_numbers_of_32_bits() {
                 let document = load(r#"<body><script>
                     window.log = [];
