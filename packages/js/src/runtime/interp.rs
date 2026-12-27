@@ -5517,8 +5517,9 @@ const fn ic_kind_ok(kind: &ObjectKind) -> bool {
 
 impl Runtime {
     /// Records a lookup in [`Runtime::lookup_cache`], doubling the cache (up to
-    /// `LOOKUP_CACHE_SIZE` entries) once it has taken twice as many stores as it has entries:
-    /// a page that keeps missing has more (shape, prototype, name) triples than the cache holds.
+    /// `LOOKUP_CACHE_SIZE` entries) once it has taken as many stores as it has entries: a page
+    /// that keeps missing has more (shape, prototype, name) triples than the cache holds, or
+    /// three that share a pair of slots and evict each other until the cache has another size.
     #[inline]
     fn lookup_store(&mut self, shape: u32, proto: u32, name: Atom, e: IcEntry) {
         let len = self.lookup_cache.len();
@@ -5527,7 +5528,7 @@ impl Runtime {
             (shape + 1, name.0, IcEntry { proto, ..e }),
         );
         self.lookup_stores += 1;
-        if self.lookup_stores as usize > 2 * len && len < super::LOOKUP_CACHE_SIZE {
+        if self.lookup_stores as usize > len && len < super::LOOKUP_CACHE_SIZE {
             self.grow_lookup_cache();
         }
     }
@@ -5556,10 +5557,14 @@ impl Runtime {
 /// part on its own and taking low bits made the slot depend only on the parts' low bits, so
 /// moving prototypes to other cell indexes changed which entries collided: a prototype layout
 /// change once raised `get_prop_ic` misses fifteenfold.)
+///
+/// Shapes, cells and names are numbered in the order they are made, so the keys of one site
+/// are evenly spaced. The fold by 33 keeps them so for almost all numberings. With 29, the name's
+/// low bits met the shape's, and for some numberings half of all lookups missed.
 #[inline]
 const fn lookup_index(shape: u32, proto: u32, name: Atom, len: usize) -> usize {
     let key = ((name.0 as u64) << 32 | shape as u64) ^ (proto as u64).rotate_left(21);
-    let h = (key ^ (key >> 29)).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    let h = (key ^ (key >> 33)).wrapping_mul(0x9E37_79B9_7F4A_7C15);
     // The top `log2(len)` bits: below `len`, so the cast keeps them.
     #[allow(clippy::cast_possible_truncation)]
     let slot = (h >> (64 - len.trailing_zeros())) as usize;
@@ -5755,15 +5760,24 @@ mod lookup_cache_tests {
     }
 
     /// Megamorphic sites (32 classes whose instances share a shape, six names) read through the
-    /// shared lookup cache; however many classes were made first (moving every prototype to
-    /// other cells: cells come in size classes, so only the same kind of cell moves them),
-    /// almost every read hits.
+    /// shared lookup cache; whatever was made first, almost every read hits. The layouts differ in
+    /// the cells the prototypes have (cells come in size classes, so other classes move them), in
+    /// their size, and in the numbers of names and shapes.
     #[test]
     fn lookup_cache_hit_rate_survives_shifted_allocation() {
-        for junk in (0..400).step_by(23) {
+        const LAYOUTS: u32 = 400;
+        // A minute for all of them without optimization.
+        const STEP: usize = if cfg!(debug_assertions) { 16 } else { 1 };
+        const METHODS: &str = "a() {} b() {} c() {} d() {} e() {} f() {} ";
+        let mut rates = Vec::new();
+        for i in (0..LAYOUTS).step_by(STEP) {
             let mut rt = Runtime::new(RuntimeOptions::default());
+            let more = METHODS.split_inclusive("} ").take(i as usize % 7);
+            let more: String = more.collect();
             let src = format!(
-                "var junk = []; for (var i = 0; i < {junk}; i++) junk.push(class {{ m() {{}} }});
+                "var junk = []; for (var i = 0; i < {i}; i++) junk.push(class {{ m() {{}} }});
+                 for (var i = 0; i < {names}; i++) junk['name' + i] = i;
+                 for (var i = 0; i < {shapes}; i++) junk.push({{ ['key' + i]: i }});
                  var classes = [];
                  for (var c = 0; c < 32; c++) {{
                    classes.push(class {{
@@ -5771,6 +5785,7 @@ mod lookup_cache_tests {
                      get g() {{ return this.y; }}
                      m() {{ return this.x; }}
                      n() {{ return this.z; }}
+                     {more}
                    }});
                  }}
                  var objs = [];
@@ -5781,16 +5796,26 @@ mod lookup_cache_tests {
                      var o = objs[k];
                      s += o.x + o.y + o.z + o.g + o.m() + o.n();
                    }}
-                 s"
+                 s",
+                names = i * 7 % 61,
+                shapes = i * 5 % 47,
             );
             rt.eval_script(&src, "lookup.js").expect("script runs");
             let (hits, misses) = rt.lookup_stats.get();
-            // Under 5% of lookups miss at every shift (about 0.5-2% measured; the previous
-            // direct-mapped cache missed 13-29%, and with this hash alone up to 20%).
-            assert!(
-                misses * 20 < hits + misses,
-                "{junk} classes first: {hits} hits, {misses} misses"
-            );
+            rates.push((f64::from(misses) / f64::from(hits + misses), i));
         }
+        rates.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let count = f64::from(u32::try_from(rates.len()).expect("few"));
+        let mean = rates.iter().map(|rate| rate.0).sum::<f64>() / count;
+        let (worst, layout) = rates[rates.len() - 1];
+        println!("misses: mean {mean:.4}, worst {worst:.4} (layout {layout})");
+        // Measured: 0.6% on average and at worst. (With a fold by 29 and a cache that grew after
+        // twice as many stores: 2.1%, and 50% at worst.) Simulated for other numberings too, the
+        // worst was 6%.
+        assert!(mean < 0.015, "a mean of {mean:.4} of all lookups miss");
+        assert!(
+            worst < 0.1,
+            "{worst:.4} of all lookups miss in layout {layout}"
+        );
     }
 }
