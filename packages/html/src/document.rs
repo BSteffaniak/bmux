@@ -615,6 +615,21 @@ impl Document {
         })
     }
 
+    /// Whether scripts wait for anything of the network, as [`Self::is_loading`] but with the
+    /// next piece of a response that is read as it comes: the page may change without a timer
+    /// or input, so hosts that ask for its frames have to go on asking.
+    ///
+    /// # Errors
+    ///
+    /// * The engine has crashed.
+    pub fn is_receiving(&self) -> Result<bool, HtmlError> {
+        self.with_page(|hosted| {
+            hosted.script.as_ref().is_some_and(|engine| {
+                catch_unwind(AssertUnwindSafe(|| engine.is_receiving())).unwrap_or(false)
+            })
+        })
+    }
+
     /// Collect script garbage now, freeing detached nodes nothing references.
     /// The engine also collects on its own; hosts rarely need this.
     ///

@@ -61,4 +61,7 @@ pub trait PageRequests {
     /// Whether the page waits for a head or for a whole body. Bodies that are read in pieces,
     /// or not at all, do not count: they may have no end.
     fn is_loading(&self) -> bool;
+
+    /// Whether the page waits for anything of its requests, the next piece of a body included.
+    fn is_receiving(&self) -> bool;
 }

@@ -1455,6 +1455,10 @@ impl PageRequests for PageHost {
     fn is_loading(&self) -> bool {
         self.network.is_loading()
     }
+
+    fn is_receiving(&self) -> bool {
+        self.network.is_receiving()
+    }
 }
 
 fn stopped(error: &Stopped) -> HtmlError {
@@ -1874,6 +1878,10 @@ impl ScriptEngine for QuickJs {
 
     fn is_loading(&self) -> bool {
         self.platform.is_loading()
+    }
+
+    fn is_receiving(&self) -> bool {
+        self.platform.is_receiving()
     }
 
     fn location(&self) -> Option<String> {

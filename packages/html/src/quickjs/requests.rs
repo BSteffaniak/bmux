@@ -215,6 +215,10 @@ impl Request {
         matches!(self.state, State::Head(_))
             || matches!(self.read, Some(BodyRead::Whole | BodyRead::Kept))
     }
+
+    const fn is_receiving(&self) -> bool {
+        matches!(self.state, State::Head(_)) || self.read.is_some()
+    }
 }
 
 fn too_long(limit: u64) -> String {
@@ -395,5 +399,9 @@ impl Requests {
 
     pub fn is_loading(&self) -> bool {
         self.open.borrow().values().any(Request::is_loading)
+    }
+
+    pub fn is_receiving(&self) -> bool {
+        self.open.borrow().values().any(Request::is_receiving)
     }
 }

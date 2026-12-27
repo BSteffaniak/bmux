@@ -1025,6 +1025,11 @@ pub trait ScriptEngine {
         false
     }
 
+    /// Whether scripts wait for anything of the network, the next piece of a body included.
+    fn is_receiving(&self) -> bool {
+        false
+    }
+
     /// Collect garbage now (freeing detached nodes nothing references).
     fn collect_garbage(&mut self);
 

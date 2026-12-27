@@ -1095,6 +1095,18 @@ impl<E: JsEngine> WebPlatform<E> {
         })
     }
 
+    /// Whether scripts of the page wait for anything of the network (see
+    /// [`crate::PageRequests::is_receiving`]).
+    #[must_use]
+    pub fn is_receiving(&self) -> bool {
+        self.documents().iter().any(|document| {
+            document
+                .host
+                .requests()
+                .is_some_and(PageRequests::is_receiving)
+        })
+    }
+
     /// Offers the code this document compiled since it loaded or last offered it to the
     /// process's code cache now (a host may ask a background tab to), so later documents
     /// load it compiled, and documents alive pick it up when they first call a function it

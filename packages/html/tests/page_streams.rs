@@ -132,6 +132,7 @@ fn a_page_goes_on_while_a_response_comes() {
     );
     assert_eq!(page.out(), "");
     assert!(page.document.is_loading().unwrap());
+    assert!(page.document.is_receiving().unwrap());
     page.settle_at(5);
     assert_eq!(page.out(), "timer");
     let woken = page.woken.load(Ordering::Relaxed);
@@ -145,6 +146,7 @@ fn a_page_goes_on_while_a_response_comes() {
     assert_eq!(page.out(), "200 https://page.test/dir/chat chat");
     // A stream may have no end: nobody has to wait for it.
     assert!(!page.document.is_loading().unwrap());
+    assert!(page.document.is_receiving().unwrap());
     page.net.piece(0, b"one");
     assert_eq!(page.out(), "one");
     page.net.piece(0, b"two");
@@ -153,6 +155,7 @@ fn a_page_goes_on_while_a_response_comes() {
     page.net.end(0);
     assert_eq!(page.out(), "end");
     assert_eq!(page.document.next_wake().unwrap(), None);
+    assert!(!page.document.is_receiving().unwrap());
 }
 
 #[test]
