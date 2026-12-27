@@ -1281,7 +1281,7 @@ fn recording_plugin_exists() {
         .filter(|ch| !ch.is_whitespace())
         .collect();
     for required in [
-        "self.activation_claimed.swap(true,std::sync::atomic::Ordering::AcqRel)",
+        "self.activation_claimed.swap(true,switchy_thread::sync::atomic::Ordering::AcqRel)",
         "self.host.install_sink(RecordingSinkHandle::from_arc(Arc::new(DualRuntimeSink",
         "manual:Arc::clone(&manual)",
         "rolling:Arc::clone(&rolling)",
@@ -1322,7 +1322,9 @@ fn recording_plugin_exists() {
         .find("self.host.remove_sink().map_err(PluginCommandError::failed)?")
         .expect("cleanup must acknowledge sink revocation");
     let release = cleanup
-        .find("self.activation_claimed.store(false,std::sync::atomic::Ordering::Release)")
+        .find(
+            "self.activation_claimed.store(false,switchy_thread::sync::atomic::Ordering::Release)",
+        )
         .expect("cleanup must release the activation claim only after success");
     assert!(stop < revoke, "writer drain must precede sink revocation");
     assert!(
