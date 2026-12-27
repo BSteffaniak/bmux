@@ -4773,7 +4773,8 @@ async fn apply_attach_runtime_actions(
 ) -> Result<()> {
     for runtime_action in actions {
         match runtime_action {
-            bmux_keybind::RuntimeAction::ForwardToPane(bytes) => {
+            bmux_keybind::RuntimeAction::ForwardToPane(bytes)
+            | bmux_keybind::RuntimeAction::ForwardUntyped(bytes) => {
                 client
                     .attach_input(sid, bytes)
                     .await

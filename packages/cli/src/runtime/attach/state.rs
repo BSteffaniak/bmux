@@ -49,6 +49,11 @@ pub enum AttachEventAction {
         args: Vec<String>,
     },
     Mouse(MouseEvent),
+    /// Input for the pane that types nothing: the release of a key it holds, or a modifier alone.
+    /// It leaves a selection as it is.
+    SendUntyped(Vec<u8>),
+    /// Scroll mode kept keys from the pane: tell the user.
+    KeptFromPane,
     Ui(RuntimeAction),
     Redraw,
     Detach,
@@ -706,7 +711,7 @@ pub(super) struct LocalPresentationFingerprint {
     pub(super) zoomed: bool,
     pub(super) help_open: bool,
     pub(super) prompt_active: bool,
-    pub(super) scrollback_active: bool,
+    pub(super) scroll: ScrollPresentation,
     pub(super) scrollback_frozen: bool,
     pub(super) follow_target_id: Option<Uuid>,
     pub(super) follow_global: bool,
@@ -1168,6 +1173,19 @@ impl LoweredPluginSurface {
     }
 }
 
+/// See [`AttachViewState::scroll_presentation`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct ScrollPresentation {
+    viewed: bool,
+    holds_input: bool,
+}
+
+impl ScrollPresentation {
+    pub(super) const fn holds_input(self) -> bool {
+        self.holds_input
+    }
+}
+
 #[allow(clippy::struct_excessive_bools)]
 pub struct AttachViewState {
     /// How server round trips have been going (attach failure policy state).
@@ -1317,6 +1335,10 @@ pub struct AttachViewState {
     #[cfg(test)]
     pub(super) content_only_fast_path_renders: u64,
     pub active_mode_id: String,
+    /// The key that leaves scroll mode, as shown to the user.
+    pub scroll_exit_key: Option<String>,
+    /// The status that says input was kept from the pane, until it no longer is.
+    pub(super) input_kept_status: Option<String>,
     /// Per-pane scrollback view positions. A pane is in scrollback if and only
     /// if it has an entry here, so the state cannot follow focus between panes.
     ///
@@ -2104,6 +2126,8 @@ impl AttachViewState {
             #[cfg(test)]
             content_only_fast_path_renders: 0,
             active_mode_id: "normal".to_string(),
+            scroll_exit_key: None,
+            input_kept_status: None,
             captured_alternate: BTreeSet::new(),
             pane_scrollback: PaneScrollbackViews::new(),
             decoded_history: std::collections::BTreeMap::new(),
@@ -2495,6 +2519,43 @@ impl AttachViewState {
             .is_some_and(|pane_id| self.scrollback_active_for(pane_id))
     }
 
+    /// Whether keys, pastes and clicks for one specific pane are kept from its program: its live
+    /// screen is out of sight, or was left for scroll mode. A view that only the mouse opened, to
+    /// select or by a wheel that found no history, still shows the live screen: input goes to it.
+    #[must_use]
+    pub fn holds_input_for(&self, pane_id: Uuid) -> bool {
+        self.scrollback_for(pane_id).is_some_and(|view| {
+            !(view.opened_by_mouse && self.requested_scroll_offset(pane_id) == Some(0))
+        })
+    }
+
+    /// Whether the *focused* pane is in scroll mode: its keys scroll, and its input is held.
+    #[must_use]
+    pub fn holds_input(&self) -> bool {
+        self.focused_pane_id()
+            .is_some_and(|pane_id| self.holds_input_for(pane_id))
+    }
+
+    /// What of the focused pane's scrollback the frame around the panes shows.
+    pub(super) fn scroll_presentation(&self) -> ScrollPresentation {
+        ScrollPresentation {
+            viewed: self.scrollback_active(),
+            holds_input: self.holds_input(),
+        }
+    }
+
+    /// Stop saying that input is kept from the pane once it no longer is.
+    pub(super) fn retire_input_kept_status(&mut self) {
+        if self.input_kept_status.is_some() && !self.holds_input() {
+            let kept = self.input_kept_status.take();
+            if self.transient_status == kept {
+                self.transient_status = None;
+                self.transient_status_until = None;
+                self.transient_status_ttl = None;
+            }
+        }
+    }
+
     /// Reserve conservative worker headroom inside a 256 MiB attachment ceiling.
     /// Charge other replicas and evict derived data, never authoritative history.
     pub(super) fn history_cache_for(
@@ -2747,6 +2808,7 @@ mod tests {
             selection_anchor: None,
             captured_selection: None,
             pin: Some(pin),
+            opened_by_mouse: false,
         };
         let mut left = |leave: &dyn Fn(&mut AttachViewState)| {
             state.pane_scrollback.insert(pane, view);
@@ -2819,6 +2881,7 @@ mod tests {
                 selection_anchor: None,
                 captured_selection: None,
                 pin: None,
+                opened_by_mouse: false,
             },
         );
         assert_eq!(state.presented_images(pane), []);
@@ -2834,6 +2897,7 @@ mod tests {
                 selection_anchor: None,
                 captured_selection: None,
                 pin: None,
+                opened_by_mouse: false,
             },
         );
         state

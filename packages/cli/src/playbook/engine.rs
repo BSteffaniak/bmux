@@ -1349,6 +1349,7 @@ mod tests {
                 selection_anchor: None,
                 captured_selection: None,
                 pin: Some(pin),
+                opened_by_mouse: false,
             },
         );
         state
