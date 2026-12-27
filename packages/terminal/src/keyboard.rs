@@ -7,6 +7,7 @@ use crate::event::{KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers}
 
 /// The canonical [`KeyStroke`] for a key event.
 ///
+/// This is the notation parsed bindings have. The space character is the Space key.
 /// Alphabetic characters are lowercased with Shift recorded as a modifier;
 /// for other characters Shift is dropped because it is already reflected in
 /// the character. Shift+Tab becomes Tab with Shift. Keys without a canonical
@@ -16,6 +17,8 @@ pub const fn key_event_to_stroke(key: &KeyEvent) -> Option<KeyStroke> {
     let modifiers = key.modifiers;
     let mut shift = modifiers.contains(KeyModifiers::SHIFT);
     let code = match key.code {
+        // Shift stays: a space does not show it.
+        KeyCode::Char(' ') => StrokeKey::Space,
         KeyCode::Char(character) => {
             let normalized = if character.is_ascii_alphabetic() {
                 if character.is_ascii_uppercase() {
@@ -181,10 +184,38 @@ mod tests {
     }
 
     #[test]
-    fn maps_space_to_char_space() {
-        let event = KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE);
-        let stroke = key_event_to_stroke(&event).expect("stroke");
-        assert_eq!(stroke.key, StrokeKey::Char(' '));
+    fn a_typed_space_is_the_key_a_binding_names() {
+        for (modifiers, binding) in [
+            (KeyModifiers::NONE, "space"),
+            (KeyModifiers::SHIFT, "shift+space"),
+            (KeyModifiers::CONTROL, "ctrl+space"),
+            (KeyModifiers::ALT, "alt+space"),
+        ] {
+            assert_eq!(
+                key_event_to_stroke(&KeyEvent::new(KeyCode::Char(' '), modifiers)),
+                Some(bmux_keyboard::parse_key_stroke(binding).unwrap()),
+                "{binding}"
+            );
+        }
+    }
+
+    /// What a binding calls a key is what the key's event becomes.
+    #[test]
+    fn named_keys_round_trip_through_key_events() {
+        let names = "space enter return tab backspace escape esc arrow_up up arrow_down down \
+                     arrow_left left arrow_right right home end page_up pgup pageup page_down \
+                     pgdn pagedown insert ins delete del plus minus question f1 f12 f13 f35";
+        for name in names.split_whitespace() {
+            for modifiers in ["", "ctrl+", "alt+", "super+"] {
+                let binding = format!("{modifiers}{name}");
+                let stroke = bmux_keyboard::parse_key_stroke(&binding).unwrap();
+                assert_eq!(
+                    key_event_to_stroke(&stroke_to_key_event(stroke)),
+                    Some(stroke),
+                    "{binding}"
+                );
+            }
+        }
     }
 
     #[test]
