@@ -688,30 +688,36 @@ class Runtime:
                 self._write(protocol.error_response(invocation_id, str(error)))
         return 0
 
+    def activated(self) -> None:
+        """The plugin became active: show the app."""
+        with self._lock:
+            self._publish(self.stream_kind, self.ui.description())
+
+    def received(self, kind: str, payload: Any) -> None:
+        """An event for the plugin. The app takes those on its own streams."""
+        if kind == f"{self.stream_kind}/resync":
+            self.activated()
+        elif kind == f"{self.stream_kind}/input":
+            with self._lock:
+                self._publish(self.stream_kind, self.ui.input(bytes(payload or [])))
+        elif kind == f"{self.terminal_kind}/resync":
+            redraw = getattr(self.ui.app, "redraw_terminals", None)
+            if redraw:
+                redraw(self)
+        elif kind == f"{self.terminal_kind}/input":
+            typed = decode(bytes(payload or []))
+            on_input = getattr(self.ui.app, "terminal_input", None)
+            if on_input:
+                on_input(uuid.UUID(bytes=bytes(typed["content"])), bytes(typed["data"]))
+
     def _handle(self, name: str, fields: dict, invocation_id: str) -> None:
         if name == "Lifecycle":
             if fields.get("symbol") == self.ACTIVATE:
-                with self._lock:
-                    self._publish(self.stream_kind, self.ui.description())
+                self.activated()
             self._write(protocol.lifecycle_response(invocation_id))
         elif name == "Event":
             event = fields.get("event", {})
-            kind = event.get("kind", "")
-            if kind == f"{self.stream_kind}/resync":
-                with self._lock:
-                    self._publish(self.stream_kind, self.ui.description())
-            elif kind == f"{self.stream_kind}/input":
-                with self._lock:
-                    self._publish(self.stream_kind, self.ui.input(bytes(event.get("payload") or [])))
-            elif kind == f"{self.terminal_kind}/resync":
-                redraw = getattr(self.ui.app, "redraw_terminals", None)
-                if redraw:
-                    redraw(self)
-            elif kind == f"{self.terminal_kind}/input":
-                typed = decode(bytes(event.get("payload") or []))
-                on_input = getattr(self.ui.app, "terminal_input", None)
-                if on_input:
-                    on_input(uuid.UUID(bytes=bytes(typed["content"])), bytes(typed["data"]))
+            self.received(event.get("kind", ""), event.get("payload"))
             self._write(protocol.event_response(invocation_id))
         else:
             self._write(protocol.command_response(invocation_id))

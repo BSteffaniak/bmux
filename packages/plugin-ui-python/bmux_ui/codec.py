@@ -12,8 +12,9 @@ Python values map to codec values like this:
 
 - ``bool``, ``str``, ``bytes``, ``list`` (a sequence), ``None`` (``Option::None``)
 - ``Some(value)`` for ``Option::Some``
-- ``U8``/``U16``/``U32``/``U64``/``I16``/``I32``/``I64`` for integers (Rust
-  types are fixed; the wrapper says which), ``F64`` for floats
+- ``U8``/``U16``/``U32``/``U64``/``I8``/``I16``/``I32``/``I64`` for integers
+  (Rust types are fixed; the wrapper says which), ``F64`` and ``F32`` for floats
+- ``Char(text)`` for one character, ``UNIT_VALUE`` for Rust's ``()``
 - ``dict`` for a struct (field name to value)
 - ``Variant(name)``, ``Variant(name, value)`` or ``Variant(name, fields={...})``
   for an enum value
@@ -29,8 +30,8 @@ import struct
 from dataclasses import dataclass, field
 from typing import Any
 
-UNIT, BOOL, I8, I16_TAG, I32_TAG, I64_TAG = 0, 1, 2, 3, 4, 5
-U8_TAG, U16_TAG, U32_TAG, U64_TAG, F32, F64_TAG = 6, 7, 8, 9, 10, 11
+UNIT, BOOL, I8_TAG, I16_TAG, I32_TAG, I64_TAG = 0, 1, 2, 3, 4, 5
+U8_TAG, U16_TAG, U32_TAG, U64_TAG, F32_TAG, F64_TAG = 6, 7, 8, 9, 10, 11
 CHAR, STRING, BYTES, NONE, SOME, SEQ, MAP, STRUCT, ENUM = 12, 13, 14, 15, 16, 17, 18, 19, 20
 NAMED_VARIANT, POSITIONAL_VARIANT = 21, 22
 
@@ -56,6 +57,11 @@ class U64(_Int):
     TAG = U64_TAG
 
 
+class I8(_Int):
+    TAG = I8_TAG
+    SIGNED = True
+
+
 class I16(_Int):
     TAG = I16_TAG
     SIGNED = True
@@ -72,6 +78,14 @@ class I64(_Int):
 
 
 class F64(float):
+    pass
+
+
+class F32(float):
+    pass
+
+
+class Char(str):
     pass
 
 
@@ -103,6 +117,10 @@ class Variant:
     name: str
     value: Any = _NO_VALUE
     fields: dict | None = field(default=None)
+
+
+# Rust's `()`, which is no enum value but decodes to one.
+UNIT_VALUE = Variant("()")
 
 
 def _varint(value: int) -> bytes:
@@ -145,9 +163,15 @@ def _encode_into(out: bytearray, value: Any) -> None:
         out += _varint(_zigzag(int(value)) if value.SIGNED else int(value))
     elif isinstance(value, int):
         raise TypeError(f"say which integer type {value!r} is (U16, U32, I32, ...)")
+    elif isinstance(value, F32):
+        out.append(F32_TAG)
+        out += struct.pack("<f", value)
     elif isinstance(value, float):
         out.append(F64_TAG)
         out += struct.pack("<d", value)
+    elif isinstance(value, Char):
+        out.append(CHAR)
+        out += _varint(ord(value))
     elif isinstance(value, str):
         out.append(STRING)
         out += _raw_str(value)
@@ -171,6 +195,8 @@ def _encode_into(out: bytearray, value: Any) -> None:
         for key, item in value.entries.items():
             _encode_into(out, key)
             _encode_into(out, item)
+    elif value == UNIT_VALUE:
+        out.append(UNIT)
     elif isinstance(value, Variant):
         if value.fields is not None:
             out.append(NAMED_VARIANT)
@@ -247,16 +273,16 @@ def _unzigzag(value: int) -> int:
 def _decode(reader: _Reader) -> Any:
     tag = reader.byte()
     if tag == UNIT:
-        return Variant("()")
+        return UNIT_VALUE
     if tag == BOOL:
         return reader.byte() != 0
     if tag == U8_TAG:
         return reader.byte()
     if tag in (U16_TAG, U32_TAG, U64_TAG):
         return reader.varint()
-    if tag in (I8, I16_TAG, I32_TAG, I64_TAG):
+    if tag in (I8_TAG, I16_TAG, I32_TAG, I64_TAG):
         return _unzigzag(reader.varint())
-    if tag == F32:
+    if tag == F32_TAG:
         return struct.unpack("<f", reader.take(4))[0]
     if tag == F64_TAG:
         return struct.unpack("<d", reader.take(8))[0]

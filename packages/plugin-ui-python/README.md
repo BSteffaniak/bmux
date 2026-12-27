@@ -77,7 +77,11 @@ Ship the `bmux_ui` directory next to the plugin's script. Change the app from
 another thread (a timer, data arriving) with `Runtime.update(change)`, which
 publishes the UI if it changed. Updates run one at a time.
 
+A plugin that also calls bmux, serves typed operations or keeps values uses
+`bmux_plugin` beside it, which shows an app with `Plugin.show(app,
+layout=...)`: see `docs/plugin-author-api.md`, "Plugins in Python".
+
 Modules: `codec` (the bmux service codec, typed-stable mode), `protocol` (the
 process plugin protocol), `ui` (elements, the description, the event loop).
-Tests: `python3 -m unittest tests/test_description.py tests/test_runtime.py`
-here; `tests/fixtures` holds what the Rust side decodes and runs in its own tests.
+Tests: `python3 -m unittest tests/test_*.py` here; `tests/fixtures` holds
+what the Rust side decodes and runs in its own tests.
