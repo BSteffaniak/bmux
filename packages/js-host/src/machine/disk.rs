@@ -767,6 +767,8 @@ pub fn error_number(error: &io::Error) -> i32 {
         io::ErrorKind::Interrupted => Errno::INTR,
         io::ErrorKind::BrokenPipe => Errno::PIPE,
         io::ErrorKind::Unsupported => Errno::NOTSUP,
+        io::ErrorKind::NotConnected => Errno::NOTCONN,
+        io::ErrorKind::ConnectionReset => Errno::CONNRESET,
         _ => return -4094,
     };
     -known.raw_os_error()
@@ -774,11 +776,11 @@ pub fn error_number(error: &io::Error) -> i32 {
 
 #[cfg(not(unix))]
 pub fn error_number(error: &io::Error) -> i32 {
-    // The numbers of `winerror.h` that files lead to.
+    // The numbers of `winerror.h` that files and sockets lead to.
     let by_number = match error.raw_os_error() {
         Some(2 | 3 | 15 | 123 | 126 | 161 | 203 | 267) => Some(-4058), // ENOENT
         Some(5 | 1314) => Some(-4048),                                 // EPERM
-        Some(4) => Some(-4066),                                        // EMFILE
+        Some(4 | 10024) => Some(-4066),                                // EMFILE
         Some(6) => Some(-4083),                                        // EBADF
         Some(32 | 33 | 231) => Some(-4082),                            // EBUSY
         Some(80 | 183) => Some(-4075),                                 // EEXIST
@@ -787,10 +789,24 @@ pub fn error_number(error: &io::Error) -> i32 {
         Some(19) => Some(-4043),                                       // EROFS
         Some(39 | 112) => Some(-4055),                                 // ENOSPC
         Some(87 | 122 | 1464 | 4390) => Some(-4071),                   // EINVAL
-        Some(109 | 232 | 233) => Some(-4047),                          // EPIPE
+        Some(109 | 232 | 233 | 10058) => Some(-4047),                  // EPIPE
         Some(206) => Some(-4064),                                      // ENAMETOOLONG
         Some(1 | 50) => Some(-4049),                                   // ENOTSUP
         Some(1921) => Some(-4067),                                     // ELOOP
+        Some(10013) => Some(-4092),                                    // EACCES
+        Some(10047) => Some(-4089),                                    // EAFNOSUPPORT
+        Some(10048) => Some(-4091),                                    // EADDRINUSE
+        Some(10049) => Some(-4090),                                    // EADDRNOTAVAIL
+        Some(10050) => Some(-4063),                                    // ENETDOWN
+        Some(10051 | 1231) => Some(-4062),                             // ENETUNREACH
+        Some(10053 | 1236) => Some(-4079),                             // ECONNABORTED
+        Some(10054 | 64) => Some(-4077),                               // ECONNRESET
+        Some(10055) => Some(-4060),                                    // ENOBUFS
+        Some(10056) => Some(-4069),                                    // EISCONN
+        Some(10057) => Some(-4053),                                    // ENOTCONN
+        Some(10060 | 121) => Some(-4039),                              // ETIMEDOUT
+        Some(10061 | 1225) => Some(-4078),                             // ECONNREFUSED
+        Some(10065 | 1232) => Some(-4073),                             // EHOSTUNREACH
         _ => None,
     };
     by_number.unwrap_or_else(|| match error.kind() {
@@ -803,6 +819,8 @@ pub fn error_number(error: &io::Error) -> i32 {
         io::ErrorKind::Interrupted => -4072,
         io::ErrorKind::BrokenPipe => -4047,
         io::ErrorKind::Unsupported => -4049,
+        io::ErrorKind::NotConnected => -4053,
+        io::ErrorKind::ConnectionReset => -4077,
         _ => -4094,
     })
 }

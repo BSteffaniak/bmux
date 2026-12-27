@@ -22,6 +22,8 @@ pub struct Permissions {
     pub write: Vec<Place>,
     /// Whether it may use the network.
     pub network: bool,
+    /// The ports it may serve on.
+    pub listen: Ports,
     /// Whether it may run programs and act on other processes.
     pub child_process: bool,
     /// The person's settings restrict it, not only options of this run: errors then name the
@@ -29,6 +31,57 @@ pub struct Permissions {
     pub by_settings: bool,
     /// The person's home directory, which no error proposes to open as a whole.
     pub home: Option<PathBuf>,
+}
+
+/// Ports a script may serve on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Ports {
+    /// All, and any that is free.
+    Every,
+    /// These.
+    Only(Vec<u16>),
+}
+
+impl Default for Ports {
+    fn default() -> Self {
+        Self::Only(Vec::new())
+    }
+}
+
+impl Ports {
+    /// The port that `text` names.
+    ///
+    /// # Errors
+    ///
+    /// * `text` is no port, or 0; the error says so.
+    pub fn parse(text: &str) -> Result<u16, String> {
+        let is_number = !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
+        match text.parse() {
+            Ok(0) => Err("0 is any free port, which only opening every port allows".to_string()),
+            Ok(port) if is_number => Ok(port),
+            _ if text.contains(':') || text.contains('.') => Err(format!(
+                "'{text}': an address cannot be named, only its port, which is then open on all"
+            )),
+            _ => Err(format!("'{text}' is no port (1 to 65535)")),
+        }
+    }
+
+    /// Whether `port` is open, or without one, every port.
+    pub(crate) fn holds(&self, port: Option<u16>) -> bool {
+        match self {
+            Self::Every => true,
+            Self::Only(ports) => port.is_some_and(|port| ports.contains(&port)),
+        }
+    }
+
+    /// Opens `more` as well.
+    pub fn open(&mut self, more: Self) {
+        match (&mut *self, more) {
+            (Self::Only(ports), Self::Only(more)) => ports.extend(more),
+            (_, Self::Every) => *self = Self::Every,
+            (Self::Every, _) => {}
+        }
+    }
 }
 
 /// Files a script may reach.
@@ -118,6 +171,8 @@ pub enum Need {
     Write,
     /// The network.
     Network,
+    /// Serving on a port.
+    Listen,
     /// Running programs, and acting on other processes.
     ChildProcess,
 }
@@ -129,6 +184,7 @@ impl Need {
             Self::Read => "FileSystemRead",
             Self::Write => "FileSystemWrite",
             Self::Network => "Net",
+            Self::Listen => "Listen",
             Self::ChildProcess => "ChildProcess",
         }
     }
@@ -139,6 +195,7 @@ impl Need {
             Self::Read => ("--allow-fs-read", "allow_fs_read"),
             Self::Write => ("--allow-fs-write", "allow_fs_write"),
             Self::Network => ("--allow-net", "allow_net"),
+            Self::Listen => ("--allow-listen", "allow_listen"),
             Self::ChildProcess => ("--allow-child-process", "allow_child_process"),
         }
     }
@@ -152,6 +209,8 @@ pub struct Denied {
     pub path: Option<PathBuf>,
     /// The file or directory to open for it.
     pub opening: Option<PathBuf>,
+    /// The port to serve on, if it is not any that is free.
+    pub port: Option<u16>,
     pub by_settings: bool,
 }
 
@@ -162,15 +221,25 @@ impl fmt::Display for Denied {
             (Need::Read, Some(path)) => write!(f, "'{}' may not be read", path.display())?,
             (_, Some(path)) => write!(f, "'{}' may not be changed", path.display())?,
             (Need::Network, None) => f.write_str("The network may not be used")?,
+            (Need::Listen, None) => match self.port {
+                Some(port) => write!(f, "Port {port} may not be served on")?,
+                None => f.write_str("A port may not be served on")?,
+            },
             (_, None) => f.write_str("Other processes may not be started or changed")?,
         }
         write!(f, " in this restricted run. To open it: {option}")?;
         let opening = self.opening.as_ref().map(|path| path.to_string_lossy());
         if let Some(path) = &opening {
             write!(f, "={}", for_shell(path))?;
+        } else if let Some(port) = self.port {
+            write!(f, "={port}")?;
         }
         if self.by_settings {
-            let value = opening.map_or_else(|| "true".to_string(), |path| for_toml(&path));
+            let value = match (opening, self.port) {
+                (Some(path), _) => for_toml(&path),
+                (None, Some(port)) => format!("[{port}]"),
+                (None, None) => "true".to_string(),
+            };
             write!(
                 f,
                 ", or {setting} = {value} under [plugins.settings.\"bmux.js\"] in bmux.toml"
@@ -286,11 +355,36 @@ mod tests {
 
     #[test]
     fn errors_name_what_opens_it() {
+        let port = |port, by_settings| {
+            Denied {
+                need: Need::Listen,
+                path: None,
+                opening: None,
+                port,
+                by_settings,
+            }
+            .to_string()
+        };
+        assert_eq!(
+            port(Some(80), false),
+            "Port 80 may not be served on in this restricted run. To open it: --allow-listen=80"
+        );
+        assert_eq!(
+            port(Some(80), true),
+            "Port 80 may not be served on in this restricted run. To open it: --allow-listen=80, \
+             or allow_listen = [80] under [plugins.settings.\"bmux.js\"] in bmux.toml"
+        );
+        assert_eq!(
+            port(None, true),
+            "A port may not be served on in this restricted run. To open it: --allow-listen, \
+             or allow_listen = true under [plugins.settings.\"bmux.js\"] in bmux.toml"
+        );
         let denied = |need, path: Option<&str>, opening: Option<&str>, by_settings| {
             Denied {
                 need,
                 path: path.map(Into::into),
                 opening: opening.map(Into::into),
+                port: None,
                 by_settings,
             }
             .to_string()

@@ -1,0 +1,206 @@
+//! The functions of the host under `net`. As those under `fs`, they return the negative number of
+//! the system's error when something fails.
+
+use std::net::{IpAddr, SocketAddr};
+use std::rc::Rc;
+use std::time::Duration;
+
+use bmux_js::{JsResult, Runtime, Value};
+
+use super::files::{Define, bits, done, flag, given, nothing, number_of, then};
+use super::{copied, text};
+use crate::host::State;
+use crate::machine::Failure;
+use crate::machine::sockets::{Found, Listening, Socket};
+use crate::machine::tasks::Reply;
+use crate::modules::denied;
+
+/// An address that scripts write as text; `None` if it is none.
+fn address(rt: &mut Runtime, args: &[Value], at: usize) -> JsResult<Option<IpAddr>> {
+    Ok(text(rt, args, at)?.parse().ok())
+}
+
+fn port(rt: &mut Runtime, args: &[Value], at: usize) -> JsResult<u16> {
+    bits(rt, args, at).map(|port| u16::try_from(port).unwrap_or(0))
+}
+
+/// `[address, port, ...]`
+fn shown(rt: &mut Runtime, all: &[SocketAddr], first: Vec<Value>) -> Value {
+    let roots = rt.root_table();
+    let mut list: Vec<_> = first.into_iter().map(|value| roots.root(value)).collect();
+    for address in all {
+        let ip = rt.string_value(&address.ip().to_string());
+        list.push(roots.root(ip));
+        list.push(roots.root(Value::from(u32::from(address.port()))));
+    }
+    let list = list.iter().map(bmux_js::host::Rooted::value).collect();
+    Value::Object(rt.new_array(list))
+}
+
+/// What starts something with the socket that is the first argument. A closed one never answers
+/// but with an error, as `reply` goes.
+fn on_socket<T: Send + 'static, A: FnOnce(&Socket, Reply<T>)>(
+    rt: &Runtime,
+    state: &State,
+    args: &[Value],
+    act: A,
+) -> impl FnOnce(Reply<T>) + use<T, A> {
+    let socket = state.held.get::<Socket>(rt, args.first());
+    move |reply| {
+        if let Some(socket) = socket {
+            act(&socket, reply);
+        }
+    }
+}
+
+fn define_servers(define: &mut Define<'_>) {
+    // `(tell, address or undefined, port, backlog, whether only IPv6)`: `[number, address, port]`.
+    // `tell(undefined, [socket, its address, its port, address, port])` hears of each connection.
+    define.now("listen", |rt, state, args| {
+        let tell = rt.root_table().root(given(args, 0));
+        let host = match args.get(1) {
+            None | Some(Value::Undefined) => None,
+            Some(_) => address(rt, args, 1)?,
+        };
+        let port = port(rt, args, 2)?;
+        let options = Listening {
+            backlog: i32::try_from(bits(rt, args, 3)?).unwrap_or(i32::MAX),
+            ipv6_only: flag(args, 4),
+        };
+        let (id, signal) = state.works.signal();
+        let listener = state.machine.listen(host, port, options, signal);
+        done(rt, state, listener, |rt, state, listener| {
+            let address = listener.address();
+            let held = Rc::clone(&state.held);
+            state.works.last(rt, id, tell, move |rt| {
+                let Some((socket, _)) = listener.next() else {
+                    return Ok(Value::Undefined);
+                };
+                let all = socket.addresses();
+                let socket = held.add(rt, Rc::new(socket));
+                // It has none if it is over already.
+                Ok(shown(rt, all.as_ref().map_or(&[], |all| all), vec![socket]))
+            });
+            Ok(shown(rt, &[address], vec![number_of(id)]))
+        })
+    });
+    // `(number, whether the program goes on for it)`
+    define.now("keepListening", |rt, state, args| {
+        let id = u64::from(bits(rt, args, 0)?);
+        state.works.keep_lasting(id, flag(args, 1));
+        Ok(Value::Undefined)
+    });
+    define.now("unlisten", |rt, state, args| {
+        state.works.end_lasting(u64::from(bits(rt, args, 0)?));
+        Ok(Value::Undefined)
+    });
+}
+
+/// The object with the functions.
+pub fn functions(rt: &mut Runtime, state: &Rc<State>) -> Value {
+    Define::object(rt, state, |define| {
+        define_servers(define);
+        // A handle for one connection, which closes when it is gone.
+        define.now("socket", |rt, state, _| match state.machine.connecting() {
+            Ok(sockets) => Ok(state.held.add(rt, Rc::new(sockets.socket()))),
+            Err(Failure::Denied(why)) => Err(denied(rt, &why)),
+            Err(failure) => done(rt, state, Err::<(), _>(failure), nothing),
+        });
+        // `(handle, whether the other side is told that it broke off)`
+        define.now("close", |rt, state, args| {
+            if let Some(socket) = state.held.take::<Socket>(rt, args.first())
+                && flag(args, 1)
+            {
+                // What cannot be told is closed all the same.
+                let _ = socket.reset_at_end();
+            }
+            Ok(Value::Undefined)
+        });
+        define.now("noDelay", |rt, state, args| {
+            let socket = state.held.get::<Socket>(rt, args.first());
+            let set = socket.map_or(Ok(()), |socket| socket.set_no_delay(flag(args, 1)));
+            done(rt, state, set.map_err(Into::into), nothing)
+        });
+        // `(handle, whether, after how many seconds)`
+        define.now("keepAlive", |rt, state, args| {
+            let after = Duration::from_secs(bits(rt, args, 2)?.into());
+            let socket = state.held.get::<Socket>(rt, args.first());
+            let set = socket.map_or(Ok(()), |socket| socket.set_keep_alive(flag(args, 1), after));
+            done(rt, state, set.map_err(Into::into), nothing)
+        });
+        // `[its address, its port, address, port]`, or nothing.
+        define.now("addresses", |rt, state, args| {
+            let socket = state.held.get::<Socket>(rt, args.first());
+            let all = socket.and_then(|socket| socket.addresses());
+            Ok(all.map_or(Value::Undefined, |all| shown(rt, &all, Vec::new())))
+        });
+        // `(number of what `later` began, whether the program goes on for it)`
+        define.now("keep", |rt, state, args| {
+            let id = u64::from(bits(rt, args, 0)?);
+            state.works.keep(id, flag(args, 1));
+            Ok(Value::Undefined)
+        });
+        // `(host)`: its addresses, or why there are none.
+        define.later("lookUp", |rt, state, args| {
+            let host = text(rt, args, 0)?;
+            then(
+                state.machine.look_up(host),
+                |rt, _, found: Found| match found {
+                    Ok(all) => {
+                        let roots = rt.root_table();
+                        let all: Vec<_> = all
+                            .iter()
+                            .map(|ip| roots.root(rt.string_value(&ip.to_string())))
+                            .collect();
+                        let all = all.iter().map(bmux_js::host::Rooted::value).collect();
+                        Ok(Value::Object(rt.new_array(all)))
+                    }
+                    Err(why) => Ok(rt.string_value(&why)),
+                },
+            )
+        });
+        // `(handle, address, port)`
+        define.elsewhere(
+            "connect",
+            |rt, state, args| {
+                let ip = address(rt, args, 1)?;
+                let port = port(rt, args, 2)?;
+                Ok(Ok(on_socket(rt, state, args, move |socket, reply| {
+                    if let Some(ip) = ip {
+                        socket.connect(SocketAddr::new(ip, port), reply);
+                    }
+                })))
+            },
+            nothing,
+        );
+        // `(handle)`: what came next, `null` at the end.
+        define.elsewhere(
+            "read",
+            |rt, state, args| Ok(Ok(on_socket(rt, state, args, Socket::read))),
+            |rt, _, piece: Vec<u8>| {
+                if piece.is_empty() {
+                    return Ok(Value::Null);
+                }
+                rt.new_uint8_array_of(piece)
+            },
+        );
+        // `(handle, bytes)`
+        define.elsewhere(
+            "write",
+            |rt, state, args| {
+                let bytes = copied(rt, args.get(1))?;
+                rt.want_room(state.machine.unsent() + bytes.len())?;
+                Ok(Ok(on_socket(rt, state, args, move |socket, reply| {
+                    socket.write(bytes, reply);
+                })))
+            },
+            nothing,
+        );
+        // `(handle)`: nothing more is sent.
+        define.elsewhere(
+            "end",
+            |rt, state, args| Ok(Ok(on_socket(rt, state, args, Socket::end))),
+            nothing,
+        );
+    })
+}

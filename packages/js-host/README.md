@@ -89,7 +89,7 @@ output the tests hold them to. `process.versions.bmux` tells `bmux js` apart.
 
 Others are there so that programs load that only mention them, but they cannot
 act yet: `child_process`, `console`, `dns`, `dns/promises`, `http`,
-`http2`, `https`, `net`, `perf_hooks`, `readline`, `readline/promises`,
+`http2`, `https`, `perf_hooks`, `readline`, `readline/promises`,
 `tls`, `v8`, `vm` and `worker_threads`.
 [Their list](#modules-that-cannot-act-yet) says what works.
 
@@ -278,14 +278,28 @@ What else differs from Node:
 - `_readableState` and `_writableState` have the names Node's have, but as plain
   properties, so `inspect` shows more of them.
 
+**`net`**
+
+- A server without a host serves on all addresses, as in Node: other computers
+  can reach it. Name `127.0.0.1` or `localhost` if they should not.
+- There are TCP connections only: no paths (Unix sockets, named pipes), no file
+  descriptors, no `localAddress`, `localPort`, `onread` or `reusePort`, no
+  `BlockList` and no `SocketAddress`. Each of these throws. `exclusive` does nothing.
+- `ref` and `unref` of a socket count for reading. What is being sent is sent
+  before the program ends.
+- A server takes 128 connections before the script hears of them; more wait in the
+  system's queue. If the system has no file handles left, it tries again every
+  tenth of a second, without an error.
+- The bytes that wait to be sent count as memory of the script.
+- `timeout` comes, too, while a long write goes on.
+
 **`timers`**
 
 - Timers show themselves without the lists Node keeps them in.
 
 **`tty`**
 
-- `net` has no working sockets, so `ReadStream` is a `Readable` and `WriteStream` a
-  `Writable`, neither a `Socket`.
+- `ReadStream` is a `Readable` and `WriteStream` a `Writable`, neither a `Socket`.
 - `columns` and `rows` are the size at the moment they are read. `resize` comes up
   to a quarter of a second late, as the size is looked at that often, and only
   while somebody listens.
@@ -331,14 +345,14 @@ reject with it. This works:
 
 - **`child_process`**: `ChildProcess` objects that are not started.
 - **`console`**: all of the global `console`, but not the `Console` class.
-- **`dns`**: `Resolver` objects and `setDefaultResultOrder`.
+- **`dns`**: `lookup`, `setDefaultResultOrder` and `Resolver` objects. The system
+  tells why it knows no address only in words, so each error but `EAI_AGAIN` is
+  `ENOTFOUND`; `hints` change nothing.
 - **`http`**, **`https`**: `STATUS_CODES`, `METHODS`, `validateHeaderName`,
   `validateHeaderValue`, `IncomingMessage`, and agents with their settings.
   Servers can be made, but `listen` throws. There is no `WebSocket`, as there is
   no global one.
 - **`http2`**: `constants` and `getDefaultSettings`.
-- **`net`**: `isIP`, `isIPv4`, `isIPv6`, and sockets and servers that cannot
-  `connect` or `listen`.
 - **`perf_hooks`**: `performance`, with `now` and `timeOrigin` alone.
 - **`readline`**: `cursorTo`, `moveCursor`, `clearLine` and `clearScreenDown`.
 - **`tls`**: servers that cannot `listen`, and `TLSSocket` objects that cannot be
@@ -366,7 +380,8 @@ model.
 | --------------- | ---------------------------------------------------------------------------- |
 | `read`          | `require`, `import`, `process.loadEnvFile`, `process.chdir`, what `fs` reads |
 | `write`         | what `fs` changes                                                            |
-| `network`       | nothing yet                                                                  |
+| `network`       | `fetch`, connections of `net`, and looking up names but `localhost`          |
+| `listen`        | servers of `net`, each port by itself or all                                 |
 | `child_process` | `process.kill` of other processes, `os.setPriority`                          |
 
 - What is refused throws `ERR_ACCESS_DENIED`, with `permission` and `resource`
@@ -410,7 +425,8 @@ What differs from Node:
   out.
 - The errors of `import` have a `code` but no `permission` and `resource`.
 - In `process.permission.has`, a relative path starts from the working
-  directory; Node says `false`. There is a scope `net`.
+  directory; Node says `false`. There are scopes `net` and `listen`, which is
+  whether every port is open.
 
 ## TypeScript
 

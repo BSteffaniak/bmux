@@ -1,0 +1,105 @@
+-- checks
+port RangeError ERR_SOCKET_BAD_PORT: options.port should be >= 0 and < PORT. Received type number (PORT).
+port RangeError ERR_SOCKET_BAD_PORT: options.port should be >= 0 and < PORT. Received type number (-1).
+port RangeError ERR_SOCKET_BAD_PORT: options.port should be >= 0 and < PORT. Received type string ('x').
+options TypeError ERR_INVALID_ARG_VALUE: The argument 'options' must have the property "port" or "path". Received {}
+options TypeError ERR_INVALID_ARG_VALUE: The argument 'options' must have the property "port" or "path". Received { host: '127.0.0.1' }
+options TypeError ERR_INVALID_ARG_VALUE: The argument 'options' is invalid. Received { port: true }
+connect TypeError ERR_MISSING_ARGS: The "options" or "port" or "path" argument must be specified
+connect TypeError ERR_MISSING_ARGS: The "options" or "port" or "path" argument must be specified
+connect RangeError ERR_SOCKET_BAD_PORT: Port should be >= 0 and < PORT. Received type number (PORT).
+connect TypeError ERR_INVALID_ARG_TYPE: The "options.port" property must be one of type number or string. Received an instance of Object
+connect TypeError ERR_INVALID_ARG_TYPE: The "options.lookup" property must be of type function. Received type number (5)
+connect TypeError ERR_INVALID_ARG_TYPE: The "options.autoSelectFamily" property must be of type boolean. Received type number (1)
+socket TypeError ERR_INVALID_ARG_VALUE: The property 'options.objectMode' is not supported. Received true
+socket TypeError ERR_INVALID_ARG_TYPE: The "options.keepAliveInitialDelay" property must be of type number. Received type string ('x')
+server TypeError ERR_INVALID_ARG_TYPE: The "options" argument must be of type object. Received type number (5)
+server false null undefined true
+normalize [ { port: 80, host: 'host' }, [Function: print] ] { port: '80' } {}
+-- echo
+address { address: '127.0.0.1', family: 'IPv4', port: 'number' } true
+opening true true opening undefined {}
+event connectionAttempt [ '127.0.0.1', 'PORT', 4 ]
+event connect []
+event ready []
+open false false open 127.0.0.1 true IPv4 127.0.0.1
+write true 4 true true 7
+event finish []
+event end []
+text "hällo end" 10 10
+event close [ false ]
+after closed 127.0.0.1 {} true
+closed false null
+server: 127.0.0.1 IPv4 true open true
+server: end
+server: close false 10 10 true
+-- big
+big write false
+read 5000001 5000001
+-- halfOpen
+half open true writeOnly
+half late
+-- refusals
+failed 127.0.0.1 true 4 ECONNREFUSED
+Error ECONNREFUSED: connect ECONNREFUSED 127.0.0.1:PORT connect 127.0.0.1 true number
+close true
+Error EADDRINUSE: listen EADDRINUSE: address already in use 127.0.0.1:PORT listen 127.0.0.1 true false
+twice Error ERR_SERVER_ALREADY_LISTEN: Listen method has been called more than once without closing.
+not running Error ERR_SERVER_NOT_RUNNING: Server is not running.
+-- resets
+reset true true
+server error Error ECONNRESET: read ECONNRESET read
+unconnected Error ERR_SOCKET_CLOSED: Socket is closed
+-- timeouts
+server close true
+timeout undefined true 20
+called
+still false
+bad timeout RangeError ERR_OUT_OF_RANGE: The value of "msecs" is out of range. It must be a non-negative finite number. Received -1
+bad timeout TypeError ERR_INVALID_ARG_TYPE: The "msecs" argument must be of type number. Received type string ('x')
+-- counts
+drop localAddress,localFamily,localPort,remoteAddress,remoteFamily,remotePort true
+connections 1
+waits for connections false
+done true
+-- reuse
+new true false open {} 0
+again true
+connected
+text 1
+again true
+connected
+text 2
+-- early
+early connect
+early written
+early before connected
+gone Error ERR_SOCKET_CLOSED_BEFORE_CONNECTION: Socket closed before the connection was established
+gone close false
+-- writesAfterEnd
+callback Error EPIPE: This socket has been ended by the other party
+after end Error EPIPE: This socket has been ended by the other party
+-- names
+look up some.name.invalid { family: undefined, hints: 32, all: true }
+lookup [ null, '127.0.0.1', 4, 'some.name.invalid' ]
+named
+look up some.name.invalid { family: 4, hints: 0 }
+lookup [ null, '127.0.0.1', 4, 'some.name.invalid' ]
+named
+look up some.name.invalid { family: undefined, hints: 32 }
+lookup [ null, '127.0.0.1', 4, 'some.name.invalid' ]
+named
+bad answer Error undefined: no
+bad answer TypeError ERR_INVALID_IP_ADDRESS: Invalid IP address: nonsense
+bad answer RangeError ERR_INVALID_ADDRESS_FAMILY: Invalid address family: 5 x.invalid:PORT
+both AggregateError ECONNREFUSED "" [
+  'connect ECONNREFUSED 127.0.0.1:1',
+  'connect ECONNREFUSED 127.0.0.2:1'
+] [ '127.0.0.1:1', '127.0.0.2:1' ]
+-- signals
+stopped false
+AbortError ABORT_ERR: The operation was aborted
+disposed false
+-- paused
+paused true 0
+resumed wait

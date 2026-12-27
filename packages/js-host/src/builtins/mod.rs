@@ -11,6 +11,7 @@ mod files;
 mod natives;
 mod network;
 mod ports;
+mod sockets;
 pub mod terminals;
 mod zlib;
 
@@ -81,6 +82,7 @@ const SOURCES: &[(&str, &str)] = &[
     ("internal/files", include_str!("internal/files.js")),
     ("internal/glob", include_str!("internal/glob.js")),
     ("internal/inspect", include_str!("internal/inspect.js")),
+    ("internal/look-up", include_str!("internal/look-up.js")),
     ("internal/messages", include_str!("internal/messages.js")),
     (
         "internal/parse-args",
@@ -91,6 +93,7 @@ const SOURCES: &[(&str, &str)] = &[
         include_str!("internal/stream-tools.js"),
     ),
     ("internal/stand-ins", include_str!("internal/stand-ins.js")),
+    ("internal/sockets", include_str!("internal/sockets.js")),
     (
         "internal/small-globals",
         include_str!("internal/small-globals.js"),
@@ -160,6 +163,8 @@ pub struct Builtins {
     crypto: Option<Rooted>,
     /// The functions under `fetch`.
     network: Option<Rooted>,
+    /// The functions under `net`.
+    sockets: Option<Rooted>,
     /// The functions under `zlib` and the compression streams.
     zlib: Option<Rooted>,
 }
@@ -236,8 +241,8 @@ pub fn costly(name: &str) -> &'static [&'static str] {
         ],
         "http2" => &["Http2ServerRequest", "Http2ServerResponse", "constants"],
         "https" => &["Server", "globalAgent"],
-        "net" => &["Socket", "Stream"],
-        "tls" => &["TLSSocket"],
+        "net" => &["Server", "Socket", "Stream"],
+        "tls" => &["Server", "TLSSocket"],
         "tty" => &["ReadStream", "WriteStream"],
         "worker_threads" => &["MessageChannel", "MessagePort", "receiveMessageOnPort"],
         _ => &[],
@@ -367,6 +372,17 @@ impl State {
                     let functions = network::functions(rt, &state);
                     let functions = rt.root_table().root(functions);
                     state.builtins.borrow_mut().network = Some(functions.clone());
+                    functions
+                });
+                Ok(functions.value())
+            });
+            let state = Rc::clone(self);
+            rt.define_function(object, "sockets", 0, move |rt, _, _| {
+                let functions = state.builtins.borrow().sockets.clone();
+                let functions = functions.unwrap_or_else(|| {
+                    let functions = sockets::functions(rt, &state);
+                    let functions = rt.root_table().root(functions);
+                    state.builtins.borrow_mut().sockets = Some(functions.clone());
                     functions
                 });
                 Ok(functions.value())

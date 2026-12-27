@@ -1,6 +1,6 @@
 //! `[plugins.settings."bmux.js"]` of the person's `bmux.toml`.
 
-use bmux_js_cli::{Settings, wrong_settings};
+use bmux_js_cli::{Ports, Settings, wrong_settings};
 use bmux_plugin_sdk::toml::Value;
 
 /// The settings that `table` holds. The command gets them from the files, not from a server.
@@ -32,6 +32,11 @@ pub fn read(table: Option<&Value>) -> Result<Settings, String> {
                 settings.allow_net = boolean(name, value)?;
                 continue;
             }
+            "allow_listen" => {
+                settings.allow_listen = ports(value)
+                    .ok_or_else(|| expected(name, "true, false or a list of ports (1 to 65535)"))?;
+                continue;
+            }
             "allow_child_process" => {
                 settings.allow_child_process = boolean(name, value)?;
                 continue;
@@ -58,6 +63,22 @@ fn texts(value: &Value) -> Option<Vec<String>> {
     value.as_array()?.iter().map(text).collect()
 }
 
+fn ports(value: &Value) -> Option<Ports> {
+    if let Some(every) = value.as_bool() {
+        return Some(if every {
+            Ports::Every
+        } else {
+            Ports::default()
+        });
+    }
+    let port = |value: &Value| {
+        let port = u16::try_from(value.as_integer()?).ok()?;
+        (port != 0).then_some(port)
+    };
+    let ports = value.as_array()?.iter().map(port).collect::<Option<_>>()?;
+    Some(Ports::Only(ports))
+}
+
 fn boolean(name: &str, value: &Value) -> Result<bool, String> {
     value
         .as_bool()
@@ -71,7 +92,7 @@ fn expected(name: &str, what: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::read;
-    use bmux_js_cli::{InstallSettings, Settings};
+    use bmux_js_cli::{InstallSettings, Ports, Settings};
     use bmux_plugin_sdk::toml::{self, Value};
 
     fn from(text: &str) -> Result<Settings, String> {
@@ -90,12 +111,13 @@ mod tests {
     fn every_setting_is_read() {
         let text = "access = 'restricted'\nallow_fs_read = ['~/a', '/b']\n\
                     allow_fs_write = ['/c']\nallow_net = true\nallow_child_process = true\n\
-                    install_allow_sha1 = true\ninstall_allow_scripts = ['a@1.0.0']";
+                    allow_listen = [80, 8443]\ninstall_allow_sha1 = true\ninstall_allow_scripts = ['a@1.0.0']";
         let all = Settings {
             restricted: true,
             allow_fs_read: vec!["~/a".to_string(), "/b".to_string()],
             allow_fs_write: vec!["/c".to_string()],
             allow_net: true,
+            allow_listen: Ports::Only(vec![80, 8443]),
             allow_child_process: true,
             install: InstallSettings {
                 allow_sha1: true,
@@ -103,6 +125,14 @@ mod tests {
             },
         };
         assert_eq!(from(text), Ok(all));
+        let listen = |value: &str| {
+            from(&format!("allow_listen = {value}"))
+                .unwrap()
+                .allow_listen
+        };
+        assert_eq!(listen("true"), Ports::Every);
+        assert_eq!(listen("false"), Ports::default());
+        assert_eq!(listen("[]"), Ports::default());
     }
 
     #[test]
@@ -115,6 +145,13 @@ mod tests {
             ("allow_fs_write = [1]", "allow_fs_write has to be a list"),
             ("allow_net = 'yes'", "allow_net has to be true or false"),
             ("allow_child_process = 1", "allow_child_process has to be"),
+            (
+                "allow_listen = 80",
+                "allow_listen has to be true, false or a list",
+            ),
+            ("allow_listen = [0]", "allow_listen has to be"),
+            ("allow_listen = [65536]", "allow_listen has to be"),
+            ("allow_listen = ['80']", "allow_listen has to be"),
             ("install_allow_sha1 = 1", "install_allow_sha1 has to be"),
             (
                 "install_allow_scripts = 'a@1.0.0'",

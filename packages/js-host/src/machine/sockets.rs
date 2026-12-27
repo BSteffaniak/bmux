@@ -1,0 +1,537 @@
+//! TCP connections and servers, for `net`.
+//!
+//! Both sides of a connection are used through a lock that is only held for one attempt to read
+//! or write, so that the script's thread can close it at once: a port is then free again.
+
+use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::future::poll_fn;
+use std::io;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs as _};
+use std::pin::Pin;
+use std::rc::Rc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::task::{Context, Poll, Waker, ready};
+use std::time::{Duration, Instant};
+
+use socket2::{Domain, Protocol, SockRef, Type};
+use switchy_async::io::{AsyncRead as _, AsyncWrite as _, ReadBuf};
+use switchy_async::net::{TcpListener, TcpStream};
+use switchy_async::net_runtime::task::JoinHandle;
+use switchy_async::net_runtime::time::sleep;
+
+use super::tasks::{Reply, Signal};
+use super::worker::Worker;
+
+/// The most of one read.
+const PIECE: usize = 64 * 1024;
+/// Connections that wait for the script; more wait in the system's queue.
+const QUEUE: usize = 128;
+/// How long a server waits when the system has no room for a connection (no file handles left).
+const PAUSE: Duration = Duration::from_millis(100);
+
+thread_local! {
+    /// What a read fills. All connections share it, so that quiet ones take no memory.
+    static ROOM: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Takes what is locked. Nothing panics while it holds one of these.
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The addresses of a name, or why there are none, in the words of the system.
+pub type Found = Result<Vec<IpAddr>, String>;
+
+/// The addresses of a name, in the system's order.
+pub fn addresses(host: &str) -> io::Result<Vec<IpAddr>> {
+    let mut all = Vec::new();
+    for address in (host, 0).to_socket_addrs()? {
+        if !all.contains(&address.ip()) {
+            all.push(address.ip());
+        }
+    }
+    Ok(all)
+}
+
+/// What sockets are made with.
+#[derive(Clone)]
+pub struct Sockets {
+    worker: Rc<Worker>,
+    /// The bytes that wait to be sent.
+    held: Arc<AtomicUsize>,
+}
+
+impl Sockets {
+    pub fn new(worker: Rc<Worker>) -> Self {
+        Self {
+            worker,
+            held: Arc::default(),
+        }
+    }
+
+    /// How many bytes wait to be sent, outside of the script's memory.
+    pub fn held(&self) -> usize {
+        self.held.load(Ordering::Relaxed)
+    }
+
+    /// A socket that is not connected.
+    pub fn socket(&self) -> Socket {
+        self.socket_of(None)
+    }
+
+    fn socket_of(&self, stream: Option<TcpStream>) -> Socket {
+        Socket {
+            sockets: self.clone(),
+            stream: Arc::new(Mutex::new(stream)),
+            tasks: Mutex::default(),
+        }
+    }
+
+    /// Listens on `address`, or on all if there is none; `signal` tells of each connection.
+    pub fn listen(
+        &self,
+        address: Option<IpAddr>,
+        port: u16,
+        options: Listening,
+        signal: Signal,
+    ) -> io::Result<Listener> {
+        let listen = |address: IpAddr| listener(SocketAddr::new(address, port), options);
+        let socket = match address {
+            Some(address) => listen(address)?,
+            // As Node: the addresses of both kinds, if the system has the newer one.
+            None => match listen(Ipv6Addr::UNSPECIFIED.into()) {
+                Err(error) if error.kind() != io::ErrorKind::AddrInUse => {
+                    listen(Ipv4Addr::UNSPECIFIED.into()).map_err(|_| error)?
+                }
+                listener => listener?,
+            },
+        };
+        let listener = self
+            .worker
+            .within(|| TcpListener::from_std(socket.into()))?;
+        let address = listener.local_addr()?;
+        let waiting = Arc::new(Mutex::new(Waiting {
+            listener: Some(listener),
+            accepted: VecDeque::new(),
+            room: None,
+        }));
+        let task = self.worker.spawn(accept(Arc::clone(&waiting), signal));
+        Ok(Listener {
+            sockets: self.clone(),
+            address,
+            waiting,
+            task,
+        })
+    }
+}
+
+/// How a server listens.
+#[derive(Clone, Copy, Debug)]
+pub struct Listening {
+    /// The most connections in the system's queue.
+    pub backlog: i32,
+    /// On all addresses, only those of IPv6.
+    pub ipv6_only: bool,
+}
+
+fn listener(address: SocketAddr, options: Listening) -> io::Result<socket2::Socket> {
+    let kind = Domain::for_address(address);
+    let socket = socket2::Socket::new(kind, Type::STREAM, Some(Protocol::TCP))?;
+    if address.is_ipv6() {
+        socket.set_only_v6(options.ipv6_only)?;
+    }
+    // An address is free again as soon as its server is gone. (On Windows it is anyway, and this
+    // would let others take it from a server.)
+    #[cfg(not(windows))]
+    socket.set_reuse_address(true)?;
+    socket.bind(&address.into())?;
+    socket.listen(options.backlog)?;
+    socket.set_nonblocking(true)?;
+    Ok(socket)
+}
+
+/// What the script and the task of a server share.
+struct Waiting {
+    /// `None` when it is closed.
+    listener: Option<TcpListener>,
+    accepted: VecDeque<(TcpStream, SocketAddr)>,
+    /// Whom to wake when there is room for another.
+    room: Option<Waker>,
+}
+
+impl Waiting {
+    /// Takes one connection from the system: `Ready(None)` if the server is closed.
+    fn accept(&mut self, cx: &mut Context<'_>) -> Poll<Option<io::Result<()>>> {
+        let Some(listener) = &self.listener else {
+            return Poll::Ready(None);
+        };
+        if self.accepted.len() >= QUEUE {
+            self.room = Some(cx.waker().clone());
+            return Poll::Pending;
+        }
+        let accepted = ready!(listener.poll_accept(cx));
+        Poll::Ready(Some(accepted.map(|one| self.accepted.push_back(one))))
+    }
+}
+
+async fn accept(waiting: Arc<Mutex<Waiting>>, signal: Signal) {
+    while let Some(accepted) = poll_fn(|cx| lock(&waiting).accept(cx)).await {
+        match accepted {
+            Ok(()) => signal.send(),
+            // It went away before anybody saw it.
+            Err(error) if error.kind() == io::ErrorKind::ConnectionAborted => {}
+            Err(_) => {
+                let start = Instant::now();
+                sleep(PAUSE).await;
+                if start.elapsed() < PAUSE / 2 {
+                    // The thread ends: nothing can be accepted or waited for any more. It would wait
+                    // for this task in turn.
+                    return;
+                }
+            }
+        }
+    }
+}
+
+/// A server. It ends when this goes.
+pub struct Listener {
+    sockets: Sockets,
+    address: SocketAddr,
+    waiting: Arc<Mutex<Waiting>>,
+    task: JoinHandle<()>,
+}
+
+impl Listener {
+    pub const fn address(&self) -> SocketAddr {
+        self.address
+    }
+
+    /// The connection that came first.
+    pub fn next(&self) -> Option<(Socket, SocketAddr)> {
+        let mut waiting = lock(&self.waiting);
+        let (stream, address) = waiting.accepted.pop_front()?;
+        let room = waiting.room.take();
+        drop(waiting);
+        if let Some(room) = room {
+            room.wake();
+        }
+        Some((self.sockets.socket_of(Some(stream)), address))
+    }
+}
+
+impl Drop for Listener {
+    fn drop(&mut self) {
+        self.task.abort();
+        let mut waiting = lock(&self.waiting);
+        let gone = (
+            waiting.listener.take(),
+            std::mem::take(&mut waiting.accepted),
+        );
+        drop(waiting);
+        // The address is free from here on.
+        drop(gone);
+    }
+}
+
+/// A side of a connection.
+#[derive(Clone, Copy)]
+enum Side {
+    /// Also connecting.
+    Read,
+    Write,
+}
+
+/// A connection. It is closed when this goes.
+pub struct Socket {
+    sockets: Sockets,
+    /// `None` while it is not connected.
+    stream: Arc<Mutex<Option<TcpStream>>>,
+    tasks: Mutex<[Option<JoinHandle<()>>; 2]>,
+}
+
+/// Tries something with a stream, once.
+fn attempt<T>(
+    stream: &Mutex<Option<TcpStream>>,
+    act: impl FnOnce(Pin<&mut TcpStream>) -> Poll<io::Result<T>>,
+) -> Poll<io::Result<T>> {
+    lock(stream).as_mut().map_or_else(
+        || Poll::Ready(Err(io::ErrorKind::NotConnected.into())),
+        |stream| act(Pin::new(stream)),
+    )
+}
+
+impl Socket {
+    fn work(&self, side: Side, work: impl Future<Output = ()> + Send + 'static) {
+        let task = self.sockets.worker.spawn(work);
+        let before = lock(&self.tasks)[side as usize].replace(task);
+        // (It is over: the script does one thing after the other.)
+        drop(before);
+    }
+
+    /// Connects it, and tells `reply` when it is.
+    pub fn connect(&self, address: SocketAddr, reply: Reply<()>) {
+        let place = Arc::clone(&self.stream);
+        self.work(Side::Read, async move {
+            reply.send(TcpStream::connect(address).await.map(|stream| {
+                *lock(&place) = Some(stream);
+            }));
+        });
+    }
+
+    /// Tells `reply` what came next, which is nothing at the end.
+    pub fn read(&self, reply: Reply<Vec<u8>>) {
+        let stream = Arc::clone(&self.stream);
+        self.work(Side::Read, async move {
+            let read = poll_fn(|cx| {
+                ROOM.with_borrow_mut(|room| {
+                    room.resize(PIECE, 0);
+                    let mut room = ReadBuf::new(room);
+                    ready!(attempt(&stream, |stream| stream.poll_read(cx, &mut room)))?;
+                    Poll::Ready(Ok(room.filled().to_vec()))
+                })
+            });
+            let result = read.await;
+            drop(stream);
+            reply.send(result);
+        });
+    }
+
+    /// Sends `bytes`, and tells `reply` when the system has them all.
+    pub fn write(&self, bytes: Vec<u8>, reply: Reply<()>) {
+        let stream = Arc::clone(&self.stream);
+        let bytes = Weighed::new(bytes, &self.sockets.held);
+        self.work(Side::Write, async move {
+            let mut at = 0;
+            let write = poll_fn(|cx| {
+                while let Some(rest) = bytes.bytes.get(at..).filter(|rest| !rest.is_empty()) {
+                    let written = attempt(&stream, |stream| stream.poll_write(cx, rest));
+                    match ready!(written)? {
+                        0 => return Poll::Ready(Err(io::ErrorKind::WriteZero.into())),
+                        written => at += written,
+                    }
+                }
+                Poll::Ready(Ok(()))
+            });
+            let result = write.await;
+            drop((bytes, stream));
+            reply.send(result);
+        });
+    }
+
+    /// Ends this side, and tells `reply` when that is done. The other side may still send.
+    pub fn end(&self, reply: Reply<()>) {
+        let stream = Arc::clone(&self.stream);
+        self.work(Side::Write, async move {
+            let result = poll_fn(|cx| attempt(&stream, |stream| stream.poll_shutdown(cx))).await;
+            drop(stream);
+            reply.send(result);
+        });
+    }
+
+    /// Its own address, and the other side's. `None` if it is not connected.
+    pub fn addresses(&self) -> Option<[SocketAddr; 2]> {
+        lock(&self.stream)
+            .as_ref()
+            .and_then(|stream| Some([stream.local_addr().ok()?, stream.peer_addr().ok()?]))
+    }
+
+    fn with(&self, act: impl FnOnce(&TcpStream) -> io::Result<()>) -> io::Result<()> {
+        lock(&self.stream).as_ref().map_or(Ok(()), act)
+    }
+
+    /// Whether small pieces are sent at once.
+    pub fn set_no_delay(&self, is_on: bool) -> io::Result<()> {
+        self.with(|stream| stream.set_nodelay(is_on))
+    }
+
+    /// Whether a silent other side is asked if it is still there, and after how long.
+    pub fn set_keep_alive(&self, is_on: bool, after: Duration) -> io::Result<()> {
+        self.with(|stream| {
+            let socket = SockRef::from(stream);
+            socket.set_keepalive(is_on)?;
+            if !is_on || after < Duration::from_secs(1) {
+                return Ok(());
+            }
+            let probes = socket2::TcpKeepalive::new()
+                .with_time(after)
+                .with_interval(Duration::from_secs(1));
+            socket.set_tcp_keepalive(&probes)
+        })
+    }
+
+    /// From now on, closing it resets the connection.
+    pub fn reset_at_end(&self) -> io::Result<()> {
+        self.with(|stream| SockRef::from(stream).set_linger(Some(Duration::ZERO)))
+    }
+}
+
+impl Drop for Socket {
+    fn drop(&mut self) {
+        let tasks = std::mem::take(&mut *lock(&self.tasks));
+        for task in tasks.into_iter().flatten() {
+            task.abort();
+        }
+        let stream = lock(&self.stream).take();
+        // It is closed here, though its tasks may still have to notice.
+        drop(stream);
+    }
+}
+
+/// Bytes that count as held.
+struct Weighed {
+    bytes: Vec<u8>,
+    held: Arc<AtomicUsize>,
+}
+
+impl Weighed {
+    fn new(bytes: Vec<u8>, held: &Arc<AtomicUsize>) -> Self {
+        held.fetch_add(bytes.len(), Ordering::Relaxed);
+        Self {
+            bytes,
+            held: Arc::clone(held),
+        }
+    }
+}
+
+impl Drop for Weighed {
+    fn drop(&mut self) {
+        self.held.fetch_sub(self.bytes.len(), Ordering::Relaxed);
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::disallowed_types)] // The clients of tests.
+mod tests {
+    use std::net::{Ipv4Addr, SocketAddr, TcpStream};
+    use std::rc::Rc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, mpsc};
+    use std::thread;
+    use std::time::{Duration, Instant};
+
+    use super::super::tasks::Pool;
+    use super::{Listener, Listening, Sockets, Worker};
+
+    /// Longer than any of it takes.
+    const LONG: Duration = Duration::from_secs(60);
+
+    fn listen(sockets: &Sockets, port: u16) -> Listener {
+        let options = Listening {
+            backlog: 511,
+            ipv6_only: false,
+        };
+        let signal = Pool::default().signal(1);
+        let local = Some(Ipv4Addr::LOCALHOST.into());
+        sockets.listen(local, port, options, signal).unwrap()
+    }
+
+    /// Runs `test`, which must end.
+    fn in_time(test: impl FnOnce() + Send + 'static) {
+        let (done, is_done) = mpsc::channel();
+        let thread = thread::spawn(move || {
+            test();
+            done.send(()).unwrap();
+        });
+        let result = is_done.recv_timeout(LONG);
+        assert_ne!(result, Err(mpsc::RecvTimeoutError::Timeout), "it hangs");
+        thread.join().unwrap();
+    }
+
+    #[test]
+    fn a_closed_server_frees_its_port_though_nobody_connected() {
+        in_time(|| {
+            let sockets = Sockets::new(Rc::new(Worker::new().unwrap()));
+            let port = listen(&sockets, 0).address().port();
+            for round in 0..20 {
+                let server = listen(&sockets, port);
+                if round % 2 == 0 {
+                    // Its task waits for a connection by now.
+                    thread::sleep(Duration::from_millis(5));
+                }
+                drop(server);
+            }
+        });
+    }
+
+    #[test]
+    fn connections_from_before_the_first_accept_are_all_there() {
+        const CONNECTIONS: usize = 60;
+        in_time(|| {
+            let worker = Rc::new(Worker::new().unwrap());
+            let sockets = Sockets::new(Rc::clone(&worker));
+            let (go, may_go) = mpsc::channel::<()>();
+            // Nothing is accepted while the thread for it waits here.
+            worker.spawn(async move { may_go.recv().unwrap() });
+            let server = listen(&sockets, 0);
+            let clients: Vec<_> = (0..CONNECTIONS)
+                .map(|_| TcpStream::connect(server.address()).unwrap())
+                .collect();
+            assert!(server.next().is_none());
+            go.send(()).unwrap();
+            let start = Instant::now();
+            let mut accepted = Vec::new();
+            while accepted.len() < CONNECTIONS {
+                match server.next() {
+                    Some(connection) => accepted.push(connection),
+                    None => thread::sleep(Duration::from_millis(1)),
+                }
+                assert!(start.elapsed() < LONG, "{} came", accepted.len());
+            }
+            let sorted = |mut all: Vec<SocketAddr>| {
+                all.sort();
+                all
+            };
+            assert_eq!(
+                sorted(accepted.iter().map(|(_, address)| *address).collect()),
+                sorted(
+                    clients
+                        .iter()
+                        .map(|one| one.local_addr().unwrap())
+                        .collect()
+                )
+            );
+        });
+    }
+
+    #[test]
+    fn servers_and_their_thread_end_while_connections_arrive() {
+        in_time(|| {
+            for round in 0..20 {
+                let worker = Rc::new(Worker::new().unwrap());
+                let sockets = Sockets::new(Rc::clone(&worker));
+                let server = listen(&sockets, 0);
+                let address = server.address();
+                let is_over = Arc::new(AtomicBool::new(false));
+                let clients: Vec<_> = (0..4)
+                    .map(|_| {
+                        let is_over = Arc::clone(&is_over);
+                        thread::spawn(move || {
+                            while !is_over.load(Ordering::Relaxed) {
+                                // (It fails once the server is gone.)
+                                let limit = Duration::from_millis(100);
+                                drop(TcpStream::connect_timeout(&address, limit));
+                            }
+                        })
+                    })
+                    .collect();
+                thread::sleep(Duration::from_millis(round % 5));
+                if round % 2 == 0 {
+                    // The server first, then the thread.
+                    drop(server);
+                    drop((sockets, worker));
+                } else {
+                    // As when the program ends: the thread goes with what it works on. (The server
+                    // holds the worker, so that this ends it by hand.)
+                    worker.end();
+                    drop((server, sockets, worker));
+                }
+                is_over.store(true, Ordering::Relaxed);
+                for client in clients {
+                    client.join().unwrap();
+                }
+            }
+        });
+    }
+}

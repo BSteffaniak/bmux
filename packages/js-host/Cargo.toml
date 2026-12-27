@@ -31,6 +31,7 @@ scrypt = { workspace = true }
 sha1 = { workspace = true }
 sha2 = { workspace = true }
 sha3 = { workspace = true }
+socket2 = { workspace = true }
 subtle = { workspace = true }
 switchy_async = { workspace = true, features = [
     "native",

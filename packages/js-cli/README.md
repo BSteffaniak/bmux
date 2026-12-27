@@ -155,15 +155,19 @@ and keys. `--permission` closes that, and other options open parts of it again:
 | `--allow-fs-read=PATH`  | reading a file, or a directory and all in it; `*` is everything |
 | `--allow-fs-write=PATH` | changing, creating and deleting the same                        |
 | `--allow-net`           | the network                                                     |
+| `--allow-listen=PORT`   | being a server on that port; without `=PORT`, on any            |
 | `--allow-child-process` | running programs, and acting on other processes                 |
 
 ```sh
 bmux js --permission --allow-fs-read=. script.js
 ```
 
-The first two can be repeated. An error for something that is closed names the
-option that opens it. The script's own file is always open, but the modules it
-loads are not. To restrict every run, say so in `bmux.toml`:
+The first two and `--allow-listen=PORT` can be repeated. A port is then open
+on every address, and port 0, which is any that is free, needs
+`--allow-listen` alone. Neither that nor `--allow-net` opens the other. An
+error for something that is closed names the option that opens it. The
+script's own file is always open, but the modules it loads are not. To
+restrict every run, say so in `bmux.toml`:
 
 ```toml
 [plugins.settings."bmux.js"]
@@ -171,6 +175,7 @@ access = "restricted" # "open" is the default
 allow_fs_read = ["~/projects"]
 allow_fs_write = []
 allow_net = false
+allow_listen = false # or true, or a list: [3000, 8443]
 allow_child_process = false
 install_allow_sha1 = false # see "Installing packages"
 ```

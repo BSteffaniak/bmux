@@ -378,6 +378,7 @@ impl Machine {
             need: Need::Write,
             path: None,
             opening: Some(PathBuf::from("*")),
+            port: None,
             by_settings: self.by_settings(),
         });
         let open = Arc::new(OpenFile::new(file, unchangeable));

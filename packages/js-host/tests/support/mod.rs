@@ -159,7 +159,8 @@ pub fn run_restricted(file: &Path, access: Access) -> Run {
     })
 }
 
-fn run_in(
+#[allow(dead_code)] // Not every test file needs it.
+pub fn run_in(
     directory: &Path,
     limits: Limits,
     access: Access,

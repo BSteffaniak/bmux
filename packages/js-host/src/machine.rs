@@ -8,14 +8,17 @@ mod disk;
 pub mod files;
 pub mod network;
 pub mod os;
+pub mod sockets;
 pub mod tasks;
 mod terminal;
 mod trust;
 pub mod watch;
+mod worker;
 
 use std::cell::OnceCell;
 use std::ffi::OsStr;
 use std::io;
+use std::net::IpAddr;
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
@@ -24,8 +27,10 @@ use bmux_js_resolve::FileKind;
 
 use files::OpenFiles;
 use network::{Network, Times};
-use tasks::Task;
+use sockets::{Found, Listener, Listening, Sockets};
+use tasks::{Signal, Task};
 use watch::Watcher;
+use worker::Worker;
 
 use crate::access::{Access, Denied, Need, Permissions, Place};
 use crate::system::{Stream, System, is_plain_name, real_path};
@@ -90,6 +95,8 @@ pub struct Machine {
     watcher: Watcher,
     /// Once something was asked for.
     network: OnceCell<Rc<Network>>,
+    sockets: OnceCell<Sockets>,
+    worker: OnceCell<Rc<Worker>>,
     /// Where a program that is in no file runs.
     directory: PathBuf,
     program: OnceCell<Program>,
@@ -141,6 +148,8 @@ impl Machine {
             open: OpenFiles::default(),
             watcher: Watcher::default(),
             network: OnceCell::new(),
+            sockets: OnceCell::new(),
+            worker: OnceCell::new(),
             directory: directory.to_path_buf(),
             program: OnceCell::new(),
         }
@@ -303,6 +312,7 @@ impl Machine {
         };
         match (need, path) {
             (Need::Network, _) => permissions.network,
+            (Need::Listen, _) => permissions.listen.holds(None),
             (Need::ChildProcess, _) => permissions.child_process,
             (_, Some(path)) => self.reach(need, path).is_ok(),
             (Need::Read, None) => permissions.read.contains(&Place::Everywhere),
@@ -380,20 +390,90 @@ impl Machine {
         if let Some(network) = self.network.get() {
             return Ok(Rc::clone(network));
         }
-        let network = Rc::new(Network::new(Times::default(), with_proxies)?);
+        let network = Rc::new(Network::new(
+            self.worker()?,
+            Times::default(),
+            with_proxies,
+        )?);
         Ok(Rc::clone(self.network.get_or_init(|| network)))
+    }
+
+    /// What connects to servers. Needs [`Need::Network`].
+    pub fn connecting(&self) -> Result<Sockets, Failure> {
+        self.need(Need::Network)?;
+        Ok(self.sockets()?.clone())
+    }
+
+    /// The addresses of `host`. Needs [`Need::Network`], but not for this computer: who asks for
+    /// a name tells it to others.
+    pub fn look_up(&self, host: String) -> Result<Task<Found>, Failure> {
+        if !host.eq_ignore_ascii_case("localhost") {
+            self.need(Need::Network)?;
+        }
+        Ok(Task::on_open(move || {
+            Ok(sockets::addresses(&host).map_err(|error| error.to_string()))
+        }))
+    }
+
+    /// Serves on a port of `address`, or of all if there is none; `signal` tells of each
+    /// connection. Needs [`Need::Listen`].
+    pub fn listen(
+        &self,
+        address: Option<IpAddr>,
+        port: u16,
+        options: Listening,
+        signal: Signal,
+    ) -> Result<Listener, Failure> {
+        let named = Some(port).filter(|port| *port != 0);
+        let ports = self.permissions.as_ref().map(|all| &all.listen);
+        if ports.is_some_and(|ports| !ports.holds(named)) {
+            return Err(Denied {
+                port: named,
+                ..self.refused(Need::Listen)
+            }
+            .into());
+        }
+        Ok(self.sockets()?.listen(address, port, options, signal)?)
+    }
+
+    /// How many bytes wait to be sent, outside of the script's memory. Needs nothing.
+    pub fn unsent(&self) -> usize {
+        self.sockets.get().map_or(0, Sockets::held)
+    }
+
+    fn sockets(&self) -> io::Result<&Sockets> {
+        if self.sockets.get().is_none() {
+            let sockets = Sockets::new(self.worker()?);
+            return Ok(self.sockets.get_or_init(|| sockets));
+        }
+        self.sockets
+            .get()
+            .ok_or_else(|| io::ErrorKind::NotConnected.into())
+    }
+
+    fn worker(&self) -> io::Result<Rc<Worker>> {
+        if let Some(worker) = self.worker.get() {
+            return Ok(Rc::clone(worker));
+        }
+        let worker = Rc::new(Worker::new()?);
+        Ok(Rc::clone(self.worker.get_or_init(|| worker)))
     }
 
     fn need(&self, need: Need) -> Result<(), Denied> {
         if self.permits(need, None) {
             return Ok(());
         }
-        Err(Denied {
+        Err(self.refused(need))
+    }
+
+    fn refused(&self, need: Need) -> Denied {
+        Denied {
             need,
             path: None,
             opening: None,
+            port: None,
             by_settings: self.by_settings(),
-        })
+        }
     }
 
     /// The error for `path`, which leads to `real`. Scripts see it, so it does not tell where a
@@ -405,6 +485,7 @@ impl Machine {
             need,
             path: Some(path.to_path_buf()),
             opening: Some(own.unwrap_or_else(|| by_name(path))),
+            port: None,
             by_settings: self.by_settings(),
         }
     }

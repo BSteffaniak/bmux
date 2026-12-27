@@ -11,8 +11,10 @@ use std::time::Duration;
 use bmux_js_resolve::FileKind;
 
 use super::files::{Change, Copy, Flags, Subject};
+use super::sockets::{Listener, Listening};
+use super::tasks::Pool;
 use super::{Failure, Machine};
-use crate::access::{Access, Denied, Need, Permissions, Place};
+use crate::access::{Access, Denied, Need, Permissions, Place, Ports};
 #[cfg(windows)]
 use crate::system::NativeSystem;
 use crate::system::{Stream, System};
@@ -124,6 +126,58 @@ fn methods() -> BTreeMap<String, bool> {
     found
 }
 
+/// What the method `name` needs.
+fn needed(name: &str) -> Need {
+    match name {
+        "kill" | "set_priority" => Need::ChildProcess,
+        "network" | "connecting" | "look_up" => Need::Network,
+        "listen" => Need::Listen,
+        "make_directory" | "make_directories" | "remove_directory" | "remove_file"
+        | "remove_all" | "symbolic_link" | "change" => Need::Write,
+        _ => Need::Read,
+    }
+}
+
+fn listen(machine: &Machine, port: u16) -> Result<Listener, Failure> {
+    let options = Listening {
+        backlog: 1,
+        ipv6_only: false,
+    };
+    let local = Some(std::net::Ipv4Addr::LOCALHOST.into());
+    machine.listen(local, port, options, Pool::default().signal(1))
+}
+
+#[test]
+fn servers_need_their_port() {
+    let machine = |listen| {
+        let permissions = Permissions {
+            listen,
+            ..Permissions::default()
+        };
+        let system = Rc::new(Pretend::default());
+        Machine::new(system, &Access::Restricted(permissions), Path::new("/p"))
+    };
+    let denied = |result: Result<Listener, Failure>| match result {
+        Err(Failure::Denied(denied)) => denied.port,
+        Err(Failure::System(error)) => panic!("not denied: {error}"),
+        Ok(_) => panic!("not denied"),
+    };
+    let every = machine(Ports::Every);
+    let port = listen(&every, 0).ok().unwrap().address().port();
+    assert!(every.permits(Need::Listen, None));
+    assert!(matches!(every.connecting(), Err(Failure::Denied(_))));
+
+    let one = machine(Ports::Only(vec![port]));
+    let server = listen(&one, port).ok().unwrap();
+    assert!(matches!(listen(&one, port), Err(Failure::System(_))));
+    drop(server);
+    assert!(listen(&one, port).is_ok());
+    assert_eq!(denied(listen(&one, 0)), None);
+    let other = port ^ 1;
+    assert_eq!(denied(listen(&one, other)), Some(other));
+    assert!(!one.permits(Need::Listen, None));
+}
+
 /// What needs a permission in `files.rs`, tried on what is not there, and the network.
 fn files_refused(machine: &Machine) -> Vec<(&'static str, Denied)> {
     fn why<T>(result: Result<T, Failure>) -> Denied {
@@ -141,6 +195,9 @@ fn files_refused(machine: &Machine) -> Vec<(&'static str, Denied)> {
     let change = |subject, change| why(machine.change(subject, change));
     vec![
         ("network", why(machine.network(false))),
+        ("connecting", why(machine.connecting())),
+        ("look_up", why(machine.look_up("a.invalid".to_string()))),
+        ("listen", why(listen(machine, 0))),
         ("open", why(machine.open(none, Flags(0), 0))),
         (
             "read_small",
@@ -218,13 +275,7 @@ fn every_method_that_needs_a_permission_refuses_without() {
     let refused: Vec<_> = refused.into_iter().chain(files_refused(&machine)).collect();
     assert!(system.read.borrow().is_empty());
     for (name, denied) in &refused {
-        let need = match *name {
-            "kill" | "set_priority" => Need::ChildProcess,
-            "network" => Need::Network,
-            "make_directory" | "make_directories" | "remove_directory" | "remove_file"
-            | "remove_all" | "symbolic_link" | "change" => Need::Write,
-            _ => Need::Read,
-        };
+        let need = needed(name);
         assert_eq!(denied.need, need, "{name}");
         let is_of_files = matches!(need, Need::Read | Need::Write);
         assert_eq!(denied.path.is_some(), is_of_files, "{name}");
@@ -273,6 +324,7 @@ fn every_method_that_needs_a_permission_refuses_without() {
             "terminal_size",
             "time_zone",
             "unread_module",
+            "unsent",
             "wait_for",
             "wall_ms",
             "watches_trees",
@@ -303,6 +355,7 @@ fn only_the_machine_uses_the_crates_that_reach_the_system() {
                     "bmux_terminal",
                     "switchy_async",
                     "switchy_http",
+                    "socket2",
                     "rustls_platform_verifier",
                 ];
                 if crates
@@ -325,9 +378,11 @@ fn only_the_machine_uses_the_crates_that_reach_the_system() {
             "disk.rs",
             "network.rs",
             "os.rs",
+            "sockets.rs",
             "terminal.rs",
             "trust.rs",
-            "watch.rs"
+            "watch.rs",
+            "worker.rs"
         ]
     );
 }

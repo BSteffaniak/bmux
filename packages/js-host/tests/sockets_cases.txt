@@ -1,0 +1,130 @@
+### a server knows its address at once
+const server = net.createServer().listen(0);
+const { address, family, port } = server.address();
+log(["::", "0.0.0.0"].includes(address), family === (address === "::" ? "IPv6" : "IPv4"), port > 0, server.listening);
+server.on("listening", () => { log("listening"); server.close(() => log("closed")); });
+---
+true true true true
+listening
+closed
+### a port is free as soon as its server is closed
+const server = net.createServer().listen(0, "127.0.0.1", () => {
+  const { port } = server.address();
+  server.close();
+  const next = net.createServer().listen(port, "127.0.0.1", () => { log("again", next.address().port === port); next.close(); });
+});
+---
+again true
+### a program ends though a server listens that need not
+net.createServer().listen(0, () => log("listening")).unref();
+process.on("exit", () => log("exit"));
+---
+listening
+exit
+### a program ends though connections are open that nobody reads
+let open = 0;
+const server = net.createServer({ pauseOnConnect: true }, () => { open++; server.unref(); });
+server.listen(0, "127.0.0.1", () => { net.connect(server.address().port, "127.0.0.1", () => { open++; }).pause(); });
+process.on("exit", () => log("exit", open));
+---
+exit 2
+### a program ends though connections are read that need not
+const server = net.createServer((socket) => { socket.unref(); server.unref(); });
+server.listen(0, "127.0.0.1", () => { net.connect(server.address().port, "127.0.0.1", () => log("connect")).unref(); });
+process.on("exit", () => log("exit"));
+---
+connect
+exit
+### the program can end in a listener
+const server = net.createServer(() => { log("connection"); process.exit(); }).listen(0, "127.0.0.1", () => {
+  net.connect(server.address().port, "127.0.0.1").on("close", () => log("never"));
+});
+---
+connection
+### many connections at once
+let served = 0, ended = 0, right = 0;
+const server = net.createServer((socket) => { served++; socket.pipe(socket); }).listen(0, "127.0.0.1", 400, () => {
+  for (let i = 0; i < 300; i++) {
+    const socket = net.connect(server.address().port, "127.0.0.1");
+    let text = "";
+    socket.on("data", (piece) => { text += piece; });
+    socket.on("close", () => { right += text === `number ${i}`; if (++ended === 300) server.close(() => log(served, right)); });
+    socket.end(`number ${i}`);
+  }
+});
+---
+300 300
+### one that is closed when it comes
+const server = net.createServer((socket) => socket.destroy()).listen(0, "127.0.0.1", () => {
+  const socket = net.connect(server.address().port, "127.0.0.1");
+  socket.on("end", () => log("end")).on("close", (failed) => { log("close", failed); server.close(); }).resume();
+});
+---
+end
+close false
+### a name for this computer
+const dns = require("dns"), { promisify } = require("util");
+const server = net.createServer((socket) => socket.end("hello")).listen(0, async () => {
+  const socket = net.connect(server.address().port);
+  for await (const piece of socket) log(String(piece), socket.remotePort === server.address().port);
+  const found = await promisify(dns.lookup)("localhost", { family: 4 });
+  log(found.address, found.family, await dns.promises.lookup("::1"), await dns.promises.lookup("127.0.0.1", { all: true }));
+  server.close();
+  for (const args of [[5, () => {}], ["a"], ["a", { family: 5 }, () => {}], ["a", "b", () => {}], ["a", { all: 1 }, () => {}], ["a", { order: "x" }, () => {}]]) {
+    try { dns.lookup(...args); } catch (error) { log(error.code, error.message); }
+  }
+});
+---
+hello true
+127.0.0.1 4 { address: '::1', family: 6 } [ { address: '127.0.0.1', family: 4 } ]
+ERR_INVALID_ARG_TYPE The "hostname" argument must be of type string. Received type number (5)
+ERR_INVALID_ARG_TYPE The "callback" argument must be of type function. Received undefined
+ERR_INVALID_ARG_VALUE The property 'options.family' must be one of: 0, 4, 6. Received 5
+ERR_INVALID_ARG_TYPE The "options" argument must be of type object or integer. Received type string ('b')
+ERR_INVALID_ARG_TYPE The "options.all" property must be of type boolean. Received type number (1)
+ERR_INVALID_ARG_VALUE The property 'options.order' must be one of: 'verbatim', 'ipv4first', 'ipv6first'. Received 'x'
+### what is read is what was sent, however the pieces fall
+const crypto = require("crypto"), hash = () => crypto.createHash("sha256");
+const sent = hash(), got = hash();
+let left = 200, size = 0;
+const server = net.createServer((socket) => {
+  const more = () => {
+    while (left-- > 0) {
+      const piece = Buffer.alloc((left * 7919) % 100000 + 1, String(left));
+      sent.update(piece);
+      if (!socket.write(piece)) return socket.once("drain", more);
+    }
+    socket.end();
+  };
+  more();
+}).listen(0, "127.0.0.1", () => {
+  const socket = net.connect(server.address().port, "127.0.0.1");
+  socket.on("data", (piece) => { got.update(piece); size += piece.length; if (size % 3 === 0) { socket.pause(); setTimeout(() => socket.resume(), 1); } });
+  socket.on("end", () => { log(size === socket.bytesRead, sent.digest("hex") === got.digest("hex")); server.close(); });
+});
+---
+true true
+### a server that disposes of itself
+(async () => {
+  { await using server = net.createServer(); server.listen(0); server.on("close", () => log("close")); log(server.listening); }
+  log("after");
+})();
+---
+true
+close
+after
+### the program can end while connections arrive
+const server = net.createServer(() => { if (++come === 50) { log("ends"); process.exit(); } }).listen(0, "127.0.0.1", 511, () => {
+  for (let i = 0; i < 200; i++) net.connect(server.address().port, "127.0.0.1").on("error", () => {});
+});
+let come = 0;
+---
+ends
+### a server that nobody came to frees its port
+const server = net.createServer();
+let round = 0, port = 0;
+server.on("listening", () => { ({ port } = server.address()); server.close(); });
+server.on("close", () => { if (++round < 20) server.listen(port, "127.0.0.1"); else log(round); });
+server.listen(0, "127.0.0.1");
+---
+20

@@ -1,9 +1,9 @@
-// Node's `net`: what tells addresses apart, and sockets and servers that cannot connect or listen.
-(function (natives, require, process) {
+// Node's `net`. Its sockets and servers are in `internal/sockets.js`: many programs only want to
+// tell addresses apart.
+(function (natives, require) {
   "use strict";
-  const { fail, invalidType, wantBoolean, wantInteger } = require("internal/errors");
-  const { unavailable, inherit, lacking, closed, lazily } = require("internal/stand-ins");
-  const EventEmitter = require("events");
+  const { wantBoolean, wantInteger } = require("internal/errors");
+  const { closed, lazily } = require("internal/stand-ins");
 
   const isIPv4 = (address) => /^(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?:\.(?!$)|$)){4}$/.test(`${address}`);
   function isIPv6(address) {
@@ -26,79 +26,14 @@
   }
   const isIP = (address) => (isIPv4(address) ? 4 : isIPv6(address) ? 6 : 0);
 
-  function Server(options, listener) {
-    if (!(this instanceof Server)) return new Server(options, listener);
-    EventEmitter.call(this);
-    if (typeof options === "function") [options, listener] = [{}, options];
-    else if (options === undefined || options === null) options = {};
-    else if (typeof options !== "object") throw invalidType("options", "Object", options);
-    if (typeof listener === "function") this.on("connection", listener);
-    this._connections = 0;
-    this._handle = null;
-    this.allowHalfOpen = options.allowHalfOpen || false;
-    this.pauseOnConnect = Boolean(options.pauseOnConnect);
-    this.noDelay = Boolean(options.noDelay);
-    this.keepAlive = Boolean(options.keepAlive);
-  }
-  inherit(Server, EventEmitter);
-  Object.defineProperties(Server.prototype, Object.getOwnPropertyDescriptors({
-    get listening() { return false; },
-    address() { return null; },
-    getConnections(callback) {
-      process.nextTick(callback, null, 0);
-      return this;
-    },
-    close(callback) {
-      if (typeof callback === "function") this.once("close", () => callback(fail(Error, "ERR_SERVER_NOT_RUNNING", "Server is not running.")));
-      process.nextTick(() => this.emit("close"));
-      return this;
-    },
-    ref() { return this; },
-    unref() { return this; },
-  }));
-  lacking(Server, "net.Server", "listen");
-
-  let Socket;
-  function socket() {
-    if (Socket) return Socket;
-    const { Duplex } = require("internal/streams");
-    Socket = function Socket(options) {
-      if (!(this instanceof Socket)) return new Socket(options);
-      if (typeof options === "number" || options?.fd !== undefined || options?.handle) throw unavailable("net.Socket");
-      this.connecting = false;
-      Duplex.call(this, { ...options, allowHalfOpen: Boolean(options?.allowHalfOpen), decodeStrings: false });
-      this.server = null;
-    };
-    inherit(Socket, Duplex);
-    Object.defineProperties(Socket.prototype, Object.getOwnPropertyDescriptors({
-      get pending() { return !this._handle || this.connecting; },
-      get readyState() {
-        if (this.connecting) return "opening";
-        if (this.readable) return this.writable ? "open" : "readOnly";
-        return this.writable ? "writeOnly" : "closed";
-      },
-      get bytesRead() { return 0; },
-      address() { return {}; },
-      setNoDelay() { return this; },
-      setKeepAlive() { return this; },
-      ref() { return this; },
-      unref() { return this; },
-      destroySoon() {
-        if (this.writable) this.end();
-        if (this.writableFinished) this.destroy();
-        else this.once("finish", this.destroy);
-      },
-      _read() {},
-      _write(chunk, encoding, callback) { callback(unavailable("net.Socket.write")); },
-    }));
-    lacking(Socket, "net.Socket", "connect setTimeout setTypeOfService getTypeOfService resetAndDestroy");
-    return Socket;
-  }
-
+  const sockets = () => require("internal/sockets");
   let chooses = true, attempt = 250;
   return lazily({
-    isIP, isIPv4, isIPv6, Server,
-    createServer(options, listener) { return new Server(options, listener); },
+    isIP, isIPv4, isIPv6,
+    createServer(options, listener) { return new (sockets().Server)(options, listener); },
+    connect(...args) { return sockets().createConnection(...args); },
+    createConnection(...args) { return sockets().createConnection(...args); },
+    _normalizeArgs(args) { return sockets().normalize(args); },
     getDefaultAutoSelectFamily() { return chooses; },
     setDefaultAutoSelectFamily(value) {
       wantBoolean(value, "value");
@@ -110,8 +45,9 @@
       attempt = Math.max(value, 10);
     },
   }, {
-    Socket: socket,
-    Stream: socket,
+    Socket: () => sockets().Socket,
+    Stream: () => sockets().Socket,
+    Server: () => sockets().Server,
     BlockList: () => closed("net.BlockList", undefined, "addAddress addRange addSubnet check toJSON fromJSON"),
     SocketAddress: () => closed("net.SocketAddress", undefined, "toJSON"),
   });
