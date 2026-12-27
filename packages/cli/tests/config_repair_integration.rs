@@ -20,7 +20,7 @@ impl Home {
     }
 
     fn config(&self) -> PathBuf {
-        self.root.path().join("config/bmux.toml")
+        self.root.path().join("config").join("bmux.toml")
     }
 
     fn text(&self) -> String {
