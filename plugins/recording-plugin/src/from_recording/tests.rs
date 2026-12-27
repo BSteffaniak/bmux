@@ -659,6 +659,64 @@ fn a_password_given_up_is_not_hidden_by_what_follows() {
 }
 
 #[test]
+fn a_password_given_up_with_escape_is_not_hidden_by_what_follows() {
+    for key in ["\x1b", "\x1b[27u"] {
+        let conversion = asked_for_a_password()
+            .typed(2000, A, "hunter2")
+            .typed(2200, A, key)
+            .typed(4000, A, "ls\r")
+            .shown(4005, A, "ls\r\n$ ")
+            .convert();
+        // The key may be a step of its own.
+        let named = named_lines(&conversion);
+        assert!(named[0].contains("hunter2"), "{key:?}: {named:?}");
+        assert!(
+            !named.iter().any(|line| line.contains("ls")),
+            "{key:?}: {named:?}"
+        );
+    }
+}
+
+/// Only an editor takes the first keys of a text for commands.
+#[test]
+fn the_end_of_a_password_on_the_screen_does_not_hide_it() {
+    let conversion = Recording::default()
+        .layout(0, one_pane())
+        .shown(10, A, "login: peter2\r\nPassword: ")
+        .typed(2000, A, "hunter2")
+        .typed(2200, A, "\x1b")
+        .convert();
+    let named = named_lines(&conversion);
+    assert!(named[0].contains("hunter2"), "{named:?}");
+}
+
+/// Escape ends what vim inserts, and stands before its commands.
+#[test]
+fn keys_of_an_editor_get_no_warning() {
+    let conversion = Recording::default()
+        .layout(0, one_pane())
+        .shown(10, A, "$ ")
+        .typed(1000, A, "vim f\r")
+        .shown(1005, A, "vim f\r\n\x1b[?1049h\x1b[H")
+        .typed(2000, A, "i")
+        .shown(2005, A, "\x1b[24;1H-- INSERT --\x1b[1;1H")
+        .typed(2100, A, "hello")
+        .shown(2105, A, "hello")
+        .typed(3000, A, "\x1b")
+        .shown(3005, A, "\x1b[24;1H\x1b[K\x1b[1;5H")
+        .typed(4000, A, "dd")
+        .shown(4005, A, "\x1b[1;1H\x1b[K")
+        .typed(5000, A, "\x1b")
+        .typed(6000, A, ":wq")
+        .shown(6005, A, "\x1b[24;1H:wq")
+        .typed(6100, A, "\r")
+        .shown(6105, A, "\r\n\x1b[?1049l$ ")
+        .convert();
+    let named = named_lines(&conversion);
+    assert!(named.is_empty(), "{named:?}");
+}
+
+#[test]
 fn a_password_in_a_form_is_not_hidden_by_the_other_fields() {
     // Tab, Down, and Shift+Tab from the field below.
     for key in ["\t", "\x1b[B", "\x1bOB", "\x1b[Z"] {

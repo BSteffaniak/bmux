@@ -15,6 +15,10 @@ const KEPT_OUTPUT: usize = 4_096;
 /// ones are mostly keys of programs such as vim.
 const SHORTEST_TEXT: usize = 4;
 
+/// How much of the end of a text that Escape ended in an editor has to be shown:
+/// vim shows `hello` of `ihello`.
+const SHOWN_BEFORE_ESCAPE: usize = 3;
+
 /// What stands for a key that goes to another field, and for one that changes
 /// the text it is in.
 const NEXT_FIELD: char = '\t';
@@ -26,7 +30,11 @@ enum End {
     /// Not yet.
     Open,
     Enter,
-    /// By a key that drops or ends it, or by the pane answering without one.
+    /// By Escape in a program that has the whole screen, as an editor's insertions
+    /// are.
+    Escape,
+    /// By another key that drops or ends it, Escape elsewhere among them, or by the
+    /// pane answering without one.
     Other,
 }
 
@@ -54,10 +62,11 @@ pub(super) struct Echo {
 impl Echo {
     /// `data` was typed. `near_cursor` gives what the pane showed at its cursor, as
     /// far back as a text of some length may begin, and `next_id` a line's number.
-    /// Returns the lines `data` is a part of.
+    /// Its program may have the `whole_screen`. Returns the lines `data` is a part of.
     pub(super) fn typed(
         &mut self,
         data: &[u8],
+        whole_screen: bool,
         near_cursor: impl Fn(usize) -> String,
         mut next_id: impl FnMut() -> usize,
     ) -> Vec<usize> {
@@ -82,8 +91,12 @@ impl Echo {
             let line = self.lines.last_mut().expect("it was just added");
             line.typed.extend_from_slice(part);
             ids.push(line.id);
-            if let Some(end) = part.last().and_then(|byte| end_of(*byte)) {
-                line.end = end;
+            if let Some(end) = ending(part) {
+                line.end = if end == End::Escape && !whole_screen {
+                    End::Other
+                } else {
+                    end
+                };
                 line.ahead = ahead;
                 // An editor of lines draws them again rather than in order, so
                 // look at the screen, before the key changes it.
@@ -214,22 +227,31 @@ impl Line {
         }
         // Completion may change the case of what was typed.
         let output = self.output.to_lowercase();
+        let wanted = |text: &String| {
+            let commands = if self.end == End::Escape {
+                text.chars().count().saturating_sub(SHOWN_BEFORE_ESCAPE)
+            } else {
+                0
+            };
+            text.chars()
+                .skip(commands)
+                .collect::<String>()
+                .to_lowercase()
+        };
         for (index, texts) in fields.iter().enumerate() {
             if self.shown.contains(&index) {
                 continue;
             }
             // After a correction, not all of a field is shown as it was typed.
             let shown = texts.is_empty()
-                || texts
-                    .iter()
-                    .any(|text| output.contains(&text.to_lowercase()))
+                || texts.iter().any(|text| output.contains(&wanted(text)))
                 || texts
                     .iter()
                     .max_by_key(|text| text.len())
                     .is_some_and(|text| {
                         near_cursor(text.chars().count())
                             .to_lowercase()
-                            .contains(&text.to_lowercase())
+                            .contains(&wanted(text))
                     });
             if shown {
                 self.shown.insert(index);
@@ -246,6 +268,16 @@ impl Line {
                     .any(|text| self.end == End::Enter || text.chars().count() >= SHORTEST_TEXT)
         })
     }
+}
+
+/// How `part` of what was typed ends its line, if it does. Escape comes alone:
+/// before anything else, it is Alt or the begin of a sequence.
+fn ending(part: &[u8]) -> Option<End> {
+    // The second is what programs get that ask for unambiguous keys.
+    if part.ends_with(b"\x1b") || part.ends_with(b"\x1b[27u") {
+        return Some(End::Escape);
+    }
+    part.last().and_then(|byte| end_of(*byte))
 }
 
 /// Whether `byte` may give a program something to do that takes time: it ends a

@@ -880,10 +880,12 @@ impl Converter {
             return Vec::new();
         };
         screen.typed(data, now);
+        let whole_screen = screen.stream.grid().mode() == bmux_terminal_grid::GridMode::Alternate;
         let mut echo = std::mem::take(&mut screen.echo);
         let typed_lines = &mut self.typed_lines;
         let lines = echo.typed(
             data,
+            whole_screen,
             |length| screen.near_cursor(length),
             || {
                 typed_lines.push(Vec::new());

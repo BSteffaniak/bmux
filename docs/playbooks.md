@@ -1619,9 +1619,9 @@ Edit such patterns by hand.
   is missing.
 - Everything else that was typed is in the playbook, including a password typed
   where a program did not show it. A warning names the lines that type what no
-  pane showed: each field of a form, text given up with Ctrl+C, and text of four
-  characters or more that was never entered. It cannot tell a password that the
-  output around it shows too. Read the playbook before you share it.
+  pane showed: each field of a form, text given up with Ctrl+C or Escape, and text
+  of four characters or more that was never entered. It cannot tell a password that
+  the output around it shows too. Read the playbook before you share it.
 - Once a program ended, the playbook waits for the notice of that in its pane, and
   checks nothing more there: the program's last output may come before the notice
   or after it. A warning names the pane if it showed more than the notice and the
