@@ -193,6 +193,10 @@ pub struct ImageLimits {
 #[cfg(feature = "kitty")]
 const KITTY_IMAGE_BYTE_LIMIT: usize = 64 * 1024 * 1024;
 
+/// Kitty's answer about an image over a limit.
+#[cfg(feature = "kitty")]
+const TOO_LARGE: &str = "EFBIG: image data too large";
+
 /// Which of a Kitty image's placements one is.
 #[cfg(feature = "kitty")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -728,7 +732,7 @@ impl ImageRegistry {
         position: ImagePosition,
         cell_size: ImageCellSize,
         pixel_size: ImagePixelSize,
-    ) {
+    ) -> bool {
         // The image as the program sent it or as it is passed on, whichever is larger: not both
         // together, or a screenful of raw pixels would be over a limit it is well within.
         let largest = payload.raw.as_deref().map_or(0, <[u8]>::len).max(
@@ -738,7 +742,7 @@ impl ImageRegistry {
                 .map_or(0, |pixels| pixels.data.len()),
         );
         if self.max_image_bytes > 0 && largest > self.max_image_bytes {
-            return;
+            return false;
         }
         let id = self.next_id;
         self.next_id += 1;
@@ -767,6 +771,7 @@ impl ImageRegistry {
         self.stack.insert(id, place);
         self.compact_change_log();
         self.enforce_limits();
+        self.history.contains_key(&id)
     }
 
     /// Remove images exceeding the per-pane limits (oldest first).
@@ -1744,6 +1749,13 @@ impl ImageRegistry {
             width: transmitted.width,
             height: transmitted.height,
         };
+        // Clients leave such an image out: say so rather than keep what nobody sees.
+        let decoded = u64::from(pixel_size.width)
+            .saturating_mul(u64::from(pixel_size.height))
+            .saturating_mul(4);
+        if decoded > self.max_image_bytes.max(crate::DECODED_IMAGE_BYTE_LIMIT) as u64 {
+            return Err(TOO_LARGE);
+        }
         let mut cell_size = pixel_size_to_cells(pixel_size, cell_pixel_width, cell_pixel_height);
         if placement.cell_size.cols > 0 && placement.cell_size.rows == 0 {
             cell_size.rows = u16::try_from(
@@ -1850,7 +1862,7 @@ impl ImageRegistry {
                 self.replaced.insert(retained_id, kept);
             }
         }
-        self.add_image_at(
+        let kept = self.add_image_at(
             place,
             ImageProtocol::KittyGraphics,
             ImagePayload {
@@ -1864,7 +1876,8 @@ impl ImageRegistry {
         if self.images.iter().any(|image| image.id == retained_id) {
             self.kitty_placements.insert(key, retained_id);
         }
-        Ok(())
+        // The oldest go first, so one that did not stay is over a limit by itself.
+        if kept { Ok(()) } else { Err(TOO_LARGE) }
     }
 
     #[cfg(feature = "kitty")]
@@ -1919,12 +1932,7 @@ impl ImageRegistry {
                             let quiet = acc.details.quiet;
                             self.kitty_pending_chunks.remove(&image_id);
                             self.kitty_chunking = None;
-                            self.kitty_reply(
-                                image_id,
-                                0,
-                                quiet,
-                                Err("EFBIG: image data too large"),
-                            );
+                            self.kitty_reply(image_id, 0, quiet, Err(TOO_LARGE));
                         } else {
                             acc.receive(&data);
                             self.kitty_chunking = Some(image_id);

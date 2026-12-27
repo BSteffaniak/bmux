@@ -1205,6 +1205,51 @@ mod kitty_intake {
         );
     }
 
+    /// A small file that says it is an image of `width` by `height`.
+    fn announcing(width: u32, height: u32) -> String {
+        let mut png = png();
+        png[16..20].copy_from_slice(&width.to_be_bytes());
+        png[20..24].copy_from_slice(&height.to_be_bytes());
+        let checksum = switchy_deflate::checksum::crc32(&png[12..29]);
+        png[29..33].copy_from_slice(&checksum.to_be_bytes());
+        base64_encode(&png)
+    }
+
+    /// The answer is OK only for an image that is shown: clients take none of more pixels.
+    #[test]
+    fn an_image_no_client_shows_is_refused() {
+        const TOO_LARGE: &str = "EFBIG: image data too large";
+        let mut registry = ImageRegistry::default();
+        let shown = announcing(4096, 4096);
+        let replies = intake(
+            &mut registry,
+            &format!("\x1b_Ga=T,f=100,i=1,c=4,r=2;{shown}\x1b\\"),
+        );
+        assert_eq!(replies, "\x1b_Gi=1;OK\x1b\\", "exactly the limit");
+        let over = announcing(4096, 4097);
+        let replies = intake(
+            &mut registry,
+            &format!("\x1b_Ga=T,f=100,i=1,c=4,r=2;{over}\x1b\\"),
+        );
+        assert_eq!(replies, format!("\x1b_Gi=1;{TOO_LARGE}\x1b\\"));
+        assert_eq!(registry.images().len(), 1, "what was shown stays");
+
+        // Over what the pane may hold: dropped at once, and not called OK.
+        let mut registry = ImageRegistry::with_limits(bmux_image::registry::ImageLimits {
+            max_images: 10,
+            max_image_bytes: 1024,
+            max_pane_bytes: 8,
+            budget: None,
+        });
+        let pixels = base64_encode(&[7; 4 * 4 * 4]);
+        let replies = intake(
+            &mut registry,
+            &format!("\x1b_Ga=T,f=32,s=4,v=4,i=2;{pixels}\x1b\\"),
+        );
+        assert_eq!(replies, format!("\x1b_Gi=2;{TOO_LARGE}\x1b\\"));
+        assert!(registry.images().is_empty());
+    }
+
     #[test]
     fn chunks_without_an_image_id_continue_the_transmission_in_flight() {
         let mut registry = ImageRegistry::default();
