@@ -44,7 +44,7 @@
     }
     #expect() { network().expect(this.#request, (kind, fields) => this.#onAnswer(kind, fields)); }
     #onAnswer(kind, fields) {
-      if (kind === "failed" || kind === "end") this.#reconnect(kind === "end" ? "the server ended it" : fields[2]);
+      if (kind === "failed" || kind === "end") this.#reconnect(kind === "end" ? "the server ended it" : fields[2], kind === "failed");
       else if (kind === "refused") this.#fail(fields[2]);
       else if (kind === "events") this.#receive(fields);
       else {
@@ -52,7 +52,7 @@
         this.#state = OPEN;
         this.#opened = clock();
         this.#tell(new Event("open"));
-        if (kind === "body") this.#read(); else if (this.#state === OPEN) this.#reconnect("it was empty");
+        if (kind === "body") this.#read(); else if (this.#state === OPEN) this.#reconnect("it was empty", false);
       }
     }
     #read() {
@@ -70,14 +70,14 @@
       }
       this.#read();
     }
-    #reconnect(reason) {
+    #reconnect(reason, isFailure) {
       this.#request = 0;
       if (this.#state === OPEN && clock() - this.#opened >= STEADY) this.#failures = 0;
       this.#state = CONNECTING;
       const pause = Math.max(this.#retry, SHORTEST);
       const longer = Math.min(pause * 2 ** Math.min(this.#failures, 16), Math.max(pause, LONGEST));
       this.#failures++;
-      H.log(0, "EventSource " + this.#url + " connects again in " + longer + " ms: " + reason);
+      H.log(isFailure ? 2 : 0, "EventSource " + this.#url + " connects again in " + longer + " ms: " + reason);
       this.#timer = later(() => this.#connect(), longer);
       this.#tell(new Event("error"));
     }

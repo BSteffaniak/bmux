@@ -5,6 +5,9 @@
 pub enum NetworkErrorKind {
     /// The resource policy (network access or resource blocking) refused it.
     Policy,
+    /// The host is at addresses of this kind only, which is nearer than the request may go. To
+    /// scripts this has to look like a host that nobody finds.
+    Address(crate::AddressKind),
     /// Content Security Policy blocked it.
     Csp,
     /// Mixed content blocking.

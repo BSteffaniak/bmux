@@ -8,6 +8,8 @@ use std::time::Duration;
 
 use bmux_html_models::NetworkPolicy;
 
+use crate::address::{AddressKind, PrivateNetworkRule};
+use crate::error::{NetworkError, NetworkErrorKind};
 use crate::request::{Destination, Request};
 use crate::site::{is_http_scheme, schemelessly_same_site};
 
@@ -122,6 +124,8 @@ pub struct ResourcePolicy {
     pub blocking: ResourceBlocking,
     /// Allow `file:` URLs.
     pub allow_file: bool,
+    /// Keeps scripts from addresses that are nearer than their page.
+    pub private_networks: Option<Arc<PrivateNetworkRule>>,
     /// Limits.
     pub limits: FetchLimits,
     /// An extra filter.
@@ -134,6 +138,7 @@ impl std::fmt::Debug for ResourcePolicy {
             .field("network", &self.network)
             .field("blocking", &self.blocking)
             .field("allow_file", &self.allow_file)
+            .field("private_networks", &self.private_networks)
             .field("limits", &self.limits)
             .field("filter", &self.filter.is_some())
             .finish()
@@ -153,6 +158,29 @@ impl ResourcePolicy {
             },
             ..Self::default()
         }
+    }
+
+    /// The nearest kind of address that `request` may go to.
+    #[must_use]
+    pub fn nearest(&self, request: &Request) -> AddressKind {
+        match (&self.private_networks, &request.client) {
+            (Some(rule), Some(client)) if request.is_by_script && !rule.permits(&client.origin) => {
+                client.address_kind()
+            }
+            _ => AddressKind::Loopback,
+        }
+    }
+
+    /// The refusal of `request`, whose host is at an address of the kind `address`.
+    pub(crate) fn refused_address(&self, request: &Request, address: AddressKind) -> NetworkError {
+        let host = request.current_url().hostname();
+        let reason = match (&self.private_networks, &request.client) {
+            (Some(rule), Some(client)) => {
+                rule.reason(&client.origin, client.address_kind(), host, address)
+            }
+            _ => format!("{host} is at an address that may not be asked"),
+        };
+        NetworkError::new(NetworkErrorKind::Address(address), reason)
     }
 
     /// Decide on `request` (its current URL and destination).

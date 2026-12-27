@@ -12,7 +12,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::SystemTime;
 
 use bmux_web_fetch::csp::{CspDecision, CspList, InlineType, SandboxFlags, Violation};
@@ -25,9 +25,10 @@ use bmux_web_fetch::page::EventsRefused;
 use bmux_web_fetch::page::{PageFetcher, ScriptRequest};
 use bmux_web_fetch::transport::Streaming;
 use bmux_web_fetch::{
-    BlobEntry, BlockingTransport, Destination, FetchClient, FetchConfig, FetchHost, Fetcher,
-    FileData, HttpRequest, HttpResponse, MimeType, NetworkError, NetworkErrorKind, ReferrerPolicy,
-    Request, ResourcePolicy, Response, StaticHost, StreamingTransport, Url,
+    AddressKind, AddressRefusal, BlobEntry, BlockingTransport, Destination, FetchClient,
+    FetchConfig, FetchHost, Fetcher, FileData, HttpRequest, HttpResponse, MimeType, NetworkError,
+    NetworkErrorKind, ReferrerPolicy, Request, ResourcePolicy, Response, StaticHost,
+    StreamingTransport, Url,
 };
 
 use crate::models::{ErrorKind, HtmlError, PagePolicy, ViolationDetail};
@@ -122,13 +123,28 @@ pub struct DocumentResponse {
     /// The HTTP status code; 0 for a document that was not fetched over HTTP (the
     /// default), as CSP reports' `statusCode` has it.
     pub status: u16,
+    /// The kind of address it came from, if that is known (else the URL and then the internet
+    /// count). A policy with a [`bmux_web_fetch::PrivateNetworkRule`] keeps the document's
+    /// scripts from nearer ones.
+    pub address: Option<AddressKind>,
 }
 
 impl DocumentResponse {
     /// A response with `status` and `headers`.
     #[must_use]
     pub const fn new(status: u16, headers: Vec<(String, String)>) -> Self {
-        Self { headers, status }
+        Self {
+            headers,
+            status,
+            address: None,
+        }
+    }
+
+    /// This response from an `address` of that kind.
+    #[must_use]
+    pub const fn with_address(mut self, address: Option<AddressKind>) -> Self {
+        self.address = address;
+        self
     }
 }
 
@@ -203,7 +219,11 @@ struct PageHost {
     inner: Option<Arc<dyn FetchHost>>,
     blobs: BlobStore,
     violations: Arc<Violations>,
+    refused_address: RefusedAddress,
 }
+
+/// The first request that was refused because of its address, of a page and its frames.
+type RefusedAddress = Arc<OnceLock<AddressRefusal>>;
 
 /// The most CSP violations a document reports (events and reports); browsers rate-limit
 /// reports similarly.
@@ -380,6 +400,13 @@ impl FetchHost for PageHost {
             inner.report_violation(violation);
         }
     }
+
+    fn report_refused_address(&self, refusal: &AddressRefusal) {
+        self.refused_address.get_or_init(|| refusal.clone());
+        if let Some(inner) = &self.inner {
+            inner.report_refused_address(refusal);
+        }
+    }
 }
 
 /// The transport when the host supplies none: the resolver answers permitted `http(s)`
@@ -468,6 +495,7 @@ pub struct AssetLoader {
     blobs: BlobStore,
     /// CSP violations not yet delivered as events and reports.
     violations: Arc<Violations>,
+    refused_address: RefusedAddress,
     /// The network the loader was made with (frames' documents load through it too).
     network: NetworkHooks,
 }
@@ -605,6 +633,25 @@ impl AssetLoader {
         hooks: &NetworkHooks,
         response: &DocumentResponse,
     ) -> Result<Self, HtmlError> {
+        Self::in_page(
+            base,
+            policy,
+            resolver,
+            hooks,
+            response,
+            RefusedAddress::default(),
+        )
+    }
+
+    /// [`Self::with_network`] for a document of a page that has `refused_address`.
+    fn in_page(
+        base: Option<&str>,
+        policy: PagePolicy,
+        resolver: Arc<dyn AssetResolver>,
+        hooks: &NetworkHooks,
+        response: &DocumentResponse,
+        refused_address: RefusedAddress,
+    ) -> Result<Self, HtmlError> {
         let base = Url::parse(base.unwrap_or(DEFAULT_BASE)).map_err(|error| {
             HtmlError::new(ErrorKind::Load, format!("invalid base URL: {error:?}"))
         })?;
@@ -650,6 +697,7 @@ impl AssetLoader {
             inner: hooks.host.clone(),
             blobs: Arc::clone(&blobs),
             violations: Arc::clone(&violations),
+            refused_address: Arc::clone(&refused_address),
         });
         let transport = hooks.transport.clone().unwrap_or_else(|| {
             Arc::new(ResolverTransport {
@@ -658,6 +706,7 @@ impl AssetLoader {
             })
         });
         let mut client = FetchClient::new(base.clone());
+        client.address = response.address;
         let headers: HeaderList = response
             .headers
             .iter()
@@ -701,6 +750,7 @@ impl AssetLoader {
             network: hooks.clone(),
             blobs,
             violations,
+            refused_address,
         })
     }
 
@@ -1032,7 +1082,8 @@ impl AssetLoader {
 
     /// A loader for the document of a frame at `base`, under the same page policy, resolver
     /// and network. With `inherit` (a `srcdoc` or `about:blank` frame, whose policy container
-    /// is its parent's), this document's CSP list governs it too.
+    /// is its parent's), this document's CSP list governs it too, and it counts as from the same
+    /// address.
     ///
     /// # Errors
     ///
@@ -1043,21 +1094,24 @@ impl AssetLoader {
         inherit: bool,
         response: &DocumentResponse,
     ) -> Result<Self, HtmlError> {
-        let loader = Self::with_network(
+        let loader = Self::in_page(
             Some(base),
             self.policy.clone(),
             Arc::clone(&self.resolver),
             &self.network,
             response,
+            Arc::clone(&self.refused_address),
         )?;
         if inherit {
             let csp = self.csp_list();
+            let address = self.address_kind();
             let mut fetchers = loader
                 .fetchers
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
             for client in fetchers.clients_mut() {
                 client.policy_container.csp_list = csp.clone();
+                client.address = Some(address);
             }
         }
         Ok(loader)
@@ -1084,8 +1138,21 @@ impl AssetLoader {
             DocumentResponse {
                 headers,
                 status: asset.status,
+                address: asset.address,
             },
         ))
+    }
+
+    /// The first request of a script in this page or its frames that was refused because of
+    /// where it went (see [`bmux_web_fetch::PrivateNetworkRule`]).
+    #[must_use]
+    pub fn refused_address(&self) -> Option<AddressRefusal> {
+        self.refused_address.get().cloned()
+    }
+
+    fn address_kind(&self) -> AddressKind {
+        let fetchers = self.fetchers.lock().unwrap_or_else(PoisonError::into_inner);
+        fetchers.network.client().address_kind()
     }
 
     /// The document's CSP list (response headers and `<meta>` policies so far).

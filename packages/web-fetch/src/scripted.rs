@@ -116,7 +116,14 @@ impl ScriptedTransport {
 
     /// The connection of exchange `index` breaks, before its head or after what came.
     pub fn fail(&self, index: usize, message: &str) {
-        let error = NetworkError::new(NetworkErrorKind::Transport, message);
+        self.fail_with(
+            index,
+            NetworkError::new(NetworkErrorKind::Transport, message),
+        );
+    }
+
+    /// As [`Self::fail`], with an error of any kind.
+    pub fn fail_with(&self, index: usize, error: NetworkError) {
         self.go_on(index, |exchange| {
             if exchange.has_head {
                 exchange.pieces.push_back(Err(error));

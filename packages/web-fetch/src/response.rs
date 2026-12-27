@@ -71,6 +71,9 @@ pub struct Response {
     pub header_list: HeaderList,
     /// The body.
     pub body: Option<Body>,
+    /// The kind of address it came from, if that is known. It is not for responses from the
+    /// cache.
+    pub address: Option<crate::AddressKind>,
     /// The cache state.
     pub cache_state: CacheState,
     /// Header names exposed by `Access-Control-Expose-Headers`.
@@ -101,6 +104,7 @@ impl Response {
             status_message: Vec::new(),
             header_list: HeaderList::new(),
             body: None,
+            address: None,
             cache_state: CacheState::None,
             cors_exposed_header_names: Vec::new(),
             range_requested: false,

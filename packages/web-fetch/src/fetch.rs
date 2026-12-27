@@ -8,6 +8,7 @@ use std::time::SystemTime;
 use switchy_http_cache::{HttpCache, Lookup, MemoryStorage, Policy as CachePolicy, Storage as _};
 use switchy_url::{Origin, Url};
 
+use crate::address::{AddressKind, AddressRefusal};
 use crate::body::{Body, BoxFuture, LimitedStream};
 use crate::cached_body::{Cache, CopiedStream, Copies, NewEntry};
 use crate::cookies::{CookieStore, context_for};
@@ -407,8 +408,15 @@ impl<T: Transport> Fetcher<T> {
                 ));
             }
         }
-        if let PolicyDecision::Block(reason) = self.inner.config.policy.decide(request) {
+        let policy = &self.inner.config.policy;
+        if let PolicyDecision::Block(reason) = policy.decide(request) {
             return Some(error(NetworkErrorKind::Policy, reason));
+        }
+        // Hosts that say where they are need no lookup, which a proxy would do elsewhere.
+        if let Some(address) = AddressKind::of_host(url)
+            && address < policy.nearest(request)
+        {
+            return Some(self.refuse_address(request, address));
         }
         None
     }
@@ -799,6 +807,7 @@ impl<T: Transport> Fetcher<T> {
         preflight.credentials_mode = CredentialsMode::Omit;
         preflight.cache_mode = CacheMode::NoStore;
         preflight.client.clone_from(&request.client);
+        preflight.is_by_script = request.is_by_script;
         let response = self.http_network_or_cache_fetch(&preflight).await;
         if response.is_network_error() {
             return response;
@@ -809,6 +818,15 @@ impl<T: Transport> Fetcher<T> {
             Ok(()) => response,
             Err(e) => error(NetworkErrorKind::Cors, e.0),
         }
+    }
+
+    /// Refuses `request`, whose host is at an address of the kind `address`.
+    fn refuse_address(&self, request: &Request, address: AddressKind) -> Response {
+        if let Some(client) = &request.client {
+            let refusal = AddressRefusal::new(&client.origin, address);
+            self.inner.host.report_refused_address(&refusal);
+        }
+        Response::from_error(self.inner.config.policy.refused_address(request, address))
     }
 
     /// HTTP-network-or-cache fetch.
@@ -959,6 +977,7 @@ impl<T: Transport> Fetcher<T> {
                     .and_then(Body::as_bytes)
                     .map(<[u8]>::to_vec),
                 timeout: self.inner.config.policy.limits.timeout,
+                nearest: self.inner.config.policy.nearest(request),
             };
             let request_time = now;
             let mut forward = self
@@ -1100,11 +1119,18 @@ impl<T: Transport> Fetcher<T> {
         let limit = self.inner.config.policy.limits.max_body_bytes;
         let reply = match self.inner.transport.send(http_request).await {
             Ok(reply) => reply,
+            Err(NetworkError {
+                kind: NetworkErrorKind::Address(address),
+                ..
+            }) => {
+                return self.refuse_address(request, address);
+            }
             Err(e) => return Response::from_error(e),
         };
         let mut response = Response::new(reply.status);
         response.status_message = reply.status_message;
         response.header_list = reply.headers;
+        response.address = reply.address;
         response.body = Some(match reply.body {
             Body::Bytes(bytes) => {
                 drop(permit);

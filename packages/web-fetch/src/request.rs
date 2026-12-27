@@ -2,6 +2,7 @@
 
 use switchy_url::{Origin, Url};
 
+use crate::address::AddressKind;
 use crate::body::Body;
 use crate::csp::CspList;
 use crate::headers::HeaderList;
@@ -311,6 +312,9 @@ pub struct FetchClient {
     /// Whether the client (or an ancestor) is a secure context that prohibits mixed
     /// content. `None` derives it from the origin.
     pub prohibits_mixed_content: Option<bool>,
+    /// The kind of address the document came from, if that is known (see
+    /// [`Self::address_kind`]).
+    pub address: Option<AddressKind>,
     /// The hosts whose insecure navigations `upgrade-insecure-requests` upgrades
     /// (the client's own host is always included).
     pub upgrade_insecure_navigations: Vec<String>,
@@ -327,8 +331,18 @@ impl FetchClient {
             top_level_origin: None,
             ancestor_origins: Vec::new(),
             prohibits_mixed_content: None,
+            address: None,
             upgrade_insecure_navigations: Vec::new(),
         }
+    }
+
+    /// Where the document is from: if that is not known, what its URL says, and else the
+    /// internet.
+    #[must_use]
+    pub fn address_kind(&self) -> AddressKind {
+        self.address
+            .or_else(|| AddressKind::of_host(&self.creation_url))
+            .unwrap_or(AddressKind::Public)
     }
 
     /// The top-level origin (this client's own when it is top-level).
@@ -370,6 +384,8 @@ pub struct Request {
     pub body: Option<Body>,
     /// The client.
     pub client: Option<FetchClient>,
+    /// A script asked for it, not an element or a navigation.
+    pub is_by_script: bool,
     /// Keep the request alive past the client.
     pub keepalive: bool,
     /// The initiator.
@@ -432,6 +448,7 @@ impl Request {
             unsafe_request: false,
             body: None,
             client: None,
+            is_by_script: false,
             keepalive: false,
             initiator: Initiator::Empty,
             destination: Destination::Empty,

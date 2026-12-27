@@ -26,6 +26,7 @@
 #![warn(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo)]
 #![allow(clippy::multiple_crate_versions)]
 
+pub mod address;
 pub mod base64;
 pub mod blocking;
 pub mod body;
@@ -58,6 +59,7 @@ pub mod sri;
 pub mod switchy_transport;
 pub mod transport;
 
+pub use address::{AddressKind, AddressRefusal, PrivateNetworkRule};
 pub use blocking::{BlockingFetcher, block_on};
 pub use body::{Body, BodyStream};
 pub use error::{NetworkError, NetworkErrorKind};

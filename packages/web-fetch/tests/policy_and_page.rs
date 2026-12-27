@@ -164,6 +164,7 @@ fn body_limits() {
             b"123".to_vec(),
             b"45".to_vec(),
         ]))),
+        address: None,
     });
     assert!(h.fetcher.fetch_bytes(page("https://a.test/small")).is_ok());
     assert_eq!(
@@ -278,6 +279,7 @@ fn async_front_end_streams_bodies() {
             b"he".to_vec(),
             b"llo".to_vec(),
         ]))),
+        address: None,
     });
     let fetcher = h.fetcher.as_async().clone();
     let mut response: Response = bmux_web_fetch::block_on(fetcher.fetch(page("https://a.test/s")));

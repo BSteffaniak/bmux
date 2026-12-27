@@ -6,6 +6,7 @@
 
 use std::future::Future;
 
+use crate::address::AddressKind;
 use crate::body::{BodyStream, BoxFuture};
 use crate::error::{NetworkError, NetworkErrorKind};
 use crate::headers::HeaderList;
@@ -42,10 +43,10 @@ impl SwitchyTransport {
 }
 
 fn map_error(error: &Error) -> NetworkError {
-    let kind = if error.is_timeout() {
-        NetworkErrorKind::Timeout
-    } else {
-        NetworkErrorKind::Transport
+    let kind = match error {
+        Error::Timeout => NetworkErrorKind::Timeout,
+        Error::Address(address) => NetworkErrorKind::Address(AddressKind::of(*address)),
+        _ => NetworkErrorKind::Transport,
     };
     NetworkError::new(kind, error.to_string())
 }
@@ -79,11 +80,18 @@ impl Transport for SwitchyTransport {
             if let Some(timeout) = request.timeout {
                 builder = builder.timeout(timeout);
             }
+            let nearest = request.nearest;
+            if nearest > AddressKind::Loopback {
+                builder = builder.connect_to(move |address| AddressKind::of(address) >= nearest);
+            }
             let response = builder.send().await.map_err(|e| map_error(&e))?;
             let headers = HeaderList::from_wire(response.headers());
             Ok(HttpResponse {
                 status: response.status(),
                 status_message: Vec::new(),
+                address: response
+                    .remote_addr()
+                    .map(|address| AddressKind::of(address.ip())),
                 headers,
                 body: crate::body::Body::Stream(Box::new(ResponseStream(std::sync::Mutex::new(
                     response,

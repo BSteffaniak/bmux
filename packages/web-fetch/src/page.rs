@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use switchy_url::Url;
 
+use crate::address::AddressKind;
 use crate::blocking::BlockingFetcher;
 use crate::body::Body;
 use crate::error::{NetworkError, NetworkErrorKind};
@@ -26,6 +27,8 @@ pub struct Asset {
     pub url: String,
     /// The status (0 for opaque cross-origin responses).
     pub status: u16,
+    /// The kind of address it came from, if that is known.
+    pub address: Option<AddressKind>,
     /// The computed MIME type for the destination (sniffed where the spec sniffs).
     pub mime_type: Option<MimeType>,
     /// The body.
@@ -105,7 +108,9 @@ impl From<NetworkError> for EventsRefused {
             message: error.message,
             is_final: !matches!(
                 error.kind,
-                NetworkErrorKind::Transport | NetworkErrorKind::Timeout
+                NetworkErrorKind::Transport
+                    | NetworkErrorKind::Timeout
+                    | NetworkErrorKind::Address(_)
             ),
         }
     }
@@ -253,6 +258,7 @@ impl<B: BlockingTransport> PageFetcher<B> {
                 .url()
                 .map_or_else(String::new, |u| u.as_str().to_string()),
             status: response.status,
+            address: internal.address,
             mime_type,
             bytes,
         })
@@ -335,6 +341,7 @@ impl<B: BlockingTransport> PageFetcher<B> {
                 .with_client(self.client.clone())
                 .with_header("Accept", "text/event-stream");
             request.cache_mode = CacheMode::NoStore;
+            request.is_by_script = true;
             if !last_event_id.is_empty() {
                 request = request.with_header("Last-Event-ID", last_event_id);
             }
@@ -378,6 +385,7 @@ impl<B: BlockingTransport> PageFetcher<B> {
         request.mode = script.mode;
         request.credentials_mode = script.credentials;
         request.integrity.clone_from(&script.integrity);
+        request.is_by_script = true;
         let mut headers = crate::headers::Headers::new(if script.mode == Mode::NoCors {
             crate::headers::Guard::RequestNoCors
         } else {

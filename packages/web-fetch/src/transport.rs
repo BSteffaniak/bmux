@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use switchy_url::Url;
 
+use crate::address::AddressKind;
 use crate::body::{Body, BoxFuture};
 use crate::error::NetworkError;
 use crate::headers::HeaderList;
@@ -23,6 +24,13 @@ pub struct HttpRequest {
     pub body: Option<Vec<u8>>,
     /// The deadline for the exchange.
     pub timeout: Option<Duration>,
+    /// The nearest kind of address that it may connect to, also over a connection that was kept.
+    /// Where the host is found only nearer, a transport sends nothing and gives
+    /// [`NetworkErrorKind::Address`](crate::NetworkErrorKind::Address). A proxy finds the host
+    /// itself, so this is not for connections to one.
+    ///
+    /// [`AddressKind::Loopback`] allows all.
+    pub nearest: AddressKind,
 }
 
 /// A response head and body from the transport (content-decoded).
@@ -36,6 +44,8 @@ pub struct HttpResponse {
     pub headers: HeaderList,
     /// The body.
     pub body: Body,
+    /// The kind of address it came from, if that is known (it is not behind a proxy).
+    pub address: Option<AddressKind>,
 }
 
 impl HttpResponse {
@@ -47,6 +57,7 @@ impl HttpResponse {
             status_message: Vec::new(),
             headers,
             body: Body::Bytes(body.into()),
+            address: None,
         }
     }
 }

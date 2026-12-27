@@ -75,6 +75,13 @@
     return responseParts(r, 0);
   }
 
+  // What scripts get when a request failed. Why it did is for the console only: they could tell
+  // from it which hosts and ports of the local network there are.
+  function failedFetch(reason) {
+    H.log(2, "Failed to fetch: " + reason);
+    return new TypeError("Failed to fetch");
+  }
+
   // Requests that go on beside the page ("remotes"), where the host can do that. Of those here a
   // script waits for something. The others are not here: what scripts forgot is closed.
   const waiting = new Map(); // number -> { remote, done }
@@ -126,7 +133,7 @@
     waiting.set(remote.id, { remote, done(kind, value) {
       if (kind === "aborted") reject(value);
       else if (kind === "failed") {
-        remote.failure = { reason: new TypeError("Failed to fetch: " + value[2]) };
+        remote.failure = { reason: failedFetch(value[2]) };
         reject(remote.failure.reason);
       } else resolve(value[2]);
     } });
@@ -187,7 +194,7 @@
         settled = true;
         signal.removeEventListener("abort", onAbort);
       };
-      const fail = (message) => { settle(); reject(new TypeError("Failed to fetch: " + message)); };
+      const fail = (message) => { settle(); reject(failedFetch(message)); };
       const send = (body) => later(() => {
         if (settled) return;
         let r;

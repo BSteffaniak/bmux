@@ -5,6 +5,7 @@ use std::time::SystemTime;
 
 use switchy_url::Url;
 
+use crate::address::AddressRefusal;
 use crate::csp::Violation;
 use crate::mime::MimeType;
 use crate::request::Request;
@@ -56,6 +57,9 @@ pub trait FetchHost: Send + Sync {
 
     /// A CSP violation happened (enforced or report-only).
     fn report_violation(&self, _violation: &Violation) {}
+
+    /// A script asked an address that is nearer than its page's, and was refused.
+    fn report_refused_address(&self, _refusal: &AddressRefusal) {}
 }
 
 /// A host with a fixed clock and nothing else, for tests and simple embedders.

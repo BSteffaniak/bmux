@@ -126,7 +126,7 @@ fn answers_come_in_the_order_of_the_network() {
     page.net.head(1, 200, &[]);
     assert_eq!(
         page.out(),
-        "head c|TypeError: Failed to fetch: https://page.test/dir/d: gone|head a|head b"
+        "head c|TypeError: Failed to fetch|head a|head b"
     );
     page.net.piece(1, b"1");
     page.net.end(1);
@@ -360,10 +360,10 @@ fn a_connection_that_breaks_is_an_error_for_who_reads() {
     }
     assert_eq!(
         page.out(),
-        "TypeError: Failed to fetch: reset|half|TypeError: Failed to fetch: reset"
+        "TypeError: Failed to fetch|half|TypeError: Failed to fetch"
     );
     page.eval("unread.text().catch(failed); 0");
-    assert_eq!(page.out(), "TypeError: Failed to fetch: reset");
+    assert_eq!(page.out(), "TypeError: Failed to fetch");
 }
 
 #[test]
@@ -448,10 +448,7 @@ fn what_the_page_holds_is_bounded() {
         }
         page.net.end(index);
     }
-    assert_eq!(
-        page.out(),
-        "TypeError: Failed to fetch: the response has more than 100000 bytes|300000"
-    );
+    assert_eq!(page.out(), "TypeError: Failed to fetch|300000");
 }
 
 #[test]

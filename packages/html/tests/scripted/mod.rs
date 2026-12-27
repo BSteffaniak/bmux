@@ -1,5 +1,7 @@
 //! A page whose network is a transport that does what the test says.
 
+#![allow(dead_code)] // Each test file uses a part of it.
+
 use std::cell::Cell;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -7,9 +9,9 @@ use std::time::Duration;
 
 use bmux_html::fetch::headers::HeaderList;
 use bmux_html::fetch::scripted::ScriptedTransport;
-use bmux_html::fetch::{BlockingTransport, HttpRequest, HttpResponse, NetworkError};
+use bmux_html::fetch::{BlockingTransport, FetchConfig, HttpRequest, HttpResponse, NetworkError};
 use bmux_html::models::{NetworkPolicy, PagePolicy, ResourceLimits, ScriptPolicy};
-use bmux_html::{Document, HtmlEngine, NetworkHooks};
+use bmux_html::{Document, DocumentResponse, HtmlEngine, NetworkHooks};
 
 /// Answers what does not go beside the page.
 struct Whole;
@@ -34,12 +36,28 @@ const SETUP: &str = "<script>
     const text = (bytes) => new TextDecoder().decode(bytes);
 </script>";
 
+#[cfg(feature = "native")]
+pub fn engine() -> HtmlEngine {
+    HtmlEngine::native()
+}
+#[cfg(not(feature = "native"))]
+pub fn engine() -> HtmlEngine {
+    HtmlEngine::simulator()
+}
+
 impl Page {
     pub fn with(source: &str, limits: ResourceLimits) -> Self {
-        #[cfg(feature = "native")]
-        let engine = HtmlEngine::native();
-        #[cfg(not(feature = "native"))]
-        let engine = HtmlEngine::simulator();
+        Self::load(engine(), source, limits, None, &DocumentResponse::default())
+    }
+
+    /// The page as `response`, with `config` for its requests.
+    pub fn load(
+        engine: HtmlEngine,
+        source: &str,
+        limits: ResourceLimits,
+        config: Option<FetchConfig>,
+        response: &DocumentResponse,
+    ) -> Self {
         let net = ScriptedTransport::new();
         let woken = Arc::new(AtomicUsize::new(0));
         let count = Arc::clone(&woken);
@@ -50,9 +68,10 @@ impl Page {
                 wake: Some(Arc::new(move || {
                     count.fetch_add(1, Ordering::Relaxed);
                 })),
+                config,
                 ..NetworkHooks::default()
             })
-            .load(
+            .load_response(
                 &format!("{SETUP}{source}"),
                 Some("https://page.test/dir/"),
                 PagePolicy {
@@ -62,6 +81,7 @@ impl Page {
                     },
                     limits,
                 },
+                response,
             )
             .unwrap();
         Self {
