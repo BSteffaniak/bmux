@@ -213,6 +213,26 @@ fn the_session_the_last_pane_leaves_ends() {
     assert_eq!(index[&d].session_id, source);
 }
 
+/// Closing a tab whose last pane just moved to another one succeeds, and the pane runs on.
+#[switchy_async::test]
+async fn ending_the_session_a_pane_has_left_leaves_the_pane() {
+    let (mut manager, [source, target], [.., d]) = two_sessions();
+    manager.host.attach_tokens = Some(bmux_attach_token_state::AttachTokenPort::local(Arc::new(
+        AnyToken,
+    )));
+    let host = manager.host.clone();
+    manager.move_pane(target, None, source, RIGHT, true).unwrap();
+    let manager = Arc::new(Mutex::new(manager));
+    host.install_runtime(|handles| {
+        handles.session = Some(bmux_pane_runtime_state::SessionRuntimeManagerHandle::new(
+            ServerSessionRuntimeAdapter::new(Arc::clone(&manager)),
+        ));
+    });
+    let ended = crate::handlers::pane_commands::stop_session_runtime(&host, target).await;
+    assert_eq!(ended.unwrap().session_id, target.0);
+    assert_eq!(sessions_of(&manager.lock().unwrap())[&d], source);
+}
+
 #[test]
 fn a_pane_broken_out_is_alone_in_a_session_of_that_size() {
     let (mut manager, [source, _], [a, b, c, _]) = two_sessions();

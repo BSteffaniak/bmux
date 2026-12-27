@@ -16801,6 +16801,22 @@ mod tests {
     };
     mod pane_moves;
 
+    /// Takes any token presented.
+    struct AnyToken;
+    impl bmux_attach_token_state::AttachTokens for AnyToken {
+        fn issue(&self, _: SessionId) -> bmux_attach_token_state::AttachGrant {
+            unreachable!("the test presents its own token")
+        }
+        fn consume(
+            &self,
+            _: SessionId,
+            _: Uuid,
+        ) -> Result<(), bmux_attach_token_state::AttachTokenValidationError> {
+            Ok(())
+        }
+        fn remove_for_session(&self, _: SessionId) {}
+    }
+
     fn two_instance_config() -> PaneRuntimePluginConfig {
         PaneRuntimePluginConfig {
             shell: "/bin/sh".into(),
@@ -18638,20 +18654,6 @@ exit 7"#
     #[switchy_async::test]
     async fn an_attach_refused_by_private_input_leaves_the_session_running() {
         use bmux_pane_runtime_plugin_api::attach_runtime_commands::AttachCommandError;
-        struct AnyToken;
-        impl bmux_attach_token_state::AttachTokens for AnyToken {
-            fn issue(&self, _: SessionId) -> bmux_attach_token_state::AttachGrant {
-                unreachable!("the test presents its own token")
-            }
-            fn consume(
-                &self,
-                _: SessionId,
-                _: Uuid,
-            ) -> Result<(), bmux_attach_token_state::AttachTokenValidationError> {
-                Ok(())
-            }
-            fn remove_for_session(&self, _: SessionId) {}
-        }
         let session = SessionId(crate::ids::new_uuid());
         let pane = crate::ids::new_uuid();
         let owner = ClientId(crate::ids::new_uuid());
@@ -18724,6 +18726,41 @@ exit 7"#
         }
         assert!(untouched());
         settle(newcomer, false);
+    }
+
+    /// A session whose panes ended by themselves, or that never had any, is over: ending it
+    /// succeeds, and its attach tokens go too.
+    #[switchy_async::test]
+    async fn a_session_without_panes_ends() {
+        #[derive(Default)]
+        struct Removed(Mutex<Vec<SessionId>>);
+        impl bmux_attach_token_state::AttachTokens for Removed {
+            fn issue(&self, _: SessionId) -> bmux_attach_token_state::AttachGrant {
+                unreachable!("nobody attaches")
+            }
+            fn consume(
+                &self,
+                _: SessionId,
+                _: Uuid,
+            ) -> Result<(), bmux_attach_token_state::AttachTokenValidationError> {
+                unreachable!("nobody attaches")
+            }
+            fn remove_for_session(&self, session: SessionId) {
+                self.0.lock().unwrap().push(session);
+            }
+        }
+        let removed = Arc::new(Removed::default());
+        let mut host = PaneRuntimeHost::detached();
+        host.attach_tokens = Some(bmux_attach_token_state::AttachTokenPort::local(
+            Arc::clone(&removed) as _,
+        ));
+        host.install_runtime(|handles| {
+            handles.session = Some(bmux_pane_runtime_state::SessionRuntimeManagerHandle::noop());
+        });
+        let session = SessionId(crate::ids::new_uuid());
+        let ended = crate::handlers::pane_commands::stop_session_runtime(&host, session).await;
+        assert_eq!(ended.unwrap().session_id, session.0);
+        assert_eq!(*removed.0.lock().unwrap(), [session]);
     }
 
     /// A client also produces for panes it was shown from other sessions:

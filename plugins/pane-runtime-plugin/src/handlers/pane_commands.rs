@@ -968,10 +968,13 @@ pub(crate) async fn stop_session_runtime(
     // Read before the panes leave the manager with the runtime.
     let endings = crate::runtime::execution::endings(host, session_id);
     let Some(removed_runtime) = runtime_handle.0.remove_runtime(session_id) else {
-        return Err(failed_session(format!(
-            "failed stopping session runtime: session {} not found",
-            session_id.0
-        )));
+        // Its last pane ended just now, or it never had one. Whoever ends a
+        // session wants no more than that it is over.
+        attach_tokens.remove_for_session(session_id);
+        publish_session_removed_event(host, session_id);
+        return Ok(SessionAck {
+            session_id: session_id.0,
+        });
     };
 
     let had_attached_clients = !removed_runtime.attached_clients.is_empty();
