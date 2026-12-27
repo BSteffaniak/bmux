@@ -45,6 +45,17 @@ impl ManagedCatalog {
         &self.path
     }
 
+    pub(crate) fn target(&self) -> &str {
+        &self.target
+    }
+
+    /// A catalog that holds `envelope` as this target's entry and no other.
+    pub(crate) fn alone(&self, envelope: &CombinedSnapshotEnvelope) -> Result<Vec<u8>> {
+        let entry = json!({"identity":self.identity,"envelope":envelope});
+        let catalog = json!({"version":1,"targets":{self.target.as_str():entry}});
+        serde_json::to_vec_pretty(&catalog).map_err(|error| Error::Codec(error.to_string()))
+    }
+
     /// Take the writers' lock, shared by the servers of every target. Readers
     /// need none: the file is only ever replaced whole.
     fn lock(&self) -> Result<File> {

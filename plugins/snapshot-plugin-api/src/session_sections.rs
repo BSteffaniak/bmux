@@ -43,7 +43,7 @@ impl Torn {
     /// compared.
     #[must_use]
     pub fn between(sections: &[SectionV1]) -> Self {
-        let Some(recorded) = saved_sessions(sections) else {
+        let Ok(Some(recorded)) = saved_sessions(sections) else {
             return Self::default();
         };
         let recorded: BTreeSet<Uuid> = recorded.into_iter().map(|(id, _)| id).collect();
@@ -81,19 +81,74 @@ impl Torn {
     }
 }
 
-/// The recorded sessions with their names, when there is a readable sessions
-/// section.
-#[must_use]
-pub fn saved_sessions(sections: &[SectionV1]) -> Option<Vec<(Uuid, Option<String>)>> {
-    let sessions =
-        decode_section::<SessionManagerSnapshot>(sections, SESSIONS_SECTION_ID).ok()??;
-    Some(
+/// Recorded sessions: their ids and names.
+pub type SavedSessions = Vec<(Uuid, Option<String>)>;
+
+/// The recorded sessions, when there is a sessions section.
+///
+/// # Errors
+///
+/// * If the section does not decode
+pub fn saved_sessions(sections: &[SectionV1]) -> bmux_error::Result<Option<SavedSessions>> {
+    let sessions = decode_section::<SessionManagerSnapshot>(sections, SESSIONS_SECTION_ID)?;
+    Ok(sessions.map(|sessions| {
         sessions
             .0
             .into_iter()
             .map(|session| (session.id.0, session.name))
-            .collect(),
-    )
+            .collect()
+    }))
+}
+
+/// Every session the sections have a record or panes of.
+///
+/// # Errors
+///
+/// * If one of those sections does not decode, or has an entry without an id
+pub fn all_sessions(sections: &[SectionV1]) -> bmux_error::Result<BTreeSet<Uuid>> {
+    let mut sessions: BTreeSet<Uuid> = saved_sessions(sections)?
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect();
+    sessions.extend(sessions_with_panes(sections)?.unwrap_or_default());
+    Ok(sessions)
+}
+
+/// The sessions the sections have both a record and panes of: those that are
+/// whole. `None` when a section is missing, as it is not known then.
+///
+/// # Errors
+///
+/// * If one of those sections does not decode, or has an entry without an id
+pub fn whole_sessions(sections: &[SectionV1]) -> bmux_error::Result<Option<BTreeSet<Uuid>>> {
+    let recorded = saved_sessions(sections)?;
+    let panes = sessions_with_panes(sections)?;
+    Ok(recorded.zip(panes).map(|(recorded, panes)| {
+        recorded
+            .into_iter()
+            .map(|(id, _)| id)
+            .filter(|id| panes.contains(id))
+            .collect()
+    }))
+}
+
+/// The sessions there are panes of, when there is a pane-runtime section.
+fn sessions_with_panes(sections: &[SectionV1]) -> bmux_error::Result<Option<BTreeSet<Uuid>>> {
+    let Some(panes) = decode_section::<serde_json::Value>(sections, PANE_RUNTIME_SECTION_ID)?
+    else {
+        return Ok(None);
+    };
+    panes
+        .get("sessions")
+        .and_then(serde_json::Value::as_array)
+        .ok_or_else(|| bmux_error::err!("section '{PANE_RUNTIME_SECTION_ID}' has no list"))?
+        .iter()
+        .map(|entry| {
+            entry_session(entry).ok_or_else(|| bmux_error::err!("panes of a session without an id"))
+        })
+        .collect::<bmux_error::Result<_>>()
+        .map(Some)
 }
 
 /// Take `removed` out of every section: their records, panes, contexts, and
@@ -119,6 +174,46 @@ pub fn remove_sessions(
     let removed_contexts = prune_contexts_for_removed_sessions(sections, removed)?;
     prune_follow_state_for_removed(sections, removed, &removed_contexts)?;
     Ok(removed_contexts)
+}
+
+/// Take the sessions whose record cannot be read out of every section, and say
+/// which they were and why. A sessions section that is no list of records is
+/// left as it is.
+pub fn remove_unreadable_sessions(sections: &mut [SectionV1]) -> Vec<String> {
+    let Ok(Some(serde_json::Value::Array(mut records))) =
+        decode_section::<serde_json::Value>(sections, SESSIONS_SECTION_ID)
+    else {
+        return Vec::new();
+    };
+    let mut unreadable = Vec::new();
+    let mut ids = BTreeSet::new();
+    records.retain(|record| {
+        let Err(error) = bmux_session_models::Session::deserialize(record) else {
+            return true;
+        };
+        let id = record
+            .get("id")
+            .and_then(|id| Uuid::deserialize(id).ok())
+            .inspect(|id| {
+                ids.insert(*id);
+            });
+        let session = match (record.get("name").and_then(serde_json::Value::as_str), id) {
+            (Some(name), Some(id)) => format!("session '{name}' ({id})"),
+            (Some(name), None) => format!("session '{name}'"),
+            (None, Some(id)) => format!("session {id}"),
+            (None, None) => "a session without an id".into(),
+        };
+        unreadable.push(format!("{session}: its record cannot be read: {error}"));
+        false
+    });
+    if unreadable.is_empty() {
+        return unreadable;
+    }
+    let version = section_version(sections, SESSIONS_SECTION_ID).unwrap_or(1);
+    // Where another section does not decode either, its own plugin says so.
+    let _ = replace_section(sections, SESSIONS_SECTION_ID, &records, version)
+        .and_then(|()| remove_sessions(sections, &ids).map(|_| ()));
+    unreadable
 }
 
 /// The session a pane-runtime entry is about.
@@ -327,6 +422,8 @@ mod tests {
         assert!(Torn::between(&sections(&[1, 2], &[1, 2], &[1])).is_empty());
         // 2 has no panes, 3 no record, and 4 only a context.
         let mut torn = sections(&[1, 2], &[1, 3], &[1, 2, 3, 4]);
+        assert_eq!(all_sessions(&torn).unwrap(), ids(&[1, 2, 3]));
+        assert_eq!(whole_sessions(&torn).unwrap(), Some(ids(&[1])));
         let found = Torn::between(&torn);
         assert_eq!(
             (&found.unpaired, &found.unknown),
@@ -339,7 +436,7 @@ mod tests {
         );
         assert!(Torn::between(&torn).unpaired.is_empty());
         assert_eq!(
-            saved_sessions(&torn).unwrap(),
+            saved_sessions(&torn).unwrap().unwrap(),
             [(Uuid::from_u128(1), Some("s1".to_owned()))]
         );
     }
@@ -349,9 +446,48 @@ mod tests {
         let mut sections = sections(&[1], &[2], &[]);
         sections[1].bytes = b"?".to_vec();
         assert!(Torn::between(&sections).is_empty());
+        assert!(all_sessions(&sections).is_err());
+        assert!(whole_sessions(&sections).is_err());
         sections.remove(1);
         assert!(Torn::between(&sections).is_empty());
+        assert_eq!(all_sessions(&sections).unwrap(), ids(&[1]));
+        assert_eq!(whole_sessions(&sections).unwrap(), None);
         sections.pop();
         assert!(Torn::between(&sections).is_empty());
+    }
+
+    #[test]
+    fn a_record_that_cannot_be_read_leaves_the_others() {
+        let mut sections = sections(&[1, 2], &[1, 2], &[1, 2]);
+        assert_eq!(
+            remove_unreadable_sessions(&mut sections),
+            Vec::<String>::new()
+        );
+        let records = sections
+            .iter_mut()
+            .find(|section| section.id == SESSIONS_SECTION_ID)
+            .unwrap();
+        let mut value: serde_json::Value = serde_json::from_slice(&records.bytes).unwrap();
+        value[1]["name"] = serde_json::json!(5);
+        records.bytes = serde_json::to_vec(&value).unwrap();
+        let removed = remove_unreadable_sessions(&mut sections);
+        assert_eq!(removed.len(), 1);
+        assert!(removed[0].contains(&Uuid::from_u128(2).to_string()));
+        assert!(Torn::between(&sections).is_empty());
+        assert_eq!(saved_sessions(&sections).unwrap().unwrap().len(), 1);
+
+        records_are_no_list(&mut sections);
+        assert_eq!(
+            remove_unreadable_sessions(&mut sections),
+            Vec::<String>::new()
+        );
+    }
+
+    fn records_are_no_list(sections: &mut [SectionV1]) {
+        let records = sections
+            .iter_mut()
+            .find(|section| section.id == SESSIONS_SECTION_ID)
+            .unwrap();
+        records.bytes = b"{}".to_vec();
     }
 }

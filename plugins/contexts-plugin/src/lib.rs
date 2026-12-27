@@ -279,24 +279,7 @@ impl ContextStateWriter for ContextStateAdapter {
     }
 
     fn restore_snapshot(&self, snapshot: ContextStateSnapshot) {
-        self.with_write(
-            |state| {
-                state.restore_contexts(snapshot.contexts);
-                state.session_by_context = snapshot.session_by_context;
-                // Older files name the clients of connections that are gone.
-                // Those connected now keep what they selected or cleared, and
-                // where they were.
-                let contexts = &state.contexts;
-                state
-                    .selected_by_client
-                    .retain(|_, selected| contexts.contains_key(selected));
-                for visited in state.visited_by_client.values_mut() {
-                    visited.retain(|context| contexts.contains_key(context));
-                }
-                state.mru_contexts = snapshot.mru_contexts;
-            },
-            (),
-        );
+        self.with_write(|state| state.restore(snapshot), ());
         // Restored bindings are announced by nothing else.
         self.events.bindings_changed();
     }
@@ -2409,6 +2392,38 @@ mod tests {
             context_state.current_session_for_client(client_id),
             Some(second_session_id)
         );
+    }
+
+    /// A session that starts while the saved ones are being restored keeps its
+    /// context, and whoever made it stays there.
+    #[test]
+    fn a_restore_keeps_the_context_of_a_session_it_does_not_know() {
+        let add = |state: &mut ContextState, client, name: &str| {
+            let context = state.create(client, Some(name.into()), BTreeMap::new());
+            let session = SessionId::new();
+            state.bind_session(context.id, session).unwrap();
+            (context.id, session)
+        };
+        let (client, other) = (ClientId::new(), ClientId::new());
+        let mut saved = ContextState::default();
+        let old = add(&mut saved, client, "old");
+        add(&mut saved, other, "gone");
+        // An older file also names what clients had selected that are gone.
+        let selected_before = saved.selected_by_client.clone();
+        let mut saved = bmux_snapshot_runtime::Saved::saved(&saved);
+        saved.selected_by_client = selected_before;
+
+        let mut state = ContextState::default();
+        let new = add(&mut state, client, "new");
+        state.create(other, Some("bound to nothing".into()), BTreeMap::new());
+        state.restore(saved);
+        assert_eq!(state.contexts.len(), 3);
+        assert_eq!(state.context_for_session(new.1), Some(new.0));
+        assert_eq!(state.context_for_session(old.1), Some(old.0));
+        // What a connected client has selected stays while it exists.
+        assert_eq!(state.selected_by_client, BTreeMap::from([(client, new.0)]));
+        assert_eq!(state.mru_contexts[0], new.0);
+        assert_eq!(state.mru_contexts.len(), 3);
     }
 
     #[test]

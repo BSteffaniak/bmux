@@ -529,10 +529,31 @@ reads the contributions through its owned-extensions port
 
 Each participant serializes its own section independently (serde-JSON
 inside the opaque `bytes` field). Sections are validated and routed back
-by `id` on restore, in dependency order. Unknown ids are logged + skipped;
-sections whose restore fails are counted as failures but never abort the
-rest of the restore, and a partial restore keeps writes blocked so it
-cannot replace the source file.
+by `id` on restore, in dependency order. Sections of plugins that are not loaded
+are logged + skipped; sections whose restore fails are counted as failures but
+never abort the rest of the restore. A session whose record cannot be read is
+taken out of every section first, and counts as a failure too. A participant restores what it can of its section and
+fails with what it left out (the pane runtime: each session it could not
+restore). The orchestrator then keeps a copy of the source beside it
+(`bmux-snapshot-v1.unrestored-<checksum>.json`), reports what was left out to
+whoever attaches first, and goes on saving. It keeps a copy for skipped sections
+too, without calling the restore failed. A copy with a
+session that does not run after the restore stays until the user removes it. Of
+those without one (`….leftover-<time>-<checksum>.json`), the five newest are kept,
+and the one the current status names. A managed target's copy is a catalog that
+holds only that target's entry.
+
+Without that copy, or when the source cannot be read at all, writes stay blocked
+so that nothing replaces the source. The next save a user asks for, and the final
+one, tries the copy again, and goes on if the source was moved away. A source that
+was never restored, because it could not be read or the restore was abandoned, is
+replaced only by a save a user asks for: the final save leaves it for the next
+start, and writes the sessions that run to `….running-<time>.json`.
+
+Sections are collected one after another, so a session can start or end in
+between. The orchestrator compares the sections that name sessions, collects
+again when they disagree, and leaves a session that is still only in some of
+them out of all of them, as it does a context whose session is in none.
 
 What belongs to a connected client (its selection, follow, session
 membership) is neither saved nor restored: a client id names one connection,
@@ -559,8 +580,13 @@ collection, replacement and finalization.
   windows if changes never pause. A save takes the mark before it collects the
   sections, so a change meanwhile leads to another save, and sets it again if it
   fails.
-- A restore a user asks for (`bmux server restore`) keeps saves waiting until it
-  is done, and refused if it fails, so nothing replaces the file it reads.
+- A restore a user asks for (`bmux server restore --yes`) is refused, before it
+  changes anything, while a session runs, when which sessions run cannot be told,
+  or when a participant rejects its section. It keeps saves waiting until it is
+  done. After one that failed or was abandoned, nothing is saved before a copy of
+  the file it read is kept. A session that starts meanwhile stays: the sessions
+  participant refuses to restore over it, and the pane runtime does not take one
+  that is still starting for one saved without its panes.
 - The plugin's host lifecycle startup step restores the saved file after
   every plugin is active and before the server reports ready; participant
   restores are admitted only during that step.

@@ -163,8 +163,19 @@ impl SessionManagerWriter for SessionManagerAdapter {
         )
     }
 
-    fn restore_snapshot(&self, snapshot: SessionManagerSnapshot) {
-        self.with_write(|mgr| mgr.restore(snapshot.0), ());
+    fn restore_snapshot(&self, snapshot: SessionManagerSnapshot) -> bmux_error::Result<()> {
+        let mut manager = self
+            .inner
+            .write()
+            .map_err(|_| bmux_error::err!("session-manager lock poisoned"))?;
+        let running = manager.list_sessions().len();
+        bmux_error::ensure!(
+            running == 0,
+            "{running} session(s) started meanwhile, and restoring would lose them"
+        );
+        manager.restore(snapshot.0);
+        drop(manager);
+        Ok(())
     }
 }
 
@@ -209,8 +220,11 @@ impl StatefulPlugin for SessionsStatefulPlugin {
 
     fn restore_snapshot(&self, snapshot: StatefulPluginSnapshot) -> StatefulPluginResult<()> {
         self.writer
-            .restore_snapshot(decode_sessions_snapshot(&snapshot)?);
-        Ok(())
+            .restore_snapshot(decode_sessions_snapshot(&snapshot)?)
+            .map_err(|error| StatefulPluginError::RestoreFailed {
+                plugin: SESSIONS_STATEFUL_ID.as_str().to_string(),
+                details: format!("{error:#}"),
+            })
     }
 }
 
@@ -1121,6 +1135,38 @@ mod tests {
             .into_iter()
             .map(|session| session.name)
             .collect()
+    }
+
+    /// One that started since the restore was found possible is not lost, nor
+    /// are its programs left without it.
+    #[test]
+    fn saved_sessions_are_not_restored_over_running_ones() {
+        let participant = |plugin: &SessionsPlugin| SessionsStatefulPlugin {
+            writer: Arc::new(SessionManagerAdapter {
+                inner: plugin.manager().unwrap(),
+            }),
+        };
+        let (saved, running) = (activated_instance(), activated_instance());
+        for (plugin, name) in [(&saved, "saved"), (&running, "running")] {
+            plugin
+                .manager()
+                .unwrap()
+                .write()
+                .unwrap()
+                .create_session(Some(name.into()))
+                .unwrap();
+        }
+        let snapshot = participant(&saved).snapshot().unwrap();
+        let refused = participant(&running)
+            .restore_snapshot(snapshot.clone())
+            .unwrap_err()
+            .to_string();
+        assert!(refused.contains("started meanwhile"), "{refused}");
+        assert_eq!(session_names(&running), [Some("running".to_string())]);
+
+        let empty = activated_instance();
+        participant(&empty).restore_snapshot(snapshot).unwrap();
+        assert_eq!(session_names(&empty), [Some("saved".to_string())]);
     }
 
     #[test]

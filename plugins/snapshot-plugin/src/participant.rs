@@ -9,6 +9,15 @@ use bmux_snapshot_plugin_api::snapshot_participant_types_v1::ParticipantSnapshot
 /// Largest payload one participant may save.
 const MAX_PAYLOAD_BYTES: usize = 16 * 1024 * 1024;
 
+/// What the participant said, without how its answer travelled: a person reads
+/// it (`bmux server status`, the notice after a restore).
+fn participants_words(error: &str) -> &str {
+    error
+        .strip_prefix("service protocol error: plugin outcome ")
+        .and_then(|outcome| outcome.split_once(": "))
+        .map_or(error, |(_, words)| words)
+}
+
 /// `id`, contributed by `plugin_id` to this plugin's participant point.
 #[derive(Clone)]
 pub(crate) struct Participant {
@@ -27,7 +36,10 @@ impl Participant {
         request: &point::Request,
     ) -> impl std::future::Future<Output = Result<R, String>> + Send + 'static {
         let call = self.port.call::<point::Point, R>(&self.plugin_id, request);
-        async move { call.await.map_err(|error| error.to_string()) }
+        async move {
+            call.await
+                .map_err(|error| participants_words(&error.to_string()).to_owned())
+        }
     }
 
     /// Participants that must be restored first.
@@ -88,5 +100,19 @@ impl Participant {
             participant_id: self.id.clone(),
         })
         .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::participants_words;
+
+    #[test]
+    fn an_error_is_what_the_participant_said() {
+        assert_eq!(
+            participants_words("service protocol error: plugin outcome 1: session 'a': no panes"),
+            "session 'a': no panes"
+        );
+        assert_eq!(participants_words("not reached: gone"), "not reached: gone");
     }
 }
