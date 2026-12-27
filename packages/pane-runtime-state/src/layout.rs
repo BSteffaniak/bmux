@@ -60,7 +60,7 @@ impl FloatingPaneLayer {
 
 /// Floating surface anchored to a pane in a session. The surface is
 /// rendered on top of the pane layout grid; it can be visible / opaque /
-/// input-accepting / cursor-owning independently.
+/// input-accepting independently. Its session knows whether it has the focus.
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FloatingSurfaceRuntime {
@@ -72,7 +72,9 @@ pub struct FloatingSurfaceRuntime {
     pub context_id: Option<Uuid>,
     #[serde(default)]
     pub client_id: Option<ClientId>,
+    /// Where it is: `geometry` within the session's area.
     pub rect: LayoutRect,
+    pub geometry: crate::FloatingGeometry,
     #[serde(default)]
     pub scope: FloatingPaneScope,
     #[serde(default)]
@@ -81,7 +83,6 @@ pub struct FloatingSurfaceRuntime {
     pub visible: bool,
     pub opaque: bool,
     pub accepts_input: bool,
-    pub cursor_owner: bool,
 }
 
 /// Layout tree for a session. Leaves are pane ids; splits carry a

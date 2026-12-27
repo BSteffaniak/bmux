@@ -15,13 +15,15 @@ use bmux_pane_runtime_plugin_api::pane_runtime_commands::{
 use bmux_pane_runtime_plugin_api::pane_runtime_events::{AttachViewComponent, PaneEvent};
 use bmux_pane_runtime_plugin_api::pane_runtime_partial_input_v1 as partial_api;
 use bmux_pane_runtime_state::{
-    FloatingPaneLayer, FloatingPaneScope, LayoutRect, PaneResizeDirection,
+    FloatingLength, FloatingPaneChange, FloatingPaneLayer, FloatingPaneRequest, FloatingPaneScope,
+    FloatingPlacement, PaneResizeDirection,
 };
 use bmux_plugin_sdk::author::{self, Call};
 use bmux_session_models::{ClientId, SessionId};
 use bmux_sessions_plugin_api::sessions_events::{self, SessionEvent};
 use serde::{Deserialize, Serialize};
 
+use super::floating;
 use crate::runtime::input_authority::{self, PartialInput};
 use switchy_log::warn;
 use switchy_thread::sync::Arc;
@@ -143,77 +145,6 @@ pub struct ZoomPaneArgs {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct CreateFloatingPaneArgs {
-    pub session_id: Uuid,
-    #[serde(default)]
-    pub target: Option<Uuid>,
-    #[serde(default)]
-    pub anchor_pane_id: Option<Uuid>,
-    #[serde(default)]
-    pub context_id: Option<Uuid>,
-    #[serde(default)]
-    pub client_id: Option<Uuid>,
-    #[serde(default)]
-    pub x: Option<u16>,
-    #[serde(default)]
-    pub y: Option<u16>,
-    #[serde(default)]
-    pub w: Option<u16>,
-    #[serde(default)]
-    pub h: Option<u16>,
-    #[serde(default)]
-    pub z: Option<i32>,
-    #[serde(default)]
-    pub layer: Option<String>,
-    #[serde(default)]
-    pub scope: Option<String>,
-    #[serde(default)]
-    pub name: Option<String>,
-    #[serde(default)]
-    pub program: Option<String>,
-    #[serde(default)]
-    pub args: Vec<String>,
-    #[serde(default)]
-    pub cwd: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct FloatingPaneTargetArgs {
-    pub session_id: Uuid,
-    pub pane_id: Uuid,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct MoveFloatingPaneArgs {
-    pub session_id: Uuid,
-    pub pane_id: Uuid,
-    pub x: u16,
-    pub y: u16,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ResizeFloatingPaneArgs {
-    pub session_id: Uuid,
-    pub pane_id: Uuid,
-    pub w: u16,
-    pub h: u16,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SetFloatingPaneZArgs {
-    pub session_id: Uuid,
-    pub pane_id: Uuid,
-    pub z: i32,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SetFloatingPaneLayerArgs {
-    pub session_id: Uuid,
-    pub pane_id: Uuid,
-    pub layer: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PaneDirectInputArgs {
     pub session_id: Uuid,
     pub pane_id: Uuid,
@@ -236,7 +167,7 @@ pub struct KillSessionArgs {
 
 // ── Handler bodies ───────────────────────────────────────────────
 
-fn failed_command(reason: impl Into<String>) -> PaneCommandError {
+pub(super) fn failed_command(reason: impl Into<String>) -> PaneCommandError {
     PaneCommandError::Failed {
         reason: reason.into(),
     }
@@ -307,7 +238,7 @@ fn parse_resize_direction(raw: &str) -> Result<PaneResizeDirection, PaneCommandE
     }
 }
 
-fn parse_floating_scope(raw: Option<&str>) -> Result<FloatingPaneScope, PaneCommandError> {
+pub(super) fn parse_floating_scope(raw: Option<&str>) -> Result<FloatingPaneScope, PaneCommandError> {
     match raw.unwrap_or("per_window") {
         "per_pane" | "pane" => Ok(FloatingPaneScope::PerPane),
         "per_window" | "per_tab" | "window" | "tab" => Ok(FloatingPaneScope::PerWindow),
@@ -320,7 +251,7 @@ fn parse_floating_scope(raw: Option<&str>) -> Result<FloatingPaneScope, PaneComm
     }
 }
 
-fn parse_floating_layer(raw: Option<&str>) -> Result<FloatingPaneLayer, PaneCommandError> {
+pub(super) fn parse_floating_layer(raw: Option<&str>) -> Result<FloatingPaneLayer, PaneCommandError> {
     match raw.unwrap_or("floating_pane") {
         "pane" => Ok(FloatingPaneLayer::Pane),
         "overlay" => Ok(FloatingPaneLayer::Overlay),
@@ -332,7 +263,7 @@ fn parse_floating_layer(raw: Option<&str>) -> Result<FloatingPaneLayer, PaneComm
     }
 }
 
-fn floating_ack(
+pub(super) fn floating_ack(
     session_id: SessionId,
     summary: bmux_pane_runtime_state::FloatingPaneRuntimeSummary,
 ) -> FloatingPaneAck {
@@ -340,6 +271,43 @@ fn floating_ack(
         session_id: session_id.0,
         pane_id: summary.pane_id,
         surface_id: summary.id,
+    }
+}
+
+/// The session and pane a command's `session_id` and `target` mean. A floating
+/// pane of every client or session may be in another session; without a target
+/// it is the caller's focused pane, if it has focused such a one.
+fn addressed(
+    handle: &bmux_pane_runtime_state::SessionRuntimeManagerHandle,
+    ctx: &bmux_plugin_sdk::NativeServiceContext,
+    session_id: SessionId,
+    target: Option<Uuid>,
+) -> (SessionId, Option<Uuid>) {
+    let addressed = match target {
+        Some(pane_id) => handle
+            .0
+            .floating_owner(session_id, pane_id)
+            .map(|owner| (owner, pane_id)),
+        None => ctx
+            .caller_client_id
+            .and_then(|client| handle.0.shared_focus(session_id, ClientId(client))),
+    };
+    addressed.map_or((session_id, target), |(owner, pane_id)| {
+        (owner, Some(pane_id))
+    })
+}
+
+/// A pane of `owner` changed for a command `session_id` sent (see
+/// [`addressed`]): one of another session is a pane every session may show.
+fn emit_addressed_changed(
+    host: &crate::runtime::PaneRuntimeHost,
+    session_id: Uuid,
+    owner: SessionId,
+) {
+    if owner.0 == session_id {
+        emit_attach_view_changed_scene(host, owner);
+    } else {
+        emit_attach_view_changed_scene_all(host);
     }
 }
 
@@ -367,7 +335,7 @@ fn publish_session_removed_event(host: &crate::runtime::PaneRuntimeHost, session
 /// Also republishes the pane-runtime-focus state channel so
 /// subscribers (decoration plugin, future status bars) see the
 /// current focused pane without polling.
-fn emit_attach_view_changed_scene(host: &crate::runtime::PaneRuntimeHost, session_id: SessionId) {
+pub(super) fn emit_attach_view_changed_scene(host: &crate::runtime::PaneRuntimeHost, session_id: SessionId) {
     let Some(handle) = host.registered_session_runtime() else {
         return;
     };
@@ -386,7 +354,7 @@ fn emit_attach_view_changed_scene(host: &crate::runtime::PaneRuntimeHost, sessio
     super::publish_focus_state_snapshot(host);
 }
 
-fn emit_attach_view_changed_scene_all(host: &crate::runtime::PaneRuntimeHost) {
+pub(super) fn emit_attach_view_changed_scene_all(host: &crate::runtime::PaneRuntimeHost) {
     let Some(handle) = host.registered_session_runtime() else {
         return;
     };
@@ -489,7 +457,7 @@ pub fn focus_pane(
 
 /// Focusing or zooming a pane is using the session: the calling attached
 /// client takes the session's size (see `runtime::viewport_owner`).
-fn note_viewport_claim(
+pub(super) fn note_viewport_claim(
     host: &crate::runtime::PaneRuntimeHost,
     session_id: SessionId,
     ctx: &bmux_plugin_sdk::NativeServiceContext,
@@ -502,22 +470,24 @@ fn note_viewport_claim(
 pub fn resize_pane(
     host: &crate::runtime::PaneRuntimeHost,
     req: &ResizePaneArgs,
+    ctx: &bmux_plugin_sdk::NativeServiceContext,
 ) -> Result<SessionAck, PaneCommandError> {
     let handle = host
         .registered_session_runtime()
         .ok_or_else(|| failed_command("pane-runtime manager handle not registered"))?;
-    let session_id = SessionId(req.session_id);
+    let (session_id, target) =
+        addressed(&handle, ctx, SessionId(req.session_id), req.target);
     let direction = parse_resize_direction(&req.direction)?;
     handle
         .0
         .resize_pane(
             session_id,
-            target_selector(req.target),
+            target_selector(target),
             direction,
             req.cells.max(1),
         )
         .map_err(|e| failed_command(e.to_string()))?;
-    emit_attach_view_changed_scene(host, session_id);
+    emit_addressed_changed(host, req.session_id, session_id);
     Ok(SessionAck {
         session_id: req.session_id,
     })
@@ -535,6 +505,8 @@ pub async fn close_pane(
         .ok_or_else(|| failed_command("pane-runtime manager handle not registered"))?;
     let session_id = SessionId(req.session_id);
     ensure_session_mutation_allowed(ctx, session_id, "pane.close").await?;
+    let (owner, target) = addressed(&handle, ctx, session_id, req.target);
+    let session_id = owner;
     if handle
         .0
         .list_panes(session_id)
@@ -549,7 +521,7 @@ pub async fn close_pane(
     }
     let (pane_id, removed_runtime) = handle
         .0
-        .close_pane(session_id, target_selector(req.target))
+        .close_pane(session_id, target_selector(target))
         .map_err(|e| failed_command(e.to_string()))?;
 
     // When closing the last pane removes the whole session, tear down its
@@ -568,7 +540,7 @@ pub async fn close_pane(
             });
         }
     } else {
-        emit_attach_view_changed_scene(host, session_id);
+        emit_addressed_changed(host, req.session_id, session_id);
     }
 
     Ok((
@@ -592,20 +564,22 @@ async fn forget_ended_session(host: &crate::runtime::PaneRuntimeHost, session_id
 pub fn restart_pane(
     host: &crate::runtime::PaneRuntimeHost,
     req: &RestartPaneArgs,
+    ctx: &bmux_plugin_sdk::NativeServiceContext,
 ) -> Result<PaneAck, PaneCommandError> {
     let handle = host
         .registered_session_runtime()
         .ok_or_else(|| failed_command("pane-runtime manager handle not registered"))?;
-    let session_id = SessionId(req.session_id);
+    let (session_id, target) =
+        addressed(&handle, ctx, SessionId(req.session_id), req.target);
     let pane_id = handle
         .0
-        .restart_pane(session_id, target_selector(req.target))
+        .restart_pane(session_id, target_selector(target))
         .map_err(|e| failed_command(e.to_string()))?;
     host.publish_pane_event(PaneEvent::Restarted {
         session_id: session_id.0,
         pane_id,
     });
-    emit_attach_view_changed_scene(host, session_id);
+    emit_addressed_changed(host, req.session_id, session_id);
     Ok(PaneAck {
         session_id: req.session_id,
         pane_id,
@@ -631,202 +605,6 @@ pub fn zoom_pane(
         session_id: req.session_id,
         pane_id,
     })
-}
-
-pub fn create_floating_pane(
-    host: &crate::runtime::PaneRuntimeHost,
-    req: CreateFloatingPaneArgs,
-    ctx: &bmux_plugin_sdk::NativeServiceContext,
-) -> Result<FloatingPaneAck, PaneCommandError> {
-    let handle = host
-        .registered_session_runtime()
-        .ok_or_else(|| failed_command("pane-runtime manager handle not registered"))?;
-    let session_id = SessionId(req.session_id);
-    let command = req.program.map(|program| PaneLaunchCommand {
-        program,
-        args: req.args,
-        cwd: req.cwd,
-        env: std::collections::BTreeMap::new(),
-    });
-    let summary = handle
-        .0
-        .create_floating_pane(
-            session_id,
-            target_selector(req.target),
-            LayoutRect {
-                x: req.x.unwrap_or(2),
-                y: req.y.unwrap_or(2),
-                w: req.w.unwrap_or(80).max(1),
-                h: req.h.unwrap_or(24).max(1),
-            },
-            parse_floating_scope(req.scope.as_deref())?,
-            parse_floating_layer(req.layer.as_deref())?,
-            req.z.unwrap_or(0),
-            req.name,
-            command,
-            req.anchor_pane_id,
-            req.context_id,
-            req.client_id.or(ctx.caller_client_id).map(ClientId),
-        )
-        .map_err(|e| failed_command(e.to_string()))?;
-    emit_attach_view_changed_scene_all(host);
-    Ok(floating_ack(session_id, summary))
-}
-
-pub fn move_floating_pane(
-    host: &crate::runtime::PaneRuntimeHost,
-    req: &MoveFloatingPaneArgs,
-    ctx: &bmux_plugin_sdk::NativeServiceContext,
-) -> Result<FloatingPaneAck, PaneCommandError> {
-    let handle = host
-        .registered_session_runtime()
-        .ok_or_else(|| failed_command("pane-runtime manager handle not registered"))?;
-    let session_id = SessionId(req.session_id);
-    // An attached client places the pane in its own screen coordinates, which
-    // may sit offset from the session's (see `runtime::client_scene_offset`).
-    let (dx, dy) = ctx.caller_client_id.map_or((0, 0), |client| {
-        crate::runtime::client_scene_offset(host, session_id, ClientId(client))
-    });
-    let unshift = |value: u16, by: i32| {
-        u16::try_from((i32::from(value) - by).clamp(0, i32::from(u16::MAX))).unwrap_or(0)
-    };
-    let summary = handle
-        .0
-        .move_floating_pane(
-            session_id,
-            req.pane_id,
-            unshift(req.x, dx),
-            unshift(req.y, dy),
-        )
-        .map_err(|e| failed_command(e.to_string()))?;
-    emit_attach_view_changed_scene_all(host);
-    Ok(floating_ack(session_id, summary))
-}
-
-pub fn resize_floating_pane(
-    host: &crate::runtime::PaneRuntimeHost,
-    req: &ResizeFloatingPaneArgs,
-) -> Result<FloatingPaneAck, PaneCommandError> {
-    let handle = host
-        .registered_session_runtime()
-        .ok_or_else(|| failed_command("pane-runtime manager handle not registered"))?;
-    let session_id = SessionId(req.session_id);
-    let summary = handle
-        .0
-        .resize_floating_pane(session_id, req.pane_id, req.w.max(1), req.h.max(1))
-        .map_err(|e| failed_command(e.to_string()))?;
-    emit_attach_view_changed_scene_all(host);
-    Ok(floating_ack(session_id, summary))
-}
-
-fn mutate_floating_target(
-    host: &crate::runtime::PaneRuntimeHost,
-    req: &FloatingPaneTargetArgs,
-    mutate: impl FnOnce(
-        &bmux_pane_runtime_state::SessionRuntimeManagerHandle,
-        SessionId,
-        Uuid,
-    ) -> bmux_error::Result<bmux_pane_runtime_state::FloatingPaneRuntimeSummary>,
-) -> Result<FloatingPaneAck, PaneCommandError> {
-    let handle = host
-        .registered_session_runtime()
-        .ok_or_else(|| failed_command("pane-runtime manager handle not registered"))?;
-    let session_id = SessionId(req.session_id);
-    let summary =
-        mutate(&handle, session_id, req.pane_id).map_err(|e| failed_command(e.to_string()))?;
-    emit_attach_view_changed_scene_all(host);
-    Ok(floating_ack(session_id, summary))
-}
-
-pub fn focus_floating_pane(
-    host: &crate::runtime::PaneRuntimeHost,
-    req: &FloatingPaneTargetArgs,
-    ctx: &bmux_plugin_sdk::NativeServiceContext,
-) -> Result<FloatingPaneAck, PaneCommandError> {
-    let ack = mutate_floating_target(host, req, |handle, session_id, pane_id| {
-        handle.0.focus_floating_pane(session_id, pane_id)
-    })?;
-    note_viewport_claim(host, SessionId(req.session_id), ctx);
-    Ok(ack)
-}
-
-pub fn raise_floating_pane(
-    host: &crate::runtime::PaneRuntimeHost,
-    req: &FloatingPaneTargetArgs,
-) -> Result<FloatingPaneAck, PaneCommandError> {
-    mutate_floating_target(host, req, |handle, session_id, pane_id| {
-        handle.0.raise_floating_pane(session_id, pane_id)
-    })
-}
-
-pub fn lower_floating_pane(
-    host: &crate::runtime::PaneRuntimeHost,
-    req: &FloatingPaneTargetArgs,
-) -> Result<FloatingPaneAck, PaneCommandError> {
-    mutate_floating_target(host, req, |handle, session_id, pane_id| {
-        handle.0.lower_floating_pane(session_id, pane_id)
-    })
-}
-
-pub fn set_floating_pane_z(
-    host: &crate::runtime::PaneRuntimeHost,
-    req: &SetFloatingPaneZArgs,
-) -> Result<FloatingPaneAck, PaneCommandError> {
-    let handle = host
-        .registered_session_runtime()
-        .ok_or_else(|| failed_command("pane-runtime manager handle not registered"))?;
-    let session_id = SessionId(req.session_id);
-    let summary = handle
-        .0
-        .set_floating_pane_z(session_id, req.pane_id, req.z)
-        .map_err(|e| failed_command(e.to_string()))?;
-    emit_attach_view_changed_scene_all(host);
-    Ok(floating_ack(session_id, summary))
-}
-
-pub fn set_floating_pane_layer(
-    host: &crate::runtime::PaneRuntimeHost,
-    req: &SetFloatingPaneLayerArgs,
-) -> Result<FloatingPaneAck, PaneCommandError> {
-    let handle = host
-        .registered_session_runtime()
-        .ok_or_else(|| failed_command("pane-runtime manager handle not registered"))?;
-    let session_id = SessionId(req.session_id);
-    let summary = handle
-        .0
-        .set_floating_pane_layer(
-            session_id,
-            req.pane_id,
-            parse_floating_layer(Some(&req.layer))?,
-        )
-        .map_err(|e| failed_command(e.to_string()))?;
-    emit_attach_view_changed_scene_all(host);
-    Ok(floating_ack(session_id, summary))
-}
-
-pub async fn close_floating_pane(
-    host: &crate::runtime::PaneRuntimeHost,
-    req: &FloatingPaneTargetArgs,
-    ctx: &bmux_plugin_sdk::NativeServiceContext,
-) -> Result<(FloatingPaneAck, Option<SessionId>), PaneCommandError> {
-    let (ack, ended) = close_pane(
-        host,
-        &ClosePaneArgs {
-            session_id: req.session_id,
-            target: Some(req.pane_id),
-        },
-        ctx,
-    )
-    .await?;
-    emit_attach_view_changed_scene_all(host);
-    Ok((
-        FloatingPaneAck {
-            session_id: ack.session_id,
-            pane_id: ack.pane_id,
-            surface_id: Uuid::nil(),
-        },
-        ended,
-    ))
 }
 
 pub fn pane_direct_input(
@@ -1252,12 +1030,12 @@ pub(super) async fn settled<T: Send + 'static>(
         .map_err(author::Error::failed)
 }
 
-type Answer<T> = author::Result<Result<T, PaneCommandError>>;
+pub(super) type Answer<T> = author::Result<Result<T, PaneCommandError>>;
 
 /// A pane command that mutates `session_id`: admitted, checked against the
 /// session policy for `action`, then run as every pane command is
 /// ([`settled`]).
-async fn mutating<T: Send + 'static>(
+pub(super) async fn mutating<T: Send + 'static>(
     plugin: &crate::PaneRuntimePlugin,
     cx: &Call,
     session_id: Uuid,
@@ -1553,7 +1331,7 @@ impl api::v1::PaneRuntimeCommands for crate::PaneRuntimePlugin {
         direction: String,
         cells: u16,
     ) -> Answer<SessionAck> {
-        mutating(self, cx, session_id, "pane.resize", move |host, _| {
+        mutating(self, cx, session_id, "pane.resize", move |host, ctx| {
             resize_pane(
                 host,
                 &ResizePaneArgs {
@@ -1562,6 +1340,7 @@ impl api::v1::PaneRuntimeCommands for crate::PaneRuntimePlugin {
                     direction,
                     cells,
                 },
+                ctx,
             )
         })
         .await
@@ -1584,8 +1363,8 @@ impl api::v1::PaneRuntimeCommands for crate::PaneRuntimePlugin {
         session_id: Uuid,
         target: Option<Uuid>,
     ) -> Answer<PaneAck> {
-        mutating(self, cx, session_id, "pane.restart", move |host, _| {
-            restart_pane(host, &RestartPaneArgs { session_id, target })
+        mutating(self, cx, session_id, "pane.restart", move |host, ctx| {
+            restart_pane(host, &RestartPaneArgs { session_id, target }, ctx)
         })
         .await
     }
@@ -1619,37 +1398,33 @@ impl api::v1::PaneRuntimeCommands for crate::PaneRuntimePlugin {
         args: Vec<String>,
         cwd: Option<String>,
     ) -> Answer<FloatingPaneAck> {
-        mutating(
-            self,
-            cx,
-            session_id,
-            "pane.floating.create",
-            move |host, ctx| {
-                create_floating_pane(
-                    host,
-                    CreateFloatingPaneArgs {
-                        session_id,
-                        target,
-                        anchor_pane_id,
-                        context_id,
-                        client_id,
-                        x,
-                        y,
-                        w,
-                        h,
-                        z,
-                        layer,
-                        scope,
-                        name,
-                        program,
-                        args,
-                        cwd,
-                    },
-                    ctx,
-                )
+        let cells = |value: Option<u16>| value.map(FloatingLength::Cells);
+        let request = floating::requested(
+            FloatingPlacement {
+                x: cells(x),
+                y: cells(y),
+                w: cells(w),
+                h: cells(h),
             },
-        )
-        .await
+            z,
+            layer.as_deref(),
+            scope.as_deref(),
+            name,
+            program,
+            args,
+            cwd,
+        );
+        let request = match request {
+            Ok(request) => FloatingPaneRequest {
+                target: target_selector(target),
+                anchor_pane_id,
+                context_id,
+                client_id: client_id.map(ClientId),
+                ..request
+            },
+            Err(error) => return Ok(Err(error)),
+        };
+        floating::create(self, cx, session_id, request).await
     }
 
     async fn move_floating_pane(
@@ -1660,25 +1435,12 @@ impl api::v1::PaneRuntimeCommands for crate::PaneRuntimePlugin {
         x: u16,
         y: u16,
     ) -> Answer<FloatingPaneAck> {
-        mutating(
-            self,
-            cx,
-            session_id,
-            "pane.floating.move",
-            move |host, ctx| {
-                move_floating_pane(
-                    host,
-                    &MoveFloatingPaneArgs {
-                        session_id,
-                        pane_id,
-                        x,
-                        y,
-                    },
-                    ctx,
-                )
-            },
-        )
-        .await
+        let change = FloatingPaneChange::Place(FloatingPlacement {
+            x: Some(FloatingLength::Cells(x)),
+            y: Some(FloatingLength::Cells(y)),
+            ..FloatingPlacement::default()
+        });
+        floating::change(self, cx, session_id, pane_id, "pane.floating.move", change).await
     }
 
     async fn resize_floating_pane(
@@ -1689,24 +1451,12 @@ impl api::v1::PaneRuntimeCommands for crate::PaneRuntimePlugin {
         w: u16,
         h: u16,
     ) -> Answer<FloatingPaneAck> {
-        mutating(
-            self,
-            cx,
-            session_id,
-            "pane.floating.resize",
-            move |host, _| {
-                resize_floating_pane(
-                    host,
-                    &ResizeFloatingPaneArgs {
-                        session_id,
-                        pane_id,
-                        w,
-                        h,
-                    },
-                )
-            },
-        )
-        .await
+        let change = FloatingPaneChange::Place(FloatingPlacement {
+            w: Some(FloatingLength::Cells(w)),
+            h: Some(FloatingLength::Cells(h)),
+            ..FloatingPlacement::default()
+        });
+        floating::change(self, cx, session_id, pane_id, "pane.floating.resize", change).await
     }
 
     async fn focus_floating_pane(
@@ -1715,23 +1465,11 @@ impl api::v1::PaneRuntimeCommands for crate::PaneRuntimePlugin {
         session_id: Uuid,
         pane_id: Uuid,
     ) -> Answer<FloatingPaneAck> {
-        mutating(
-            self,
-            cx,
-            session_id,
-            "pane.floating.focus",
-            move |host, ctx| {
-                focus_floating_pane(
-                    host,
-                    &FloatingPaneTargetArgs {
-                        session_id,
-                        pane_id,
-                    },
-                    ctx,
-                )
-            },
-        )
-        .await
+        let change = FloatingPaneChange::Focus {
+            client: None,
+            raise: false,
+        };
+        floating::change(self, cx, session_id, pane_id, "pane.floating.focus", change).await
     }
 
     async fn raise_floating_pane(
@@ -1740,22 +1478,8 @@ impl api::v1::PaneRuntimeCommands for crate::PaneRuntimePlugin {
         session_id: Uuid,
         pane_id: Uuid,
     ) -> Answer<FloatingPaneAck> {
-        mutating(
-            self,
-            cx,
-            session_id,
-            "pane.floating.raise",
-            move |host, _| {
-                raise_floating_pane(
-                    host,
-                    &FloatingPaneTargetArgs {
-                        session_id,
-                        pane_id,
-                    },
-                )
-            },
-        )
-        .await
+        let change = FloatingPaneChange::Raise;
+        floating::change(self, cx, session_id, pane_id, "pane.floating.raise", change).await
     }
 
     async fn lower_floating_pane(
@@ -1764,22 +1488,8 @@ impl api::v1::PaneRuntimeCommands for crate::PaneRuntimePlugin {
         session_id: Uuid,
         pane_id: Uuid,
     ) -> Answer<FloatingPaneAck> {
-        mutating(
-            self,
-            cx,
-            session_id,
-            "pane.floating.lower",
-            move |host, _| {
-                lower_floating_pane(
-                    host,
-                    &FloatingPaneTargetArgs {
-                        session_id,
-                        pane_id,
-                    },
-                )
-            },
-        )
-        .await
+        let change = FloatingPaneChange::Lower;
+        floating::change(self, cx, session_id, pane_id, "pane.floating.lower", change).await
     }
 
     async fn set_floating_pane_z(
@@ -1789,23 +1499,8 @@ impl api::v1::PaneRuntimeCommands for crate::PaneRuntimePlugin {
         pane_id: Uuid,
         z: i32,
     ) -> Answer<FloatingPaneAck> {
-        mutating(
-            self,
-            cx,
-            session_id,
-            "pane.floating.set_z",
-            move |host, _| {
-                set_floating_pane_z(
-                    host,
-                    &SetFloatingPaneZArgs {
-                        session_id,
-                        pane_id,
-                        z,
-                    },
-                )
-            },
-        )
-        .await
+        let change = FloatingPaneChange::Z(z);
+        floating::change(self, cx, session_id, pane_id, "pane.floating.set_z", change).await
     }
 
     async fn set_floating_pane_layer(
@@ -1815,21 +1510,17 @@ impl api::v1::PaneRuntimeCommands for crate::PaneRuntimePlugin {
         pane_id: Uuid,
         layer: String,
     ) -> Answer<FloatingPaneAck> {
-        mutating(
+        let change = match parse_floating_layer(Some(&layer)) {
+            Ok(layer) => FloatingPaneChange::Layer(layer),
+            Err(error) => return Ok(Err(error)),
+        };
+        floating::change(
             self,
             cx,
             session_id,
+            pane_id,
             "pane.floating.set_layer",
-            move |host, _| {
-                set_floating_pane_layer(
-                    host,
-                    &SetFloatingPaneLayerArgs {
-                        session_id,
-                        pane_id,
-                        layer,
-                    },
-                )
-            },
+            change,
         )
         .await
     }
@@ -1841,16 +1532,16 @@ impl api::v1::PaneRuntimeCommands for crate::PaneRuntimePlugin {
         pane_id: Uuid,
     ) -> Answer<FloatingPaneAck> {
         let (host, ctx) = self.admitted(cx).await?;
-        let closed = close_floating_pane(
-            &host,
-            &FloatingPaneTargetArgs {
-                session_id,
-                pane_id,
-            },
-            &ctx,
-        )
-        .await;
-        Ok(ended_after(&host, closed).await)
+        let target = ClosePaneArgs {
+            session_id,
+            target: Some(pane_id),
+        };
+        let closed = close_pane(&host, &target, &ctx).await;
+        Ok(ended_after(&host, closed).await.map(|ack| FloatingPaneAck {
+            session_id: ack.session_id,
+            pane_id: ack.pane_id,
+            surface_id: Uuid::nil(),
+        }))
     }
 
     async fn pane_direct_input(

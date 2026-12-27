@@ -10,8 +10,9 @@
 #![allow(clippy::must_use_candidate)]
 
 use crate::{
-    AttachViewport, FloatingPaneLayer, FloatingPaneScope, FloatingSurfaceRuntime, LayoutRect,
-    PaneLayoutNode, PaneResizeDirection, PaneRuntimeMeta, SessionRuntimeError,
+    AttachViewport, FloatingPaneChange, FloatingPaneLayer, FloatingPaneRequest, FloatingPaneScope,
+    FloatingPanesToggled, FloatingSurfaceRuntime, LayoutRect, PaneLayoutNode, PaneResizeDirection,
+    PaneRuntimeMeta, SessionRuntimeError,
 };
 use bmux_attach_layout_protocol::{
     AttachPaneChunk, AttachPaneInputMode, AttachPaneMouseProtocol, AttachScene, PaneFocusDirection,
@@ -545,76 +546,59 @@ pub trait SessionRuntimeManagerApi: Send + Sync {
     fn create_floating_pane(
         &self,
         session_id: SessionId,
-        target: Option<PaneSelector>,
-        rect: LayoutRect,
-        scope: FloatingPaneScope,
-        layer: FloatingPaneLayer,
-        z: i32,
-        name: Option<String>,
-        command: Option<PaneLaunchCommand>,
-        anchor_pane_id: Option<Uuid>,
-        context_id: Option<Uuid>,
-        client_id: Option<ClientId>,
+        request: FloatingPaneRequest,
     ) -> bmux_error::Result<FloatingPaneRuntimeSummary>;
 
+    /// The floating panes that belong to `session_id`, shown or not.
     fn list_floating_panes(
         &self,
         session_id: SessionId,
     ) -> bmux_error::Result<Vec<FloatingPaneRuntimeSummary>>;
 
-    fn move_floating_pane(
+    /// The floating panes `session_id` shows `client`, in the order they were
+    /// created; those of every client or session may belong to another one.
+    fn shown_floating_panes(
+        &self,
+        session_id: SessionId,
+        client: Option<ClientId>,
+    ) -> bmux_error::Result<Vec<FloatingPaneRuntimeSummary>>;
+
+    /// Change a floating pane that `session_id` has, or that every client or
+    /// session has.
+    fn change_floating_pane(
         &self,
         session_id: SessionId,
         pane_id: Uuid,
-        x: u16,
-        y: u16,
+        change: FloatingPaneChange,
     ) -> bmux_error::Result<FloatingPaneRuntimeSummary>;
 
-    fn resize_floating_pane(
+    /// Hide every floating pane of `session_id`'s tab or, when all are
+    /// hidden, show them. Their programs go on running.
+    fn toggle_floating_panes(
         &self,
         session_id: SessionId,
-        pane_id: Uuid,
-        w: u16,
-        h: u16,
-    ) -> bmux_error::Result<FloatingPaneRuntimeSummary>;
+    ) -> bmux_error::Result<FloatingPanesToggled>;
 
-    fn focus_floating_pane(
+    /// Make a tiled pane floating, or a floating one tiled, keeping its
+    /// program. The pane, and whether it is floating now.
+    fn toggle_pane_floating(
         &self,
         session_id: SessionId,
-        pane_id: Uuid,
-    ) -> bmux_error::Result<FloatingPaneRuntimeSummary>;
+        target: Option<PaneSelector>,
+    ) -> bmux_error::Result<(Uuid, bool)>;
 
-    fn raise_floating_pane(
-        &self,
-        session_id: SessionId,
-        pane_id: Uuid,
-    ) -> bmux_error::Result<FloatingPaneRuntimeSummary>;
+    /// The pane `client` has focused in `session_id` that is of every client
+    /// or session, and the session it belongs to.
+    fn shared_focus(&self, session_id: SessionId, client: ClientId) -> Option<(SessionId, Uuid)>;
 
-    fn lower_floating_pane(
-        &self,
-        session_id: SessionId,
-        pane_id: Uuid,
-    ) -> bmux_error::Result<FloatingPaneRuntimeSummary>;
+    /// The session that has floating pane `pane_id`, if `session_id` may change
+    /// it: that session itself, or the one that has a pane of every client or
+    /// session.
+    fn floating_owner(&self, session_id: SessionId, pane_id: Uuid) -> Option<SessionId>;
 
-    fn set_floating_pane_z(
-        &self,
-        session_id: SessionId,
-        pane_id: Uuid,
-        z: i32,
-    ) -> bmux_error::Result<FloatingPaneRuntimeSummary>;
-
-    fn set_floating_pane_layer(
-        &self,
-        session_id: SessionId,
-        pane_id: Uuid,
-        layer: FloatingPaneLayer,
-    ) -> bmux_error::Result<FloatingPaneRuntimeSummary>;
-
-    fn close_floating_pane(
-        &self,
-        session_id: SessionId,
-        pane_id: Uuid,
-    ) -> bmux_error::Result<(Uuid, Option<RemovedRuntimeInfo>)>;
+    /// `client`'s connection ended: its floating panes wait in their session
+    /// for the next client that attaches there.
+    fn release_client_floating_panes(&self, client: ClientId);
 
     // ── Pane I/O ───────────────────────────────────────────────────
 
@@ -1143,16 +1127,7 @@ impl SessionRuntimeManagerApi for NoopSessionRuntimeManager {
     fn create_floating_pane(
         &self,
         _session_id: SessionId,
-        _target: Option<PaneSelector>,
-        _rect: LayoutRect,
-        _scope: FloatingPaneScope,
-        _layer: FloatingPaneLayer,
-        _z: i32,
-        _name: Option<String>,
-        _command: Option<PaneLaunchCommand>,
-        _anchor_pane_id: Option<Uuid>,
-        _context_id: Option<Uuid>,
-        _client_id: Option<ClientId>,
+        _request: FloatingPaneRequest,
     ) -> bmux_error::Result<FloatingPaneRuntimeSummary> {
         bmux_error::bail!("pane-runtime plugin not active")
     }
@@ -1162,68 +1137,41 @@ impl SessionRuntimeManagerApi for NoopSessionRuntimeManager {
     ) -> bmux_error::Result<Vec<FloatingPaneRuntimeSummary>> {
         Ok(Vec::new())
     }
-    fn move_floating_pane(
+    fn shown_floating_panes(
+        &self,
+        _session_id: SessionId,
+        _client: Option<ClientId>,
+    ) -> bmux_error::Result<Vec<FloatingPaneRuntimeSummary>> {
+        Ok(Vec::new())
+    }
+    fn change_floating_pane(
         &self,
         _session_id: SessionId,
         _pane_id: Uuid,
-        _x: u16,
-        _y: u16,
+        _change: FloatingPaneChange,
     ) -> bmux_error::Result<FloatingPaneRuntimeSummary> {
         bmux_error::bail!("pane-runtime plugin not active")
     }
-    fn resize_floating_pane(
+    fn toggle_floating_panes(
         &self,
         _session_id: SessionId,
-        _pane_id: Uuid,
-        _w: u16,
-        _h: u16,
-    ) -> bmux_error::Result<FloatingPaneRuntimeSummary> {
+    ) -> bmux_error::Result<FloatingPanesToggled> {
         bmux_error::bail!("pane-runtime plugin not active")
     }
-    fn focus_floating_pane(
+    fn toggle_pane_floating(
         &self,
         _session_id: SessionId,
-        _pane_id: Uuid,
-    ) -> bmux_error::Result<FloatingPaneRuntimeSummary> {
+        _target: Option<PaneSelector>,
+    ) -> bmux_error::Result<(Uuid, bool)> {
         bmux_error::bail!("pane-runtime plugin not active")
     }
-    fn raise_floating_pane(
-        &self,
-        _session_id: SessionId,
-        _pane_id: Uuid,
-    ) -> bmux_error::Result<FloatingPaneRuntimeSummary> {
-        bmux_error::bail!("pane-runtime plugin not active")
+    fn shared_focus(&self, _session_id: SessionId, _client: ClientId) -> Option<(SessionId, Uuid)> {
+        None
     }
-    fn lower_floating_pane(
-        &self,
-        _session_id: SessionId,
-        _pane_id: Uuid,
-    ) -> bmux_error::Result<FloatingPaneRuntimeSummary> {
-        bmux_error::bail!("pane-runtime plugin not active")
+    fn floating_owner(&self, _session_id: SessionId, _pane_id: Uuid) -> Option<SessionId> {
+        None
     }
-    fn set_floating_pane_z(
-        &self,
-        _session_id: SessionId,
-        _pane_id: Uuid,
-        _z: i32,
-    ) -> bmux_error::Result<FloatingPaneRuntimeSummary> {
-        bmux_error::bail!("pane-runtime plugin not active")
-    }
-    fn set_floating_pane_layer(
-        &self,
-        _session_id: SessionId,
-        _pane_id: Uuid,
-        _layer: FloatingPaneLayer,
-    ) -> bmux_error::Result<FloatingPaneRuntimeSummary> {
-        bmux_error::bail!("pane-runtime plugin not active")
-    }
-    fn close_floating_pane(
-        &self,
-        _session_id: SessionId,
-        _pane_id: Uuid,
-    ) -> bmux_error::Result<(Uuid, Option<RemovedRuntimeInfo>)> {
-        bmux_error::bail!("pane-runtime plugin not active")
-    }
+    fn release_client_floating_panes(&self, _client: ClientId) {}
     fn list_panes(&self, _session_id: SessionId) -> bmux_error::Result<Vec<PaneSummary>> {
         Ok(Vec::new())
     }

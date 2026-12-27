@@ -351,6 +351,7 @@ pub(crate) fn client_disconnected(host: &crate::runtime::PaneRuntimeHost, client
                 .0
                 .set_client_write_permission(session, client, false);
         }
+        runtime.0.release_client_floating_panes(client);
     }
     // Last: a read-only client must not count as one that types on its way out.
     with_restrictions(host, |r| {

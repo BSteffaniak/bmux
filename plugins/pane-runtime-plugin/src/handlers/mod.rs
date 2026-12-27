@@ -18,6 +18,7 @@ pub mod attach_commands;
 pub mod attach_state;
 pub(crate) mod execution;
 mod execution_commands;
+mod floating;
 pub(crate) mod human_input;
 pub(crate) mod live_presentation;
 pub(crate) mod output_push;
