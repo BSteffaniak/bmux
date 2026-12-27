@@ -6,10 +6,9 @@ mod directional_focus;
 mod durable_capture;
 mod environment;
 pub(crate) mod execution;
+mod floating;
 pub(crate) mod focus_events;
 pub(crate) mod human_input;
-#[cfg(test)]
-mod ingest_bench;
 #[cfg(feature = "image-registry")]
 pub(crate) mod image_contents;
 #[cfg(not(feature = "image-registry"))]
@@ -17,6 +16,8 @@ pub(crate) mod image_contents;
 // The same interface as the module it stands in for.
 #[allow(clippy::unused_self, clippy::unnecessary_wraps)]
 pub(crate) mod image_contents;
+#[cfg(test)]
+mod ingest_bench;
 pub(crate) mod input_authority;
 pub(crate) mod input_delivery;
 pub(crate) mod live_presentation;
@@ -55,10 +56,10 @@ use bmux_pane_runtime_plugin_api::{
     pane_runtime_terminal_events::{self, PromptMarkKind},
 };
 use bmux_pane_runtime_state::{
-    AttachViewport, FloatingPaneLayer, FloatingPaneRuntimeSummary, FloatingPaneScope,
-    FloatingSurfaceRuntime, LayoutRect, OutputReader, PaneCommandSource, PaneLaunchSpec,
-    PaneLayoutNode, PaneResizeDirection, PaneResurrectionSnapshot, PaneRuntimeMeta,
-    RestoreRuntimeRequest, SessionRuntimeError,
+    AttachViewport, FloatingPaneRuntimeSummary, FloatingPaneScope, FloatingSurfaceRuntime,
+    LayoutRect, OutputReader, PaneCommandSource, PaneLaunchSpec, PaneLayoutNode,
+    PaneResizeDirection, PaneResurrectionSnapshot, PaneRuntimeMeta, RestoreRuntimeRequest,
+    SessionRuntimeError,
 };
 use bmux_plugin_sdk::rt::JoinHandle;
 use bmux_pty::{PtySize, SpawnCommand};
@@ -2231,10 +2232,13 @@ impl Drop for PreparedFreshRuntime {
 struct SessionRuntimeHandle {
     panes: BTreeMap<Uuid, PaneRuntimeHandle>,
     layout_root: Option<PaneLayoutNode>,
-    /// Changed through [`Self::set_focus`].
+    /// The pane with the focus: always one the session shows. Changed through
+    /// [`Self::set_focus`].
     focused_pane_id: Uuid,
     /// The panes focused so far, the one focused last at the end.
     focus_history: Vec<Uuid>,
+    /// Which pane of every client or session each client has focused instead.
+    shared_focus: BTreeMap<ClientId, Uuid>,
     zoomed_pane_id: Option<Uuid>,
     floating_surfaces: Vec<FloatingSurfaceRuntime>,
     attached_clients: BTreeSet<ClientId>,
@@ -2252,8 +2256,8 @@ struct SessionRuntimeHandle {
 }
 
 impl SessionRuntimeHandle {
-    /// Moves focus to `pane_id`: input goes to it, and no longer to a floating pane
-    /// that had it.
+    /// Moves focus to `pane_id`, one of this session's panes: input goes to it, and
+    /// no longer to a pane of every client or session that had it.
     fn set_focus(&mut self, pane_id: Uuid) {
         let previous = std::mem::replace(&mut self.focused_pane_id, pane_id);
         self.focus_history
@@ -2262,9 +2266,7 @@ impl SessionRuntimeHandle {
             self.focus_history.push(previous);
         }
         self.focus_history.push(pane_id);
-        for surface in &mut self.floating_surfaces {
-            surface.cursor_owner = surface.pane_id == pane_id;
-        }
+        self.shared_focus.clear();
     }
 }
 
@@ -3781,8 +3783,10 @@ impl<F: ReaderFilters, I: ReaderImages> SequenceObserver for ReaderObserver<'_, 
         self.engine
             .answer_osc_with(params, |slot| grid.program_color(slot), self.replies);
         if let [b"99", metadata, payload @ ..] = params {
-            self.signals
-                .extend(self.kitty_notifications.part(metadata, &payload.join(&b';')));
+            self.signals.extend(
+                self.kitty_notifications
+                    .part(metadata, &payload.join(&b';')),
+            );
             return;
         }
         let line = grid
@@ -6066,7 +6070,8 @@ impl PaneFrameReplica {
     /// selection, so a client that takes no frames (stalled, or not showing the pane) holds only
     /// what its clipboard would hold in the end.
     fn clipboard_write(&mut self, selection: &str, text: &str) {
-        self.clipboard_writes.retain(|(waiting, _)| waiting != selection);
+        self.clipboard_writes
+            .retain(|(waiting, _)| waiting != selection);
         if self.clipboard_writes.len() >= Self::MAX_CLIPBOARD_SELECTIONS {
             self.clipboard_writes.remove(0);
         }
@@ -6697,47 +6702,19 @@ impl SessionRuntimeManager {
         self.runtimes.keys().copied().collect()
     }
 
+    /// Move the focus off a pane whose program exited. Whether other sessions
+    /// show the pane.
     fn reconcile_exited_pane_focus(&mut self, session_id: SessionId, pane_id: Uuid) -> bool {
+        let context_id = self.host.current_context_id_for_session(session_id);
         let Some(runtime) = self.runtimes.get_mut(&session_id) else {
             return false;
         };
-
-        let exited_surface_scopes = runtime
-            .floating_surfaces
-            .iter()
-            .filter(|surface| surface.pane_id == pane_id)
-            .map(|surface| surface.scope)
-            .collect::<Vec<_>>();
-        let exited_was_floating = !exited_surface_scopes.is_empty();
-
-        let floating_focus_is_exited = runtime
-            .floating_surfaces
-            .iter()
-            .any(|surface| surface.pane_id == pane_id && surface.cursor_owner);
-
-        for surface in &mut runtime.floating_surfaces {
-            if surface.pane_id == pane_id {
-                surface.cursor_owner = false;
-            }
-        }
-
-        let focus_is_exited = runtime
-            .panes
-            .get(&runtime.focused_pane_id)
-            .is_none_or(|pane| pane.exited.load(Ordering::SeqCst));
-        if (runtime.focused_pane_id == pane_id || focus_is_exited || floating_focus_is_exited)
-            && let Some(next_focus) = next_live_focus_after_exit(runtime, pane_id)
+        if !runtime_pane_is_live(runtime, runtime.focused_pane_id)
+            && let Some(next_focus) = next_live_focus_after_exit(runtime, pane_id, context_id)
         {
             runtime.set_focus(next_focus);
         }
-
-        exited_was_floating
-            && exited_surface_scopes.iter().any(|scope| {
-                matches!(
-                    scope,
-                    FloatingPaneScope::ClientGlobal | FloatingPaneScope::ServerGlobal
-                )
-            })
+        runtime.is_shared_pane(pane_id)
     }
 }
 
@@ -7501,24 +7478,6 @@ fn fallback_ipc_layout(runtime: &SessionRuntimeHandle) -> IpcPaneLayoutNode {
     )
 }
 
-fn floating_summary(surface: FloatingSurfaceRuntime) -> FloatingPaneRuntimeSummary {
-    FloatingPaneRuntimeSummary {
-        id: surface.id,
-        pane_id: surface.pane_id,
-        anchor_pane_id: surface.anchor_pane_id,
-        context_id: surface.context_id,
-        client_id: surface.client_id,
-        rect: surface.rect,
-        scope: surface.scope,
-        layer: surface.layer,
-        z: surface.z,
-        visible: surface.visible,
-        opaque: surface.opaque,
-        accepts_input: surface.accepts_input,
-        cursor_owner: surface.cursor_owner,
-    }
-}
-
 fn validate_runtime_layout_matches_panes(runtime: &SessionRuntimeHandle) -> Result<()> {
     validate_layout(
         runtime.layout_root.as_ref(),
@@ -7785,6 +7744,8 @@ pub(crate) fn client_scene_offset(
     .unwrap_or((0, 0))
 }
 
+pub(crate) use floating::area as floating_area;
+
 fn scene_root_from_viewport(viewport: Option<AttachViewport>) -> LayoutRect {
     let Some(viewport) = viewport else {
         return LayoutRect {
@@ -7826,7 +7787,11 @@ fn floating_surface_visible_for_attach(
                 && (surface.context_id.is_none() || surface.context_id == context_id)
         }
         FloatingPaneScope::PerSession => owner_session_id == attach_session_id,
-        FloatingPaneScope::ClientGlobal => surface.client_id.is_none_or(|owner| owner == client_id),
+        // One whose client is gone waits in its session.
+        FloatingPaneScope::ClientGlobal => match surface.client_id {
+            Some(owner) => owner == client_id,
+            None => owner_session_id == attach_session_id,
+        },
         FloatingPaneScope::ServerGlobal => true,
     }
 }
@@ -7835,8 +7800,9 @@ fn attach_surface_from_floating(
     padding_config: &PanePaddingConfig,
     pane: &PaneRuntimeHandle,
     surface: &FloatingSurfaceRuntime,
+    rect: LayoutRect,
 ) -> AttachSurface {
-    let rect = attach_rect_from_layout_rect(surface.rect);
+    let rect = attach_rect_from_layout_rect(rect);
     AttachSurface {
         id: surface.id,
         kind: AttachSurfaceKind::FloatingPane,
@@ -7848,7 +7814,7 @@ fn attach_surface_from_floating(
         opaque: surface.opaque,
         visible: surface.visible,
         accepts_input: surface.accepts_input,
-        cursor_owner: surface.cursor_owner,
+        cursor_owner: false,
         pane_id: Some(surface.pane_id),
     }
 }
@@ -7882,37 +7848,17 @@ fn runtime_pane_is_live(runtime: &SessionRuntimeHandle, pane_id: Uuid) -> bool {
 fn next_live_focus_after_exit(
     runtime: &SessionRuntimeHandle,
     exited_pane_id: Uuid,
+    context_id: Option<Uuid>,
 ) -> Option<Uuid> {
-    let floating_focus = runtime
-        .floating_surfaces
-        .iter()
-        .enumerate()
-        .filter(|(_, surface)| {
-            surface.pane_id != exited_pane_id
-                && surface.visible
-                && surface.accepts_input
-                && runtime_pane_is_live(runtime, surface.pane_id)
-        })
-        .max_by_key(|(index, surface)| (surface.layer.to_attach_layer(), surface.z, *index))
-        .map(|(_, surface)| surface.pane_id);
-
-    // A zoomed pane is all of the layout one can see: focus on another tiled pane
-    // would be on a hidden one.
-    let zoomed_focus = runtime.zoomed_pane_id.filter(|pane_id| {
-        *pane_id != exited_pane_id && runtime_pane_is_live(runtime, *pane_id)
-    });
-
-    floating_focus
-        .or(zoomed_focus)
+    let takes_over =
+        |pane_id: Uuid| pane_id != exited_pane_id && runtime_pane_is_live(runtime, pane_id);
+    runtime
+        .top_floating(context_id, takes_over)
+        .or_else(|| runtime.tiled_focus().filter(|pane_id| takes_over(*pane_id)))
         .or_else(|| {
-            ordered_tiled_pane_ids(runtime).into_iter().find(|pane_id| {
-                *pane_id != exited_pane_id && runtime_pane_is_live(runtime, *pane_id)
-            })
-        })
-        .or_else(|| {
-            runtime.panes.keys().copied().find(|pane_id| {
-                *pane_id != exited_pane_id && runtime_pane_is_live(runtime, *pane_id)
-            })
+            ordered_tiled_pane_ids(runtime)
+                .into_iter()
+                .find(|pane_id| takes_over(*pane_id))
         })
 }
 
@@ -7929,6 +7875,11 @@ fn build_attach_scene(
     context_id: Option<Uuid>,
 ) -> AttachScene {
     let scene_root = scene_root_from_viewport(viewport);
+    let (own_area, shown_area) = (
+        floating::area(runtime.attach_viewport),
+        floating::area(viewport),
+    );
+    let wanted_focus = [Some(runtime.focused_pane_id), runtime.tiled_focus()];
 
     // When a pane is zoomed, produce a single-pane scene that fills the viewport.
     if let Some(zoomed_id) = runtime.zoomed_pane_id
@@ -7962,9 +7913,11 @@ fn build_attach_scene(
                 .floating_surfaces
                 .iter()
                 .filter(|surface| {
-                    floating_surface_visible_for_attach(
-                        session_id, session_id, runtime, surface, client_id, context_id,
-                    )
+                    // It may be the zoomed pane itself.
+                    surface.pane_id != zoomed_id
+                        && floating_surface_visible_for_attach(
+                            session_id, session_id, runtime, surface, client_id, context_id,
+                        )
                 })
                 .map(|surface| {
                     attach_surface_from_floating(
@@ -7974,20 +7927,18 @@ fn build_attach_scene(
                             .get(&surface.pane_id)
                             .expect("floating pane exists"),
                         surface,
+                        floating::rect_in(surface, own_area, shown_area),
                     )
                 }),
         );
 
-        let scene = AttachScene {
+        let mut scene = AttachScene {
             session_id: session_id.0,
             focus: AttachFocusTarget::Pane { pane_id: zoomed_id },
             surfaces,
         };
-        let pane_id = focused_pane_for_scene(&scene, zoomed_id);
-        return AttachScene {
-            focus: AttachFocusTarget::Pane { pane_id },
-            ..scene
-        };
+        floating::settle_scene_focus(&mut scene, wanted_focus.into_iter().flatten());
+        return scene;
     }
     // Zoomed pane was removed; fall through to normal rendering.
 
@@ -8044,22 +7995,20 @@ fn build_attach_scene(
                         .get(&surface.pane_id)
                         .expect("floating pane exists"),
                     surface,
+                    floating::rect_in(surface, own_area, shown_area),
                 )
             }),
     );
 
-    let scene = AttachScene {
+    let mut scene = AttachScene {
         session_id: session_id.0,
         focus: AttachFocusTarget::Pane {
             pane_id: runtime.focused_pane_id,
         },
         surfaces,
     };
-    let pane_id = focused_pane_for_scene(&scene, runtime.focused_pane_id);
-    AttachScene {
-        focus: AttachFocusTarget::Pane { pane_id },
-        ..scene
-    }
+    floating::settle_scene_focus(&mut scene, wanted_focus.into_iter().flatten());
+    scene
 }
 
 fn pane_pty_size_for_metadata(
@@ -8355,22 +8304,16 @@ fn schedule_layout_resize(
     }));
 }
 
-fn resize_session_ptys(padding_config: &PanePaddingConfig, runtime: &SessionRuntimeHandle) {
+fn resize_session_ptys(padding_config: &PanePaddingConfig, runtime: &mut SessionRuntimeHandle) {
+    runtime.fit_floating();
     let root = scene_root_from_viewport(runtime.attach_viewport);
 
-    // When zoomed, only resize the zoomed pane to fill the viewport.
-    if let Some(zoomed_id) = runtime.zoomed_pane_id {
-        if let Some(pane) = runtime.panes.get(&zoomed_id)
-            && !pane.exited.load(Ordering::SeqCst)
-        {
-            let (zoom_rows, zoom_cols) = pane_pty_size(padding_config, pane, root);
-            pane.resize_pty(zoom_rows, zoom_cols);
-        }
-        return;
-    }
-
     let mut rects = BTreeMap::new();
-    if let Some(layout_root) = &runtime.layout_root {
+    // When zoomed, the zoomed pane fills the viewport, under the floating
+    // ones; the other tiled panes keep their size.
+    if let Some(zoomed_id) = runtime.zoomed_pane_id {
+        rects.insert(zoomed_id, root);
+    } else if let Some(layout_root) = &runtime.layout_root {
         collect_layout_rects(layout_root, root, &mut rects);
     }
     for (pane_id, pane) in &runtime.panes {
@@ -8391,8 +8334,9 @@ fn resize_session_ptys(padding_config: &PanePaddingConfig, runtime: &SessionRunt
     }
 }
 
-fn layout_from_panes(panes: &[PaneRuntimeMeta]) -> Option<PaneLayoutNode> {
-    let mut iter = panes.iter();
+fn layout_from_panes<'a>(
+    mut iter: impl Iterator<Item = &'a PaneRuntimeMeta>,
+) -> Option<PaneLayoutNode> {
     let first = iter.next()?;
     let mut root = PaneLayoutNode::Leaf { pane_id: first.id };
     for pane in iter {
@@ -8768,6 +8712,7 @@ impl SessionRuntimeManager {
                 attach_view_revision: 0,
                 viewport_sizing: viewport_owner::ViewportSizing::default(),
                 observer_projections: BTreeMap::new(),
+                shared_focus: BTreeMap::new(),
             }),
         })
     }
@@ -8816,7 +8761,14 @@ impl SessionRuntimeManager {
             })
             .collect::<Vec<_>>();
 
-        let runtime_layout_root = layout_root.or_else(|| layout_from_panes(&panes));
+        // Without a layout every pane that does not float is tiled.
+        let runtime_layout_root = layout_root.or_else(|| {
+            layout_from_panes(panes.iter().filter(|pane| {
+                !floating_surfaces
+                    .iter()
+                    .any(|surface| surface.pane_id == pane.id)
+            }))
+        });
         // Before any program starts: a session refused afterwards would leave
         // its programs running in no session.
         validate_layout(
@@ -8834,8 +8786,12 @@ impl SessionRuntimeManager {
         if let Some(layout_root) = &runtime_layout_root {
             layout_root.pane_order(&mut tiled_pane_ids);
         }
-        let restored_zoomed_pane_id = zoomed_pane_id
-            .filter(|zoomed_id| tiled_pane_ids.len() >= 2 && tiled_pane_ids.contains(zoomed_id));
+        let restored_zoomed_pane_id = zoomed_pane_id.filter(|zoomed_id| {
+            (tiled_pane_ids.len() >= 2 && tiled_pane_ids.contains(zoomed_id))
+                || floating_surfaces
+                    .iter()
+                    .any(|surface| surface.pane_id == *zoomed_id)
+        });
         if zoomed_pane_id.is_some() && restored_zoomed_pane_id.is_none() {
             warn!(
                 session_id = %session_id.0,
@@ -8843,46 +8799,31 @@ impl SessionRuntimeManager {
             );
         }
 
+        // Mirrors `resize_session_ptys`: a zoomed pane fills the scene root, so
+        // its PTY must start full-size instead of at its tiled rect.
         let mut initial_pane_sizes = BTreeMap::new();
-        if let (Some(layout_root), Some(viewport)) = (&runtime_layout_root, attach_viewport) {
+        if let Some(viewport) = attach_viewport {
             let scene_root = scene_root_from_viewport(Some(viewport));
+            let mut rects = floating_surfaces
+                .iter()
+                .map(|surface| (surface.pane_id, surface.geometry.fit(scene_root)))
+                .collect::<BTreeMap<_, _>>();
             if let Some(zoomed_id) = restored_zoomed_pane_id {
-                // A zoomed pane fills the scene root, mirroring the zoom
-                // branch of `resize_session_ptys`, so its PTY must start
-                // full-size instead of at its tiled rect.
-                let restored_override = self
-                    .restored_padding_overrides
-                    .get(&(session_id, zoomed_id))
-                    .copied();
-                initial_pane_sizes.insert(
-                    zoomed_id,
-                    pane_pty_size_for_metadata(
-                        &self.padding_config,
-                        panes
-                            .iter()
-                            .find(|pane| pane.id == zoomed_id)
-                            .expect("zoomed pane exists"),
-                        restored_override,
-                        scene_root,
-                    ),
-                );
-            } else {
-                let mut rects = BTreeMap::new();
+                rects.insert(zoomed_id, scene_root);
+            } else if let Some(layout_root) = &runtime_layout_root {
                 collect_layout_rects(layout_root, scene_root, &mut rects);
-                for (pane_id, rect) in rects {
-                    let pane = panes
-                        .iter()
-                        .find(|pane| pane.id == pane_id)
-                        .expect("layout pane exists");
+            }
+            for pane in &panes {
+                if let Some(rect) = rects.get(&pane.id) {
                     initial_pane_sizes.insert(
-                        pane_id,
+                        pane.id,
                         pane_pty_size_for_metadata(
                             &self.padding_config,
                             pane,
                             self.restored_padding_overrides
-                                .get(&(session_id, pane_id))
+                                .get(&(session_id, pane.id))
                                 .copied(),
-                            rect,
+                            *rect,
                         ),
                     );
                 }
@@ -8922,9 +8863,19 @@ impl SessionRuntimeManager {
                 attach_view_revision: 0,
                 viewport_sizing: viewport_owner::ViewportSizing::default(),
                 observer_projections: BTreeMap::new(),
+                shared_focus: BTreeMap::new(),
             },
         );
-        for pane in self.runtimes[&session_id].panes.values() {
+        let runtime = self
+            .runtimes
+            .get_mut(&session_id)
+            .expect("runtime inserted before validation");
+        runtime.fit_floating();
+        for surface in &mut runtime.floating_surfaces {
+            surface.visible |= surface.pane_id == focused_pane_id;
+        }
+        let runtime = &self.runtimes[&session_id];
+        for pane in runtime.panes.values() {
             self.register_pane_input(session_id, pane);
         }
 
@@ -9754,14 +9705,12 @@ impl SessionRuntimeManager {
 
             let writer = match early_writer.map_or_else(
                 || {
-                    master
-                        .take_writer()
-                        .map(|writer| {
-                            pty_writer::PtyWriter::new(Box::new(focus_events::PasteWatch::new(
-                                writer,
-                                focus_events_for_input.clone(),
-                            )))
-                        })
+                    master.take_writer().map(|writer| {
+                        pty_writer::PtyWriter::new(Box::new(focus_events::PasteWatch::new(
+                            writer,
+                            focus_events_for_input.clone(),
+                        )))
+                    })
                 },
                 Ok,
             ) {
@@ -10861,7 +10810,12 @@ impl SessionRuntimeManager {
                 writer.fail("projection stopped before real EOF");
             }
             let mut threads = vec![child_waiter, reader_thread.map(Supervisor::Thread)];
-            threads.extend(capture_owner.take().into_iter().map(|owner| Some(owner.into())));
+            threads.extend(
+                capture_owner
+                    .take()
+                    .into_iter()
+                    .map(|owner| Some(owner.into())),
+            );
             let mut join = supervision_join(&mut threads);
             // Shutdown observers own inactivity policy; elapsed time alone does
             // not make a retained cleanup join a failure.
@@ -10943,9 +10897,8 @@ impl SessionRuntimeManager {
             .runtimes
             .get(&session_id)
             .ok_or_else(|| bmux_error::err!("session runtime unavailable"))?;
-        let target =
-            resolve_pane_id_from_selector(session, &target.unwrap_or(PaneSelector::Active))
-                .ok_or_else(|| bmux_error::err!("split target unavailable"))?;
+        let target = split_target(session, target)
+            .ok_or_else(|| bmux_error::err!("split target unavailable"))?;
         let source = session
             .panes
             .get(&target)
@@ -11027,7 +10980,8 @@ impl SessionRuntimeManager {
                 "split target layout changed"
             );
         } else {
-            bmux_error::bail!("split layout unavailable");
+            // Every other pane floats.
+            layout = Some(PaneLayoutNode::Leaf { pane_id });
         }
         let pane = prepared.pane.take().expect("prepared split owns pane");
         for client in &session.attached_clients {
@@ -11092,9 +11046,8 @@ impl SessionRuntimeManager {
             let session = self.runtimes.get(&session_id).ok_or_else(|| {
                 bmux_error::err!("runtime not found for session {}", session_id.0)
             })?;
-            let target_pane_id =
-                resolve_pane_id_from_selector(session, &target.unwrap_or(PaneSelector::Active))
-                    .ok_or_else(|| bmux_error::err!("target pane not found"))?;
+            let target_pane_id = split_target(session, target)
+                .ok_or_else(|| bmux_error::err!("target pane not found"))?;
             let focused = session
                 .panes
                 .get(&target_pane_id)
@@ -11161,11 +11114,12 @@ impl SessionRuntimeManager {
     }
 
     fn focus_pane(&mut self, session_id: SessionId, direction: PaneFocusDirection) -> Result<Uuid> {
+        let context_id = self.host.current_context_id_for_session(session_id);
         let session = self
             .runtimes
             .get(&session_id)
             .ok_or_else(|| bmux_error::err!("runtime not found for session {}", session_id.0))?;
-        let pane_ids = ordered_pane_ids(session);
+        let pane_ids = session.focusable_pane_ids(context_id);
         if pane_ids.is_empty() {
             bmux_error::bail!("no panes in session runtime")
         }
@@ -11209,6 +11163,13 @@ impl SessionRuntimeManager {
             .get_mut(&session_id)
             .ok_or_else(|| bmux_error::err!("runtime not found for session {}", session_id.0))?;
         session.set_focus(pane_id);
+        if let Some(surface) = session
+            .floating_surfaces
+            .iter_mut()
+            .find(|surface| surface.pane_id == pane_id)
+        {
+            surface.visible = true;
+        }
         if session.zoomed_pane_id.is_some()
             && session
                 .layout_root
@@ -11230,6 +11191,7 @@ impl SessionRuntimeManager {
     ) -> Result<(Uuid, Option<RemovedRuntime>)> {
         let host = self.host.clone();
         let host = &host;
+        let context_id = host.current_context_id_for_session(session_id);
         // Auto-unzoom on layout mutation, even of a pane that then cannot be
         // closed: so the mark comes first. A snapshot reads the panes under the
         // manager's lock, held here until the change is whole.
@@ -11312,25 +11274,25 @@ impl SessionRuntimeManager {
         if let Some(layout_root) = &mut session.layout_root {
             let _ = layout_root.remove_leaf(pane_id);
         }
-        let layout_ids = session
-            .layout_root
-            .as_ref()
-            .map_or_default(|layout| {
-                let mut ids = Vec::new();
-                layout.pane_order(&mut ids);
-                ids
-            });
+        let layout_ids = session.layout_root.as_ref().map_or_default(|layout| {
+            let mut ids = Vec::new();
+            layout.pane_order(&mut ids);
+            ids
+        });
         if layout_ids.iter().any(|id| !session.panes.contains_key(id)) {
             session.layout_root = None;
         }
         if session.focused_pane_id == pane_id
             || !session.panes.contains_key(&session.focused_pane_id)
         {
-            let next_focus = next_focus.or_else(|| ordered_pane_ids(session).first().copied());
+            let next_focus = next_focus
+                .or_else(|| next_live_focus_after_exit(session, pane_id, context_id))
+                .or_else(|| ordered_pane_ids(session).first().copied());
             if let Some(next_id) = next_focus {
                 session.set_focus(next_id);
             }
         }
+        session.keep_focus_shown(context_id);
 
         let shutdown_host = host.clone();
         bmux_plugin_sdk::rt::spawn(async move {
@@ -11422,7 +11384,10 @@ impl SessionRuntimeManager {
             .get_mut(&session_id)
             .ok_or_else(|| bmux_error::err!("runtime not found for session {}", session_id.0))?;
         session.panes.insert(restarted_pane_id, new_pane);
-        session.set_focus(restarted_pane_id);
+        // One of every client or session keeps the focus each client gave it.
+        if !session.is_shared_pane(restarted_pane_id) {
+            session.set_focus(restarted_pane_id);
+        }
         self.register_pane_input(
             session_id,
             &self.runtimes[&session_id].panes[&restarted_pane_id],
@@ -11450,6 +11415,9 @@ impl SessionRuntimeManager {
         let pane_id =
             resolve_pane_id_from_selector(session, &target.unwrap_or(PaneSelector::Active))
                 .ok_or_else(|| bmux_error::err!("target pane not found"))?;
+        if session.is_floating(pane_id) {
+            return self.step_floating_size(session_id, pane_id, direction, cells.max(1));
+        }
         let root = scene_root_from_viewport(session.attach_viewport);
         if let Some(layout_root) = &mut session.layout_root {
             let _ = layout_root.resize_focused(pane_id, direction, root, cells.max(1));
@@ -11470,9 +11438,8 @@ impl SessionRuntimeManager {
             self.host.mark_snapshot_dirty();
             Ok((focused, false))
         } else {
-            // Only zoom if there are at least 2 tiled panes (zooming a single pane is a no-op).
-            let pane_ids = ordered_tiled_pane_ids(session);
-            if pane_ids.len() < 2 {
+            // Zooming the only tiled pane is a no-op.
+            if !session.is_floating(focused) && ordered_tiled_pane_ids(session).len() < 2 {
                 return Ok((focused, false));
             }
             session.zoomed_pane_id = Some(focused);
@@ -11480,287 +11447,6 @@ impl SessionRuntimeManager {
             self.host.mark_snapshot_dirty();
             Ok((focused, true))
         }
-    }
-
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "Floating pane creation mirrors the BPDL command fields and avoids a plugin-private options type at this boundary."
-    )]
-    fn create_floating_pane(
-        &mut self,
-        session_id: SessionId,
-        target: Option<PaneSelector>,
-        rect: LayoutRect,
-        scope: FloatingPaneScope,
-        layer: FloatingPaneLayer,
-        z: i32,
-        name: Option<String>,
-        command: Option<PaneLaunchCommand>,
-        anchor_pane_id: Option<Uuid>,
-        context_id: Option<Uuid>,
-        client_id: Option<ClientId>,
-    ) -> Result<FloatingPaneRuntimeSummary> {
-        let _admission = managed_idle::admit(&self.host)?;
-        reservations::check_authority(&self.host)?;
-        let (target_pane_id, next_pane_name, shell, client_ids) = {
-            let session = self.runtimes.get_mut(&session_id).ok_or_else(|| {
-                bmux_error::err!("runtime not found for session {}", session_id.0)
-            })?;
-            let target_pane_id =
-                resolve_pane_id_from_selector(session, &target.unwrap_or(PaneSelector::Active))
-                    .unwrap_or(session.focused_pane_id);
-            let shell = session
-                .panes
-                .get(&target_pane_id)
-                .map_or_else(|| self.shell.clone(), |pane| pane.meta.shell.clone());
-            (
-                target_pane_id,
-                name.or_else(|| Some(format!("floating-pane-{}", session.panes.len() + 1))),
-                shell,
-                session.attached_clients.iter().copied().collect::<Vec<_>>(),
-            )
-        };
-
-        let pane_id = crate::ids::new_uuid();
-        let pane_meta = PaneRuntimeMeta {
-            id: pane_id,
-            name: next_pane_name,
-            shell,
-            launch: command.map(pane_launch_spec_from_command).transpose()?,
-            resurrection: PaneResurrectionSnapshot::default(),
-        };
-        let handle = self.spawn_pane_runtime(session_id, pane_meta, (24, 80));
-        for client_id in client_ids {
-            if let Ok(mut output) = handle.output_buffer.lock() {
-                output.register_client_at_tail(client_id);
-            }
-        }
-
-        let surface = FloatingSurfaceRuntime {
-            id: crate::ids::new_uuid(),
-            pane_id,
-            anchor_pane_id: matches!(scope, FloatingPaneScope::PerPane)
-                .then_some(anchor_pane_id.unwrap_or(target_pane_id)),
-            context_id: matches!(scope, FloatingPaneScope::PerWindow)
-                .then(|| {
-                    context_id.or_else(|| self.host.current_context_id_for_session(session_id))
-                })
-                .flatten(),
-            client_id: matches!(scope, FloatingPaneScope::ClientGlobal)
-                .then_some(client_id)
-                .flatten(),
-            rect,
-            scope,
-            layer,
-            z,
-            visible: true,
-            opaque: true,
-            accepts_input: true,
-            cursor_owner: true,
-        };
-        let session = self
-            .runtimes
-            .get_mut(&session_id)
-            .ok_or_else(|| bmux_error::err!("runtime not found for session {}", session_id.0))?;
-        let _ = target_pane_id;
-        session.panes.insert(pane_id, handle);
-        session.floating_surfaces.push(surface);
-        session.set_focus(pane_id);
-        self.register_pane_input(session_id, &self.runtimes[&session_id].panes[&pane_id]);
-        self.apply_stored_attach_viewport(session_id);
-        self.host.mark_snapshot_dirty();
-        Ok(floating_summary(surface))
-    }
-
-    fn list_floating_panes(
-        &self,
-        session_id: SessionId,
-    ) -> Result<Vec<FloatingPaneRuntimeSummary>> {
-        let session = self
-            .runtimes
-            .get(&session_id)
-            .ok_or_else(|| bmux_error::err!("runtime not found for session {}", session_id.0))?;
-        Ok(session
-            .floating_surfaces
-            .iter()
-            .copied()
-            .filter(|surface| session.panes.contains_key(&surface.pane_id))
-            .map(floating_summary)
-            .collect())
-    }
-
-    fn update_floating_pane(
-        &mut self,
-        _session_id: SessionId,
-        pane_id: Uuid,
-        update: impl FnOnce(&mut FloatingSurfaceRuntime, i32, i32),
-    ) -> Result<FloatingPaneRuntimeSummary> {
-        let owner_session_id = self
-            .runtimes
-            .iter()
-            .find_map(|(owner_session_id, runtime)| {
-                runtime
-                    .floating_surfaces
-                    .iter()
-                    .any(|surface| surface.pane_id == pane_id)
-                    .then_some(*owner_session_id)
-            })
-            .ok_or_else(|| bmux_error::err!("floating pane not found"))?;
-        let session = self.runtimes.get_mut(&owner_session_id).ok_or_else(|| {
-            bmux_error::err!("runtime not found for session {}", owner_session_id.0)
-        })?;
-        let max_z = session
-            .floating_surfaces
-            .iter()
-            .map(|surface| surface.z)
-            .max()
-            .unwrap_or(0);
-        let min_z = session
-            .floating_surfaces
-            .iter()
-            .map(|surface| surface.z)
-            .min()
-            .unwrap_or(0);
-        let surface = session
-            .floating_surfaces
-            .iter_mut()
-            .find(|surface| surface.pane_id == pane_id)
-            .ok_or_else(|| bmux_error::err!("floating pane not found"))?;
-        update(surface, min_z, max_z);
-        let summary = floating_summary(*surface);
-        self.apply_stored_attach_viewport(owner_session_id);
-        self.host.mark_snapshot_dirty();
-        Ok(summary)
-    }
-
-    fn move_floating_pane(
-        &mut self,
-        session_id: SessionId,
-        pane_id: Uuid,
-        x: u16,
-        y: u16,
-    ) -> Result<FloatingPaneRuntimeSummary> {
-        self.update_floating_pane(session_id, pane_id, |surface, _, _| {
-            surface.rect.x = x;
-            surface.rect.y = y;
-        })
-    }
-
-    fn resize_floating_pane(
-        &mut self,
-        session_id: SessionId,
-        pane_id: Uuid,
-        w: u16,
-        h: u16,
-    ) -> Result<FloatingPaneRuntimeSummary> {
-        self.update_floating_pane(session_id, pane_id, |surface, _, _| {
-            surface.rect.w = w.max(1);
-            surface.rect.h = h.max(1);
-        })
-    }
-
-    fn focus_floating_pane(
-        &mut self,
-        _session_id: SessionId,
-        pane_id: Uuid,
-    ) -> Result<FloatingPaneRuntimeSummary> {
-        let mut found = None;
-        let mut owner_session_id = None;
-        for (candidate_session_id, session) in &mut self.runtimes {
-            for surface in &mut session.floating_surfaces {
-                surface.cursor_owner = surface.pane_id == pane_id;
-                if surface.cursor_owner {
-                    found = Some(*surface);
-                    owner_session_id = Some(*candidate_session_id);
-                }
-            }
-            if session.panes.contains_key(&pane_id) {
-                session.set_focus(pane_id);
-            }
-        }
-        // The cursor's owners changed even when no surface shows the pane.
-        self.host.mark_snapshot_dirty();
-        let surface = found.ok_or_else(|| bmux_error::err!("floating pane not found"))?;
-        if let Some(owner_session_id) = owner_session_id {
-            self.apply_stored_attach_viewport(owner_session_id);
-        }
-        Ok(floating_summary(surface))
-    }
-
-    fn raise_floating_pane(
-        &mut self,
-        session_id: SessionId,
-        pane_id: Uuid,
-    ) -> Result<FloatingPaneRuntimeSummary> {
-        self.update_floating_pane(session_id, pane_id, |surface, _, max_z| {
-            surface.z = max_z.saturating_add(1);
-        })
-    }
-
-    fn lower_floating_pane(
-        &mut self,
-        session_id: SessionId,
-        pane_id: Uuid,
-    ) -> Result<FloatingPaneRuntimeSummary> {
-        self.update_floating_pane(session_id, pane_id, |surface, min_z, _| {
-            surface.z = min_z.saturating_sub(1);
-        })
-    }
-
-    fn set_floating_pane_z(
-        &mut self,
-        session_id: SessionId,
-        pane_id: Uuid,
-        z: i32,
-    ) -> Result<FloatingPaneRuntimeSummary> {
-        self.update_floating_pane(session_id, pane_id, |surface, _, _| {
-            surface.z = z;
-        })
-    }
-
-    fn set_floating_pane_layer(
-        &mut self,
-        session_id: SessionId,
-        pane_id: Uuid,
-        layer: FloatingPaneLayer,
-    ) -> Result<FloatingPaneRuntimeSummary> {
-        self.update_floating_pane(session_id, pane_id, |surface, _, _| {
-            surface.layer = layer;
-        })
-    }
-
-    fn close_floating_pane(
-        &mut self,
-        session_id: SessionId,
-        pane_id: Uuid,
-    ) -> Result<(Uuid, Option<RemovedRuntime>)> {
-        let owner_session_id = self
-            .pane_session_for_attach(session_id, pane_id)
-            .unwrap_or(session_id);
-        let remove_runtime = {
-            let session = self.runtimes.get(&owner_session_id).ok_or_else(|| {
-                bmux_error::err!("runtime not found for session {}", owner_session_id.0)
-            })?;
-            if !session
-                .floating_surfaces
-                .iter()
-                .any(|surface| surface.pane_id == pane_id)
-            {
-                bmux_error::bail!("floating pane not found");
-            }
-            let remove_count = 1 + session
-                .floating_surfaces
-                .iter()
-                .filter(|surface| {
-                    surface.anchor_pane_id == Some(pane_id) && surface.pane_id != pane_id
-                })
-                .count();
-            session.panes.len() <= remove_count
-        };
-        if remove_runtime {
-            bmux_error::bail!("cannot close the final pane without an explicit session action");
-        }
-        self.close_pane(owner_session_id, Some(PaneSelector::ById(pane_id)))
     }
 
     #[allow(clippy::cast_possible_truncation)]
@@ -11817,21 +11503,22 @@ impl SessionRuntimeManager {
         let mut context_id = || {
             *context_id.get_or_insert_with(|| self.host.current_context_id_for_session(session_id))
         };
-        let mut floating_takes_input = |owner_session_id: SessionId, runtime: &SessionRuntimeHandle| {
-            runtime.floating_surfaces.iter().any(|surface| {
-                surface.pane_id == pane_id
-                    && surface.visible
-                    && surface.accepts_input
-                    && floating_surface_visible_for_attach(
-                        owner_session_id,
-                        session_id,
-                        runtime,
-                        surface,
-                        client_id,
-                        context_id(),
-                    )
-            })
-        };
+        let mut floating_takes_input =
+            |owner_session_id: SessionId, runtime: &SessionRuntimeHandle| {
+                runtime.floating_surfaces.iter().any(|surface| {
+                    surface.pane_id == pane_id
+                        && surface.visible
+                        && surface.accepts_input
+                        && floating_surface_visible_for_attach(
+                            owner_session_id,
+                            session_id,
+                            runtime,
+                            surface,
+                            client_id,
+                            context_id(),
+                        )
+                })
+            };
         Ok(floating_takes_input(session_id, session)
             || self.runtimes.iter().any(|(owner_session_id, runtime)| {
                 *owner_session_id != session_id && floating_takes_input(*owner_session_id, runtime)
@@ -11861,10 +11548,12 @@ impl SessionRuntimeManager {
             client_id,
             context_id,
         );
+        let shown_area = floating::area(viewport);
         for (owner_session_id, owner_runtime) in &self.runtimes {
             if *owner_session_id == session_id {
                 continue;
             }
+            let own_area = floating::area(owner_runtime.attach_viewport);
             scene.surfaces.extend(
                 owner_runtime
                     .floating_surfaces
@@ -11887,6 +11576,7 @@ impl SessionRuntimeManager {
                                 .get(&surface.pane_id)
                                 .expect("floating pane exists"),
                             surface,
+                            floating::rect_in(surface, own_area, shown_area),
                         )
                     }),
             );
@@ -11896,11 +11586,13 @@ impl SessionRuntimeManager {
         // client's.
         let (dx, dy) = self.client_scene_offset(session_id, client_id);
         translate_attach_scene(&mut scene, dx, dy);
-        let pane_id = focused_pane_for_scene(&scene, session.focused_pane_id);
-        Ok(AttachScene {
-            focus: AttachFocusTarget::Pane { pane_id },
-            ..scene
-        })
+        let shared = self.shared_focus(session_id, client_id);
+        let own = focused_pane_for_scene(&scene, session.focused_pane_id);
+        floating::settle_scene_focus(
+            &mut scene,
+            shared.map(|(_, pane_id)| pane_id).into_iter().chain([own]),
+        );
+        Ok(scene)
     }
 
     /// How far this client's scene sits from the session's own coordinates:
@@ -12184,10 +11876,7 @@ impl SessionRuntimeManager {
                 .lock()
                 .map_or_default(|state| *state);
             pane_mouse_protocols.push(AttachPaneMouseProtocol { pane_id, protocol });
-            let mode = pane
-                .input_mode_state
-                .lock()
-                .map_or_default(|state| *state);
+            let mode = pane.input_mode_state.lock().map_or_default(|state| *state);
             pane_input_modes.push(AttachPaneInputMode { pane_id, mode });
             let allowed = per_pane_budget.min(budget_remaining);
             let mut output = pane
@@ -12338,10 +12027,7 @@ impl SessionRuntimeManager {
                 pane_id: *pane_id,
                 protocol,
             });
-            let mode = pane
-                .input_mode_state
-                .lock()
-                .map_or_default(|state| *state);
+            let mode = pane.input_mode_state.lock().map_or_default(|state| *state);
             pane_input_modes.push(AttachPaneInputMode {
                 pane_id: *pane_id,
                 mode,
@@ -12455,6 +12141,10 @@ impl SessionRuntimeManager {
             output.register_client_at_tail(client_id);
         }
         drop(outputs);
+        // Who may not type only watches: the panes wait for a client that uses them.
+        if !crate::handlers::attach_commands::input_denied(host, client_id) {
+            floating::claim_client_panes(runtime, client_id);
+        }
         // Attaching is using the session: this client's next viewport report
         // takes its size.
         runtime.viewport_sizing.attached(client_id);
@@ -12506,6 +12196,7 @@ impl SessionRuntimeManager {
         if let Some(runtime) = self.runtimes.get_mut(&session_id) {
             let removed = runtime.attached_clients.remove(&client_id);
             runtime.observer_projections.remove(&client_id);
+            runtime.shared_focus.remove(&client_id);
             if removed {
                 runtime
                     .scrollback_pins
@@ -12830,6 +12521,16 @@ impl SessionRuntimeManager {
 
         Ok(read.bytes)
     }
+}
+
+/// The pane a new one is put beside: a floating one stays above, so the tiled
+/// pane below it is split.
+fn split_target(runtime: &SessionRuntimeHandle, target: Option<PaneSelector>) -> Option<Uuid> {
+    let pane_id = resolve_pane_id_from_selector(runtime, &target.unwrap_or(PaneSelector::Active))?;
+    if runtime.is_floating(pane_id) {
+        return Some(runtime.tiled_focus().unwrap_or(pane_id));
+    }
+    Some(pane_id)
 }
 
 fn resolve_pane_id_from_selector(
@@ -13649,33 +13350,10 @@ impl bmux_pane_runtime_state::SessionRuntimeManagerApi for ServerSessionRuntimeA
     fn create_floating_pane(
         &self,
         session_id: SessionId,
-        target: Option<PaneSelector>,
-        rect: LayoutRect,
-        scope: FloatingPaneScope,
-        layer: FloatingPaneLayer,
-        z: i32,
-        name: Option<String>,
-        command: Option<PaneLaunchCommand>,
-        anchor_pane_id: Option<Uuid>,
-        context_id: Option<Uuid>,
-        client_id: Option<ClientId>,
+        request: bmux_pane_runtime_state::FloatingPaneRequest,
     ) -> bmux_error::Result<FloatingPaneRuntimeSummary> {
-        self.with_lock(|m| {
-            m.create_floating_pane(
-                session_id,
-                target,
-                rect,
-                scope,
-                layer,
-                z,
-                name,
-                command,
-                anchor_pane_id,
-                context_id,
-                client_id,
-            )
-        })
-        .ok_or_else(Self::lock_poisoned_error)?
+        self.with_lock(|m| m.create_floating_pane(session_id, request))
+            .ok_or_else(Self::lock_poisoned_error)?
     }
 
     fn list_floating_panes(
@@ -13686,85 +13364,54 @@ impl bmux_pane_runtime_state::SessionRuntimeManagerApi for ServerSessionRuntimeA
             .ok_or_else(Self::lock_poisoned_error)?
     }
 
-    fn move_floating_pane(
+    fn shown_floating_panes(
         &self,
         session_id: SessionId,
-        pane_id: Uuid,
-        x: u16,
-        y: u16,
-    ) -> bmux_error::Result<FloatingPaneRuntimeSummary> {
-        self.with_lock(|m| m.move_floating_pane(session_id, pane_id, x, y))
+        client: Option<ClientId>,
+    ) -> bmux_error::Result<Vec<FloatingPaneRuntimeSummary>> {
+        self.with_lock_read(|m| m.shown_floating_panes(session_id, client))
             .ok_or_else(Self::lock_poisoned_error)?
     }
 
-    fn resize_floating_pane(
+    fn change_floating_pane(
         &self,
         session_id: SessionId,
         pane_id: Uuid,
-        w: u16,
-        h: u16,
+        change: bmux_pane_runtime_state::FloatingPaneChange,
     ) -> bmux_error::Result<FloatingPaneRuntimeSummary> {
-        self.with_lock(|m| m.resize_floating_pane(session_id, pane_id, w, h))
+        self.with_lock(|m| m.change_floating_pane(session_id, pane_id, change))
             .ok_or_else(Self::lock_poisoned_error)?
     }
 
-    fn focus_floating_pane(
+    fn toggle_floating_panes(
         &self,
         session_id: SessionId,
-        pane_id: Uuid,
-    ) -> bmux_error::Result<FloatingPaneRuntimeSummary> {
-        self.with_lock(|m| m.focus_floating_pane(session_id, pane_id))
+    ) -> bmux_error::Result<bmux_pane_runtime_state::FloatingPanesToggled> {
+        self.with_lock(|m| m.toggle_floating_panes(session_id))
             .ok_or_else(Self::lock_poisoned_error)?
     }
 
-    fn raise_floating_pane(
+    fn toggle_pane_floating(
         &self,
         session_id: SessionId,
-        pane_id: Uuid,
-    ) -> bmux_error::Result<FloatingPaneRuntimeSummary> {
-        self.with_lock(|m| m.raise_floating_pane(session_id, pane_id))
+        target: Option<PaneSelector>,
+    ) -> bmux_error::Result<(Uuid, bool)> {
+        self.with_lock(|m| m.toggle_pane_floating(session_id, target))
             .ok_or_else(Self::lock_poisoned_error)?
     }
 
-    fn lower_floating_pane(
-        &self,
-        session_id: SessionId,
-        pane_id: Uuid,
-    ) -> bmux_error::Result<FloatingPaneRuntimeSummary> {
-        self.with_lock(|m| m.lower_floating_pane(session_id, pane_id))
-            .ok_or_else(Self::lock_poisoned_error)?
+    fn shared_focus(&self, session_id: SessionId, client: ClientId) -> Option<(SessionId, Uuid)> {
+        self.with_lock_read(|m| m.shared_focus(session_id, client))
+            .flatten()
     }
 
-    fn set_floating_pane_z(
-        &self,
-        session_id: SessionId,
-        pane_id: Uuid,
-        z: i32,
-    ) -> bmux_error::Result<FloatingPaneRuntimeSummary> {
-        self.with_lock(|m| m.set_floating_pane_z(session_id, pane_id, z))
-            .ok_or_else(Self::lock_poisoned_error)?
+    fn floating_owner(&self, session_id: SessionId, pane_id: Uuid) -> Option<SessionId> {
+        self.with_lock_read(|m| m.floating_owner(session_id, pane_id).ok())
+            .flatten()
     }
 
-    fn set_floating_pane_layer(
-        &self,
-        session_id: SessionId,
-        pane_id: Uuid,
-        layer: FloatingPaneLayer,
-    ) -> bmux_error::Result<FloatingPaneRuntimeSummary> {
-        self.with_lock(|m| m.set_floating_pane_layer(session_id, pane_id, layer))
-            .ok_or_else(Self::lock_poisoned_error)?
-    }
-
-    fn close_floating_pane(
-        &self,
-        session_id: SessionId,
-        pane_id: Uuid,
-    ) -> bmux_error::Result<(Uuid, Option<bmux_pane_runtime_state::RemovedRuntimeInfo>)> {
-        let (pane_id, removed) = self
-            .with_lock(|m| m.close_floating_pane(session_id, pane_id))
-            .ok_or_else(Self::lock_poisoned_error)??;
-        let info = removed.map(|r| Self::remove_to_info(r.session_id, r.handle));
-        Ok((pane_id, info))
+    fn release_client_floating_panes(&self, client: ClientId) {
+        self.with_lock(|m| m.release_client_floating_panes(client));
     }
 
     fn list_panes(&self, session_id: SessionId) -> bmux_error::Result<Vec<PaneSummary>> {
@@ -13779,11 +13426,8 @@ impl bmux_pane_runtime_state::SessionRuntimeManagerApi for ServerSessionRuntimeA
     ) -> Option<bmux_pane_runtime_state::PaneScrollbackMetadata> {
         self.with_lock_read(|manager| {
             let pane = manager.runtimes.get(&session_id)?.panes.get(&pane_id)?;
-            let (active_command, last_known_cwd) = pane
-                .resurrection_state
-                .lock()
-                .ok()
-                .map_or_default(|state| {
+            let (active_command, last_known_cwd) =
+                pane.resurrection_state.lock().ok().map_or_default(|state| {
                     (state.active_command.clone(), state.last_known_cwd.clone())
                 });
             Some(bmux_pane_runtime_state::PaneScrollbackMetadata {
@@ -14416,10 +14060,7 @@ impl bmux_pane_runtime_state::SessionRuntimeManagerApi for ServerSessionRuntimeA
                 pane_id: pane.pane_id,
                 protocol,
             });
-            let mode = pane
-                .input_mode_state
-                .lock()
-                .map_or_default(|state| *state);
+            let mode = pane.input_mode_state.lock().map_or_default(|state| *state);
             pane_input_modes.push(AttachPaneInputMode {
                 pane_id: pane.pane_id,
                 mode,
@@ -14472,10 +14113,7 @@ impl bmux_pane_runtime_state::SessionRuntimeManagerApi for ServerSessionRuntimeA
                 pane_id: pane.pane_id,
                 protocol,
             });
-            let mode = pane
-                .input_mode_state
-                .lock()
-                .map_or_default(|state| *state);
+            let mode = pane.input_mode_state.lock().map_or_default(|state| *state);
             pane_input_modes.push(AttachPaneInputMode {
                 pane_id: pane.pane_id,
                 mode,
@@ -16854,6 +16492,10 @@ fn resurrection_states(
 // reads the `0o700`-style modes below as decimal literals.
 #[cfg_attr(feature = "simulator", allow(clippy::non_octal_unix_permissions))]
 mod tests {
+    use bmux_pane_runtime_state::{
+        FloatingGeometry, FloatingLength, FloatingPaneChange, FloatingPanesToggled,
+        FloatingPlacement,
+    };
     fn two_instance_config() -> PaneRuntimePluginConfig {
         PaneRuntimePluginConfig {
             shell: "/bin/sh".into(),
@@ -18545,7 +18187,15 @@ exit 7"#
         assert_eq!(*last_requested_size.lock().unwrap(), (3, 8));
 
         manager
-            .resize_floating_pane(session_id, floating, 20, 8)
+            .change_floating_pane(
+                session_id,
+                floating,
+                FloatingPaneChange::Place(FloatingPlacement {
+                    w: Some(FloatingLength::Cells(20)),
+                    h: Some(FloatingLength::Cells(8)),
+                    ..FloatingPlacement::default()
+                }),
+            )
             .expect("resize floating pane across rule boundary");
 
         assert_eq!(*last_requested_size.lock().unwrap(), (6, 10));
@@ -18650,8 +18300,7 @@ exit 7"#
         // The manager owns the activation host the test observes through.
         let host = manager.host.clone();
         let host = &host;
-        crate::private_input::register_producer(host, pane_id, existing_client)
-            .unwrap();
+        crate::private_input::register_producer(host, pane_id, existing_client).unwrap();
         let generation = crate::private_input::begin_barrier(host, pane_id, nonce, true).unwrap();
 
         // An in-flight barrier may admit membership only by invalidating its
@@ -18704,9 +18353,12 @@ exit 7"#
         let other = SessionId(crate::ids::new_uuid());
         let other_pane = crate::ids::new_uuid();
         let mut manager = manager_with_runtime(session, runtime_with_panes(&[pane]));
-        manager.runtimes.insert(other, runtime_with_panes(&[other_pane]));
-        manager.host.attach_tokens =
-            Some(bmux_attach_token_state::AttachTokenPort::local(Arc::new(AnyToken)));
+        manager
+            .runtimes
+            .insert(other, runtime_with_panes(&[other_pane]));
+        manager.host.attach_tokens = Some(bmux_attach_token_state::AttachTokenPort::local(
+            Arc::new(AnyToken),
+        ));
         let host = manager.host.clone();
         let execution = Arc::clone(&manager.runtimes[&session].panes[&pane].execution);
         let manager = Arc::new(Mutex::new(manager));
@@ -18784,7 +18436,9 @@ exit 7"#
         );
         let client = ClientId(crate::ids::new_uuid());
         let mut manager = manager_with_runtime(session, runtime_with_panes(&[pane]));
-        manager.runtimes.insert(next, runtime_with_panes(&[next_pane]));
+        manager
+            .runtimes
+            .insert(next, runtime_with_panes(&[next_pane]));
         let host = manager.host.clone();
         let produces = |pane| {
             crate::private_input::with_producer_admission(&host, pane, client.0, || ()).is_some()
@@ -20838,7 +20492,14 @@ exit 7"#
         assert_moves(
             &mut manager,
             session_id,
-            &[(Next, b), (Next, c), (Next, a), (Prev, c), (Prev, b), (Prev, a)],
+            &[
+                (Next, b),
+                (Next, c),
+                (Next, a),
+                (Prev, c),
+                (Prev, b),
+                (Prev, a),
+            ],
         );
     }
 
@@ -20855,12 +20516,22 @@ exit 7"#
             split(
                 PaneSplitDirection::Vertical,
                 0.4,
-                split(PaneSplitDirection::Horizontal, 0.3, leaf(top_left), leaf(low_left)),
+                split(
+                    PaneSplitDirection::Horizontal,
+                    0.3,
+                    leaf(top_left),
+                    leaf(low_left),
+                ),
                 split(
                     PaneSplitDirection::Horizontal,
                     0.6,
                     leaf(top_right),
-                    split(PaneSplitDirection::Vertical, 0.7, leaf(low_middle), leaf(low_right)),
+                    split(
+                        PaneSplitDirection::Vertical,
+                        0.7,
+                        leaf(low_middle),
+                        leaf(low_right),
+                    ),
                 ),
             ),
         );
@@ -20969,8 +20640,7 @@ exit 7"#
         let floating = crate::ids::new_uuid();
         let runtime = manager.runtimes.get_mut(&session_id).unwrap();
         runtime.panes.insert(floating, dummy_pane(floating));
-        runtime.floating_surfaces =
-            vec![floating_surface(floating, FloatingPaneScope::PerSession)];
+        runtime.floating_surfaces = vec![floating_surface(floating, FloatingPaneScope::PerSession)];
         manager.toggle_zoom(session_id).unwrap();
 
         assert_moves(&mut manager, session_id, &[(Prev, floating)]);
@@ -20990,9 +20660,8 @@ exit 7"#
         use PaneFocusDirection::{Left, Right};
         let ids = [(); 4].map(|()| crate::ids::new_uuid());
         let [a, b, c, d] = ids;
-        let pair = |first, second| {
-            split(PaneSplitDirection::Vertical, 0.5, leaf(first), leaf(second))
-        };
+        let pair =
+            |first, second| split(PaneSplitDirection::Vertical, 0.5, leaf(first), leaf(second));
         let (mut manager, session_id) = manager_with_layout(
             &ids,
             split(PaneSplitDirection::Vertical, 0.5, pair(a, b), pair(c, d)),
@@ -21022,8 +20691,7 @@ exit 7"#
         let floating = crate::ids::new_uuid();
         let runtime = manager.runtimes.get_mut(&session_id).unwrap();
         runtime.panes.insert(floating, dummy_pane(floating));
-        runtime.floating_surfaces =
-            vec![floating_surface(floating, FloatingPaneScope::PerSession)];
+        runtime.floating_surfaces = vec![floating_surface(floating, FloatingPaneScope::PerSession)];
         manager
             .focus_pane_target(session_id, &PaneSelector::ById(c))
             .unwrap();
@@ -21661,6 +21329,7 @@ exit 7"#
             attach_view_revision: 0,
             viewport_sizing: viewport_owner::ViewportSizing::default(),
             observer_projections: BTreeMap::new(),
+            shared_focus: BTreeMap::new(),
         }
     }
 
@@ -21702,13 +21371,15 @@ exit 7"#
     async fn recordings_get_layouts_at_the_start_and_when_they_change() {
         let session_id = SessionId(crate::ids::new_uuid());
         let [first, second] = [crate::ids::new_uuid(), crate::ids::new_uuid()];
-        let mut manager =
-            manager_with_runtime(session_id, runtime_with_panes(&[first, second]));
+        let mut manager = manager_with_runtime(session_id, runtime_with_panes(&[first, second]));
         let sink = LayoutSink::default();
         manager.host.recording = Some(RecordingSinkHandle::new(sink.clone()));
 
         manager.record_layout_changes();
-        assert_eq!(sink.one_layout().layout, [RecordedNode::Pane { pane_id: first }]);
+        assert_eq!(
+            sink.one_layout().layout,
+            [RecordedNode::Pane { pane_id: first }]
+        );
         manager.record_layout_changes();
         assert_eq!(sink.take(), []);
 
@@ -21733,18 +21404,38 @@ exit 7"#
                 RecordedNode::Pane { pane_id: second },
             ]
         );
-        assert_eq!(split.size, Some(RecordedSize { cols: 120, rows: 40 }));
+        assert_eq!(
+            split.size,
+            Some(RecordedSize {
+                cols: 120,
+                rows: 40
+            })
+        );
         assert!(split.panes[0].size.cols < split.panes[1].size.cols);
 
-        manager.runtimes.get_mut(&session_id).unwrap().focused_pane_id = second;
+        manager
+            .runtimes
+            .get_mut(&session_id)
+            .unwrap()
+            .focused_pane_id = second;
         manager.record_layout_changes();
         assert_eq!(sink.one_layout().focused_pane_id, second);
 
-        let viewport = &mut manager.runtimes.get_mut(&session_id).unwrap().attach_viewport;
+        let viewport = &mut manager
+            .runtimes
+            .get_mut(&session_id)
+            .unwrap()
+            .attach_viewport;
         viewport.as_mut().unwrap().cols = 100;
         manager.record_layout_changes();
         let narrow = sink.one_layout();
-        assert_eq!(narrow.size, Some(RecordedSize { cols: 100, rows: 40 }));
+        assert_eq!(
+            narrow.size,
+            Some(RecordedSize {
+                cols: 100,
+                rows: 40
+            })
+        );
 
         // A recording that begins now has it too.
         manager.record_layouts();
@@ -22252,26 +21943,294 @@ exit 7"#
     }
 
     fn floating_surface(pane_id: Uuid, scope: FloatingPaneScope) -> FloatingSurfaceRuntime {
+        let rect = LayoutRect {
+            x: 1,
+            y: 1,
+            w: 10,
+            h: 5,
+        };
         FloatingSurfaceRuntime {
             id: crate::ids::new_uuid(),
             pane_id,
             anchor_pane_id: None,
             context_id: None,
             client_id: None,
-            rect: LayoutRect {
-                x: 1,
-                y: 1,
-                w: 10,
-                h: 5,
-            },
+            rect,
+            geometry: FloatingGeometry::at(rect, floating::area(None)),
             scope,
-            layer: FloatingPaneLayer::FloatingPane,
+            layer: bmux_pane_runtime_state::FloatingPaneLayer::FloatingPane,
             z: 0,
             visible: true,
             opaque: true,
             accepts_input: true,
-            cursor_owner: false,
         }
+    }
+
+    /// A manager with one session, whose tiled panes are the first `tiled` of `panes`
+    /// and whose other panes float, at the z of their order.
+    fn manager_with_floating(panes: &[Uuid], tiled: usize) -> (SessionId, SessionRuntimeManager) {
+        let session_id = SessionId(crate::ids::new_uuid());
+        let mut runtime = runtime_with_panes(panes);
+        let mut layout = PaneLayoutNode::Leaf { pane_id: panes[0] };
+        for pane in panes[..tiled].windows(2) {
+            assert!(layout.replace_leaf_with_split(
+                pane[0],
+                PaneSplitDirection::Vertical,
+                0.5,
+                pane[1]
+            ));
+        }
+        runtime.layout_root = Some(layout);
+        runtime.focused_pane_id = panes[0];
+        runtime.floating_surfaces = panes[tiled..]
+            .iter()
+            .zip(0..)
+            .map(|(pane, z)| FloatingSurfaceRuntime {
+                z,
+                ..floating_surface(*pane, FloatingPaneScope::PerSession)
+            })
+            .collect();
+        (session_id, manager_with_runtime(session_id, runtime))
+    }
+
+    fn new_panes<const N: usize>() -> [Uuid; N] {
+        std::array::from_fn(|_| crate::ids::new_uuid())
+    }
+
+    #[switchy_async::test]
+    async fn focusing_a_pane_that_is_not_floating_changes_nothing() {
+        let panes = new_panes::<3>();
+        let (session_id, mut manager) = manager_with_floating(&panes, 1);
+        let focus = FloatingPaneChange::Focus {
+            client: None,
+            raise: true,
+        };
+        manager
+            .change_floating_pane(session_id, panes[1], focus)
+            .unwrap();
+        let before = manager.list_floating_panes(session_id).unwrap();
+        assert!(before[0].cursor_owner && before[0].z > before[1].z);
+
+        for wrong in [panes[0], crate::ids::new_uuid()] {
+            manager
+                .change_floating_pane(session_id, wrong, focus)
+                .unwrap_err();
+        }
+        assert_eq!(manager.list_floating_panes(session_id).unwrap(), before);
+        assert_eq!(manager.runtimes[&session_id].focused_pane_id, panes[1]);
+    }
+
+    #[switchy_async::test]
+    async fn hiding_the_floating_panes_gives_the_focus_to_the_tiled_pane_it_came_from() {
+        let panes = new_panes::<4>();
+        let (session_id, mut manager) = manager_with_floating(&panes, 2);
+        let focused = |manager: &SessionRuntimeManager| {
+            let runtime = &manager.runtimes[&session_id];
+            (
+                runtime.focused_pane_id,
+                runtime
+                    .floating_surfaces
+                    .iter()
+                    .map(|surface| surface.visible)
+                    .collect::<Vec<_>>(),
+            )
+        };
+        manager
+            .runtimes
+            .get_mut(&session_id)
+            .unwrap()
+            .set_focus(panes[1]);
+        manager
+            .runtimes
+            .get_mut(&session_id)
+            .unwrap()
+            .set_focus(panes[2]);
+
+        let toggled = manager.toggle_floating_panes(session_id).unwrap();
+        assert_eq!(toggled, FloatingPanesToggled::Hidden);
+        assert_eq!(focused(&manager), (panes[1], vec![false, false]));
+        assert_eq!(
+            manager
+                .shown_floating_panes(session_id, None)
+                .unwrap()
+                .len(),
+            0
+        );
+        let scene = manager
+            .build_attach_scene_for_client(session_id, ClientId(crate::ids::new_uuid()))
+            .unwrap();
+        assert_eq!(scene.focus, AttachFocusTarget::Pane { pane_id: panes[1] });
+
+        let toggled = manager.toggle_floating_panes(session_id).unwrap();
+        assert_eq!(toggled, FloatingPanesToggled::Shown);
+        assert_eq!(focused(&manager), (panes[3], vec![true, true]));
+    }
+
+    #[switchy_async::test]
+    async fn panes_come_back_to_their_place_when_the_screen_grows_again() {
+        let panes = new_panes::<2>();
+        let (session_id, mut manager) = manager_with_floating(&panes, 1);
+        let resize = |manager: &mut SessionRuntimeManager, cols, rows| {
+            let runtime = manager.runtimes.get_mut(&session_id).unwrap();
+            runtime.attach_viewport = Some(AttachViewport {
+                cols,
+                rows,
+                top_inset: 0,
+                right_inset: 0,
+                bottom_inset: 0,
+                left_inset: 0,
+            });
+            manager.apply_stored_attach_viewport(session_id);
+            manager.list_floating_panes(session_id).unwrap()[0].rect
+        };
+        resize(&mut manager, 120, 40);
+        let cells = |cells| Some(FloatingLength::Cells(cells));
+        let place = FloatingPaneChange::Place(FloatingPlacement {
+            x: cells(70),
+            y: cells(20),
+            w: cells(40),
+            h: cells(15),
+        });
+        let placed = manager
+            .change_floating_pane(session_id, panes[1], place)
+            .unwrap()
+            .rect;
+        let small = resize(&mut manager, 50, 12);
+        assert!(
+            small.x + small.w <= 50 && small.y + small.h <= 12,
+            "{small:?}"
+        );
+        assert_eq!(resize(&mut manager, 120, 40), placed);
+        assert_eq!((placed.x, placed.y, placed.w, placed.h), (70, 20, 40, 15));
+    }
+
+    #[switchy_async::test]
+    async fn a_pane_floats_and_returns_without_a_new_program() {
+        let panes = new_panes::<2>();
+        let (session_id, mut manager) = manager_with_floating(&panes, 2);
+        let program = Arc::as_ptr(&manager.runtimes[&session_id].panes[&panes[0]].exited);
+        assert_eq!(
+            manager.toggle_pane_floating(session_id, None).unwrap(),
+            (panes[0], true)
+        );
+        manager
+            .toggle_pane_floating(session_id, Some(PaneSelector::ById(panes[1])))
+            .unwrap_err();
+        assert_eq!(
+            manager.toggle_pane_floating(session_id, None).unwrap(),
+            (panes[0], false)
+        );
+        let runtime = &manager.runtimes[&session_id];
+        assert_eq!(runtime.floating_surfaces.len(), 0);
+        assert_eq!(ordered_tiled_pane_ids(runtime), [panes[1], panes[0]]);
+        assert_eq!(program, Arc::as_ptr(&runtime.panes[&panes[0]].exited));
+    }
+
+    #[switchy_async::test]
+    async fn a_shared_pane_takes_the_focus_of_one_client_only() {
+        let panes = new_panes::<2>();
+        let (owner, mut manager) = manager_with_floating(&panes, 1);
+        let [tiled] = new_panes::<1>();
+        let other = SessionId(crate::ids::new_uuid());
+        let [here, there] = new_panes::<2>().map(ClientId);
+        let mut runtime = runtime_with_panes(&[tiled]);
+        runtime.layout_root = Some(PaneLayoutNode::Leaf { pane_id: tiled });
+        runtime.attached_clients.extend([here, there]);
+        manager.runtimes.insert(other, runtime);
+        manager.runtimes.get_mut(&owner).unwrap().floating_surfaces[0].scope =
+            FloatingPaneScope::ServerGlobal;
+
+        let focus = FloatingPaneChange::Focus {
+            client: Some(here),
+            raise: false,
+        };
+        manager
+            .change_floating_pane(other, panes[1], focus)
+            .unwrap();
+        assert_eq!(manager.shared_focus(other, here), Some((owner, panes[1])));
+        assert_eq!(manager.shared_focus(other, there), None);
+        let focus_of = |client| {
+            manager
+                .build_attach_scene_for_client(other, client)
+                .unwrap()
+                .focus
+        };
+        assert_eq!(
+            focus_of(here),
+            AttachFocusTarget::Pane { pane_id: panes[1] }
+        );
+        assert_eq!(focus_of(there), AttachFocusTarget::Pane { pane_id: tiled });
+    }
+
+    /// A pane of every session is placed on the screen of the session it is used in, also
+    /// where its own session is smaller and begins elsewhere.
+    #[switchy_async::test]
+    async fn a_shared_pane_is_placed_where_the_callers_session_shows_it() {
+        let panes = new_panes::<2>();
+        let (owner, mut manager) = manager_with_floating(&panes, 1);
+        let [tiled] = new_panes::<1>();
+        let other = SessionId(crate::ids::new_uuid());
+        let client = ClientId(crate::ids::new_uuid());
+        let mut runtime = runtime_with_panes(&[tiled]);
+        runtime.layout_root = Some(PaneLayoutNode::Leaf { pane_id: tiled });
+        runtime.attached_clients.insert(client);
+        manager.runtimes.insert(other, runtime);
+        let viewport = |cols, rows, left_inset| AttachViewport {
+            cols,
+            rows,
+            top_inset: 1,
+            right_inset: 0,
+            bottom_inset: 0,
+            left_inset,
+        };
+        let runtime = manager.runtimes.get_mut(&owner).unwrap();
+        runtime.floating_surfaces[0].scope = FloatingPaneScope::ServerGlobal;
+        runtime.attach_viewport = Some(viewport(80, 24, 0));
+        manager.runtimes.get_mut(&other).unwrap().attach_viewport = Some(viewport(200, 60, 20));
+
+        let shown = |manager: &SessionRuntimeManager| {
+            let listed = manager.shown_floating_panes(other, Some(client)).unwrap()[0].rect;
+            let scene = manager
+                .build_attach_scene_for_client(other, client)
+                .unwrap();
+            let surface = scene
+                .surfaces
+                .iter()
+                .find(|surface| surface.pane_id == Some(panes[1]))
+                .unwrap();
+            let rect = surface.rect;
+            assert_eq!(
+                (rect.x, rect.y, rect.w, rect.h),
+                (listed.x, listed.y, listed.w, listed.h)
+            );
+            (listed.x, listed.y, listed.w, listed.h)
+        };
+        let place = |manager: &mut SessionRuntimeManager, [x, y, w, h]: [Option<u16>; 4]| {
+            let cells = |cells: Option<u16>| cells.map(FloatingLength::Cells);
+            let placement = FloatingPlacement {
+                x: cells(x),
+                y: cells(y),
+                w: cells(w),
+                h: cells(h),
+            };
+            let place = FloatingPaneChange::Place(placement);
+            manager
+                .change_floating_pane(other, panes[1], place)
+                .unwrap();
+        };
+        place(&mut manager, [Some(150), Some(40), None, None]);
+        assert_eq!(shown(&manager), (150, 40, 10, 5));
+        place(&mut manager, [Some(149), Some(40), None, None]);
+        assert_eq!(shown(&manager), (149, 40, 10, 5));
+        place(&mut manager, [None, None, Some(30), Some(12)]);
+        assert_eq!(shown(&manager), (149, 40, 30, 12));
+        manager
+            .step_floating_size(other, panes[1], PaneResizeDirection::Left, 2)
+            .unwrap();
+        assert_eq!(shown(&manager), (147, 40, 32, 12));
+        // In its own session it is within reach.
+        let own = manager.list_floating_panes(owner).unwrap()[0].rect;
+        assert_eq!((own.x, own.y, own.w, own.h), (48, 12, 32, 12));
     }
 
     /// The keystroke path's visibility check agrees with the scene it stands
@@ -22413,8 +22372,7 @@ exit 7"#
         // This fixture inserts attached_clients directly rather than using the
         // attach path, so establish the same authenticated producer membership
         // before exercising its cross-session routing behavior.
-        crate::private_input::register_producer(host, owner_pane_id, client_id.0)
-            .unwrap();
+        crate::private_input::register_producer(host, owner_pane_id, client_id.0).unwrap();
 
         let written = bmux_pane_runtime_state::SessionRuntimeManagerApi::write_input_to_pane(
             &adapter,
@@ -22494,8 +22452,7 @@ exit 7"#
         // This fixture inserts attached_clients directly rather than using the
         // attach path, so establish the same authenticated producer membership
         // before exercising its cross-session routing behavior.
-        crate::private_input::register_producer(host, owner_pane_id, client_id.0)
-            .unwrap();
+        crate::private_input::register_producer(host, owner_pane_id, client_id.0).unwrap();
 
         let write = || {
             bmux_pane_runtime_state::SessionRuntimeManagerApi::write_input_to_pane(
@@ -24450,14 +24407,15 @@ exit 7"#
         let images = Arc::clone(&runtime.panes[&pane].image_registry);
         let manager = Arc::new(Mutex::new(manager_with_runtime(session, runtime)));
         let mut host = PaneRuntimeHost::detached();
-        host.image_contents.set_capabilities(Arc::new(move |client| {
-            let locality = if client == remote.0 {
-                ConnectionLocality::Remote(CompressionPolicy::default())
-            } else {
-                ConnectionLocality::Local
-            };
-            Some(compression_capabilities(locality).into())
-        }));
+        host.image_contents
+            .set_capabilities(Arc::new(move |client| {
+                let locality = if client == remote.0 {
+                    ConnectionLocality::Remote(CompressionPolicy::default())
+                } else {
+                    ConnectionLocality::Local
+                };
+                Some(compression_capabilities(locality).into())
+            }));
         host.install_runtime(|handles| {
             handles.padding = Some(PanePaddingRuntimeHandle(Arc::clone(&manager)));
             handles.session = Some(bmux_pane_runtime_state::SessionRuntimeManagerHandle::new(
@@ -24529,7 +24487,10 @@ exit 7"#
                 .unwrap();
             }
             assert!(sent == sixel, "the content arrives whole");
-            assert_eq!(bmux_image::ImageBytes::from(sent).checksum(), content.checksum);
+            assert_eq!(
+                bmux_image::ImageBytes::from(sent).checksum(),
+                content.checksum
+            );
 
             // Replaced meanwhile, it is still served from the cache; after the next deltas
             // it is not, and what a client was told of another client's is no use to it.
@@ -24828,7 +24789,11 @@ exit 7"#
             };
             assert_eq!(charged.load(Ordering::Acquire), held, "{case}");
         }
-        assert_eq!(without_bytes, [] as [&str; 0], "captured without their bytes");
+        assert_eq!(
+            without_bytes,
+            [] as [&str; 0],
+            "captured without their bytes"
+        );
     }
 
     /// The placement of the capture's one image names bytes its holder, and nobody else, can
@@ -24865,7 +24830,10 @@ exit 7"#
         }
         let (epoch, placed) = placed.remove(0);
         assert_eq!(placed.hidden_rows, 0);
-        assert_eq!((placed.image.position_row, placed.image.position_col), (0, 0));
+        assert_eq!(
+            (placed.image.position_row, placed.image.position_col),
+            (0, 0)
+        );
         assert_eq!(placed.image.cell_rows, expected.cell_rows);
         let content = placed.image.content;
         let part = contents::content_part(dispatch, session.0, epoch, content.id, 0, 1 << 20)
@@ -24875,9 +24843,8 @@ exit 7"#
         assert_eq!(part.data, *expected.raw_data);
         assert_eq!(content.length, part.data.len() as u64);
 
-        let part = |client| {
-            image_contents::part(host, (session, epoch, content.id), 0, 1 << 20, client)
-        };
+        let part =
+            |client| image_contents::part(host, (session, epoch, content.id), 0, 1 << 20, client);
         assert!(matches!(
             part(ClientId::new()),
             Err(ContentError::NotAttached)
@@ -26809,9 +26776,10 @@ exit 7"#
             pane_id: tiled_pane_id,
         });
         runtime.focused_pane_id = floating_pane_id;
-        let mut surface = floating_surface(floating_pane_id, FloatingPaneScope::PerSession);
-        surface.cursor_owner = true;
-        runtime.floating_surfaces = vec![surface];
+        runtime.floating_surfaces = vec![floating_surface(
+            floating_pane_id,
+            FloatingPaneScope::PerSession,
+        )];
         runtime
             .panes
             .get(&floating_pane_id)
@@ -26852,12 +26820,6 @@ exit 7"#
         assert!(!publish_all);
         let runtime = manager.runtimes.get(&session_id).expect("runtime remains");
         assert_eq!(runtime.focused_pane_id, tiled_pane_id);
-        assert!(
-            runtime
-                .floating_surfaces
-                .iter()
-                .all(|surface| !surface.cursor_owner)
-        );
     }
 
     #[switchy_async::test]
@@ -26899,7 +26861,7 @@ exit 7"#
             image_budget: bmux_image::registry::ImageBudget::new(0),
         };
 
-        let result = manager.close_floating_pane(session_id, floating_pane_id);
+        let result = manager.close_pane(session_id, Some(PaneSelector::ById(floating_pane_id)));
 
         assert!(result.is_err());
         assert!(manager.runtimes.contains_key(&session_id));
@@ -27032,7 +26994,7 @@ exit 7"#
     #[switchy_async::test]
     async fn a_pane_has_focus_while_any_focused_client_shows_it() {
         use bmux_pane_runtime_state::SessionRuntimeManagerApi as _;
-        let (adapter, [tab, _], _, mut panes) = focus_fixture();
+        let (adapter, [tab, _], [_, right, _], mut panes) = focus_fixture();
         let clients = [(); 2].map(|()| ClientId(crate::ids::new_uuid()));
         let [one, two] = clients;
         adapter.begin_attach(tab, one).unwrap();
@@ -27080,6 +27042,25 @@ exit 7"#
         adapter.end_attach(tab, kiosk);
         adapter.begin_attach(tab, kiosk).unwrap();
         assert_eq!(told(&mut panes), ["", "", ""], "it cannot type");
+
+        // Nor does it take over the floating pane another client left.
+        adapter.end_attach(tab, kiosk);
+        with_padding_manager(&adapter.inner, |manager| {
+            manager.runtimes.get_mut(&tab).unwrap().floating_surfaces =
+                vec![floating_surface(right, FloatingPaneScope::ClientGlobal)];
+            Ok(())
+        })
+        .unwrap();
+        let owner = || {
+            with_padding_manager(&adapter.inner, |manager| {
+                Ok(manager.runtimes[&tab].floating_surfaces[0].client_id)
+            })
+            .unwrap()
+        };
+        adapter.begin_attach(tab, kiosk).unwrap();
+        assert_eq!(owner(), None);
+        adapter.begin_attach(tab, one).unwrap();
+        assert_eq!(owner(), Some(one));
     }
 
     /// A program that turns the mode on reads the focus its pane has, and each change, but never
@@ -27124,7 +27105,11 @@ exit 7"#
 
         let client = ClientId(crate::ids::new_uuid());
         let mut attach = |attached: bool| {
-            let clients = &mut manager.runtimes.get_mut(&session_id).unwrap().attached_clients;
+            let clients = &mut manager
+                .runtimes
+                .get_mut(&session_id)
+                .unwrap()
+                .attached_clients;
             if attached {
                 clients.insert(client);
             } else {
@@ -27152,10 +27137,7 @@ exit 7"#
         wait_for_screen(&grid, "three^[[201~.").await;
         attach(true);
         wait_for_screen(&grid, "three^[[201~.^[[I").await;
-        assert_eq!(
-            screen(&grid),
-            format!("{shown}^[[200~three^[[201~.^[[I")
-        );
+        assert_eq!(screen(&grid), format!("{shown}^[[200~three^[[201~.^[[I"));
     }
 
     /// The clients plugin's publications reach the panes; while it is not running, every client
@@ -27218,28 +27200,96 @@ exit 7"#
     #[switchy_async::test]
     async fn a_focused_floating_pane_takes_focus_from_the_pane_below() {
         use bmux_pane_runtime_state::SessionRuntimeManagerApi as _;
-        let (adapter, [tab, _], [tiled, floating, _], mut panes) = focus_fixture();
+        for closed in [false, true] {
+            let (adapter, tab, [tiled, floating], mut panes) =
+                floating_focus_fixture(FloatingPaneScope::PerSession);
+            adapter
+                .begin_attach(tab, ClientId(crate::ids::new_uuid()))
+                .unwrap();
+            assert_eq!(told(&mut panes), ["I", "", ""]);
+            let focus = FloatingPaneChange::Focus {
+                client: None,
+                raise: false,
+            };
+            adapter.change_floating_pane(tab, floating, focus).unwrap();
+            assert_eq!(told(&mut panes), ["O", "I", ""]);
+            adapter.toggle_floating_panes(tab).unwrap();
+            assert_eq!(told(&mut panes), ["I", "O", ""], "hidden");
+            adapter.toggle_floating_panes(tab).unwrap();
+            assert_eq!(told(&mut panes), ["O", "I", ""], "shown");
+            if closed {
+                adapter
+                    .close_pane(tab, Some(PaneSelector::ById(floating)))
+                    .unwrap();
+                assert_eq!(told(&mut panes)[0], "I", "the floating pane closed");
+            } else {
+                end_program(&adapter, tab, floating);
+                assert_eq!(told(&mut panes), ["I", "O", ""], "its program ended");
+            }
+            let focused = with_padding_manager(&adapter.inner, |manager| {
+                Ok(manager.runtimes[&tab].focused_pane_id)
+            });
+            assert_eq!(focused.unwrap(), tiled);
+        }
+    }
+
+    /// A pane of every session has the focus of the clients that are in it, and the pane
+    /// below keeps that of the others.
+    #[switchy_async::test]
+    async fn a_shared_floating_pane_has_the_focus_of_the_clients_in_it() {
+        use bmux_pane_runtime_state::SessionRuntimeManagerApi as _;
+        let (adapter, tab, [_, shared], mut panes) =
+            floating_focus_fixture(FloatingPaneScope::ServerGlobal);
+        let [one, two] = [(); 2].map(|()| ClientId(crate::ids::new_uuid()));
+        let focus = |client| {
+            let change = FloatingPaneChange::Focus {
+                client: Some(client),
+                raise: false,
+            };
+            adapter.change_floating_pane(tab, shared, change).unwrap();
+        };
+        adapter.begin_attach(tab, one).unwrap();
+        adapter.begin_attach(tab, two).unwrap();
+        assert_eq!(told(&mut panes), ["I", "", ""]);
+        focus(one);
+        assert_eq!(told(&mut panes), ["", "I", ""], "one in each");
+        focus(two);
+        assert_eq!(told(&mut panes), ["O", "", ""], "both in it");
+        end_program(&adapter, tab, shared);
+        assert_eq!(told(&mut panes), ["I", "O", ""], "its program ended");
+    }
+
+    /// [`focus_fixture`]'s first session, whose second pane floats with `scope`.
+    fn floating_focus_fixture(
+        scope: FloatingPaneScope,
+    ) -> (
+        ServerSessionRuntimeAdapter,
+        SessionId,
+        [Uuid; 2],
+        [ToldFocus; 3],
+    ) {
+        let (adapter, [tab, _], [tiled, floating, _], panes) = focus_fixture();
         with_padding_manager(&adapter.inner, |manager| {
             let runtime = manager.runtimes.get_mut(&tab).unwrap();
             runtime.layout_root = Some(PaneLayoutNode::Leaf { pane_id: tiled });
-            runtime.floating_surfaces =
-                vec![floating_surface(floating, FloatingPaneScope::PerSession)];
+            runtime.floating_surfaces = vec![floating_surface(floating, scope)];
             Ok(())
         })
         .unwrap();
-        adapter
-            .begin_attach(tab, ClientId(crate::ids::new_uuid()))
-            .unwrap();
-        assert_eq!(told(&mut panes), ["I", "", ""]);
-        adapter.focus_floating_pane(tab, floating).unwrap();
-        assert_eq!(told(&mut panes), ["O", "I", ""]);
+        (adapter, tab, [tiled, floating], panes)
+    }
+
+    /// The program of `pane` ended, as its exit handler finds it.
+    fn end_program(adapter: &ServerSessionRuntimeAdapter, session: SessionId, pane: Uuid) {
         with_padding_manager(&adapter.inner, |manager| {
-            manager.reconcile_exited_pane_focus(tab, floating);
+            manager.runtimes[&session].panes[&pane]
+                .exited
+                .store(true, Ordering::SeqCst);
+            manager.reconcile_exited_pane_focus(session, pane);
             manager.update_pane_focus();
             Ok(())
         })
         .unwrap();
-        assert_eq!(told(&mut panes), ["I", "O", ""], "the floating pane ended");
     }
 
     /// A pane's grid's modes, as input routing sees them.
@@ -29920,7 +29970,11 @@ exit 7"#
             .set(Instant::now().checked_sub(RAW_READ_LEASE * 2).unwrap());
         output.push_parsed(b"after", between);
         assert!(output.data.is_empty());
-        assert_eq!(output.allocated_bytes(), 0, "the burst's window is released");
+        assert_eq!(
+            output.allocated_bytes(),
+            0,
+            "the burst's window is released"
+        );
     }
 
     #[test]

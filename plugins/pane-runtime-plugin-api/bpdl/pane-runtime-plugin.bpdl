@@ -1127,6 +1127,84 @@ interface pane-runtime-commands {
     ) -> result<session-ack, session-runtime-command-error>;
 }
 
+// Floating panes: what `pane-runtime-commands` cannot say about them. A pane is
+// placed in cells of the caller's screen or in shares of the area the panes
+// have, and always kept within that area; it gets its own place and size back
+// when there is room again. A pane of every client or session can be changed
+// from every session.
+@capability(PANE_RUNTIME_WRITE)
+@access(input)
+interface pane-runtime-floating-v1 {
+    // `share` is a percentage; more than 100 counts as 100.
+    variant floating-length {
+        cells { count: u16 },
+        percent { share: u8 },
+    }
+
+    // What is left out stays as it is. A new pane is in the middle and takes
+    // 60 percent of the area.
+    record floating-placement {
+        x: floating-length?,
+        y: floating-length?,
+        w: floating-length?,
+        h: floating-length?,
+    }
+
+    // Without a program the pane runs the shell; without `z` it is above the
+    // session's other floating panes. A pane of scope `per_pane` belongs to
+    // `target`, or else to the focused pane.
+    record floating-pane-options {
+        target: uuid?,
+        placement: floating-placement,
+        z: i32?,
+        layer: string?,
+        scope: string?,
+        name: string?,
+        program: string?,
+        args: list<string>,
+        cwd: string?,
+    }
+
+    command create-pane(session_id: uuid, options: floating-pane-options)
+        -> result<pane-runtime-commands.floating-pane-ack, pane-runtime-commands.pane-command-error>;
+
+    // Move and resize a pane in one step.
+    command place-pane(session_id: uuid, pane_id: uuid, placement: floating-placement)
+        -> result<pane-runtime-commands.floating-pane-ack, pane-runtime-commands.pane-command-error>;
+
+    // Focus a pane and raise it above the others, as a click does.
+    command activate-pane(session_id: uuid, pane_id: uuid)
+        -> result<pane-runtime-commands.floating-pane-ack, pane-runtime-commands.pane-command-error>;
+
+    enum panes-toggled { shown, hidden, empty }
+
+    // Hide the floating panes of the session's tab, or show them when all are
+    // hidden. Their programs go on running. `empty`: the tab has none. Panes
+    // of every client or session stay as they are.
+    command toggle-panes(session_id: uuid)
+        -> result<panes-toggled, pane-runtime-commands.pane-command-error>;
+
+    record pane-floated {
+        pane_id: uuid,
+        floating: bool,
+    }
+
+    // Take a tiled pane (the focused one, unless `target` names another) out of
+    // the layout, or put a floating one into it. Its program goes on running.
+    command toggle-pane-floating(session_id: uuid, target: uuid?)
+        -> result<pane-floated, pane-runtime-commands.pane-command-error>;
+}
+
+@capability(PANE_RUNTIME_READ)
+@access(observe)
+interface pane-runtime-floating-state-v1 {
+    // The floating panes the session shows the caller, in the order they were
+    // created, in cells of its screen as `place-pane` takes them.
+    // `cursor_owner` is the caller's focused pane.
+    query shown-panes(session_id: uuid)
+        -> result<list<pane-runtime-state.floating-pane-summary>, pane-runtime-commands.pane-command-error>;
+}
+
 // Which attached client sizes a session. Every client that may resize the
 // session (`pane.resize`) reports its viewport with `attach-set-viewport`; the
 // session uses one report, picked by the pane-runtime `viewport.sizing`
@@ -2224,6 +2302,8 @@ world pane-runtime {
     provide pane-runtime-readiness-v1;
     provide pane-runtime-state;
     provide pane-runtime-commands;
+    provide pane-runtime-floating-v1;
+    provide pane-runtime-floating-state-v1;
     provide attach-runtime-commands;
     provide attach-viewport-owner-v1;
     provide attach-client-restrictions-v1;

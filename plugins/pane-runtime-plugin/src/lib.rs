@@ -301,6 +301,8 @@ impl Plugin for PaneRuntimePlugin {
             .provide_with_service_context::<dyn bmux_pane_runtime_plugin_api::attach_viewport_owner_v1::v1::AttachViewportOwnerV1>()
             .provide_with_service_context::<dyn bmux_pane_runtime_plugin_api::pane_runtime_state::v1::PaneRuntimeState>()
             .provide_with_service_context::<dyn bmux_pane_runtime_plugin_api::pane_runtime_commands::v1::PaneRuntimeCommands>()
+            .provide_with_service_context::<dyn bmux_pane_runtime_plugin_api::pane_runtime_floating_v1::v1::PaneRuntimeFloatingV1>()
+            .provide_with_service_context::<dyn bmux_pane_runtime_plugin_api::pane_runtime_floating_state_v1::v1::PaneRuntimeFloatingStateV1>()
             .provide_with_service_context::<dyn bmux_pane_runtime_plugin_api::pane_runtime_execution_v4::v1::PaneRuntimeExecutionV4>()
             .provide_with_service_context::<dyn bmux_pane_runtime_plugin_api::pane_runtime_environment_v1::v1::PaneRuntimeEnvironmentV1>()
             .provide_with_service_context::<dyn bmux_pane_runtime_plugin_api::pane_runtime_pointer_grid_v3::v1::PaneRuntimePointerGridV3>()

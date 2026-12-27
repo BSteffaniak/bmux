@@ -1692,6 +1692,7 @@ fn classify_action(action: &str) -> PolicyActionKind {
         | "pane.floating.lower"
         | "pane.floating.set_z"
         | "pane.floating.set_layer"
+        | "pane.floating.toggle"
         | "follow"
         | "unfollow"
         | "context.create"
