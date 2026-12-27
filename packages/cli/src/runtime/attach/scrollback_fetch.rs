@@ -601,6 +601,15 @@ pub(super) async fn live_window(
             screen_rows: usize::from(decoded.height),
             images: Vec::new(),
             projection_width: usize::from(decoded.width),
+            row_places: decoded.row_places.map_or_default(|places| {
+                places
+                    .into_iter()
+                    .map(|(line, column)| bmux_terminal_grid::SearchPlace {
+                        line,
+                        column: column as usize,
+                    })
+                    .collect()
+            }),
             row_anchors: Vec::new(),
             palette: grid.palette().clone(),
             scrollback_offset: window.scrollback_offset,
@@ -688,6 +697,7 @@ mod tests {
             screen_rows: 0,
             images: Vec::new(),
             projection_width: 80,
+            row_places: Vec::new(),
             row_anchors: vec![CapturedHistoryAnchor {
                 capture_id: Uuid::new_v4(),
                 line_index: 50,

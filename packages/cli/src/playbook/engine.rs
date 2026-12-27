@@ -1353,6 +1353,7 @@ mod tests {
                 offset: window.scrollback_offset,
                 cursor: bmux_attach_pipeline::AttachScrollbackCursor { row: 0, col: 0 },
                 selection_anchor: None,
+                selection_shape: bmux_attach_pipeline::SelectionShape::Characters,
                 captured_selection: None,
                 pin: Some(pin),
                 opened_by_mouse: false,

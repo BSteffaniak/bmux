@@ -3164,6 +3164,7 @@ pub(super) fn history_window(width: usize, rows: usize, offset: usize) -> PaneSc
         screen_rows: 0,
         images: Vec::new(),
         projection_width: width,
+        row_places: Vec::new(),
         row_anchors: Vec::new(),
         palette: bmux_terminal_grid::StylePalette::default(),
         scrollback_offset: offset,

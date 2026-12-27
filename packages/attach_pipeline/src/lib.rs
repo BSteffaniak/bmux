@@ -65,7 +65,7 @@ pub use types::{
     AttachCursorState, AttachPaneMouseProtocolHints, AttachScrollbackCursor,
     AttachScrollbackPosition, CapturedHistoryAnchor, PaneRect, PaneRenderBuffer,
     PaneScrollbackView, PaneScrollbackViews, PaneScrollbackWindow, ScrollbackCapture,
-    ScrollbackPin, ScrollbackViewportBase, TerminalGraphicsCache,
+    ScrollbackPin, ScrollbackViewportBase, SearchMark, SelectionShape, TerminalGraphicsCache,
 };
 
 pub fn apply_attach_output_chunk(

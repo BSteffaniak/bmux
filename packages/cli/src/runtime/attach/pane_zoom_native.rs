@@ -1380,16 +1380,15 @@ mod history_tests {
             cells: 4096,
             bytes: 65536,
         };
-        let mut content = terminal
-            .grid()
-            .capture_viewport(capture.as_u128(), budget)
-            .unwrap();
+        let grid = terminal.grid();
+        let mut content = grid.capture_viewport(capture.as_u128(), budget).unwrap();
         content.prepare(4, budget).unwrap();
         let rows = content.tail(4, 65536).unwrap();
         let window = PaneScrollbackWindow {
             screen_rows: 0,
             images: vec![],
             projection_width: 4,
+            row_places: Vec::new(),
             row_anchors: rows
                 .anchors
                 .iter()
@@ -1399,7 +1398,7 @@ mod history_tests {
                     column: anchor.column,
                 })
                 .collect(),
-            palette: terminal.grid().palette().clone(),
+            palette: grid.palette().clone(),
             rows: rows.rows,
             scrollback_offset: 0,
             max_scrollback_offset: 10,
@@ -1419,6 +1418,7 @@ mod history_tests {
                 offset: 1,
                 cursor: bmux_attach_pipeline::AttachScrollbackCursor { row: 0, col: 0 },
                 selection_anchor: None,
+                selection_shape: bmux_attach_pipeline::SelectionShape::Characters,
                 captured_selection: None,
                 pin: Some(pin),
                 opened_by_mouse: false,
@@ -1480,6 +1480,7 @@ mod history_tests {
                 screen_rows: 0,
                 images: vec![],
                 projection_width: top.content.width(),
+                row_places: Vec::new(),
                 row_anchors: top
                     .content
                     .anchors()

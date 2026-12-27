@@ -193,6 +193,7 @@ impl PaneZoomHistoryProjection {
                 screen_rows: window.screen_rows,
                 images: window.images.clone(),
                 projection_width: window.projection_width,
+                row_places: window.row_places.clone(),
                 row_anchors: window.row_anchors.clone(),
                 palette: window.palette.clone(),
                 scrollback_offset: window.scrollback_offset,
@@ -1204,6 +1205,7 @@ mod tests {
             screen_rows: 0,
             images: Vec::new(),
             projection_width: 8,
+            row_places: Vec::new(),
             row_anchors: capture
                 .content
                 .anchors
