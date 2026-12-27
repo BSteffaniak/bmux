@@ -110,7 +110,9 @@ common pane/window keys) as your active profile. As in tmux, the prefix and one
 key run one command, then keys go to the pane again; `ctrl+b ctrl+b` sends one
 `ctrl+b`. Your own keys belong in `[keybindings.runtime]`; those in
 `[keybindings.modes.normal.bindings]` work after the prefix too, as long as no
-key enters mode `normal`.
+key enters mode `normal`. `ctrl+b *` opens a
+[floating pane](floating-panes.md), or hides and shows those of the tab, and
+`ctrl+b @` floats or tiles the active pane.
 
 ## Quick Preset: zellij
 
@@ -123,12 +125,13 @@ This enables supported equivalents of Zellij's canonical keybindings while
 keeping terminal input in passthrough mode. Zellij's temporary pane, tab,
 resize, and scroll modes are represented as sequential bmux chords such as
 `ctrl+p h`, `ctrl+t n`, `ctrl+n +`, and `ctrl+s`. Direct global bindings such
-as `alt+h` and `alt+n` remain global.
+as `alt+h` and `alt+n` remain global. `ctrl+p w` and `alt+f` open, hide and show
+[floating panes](floating-panes.md); `ctrl+p e` floats or tiles the active pane.
 
 The profile follows Zellij's upstream `zellij-utils/assets/config/default.kdl`
 as its source of truth. Actions without a meaningful bmux equivalent are
 omitted rather than mapped to unrelated behavior. These currently include
-locked mode, pane/tab renaming, floating and stacked panes, pane movement and
+locked mode, pane/tab renaming, stacked panes, pane movement and
 groups, synchronized tabs, scrollback editing/search, session-manager UI, and
 writing a literal mode-prefix key. The profile turns the prefix off
 (`prefix = ""`), so `ctrl+a` goes to the program in the pane. Personal prefix

@@ -4664,6 +4664,10 @@ active_profile = "zellij_compat"
             Some(&"focus_left_pane".to_string())
         );
         assert_eq!(
+            insert_bindings.get("ctrl+p w"),
+            Some(&"plugin:bmux.tabs:toggle-floating-panes".to_string())
+        );
+        assert_eq!(
             insert_bindings.get("ctrl+t n"),
             Some(&"plugin:bmux.tabs:new-tab".to_string())
         );

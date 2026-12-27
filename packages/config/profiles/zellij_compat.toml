@@ -7,6 +7,7 @@ prefix = "" # Zellij has none: ctrl+a belongs to the program in the pane.
 [keybindings.modes.insert.bindings]
 # Pane mode (Ctrl+p)
 "ctrl+p down"  = "focus_down_pane"
+"ctrl+p e"     = "plugin:bmux.tabs:toggle-pane-floating"
 "ctrl+p f"     = "zoom_pane"
 "ctrl+p h"     = "focus_left_pane"
 "ctrl+p j"     = "focus_down_pane"
@@ -18,6 +19,7 @@ prefix = "" # Zellij has none: ctrl+a belongs to the program in the pane.
 "ctrl+p r"     = "split_focused_vertical"
 "ctrl+p right" = "focus_right_pane"
 "ctrl+p up"    = "focus_up_pane"
+"ctrl+p w"     = "plugin:bmux.tabs:toggle-floating-panes"
 "ctrl+p x"     = "plugin:bmux.tabs:close-active-pane"
 
 # Tab mode (Ctrl+t)
@@ -61,6 +63,7 @@ prefix = "" # Zellij has none: ctrl+a belongs to the program in the pane.
 [keybindings.global]
 "alt+="     = "increase_split"
 "alt+down"  = "focus_down_pane"
+"alt+f"     = "plugin:bmux.tabs:toggle-floating-panes"
 "alt+h"     = "focus_left_pane"
 "alt+j"     = "focus_down_pane"
 "alt+k"     = "focus_up_pane"
