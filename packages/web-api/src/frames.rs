@@ -370,8 +370,21 @@ pub fn open_all<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>) -> JsResult<(
 /// document); the next use opens a new one.
 fn close(state: &State, element: NodeId) {
     let closed = state.frame.children.borrow_mut().remove(&element);
-    if closed.is_some() {
+    if let Some(child) = closed {
+        if let Some(child) = child {
+            close_requests(&child);
+        }
         state.host.close_frame(element);
+    }
+}
+
+/// Closes the open requests of `state`'s document and of those in its frames.
+pub fn close_requests(state: &State) {
+    if let Some(requests) = state.host.requests() {
+        requests.close_all();
+    }
+    for child in state.frame.children.borrow().values().flatten() {
+        close_requests(child);
     }
 }
 

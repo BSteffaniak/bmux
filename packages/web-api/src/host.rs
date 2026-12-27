@@ -518,6 +518,11 @@ pub trait WebHost {
             body,
         })
     }
+    /// The document's requests that go on beside the page. `None` (the default): scripts wait in
+    /// [`Self::fetch_request`] for each whole response.
+    fn requests(&self) -> Option<&dyn crate::PageRequests> {
+        None
+    }
     /// `URL.createObjectURL` added a blob URL (`blob:<origin>/<uuid>`) to the document's
     /// blob URL store, for the document's own loads of it (images, styles, scripts). Script
     /// `fetch()` and `XMLHttpRequest` read blob URLs from the bindings' own store, so the

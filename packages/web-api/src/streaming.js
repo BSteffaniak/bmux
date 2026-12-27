@@ -119,6 +119,39 @@
     holder._body = null;
     return holder._stream;
   }
+  // Makes the stream of a body that is still in the network, for the first or another of those
+  // that share it.
+  function openRemote(holder) {
+    const { internals } = standard();
+    const remote = holder._remote;
+    let stream;
+    if (remote.whole) {
+      let isRead = false;
+      stream = internals.ofPieces(() => {
+        if (isRead) return Promise.resolve();
+        isRead = true;
+        return env.then.call(remote.whole, (bytes) => (bytes.length === 0 ? undefined : { __proto__: null, bytes: bytes.slice() }));
+      }, () => Promise.resolve());
+    } else {
+      stream = remote.rest || ofRemote(remote);
+      remote.rest = null;
+      if (remote.holders > 1) [stream, remote.rest] = internals.tee(stream);
+    }
+    remote.holders--;
+    holder._remote = null;
+    holder._stream = stream;
+    return stream;
+  }
+  function ofRemote(remote) {
+    const { internals } = standard();
+    const read = () => new Promise((resolve, reject) => {
+      env.readRemote(remote, false, (bytes) => resolve(bytes && { __proto__: null, bytes }), reject);
+    });
+    const stream = internals.ofPieces(read, () => { env.closeRemote(remote); return Promise.resolve(); });
+    if (remote.failure) internals.fail(stream, remote.failure.reason);
+    else remote.fail = (reason) => internals.fail(stream, reason);
+    return stream;
+  }
   function take(holder) {
     try { return standard().internals.readAll(fresh(holder)); } catch (e) { return Promise.reject(e); }
   }
@@ -149,6 +182,6 @@
     classes: () => standard().classes,
     ofBytes: (bytes) => standard().internals.ofBytes(bytes),
     isUsed: (holder) => standard().internals.isDisturbed(holder._stream),
-    isStream, transfer, decode, setBody, open, take, tee, checkRequest, move, cloneRequest,
+    isStream, transfer, decode, setBody, open, openRemote, take, tee, checkRequest, move, cloneRequest,
   };
 })

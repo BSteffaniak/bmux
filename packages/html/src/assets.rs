@@ -21,10 +21,11 @@ use bmux_web_fetch::csp_report::{
 };
 use bmux_web_fetch::headers::HeaderList;
 use bmux_web_fetch::page::{PageFetcher, ScriptRequest};
+use bmux_web_fetch::transport::Streaming;
 use bmux_web_fetch::{
-    BlobEntry, BlockingTransport, Destination, FetchClient, FetchConfig, FetchHost, FileData,
-    HttpRequest, HttpResponse, MimeType, NetworkError, NetworkErrorKind, ReferrerPolicy, Request,
-    ResourcePolicy, Response, StaticHost, Url,
+    BlobEntry, BlockingTransport, Destination, FetchClient, FetchConfig, FetchHost, Fetcher,
+    FileData, HttpRequest, HttpResponse, MimeType, NetworkError, NetworkErrorKind, ReferrerPolicy,
+    Request, ResourcePolicy, Response, StaticHost, StreamingTransport, Url,
 };
 
 use crate::models::{ErrorKind, HtmlError, PagePolicy, ViolationDetail};
@@ -81,6 +82,13 @@ pub struct NetworkHooks {
     /// wrapped in `Blocking`, or a host's own client). Fetch adds cookies, caching,
     /// redirects, CORS and the policy checks around it.
     pub transport: Option<Arc<dyn BlockingTransport>>,
+    /// Performs the exchanges of scripts' `fetch()` beside the page, whose responses scripts
+    /// then get while they come. Without it a script's request holds the page until its whole
+    /// response is there.
+    pub streaming: Option<Arc<dyn StreamingTransport>>,
+    /// Called when something came for a script: `Document::next_wake` is due then. It may be
+    /// called on any thread, also while the document works, so it must not call the document.
+    pub wake: Option<Arc<dyn Fn() + Send + Sync>>,
     /// The embedder's side of fetch: the clock, `blob:` URLs, other `file:` URLs, other
     /// custom schemes and CSP violation reports. Page assets under the document's
     /// directory are still answered by the resolver first.
@@ -95,6 +103,8 @@ impl std::fmt::Debug for NetworkHooks {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("NetworkHooks")
             .field("transport", &self.transport.is_some())
+            .field("streaming", &self.streaming.is_some())
+            .field("wake", &self.wake.is_some())
             .field("host", &self.host.is_some())
             .field("config", &self.config.is_some())
             .finish()
@@ -474,15 +484,38 @@ struct DocumentState {
     csp_generation: u64,
 }
 
+/// Bodies that the scripts of one document may have open at once; further requests wait.
+pub const MAX_OPEN_BODIES: usize = 64;
+
 /// One document's fetchers: page assets on the host's own schemes (`file:`, `bmux-page:`),
 /// whose origins are opaque so every such fetch would count as cross-origin, skip opaque
 /// response blocking; everything else gets the configured fetch.
 struct Fetchers {
     network: PageFetcher<SharedTransport>,
     local: PageFetcher<SharedTransport>,
+    /// What `network` fetches for scripts that read while it comes.
+    // (Only scripts open requests.)
+    #[cfg_attr(not(any(feature = "bmux_js", feature = "quickjs")), allow(dead_code))]
+    streaming: Option<Fetcher<Streaming>>,
 }
 
 impl Fetchers {
+    fn new(
+        network: PageFetcher<SharedTransport>,
+        local: PageFetcher<SharedTransport>,
+        hooks: &NetworkHooks,
+    ) -> Self {
+        let streaming = hooks.streaming.clone().map(|transport| {
+            let fetcher = network.fetcher().as_async();
+            fetcher.streaming(Streaming(transport), MAX_OPEN_BODIES)
+        });
+        Self {
+            network,
+            local,
+            streaming,
+        }
+    }
+
     fn for_url(&self, url: &str, base: &Url) -> &PageFetcher<SharedTransport> {
         let local = Url::parse_with_base(url, Some(base)).is_ok_and(|url| is_local_scheme(&url));
         if local { &self.local } else { &self.network }
@@ -660,7 +693,7 @@ impl AssetLoader {
             directory,
             policy,
             resolver,
-            fetchers: Arc::new(Mutex::new(Fetchers { network, local })),
+            fetchers: Arc::new(Mutex::new(Fetchers::new(network, local, hooks))),
             document: Arc::new(Mutex::new(DocumentState::default())),
             reports: hooks.host.clone(),
             network: hooks.clone(),
@@ -1157,6 +1190,39 @@ impl AssetLoader {
             .network
             .fetch_script(&request)
             .map_err(|e| format!("{}: {}", request.url, e.message))
+    }
+
+    /// Opens a script's request beside the page, if the host can and it is one for the network.
+    /// The checks are those of [`Self::fetch_script`], and all are done when the head comes.
+    #[cfg(any(feature = "bmux_js", feature = "quickjs"))]
+    pub fn open_script(
+        &self,
+        request: &ScriptRequest,
+    ) -> Option<crate::quickjs::requests::Opening> {
+        let fetchers = self.fetchers.lock().unwrap_or_else(PoisonError::into_inner);
+        let streaming = fetchers.streaming.as_ref()?;
+        let url = Url::parse_with_base(&request.url, Some(&self.effective_base())).ok()?;
+        if !matches!(url.scheme(), "http" | "https") {
+            return None;
+        }
+        let request = ScriptRequest {
+            url: url.as_str().to_string(),
+            ..request.clone()
+        };
+        let opening = fetchers.network.open_script(streaming, &request);
+        drop(fetchers);
+        Some(Box::pin(async move {
+            opening
+                .await
+                .map_err(|e| format!("{}: {}", request.url, e.message))
+        }))
+    }
+
+    /// What the host wants called when something came for a script.
+    #[cfg(any(feature = "bmux_js", feature = "quickjs"))]
+    #[must_use]
+    pub fn wake_host(&self) -> Option<Arc<dyn Fn() + Send + Sync>> {
+        self.network.wake.clone()
     }
 
     fn fetch_local_script(

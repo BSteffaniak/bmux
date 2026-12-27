@@ -3689,7 +3689,7 @@
   let streamingModule = null;
   const streaming = () => streamingModule || (streamingModule = internalEval(H.streams("page")[0])(H, {
     compile: internalEval, Promise: NativePromise, then: nativeThen, TextEncoder, TextDecoder, AbortController, AbortSignal,
-    DOMException, clone, objectTag, decodeWhole, bodyBytes,
+    DOMException, clone, objectTag, decodeWhole, bodyBytes, readRemote, closeRemote,
   }));
   const isStream = (v) => streamingModule !== null && streamingModule.isStream(v);
   for (const name of H.streams("classes")) {
@@ -4302,7 +4302,7 @@
   }
 
   // Bodies are held as a string or bytes (a Uint8Array) in `_body` until a script asks for
-  // `body`, or gives a stream: then `_stream` has them.
+  // `body`, or gives a stream: then `_stream` has them. `_remote` is a body still in the network.
   // "Extract a body": the body and the Content-Type it implies.
   function extractBody(body) {
     if (body === undefined || body === null) return { body: null, type: null };
@@ -4320,6 +4320,7 @@
   function setBody(holder, body) {
     holder._used = false;
     holder._stream = null;
+    holder._remote = null;
     if (isStream(body) && streaming().setBody(holder, body)) return;
     const extracted = extractBody(body);
     holder._body = extracted.body;
@@ -4327,13 +4328,14 @@
   }
   // (Objects by `Object.create` or for errors have no body.)
   const BodyAccessors = {
-    get body() { return this._stream || (this._body === null || this._body === undefined ? null : streaming().open(this)); },
+    get body() { return this._stream || (this._remote ? streaming().openRemote(this) : this._body === null || this._body === undefined ? null : streaming().open(this)); },
     get bodyUsed() { return this._stream ? streaming().isUsed(this) : !!this._used; },
   };
   const BodyMethods = {
     _take() {
       if (this._stream) return streaming().take(this);
       if (this._used) return Promise.reject(bodyTaken());
+      if (this._remote) return takeRemote(this);
       if (this._body === null || this._body === undefined) return Promise.resolve(null);
       this._used = true;
       return Promise.resolve(this._body);
@@ -4376,7 +4378,9 @@
     clone() {
       if (this.bodyUsed) throw new TypeError("Failed to execute 'clone' on 'Response': Response body is already used");
       const r = new Response(null, { status: this.status, statusText: this.statusText, headers: this.headers, url: this.url, _type: this.type });
-      if (this._stream) streaming().tee(this, r); else r._body = this._body;
+      if (this._stream) streaming().tee(this, r);
+      else if (this._remote) (r._remote = this._remote).holders++;
+      else r._body = this._body;
       r.redirected = this.redirected;
       return r;
     }
@@ -4433,18 +4437,108 @@
     if (!blob) throw new TypeError("no blob for " + url);
     return { type: "basic", url, redirected: false, status: 200, statusText: "OK", body: blob[BYTES], headers: [["content-length", String(blob.size)], ["content-type", blob.type]] };
   }
+  const headerPairs = (headers) => {
+    const pairs = [];
+    if (headers) for (const [k, v] of headers) pairs.push(k, v);
+    return pairs;
+  };
+  // A response as the host gives it, from `at` on.
+  function responseParts(r, at) {
+    const headers = [];
+    for (let i = at + 6; i + 1 < r.length; i += 2) headers.push([r[i], r[i + 1]]);
+    return { type: r[at], url: r[at + 1], redirected: r[at + 2] === "1", status: Number(r[at + 3]), statusText: r[at + 4], body: r[at + 5], headers };
+  }
   function hostFetch(method, url, headers, body, mode, credentials, integrity, initiator) {
     // Throws a TypeError for network errors (policy, CORS, CSP, transport).
     url = String(url);
     const started = now;
     if (url.startsWith("blob:")) return blobFetch(method, url);
-    const pairs = [];
-    if (headers) for (const [k, v] of headers) pairs.push(k, v);
-    const r = H.fetchRequest(method, String(url), pairs, body === null || body === undefined ? null : body, mode || "cors", credentials || "same-origin", integrity || "");
-    const responseHeaders = [];
-    for (let i = 6; i + 1 < r.length; i += 2) responseHeaders.push([r[i], r[i + 1]]);
+    const r = H.fetchRequest(method, url, headerPairs(headers), body === null || body === undefined ? null : body, mode || "cors", credentials || "same-origin", integrity || "");
     recordResource(url, initiator || "fetch", started, r[5].length);
-    return { type: r[0], url: r[1], redirected: r[2] === "1", status: Number(r[3]), statusText: r[4], body: r[5], headers: responseHeaders };
+    return responseParts(r, 0);
+  }
+
+  // Requests that go on beside the page ("remotes"), where the host can do that. Of those here a
+  // script waits for something. The others are not here: what scripts forgot is closed.
+  const waiting = new Map(); // number -> { remote, done }
+  const Registry = FinalizationRegistry, Ref = WeakRef;
+  let forgotten = null;
+  // Opens a request, whose head `done(kind, fields)` gets, or gives `undefined`: then only
+  // `hostFetch` can do it.
+  function openRemote(method, url, headers, body, mode, credentials, integrity, initiator, done) {
+    if (url.startsWith("blob:")) return undefined;
+    const id = H.fetchOpen(method, url, headerPairs(headers), body === undefined ? null : body, mode, credentials, integrity);
+    if (id < 0) return undefined;
+    // `end` is what is left to do when it ends, without the remote itself.
+    const end = { id, stop: null };
+    // `holders` share the body until one of them reads: then `whole` promises all of it, or
+    // `rest` is the stream for the others. `fail` breaks its stream.
+    const remote = { id, url, initiator, started: now, size: 0, end, holders: 1, whole: null, rest: null, fail: null, failure: null };
+    if (forgotten === null) forgotten = new Registry((end) => { H.fetchClose(end.id); if (end.stop) end.stop(); });
+    forgotten.register(remote, end);
+    waiting.set(id, { remote, done });
+    return remote;
+  }
+  function stopRemote({ end }) {
+    if (end.stop) end.stop();
+    end.stop = null;
+  }
+  function closeRemote(remote) {
+    waiting.delete(remote.id);
+    H.fetchClose(remote.id);
+    stopRemote(remote);
+  }
+  // Ends a request because of its signal: whoever waits for it or reads its body gets `reason`.
+  function abortRemote(remote, reason) {
+    const wait = waiting.get(remote.id);
+    closeRemote(remote);
+    remote.failure = { reason };
+    if (remote.fail) remote.fail(reason);
+    if (wait) wait.done("aborted", reason);
+  }
+  // Aborts a remote with `signal`, which must not keep it (nor may a scope that has it).
+  function abortWith(signal, ref, end) {
+    const onAbort = () => { const remote = ref.deref(); if (remote) abortRemote(remote, abortReason(signal)); };
+    signal.addEventListener("abort", onAbort);
+    end.stop = () => signal.removeEventListener("abort", onAbort);
+  }
+  // `resolve` gets the next piece of a body, or `undefined` at its end; or all of it.
+  function readRemote(remote, isWhole, resolve, reject) {
+    if (remote.failure) { reject(remote.failure.reason); return; }
+    waiting.set(remote.id, { remote, done(kind, value) {
+      if (kind === "aborted") reject(value);
+      else if (kind === "failed") {
+        remote.failure = { reason: new TypeError("Failed to fetch: " + value[2]) };
+        reject(remote.failure.reason);
+      } else resolve(value[2]);
+    } });
+    H.fetchRead(remote.id, isWhole);
+  }
+  // All of the body of `holder`, once for all that share it.
+  function takeRemote(holder) {
+    const remote = holder._remote;
+    if (remote.rest) {
+      streaming().openRemote(holder);
+      return streaming().take(holder);
+    }
+    holder._remote = null;
+    holder._used = true;
+    holder._body = "";
+    if (!remote.whole) remote.whole = new Promise((resolve, reject) => readRemote(remote, true, resolve, reject));
+    return remote.whole;
+  }
+  // What the host has for a request: `[number, kind, ...]`.
+  function onAnswer(fields) {
+    if (fields.length === 0) return;
+    const id = Number(fields[0]), kind = fields[1];
+    const wait = waiting.get(id);
+    if (!wait) return;
+    waiting.delete(id);
+    const { remote, done } = wait;
+    if (kind === "piece" || kind === "whole") remote.size += fields[2].length;
+    if (kind === "whole" || kind === "end" || kind === "empty") recordResource(remote.url, remote.initiator, remote.started, remote.size);
+    if (kind !== "piece" && kind !== "body") stopRemote(remote);
+    done(kind, fields);
   }
   function abortReason(signal) {
     return signal && signal.reason !== undefined ? signal.reason : new DOMException("The operation was aborted.", "AbortError");
@@ -4455,32 +4549,52 @@
     const signal = request.signal;
     if (signal.aborted) return Promise.reject(abortReason(signal));
     return new Promise((resolve, reject) => {
-      let settled = false;
-      const onAbort = () => { if (!settled) { settled = true; reject(abortReason(signal)); } };
-      signal.addEventListener("abort", onAbort);
-      const send = (body) => later(() => {
-        signal.removeEventListener("abort", onAbort);
+      let settled = false, remote;
+      const onAbort = () => {
         if (settled) return;
         settled = true;
+        if (remote) closeRemote(remote);
+        reject(abortReason(signal));
+      };
+      signal.addEventListener("abort", onAbort);
+      const settle = () => {
+        settled = true;
+        signal.removeEventListener("abort", onAbort);
+      };
+      const fail = (message) => { settle(); reject(new TypeError("Failed to fetch: " + message)); };
+      const send = (body) => later(() => {
+        if (settled) return;
         let r;
         try {
-          r = hostFetch(request.method, request.url, request.headers, body, request.mode, request.credentials, request.integrity);
+          const { method, url, headers, mode, credentials, integrity } = request;
+          remote = openRemote(method, url, headers, body, mode, credentials, integrity, "fetch", (kind, fields) => {
+            if (kind === "failed") fail(fields[2]); else done(responseParts(fields, 2), kind === "body");
+          });
+          if (remote) return;
+          r = hostFetch(method, url, headers, body, mode, credentials, integrity);
         } catch (e) {
-          reject(new TypeError("Failed to fetch: " + (e && e.message ? e.message : String(e))));
+          fail(e && e.message ? e.message : String(e));
           return;
         }
+        done(r, false);
+      }, 0);
+      const done = (r, isRemote) => {
+        settle();
         const nullBody = request.method === "HEAD" || r.status === 101 || r.status === 204 || r.status === 205 || r.status === 304 || r.type === "opaque" || r.type === "opaqueredirect";
         const response = new Response(null, { status: 200, headers: r.headers, url: r.url, _type: r.type });
-        response._body = nullBody ? null : r.body;
+        response._body = nullBody || isRemote ? null : r.body;
+        if (isRemote) {
+          response._remote = remote;
+          abortWith(signal, new Ref(remote), remote.end);
+        }
         response.status = r.status;
         response.statusText = r.statusText;
         response.redirected = r.redirected;
         resolve(response);
-      }, 0);
+      };
       // The host sends whole bodies: a stream is read to its end first.
       if (request._stream) request._take().then(send, (e) => {
-        signal.removeEventListener("abort", onAbort);
-        if (!settled) { settled = true; reject(e); }
+        if (!settled) { settle(); reject(e); }
       });
       else send(request._body);
     });
@@ -5233,6 +5347,11 @@
       for (const f of due) {
         try { callback(f.fn, G, [now]); } catch (e) { reportError(e); }
       }
+    }),
+    // Something came for a request (`H.fetchAnswer`).
+    answer: hostEntry(function (ms) {
+      now = Math.max(now, ms);
+      onAnswer(H.fetchAnswer());
     }),
     laidOut: hostEntry(function (resized) {
       recordPaint();

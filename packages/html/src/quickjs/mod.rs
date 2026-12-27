@@ -10,13 +10,16 @@
 //! frames, or one event's listeners), and no filesystem, process, or network
 //! access beyond what the page policy lets the host's asset resolver answer.
 
+pub mod requests;
+
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::time::Duration;
 
 use bmux_web_api::{
-    FrameDocument, LoadedImage, Stopped, TextMetrics, UrlChange, WebHost, WebPlatform,
+    BodyRead, FetchAnswer, FrameDocument, LoadedImage, PageRequests, Stopped, TextMetrics,
+    UrlChange, WebHost, WebPlatform,
 };
 
 use crate::assets::{AssetLoader, DocumentResponse};
@@ -259,6 +262,8 @@ pub struct PageHost {
     pub blobs: RefCell<BTreeMap<String, u64>>,
     /// What `blobs` hold.
     pub blob_bytes: Cell<u64>,
+    /// Scripts' requests that go on beside the page.
+    pub network: requests::Requests,
     /// What the document of a frame held once loaded, which counts apart (as long as its
     /// page shows the frame).
     pub loaded_bytes: u64,
@@ -328,6 +333,7 @@ impl PageHost {
             + self.images.borrow().bytes as u64
             + self.canvas_bytes.get()
             + self.blob_bytes.get()
+            + self.network.bytes() as u64
             + requests as u64
     }
 
@@ -816,6 +822,11 @@ impl WebHost for PageHost {
         let held = MemoryShare::new(Rc::clone(&self.memory.page));
         held.count(u64::from(FRAME_BYTES) + loaded);
         let frame = self.show_frame(element, &page, Rc::new(held));
+        let network = requests::Requests::new(
+            self.limits.max_asset_bytes,
+            assets.wake_host(),
+            Rc::clone(self.network.crowded()),
+        );
         let host = Rc::new(Self {
             page,
             assets,
@@ -841,6 +852,7 @@ impl WebHost for PageHost {
             canvas_bytes: Cell::new(0),
             blobs: RefCell::new(BTreeMap::new()),
             blob_bytes: Cell::new(0),
+            network,
             loaded_bytes: loaded,
             #[cfg(feature = "canvas")]
             canvases: RefCell::new(BTreeMap::new()),
@@ -1038,20 +1050,15 @@ impl WebHost for PageHost {
             .map_err(|error| error.message)
     }
 
+    fn requests(&self) -> Option<&dyn PageRequests> {
+        Some(self)
+    }
+
     fn fetch_request(
         &self,
         request: &bmux_web_api::FetchRequest,
     ) -> Result<bmux_web_api::FetchResponse, String> {
-        let script = crate::assets::script_request(
-            &request.method,
-            &request.url,
-            request.headers.clone(),
-            request.body.clone(),
-            &request.mode,
-            &request.credentials,
-            &request.integrity,
-        );
-        let response = self.assets.fetch_script(&script)?;
+        let response = self.assets.fetch_script(&script_request(request))?;
         Ok(bmux_web_api::FetchResponse {
             response_type: response.response_type.to_string(),
             url: response.url,
@@ -1386,6 +1393,70 @@ impl std::fmt::Debug for QuickJs {
     }
 }
 
+fn script_request(request: &bmux_web_api::FetchRequest) -> bmux_web_fetch::page::ScriptRequest {
+    crate::assets::script_request(
+        &request.method,
+        &request.url,
+        request.headers.clone(),
+        request.body.clone(),
+        &request.mode,
+        &request.credentials,
+        &request.integrity,
+    )
+}
+
+impl PageRequests for PageHost {
+    fn open(&self, request: &bmux_web_api::FetchRequest) -> Option<u32> {
+        let opening = self.assets.open_script(&script_request(request))?;
+        let fields = request
+            .headers
+            .iter()
+            .map(|(name, value)| name.len() + value.len());
+        let body = request.body.as_ref().map_or(0, Vec::len);
+        let sent = request.url.len() + fields.sum::<usize>() + body;
+        let id = self.network.open(opening, sent);
+        if !self.may_grow(0) {
+            self.network.close_all();
+        }
+        Some(id)
+    }
+
+    fn read(&self, id: u32, how: BodyRead) {
+        self.network.read(id, how);
+    }
+
+    fn close(&self, id: u32) {
+        self.network.close(id);
+    }
+
+    fn close_all(&self) {
+        self.network.close_all();
+    }
+
+    fn poll(&self) -> bool {
+        let before = self.network.bytes();
+        let has_answer = self.network.poll();
+        if self.network.bytes() > before && !self.may_grow(0) {
+            // The page's next turn stops it.
+            self.network.close_all();
+            return true;
+        }
+        has_answer
+    }
+
+    fn take(&self) -> Option<(u32, FetchAnswer)> {
+        self.network.take()
+    }
+
+    fn is_due(&self) -> bool {
+        self.network.is_due()
+    }
+
+    fn is_loading(&self) -> bool {
+        self.network.is_loading()
+    }
+}
+
 fn stopped(error: &Stopped) -> HtmlError {
     script_stopped(&error.0)
 }
@@ -1409,6 +1480,8 @@ impl QuickJs {
             .as_ref()
             .map_or_default(|hook| hook.load(assets.base()));
         let origin = serialized_origin(assets.base());
+        let network =
+            requests::Requests::new(limits.max_asset_bytes, assets.wake_host(), Rc::default());
         let host = Rc::new(PageHost {
             page,
             assets,
@@ -1428,6 +1501,7 @@ impl QuickJs {
             canvas_bytes: Cell::new(0),
             blobs: RefCell::new(BTreeMap::new()),
             blob_bytes: Cell::new(0),
+            network,
             loaded_bytes: 0,
             #[cfg(feature = "canvas")]
             canvases: RefCell::new(BTreeMap::new()),
@@ -1671,6 +1745,10 @@ impl ScriptEngine for QuickJs {
 
     fn tick(&mut self, now: Duration) -> Result<Dirty, HtmlError> {
         let before = self.canvas_revision();
+        // Responses that scripts forgot may be in the way of others.
+        if self.host.network.crowded().replace(false) {
+            self.collect_garbage();
+        }
         self.platform.tick(now).map_err(|error| stopped(&error))?;
         Ok(self.dirty_since(before))
     }
@@ -1792,6 +1870,10 @@ impl ScriptEngine for QuickJs {
 
     fn next_wake(&self) -> Option<Duration> {
         self.platform.next_wake()
+    }
+
+    fn is_loading(&self) -> bool {
+        self.platform.is_loading()
     }
 
     fn location(&self) -> Option<String> {

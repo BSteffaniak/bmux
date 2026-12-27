@@ -39,6 +39,7 @@ mod platform;
 pub mod probe;
 #[cfg(feature = "quickjs")]
 pub mod quickjs;
+mod requests;
 mod runtime;
 
 pub use host::{
@@ -47,6 +48,7 @@ pub use host::{
 };
 pub use natives::{content_type, key_code};
 pub use platform::{Stopped, WebPlatform, display, exception_text, value_text};
+pub use requests::{BodyRead, FetchAnswer, PageRequests};
 pub use runtime::{
     AccessorSpec, Call, ClassSpec, EngineLimits, JsEngine, JsError, JsResult, JsRuntime,
     ModuleLoader, NativeFn, PromiseCapability, PromiseState, Property, RealmId, Rejection,

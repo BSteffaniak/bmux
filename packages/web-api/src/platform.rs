@@ -14,6 +14,7 @@ use bmux_html_models::{
 use crate::host::WebHost;
 use crate::modules::PageModules;
 use crate::natives::{self, number};
+use crate::requests::PageRequests;
 use crate::runtime::{EngineLimits, JsEngine, JsError, JsResult, JsRuntime, ValueKind};
 
 pub const PRELUDE: &str = include_str!("prelude.js");
@@ -654,7 +655,13 @@ pub struct WebPlatform<E: JsEngine> {
     stopped: Option<String>,
     /// The document time of its first tick (see [`OFFER_AFTER`]).
     first_tick: Option<Duration>,
+    /// The document time of its last tick.
+    last_tick: Duration,
 }
+
+/// How many answers of the network a document gets in one tick at most, so that its timers and
+/// frames go on meanwhile.
+const ANSWERS_PER_TICK: usize = 32;
 
 /// How long (in document time, from its first tick) a document runs before it offers the
 /// code it compiled to the process's code cache while it lives, as a long-lived tab does not
@@ -733,6 +740,7 @@ impl<E: JsEngine> WebPlatform<E> {
             overruns: 0,
             stopped: None,
             first_tick: None,
+            last_tick: Duration::ZERO,
         })
     }
 
@@ -759,6 +767,7 @@ impl<E: JsEngine> WebPlatform<E> {
             .host
             .log(ConsoleLevel::Error, format!("scripts stopped: {reason}"));
         self.stopped = Some(reason.to_string());
+        crate::frames::close_requests(&self.state);
         Stopped(reason.to_string())
     }
 
@@ -1028,6 +1037,8 @@ impl<E: JsEngine> WebPlatform<E> {
             }
             Ok(())
         })?;
+        self.last_tick = self.last_tick.max(now);
+        self.run_answers(ms)?;
         // A long-lived document offers what it compiled while it lives (paced: see
         // `OFFER_AFTER` and `OFFER_MIN_BYTES`).
         let first = *self.first_tick.get_or_insert(now);
@@ -1035,6 +1046,50 @@ impl<E: JsEngine> WebPlatform<E> {
             self.engine.offer_code(OFFER_MIN_BYTES);
         }
         Ok(())
+    }
+
+    /// The documents of the page: this one and those in its frames.
+    fn documents(&self) -> Vec<Rc<State>> {
+        let mut all = vec![Rc::clone(&self.state)];
+        all.extend(self.state.frame.frames.nested());
+        all
+    }
+
+    /// Hands over what came for the page's requests, each as a task of its own.
+    fn run_answers(&mut self, ms: f64) -> Result<(), Stopped> {
+        let mut left = ANSWERS_PER_TICK;
+        loop {
+            let mut found = false;
+            for document in self.documents() {
+                if left == 0 {
+                    return Ok(());
+                }
+                if !document.host.requests().is_some_and(PageRequests::poll) {
+                    continue;
+                }
+                found = true;
+                left -= 1;
+                self.turn(|rt, _| {
+                    crate::runtime::in_realm(rt, document.frame.realm, || {
+                        engine_call(rt, "answer", vec![rt.number(ms)]).map(|_| ())
+                    })
+                })?;
+            }
+            if !found {
+                return Ok(());
+            }
+        }
+    }
+
+    /// Whether scripts of the page wait for the network (see [`crate::PageRequests::is_loading`]).
+    #[must_use]
+    pub fn is_loading(&self) -> bool {
+        self.documents().iter().any(|document| {
+            document
+                .host
+                .requests()
+                .is_some_and(PageRequests::is_loading)
+        })
     }
 
     /// Offers the code this document compiled since it loaded or last offered it to the
@@ -1203,6 +1258,10 @@ impl<E: JsEngine> WebPlatform<E> {
             return None;
         }
         let frames = self.state.frame.frames.nested();
+        let is_due = |state: &State| state.host.requests().is_some_and(PageRequests::is_due);
+        if is_due(&self.state) || frames.iter().any(|frame| is_due(frame)) {
+            return Some(self.last_tick);
+        }
         let ms = self.engine.enter(|rt| {
             let wake = || {
                 engine_call(rt, "nextWake", Vec::new())

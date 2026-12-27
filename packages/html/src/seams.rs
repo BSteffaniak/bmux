@@ -1019,6 +1019,12 @@ pub trait ScriptEngine {
     /// When the next timer or animation frame is due, if any.
     fn next_wake(&self) -> Option<Duration>;
 
+    /// Whether scripts wait for the network: for the head of a response or for a whole body.
+    /// Bodies that they read in pieces do not count.
+    fn is_loading(&self) -> bool {
+        false
+    }
+
     /// Collect garbage now (freeing detached nodes nothing references).
     fn collect_garbage(&mut self);
 

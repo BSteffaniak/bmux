@@ -12,6 +12,7 @@ use bmux_html_models::{
 use crate::compression::Failure;
 use crate::host::UrlChange;
 use crate::platform::{self, State};
+use crate::requests::{BodyRead, FetchAnswer};
 use crate::runtime::{Call, JsResult, JsRuntime, ValueKind};
 
 /// A node id as a script number. Ids are below 2^53 for every backend.
@@ -224,6 +225,67 @@ impl<'js, R: JsRuntime<'js>> ToJs<'js, R> for Field {
             Self::Bytes(bytes) => rt.new_bytes(&bytes),
         }
     }
+}
+
+/// A `fetch()` or `XMLHttpRequest` request from the arguments of `fetchRequest`.
+fn fetch_request<'js, R: JsRuntime<'js>>(
+    s: &State,
+    a: &Args<'_, 'js, R>,
+) -> JsResult<crate::FetchRequest> {
+    let url = s.resolve(&a.string(1)?);
+    let pairs = a.strings(2)?;
+    Ok(crate::FetchRequest {
+        method: a.string(0)?,
+        url,
+        headers: pairs
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|[name, value]| (name.clone(), value.clone()))
+            .collect(),
+        body: a.opt_body(3)?,
+        mode: a.string(4)?,
+        credentials: a.string(5)?,
+        integrity: a.string(6)?,
+    })
+}
+
+/// `[type, url, redirected, status, statusText, body, name, value, ...]`
+fn response_fields(response: crate::FetchResponse) -> Vec<Field> {
+    let mut out = vec![
+        Field::Text(response.response_type),
+        Field::Text(response.url),
+        Field::Text(if response.redirected { "1" } else { "0" }.to_string()),
+        Field::Text(response.status.to_string()),
+        Field::Text(response.status_text),
+        Field::Bytes(response.body),
+    ];
+    for (name, value) in response.headers {
+        out.push(Field::Text(name));
+        out.push(Field::Text(value));
+    }
+    out
+}
+
+/// `[id, kind, ...]`: a head goes on as a response does.
+fn answer_fields(id: u32, answer: FetchAnswer) -> Vec<Field> {
+    let (kind, rest) = match answer {
+        FetchAnswer::Head(response, true) => ("body", response_fields(*response)),
+        FetchAnswer::Head(response, false) => ("empty", response_fields(*response)),
+        FetchAnswer::Piece(bytes) => ("piece", vec![Field::Bytes(bytes)]),
+        FetchAnswer::Whole(bytes) => ("whole", vec![Field::Bytes(bytes)]),
+        FetchAnswer::End => ("end", Vec::new()),
+        FetchAnswer::Failed(message) => ("failed", vec![Field::Text(message)]),
+    };
+    let mut out = vec![Field::Text(id.to_string()), Field::Text(kind.to_string())];
+    out.extend(rest);
+    out
+}
+
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+// Numbers that `fetchOpen` gave.
+const fn request_id(number: f64) -> u32 {
+    number as u32
 }
 
 /// Argument readers for natives.
@@ -1114,41 +1176,42 @@ pub fn install<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>) -> JsResult<()
     // fetchRequest(method, url, [name, value, ...], body | null, mode, credentials,
     // integrity) -> [type, url, redirected, status, statusText, body, name, value, ...]
     native!("fetchRequest", |s, rt, a| {
-        let url = s.resolve(&a.string(1)?);
-        let pairs = a.strings(2)?;
-        let request = crate::FetchRequest {
-            method: a.string(0)?,
-            url,
-            headers: pairs
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|[name, value]| (name.clone(), value.clone()))
-                .collect(),
-            body: a.opt_body(3)?,
-            mode: a.string(4)?,
-            credentials: a.string(5)?,
-            integrity: a.string(6)?,
-        };
-        match s.host.fetch_request(&request) {
-            Ok(response) => {
-                let mut out = vec![
-                    Field::Text(response.response_type),
-                    Field::Text(response.url),
-                    Field::Text(if response.redirected { "1" } else { "0" }.to_string()),
-                    Field::Text(response.status.to_string()),
-                    Field::Text(response.status_text),
-                    Field::Bytes(response.body),
-                ];
-                for (name, value) in response.headers {
-                    out.push(Field::Text(name));
-                    out.push(Field::Text(value));
-                }
-                Ok(out)
-            }
+        match s.host.fetch_request(&fetch_request(s, &a)?) {
+            Ok(response) => Ok(response_fields(response)),
             Err(message) => Err(rt.throw_type_error(&message)),
         }
     });
+    // fetchOpen(as fetchRequest) -> the request's number, or -1 when only fetchRequest can do it
+    native!("fetchOpen", |s, rt, a| {
+        let request = fetch_request(s, &a)?;
+        let id = s.host.requests().and_then(|all| all.open(&request));
+        JsResult::Ok(id.map_or(-1.0, f64::from))
+    });
+    // fetchRead(id, whole): asks for the next piece of a body or the whole.
+    native!("fetchRead", |s, rt, a| {
+        if let Some(requests) = s.host.requests() {
+            let how = if a.boolean(1) {
+                BodyRead::Whole
+            } else {
+                BodyRead::Piece
+            };
+            requests.read(request_id(a.number(0)?), how);
+        }
+        JsResult::Ok(())
+    });
+    native!("fetchClose", |s, rt, a| {
+        if let Some(requests) = s.host.requests() {
+            requests.close(request_id(a.number(0)?));
+        }
+        JsResult::Ok(())
+    });
+    // fetchAnswer() -> [id, kind, ...] of what came, or []
+    native!("fetchAnswer", |s, rt, a| JsResult::Ok(
+        s.host
+            .requests()
+            .and_then(crate::PageRequests::take)
+            .map_or_else(Vec::new, |(id, answer)| answer_fields(id, answer))
+    ));
     // randomBytes(n) -> Uint8Array of n cryptographically secure bytes (Web Crypto's
     // `getRandomValues` / `randomUUID`; the run's seeded generator in a simulation).
     native!("randomBytes", |s, rt, a| {

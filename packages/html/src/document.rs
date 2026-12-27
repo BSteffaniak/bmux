@@ -600,6 +600,21 @@ impl Document {
         })
     }
 
+    /// Whether scripts wait for the network, for hosts that want a page to settle. A response
+    /// that is read in pieces as it comes does not count, as it may have no end. Only requests
+    /// through [`crate::NetworkHooks::streaming`] can be open when the document is asked.
+    ///
+    /// # Errors
+    ///
+    /// * The engine has crashed.
+    pub fn is_loading(&self) -> Result<bool, HtmlError> {
+        self.with_page(|hosted| {
+            hosted.script.as_ref().is_some_and(|engine| {
+                catch_unwind(AssertUnwindSafe(|| engine.is_loading())).unwrap_or(false)
+            })
+        })
+    }
+
     /// Collect script garbage now, freeing detached nodes nothing references.
     /// The engine also collects on its own; hosts rarely need this.
     ///
