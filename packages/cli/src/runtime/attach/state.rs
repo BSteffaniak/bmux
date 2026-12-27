@@ -2522,6 +2522,7 @@ impl AttachViewState {
     /// Whether keys, pastes and clicks for one specific pane are kept from its program: its live
     /// screen is out of sight, or was left for scroll mode. A view that only the mouse opened, to
     /// select or by a wheel that found no history, still shows the live screen: input goes to it.
+    /// Once a key worked in a view that was scrolled back, it is scroll mode until it is left.
     #[must_use]
     pub fn holds_input_for(&self, pane_id: Uuid) -> bool {
         self.scrollback_for(pane_id).is_some_and(|view| {

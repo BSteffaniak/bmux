@@ -559,7 +559,8 @@ pub(super) fn merged_keybindings_with_proposals(
 /// Whether a default scroll key gives way to the configuration's other bindings: to longer chords
 /// that start with it, which scroll mode would otherwise cut off (`ctrl+f n`), and to a binding of
 /// the key itself among keys that are typed (`ctrl+b` for a mode of commands). In a mode that
-/// types nothing every key is a command, and a key that leaves scroll mode always does.
+/// types nothing every key is a command. A key that leaves scroll mode gives way only to a longer
+/// chord (`escape x`), not to a binding of the key itself.
 fn gives_way(
     chord: &str,
     action: &str,

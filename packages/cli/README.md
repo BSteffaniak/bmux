@@ -340,7 +340,7 @@ Attach UI defaults (user-overridable via keybindings):
 - `Ctrl-A c`: new tab; `Ctrl-A x`: close the pane
 - `Ctrl-A [`: enter scrollback mode for the focused pane
 - scrollback mode: arrows or `h/j/k/l` move the cursor, `v` starts selection, `y` copies selection, `Enter` copies selection and exits (or just exits if nothing is selected), `0`/`Home` and `$`/`End` move it to the start and end of the line, `PageUp/PageDown` or `Ctrl-B/Ctrl-F` page, `Ctrl-U/Ctrl-D` half a page, `Ctrl-Y/Ctrl-E` line-scroll the viewport, `g/G` top/bottom, `Ctrl-A ]`, `Ctrl-C` or `Esc` cancel selection / exit. A default key gives way to a chord of yours that starts with it (`Ctrl-F n`); a binding under `[keybindings.scroll]` does not
-  - other keys, pastes and mouse events are kept from the program while its screen is scrolled away; the status line says so, and names the key that leaves
+  - other keys, pastes and mouse events are kept from the program while its screen is scrolled away; for a key, a paste or a click the status line says so, and names the key that leaves
   - a mouse selection on the live screen is not scrollback mode: releasing the button copies it (`behavior.mouse.selection_release = "select"` turns that off), and the next key, paste or click for the program clears it and is sent. `Ctrl-A [` keeps it and enters scrollback mode
 
 Key names are case-insensitive: write a shifted letter as `shift+g`
