@@ -344,14 +344,13 @@ struct StreamReplica {
 }
 
 /// What the renderer's replica of a stream holds.
-#[derive(Debug, Clone, PartialEq, Eq)]
 enum Downstream {
     /// The stream's screen, up to this cursor, whose epoch is the stream cursor's offset.
     Screen(bmux_terminal_grid::ReplicaCursor),
     /// A notice in its place.
     Notice(Notice),
     /// The stream's screen with a mark over it.
-    Marked,
+    Marked(Box<notice::MarkedScreen>),
 }
 
 impl Default for Downstream {
@@ -449,14 +448,25 @@ impl StreamReplica {
         mark: Option<&str>,
     ) -> Result<bmux_client::AttachStreamFrame, AttachSessionError> {
         if let Some(mark) = mark {
-            let (frame, offset) = notice::marked_frame(&mut self.grid, mark, drawn)?;
+            let followed = match &mut self.downstream {
+                Downstream::Marked(marked) => marked.follow(&mut self.grid, mark, drawn),
+                Downstream::Screen(_) | Downstream::Notice(_) => None,
+            };
+            let reset = followed.is_none();
+            let (frame, offset) = if let Some(followed) = followed {
+                followed
+            } else {
+                let (marked, frame, offset) =
+                    notice::MarkedScreen::new(&mut self.grid, mark, drawn)?;
+                self.downstream = Downstream::Marked(Box::new(marked));
+                (frame, offset)
+            };
             let base = cursor.clone();
-            self.downstream = Downstream::Marked;
             cursor.offset = offset;
             return Ok(bmux_client::AttachStreamFrame {
                 cursor: base,
                 end_offset: offset,
-                reset: true,
+                reset,
                 sync_update_active: self.sync_update_active,
                 frame,
             });
@@ -469,7 +479,7 @@ impl StreamReplica {
         let since = match &self.downstream {
             Downstream::Screen(since) if as_drawn => *since,
             // In place of a notice or a mark, too, the renderer gets the whole screen.
-            Downstream::Screen(_) | Downstream::Notice(_) | Downstream::Marked => {
+            Downstream::Screen(_) | Downstream::Notice(_) | Downstream::Marked(_) => {
                 bmux_terminal_grid::ReplicaCursor::default()
             }
         };
@@ -4168,6 +4178,61 @@ mod tests {
         relayed.push(false);
         assert!(!relayed.deliver().reset, "the sizes agree again");
         relayed.assert_level();
+    }
+
+    /// While a mark shows, output elsewhere on the screen goes out as what changed. The whole
+    /// screen is sent when the mark comes, changes or goes, and when the program writes its row.
+    #[test]
+    fn a_marked_screen_is_sent_whole_only_for_its_mark() {
+        const ROWS: usize = 20;
+        let mut worker = WorkerPane::new(30, 20);
+        worker.grid.process(b"first");
+        let mut relayed = Relayed::hydrate(worker, 7);
+        // What the program writes, the mark meanwhile, and whether the screen is sent whole.
+        let none = None;
+        let once = Some(" Input refused: 1 ");
+        let twice = Some(" Input refused: 2 ");
+        for (written, mark, whole) in [
+            ("", once, true),
+            (" second", once, false),
+            ("\x1b[5;1Hfifth", once, false),
+            // Colors that the renderer does not have yet, and then has.
+            ("\x1b[31mred", once, true),
+            (" \x1b[31mred again", once, false),
+            ("\x1b[2;10r\x1b[10;1H\r\n\n\x1b[r\x1b[4;1H", once, false),
+            ("", twice, true),
+            ("\x1b[3;1Hthird", twice, false),
+            ("\x1b[20;1Hlast row", twice, true),
+            ("\x1b[6;1Hsixth", twice, false),
+            // Scrolling moves the marked row.
+            ("\x1b[20;1H\r\nscrolled", twice, true),
+            ("\x1b[?1049h\x1b[1;1Halternate", twice, true),
+            (" screen", twice, false),
+            ("", none, true),
+            (" unmarked", none, false),
+        ] {
+            relayed.worker.grid.process(written.as_bytes());
+            relayed.push(false);
+            relayed.mark = mark.map(str::to_string);
+            let frame = relayed.deliver();
+            assert_eq!(frame.reset, whole, "{written:?} with {mark:?}");
+            let Some(mark) = mark else {
+                relayed.assert_level();
+                continue;
+            };
+            let shown = relayed.state.buffers_mut()[&relayed.pane]
+                .terminal_grid
+                .grid();
+            let program = relayed.worker.grid.grid();
+            let text = bmux_terminal_grid::visible_text(shown, 0, ROWS);
+            let written_text = bmux_terminal_grid::visible_text(program, 0, ROWS);
+            let rows = text.lines().collect::<Vec<_>>();
+            let written_rows = written_text.lines().collect::<Vec<_>>();
+            assert_eq!(rows.len(), ROWS);
+            assert_eq!(rows[..ROWS - 1], written_rows[..ROWS - 1], "{written:?}");
+            assert!(rows[ROWS - 1].starts_with(mark), "{written:?}: {text}");
+            assert_eq!(shown.cursor(), program.cursor());
+        }
     }
 
     /// A pane whose worker is down shows a notice, and its whole screen again once it is back.
