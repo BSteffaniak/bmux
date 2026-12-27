@@ -609,6 +609,8 @@ impl<'a> ActionRow<'a> {
             }
             MouseEventKind::Down(MouseButton::Left) if self.policy.mouse.click => {
                 let Some(index) = hit else {
+                    // The release of an earlier press never came: it must not count later.
+                    state.pressed = None;
                     return ActionRowOutcome::Ignored;
                 };
                 state.pressed = Some(index);
@@ -807,6 +809,26 @@ mod tests {
         assert!(outcome.is_handled());
         assert_eq!(state.get().focused(), Some(1));
         assert_eq!(state.get().pressed(), Some(1));
+    }
+
+    #[test]
+    fn press_beside_the_buttons_forgets_a_press_that_was_never_released() {
+        let actions = [ActionButton::new("ok", "OK")];
+        let row = ActionRow::new(&actions).policy(ActionRowPolicy::global());
+        let area = Rect::new(0, 0, 20, 1);
+        let mut state = ActionRowState::new();
+        let mut send = |kind, x| row.handle_event(area, &mut state, &mouse(kind, x, 0));
+        assert_eq!(
+            send(MouseEventKind::Down(MouseButton::Left), 1),
+            ActionRowOutcome::FocusRequested { index: 0 }
+        );
+        for (kind, x) in [
+            (MouseEventKind::Down(MouseButton::Left), 15),
+            (MouseEventKind::Up(MouseButton::Left), 1),
+        ] {
+            assert_eq!(send(kind, x), ActionRowOutcome::Ignored);
+        }
+        assert_eq!(state.pressed(), None);
     }
 
     #[test]
