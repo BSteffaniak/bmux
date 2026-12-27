@@ -1241,6 +1241,38 @@ cli-command zoom-pane "Toggle fullscreen zoom on the active pane" {
     option session: string short "s" value-name "SESSION";
 }
 
+@access(input)
+cli-command swap-pane "Exchange the active pane with the one beside it" {
+    accepts-repeat;
+    option direction: choice
+        required
+        values("next", "prev", "left", "right", "up", "down")
+        value-name "DIRECTION";
+    option pane-id: string value-name "PANE_ID" summary "Pane to move (default: the active one)";
+    option session: string short "s" value-name "SESSION";
+}
+
+@access(input)
+cli-command rotate-panes "Move every pane of the tab to the next place" {
+    accepts-repeat;
+    option direction: choice
+        values("next", "prev")
+        value-name "DIRECTION"
+        summary "Which place is next (default: next)";
+    option session: string short "s" value-name "SESSION";
+}
+
+@access(input)
+cli-command select-layout "Make the panes equally large, or arrange them in a named layout" {
+    accepts-repeat;
+    positional 0 layout: choice
+        required
+        values("equal", "columns", "rows", "main-left", "main-top", "grid", "next", "prev")
+        value-name "LAYOUT"
+        summary "'equal' keeps the arrangement; 'next' and 'prev' go through the others";
+    option session: string short "s" value-name "SESSION";
+}
+
 @access(observe)
 cli-command list-floating-panes "List floating panes" {
     option session: string short "s" value-name "SESSION";

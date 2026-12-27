@@ -174,6 +174,22 @@ Attachments to a cluster are an exception: there left, right, up and down go to
 the pane whose center is nearest on that side, which need not touch the focused
 one and can be a floating pane.
 
+### Moving panes
+
+A pane keeps its process, output and scrollback wherever it goes. Its program only
+learns of its new size, as when a terminal is resized.
+
+Within a tab (`plugin:bmux.tabs:...`, or the same commands at a shell):
+
+- `swap-pane --direction left|right|up|down|next|prev` exchanges the active pane
+  with the one there. At the edge nothing happens.
+- `rotate-panes` moves every pane on by one place.
+- `select-layout equal` makes the panes equally large; `columns`, `rows`,
+  `main-left`, `main-top` and `grid` arrange them anew, `next` and `prev` go
+  through these.
+
+These change the tiled panes only and end a zoom, which would hide the result.
+
 ### When the server is slow or goes away
 
 An attachment never ends because a request failed. A banner on the top row
