@@ -26,7 +26,7 @@ use bmux_pane_runtime_plugin_api::attach_viewport_owner_v1::{
     ViewportOwnership, ViewportSizingPolicy,
 };
 use bmux_pane_runtime_plugin_api::pane_runtime_events::PaneEvent;
-use bmux_pane_runtime_state::{RuntimeStartPending, SessionRuntimeError};
+use bmux_pane_runtime_state::{FloatingPaneScope, RuntimeStartPending, SessionRuntimeError};
 use bmux_plugin_sdk::NativeServiceContext;
 use bmux_plugin_sdk::author::{self, Call};
 use bmux_plugin_sdk::host_points::extension_points::connections_v1 as connections;
@@ -1739,11 +1739,13 @@ async fn detach_clients(
     pane: Option<Uuid>,
     others: bool,
 ) -> Result<detach_api::DetachedClients, String> {
-    let shown = match pane {
-        Some(pane) => on_pool(host, ctx, move |host, _| pane_session(host, pane))
-            .await
-            .map_err(reason)?,
-        None => None,
+    let (client, shown) = match pane {
+        Some(pane) if client.is_none() => {
+            on_pool(host, ctx, move |host, _| pane_viewer(host, pane))
+                .await
+                .map_err(reason)?
+        }
+        _ => (client, None),
     };
     let target = owners::command_target(ctx, client, shown)
         .await
@@ -1791,20 +1793,38 @@ async fn detach_clients(
     Ok(outcome)
 }
 
-/// The session `pane` runs in; `None` when this server has no such pane.
-fn pane_session(
+/// Who looks at `pane`: the client whose own it is, or the session it shows in.
+/// Neither for a pane of every session, or one this server does not have.
+fn pane_viewer(
     host: &crate::runtime::PaneRuntimeHost,
     pane: Uuid,
-) -> Result<Option<SessionId>, AttachCommandError> {
+) -> Result<(Option<Uuid>, Option<SessionId>), AttachCommandError> {
     let runtime = host
         .registered_session_runtime()
         .ok_or_else(|| failed("pane-runtime manager handle not registered"))?;
-    Ok(runtime
+    let Some(session) = runtime
         .0
         .list_pane_processes()
         .into_iter()
         .find(|process| process.pane_id == pane)
-        .map(|process| process.session_id))
+        .map(|process| process.session_id)
+    else {
+        return Ok((None, None));
+    };
+    Ok(runtime
+        .0
+        .list_floating_panes(session)
+        .map_err(|error| failed(error.to_string()))?
+        .into_iter()
+        .find(|surface| surface.pane_id == pane)
+        .map_or((None, Some(session)), |surface| {
+            match (surface.scope, surface.client_id) {
+                (FloatingPaneScope::ServerGlobal, _) => (None, None),
+                (FloatingPaneScope::ClientGlobal, Some(client)) => (Some(client.0), None),
+                // One without a client shows in its own session only.
+                _ => (None, Some(session)),
+            }
+        }))
 }
 
 fn reason(error: AttachCommandError) -> String {
