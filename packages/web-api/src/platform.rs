@@ -22,6 +22,9 @@ pub const TRUSTED_TYPES: &str = include_str!("trusted_types.js");
 /// Linked windows (cross-origin frames, other tabs' pages), which the prelude compiles the
 /// first time a page reaches one.
 pub const WINDOWS: &str = include_str!("windows.js");
+/// What pages do with streams, transfers and text in pieces, which the prelude compiles the first
+/// time a page does.
+pub const STREAMING: &str = include_str!("streaming.js");
 
 /// Consecutive turns that may exceed the CPU budget before scripts stop.
 const OVERRUNS_BEFORE_STOP: u32 = 3;
@@ -63,7 +66,7 @@ pub struct State {
     /// What the native DOM bindings know of the prelude's state.
     pub bindings: crate::bindings::Bindings,
     /// What `CompressionStream` and `DecompressionStream` run on.
-    pub compressions: crate::compression::Compressions,
+    pub compressions: Rc<crate::compression::Compressions>,
 }
 
 impl State {
@@ -704,7 +707,7 @@ impl<E: JsEngine> WebPlatform<E> {
         let frame = crate::frames::FrameInfo::top(frames, &host.resolve(""));
         let state = Rc::new(State {
             bindings: crate::bindings::Bindings::default(),
-            compressions: crate::compression::Compressions::default(),
+            compressions: Rc::default(),
             host,
             fault: Rc::new(RefCell::new(None)),
             modules,
@@ -782,6 +785,7 @@ impl<E: JsEngine> WebPlatform<E> {
             });
         }
         state.host.collected();
+        state.compressions.collected();
     }
 
     /// Run one turn: `body` under the CPU budget, then pending microtasks. An
@@ -852,7 +856,7 @@ impl<E: JsEngine> WebPlatform<E> {
         });
         failures.extend(self.state.fault.borrow_mut().take());
         let overran = Instant::now() >= deadline;
-        if self.state.host.wants_collection() {
+        if self.state.host.wants_collection() || self.state.compressions.wants_collection() {
             self.release_garbage();
         }
         self.engine.set_deadline(None);

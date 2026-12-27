@@ -9,6 +9,7 @@ use bmux_html_models::{
     ColorScheme, ConsoleLevel, DispatchFlags, DispatchInit, EventTargetId, ListenOptions, NodeId,
 };
 
+use crate::compression::Failure;
 use crate::host::UrlChange;
 use crate::platform::{self, State};
 use crate::runtime::{Call, JsResult, JsRuntime, ValueKind};
@@ -670,10 +671,10 @@ pub fn install<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>) -> JsResult<()
             None => s.host.allows_eval(a.boolean(0)),
         })
     });
-    // The web's streams: `("source")` their script (compiled on first use), `("classes")` the
-    // names of its classes. And what compresses for them: `("open", is compressing, format)` gives
-    // a handle or -1, `("run", handle, bytes, is end)` bytes and whether there is more (or what is
-    // wrong), `("close", handle)`.
+    // The web's streams: `("source")` their script and `("page")` what pages do with them (both
+    // compiled on first use), `("classes")` the names of the classes. And what compresses for
+    // them: `("open", is compressing, format)` gives a handle or -1, `("run", handle, bytes, is
+    // end)` bytes and whether there is more (or what is wrong, or `"memory"`), `("close", handle)`.
     native!("streams", |s, rt, a| {
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         // Handles are of 32 bits.
@@ -681,6 +682,7 @@ pub fn install<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>) -> JsResult<()
         let text = |text: &str| Field::Text(text.to_string());
         JsResult::Ok(match a.string(0)?.as_str() {
             "source" => vec![text(bmux_web_scripts::STREAMS)],
+            "page" => vec![text(crate::platform::STREAMING)],
             "classes" => bmux_web_scripts::STREAM_CLASSES
                 .iter()
                 .map(|name| text(name))
@@ -695,7 +697,8 @@ pub fn install<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>) -> JsResult<()
             "run" => match s.compressions.run(handle()?, &a.bytes(2)?, a.boolean(3)) {
                 Ok((bytes, true)) => vec![Field::Bytes(bytes), text("more")],
                 Ok((bytes, false)) => vec![Field::Bytes(bytes)],
-                Err(error) => vec![Field::Text(error.to_string())],
+                Err(Failure::Data(error)) => vec![text(&error.to_string())],
+                Err(Failure::Memory) => vec![text("memory")],
             },
             "close" => {
                 s.compressions.close(handle()?);

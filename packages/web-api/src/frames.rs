@@ -313,7 +313,7 @@ fn new_state(
     let inherits_base = document.url.starts_with("about:");
     let state = Rc::new(State {
         bindings: crate::bindings::Bindings::default(),
-        compressions: crate::compression::Compressions::default(),
+        compressions: Rc::clone(&parent.compressions),
         modules: Rc::new(crate::modules::PageModules::new(Rc::clone(&document.host))),
         fault: Rc::clone(&parent.fault),
         // `srcdoc` and `about:blank` documents report their own URL and resolve against their

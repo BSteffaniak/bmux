@@ -1,7 +1,7 @@
 //! What `CompressionStream` and `DecompressionStream` run on: DEFLATE with the framings of the
 //! Compression Standard, a bounded piece of output at a time.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, VecDeque};
 
 use switchy_deflate::{Adler32, Crc32, Deflater, Error, Format, Level, StreamInflater};
@@ -15,11 +15,34 @@ const PIECE: usize = 64 * 1024;
 /// The most bytes a gzip header may take: names and comments have no limit of their own.
 const MAX_HEADER: usize = 64 * 1024;
 
-/// The compressors and decompressors of a page's streams, by handle.
+/// About what a compressor takes: its window, tables and block.
+const COMPRESSOR: usize = 512 * 1024;
+/// The same for a decompressor.
+const DECOMPRESSOR: usize = 192 * 1024;
+/// So many bytes more than after the last collection are worth another: only the script heap
+/// knows which streams a page forgot.
+const WORTH_COLLECTING: usize = 32 * 1024 * 1024;
+/// The most that all may take, which only one turn can reach.
+const MOST: usize = 256 * 1024 * 1024;
+
+/// Why there is no output.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Failure {
+    /// The data is no compressed data of the format, ends early, or something follows it.
+    Data(Error),
+    /// All together take too much memory.
+    Memory,
+}
+
+/// The compressors and decompressors of a page's streams and those of its frames, by handle.
 #[derive(Default)]
 pub struct Compressions {
-    next: RefCell<u32>,
+    next: Cell<u32>,
     open: RefCell<BTreeMap<u32, Compression>>,
+    /// The bytes that all take.
+    held: Cell<usize>,
+    /// The same after the last collection.
+    collected: Cell<usize>,
 }
 
 impl Compressions {
@@ -31,39 +54,60 @@ impl Compressions {
             "gzip" => Format::Gzip,
             _ => return None,
         };
-        let mut next = self.next.borrow_mut();
-        *next = next.wrapping_add(1);
+        let handle = self.next.get().wrapping_add(1);
+        self.next.set(handle);
         let coder = if is_compressing {
             Coder::Deflate(format, None)
         } else {
             Coder::Inflate(Box::new(Decoder::new(format)))
         };
         self.open.borrow_mut().insert(
-            *next,
+            handle,
             Compression {
                 input: VecDeque::new(),
                 failed: None,
                 coder,
+                weight: 0,
             },
         );
-        Some(*next)
+        Some(handle)
     }
 
     /// Gives `input` to one, and gets its next output and whether there may be more.
     ///
     /// # Errors
     ///
-    /// * The data is no compressed data of the format, ends early, or something follows it
-    pub fn run(&self, handle: u32, input: &[u8], is_end: bool) -> Result<(Vec<u8>, bool), Error> {
-        self.open
-            .borrow_mut()
-            .get_mut(&handle)
-            .map_or_else(|| Ok((Vec::new(), false)), |one| one.run(input, is_end))
+    /// * See [`Failure`]
+    pub fn run(&self, handle: u32, input: &[u8], is_end: bool) -> Result<(Vec<u8>, bool), Failure> {
+        let mut open = self.open.borrow_mut();
+        let Some(one) = open.get_mut(&handle) else {
+            return Ok((Vec::new(), false));
+        };
+        let others = self.held.get() - one.weight;
+        if others + one.weight_with(input) > MOST {
+            return Err(Failure::Memory);
+        }
+        let result = one.run(input, is_end);
+        one.weight = one.weight_with(&[]);
+        self.held.set(others + one.weight);
+        result.map_err(Failure::Data)
     }
 
     /// Lets one go.
     pub fn close(&self, handle: u32) {
-        self.open.borrow_mut().remove(&handle);
+        if let Some(one) = self.open.borrow_mut().remove(&handle) {
+            self.held.set(self.held.get() - one.weight);
+        }
+    }
+
+    /// Whether so much is open that it is worth collecting the script heap.
+    pub const fn wants_collection(&self) -> bool {
+        self.held.get() > self.collected.get().saturating_add(WORTH_COLLECTING)
+    }
+
+    /// Notes that garbage was collected and what it held closed.
+    pub fn collected(&self) {
+        self.collected.set(self.held.get());
     }
 }
 
@@ -73,6 +117,8 @@ struct Compression {
     /// What is wrong, while the output before it is given.
     failed: Option<Error>,
     coder: Coder,
+    /// The bytes it takes, as `Compressions::held` has them.
+    weight: usize,
 }
 
 enum Coder {
@@ -82,6 +128,16 @@ enum Coder {
 }
 
 impl Compression {
+    /// About the bytes it takes, or will take with `input`.
+    fn weight_with(&self, input: &[u8]) -> usize {
+        let coder = match &self.coder {
+            Coder::Deflate(_, None) if input.is_empty() => 0,
+            Coder::Deflate(..) => COMPRESSOR,
+            Coder::Inflate(_) => DECOMPRESSOR,
+        };
+        coder + self.input.capacity() + input.len()
+    }
+
     fn run(&mut self, input: &[u8], is_end: bool) -> Result<(Vec<u8>, bool), Error> {
         if let Some(error) = self.failed {
             return Err(error);
@@ -298,7 +354,7 @@ mod tests {
         format: &str,
         input: &[u8],
         at_once: usize,
-    ) -> Result<Vec<u8>, Error> {
+    ) -> Result<Vec<u8>, Failure> {
         let all = Compressions::default();
         let handle = all.open(is_compressing, format).unwrap();
         let mut out = Vec::new();
@@ -335,17 +391,48 @@ mod tests {
                 // One byte less or more is no such data.
                 assert_eq!(
                     through(false, format, &packed[..packed.len() - 1], 100),
-                    Err(Error::Truncated)
+                    Err(Failure::Data(Error::Truncated))
                 );
                 let longer = [&packed[..], &[0]].concat();
                 for at_once in [1, 1 << 20] {
                     assert_eq!(
                         through(false, format, &longer, at_once),
-                        Err(Error::TrailingData)
+                        Err(Failure::Data(Error::TrailingData))
                     );
                 }
             }
         }
+    }
+
+    #[test]
+    fn what_all_take_is_counted_and_bounded() {
+        let packed = through(true, "gzip", &vec![7; 1000], 1000).unwrap();
+        let all = Compressions::default();
+        let mut open = Vec::new();
+        let failure = loop {
+            let handle = all.open(false, "gzip").unwrap();
+            open.push(handle);
+            if let Err(failure) = all.run(handle, &packed[..12], false) {
+                break failure;
+            }
+        };
+        assert_eq!(failure, Failure::Memory);
+        assert_eq!(open.len(), MOST / DECOMPRESSOR + 1);
+        assert!(all.wants_collection());
+        all.collected();
+        assert!(!all.wants_collection());
+        for handle in open {
+            all.close(handle);
+        }
+        assert_eq!(all.held.get(), 0);
+        // One that was not used yet takes next to nothing.
+        let handle = all.open(true, "gzip").unwrap();
+        all.run(handle, b"", false).unwrap();
+        assert_eq!(all.held.get(), 0);
+        all.run(handle, b"text", false).unwrap();
+        assert!(all.held.get() >= COMPRESSOR);
+        all.run(handle, b"", true).unwrap();
+        assert_eq!(all.held.get(), 0);
     }
 
     #[test]
@@ -389,7 +476,7 @@ mod tests {
         full[12] = b'z';
         assert_eq!(
             through(false, "gzip", &full, 100),
-            Err(Error::InvalidHeader)
+            Err(Failure::Data(Error::InvalidHeader))
         );
         let endless = [
             &[0x1f, 0x8b, 8, 8, 0, 0, 0, 0, 0, 3][..],
@@ -398,12 +485,12 @@ mod tests {
         .concat();
         assert_eq!(
             through(false, "gzip", &endless, 1000),
-            Err(Error::InvalidHeader)
+            Err(Failure::Data(Error::InvalidHeader))
         );
         for wrong in [&[0x78, 0x9d][..], &[0x79, 0x9c], &[0x78, 0xbb]] {
             assert_eq!(
                 through(false, "deflate", wrong, 100),
-                Err(Error::InvalidHeader)
+                Err(Failure::Data(Error::InvalidHeader))
             );
         }
         assert!(Compressions::default().open(true, "brotli").is_none());

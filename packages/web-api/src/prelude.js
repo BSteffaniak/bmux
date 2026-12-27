@@ -3657,43 +3657,18 @@
   }
 
   // ---------- streams ----------
-  // The Streams Standard, shared with `bmux js` (bmux_web_scripts): compiled when a script
-  // first reads one of its globals, which are getters until then.
-  let streamsModule = null;
-  const streams = () => streamsModule || (streamsModule = internalEval(H.streams("source")[0])({
-    Promise: NativePromise, then: nativeThen, TextEncoder, TextDecoder,
-    newAbortController: () => new AbortController(),
-    isAbortSignal: (v) => v instanceof AbortSignal && Object.hasOwn(v, "aborted"),
-    onAbort(signal, listener) {
-      signal.addEventListener("abort", listener);
-      return () => signal.removeEventListener("abort", listener);
-    },
-    clone: (v) => clone(v, new Map()),
-    compression: compression(),
+  // What pages do with streams, transfers and bytes in pieces (streaming.js), and the Streams
+  // Standard, which `bmux js` shares (bmux_web_scripts): each compiled on first use. The globals
+  // of the standard are getters until then.
+  let streamingModule = null;
+  const streaming = () => streamingModule || (streamingModule = internalEval(H.streams("page")[0])(H, {
+    compile: internalEval, Promise: NativePromise, then: nativeThen, TextEncoder, TextDecoder, AbortController, AbortSignal,
+    DOMException, clone, objectTag, decodeWhole, bodyBytes,
   }));
-  function compression() {
-    // Lets go what a script opened and forgot.
-    const forgotten = new FinalizationRegistry((id) => H.streams("close", id));
-    return {
-      open(isCompressing, format) {
-        const id = +H.streams("open", isCompressing, format)[0];
-        if (id === -1) return undefined;
-        const handle = { id };
-        forgotten.register(handle, id);
-        return handle;
-      },
-      run({ id }, bytes, isEnd) {
-        const [out, more] = H.streams("run", id, bytes, isEnd);
-        if (typeof out === "string") throw new TypeError("The compressed data was not valid: " + out);
-        return [out, more !== undefined];
-      },
-      close({ id }) { H.streams("close", id); },
-    };
-  }
-  const isStream = (v) => streamsModule !== null && streamsModule.internals.isStream(v);
+  const isStream = (v) => streamingModule !== null && streamingModule.isStream(v);
   for (const name of H.streams("classes")) {
     const set = (value) => { Object.defineProperty(G, name, { value, writable: true, configurable: true }); };
-    Object.defineProperty(G, name, { configurable: true, set, get() { const made = streams().classes[name]; set(made); return made; } });
+    Object.defineProperty(G, name, { configurable: true, set, get() { const made = streaming().classes()[name]; set(made); return made; } });
   }
 
   // ---------- data and text ----------
@@ -3725,19 +3700,7 @@
     seen.set(value, out);
     return out;
   }
-  // The buffers of the `transfer` list in `options` move to the clone. Streams cannot.
-  function cloneAndTransfer(value, options) {
-    const given = options === undefined || options === null ? undefined : options.transfer;
-    const list = given === undefined ? [] : Array.from(given);
-    for (const item of list) {
-      if (isStream(item)) throw new DOMException(objectTag(item) + " object could not be transferred", "DataCloneError");
-      if (objectTag(item) === "ArrayBuffer" && item.detached) throw new DOMException("ArrayBuffer at index " + list.indexOf(item) + " is already detached.", "DataCloneError");
-    }
-    const out = clone(value, new Map());
-    // Cloned first, so that a failure transfers nothing.
-    for (const item of list) if (objectTag(item) === "ArrayBuffer" && !item.detached) ArrayBuffer.prototype.transfer.call(item);
-    return out;
-  }
+  const cloneAndTransfer = (v, options) => (options === undefined || options === null ? clone(v, new Map()) : streaming().transfer(v, options));
   G.structuredClone = (v, options) => cloneAndTransfer(v, options);
 
   const B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -3831,28 +3794,6 @@
     for (const name in labels) if (labels[name].includes(l)) return name;
     return null;
   }
-  // How many bytes at the end of `bytes` begin a character that more bytes could finish.
-  function unfinishedBytes(bytes, encoding) {
-    const n = bytes.length;
-    if (encoding === "utf-8") {
-      for (let back = 1; back <= 3 && back <= n; back++) {
-        const b = bytes[n - back];
-        if (b >= 0x80 && b < 0xc0) continue;
-        const size = b >= 0xf0 && b <= 0xf4 ? 4 : b >= 0xe0 && b < 0xf0 ? 3 : b >= 0xc2 && b < 0xe0 ? 2 : 1;
-        if (size <= back) return 0;
-        // The second byte can already be wrong.
-        const second = back > 1 ? bytes[n - back + 1] : 0x90;
-        const lower = b === 0xe0 ? 0xa0 : b === 0xf0 ? 0x90 : 0x80, upper = b === 0xed ? 0x9f : b === 0xf4 ? 0x8f : 0xbf;
-        return back === 1 || (second >= lower && second <= upper) ? back : 0;
-      }
-      return 0;
-    }
-    if (encoding === "windows-1252") return 0;
-    const odd = n % 2;
-    if (n - odd < 2) return odd;
-    const high = bytes[n - odd - (encoding === "utf-16le" ? 1 : 2)];
-    return high >= 0xd8 && high <= 0xdb ? odd + 2 : odd;
-  }
   class TextEncoder {
     get encoding() { return "utf-8"; }
     encode(s) { return new Uint8Array(utf8Encode(String(s === undefined ? "" : s))); }
@@ -3871,6 +3812,31 @@
       return { read, written };
     }
   }
+  // The text of `bytes`, with nothing before or after them.
+  function decodeWhole(decoder, bytes, ignoreBOM) {
+    if (decoder._encoding === "utf-8") {
+      if (!ignoreBOM && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) bytes = bytes.subarray(3);
+      // (The native one would remove a mark.)
+      return decoder._fatal || bytes[0] === 0xef ? utf8Decode(bytes, decoder._fatal) : H.utf8Decode(bytes);
+    }
+    if (decoder._encoding === "windows-1252") {
+      let out = "";
+      for (const b of bytes) out += String.fromCharCode(b >= 0x80 && b < 0xa0 ? W1252[b - 0x80] : b);
+      return out;
+    }
+    const le = decoder._encoding === "utf-16le";
+    let start = 0;
+    if (!ignoreBOM && bytes.length >= 2 && ((le && bytes[0] === 0xff && bytes[1] === 0xfe) || (!le && bytes[0] === 0xfe && bytes[1] === 0xff))) start = 2;
+    let out = "";
+    for (let i = start; i + 1 < bytes.length; i += 2) out += String.fromCharCode(le ? bytes[i] | (bytes[i + 1] << 8) : (bytes[i] << 8) | bytes[i + 1]);
+    if ((bytes.length - start) % 2) {
+      if (decoder._fatal) throw new TypeError("The encoded data was not valid for encoding " + decoder._encoding);
+      out += "�";
+    }
+    if (out.isWellFormed()) return out;
+    if (decoder._fatal) throw new TypeError("The encoded data was not valid for encoding " + decoder._encoding);
+    return out.toWellFormed();
+  }
   class TextDecoder {
     constructor(label, options) {
       const encoding = encodingFor(label === undefined ? "utf-8" : label);
@@ -3878,55 +3844,15 @@
       this._encoding = encoding;
       this._fatal = !!(options && options.fatal);
       this._ignoreBOM = !!(options && options.ignoreBOM);
-      this._pending = null; // bytes of a character that the last chunk did not finish
-      this._begun = false; // a stream is past where a byte order mark can be
+      this._started = null; // of a text in pieces: see streaming.js
     }
     get encoding() { return this._encoding; }
     get fatal() { return this._fatal; }
     get ignoreBOM() { return this._ignoreBOM; }
     decode(input, options) {
-      let bytes = bytesOf(input);
-      const stream = !!(options && options.stream);
-      if (this._pending !== null) {
-        const joined = new Uint8Array(this._pending.length + bytes.length);
-        joined.set(this._pending);
-        joined.set(bytes, this._pending.length);
-        bytes = joined;
-        this._pending = null;
-      }
-      // Only the first bytes of a stream can be a byte order mark.
-      const ignoreBOM = this._ignoreBOM || this._begun;
-      this._begun = stream && (this._begun || bytes.length > 0);
-      if (stream) {
-        const rest = unfinishedBytes(bytes, this._encoding);
-        if (rest > 0) {
-          this._pending = bytes.slice(bytes.length - rest);
-          bytes = bytes.subarray(0, bytes.length - rest);
-          if (bytes.length === 0) this._begun = ignoreBOM && !this._ignoreBOM;
-        }
-      }
-      if (this._encoding === "utf-8") {
-        if (!ignoreBOM && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) bytes = bytes.subarray(3);
-        // (The native one would remove a mark.)
-        return this._fatal || bytes[0] === 0xef ? utf8Decode(bytes, this._fatal) : H.utf8Decode(bytes);
-      }
-      if (this._encoding === "windows-1252") {
-        let out = "";
-        for (const b of bytes) out += String.fromCharCode(b >= 0x80 && b < 0xa0 ? W1252[b - 0x80] : b);
-        return out;
-      }
-      const le = this._encoding === "utf-16le";
-      let start = 0;
-      if (!ignoreBOM && bytes.length >= 2 && ((le && bytes[0] === 0xff && bytes[1] === 0xfe) || (!le && bytes[0] === 0xfe && bytes[1] === 0xff))) start = 2;
-      let out = "";
-      for (let i = start; i + 1 < bytes.length; i += 2) out += String.fromCharCode(le ? bytes[i] | (bytes[i + 1] << 8) : (bytes[i] << 8) | bytes[i + 1]);
-      if ((bytes.length - start) % 2) {
-        if (this._fatal) throw new TypeError("The encoded data was not valid for encoding " + this._encoding);
-        out += "�";
-      }
-      if (out.isWellFormed()) return out;
-      if (this._fatal) throw new TypeError("The encoded data was not valid for encoding " + this._encoding);
-      return out.toWellFormed();
+      const bytes = bytesOf(input);
+      const more = !!(options && options.stream);
+      return more || this._started !== null ? streaming().decode(this, bytes, more) : decodeWhole(this, bytes, this._ignoreBOM);
     }
   }
 
@@ -4144,7 +4070,7 @@
     text() { return Promise.resolve(fromUtf8(this[BYTES])); }
     arrayBuffer() { return Promise.resolve(this[BYTES].slice().buffer); }
     bytes() { return Promise.resolve(this[BYTES].slice()); }
-    stream() { return streams().internals.ofBytes(this[BYTES]); }
+    stream() { return streaming().ofBytes(this[BYTES]); }
     get [Symbol.toStringTag]() { return "Blob"; }
   }
   class File extends Blob {
@@ -4364,50 +4290,23 @@
   const bodyBytes = (b) => (b === null ? new Uint8Array(0) : typeof b === "string" ? utf8(b) : b);
   const bodyString = (b) => (b === null ? "" : typeof b === "string" ? b : fromUtf8(b));
   const bodyTaken = () => new TypeError("Failed to execute: body stream already read");
-  // The stream of a body that is one, if it can still be read.
-  function freshStream(holder) {
-    const { internals } = streams();
-    if (internals.isDisturbed(holder._stream) || internals.isLocked(holder._stream)) throw bodyTaken();
-    return holder._stream;
-  }
   // Sets the body of a new Request or Response, and the Content-Type if it implies one.
   function setBody(holder, body) {
     holder._used = false;
     holder._stream = null;
-    if (streamsModule !== null && streamsModule.internals.isReadable(body)) {
-      holder._stream = body;
-      holder._body = null;
-      freshStream(holder);
-      return;
-    }
+    if (isStream(body) && streaming().setBody(holder, body)) return;
     const extracted = extractBody(body);
     holder._body = extracted.body;
     if (extracted.type !== null && !holder.headers.has("content-type")) holder.headers.set("content-type", extracted.type);
   }
-  // Gives `to` a second body like the one of `from`.
-  function shareBody(from, to) {
-    if (from._stream === null) { to._body = from._body; return; }
-    [from._stream, to._stream] = streams().internals.tee(freshStream(from));
-  }
   // (Objects by `Object.create` or for errors have no body.)
   const BodyAccessors = {
-    get body() {
-      if (this._stream) return this._stream;
-      if (this._body === null || this._body === undefined) return null;
-      const { internals } = streams();
-      this._stream = internals.ofBytes(this._used ? new Uint8Array(0) : bodyBytes(this._body));
-      // Read already: such a stream is locked and at its end.
-      if (this._used) internals.readAll(this._stream);
-      this._body = null;
-      return this._stream;
-    },
-    get bodyUsed() { return this._stream ? streams().internals.isDisturbed(this._stream) : !!this._used; },
+    get body() { return this._stream || (this._body === null || this._body === undefined ? null : streaming().open(this)); },
+    get bodyUsed() { return this._stream ? streaming().isUsed(this) : !!this._used; },
   };
   const BodyMethods = {
     _take() {
-      if (this._stream) {
-        try { return streams().internals.readAll(freshStream(this)); } catch (e) { return Promise.reject(e); }
-      }
+      if (this._stream) return streaming().take(this);
       if (this._used) return Promise.reject(bodyTaken());
       if (this._body === null || this._body === undefined) return Promise.resolve(null);
       this._used = true;
@@ -4451,7 +4350,7 @@
     clone() {
       if (this.bodyUsed) throw new TypeError("Failed to execute 'clone' on 'Response': Response body is already used");
       const r = new Response(null, { status: this.status, statusText: this.statusText, headers: this.headers, url: this.url, _type: this.type });
-      shareBody(this, r);
+      if (this._stream) streaming().tee(this, r); else r._body = this._body;
       r.redirected = this.redirected;
       return r;
     }
@@ -4486,13 +4385,9 @@
       this.keepalive = !!(init.keepalive !== undefined ? init.keepalive : base && base.keepalive);
       if (own) {
         setBody(this, body);
-        if (this._stream !== null && init.duplex !== "half") throw new TypeError("Failed to construct 'Request': The `duplex` member must be specified for a request with a streaming body");
-        if (this._stream !== null && this.keepalive) throw new TypeError("Failed to construct 'Request': a request with a streaming body cannot be kept alive");
-      } else if (base && base._stream) {
-        // What is read from this request is read from the other.
-        const { TransformStream } = streams().classes;
-        setBody(this, freshStream(base).pipeThrough(new TransformStream()));
-      } else {
+        if (this._stream !== null) streaming().checkRequest(this, init);
+      } else if (base && base._stream) streaming().move(base, this);
+      else {
         this._body = body === undefined ? null : body;
         this._stream = null;
         this._used = false;
@@ -4500,12 +4395,7 @@
     }
     clone() {
       if (this.bodyUsed) throw new TypeError("Failed to execute 'clone' on 'Request': Request body is already used");
-      const stream = this._stream;
-      this._stream = null;
-      let r;
-      try { r = new Request(this); } finally { this._stream = stream; }
-      shareBody(this, r);
-      return r;
+      return this._stream ? streaming().cloneRequest(this, Request) : new Request(this);
     }
   }
   Object.assign(Request.prototype, BodyMethods);

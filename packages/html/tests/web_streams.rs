@@ -212,6 +212,23 @@ fn blobs_stream_their_bytes() {
 }
 
 #[test]
+fn forgotten_decompressors_do_not_add_up() {
+    // More than all may take together, in many turns.
+    let out = lines(
+        r#"
+        const packed = new Uint8Array(await new Response(new Blob(["text"]).stream().pipeThrough(new CompressionStream("gzip"))).arrayBuffer());
+        let failed = 0;
+        for (let i = 0; i < 3000; i++) {
+            new DecompressionStream("gzip").writable.getWriter().write(packed.slice(0, 12)).catch(() => { failed++; });
+            if (i % 50 === 0) await new Promise((resolve) => setTimeout(resolve, 0));
+        }
+        say(failed);
+        "#,
+    );
+    assert_eq!(out, ["0"]);
+}
+
+#[test]
 fn text_is_decoded_in_pieces() {
     let out = lines(
         r#"
