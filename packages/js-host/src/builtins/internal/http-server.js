@@ -720,12 +720,18 @@
     this._server = null;
     this._httpMessage = line.response;
     this.on("timeout", late);
+    this.on("error", broke);
   }
   // Nobody sent anything for a while.
   function late() {
     const { server, request, response } = this[kLine];
     const heard = [request && !request.complete && request.emit("timeout", this), response?.emit("timeout", this), server.emit("timeout", this)];
     if (!heard.includes(true)) this.destroy();
+  }
+  // A connection that breaks is no error of the program.
+  function broke(error) {
+    this.off("error", broke).on("error", nothing);
+    this.server.emit("clientError", error, this);
   }
   inherit(LineSocket, Socket);
   Object.defineProperty(LineSocket.prototype, "constructor", { value: Socket, writable: true, configurable: true });
@@ -1032,7 +1038,7 @@
     server[kLines].delete(line.id);
     line.request = null;
     Object.setPrototypeOf(socket, Socket.prototype);
-    socket.off("timeout", late);
+    socket.off("timeout", late).off("error", broke);
     socket._server = server;
     socket[kLine] = null;
     attach(socket, { native, reading: 0, keeps: true }, line.read + rest.length, line.written);
@@ -1093,7 +1099,6 @@
       if (status !== 431 && status !== 408) status = 400;
       host.send(server[kHandle], line.id, `HTTP/1.1 ${status} ${STATUS_CODES[status]}\r\nConnection: close\r\n\r\n`, undefined, 0);
     }
-    if (line.own) line.own.on("error", nothing);
     line.hangUp(WHEN_SENT);
   }
 
@@ -1101,14 +1106,21 @@
     line.isOver = true;
     server[kLines].delete(line.id);
     server._connections--;
-    const { request, response, own, enders } = line;
-    line.request = line.response = null;
-    if (request && !request.destroyed) request.destroy(reset());
-    if (response) emitClose(response);
+    // (Who hears of errors gets the socket of this one, too.)
+    const own = line.own ?? (number !== undefined && server.listenerCount("clientError") > 0 ? line.socket : null);
     if (own && !own.destroyed) {
       own.push(null);
       own.destroy(number === undefined ? undefined : require("util")._errnoException(number, "read"));
+      // What is wrong is told before the requests end.
+      if (number !== undefined) return nextTick(abandon, server, line);
     }
+    abandon(server, line);
+  }
+  function abandon(server, line) {
+    const { request, response, enders } = line;
+    line.request = line.response = null;
+    if (request && !request.destroyed) request.destroy(reset());
+    if (response) emitClose(response);
     if (enders) for (const callback of enders) callback();
     settle(server);
     server._emitCloseIfDrained();

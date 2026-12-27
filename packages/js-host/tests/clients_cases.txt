@@ -409,3 +409,53 @@ const server = http.createServer((q, r) => { require("stream").Readable.from(fun
 ---
 true
 5000000
+### a client that resets the connection does not end the program
+let hears = false, heard;
+const server = http.createServer((q, r) => {
+  // (Whoever looks at the socket gets one that has errors.)
+  if (q.url !== "/unseen") q.socket.setTimeout(0);
+  q.on("error", (error) => log("request", error.code)).on("close", () => log("request closed", q.destroyed));
+  r.on("close", () => { log("response closed"); setImmediate(() => setImmediate(heard)); });
+  r.write("x".repeat(100));
+});
+const listener = (error, socket) => { log("clientError", error.code, socket.writable, socket.destroyed); };
+server.listen(0, "127.0.0.1", async () => {
+  for (const [path, hears] of [["/seen", false], ["/unseen", false], ["/seen", true], ["/unseen", true]]) {
+    if (hears) server.on("clientError", listener);
+    log("#", path, hears);
+    const socket = net.connect(server.address().port, "127.0.0.1", () => socket.write(`GET ${path} HTTP/1.1\r\nHost: a\r\n\r\n`));
+    socket.once("data", () => socket.resetAndDestroy());
+    await new Promise((done) => { heard = done; });
+    server.off("clientError", listener);
+  }
+  server.close(() => log("closed"));
+});
+---
+# /seen false
+response closed
+request ECONNRESET
+request closed true
+# /unseen false
+response closed
+request ECONNRESET
+request closed true
+# /seen true
+clientError ECONNRESET false true
+response closed
+request ECONNRESET
+request closed true
+# /unseen true
+clientError ECONNRESET false true
+response closed
+request ECONNRESET
+request closed true
+closed
+### a script that closes the socket of a request with an error
+const server = http.createServer((q, r) => { r.on("close", () => log("response closed")); q.socket.destroy(new Error("mine")); }).on("clientError", (error) => log("clientError", error.message)).listen(0, "127.0.0.1", () => {
+  http.get({ port: server.address().port, host: "127.0.0.1" }).on("error", (error) => { log(error.code); server.close(() => log("closed")); });
+});
+---
+clientError mine
+response closed
+ECONNRESET
+closed
