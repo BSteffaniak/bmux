@@ -192,6 +192,13 @@ pub static DOC_PAGES: &[DocPage] = &[
         nav_label: "Private Input",
     },
     docs_markdown_page! {
+        source: "docs/floating-panes.md",
+        route: "/docs/floating-panes",
+        title: "Floating Panes",
+        section: USAGE,
+        nav_label: "Floating Panes",
+    },
+    docs_markdown_page! {
         source: "docs/pane-padding.md",
         route: "/docs/pane-padding",
         title: "Pane Padding",

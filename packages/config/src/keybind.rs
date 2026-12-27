@@ -205,6 +205,14 @@ fn default_runtime_bindings() -> BTreeMap<String, String> {
     );
     map.insert("r".to_string(), "plugin:bmux.tabs:restart-pane".to_string());
     map.insert("z".to_string(), "plugin:bmux.tabs:zoom-pane".to_string());
+    map.insert(
+        "e".to_string(),
+        "plugin:bmux.tabs:toggle-pane-floating".to_string(),
+    );
+    map.insert(
+        "f".to_string(),
+        "plugin:bmux.tabs:toggle-floating-panes".to_string(),
+    );
     // Size the session to this terminal when another client sized it.
     map.insert(
         "=".to_string(),

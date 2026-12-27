@@ -494,7 +494,20 @@ fn merged_keybindings_from_registry(
     )
 }
 
-/// Defaults, then plugin proposals, then the configuration's own bindings.
+/// Whether the configuration binds `chord` in a mode, other than by default.
+fn mode_binds(config: &BmuxConfig, defaults: &BmuxConfig, chord: &str) -> bool {
+    config.keybindings.modes.iter().any(|(mode, bindings)| {
+        let default = defaults.keybindings.mode_config(mode);
+        bindings.bindings.iter().any(|(bound, action)| {
+            crate::input::canonical_chord_key(bound) == chord
+                && default.and_then(|default| default.bindings.get(bound)) != Some(action)
+        })
+    })
+}
+
+/// Defaults, then plugin proposals, then the configuration's own bindings. A
+/// plugin's global proposal gives way to a mode's binding of the same chord,
+/// which it would hide.
 pub(super) fn merged_keybindings_with_proposals(
     config: &BmuxConfig,
     proposals: KeybindingProposals,
@@ -503,12 +516,14 @@ pub(super) fn merged_keybindings_with_proposals(
     let (plugin_runtime, plugin_global, plugin_scroll) = proposals;
 
     let prefix = canonical_chord_key(config.keybindings.prefix.trim());
-    let mut runtime = canonicalize_keybindings(defaults.keybindings.runtime);
+    let mut runtime = canonicalize_keybindings(defaults.keybindings.runtime.clone());
     runtime.extend(without_prefix(&prefix, plugin_runtime));
     runtime.extend(without_prefix(&prefix, config.keybindings.runtime.clone()));
 
-    let mut global = canonicalize_keybindings(defaults.keybindings.global);
-    global.extend(canonicalize_keybindings(plugin_global));
+    let mut plugin_global = canonicalize_keybindings(plugin_global);
+    plugin_global.retain(|chord, _| !mode_binds(config, &defaults, chord));
+    let mut global = canonicalize_keybindings(defaults.keybindings.global.clone());
+    global.extend(plugin_global);
     global.extend(canonicalize_keybindings(config.keybindings.global.clone()));
 
     let mut scroll = canonicalize_keybindings(defaults.keybindings.scroll);
@@ -1079,6 +1094,33 @@ mod tests {
 
     #[allow(clippy::wildcard_imports)]
     use super::*;
+
+    #[test]
+    fn a_plugins_global_key_gives_way_to_a_key_the_user_bound_in_a_mode() {
+        let mut config = BmuxConfig::default();
+        let insert = config.keybindings.modes.get_mut("insert").unwrap();
+        insert
+            .bindings
+            .insert("alt+ctrl+f".into(), "new_tab".into());
+        let kept = insert.bindings.keys().find(|key| *key != "alt+ctrl+f");
+        let kept = crate::input::canonical_chord_key(kept.map_or("ctrl+alt+n", String::as_str));
+        let proposed = ["ctrl+alt+f", "ctrl+alt+e", &kept]
+            .map(|chord| (chord.to_string(), "plugin:example:command".to_string()));
+        let proposals = (
+            std::collections::BTreeMap::new(),
+            std::collections::BTreeMap::from(proposed),
+            std::collections::BTreeMap::new(),
+        );
+        let (_, global, _) = merged_keybindings_with_proposals(&config, proposals);
+        let is_proposed = |chord: &str| {
+            global.get(&crate::input::canonical_chord_key(chord))
+                == Some(&"plugin:example:command".to_string())
+        };
+        assert!(!is_proposed("ctrl+alt+f"));
+        assert!(is_proposed("ctrl+alt+e"));
+        // What a mode binds by default is not the user's.
+        assert!(is_proposed(&kept));
+    }
 
     /// An isolated attach scans its own plugin roots, never the process's
     /// default ones.

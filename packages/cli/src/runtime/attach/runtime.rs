@@ -35891,7 +35891,7 @@ mod tests {
 
         let normal_actions = attach_key_event_actions(
             &TermKeyEvent::new_with_kind(
-                TermKeyCode::Char('e'),
+                TermKeyCode::Char('y'),
                 KeyModifiers::NONE,
                 TermKeyEventKind::Press,
             ),
