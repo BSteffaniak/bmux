@@ -11,6 +11,9 @@ use crate::{FetchRequest, FetchResponse};
 pub enum BodyRead {
     /// The next piece.
     Piece,
+    /// The next piece, which the script keeps: all of them together have the bound of a whole
+    /// body.
+    Kept,
     /// Everything at once, when all of it is there.
     Whole,
 }

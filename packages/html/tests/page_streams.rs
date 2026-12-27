@@ -652,3 +652,239 @@ fn a_request_body_that_is_a_stream_is_read_first() {
     page.net.head(0, 201, &[]);
     assert_eq!(page.out(), "201");
 }
+
+/// Logs what happens to an `XMLHttpRequest`.
+const WATCH: &str = "window.watch = (xhr) => {
+    const show = (e) => e.type + (e instanceof ProgressEvent ? ' ' + e.loaded + '/' + e.total : ' ' + xhr.readyState);
+    for (const type of ['readystatechange', 'loadstart', 'progress', 'load', 'error', 'abort', 'timeout', 'loadend'])
+        xhr.addEventListener(type, (e) => log(show(e)));
+    return xhr;
+};";
+
+#[test]
+fn an_xhr_shows_its_text_while_it_comes() {
+    let page = Page::new(&format!(
+        "{WATCH} window.xhr = watch(new XMLHttpRequest());
+        xhr.open('GET', 'a'); xhr.send();
+        try {{ xhr.send(); }} catch (e) {{ log(e.name); }}"
+    ));
+    assert_eq!(
+        page.out(),
+        "readystatechange 1|loadstart 0/0|InvalidStateError"
+    );
+    page.net
+        .head(0, 200, &[("Content-Length", "9"), ("X-Kind", "k")]);
+    assert_eq!(page.out(), "readystatechange 2");
+    assert_eq!(page.eval("xhr.getResponseHeader('x-kind')"), "k");
+    // The first bytes of a character wait for the others.
+    page.net.piece(0, b"one\xe2\x82");
+    assert_eq!(page.out(), "readystatechange 3|progress 5/9");
+    assert_eq!(page.eval("xhr.responseText + xhr.response.length"), "one3");
+    assert!(page.document.is_loading().unwrap());
+    // More within 50 ms is told together.
+    page.net.piece(0, b"\xac");
+    page.net.piece(0, b"tw");
+    assert_eq!(page.out(), "");
+    page.settle_at(50);
+    assert_eq!(page.out(), "readystatechange 3|progress 8/9");
+    assert_eq!(page.eval("xhr.responseText"), "one\u{20ac}tw");
+    page.net.piece(0, b"o");
+    page.net.end(0);
+    page.settle_at(60);
+    assert_eq!(
+        page.out(),
+        "progress 9/9|readystatechange 4|load 9/9|loadend 9/9"
+    );
+    assert_eq!(
+        page.eval("xhr.responseText + xhr.status"),
+        "one\u{20ac}two200"
+    );
+    page.settle_at(1000);
+    assert_eq!(page.out(), "");
+}
+
+#[test]
+fn an_xhr_gives_other_types_at_its_end() {
+    let page = Page::new(
+        "window.all = ['json', 'arraybuffer', 'blob'].map((type) => {
+            const xhr = new XMLHttpRequest();
+            xhr.open('POST', type); xhr.responseType = type;
+            xhr.onprogress = () => log(xhr.response);
+            xhr.onload = () => log(type);
+            xhr.send('sent');
+            return xhr;
+        });",
+    );
+    page.settle();
+    for index in 0..3 {
+        assert_eq!(
+            page.net.requests()[index].body.as_deref(),
+            Some(&b"sent"[..])
+        );
+        page.net.head(index, 200, &[]);
+        page.net.piece(index, b"[1,");
+        page.net.piece(index, b"2]");
+    }
+    assert_eq!(page.out(), "||");
+    for index in 0..3 {
+        page.net.end(index);
+    }
+    assert_eq!(page.out(), "|json||arraybuffer||blob");
+    assert_eq!(
+        page.eval(
+            "all[0].response[1] + ' ' + all[1].response.byteLength + ' ' + all[2].response.size"
+        ),
+        "2 5 5"
+    );
+}
+
+#[test]
+fn an_xhr_ends_early() {
+    let page = Page::new(&format!(
+        "{WATCH} const get = (name, timeout) => {{
+            const xhr = watch(new XMLHttpRequest());
+            xhr.open('GET', name); xhr.timeout = timeout || 0; xhr.send();
+            return xhr;
+        }};
+        window.first = get('abort'); get('broken'); get('slow', 30); window.again = get('again'); out = [];"
+    ));
+    page.settle();
+    page.net.head(0, 200, &[]);
+    page.net.piece(0, b"half");
+    page.settle();
+    page.eval("out = []; first.abort(); log(first.readyState + first.responseText); 0");
+    assert_eq!(page.out(), "readystatechange 4|abort 0/0|loadend 0/0|0");
+    assert!(!page.net.is_open(0));
+    page.net.head(1, 200, &[]);
+    page.net.piece(1, b"half");
+    page.net.fail(1, "reset");
+    assert_eq!(
+        page.out(),
+        "readystatechange 2|readystatechange 3|progress 4/0|readystatechange 4|error 0/0|loadend 0/0"
+    );
+    page.settle_at(29);
+    assert_eq!(page.out(), "");
+    page.settle_at(30);
+    assert_eq!(page.out(), "readystatechange 4|timeout 0/0|loadend 0/0");
+    assert!(!page.net.is_open(2));
+    page.eval("again.open('GET', 'other'); again.send(); 0");
+    page.settle_at(30);
+    assert!(!page.net.is_open(3));
+    assert!(page.net.is_open(4));
+}
+
+#[test]
+fn a_synchronous_xhr_holds_the_page() {
+    let page = Page::new(&format!(
+        "{WATCH} const xhr = watch(new XMLHttpRequest());
+        xhr.open('GET', 'a', false); xhr.send(); log(xhr.responseText);"
+    ));
+    assert_eq!(
+        page.out(),
+        "readystatechange 1|readystatechange 2|readystatechange 3|readystatechange 4|load 7/0|loadend 7/0|at once"
+    );
+    assert_eq!(page.net.requests().len(), 0);
+}
+
+#[test]
+fn what_an_xhr_keeps_is_bounded() {
+    let limits = ResourceLimits {
+        max_asset_bytes: 100_000,
+        ..ResourceLimits::default()
+    };
+    let page = Page::with(
+        "<script>const xhr = new XMLHttpRequest(); xhr.open('GET', 'a'); xhr.send();
+        xhr.onload = () => log('load'); xhr.onerror = () => log('error');</script>",
+        limits,
+    );
+    page.settle();
+    page.net.head(0, 200, &[]);
+    for _ in 0..4 {
+        page.net.piece(0, &[b'x'; 30_000]);
+    }
+    assert_eq!(page.out(), "error");
+    assert!(!page.net.is_open(0));
+}
+
+#[test]
+fn an_xhr_may_be_ended_or_opened_again_by_its_own_events() {
+    let page = Page::new(&format!(
+        "{WATCH} const get = (name, type, state, act) => {{
+            const xhr = watch(new XMLHttpRequest());
+            let isDone = false;
+            xhr.addEventListener(type, () => {{
+                if (isDone || xhr.readyState !== state) return;
+                isDone = true;
+                act(xhr);
+            }});
+            xhr.open('GET', name); xhr.send();
+        }};
+        const abort = (xhr) => xhr.abort();
+        get('0', 'progress', 3, abort);
+        get('1', 'readystatechange', 2, abort);
+        get('2', 'readystatechange', 3, abort);
+        get('3', 'readystatechange', 4, abort);
+        get('4', 'progress', 3, (xhr) => {{ window.again = xhr; xhr.open('GET', 'new'); xhr.send(); }});
+        out = [];"
+    ));
+    page.settle();
+    let ended = "readystatechange 4|abort 0/0|loadend 0/0";
+    let expected = [
+        format!("readystatechange 2|readystatechange 3|progress 4/0|{ended}"),
+        format!("readystatechange 2|{ended}"),
+        format!("readystatechange 2|readystatechange 3|{ended}"),
+        // The response was there: nothing is left to abort, but no more events come either.
+        "readystatechange 2|readystatechange 3|progress 4/0|progress 4/0|readystatechange 4"
+            .to_string(),
+        "readystatechange 2|readystatechange 3|progress 4/0|readystatechange 1|loadstart 0/0"
+            .to_string(),
+    ];
+    for (index, expected) in expected.into_iter().enumerate() {
+        page.net.head(index, 200, &[]);
+        page.net.piece(index, b"half");
+        if index == 3 {
+            page.net.end(index);
+        }
+        assert_eq!(page.out(), expected, "{index}");
+        assert!(!page.net.is_open(index), "{index}");
+    }
+    page.net.head(5, 200, &[]);
+    page.net.piece(5, b"new");
+    page.net.end(5);
+    assert_eq!(
+        page.out(),
+        "readystatechange 2|readystatechange 3|progress 3/0|progress 3/0|readystatechange 4|load 3/0|loadend 3/0"
+    );
+    assert_eq!(page.eval("again.responseText"), "new");
+    page.settle_at(1000);
+    assert_eq!(page.out(), "");
+}
+
+#[test]
+fn an_xhr_has_its_time_for_the_body_too() {
+    let page = Page::new(&format!(
+        "{WATCH} window.all = ['slow', 'fast'].map((name) => {{
+            const xhr = watch(new XMLHttpRequest());
+            xhr.open('GET', name); xhr.timeout = 30; xhr.send();
+            return xhr;
+        }});
+        out = [];"
+    ));
+    page.settle();
+    for index in 0..2 {
+        page.net.head(index, 200, &[]);
+        page.net.piece(index, b"half");
+    }
+    page.net.end(1);
+    page.settle_at(29);
+    page.eval("out = []; 0");
+    page.settle_at(30);
+    // Not for the one that was there in time.
+    assert_eq!(page.out(), "readystatechange 4|timeout 0/0|loadend 0/0");
+    assert!(!page.net.is_open(0));
+    assert_eq!(
+        page.eval("all.map((xhr) => xhr.status + xhr.responseText).join()"),
+        "0,200half"
+    );
+    assert_eq!(page.document.next_wake().unwrap(), None);
+}

@@ -4502,8 +4502,9 @@
     signal.addEventListener("abort", onAbort);
     end.stop = () => signal.removeEventListener("abort", onAbort);
   }
-  // `resolve` gets the next piece of a body, or `undefined` at its end; or all of it.
-  function readRemote(remote, isWhole, resolve, reject) {
+  // `resolve` gets the next piece of a body, or `undefined` at its end; or all of it (`how`:
+  // see `fetchRead`).
+  function readRemote(remote, how, resolve, reject) {
     if (remote.failure) { reject(remote.failure.reason); return; }
     waiting.set(remote.id, { remote, done(kind, value) {
       if (kind === "aborted") reject(value);
@@ -4512,7 +4513,7 @@
         reject(remote.failure.reason);
       } else resolve(value[2]);
     } });
-    H.fetchRead(remote.id, isWhole);
+    H.fetchRead(remote.id, how);
   }
   // All of the body of `holder`, once for all that share it.
   function takeRemote(holder) {
@@ -4524,7 +4525,7 @@
     holder._remote = null;
     holder._used = true;
     holder._body = "";
-    if (!remote.whole) remote.whole = new Promise((resolve, reject) => readRemote(remote, true, resolve, reject));
+    if (!remote.whole) remote.whole = new Promise((resolve, reject) => readRemote(remote, "whole", resolve, reject));
     return remote.whole;
   }
   // What the host has for a request: `[number, kind, ...]`.
@@ -4599,24 +4600,69 @@
       else send(request._body);
     });
   };
+  // How many bytes at the start of `bytes` are whole characters: the last may still be coming.
+  function wholeCharacters(bytes) {
+    const n = bytes.length;
+    for (let back = 1; back <= 3 && back <= n; back++) {
+      const b = bytes[n - back];
+      if (b >= 0xc0) return (b >= 0xf0 ? 4 : b >= 0xe0 ? 3 : 2) > back ? n - back : n;
+      if (b < 0x80) break;
+    }
+    return n;
+  }
+  function joinPieces(pieces) {
+    if (pieces.length === 1) return pieces[0];
+    let size = 0;
+    for (const piece of pieces) size += piece.length;
+    const all = new Uint8Array(size);
+    size = 0;
+    for (const piece of pieces) { all.set(piece, size); size += piece.length; }
+    return all;
+  }
+  const PROGRESS_MS = 50;
   class XMLHttpRequest extends EventTarget {
     constructor() {
       super();
-      this.readyState = 0; this.status = 0; this.statusText = ""; this.responseText = ""; this.response = "";
+      this.readyState = 0; this.status = 0; this.statusText = "";
       this.responseType = ""; this.responseURL = ""; this.timeout = 0; this.withCredentials = false; this.responseXML = null;
       this.onreadystatechange = null; this.onload = null; this.onerror = null; this.onloadend = null;
       this.onabort = null; this.onloadstart = null; this.onprogress = null; this.ontimeout = null;
       this.upload = new EventTarget();
       this._headers = {};
       this._send = 0;
+      this._remote = null;
+      this._timer = 0;
+      this._forget();
     }
+    // What was received.
+    _forget() {
+      this._pieces = []; // of a text: what is not decoded yet
+      this._text = "";
+      this._loaded = 0;
+      this._total = 0;
+      this._response = null;
+    }
+    _isText() { return this.responseType === "" || this.responseType === "text"; }
+    get responseText() {
+      if (this._pieces.length > 0 && this._isText()) {
+        const bytes = joinPieces(this._pieces);
+        const whole = this.readyState === 4 ? bytes.length : wholeCharacters(bytes);
+        const isMark = this._text !== "" && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf;
+        this._text += (isMark ? "\ufeff" : "") + fromUtf8(bytes.subarray(0, whole));
+        this._pieces = whole < bytes.length ? [bytes.subarray(whole)] : [];
+      }
+      return this._text;
+    }
+    get response() { return this._isText() ? this.responseText : this._response; }
     open(method, url, async) {
       this._method = String(method).toUpperCase();
       this._url = new URL(String(url), baseHref()).href;
       this._async = async !== false;
       this._headers = {};
-      this._send++;
-      this.status = 0; this.statusText = ""; this.responseText = ""; this.response = ""; this.responseURL = ""; this._responseHeaders = null;
+      this._stop();
+      this._forget();
+      this._sending = false;
+      this.status = 0; this.statusText = ""; this.responseURL = ""; this._responseHeaders = null;
       this._state(1);
     }
     _state(n) { this.readyState = n; fire(this, new Event("readystatechange")); }
@@ -4632,13 +4678,26 @@
       return this._responseHeaders.map(([k, v]) => k + ": " + v + "\r\n").join("");
     }
     getResponseHeader(n) {
-      if (this.readyState < 2 || !this._responseHeaders) return null;
-      const name = String(n).toLowerCase();
+      return this.readyState < 2 || !this._responseHeaders ? null : this._header(String(n).toLowerCase());
+    }
+    _header(name) {
       const found = this._responseHeaders.find(([k]) => k === name);
       return found ? found[1] : null;
     }
-    abort() {
+    // Ends what goes on; nothing of it comes any more.
+    _stop() {
       this._send++;
+      if (this._remote) closeRemote(this._remote);
+      this._remote = null;
+      timers.delete(this._timer);
+    }
+    _progress(type) {
+      const known = this._total > 0 && this._loaded <= this._total;
+      fire(this, new ProgressEvent(type, { lengthComputable: known, loaded: this._loaded, total: known ? this._total : 0 }));
+    }
+    abort() {
+      this._stop();
+      this._forget();
       if (this.readyState === 1 && this._sending || this.readyState === 2 || this.readyState === 3) {
         this._sending = false;
         this._state(4);
@@ -4649,49 +4708,112 @@
       this.status = 0;
     }
     send(body) {
-      if (this.readyState !== 1) throw new DOMException("Failed to execute 'send' on 'XMLHttpRequest': The object's state must be OPENED.", "InvalidStateError");
+      if (this.readyState !== 1 || this._sending) throw new DOMException("Failed to execute 'send' on 'XMLHttpRequest': The object's state must be OPENED.", "InvalidStateError");
       const generation = this._send;
+      const isCurrent = () => generation === this._send;
       this._sending = true;
-      fire(this, new ProgressEvent("loadstart"));
-      const finish = () => {
-        if (generation !== this._send) return;
-        this._sending = false;
-        let ok = true;
+      const send = () => {
+        if (!isCurrent()) return;
         try {
           const extracted = this._method === "GET" || this._method === "HEAD" ? { body: null, type: null } : extractBody(body);
           const headers = Object.keys(this._headers).map((k) => [k, this._headers[k]]);
           if (extracted.type !== null && this._headers["content-type"] === undefined) headers.push(["content-type", extracted.type]);
-          const r = hostFetch(this._method, this._url, headers, extracted.body, "cors", this.withCredentials ? "include" : "same-origin", "", "xmlhttprequest");
-          this.status = r.status; this.statusText = r.statusText;
-          this._responseHeaders = r.headers;
-          const contentType = r.headers.find(([k]) => k === "content-type");
-          this._type = this._mime || (contentType ? contentType[1] : null);
-          this.responseURL = r.url;
-          this._state(2);
-          this._state(3);
-          const bytes = this._method === "HEAD" ? new Uint8Array(0) : r.body;
-          this._loaded = bytes.length;
-          const textual = this.responseType === "" || this.responseType === "text";
-          const text = textual || this.responseType === "json" ? fromUtf8(bytes) : "";
-          this.responseText = textual ? text : "";
-          if (this.responseType === "json") { try { this.response = JSON.parse(text); } catch (e) { this.response = null; } }
-          else if (this.responseType === "arraybuffer") this.response = bytes.slice().buffer;
-          else if (this.responseType === "blob") this.response = makeBlob(Blob, bytes, blobType(this._type || ""));
-          else if (this.responseType === "document") this.response = null;
-          else this.response = text;
+          const credentials = this.withCredentials ? "include" : "same-origin";
+          if (this._async) {
+            this._remote = openRemote(this._method, this._url, headers, extracted.body, "cors", credentials, "", "xmlhttprequest", (kind, fields) => {
+              if (kind === "failed") this._fail("error", fields[2]);
+              else this._head(responseParts(fields, 2), kind === "body");
+            }) || null;
+            if (this._remote) return;
+          }
+          const r = hostFetch(this._method, this._url, headers, extracted.body, "cors", credentials, "", "xmlhttprequest");
+          this._head(r, false);
+          if (!isCurrent()) return;
+          if (this._method !== "HEAD" && r.body.length > 0) this._piece(r.body);
+          if (isCurrent()) this._end();
         } catch (e) {
-          ok = false;
-          this.status = 0;
-          this.response = this.responseType === "" || this.responseType === "text" ? "" : null;
-          H.log(2, "XMLHttpRequest failed: " + (e && e.message ? e.message : String(e)));
+          if (isCurrent()) this._fail("error", e && e.message ? e.message : String(e));
         }
-        this._state(4);
-        if (ok) fire(this, new ProgressEvent("progress", { lengthComputable: true, loaded: this._loaded, total: this._loaded }));
-        fire(this, new ProgressEvent(ok ? "load" : "error"));
-        fire(this, new ProgressEvent("loadend"));
       };
-      if (this._async) later(finish, 0);
-      else finish();
+      if (!this._async) { send(); return; }
+      fire(this, new ProgressEvent("loadstart"));
+      if (!isCurrent()) return;
+      later(send, 0);
+      const wait = Number(this.timeout);
+      if (wait > 0) this._timer = later(() => { if (isCurrent()) this._fail("timeout", "timeout"); }, wait);
+    }
+    // The head came. If `isRemote`, the body is still to be read.
+    _head(r, isRemote) {
+      this.status = r.status; this.statusText = r.statusText;
+      this._responseHeaders = r.headers;
+      this._type = this._mime || this._header("content-type");
+      this.responseURL = r.url;
+      this._total = this._header("content-encoding") === null ? Number(this._header("content-length")) || 0 : 0;
+      const generation = this._send;
+      this._state(2);
+      if (this._remote === null || generation !== this._send) return;
+      if (isRemote) this._read(generation, -Infinity);
+      else this._end();
+    }
+    // Reads piece after piece. Scripts hear of them every 50 ms at most.
+    _read(generation, told) {
+      let isTelling = false;
+      const tell = () => {
+        isTelling = false;
+        if (generation !== this._send || !this._sending) return;
+        told = now;
+        this._tell();
+      };
+      const read = () => readRemote(this._remote, "kept", (bytes) => {
+        if (bytes === undefined) { this._end(); return; }
+        this._pieces.push(bytes);
+        this._loaded += bytes.length;
+        // Asked for before scripts hear of this one, as they may end it.
+        read();
+        if (now - told >= PROGRESS_MS) tell();
+        else if (!isTelling) { isTelling = true; later(tell, told + PROGRESS_MS - now); }
+      }, (e) => this._fail("error", e && e.message ? e.message : String(e)));
+      read();
+    }
+    _piece(bytes) {
+      this._pieces.push(bytes);
+      this._loaded += bytes.length;
+      this._tell();
+    }
+    _tell() {
+      const generation = this._send;
+      this._state(3);
+      if (this._async && generation === this._send) this._progress("progress");
+    }
+    // The whole response is there.
+    _end() {
+      const generation = this._send;
+      if (this._async) this._progress("progress");
+      if (generation !== this._send) return;
+      this._remote = null;
+      if (!this._isText()) {
+        const bytes = this._pieces.length === 0 ? new Uint8Array(0) : joinPieces(this._pieces);
+        this._pieces = [];
+        if (this.responseType === "json") { try { this._response = JSON.parse(fromUtf8(bytes)); } catch (e) { this._response = null; } }
+        else if (this.responseType === "arraybuffer") this._response = bytes.slice().buffer;
+        else if (this.responseType === "blob") this._response = makeBlob(Blob, bytes, blobType(this._type || ""));
+      }
+      this._over("load");
+    }
+    _fail(type, message) {
+      this._stop();
+      this._forget();
+      this.status = 0; this.statusText = ""; this._responseHeaders = null;
+      H.log(2, "XMLHttpRequest failed: " + message);
+      this._over(type);
+    }
+    _over(type) {
+      const generation = this._send;
+      this._sending = false;
+      timers.delete(this._timer);
+      this._state(4);
+      if (generation === this._send) this._progress(type);
+      if (generation === this._send) this._progress("loadend");
     }
   }
   XMLHttpRequest.UNSENT = 0; XMLHttpRequest.OPENED = 1; XMLHttpRequest.HEADERS_RECEIVED = 2; XMLHttpRequest.LOADING = 3; XMLHttpRequest.DONE = 4;

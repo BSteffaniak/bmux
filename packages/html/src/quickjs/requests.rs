@@ -100,6 +100,8 @@ struct Request {
     /// What came of the body and was not given yet.
     held: VecDeque<Vec<u8>>,
     held_bytes: usize,
+    /// How much of it the script keeps.
+    kept_bytes: u64,
     /// What the script waits for.
     read: Option<BodyRead>,
     /// What it takes until its head is there.
@@ -155,7 +157,7 @@ impl Request {
                     if self.read == Some(BodyRead::Whole) && self.held_bytes as u64 > limit {
                         self.held.clear();
                         self.held_bytes = 0;
-                        State::Over(Err(format!("the response has more than {limit} bytes")))
+                        State::Over(Err(too_long(limit)))
                     } else {
                         next_chunk(body)
                     }
@@ -164,28 +166,34 @@ impl Request {
                 Err(error) => State::Over(Err(error.message)),
             };
         }
-        self.answer()
+        self.answer(limit)
     }
 
     fn wants_more(&self) -> bool {
         match self.read {
             Some(BodyRead::Whole) => true,
-            Some(BodyRead::Piece) if self.held.is_empty() => true,
+            Some(BodyRead::Piece | BodyRead::Kept) if self.held.is_empty() => true,
             _ => self.held_bytes < HELD_BYTES,
         }
     }
 
     /// What the script asked for, if it is there.
-    fn answer(&mut self) -> Option<FetchAnswer> {
+    fn answer(&mut self, limit: u64) -> Option<FetchAnswer> {
         let answer = match (self.read?, &self.state) {
-            (BodyRead::Piece, _) if !self.held.is_empty() => {
+            (how @ (BodyRead::Piece | BodyRead::Kept), _) if !self.held.is_empty() => {
                 let piece = self.held.pop_front().unwrap_or_default();
                 self.held_bytes -= piece.len();
+                if how == BodyRead::Kept {
+                    self.kept_bytes += piece.len() as u64;
+                    if self.kept_bytes > limit {
+                        return Some(FetchAnswer::Failed(too_long(limit)));
+                    }
+                }
                 // There is room for another.
                 self.waker.queue();
                 FetchAnswer::Piece(piece)
             }
-            (BodyRead::Piece, State::Over(Ok(()))) => FetchAnswer::End,
+            (BodyRead::Piece | BodyRead::Kept, State::Over(Ok(()))) => FetchAnswer::End,
             (BodyRead::Whole, State::Over(Ok(()))) => {
                 let mut whole = self.held.pop_front().unwrap_or_default();
                 whole.reserve_exact(self.held_bytes - whole.len());
@@ -204,8 +212,13 @@ impl Request {
     }
 
     const fn is_loading(&self) -> bool {
-        matches!(self.state, State::Head(_)) || matches!(self.read, Some(BodyRead::Whole))
+        matches!(self.state, State::Head(_))
+            || matches!(self.read, Some(BodyRead::Whole | BodyRead::Kept))
     }
+}
+
+fn too_long(limit: u64) -> String {
+    format!("the response has more than {limit} bytes")
 }
 
 fn head(response: ScriptResponse<Option<Body>>) -> FetchResponse {
@@ -288,6 +301,7 @@ impl Requests {
             state: State::Head(opening),
             held: VecDeque::new(),
             held_bytes: 0,
+            kept_bytes: 0,
             read: None,
             sent_bytes: sent + REQUEST_BYTES,
         };

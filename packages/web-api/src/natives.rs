@@ -1187,13 +1187,13 @@ pub fn install<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>) -> JsResult<()
         let id = s.host.requests().and_then(|all| all.open(&request));
         JsResult::Ok(id.map_or(-1.0, f64::from))
     });
-    // fetchRead(id, whole): asks for the next piece of a body or the whole.
+    // fetchRead(id, "piece" | "kept" | "whole"): asks for a body (see `BodyRead`).
     native!("fetchRead", |s, rt, a| {
         if let Some(requests) = s.host.requests() {
-            let how = if a.boolean(1) {
-                BodyRead::Whole
-            } else {
-                BodyRead::Piece
+            let how = match a.string(1)?.as_str() {
+                "whole" => BodyRead::Whole,
+                "kept" => BodyRead::Kept,
+                _ => BodyRead::Piece,
             };
             requests.read(request_id(a.number(0)?), how);
         }
