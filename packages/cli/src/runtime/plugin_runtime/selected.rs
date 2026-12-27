@@ -4,8 +4,9 @@
 #[path = "selected_tests.rs"]
 mod selected_tests;
 use super::load_process_plugin;
+use super::process_host::ProcessCalls;
 use bmux_config::BmuxConfig;
-use bmux_plugin::PluginRuntime;
+use bmux_plugin::{PluginRuntime, ProcessInvocation};
 use bmux_plugin_runtime::PluginRuntimeScopeId;
 use bmux_plugin_sdk::abi::{NativeOperation, NativeOutcome};
 use bmux_plugin_sdk::{
@@ -36,6 +37,14 @@ pub(in crate::runtime) struct ExecutionOwner<'a> {
     pub runtime_dir: &'a std::path::Path,
 }
 
+impl ExecutionOwner<'_> {
+    /// Where a process plugin's calls run.
+    fn process_runtime(&self) -> Option<switchy_async::runtime::Handle> {
+        let owner = self.runtime_owner.as_ref()?;
+        Some(owner.handle().clone())
+    }
+}
+
 #[derive(Clone)]
 pub(in crate::runtime) struct ProductionPlugin {
     pub registered: bmux_plugin::RegisteredPlugin,
@@ -59,6 +68,10 @@ pub(in crate::runtime) struct ProductionPlugin {
     calls: Arc<CallToken>,
     /// The host's events that wait for this instance.
     events: Arc<super::event_queue::EventQueue>,
+    /// The calls an active process plugin makes on its own.
+    own_calls: Arc<std::sync::Mutex<Option<ProcessCalls>>>,
+    /// Where a process plugin's calls run.
+    process_runtime: Option<switchy_async::runtime::Handle>,
 }
 
 /// Counts an instance's running calls by the references to it.
@@ -69,7 +82,7 @@ enum Backend {
     Scoped(Arc<bmux_plugin::LoadedExecution>),
     Process(Arc<bmux_plugin::LoadedPlugin>),
 }
-fn failure(details: impl Into<String>) -> PluginError {
+pub(super) fn failure(details: impl Into<String>) -> PluginError {
     PluginError::ServiceProtocol {
         details: details.into(),
     }
@@ -146,7 +159,7 @@ fn provider_reentry(
 }
 
 #[derive(Clone)]
-struct KernelServices {
+pub(super) struct KernelServices {
     declaration: Arc<bmux_plugin::PluginDeclaration>,
     instance: bmux_plugin_runtime::PluginInstanceId,
     authority: Option<crate::runtime::plugin_kernel::AuthenticatedServiceInvocation>,
@@ -654,6 +667,7 @@ impl ProductionPlugin {
         role: bmux_plugin_sdk::definition::ComponentRole,
     ) -> bmux_plugin_sdk::Result<Self> {
         let mut kernel_grant = None;
+        let process_runtime = owner.process_runtime();
         let builtins = Arc::new(std::sync::OnceLock::new());
         let backend = if plugin.manifest.runtime == PluginRuntime::Process {
             Backend::Process(Arc::new(load_process_plugin(plugin, host, capabilities)?))
@@ -752,6 +766,8 @@ impl ProductionPlugin {
             services: Arc::new(std::sync::OnceLock::new()),
             calls: Arc::default(),
             events: Arc::default(),
+            own_calls: Arc::default(),
+            process_runtime,
         })
     }
 
@@ -818,6 +834,56 @@ impl ProductionPlugin {
         self.registered.bundled_static
             && matches!(self.backend, Backend::Scoped(_))
             && authority.runtime_is_multi_thread()
+    }
+
+    /// What a process plugin's calls run as while it serves an invocation:
+    /// `authority` or `command_route`, or its lifecycle's authority without
+    /// either. None for a plugin that calls nobody (`process_protocol = 1`).
+    fn process_calls(
+        &self,
+        plugin: &bmux_plugin::LoadedPlugin,
+        services: &[bmux_plugin_sdk::RegisteredService],
+        authority: Option<crate::runtime::plugin_kernel::AuthenticatedServiceInvocation>,
+        command_route: Option<&crate::runtime::plugin_kernel::CommandDispatch>,
+    ) -> bmux_plugin_sdk::Result<Option<ProcessCalls>> {
+        if !plugin.calls_host() {
+            return Ok(None);
+        }
+        let authority = authority.or_else(|| self.lifecycle_authority.get().cloned());
+        let runtime = authority
+            .as_ref()
+            .map(|authority| authority.runtime_handle().clone())
+            .or_else(|| self.process_runtime.clone())
+            .or_else(|| switchy_async::runtime::Handle::try_current().ok())
+            .ok_or_else(|| failure("no runtime for the calls of a process plugin"))?;
+        ProcessCalls::new(runtime.clone(), |instance| KernelServices {
+            declaration: Arc::clone(&self.declaration_arc),
+            instance,
+            authority,
+            services: self.advertised(services),
+            builtins: Arc::clone(&self.builtins),
+            command_route: command_route.cloned(),
+            runtime,
+        })
+        .map(Some)
+    }
+
+    /// Serve `context` on a process plugin, streaming to `events` if there are
+    /// any. The plugin is told when nobody waits for it any more.
+    fn invoke_process_service(
+        &self,
+        plugin: &bmux_plugin::LoadedPlugin,
+        context: &bmux_plugin_sdk::NativeServiceContext,
+        authority: &crate::runtime::plugin_kernel::AuthenticatedServiceInvocation,
+        events: Option<bmux_plugin_sdk::ServiceEventSinkHandle>,
+    ) -> bmux_plugin_sdk::Result<bmux_plugin_sdk::ServiceResponse> {
+        let calls = self.process_calls(plugin, &context.services, Some(authority.clone()), None)?;
+        let with = ProcessInvocation {
+            host: calls.as_ref().map(ProcessCalls::host),
+            cancellation: Some(authority.cancellation()),
+            events,
+        };
+        authority.with_legacy_process_context(|| plugin.invoke_service_with(context, &with))
     }
 
     /// The list this instance's host calls resolve in, which starts as
@@ -1073,7 +1139,19 @@ impl ProductionPlugin {
         )?;
         match &self.backend {
             Backend::Process(plugin) => {
-                on_blocking_worker(plugin, context, bmux_plugin::LoadedPlugin::activate).await
+                let calls = self.process_calls(plugin, &context.services, None, None)?;
+                let with = ProcessInvocation {
+                    host: calls.as_ref().map(ProcessCalls::host),
+                    ..ProcessInvocation::default()
+                };
+                let activated = on_blocking_worker(plugin, context, move |plugin, context| {
+                    plugin.activate_with(context, &with)
+                })
+                .await;
+                if activated.is_ok() {
+                    self.set_own_calls(calls);
+                }
+                activated
             }
             Backend::Scoped(execution) => {
                 let lifecycle_host = Arc::new(KernelServices {
@@ -1210,7 +1288,11 @@ impl ProductionPlugin {
     ) -> bmux_plugin_sdk::Result<i32> {
         match &self.backend {
             Backend::Process(plugin) => {
-                on_blocking_worker(plugin, context, bmux_plugin::LoadedPlugin::deactivate).await
+                let deactivated =
+                    on_blocking_worker(plugin, context, bmux_plugin::LoadedPlugin::deactivate)
+                        .await;
+                self.set_own_calls(None);
+                deactivated
             }
             Backend::Scoped(execution) => {
                 let mut context = context.clone();
@@ -1226,6 +1308,17 @@ impl ProductionPlugin {
             }
         }
     }
+    fn set_own_calls(&self, calls: Option<ProcessCalls>) {
+        let earlier = std::mem::replace(
+            &mut *self
+                .own_calls
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            calls,
+        );
+        drop(earlier);
+    }
+
     /// Handle `event`, whether or not this plugin subscribes to it.
     fn handle_event(&self, event: &PluginEvent) -> bmux_plugin_sdk::Result<Option<i32>> {
         let _running = CallToken::clone(&self.calls);
@@ -1330,6 +1423,36 @@ impl ProductionPlugin {
         Ok(())
     }
 
+    /// Run a process plugin's command. It calls its host through its process
+    /// protocol, with the authority of the invocation that runs the command.
+    fn run_process_command(
+        &self,
+        plugin: &bmux_plugin::LoadedPlugin,
+        command: &str,
+        args: &[String],
+        context: Option<&NativeCommandContext>,
+        command_route: Option<&crate::runtime::plugin_kernel::CommandDispatch>,
+        authority: Option<&crate::runtime::plugin_kernel::AuthenticatedServiceInvocation>,
+    ) -> bmux_plugin_sdk::Result<(i32, PluginCommandOutcome)> {
+        if let Some(context) = context.filter(|_| plugin.calls_host()) {
+            self.bind_host_builtins(
+                &context.connection,
+                &context.services,
+                &context.plugin_settings_map,
+            )?;
+        }
+        let services = context.map_or(&[][..], |context| context.services.as_slice());
+        let calls = self.process_calls(plugin, services, authority.cloned(), command_route)?;
+        let with = ProcessInvocation {
+            host: calls.as_ref().map(ProcessCalls::host),
+            cancellation: authority
+                .map(crate::runtime::plugin_kernel::AuthenticatedServiceInvocation::cancellation),
+            events: None,
+        };
+        let run = || plugin.run_command_with(command, args, context, &with);
+        authority.map_or_else(run, |authority| authority.with_legacy_process_context(run))
+    }
+
     /// Run one command on its explicitly selected authority.
     ///
     /// `command_route` is the issuing CLI's selected transport; `authority` is
@@ -1352,17 +1475,14 @@ impl ProductionPlugin {
         }
         let _running = CallToken::clone(&self.calls);
         match &self.backend {
-            Backend::Process(plugin) => {
-                // A manifest-selected out-of-process plugin receives host
-                // calls through its process bridge, which forwards on the
-                // service context it is run within; the authenticated server
-                // invocation is that context. This is the selected backend,
-                // not a fallback after a selected artifact failed.
-                let run = || plugin.run_command_with_context_and_outcome(command, args, context);
-                authority
-                    .as_ref()
-                    .map_or_else(run, |authority| authority.with_legacy_process_context(run))
-            }
+            Backend::Process(plugin) => self.run_process_command(
+                plugin,
+                command,
+                args,
+                context,
+                command_route,
+                authority.as_ref(),
+            ),
             Backend::Scoped(execution) => {
                 let mut context = context
                     .cloned()
@@ -1537,8 +1657,11 @@ impl ProductionPlugin {
         context: bmux_plugin_sdk::NativeServiceContext,
         authority: crate::runtime::plugin_kernel::AuthenticatedServiceInvocation,
     ) -> bmux_plugin_sdk::Result<bmux_plugin_sdk::ServiceResponse> {
-        let Backend::Scoped(execution) = &self.backend else {
-            return authority.with_legacy_process_context(|| self.invoke_service_sync(&context));
+        let execution = match &self.backend {
+            Backend::Scoped(execution) => execution,
+            Backend::Process(plugin) => {
+                return self.invoke_process_service(plugin, &context, &authority, None);
+            }
         };
         let id = self.start_scoped_service(execution, context, authority)?;
         match Self::observe_sync(execution, id)? {
@@ -1662,8 +1785,11 @@ impl ProductionPlugin {
         authority: crate::runtime::plugin_kernel::AuthenticatedServiceInvocation,
         events: bmux_plugin_sdk::ServiceEventSinkHandle,
     ) -> bmux_plugin_sdk::Result<bmux_plugin_sdk::ServiceResponse> {
-        let Backend::Scoped(execution) = &self.backend else {
-            return Err(failure("process plugins do not serve streaming operations"));
+        let execution = match &self.backend {
+            Backend::Scoped(execution) => execution,
+            Backend::Process(plugin) => {
+                return self.invoke_process_service(plugin, &context, &authority, Some(events));
+            }
         };
         let id = self.start_scoped_streaming_service(execution, context, authority, events)?;
         match Self::observe_sync(execution, id)? {
@@ -1679,7 +1805,7 @@ impl ProductionPlugin {
         events: bmux_plugin_sdk::ServiceEventSinkHandle,
     ) -> bmux_plugin_sdk::Result<bmux_plugin_sdk::ServiceResponse> {
         let Backend::Scoped(execution) = &self.backend else {
-            return Err(failure("process plugins do not serve streaming operations"));
+            return Err(failure("direct async dispatch requires a scoped plugin"));
         };
         let _cancel_on_observer_drop = authority.cancel_on_drop();
         let runtime = authority.runtime_handle().clone();
@@ -1758,7 +1884,12 @@ impl super::event_queue::EventTarget for ProductionPlugin {
 async fn on_blocking_worker(
     plugin: &Arc<bmux_plugin::LoadedPlugin>,
     context: &NativeLifecycleContext,
-    step: fn(&bmux_plugin::LoadedPlugin, &NativeLifecycleContext) -> bmux_plugin_sdk::Result<i32>,
+    step: impl FnOnce(
+        &bmux_plugin::LoadedPlugin,
+        &NativeLifecycleContext,
+    ) -> bmux_plugin_sdk::Result<i32>
+    + Send
+    + 'static,
 ) -> bmux_plugin_sdk::Result<i32> {
     let (plugin, context) = (Arc::clone(plugin), context.clone());
     switchy_async::task::spawn_blocking(move || step(&plugin, &context))

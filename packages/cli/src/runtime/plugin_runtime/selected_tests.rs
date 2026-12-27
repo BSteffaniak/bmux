@@ -919,6 +919,8 @@ mod tests {
         let plugin = ProductionPlugin {
             calls: std::sync::Arc::default(),
             events: std::sync::Arc::default(),
+            own_calls: std::sync::Arc::default(),
+            process_runtime: None,
             registered,
             declaration: decl.clone(),
             declaration_arc: Arc::new(decl),

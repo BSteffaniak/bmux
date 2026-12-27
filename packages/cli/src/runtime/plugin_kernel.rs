@@ -818,9 +818,15 @@ const HOST_SLOT_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// Whether the caller holds a slot of either host pool: it runs on a host callback thread, or
 /// in selected work. Such a caller must never wait for a slot (see [`HostCallbackExecutor`]).
-fn holds_host_slot() -> bool {
+pub(in crate::runtime) fn holds_host_slot() -> bool {
     ON_HOST_CALLBACK_THREAD.with(std::cell::Cell::get)
         || HOLDING_HOST_SLOT.try_with(|()| ()).is_ok()
+}
+
+/// Run `work` for a caller that holds a host slot and waits for it elsewhere (see
+/// [`holds_host_slot`]).
+pub(in crate::runtime) async fn holding_host_slot<T>(work: impl Future<Output = T>) -> T {
+    HOLDING_HOST_SLOT.scope((), work).await
 }
 
 /// Take one of `slots`, waiting (blocking this thread) at most `wait` for one to free.

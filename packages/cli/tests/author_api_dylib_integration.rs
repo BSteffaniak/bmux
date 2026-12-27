@@ -82,26 +82,30 @@ impl Sandbox {
     fn with_plugin_dirs(plugins: &[(&str, &Path)]) -> Self {
         let sandbox = Self::new(&[]);
         for (id, source) in plugins {
-            let dir = sandbox.env.root().join("plugins").join(id);
-            std::fs::create_dir_all(&dir).expect("create plugin dir");
-            for entry in std::fs::read_dir(source).expect("read plugin source") {
-                let entry = entry.expect("plugin source entry");
-                if entry.file_type().expect("entry type").is_file() {
-                    std::fs::copy(entry.path(), dir.join(entry.file_name()))
-                        .expect("copy plugin file");
-                }
+            sandbox.add_plugin_dir(id, source);
+        }
+        sandbox.enable(&plugins.iter().map(|(id, _)| *id).collect::<Vec<_>>());
+        sandbox
+    }
+
+    /// Install a copy of the files in `source` as the plugin `id`.
+    fn add_plugin_dir(&self, id: &str, source: &Path) {
+        let dir = self.env.root().join("plugins").join(id);
+        std::fs::create_dir_all(&dir).expect("create plugin dir");
+        for entry in std::fs::read_dir(source).expect("read plugin source") {
+            let entry = entry.expect("plugin source entry");
+            if entry.file_type().expect("entry type").is_file() {
+                std::fs::copy(entry.path(), dir.join(entry.file_name())).expect("copy plugin file");
             }
         }
-        let enabled = plugins
-            .iter()
-            .map(|(id, _)| format!("{id:?}"))
-            .collect::<Vec<_>>()
-            .join(", ");
-        sandbox.env.write_config(&format!(
-            "[plugins]\nenabled = [{enabled}]\nsearch_paths = [{:?}]\n",
-            sandbox.env.root().join("plugins").display().to_string()
+    }
+
+    /// Enable just these of the installed plugins.
+    fn enable(&self, plugins: &[&str]) {
+        self.env.write_config(&format!(
+            "[plugins]\nenabled = {plugins:?}\nsearch_paths = [{:?}]\n",
+            self.env.root().join("plugins").display().to_string()
         ));
-        sandbox
     }
 
     /// The first presentation `plugin_id` publishes, as a streaming client
@@ -230,6 +234,18 @@ impl Sandbox {
             std::thread::sleep(POLL);
         }
         panic!("server not ready: {}", self.evidence());
+    }
+
+    /// Stop the server as a user does, and start another one.
+    fn restart(&mut self) {
+        support::assert_success(&self.run(&["server", "stop"]), "stop the server");
+        let mut server = self.server.take().expect("a started server");
+        let deadline = Instant::now() + READY_TIMEOUT;
+        while server.try_wait().expect("inspect server").is_none() {
+            assert!(Instant::now() < deadline, "{}", self.evidence());
+            std::thread::sleep(POLL);
+        }
+        self.start();
     }
 
     /// Everything the server logged: its stderr and its log files.
@@ -1166,4 +1182,242 @@ fn a_dylib_plugin_embeds_a_terminal_it_runs() {
             },
         )
         .expect("a valid presentation");
+}
+
+/// Put the Python SDK beside a plugin, as an installed one ships it.
+fn ship_python_sdk(plugin: &Path) {
+    for package in ["bmux_ui", "bmux_plugin"] {
+        let source = workspace_root()
+            .join("packages/plugin-ui-python")
+            .join(package);
+        let shipped = plugin.join(package);
+        std::fs::create_dir_all(&shipped).expect("create sdk dir");
+        for entry in std::fs::read_dir(&source).expect("read sdk") {
+            let path = entry.expect("sdk entry").path();
+            if path.extension().is_some_and(|extension| extension == "py") {
+                std::fs::copy(&path, shipped.join(path.file_name().expect("file name")))
+                    .expect("copy sdk");
+            }
+        }
+    }
+}
+
+const PYTHON_SERVICES: &str = "examples/process-plugin-python-services";
+
+/// `examples/process-plugin-python-services` in a real server: a Rust plugin
+/// calls the operations it serves and follows its stream, it switches the tab
+/// of the client that asks for it, and its values outlive the server.
+#[test]
+fn a_python_plugin_serves_contracts_switches_tabs_and_keeps_values() {
+    let watcher = build_cdylib("watcher-plugin");
+    let mut sandbox = Sandbox::new(&[("example.watcher", &watcher)]);
+    let example = workspace_root().join(PYTHON_SERVICES);
+    sandbox.add_plugin_dir("example.python-counter", &example);
+    ship_python_sdk(&sandbox.env.root().join("plugins/example.python-counter"));
+    sandbox.enable(&["example.python-counter", "example.watcher"]);
+    sandbox.start();
+    sandbox.wait_for_log(&[
+        "watcher: activation bumped to 2, read back 2",
+        "watcher: activation bumped to 5, read back 5",
+        "watcher: activation followed 2 streamed values to 7",
+    ]);
+    sandbox.wait_for_log_line(&["the counter starts at 0", "example.python-counter"]);
+
+    support::assert_success(&sandbox.run(&["new-session", "desk"]), "create a session");
+    for name in ["left", "right"] {
+        let created = sandbox.run(&["new-tab", "--session", "desk", "--name", name]);
+        support::assert_success(&created, "create a tab");
+    }
+    let runtime = switchy_async::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("test runtime");
+    let manifest = std::fs::read_to_string(example.join("plugin.toml")).expect("manifest");
+    let service = bmux_plugin_schema::json_bridge::manifest_service(&manifest, "goto-commands/v1")
+        .expect("contract");
+    let goto = async |client: &mut bmux_client::BmuxClient, target: &str| {
+        let request = service
+            .schema
+            .encode_request("goto-tab", &serde_json::json!({ "target": target }))
+            .expect("request");
+        let answer = client
+            .invoke_service_raw(
+                "example.python-counter.goto",
+                bmux_ipc::InvokeServiceKind::Command,
+                "goto-commands/v1",
+                "goto-tab",
+                bmux_plugin_sdk::service_contract::encode(
+                    "goto-commands/v1",
+                    &service.contract,
+                    &request,
+                )
+                .expect("frame"),
+            )
+            .await
+            .expect("goto-tab");
+        let accepted =
+            bmux_plugin_sdk::service_contract::decode_response(&answer).expect("accepted");
+        service
+            .schema
+            .decode_response("goto-tab", accepted)
+            .expect("response")
+    };
+    runtime.block_on(async {
+        let mut client = connect(&sandbox, "goto-test").await;
+        for (target, before) in [
+            ("left", serde_json::Value::Null),
+            ("right", "left".into()),
+            ("left", "right".into()),
+        ] {
+            assert_eq!(
+                goto(&mut client, target).await,
+                serde_json::json!({ "Ok": before }),
+                "{}",
+                sandbox.evidence()
+            );
+            let tabs = bmux_tabs_plugin_api::tabs_state::client::list_tabs(&mut client, None)
+                .await
+                .expect("tabs");
+            let active: Vec<&str> = tabs
+                .iter()
+                .filter(|tab| tab.active)
+                .map(|tab| tab.name.as_str())
+                .collect();
+            assert_eq!(active, [target], "{tabs:?}");
+        }
+        let missing = goto(&mut client, "no-such-tab").await;
+        assert!(missing.get("Err").is_some(), "{missing}");
+    });
+
+    sandbox.restart();
+    sandbox.wait_for_log_line(&["the counter starts at 7", "example.python-counter"]);
+}
+
+/// Does what `incr` asks for by number, with modules of the example's.
+const TRICKS: &str = r#"
+import os
+import counter_commands, counter_state, tabs_commands
+from bmux_plugin import HostError, Plugin
+
+class Commands(counter_commands.Service):
+    def incr(self, call, by):
+        if by == 1:
+            tabs_commands.Client(call).switch_tab("other")
+        if by == 2:
+            State.dies = True
+            counter_state.Client(call).get()
+        if by == 3:
+            return counter_state.Client(call).get() + by
+        if by == 4:
+            with counter_commands.Client(call).count(0) as events:
+                return next(iter(events)) + by
+        return by
+
+    def count(self, call, to):
+        try:
+            while True:
+                to += 1
+                yield to
+        finally:
+            print("trick: its stream ended")
+
+class State(counter_state.Service):
+    dies = False
+
+    def get(self, call):
+        if self.dies:
+            os._exit(3)
+        return 100
+
+plugin = Plugin()
+
+@plugin.on_activate
+def activate(call):
+    try:
+        counter_state.Client(call).get()
+    except HostError as error:
+        print(f"trick: its activation got no answer: {error}")
+
+plugin.provide(Commands())
+plugin.provide(State())
+plugin.run()
+"#;
+
+/// What a Python plugin's calls come to when they do not simply succeed: one it
+/// did not declare is refused and the refusal names the capability, one that
+/// comes back to the plugin is answered, a stream its caller leaves is
+/// cancelled, and one in which the plugin dies fails for its caller, while the
+/// next one is served by a new process.
+#[test]
+fn a_python_plugins_calls_are_refused_answered_cancelled_and_survived() {
+    use bmux_plugin_schema::{ir, manifest};
+    let schema = |source: &str| ir::lower(&bmux_plugin_schema::compile(source).expect("schema"));
+    let mut set = ir::PackageSet::new();
+    set.insert(schema(
+        &std::fs::read_to_string(
+            workspace_root().join("examples/counter-plugin-api/bpdl/counter.bpdl"),
+        )
+        .expect("counter schema"),
+    ));
+    let package = schema(
+        "plugin example.tricks version 1; import counter = example.counter;
+         world tricks { provide counter.counter-commands; provide counter.counter-state; }
+         component { name \"Tricks\"; }",
+    );
+    let manifest = manifest::generate_process(
+        &set,
+        &package,
+        &manifest::Release {
+            version: "0.1.0".into(),
+        },
+        &manifest::ProcessEntry {
+            entry: "python3".into(),
+            args: vec!["plugin.py".into()],
+        },
+    )
+    .expect("manifest");
+
+    let mut sandbox = Sandbox::new(&[]);
+    sandbox.add_plugin_dir("example.tricks", &workspace_root().join(PYTHON_SERVICES));
+    let plugin = sandbox.env.root().join("plugins/example.tricks");
+    std::fs::write(plugin.join("plugin.toml"), manifest).expect("write manifest");
+    std::fs::write(plugin.join("plugin.py"), TRICKS).expect("write script");
+    ship_python_sdk(&plugin);
+    sandbox.enable(&["example.tricks"]);
+    sandbox.start();
+    let command = |by: u64| {
+        let request = format!("{{\"by\": {by}}}");
+        sandbox.command(&[
+            "plugin",
+            "invoke",
+            "example.tricks",
+            "counter-commands/v1",
+            "incr",
+            &request,
+        ])
+    };
+    let answers = |by: u64, expected: &str| {
+        let output = command(by).output().expect("invoke");
+        support::assert_success(&output, "plugin invoke");
+        assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), expected);
+    };
+    let fails = |by: u64, reason: &str| {
+        let output = command(by).output().expect("invoke");
+        let text = support::combined_output(&output);
+        assert!(!output.status.success() && text.contains(reason), "{text}");
+    };
+    fails(1, "bmux.tabs.write");
+    answers(3, "103");
+
+    answers(4, "5");
+    sandbox.wait_for_log_line(&["trick: its stream ended"]);
+    answers(5, "5");
+
+    sandbox.wait_for_log_line(&[
+        "trick: its activation got no answer",
+        "still being activated",
+    ]);
+
+    fails(2, "ended without answering");
+    answers(5, "5");
 }

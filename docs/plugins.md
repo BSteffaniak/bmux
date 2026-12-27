@@ -1254,6 +1254,8 @@ Process runtime manifest knobs:
 - `entry_args` - default process arguments
 - `process_persistent_worker = true|false` - optional worker mode
   (reuse one process for multiple invocations)
+- `process_protocol = 1|2` - the protocol it speaks; see
+  [v2](#process-runtime-protocol-v2)
 
 Runtime behavior and constraints:
 
@@ -1319,8 +1321,79 @@ Versioning policy for process runtime mirrors other plugin
 compatibility rules:
 
 - keep `v1` semantics stable once published
-- introduce `v2+` as additive protocol envelopes/operations
-- gate newer behavior via explicit protocol version/capability checks
+- a plugin names the version it speaks (`process_protocol`, 1 without it); a
+  host refuses a version it does not have, and one from before v2 starts every
+  plugin with v1
+- frames, their variants and fields are only appended to within a version
+
+## Process runtime protocol v2
+
+With `process_protocol = 2` in its manifest (and `process_persistent_worker =
+true`, which it needs), a process plugin asks its host as well as answering it,
+and serves checked contracts, streams included. Everything above about starting,
+activating, replacing and stopping a worker holds here too. A plugin without the
+key speaks v1, which has not changed. In Python, use `bmux_plugin`
+([Plugins in Python](plugin-author-api.md#plugins-in-python)); the frames are
+defined in `packages/plugin-sdk/src/process_runtime_v2.rs`.
+
+- `BMUX_PLUGIN_RUNTIME_PROTOCOL=stdio-v2`, transport marker `BMUXPRC2`, the
+  frame layout and encoding of v1, `protocol_version` `2` in the envelopes.
+- Every frame names the invocation or the call it belongs to, so several run at
+  a time. An invocation that waits for the host keeps no other from being
+  served: a call may lead back to the plugin that made it.
+
+| From the host                            | Meaning                                                |
+| ---------------------------------------- | ------------------------------------------------------ |
+| `Invoke { request, streaming }`          | a request of v1, and whether its caller takes events   |
+| `HostAnswer { call, response }`          | the answer to a call of the plugin                     |
+| `HostEvent { call, payload }`            | an event of its streaming call                         |
+| `Cancel { invocation_id }`               | nobody waits for this any more; answer it all the same |
+| `Credit { invocation_id, frames }`       | the caller can take this many more events              |
+
+| From the plugin                          | Meaning                                                |
+| ---------------------------------------- | ------------------------------------------------------ |
+| `Answer(response)`                       | a response of v1, or a publication                     |
+| `HostCall(call)`                         | call a service; the plugin numbers its calls           |
+| `Cancel { call }`                        | it does not wait for this any more, and gets no answer |
+| `Event { invocation_id, payload }`       | an event of the streaming operation it serves          |
+| `Credit { call, frames }`                | it can take this many more events                      |
+| `Turn { invocation_id, turn }`           | it `Runs`, is `Queued` behind others, or `Waits`       |
+
+**Rights.** A call made for an invocation (`invocation_id`) has the rights that
+both the plugin's manifest declares and the calling client has, and ends with
+the invocation. A call without one has the plugin's own rights, and is possible
+while the plugin is active. A refused call is answered with an error:
+
+- `capability_denied`: the manifest does not declare the capability. The message
+  names it.
+- `not_dispatched`: refused before it had any effect.
+- `deadline_exceeded`: no answer in time. It may have taken effect.
+- `failed`: anything else, such as the called plugin's own error or a right the
+  calling client lacks.
+
+**Limits.** A frame has at most 4 MiB, a payload in it 1 MiB. A plugin
+may have 64 calls open, and is asked for at most 64 invocations at a time. Of a
+stream, 16 events may be under way; each `Credit` allows more. A call or event
+over a limit is refused, and a plugin that breaks the protocol is replaced. From
+one that does not read its stdin the host takes nothing more once 8 MiB wait for
+it, so a plugin has to read while it writes. An active one that reads none of that
+for the timeout below is replaced.
+
+**Activation.** Until the plugin has answered its activation, also that of a
+process started again, other invocations wait. They are refused after the timeout,
+or when the plugin's first activation fails. A call of the plugin to itself is
+refused at once then, as it would wait for ever.
+
+**Time.** The timeout of v1 holds for each invocation, but does not run while it
+streams, waits for the host, or is `Queued` or `Waits`. A plugin that serves one
+at a time therefore says which are `Queued`; without a `Turn` an invocation counts
+as running. One that stays `Queued` while the plugin does nothing for that long,
+because a stream keeps the others waiting, fails alone. A cancelled invocation has
+to be answered within the timeout too; otherwise the worker is replaced. When a worker ends, its invocations
+fail and its calls are cancelled. A caller that leaves a stream cancels it. A
+client that disconnects cancels nothing: the server lets what it began finish.
+
+`examples/process-plugin-python-services/` serves, streams, stores and calls.
 
 ## Migration direction
 

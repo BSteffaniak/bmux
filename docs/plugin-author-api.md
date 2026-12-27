@@ -1009,6 +1009,107 @@ paths (`owns_paths`), `cli-command`s claim their namespaces or, under a
 `cli-shared-namespace`, their exact paths. `bmux plugin rebuild` reads the
 component roles from the same package.
 
+## Plugins in Python
+
+A process plugin in Python has the same contracts as a Rust plugin: it calls
+bmux and other plugins, keeps values, writes the host's log and serves typed
+operations, streams included. The SDK is the `bmux_plugin` package in
+`packages/plugin-ui-python` (Python 3.10 or newer, no dependencies), beside
+`bmux_ui`, which draws. `examples/process-plugin-python-services` is a whole
+plugin.
+
+```python
+import counter_commands, tabs_commands          # generated from BPDL
+from bmux_plugin import Failed, Plugin
+
+
+class Counter(counter_commands.Service):
+    value = 0
+
+    def incr(self, call, by):
+        self.value = value = self.value + by
+        call.storage.set("count", b"%d" % value)
+        return value
+
+    def count(self, call, to):                  # `emits`: yield the events
+        while self.value < to:
+            yield self.incr(call, 1)
+        return self.value
+
+
+plugin = Plugin()
+
+
+@plugin.command("next")
+def next_tab(call, arguments):
+    try:
+        tabs_commands.Client(call).switch_tab(arguments[0])
+    except Failed as failed:                    # the `E` of `result<T, E>`
+        call.log(f"no: {failed.error}", level="warn")
+        return 1
+
+
+plugin.provide(Counter())
+plugin.run()
+```
+
+**Contract and manifest.** Declare the plugin in BPDL as for Rust. One command
+makes the module of an interface, for calling as well as serving it, and one the
+complete `plugin.toml`:
+
+```sh
+emit() { cargo run -q -p bmux_plugin_schema --example emit -- "$@"; }
+emit --python tabs-commands plugins/tabs-plugin-api/bpdl/tabs-plugin.bpdl > tabs_commands.py
+emit --manifest 0.1.0 python3 plugin.py -- --import OTHER.bpdl my-plugin.bpdl > plugin.toml
+```
+
+Pass `--import` for every package the schema imports whose types or interfaces
+are used. A module has a `Client`, a `Service` to derive from, and the types: a
+record is a dataclass, a variant a class with one derived dataclass for each case
+(`TabErrorDenied`), an enum an `enum.Enum`. It carries the contract's identity,
+so a call between two versions of an interface is refused, not misread. An
+interface that uses resources, or streams as values, has no Python module.
+
+**Calls.** Every handler gets a `call`; what it asks the host for has the rights
+that the manifest declares *and* that the client has whose request led there. A
+capability the manifest lacks raises `HostError` with the code
+`capability_denied` and its name. `plugin.background` is a call of the plugin's
+own, for its own threads while it is active.
+
+- `call.storage.get(key)` / `.set(key, bytes)`: `require capability bmux.storage`
+- `call.log(message, level="info")`: `require capability bmux.logs.write`
+- `Client(call).operation(...)`: `require` its interface. `timeout=` bounds the
+  wait. A streaming operation returns a `Stream`: iterate over it, then read
+  `result`; leaving its `with` block cancels it. After `cancel()` on another
+  thread, the reader may still get one event that had already arrived.
+
+**Handlers** run one at a time and in turn, each on its own thread. Two requests
+that arrive almost together may swap. While one waits for the host, others run,
+so a call that comes back to the plugin is answered. So they do after each event a
+stream yields. A handler that waits for something else, such as the next event of
+a stream, does it with `call.sleep(seconds)`, or in a `with call.aside():` block
+for a child process or a socket. With `time.sleep` it keeps all others waiting.
+State handlers share needs no lock, but may have changed after each of these.
+
+A handler has 30 seconds, not counting while it waits in one of these ways or for
+its turn; after that the plugin's process is replaced. So it is when a cancelled
+handler stays in `call.aside()` for more than 30 seconds. When nobody waits for an
+invocation any more, its next call to the host and `call.sleep` raise `Cancelled`;
+let it pass. One that computes for long looks at `call.cancelled`. `sys.exit` ends
+the handler, not the plugin: its status is the command's.
+
+`on_activate` runs before anything else is served, also when the process is
+started again. So the plugin cannot serve what its own activation asks for: such
+a call is refused.
+
+`plugin.show(app, layout=...)` shows a `bmux_ui` app from the same process, whose
+`update` calls through `plugin.call`. What `print` writes goes to the host's log.
+
+Not there yet: generated types for contract events and extension points
+(`plugin.on_event` gets the event as a dict, and `call.publish` takes bytes), and
+running plugin commands from Python. The protocol is described in
+`docs/plugins.md`, "Process runtime protocol v2".
+
 ## Known gaps
 
 - `block_in_place` and private executors have no plug-rt equivalent by

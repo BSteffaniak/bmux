@@ -14,6 +14,7 @@ pub(super) use live_change::{
     ConfigChanges, PluginChanges, PluginHost, PluginProblems, SettingsRefusals, running_plugins,
 };
 pub(super) use owned_frontends::OwnedFrontends;
+mod process_host;
 #[cfg(feature = "bundled-plugin-recording")]
 pub(super) mod recording_binding;
 mod selected;
