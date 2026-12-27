@@ -37,6 +37,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 use switchy_thread::sync::Arc;
 
+/// How often a pending workflow is looked at.
 const RECONCILE_INTERVAL: Duration = Duration::from_millis(250);
 const MAX_RECONCILE_BACKOFF: Duration = Duration::from_secs(5);
 const LEASE_DURATION_MS: u64 = 5_000;
@@ -89,13 +90,49 @@ pub async fn run<C>(
     let mut delay = RECONCILE_INTERVAL;
     while nodes.runs(&node) {
         match reconciler.pass(&node).await {
-            Ok(()) => delay = RECONCILE_INTERVAL,
+            Ok(()) => {
+                delay = RECONCILE_INTERVAL;
+                // A launch under way, or one of another leader's to forget,
+                // is looked at again; without one there is nothing to do.
+                if reconciler.launches.is_empty() && next_workflow(&node).await {
+                    continue;
+                }
+            }
             Err(error) => {
                 switchy_log::warn!(%error, retry_ms = delay.as_millis(), "cluster pending-workflow reconciliation deferred");
                 delay = delay.saturating_mul(2).min(MAX_RECONCILE_BACKOFF);
             }
         }
         bmux_plugin_sdk::rt::time::sleep(delay).await;
+    }
+}
+
+/// Waits until the control state `node` applied has a pending workflow, which
+/// is what there is to reconcile. Whoever becomes the leader has applied it
+/// too. Returns whether it waited for one: not if there is one already, if the
+/// state cannot be read, or once the node stops.
+async fn next_workflow(node: &ConsensusNode) -> bool {
+    let mut revisions = node.revision_watch();
+    let mut status = node.status_watch();
+    let mut stopped = std::pin::pin!(async { while status.changed().await.is_ok() {} });
+    let mut waited = false;
+    loop {
+        revisions.borrow_and_update();
+        if node
+            .read_stale_view()
+            .map_or(true, |view| !view.pending_workflows.is_empty())
+        {
+            return waited;
+        }
+        switchy_async::select! {
+            () = &mut stopped => return false,
+            changed = revisions.changed() => {
+                if changed.is_err() {
+                    return false;
+                }
+            }
+        }
+        waited = true;
     }
 }
 

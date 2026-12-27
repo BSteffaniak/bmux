@@ -40,8 +40,10 @@ pub(crate) mod tests;
 
 /// Bounded wait for in-flight calls before durable ownership is released.
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(30);
-/// How often the peer credential view is reconciled with local membership.
-const MEMBER_REFRESH_INTERVAL: Duration = Duration::from_millis(500);
+/// How often the peer credential view is reconciled with local membership:
+/// at least twice a second.
+const MEMBER_REFRESH_INTERVAL: Duration = Duration::from_millis(372);
+const MEMBER_REFRESH_SLACK: Duration = Duration::from_millis(128);
 /// How long a consensus request waits on a cluster that makes no progress.
 ///
 /// Reads, writes, membership steps and waits for a leader end on their own
@@ -828,11 +830,13 @@ impl ConsensusNode {
         });
         let refresher = node.clone();
         let task = bmux_plugin_sdk::rt::spawn(async move {
+            let mut enrolled =
+                bmux_plugin_sdk::rt::time::heartbeat(MEMBER_REFRESH_INTERVAL, MEMBER_REFRESH_SLACK);
             loop {
                 let changed = refresher.inner.applied.changed.notified();
                 switchy_async::select! {
                     () = changed => {}
-                    () = bmux_plugin_sdk::rt::time::sleep(MEMBER_REFRESH_INTERVAL) => {}
+                    () = enrolled.beat() => {}
                 }
                 if refresher
                     .inner

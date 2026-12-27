@@ -1082,3 +1082,23 @@ async fn a_removed_node_runs_no_more_though_another_of_its_id_does() {
     assert!(cluster.registries[0].runs(cluster.node(0)));
     cluster.stop(0).await;
 }
+
+/// With no workflow to look at it waits, and still sees that its node stops.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_idle_reconciler_ends_with_its_node() {
+    let mut cluster = EndpointCluster::new(1);
+    cluster.start(0).await;
+    let reconciler = bmux_plugin_sdk::rt::spawn(crate::worker_reconciler::run(
+        cluster.callers[0].clone(),
+        cluster.identities[0].clone(),
+        cluster.node(0).clone(),
+        cluster.registries[0].clone(),
+    ));
+    bmux_plugin_sdk::rt::time::sleep(Duration::from_millis(600)).await;
+    assert!(!reconciler.is_finished());
+    cluster.stop(0).await;
+    bmux_plugin_sdk::rt::time::timeout(Duration::from_secs(30), reconciler)
+        .await
+        .expect("it ends")
+        .unwrap();
+}
