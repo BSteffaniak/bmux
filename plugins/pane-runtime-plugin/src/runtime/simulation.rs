@@ -41,6 +41,108 @@ pub fn platform_conformance() -> Vec<(&'static str, Result<(), String>)> {
         .collect()
 }
 
+/// Save output in groups on a disk that fails, cut the power, and check what is left of the
+/// capture: all that was reported as saved, and nothing but the first of what was written.
+/// `draw` answers with a number below the one given. Returns the error that ended the capture.
+///
+/// # Errors
+///
+/// What the capture lost or made up.
+pub fn capture_after_power_loss(
+    draw: &mut dyn FnMut(u64) -> u64,
+) -> Result<Option<String>, String> {
+    use super::durable_capture::{Admitted, DurableCapture, Limits, MIN_LIMIT_BYTES};
+    use bmux_pane_runtime_plugin_api::pane_runtime_presentation_v1::TerminalCaptureEventKind;
+    use switchy_fs::simulator::{
+        CrashPolicy, Fault, FaultPlan, Filesystem, OpClass, Probability, with_filesystem,
+    };
+
+    let disk = Arc::new(Filesystem::new());
+    let root = std::path::Path::new("/capture");
+    let mut capture = with_filesystem(&disk, || {
+        let capture = DurableCapture::create_limited(root, Limits::of(MIN_LIMIT_BYTES));
+        switchy_fs::sync::sync_directory("/").and(capture)
+    })
+    .map_err(|error| error.to_string())?;
+    let seldom = Probability::one_in(20 + draw(60));
+    let mut plan = FaultPlan::new();
+    for class in [
+        OpClass::Open,
+        OpClass::Write,
+        OpClass::Sync,
+        OpClass::Rename,
+    ] {
+        plan = plan.with(class, Fault::Io, seldom);
+    }
+    disk.set_fault_plan(plan.with(OpClass::Write, Fault::ShortWrite, seldom));
+
+    let (mut written, mut saved, mut failure) = (Vec::new(), 0, None);
+    for _ in 0..=draw(12) {
+        let mut ends = Vec::new();
+        let events = (0..=draw(32))
+            .map(|_| {
+                let start = written.len();
+                // Every byte says where it belongs.
+                let length = 1 + usize::try_from(draw(4000)).unwrap_or_default();
+                written.extend((start..start + length).map(|at| (at % 251) as u8));
+                ends.push(written.len());
+                Admitted {
+                    event: TerminalCaptureEventKind::Output {
+                        data: written[start..].to_vec(),
+                    },
+                    raw_bytes: length as u64,
+                    mono_ns: start as u64,
+                }
+            })
+            .collect();
+        let result = with_filesystem(&disk, || capture.append_admitted(events));
+        let count = result
+            .as_ref()
+            .map_or_else(|unsaved| unsaved.saved, |()| ends.len());
+        if let Some(last) = count.checked_sub(1) {
+            saved = ends[last];
+        }
+        if capture.raw_bytes() != saved as u64 {
+            return Err(format!("{saved} saved, but {} said", capture.raw_bytes()));
+        }
+        if let Err(unsaved) = result {
+            failure = Some(unsaved.error.to_string());
+            break;
+        }
+    }
+
+    disk.set_fault_plan(FaultPlan::new());
+    disk.crash(&match draw(3) {
+        0 => CrashPolicy::drop_all_pending(),
+        1 => CrashPolicy::process_crash(),
+        _ => CrashPolicy::power_loss(),
+    });
+    with_filesystem(&disk, || {
+        let boundary = DurableCapture::validate_recovery(root)?;
+        let (mut at, mut left) = (boundary.oldest().raw, Vec::new());
+        while at < boundary.bytes {
+            let part = DurableCapture::read(root, at, 100_000)?.1;
+            at += part.len() as u64;
+            left.extend(part);
+        }
+        Ok((boundary, left))
+    })
+    .map_err(|error: std::io::Error| format!("unreadable: {error}"))
+    .and_then(|(boundary, left)| {
+        let start = usize::try_from(boundary.oldest().raw).unwrap_or(usize::MAX);
+        let end = start.saturating_add(left.len());
+        if end < saved || written.get(start..end) != Some(left.as_slice()) {
+            return Err(format!(
+                "{saved} saved, but {start}..{end} left, or changed"
+            ));
+        }
+        if boundary.eof {
+            return Err("a capture cut off says that it ended".into());
+        }
+        Ok(failure)
+    })
+}
+
 /// A pane runtime under simulation: a server of its own, whose work runs on its own executor,
 /// as a server process's does. The run's executor drives it (a pump task runs one of its tasks
 /// per turn), so it shares the run's clock.

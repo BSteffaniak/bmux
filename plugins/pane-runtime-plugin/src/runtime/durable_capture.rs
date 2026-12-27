@@ -242,14 +242,18 @@ fn persistence_error(stage: &'static str, error: &std::io::Error) -> std::io::Er
     std::io::Error::new(error.kind(), format!("{stage}: {error}"))
 }
 
-fn create_segment(path: &Path) -> std::io::Result<switchy_fs::sync::File> {
+/// Create the file of `segment`, durable before a boundary names it: a power loss may otherwise
+/// keep the boundary and lose the file.
+fn create_segment(root: &Path, segment: Segment) -> std::io::Result<switchy_fs::sync::File> {
     let options = crate::platform::files::private_file(
         switchy_fs::sync::OpenOptions::new()
             .read(true)
             .write(true)
             .create_new(true),
     );
-    options.open(path)
+    let file = options.open(segment.path(root))?;
+    crate::platform::files::atomic::sync_entries(root)?;
+    Ok(file)
 }
 
 impl DurableCapture {
@@ -259,7 +263,7 @@ impl DurableCapture {
     }
     pub(super) fn create_limited(root: &Path, limits: Limits) -> std::io::Result<Self> {
         switchy_fs::sync::create_dir_all(root)?;
-        let file = create_segment(&Segment::default().path(root))?;
+        let file = create_segment(root, Segment::default())?;
         let capture = Self {
             root: root.to_path_buf(),
             file,
@@ -370,7 +374,7 @@ impl DurableCapture {
         if let Some(boundary) = starts {
             // The segment before it was synchronized when its last events were saved.
             let segment = boundary.segments.last().copied().unwrap_or_default();
-            self.file = create_segment(&segment.path(&self.root))
+            self.file = create_segment(&self.root, segment)
                 .map_err(|error| persistence_error("start capture segment", &error))?;
         }
         self.file

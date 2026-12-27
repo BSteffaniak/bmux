@@ -262,7 +262,12 @@ pub(crate) mod atomic {
     /// Replace `path` with `temporary`, and make the replacement durable in `parent`.
     pub(crate) fn publish(temporary: &Path, path: &Path, parent: &Path) -> std::io::Result<()> {
         switchy_fs::sync::rename(temporary, path)?;
-        switchy_fs::sync::sync_directory(parent)
+        sync_entries(parent)
+    }
+
+    /// Make the files created, renamed and removed in `directory` durable.
+    pub(crate) fn sync_entries(directory: &Path) -> std::io::Result<()> {
+        switchy_fs::sync::sync_directory(directory)
     }
 }
 

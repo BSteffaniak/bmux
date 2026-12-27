@@ -43,6 +43,13 @@ pub(crate) fn publish(temporary: &Path, path: &Path, _parent: &Path) -> std::io:
     }
 }
 
+/// Make the files created, renamed and removed in `directory` durable. Windows has no call for
+/// it: NTFS journals these changes in their order, so none survives without those before it.
+#[expect(clippy::unnecessary_wraps, reason = "as on the other systems")]
+pub(crate) const fn sync_entries(_directory: &Path) -> std::io::Result<()> {
+    Ok(())
+}
+
 fn rename_posix(temporary: &Path, path: &Path) -> std::io::Result<()> {
     let file = std::fs::OpenOptions::new()
         .access_mode(DELETE | GENERIC_WRITE)
