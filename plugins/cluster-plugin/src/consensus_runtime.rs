@@ -954,20 +954,36 @@ impl ConsensusNode {
     }
 
     /// What the leader of `seen` answers to `asked`, or `None` once this node knows another: a
-    /// leader that was lost may never answer, and its successor will.
+    /// leader that was lost may never answer, and its successor will. After `deadline` it still
+    /// waits for a leader that this node hears, which may be at work on it; when there is none, it
+    /// fails with `lost`.
     pub async fn unless_replaced<T>(
         &self,
         seen: &Status,
         deadline: bmux_plugin_sdk::rt::time::Instant,
+        lost: &str,
         asked: impl std::future::Future<Output = Result<T, ControlServiceError>>,
     ) -> Option<Result<T, ControlServiceError>> {
+        let given_up = async {
+            if self.await_new_leader(seen, deadline).await {
+                return None;
+            }
+            let mut status = self.status_watch();
+            let replaced = status
+                .wait_for(|now| {
+                    now.leader.is_none() || now.leader != seen.leader || now.term != seen.term
+                })
+                .await
+                .is_ok_and(|now| now.leader.is_some());
+            (!replaced).then(|| {
+                Err(ControlServiceError::RuntimeUnavailable {
+                    reason: lost.to_owned(),
+                })
+            })
+        };
         switchy_async::select! {
             result = asked => Some(result),
-            replaced = self.await_new_leader(seen, deadline) => (!replaced).then(|| {
-                Err(ControlServiceError::RuntimeUnavailable {
-                    reason: "the leader does not answer".into(),
-                })
-            }),
+            given_up = given_up => given_up,
         }
     }
 

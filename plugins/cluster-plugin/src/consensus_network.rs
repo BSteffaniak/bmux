@@ -1070,6 +1070,11 @@ pub fn authenticate_request(
     Ok((source, request.payload))
 }
 
+/// Why a request to a lost leader failed.
+const LEADER_LOST: &str = "the leader was lost before it answered";
+/// The same for a command, which that leader may have passed on.
+const OUTCOME_UNKNOWN: &str = "the leader was lost before it answered: the command may still take effect; retry the same CommandId";
+
 #[derive(Clone, Default)]
 pub struct ConsensusNodeRegistry {
     nodes: Arc<switchy_thread::sync::RwLock<std::collections::BTreeMap<NodeId, ConsensusNode>>>,
@@ -1393,6 +1398,8 @@ where
         // same command id, once this node learns of the next leader.
         let deadline =
             bmux_plugin_sdk::rt::time::Instant::now() + crate::consensus_runtime::QUORUM_WAIT;
+        // Once a leader was asked and lost, an error may not say that nothing happened.
+        let mut unanswered = false;
         loop {
             let node = self.active()?;
             let seen = node.status();
@@ -1406,9 +1413,15 @@ where
                         &endpoint,
                         request.clone(),
                     ));
-                    match node.unless_replaced(&seen, deadline, forwarded).await {
+                    match node
+                        .unless_replaced(&seen, deadline, OUTCOME_UNKNOWN, forwarded)
+                        .await
+                    {
                         // The command keeps its id: applied twice, it takes effect once.
-                        None => continue,
+                        None => {
+                            unanswered = true;
+                            continue;
+                        }
                         Some(Err(error @ ControlServiceError::NotLeader { .. })) => error,
                         Some(result) => return result,
                     }
@@ -1422,7 +1435,13 @@ where
                 result => return result,
             };
             if !node.await_new_leader(&seen, deadline).await {
-                return Err(unsubmitted);
+                return Err(if unanswered {
+                    ControlServiceError::RuntimeUnavailable {
+                        reason: OUTCOME_UNKNOWN.into(),
+                    }
+                } else {
+                    unsubmitted
+                });
             }
         }
     }
@@ -1593,7 +1612,10 @@ where
                         &endpoint,
                         &request,
                     ));
-                    match node.unless_replaced(&seen, deadline, requested).await {
+                    match node
+                        .unless_replaced(&seen, deadline, LEADER_LOST, requested)
+                        .await
+                    {
                         None => continue,
                         Some(Err(error @ ControlServiceError::NotLeader { .. })) => error,
                         Some(result) => return result,
@@ -1663,7 +1685,10 @@ where
                     let forwarded = Box::pin(
                         self.forward_linearizable_read(leader_node_id.as_deref(), &endpoint),
                     );
-                    match node.unless_replaced(&seen, deadline, forwarded).await {
+                    match node
+                        .unless_replaced(&seen, deadline, LEADER_LOST, forwarded)
+                        .await
+                    {
                         None => continue,
                         Some(Err(error @ ControlServiceError::NotLeader { .. })) => error,
                         Some(result) => return result,
