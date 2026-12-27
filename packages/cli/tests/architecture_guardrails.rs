@@ -3437,6 +3437,15 @@ const RUNTIME_ACTION_ALLOWLIST: &[&str] = &[
     "MoveCursorLineStart",
     "MoveCursorLineEnd",
     "ForwardUntyped",
+    "MoveCursorNextWord",
+    "MoveCursorPreviousWord",
+    "MoveCursorWordEnd",
+    "BeginLineSelection",
+    "BeginBlockSelection",
+    "SearchForward",
+    "SearchBackward",
+    "SearchNext",
+    "SearchPrevious",
 ];
 
 #[test]

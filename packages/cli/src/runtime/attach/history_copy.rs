@@ -15,6 +15,7 @@ use std::task::Poll;
 
 use bmux_attach_pipeline::{
     AttachScrollbackPosition, CapturedHistoryAnchor, PaneScrollbackWindow, ScrollbackPin,
+    SelectionShape,
 };
 use bmux_plugin_sdk::TypedDispatchClient;
 use bmux_terminal_grid::PhysicalRow;
@@ -121,7 +122,8 @@ impl SelectionText {
         self.open = false;
     }
 
-    fn break_line(&mut self) {
+    /// The next row does not go on in this one's line, wrapped or not.
+    pub(super) fn break_line(&mut self) {
         if self.open {
             self.end_line();
         }
@@ -196,10 +198,13 @@ pub(super) enum Source {
         top: u64,
         /// The rows on screen, which are what the user saw selected.
         shown: Vec<PhysicalRow>,
+        /// The columns from `start` to `end` of every row, not all between them.
+        block: bool,
     },
     Frozen {
         pin: ScrollbackPin,
         ends: [CaptureEnd; 2],
+        shape: SelectionShape,
     },
 }
 
@@ -312,6 +317,7 @@ pub(super) async fn read(client: &mut impl TypedDispatchClient, request: Request
             screen_rows,
             top,
             shown,
+            block,
         } => {
             let mut reader = LiveReader {
                 client,
@@ -323,16 +329,16 @@ pub(super) async fn read(client: &mut impl TypedDispatchClient, request: Request
                 scrolled,
             };
             let shown = (top..).zip(shown).collect();
-            reader.read(start, end, shown, limit).await
+            reader.read(start, end, shown, block, limit).await
         }
-        Source::Frozen { pin, ends } => {
+        Source::Frozen { pin, ends, shape } => {
             CaptureReader {
                 client,
                 identity: (session, pane, pin),
                 width,
                 cache: CapturedHistoryCache::default(),
             }
-            .read(ends, limit)
+            .read(ends, shape, limit)
             .await
         }
     }
@@ -368,6 +374,7 @@ impl<C: TypedDispatchClient> LiveReader<'_, C> {
         start: AttachScrollbackPosition,
         end: AttachScrollbackPosition,
         mut known: BTreeMap<u64, PhysicalRow>,
+        block: bool,
         limit: usize,
     ) -> Outcome {
         let mut line = start.line.max(self.scrolled);
@@ -426,8 +433,12 @@ impl<C: TypedDispatchClient> LiveReader<'_, C> {
                     .into_iter();
                 page.next().ok_or("the pane's history changed")?
             };
-            let from = if line == start.line { start.col } else { 0 };
-            let to = if line == end.line {
+            let from = if block || line == start.line {
+                start.col
+            } else {
+                0
+            };
+            let to = if block || line == end.line {
                 end.col.saturating_add(1)
             } else {
                 self.width
@@ -435,6 +446,9 @@ impl<C: TypedDispatchClient> LiveReader<'_, C> {
             if !text.push(&row, from, to) {
                 copied.limited = true;
                 break;
+            }
+            if block {
+                text.break_line();
             }
             line += 1;
         }
@@ -511,7 +525,12 @@ const fn place(anchor: CapturedHistoryAnchor) -> Place {
 }
 
 impl<C: TypedDispatchClient> CaptureReader<'_, C> {
-    async fn read(&mut self, ends: [CaptureEnd; 2], limit: usize) -> Outcome {
+    async fn read(
+        &mut self,
+        ends: [CaptureEnd; 2],
+        shape: SelectionShape,
+        limit: usize,
+    ) -> Outcome {
         let [one, other] = [self.locate(ends[0]).await?, self.locate(ends[1]).await?];
         let ((first, start_col), (last, end_col)) =
             if (place(one.0), one.1) <= (place(other.0), other.1) {
@@ -519,6 +538,12 @@ impl<C: TypedDispatchClient> CaptureReader<'_, C> {
             } else {
                 (other, one)
             };
+        let block = shape == SelectionShape::Block;
+        let (start_col, end_col) = match shape {
+            SelectionShape::Characters => (start_col, end_col),
+            SelectionShape::Lines => (0, self.width),
+            SelectionShape::Block => (start_col.min(end_col), start_col.max(end_col)),
+        };
         let mut text = SelectionText::new(self.width, limit);
         let mut copied = Copied::default();
         // The last row read, and how far the next page goes on from it.
@@ -531,8 +556,12 @@ impl<C: TypedDispatchClient> CaptureReader<'_, C> {
                 if here < place(first) || read.is_some_and(|read| here <= read) {
                     continue;
                 }
-                let from = if here == place(first) { start_col } else { 0 };
-                let to = if here == place(last) {
+                let from = if block || here == place(first) {
+                    start_col
+                } else {
+                    0
+                };
+                let to = if block || here == place(last) {
                     end_col.saturating_add(1)
                 } else {
                     self.width
@@ -540,6 +569,9 @@ impl<C: TypedDispatchClient> CaptureReader<'_, C> {
                 if !text.push(row, from, to) {
                     copied.limited = true;
                     break 'pages;
+                }
+                if block {
+                    text.break_line();
                 }
                 (at, read, progress) = (*anchor, Some(here), true);
                 if here >= place(last) {
@@ -614,7 +646,7 @@ pub(super) fn capture_ends(
     let last_row = window.row_anchors.len().checked_sub(1)?;
     let shown = |row: usize, column| {
         // Below the last row there is nothing: the selection takes all of it.
-        let column = if row > last_row {
+        let column = if row > last_row && view.selection_shape != SelectionShape::Block {
             usize::MAX - 1
         } else {
             column
@@ -668,4 +700,4 @@ pub(super) fn shows_ends(window: &PaneScrollbackWindow, ends: &[CaptureEnd; 2]) 
 
 #[cfg(test)]
 #[path = "history_copy/tests.rs"]
-mod tests;
+pub(super) mod tests;

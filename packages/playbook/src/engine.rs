@@ -5015,6 +5015,15 @@ async fn apply_attach_runtime_actions(
             | bmux_keybind::RuntimeAction::MoveCursorDown
             | bmux_keybind::RuntimeAction::MoveCursorLineStart
             | bmux_keybind::RuntimeAction::MoveCursorLineEnd
+            | bmux_keybind::RuntimeAction::MoveCursorNextWord
+            | bmux_keybind::RuntimeAction::MoveCursorPreviousWord
+            | bmux_keybind::RuntimeAction::MoveCursorWordEnd
+            | bmux_keybind::RuntimeAction::BeginLineSelection
+            | bmux_keybind::RuntimeAction::BeginBlockSelection
+            | bmux_keybind::RuntimeAction::SearchForward
+            | bmux_keybind::RuntimeAction::SearchBackward
+            | bmux_keybind::RuntimeAction::SearchNext
+            | bmux_keybind::RuntimeAction::SearchPrevious
             | bmux_keybind::RuntimeAction::CopyScrollback
             | bmux_keybind::RuntimeAction::ExitMode
             | bmux_keybind::RuntimeAction::EnterMode(_)
