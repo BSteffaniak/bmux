@@ -384,20 +384,8 @@ impl Component for ModalPlacementComponent<'_> {
         let Some(child) = layout.children.first() else {
             return EventOutcome::Ignored;
         };
-        let clip = Rect::new(
-            u16::try_from(child.x).unwrap_or(u16::MAX),
-            u16::try_from(child.y).unwrap_or(u16::MAX),
-            child.node.size.width.try_into().unwrap_or(u16::MAX),
-            u16::try_from(child.node.size.height).unwrap_or(u16::MAX),
-        );
-        cx.with_transform(
-            child.x,
-            child.y,
-            i32::try_from(child.x).unwrap_or(i32::MAX),
-            i64::try_from(child.y).unwrap_or(i64::MAX),
-            clip,
-            |cx| self.child.event(event, &child.node, cx),
-        )
+        // Clipped where it is painted: the modal itself may lie anywhere, such as in an overlay.
+        cx.with_child(child, |cx| self.child.event(event, &child.node, cx))
     }
 }
 

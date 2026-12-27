@@ -123,6 +123,10 @@ required-features = [
 ]
 
 [[test]]
+name              = "modal_pointer"
+required-features = ["dialog"]
+
+[[test]]
 name              = "virtual_list_motion"
 required-features = ["virtual-list"]
 
