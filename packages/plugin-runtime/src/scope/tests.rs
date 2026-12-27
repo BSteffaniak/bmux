@@ -285,7 +285,8 @@ async fn dropped_observers_do_not_release_unfinished_instance() {
     });
     drop(retained);
     retire(instance, activation, invocation).await;
-    assert!(weak.upgrade().is_none());
+    // Another test may be listing the unfinished instances, which holds each for a moment.
+    bmux_test_support::wait::until("the instance's release", || weak.strong_count() == 0);
 }
 
 #[switchy_async::test]

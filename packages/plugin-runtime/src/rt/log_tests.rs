@@ -148,6 +148,13 @@ fn record(message: &str, parent: LogParent) -> Vec<u8> {
     .unwrap()
 }
 
+/// Held by each test that changes the subscriber: while one is scoped to a thread, the maximum
+/// level of the whole process is `TRACE`.
+fn subscriber_changes() -> std::sync::MutexGuard<'static, ()> {
+    static CHANGES: Mutex<()> = Mutex::new(());
+    lock(&CHANGES)
+}
+
 fn pairs(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
     pairs
         .iter()
@@ -157,6 +164,7 @@ fn pairs(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
 
 #[test]
 fn library_spans_become_host_spans_with_their_fields_and_parents() {
+    let _changes = subscriber_changes();
     let capture = Capture::new(LevelFilter::INFO);
     let spans = HostSpans::default();
     switchy_log::with_default(capture.clone(), || {
@@ -234,6 +242,7 @@ fn library_spans_become_host_spans_with_their_fields_and_parents() {
 
 #[test]
 fn malformed_and_unknown_spans_are_ignored() {
+    let _changes = subscriber_changes();
     let capture = Capture::new(LevelFilter::TRACE);
     let spans = HostSpans::default();
     switchy_log::with_default(capture.clone(), || {
@@ -263,6 +272,7 @@ fn told() -> Vec<u32> {
 
 #[test]
 fn the_host_tells_libraries_its_maximum_level_when_it_changes() {
+    let _changes = subscriber_changes();
     // The host's own subscriber wants up to `info`.
     let _ = switchy_log::set_global_default(Capture::new(LevelFilter::INFO));
     let quiet = host_level();

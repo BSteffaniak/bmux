@@ -138,10 +138,9 @@ async fn dynamic_tcp(shim: bool) {
     assert_eq!(rest, large);
 
     // Connection failures cross with their kind.
-    let closed = TcpListener::bind_via(route.0, "127.0.0.1:0").await.unwrap();
-    let gone = closed.local_addr().unwrap();
-    drop(closed);
-    let refused = route.tcp_connect(gone).await.unwrap_err();
+    // Not to a port that was listened on just now: a program that another test is starting
+    // holds a copy of its listener for a moment. Nothing listens on port 1.
+    let refused = route.tcp_connect("127.0.0.1:1").await.unwrap_err();
     assert_eq!(
         refused.kind(),
         io::ErrorKind::ConnectionRefused,
