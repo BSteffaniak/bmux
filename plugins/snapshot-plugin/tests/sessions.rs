@@ -180,7 +180,7 @@ async fn status(host: &TestHost) -> author::Result<SnapshotStatusPayload> {
 
 async fn save(host: &TestHost) -> author::Result<()> {
     let saved = host
-        .remote::<snapshot_commands::v1::Client>()
+        .remote::<snapshot_commands::v2::Client>()
         .save_now()
         .await?;
     domain(saved).map(|_| ())
@@ -203,7 +203,7 @@ async fn kill(host: &TestHost, session: Uuid) -> author::Result<()> {
 /// `restore --yes`, which is to restore all there is to.
 async fn restore(host: &TestHost) -> author::Result<()> {
     let restored = host
-        .remote::<snapshot_commands::v1::Client>()
+        .remote::<snapshot_commands::v2::Client>()
         .restore_apply()
         .await?;
     assert_eq!(domain(restored)?.failed_plugins, 0);
@@ -213,7 +213,7 @@ async fn restore(host: &TestHost) -> author::Result<()> {
 /// `restore --yes`, which is to fail: with what.
 async fn failed_restore(host: &TestHost) -> author::Result<String> {
     match host
-        .remote::<snapshot_commands::v1::Client>()
+        .remote::<snapshot_commands::v2::Client>()
         .restore_apply()
         .await?
     {

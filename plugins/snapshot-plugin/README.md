@@ -16,7 +16,7 @@ does not stop the rest: whoever attaches first is told, a copy of the file is
 kept, and saving goes on. A restore into a running server
 (`bmux server restore --yes`) adds what is missing there, and leaves what runs as
 it is. Save, restore and status are the typed `snapshot-state` and
-`snapshot-commands` services of `bmux_snapshot_plugin_api`.
+`snapshot-commands/v2` services of `bmux_snapshot_plugin_api`.
 
 ## Copies
 

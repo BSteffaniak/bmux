@@ -14,6 +14,12 @@ fn domain_error(error: SnapshotError) -> author::Error {
         }
     }
 }
+fn listed(entries: &[String]) -> String {
+    if entries.is_empty() {
+        return "nothing".into();
+    }
+    entries.join(", ")
+}
 bmux_cli_args::subcommands! {
 enum Action {
     Save [],
@@ -74,7 +80,7 @@ pub(super) async fn run(
     let host = cx.require_host("snapshot maintenance")?.clone();
     match action {
         Action::Save => {
-            let result = snapshot_commands::v1::Client::remote(host)
+            let result = snapshot_commands::v2::Client::remote(host)
                 .save_now()
                 .await
                 .map_err(|e| author::Error::failed(format!("snapshot save dispatch failed: {e}")))?
@@ -100,7 +106,7 @@ pub(super) async fn run(
             return Ok(i32::from(!result.ok));
         }
         Action::Restore { dry_run: false, .. } => {
-            let summary = snapshot_commands::v1::Client::remote(host)
+            let summary = snapshot_commands::v2::Client::remote(host)
                 .restore_apply()
                 .await
                 .map_err(|e| {
@@ -111,6 +117,10 @@ pub(super) async fn run(
                 "restore applied: restored_plugins={}, failed_plugins={}",
                 summary.restored_plugins, summary.failed_plugins
             );
+            if let (Some(brought_back), Some(left)) = (summary.brought_back, summary.left) {
+                println!("brought back: {}", listed(&brought_back));
+                println!("left as it was: {}", listed(&left));
+            }
         }
     }
     Ok(0)

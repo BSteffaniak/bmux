@@ -118,7 +118,7 @@ async fn save_and_restore(mode: Mode) -> author::Result<()> {
     let path = snapshot_path(dir.path());
     let host = host(mode, dir.path()).await?;
     let state = host.remote::<snapshot_state::v1::Client>();
-    let commands = host.remote::<snapshot_commands::v1::Client>();
+    let commands = host.remote::<snapshot_commands::v2::Client>();
 
     // Nothing on disk yet: the startup restore found no file and opened writes.
     let status = state.status().await?.map_err(|_| failed(mode, "status"))?;
@@ -216,7 +216,7 @@ async fn save_and_restore(mode: Mode) -> author::Result<()> {
     .unwrap();
     std::fs::write(&path, serde_json::to_vec(&foreign).unwrap()).unwrap();
     let applied = host
-        .remote::<snapshot_commands::v1::Client>()
+        .remote::<snapshot_commands::v2::Client>()
         .restore_apply()
         .await?
         .map_err(|_| failed(mode, "restore"))?;
@@ -282,7 +282,7 @@ async fn unreadable_snapshot_is_never_replaced(mode: Mode) -> author::Result<()>
     std::fs::write(&path, b"not a snapshot").unwrap();
     let host = host(mode, dir.path()).await?;
     let state = host.remote::<snapshot_state::v1::Client>();
-    let commands = host.remote::<snapshot_commands::v1::Client>();
+    let commands = host.remote::<snapshot_commands::v2::Client>();
 
     // The startup restore failed: writes stay blocked to keep the source file.
     let status = state.status().await?.map_err(|_| failed(mode, "status"))?;
@@ -320,7 +320,7 @@ async fn disabled_snapshot_persists_nothing(mode: Mode) -> author::Result<()> {
         "{mode:?}: {status:?}"
     );
     let saved = host
-        .remote::<snapshot_commands::v1::Client>()
+        .remote::<snapshot_commands::v2::Client>()
         .save_now()
         .await?
         .map_err(|_| failed(mode, "save"))?;

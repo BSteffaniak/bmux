@@ -225,7 +225,7 @@ fn section(snapshot: ParticipantSnapshot) -> Result<Section, ParticipantError> {
 impl Plugin for SnapshotPlugin {
     fn declare(d: &mut Declarations<Self>) {
         d.provide::<dyn snapshot_state::v1::SnapshotState>()
-            .provide::<dyn snapshot_commands::v1::SnapshotCommands>()
+            .provide::<dyn snapshot_commands::v2::SnapshotCommands>()
             .provide::<dyn snapshot_participant_state_v1::v1::SnapshotParticipantStateV1>()
             .provide::<dyn snapshot_participant_commands_v1::v1::SnapshotParticipantCommandsV1>()
             .provide::<dyn snapshot_changes_v1::v1::SnapshotChangesV1>()
@@ -429,7 +429,7 @@ impl snapshot_state::v1::SnapshotState for SnapshotPlugin {
     }
 }
 
-impl snapshot_commands::v1::SnapshotCommands for SnapshotPlugin {
+impl snapshot_commands::v2::SnapshotCommands for SnapshotPlugin {
     async fn save_now(
         &self,
         _cx: &Call,
@@ -457,11 +457,19 @@ impl snapshot_commands::v1::SnapshotCommands for SnapshotPlugin {
             Ok(orchestrator) => orchestrator,
             Err(error) => return Ok(Err(error)),
         };
-        let summary = orchestrator.restore_apply().await;
-        Ok(summary
-            .map(|summary| snapshot_types::SnapshotApplySummary {
-                restored_plugins: summary.restored_plugins as u64,
-                failed_plugins: summary.failed_plugins as u64,
+        let restored = orchestrator.restore_apply().await;
+        Ok(restored
+            .map(|restored| {
+                let (brought_back, left) = restored
+                    .changes
+                    .map(|changes| (changes.brought_back, changes.left))
+                    .unzip();
+                snapshot_types::SnapshotApplySummary {
+                    restored_plugins: restored.summary.restored_plugins as u64,
+                    failed_plugins: restored.summary.failed_plugins as u64,
+                    brought_back,
+                    left,
+                }
             })
             .map_err(|err| error_response("restore_failed", &err)))
     }
@@ -714,7 +722,13 @@ mod definition_contract_tests {
                 .iter()
                 .find(|contract| contract.interface_id == service.interface_id)
                 .expect("every retained route requires explicit compatibility metadata");
-            assert_eq!((contract.major, contract.minor), (1, 0));
+            // The one route that names its version in its identity.
+            let major = if service.interface_id == "snapshot-commands/v2" {
+                2
+            } else {
+                1
+            };
+            assert_eq!((contract.major, contract.minor), (major, 0));
         }
     }
 }

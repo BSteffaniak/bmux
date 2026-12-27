@@ -63,6 +63,11 @@ interface snapshot-types {
     record snapshot-apply-summary {
         restored_plugins: u64,
         failed_plugins: u64,
+        /// The sessions and workspaces that were missing and are there again,
+        /// in words. Absent when they could not be compared.
+        brought_back: list<string>?,
+        /// Those that were there and stayed as they were.
+        left: list<string>?,
     }
 
     variant snapshot-error {
@@ -84,6 +89,7 @@ interface snapshot-state {
 // itself, like stopping it: never reachable from a remote principal.
 @capability(SNAPSHOT_WRITE)
 @access(owner-local)
+@interface-version(2)
 interface snapshot-commands {
     command save-now() -> result<snapshot-types.snapshot-save-result, snapshot-types.snapshot-error>;
     // Adds what is missing; what runs stays as it is.
