@@ -967,16 +967,21 @@ pub trait SessionRuntimeManagerApi: Send + Sync {
 
     fn snapshot_session_runtime(&self, session_id: SessionId) -> Option<SessionRuntimeSnapshot>;
 
-    /// Snapshot a session runtime for persistence. Implementations may
+    /// Snapshot session runtimes for persistence, in order; a session
+    /// without one is left out. Implementations may
     /// refresh runtime-derived fields (for example, inspected active
-    /// commands / working directories) before returning the projection.
+    /// commands / working directories) before returning the projections:
+    /// for all sessions at once, as that may take a look at the whole machine.
     /// The default keeps simple implementors equivalent to the normal
     /// in-memory snapshot path.
-    fn snapshot_session_runtime_for_persistence(
+    fn snapshot_session_runtimes_for_persistence(
         &self,
-        session_id: SessionId,
-    ) -> bmux_error::Result<Option<SessionRuntimeSnapshot>> {
-        Ok(self.snapshot_session_runtime(session_id))
+        session_ids: &[SessionId],
+    ) -> bmux_error::Result<Vec<SessionRuntimeSnapshot>> {
+        Ok(session_ids
+            .iter()
+            .filter_map(|session_id| self.snapshot_session_runtime(*session_id))
+            .collect())
     }
 
     fn list_session_ids(&self) -> Vec<SessionId>;

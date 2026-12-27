@@ -58,13 +58,16 @@ pub(crate) use target::{
     resolve_process_working_directory, send_process_signal, stop_foreground_group,
     supports_cooperative_stop, wait_for_exit_without_reaping, watch_exit, watch_process,
 };
+#[cfg(all(target_os = "linux", test, not(feature = "simulator")))]
+pub(crate) use target::groups_by_stat;
 #[cfg(all(unix, test, not(feature = "simulator")))]
 pub(crate) use target::{
     bounded_probe_output, parse_ps_process_entry, send_process_signal_command,
 };
 
 /// Every live process of process group `group` now. Whoever looks at several
-/// groups reads [`ProcessGroups`] once instead.
+/// groups reads [`ProcessGroups`] once instead, as all but tests do.
+#[cfg(any(test, feature = "simulator"))]
 pub(crate) fn foreground_group_members(group: i32) -> Result<Vec<ProcessEntry>, Unobservable> {
     ProcessGroups::read().members(group)
 }

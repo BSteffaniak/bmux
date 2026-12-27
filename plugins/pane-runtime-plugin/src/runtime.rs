@@ -15004,93 +15004,84 @@ impl bmux_pane_runtime_state::SessionRuntimeManagerApi for ServerSessionRuntimeA
         .flatten()
     }
 
-    fn snapshot_session_runtime_for_persistence(
+    fn snapshot_session_runtimes_for_persistence(
         &self,
-        session_id: SessionId,
-    ) -> bmux_error::Result<Option<bmux_pane_runtime_state::SessionRuntimeSnapshot>> {
-        let Some(parts) = self
-            .with_lock_read_named("snapshot_session_runtime_for_persistence.resolve", |m| {
-                m.persistence_snapshot_parts(session_id)
-            })
-            .unwrap_or_else(|| Err(bmux_error::err!("session runtime manager lock poisoned")))?
-        else {
-            return Ok(None);
-        };
-
-        // One observation budget for the whole session, not one unbounded
-        // process-table scan per pane. Missing observations preserve metadata.
-        let inspection_deadline = Instant::now() + INSPECTION_LIMIT;
-        let mut panes = Vec::with_capacity(parts.panes.len());
-        let mut nonresumable_pane_ids = BTreeSet::new();
-        for pane in parts.panes {
-            if pane.managed_program {
-                nonresumable_pane_ids.insert(pane.meta.id);
-            }
-            let process_id = pane.process_id.lock().ok().and_then(|v| *v);
-            let process_group_id = pane.process_group_id.lock().ok().and_then(|v| *v);
-            let version = {
-                let state = pane
-                    .resurrection_state
-                    .lock()
-                    .map_err(|_| bmux_error::err!("resurrection state lock poisoned"))?;
-                (state.is_inspected()
-                    && !pane.exited.load(Ordering::SeqCst)
-                    && pane.meta.launch.is_none())
-                .then(|| state.inspection_version())
-            };
-            let inspection = version.as_ref().and_then(|_| {
-                let budget = inspection_deadline.saturating_duration_since(Instant::now());
-                if budget.is_zero() {
-                    return None;
-                }
-                let shell = pane.meta.shell.clone();
-                let expected_identity = pane.process_start_identity.lock().ok().and_then(|v| *v);
-                bounded_directory_probe(directory_probes(), budget, move || {
-                    let pid = process_id?;
-                    let identity = process_start_identity_for_pid(pid)?;
-                    if expected_identity
-                        .as_ref()
-                        .is_some_and(|expected| *expected != identity)
-                    {
-                        return None;
-                    }
-                    let observed =
-                        inspect_process_group_command_and_cwd(process_group_id, process_id, &shell);
-                    (process_start_identity_for_pid(pid).as_ref() == Some(&identity))
-                        .then_some(observed)
-                        .flatten()
+        session_ids: &[SessionId],
+    ) -> bmux_error::Result<Vec<bmux_pane_runtime_state::SessionRuntimeSnapshot>> {
+        let mut sessions = Vec::with_capacity(session_ids.len());
+        for &session_id in session_ids {
+            let parts = self
+                .with_lock_read_named("snapshot_session_runtime_for_persistence.resolve", |m| {
+                    m.persistence_snapshot_parts(session_id)
                 })
-                .ok()
-                .flatten()
-            });
-            let same_process = pane.process_id.lock().ok().and_then(|value| *value) == process_id
-                && pane.process_group_id.lock().ok().and_then(|value| *value) == process_group_id;
+                .unwrap_or_else(|| Err(bmux_error::err!("session runtime manager lock poisoned")))?;
+            sessions.extend(parts.map(|parts| (session_id, parts)));
+        }
+
+        let mut inspected = Vec::new();
+        for pane in sessions.iter().flat_map(|(_, parts)| &parts.panes) {
+            let state = pane
+                .resurrection_state
+                .lock()
+                .map_err(|_| bmux_error::err!("resurrection state lock poisoned"))?;
+            let version = (state.is_inspected()
+                && !pane.exited.load(Ordering::SeqCst)
+                && pane.meta.launch.is_none())
+            .then(|| state.inspection_version());
+            drop(state);
+            if let Some(version) = version {
+                let job = PaneJob {
+                    process_id: pane.process_id.lock().ok().and_then(|v| *v),
+                    process_group_id: pane.process_group_id.lock().ok().and_then(|v| *v),
+                    start_identity: pane.process_start_identity.lock().ok().and_then(|v| *v),
+                    shell: pane.meta.shell.clone(),
+                };
+                inspected.push((pane.clone(), version, job));
+            }
+        }
+        // Missing observations preserve metadata.
+        let jobs = inspected.iter().map(|(_, _, job)| job.clone()).collect();
+        for ((pane, version, job), inspection) in inspected.iter().zip(inspect_jobs(jobs)) {
+            let same_process = pane.process_id.lock().ok().and_then(|v| *v) == job.process_id
+                && pane.process_group_id.lock().ok().and_then(|v| *v) == job.process_group_id;
             let mut state = pane
                 .resurrection_state
                 .lock()
                 .map_err(|_| bmux_error::err!("resurrection state lock poisoned"))?;
-            if let Some(version) = version
-                && !pane.exited.load(Ordering::SeqCst)
-                && same_process
-            {
-                state.apply_inspection(&version, inspection);
+            if !pane.exited.load(Ordering::SeqCst) && same_process {
+                state.apply_inspection(version, inspection);
             }
-            let mut meta = pane.meta;
-            meta.resurrection = state.to_snapshot();
-            panes.push(meta);
         }
 
-        Ok(Some(bmux_pane_runtime_state::SessionRuntimeSnapshot {
-            session_id,
-            panes,
-            nonresumable_pane_ids,
-            focused_pane_id: parts.focused_pane_id,
-            zoomed_pane_id: parts.zoomed_pane_id,
-            layout_root: parts.layout_root,
-            floating_surfaces: parts.floating_surfaces,
-            attached_clients: parts.attached_clients,
-            attach_viewport: parts.attach_viewport,
-        }))
+        let mut snapshots = Vec::with_capacity(sessions.len());
+        for (session_id, parts) in sessions {
+            let mut panes = Vec::with_capacity(parts.panes.len());
+            let mut nonresumable_pane_ids = BTreeSet::new();
+            for pane in parts.panes {
+                if pane.managed_program {
+                    nonresumable_pane_ids.insert(pane.meta.id);
+                }
+                let mut meta = pane.meta;
+                meta.resurrection = pane
+                    .resurrection_state
+                    .lock()
+                    .map_err(|_| bmux_error::err!("resurrection state lock poisoned"))?
+                    .to_snapshot();
+                panes.push(meta);
+            }
+            snapshots.push(bmux_pane_runtime_state::SessionRuntimeSnapshot {
+                session_id,
+                panes,
+                nonresumable_pane_ids,
+                focused_pane_id: parts.focused_pane_id,
+                zoomed_pane_id: parts.zoomed_pane_id,
+                layout_root: parts.layout_root,
+                floating_surfaces: parts.floating_surfaces,
+                attached_clients: parts.attached_clients,
+                attach_viewport: parts.attach_viewport,
+            });
+        }
+        Ok(snapshots)
     }
 
     fn list_session_ids(&self) -> Vec<SessionId> {
@@ -16164,12 +16155,13 @@ fn foreground_group_commands(entries: &[ProcessEntry], group: i32) -> Vec<String
 
 /// The command and working directory of what runs in process group `process_group_id`.
 fn inspect_process_group_command_and_cwd(
+    groups: &crate::platform::ProcessGroups,
     process_group_id: Option<i32>,
     shell_pid: Option<u32>,
     shell_path: &str,
 ) -> Option<ProcessInspectionResult> {
     let process_group_id = process_group_id?;
-    let entries = crate::platform::foreground_group_members(process_group_id).ok()?;
+    let entries = groups.members(process_group_id).ok()?;
     inspect_process_group_entries_with_resolver(
         &entries,
         process_group_id,
@@ -16177,6 +16169,103 @@ fn inspect_process_group_command_and_cwd(
         shell_path,
         resolve_process_working_directory,
     )
+}
+
+/// A pane's program, as a save looks for what it runs and where.
+#[derive(Clone)]
+struct PaneJob {
+    process_id: Option<u32>,
+    process_group_id: Option<i32>,
+    /// The program's, noted when it started.
+    start_identity: Option<ProcessStartIdentity>,
+    shell: String,
+}
+
+/// What each of `jobs` runs and where, in order; `None` where that cannot be
+/// observed. The machine's processes are read once for all of them.
+///
+/// A directory on a filesystem that hangs costs [`INSPECTION_LIMIT`] and its
+/// own pane's answer, not those of the panes after it.
+fn inspect_jobs(jobs: Vec<PaneJob>) -> Vec<Option<ProcessInspectionResult>> {
+    inspect_jobs_with(jobs, directory_probes, INSPECTION_LIMIT, |groups, job| {
+        inspect_process_group_command_and_cwd(
+            groups,
+            job.process_group_id,
+            job.process_id,
+            &job.shell,
+        )
+    })
+}
+
+fn inspect_jobs_with<A>(
+    jobs: Vec<PaneJob>,
+    active: impl Fn() -> A,
+    limit: Duration,
+    inspect: impl Fn(&crate::platform::ProcessGroups, &PaneJob) -> Option<ProcessInspectionResult>
+    + Clone
+    + Send
+    + 'static,
+) -> Vec<Option<ProcessInspectionResult>>
+where
+    A: std::ops::Deref<Target = AtomicUsize> + Send + 'static,
+{
+    use bmux_pane_runtime_plugin_api::pane_runtime_spawn_v1::SpawnError;
+
+    let jobs: Arc<[PaneJob]> = jobs.into();
+    let mut results = Vec::with_capacity(jobs.len());
+    while results.len() < jobs.len() {
+        // Taken when the limit is over: a look that goes on then stops.
+        let found = Arc::new(Mutex::new(Some(Vec::new())));
+        let from = results.len();
+        let look = {
+            let (jobs, found, inspect) = (Arc::clone(&jobs), Arc::clone(&found), inspect.clone());
+            move || {
+                inspect_jobs_into(&jobs[from..], &found, inspect);
+                Some(())
+            }
+        };
+        let outcome = bounded_directory_probe(active(), limit, look);
+        let found = found.lock().ok().and_then(|mut found| found.take());
+        results.extend(found.unwrap_or_default());
+        match outcome {
+            // The one it is still at.
+            Err(SpawnError::ObservationTimeout) if results.len() < jobs.len() => results.push(None),
+            Err(SpawnError::ObservationTimeout) => {}
+            // Nothing can be looked at now, or nothing is left to.
+            _ => results.resize_with(jobs.len(), || None),
+        }
+    }
+    results
+}
+
+/// Add what each of `jobs` runs to `found`, until that is taken.
+fn inspect_jobs_into(
+    jobs: &[PaneJob],
+    found: &Mutex<Option<Vec<Option<ProcessInspectionResult>>>>,
+    inspect: impl Fn(&crate::platform::ProcessGroups, &PaneJob) -> Option<ProcessInspectionResult>,
+) {
+    // Before the groups are read and again after the look, so that neither is
+    // of another process that was given the same id.
+    let identity = |job: &PaneJob| process_start_identity_for_pid(job.process_id?);
+    let identities = jobs.iter().map(identity).collect::<Vec<_>>();
+    let groups = crate::platform::ProcessGroups::read();
+    for (job, before) in jobs.iter().zip(identities) {
+        let expected = before.is_some()
+            && job
+                .start_identity
+                .is_none_or(|expected| before == Some(expected));
+        let result = expected
+            .then(|| inspect(&groups, job))
+            .flatten()
+            .filter(|_| identity(job) == before);
+        let Ok(mut found) = found.lock() else {
+            return;
+        };
+        let Some(found) = found.as_mut() else {
+            return;
+        };
+        found.push(result);
+    }
 }
 
 fn process_command_looks_like_shell(command: &str, shell_path: &str) -> bool {
@@ -21371,9 +21460,13 @@ exit 7"#
             .spawn()
             .unwrap();
         let group = i32::try_from(child.id()).unwrap();
+        let inspect = |group| {
+            let groups = crate::platform::ProcessGroups::read();
+            inspect_process_group_command_and_cwd(&groups, Some(group), None, "/bin/zsh")
+        };
         let deadline = std::time::Instant::now() + bmux_test_support::wait::HANG_GUARD;
         let observed = loop {
-            let observed = inspect_process_group_command_and_cwd(Some(group), None, "/bin/zsh");
+            let observed = inspect(group);
             if observed
                 .as_ref()
                 .is_some_and(|observed| observed.command.as_deref() == Some("sleep 31"))
@@ -21391,7 +21484,122 @@ exit 7"#
             std::fs::canonicalize(observed.cwd.unwrap()).unwrap(),
             directory.path().canonicalize().unwrap()
         );
-        assert!(inspect_process_group_command_and_cwd(Some(group), None, "/bin/zsh").is_none());
+        assert!(inspect(group).is_none());
+    }
+
+    /// What a pane is said to run is found in its own process group, whoever of
+    /// it still lives: the last started member that is no shell, as a reading
+    /// of every process's record finds it.
+    #[cfg(all(target_os = "linux", not(feature = "simulator")))]
+    #[test]
+    fn a_pane_runs_the_last_started_member_of_its_group() {
+        use std::os::unix::process::CommandExt as _;
+        let directory = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let expected_directory = directory.path().canonicalize().unwrap();
+        // The script a pane's shell runs, and whether its leader ends.
+        for (script, expected, leader_ends) in [
+            ("sleep 31 | sleep 32", Some("sleep 32"), false),
+            // As sudo does: a program that waits for the one it started.
+            ("timeout --foreground 60 sleep 33; :", Some("sleep 33"), false),
+            // A job of its own group is not in the shell's.
+            ("set -m; sleep 34 & wait", None, false),
+            ("sleep 35 & exit", Some("sleep 35"), true),
+        ] {
+            // Of the system's `sh`s, some keep jobs in the shell's group.
+            let mut child = std::process::Command::new("bash")
+                .args(["-c", script])
+                .current_dir(directory.path())
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .process_group(0)
+                .spawn()
+                .unwrap();
+            let leader = child.id();
+            let group = i32::try_from(leader).unwrap();
+            let look = |groups: &crate::platform::ProcessGroups| {
+                inspect_process_group_command_and_cwd(groups, Some(group), Some(leader), "bash")
+                    .map(|found| (found.command, found.cwd.map(std::path::PathBuf::from)))
+            };
+            let started = || {
+                std::fs::read_to_string(format!("/proc/{leader}/task/{leader}/children"))
+                    .is_ok_and(|children| !children.trim().is_empty())
+            };
+            let wanted = Some((expected.map(str::to_owned), Some(expected_directory.clone())));
+            let settle = |what: &str| {
+                let deadline = std::time::Instant::now() + bmux_test_support::wait::HANG_GUARD;
+                loop {
+                    let found = look(&crate::platform::ProcessGroups::read());
+                    if found == wanted && (expected.is_some() || started()) {
+                        break;
+                    }
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "{script} ({what}): {found:?}"
+                    );
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                assert_eq!(
+                    look(&crate::platform::groups_by_stat()),
+                    wanted,
+                    "{script} ({what})"
+                );
+            };
+            settle("running");
+            if leader_ends {
+                child.wait().unwrap();
+                settle("the leader is gone");
+            }
+            // A job of its own group ends by itself.
+            // SAFETY: signals the group this test started.
+            unsafe { libc::kill(-group, libc::SIGKILL) };
+            let _ = child.wait();
+        }
+    }
+
+    /// A pane whose directory cannot be read in time keeps what is known of it;
+    /// the panes before and after it are looked at all the same.
+    #[cfg(unix)]
+    #[test]
+    fn a_job_that_hangs_costs_no_other_jobs_answer() {
+        let job = |shell: &str| PaneJob {
+            process_id: Some(std::process::id()),
+            process_group_id: Some(1),
+            start_identity: process_start_identity_for_pid(std::process::id()),
+            shell: shell.into(),
+        };
+        let results = inspect_jobs_with(
+            vec![job("first"), job("hangs"), job("third"), job("last")],
+            || Arc::new(AtomicUsize::new(0)),
+            Duration::from_secs(1),
+            |_, job| {
+                if job.shell == "hangs" {
+                    std::thread::sleep(bmux_test_support::wait::HANG_GUARD);
+                }
+                Some(ProcessInspectionResult {
+                    command: Some(job.shell.clone()),
+                    cwd: None,
+                })
+            },
+        );
+        let commands = results
+            .into_iter()
+            .map(|result| result.and_then(|result| result.command))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            commands,
+            [Some("first".into()), None, Some("third".into()), Some("last".into())]
+        );
+        // An id that another process has now is not the pane's.
+        let mut other = job("other");
+        other.start_identity = process_start_identity_for_pid(std::os::unix::process::parent_id());
+        let results = inspect_jobs_with(
+            vec![other],
+            || Arc::new(AtomicUsize::new(0)),
+            bmux_test_support::wait::HANG_GUARD,
+            |_, _| panic!("must not be looked at"),
+        );
+        assert!(matches!(results[..], [None]));
     }
 
     #[cfg(target_os = "macos")]
@@ -30114,12 +30322,14 @@ exit 7"#
         let handle = bmux_pane_runtime_state::SessionRuntimeManagerHandle::new(
             ServerSessionRuntimeAdapter::new(Arc::clone(&manager)),
         );
-        for session_id in session_ids {
-            let snapshot = handle
-                .0
-                .snapshot_session_runtime_for_persistence(session_id)
-                .expect("build persistence snapshot")
-                .expect("restored session runtime");
+        let unknown = SessionId(crate::ids::new_uuid());
+        let snapshots = handle
+            .0
+            .snapshot_session_runtimes_for_persistence(&[session_ids[0], unknown, session_ids[1]])
+            .expect("build persistence snapshot");
+        assert_eq!(snapshots.len(), session_ids.len());
+        for (session_id, snapshot) in session_ids.into_iter().zip(snapshots) {
+            assert_eq!(snapshot.session_id, session_id);
             let expected = expected_pane_ids[&session_id];
             assert_eq!(snapshot.panes.len(), expected.len());
             assert!(

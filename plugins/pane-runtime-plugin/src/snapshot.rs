@@ -572,13 +572,11 @@ fn build_pane_runtime_payload(
         .unwrap_or_default();
 
     let mut out = Vec::with_capacity(recorded.len());
-    for &session_id in recorded {
-        let Some(runtime) = runtime_manager
-            .0
-            .snapshot_session_runtime_for_persistence(session_id)?
-        else {
-            continue;
-        };
+    for runtime in runtime_manager
+        .0
+        .snapshot_session_runtimes_for_persistence(recorded)?
+    {
+        let session_id = runtime.session_id;
 
         let panes = runtime
             .panes

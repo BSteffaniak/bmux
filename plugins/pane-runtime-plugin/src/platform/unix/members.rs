@@ -181,48 +181,34 @@ pub(crate) fn procargs_command(record: &[u8]) -> Option<String> {
     (!command.trim().is_empty()).then_some(command)
 }
 
-/// The machine's live processes by process group, from one pass over `/proc`.
+/// The machine's processes by process group, from one pass over `/proc`.
 /// Linux lists no group on its own: finding one group's members takes that
 /// whole pass, so whoever looks at several groups reads this once.
 #[cfg(target_os = "linux")]
-pub(crate) struct ProcessGroups(Option<std::collections::BTreeMap<i32, Vec<LinuxProcess>>>);
-
-/// A process as its `/proc/<pid>/stat` shows it.
-#[cfg(target_os = "linux")]
-struct LinuxProcess {
-    pid: u32,
-    state: char,
-    name: String,
-}
+pub(crate) struct ProcessGroups(Option<std::collections::BTreeMap<i32, Vec<u32>>>);
 
 #[cfg(target_os = "linux")]
 impl ProcessGroups {
+    /// Asks for each process's group only, a tenth of the work of reading its
+    /// `/proc/<pid>/stat`: that is for the few processes of a group looked at.
     pub(crate) fn read() -> Self {
         let Ok(entries) = std::fs::read_dir("/proc") else {
             return Self(None);
         };
-        let mut groups = std::collections::BTreeMap::<i32, Vec<LinuxProcess>>::new();
+        let mut groups = std::collections::BTreeMap::<i32, Vec<u32>>::new();
         for entry in entries.flatten() {
             let Some(pid) = entry
                 .file_name()
                 .to_str()
-                .and_then(|name| name.parse::<u32>().ok())
+                .and_then(|name| name.parse::<libc::pid_t>().ok())
             else {
                 continue;
             };
+            // SAFETY: getpgid has no memory-safety preconditions.
+            let group = unsafe { libc::getpgid(pid) };
             // A process that exits while it is read is not a member.
-            let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
-                continue;
-            };
-            let Some((state, group, name)) = linux_stat_group(&stat) else {
-                continue;
-            };
-            if state != 'Z' {
-                groups.entry(group).or_default().push(LinuxProcess {
-                    pid,
-                    state,
-                    name: name.to_owned(),
-                });
+            if group >= 0 {
+                groups.entry(group).or_default().push(pid.unsigned_abs());
             }
         }
         Self(Some(groups))
@@ -237,17 +223,43 @@ impl ProcessGroups {
             .get(&group)
             .into_iter()
             .flatten()
-            .map(|process| ProcessEntry {
-                pid: process.pid,
-                pgid: group,
-                state: process.state.to_string(),
-                command: std::fs::read(format!("/proc/{}/cmdline", process.pid))
-                    .ok()
-                    .and_then(|bytes| cmdline_command(&bytes))
-                    .unwrap_or_else(|| format!("[{}]", process.name)),
-            })
+            .filter_map(|pid| linux_member(*pid, group))
             .collect())
     }
+}
+
+/// The groups read the long way, from every process's `/proc/<pid>/stat`: what
+/// [`ProcessGroups::read`] must agree with.
+#[cfg(all(target_os = "linux", test))]
+pub(crate) fn groups_by_stat() -> ProcessGroups {
+    let mut groups = std::collections::BTreeMap::<i32, Vec<u32>>::new();
+    for entry in std::fs::read_dir("/proc").unwrap().flatten() {
+        let pid = entry.file_name().to_str().and_then(|name| name.parse().ok());
+        if let Some(pid) = pid
+            && let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat"))
+            && let Some((state, group, _)) = linux_stat_group(&stat)
+            && state != 'Z'
+        {
+            groups.entry(group).or_default().push(pid);
+        }
+    }
+    ProcessGroups(Some(groups))
+}
+
+/// Process `pid`, while it lives and is in process group `group`.
+#[cfg(target_os = "linux")]
+fn linux_member(pid: u32, group: i32) -> Option<ProcessEntry> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let (state, current, name) = linux_stat_group(&stat)?;
+    (state != 'Z' && current == group).then(|| ProcessEntry {
+        pid,
+        pgid: group,
+        state: state.to_string(),
+        command: std::fs::read(format!("/proc/{pid}/cmdline"))
+            .ok()
+            .and_then(|bytes| cmdline_command(&bytes))
+            .unwrap_or_else(|| format!("[{name}]")),
+    })
 }
 
 /// A `/proc/<pid>/stat` line's state, process group and name. The name is
