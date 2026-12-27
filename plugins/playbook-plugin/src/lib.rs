@@ -17,13 +17,19 @@ mod drive;
 mod interactive;
 mod offline;
 mod runner;
+#[cfg(feature = "simulator")]
+pub use runner::simulation;
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use bmux_playbook_plugin_api::playbook_types::{Attempt, PlaybookError, Preparation};
 use bmux_plugin_sdk::author::{self, Activation, Call, Deactivation, Declarations, Plugin};
 use bmux_plugin_sdk::prelude::{NativeCommandContext, PluginCommandError};
 use bmux_plugin_sdk::rt::io::HostIo;
+use switchy_thread::sync::atomic::{AtomicBool, Ordering};
+use switchy_thread::sync::{Arc, Condvar, Mutex, PoisonError};
+use switchy_thread::thread;
+use switchy_time::Instant;
 
 use crate::declaration::provides::{playbook_commands, playbook_state};
 
@@ -38,17 +44,50 @@ pub struct PlaybookPlugin {
     poller: Mutex<Option<Poller>>,
 }
 
-/// The thread that watches running playbooks. It is parked while none runs;
-/// whatever may have started one unparks it.
+/// The thread that watches running playbooks. It sleeps while none runs;
+/// whatever may have started one wakes it.
 struct Poller {
-    stop: Arc<std::sync::atomic::AtomicBool>,
-    thread: std::thread::JoinHandle<()>,
+    stop: Arc<AtomicBool>,
+    waker: Arc<Waker>,
+    thread: thread::JoinHandle<()>,
 }
 
 impl Poller {
     fn stop(&self) {
-        self.stop.store(true, std::sync::atomic::Ordering::Release);
-        self.thread.thread().unpark();
+        self.stop.store(true, Ordering::Release);
+        self.waker.wake();
+    }
+}
+
+/// Wakes the poller, also when it is about to sleep.
+#[derive(Default)]
+struct Waker {
+    woken: Mutex<bool>,
+    changed: Condvar,
+}
+
+impl Waker {
+    fn wake(&self) {
+        *self.woken.lock().unwrap_or_else(PoisonError::into_inner) = true;
+        self.changed.notify_one();
+    }
+
+    /// Sleep until woken, or for as long as `limit`.
+    fn sleep(&self, limit: Option<Duration>) {
+        let woken = self.woken.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut woken = match limit {
+            Some(limit) => {
+                self.changed
+                    .wait_timeout_while(woken, limit, |woken| !*woken)
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .0
+            }
+            None => self
+                .changed
+                .wait_while(woken, |woken| !*woken)
+                .unwrap_or_else(PoisonError::into_inner),
+        };
+        *woken = false;
     }
 }
 
@@ -269,19 +308,19 @@ impl Plugin for PlaybookPlugin {
 fn settle_shutdown(runner: &Mutex<runner::Owner>) -> Result<(), PluginCommandError> {
     with_owner(runner, runner::Owner::request_shutdown)
         .map_err(|error| PluginCommandError::failed(format!("{error:?}")))?;
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         let settled = with_owner(runner, runner::Owner::shutdown_settled)
             .map_err(|error| PluginCommandError::failed(format!("{error:?}")))?;
         if settled {
             return Ok(());
         }
-        if std::time::Instant::now() >= deadline {
+        if Instant::now() >= deadline {
             return Err(PluginCommandError::failed(
                 "playbook cleanup required: runner exit and sandbox cleanup not acknowledged",
             ));
         }
-        std::thread::sleep(std::time::Duration::from_millis(25));
+        thread::sleep(Duration::from_millis(25));
     }
 }
 
@@ -323,15 +362,15 @@ impl PlaybookPlugin {
         action: impl FnOnce(&mut runner::Owner) -> Result<T, String> + Send + 'static,
     ) -> author::Result<Result<T, PlaybookError>> {
         let runner = Arc::clone(&self.runner);
-        let poller = self.poller.lock().ok().and_then(|poller| {
+        let waker = self.poller.lock().ok().and_then(|poller| {
             let poller = poller.as_ref()?;
-            Some(poller.thread.thread().clone())
+            Some(Arc::clone(&poller.waker))
         });
         author::blocking(name, move || {
             let result = with_owner(&runner, action);
             // It may have started a playbook.
-            if let Some(poller) = poller {
-                poller.unpark();
+            if let Some(waker) = waker {
+                waker.wake();
             }
             result
         })
@@ -356,27 +395,29 @@ impl PlaybookPlugin {
         if poller.is_some() {
             return Err(PluginCommandError::failed("playbook already active"));
         }
-        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop = Arc::new(AtomicBool::new(false));
         let stopped = Arc::clone(&stop);
+        let waker = Arc::new(Waker::default());
+        let asleep = Arc::clone(&waker);
         let owner = Arc::downgrade(&self.runner);
-        let thread = std::thread::Builder::new()
+        let thread = thread::Builder::new()
             .name("playbook-owner".into())
             .spawn(move || {
-                while !stopped.load(std::sync::atomic::Ordering::Acquire) {
+                while !stopped.load(Ordering::Acquire) {
                     let Some(owner) = owner.upgrade() else {
                         break;
                     };
                     let running = owner.lock().is_ok_and(|mut owner| owner.poll());
                     drop(owner);
-                    if running {
-                        std::thread::park_timeout(std::time::Duration::from_millis(25));
-                    } else {
-                        std::thread::park();
-                    }
+                    asleep.sleep(running.then_some(Duration::from_millis(25)));
                 }
             })
             .map_err(|error| PluginCommandError::failed(error.to_string()))?;
-        *poller = Some(Poller { stop, thread });
+        *poller = Some(Poller {
+            stop,
+            waker,
+            thread,
+        });
         Ok(())
     }
 

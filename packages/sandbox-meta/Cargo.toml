@@ -24,3 +24,7 @@ switchy_fs = { workspace = true, features = ["std"] }
 default = []
 
 fail-on-warnings = ["bmux_config/fail-on-warnings", "bmux_error/fail-on-warnings"]
+
+[package.metadata.switchy.simulation]
+reason = "Marks sandboxes that playbooks start; no simulation starts one."
+runs = false

@@ -20,7 +20,11 @@ bmux_plugin_schema_macros = { workspace = true }
 bmux_plugin_sdk           = { workspace = true }
 serde                     = { workspace = true, features = ["derive", "std"] }
 serde_json                = { workspace = true }
-switchy_fs                = { workspace = true, features = ["std"] }
+switchy_env               = { workspace = true, features = ["std"] }
+switchy_fs                = { workspace = true, features = ["std", "sync"] }
+switchy_process           = { workspace = true }
+switchy_thread            = { workspace = true, features = ["std"] }
+switchy_time              = { workspace = true, features = ["std"] }
 switchy_uuid              = { workspace = true, features = ["native", "serde"] }
 
 [dev-dependencies]
@@ -47,6 +51,19 @@ fail-on-warnings = [
     "bmux_error/fail-on-warnings",
 ]
 
+# Deterministic simulation (see simulation/): files, processes, threads and clocks are the run's.
+simulator = [
+    "bmux_playbook/simulator",
+    "bmux_plugin/simulator",
+    "bmux_plugin_sdk/simulator",
+    "switchy_env/simulator",
+    "switchy_fs/simulator",
+    "switchy_process/simulator",
+    "switchy_thread/simulator",
+    "switchy_time/simulator",
+    "switchy_uuid/simulator",
+]
+
 # The native runtime, except on Windows, which keeps the Tokio backend until the native
 # Windows driver is verified on Windows.
 [target.'cfg(not(windows))'.dev-dependencies]
@@ -54,3 +71,8 @@ switchy_async = { workspace = true, features = ["native"] }
 
 [target.'cfg(windows)'.dev-dependencies]
 switchy_async = { workspace = true, features = ["test-util", "tokio"] }
+
+[package.metadata.switchy.simulation]
+# What a server runs: managed playbooks. The rest are commands.
+# (`cargo sim server --coverage` fails if a line of another file runs.)
+only = ["lib.rs", "runner.rs"]

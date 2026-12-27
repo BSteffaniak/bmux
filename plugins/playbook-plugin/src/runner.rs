@@ -1,12 +1,13 @@
 use std::collections::BTreeMap;
-use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command as ProcessCommand, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use bmux_playbook_plugin_api::playbook_types::{Attempt, Preparation};
 use serde::{Deserialize, Serialize};
+use switchy_fs::sync::{self as fs, File};
+use switchy_process::{Child, Command as ProcessCommand, Stdio};
+use switchy_time::Instant;
 
 const MAX_CHANNEL_BYTES: u64 = 16 * 1024;
 const STOP_DEADLINE: Duration = Duration::from_secs(10);
@@ -164,11 +165,11 @@ impl Owner {
             return Err("playbook must be a file beneath allowed_root".into());
         }
         let executable = canonical(&spec.executable)?;
-        if !executable.is_file() {
+        if !fs::metadata(&executable).is_ok_and(|found| found.is_file()) {
             return Err("selected native executable is not a file".into());
         }
         let attempts_root = canonical(&spec.attempts_root)?;
-        if !attempts_root.is_dir() {
+        if !fs::metadata(&attempts_root).is_ok_and(|found| found.is_dir()) {
             return Err("attempts_root must be an existing explicitly selected directory".into());
         }
         spec.source = source.to_string_lossy().into_owned();
@@ -185,13 +186,8 @@ impl Owner {
         let root = attempts_root.join(format!("playbook-{}", switchy_uuid::Uuid::new_v4()));
         create_private_directory(&root).map_err(message)?;
         let sandbox = root.join("sandbox");
-        let mut temporary = switchy_fs::standard::temp_dir::Builder::new();
+        let mut temporary = switchy_fs::temp_dir::Builder::new();
         temporary.prefix("bpr-");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            temporary.permissions(fs::Permissions::from_mode(0o700));
-        }
         let temporary = temporary.tempdir().map_err(message)?;
         let runtime = temporary.path().to_path_buf();
         // Leave room for the longest currently used socket basename, including
@@ -272,7 +268,7 @@ impl Owner {
         fs::write(root.join("runtime.json"), &manifest).map_err(message)?;
         let application_environment = deck
             .config
-            .application_environment(|name| std::env::var_os(name))
+            .application_environment(switchy_env::var_os)
             .map_err(message)?
             .into_iter()
             .filter(|(name, _)| deck.config.env_from.contains(name))
@@ -431,14 +427,10 @@ impl Owner {
 impl Run {
     fn cleanup_runtime(&self) -> Result<()> {
         let runtime = Path::new(&self.snapshot.runtime_dir);
-        if !runtime.try_exists().map_err(message)? {
+        if !exists(runtime)? {
             return Ok(());
         }
-        if fs::symlink_metadata(runtime)
-            .map_err(message)?
-            .file_type()
-            .is_symlink()
-        {
+        if fs::symlink_metadata(runtime).map_err(message)?.is_symlink() {
             return Err("managed runtime ownership changed to a symlink; cleanup refused".into());
         }
         let bytes = read_bounded(&runtime.join("playbook-owner.json"))?;
@@ -450,7 +442,7 @@ impl Run {
             return Err("managed runtime ownership mismatch; cleanup refused".into());
         }
         fs::remove_dir_all(runtime).map_err(message)?;
-        if runtime.try_exists().map_err(message)? {
+        if exists(runtime)? {
             return Err("managed runtime removal is unacknowledged".into());
         }
         Ok(())
@@ -461,7 +453,7 @@ impl Run {
         let mut diagnostics = File::create(Path::new(&self.snapshot.root).join("worker.stderr"))?;
         let mut child = self.command().stderr(Stdio::piped()).spawn()?;
         if let Some(mut stderr) = child.stderr.take() {
-            std::thread::spawn(move || {
+            switchy_thread::thread::spawn(move || {
                 let mut remaining = 8192;
                 let mut buffer = [0; 1024];
                 loop {
@@ -498,7 +490,7 @@ impl Run {
             "TMPDIR",
             "BMUX_EXECUTABLE_DIGEST_CACHE",
         ] {
-            if let Some(value) = std::env::var_os(key) {
+            if let Some(value) = switchy_env::var_os(key) {
                 cmd.env(key, value);
             }
         }
@@ -594,7 +586,7 @@ impl Run {
             return self.refresh_probe();
         }
         let path = Path::new(&self.snapshot.root).join("runner.json");
-        if path.exists() {
+        if exists(&path)? {
             let bytes = read_bounded(&path)?;
             if bytes != self.last_snapshot {
                 let observed: RunnerSnapshot = serde_json::from_slice(&bytes).map_err(message)?;
@@ -679,8 +671,82 @@ impl Run {
     }
 }
 
+/// What simulations do with this plugin besides calling its services.
+#[cfg(feature = "simulator")]
+pub mod simulation {
+    use std::cell::Cell;
+
+    use super::{Attempt, Command, Owner, Preparation, Result};
+
+    /// The plugin's managed runs, without a server around them.
+    #[derive(Default)]
+    pub struct Attempts(Owner);
+
+    impl Attempts {
+        /// Prepare an attempt and start it. Returns its generation.
+        ///
+        /// # Errors
+        ///
+        /// * If it cannot be prepared or started
+        pub fn start(&mut self, preparation: Preparation) -> Result<u64> {
+            let generation = self.0.prepare(preparation)?.generation;
+            self.0.start(generation)?;
+            Ok(generation)
+        }
+
+        /// Look at an attempt.
+        ///
+        /// # Errors
+        ///
+        /// * If what its program reported cannot be read
+        pub fn status(&mut self, generation: u64) -> Result<Attempt> {
+            self.0.status(generation)
+        }
+
+        /// Have an attempt stop.
+        ///
+        /// # Errors
+        ///
+        /// * As [`Self::status`]
+        pub fn stop(&mut self, generation: u64) -> Result<Attempt> {
+            self.0.control(generation, Command::Stop)
+        }
+
+        /// Whether an attempt has a program that was not seen to end.
+        #[must_use]
+        pub fn has_program(&self, generation: u64) -> bool {
+            self.0
+                .runs
+                .get(&generation)
+                .is_some_and(|run| run.child.is_some())
+        }
+    }
+
+    // simulation-safe: set and read by the one thread that frees the plugin.
+    thread_local! {
+        static KILLED: Cell<bool> = const { Cell::new(false) };
+    }
+
+    /// Whether the plugin is dropped only to free it: a killed process runs no destructor.
+    pub(super) fn is_killed() -> bool {
+        KILLED.get()
+    }
+
+    /// Runs `free`, which drops the plugin of a server that was killed.
+    pub fn killed<T>(free: impl FnOnce() -> T) -> T {
+        KILLED.set(true);
+        let freed = free();
+        KILLED.set(false);
+        freed
+    }
+}
+
 impl Drop for Run {
     fn drop(&mut self) {
+        #[cfg(feature = "simulator")]
+        if simulation::is_killed() {
+            return;
+        }
         self.control.stop = true;
         let _ = self.write_control();
         if let Some(child) = self.child.as_mut() {
@@ -689,7 +755,7 @@ impl Drop for Run {
                 if matches!(child.try_wait(), Ok(Some(_))) {
                     return;
                 }
-                std::thread::sleep(Duration::from_millis(25));
+                switchy_thread::thread::sleep(Duration::from_millis(25));
             }
             let _ = child.kill();
             let _ = child.wait();
@@ -705,7 +771,7 @@ fn canonical(path: &str) -> Result<PathBuf> {
     if !path.is_absolute() {
         return Err("paths must be explicit and absolute".into());
     }
-    path.canonicalize().map_err(message)
+    fs::canonicalize(path).map_err(message)
 }
 
 fn read_bounded(path: &Path) -> Result<Vec<u8>> {
@@ -720,15 +786,25 @@ fn read_bounded(path: &Path) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-#[cfg(unix)]
-fn create_private_directory(path: &Path) -> std::io::Result<()> {
-    use std::os::unix::fs::DirBuilderExt as _;
-    fs::DirBuilder::new().mode(0o700).create(path)
+/// Whether there is an entry at `path`, which may be a link to nothing.
+fn exists(path: &Path) -> Result<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(message(error)),
+    }
 }
 
-#[cfg(not(unix))]
+/// Create `path`, for this user only where files have modes.
 fn create_private_directory(path: &Path) -> std::io::Result<()> {
-    fs::DirBuilder::new().create(path)
+    let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    };
+    match fs::Dir::open(parent) {
+        Ok(parent) => parent.create_dir_at(name, 0o700),
+        Err(error) if error.kind() == std::io::ErrorKind::Unsupported => fs::create_dir(path),
+        Err(error) => Err(error),
+    }
 }
 
 fn message(error: impl std::fmt::Display) -> String {
@@ -951,7 +1027,6 @@ pub(super) mod tests {
         assert_eq!(manifest.runtime_dir, attempt.runtime_dir);
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
             assert_eq!(
                 fs::metadata(runtime).unwrap().permissions().mode() & 0o777,
                 0o700

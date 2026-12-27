@@ -5,6 +5,7 @@ use bmux_error::{Context, Result, bail};
 use std::collections::BTreeSet;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use switchy_fs::sync::{self as fs, Dir, File, OpenOptions};
 
 /// Maximum include depth to prevent circular includes.
 const MAX_INCLUDE_DEPTH: usize = 10;
@@ -15,7 +16,7 @@ const MAX_INCLUDE_DEPTH: usize = 10;
 ///
 /// Returns an error if the file cannot be read or parsed.
 pub fn parse_file(path: &Path) -> Result<Playbook> {
-    let allowed = std::env::var_os("BMUX_PLAYBOOK_ALLOWED_ROOT").map(PathBuf::from);
+    let allowed = switchy_env::var_os("BMUX_PLAYBOOK_ALLOWED_ROOT").map(PathBuf::from);
     parse_file_scoped(path, allowed.as_deref())
 }
 
@@ -24,7 +25,7 @@ pub fn parse_file(path: &Path) -> Result<Playbook> {
 /// # Errors
 /// Returns an error for unreadable inputs or includes escaping the boundary.
 pub fn parse_file_scoped(path: &Path, allowed_root: Option<&Path>) -> Result<Playbook> {
-    let canonical = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let canonical = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let mut seen = BTreeSet::new();
     seen.insert(canonical.clone());
     parse_file_recursive(&canonical, &mut seen, 0, allowed_root)
@@ -65,12 +66,8 @@ fn parse_file_recursive(
     }
 
     if let Some(root) = allowed_root {
-        let allowed = root
-            .canonicalize()
-            .context("invalid managed allowed root")?;
-        let canonical = path
-            .canonicalize()
-            .context("managed playbook path must exist")?;
+        let allowed = fs::canonicalize(root).context("invalid managed allowed root")?;
+        let canonical = fs::canonicalize(path).context("managed playbook path must exist")?;
         if !canonical.starts_with(allowed) {
             bail!(
                 "managed playbook/include escapes allowed root: {}",
@@ -78,8 +75,8 @@ fn parse_file_recursive(
             );
         }
     }
-    let content = std::fs::read_to_string(path)
-        .with_context(|| format!("failed reading {}", path.display()))?;
+    let content =
+        fs::read_to_string(path).with_context(|| format!("failed reading {}", path.display()))?;
 
     let (mut playbook, includes) =
         parse_content(&content).with_context(|| format!("failed parsing {}", path.display()))?;
@@ -120,17 +117,18 @@ fn resolve_resources(
 ) -> Result<()> {
     for path in config.resources.values_mut() {
         resource_relative(path)?;
-        let resolved = base
-            .join(&*path)
-            .canonicalize()
-            .context("application resource not found")?;
+        let resolved =
+            fs::canonicalize(base.join(&*path)).context("application resource not found")?;
         if let Some(allowed) = allowed {
             bmux_error::ensure!(
-                resolved.starts_with(allowed.canonicalize()?),
+                resolved.starts_with(fs::canonicalize(allowed)?),
                 "resource escapes allowed root"
             );
         }
-        bmux_error::ensure!(resolved.is_file(), "resource must be a regular file");
+        bmux_error::ensure!(
+            fs::metadata(&resolved)?.is_file(),
+            "resource must be a regular file"
+        );
         *path = resolved;
     }
     Ok(())
@@ -154,8 +152,7 @@ fn resolve_includes(
 
     for (insert_at, include_path) in includes {
         let resolved = base_dir.join(include_path);
-        let canonical = resolved
-            .canonicalize()
+        let canonical = fs::canonicalize(&resolved)
             .with_context(|| format!("include path not found: {}", resolved.display()))?;
 
         if !seen.insert(canonical.clone()) {
@@ -314,7 +311,7 @@ fn read_source_closure(source: &Path, allowed: &Path) -> Result<SourceClosure> {
             .strip_prefix(allowed)
             .context("source escapes allowed root")?,
     )?;
-    let root = std::fs::File::open(allowed)?;
+    let root = Dir::open(fs::canonicalize(allowed)?)?;
     let mut closure = SourceClosure {
         entry: relative.clone(),
         files: std::collections::BTreeMap::new(),
@@ -342,17 +339,17 @@ fn closure_sha256(closure: &SourceClosure) -> String {
 }
 
 fn write_source_closure(closure: &SourceClosure, destination: &Path) -> Result<PathBuf> {
-    std::fs::create_dir(destination)?;
+    fs::create_dir(destination)?;
     for (relative, bytes) in &closure.files {
         let target = destination.join(relative);
-        std::fs::create_dir_all(target.parent().context("source parent missing")?)?;
-        std::fs::write(target, bytes)?;
+        fs::create_dir_all(target.parent().context("source parent missing")?)?;
+        fs::write(target, bytes)?;
     }
     Ok(destination.join(&closure.entry))
 }
 
 fn read_source_one(
-    root: &std::fs::File,
+    root: &Dir,
     relative: &Path,
     closure: &mut SourceClosure,
     budget: &mut usize,
@@ -431,37 +428,28 @@ fn normalize_relative(path: &Path) -> Result<PathBuf> {
     Ok(result)
 }
 
-#[cfg(unix)]
-fn open_beneath(root: &std::fs::File, relative: &Path) -> Result<std::fs::File> {
-    use std::os::fd::{AsRawFd, FromRawFd};
-    use std::os::unix::ffi::OsStrExt;
-    let mut directory = root.try_clone()?;
-    let parts = relative.components().collect::<Vec<_>>();
-    for (position, part) in parts.iter().enumerate() {
-        let name = std::ffi::CString::new(part.as_os_str().as_bytes())?;
-        let is_directory = position + 1 < parts.len();
-        let flags = libc::O_RDONLY
-            | libc::O_CLOEXEC
-            | libc::O_NOFOLLOW
-            | libc::O_NONBLOCK
-            | if is_directory { libc::O_DIRECTORY } else { 0 };
-        // SAFETY: directory is an owned live descriptor; name is NUL terminated.
-        let fd = unsafe { libc::openat(directory.as_raw_fd(), name.as_ptr(), flags) };
-        if fd < 0 {
-            return Err(std::io::Error::last_os_error().into());
+/// Open the regular file `relative` beneath `root`, following no symbolic link.
+fn open_beneath(root: &Dir, relative: &Path) -> Result<File> {
+    let mut within: Option<Dir> = None;
+    let mut parts = relative.components().peekable();
+    while let Some(part) = parts.next() {
+        let directory = within.as_ref().unwrap_or(root);
+        if parts.peek().is_some() {
+            within = Some(directory.open_dir_at(part.as_os_str())?);
+            continue;
         }
-        // SAFETY: successful openat returns a fresh owned descriptor.
-        directory = unsafe { std::fs::File::from_raw_fd(fd) };
+        // Opening a pipe would wait for its writer.
+        let options = OpenOptions::new()
+            .read(true)
+            .nofollow(true)
+            .nonblocking(true);
+        let file = directory.open_file_at(part.as_os_str(), &options)?;
+        if !file.metadata()?.is_file() {
+            bail!("managed source is not a regular file");
+        }
+        return Ok(file);
     }
-    if !directory.metadata()?.is_file() {
-        bail!("managed source is not a regular file");
-    }
-    Ok(directory)
-}
-
-#[cfg(not(unix))]
-fn open_beneath(_root: &std::fs::File, _relative: &Path) -> Result<std::fs::File> {
-    bail!("managed source snapshots require no-follow directory-relative opens on this platform")
+    bail!("empty managed source path")
 }
 
 #[cfg(test)]

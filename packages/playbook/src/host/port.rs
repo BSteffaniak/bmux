@@ -16,10 +16,12 @@ use bmux_plugin_sdk::definition::ActivationCapabilities;
 use bmux_plugin_sdk::{decode_service_message, encode_service_message};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+// simulation-safe: deadlines of attaches, which a server has none of.
+use std::time::Instant;
 use switchy_async::sync::RwLock;
+use switchy_thread::sync::atomic::{AtomicU64, Ordering};
+use switchy_thread::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use switchy_uuid::Uuid;
 
 /// The activation service a dynamic plugin reaches the port through.
@@ -146,7 +148,7 @@ enum Object {
     Attach(SharedAttach),
 }
 
-fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 

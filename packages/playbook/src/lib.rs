@@ -133,7 +133,7 @@ pub async fn run_command(
     options: RunOptions,
     host: std::sync::Arc<dyn host::HostAdapter>,
 ) -> bmux_error::Result<types::PlaybookResult> {
-    let managed = std::env::var_os("BMUX_PLAYBOOK_MANAGED_ROOT").is_some();
+    let managed = switchy_env::var_os("BMUX_PLAYBOOK_MANAGED_ROOT").is_some();
     // The future is large (notably on Windows); keep it off the caller's stack.
     let run = Box::pin(run(playbook, target_server, options, host));
     if managed {

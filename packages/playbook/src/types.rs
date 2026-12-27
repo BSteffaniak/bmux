@@ -156,7 +156,7 @@ impl PlaybookConfig {
     pub fn effective_env_mode(&self) -> SandboxEnvMode {
         effective_env_mode_from(
             self.env_mode,
-            std::env::var("BMUX_PLAYBOOK_ENV_MODE").ok().as_deref(),
+            switchy_env::var("BMUX_PLAYBOOK_ENV_MODE").ok().as_deref(),
         )
     }
 }
@@ -224,7 +224,7 @@ pub const DEFAULT_STEP_TIMEOUT_MS: u64 = 5000;
 pub const DEFAULT_BUDGET_OVERRIDE_ENV: &str = "BMUX_PLAYBOOK_DEFAULT_BUDGET_MS";
 
 fn default_budget_override_ms() -> Option<u64> {
-    std::env::var(DEFAULT_BUDGET_OVERRIDE_ENV)
+    switchy_env::var(DEFAULT_BUDGET_OVERRIDE_ENV)
         .ok()?
         .trim()
         .parse()

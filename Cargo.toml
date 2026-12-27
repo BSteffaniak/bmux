@@ -610,6 +610,7 @@ switchy_local_socket = { git = "https://github.com/MoosicBox/MoosicBox", branch 
 switchy_log = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
 switchy_macro_toolkit = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
 switchy_p2p = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
+switchy_process = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
 switchy_pty = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
 switchy_random = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }
 switchy_regex = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", default-features = false }

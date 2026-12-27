@@ -5,11 +5,15 @@
 //! never consumes commands, so a missed poll cannot lose stop or step intent.
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use bmux_error::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
+use switchy_fs::sync as fs;
+use switchy_thread::sync::{
+    Mutex,
+    atomic::{AtomicBool, AtomicU64, Ordering},
+};
 
 #[derive(Debug, Default, Deserialize)]
 struct Control {
@@ -46,20 +50,27 @@ pub struct ManagedRun {
     action_count: usize,
     typing_done: AtomicU64,
     typing_total: AtomicU64,
-    progress_context: std::sync::Mutex<(usize, Option<switchy_uuid::Uuid>)>,
+    progress_context: Mutex<(usize, Option<switchy_uuid::Uuid>)>,
 }
 
 impl ManagedRun {
     pub fn from_env() -> Result<Option<Self>> {
-        let Some(root) = std::env::var_os("BMUX_PLAYBOOK_MANAGED_ROOT") else {
+        let Some(root) = switchy_env::var_os("BMUX_PLAYBOOK_MANAGED_ROOT") else {
             return Ok(None);
         };
-        let root = PathBuf::from(root);
-        ensure!(root.is_absolute(), "managed root must be absolute");
-        let generation = std::env::var("BMUX_PLAYBOOK_MANAGED_GENERATION")?
+        let generation = switchy_env::var("BMUX_PLAYBOOK_MANAGED_GENERATION")?
             .parse()
             .context("invalid managed generation")?;
-        Ok(Some(Self {
+        Self::new(PathBuf::from(root), generation).map(Some)
+    }
+
+    /// The run `generation`, whose owner uses the directory `root`.
+    ///
+    /// # Errors
+    /// Fails unless `root` is absolute.
+    pub fn new(root: PathBuf, generation: u64) -> Result<Self> {
+        ensure!(root.is_absolute(), "managed root must be absolute");
+        Ok(Self {
             root,
             generation,
             consumed_permits: AtomicU64::new(0),
@@ -68,8 +79,8 @@ impl ManagedRun {
             action_count: 0,
             typing_done: AtomicU64::new(0),
             typing_total: AtomicU64::new(0),
-            progress_context: std::sync::Mutex::new((0, None)),
-        }))
+            progress_context: Mutex::new((0, None)),
+        })
     }
 
     /// Where this run's attach frames go.
@@ -84,7 +95,7 @@ impl ManagedRun {
     fn control(&self) -> Result<Control> {
         use std::io::Read;
         let mut bytes = Vec::new();
-        std::fs::File::open(self.root.join("control.json"))?
+        fs::File::open(self.root.join("control.json"))?
             .take(4097)
             .read_to_end(&mut bytes)?;
         ensure!(bytes.len() <= 4096, "oversized managed control");
@@ -100,7 +111,12 @@ impl ManagedRun {
         // Marker is set BEFORE spawning and removed only after spawn rejection
         // or successful wait/reaping. Absence is therefore positive ownership
         // evidence in this worker, not a guess based on runtime unreachability.
-        let acknowledged = !self.root.join("sandbox-child-owned").try_exists()?;
+        let owned = fs::symlink_metadata(self.root.join("sandbox-child-owned"));
+        let acknowledged = match owned {
+            Ok(_) => false,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
+            Err(error) => return Err(error.into()),
+        };
         self.publish(
             if acknowledged {
                 "failed"
@@ -206,8 +222,8 @@ impl ManagedRun {
             diagnostic: diagnostic.as_deref(),
         };
         let pending = self.root.join("runner.pending");
-        std::fs::write(&pending, serde_json::to_vec(&snapshot)?)?;
-        std::fs::rename(pending, self.root.join("runner.json"))?;
+        fs::write(&pending, serde_json::to_vec(&snapshot)?)?;
+        fs::rename(pending, self.root.join("runner.json"))?;
         Ok(())
     }
 
@@ -257,7 +273,6 @@ pub fn validate_environment(playbook: &super::types::Playbook) -> Result<()> {
 mod tests {
     use super::*;
     use crate::pacing;
-    use std::sync::atomic::AtomicU64;
 
     #[test]
     fn managed_attach_keeps_deck_driver_and_config_restrictions() {
@@ -282,7 +297,7 @@ mod tests {
             action_count: 1,
             typing_done: AtomicU64::new(0),
             typing_total: AtomicU64::new(0),
-            progress_context: std::sync::Mutex::new((0, None)),
+            progress_context: Mutex::new((0, None)),
         };
         write_control(&run, false, 0, false, 7, "normal");
         (root, run)

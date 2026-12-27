@@ -7,7 +7,9 @@
 use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+// simulation-safe: deadlines of the engine and of attaches, neither of which a server has.
+use std::time::Instant;
 
 use bmux_config::{BmuxConfig, ConfigPaths};
 use bmux_error::Result;

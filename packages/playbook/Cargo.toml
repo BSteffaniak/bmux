@@ -63,11 +63,11 @@ bmux_error     = { workspace = true }
 libc           = { workspace = true }
 serde          = { workspace = true, features = ["derive", "std"] }
 switchy_digest = { workspace = true }
+switchy_env    = { workspace = true, features = ["std"] }
+switchy_fs     = { workspace = true, features = ["std", "sync"] }
 switchy_log    = { workspace = true }
+switchy_thread = { workspace = true, features = ["std"] }
 switchy_uuid   = { workspace = true, features = ["native", "serde"] }
-
-[dev-dependencies]
-switchy_fs = { workspace = true, features = ["std"] }
 
 [features]
 default = []
@@ -118,6 +118,15 @@ host = [
     "dep:bmux_terminal_grid",
     "dep:serde_json",
 ]
+# Deterministic simulation (see simulation/): files, threads and the environment are the run's.
+simulator = [
+    "bmux_plugin?/simulator",
+    "bmux_plugin_sdk?/simulator",
+    "switchy_env/simulator",
+    "switchy_fs/simulator",
+    "switchy_thread/simulator",
+    "switchy_uuid/simulator",
+]
 runtime = [
     "host",
     "dep:bmux_cell_geometry",
@@ -153,3 +162,19 @@ switchy_async = { workspace = true, features = ["native"] }
 
 [target.'cfg(windows)'.dependencies]
 switchy_async = { workspace = true, features = ["test-util", "tokio"] }
+
+[package.metadata.switchy.simulation]
+# What the plugin of a server runs, and its runner's side of their channel. Not: the engine, the
+# sandboxes it starts, `drive`, and what only commands use.
+# (`cargo sim server --coverage` fails if a line of another file runs.)
+only = [
+    "host.rs",
+    "host/port.rs",
+    "lib.rs",
+    "managed.rs",
+    "parse_dsl.rs",
+    "parse_toml.rs",
+    "parser.rs",
+    "program/step.rs",
+    "types.rs",
+]

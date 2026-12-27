@@ -7095,9 +7095,11 @@ dependencies = [
  "serde_json",
  "switchy_async",
  "switchy_digest",
+ "switchy_env",
  "switchy_fs 0.6.0",
  "switchy_log",
  "switchy_regex",
+ "switchy_thread",
  "switchy_uuid",
 ]
 
@@ -7116,7 +7118,11 @@ dependencies = [
  "serde",
  "serde_json",
  "switchy_async",
+ "switchy_env",
  "switchy_fs 0.6.0",
+ "switchy_process",
+ "switchy_thread",
+ "switchy_time",
  "switchy_uuid",
 ]
 
